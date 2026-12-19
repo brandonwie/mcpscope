@@ -1,0 +1,623 @@
+package scanner
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"syscall"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+)
+
+// Options controls safe, read-only recursive MCP config discovery.
+type Options struct {
+	MaxDepth  int
+	AllowHome bool
+}
+
+// DiscoveredServer describes one server entry parsed read-only from disk.
+// Commands are NEVER executed and URLs are NEVER dialed during scanning.
+type DiscoveredServer struct {
+	Name              string   `json:"name"`
+	Transport         string   `json:"transport"` // "http" | "stdio"
+	URL               string   `json:"url,omitempty"`
+	Command           string   `json:"command,omitempty"`
+	Args              []string `json:"args,omitempty"`
+	Disabled          bool     `json:"disabled,omitempty"`
+	AlreadyBrokered   bool     `json:"already_brokered,omitempty"`
+	HasInlineSecrets  bool     `json:"has_inline_secrets"`
+	HasSecretRefs     bool     `json:"has_secret_refs,omitempty"`
+	EnvKeys           []string `json:"env_keys,omitempty"`
+	HeaderKeys        []string `json:"header_keys,omitempty"`
+	SuggestedAuthTier string   `json:"suggested_auth_tier"`
+}
+
+// DiscoveredConfig represents one MCP config file found inside a workspace.
+type DiscoveredConfig struct {
+	RepoRoot        string             `json:"repo_root"`
+	ConfigPath      string             `json:"config_path"`
+	Format          string             `json:"format"` // "claude" | "codex" | "cursor" | "vscode" | "agy" | "opencode"
+	SHA256          string             `json:"sha256"`
+	IsSymlink       bool               `json:"is_symlink"`
+	SymlinkTarget   string             `json:"symlink_target,omitempty"`
+	GitTracked      bool               `json:"git_tracked"`
+	ForeignManager  string             `json:"foreign_manager,omitempty"` // e.g. "b3" | "mcpscope"
+	ContainsSecrets bool               `json:"contains_secrets"`
+	HasSecretRefs   bool               `json:"has_secret_refs,omitempty"`
+	Servers         []DiscoveredServer `json:"servers"`
+	ParseError      string             `json:"parse_error,omitempty"`
+}
+
+// ScanReport is returned by ScanRoots.
+type ScanReport struct {
+	RootsScanned []string           `json:"roots_scanned"`
+	SkippedDirs  int                `json:"skipped_dirs"`
+	Configs      []DiscoveredConfig `json:"configs"`
+	Warnings     []string           `json:"warnings,omitempty"`
+}
+
+var (
+	tccProtectedNames = map[string]bool{
+		"Desktop":   true,
+		"Documents": true,
+		"Downloads": true,
+		"Pictures":  true,
+		"Music":     true,
+		"Movies":    true,
+		"Library":   true,
+	}
+	heavySkipNames = map[string]bool{
+		"node_modules": true,
+		".git":         true,
+		"target":       true,
+		".venv":        true,
+		"venv":         true,
+		"dist":         true,
+		"build":        true,
+		".build":       true,
+		".next":        true,
+		".turbo":       true,
+		"vendor":       true,
+		"Pods":         true,
+	}
+
+	codexTableRe = regexp.MustCompile(`^\s*\[mcp_servers\.([^\]]+)\]\s*$`)
+	tomlKVRe     = regexp.MustCompile(`^\s*([A-Za-z0-9_-]+)\s*=\s*(.+?)\s*$`)
+	tomlStringRe = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"|'([^']*)'`)
+)
+
+type devIno struct {
+	dev uint64
+	ino uint64
+}
+
+// ScanRoots walks each explicit root directory read-only and returns all
+// discovered MCP configs for Review-Before-Trust onboarding.
+func ScanRoots(roots []string, opts Options) (*ScanReport, error) {
+	if len(roots) == 0 {
+		return nil, errors.New("at least one workspace root directory is required")
+	}
+	if opts.MaxDepth <= 0 {
+		opts.MaxDepth = 4
+	}
+	home, _ := os.UserHomeDir()
+	cleanHome := filepath.Clean(home)
+
+	report := &ScanReport{
+		RootsScanned: []string{},
+		Configs:      []DiscoveredConfig{},
+	}
+	visitedDirs := map[devIno]bool{}
+	seenFiles := map[string]bool{}
+
+	for _, rawRoot := range roots {
+		expanded, err := manifest.ExpandHome(rawRoot)
+		if err != nil {
+			return nil, err
+		}
+		absRoot, err := filepath.Abs(expanded)
+		if err != nil {
+			return nil, err
+		}
+		realRoot, err := filepath.EvalSymlinks(absRoot)
+		if err != nil {
+			return nil, fmt.Errorf("resolve root %s: %w", rawRoot, err)
+		}
+		if !opts.AllowHome && cleanHome != "" && filepath.Clean(realRoot) == cleanHome {
+			return nil, errors.New("refusing to scan $HOME directly (triggers macOS TCC privacy prompts); pass explicit workspace folders such as ~/dev or --allow-home")
+		}
+		info, err := os.Stat(realRoot)
+		if err != nil || !info.IsDir() {
+			return nil, fmt.Errorf("root %s is not a readable directory", realRoot)
+		}
+		report.RootsScanned = append(report.RootsScanned, realRoot)
+		walkRoot(realRoot, cleanHome, opts.MaxDepth, visitedDirs, seenFiles, report)
+	}
+
+	sort.Slice(report.Configs, func(i, j int) bool {
+		return report.Configs[i].ConfigPath < report.Configs[j].ConfigPath
+	})
+	return report, nil
+}
+
+// InspectConfigFile parses and classifies a single known MCP config file read-only.
+func InspectConfigFile(repoRoot, cfgPath, format string) (*DiscoveredConfig, error) {
+	cfg := DiscoveredConfig{
+		RepoRoot:   repoRoot,
+		ConfigPath: cfgPath,
+		Format:     format,
+		Servers:    []DiscoveredServer{},
+	}
+
+	if fi, err := os.Lstat(cfgPath); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		cfg.IsSymlink = true
+		if target, err := os.Readlink(cfgPath); err == nil {
+			cfg.SymlinkTarget = target
+		}
+	}
+	parentDir := filepath.Dir(cfgPath)
+	if pfi, err := os.Lstat(parentDir); err == nil && pfi.Mode()&os.ModeSymlink != 0 {
+		if target, err := os.Readlink(parentDir); err == nil && cfg.SymlinkTarget == "" {
+			cfg.SymlinkTarget = target
+		}
+	}
+
+	if repoRoot != "" {
+		if rel, err := filepath.Rel(repoRoot, cfgPath); err == nil && !strings.HasPrefix(rel, "..") {
+			cfg.GitTracked = isPathGitTracked(repoRoot, rel)
+		}
+	}
+
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		cfg.ParseError = fmt.Sprintf("read error: %v", err)
+		return &cfg, err
+	}
+	sum := sha256.Sum256(raw)
+	cfg.SHA256 = hex.EncodeToString(sum[:])
+
+	text := string(raw)
+	cfg.ForeignManager = DetectForeignManager(cfgPath, cfg.SymlinkTarget, text)
+	if _, hasSec := manifest.RedactText(text); hasSec {
+		cfg.ContainsSecrets = true
+	}
+	if manifest.HasSecretRefs(text) {
+		cfg.HasSecretRefs = true
+	}
+
+	var servers []DiscoveredServer
+	var parseErr error
+	switch format {
+	case "codex":
+		servers, parseErr = parseCodexTOMLServers(text)
+	case "opencode":
+		servers, parseErr = parseOpenCodeJSONServers(raw)
+	default:
+		servers, parseErr = parseStandardJSONServers(raw)
+	}
+	if parseErr != nil {
+		cfg.ParseError = parseErr.Error()
+	} else if servers != nil {
+		cfg.Servers = servers
+		for _, s := range servers {
+			if s.HasInlineSecrets {
+				cfg.ContainsSecrets = true
+			}
+			if s.HasSecretRefs {
+				cfg.HasSecretRefs = true
+			}
+		}
+	}
+	return &cfg, nil
+}
+
+func walkRoot(root, cleanHome string, maxDepth int, visited map[devIno]bool, seenFiles map[string]bool, report *ScanReport) {
+	var visit func(dir string, depth int)
+	visit = func(dir string, depth int) {
+		if depth > maxDepth {
+			return
+		}
+		var st syscall.Stat_t
+		if err := syscall.Stat(dir, &st); err == nil {
+			key := devIno{dev: uint64(st.Dev), ino: uint64(st.Ino)}
+			if visited[key] {
+				return
+			}
+			visited[key] = true
+		}
+
+		checkKnownConfigs(dir, seenFiles, report)
+
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			report.Warnings = append(report.Warnings, fmt.Sprintf("unreadable directory %s: %v", dir, err))
+			return
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if heavySkipNames[name] {
+				report.SkippedDirs++
+				continue
+			}
+			if cleanHome != "" && filepath.Clean(dir) == cleanHome && tccProtectedNames[name] {
+				report.SkippedDirs++
+				continue
+			}
+			if strings.HasPrefix(name, ".") && name != ".worktrees" {
+				continue
+			}
+			full := filepath.Join(dir, name)
+			if e.Type()&fs.ModeSymlink != 0 {
+				continue
+			}
+			if e.IsDir() {
+				visit(full, depth+1)
+			}
+		}
+	}
+	visit(root, 0)
+}
+
+func checkKnownConfigs(dir string, seenFiles map[string]bool, report *ScanReport) {
+	candidates := []struct {
+		rel    string
+		format string
+	}{
+		{".mcp.json", "claude"},
+		{filepath.Join(".codex", "config.toml"), "codex"},
+		{filepath.Join(".cursor", "mcp.json"), "cursor"},
+		{filepath.Join(".vscode", "mcp.json"), "vscode"},
+		{"opencode.json", "opencode"},
+	}
+
+	for _, c := range candidates {
+		p := filepath.Join(dir, c.rel)
+		if _, err := os.Lstat(p); err == nil {
+			recordConfig(dir, p, c.format, seenFiles, report)
+		}
+	}
+
+	pluginsDir := filepath.Join(dir, ".agents", "plugins")
+	if entries, err := os.ReadDir(pluginsDir); err == nil {
+		for _, e := range entries {
+			p := filepath.Join(pluginsDir, e.Name(), "mcp_config.json")
+			if _, err := os.Lstat(p); err == nil {
+				recordConfig(dir, p, "agy", seenFiles, report)
+			}
+		}
+	}
+}
+
+func recordConfig(repoRoot, cfgPath, format string, seenFiles map[string]bool, report *ScanReport) {
+	if seenFiles[cfgPath] {
+		return
+	}
+	seenFiles[cfgPath] = true
+	cfg, _ := InspectConfigFile(repoRoot, cfgPath, format)
+	if cfg != nil {
+		report.Configs = append(report.Configs, *cfg)
+	}
+}
+
+func isPathGitTracked(repoRoot, rel string) bool {
+	cmd := exec.Command("git", "-C", repoRoot, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", rel)
+	return cmd.Run() == nil
+}
+
+// DetectForeignManager identifies whether a config is owned by B3 or mcpscope.
+// B3 markers are checked before path heuristics so conflicting markers never misclassify as mcpscope.
+func DetectForeignManager(cfgPath, symlinkTarget, content string) string {
+	isB3 := strings.Contains(content, "b3-managed-mcp-ids-v1") ||
+		strings.Contains(content, "b3-generated") ||
+		strings.Contains(symlinkTarget, ".agent-ssot") ||
+		strings.Contains(symlinkTarget, "/.b3/") ||
+		strings.Contains(symlinkTarget, "b3-repo-mcp") ||
+		strings.Contains(cfgPath, "b3-repo-mcp")
+	if isB3 {
+		return "b3"
+	}
+	isScope := strings.Contains(content, "mcpscope-managed-mcp-ids-v1") ||
+		strings.Contains(content, "mcpscope-generated") ||
+		strings.Contains(symlinkTarget, ".local/mcpscope") ||
+		strings.Contains(cfgPath, ".local/mcpscope")
+	if isScope {
+		return "mcpscope"
+	}
+	return ""
+}
+
+func parseStandardJSONServers(raw []byte) ([]DiscoveredServer, error) {
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, err
+	}
+	serversRaw, ok := doc["mcpServers"].(map[string]any)
+	if !ok {
+		serversRaw, ok = doc["servers"].(map[string]any)
+	}
+	if !ok {
+		return nil, nil
+	}
+	return extractJSONServerMap(serversRaw), nil
+}
+
+func parseOpenCodeJSONServers(raw []byte) ([]DiscoveredServer, error) {
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, err
+	}
+	mcpMap, ok := doc["mcp"].(map[string]any)
+	if !ok {
+		return nil, nil
+	}
+	if nested, ok := mcpMap["servers"].(map[string]any); ok {
+		return extractJSONServerMap(nested), nil
+	}
+	return extractJSONServerMap(mcpMap), nil
+}
+
+// ExtractJSONServerMap parses a JSON mcpServers/servers object into DiscoveredServer records.
+func ExtractJSONServerMap(m map[string]any) []DiscoveredServer {
+	return extractJSONServerMap(m)
+}
+
+func extractJSONServerMap(m map[string]any) []DiscoveredServer {
+	names := make([]string, 0, len(m))
+	for k := range m {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+
+	out := make([]DiscoveredServer, 0, len(names))
+	for _, name := range names {
+		obj, ok := m[name].(map[string]any)
+		if !ok {
+			continue
+		}
+		ds := DiscoveredServer{Name: name}
+		if dis, ok := obj["disabled"].(bool); ok && dis {
+			ds.Disabled = true
+		}
+		if en, ok := obj["enabled"].(bool); ok && !en {
+			ds.Disabled = true
+		}
+		if u, ok := obj["url"].(string); ok && u != "" {
+			populateHTTPServer(&ds, u, obj["oauth"] != nil)
+		} else if su, ok := obj["serverUrl"].(string); ok && su != "" {
+			populateHTTPServer(&ds, su, obj["oauth"] != nil)
+		} else {
+			ds.Transport = "stdio"
+			ds.SuggestedAuthTier = "none"
+			if cmd, ok := obj["command"].(string); ok {
+				r, hasSec := manifest.RedactText(cmd)
+				ds.Command = r
+				ds.HasInlineSecrets = ds.HasInlineSecrets || hasSec
+				ds.HasSecretRefs = ds.HasSecretRefs || manifest.HasSecretRefs(cmd)
+			} else if cmdArr, ok := obj["command"].([]any); ok && len(cmdArr) > 0 {
+				if first, ok := cmdArr[0].(string); ok {
+					r, hasSec := manifest.RedactText(first)
+					ds.Command = r
+					ds.HasInlineSecrets = ds.HasInlineSecrets || hasSec
+					ds.HasSecretRefs = ds.HasSecretRefs || manifest.HasSecretRefs(first)
+				}
+				for _, item := range cmdArr[1:] {
+					if s, ok := item.(string); ok {
+						r, hasSec := manifest.RedactText(s)
+						ds.Args = append(ds.Args, r)
+						ds.HasInlineSecrets = ds.HasInlineSecrets || hasSec
+						ds.HasSecretRefs = ds.HasSecretRefs || manifest.HasSecretRefs(s)
+					}
+				}
+			}
+			if args, ok := obj["args"].([]any); ok {
+				for _, item := range args {
+					if s, ok := item.(string); ok {
+						r, hasSec := manifest.RedactText(s)
+						ds.Args = append(ds.Args, r)
+						ds.HasInlineSecrets = ds.HasInlineSecrets || hasSec
+						ds.HasSecretRefs = ds.HasSecretRefs || manifest.HasSecretRefs(s)
+					}
+				}
+			}
+		}
+
+		if envMap, ok := obj["env"].(map[string]any); ok {
+			for k, v := range envMap {
+				ds.EnvKeys = append(ds.EnvKeys, k)
+				if s, ok := v.(string); ok {
+					if manifest.HasSecretRefs(s) {
+						ds.HasSecretRefs = true
+					}
+					if err := manifest.CheckNoSecretsKeyValue(k, s); err != nil {
+						ds.HasInlineSecrets = true
+					}
+				}
+			}
+			sort.Strings(ds.EnvKeys)
+		}
+		if hdrMap, ok := obj["headers"].(map[string]any); ok {
+			for k, v := range hdrMap {
+				ds.HeaderKeys = append(ds.HeaderKeys, k)
+				if s, ok := v.(string); ok {
+					if manifest.HasSecretRefs(s) {
+						ds.HasSecretRefs = true
+					}
+					if err := manifest.CheckNoSecretsKeyValue(k, s); err != nil {
+						ds.HasInlineSecrets = true
+					}
+				}
+			}
+			sort.Strings(ds.HeaderKeys)
+		}
+		out = append(out, ds)
+	}
+	return out
+}
+
+func populateHTTPServer(ds *DiscoveredServer, rawURL string, hasStaticOAuth bool) {
+	ds.Transport = "http"
+	redacted, hasSec := manifest.RedactText(rawURL)
+	ds.URL = redacted
+	ds.HasInlineSecrets = ds.HasInlineSecrets || hasSec
+	if isLoopbackProxyPath(rawURL) {
+		ds.AlreadyBrokered = true
+		ds.SuggestedAuthTier = "already_brokered"
+		return
+	}
+	ds.SuggestedAuthTier = suggestTier(rawURL, hasStaticOAuth)
+}
+
+func isLoopbackProxyPath(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	if h != "127.0.0.1" && h != "localhost" && h != "::1" {
+		return false
+	}
+	return strings.HasPrefix(u.Path, "/mcp/s/")
+}
+
+// ParseCodexTOMLServers parses `[mcp_servers.<id>]` tables from a Codex config.toml read-only.
+func ParseCodexTOMLServers(content string) ([]DiscoveredServer, error) {
+	return parseCodexTOMLServers(content)
+}
+
+func parseCodexTOMLServers(content string) ([]DiscoveredServer, error) {
+	var out []DiscoveredServer
+	var current *DiscoveredServer
+	flush := func() {
+		if current != nil {
+			if current.Transport == "" {
+				if current.URL != "" {
+					current.Transport = "http"
+				} else {
+					current.Transport = "stdio"
+				}
+			}
+			if current.SuggestedAuthTier == "" {
+				if current.Transport == "http" {
+					if isLoopbackProxyPath(current.URL) {
+						current.AlreadyBrokered = true
+						current.SuggestedAuthTier = "already_brokered"
+					} else {
+						current.SuggestedAuthTier = suggestTier(current.URL, false)
+					}
+				} else {
+					current.SuggestedAuthTier = "none"
+				}
+			}
+			sort.Strings(current.EnvKeys)
+			out = append(out, *current)
+			current = nil
+		}
+	}
+
+	inEnvSubtable := false
+	for _, line := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			if m := codexTableRe.FindStringSubmatch(trimmed); m != nil {
+				rawName := strings.TrimSpace(m[1])
+				// Handle [mcp_servers.<id>.env] nested env tables cleanly.
+				if strings.HasSuffix(rawName, ".env") && current != nil {
+					base := strings.Trim(strings.TrimSuffix(rawName, ".env"), `"' `)
+					if base == current.Name {
+						inEnvSubtable = true
+						continue
+					}
+				}
+				// Ignore other nested subtables like [mcp_servers.foo.tools.*]
+				if !strings.HasPrefix(rawName, `"`) && strings.Contains(rawName, ".") {
+					inEnvSubtable = false
+					continue
+				}
+				name := strings.Trim(rawName, `"' `)
+				flush()
+				inEnvSubtable = false
+				current = &DiscoveredServer{Name: name}
+			} else {
+				flush()
+				inEnvSubtable = false
+			}
+			continue
+		}
+		if current == nil {
+			continue
+		}
+		if m := tomlKVRe.FindStringSubmatch(trimmed); m != nil {
+			key := m[1]
+			val := strings.TrimSpace(m[2])
+			unquoted := strings.Trim(val, `"'`)
+			if inEnvSubtable {
+				current.EnvKeys = append(current.EnvKeys, key)
+				if manifest.HasSecretRefs(unquoted) {
+					current.HasSecretRefs = true
+				}
+				if err := manifest.CheckNoSecretsKeyValue(key, unquoted); err != nil {
+					current.HasInlineSecrets = true
+				}
+				continue
+			}
+			switch key {
+			case "enabled":
+				if strings.EqualFold(val, "false") {
+					current.Disabled = true
+				}
+			case "url":
+				populateHTTPServer(current, unquoted, false)
+			case "command":
+				current.Transport = "stdio"
+				redacted, hasSec := manifest.RedactText(unquoted)
+				current.Command = redacted
+				current.HasInlineSecrets = current.HasInlineSecrets || hasSec
+				current.HasSecretRefs = current.HasSecretRefs || manifest.HasSecretRefs(unquoted)
+			case "args":
+				for _, sm := range tomlStringRe.FindAllStringSubmatch(val, -1) {
+					arg := sm[1]
+					if arg == "" {
+						arg = sm[2]
+					}
+					redacted, hasSec := manifest.RedactText(arg)
+					current.Args = append(current.Args, redacted)
+					current.HasInlineSecrets = current.HasInlineSecrets || hasSec
+					current.HasSecretRefs = current.HasSecretRefs || manifest.HasSecretRefs(arg)
+				}
+			case "env", "http_headers":
+				if manifest.HasSecretRefs(val) {
+					current.HasSecretRefs = true
+				}
+				if err := manifest.CheckNoSecrets(val); err != nil {
+					current.HasInlineSecrets = true
+				}
+			}
+		}
+	}
+	flush()
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+func suggestTier(rawURL string, hasStaticOAuth bool) string {
+	lower := strings.ToLower(rawURL)
+	if hasStaticOAuth || strings.Contains(lower, "mcp.slack.com") ||
+		strings.Contains(lower, "api.githubcopilot.com") ||
+		strings.Contains(lower, "googleapis.com") {
+		return "vendor_managed"
+	}
+	return "broker"
+}

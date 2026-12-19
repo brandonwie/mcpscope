@@ -1,0 +1,643 @@
+package manifest
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+const SchemaVersion = 1
+
+var (
+	validIDRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+
+	// Hardcoded machine home path guard for git-tracked manifest portability.
+	absHomePathRe = regexp.MustCompile(`(?:/Users/[^/\s"']+|/home/[^/\s"']+|[A-Za-z]:\\Users\\[^\\\s"']+)`)
+
+	// Hard credential detectors — NEVER exempted even if adjacent to a reference.
+	hardSecretPatterns = []*regexp.Regexp{
+		regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{10,}\b`),
+		regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{20,}\b`),
+		regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{20,}\b`),
+		regexp.MustCompile(`\bsk-(?:live|test|proj|ant)-[A-Za-z0-9_-]{12,}\b`),
+		regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),
+		regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{12,}`),
+	}
+
+	// Embedded credentials in any URL scheme, e.g. postgres://user:rawpass@host.
+	// Checked separately so safe template placeholders like postgresql://app:{password}@host are allowed.
+	urlUserinfoRe = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://([^/\s"'@:]+):([^/\s"'@]+)@`)
+	templateVarRe = regexp.MustCompile(`^(?:\{[A-Za-z_][A-Za-z0-9_]*\}|\$\{[A-Za-z_][A-Za-z0-9_]*\}|<[A-Za-z_][A-Za-z0-9_-]*>)$`)
+
+	// Key-value secret assignment detector (handles both unquoted TOML/env and quoted JSON keys, preserving ${VAR}).
+	kvSecretRe = regexp.MustCompile(`(?i)\b(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|authorization)"?\s*([:=])\s*["']?(\$\{[A-Za-z_][A-Za-z0-9_]*\}|[^\s"',}\]]+)`)
+
+	// Validated safe secret-store reference URIs & env placeholders (NEVER raw credentials).
+	// Rejects traversal segments (.., .), whitespace, +, =, ?, #, and appended trailing tokens.
+	safeSecretRefWholeRe = regexp.MustCompile(`^(?:secret:/{1,2}[A-Za-z0-9_~-]+(?:/[A-Za-z0-9_~.-]+)*|(?:op|vault|keychain|aws-sm|gcp-sm|1p)://[A-Za-z0-9_~-]+(?:/[A-Za-z0-9_~.-]+)*|\$\{[A-Za-z_][A-Za-z0-9_]*\})$`)
+	safeSecretRefFindRe  = regexp.MustCompile(`\b(?:secret:/{1,2}[A-Za-z0-9_~-]+(?:/[A-Za-z0-9_~.-]+)*|(?:op|vault|keychain|aws-sm|gcp-sm|1p)://[A-Za-z0-9_~-]+(?:/[A-Za-z0-9_~.-]+)*)|\$\{[A-Za-z_][A-Za-z0-9_]*\}`)
+
+	safePlaceholderValues = map[string]bool{
+		"":           true,
+		"null":       true,
+		"true":       true,
+		"false":      true,
+		"none":       true,
+		"redacted":   true,
+		"[redacted]": true,
+	}
+
+	loopbackHosts = map[string]bool{
+		"127.0.0.1": true,
+		"localhost": true,
+		"::1":       true,
+	}
+
+	validVendors = map[string]bool{
+		"claude": true,
+		"codex":  true,
+		"agy":    true,
+	}
+)
+
+// Manifest is the zero-secret, $HOME-relative declarative source of truth.
+type Manifest struct {
+	SchemaVersion int                     `json:"schema_version"`
+	Broker        BrokerConfig            `json:"broker"`
+	Cache         CacheConfig             `json:"cache,omitempty"`
+	Servers       map[string]ServerConfig `json:"servers"`
+	Repos         map[string]RepoConfig   `json:"repos"`
+}
+
+// BrokerConfig points to the built-in standalone `mcpscope serve` daemon.
+type BrokerConfig struct {
+	BaseURL        string `json:"base_url"`
+	SocketPath     string `json:"socket_path,omitempty"`
+	APIKeyEnv      string `json:"api_key_env,omitempty"`
+	LocalTokenFile string `json:"local_token_file,omitempty"`
+}
+
+// CacheConfig configures MCPScope's RAM-only two-tier response cache.
+type CacheConfig struct {
+	Tier1TTLSec   int  `json:"tier1_ttl_sec,omitempty"`   // default 300s (tools/list, resources/list, prompts/list)
+	Tier2ReadOnly bool `json:"tier2_read_only,omitempty"` // opt-in serving for readOnlyHint tools/call
+	Tier2TTLSec   int  `json:"tier2_ttl_sec,omitempty"`   // default 60s
+	MaxEntries    int  `json:"max_entries,omitempty"`     // default 512
+}
+
+// ServerConfig describes one logical MCP server.
+// Remote HTTP servers route through MCPScope's built-in daemon (/mcp/s/<broker_id>)
+// so OAuth sign-in happens ONCE per account across all vendors. Local stdio servers
+// run directly under each agent client (never trapped in launchd).
+type ServerConfig struct {
+	Transport      string            `json:"transport"` // "http" | "stdio"
+	URL            string            `json:"url,omitempty"`
+	BrokerID       string            `json:"broker_id,omitempty"` // defaults to server map key when auth_tier == "broker"
+	AuthTier       string            `json:"auth_tier,omitempty"` // "broker" | "vendor_managed" | "byo" | "none"
+	Account        string            `json:"account,omitempty"`   // human label, e.g. "work"
+	CacheMode      string            `json:"cache_mode,omitempty"` // "" (inherit) | "read_only" | "off"
+	Command        string            `json:"command,omitempty"`
+	Args           []string          `json:"args,omitempty"`
+	Env            map[string]string `json:"env,omitempty"`
+	StartupTimeout int               `json:"startup_timeout_sec,omitempty"`
+	AccessContract string            `json:"access_contract,omitempty"` // "read_only" | "read_write" | "browser_control"
+	Vendors        []string          `json:"vendors,omitempty"`         // empty => all repo vendors
+	Notes          string            `json:"notes,omitempty"`
+}
+
+// RepoConfig declares per-repository MCP grants.
+type RepoConfig struct {
+	Path      string                  `json:"path"`                 // $HOME-relative path, e.g. "$HOME/dev/my-app"
+	Mount     string                  `json:"mount,omitempty"`      // "local_stub" (default) | "direct"
+	Worktrees string                  `json:"worktrees,omitempty"`  // "auto" (default) | "none"
+	Vendors   []string                `json:"vendors"`              // subset of ["claude", "codex", "agy"]
+	Servers   map[string]ServerToggle `json:"servers"`
+}
+
+// ServerToggle enables or disables a catalog server for one repository.
+type ServerToggle struct {
+	Enabled bool `json:"enabled"`
+}
+
+// DefaultBroker returns the standard local standalone `mcpscope serve` configuration.
+func DefaultBroker() BrokerConfig {
+	return BrokerConfig{
+		BaseURL:    "http://127.0.0.1:8787",
+		SocketPath: "$HOME/.local/state/mcpscope/mcpscope.sock",
+	}
+}
+
+// DefaultStateDir returns the private state directory for daemon socket, encrypted vault, and backups.
+func DefaultStateDir() string {
+	if env := strings.TrimSpace(os.Getenv("MCPSCOPE_STATE_DIR")); env != "" {
+		return env
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ".mcpscope-state"
+	}
+	return filepath.Join(home, ".local", "state", "mcpscope")
+}
+
+// DefaultManifestPath returns the default manifest file location.
+func DefaultManifestPath() string {
+	if env := strings.TrimSpace(os.Getenv("MCPSCOPE_MANIFEST")); env != "" {
+		return env
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "manifest.json"
+	}
+	return filepath.Join(home, ".config", "mcpscope", "manifest.json")
+}
+
+// Load reads and strictly validates a manifest file.
+func Load(path string) (*Manifest, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read manifest %s: %w", path, err)
+	}
+	if err := CheckNoSecrets(string(raw)); err != nil {
+		return nil, fmt.Errorf("manifest %s rejected: %w", path, err)
+	}
+	var m Manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, fmt.Errorf("parse manifest %s: %w", path, err)
+	}
+	if m.Broker.BaseURL == "" {
+		m.Broker = DefaultBroker()
+	}
+	if m.Servers == nil {
+		m.Servers = map[string]ServerConfig{}
+	}
+	if m.Repos == nil {
+		m.Repos = map[string]RepoConfig{}
+	}
+	if err := m.Validate(); err != nil {
+		return nil, fmt.Errorf("validate manifest %s: %w", path, err)
+	}
+	return &m, nil
+}
+
+// Save atomically writes a validated manifest file (0600 temp -> sync -> rename).
+func Save(path string, m *Manifest) error {
+	if err := m.Validate(); err != nil {
+		return fmt.Errorf("refusing to save invalid manifest: %w", err)
+	}
+	encoded, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+	if err := CheckNoSecrets(string(encoded)); err != nil {
+		return fmt.Errorf("refusing to write manifest containing secret pattern: %w", err)
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".manifest-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer func() {
+		if tmpName != "" {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(encoded); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	tmpName = ""
+	return nil
+}
+
+// Validate enforces all fail-closed manifest invariants.
+func (m *Manifest) Validate() error {
+	var errs []string
+	if m.SchemaVersion != SchemaVersion {
+		errs = append(errs, fmt.Sprintf("schema_version must be %d, got %d", SchemaVersion, m.SchemaVersion))
+	}
+	if err := ValidateURL(m.Broker.BaseURL, true); err != nil {
+		errs = append(errs, fmt.Sprintf("broker.base_url: %v", err))
+	}
+	if m.Broker.SocketPath != "" && absHomePathRe.MatchString(m.Broker.SocketPath) {
+		errs = append(errs, "broker.socket_path must use $HOME instead of an absolute user home path")
+	}
+	if m.Broker.LocalTokenFile != "" && absHomePathRe.MatchString(m.Broker.LocalTokenFile) {
+		errs = append(errs, "broker.local_token_file must use $HOME instead of an absolute user home path")
+	}
+
+	for name, srv := range m.Servers {
+		if !validIDRe.MatchString(name) {
+			errs = append(errs, fmt.Sprintf("servers.%s: invalid identifier", name))
+		}
+		if srv.CacheMode != "" && srv.CacheMode != "default" && srv.CacheMode != "read_only" && srv.CacheMode != "off" {
+			errs = append(errs, fmt.Sprintf("servers.%s.cache_mode: invalid value %q", name, srv.CacheMode))
+		}
+		switch srv.Transport {
+		case "http":
+			if srv.Command != "" || len(srv.Args) > 0 {
+				errs = append(errs, fmt.Sprintf("servers.%s: http server must not specify command/args", name))
+			}
+			if err := ValidateURL(srv.URL, false); err != nil {
+				errs = append(errs, fmt.Sprintf("servers.%s.url: %v", name, err))
+			}
+			tier := srv.EffectiveAuthTier()
+			if tier != "broker" && tier != "vendor_managed" && tier != "byo" && tier != "none" {
+				errs = append(errs, fmt.Sprintf("servers.%s.auth_tier: invalid value %q", name, tier))
+			}
+		case "stdio":
+			if srv.URL != "" {
+				errs = append(errs, fmt.Sprintf("servers.%s: stdio server must not specify url", name))
+			}
+			if strings.TrimSpace(srv.Command) == "" {
+				errs = append(errs, fmt.Sprintf("servers.%s: stdio server requires command", name))
+			}
+			if absHomePathRe.MatchString(srv.Command) {
+				errs = append(errs, fmt.Sprintf("servers.%s.command: use $HOME instead of hardcoded home path", name))
+			}
+			if err := CheckNoSecrets(srv.Command); err != nil {
+				errs = append(errs, fmt.Sprintf("servers.%s.command: %v", name, err))
+			}
+			for i, a := range srv.Args {
+				if absHomePathRe.MatchString(a) {
+					errs = append(errs, fmt.Sprintf("servers.%s.args[%d]: use $HOME instead of hardcoded home path", name, i))
+				}
+				if err := CheckNoSecrets(a); err != nil {
+					errs = append(errs, fmt.Sprintf("servers.%s.args[%d]: %v", name, i, err))
+				}
+			}
+			for k, v := range srv.Env {
+				if absHomePathRe.MatchString(v) {
+					errs = append(errs, fmt.Sprintf("servers.%s.env.%s: use $HOME instead of hardcoded home path", name, k))
+				}
+				if err := CheckNoSecretsKeyValue(k, v); err != nil {
+					errs = append(errs, fmt.Sprintf("servers.%s.env.%s: %v", name, k, err))
+				}
+			}
+		default:
+			errs = append(errs, fmt.Sprintf("servers.%s.transport: must be \"http\" or \"stdio\", got %q", name, srv.Transport))
+		}
+		for _, v := range srv.Vendors {
+			if !validVendors[v] {
+				errs = append(errs, fmt.Sprintf("servers.%s.vendors: unsupported vendor %q", name, v))
+			}
+		}
+	}
+
+	for slug, repo := range m.Repos {
+		if !validIDRe.MatchString(slug) {
+			errs = append(errs, fmt.Sprintf("repos.%s: invalid slug", slug))
+		}
+		if strings.TrimSpace(repo.Path) == "" {
+			errs = append(errs, fmt.Sprintf("repos.%s.path: required", slug))
+		} else if absHomePathRe.MatchString(repo.Path) {
+			errs = append(errs, fmt.Sprintf("repos.%s.path: must use $HOME instead of hardcoded user home path", slug))
+		}
+		if repo.Mount != "" && repo.Mount != "local_stub" && repo.Mount != "direct" {
+			errs = append(errs, fmt.Sprintf("repos.%s.mount: must be local_stub or direct", slug))
+		}
+		if repo.Worktrees != "" && repo.Worktrees != "auto" && repo.Worktrees != "none" {
+			errs = append(errs, fmt.Sprintf("repos.%s.worktrees: must be auto or none", slug))
+		}
+		for _, v := range repo.Vendors {
+			if !validVendors[v] {
+				errs = append(errs, fmt.Sprintf("repos.%s.vendors: unsupported vendor %q", slug, v))
+			}
+		}
+		for srvName := range repo.Servers {
+			if _, ok := m.Servers[srvName]; !ok {
+				errs = append(errs, fmt.Sprintf("repos.%s.servers.%s: unknown server in catalog", slug, srvName))
+			}
+		}
+	}
+
+	if len(errs) > 0 {
+		sort.Strings(errs)
+		return errors.New(strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// EffectiveAuthTier defaults http servers to "broker" and stdio servers to "none".
+func (s ServerConfig) EffectiveAuthTier() string {
+	if s.AuthTier != "" {
+		return s.AuthTier
+	}
+	if s.Transport == "http" {
+		return "broker"
+	}
+	return "none"
+}
+
+// EffectiveBrokerID returns the daemon upstream server name for /mcp/s/<id>.
+func (s ServerConfig) EffectiveBrokerID(name string) string {
+	if s.BrokerID != "" {
+		return s.BrokerID
+	}
+	return name
+}
+
+// AllowsVendor reports whether the server is enabled for the given vendor.
+func (s ServerConfig) AllowsVendor(vendor string) bool {
+	if len(s.Vendors) == 0 {
+		return true
+	}
+	for _, v := range s.Vendors {
+		if v == vendor {
+			return true
+		}
+	}
+	return false
+}
+
+// BrokerEndpointURL builds the per-server daemon URL (/mcp/s/<id>).
+func (m *Manifest) BrokerEndpointURL(serverName string, srv ServerConfig) string {
+	base := strings.TrimRight(m.Broker.BaseURL, "/")
+	return fmt.Sprintf("%s/mcp/s/%s", base, url.PathEscape(srv.EffectiveBrokerID(serverName)))
+}
+
+// IsBrokerEndpoint reports whether rawURL points at this manifest's own /mcp/s/<id> daemon endpoint.
+func (m *Manifest) IsBrokerEndpoint(rawURL string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return "", false
+	}
+	bu, err := url.Parse(strings.TrimSpace(m.Broker.BaseURL))
+	if err != nil {
+		return "", false
+	}
+	if !strings.EqualFold(u.Scheme, bu.Scheme) || !strings.EqualFold(u.Host, bu.Host) {
+		return "", false
+	}
+	if strings.HasPrefix(u.Path, "/mcp/s/") {
+		id := strings.TrimPrefix(u.Path, "/mcp/s/")
+		id = strings.Trim(id, "/")
+		if id != "" && !strings.Contains(id, "/") {
+			if unesc, err := url.PathUnescape(id); err == nil {
+				return unesc, true
+			}
+			return id, true
+		}
+	}
+	return "", false
+}
+
+// CanonicalUpstreamURL normalizes an HTTP(S) URL for collision comparison without losing query keys or path case.
+func CanonicalUpstreamURL(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", err
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	hostPort := host
+	if port != "" {
+		if strings.Contains(host, ":") {
+			hostPort = "[" + host + "]:" + port
+		} else {
+			hostPort = host + ":" + port
+		}
+	} else if strings.Contains(host, ":") {
+		hostPort = "[" + host + "]"
+	}
+	path := u.Path
+	if path == "" {
+		path = "/"
+	} else if path != "/" {
+		path = strings.TrimRight(path, "/")
+	}
+	query := ""
+	if u.RawQuery != "" {
+		vals, err := url.ParseQuery(u.RawQuery)
+		if err == nil {
+			query = vals.Encode()
+		} else {
+			query = u.RawQuery
+		}
+	}
+	out := scheme + "://" + hostPort + path
+	if query != "" {
+		out += "?" + query
+	}
+	return out, nil
+}
+
+// ExpandHome replaces a leading $HOME or ~ with the current user's home directory.
+func ExpandHome(p string) (string, error) {
+	if p == "" {
+		return "", nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	if p == "$HOME" || p == "~" {
+		return home, nil
+	}
+	if strings.HasPrefix(p, "$HOME/") {
+		return filepath.Join(home, strings.TrimPrefix(p, "$HOME/")), nil
+	}
+	if strings.HasPrefix(p, "~/") {
+		return filepath.Join(home, strings.TrimPrefix(p, "~/")), nil
+	}
+	return p, nil
+}
+
+// ContractHome converts an absolute path under the user's home directory into $HOME/...
+// Non-home strings (including URLs like https://... or secret:/... URIs) are returned untouched!
+func ContractHome(p string) string {
+	if !filepath.IsAbs(p) {
+		return p
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return p
+	}
+	clean := filepath.Clean(p)
+	cleanHome := filepath.Clean(home)
+	if clean == cleanHome {
+		return "$HOME"
+	}
+	if strings.HasPrefix(clean, cleanHome+string(filepath.Separator)) {
+		return "$HOME/" + filepath.ToSlash(strings.TrimPrefix(clean, cleanHome+string(filepath.Separator)))
+	}
+	return p
+}
+
+// ValidateURL enforces HTTPS for non-loopback endpoints and rejects embedded credentials.
+// If loopbackOnly is true, non-loopback hosts are rejected (used for broker.base_url).
+func ValidateURL(raw string, loopbackOnly bool) error {
+	if strings.TrimSpace(raw) == "" {
+		return errors.New("url is required")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid url: %w", err)
+	}
+	if u.User != nil {
+		return errors.New("embedded credentials in URL are forbidden")
+	}
+	host := strings.ToLower(u.Hostname())
+	isLoopback := loopbackHosts[host]
+	if loopbackOnly && !isLoopback {
+		return fmt.Errorf("must bind strictly to loopback (127.0.0.1, localhost, or ::1), got %q", host)
+	}
+	switch u.Scheme {
+	case "https":
+		if host == "" {
+			return errors.New("host is required")
+		}
+		return nil
+	case "http":
+		if !isLoopback {
+			return fmt.Errorf("plaintext http:// is allowed only for exact loopback hosts, got %q", host)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported scheme %q (expected https or loopback http)", u.Scheme)
+	}
+}
+
+// IsSafeSecretRef reports whether s is a validated, traversal-free secret-store reference URI or env placeholder.
+func IsSafeSecretRef(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if !safeSecretRefWholeRe.MatchString(trimmed) {
+		return false
+	}
+	// Reject path traversal segments "." or ".." or suspicious base64/kv characters.
+	if strings.Contains(trimmed, "..") || strings.Contains(trimmed, "/./") || strings.HasSuffix(trimmed, "/.") {
+		return false
+	}
+	if strings.ContainsAny(trimmed, " \t\r\n+=?#") {
+		return false
+	}
+	return true
+}
+
+// HasSecretRefs reports whether raw text contains any validated safe secret-store reference URI.
+func HasSecretRefs(raw string) bool {
+	for _, m := range safeSecretRefFindRe.FindAllString(raw, -1) {
+		if IsSafeSecretRef(m) {
+			return true
+		}
+	}
+	return false
+}
+
+// CheckNoSecrets returns an error if raw text contains a known credential or raw secret assignment.
+// Validated secret-store references (secret:/..., op://..., vault://..., keychain://..., ${VAR}) are permitted.
+func CheckNoSecrets(raw string) error {
+	for _, re := range hardSecretPatterns {
+		if re.MatchString(raw) {
+			return errors.New("potential raw credential matched fail-closed secret guard")
+		}
+	}
+	for _, m := range urlUserinfoRe.FindAllStringSubmatch(raw, -1) {
+		if len(m) >= 3 && !templateVarRe.MatchString(m[2]) && !IsSafeSecretRef(m[2]) {
+			return errors.New("potential embedded URL credential matched fail-closed secret guard")
+		}
+	}
+	for _, loc := range kvSecretRe.FindAllStringSubmatchIndex(raw, -1) {
+		full := raw[loc[0]:loc[1]]
+		key := strings.ToLower(raw[loc[2]:loc[3]])
+		sep := raw[loc[4]:loc[5]]
+		val := strings.Trim(raw[loc[6]:loc[7]], `"'`)
+		if safePlaceholderValues[strings.ToLower(val)] {
+			continue
+		}
+		// Exact safe secret-store URI: e.g. `secret:/acme-prod/db`
+		if key == "secret" && sep == ":" && IsSafeSecretRef(full) {
+			continue
+		}
+		// Safe secret reference on RHS: e.g. `API_KEY = "op://vault/item"` or `password=${DB_PASS}`
+		if IsSafeSecretRef(val) {
+			continue
+		}
+		// Safe placeholder like <your-key>
+		if strings.HasPrefix(val, "<") && strings.HasSuffix(val, ">") {
+			continue
+		}
+		return fmt.Errorf("potential inline secret detected for key %q (use a secret reference like secret:/... or ${ENV_VAR} instead)", key)
+	}
+	return nil
+}
+
+// CheckNoSecretsKeyValue validates an individual env/header key-value pair.
+func CheckNoSecretsKeyValue(key, val string) error {
+	if err := CheckNoSecrets(val); err != nil {
+		return err
+	}
+	if val == "" || IsSafeSecretRef(val) || safePlaceholderValues[strings.ToLower(strings.TrimSpace(val))] {
+		return nil
+	}
+	return CheckNoSecrets(key + "=" + val)
+}
+
+// RedactText masks recognized raw credentials for safe display in scan previews while preserving safe secret references.
+func RedactText(raw string) (string, bool) {
+	found := false
+	out := raw
+	for _, re := range hardSecretPatterns {
+		if re.MatchString(out) {
+			found = true
+			out = re.ReplaceAllString(out, "[REDACTED]")
+		}
+	}
+	out = urlUserinfoRe.ReplaceAllStringFunc(out, func(match string) string {
+		m := urlUserinfoRe.FindStringSubmatch(match)
+		if len(m) >= 3 && (templateVarRe.MatchString(m[2]) || IsSafeSecretRef(m[2])) {
+			return match
+		}
+		found = true
+		return "[REDACTED]"
+	})
+	out = kvSecretRe.ReplaceAllStringFunc(out, func(match string) string {
+		subs := kvSecretRe.FindStringSubmatch(match)
+		if len(subs) < 4 {
+			return match
+		}
+		key := strings.ToLower(subs[1])
+		sep := subs[2]
+		val := strings.Trim(subs[3], `"'`)
+		if safePlaceholderValues[strings.ToLower(val)] {
+			return match
+		}
+		if key == "secret" && sep == ":" && IsSafeSecretRef(match) {
+			return match
+		}
+		if IsSafeSecretRef(val) || (strings.HasPrefix(val, "<") && strings.HasSuffix(val, ">")) {
+			return match
+		}
+		found = true
+		return subs[1] + sep + "[REDACTED]"
+	})
+	return out, found
+}

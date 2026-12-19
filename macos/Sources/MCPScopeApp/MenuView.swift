@@ -1,0 +1,729 @@
+import AppKit
+import MCPScopeCore
+import SwiftUI
+
+struct MenuView: View {
+    @ObservedObject var model: MenuModel
+    let onPickWorkspaceFolder: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            headerBar
+
+            Picker("", selection: $model.selectedTab) {
+                ForEach(PanelTab.allCases) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .onChange(of: model.selectedTab) { _, tab in
+                if tab == .doctor {
+                    model.runDoctor()
+                }
+            }
+
+            if let err = model.errorBanner {
+                bannerView(text: err, tint: .red, symbol: "exclamationmark.triangle.fill", showRestore: model.lastBackupID != nil)
+            } else if let msg = model.statusBanner {
+                bannerView(text: msg, tint: .accentColor, symbol: "info.circle.fill", showRestore: model.lastBackupID != nil)
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    switch model.selectedTab {
+                    case .repos:
+                        reposSection
+                    case .accounts:
+                        accountsAndCacheSection
+                    case .scan:
+                        scanSection
+                    case .doctor:
+                        doctorSection
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .frame(maxHeight: 380)
+
+            Divider()
+            footerBar
+        }
+        .padding(12)
+        .frame(width: 440)
+    }
+
+    private var headerBar: some View {
+        HStack(spacing: 8) {
+            Text("MCPScope")
+                .font(.headline)
+            daemonBadge
+            if let cache = model.snapshot?.cache {
+                Text("Cache: \(cache.hits) hit\(cache.hits == 1 ? "" : "s")")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.quaternary.opacity(0.6), in: Capsule())
+            }
+            Spacer()
+            if model.busy {
+                ProgressView()
+                    .controlSize(.small)
+            }
+            Button {
+                model.refresh(clearErrors: true)
+                if model.selectedTab == .doctor { model.runDoctor() }
+            } label: {
+                Image(systemName: "arrow.clockwise")
+            }
+            .buttonStyle(.borderless)
+            .help("Refresh status")
+        }
+    }
+
+    @ViewBuilder
+    private var daemonBadge: some View {
+        if let snap = model.snapshot {
+            let ok = snap.brokerReachable
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(ok ? Color.green : Color.orange)
+                    .frame(width: 7, height: 7)
+                Text(ok ? "daemon (\(snap.brokerTransport))" : "daemon offline")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(.quaternary.opacity(0.6), in: Capsule())
+        }
+    }
+
+    private func bannerView(text: String, tint: Color, symbol: String, showRestore: Bool) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: symbol)
+                .foregroundStyle(tint)
+                .font(.caption)
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if showRestore {
+                Button("Undo") {
+                    model.restoreLastBackup()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+            Button {
+                model.dismissBanners()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2)
+            }
+            .buttonStyle(.borderless)
+        }
+        .padding(8)
+        .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    @ViewBuilder
+    private var reposSection: some View {
+        if let snap = model.snapshot {
+            if snap.repos.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("No repositories configured yet.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Text("Choose a project folder to audit existing MCP configs and adopt safely with automatic backup.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Scan Workspace Folder…", action: onPickWorkspaceFolder)
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                }
+                .padding(.vertical, 8)
+            } else {
+                ForEach(snap.repos) { repo in
+                    repoCard(repo: repo, catalog: snap.catalog)
+                }
+            }
+        } else {
+            Text("Starting standalone MCPScope daemon…")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func repoCard(repo: RepoRow, catalog: [CatalogServerRow]) -> some View {
+        let isTrackOnly = repo.trackOnly ?? repo.vendors.isEmpty
+        let attached = Set(repo.servers.map(\.name))
+        let unattached = catalog.filter { !attached.contains($0.name) }
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text(repo.slug)
+                            .font(.subheadline.weight(.semibold))
+                        if isTrackOnly {
+                            Text("Track Only")
+                                .font(.system(size: 9, weight: .semibold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Color.blue.opacity(0.18), in: Capsule())
+                        }
+                    }
+                    Text(repo.path)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer()
+                HStack(spacing: 3) {
+                    ForEach(repo.vendors, id: \.self) { v in
+                        Text(v)
+                            .font(.system(size: 10, weight: .medium))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(.quaternary, in: Capsule())
+                    }
+                }
+                if !isTrackOnly && !unattached.isEmpty {
+                    Menu {
+                        ForEach(unattached) { srv in
+                            Button("Enable \(srv.name)") {
+                                model.toggleServer(repo: repo.slug, server: srv.name, enabled: true)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "plus.circle")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .frame(width: 20)
+                }
+                Menu {
+                    Button("Remove from manifest") {
+                        model.removeRepo(slug: repo.slug, clean: false)
+                    }
+                    if !isTrackOnly {
+                        Button("Remove & clean mcpscope stubs", role: .destructive) {
+                            model.removeRepo(slug: repo.slug, clean: true)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .frame(width: 20)
+            }
+
+            if isTrackOnly {
+                Text("Tracking read-only — MCPScope does not modify this repo's stubs.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            if repo.servers.isEmpty {
+                Text("No MCP servers attached to this repo.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(repo.servers) { srv in
+                    repoServerRow(repoSlug: repo.slug, isTrackOnly: isTrackOnly, server: srv)
+                }
+            }
+        }
+        .padding(9)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func repoServerRow(repoSlug: String, isTrackOnly: Bool, server: RepoServerRow) -> some View {
+        let verifyKey = "\(repoSlug)/\(server.name)"
+        let vrep = model.verifyResults[verifyKey]
+
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 5) {
+                        Text(server.name)
+                            .font(.callout)
+                        if server.killed {
+                            Text("KILLED")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(Color.red, in: Capsule())
+                        } else if server.authTier == "vendor_managed" {
+                            Text("vendor-auth")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Text(subtitleFor(server))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if server.authTier == "broker", let bid = server.brokerID {
+                    Menu {
+                        Button("Verify Proxy Route") {
+                            model.verifyProxy(repo: repoSlug, server: server.name, killTest: false)
+                        }
+                        Button("Verify + Kill-Switch Falsification") {
+                            model.verifyProxy(repo: repoSlug, server: server.name, killTest: true)
+                        }
+                    } label: {
+                        Text("Verify")
+                            .font(.caption2)
+                    }
+                    .menuStyle(.borderedButton)
+                    .controlSize(.mini)
+
+                    Button(server.killed ? "Resume" : "Kill") {
+                        model.setKillSwitch(server: bid, killed: !server.killed)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .tint(server.killed ? .green : .red)
+                }
+                if !isTrackOnly {
+                    Toggle("", isOn: Binding(
+                        get: { server.enabled },
+                        set: { model.toggleServer(repo: repoSlug, server: server.name, enabled: $0) }
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .labelsHidden()
+                }
+            }
+            if let vrep {
+                HStack(spacing: 5) {
+                    Image(systemName: vrep.ok ? "checkmark.seal.fill" : "xmark.octagon.fill")
+                        .foregroundStyle(vrep.ok ? .green : .red)
+                        .font(.caption2)
+                    if vrep.ok {
+                        let tools = vrep.liveProbe?.upstreamToolCount ?? 0
+                        let ms = vrep.liveProbe?.latencyMS ?? 0
+                        Text("\(vrep.verdict) • \(tools) tools • \(ms)ms")
+                            .font(.caption2)
+                            .foregroundStyle(.green)
+                    } else {
+                        Text(vrep.failures.first ?? "Verification failed")
+                            .font(.caption2)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+        }
+    }
+
+    private func subtitleFor(_ server: RepoServerRow) -> String {
+        if server.transport == "stdio" {
+            return "stdio (local direct) • applies next session"
+        }
+        if server.authTier == "vendor_managed" {
+            return "vendor-managed OAuth (stays direct)"
+        }
+        let oauth = server.oauthStatus ?? "unknown"
+        return "proxy • \(oauth) • applies next session"
+    }
+
+    @ViewBuilder
+    private var accountsAndCacheSection: some View {
+        if let snap = model.snapshot {
+            if let cache = snap.cache {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Label("RAM Response Cache", systemImage: "bolt.shield.fill")
+                            .font(.caption.weight(.semibold))
+                        Spacer()
+                        Button("Clear Cache") {
+                            model.clearCache()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                    HStack(spacing: 12) {
+                        Text("Hits: \(cache.hits)")
+                        Text("Coalesced: \(cache.coalesced)")
+                        Text("Shadow: \(cache.shadowHits)")
+                        Text("Saved: \(formatBytes(cache.bytesSaved))")
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+
+                    Toggle(isOn: Binding(
+                        get: { cache.tier2Enabled },
+                        set: { model.setTier2Cache(enabled: $0) }
+                    )) {
+                        Text("Cache read-only tools/call (auto-clears on writes)")
+                            .font(.caption2)
+                    }
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                }
+                .padding(8)
+                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            Text("Sign in once per remote account — shared across Claude, Codex & AGY.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            ForEach(snap.catalog) { srv in
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(statusColor(for: srv))
+                        .frame(width: 8, height: 8)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Text(srv.name)
+                                .font(.callout.weight(.medium))
+                            Text(srv.authTier)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            if let tc = srv.toolCount, tc > 0 {
+                                Text("\(tc) tools")
+                                    .font(.caption2)
+                                    .foregroundStyle(.green)
+                            }
+                        }
+                        Text(srv.url ?? "local stdio")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer()
+                    if srv.authTier == "broker", let bid = srv.brokerID {
+                        if srv.oauthStatus == "authenticated" {
+                            Button("Sign Out") {
+                                model.logoutServer(server: bid)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        } else {
+                            Button("Sign In") {
+                                model.loginServer(server: bid)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.mini)
+                            .disabled(!snap.brokerReachable)
+                        }
+                    }
+                }
+                .padding(8)
+                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+    }
+
+    private func statusColor(for srv: CatalogServerRow) -> Color {
+        if srv.killed { return .red }
+        if srv.transport == "stdio" { return .blue }
+        if srv.oauthStatus == "authenticated" || srv.brokerAlive { return .green }
+        if srv.authTier == "vendor_managed" { return .purple }
+        return .orange
+    }
+
+    @ViewBuilder
+    private var scanSection: some View {
+        HStack {
+            Text("Read-only discovery + migration audit (never runs commands).")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button("Choose Folder…", action: onPickWorkspaceFolder)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+        }
+
+        if let rep = model.scanReport {
+            let grouped = Dictionary(grouping: rep.configs, by: \.repoRoot)
+            let repoRoots = grouped.keys.sorted()
+
+            Text("Found \(rep.configs.count) config(s) across \(repoRoots.count) repo(s) • Skipped \(rep.skippedDirs) protected/build dir(s)")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+
+            ForEach(repoRoots, id: \.self) { root in
+                let configs = grouped[root] ?? []
+                let repoAudit = model.scannedRepoAudits[root]
+                scannedRepoCard(repoRoot: root, configs: configs, repoAudit: repoAudit)
+            }
+        } else {
+            Text("Click Choose Folder… to scan a workspace (such as ~/dev) read-only.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.vertical, 6)
+        }
+    }
+
+    private func scannedRepoCard(repoRoot: String, configs: [DiscoveredConfig], repoAudit: RepoAudit?) -> some View {
+        let repoName = URL(fileURLWithPath: repoRoot).lastPathComponent
+        let hasInlineSecrets = configs.contains(where: \.containsSecrets)
+        let hasSecretRefs = configs.contains(where: { $0.hasSecretRefs == true })
+        let state = repoAudit?.migrationState ?? "unmanaged_direct"
+        let isConfirming = model.confirmingAdoptRepoRoot == repoRoot
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Text(repoName)
+                    .font(.callout.weight(.semibold))
+                Text(stateBadgeLabel(state))
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(stateBadgeColor(state), in: Capsule())
+                if hasSecretRefs {
+                    Text("secret ref")
+                        .font(.system(size: 9, weight: .medium))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.blue.opacity(0.18), in: Capsule())
+                }
+                if hasInlineSecrets {
+                    Text("INLINE SECRET")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.orange, in: Capsule())
+                }
+                Spacer()
+            }
+
+            if let explanation = repoAudit?.explanation {
+                Text(explanation)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            ForEach(configs) { cfg in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(cfg.format) • \(URL(fileURLWithPath: cfg.configPath).lastPathComponent) • sha \(String(cfg.sha256.prefix(10)))")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    if let perr = cfg.parseError, !perr.isEmpty {
+                        Text("Parse error: \(perr)")
+                            .font(.caption2)
+                            .foregroundStyle(.red)
+                    }
+                    ForEach(cfg.servers) { srv in
+                        HStack(spacing: 4) {
+                            Text("• \(srv.name) (\(srv.transport), \(srv.suggestedAuthTier))")
+                                .font(.caption2)
+                            if srv.hasSecretRefs == true && !srv.hasInlineSecrets {
+                                Text("uses secret ref")
+                                    .font(.caption2)
+                                    .foregroundStyle(.blue)
+                            }
+                            if srv.hasInlineSecrets {
+                                Text("kept direct: inline secret")
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let conflicts = repoAudit?.conflicts, !conflicts.isEmpty {
+                ForEach(conflicts.prefix(3)) { c in
+                    Text("! \(c.message)")
+                        .font(.caption2)
+                        .foregroundStyle(c.severity == "critical" ? .red : .orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            if isConfirming {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Backup & Adopt Plan: MCPScope will snapshot original stubs into ~/.local/state/mcpscope/backups/, keep local/vendor-managed/secret servers untouched, and route remote servers through MCPScope.")
+                        .font(.caption2)
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if state == "foreign_managed" {
+                        Text("Note: B3 manages this repo. B3 may regenerate stubs unless you also opt this repo out of B3.")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Toggle("Also back up & prune conflicting global direct entries", isOn: $model.pruneGlobalOnAdopt)
+                        .font(.caption2)
+                        .toggleStyle(.checkbox)
+                    HStack {
+                        Button("Cancel") {
+                            model.confirmingAdoptRepoRoot = nil
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        Spacer()
+                        Button("Confirm Adopt (with Backup)") {
+                            model.adoptRepo(
+                                repoRoot: repoRoot,
+                                planSHA: repoAudit?.planSHA256,
+                                takeoverForeign: true,
+                                pruneGlobal: model.pruneGlobalOnAdopt,
+                                shadowOnly: false
+                            )
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.mini)
+                    }
+                }
+                .padding(8)
+                .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+            } else {
+                HStack(spacing: 6) {
+                    Spacer()
+                    Button("Track Only") {
+                        model.adoptRepo(
+                            repoRoot: repoRoot,
+                            planSHA: repoAudit?.planSHA256,
+                            takeoverForeign: false,
+                            pruneGlobal: false,
+                            shadowOnly: true
+                        )
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+
+                    if state == "clean" {
+                        Button("Add to MCPScope") {
+                            model.adoptRepo(
+                                repoRoot: repoRoot,
+                                planSHA: repoAudit?.planSHA256,
+                                takeoverForeign: false,
+                                pruneGlobal: false,
+                                shadowOnly: false
+                            )
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.mini)
+                    } else if state != "tracked_only" {
+                        Button("Adopt with Backup…") {
+                            model.pruneGlobalOnAdopt = (state == "shadowed")
+                            model.confirmingAdoptRepoRoot = repoRoot
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.mini)
+                    }
+                }
+            }
+        }
+        .padding(9)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 9))
+    }
+
+    private func stateBadgeLabel(_ s: String) -> String {
+        switch s {
+        case "foreign_managed": return "B3 Managed"
+        case "tracked_only": return "Git Tracked"
+        case "unmanaged_direct": return "Direct"
+        case "shadowed": return "Shadowed"
+        case "proxied": return "Proxied"
+        default: return "Clean"
+        }
+    }
+
+    private func stateBadgeColor(_ s: String) -> Color {
+        switch s {
+        case "foreign_managed": return .orange
+        case "tracked_only": return .purple
+        case "unmanaged_direct": return .blue
+        case "shadowed": return .red
+        case "proxied": return .green
+        default: return .teal
+        }
+    }
+
+    @ViewBuilder
+    private var doctorSection: some View {
+        HStack {
+            Text("Manifest, daemon OAuth, drift & Codex worktree trust checks.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button("Re-Render All") {
+                model.renderAll()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+
+        if let doc = model.doctorReport {
+            ForEach(doc.checks) { check in
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: iconForStatus(check.status))
+                        .foregroundStyle(colorForStatus(check.status))
+                        .font(.caption)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(check.name)
+                            .font(.caption.weight(.semibold))
+                        Text(check.detail)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(7)
+                .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 7))
+            }
+        } else {
+            Button("Run Doctor Checks") {
+                model.runDoctor()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+    }
+
+    private func iconForStatus(_ s: String) -> String {
+        switch s {
+        case "ok": return "checkmark.circle.fill"
+        case "warn": return "exclamationmark.triangle.fill"
+        default: return "xmark.octagon.fill"
+        }
+    }
+
+    private func colorForStatus(_ s: String) -> Color {
+        switch s {
+        case "ok": return .green
+        case "warn": return .orange
+        default: return .red
+        }
+    }
+
+    private func formatBytes(_ n: Int64) -> String {
+        if n < 1024 { return "\(n)B" }
+        if n < 1024 * 1024 { return String(format: "%.1fKB", Double(n) / 1024.0) }
+        return String(format: "%.1fMB", Double(n) / (1024.0 * 1024.0))
+    }
+
+    private var footerBar: some View {
+        HStack {
+            if let path = model.snapshot?.manifestPath {
+                Text(path)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+            }
+            Spacer()
+            Button("Quit") {
+                NSApp.terminate(nil)
+            }
+            .buttonStyle(.borderless)
+            .font(.caption)
+        }
+    }
+}

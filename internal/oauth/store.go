@@ -1,0 +1,249 @@
+package oauth
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+)
+
+// TokenRecord stores OAuth 2.1 credentials for one (serverID, upstreamURL) binding.
+type TokenRecord struct {
+	ServerID      string    `json:"server_id"`
+	UpstreamURL   string    `json:"upstream_url"`
+	AccessToken   string    `json:"access_token"`
+	RefreshToken  string    `json:"refresh_token,omitempty"`
+	TokenType     string    `json:"token_type,omitempty"`
+	Scope         string    `json:"scope,omitempty"`
+	ExpiresAt     time.Time `json:"expires_at,omitempty"`
+	Issuer        string    `json:"issuer,omitempty"`
+	TokenEndpoint string    `json:"token_endpoint,omitempty"`
+	ClientID      string    `json:"client_id,omitempty"`
+	RedirectURI   string    `json:"redirect_uri,omitempty"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// IsExpired reports whether the access token is expired or within the proactive refresh window.
+func (r TokenRecord) IsExpired(skew time.Duration) bool {
+	if r.AccessToken == "" {
+		return true
+	}
+	if r.ExpiresAt.IsZero() {
+		return false
+	}
+	return time.Now().Add(skew).After(r.ExpiresAt)
+}
+
+// Store persists TokenRecords encrypted at rest with AES-256-GCM (0700 dir / 0600 files).
+type Store struct {
+	mu      sync.RWMutex
+	dir     string
+	keyPath string
+	encPath string
+	records map[string]TokenRecord
+}
+
+// NewStore opens or initializes the encrypted token vault inside stateDir.
+func NewStore(stateDir string) (*Store, error) {
+	if stateDir == "" {
+		stateDir = manifest.DefaultStateDir()
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create state dir %s: %w", stateDir, err)
+	}
+	s := &Store{
+		dir:     stateDir,
+		keyPath: filepath.Join(stateDir, "vault.key"),
+		encPath: filepath.Join(stateDir, "tokens.enc"),
+		records: map[string]TokenRecord{},
+	}
+	if err := s.load(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// BindingKey binds credentials to both serverID and canonical upstream URL so
+// changing a server's URL never leaks an existing token to a different origin.
+func BindingKey(serverID, upstreamURL string) string {
+	canon, err := manifest.CanonicalUpstreamURL(upstreamURL)
+	if err != nil {
+		canon = upstreamURL
+	}
+	sum := sha256.Sum256([]byte(serverID + "\x00" + canon))
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *Store) Get(serverID, upstreamURL string) (TokenRecord, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rec, ok := s.records[BindingKey(serverID, upstreamURL)]
+	return rec, ok
+}
+
+func (s *Store) Put(rec TokenRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec.UpdatedAt = time.Now().UTC()
+	s.records[BindingKey(rec.ServerID, rec.UpstreamURL)] = rec
+	return s.saveLocked()
+}
+
+func (s *Store) Delete(serverID, upstreamURL string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := BindingKey(serverID, upstreamURL)
+	if _, ok := s.records[key]; !ok {
+		// Also clean up any legacy/old URL entry for this serverID.
+		for k, r := range s.records {
+			if r.ServerID == serverID {
+				delete(s.records, k)
+			}
+		}
+	} else {
+		delete(s.records, key)
+	}
+	return s.saveLocked()
+}
+
+func (s *Store) loadOrCreateKey() ([]byte, error) {
+	raw, err := os.ReadFile(s.keyPath)
+	if err == nil {
+		decoded, derr := hex.DecodeString(string(raw))
+		if derr == nil && len(decoded) == 32 {
+			return decoded, nil
+		}
+		if len(raw) == 32 {
+			return raw, nil
+		}
+		return nil, fmt.Errorf("corrupt vault key at %s", s.keyPath)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	key := make([]byte, 32)
+	if _, err := io.ReadFull(rand.Reader, key); err != nil {
+		return nil, err
+	}
+	if err := atomicWrite(s.keyPath, []byte(hex.EncodeToString(key)), 0o600); err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
+func (s *Store) load() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	blob, err := os.ReadFile(s.encPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if len(blob) == 0 {
+		return nil
+	}
+	key, err := s.loadOrCreateKey()
+	if err != nil {
+		return err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return err
+	}
+	nonceSize := gcm.NonceSize()
+	if len(blob) < nonceSize {
+		return fmt.Errorf("corrupt encrypted token store %s", s.encPath)
+	}
+	plain, err := gcm.Open(nil, blob[:nonceSize], blob[nonceSize:], nil)
+	if err != nil {
+		return fmt.Errorf("decrypt token store %s: %w", s.encPath, err)
+	}
+	var loaded map[string]TokenRecord
+	if err := json.Unmarshal(plain, &loaded); err != nil {
+		return fmt.Errorf("decode token store: %w", err)
+	}
+	if loaded != nil {
+		s.records = loaded
+	}
+	return nil
+}
+
+func (s *Store) saveLocked() error {
+	key, err := s.loadOrCreateKey()
+	if err != nil {
+		return err
+	}
+	plain, err := json.Marshal(s.records)
+	if err != nil {
+		return err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return err
+	}
+	sealed := gcm.Seal(nonce, nonce, plain, nil)
+	return atomicWrite(s.encPath, sealed, 0o600)
+}
+
+func atomicWrite(path string, data []byte, mode os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".vault-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer func() {
+		if tmpName != "" {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	tmpName = ""
+	return nil
+}

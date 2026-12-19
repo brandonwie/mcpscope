@@ -1,0 +1,65 @@
+# MCPScope
+
+**Standalone, vendor-neutral MCP proxy, OAuth 2.1 coordinator, RAM response cache, and per-repository / linked-worktree manager — shipped as one native macOS menu bar app + zero-dependency Go binary (MIT).**
+
+No external proxy daemon to install. No third-party runtime. Install **one app** (`MCPScope.app`), sign in **once** per remote MCP account, and share that session cleanly across **Claude Code**, **Codex CLI**, and **Antigravity (AGY)**.
+
+---
+
+## What MCPScope Does
+
+1. **Built-in Standalone Proxy & Single Sign-In (`mcpscope serve`):**
+   - Exposes native per-server Streamable HTTP endpoints (`http://127.0.0.1:8787/mcp/s/<server>`), preserving each vendor's native tool names and permission rules.
+   - Handles RFC 9728 / RFC 8414 `.well-known` discovery, RFC 7591 Dynamic Client Registration, PKCE `S256` browser login, **singleflight** refresh-token rotation (preventing concurrent-session revocation storms), and AES-256-GCM encrypted local token storage (`~/.local/state/mcpscope/tokens.enc`).
+   - **Zero-storm kill switch & unauthenticated UX:** Returns `HTTP 200 OK` with `{"tools": []}` when a server is disabled or awaiting login — avoiding Claude Code `401` OAuth storms and stale `mcp-needs-auth-cache.json` blockers.
+2. **Built-in Two-Tier RAM-Only Response Cache:**
+   - **Tier 1 (Default ON):** Caches `tools/list`, `resources/list`, `resources/templates/list`, and `prompts/list` per `(server, account, protocol, params)` with singleflight coalescing.
+   - **Tier 2 (Opt-In Read-Only `tools/call`):** Strictly caches only tools annotated `readOnlyHint: true` (and `destructiveHint != true`), with **Shadow Mode hit telemetry** when off, an automatic **write-invalidation barrier** on any non-read-only call, `X-MCPScope-Cache: bypass`, and memory zeroization on clear/shutdown.
+3. **Per-Repository & Linked-Worktree Config Renderer:**
+   - Single zero-secret, `$HOME`-relative manifest (`~/.config/mcpscope/manifest.json`) supporting safe secret-store references (`secret:/...`, `op://...`, `vault://...`, `${ENV_VAR}`) while strictly rejecting raw inline credentials.
+   - Reconciles untracked per-repo and linked-worktree configs for Claude Code (`.mcp.json`), Codex CLI (`.codex/config.toml` across every worktree), and AGY (`.agents/plugins/mcpscope-repo`), using `.git/info/exclude` instead of mutating `.gitignore`.
+   - Local `stdio` MCP servers stay direct (never trapped inside a `launchd` environment).
+4. **Safe Migration (`audit` → `adopt` → `verify` → `restore`):**
+   - Never deletes existing configs first and never mutates git-tracked team files.
+   - Detects global vs per-repo shadowing by **both server name and canonical upstream URL**.
+   - Backs up original files, symlinks, and manifest into `~/.local/state/mcpscope/backups/<id>/`, preserves all unadopted servers verbatim (Slack, local stdio with env, inline-secret servers), auto-rolls back on error, and proves live routing via `mcpscope verify [--kill-test]`.
+
+---
+
+## Quickstart
+
+```bash
+# Run Go unit & E2E tests (with race detector)
+nice -n 10 go test -race -p 2 ./...
+
+# Build and install /Applications/MCPScope.app (bundles both the Go daemon/CLI and Swift menu bar app)
+bash scripts/build-app.sh --install
+
+# Launch MCPScope (auto-starts the built-in standalone daemon on ~/.local/state/mcpscope/mcpscope.sock)
+open /Applications/MCPScope.app
+```
+
+---
+
+## CLI Reference
+
+| Command | Description |
+| --- | --- |
+| `mcpscope serve [--listen 127.0.0.1:8787]` | Run the built-in standalone proxy, OAuth 2.1, and RAM cache daemon |
+| `mcpscope init [--manifest PATH] [--force]` | Create a starter zero-secret manifest |
+| `mcpscope import-b3 <b3-manifest.json> [--catalog-only] [--force]` | Read-only import of servers/repos from B3 |
+| `mcpscope scan [--depth N] [--json] <root>...` | Read-only TCC-safe recursive MCP config discovery |
+| `mcpscope audit [--repo PATH] [--json]` | Cross-scope global + repo collision & ownership audit |
+| `mcpscope adopt [--plan-sha SHA] [--takeover-foreign] [--prune-global] [--shadow] <repo>` | Safe backed-up migration preserving all unadopted servers |
+| `mcpscope restore <backup-id>` | Atomically restore original files, symlinks, and manifest |
+| `mcpscope verify [--kill-test] <repo> <server>` | 4-stage live proxy proof + opt-in self-restoring kill-switch falsification |
+| `mcpscope render [--repo S] [--dry-run] [--check]` | Reconcile per-repo & linked-worktree configs |
+| `mcpscope toggle <repo> <server> <on\|off>` | Persist per-repo toggle and re-render (effective next session) |
+| `mcpscope kill <server> <on\|off>` | Instant kill switch (`0` tools, zero git diff) |
+| `mcpscope cache <stats\|clear\|mode --tier2 on\|off>` | Inspect/clear RAM cache or toggle Tier 2 read-only `tools/call` cache |
+| `mcpscope broker <status\|login\|logout\|activity> [server]` | Control built-in daemon over UDS or loopback HTTP |
+| `mcpscope doctor [--json]` | Validate manifest, daemon OAuth, drift, Codex worktree trust, and stale caches |
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).

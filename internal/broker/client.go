@@ -1,0 +1,602 @@
+package broker
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/brandonwie/mcpscope/internal/cache"
+	"github.com/brandonwie/mcpscope/internal/manifest"
+)
+
+// Client speaks to MCPScope's built-in `mcpscope serve` daemon over its 0600 Unix
+// Domain Socket (preferred) or loopback HTTP REST API.
+type Client struct {
+	BaseURL    string
+	SocketPath string
+	APIKey     string
+	HTTPClient *http.Client
+	Transport  string // "unix" or "http"
+}
+
+// ServerHealth mirrors optional nested health metadata.
+type ServerHealth struct {
+	Level   string `json:"level,omitempty"`
+	Status  string `json:"status,omitempty"`
+	Summary string `json:"summary,omitempty"`
+	Action  string `json:"action,omitempty"`
+}
+
+// ServerStatus represents one remote server's live state in the local daemon.
+type ServerStatus struct {
+	ID                string        `json:"id"`
+	Name              string        `json:"name"`
+	URL               string        `json:"url,omitempty"`
+	Protocol          string        `json:"protocol,omitempty"`
+	Enabled           bool          `json:"enabled"`
+	Quarantined       bool          `json:"quarantined"`
+	Connected         bool          `json:"connected"`
+	Connecting        bool          `json:"connecting"`
+	Status            string        `json:"status"`
+	LastError         string        `json:"last_error,omitempty"`
+	ErrorCode         string        `json:"error_code,omitempty"`
+	ToolCount         int           `json:"tool_count"`
+	ReadOnlyToolCount int           `json:"readonly_tool_count"`
+	Authenticated     bool          `json:"authenticated"`
+	OAuthStatus       string        `json:"oauth_status,omitempty"`
+	CacheMode         string        `json:"cache_mode,omitempty"`
+	Health            *ServerHealth `json:"health,omitempty"`
+	TokenExpiresAt    *time.Time    `json:"token_expires_at,omitempty"`
+}
+
+// EffectiveOAuthStatus normalizes OAuth/connection state cleanly.
+func (s ServerStatus) EffectiveOAuthStatus() string {
+	if s.OAuthStatus != "" {
+		return s.OAuthStatus
+	}
+	if !s.Enabled {
+		return "disabled"
+	}
+	if s.Authenticated {
+		return "authenticated"
+	}
+	if (s.Health != nil && s.Health.Status == "sign_in_required") ||
+		s.ErrorCode == "MCPX_OAUTH_LOGIN_REQUIRED" ||
+		strings.EqualFold(s.Status, "pending auth") {
+		return "sign_in_required"
+	}
+	if s.Connecting {
+		return "connecting"
+	}
+	if s.Connected {
+		return "connected"
+	}
+	if s.Status != "" {
+		return s.Status
+	}
+	return "unknown"
+}
+
+// AddServerRequest matches POST /api/v1/servers payload.
+type AddServerRequest struct {
+	Name        string `json:"name"`
+	URL         string `json:"url,omitempty"`
+	Protocol    string `json:"protocol,omitempty"`
+	Enabled     *bool  `json:"enabled,omitempty"`
+	Quarantined *bool  `json:"quarantined,omitempty"`
+}
+
+// SyncResult reports servers registered or reloaded in the daemon.
+type SyncResult struct {
+	Created []string `json:"created"`
+	Skipped []string `json:"skipped"`
+	Errors  []string `json:"errors,omitempty"`
+}
+
+// ActivityEvent mirrors sanitized daemon proxy request telemetry.
+type ActivityEvent struct {
+	Timestamp   time.Time `json:"timestamp"`
+	Server      string    `json:"server"`
+	Method      string    `json:"method"`
+	Tool        string    `json:"tool,omitempty"`
+	CacheStatus string    `json:"cache_status,omitempty"`
+	StatusCode  int       `json:"status_code"`
+	LatencyMS   int64     `json:"latency_ms"`
+	Error       string    `json:"error,omitempty"`
+}
+
+// MCPProbeResult captures a direct Streamable HTTP loopback probe against /mcp/s/<id>.
+type MCPProbeResult struct {
+	Endpoint          string   `json:"endpoint"`
+	HTTPStatus        int      `json:"http_status"`
+	InstanceHeader    string   `json:"instance_header,omitempty"`
+	SessionID         string   `json:"session_id,omitempty"`
+	ServerInfoName    string   `json:"server_info_name,omitempty"`
+	ServerInfoVersion string   `json:"server_info_version,omitempty"`
+	ProtocolVersion   string   `json:"protocol_version,omitempty"`
+	ToolCount         int      `json:"tool_count"`
+	UpstreamToolCount int      `json:"upstream_tool_count"`
+	SampleTools       []string `json:"sample_tools,omitempty"`
+	CacheHeader       string   `json:"cache_header,omitempty"`
+	LatencyMS         int64    `json:"latency_ms"`
+	Error             string   `json:"error,omitempty"`
+}
+
+type apiEnvelope struct {
+	Success bool            `json:"success"`
+	Data    json.RawMessage `json:"data"`
+	Error   string          `json:"error,omitempty"`
+	Message string          `json:"message,omitempty"`
+}
+
+// NewClient constructs a daemon client from manifest.BrokerConfig.
+// Prefers Unix Domain Socket when alive, falling back cleanly to loopback HTTP.
+func NewClient(cfg manifest.BrokerConfig) (*Client, error) {
+	baseURL := strings.TrimRight(cfg.BaseURL, "/")
+	if baseURL == "" {
+		baseURL = manifest.DefaultBroker().BaseURL
+	}
+	if err := manifest.ValidateURL(baseURL, true); err != nil {
+		return nil, fmt.Errorf("broker base_url invalid: %w", err)
+	}
+	sockPath, err := manifest.ExpandHome(cfg.SocketPath)
+	if err != nil {
+		return nil, err
+	}
+	apiKey := ""
+	if cfg.APIKeyEnv != "" {
+		apiKey = strings.TrimSpace(os.Getenv(cfg.APIKeyEnv))
+	}
+
+	c := &Client{
+		BaseURL:    baseURL,
+		SocketPath: sockPath,
+		APIKey:     apiKey,
+		Transport:  "http",
+		HTTPClient: &http.Client{Timeout: 10 * time.Second},
+	}
+
+	candidates := []string{}
+	if sockPath != "" {
+		candidates = append(candidates, sockPath)
+	}
+	defaultSock := filepath.Join(manifest.DefaultStateDir(), "mcpscope.sock")
+	if sockPath == "" {
+		candidates = append(candidates, defaultSock)
+	}
+	for _, cand := range candidates {
+		if info, statErr := os.Stat(cand); statErr == nil && (info.Mode()&os.ModeSocket) != 0 {
+			if probe, dialErr := net.DialTimeout("unix", cand, 300*time.Millisecond); dialErr == nil {
+				_ = probe.Close()
+				c.Transport = "unix"
+				c.SocketPath = cand
+				sock := cand
+				dialer := &net.Dialer{Timeout: 3 * time.Second}
+				c.HTTPClient = &http.Client{
+					Timeout: 10 * time.Second,
+					Transport: &http.Transport{
+						DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+							return dialer.DialContext(ctx, "unix", sock)
+						},
+					},
+				}
+				break
+			}
+		}
+	}
+	return c, nil
+}
+
+func (c *Client) endpoint(path string) string {
+	if c.Transport == "unix" {
+		return "http://localhost" + path
+	}
+	return c.BaseURL + path
+}
+
+func (c *Client) doJSON(ctx context.Context, method, path string, body any, out any) error {
+	var bodyReader io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		bodyReader = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.endpoint(path), bodyReader)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.APIKey != "" {
+		req.Header.Set("X-API-Key", c.APIKey)
+	}
+
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg := strings.TrimSpace(string(raw))
+		if len(msg) > 300 {
+			msg = msg[:300]
+		}
+		return fmt.Errorf("daemon %s %s returned HTTP %d: %s", method, path, resp.StatusCode, msg)
+	}
+	if out == nil || len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+
+	var env apiEnvelope
+	if err := json.Unmarshal(raw, &env); err == nil && (env.Success || len(env.Data) > 0 || env.Error != "") {
+		if !env.Success && env.Error != "" {
+			return errors.New(env.Error)
+		}
+		if len(env.Data) > 0 {
+			return json.Unmarshal(env.Data, out)
+		}
+	}
+	return json.Unmarshal(raw, out)
+}
+
+// Health verifies the local daemon is reachable.
+func (c *Client) Health(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint("/healthz"), nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("healthz returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// ListServers returns all remote servers currently managed by the daemon.
+func (c *Client) ListServers(ctx context.Context) ([]ServerStatus, error) {
+	var resp struct {
+		Servers []ServerStatus `json:"servers"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/servers", nil, &resp); err != nil {
+		return nil, err
+	}
+	if resp.Servers == nil {
+		return []ServerStatus{}, nil
+	}
+	return resp.Servers, nil
+}
+
+// AddServer registers a remote server (or triggers manifest reload on the built-in daemon).
+func (c *Client) AddServer(ctx context.Context, req AddServerRequest) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/servers", req, nil)
+}
+
+// EnableServer lifts the kill switch for one server immediately.
+func (c *Client) EnableServer(ctx context.Context, id string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/servers/"+url.PathEscape(id)+"/enable", nil, nil)
+}
+
+// DisableServer activates the instant kill switch for one server (zero git diff).
+func (c *Client) DisableServer(ctx context.Context, id string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/servers/"+url.PathEscape(id)+"/disable", nil, nil)
+}
+
+// LoginServer starts browser OAuth 2.1 PKCE sign-in for one remote server.
+func (c *Client) LoginServer(ctx context.Context, id string, noBrowser bool) (map[string]any, error) {
+	var out map[string]any
+	body := map[string]any{"no_browser": noBrowser}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/servers/"+url.PathEscape(id)+"/login", body, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// LogoutServer clears stored encrypted tokens and cache for one server.
+func (c *Client) LogoutServer(ctx context.Context, id string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/servers/"+url.PathEscape(id)+"/logout", nil, nil)
+}
+
+// CacheStats returns live RAM-only cache statistics from the daemon.
+func (c *Client) CacheStats(ctx context.Context) (*cache.Stats, error) {
+	var st cache.Stats
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/cache/stats", nil, &st); err != nil {
+		return nil, err
+	}
+	return &st, nil
+}
+
+// ClearCache clears all (or one server's) RAM-only cached entries.
+func (c *Client) ClearCache(ctx context.Context, serverID string) (int, error) {
+	path := "/api/v1/cache/clear"
+	if serverID != "" {
+		path += "?server=" + url.QueryEscape(serverID)
+	}
+	var res struct {
+		Cleared int `json:"cleared"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, path, nil, &res); err != nil {
+		return 0, err
+	}
+	return res.Cleared, nil
+}
+
+// SetCacheMode enables or disables Tier 2 read-only tools/call caching live.
+func (c *Client) SetCacheMode(ctx context.Context, tier2ReadOnly bool) (*cache.Stats, error) {
+	var st cache.Stats
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/cache/mode", map[string]bool{"tier2_read_only": tier2ReadOnly}, &st); err != nil {
+		return nil, err
+	}
+	return &st, nil
+}
+
+// Activity returns recent sanitized proxy request traces.
+func (c *Client) Activity(ctx context.Context) ([]ActivityEvent, error) {
+	var res struct {
+		Activities []ActivityEvent `json:"activities"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/activity", nil, &res); err != nil {
+		return nil, err
+	}
+	if res.Activities == nil {
+		return []ActivityEvent{}, nil
+	}
+	return res.Activities, nil
+}
+
+// Reload tells the running daemon to re-read manifest.json immediately.
+func (c *Client) Reload(ctx context.Context) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/reload", nil, nil)
+}
+
+// SyncCatalog ensures every Tier-1 "broker" HTTP server in m is registered in the daemon.
+func (c *Client) SyncCatalog(ctx context.Context, m *manifest.Manifest) (*SyncResult, error) {
+	_ = c.Reload(ctx) // Hot-reload built-in daemon if supported.
+	existing, err := c.ListServers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	present := make(map[string]bool, len(existing))
+	for _, s := range existing {
+		present[s.Name] = true
+		if s.ID != "" {
+			present[s.ID] = true
+		}
+	}
+
+	res := &SyncResult{
+		Created: []string{},
+		Skipped: []string{},
+	}
+	enabled := true
+	quarantined := false
+	names := make([]string, 0, len(m.Servers))
+	for name := range m.Servers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		srv := m.Servers[name]
+		if srv.Transport != "http" || srv.EffectiveAuthTier() != "broker" {
+			continue
+		}
+		brokerID := srv.EffectiveBrokerID(name)
+		if present[brokerID] {
+			res.Skipped = append(res.Skipped, brokerID)
+			continue
+		}
+		err := c.AddServer(ctx, AddServerRequest{
+			Name:        brokerID,
+			URL:         srv.URL,
+			Protocol:    "streamable-http",
+			Enabled:     &enabled,
+			Quarantined: &quarantined,
+		})
+		if err != nil {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", brokerID, err))
+			continue
+		}
+		res.Created = append(res.Created, brokerID)
+	}
+	return res, nil
+}
+
+// ProbeEndpointMCP sends a real Streamable HTTP MCP `initialize` + `tools/list` probe
+// directly over loopback TCP to the exact rendered endpoint URL (never via UDS).
+func ProbeEndpointMCP(ctx context.Context, endpointURL, localToken string) *MCPProbeResult {
+	started := time.Now()
+	res := &MCPProbeResult{Endpoint: endpointURL}
+
+	if err := manifest.ValidateURL(endpointURL, true); err != nil {
+		res.Error = fmt.Sprintf("refusing to probe non-loopback endpoint: %v", err)
+		return res
+	}
+	httpClient := &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	postRPC := func(sessID string, payload map[string]any) (*http.Response, []byte, error) {
+		b, _ := json.Marshal(payload)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, bytes.NewReader(b))
+		if err != nil {
+			return nil, nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		if localToken != "" {
+			req.Header.Set("Authorization", "Bearer "+localToken)
+		}
+		if sessID != "" {
+			req.Header.Set("Mcp-Session-Id", sessID)
+		}
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		return resp, raw, err
+	}
+
+	// 1. initialize
+	initResp, initRaw, err := postRPC("", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "initialize",
+		"params": map[string]any{
+			"protocolVersion": "2025-11-25",
+			"capabilities":    map[string]any{},
+			"clientInfo":      map[string]any{"name": "mcpscope-verify", "version": "0.2.0"},
+		},
+	})
+	if err != nil {
+		res.Error = err.Error()
+		res.LatencyMS = time.Since(started).Milliseconds()
+		return res
+	}
+	res.HTTPStatus = initResp.StatusCode
+	res.InstanceHeader = firstNonEmpty(initResp.Header.Get("X-MCPScope-Instance"), initResp.Header.Get("X-Mcpproxy-Instance"))
+	res.SessionID = initResp.Header.Get("Mcp-Session-Id")
+	if initResp.StatusCode != http.StatusOK {
+		res.Error = fmt.Sprintf("initialize returned HTTP %d", initResp.StatusCode)
+		res.LatencyMS = time.Since(started).Milliseconds()
+		return res
+	}
+
+	initJSON := extractSSEOrJSON(initResp.Header.Get("Content-Type"), initRaw)
+	var initDoc struct {
+		Result struct {
+			ProtocolVersion string `json:"protocolVersion"`
+			ServerInfo      struct {
+				Name    string `json:"name"`
+				Version string `json:"version"`
+			} `json:"serverInfo"`
+		} `json:"result"`
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(initJSON, &initDoc); err != nil {
+		res.Error = fmt.Sprintf("decode initialize: %v", err)
+		res.LatencyMS = time.Since(started).Milliseconds()
+		return res
+	}
+	if initDoc.Error != nil {
+		res.Error = initDoc.Error.Message
+		res.LatencyMS = time.Since(started).Milliseconds()
+		return res
+	}
+	res.ProtocolVersion = initDoc.Result.ProtocolVersion
+	res.ServerInfoName = initDoc.Result.ServerInfo.Name
+	res.ServerInfoVersion = initDoc.Result.ServerInfo.Version
+
+	// 2. notifications/initialized (best effort)
+	_, _, _ = postRPC(res.SessionID, map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+	// 3. tools/list
+	listResp, listRaw, err := postRPC(res.SessionID, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/list",
+		"params":  map[string]any{},
+	})
+	res.LatencyMS = time.Since(started).Milliseconds()
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	res.CacheHeader = listResp.Header.Get("X-MCPScope-Cache")
+	if listResp.StatusCode != http.StatusOK {
+		res.Error = fmt.Sprintf("tools/list returned HTTP %d", listResp.StatusCode)
+		return res
+	}
+	listJSON := extractSSEOrJSON(listResp.Header.Get("Content-Type"), listRaw)
+	var listDoc struct {
+		Result struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		} `json:"result"`
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(listJSON, &listDoc); err != nil {
+		res.Error = fmt.Sprintf("decode tools/list: %v", err)
+		return res
+	}
+	if listDoc.Error != nil {
+		res.Error = listDoc.Error.Message
+		return res
+	}
+	res.ToolCount = len(listDoc.Result.Tools)
+	for _, t := range listDoc.Result.Tools {
+		if t.Name == "describe_tool" {
+			continue
+		}
+		res.UpstreamToolCount++
+		if len(res.SampleTools) < 6 {
+			res.SampleTools = append(res.SampleTools, t.Name)
+		}
+	}
+	return res
+}
+
+func extractSSEOrJSON(ct string, body []byte) []byte {
+	trimmed := bytes.TrimSpace(body)
+	if !strings.Contains(strings.ToLower(ct), "text/event-stream") && !bytes.HasPrefix(trimmed, []byte("event:")) && !bytes.HasPrefix(trimmed, []byte("data:")) {
+		return trimmed
+	}
+	sc := bufio.NewScanner(bytes.NewReader(body))
+	sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
+	var last []byte
+	for sc.Scan() {
+		line := sc.Text()
+		if strings.HasPrefix(line, "data:") {
+			d := bytes.TrimSpace([]byte(strings.TrimPrefix(line, "data:")))
+			if len(d) > 0 && d[0] == '{' {
+				last = d
+			}
+		}
+	}
+	if len(last) > 0 {
+		return last
+	}
+	return trimmed
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}

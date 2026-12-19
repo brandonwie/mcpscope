@@ -1,0 +1,333 @@
+package migrate
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/brandonwie/mcpscope/internal/audit"
+	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/scanner"
+)
+
+// VerifyOptions controls end-to-end cutover proof for one (repo, server).
+type VerifyOptions struct {
+	ManifestPath    string
+	RepoRef         string // repo slug OR path
+	Server          string
+	KillTest        bool // opt-in self-restoring kill-switch falsification test
+	HomeDir         string
+	ClaudeConfigDir string
+	CodexHome       string
+}
+
+// VendorConfigCheck reports whether one vendor's rendered repo file matches the expected proxy endpoint.
+type VendorConfigCheck struct {
+	Vendor      string `json:"vendor"`
+	ConfigPath  string `json:"config_path"`
+	OK          bool   `json:"ok"`
+	RenderedURL string `json:"rendered_url,omitempty"`
+	Detail      string `json:"detail"`
+}
+
+// KillTestResult records the outcome of the opt-in self-restoring kill-switch falsification proof.
+type KillTestResult struct {
+	Attempted               bool   `json:"attempted"`
+	Passed                  bool   `json:"passed"`
+	ToolsBeforeKill         int    `json:"tools_before_kill"`
+	ToolsWhileKilled        int    `json:"tools_while_killed"`
+	ToolsAfterRestore       int    `json:"tools_after_restore"`
+	RestoredEnabled         bool   `json:"restored_enabled"`
+	Detail                  string `json:"detail"`
+}
+
+// VerifyReport is emitted by `mcpscope verify <repo> <server> [--kill-test] --json`.
+type VerifyReport struct {
+	OK               bool                   `json:"ok"`
+	Verdict          string                 `json:"verdict"` // "VERIFIED" | "READY" | "FAILED"
+	RepoSlug         string                 `json:"repo_slug"`
+	RepoPath         string                 `json:"repo_path"`
+	Server           string                 `json:"server"`
+	BrokerID         string                 `json:"broker_id"`
+	ExpectedEndpoint string                 `json:"expected_endpoint"`
+	VendorChecks     []VendorConfigCheck    `json:"vendor_checks"`
+	BrokerStatus     *broker.ServerStatus   `json:"broker_status,omitempty"`
+	LiveProbe        *broker.MCPProbeResult `json:"live_probe,omitempty"`
+	KillTest         *KillTestResult        `json:"kill_test,omitempty"`
+	Failures         []string               `json:"failures"`
+	Warnings         []string               `json:"warnings"`
+}
+
+// Verify proves that a repository's server is routed cleanly through MCPScope's local daemon:
+// 1. Rendered repo config matches expected loopback /mcp/s/<id> and zero global/direct shadows exist.
+// 2. Daemon REST API reports server enabled, authenticated, connected.
+// 3. Direct loopback TCP Streamable HTTP probe against the EXACT rendered URL returns X-MCPScope-Instance + upstream tools.
+// 4. Optional --kill-test disables the server, proves tools drop to 0, and unconditionally re-enables it.
+func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
+	if opts.ManifestPath == "" {
+		opts.ManifestPath = manifest.DefaultManifestPath()
+	}
+	m, err := manifest.Load(opts.ManifestPath)
+	if err != nil {
+		return nil, err
+	}
+	sc, ok := m.Servers[opts.Server]
+	if !ok {
+		return nil, fmt.Errorf("unknown server %q in manifest", opts.Server)
+	}
+	if sc.Transport != "http" || sc.EffectiveAuthTier() != "broker" {
+		return nil, fmt.Errorf("server %q is %s/%s (not a brokered remote HTTP server)", opts.Server, sc.Transport, sc.EffectiveAuthTier())
+	}
+
+	slug, repoCfg, repoAbs, err := resolveRepo(m, opts.RepoRef)
+	if err != nil {
+		return nil, err
+	}
+
+	brokerID := sc.EffectiveBrokerID(opts.Server)
+	expectedURL := m.BrokerEndpointURL(opts.Server, sc)
+
+	rep := &VerifyReport{
+		OK:               true,
+		Verdict:          "READY",
+		RepoSlug:         slug,
+		RepoPath:         repoAbs,
+		Server:           opts.Server,
+		BrokerID:         brokerID,
+		ExpectedEndpoint: expectedURL,
+		VendorChecks:     []VendorConfigCheck{},
+		Failures:         []string{},
+		Warnings:         []string{},
+	}
+	fail := func(msg string) {
+		rep.OK = false
+		rep.Verdict = "FAILED"
+		rep.Failures = append(rep.Failures, msg)
+	}
+
+	// Stage 1: Verify rendered vendor files read back from disk + anti-shadow audit.
+	renderedEndpoint := expectedURL
+	if len(repoCfg.Vendors) == 0 {
+		rep.Warnings = append(rep.Warnings, "repo is in Track-Only mode (vendors=[]); no rendered stubs checked")
+	}
+	for _, v := range repoCfg.Vendors {
+		chk := checkRenderedVendorURL(repoAbs, v, opts.Server, expectedURL)
+		rep.VendorChecks = append(rep.VendorChecks, chk)
+		if !chk.OK {
+			fail(fmt.Sprintf("%s config check failed: %s", v, chk.Detail))
+		} else if chk.RenderedURL != "" {
+			renderedEndpoint = chk.RenderedURL
+		}
+	}
+
+	auditRep, err := audit.Run(audit.Options{
+		RepoPath:        repoAbs,
+		HomeDir:         opts.HomeDir,
+		ClaudeConfigDir: opts.ClaudeConfigDir,
+		CodexHome:       opts.CodexHome,
+		Manifest:        m,
+	})
+	if err == nil {
+		for _, c := range auditRep.Conflicts {
+			if c.Server != "" && c.Server != opts.Server {
+				continue
+			}
+			switch c.Code {
+			case "global_direct_shadows_or_duplicates", "direct_url_bypassing_broker":
+				fail(c.Message)
+			case "claude_project_entry_shadows", "codex_missing_trust_row":
+				rep.Warnings = append(rep.Warnings, c.Message)
+			}
+		}
+	}
+
+	// Stage 2: Daemon REST status check.
+	bc, err := broker.NewClient(m.Broker)
+	if err != nil {
+		fail(fmt.Sprintf("broker client config error: %v", err))
+		return rep, nil
+	}
+	servers, err := bc.ListServers(ctx)
+	if err != nil {
+		fail(fmt.Sprintf("daemon unreachable (%s): %v", bc.Transport, err))
+		return rep, nil
+	}
+	var found *broker.ServerStatus
+	for i := range servers {
+		if servers[i].Name == brokerID || servers[i].ID == brokerID {
+			found = &servers[i]
+			break
+		}
+	}
+	if found == nil {
+		fail(fmt.Sprintf("server %q is not registered in daemon", brokerID))
+		return rep, nil
+	}
+	rep.BrokerStatus = found
+	if !found.Enabled {
+		fail(fmt.Sprintf("server %q is currently disabled (kill switch ON)", brokerID))
+	}
+	if !found.Authenticated {
+		fail(fmt.Sprintf("server %q requires sign-in (oauth=%s)", brokerID, found.EffectiveOAuthStatus()))
+	}
+
+	// Stage 3: Live Streamable HTTP loopback TCP probe against the EXACT rendered URL!
+	localToken := ""
+	if m.Broker.LocalTokenFile != "" {
+		if p, err := manifest.ExpandHome(m.Broker.LocalTokenFile); err == nil {
+			if raw, err := os.ReadFile(p); err == nil {
+				localToken = strings.TrimSpace(string(raw))
+			}
+		}
+	}
+	probe := broker.ProbeEndpointMCP(ctx, renderedEndpoint, localToken)
+	rep.LiveProbe = probe
+	if probe.Error != "" {
+		fail(fmt.Sprintf("loopback MCP probe failed: %s", probe.Error))
+		return rep, nil
+	}
+	if probe.InstanceHeader == "" {
+		fail("loopback endpoint missing X-MCPScope-Instance header (another service may be on this port)")
+	}
+	if probe.ServerInfoName != "mcpscope" && probe.ServerInfoName != "mcpproxy-go" {
+		fail(fmt.Sprintf("unexpected MCP serverInfo.name %q (expected mcpscope)", probe.ServerInfoName))
+	}
+	if probe.UpstreamToolCount <= 0 {
+		fail("loopback endpoint returned 0 upstream tools")
+	}
+
+	// Stage 4: Optional self-restoring kill-switch falsification test.
+	if opts.KillTest && rep.OK {
+		kt := &KillTestResult{
+			Attempted:       true,
+			ToolsBeforeKill: probe.UpstreamToolCount,
+		}
+		rep.KillTest = kt
+		// Always restore enabled state even on panic/timeout/error!
+		defer func() {
+			restoreCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := bc.EnableServer(restoreCtx, brokerID); err == nil {
+				kt.RestoredEnabled = true
+			}
+		}()
+
+		if err := bc.DisableServer(ctx, brokerID); err != nil {
+			kt.Detail = fmt.Sprintf("failed to activate kill switch: %v", err)
+			fail(kt.Detail)
+			return rep, nil
+		}
+		killedProbe := broker.ProbeEndpointMCP(ctx, renderedEndpoint, localToken)
+		kt.ToolsWhileKilled = killedProbe.UpstreamToolCount
+
+		restoreCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := bc.EnableServer(restoreCtx, brokerID); err != nil {
+			kt.Detail = fmt.Sprintf("CRITICAL: failed to re-enable %s (run `mcpscope kill %s off`): %v", brokerID, opts.Server, err)
+			fail(kt.Detail)
+			return rep, nil
+		}
+		kt.RestoredEnabled = true
+
+		// Poll up to 8s for upstream tools to come back after re-enabling.
+		deadline := time.Now().Add(8 * time.Second)
+		for time.Now().Before(deadline) {
+			afterProbe := broker.ProbeEndpointMCP(ctx, renderedEndpoint, localToken)
+			kt.ToolsAfterRestore = afterProbe.UpstreamToolCount
+			if afterProbe.UpstreamToolCount > 0 {
+				break
+			}
+			time.Sleep(400 * time.Millisecond)
+		}
+
+		if kt.ToolsWhileKilled == 0 && kt.ToolsAfterRestore > 0 {
+			kt.Passed = true
+			kt.Detail = fmt.Sprintf("kill switch cut tools %d -> 0 and restored to %d", kt.ToolsBeforeKill, kt.ToolsAfterRestore)
+			rep.Verdict = "VERIFIED"
+		} else {
+			kt.Detail = fmt.Sprintf("falsification mismatch (before=%d, killed=%d, after=%d)", kt.ToolsBeforeKill, kt.ToolsWhileKilled, kt.ToolsAfterRestore)
+			fail(kt.Detail)
+		}
+	}
+
+	return rep, nil
+}
+
+func resolveRepo(m *manifest.Manifest, ref string) (string, manifest.RepoConfig, string, error) {
+	if r, ok := m.Repos[ref]; ok {
+		exp, err := manifest.ExpandHome(r.Path)
+		if err != nil {
+			return "", r, "", err
+		}
+		if realP, err := filepath.EvalSymlinks(exp); err == nil {
+			exp = realP
+		}
+		return ref, r, exp, nil
+	}
+	exp, err := manifest.ExpandHome(ref)
+	if err != nil {
+		return "", manifest.RepoConfig{}, "", err
+	}
+	abs, err := filepath.Abs(exp)
+	if err != nil {
+		return "", manifest.RepoConfig{}, "", err
+	}
+	if realP, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = realP
+	}
+	for slug, r := range m.Repos {
+		rp, _ := manifest.ExpandHome(r.Path)
+		if realR, err := filepath.EvalSymlinks(rp); err == nil {
+			rp = realR
+		}
+		if filepath.Clean(rp) == filepath.Clean(abs) {
+			return slug, r, abs, nil
+		}
+	}
+	return filepath.Base(abs), manifest.RepoConfig{Path: manifest.ContractHome(abs), Vendors: []string{"claude", "codex", "agy"}}, abs, nil
+}
+
+func checkRenderedVendorURL(repoAbs, vendor, serverName, expectedURL string) VendorConfigCheck {
+	var cfgPath, format string
+	switch vendor {
+	case "claude":
+		cfgPath = filepath.Join(repoAbs, ".mcp.json")
+		format = "claude"
+	case "codex":
+		cfgPath = filepath.Join(repoAbs, ".codex", "config.toml")
+		format = "codex"
+	case "agy":
+		cfgPath = filepath.Join(repoAbs, ".agents", "plugins", "mcpscope-repo", "mcp_config.json")
+		format = "agy"
+	default:
+		return VendorConfigCheck{Vendor: vendor, OK: false, Detail: "unsupported vendor"}
+	}
+	chk := VendorConfigCheck{Vendor: vendor, ConfigPath: cfgPath}
+	cfg, err := scanner.InspectConfigFile(repoAbs, cfgPath, format)
+	if err != nil {
+		chk.Detail = fmt.Sprintf("missing or unreadable config: %v", err)
+		return chk
+	}
+	for _, s := range cfg.Servers {
+		if s.Name == serverName {
+			chk.RenderedURL = s.URL
+			if s.Disabled {
+				chk.Detail = "server is explicitly disabled in config"
+				return chk
+			}
+			if strings.TrimRight(s.URL, "/") == strings.TrimRight(expectedURL, "/") {
+				chk.OK = true
+				chk.Detail = "points directly to MCPScope loopback proxy"
+				return chk
+			}
+			chk.Detail = fmt.Sprintf("points to %q instead of %q", s.URL, expectedURL)
+			return chk
+		}
+	}
+	chk.Detail = fmt.Sprintf("server %q not found in %s", serverName, cfgPath)
+	return chk
+}

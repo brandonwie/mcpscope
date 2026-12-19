@@ -1,0 +1,233 @@
+package manifest
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestValidateRejectsSecretsAndHardcodedPathsAndNonLoopbackHTTP(t *testing.T) {
+	t.Run("rejects inline secrets on Load", func(t *testing.T) {
+		dir := t.TempDir()
+		cases := []struct {
+			name   string
+			secret string
+		}{
+			{"slack", "xoxb-1234567890-abcdef123456"},
+			{"github", "ghp_1234567890abcdefghij1234567890"},
+			{"stripe_or_openai", "sk-live-1234567890abcdef"},
+			{"bearer", "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"},
+		}
+		for _, tc := range cases {
+			p := filepath.Join(dir, tc.name+".json")
+			raw := `{"schema_version":1,"broker":{"base_url":"http://127.0.0.1:8080"},"servers":{"s":{"transport":"stdio","command":"echo","args":["` + tc.secret + `"]}},"repos":{}}`
+			if err := os.WriteFile(p, []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Load(p); err == nil {
+				t.Errorf("%s: expected Load to reject secret, got nil", tc.name)
+			}
+		}
+	})
+
+	t.Run("rejects hardcoded /Users paths", func(t *testing.T) {
+		m := &Manifest{
+			SchemaVersion: SchemaVersion,
+			Broker:        DefaultBroker(),
+			Servers: map[string]ServerConfig{
+				"local": {
+					Transport: "stdio",
+					Command:   "/Users/alice/bin/my-mcp",
+				},
+			},
+			Repos: map[string]RepoConfig{
+				"app": {
+					Path:    "/Users/alice/dev/app",
+					Vendors: []string{"claude"},
+					Servers: map[string]ServerToggle{"local": {Enabled: true}},
+				},
+			},
+		}
+		err := m.Validate()
+		if err == nil {
+			t.Fatal("expected hardcoded /Users path validation failure")
+		}
+		if !strings.Contains(err.Error(), "servers.local.command") || !strings.Contains(err.Error(), "repos.app.path") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("rejects non-loopback http and embedded creds", func(t *testing.T) {
+		if err := ValidateURL("http://example.com/mcp", false); err == nil {
+			t.Error("expected non-loopback plaintext http to fail")
+		}
+		if err := ValidateURL("https://user:pass@mcp.notion.com/mcp", false); err == nil {
+			t.Error("expected embedded URL creds to fail")
+		}
+		if err := ValidateURL("https://example.com", true); err == nil {
+			t.Error("expected non-loopback broker URL to fail")
+		}
+		if err := ValidateURL("http://127.0.0.1:8080", true); err != nil {
+			t.Errorf("expected loopback broker URL to succeed, got %v", err)
+		}
+		if err := ValidateURL("https://mcp.notion.com/mcp", false); err != nil {
+			t.Errorf("expected https remote URL to succeed, got %v", err)
+		}
+	})
+}
+
+func TestSaveLoadRoundTripAndAtomicPermissions(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sub", "manifest.json")
+	orig := &Manifest{
+		SchemaVersion: SchemaVersion,
+		Broker:        DefaultBroker(),
+		Servers: map[string]ServerConfig{
+			"notion": {
+				Transport: "http",
+				URL:       "https://mcp.notion.com/mcp",
+				BrokerID:  "notion",
+				AuthTier:  "broker",
+			},
+		},
+		Repos: map[string]RepoConfig{
+			"demo": {
+				Path:    "$HOME/dev/demo",
+				Vendors: []string{"claude", "codex", "agy"},
+				Servers: map[string]ServerToggle{"notion": {Enabled: true}},
+			},
+		},
+	}
+
+	if err := Save(path, orig); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("expected 0600 permissions, got %o", fi.Mode().Perm())
+	}
+
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if loaded.BrokerEndpointURL("notion", loaded.Servers["notion"]) != "http://127.0.0.1:8787/mcp/s/notion" {
+		t.Fatalf("unexpected broker endpoint URL: %s", loaded.BrokerEndpointURL("notion", loaded.Servers["notion"]))
+	}
+}
+
+func TestSecretRefsAllowedWhileRealCredentialsRejectedAndContractHomeSafe(t *testing.T) {
+	// Safe secret-store reference URIs must pass CheckNoSecrets & RedactText cleanly.
+	safeCases := []string{
+		`{"args":["--dsn","secret:/acme-prod/readonly"]}`,
+		`{"env":{"DB_PASS":"op://work/postgres/password"}}`,
+		`{"env":{"API_KEY":"${MY_API_KEY}"}}`,
+		`{"args":["--key","vault://kv/prod/token"]}`,
+	}
+	for _, tc := range safeCases {
+		if err := CheckNoSecrets(tc); err != nil {
+			t.Errorf("expected safe secret ref to pass, got %v for %s", err, tc)
+		}
+		if !HasSecretRefs(tc) {
+			t.Errorf("expected HasSecretRefs=true for %s", tc)
+		}
+		if _, found := RedactText(tc); found {
+			t.Errorf("expected RedactText not to flag safe ref %s", tc)
+		}
+	}
+	uriTpl := `{"args":["--uri-template","postgresql://app:{password}@127.0.0.1:25432/mono"]}`
+	if err := CheckNoSecrets(uriTpl); err != nil {
+		t.Errorf("expected safe URI template placeholder to pass, got %v", err)
+	}
+	if _, found := RedactText(uriTpl); found {
+		t.Errorf("expected RedactText not to flag URI template placeholder")
+	}
+
+	// Real inline credentials MUST be rejected (including quoted JSON keys and URL userinfo).
+	badCases := []string{
+		`{"env":{"API_KEY":"opaque1234567890"}}`,
+		`{"args":["postgres://admin:rawpass@db.internal:5432/app"]}`,
+		`{"args":["secret:/acme-prod/xoxb-1234567890-abcdef123456"]}`,
+		`{"args":["secret:/acme-prod/../../etc/passwd"]}`,
+		`password = supersecret`,
+	}
+	for _, tc := range badCases {
+		if err := CheckNoSecrets(tc); err == nil {
+			t.Errorf("expected CheckNoSecrets to reject %s", tc)
+		}
+	}
+
+	// ContractHome must never mangle URLs or secret-store URIs.
+	for _, s := range []string{"https://mcp.notion.com/mcp", "postgresql://host/db", "secret:/acme-prod/db", "secret://vault/x"} {
+		if got := ContractHome(s); got != s {
+			t.Errorf("ContractHome(%q) = %q, want unchanged", s, got)
+		}
+	}
+}
+
+func TestImportB3Fixture(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "repo-capability-manifest.json")
+	fixture := `{
+  "servers": {
+    "notion": {
+      "transport": "http",
+      "url": "https://mcp.notion.com/mcp",
+      "access_contract": "read_write"
+    },
+    "slack": {
+      "transport": "http",
+      "url": "https://mcp.slack.com/mcp",
+      "oauth": { "clientId": "1601185624273.8899143856786" }
+    },
+    "chrome-devtools": {
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "chrome-devtools-mcp@latest"],
+      "startup_timeout_sec": 30
+    }
+  },
+  "server_sets": {
+    "work-core": { "servers": ["notion", "slack"] }
+  },
+  "repos": {
+    "work-app": {
+      "path": "$HOME/dev/work/app",
+      "mount": "local_stub",
+      "mcp": {
+        "server_sets": ["work-core"],
+        "servers": { "chrome-devtools": { "enabled": true } },
+        "vendors": {
+          "claude": { "mode": "per_repo" },
+          "codex": { "mode": "per_repo" },
+          "agy": { "mode": "per_repo" }
+        }
+      }
+    }
+  }
+}`
+	if err := os.WriteFile(src, []byte(fixture), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := ImportB3(src)
+	if err != nil {
+		t.Fatalf("ImportB3 failed: %v", err)
+	}
+	if m.Servers["notion"].AuthTier != "broker" {
+		t.Errorf("expected notion auth_tier=broker, got %q", m.Servers["notion"].AuthTier)
+	}
+	if m.Servers["slack"].AuthTier != "vendor_managed" {
+		t.Errorf("expected slack auth_tier=vendor_managed, got %q", m.Servers["slack"].AuthTier)
+	}
+	if m.Servers["chrome-devtools"].AuthTier != "none" {
+		t.Errorf("expected chrome-devtools auth_tier=none, got %q", m.Servers["chrome-devtools"].AuthTier)
+	}
+	repo := m.Repos["work-app"]
+	if len(repo.Vendors) != 3 || !repo.Servers["notion"].Enabled || !repo.Servers["chrome-devtools"].Enabled {
+		t.Fatalf("unexpected imported repo: %+v", repo)
+	}
+}

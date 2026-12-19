@@ -1,0 +1,571 @@
+package oauth
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os/exec"
+	"regexp"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ErrAuthRequired signals that no usable token is stored and browser login is needed.
+var ErrAuthRequired = errors.New("oauth sign-in required")
+
+// ASMetadata holds discovered OAuth 2.1 Authorization Server endpoints (RFC 8414 / RFC 9728).
+type ASMetadata struct {
+	Issuer                   string   `json:"issuer"`
+	AuthorizationEndpoint    string   `json:"authorization_endpoint"`
+	TokenEndpoint            string   `json:"token_endpoint"`
+	RegistrationEndpoint     string   `json:"registration_endpoint,omitempty"`
+	ScopesSupported          []string `json:"scopes_supported,omitempty"`
+	CodeChallengeMethods     []string `json:"code_challenge_methods_supported,omitempty"`
+	Resource                 string   `json:"-"`
+	ResourceScopesSupported  []string `json:"-"`
+}
+
+// LoginStartResult is returned immediately when a browser PKCE OAuth login is initiated.
+type LoginStartResult struct {
+	ServerID      string `json:"server_name"`
+	AuthURL       string `json:"auth_url"`
+	RedirectURI   string `json:"redirect_uri"`
+	BrowserOpened bool   `json:"browser_opened"`
+	Message       string `json:"message"`
+}
+
+type refreshCall struct {
+	done  chan struct{}
+	token string
+	err   error
+}
+
+type pendingLogin struct {
+	cancel context.CancelFunc
+	server *http.Server
+}
+
+// Manager coordinates OAuth 2.1 discovery, PKCE browser login, and singleflight token refresh.
+type Manager struct {
+	Store       *Store
+	HTTPClient  *http.Client
+	OnAuthReady func(serverID string)
+
+	mu            sync.Mutex
+	refreshFlight map[string]*refreshCall
+	activeLogins  map[string]*pendingLogin
+}
+
+// NewManager creates an OAuth manager backed by store.
+func NewManager(store *Store) *Manager {
+	return &Manager{
+		Store:         store,
+		HTTPClient:    &http.Client{Timeout: 15 * time.Second},
+		refreshFlight: map[string]*refreshCall{},
+		activeLogins:  map[string]*pendingLogin{},
+	}
+}
+
+var resourceMetaHeaderRe = regexp.MustCompile(`(?i)resource_metadata="([^"]+)"`)
+
+// Discover resolves RFC 9728 Protected Resource Metadata and RFC 8414 Authorization Server Metadata.
+func (m *Manager) Discover(ctx context.Context, upstreamURL string) (*ASMetadata, error) {
+	u, err := url.Parse(upstreamURL)
+	if err != nil {
+		return nil, fmt.Errorf("parse upstream url: %w", err)
+	}
+	origin := u.Scheme + "://" + u.Host
+
+	// 1. Try probing the MCP endpoint for a 401 WWW-Authenticate resource_metadata hint.
+	var prmCandidates []string
+	if hint := m.probeResourceMetadataHint(ctx, upstreamURL); hint != "" {
+		prmCandidates = append(prmCandidates, hint)
+	}
+	cleanPath := strings.TrimRight(u.Path, "/")
+	if cleanPath != "" && cleanPath != "/" {
+		prmCandidates = append(prmCandidates, origin+"/.well-known/oauth-protected-resource"+cleanPath)
+	}
+	prmCandidates = append(prmCandidates, origin+"/.well-known/oauth-protected-resource")
+
+	var authServerBase string
+	var resourceVal = upstreamURL
+	var prmScopes []string
+
+	for _, prmURL := range prmCandidates {
+		var prm struct {
+			Resource             string   `json:"resource"`
+			AuthorizationServers []string `json:"authorization_servers"`
+			ScopesSupported      []string `json:"scopes_supported"`
+		}
+		if err := m.getJSON(ctx, prmURL, &prm); err == nil && len(prm.AuthorizationServers) > 0 {
+			authServerBase = strings.TrimRight(prm.AuthorizationServers[0], "/")
+			if prm.Resource != "" {
+				resourceVal = prm.Resource
+			}
+			prmScopes = prm.ScopesSupported
+			break
+		}
+	}
+
+	if authServerBase == "" {
+		authServerBase = origin
+	}
+
+	// 2. Fetch RFC 8414 / OIDC authorization server metadata.
+	asURL, err := url.Parse(authServerBase)
+	if err != nil {
+		return nil, fmt.Errorf("parse auth server %s: %w", authServerBase, err)
+	}
+	asOrigin := asURL.Scheme + "://" + asURL.Host
+	asPath := strings.TrimRight(asURL.Path, "/")
+
+	var asCandidates []string
+	if asPath != "" && asPath != "/" {
+		asCandidates = append(asCandidates,
+			asOrigin+"/.well-known/oauth-authorization-server"+asPath,
+			asOrigin+"/.well-known/openid-configuration"+asPath,
+			authServerBase+"/.well-known/oauth-authorization-server",
+			authServerBase+"/.well-known/openid-configuration",
+		)
+	}
+	asCandidates = append(asCandidates,
+		asOrigin+"/.well-known/oauth-authorization-server",
+		asOrigin+"/.well-known/openid-configuration",
+	)
+
+	var lastErr error
+	for _, cand := range asCandidates {
+		var meta ASMetadata
+		if err := m.getJSON(ctx, cand, &meta); err == nil && meta.AuthorizationEndpoint != "" && meta.TokenEndpoint != "" {
+			meta.Resource = resourceVal
+			meta.ResourceScopesSupported = prmScopes
+			return &meta, nil
+		} else {
+			lastErr = err
+		}
+	}
+	return nil, fmt.Errorf("oauth discovery failed for %s: %w", upstreamURL, lastErr)
+}
+
+func (m *Manager) probeResourceMetadataHint(ctx context.Context, upstreamURL string) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, upstreamURL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"mcpscope","version":"0.2.0"}}}`))
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	resp, err := m.HTTPClient.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if hdr := resp.Header.Get("WWW-Authenticate"); hdr != "" {
+		if m := resourceMetaHeaderRe.FindStringSubmatch(hdr); len(m) == 2 {
+			return m[1]
+		}
+	}
+	return ""
+}
+
+func (m *Manager) getJSON(ctx context.Context, target string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := m.HTTPClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d from %s", resp.StatusCode, target)
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
+}
+
+// StartLogin initiates an OAuth 2.1 PKCE S256 browser login with Dynamic Client Registration
+// and binds an ephemeral loopback callback listener to finish token exchange asynchronously.
+func (m *Manager) StartLogin(ctx context.Context, serverID, upstreamURL string, noBrowser bool) (*LoginStartResult, error) {
+	meta, err := m.Discover(ctx, upstreamURL)
+	if err != nil {
+		return nil, err
+	}
+	if meta.RegistrationEndpoint == "" {
+		return nil, fmt.Errorf("server %s (%s) does not advertise Dynamic Client Registration (registration_endpoint missing)", serverID, meta.Issuer)
+	}
+
+	// Bind ephemeral loopback listener for OAuth callback.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, fmt.Errorf("bind oauth callback listener: %w", err)
+	}
+	redirectURI := fmt.Sprintf("http://%s/oauth/callback", ln.Addr().String())
+
+	// Perform Dynamic Client Registration (RFC 7591).
+	clientID, err := m.registerClient(ctx, meta.RegistrationEndpoint, redirectURI)
+	if err != nil {
+		_ = ln.Close()
+		return nil, fmt.Errorf("dynamic client registration for %s: %w", serverID, err)
+	}
+
+	verifier, challenge, err := generatePKCE()
+	if err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
+	state, err := randomURLSafe(24)
+	if err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
+
+	authU, err := url.Parse(meta.AuthorizationEndpoint)
+	if err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
+	q := authU.Query()
+	q.Set("response_type", "code")
+	q.Set("client_id", clientID)
+	q.Set("redirect_uri", redirectURI)
+	q.Set("code_challenge", challenge)
+	q.Set("code_challenge_method", "S256")
+	q.Set("state", state)
+	if meta.Resource != "" {
+		q.Set("resource", meta.Resource)
+	}
+	if len(meta.ResourceScopesSupported) > 0 {
+		q.Set("scope", strings.Join(meta.ResourceScopesSupported, " "))
+	}
+	authU.RawQuery = q.Encode()
+	authURL := authU.String()
+
+	// Cancel any prior pending login for this server.
+	m.cancelLogin(serverID)
+
+	loginCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	mux := http.NewServeMux()
+	cbServer := &http.Server{Handler: mux}
+
+	mux.HandleFunc("/oauth/callback", func(w http.ResponseWriter, r *http.Request) {
+		gotState := r.URL.Query().Get("state")
+		if gotState != state {
+			http.Error(w, "Invalid OAuth state parameter.", http.StatusBadRequest)
+			return
+		}
+		if errCode := r.URL.Query().Get("error"); errCode != "" {
+			desc := r.URL.Query().Get("error_description")
+			http.Error(w, fmt.Sprintf("OAuth error: %s (%s)", errCode, desc), http.StatusBadRequest)
+			go m.cancelLogin(serverID)
+			return
+		}
+		code := r.URL.Query().Get("code")
+		if code == "" {
+			http.Error(w, "Missing authorization code.", http.StatusBadRequest)
+			return
+		}
+		rec, exchErr := m.exchangeCode(loginCtx, meta, serverID, upstreamURL, clientID, redirectURI, code, verifier)
+		if exchErr != nil {
+			http.Error(w, fmt.Sprintf("Token exchange failed: %v", exchErr), http.StatusBadGateway)
+			go m.cancelLogin(serverID)
+			return
+		}
+		if saveErr := m.Store.Put(*rec); saveErr != nil {
+			http.Error(w, fmt.Sprintf("Failed to store token: %v", saveErr), http.StatusInternalServerError)
+			go m.cancelLogin(serverID)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprintf(w, `<!doctype html><html><body style="font-family:-apple-system,sans-serif;max-width:460px;margin:64px auto;text-align:center;">
+<h2>MCPScope Signed In</h2>
+<p><strong>%s</strong> is now authenticated once for Claude Code, Codex CLI, and AGY.</p>
+<p style="color:#666;">You can close this tab and return to the MCPScope menu bar app.</p>
+</body></html>`, htmlEscape(serverID))
+		if m.OnAuthReady != nil {
+			go m.OnAuthReady(serverID)
+		}
+		go func() {
+			time.Sleep(500 * time.Millisecond)
+			m.cancelLogin(serverID)
+		}()
+	})
+
+	m.mu.Lock()
+	m.activeLogins[serverID] = &pendingLogin{cancel: cancel, server: cbServer}
+	m.mu.Unlock()
+
+	go func() {
+		_ = cbServer.Serve(ln)
+	}()
+	go func() {
+		<-loginCtx.Done()
+		_ = cbServer.Close()
+		m.mu.Lock()
+		if cur, ok := m.activeLogins[serverID]; ok && cur.server == cbServer {
+			delete(m.activeLogins, serverID)
+		}
+		m.mu.Unlock()
+	}()
+
+	browserOpened := false
+	if !noBrowser {
+		if err := openBrowser(authURL); err == nil {
+			browserOpened = true
+		}
+	}
+
+	return &LoginStartResult{
+		ServerID:      serverID,
+		AuthURL:       authURL,
+		RedirectURI:   redirectURI,
+		BrowserOpened: browserOpened,
+		Message:       fmt.Sprintf("OAuth sign-in started for %s. Complete authentication in your browser.", serverID),
+	}, nil
+}
+
+func (m *Manager) cancelLogin(serverID string) {
+	m.mu.Lock()
+	pl, ok := m.activeLogins[serverID]
+	delete(m.activeLogins, serverID)
+	m.mu.Unlock()
+	if ok && pl != nil {
+		pl.cancel()
+		_ = pl.server.Close()
+	}
+}
+
+func (m *Manager) registerClient(ctx context.Context, regEndpoint, redirectURI string) (string, error) {
+	payload := map[string]any{
+		"client_name":                "MCPScope",
+		"redirect_uris":              []string{redirectURI},
+		"grant_types":                []string{"authorization_code", "refresh_token"},
+		"response_types":             []string{"code"},
+		"token_endpoint_auth_method": "none",
+	}
+	b, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, regEndpoint, bytes.NewReader(b))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	resp, err := m.HTTPClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var out struct {
+		ClientID string `json:"client_id"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil || out.ClientID == "" {
+		return "", fmt.Errorf("registration response missing client_id")
+	}
+	return out.ClientID, nil
+}
+
+type tokenResponse struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	TokenType    string `json:"token_type"`
+	ExpiresIn    int64  `json:"expires_in"`
+	Scope        string `json:"scope"`
+}
+
+func (m *Manager) exchangeCode(ctx context.Context, meta *ASMetadata, serverID, upstreamURL, clientID, redirectURI, code, verifier string) (*TokenRecord, error) {
+	form := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"redirect_uri":  {redirectURI},
+		"client_id":     {clientID},
+		"code_verifier": {verifier},
+	}
+	if meta.Resource != "" {
+		form.Set("resource", meta.Resource)
+	}
+	tr, err := m.postTokenForm(ctx, meta.TokenEndpoint, form)
+	if err != nil {
+		return nil, err
+	}
+	rec := &TokenRecord{
+		ServerID:      serverID,
+		UpstreamURL:   upstreamURL,
+		AccessToken:   tr.AccessToken,
+		RefreshToken:  tr.RefreshToken,
+		TokenType:     tr.TokenType,
+		Scope:         tr.Scope,
+		Issuer:        meta.Issuer,
+		TokenEndpoint: meta.TokenEndpoint,
+		ClientID:      clientID,
+		RedirectURI:   redirectURI,
+	}
+	if tr.ExpiresIn > 0 {
+		rec.ExpiresAt = time.Now().UTC().Add(time.Duration(tr.ExpiresIn) * time.Second)
+	}
+	return rec, nil
+}
+
+// GetValidToken returns a valid bearer token for (serverID, upstreamURL), performing
+// a singleflight refresh-token exchange when expired or forced.
+func (m *Manager) GetValidToken(ctx context.Context, serverID, upstreamURL string, forceRefresh bool) (string, error) {
+	rec, ok := m.Store.Get(serverID, upstreamURL)
+	if !ok || rec.AccessToken == "" {
+		return "", ErrAuthRequired
+	}
+	if !forceRefresh && !rec.IsExpired(90*time.Second) {
+		return rec.AccessToken, nil
+	}
+	if rec.RefreshToken == "" || rec.TokenEndpoint == "" || rec.ClientID == "" {
+		if !forceRefresh && !rec.IsExpired(0) {
+			return rec.AccessToken, nil
+		}
+		return "", ErrAuthRequired
+	}
+
+	// Singleflight refresh per serverID so concurrent agent sessions never race refresh rotation.
+	m.mu.Lock()
+	if existing, inFlight := m.refreshFlight[serverID]; inFlight {
+		m.mu.Unlock()
+		select {
+		case <-existing.done:
+			return existing.token, existing.err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	call := &refreshCall{done: make(chan struct{})}
+	m.refreshFlight[serverID] = call
+	m.mu.Unlock()
+
+	defer func() {
+		m.mu.Lock()
+		delete(m.refreshFlight, serverID)
+		m.mu.Unlock()
+		close(call.done)
+	}()
+
+	form := url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {rec.RefreshToken},
+		"client_id":     {rec.ClientID},
+	}
+	tr, err := m.postTokenForm(ctx, rec.TokenEndpoint, form)
+	if err != nil {
+		call.err = fmt.Errorf("refresh token failed (%w): %v", ErrAuthRequired, err)
+		return "", call.err
+	}
+	rec.AccessToken = tr.AccessToken
+	if tr.RefreshToken != "" {
+		rec.RefreshToken = tr.RefreshToken
+	}
+	if tr.TokenType != "" {
+		rec.TokenType = tr.TokenType
+	}
+	if tr.Scope != "" {
+		rec.Scope = tr.Scope
+	}
+	if tr.ExpiresIn > 0 {
+		rec.ExpiresAt = time.Now().UTC().Add(time.Duration(tr.ExpiresIn) * time.Second)
+	}
+	if err := m.Store.Put(rec); err != nil {
+		call.err = err
+		return "", err
+	}
+	call.token = rec.AccessToken
+	return rec.AccessToken, nil
+}
+
+// HasValidOrRefreshableToken reports whether the server has stored tokens.
+func (m *Manager) HasValidOrRefreshableToken(serverID, upstreamURL string) (authenticated bool, expiresAt *time.Time) {
+	rec, ok := m.Store.Get(serverID, upstreamURL)
+	if !ok || rec.AccessToken == "" {
+		return false, nil
+	}
+	if !rec.ExpiresAt.IsZero() {
+		t := rec.ExpiresAt
+		expiresAt = &t
+	}
+	if rec.IsExpired(0) && rec.RefreshToken == "" {
+		return false, expiresAt
+	}
+	return true, expiresAt
+}
+
+// Logout removes stored tokens and cancels any pending login flow.
+func (m *Manager) Logout(serverID, upstreamURL string) error {
+	m.cancelLogin(serverID)
+	return m.Store.Delete(serverID, upstreamURL)
+}
+
+func (m *Manager) postTokenForm(ctx context.Context, endpoint string, form url.Values) (*tokenResponse, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	resp, err := m.HTTPClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("token endpoint HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var tr tokenResponse
+	if err := json.Unmarshal(raw, &tr); err != nil || tr.AccessToken == "" {
+		return nil, errors.New("token endpoint response missing access_token")
+	}
+	return &tr, nil
+}
+
+func generatePKCE() (verifier, challenge string, err error) {
+	verifier, err = randomURLSafe(32)
+	if err != nil {
+		return "", "", err
+	}
+	sum := sha256.Sum256([]byte(verifier))
+	challenge = base64.RawURLEncoding.EncodeToString(sum[:])
+	return verifier, challenge, nil
+}
+
+func randomURLSafe(nBytes int) (string, error) {
+	b := make([]byte, nBytes)
+	if _, err := io.ReadFull(rand.Reader, b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+func openBrowser(rawURL string) error {
+	switch runtime.GOOS {
+	case "darwin":
+		return exec.Command("open", rawURL).Start()
+	case "linux":
+		return exec.Command("xdg-open", rawURL).Start()
+	default:
+		return fmt.Errorf("unsupported OS %s for auto-opening browser", runtime.GOOS)
+	}
+}
+
+func htmlEscape(s string) string {
+	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&#39;")
+	return r.Replace(s)
+}
