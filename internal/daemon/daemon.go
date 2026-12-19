@@ -58,17 +58,20 @@ type ServerRuntimeView struct {
 }
 
 type serverState struct {
-	mu               sync.Mutex
-	enabled          bool
-	connected        bool
-	connecting       bool
-	lastError        string
-	upstreamSession  string
-	upstreamProto    string
-	instructions     string
-	toolCount        int
-	readOnlyTools    map[string]bool
-	lastConnectedAt  time.Time
+	mu              sync.Mutex
+	initMu          sync.Mutex
+	enabled         bool
+	connected       bool
+	connecting      bool
+	lastError       string
+	upstreamSession string
+	upstreamProto   string
+	instructions    string
+	hasResources    bool
+	hasPrompts      bool
+	toolCount       int
+	readOnlyTools   map[string]bool
+	lastConnectedAt time.Time
 }
 
 // Options configures the standalone MCPScope daemon.

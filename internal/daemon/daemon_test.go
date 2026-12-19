@@ -182,3 +182,115 @@ func TestStandaloneDaemonProxyCacheKillSwitchAndWriteBarrier(t *testing.T) {
 		t.Fatalf("expected 2 tools after re-enable, got %+v", restoredProbe)
 	}
 }
+
+func TestProxyMirrorsUpstreamCapabilitiesAndPreservesRPCErrorCodes(t *testing.T) {
+	// Mock upstream that ONLY supports tools (no resources, no prompts, like Atlassian/Slack).
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			w.Header().Set("Mcp-Session-Id", "up-sess-tools-only")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{
+					"protocolVersion": "2025-11-25",
+					"capabilities":    map[string]any{"tools": map[string]any{}},
+					"serverInfo":      map[string]any{"name": "tools-only-srv", "version": "1"},
+				},
+			})
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "prompts/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"error": map[string]any{"code": -32601, "message": "Method not found: prompts/list"},
+			})
+		}
+	}))
+	defer upstream.Close()
+
+	stateDir, err := os.MkdirTemp("/tmp", "mcpscope-cap-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(stateDir)
+	mPath := filepath.Join(stateDir, "manifest.json")
+	sockPath := filepath.Join(stateDir, "c.sock")
+
+	m := &manifest.Manifest{
+		SchemaVersion: manifest.SchemaVersion,
+		Broker:        manifest.BrokerConfig{BaseURL: "http://127.0.0.1:0", SocketPath: sockPath},
+		Servers: map[string]manifest.ServerConfig{
+			"slack": {Transport: "http", URL: upstream.URL, BrokerID: "slack", AuthTier: "broker"},
+		},
+		Repos: map[string]manifest.RepoConfig{},
+	}
+	if err := manifest.Save(mPath, m); err != nil {
+		t.Fatal(err)
+	}
+	d, err := New(Options{ManifestPath: mPath, StateDir: stateDir, ListenAddr: "127.0.0.1:0", SocketPath: sockPath, WorktreeWatchInterval: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Shutdown(context.Background()) }()
+	if err := d.oauth.Store.Put(oauth.TokenRecord{
+		ServerID: "slack", UpstreamURL: upstream.URL, AccessToken: "tok", ExpiresAt: time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	endpoint := d.ListenURL() + "/mcp/s/slack"
+
+	// 1. initialize MUST mirror tools-only capabilities (no fake resources/prompts!)
+	initBody := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`)
+	resp, err := http.Post(endpoint, "application/json", bytes.NewReader(initBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var initResp struct {
+		Result struct {
+			Capabilities map[string]any `json:"capabilities"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&initResp); err != nil {
+		t.Fatal(err)
+	}
+	if _, hasTools := initResp.Result.Capabilities["tools"]; !hasTools {
+		t.Fatalf("expected tools capability, got %+v", initResp.Result.Capabilities)
+	}
+	if _, hasPrompts := initResp.Result.Capabilities["prompts"]; hasPrompts {
+		t.Fatalf("must not advertise unsupported prompts capability: %+v", initResp.Result.Capabilities)
+	}
+	if _, hasResources := initResp.Result.Capabilities["resources"]; hasResources {
+		t.Fatalf("must not advertise unsupported resources capability: %+v", initResp.Result.Capabilities)
+	}
+
+	// 2. Calling prompts/list MUST preserve upstream JSON-RPC error code -32601 (NOT -32002!)
+	pBody := []byte(`{"jsonrpc":"2.0","id":2,"method":"prompts/list","params":{}}`)
+	pResp, err := http.Post(endpoint, "application/json", bytes.NewReader(pBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pResp.Body.Close()
+	var errDoc struct {
+		Error struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(pResp.Body).Decode(&errDoc); err != nil {
+		t.Fatal(err)
+	}
+	if errDoc.Error.Code != -32601 {
+		t.Fatalf("expected preserved -32601 error code, got %+v", errDoc.Error)
+	}
+}

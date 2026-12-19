@@ -112,19 +112,27 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 		proto := negotiateProtocol(initParams.ProtocolVersion)
 
 		var instructions string
+		var hasResources, hasPrompts bool
 		if enabled && authOK {
 			_ = d.ensureUpstreamSession(r.Context(), serverID, srv, st)
 			st.mu.Lock()
 			instructions = st.instructions
+			hasResources = st.hasResources
+			hasPrompts = st.hasPrompts
 			st.mu.Unlock()
+		}
+		caps := map[string]any{
+			"tools": map[string]any{"listChanged": true},
+		}
+		if hasResources {
+			caps["resources"] = map[string]any{}
+		}
+		if hasPrompts {
+			caps["prompts"] = map[string]any{}
 		}
 		resObj := map[string]any{
 			"protocolVersion": proto,
-			"capabilities": map[string]any{
-				"tools":     map[string]any{"listChanged": true},
-				"resources": map[string]any{},
-				"prompts":   map[string]any{},
-			},
+			"capabilities":    caps,
 			"serverInfo": map[string]any{
 				"name":    "mcpscope",
 				"version": DaemonVersion,
@@ -211,7 +219,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 				Server: serverID, Method: req.Method, CacheStatus: cacheSt,
 				StatusCode: http.StatusOK, LatencyMS: time.Since(started).Milliseconds(), Error: callErr.Error(),
 			})
-			writeRPCError(w, req.ID, -32002, callErr.Error())
+			writeUpstreamError(w, req.ID, callErr)
 			return
 		}
 		writeRPCResult(w, req.ID, resBytes)
@@ -245,7 +253,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 					Server: serverID, Method: req.Method, Tool: toolName, CacheStatus: "BYPASS",
 					StatusCode: http.StatusOK, LatencyMS: time.Since(started).Milliseconds(), Error: callErr.Error(),
 				})
-				writeRPCError(w, req.ID, -32002, callErr.Error())
+				writeUpstreamError(w, req.ID, callErr)
 				return
 			}
 			writeRPCResult(w, req.ID, rawRes)
@@ -277,7 +285,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 				Server: serverID, Method: req.Method, Tool: toolName, CacheStatus: cacheSt,
 				StatusCode: http.StatusOK, LatencyMS: time.Since(started).Milliseconds(), Error: callErr.Error(),
 			})
-			writeRPCError(w, req.ID, -32002, callErr.Error())
+			writeUpstreamError(w, req.ID, callErr)
 			return
 		}
 		writeRPCResult(w, req.ID, resBytes)
@@ -296,7 +304,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 			Server: serverID, Method: req.Method, CacheStatus: "SKIP",
 			StatusCode: http.StatusOK, LatencyMS: time.Since(started).Milliseconds(), Error: callErr.Error(),
 		})
-		writeRPCError(w, req.ID, -32002, callErr.Error())
+		writeUpstreamError(w, req.ID, callErr)
 		return
 	}
 	writeRPCResult(w, req.ID, rawRes)
@@ -349,6 +357,9 @@ func (d *Daemon) warmUpstreamTools(ctx context.Context, serverID string) error {
 }
 
 func (d *Daemon) ensureUpstreamSession(ctx context.Context, serverID string, srv manifest.ServerConfig, st *serverState) error {
+	st.initMu.Lock()
+	defer st.initMu.Unlock()
+
 	st.mu.Lock()
 	hasSess := st.upstreamSession != "" && st.connected
 	st.mu.Unlock()
@@ -367,8 +378,9 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, serverID string, srv
 	}
 
 	var initRes struct {
-		ProtocolVersion string `json:"protocolVersion"`
-		Instructions    string `json:"instructions"`
+		ProtocolVersion string                     `json:"protocolVersion"`
+		Instructions    string                     `json:"instructions"`
+		Capabilities    map[string]json.RawMessage `json:"capabilities"`
 	}
 	_ = json.Unmarshal(raw, &initRes)
 
@@ -383,6 +395,8 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, serverID string, srv
 		st.upstreamProto = "2025-11-25"
 	}
 	st.instructions = initRes.Instructions
+	st.hasResources = initRes.Capabilities != nil && len(initRes.Capabilities["resources"]) > 0 && string(initRes.Capabilities["resources"]) != "null"
+	st.hasPrompts = initRes.Capabilities != nil && len(initRes.Capabilities["prompts"]) > 0 && string(initRes.Capabilities["prompts"]) != "null"
 	st.connected = true
 	st.lastError = ""
 	st.lastConnectedAt = time.Now()
@@ -432,6 +446,24 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, serverID string, srv ma
 }
 
 var errSessionExpired = errors.New("upstream mcp session expired")
+
+type upstreamRPCError struct {
+	Code    int
+	Message string
+}
+
+func (e *upstreamRPCError) Error() string {
+	return fmt.Sprintf("upstream RPC error %d: %s", e.Code, e.Message)
+}
+
+func writeUpstreamError(w http.ResponseWriter, id json.RawMessage, err error) {
+	var rpcErr *upstreamRPCError
+	if errors.As(err, &rpcErr) && rpcErr.Code != 0 {
+		writeRPCError(w, id, rpcErr.Code, rpcErr.Message)
+		return
+	}
+	writeRPCError(w, id, -32002, err.Error())
+}
 
 func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv manifest.ServerConfig, sessID, method string, params json.RawMessage, refreshed bool) (json.RawMessage, string, error) {
 	tok, err := d.oauth.GetValidToken(ctx, serverID, srv.URL, refreshed)
@@ -496,7 +528,7 @@ func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv mani
 		return nil, newSess, fmt.Errorf("decode upstream JSON-RPC: %w", err)
 	}
 	if rpcResp.Error != nil {
-		return nil, newSess, fmt.Errorf("upstream RPC error %d: %s", rpcResp.Error.Code, rpcResp.Error.Message)
+		return nil, newSess, &upstreamRPCError{Code: rpcResp.Error.Code, Message: rpcResp.Error.Message}
 	}
 	return rpcResp.Result, newSess, nil
 }
