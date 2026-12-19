@@ -51,9 +51,20 @@ type refreshCall struct {
 	err   error
 }
 
+// LoginOptions customizes an OAuth 2.1 PKCE login flow.
+// When ClientID is provided, RFC 7591 Dynamic Client Registration is skipped and
+// the configured public client ID + optional fixed loopback callback port are used.
+type LoginOptions struct {
+	NoBrowser    bool
+	ClientID     string
+	CallbackPort int
+	CallbackPath string
+	Scopes       []string
+}
+
 type pendingLogin struct {
-	cancel context.CancelFunc
-	server *http.Server
+	cancel  context.CancelFunc
+	servers []*http.Server
 }
 
 // Manager coordinates OAuth 2.1 discovery, PKCE browser login, and singleflight token refresh.
@@ -196,45 +207,91 @@ func (m *Manager) getJSON(ctx context.Context, target string, out any) error {
 	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
 }
 
-// StartLogin initiates an OAuth 2.1 PKCE S256 browser login with Dynamic Client Registration
-// and binds an ephemeral loopback callback listener to finish token exchange asynchronously.
+// StartLogin initiates an OAuth 2.1 PKCE S256 browser login (using either RFC 7591
+// Dynamic Client Registration or a configured static public client ID) and binds a
+// loopback callback listener to finish token exchange asynchronously.
 func (m *Manager) StartLogin(ctx context.Context, serverID, upstreamURL string, noBrowser bool) (*LoginStartResult, error) {
+	return m.StartLoginWithOptions(ctx, serverID, upstreamURL, LoginOptions{NoBrowser: noBrowser})
+}
+
+// StartLoginWithOptions initiates an OAuth 2.1 PKCE S256 browser login with explicit static client or DCR options.
+func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamURL string, opts LoginOptions) (*LoginStartResult, error) {
 	meta, err := m.Discover(ctx, upstreamURL)
 	if err != nil {
 		return nil, err
 	}
-	if meta.RegistrationEndpoint == "" {
-		return nil, fmt.Errorf("server %s (%s) does not advertise Dynamic Client Registration (registration_endpoint missing)", serverID, meta.Issuer)
+	staticClientID := strings.TrimSpace(opts.ClientID)
+	if staticClientID == "" && meta.RegistrationEndpoint == "" {
+		return nil, fmt.Errorf("server %s (%s) does not advertise Dynamic Client Registration (registration_endpoint missing; configure oauth.client_id for static public PKCE clients)", serverID, meta.Issuer)
 	}
 
-	// Bind ephemeral loopback listener for OAuth callback.
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return nil, fmt.Errorf("bind oauth callback listener: %w", err)
-	}
-	redirectURI := fmt.Sprintf("http://%s/oauth/callback", ln.Addr().String())
+	// Cancel any prior pending login for this server FIRST so a fixed callback port is freed cleanly.
+	m.cancelLogin(serverID)
 
-	// Perform Dynamic Client Registration (RFC 7591).
-	clientID, err := m.registerClient(ctx, meta.RegistrationEndpoint, redirectURI)
+	// Bind loopback callback listener (fixed port when configured for static OAuth apps, else ephemeral).
+	listenAddr := "127.0.0.1:0"
+	if opts.CallbackPort > 0 {
+		listenAddr = fmt.Sprintf("127.0.0.1:%d", opts.CallbackPort)
+	}
+	ln4, err := net.Listen("tcp4", listenAddr)
 	if err != nil {
-		_ = ln.Close()
-		return nil, fmt.Errorf("dynamic client registration for %s: %w", serverID, err)
+		return nil, fmt.Errorf("bind oauth callback listener (%s): %w", listenAddr, err)
+	}
+	listeners := []net.Listener{ln4}
+	boundPort := ln4.Addr().(*net.TCPAddr).Port
+
+	// Also listen on IPv6 loopback [::1]:<port> when using localhost redirect URIs so browsers
+	// preferring IPv6 localhost connect with zero fallback latency.
+	if opts.CallbackPort > 0 {
+		if ln6, err6 := net.Listen("tcp6", fmt.Sprintf("[::1]:%d", boundPort)); err6 == nil {
+			listeners = append(listeners, ln6)
+		}
+	}
+	closeAllListeners := func() {
+		for _, l := range listeners {
+			_ = l.Close()
+		}
+	}
+
+	cbPath := strings.TrimSpace(opts.CallbackPath)
+	if cbPath == "" {
+		if opts.CallbackPort > 0 || staticClientID != "" {
+			cbPath = "/callback"
+		} else {
+			cbPath = "/oauth/callback"
+		}
+	}
+	var redirectURI string
+	if opts.CallbackPort > 0 || staticClientID != "" {
+		redirectURI = fmt.Sprintf("http://localhost:%d%s", boundPort, cbPath)
+	} else {
+		redirectURI = fmt.Sprintf("http://127.0.0.1:%d%s", boundPort, cbPath)
+	}
+
+	clientID := staticClientID
+	if clientID == "" {
+		// Perform Dynamic Client Registration (RFC 7591).
+		clientID, err = m.registerClient(ctx, meta.RegistrationEndpoint, redirectURI)
+		if err != nil {
+			closeAllListeners()
+			return nil, fmt.Errorf("dynamic client registration for %s: %w", serverID, err)
+		}
 	}
 
 	verifier, challenge, err := generatePKCE()
 	if err != nil {
-		_ = ln.Close()
+		closeAllListeners()
 		return nil, err
 	}
 	state, err := randomURLSafe(24)
 	if err != nil {
-		_ = ln.Close()
+		closeAllListeners()
 		return nil, err
 	}
 
 	authU, err := url.Parse(meta.AuthorizationEndpoint)
 	if err != nil {
-		_ = ln.Close()
+		closeAllListeners()
 		return nil, err
 	}
 	q := authU.Query()
@@ -247,20 +304,21 @@ func (m *Manager) StartLogin(ctx context.Context, serverID, upstreamURL string, 
 	if meta.Resource != "" {
 		q.Set("resource", meta.Resource)
 	}
-	if len(meta.ResourceScopesSupported) > 0 {
-		q.Set("scope", strings.Join(meta.ResourceScopesSupported, " "))
+	scopes := opts.Scopes
+	if len(scopes) == 0 {
+		scopes = meta.ResourceScopesSupported
+	}
+	if len(scopes) > 0 {
+		q.Set("scope", strings.Join(scopes, " "))
 	}
 	authU.RawQuery = q.Encode()
 	authURL := authU.String()
 
-	// Cancel any prior pending login for this server.
-	m.cancelLogin(serverID)
-
 	loginCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	mux := http.NewServeMux()
-	cbServer := &http.Server{Handler: mux}
+	var finishOnce sync.Once
 
-	mux.HandleFunc("/oauth/callback", func(w http.ResponseWriter, r *http.Request) {
+	cbHandler := func(w http.ResponseWriter, r *http.Request) {
 		gotState := r.URL.Query().Get("state")
 		if gotState != state {
 			http.Error(w, "Invalid OAuth state parameter.", http.StatusBadRequest)
@@ -277,10 +335,18 @@ func (m *Manager) StartLogin(ctx context.Context, serverID, upstreamURL string, 
 			http.Error(w, "Missing authorization code.", http.StatusBadRequest)
 			return
 		}
-		rec, exchErr := m.exchangeCode(loginCtx, meta, serverID, upstreamURL, clientID, redirectURI, code, verifier)
+		var rec *TokenRecord
+		var exchErr error
+		finishOnce.Do(func() {
+			rec, exchErr = m.exchangeCode(loginCtx, meta, serverID, upstreamURL, clientID, redirectURI, code, verifier)
+		})
 		if exchErr != nil {
 			http.Error(w, fmt.Sprintf("Token exchange failed: %v", exchErr), http.StatusBadGateway)
 			go m.cancelLogin(serverID)
+			return
+		}
+		if rec == nil {
+			http.Error(w, "OAuth callback already processed.", http.StatusOK)
 			return
 		}
 		if saveErr := m.Store.Put(*rec); saveErr != nil {
@@ -301,27 +367,45 @@ func (m *Manager) StartLogin(ctx context.Context, serverID, upstreamURL string, 
 			time.Sleep(500 * time.Millisecond)
 			m.cancelLogin(serverID)
 		}()
-	})
+	}
+	mux.HandleFunc(cbPath, cbHandler)
+	if cbPath != "/callback" {
+		mux.HandleFunc("/callback", cbHandler)
+	}
+	if cbPath != "/oauth/callback" {
+		mux.HandleFunc("/oauth/callback", cbHandler)
+	}
 
+	servers := make([]*http.Server, 0, len(listeners))
+	for range listeners {
+		servers = append(servers, &http.Server{Handler: mux})
+	}
+	pl := &pendingLogin{cancel: cancel, servers: servers}
 	m.mu.Lock()
-	m.activeLogins[serverID] = &pendingLogin{cancel: cancel, server: cbServer}
+	m.activeLogins[serverID] = pl
 	m.mu.Unlock()
 
-	go func() {
-		_ = cbServer.Serve(ln)
-	}()
+	for i, l := range listeners {
+		srv := servers[i]
+		ln := l
+		go func() {
+			_ = srv.Serve(ln)
+		}()
+	}
 	go func() {
 		<-loginCtx.Done()
-		_ = cbServer.Close()
+		for _, srv := range servers {
+			_ = srv.Close()
+		}
 		m.mu.Lock()
-		if cur, ok := m.activeLogins[serverID]; ok && cur.server == cbServer {
+		if cur, ok := m.activeLogins[serverID]; ok && cur == pl {
 			delete(m.activeLogins, serverID)
 		}
 		m.mu.Unlock()
 	}()
 
 	browserOpened := false
-	if !noBrowser {
+	if !opts.NoBrowser {
 		if err := openBrowser(authURL); err == nil {
 			browserOpened = true
 		}
@@ -343,7 +427,9 @@ func (m *Manager) cancelLogin(serverID string) {
 	m.mu.Unlock()
 	if ok && pl != nil {
 		pl.cancel()
-		_ = pl.server.Close()
+		for _, srv := range pl.servers {
+			_ = srv.Close()
+		}
 	}
 }
 
@@ -381,11 +467,21 @@ func (m *Manager) registerClient(ctx context.Context, regEndpoint, redirectURI s
 }
 
 type tokenResponse struct {
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
-	TokenType    string `json:"token_type"`
-	ExpiresIn    int64  `json:"expires_in"`
-	Scope        string `json:"scope"`
+	OK               *bool  `json:"ok,omitempty"`
+	Error            string `json:"error,omitempty"`
+	ErrorDescription string `json:"error_description,omitempty"`
+	AccessToken      string `json:"access_token"`
+	RefreshToken     string `json:"refresh_token"`
+	TokenType        string `json:"token_type"`
+	ExpiresIn        int64  `json:"expires_in"`
+	Scope            string `json:"scope"`
+	AuthedUser       *struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		TokenType    string `json:"token_type"`
+		ExpiresIn    int64  `json:"expires_in"`
+		Scope        string `json:"scope"`
+	} `json:"authed_user,omitempty"`
 }
 
 func (m *Manager) exchangeCode(ctx context.Context, meta *ASMetadata, serverID, upstreamURL, clientID, redirectURI, code, verifier string) (*TokenRecord, error) {
@@ -530,7 +626,38 @@ func (m *Manager) postTokenForm(ctx context.Context, endpoint string, form url.V
 		return nil, fmt.Errorf("token endpoint HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	var tr tokenResponse
-	if err := json.Unmarshal(raw, &tr); err != nil || tr.AccessToken == "" {
+	if err := json.Unmarshal(raw, &tr); err != nil {
+		return nil, fmt.Errorf("parse token response: %w", err)
+	}
+	if tr.OK != nil && !*tr.OK {
+		msg := tr.Error
+		if tr.ErrorDescription != "" {
+			msg += ": " + tr.ErrorDescription
+		}
+		if msg == "" {
+			msg = "upstream returned ok=false"
+		}
+		return nil, fmt.Errorf("token endpoint error: %s", msg)
+	}
+	if tr.AccessToken == "" && tr.AuthedUser != nil && tr.AuthedUser.AccessToken != "" {
+		tr.AccessToken = tr.AuthedUser.AccessToken
+		if tr.RefreshToken == "" {
+			tr.RefreshToken = tr.AuthedUser.RefreshToken
+		}
+		if tr.TokenType == "" {
+			tr.TokenType = tr.AuthedUser.TokenType
+		}
+		if tr.ExpiresIn == 0 {
+			tr.ExpiresIn = tr.AuthedUser.ExpiresIn
+		}
+		if tr.Scope == "" {
+			tr.Scope = tr.AuthedUser.Scope
+		}
+	}
+	if tr.AccessToken == "" {
+		if tr.Error != "" {
+			return nil, fmt.Errorf("token endpoint error: %s (%s)", tr.Error, tr.ErrorDescription)
+		}
 		return nil, errors.New("token endpoint response missing access_token")
 	}
 	return &tr, nil

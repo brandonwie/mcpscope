@@ -182,7 +182,7 @@ func TestImportB3Fixture(t *testing.T) {
     "slack": {
       "transport": "http",
       "url": "https://mcp.slack.com/mcp",
-      "oauth": { "clientId": "1601185624273.8899143856786" }
+      "oauth": { "clientId": "1601185624273.8899143856786", "callbackPort": 3118 }
     },
     "chrome-devtools": {
       "transport": "stdio",
@@ -220,8 +220,8 @@ func TestImportB3Fixture(t *testing.T) {
 	if m.Servers["notion"].AuthTier != "broker" {
 		t.Errorf("expected notion auth_tier=broker, got %q", m.Servers["notion"].AuthTier)
 	}
-	if m.Servers["slack"].AuthTier != "vendor_managed" {
-		t.Errorf("expected slack auth_tier=vendor_managed, got %q", m.Servers["slack"].AuthTier)
+	if m.Servers["slack"].AuthTier != "broker" || m.Servers["slack"].OAuth == nil || m.Servers["slack"].OAuth.ClientID != "1601185624273.8899143856786" || m.Servers["slack"].OAuth.CallbackPort != 3118 {
+		t.Errorf("expected slack imported with static PKCE oauth broker config, got %+v", m.Servers["slack"])
 	}
 	if m.Servers["chrome-devtools"].AuthTier != "none" {
 		t.Errorf("expected chrome-devtools auth_tier=none, got %q", m.Servers["chrome-devtools"].AuthTier)

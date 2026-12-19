@@ -92,6 +92,16 @@ type CacheConfig struct {
 	MaxEntries    int  `json:"max_entries,omitempty"`     // default 512
 }
 
+// OAuthConfig holds optional pre-registered public OAuth 2.1 PKCE client settings
+// for remote MCP servers that do not support RFC 7591 Dynamic Client Registration (e.g. Slack).
+// Never stores client secrets — public client_id + loopback callback port only.
+type OAuthConfig struct {
+	ClientID     string   `json:"client_id,omitempty"`
+	CallbackPort int      `json:"callback_port,omitempty"`
+	CallbackPath string   `json:"callback_path,omitempty"` // default "/callback" when callback_port > 0
+	Scopes       []string `json:"scopes,omitempty"`
+}
+
 // ServerConfig describes one logical MCP server.
 // Remote HTTP servers route through MCPScope's built-in daemon (/mcp/s/<broker_id>)
 // so OAuth sign-in happens ONCE per account across all vendors. Local stdio servers
@@ -102,6 +112,7 @@ type ServerConfig struct {
 	BrokerID       string            `json:"broker_id,omitempty"` // defaults to server map key when auth_tier == "broker"
 	AuthTier       string            `json:"auth_tier,omitempty"` // "broker" | "vendor_managed" | "byo" | "none"
 	Account        string            `json:"account,omitempty"`   // human label, e.g. "work"
+	OAuth          *OAuthConfig      `json:"oauth,omitempty"`     // optional static public PKCE client (for non-DCR servers like Slack)
 	CacheMode      string            `json:"cache_mode,omitempty"` // "" (inherit) | "read_only" | "off"
 	Command        string            `json:"command,omitempty"`
 	Args           []string          `json:"args,omitempty"`
@@ -272,6 +283,17 @@ func (m *Manifest) Validate() error {
 			tier := srv.EffectiveAuthTier()
 			if tier != "broker" && tier != "vendor_managed" && tier != "byo" && tier != "none" {
 				errs = append(errs, fmt.Sprintf("servers.%s.auth_tier: invalid value %q", name, tier))
+			}
+			if srv.OAuth != nil {
+				if srv.OAuth.CallbackPort < 0 || srv.OAuth.CallbackPort > 65535 {
+					errs = append(errs, fmt.Sprintf("servers.%s.oauth.callback_port: out of range (%d)", name, srv.OAuth.CallbackPort))
+				}
+				if srv.OAuth.CallbackPath != "" && !strings.HasPrefix(srv.OAuth.CallbackPath, "/") {
+					errs = append(errs, fmt.Sprintf("servers.%s.oauth.callback_path: must start with '/'", name))
+				}
+				if err := CheckNoSecrets(srv.OAuth.ClientID); err != nil {
+					errs = append(errs, fmt.Sprintf("servers.%s.oauth.client_id: %v", name, err))
+				}
 			}
 		case "stdio":
 			if srv.URL != "" {

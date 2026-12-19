@@ -44,9 +44,10 @@ type b3Repo struct {
 }
 
 // ImportB3 reads a B3 repo-capability-manifest.json read-only and converts it
-// into a portable mcpscope Manifest. Remote servers without static OAuth client
-// locks become Tier-1 "broker" servers; static-client servers (e.g. Slack)
-// become "vendor_managed" so mcpscope never impersonates another client's ID.
+// into a portable mcpscope Manifest. Remote servers become "broker" servers;
+// servers declaring a static public PKCE OAuth client (clientId + callbackPort,
+// e.g. Slack) preserve their public OAuth config so MCPScope can coordinate one
+// shared login across all vendors.
 func ImportB3(path string) (*Manifest, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -88,8 +89,26 @@ func ImportB3(path string) (*Manifest, error) {
 		}
 		if s.Transport == "http" {
 			if len(s.OAuth) > 0 {
-				// Static clientId lock (e.g. Slack) cannot be brokered vendor-neutrally.
-				cfg.AuthTier = "vendor_managed"
+				cid, _ := s.OAuth["clientId"].(string)
+				if cid == "" {
+					cid, _ = s.OAuth["client_id"].(string)
+				}
+				var port int
+				if p, ok := s.OAuth["callbackPort"].(float64); ok {
+					port = int(p)
+				} else if p, ok := s.OAuth["callback_port"].(float64); ok {
+					port = int(p)
+				}
+				if cid != "" {
+					cfg.AuthTier = "broker"
+					cfg.BrokerID = name
+					cfg.OAuth = &OAuthConfig{
+						ClientID:     cid,
+						CallbackPort: port,
+					}
+				} else {
+					cfg.AuthTier = "vendor_managed"
+				}
 			} else {
 				cfg.AuthTier = "broker"
 				cfg.BrokerID = name

@@ -170,3 +170,98 @@ func TestSingleflightRefreshAndPKCEFlow(t *testing.T) {
 		}
 	}
 }
+
+func TestStaticPublicClientPKCEWithoutDCR(t *testing.T) {
+	var srvURL string
+	as := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/oauth-protected-resource":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"resource":              srvURL,
+				"authorization_servers": []string{srvURL},
+				"scopes_supported":      []string{"channels:read", "chat:write"},
+			})
+		case "/.well-known/oauth-authorization-server":
+			// Intentionally NO registration_endpoint (Slack-style static public PKCE OAuth server).
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":                 srvURL,
+				"authorization_endpoint": srvURL + "/oauth/v2_user/authorize",
+				"token_endpoint":         srvURL + "/api/oauth.v2.user.access",
+			})
+		case "/api/oauth.v2.user.access":
+			_ = r.ParseForm()
+			if r.Form.Get("client_id") != "12345.67890" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "invalid_client_id"})
+				return
+			}
+			if r.Form.Get("code") != "slack-code-ok" || r.Form.Get("code_verifier") == "" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "invalid_code"})
+				return
+			}
+			// Slack user token response: ok=true, flat access_token, no expires_in.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":           true,
+				"access_token": "xoxp-static-pkce-token",
+				"token_type":   "Bearer",
+				"scope":        "channels:read chat:write",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer as.Close()
+	srvURL = as.URL
+
+	st, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(st)
+
+	// Without static client_id, server without registration_endpoint must fail cleanly.
+	if _, err := mgr.StartLogin(context.Background(), "slack", srvURL+"/mcp", true); err == nil {
+		t.Fatal("expected error when registration_endpoint is missing and no static client_id is set")
+	}
+
+	// With static client_id, PKCE login succeeds without calling DCR!
+	doneAuth := make(chan string, 1)
+	mgr.OnAuthReady = func(id string) { doneAuth <- id }
+
+	res, err := mgr.StartLoginWithOptions(context.Background(), "slack", srvURL+"/mcp", LoginOptions{
+		NoBrowser: true,
+		ClientID:  "12345.67890",
+	})
+	if err != nil {
+		t.Fatalf("static StartLoginWithOptions failed: %v", err)
+	}
+	if !strings.HasPrefix(res.RedirectURI, "http://localhost:") || !strings.HasSuffix(res.RedirectURI, "/callback") {
+		t.Fatalf("unexpected static redirect URI: %s", res.RedirectURI)
+	}
+	au, _ := url.Parse(res.AuthURL)
+	if au.Query().Get("client_id") != "12345.67890" {
+		t.Fatalf("expected static client_id in auth_url, got %s", res.AuthURL)
+	}
+	state := au.Query().Get("state")
+
+	// Deliver browser callback using 127.0.0.1 to the bound callback server.
+	cbURL := strings.Replace(res.RedirectURI, "http://localhost:", "http://127.0.0.1:", 1)
+	cbResp, err := http.Get(cbURL + "?code=slack-code-ok&state=" + url.QueryEscape(state))
+	if err != nil || cbResp.StatusCode != 200 {
+		t.Fatalf("static callback failed: err=%v resp=%v", err, cbResp)
+	}
+	_ = cbResp.Body.Close()
+
+	select {
+	case id := <-doneAuth:
+		if id != "slack" {
+			t.Fatalf("unexpected OnAuthReady id %q", id)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for static OnAuthReady")
+	}
+
+	tok, err := mgr.GetValidToken(context.Background(), "slack", srvURL+"/mcp", false)
+	if err != nil || tok != "xoxp-static-pkce-token" {
+		t.Fatalf("expected stored static PKCE token, got tok=%q err=%v", tok, err)
+	}
+}

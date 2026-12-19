@@ -539,7 +539,14 @@ func (d *Daemon) handleServerAction(w http.ResponseWriter, r *http.Request) {
 			NoBrowser bool `json:"no_browser"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		res, err := d.oauth.StartLogin(r.Context(), id, srv.URL, body.NoBrowser)
+		loginOpts := oauth.LoginOptions{NoBrowser: body.NoBrowser}
+		if srv.OAuth != nil {
+			loginOpts.ClientID = srv.OAuth.ClientID
+			loginOpts.CallbackPort = srv.OAuth.CallbackPort
+			loginOpts.CallbackPath = srv.OAuth.CallbackPath
+			loginOpts.Scopes = srv.OAuth.Scopes
+		}
+		res, err := d.oauth.StartLoginWithOptions(r.Context(), id, srv.URL, loginOpts)
 		if err != nil {
 			writeAPIError(w, http.StatusBadGateway, err.Error())
 			return
