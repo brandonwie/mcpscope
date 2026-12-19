@@ -51,7 +51,7 @@ func Run(ctx context.Context, m *manifest.Manifest) *Report {
 	if err != nil {
 		add("broker.config", "fail", err.Error())
 	} else if err := bc.Health(ctx); err != nil {
-		add("broker.health", "warn", fmt.Sprintf("mcpproxy-go not reachable (%s): %v", bc.Transport, err))
+		add("broker.health", "warn", fmt.Sprintf("mcpscope daemon not reachable (%s): %v", bc.Transport, err))
 	} else {
 		add("broker.health", "ok", fmt.Sprintf("connected via %s", bc.Transport))
 		servers, lerr := bc.ListServers(ctx)
@@ -75,11 +75,11 @@ func Run(ctx context.Context, m *manifest.Manifest) *Report {
 				bid := srv.EffectiveBrokerID(name)
 				st, exists := byName[bid]
 				if !exists {
-					add("broker.server."+name, "warn", "not registered in mcpproxy-go; run `mcpscope broker sync`")
+					add("broker.server."+name, "warn", "not registered in mcpscope daemon; run `mcpscope broker sync`")
 					continue
 				}
 				if !st.Enabled {
-					add("broker.server."+name, "warn", "kill-switched (disabled in mcpproxy-go)")
+					add("broker.server."+name, "warn", "kill-switched (disabled in mcpscope daemon)")
 					continue
 				}
 				oauthSt := st.EffectiveOAuthStatus()

@@ -144,6 +144,16 @@ public struct CLIRunner: Sendable {
         _ = try await runRaw(["render", "--json"] + manifestArgs(), allowNonZeroWithStdout: false)
     }
 
+    public func setMount(mode: String, repo: String? = nil, applyAll: Bool = false) async throws -> MountResult {
+        var args = ["mount", mode, "--json"] + manifestArgs()
+        if let r = repo, !r.isEmpty {
+            args += ["--repo", r]
+        } else if applyAll {
+            args.append("--all")
+        }
+        return try await runJSON(args)
+    }
+
     public func scan(rootPath: String, depth: Int = 4) async throws -> ScanReport {
         try await runJSON(["scan", "--depth", String(depth), "--json", rootPath])
     }
@@ -160,6 +170,7 @@ public struct CLIRunner: Sendable {
         repoPath: String,
         fromConfig: String? = nil,
         planSHA: String? = nil,
+        mount: String? = nil,
         takeoverForeign: Bool = false,
         pruneGlobal: Bool = false,
         shadowOnly: Bool = false
@@ -170,6 +181,9 @@ public struct CLIRunner: Sendable {
         }
         if let sha = planSHA, !sha.isEmpty {
             args += ["--plan-sha", sha]
+        }
+        if let m = mount, !m.isEmpty {
+            args += ["--mount", m]
         }
         if takeoverForeign {
             args.append("--takeover-foreign")

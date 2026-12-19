@@ -73,10 +73,11 @@ type serverState struct {
 
 // Options configures the standalone MCPScope daemon.
 type Options struct {
-	ManifestPath string
-	StateDir     string
-	ListenAddr   string // overrides manifest.Broker.BaseURL host:port if set
-	SocketPath   string // overrides manifest.Broker.SocketPath if set
+	ManifestPath          string
+	StateDir              string
+	ListenAddr            string        // overrides manifest.Broker.BaseURL host:port if set
+	SocketPath            string        // overrides manifest.Broker.SocketPath if set
+	WorktreeWatchInterval time.Duration // 0 => 2s default, <0 disables automatic worktree sync
 }
 
 // Daemon is MCPScope's standalone local loopback HTTP + Unix Domain Socket MCP proxy,
@@ -97,12 +98,14 @@ type Daemon struct {
 	actMu      sync.Mutex
 	activity   []ActivityEvent
 
-	tcpServer  *http.Server
-	udsServer  *http.Server
-	tcpLn      net.Listener
-	udsLn      net.Listener
-	socketPath string
-	listenURL  string
+	tcpServer   *http.Server
+	udsServer   *http.Server
+	tcpLn       net.Listener
+	udsLn       net.Listener
+	socketPath  string
+	listenURL   string
+	watchCancel context.CancelFunc
+	watchWG     sync.WaitGroup
 }
 
 // New constructs a standalone Daemon ready to Start.
@@ -236,11 +239,14 @@ func (d *Daemon) Start() error {
 
 	// Warm any already-authenticated servers in the background on startup.
 	go d.warmAllAuthenticated()
+	// Watch managed repos' .git/worktrees so brand-new worktrees get stubs automatically.
+	d.startWorktreeWatcher()
 	return nil
 }
 
-// Shutdown gracefully stops both listeners and zeroes RAM-only cache entries.
+// Shutdown gracefully stops both listeners, the worktree watcher, and zeroes RAM-only cache entries.
 func (d *Daemon) Shutdown(ctx context.Context) error {
+	d.stopWorktreeWatcher()
 	d.cache.Clear()
 	var errs []error
 	if d.tcpServer != nil {

@@ -65,6 +65,19 @@ struct MCPScopeSmoke {
             throw NSError(domain: "MCPScopeSmoke", code: 4, userInfo: [NSLocalizedDescriptionKey: "status missing adopted repo"])
         }
 
+        // 4. Switch storage mode to Single Central Folder and back to Repo-Local (.local/mcpscope)
+        let toCentral = try await runner.setMount(mode: "central", repo: "demo-repo")
+        guard toCentral.effectiveMount == "central" else {
+            throw NSError(domain: "MCPScopeSmoke", code: 7, userInfo: [NSLocalizedDescriptionKey: "mount central failed: \(toCentral)"])
+        }
+        if fm.fileExists(atPath: repoDir.appendingPathComponent(".local/mcpscope").path) {
+            throw NSError(domain: "MCPScopeSmoke", code: 8, userInfo: [NSLocalizedDescriptionKey: ".local/mcpscope still exists after switching to central"])
+        }
+        let toLocal = try await runner.setMount(mode: "local_stub", repo: "demo-repo")
+        guard toLocal.effectiveMount == "local_stub" else {
+            throw NSError(domain: "MCPScopeSmoke", code: 9, userInfo: [NSLocalizedDescriptionKey: "mount local_stub failed: \(toLocal)"])
+        }
+
         let doc = try await runner.doctor()
         guard doc.checks.contains(where: { $0.name == "manifest.validate" && $0.status == "ok" }) else {
             throw NSError(domain: "MCPScopeSmoke", code: 5, userInfo: [NSLocalizedDescriptionKey: "doctor missing manifest.validate ok"])

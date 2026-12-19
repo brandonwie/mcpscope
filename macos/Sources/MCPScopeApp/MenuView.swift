@@ -159,6 +159,8 @@ struct MenuView: View {
 
     private func repoCard(repo: RepoRow, catalog: [CatalogServerRow]) -> some View {
         let isTrackOnly = repo.trackOnly ?? repo.vendors.isEmpty
+        let effectiveMount = repo.mount ?? "local_stub"
+        let hasMountOverride = !(repo.mountOverride ?? "").isEmpty
         let attached = Set(repo.servers.map(\.name))
         let unattached = catalog.filter { !attached.contains($0.name) }
 
@@ -174,6 +176,16 @@ struct MenuView: View {
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
                                 .background(Color.blue.opacity(0.18), in: Capsule())
+                        } else {
+                            Text(effectiveMount == "central" ? "central" : ".local")
+                                .font(.system(size: 9, weight: .medium))
+                                .foregroundStyle(effectiveMount == "central" ? .teal : .secondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(
+                                    (effectiveMount == "central" ? Color.teal.opacity(0.16) : Color.secondary.opacity(0.15)),
+                                    in: Capsule()
+                                )
                         }
                     }
                     Text(repo.path)
@@ -206,6 +218,23 @@ struct MenuView: View {
                     .frame(width: 20)
                 }
                 Menu {
+                    if !isTrackOnly {
+                        if effectiveMount == "central" {
+                            Button("Use Repo-Local (.local/mcpscope)") {
+                                model.setMount(mode: "local_stub", repo: repo.slug)
+                            }
+                        } else {
+                            Button("Use Single Central Folder") {
+                                model.setMount(mode: "central", repo: repo.slug)
+                            }
+                        }
+                        if hasMountOverride {
+                            Button("Reset to Default Storage") {
+                                model.setMount(mode: "inherit", repo: repo.slug)
+                            }
+                        }
+                        Divider()
+                    }
                     Button("Remove from manifest") {
                         model.removeRepo(slug: repo.slug, clean: false)
                     }
@@ -371,6 +400,8 @@ struct MenuView: View {
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
             }
 
+            storageModeCard(snap: snap)
+
             Text("Sign in once per remote account — shared across Claude, Codex & AGY.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -421,6 +452,53 @@ struct MenuView: View {
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
             }
         }
+    }
+
+    private func storageModeCard(snap: StatusSnapshot) -> some View {
+        let currentDefault = snap.defaultMount ?? "local_stub"
+        let hasDivergentRepos = snap.repos.contains { repo in
+            let isTrackOnly = repo.trackOnly ?? repo.vendors.isEmpty
+            return !isTrackOnly && (repo.mount ?? currentDefault) != currentDefault
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label("Config Storage Location", systemImage: "folder.badge.gearshape")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                if hasDivergentRepos {
+                    Button("Apply to All") {
+                        model.setMount(mode: currentDefault, repo: nil, applyAll: true)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+            }
+            Picker("", selection: Binding(
+                get: { currentDefault },
+                set: { newMode in
+                    if newMode != currentDefault {
+                        model.setMount(mode: newMode, repo: nil, applyAll: false)
+                    }
+                }
+            )) {
+                Text("Repo-Local (.local)").tag("local_stub")
+                Text("Single Central Folder").tag("central")
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+
+            Text(
+                currentDefault == "central"
+                    ? "Stores rendered configs in \(snap.centralDir ?? "~/.local/state/mcpscope/rendered")/<repo>/ (zero .local/mcpscope inside repos)."
+                    : "Stores rendered configs relative to each repo root in <repo>/.local/mcpscope/ (override per repo via ⋯)."
+            )
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(8)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func statusColor(for srv: CatalogServerRow) -> Color {
@@ -559,6 +637,19 @@ struct MenuView: View {
                     Toggle("Also back up & prune conflicting global direct entries", isOn: $model.pruneGlobalOnAdopt)
                         .font(.caption2)
                         .toggleStyle(.checkbox)
+                    HStack(spacing: 6) {
+                        Text("Config storage:")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Picker("", selection: $model.adoptMountChoice) {
+                            Text("Default").tag("")
+                            Text("Repo-Local (.local)").tag("local_stub")
+                            Text("Central Folder").tag("central")
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .controlSize(.mini)
+                    }
                     HStack {
                         Button("Cancel") {
                             model.confirmingAdoptRepoRoot = nil
@@ -570,6 +661,7 @@ struct MenuView: View {
                             model.adoptRepo(
                                 repoRoot: repoRoot,
                                 planSHA: repoAudit?.planSHA256,
+                                mount: model.adoptMountChoice.isEmpty ? nil : model.adoptMountChoice,
                                 takeoverForeign: true,
                                 pruneGlobal: model.pruneGlobalOnAdopt,
                                 shadowOnly: false
@@ -611,6 +703,7 @@ struct MenuView: View {
                     } else if state != "tracked_only" {
                         Button("Adopt with Backup…") {
                             model.pruneGlobalOnAdopt = (state == "shadowed")
+                            model.adoptMountChoice = ""
                             model.confirmingAdoptRepoRoot = repoRoot
                         }
                         .buttonStyle(.borderedProminent)

@@ -68,6 +68,8 @@ func run(args []string) error {
 		return cmdVerify(rest)
 	case "render":
 		return cmdRender(rest)
+	case "mount":
+		return cmdMount(rest)
 	case "toggle":
 		return cmdToggle(rest)
 	case "kill":
@@ -99,14 +101,15 @@ Usage:
   mcpscope import-b3 <b3-manifest.json> [--manifest PATH] [--catalog-only] [--force] [--json]
   mcpscope scan [--depth N] [--allow-home] [--json] <root-dir>...
   mcpscope audit [--repo PATH] [--manifest PATH] [--json]
-  mcpscope adopt [--manifest PATH] [--slug S] [--vendors claude,codex,agy] [--servers s1,s2] [--from-config F] [--plan-sha SHA] [--takeover-foreign] [--prune-global] [--shadow] [--dry-run] [--json] <repo-path>
+  mcpscope adopt [--manifest PATH] [--slug S] [--vendors claude,codex,agy] [--servers s1,s2] [--mount local_stub|central] [--from-config F] [--plan-sha SHA] [--takeover-foreign] [--prune-global] [--shadow] [--dry-run] [--json] <repo-path>
   mcpscope restore [--state-dir DIR] [--json] <backup-id>
   mcpscope backups [--state-dir DIR] [--json]
   mcpscope verify [--manifest PATH] [--kill-test] [--json] <repo-slug-or-path> <server>
   mcpscope render [--manifest PATH] [--repo SLUG] [--dry-run] [--check] [--no-exclude] [--json]
+  mcpscope mount [--manifest PATH] [--repo SLUG] [--all] [--json] <local_stub|central|inherit>
   mcpscope toggle [--manifest PATH] [--no-render] [--json] <repo-slug> <server> <on|off>
   mcpscope kill [--manifest PATH] [--json] <server> <on|off>
-  mcpscope add-repo [--manifest PATH] [--slug SLUG] [--vendors claude,codex,agy] [--servers s1,s2] [--from-config PATH] [--no-render] [--json] <repo-path>
+  mcpscope add-repo [--manifest PATH] [--slug SLUG] [--vendors claude,codex,agy] [--servers s1,s2] [--mount local_stub|central] [--from-config PATH] [--no-render] [--json] <repo-path>
   mcpscope remove-repo [--manifest PATH] [--clean] [--json] <repo-slug>
   mcpscope cache <stats|clear|mode> [--manifest PATH] [--server ID] [--tier2 on|off] [--json]
   mcpscope broker <status|sync|login|logout|activity> [--manifest PATH] [--no-browser] [--json] [server]
@@ -363,6 +366,7 @@ func cmdAdopt(args []string) error {
 	slug := fs.String("slug", "", "repository slug")
 	vendors := fs.String("vendors", "claude,codex,agy", "comma-separated vendors")
 	servers := fs.String("servers", "", "comma-separated catalog servers to enable")
+	mountMode := fs.String("mount", "", "payload storage mode: local_stub (<repo>/.local/mcpscope) or central (~/.local/state/mcpscope/rendered/<slug>)")
 	fromConfig := fs.String("from-config", "", "specific reviewed config file to adopt from")
 	planSHA := fs.String("plan-sha", "", "expected audit plan SHA-256")
 	takeover := fs.Bool("takeover-foreign", false, "back up and replace untracked existing/B3 stubs")
@@ -372,7 +376,7 @@ func cmdAdopt(args []string) error {
 	asJSON := fs.Bool("json", false, "output JSON")
 	valFlags := map[string]bool{
 		"manifest": true, "state-dir": true, "slug": true, "vendors": true,
-		"servers": true, "from-config": true, "plan-sha": true,
+		"servers": true, "mount": true, "from-config": true, "plan-sha": true,
 	}
 	if err := fs.Parse(reorderFlags(args, valFlags)); err != nil {
 		return err
@@ -399,6 +403,7 @@ func cmdAdopt(args []string) error {
 		Slug:            *slug,
 		Vendors:         vList,
 		Servers:         sList,
+		Mount:           strings.TrimSpace(*mountMode),
 		FromConfig:      *fromConfig,
 		PlanSHA256:      *planSHA,
 		TakeoverForeign: *takeover,
@@ -556,6 +561,188 @@ func cmdRender(args []string) error {
 	return nil
 }
 
+func cmdMount(args []string) error {
+	fs := flag.NewFlagSet("mount", flag.ContinueOnError)
+	mPath := fs.String("manifest", manifest.DefaultManifestPath(), "manifest path")
+	repoSlug := fs.String("repo", "", "set storage mode for one repo slug only (otherwise sets global default_mount)")
+	applyAll := fs.Bool("all", false, "with global default_mount change, also clear per-repo mount overrides so all repos follow the new default")
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"manifest": true, "repo": true})); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: mcpscope mount [--repo SLUG] [--all] <local_stub|central|inherit>")
+	}
+	mode := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
+	slugFilter := strings.TrimSpace(*repoSlug)
+	if slugFilter == "" {
+		if mode != "local_stub" && mode != "central" {
+			return fmt.Errorf("global default mount mode must be local_stub or central, got %q", mode)
+		}
+	} else {
+		if mode != "local_stub" && mode != "central" && mode != "inherit" {
+			return fmt.Errorf("repo mount mode must be local_stub, central, or inherit, got %q", mode)
+		}
+	}
+
+	m, err := manifest.Load(*mPath)
+	if err != nil {
+		return err
+	}
+
+	type migrationPlan struct {
+		slug    string
+		repoAbs string
+		oldDir  string
+		newDir  string
+		active  bool
+	}
+	var plans []migrationPlan
+
+	targetSlugs := []string{}
+	if slugFilter != "" {
+		if _, ok := m.Repos[slugFilter]; !ok {
+			return fmt.Errorf("unknown repo %q in manifest", slugFilter)
+		}
+		targetSlugs = append(targetSlugs, slugFilter)
+	} else {
+		for s := range m.Repos {
+			targetSlugs = append(targetSlugs, s)
+		}
+		sort.Strings(targetSlugs)
+	}
+
+	// Capture old payload locations before updating manifest fields.
+	oldDirs := map[string]string{}
+	repoAbsBySlug := map[string]string{}
+	for _, slug := range targetSlugs {
+		rc := m.Repos[slug]
+		if len(rc.Vendors) == 0 {
+			continue
+		}
+		exp, err := manifest.ExpandHome(rc.Path)
+		if err != nil {
+			continue
+		}
+		if fi, err := os.Stat(exp); err != nil || !fi.IsDir() {
+			continue
+		}
+		if realP, err := filepath.EvalSymlinks(exp); err == nil {
+			exp = realP
+		}
+		repoAbsBySlug[slug] = exp
+		oldDir, _ := renderer.PayloadRoot(m, slug, rc, exp)
+		oldDirs[slug] = oldDir
+	}
+
+	// Apply requested mount change to in-memory manifest.
+	if slugFilter != "" {
+		rc := m.Repos[slugFilter]
+		if mode == "inherit" {
+			rc.Mount = ""
+		} else {
+			rc.Mount = mode
+		}
+		m.Repos[slugFilter] = rc
+	} else {
+		m.DefaultMount = mode
+		if *applyAll {
+			for _, slug := range targetSlugs {
+				rc := m.Repos[slug]
+				rc.Mount = ""
+				m.Repos[slug] = rc
+			}
+		}
+	}
+
+	// Build migration plan and preflight every affected active repo fail-closed before writing anything.
+	for _, slug := range targetSlugs {
+		rc := m.Repos[slug]
+		repoAbs, exists := repoAbsBySlug[slug]
+		if !exists || len(rc.Vendors) == 0 {
+			continue
+		}
+		newDir, _ := renderer.PayloadRoot(m, slug, rc, repoAbs)
+		oldDir := oldDirs[slug]
+		if newDir == oldDir {
+			continue
+		}
+		pre, err := renderer.Render(m, renderer.Options{RepoFilter: slug, DryRun: true})
+		if err != nil {
+			return err
+		}
+		if pre.Refused {
+			return fmt.Errorf("mount switch refused for %s: target stubs are foreign-managed or git-tracked", slug)
+		}
+		plans = append(plans, migrationPlan{
+			slug:    slug,
+			repoAbs: repoAbs,
+			oldDir:  oldDir,
+			newDir:  newDir,
+			active:  true,
+		})
+	}
+
+	// Persist manifest and migrate + re-render each affected repo.
+	if err := manifest.Save(*mPath, m); err != nil {
+		return err
+	}
+
+	migrated := []string{}
+	cleanedOld := []string{}
+	for _, p := range plans {
+		renderer.MigratePayloadDir(p.oldDir, p.newDir)
+		rep, err := renderer.Render(m, renderer.Options{RepoFilter: p.slug, EnsureExclude: true})
+		if err != nil {
+			return fmt.Errorf("render %s after mount switch: %w", p.slug, err)
+		}
+		if rep.Refused {
+			return fmt.Errorf("render refused for %s after mount switch", p.slug)
+		}
+		migrated = append(migrated, p.slug)
+		if p.oldDir != "" && p.oldDir != p.newDir {
+			if _, err := os.Stat(p.oldDir); err == nil {
+				if err := os.RemoveAll(p.oldDir); err == nil {
+					cleanedOld = append(cleanedOld, p.oldDir)
+				}
+			}
+			// Remove empty <repo>/.local directory if switching away from local_stub left it empty.
+			if p.oldDir == filepath.Join(p.repoAbs, ".local", "mcpscope") {
+				_ = os.Remove(filepath.Join(p.repoAbs, ".local"))
+			}
+		}
+	}
+
+	effectiveDefault := m.DefaultMount
+	if effectiveDefault == "" {
+		effectiveDefault = "local_stub"
+	}
+	res := map[string]any{
+		"scope":         "global",
+		"mode":          mode,
+		"default_mount": effectiveDefault,
+		"central_dir":   filepath.Join(manifest.DefaultStateDir(), "rendered"),
+		"migrated":      migrated,
+		"cleaned_old":   cleanedOld,
+	}
+	if slugFilter != "" {
+		res["scope"] = "repo"
+		res["repo"] = slugFilter
+		res["effective_mount"] = m.EffectiveMount(m.Repos[slugFilter])
+	}
+	if *asJSON {
+		return printJSON(res)
+	}
+	if slugFilter != "" {
+		fmt.Printf("Repo %s storage mode -> %s (migrated=%d, cleaned=%d)\n",
+			slugFilter, m.EffectiveMount(m.Repos[slugFilter]), len(migrated), len(cleanedOld))
+	} else {
+		fmt.Printf("Default storage mode -> %s (migrated=%d repo(s), cleaned=%d old dir(s))\n",
+			effectiveDefault, len(migrated), len(cleanedOld))
+	}
+	return nil
+}
+
 func cmdToggle(args []string) error {
 	fs := flag.NewFlagSet("toggle", flag.ContinueOnError)
 	mPath := fs.String("manifest", manifest.DefaultManifestPath(), "manifest path")
@@ -690,11 +877,12 @@ func cmdAddRepo(args []string) error {
 	slugFlag := fs.String("slug", "", "repository slug (defaults to directory basename)")
 	vendorsFlag := fs.String("vendors", "claude,codex,agy", "comma-separated vendors (claude,codex,agy)")
 	serversFlag := fs.String("servers", "", "comma-separated catalog server names to enable")
+	mountFlag := fs.String("mount", "", "payload storage mode: local_stub or central (defaults to manifest default_mount)")
 	fromConfig := fs.String("from-config", "", "optional reviewed MCP config file to import servers from")
 	noRender := fs.Bool("no-render", false, "update manifest only without rendering")
 	asJSON := fs.Bool("json", false, "output JSON")
 	valFlags := map[string]bool{
-		"manifest": true, "slug": true, "vendors": true, "servers": true, "from-config": true,
+		"manifest": true, "slug": true, "vendors": true, "servers": true, "mount": true, "from-config": true,
 	}
 	if err := fs.Parse(reorderFlags(args, valFlags)); err != nil {
 		return err
@@ -747,8 +935,11 @@ func cmdAddRepo(args []string) error {
 
 	repoCfg := m.Repos[slug]
 	repoCfg.Path = manifest.ContractHome(absPath)
-	if repoCfg.Mount == "" {
-		repoCfg.Mount = "local_stub"
+	if mv := strings.TrimSpace(*mountFlag); mv != "" {
+		if mv != "local_stub" && mv != "central" {
+			return fmt.Errorf("invalid --mount %q (expected local_stub or central)", mv)
+		}
+		repoCfg.Mount = mv
 	}
 	if repoCfg.Worktrees == "" {
 		repoCfg.Worktrees = "auto"
@@ -849,6 +1040,7 @@ func cmdAddRepo(args []string) error {
 		return printJSON(map[string]any{
 			"slug":                   slug,
 			"path":                   repoCfg.Path,
+			"mount":                  m.EffectiveMount(repoCfg),
 			"imported_servers":       importedServers,
 			"skipped_secret_servers": skippedSecretServers,
 			"render":                 renderRep,
@@ -1191,11 +1383,13 @@ func cmdStatus(args []string) error {
 		OAuthStatus string `json:"oauth_status,omitempty"`
 	}
 	type repoRow struct {
-		Slug      string          `json:"slug"`
-		Path      string          `json:"path"`
-		TrackOnly bool            `json:"track_only"`
-		Vendors   []string        `json:"vendors"`
-		Servers   []repoServerRow `json:"servers"`
+		Slug          string          `json:"slug"`
+		Path          string          `json:"path"`
+		Mount         string          `json:"mount"`
+		MountOverride string          `json:"mount_override,omitempty"`
+		TrackOnly     bool            `json:"track_only"`
+		Vendors       []string        `json:"vendors"`
+		Servers       []repoServerRow `json:"servers"`
 	}
 
 	catNames := make([]string, 0, len(m.Servers))
@@ -1275,17 +1469,25 @@ func cmdStatus(args []string) error {
 			vendors = []string{}
 		}
 		repos = append(repos, repoRow{
-			Slug:      slug,
-			Path:      r.Path,
-			TrackOnly: len(vendors) == 0,
-			Vendors:   vendors,
-			Servers:   rows,
+			Slug:          slug,
+			Path:          r.Path,
+			Mount:         m.EffectiveMount(r),
+			MountOverride: r.Mount,
+			TrackOnly:     len(vendors) == 0,
+			Vendors:       vendors,
+			Servers:       rows,
 		})
 	}
 
+	effectiveDefaultMount := m.DefaultMount
+	if effectiveDefaultMount == "" {
+		effectiveDefaultMount = "local_stub"
+	}
 	payload := map[string]any{
 		"version":          version,
 		"manifest_path":    *mPath,
+		"default_mount":    effectiveDefaultMount,
+		"central_dir":      filepath.Join(manifest.DefaultStateDir(), "rendered"),
 		"broker_reachable": brokerReachable,
 		"broker_transport": brokerTransport,
 		"broker_url":       m.Broker.BaseURL,

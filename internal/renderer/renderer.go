@@ -127,12 +127,21 @@ func enabledServersForVendor(m *manifest.Manifest, repo manifest.RepoConfig, ven
 	return names, out
 }
 
+// PayloadRoot returns the rendered payload directory for a repo and whether centralized mode is active.
+func PayloadRoot(m *manifest.Manifest, slug string, repo manifest.RepoConfig, repoAbs string) (string, bool) {
+	if m.EffectiveMount(repo) == "central" {
+		return manifest.CentralRenderedDir(slug), true
+	}
+	return filepath.Join(repoAbs, ".local", "mcpscope"), false
+}
+
 func renderClaude(m *manifest.Manifest, slug string, repo manifest.RepoConfig, repoAbs string, worktrees []string, localToken string, opts Options, report *Report) {
 	names, srvs := enabledServersForVendor(m, repo, "claude")
+	payloadDir, isCentral := PayloadRoot(m, slug, repo, repoAbs)
 	mcpServers := map[string]any{}
 	// Merge unadopted passthrough entries (e.g., Slack, local stdio with env, or inline-secret servers)
 	// saved during `mcpscope adopt` so adoption NEVER drops existing non-brokered servers!
-	passthroughPath := filepath.Join(repoAbs, ".local", "mcpscope", "claude.passthrough.json")
+	passthroughPath := filepath.Join(payloadDir, "claude.passthrough.json")
 	if rawPT, err := os.ReadFile(passthroughPath); err == nil {
 		var pt map[string]any
 		if json.Unmarshal(rawPT, &pt) == nil {
@@ -171,16 +180,21 @@ func renderClaude(m *manifest.Manifest, slug string, repo manifest.RepoConfig, r
 	desired, _ := json.MarshalIndent(doc, "", "  ")
 	desired = append(desired, '\n')
 
-	payloadRel := filepath.Join(".local", "mcpscope", "claude.mcp.json")
-	payloadAbs := filepath.Join(repoAbs, payloadRel)
+	payloadAbs := filepath.Join(payloadDir, "claude.mcp.json")
+	payloadExclude := filepath.Join(".local", "mcpscope")
+	stubTarget := filepath.Join(".local", "mcpscope", "claude.mcp.json")
+	if isCentral {
+		payloadExclude = ""
+		stubTarget = payloadAbs
+	}
 	stubRel := ".mcp.json"
 	stubAbs := filepath.Join(repoAbs, stubRel)
 
-	if !checkStubSafety(repoAbs, slug, "claude", stubRel, payloadRel, opts, report) {
+	if !checkStubSafety(repoAbs, slug, "claude", stubRel, payloadExclude, opts, report) {
 		return
 	}
 	reconcileFile(slug, "claude", payloadAbs, desired, opts, report)
-	reconcileSymlink(slug, "claude", stubAbs, payloadRel, opts, report)
+	reconcileSymlink(slug, "claude", stubAbs, stubTarget, opts, report)
 
 	// Phase 0 live proof: Claude Code walks UP across nested <repo>/.worktrees/*
 	// and merges parent .mcp.json. Only materialize stubs in EXTERNAL worktrees
@@ -199,12 +213,19 @@ func renderClaude(m *manifest.Manifest, slug string, repo manifest.RepoConfig, r
 
 func renderCodex(m *manifest.Manifest, slug string, repo manifest.RepoConfig, repoAbs string, worktrees []string, localToken string, opts Options, report *Report) {
 	names, srvs := enabledServersForVendor(m, repo, "codex")
-	payloadRel := filepath.Join(".local", "mcpscope", "codex", "config.toml")
-	payloadAbs := filepath.Join(repoAbs, payloadRel)
+	payloadDir, isCentral := PayloadRoot(m, slug, repo, repoAbs)
+	codexDirAbs := filepath.Join(payloadDir, "codex")
+	payloadAbs := filepath.Join(codexDirAbs, "config.toml")
+	payloadExclude := filepath.Join(".local", "mcpscope")
+	stubTarget := filepath.Join(".local", "mcpscope", "codex")
+	if isCentral {
+		payloadExclude = ""
+		stubTarget = codexDirAbs
+	}
 	stubRel := ".codex"
 	stubAbs := filepath.Join(repoAbs, stubRel)
 
-	if !checkStubSafety(repoAbs, slug, "codex", stubRel, filepath.Join(".local", "mcpscope"), opts, report) {
+	if !checkStubSafety(repoAbs, slug, "codex", stubRel, payloadExclude, opts, report) {
 		return
 	}
 
@@ -226,20 +247,21 @@ func renderCodex(m *manifest.Manifest, slug string, repo manifest.RepoConfig, re
 
 	desired := mergeCodexTOML(existingText, m, names, srvs, localToken)
 	reconcileFile(slug, "codex", payloadAbs, []byte(desired), opts, report)
-	reconcileSymlink(slug, "codex", stubAbs, filepath.Join(".local", "mcpscope", "codex"), opts, report)
+	reconcileSymlink(slug, "codex", stubAbs, stubTarget, opts, report)
 
 	// Phase 0 live proof: Codex STOPS at every worktree's .git boundary and
 	// sees ZERO parent .codex/config.toml servers even when trusted.
 	// Always materialize a .codex stub in every linked worktree.
-	targetDir := filepath.Join(repoAbs, ".local", "mcpscope", "codex")
 	for _, wt := range worktrees {
 		wtStub := filepath.Join(wt, stubRel)
 		if !checkStubSafety(wt, slug, "codex", stubRel, "", opts, report) {
 			continue
 		}
-		linkTarget := targetDir
-		if rel, err := filepath.Rel(wt, targetDir); err == nil {
-			linkTarget = rel
+		linkTarget := codexDirAbs
+		if !isCentral {
+			if rel, err := filepath.Rel(wt, codexDirAbs); err == nil {
+				linkTarget = rel
+			}
 		}
 		reconcileSymlink(slug, "codex", wtStub, linkTarget, opts, report)
 	}
@@ -247,8 +269,14 @@ func renderCodex(m *manifest.Manifest, slug string, repo manifest.RepoConfig, re
 
 func renderAgy(m *manifest.Manifest, slug string, repo manifest.RepoConfig, repoAbs string, worktrees []string, localToken string, opts Options, report *Report) {
 	names, srvs := enabledServersForVendor(m, repo, "agy")
-	payloadDirRel := filepath.Join(".local", "mcpscope", "agy", agyPluginName)
-	payloadDirAbs := filepath.Join(repoAbs, payloadDirRel)
+	payloadDir, isCentral := PayloadRoot(m, slug, repo, repoAbs)
+	payloadDirAbs := filepath.Join(payloadDir, "agy", agyPluginName)
+	payloadExclude := filepath.Join(".local", "mcpscope")
+	stubTarget := filepath.Join("..", "..", ".local", "mcpscope", "agy", agyPluginName)
+	if isCentral {
+		payloadExclude = ""
+		stubTarget = payloadDirAbs
+	}
 	stubRel := filepath.Join(".agents", "plugins", agyPluginName)
 	stubAbs := filepath.Join(repoAbs, stubRel)
 
@@ -266,15 +294,13 @@ func renderAgy(m *manifest.Manifest, slug string, repo manifest.RepoConfig, repo
 		return
 	}
 
-	if !checkStubSafety(repoAbs, slug, "agy", stubRel, filepath.Join(".local", "mcpscope"), opts, report) {
+	if !checkStubSafety(repoAbs, slug, "agy", stubRel, payloadExclude, opts, report) {
 		return
 	}
 
 	pluginJSON := "{\n  \"name\": \"" + agyPluginName + "\",\n  \"version\": \"0.2.0\",\n  \"description\": \"MCPScope managed per-repo MCP plugin\"\n}\n"
 	mcpServers := map[string]any{}
-	// Merge unadopted passthrough entries (e.g., Slack, local stdio with env, or inline-secret servers)
-	// saved during `mcpscope adopt` so adoption NEVER drops existing non-brokered servers!
-	passthroughPath := filepath.Join(repoAbs, ".local", "mcpscope", "claude.passthrough.json")
+	passthroughPath := filepath.Join(payloadDir, "claude.passthrough.json")
 	if rawPT, err := os.ReadFile(passthroughPath); err == nil {
 		var pt map[string]any
 		if json.Unmarshal(rawPT, &pt) == nil {
@@ -305,7 +331,7 @@ func renderAgy(m *manifest.Manifest, slug string, repo manifest.RepoConfig, repo
 
 	reconcileFile(slug, "agy", filepath.Join(payloadDirAbs, "plugin.json"), []byte(pluginJSON), opts, report)
 	reconcileFile(slug, "agy", filepath.Join(payloadDirAbs, "mcp_config.json"), mcpBytes, opts, report)
-	reconcileSymlink(slug, "agy", stubAbs, filepath.Join("..", "..", payloadDirRel), opts, report)
+	reconcileSymlink(slug, "agy", stubAbs, stubTarget, opts, report)
 
 	for _, wt := range worktrees {
 		wtB3 := filepath.Join(wt, ".agents", "plugins", "b3-repo-mcp")
@@ -325,8 +351,10 @@ func renderAgy(m *manifest.Manifest, slug string, repo manifest.RepoConfig, repo
 			continue
 		}
 		linkTarget := payloadDirAbs
-		if rel, err := filepath.Rel(filepath.Dir(wtStub), payloadDirAbs); err == nil {
-			linkTarget = rel
+		if !isCentral {
+			if rel, err := filepath.Rel(filepath.Dir(wtStub), payloadDirAbs); err == nil {
+				linkTarget = rel
+			}
 		}
 		reconcileSymlink(slug, "agy", wtStub, linkTarget, opts, report)
 	}
@@ -631,13 +659,32 @@ func CleanRepo(m *manifest.Manifest, slug string) (*Report, error) {
 			}
 		}
 	}
-	localDir := filepath.Join(repoAbs, ".local", "mcpscope")
-	if _, err := os.Stat(localDir); err == nil {
-		if err := os.RemoveAll(localDir); err == nil {
-			rep.Actions = append(rep.Actions, Action{Repo: slug, Vendor: "all", Path: localDir, Status: "removed"})
+	for _, payloadDir := range []string{
+		filepath.Join(repoAbs, ".local", "mcpscope"),
+		manifest.CentralRenderedDir(slug),
+	} {
+		if _, err := os.Stat(payloadDir); err == nil {
+			if err := os.RemoveAll(payloadDir); err == nil {
+				rep.Actions = append(rep.Actions, Action{Repo: slug, Vendor: "all", Path: payloadDir, Status: "removed"})
+			}
 		}
 	}
 	return rep, nil
+}
+
+// MigratePayloadDir copies preserved passthrough/Codex files when switching a repo between
+// local_stub (<repo>/.local/mcpscope) and central (~/.local/state/mcpscope/rendered/<slug>).
+func MigratePayloadDir(oldDir, newDir string) {
+	if oldDir == newDir {
+		return
+	}
+	for _, rel := range []string{"claude.passthrough.json", filepath.Join("codex", "config.toml")} {
+		src := filepath.Join(oldDir, rel)
+		dst := filepath.Join(newDir, rel)
+		if raw, err := os.ReadFile(src); err == nil {
+			_ = atomicWriteFile(dst, raw, 0o600)
+		}
+	}
 }
 
 func reconcileFile(slug, vendor, path string, desired []byte, opts Options, report *Report) {

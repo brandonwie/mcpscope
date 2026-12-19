@@ -21,6 +21,7 @@ final class MenuModel: ObservableObject {
     @Published private(set) var lastBackupID: String?
     @Published var confirmingAdoptRepoRoot: String?
     @Published var pruneGlobalOnAdopt: Bool = false
+    @Published var adoptMountChoice: String = ""
     @Published private(set) var busy = false
     @Published private(set) var statusBanner: String?
     @Published private(set) var errorBanner: String?
@@ -206,7 +207,30 @@ final class MenuModel: ObservableObject {
         }
     }
 
-    func adoptRepo(repoRoot: String, planSHA: String?, takeoverForeign: Bool, pruneGlobal: Bool, shadowOnly: Bool) {
+    func setMount(mode: String, repo: String? = nil, applyAll: Bool = false) {
+        guard let runner else { return }
+        Task {
+            busy = true
+            defer { busy = false }
+            do {
+                let res = try await runner.setMount(mode: mode, repo: repo, applyAll: applyAll)
+                let label = (res.effectiveMount ?? res.defaultMount) == "central"
+                    ? "Central Folder (~/.local/state/mcpscope/rendered)"
+                    : "Repo-Local (.local/mcpscope)"
+                if let r = res.repo, !r.isEmpty {
+                    statusBanner = "\(r) config storage -> \(label)"
+                } else {
+                    statusBanner = "Default config storage -> \(label) (\(res.migrated.count) repo(s) migrated)"
+                }
+                errorBanner = nil
+                snapshot = try await runner.status()
+            } catch {
+                errorBanner = error.localizedDescription
+            }
+        }
+    }
+
+    func adoptRepo(repoRoot: String, planSHA: String?, mount: String? = nil, takeoverForeign: Bool, pruneGlobal: Bool, shadowOnly: Bool) {
         guard let runner else { return }
         Task {
             busy = true
@@ -215,6 +239,7 @@ final class MenuModel: ObservableObject {
                 let res = try await runner.adopt(
                     repoPath: repoRoot,
                     planSHA: planSHA,
+                    mount: mount,
                     takeoverForeign: takeoverForeign,
                     pruneGlobal: pruneGlobal,
                     shadowOnly: shadowOnly

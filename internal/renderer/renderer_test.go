@@ -287,3 +287,105 @@ func TestRenderRefusesForeignB3AndGitTrackedAndUnknownSymlink(t *testing.T) {
 		t.Fatalf("expected B3 sibling AGY plugin to trigger refused_foreign, got %+v", rep2)
 	}
 }
+
+func TestRenderCentralMountAndWorktrees(t *testing.T) {
+	base := t.TempDir()
+	stateDir := filepath.Join(base, "custom-state") // intentionally omits "mcpscope" to test custom MCPSCOPE_STATE_DIR
+	t.Setenv("MCPSCOPE_STATE_DIR", stateDir)
+
+	repo := filepath.Join(base, "central-repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, repo)
+
+	nestedWT := filepath.Join(repo, ".worktrees", "wt-nested")
+	extWT := filepath.Join(base, "wt-ext")
+	runGit(t, repo, "worktree", "add", "-b", "wt-nested", nestedWT)
+	runGit(t, repo, "worktree", "add", "-b", "wt-ext", extWT)
+
+	m := &manifest.Manifest{
+		SchemaVersion: manifest.SchemaVersion,
+		DefaultMount:  "central",
+		Broker:        manifest.DefaultBroker(),
+		Servers: map[string]manifest.ServerConfig{
+			"notion": {
+				Transport: "http",
+				URL:       "https://mcp.notion.com/mcp",
+				BrokerID:  "notion",
+				AuthTier:  "broker",
+			},
+		},
+		Repos: map[string]manifest.RepoConfig{
+			"centraldemo": {
+				Path:      repo,
+				Vendors:   []string{"claude", "codex", "agy"},
+				Worktrees: "auto",
+				Servers:   map[string]manifest.ServerToggle{"notion": {Enabled: true}},
+			},
+		},
+	}
+
+	rep, err := Render(m, Options{EnsureExclude: true})
+	if err != nil {
+		t.Fatalf("central Render failed: %v", err)
+	}
+	if rep.Refused {
+		t.Fatalf("expected no refused actions in central mode, got %+v", rep.Actions)
+	}
+
+	// Zero <repo>/.local/mcpscope directory may exist inside the repository!
+	if _, err := os.Stat(filepath.Join(repo, ".local", "mcpscope")); !os.IsNotExist(err) {
+		t.Fatal("central mount must NOT create <repo>/.local/mcpscope")
+	}
+
+	centralRoot := filepath.Join(stateDir, "rendered", "centraldemo")
+	claudeTarget, err := os.Readlink(filepath.Join(repo, ".mcp.json"))
+	if err != nil || claudeTarget != filepath.Join(centralRoot, "claude.mcp.json") {
+		t.Fatalf("expected .mcp.json -> %s, got %q (err=%v)", filepath.Join(centralRoot, "claude.mcp.json"), claudeTarget, err)
+	}
+	codexTarget, err := os.Readlink(filepath.Join(repo, ".codex"))
+	if err != nil || codexTarget != filepath.Join(centralRoot, "codex") {
+		t.Fatalf("expected .codex -> %s, got %q (err=%v)", filepath.Join(centralRoot, "codex"), codexTarget, err)
+	}
+	agyTarget, err := os.Readlink(filepath.Join(repo, ".agents", "plugins", agyPluginName))
+	if err != nil || agyTarget != filepath.Join(centralRoot, "agy", agyPluginName) {
+		t.Fatalf("expected agy plugin -> %s, got %q (err=%v)", filepath.Join(centralRoot, "agy", agyPluginName), agyTarget, err)
+	}
+
+	// Nested worktree: NO duplicate .mcp.json, YES .codex + AGY pointing into centralRoot
+	if _, err := os.Lstat(filepath.Join(nestedWT, ".mcp.json")); !os.IsNotExist(err) {
+		t.Error("Claude must not create duplicate .mcp.json in nested worktree")
+	}
+	for _, wt := range []string{nestedWT, extWT} {
+		ct, err := os.Readlink(filepath.Join(wt, ".codex"))
+		if err != nil || ct != filepath.Join(centralRoot, "codex") {
+			t.Errorf("worktree %s .codex -> %q (err=%v), want %s", wt, ct, err, filepath.Join(centralRoot, "codex"))
+		}
+		at, err := os.Readlink(filepath.Join(wt, ".agents", "plugins", agyPluginName))
+		if err != nil || at != filepath.Join(centralRoot, "agy", agyPluginName) {
+			t.Errorf("worktree %s agy -> %q (err=%v), want %s", wt, at, err, filepath.Join(centralRoot, "agy", agyPluginName))
+		}
+	}
+	extClaude, err := os.Readlink(filepath.Join(extWT, ".mcp.json"))
+	if err != nil || extClaude != filepath.Join(centralRoot, "claude.mcp.json") {
+		t.Errorf("external worktree .mcp.json -> %q (err=%v)", extClaude, err)
+	}
+
+	// CheckOnly immediately after central Render must report zero drift and zero refusals
+	checkRep, err := Render(m, Options{CheckOnly: true})
+	if err != nil || checkRep.Drifted || checkRep.Refused {
+		t.Fatalf("expected clean central --check, got err=%v drifted=%v refused=%v actions=%+v", err, checkRep.Drifted, checkRep.Refused, checkRep.Actions)
+	}
+
+	// CleanRepo must remove stubs AND the central rendered folder cleanly
+	if _, err := CleanRepo(m, "centraldemo"); err != nil {
+		t.Fatalf("CleanRepo central failed: %v", err)
+	}
+	if _, err := os.Stat(centralRoot); !os.IsNotExist(err) {
+		t.Errorf("expected central rendered dir %s removed by CleanRepo", centralRoot)
+	}
+	if _, err := os.Lstat(filepath.Join(nestedWT, ".codex")); !os.IsNotExist(err) {
+		t.Errorf("expected nested worktree .codex removed by CleanRepo")
+	}
+}

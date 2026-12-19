@@ -326,10 +326,24 @@ func DetectForeignManager(cfgPath, symlinkTarget, content string) string {
 	if isB3 {
 		return "b3"
 	}
+	centralPrefix := filepath.Clean(filepath.Join(manifest.DefaultStateDir(), "rendered")) + string(filepath.Separator)
+	cleanTarget := ""
+	if symlinkTarget != "" {
+		cleanTarget = filepath.Clean(symlinkTarget)
+	}
+	cleanCfg := ""
+	if cfgPath != "" {
+		cleanCfg = filepath.Clean(cfgPath)
+	}
 	isScope := strings.Contains(content, "mcpscope-managed-mcp-ids-v1") ||
 		strings.Contains(content, "mcpscope-generated") ||
 		strings.Contains(symlinkTarget, ".local/mcpscope") ||
-		strings.Contains(cfgPath, ".local/mcpscope")
+		strings.Contains(cfgPath, ".local/mcpscope") ||
+		(cleanTarget != "" && strings.HasPrefix(cleanTarget, centralPrefix)) ||
+		(cleanCfg != "" && strings.HasPrefix(cleanCfg, centralPrefix)) ||
+		(strings.Contains(symlinkTarget, "/rendered/") && strings.Contains(symlinkTarget, "mcpscope")) ||
+		(strings.Contains(cfgPath, "/rendered/") && strings.Contains(cfgPath, "mcpscope")) ||
+		strings.HasSuffix(symlinkTarget, "/agy/mcpscope-repo")
 	if isScope {
 		return "mcpscope"
 	}

@@ -30,6 +30,7 @@ type AdoptOptions struct {
 	Slug            string
 	Vendors         []string
 	Servers         []string
+	Mount           string // "" (inherit default_mount) | "local_stub" | "central"
 	FromConfig      string
 	PlanSHA256      string
 	TakeoverForeign bool
@@ -46,6 +47,7 @@ type AdoptReport struct {
 	Mode                 string           `json:"mode"` // "dry_run" | "track_only" | "adopted"
 	Slug                 string           `json:"slug"`
 	RepoPath             string           `json:"repo_path"`
+	Mount                string           `json:"mount,omitempty"`
 	PlanSHA256           string           `json:"plan_sha256"`
 	BackupID             string           `json:"backup_id,omitempty"`
 	AdoptedServers       []string         `json:"adopted_servers"`
@@ -62,6 +64,9 @@ type AdoptReport struct {
 // are preserved intact via Claude passthrough JSON and Codex TOML table preservation; any render
 // refusal or error triggers automatic rollback from the backup bundle.
 func Adopt(opts AdoptOptions) (*AdoptReport, error) {
+	if opts.Mount != "" && opts.Mount != "local_stub" && opts.Mount != "central" {
+		return nil, fmt.Errorf("invalid mount mode %q (expected local_stub or central)", opts.Mount)
+	}
 	if opts.ManifestPath == "" {
 		opts.ManifestPath = manifest.DefaultManifestPath()
 	}
@@ -172,8 +177,12 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 	if opts.ShadowOnly {
 		repoCfg := m.Repos[slug]
 		repoCfg.Path = manifest.ContractHome(absRepo)
-		repoCfg.Mount = "local_stub"
-		repoCfg.Worktrees = "auto"
+		if opts.Mount != "" {
+			repoCfg.Mount = opts.Mount
+		}
+		if repoCfg.Worktrees == "" {
+			repoCfg.Worktrees = "auto"
+		}
 		repoCfg.Vendors = []string{} // empty => renderer writes nothing!
 		if repoCfg.Servers == nil {
 			repoCfg.Servers = map[string]manifest.ServerToggle{}
@@ -207,6 +216,7 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 		}
 		m.Repos[slug] = repoCfg
 		rep.Mode = "track_only"
+		rep.Mount = m.EffectiveMount(repoCfg)
 		if !opts.DryRun {
 			if err := manifest.Save(opts.ManifestPath, m); err != nil {
 				return nil, err
@@ -365,9 +375,13 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 		}
 	}
 
-	localDir := filepath.Join(absRepo, ".local", "mcpscope")
-	if _, err := os.Stat(localDir); errors.Is(err, os.ErrNotExist) {
-		rec.CreatedPaths = append(rec.CreatedPaths, localDir)
+	candidateRepo := m.Repos[slug]
+	if opts.Mount != "" {
+		candidateRepo.Mount = opts.Mount
+	}
+	payloadDir, _ := renderer.PayloadRoot(m, slug, candidateRepo, absRepo)
+	if _, err := os.Stat(payloadDir); errors.Is(err, os.ErrNotExist) {
+		rec.CreatedPaths = append(rec.CreatedPaths, payloadDir)
 	}
 	if err := saveReceipt(bundleDir, rec); err != nil {
 		return nil, err
@@ -380,12 +394,12 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 
 	// 2. Seed unadopted passthrough preservation for Claude & Codex before replacing stubs.
 	if len(claudeOrigRaw) > 0 {
-		if err := writeClaudePassthrough(absRepo, claudeOrigRaw, adoptedSet); err != nil {
+		if err := writeClaudePassthrough(payloadDir, claudeOrigRaw, adoptedSet); err != nil {
 			return rollback(err)
 		}
 	}
 	if len(codexOrigRaw) > 0 {
-		codexPayload := filepath.Join(absRepo, ".local", "mcpscope", "codex", "config.toml")
+		codexPayload := filepath.Join(payloadDir, "codex", "config.toml")
 		// Strip B3 header markers from seeded copy so mergeCodexTOML preserves all non-adopted tables cleanly.
 		cleaned := stripForeignHeaderComments(string(codexOrigRaw))
 		if err := writePrivateFile(codexPayload, []byte(cleaned), 0o600); err != nil {
@@ -418,8 +432,12 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 	// 5. Update manifest & render repo + linked worktrees.
 	repoCfg := m.Repos[slug]
 	repoCfg.Path = manifest.ContractHome(absRepo)
-	repoCfg.Mount = "local_stub"
-	repoCfg.Worktrees = "auto"
+	if opts.Mount != "" {
+		repoCfg.Mount = opts.Mount
+	}
+	if repoCfg.Worktrees == "" {
+		repoCfg.Worktrees = "auto"
+	}
 	repoCfg.Vendors = writableVendors
 	if repoCfg.Servers == nil {
 		repoCfg.Servers = map[string]manifest.ServerToggle{}
@@ -428,6 +446,7 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 		repoCfg.Servers[name] = manifest.ServerToggle{Enabled: true}
 	}
 	m.Repos[slug] = repoCfg
+	rep.Mount = m.EffectiveMount(repoCfg)
 
 	if err := manifest.Save(opts.ManifestPath, m); err != nil {
 		return rollback(err)
@@ -447,7 +466,7 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 	return rep, nil
 }
 
-func writeClaudePassthrough(repoAbs string, origRaw []byte, adoptedSet map[string]bool) error {
+func writeClaudePassthrough(payloadDir string, origRaw []byte, adoptedSet map[string]bool) error {
 	var doc map[string]any
 	if err := json.Unmarshal(origRaw, &doc); err != nil {
 		return nil
@@ -470,7 +489,7 @@ func writeClaudePassthrough(repoAbs string, origRaw []byte, adoptedSet map[strin
 		return err
 	}
 	encoded = append(encoded, '\n')
-	return writePrivateFile(filepath.Join(repoAbs, ".local", "mcpscope", "claude.passthrough.json"), encoded, 0o600)
+	return writePrivateFile(filepath.Join(payloadDir, "claude.passthrough.json"), encoded, 0o600)
 }
 
 func stripForeignHeaderComments(tomlText string) string {

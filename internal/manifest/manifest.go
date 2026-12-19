@@ -69,6 +69,7 @@ var (
 // Manifest is the zero-secret, $HOME-relative declarative source of truth.
 type Manifest struct {
 	SchemaVersion int                     `json:"schema_version"`
+	DefaultMount  string                  `json:"default_mount,omitempty"` // "local_stub" (default, inside <repo>/.local/mcpscope) | "central" (~/.local/state/mcpscope/rendered/<slug>)
 	Broker        BrokerConfig            `json:"broker"`
 	Cache         CacheConfig             `json:"cache,omitempty"`
 	Servers       map[string]ServerConfig `json:"servers"`
@@ -114,7 +115,7 @@ type ServerConfig struct {
 // RepoConfig declares per-repository MCP grants.
 type RepoConfig struct {
 	Path      string                  `json:"path"`                 // $HOME-relative path, e.g. "$HOME/dev/my-app"
-	Mount     string                  `json:"mount,omitempty"`      // "local_stub" (default) | "direct"
+	Mount     string                  `json:"mount,omitempty"`      // "" (inherit default_mount) | "local_stub" | "central" | "direct"
 	Worktrees string                  `json:"worktrees,omitempty"`  // "auto" (default) | "none"
 	Vendors   []string                `json:"vendors"`              // subset of ["claude", "codex", "agy"]
 	Servers   map[string]ServerToggle `json:"servers"`
@@ -240,6 +241,9 @@ func (m *Manifest) Validate() error {
 	if m.SchemaVersion != SchemaVersion {
 		errs = append(errs, fmt.Sprintf("schema_version must be %d, got %d", SchemaVersion, m.SchemaVersion))
 	}
+	if m.DefaultMount != "" && m.DefaultMount != "local_stub" && m.DefaultMount != "central" {
+		errs = append(errs, fmt.Sprintf("default_mount: must be local_stub or central, got %q", m.DefaultMount))
+	}
 	if err := ValidateURL(m.Broker.BaseURL, true); err != nil {
 		errs = append(errs, fmt.Sprintf("broker.base_url: %v", err))
 	}
@@ -317,8 +321,8 @@ func (m *Manifest) Validate() error {
 		} else if absHomePathRe.MatchString(repo.Path) {
 			errs = append(errs, fmt.Sprintf("repos.%s.path: must use $HOME instead of hardcoded user home path", slug))
 		}
-		if repo.Mount != "" && repo.Mount != "local_stub" && repo.Mount != "direct" {
-			errs = append(errs, fmt.Sprintf("repos.%s.mount: must be local_stub or direct", slug))
+		if repo.Mount != "" && repo.Mount != "local_stub" && repo.Mount != "central" && repo.Mount != "direct" {
+			errs = append(errs, fmt.Sprintf("repos.%s.mount: must be local_stub, central, or direct", slug))
 		}
 		if repo.Worktrees != "" && repo.Worktrees != "auto" && repo.Worktrees != "none" {
 			errs = append(errs, fmt.Sprintf("repos.%s.worktrees: must be auto or none", slug))
@@ -340,6 +344,25 @@ func (m *Manifest) Validate() error {
 		return errors.New(strings.Join(errs, "; "))
 	}
 	return nil
+}
+
+// EffectiveMount resolves the rendered payload storage mode for one repo ("local_stub" or "central").
+func (m *Manifest) EffectiveMount(repo RepoConfig) string {
+	if repo.Mount == "central" {
+		return "central"
+	}
+	if repo.Mount == "local_stub" || repo.Mount == "direct" {
+		return "local_stub"
+	}
+	if m.DefaultMount == "central" {
+		return "central"
+	}
+	return "local_stub"
+}
+
+// CentralRenderedDir returns the single centralized rendered payload folder for one repo slug.
+func CentralRenderedDir(slug string) string {
+	return filepath.Join(DefaultStateDir(), "rendered", slug)
 }
 
 // EffectiveAuthTier defaults http servers to "broker" and stdio servers to "none".

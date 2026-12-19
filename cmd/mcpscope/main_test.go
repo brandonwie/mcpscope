@@ -168,3 +168,106 @@ func TestCLIEndToEndWorkflow(t *testing.T) {
 		t.Error("expected .mcp.json cleaned up after remove-repo --clean")
 	}
 }
+
+func TestCLIMountSwitchingPreservesDataAndCleansOldDir(t *testing.T) {
+	tmp := t.TempDir()
+	stateDir := filepath.Join(tmp, "state")
+	t.Setenv("MCPSCOPE_STATE_DIR", stateDir)
+	manifestPath := filepath.Join(tmp, "manifest.json")
+
+	repoDir := filepath.Join(tmp, "app-repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "user.email", "test@example.com"},
+		{"config", "user.name", "Test"},
+	} {
+		if out, err := exec.Command("git", append([]string{"-C", repoDir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"add", "README.md"},
+		{"commit", "-m", "init"},
+		{"worktree", "add", "-b", "wt1", filepath.Join(repoDir, ".worktrees", "wt1")},
+	} {
+		if out, err := exec.Command("git", append([]string{"-C", repoDir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+	}
+
+	if _, err := captureRun(t, "init", "--manifest", manifestPath); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	// Add repo under default local_stub
+	if out, err := captureRun(t, "add-repo", repoDir, "--slug", "app", "--servers", "notion", "--manifest", manifestPath, "--json"); err != nil {
+		t.Fatalf("add-repo: %v\n%s", err, out)
+	}
+	// Seed passthrough + custom Codex section inside repo-local payload
+	localPayload := filepath.Join(repoDir, ".local", "mcpscope")
+	if err := os.WriteFile(filepath.Join(localPayload, "claude.passthrough.json"), []byte(`{"slack":{"type":"http","url":"https://mcp.slack.com/mcp"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	codexLocal := filepath.Join(localPayload, "codex", "config.toml")
+	origCodex, _ := os.ReadFile(codexLocal)
+	if err := os.WriteFile(codexLocal, append(origCodex, []byte("\n[custom_section]\nflag = true\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Switch global default to central -> migrates inheriting repo "app", cleans .local/mcpscope
+	out, err := captureRun(t, "mount", "central", "--manifest", manifestPath, "--json")
+	if err != nil {
+		t.Fatalf("mount central failed: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(localPayload); !os.IsNotExist(err) {
+		t.Fatalf("expected old %s removed after switching to central", localPayload)
+	}
+	// Verify passthrough + custom Codex section survived into central folder!
+	claudeAfter, err := os.ReadFile(filepath.Join(repoDir, ".mcp.json"))
+	if err != nil || !strings.Contains(string(claudeAfter), `"slack"`) {
+		t.Fatalf("expected preserved slack passthrough in central .mcp.json, got %q (err=%v)", string(claudeAfter), err)
+	}
+	codexAfter, err := os.ReadFile(filepath.Join(repoDir, ".worktrees", "wt1", ".codex", "config.toml"))
+	if err != nil || !strings.Contains(string(codexAfter), "[custom_section]") {
+		t.Fatalf("expected preserved custom_section in worktree central codex config, got %q (err=%v)", string(codexAfter), err)
+	}
+
+	// 2. Override just "app" back to local_stub
+	out2, err := captureRun(t, "mount", "local_stub", "--repo", "app", "--manifest", manifestPath, "--json")
+	if err != nil {
+		t.Fatalf("mount --repo app local_stub failed: %v\n%s", err, out2)
+	}
+	if _, err := os.Stat(localPayload); err != nil {
+		t.Fatalf("expected %s recreated on local_stub override: %v", localPayload, err)
+	}
+	centralPayload := filepath.Join(stateDir, "rendered", "app")
+	if _, err := os.Stat(centralPayload); !os.IsNotExist(err) {
+		t.Fatalf("expected old central dir %s removed after switching repo back to local_stub", centralPayload)
+	}
+
+	// 3. status --json reports default_mount="central", repo mount="local_stub", mount_override="local_stub"
+	stOut, err := captureRun(t, "status", "--manifest", manifestPath, "--json")
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if !strings.Contains(stOut, `"default_mount": "central"`) || !strings.Contains(stOut, `"mount_override": "local_stub"`) {
+		t.Fatalf("unexpected status mount fields:\n%s", stOut)
+	}
+
+	// 4. Reset "app" back to inherit global default ("central")
+	out3, err := captureRun(t, "mount", "inherit", "--repo", "app", "--manifest", manifestPath, "--json")
+	if err != nil {
+		t.Fatalf("mount inherit failed: %v\n%s", err, out3)
+	}
+	if _, err := os.Stat(centralPayload); err != nil {
+		t.Fatalf("expected central dir %s restored on inherit: %v", centralPayload, err)
+	}
+	if _, err := os.Stat(localPayload); !os.IsNotExist(err) {
+		t.Fatalf("expected local payload %s cleaned on inherit", localPayload)
+	}
+}
