@@ -81,8 +81,60 @@ struct MCPScopeSmoke {
         }
     }
 
+    static func checkOnboardModels() throws {
+        struct Fixture: Decodable {
+            let plan: OnboardPlan
+            let result: OnboardApplyResult
+            let catalog: CatalogServerRow
+            let repo: RepoServerRow
+        }
+
+        let fixture = """
+        {
+          "plan": {
+            "plan_sha256": "abc123", "sources_scanned": ["/tmp/config.toml"],
+            "candidates": [{
+              "id": "demo", "name": "demo", "transport": "http", "url": "https://example.com/mcp",
+              "suggested_auth_tier": "vaulted_header", "header_keys": ["X-API-Key"],
+              "has_inline_secrets": true, "vault_importable": true, "importable": false,
+              "already_in_catalog": false,
+              "sources": [{"vendor": "codex", "config_path": "/tmp/config.toml", "server_name": "demo"}]
+            }],
+            "project_hints": [{"vendor": "codex", "repo_path": "/tmp/repo", "servers": ["demo"]}]
+          },
+          "result": {
+            "dry_run": false, "plan_sha256": "abc123", "backup_id": "backup-1",
+            "imported_servers": ["demo"], "vaulted_servers": ["demo"],
+            "skipped_servers": [], "pruned_global": ["demo"]
+          },
+          "catalog": {
+            "name": "demo", "transport": "http", "auth_tier": "vaulted_header",
+            "broker_alive": true, "killed": false, "oauth_status": "vaulted_header"
+          },
+          "repo": {
+            "name": "demo", "transport": "http", "auth_tier": "vaulted_header", "enabled": true,
+            "broker_alive": true, "killed": false, "oauth_status": "header_missing"
+          }
+        }
+        """
+        let data = try JSONDecoder().decode(Fixture.self, from: Data(fixture.utf8))
+        guard data.plan.planSHA256 == "abc123", data.plan.sourcesScanned == ["/tmp/config.toml"],
+              let candidate = data.plan.candidates.first, candidate.suggestedAuthTier == "vaulted_header",
+              candidate.hasInlineSecrets, candidate.vaultImportable, !candidate.importable, !candidate.alreadyInCatalog,
+              candidate.headerKeys == ["X-API-Key"], candidate.sources.first?.serverName == "demo",
+              data.plan.projectHints?.first?.id == "codex:/tmp/repo", data.plan.warnings == nil,
+              !data.result.dryRun, data.result.planSHA256 == data.plan.planSHA256, data.result.backupID == "backup-1",
+              data.result.importedServers == ["demo"], data.result.vaultedServers == ["demo"],
+              data.result.skippedServers.isEmpty, data.result.prunedGlobal == ["demo"],
+              data.catalog.isDaemonProxied, data.catalog.oauthStatus == "vaulted_header",
+              data.repo.isDaemonProxied, data.repo.oauthStatus == "header_missing" else {
+            throw NSError(domain: "MCPScopeSmoke", code: 14, userInfo: [NSLocalizedDescriptionKey: "unexpected onboarding or vaulted header data"])
+        }
+    }
+
     static func run() async throws {
         try checkGatewayExposure()
+        try checkOnboardModels()
         let fm = FileManager.default
         let tmpDir = fm.temporaryDirectory.appendingPathComponent("mcpscope-swift-smoke-\(UUID().uuidString)")
         try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)

@@ -198,7 +198,7 @@ struct MenuView: View {
                 if !isTrackOnly && !unattached.isEmpty {
                     Menu {
                         ForEach(unattached) { srv in
-                            if repo.isGatewayEnabled && srv.transport == "http" && srv.authTier == "broker" {
+                            if repo.isGatewayEnabled && srv.transport == "http" && srv.isDaemonProxied {
                                 Button("Add \(srv.name) live (Gateway)") {
                                     model.toggleServer(repo: repo.slug, server: srv.name, enabled: true, exposure: "gateway")
                                 }
@@ -321,7 +321,7 @@ struct MenuView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if server.authTier == "broker", let bid = server.brokerID {
+                if server.isDaemonProxied, let bid = server.brokerID {
                     Menu {
                         Button("Verify Proxy Route") {
                             model.verifyProxy(repo: repoSlug, server: server.name, killTest: false)
@@ -346,7 +346,7 @@ struct MenuView: View {
                     .disabled(model.busy)
                 }
                 if !isTrackOnly {
-                    if (gatewayEnabled || server.isGateway) && server.transport == "http" && server.authTier == "broker" {
+                    if (gatewayEnabled || server.isGateway) && server.transport == "http" && server.isDaemonProxied {
                         exposureMenu(repoSlug: repoSlug, server: server)
                     }
                     Toggle("", isOn: Binding(
@@ -381,6 +381,9 @@ struct MenuView: View {
     }
 
     private func subtitleFor(_ server: RepoServerRow) -> String {
+        if server.authTier == "vaulted_header" {
+            return "vaulted header • \(server.oauthStatus ?? "unknown")"
+        }
         if server.transport == "stdio" {
             return "stdio (local direct) • applies next session"
         }
@@ -494,7 +497,20 @@ struct MenuView: View {
                             .truncationMode(.middle)
                     }
                     Spacer()
-                    if srv.authTier == "broker", let bid = srv.brokerID {
+                    if srv.authTier == "vaulted_header" {
+                        if srv.oauthStatus == "vaulted_header", let bid = srv.brokerID {
+                            Button("Clear Secret") {
+                                model.logoutServer(server: bid)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .disabled(model.busy)
+                        } else if srv.oauthStatus == "header_missing" {
+                            Text("vault key missing")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                        }
+                    } else if srv.isDaemonProxied, let bid = srv.brokerID {
                         if srv.oauthStatus == "authenticated" {
                             Button("Sign Out") {
                                 model.logoutServer(server: bid)
@@ -525,14 +541,95 @@ struct MenuView: View {
 
     private func statusColor(for srv: CatalogServerRow) -> Color {
         if srv.killed { return .red }
+        if srv.authTier == "vaulted_header" {
+            return srv.oauthStatus == "vaulted_header" ? .green : .orange
+        }
         if srv.transport == "stdio" { return .blue }
         if srv.oauthStatus == "authenticated" || srv.brokerAlive { return .green }
         if srv.authTier == "vendor_managed" { return .purple }
         return .orange
     }
 
+    private var globalSetupsCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Global Setups (Zero-TCC)")
+                    .font(.callout.weight(.semibold))
+                Spacer()
+                Button("Check Global", action: model.loadGlobalInventory)
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(model.busy)
+            }
+
+            if let plan = model.onboardPlan {
+                let readyCount = plan.candidates.filter {
+                    !$0.alreadyInCatalog && ($0.importable || (model.onboardVaultHeaders && $0.vaultImportable))
+                }.count
+                Text("\(plan.sourcesScanned.count) source(s) • \(plan.candidates.count) server(s)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+
+                ForEach(plan.candidates) { candidate in
+                    onboardCandidateRow(candidate)
+                }
+
+                if plan.candidates.contains(where: { !$0.alreadyInCatalog && $0.vaultImportable }) {
+                    Toggle("Vault inline HTTP API-key headers (AES-256-GCM)", isOn: $model.onboardVaultHeaders)
+                        .controlSize(.small)
+                        .disabled(model.busy)
+                }
+                if readyCount > 0 {
+                    Toggle("Prune imported entries from global configs (backed up)", isOn: $model.onboardPruneGlobal)
+                        .controlSize(.small)
+                        .disabled(model.busy)
+                    Button("Import \(readyCount) to ~/.mcpscope", action: model.applyGlobalOnboard)
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.mini)
+                        .disabled(model.busy)
+                }
+            }
+        }
+        .font(.caption)
+        .padding(8)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func onboardCandidateRow(_ candidate: OnboardCandidate) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Text(candidate.name)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(candidate.suggestedAuthTier)
+                    .padding(.horizontal, 5)
+                    .background(.quaternary, in: Capsule())
+                Spacer(minLength: 0)
+                ForEach(Set(candidate.sources.map(\.vendor)).sorted(), id: \.self) { vendor in
+                    Text(vendor)
+                        .padding(.horizontal, 5)
+                        .background(Color.blue.opacity(0.12), in: Capsule())
+                }
+                if candidate.alreadyInCatalog {
+                    Text("in catalog")
+                        .padding(.horizontal, 5)
+                        .background(Color.green.opacity(0.12), in: Capsule())
+                }
+            }
+            if !candidate.alreadyInCatalog, let reason = candidate.skipReason, !reason.isEmpty {
+                Text(reason)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.caption2)
+    }
+
     @ViewBuilder
     private var scanSection: some View {
+        globalSetupsCard
+        Divider()
+
         HStack {
             Text("Read-only discovery + migration audit (never runs commands).")
                 .font(.caption)
@@ -541,6 +638,7 @@ struct MenuView: View {
             Button("Choose Folder…", action: onPickWorkspaceFolder)
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
+                .disabled(model.busy)
         }
 
         if let rep = model.scanReport {

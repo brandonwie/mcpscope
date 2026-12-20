@@ -62,6 +62,7 @@ public struct StatusSnapshot: Codable, Sendable {
 
 public struct CatalogServerRow: Codable, Identifiable, Sendable {
     public var id: String { name }
+    public var isDaemonProxied: Bool { authTier == "broker" || authTier == "vaulted_header" }
     public let name: String
     public let transport: String
     public let url: String?
@@ -104,6 +105,7 @@ public struct RepoRow: Codable, Identifiable, Sendable {
 
 public struct RepoServerRow: Codable, Identifiable, Sendable {
     public var id: String { name }
+    public var isDaemonProxied: Bool { authTier == "broker" || authTier == "vaulted_header" }
     public let name: String
     public let transport: String
     public let authTier: String
@@ -122,6 +124,96 @@ public struct RepoServerRow: Codable, Identifiable, Sendable {
         case brokerID = "broker_id"
         case brokerAlive = "broker_alive"
         case oauthStatus = "oauth_status"
+    }
+}
+
+public struct OnboardPlan: Codable, Sendable {
+    public let planSHA256: String
+    public let sourcesScanned: [String]
+    public let candidates: [OnboardCandidate]
+    public let projectHints: [OnboardProjectHint]?
+    public let warnings: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case candidates, warnings
+        case planSHA256 = "plan_sha256"
+        case sourcesScanned = "sources_scanned"
+        case projectHints = "project_hints"
+    }
+}
+
+public struct OnboardCandidate: Codable, Identifiable, Sendable {
+    public let id: String
+    public let name: String
+    public let transport: String
+    public let url: String?
+    public let command: String?
+    public let args: [String]?
+    public let suggestedAuthTier: String
+    public let headerKeys: [String]?
+    public let envKeys: [String]?
+    public let hasInlineSecrets: Bool
+    public let vaultImportable: Bool
+    public let importable: Bool
+    public let alreadyInCatalog: Bool
+    public let skipReason: String?
+    public let sources: [OnboardSource]
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, transport, url, command, args, importable, sources
+        case suggestedAuthTier = "suggested_auth_tier"
+        case headerKeys = "header_keys"
+        case envKeys = "env_keys"
+        case hasInlineSecrets = "has_inline_secrets"
+        case vaultImportable = "vault_importable"
+        case alreadyInCatalog = "already_in_catalog"
+        case skipReason = "skip_reason"
+    }
+}
+
+public struct OnboardSource: Codable, Sendable {
+    public let vendor: String
+    public let configPath: String
+    public let serverName: String
+
+    enum CodingKeys: String, CodingKey {
+        case vendor
+        case configPath = "config_path"
+        case serverName = "server_name"
+    }
+}
+
+public struct OnboardProjectHint: Codable, Identifiable, Sendable {
+    public var id: String { vendor + ":" + repoPath }
+    public let repoPath: String
+    public let vendor: String
+    public let servers: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case vendor, servers
+        case repoPath = "repo_path"
+    }
+}
+
+public struct OnboardApplyResult: Codable, Sendable {
+    public let dryRun: Bool
+    public let planSHA256: String
+    public let backupID: String?
+    public let importedServers: [String]
+    public let vaultedServers: [String]
+    public let skippedServers: [String]
+    public let prunedGlobal: [String]
+    public let warnings: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case warnings
+        case dryRun = "dry_run"
+        case planSHA256 = "plan_sha256"
+        case backupID = "backup_id"
+        case importedServers = "imported_servers"
+        case vaultedServers = "vaulted_servers"
+        case skippedServers = "skipped_servers"
+        case prunedGlobal = "pruned_global"
     }
 }
 

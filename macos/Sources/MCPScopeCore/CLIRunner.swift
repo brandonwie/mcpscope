@@ -104,6 +104,20 @@ public struct CLIRunner: Sendable {
         try await runJSON(["status", "--json"] + manifestArgs())
     }
 
+    public func onboardPlan() async throws -> OnboardPlan {
+        try await runJSON(["onboard", "--json"] + manifestArgs())
+    }
+
+    public func onboardApply(planSHA: String, servers: [String], vaultHeaders: Bool, pruneGlobal: Bool) async throws -> OnboardApplyResult {
+        var args = ["onboard", "--apply", "--plan-sha", planSHA, "--json"]
+        if !servers.isEmpty {
+            args += ["--servers", servers.joined(separator: ",")]
+        }
+        if vaultHeaders { args.append("--vault-headers") }
+        if pruneGlobal { args.append("--prune-global") }
+        return try await runJSON(args + manifestArgs())
+    }
+
     public func serviceStatus() async throws -> ServiceStatus {
         try await runJSON(["service", "status", "--json"])
     }

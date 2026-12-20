@@ -15,6 +15,15 @@ final class MenuModel: ObservableObject {
     @Published var selectedTab: PanelTab = .repos
     @Published private(set) var snapshot: StatusSnapshot?
     @Published private(set) var serviceStatus: ServiceStatus?
+    @Published private(set) var onboardPlan: OnboardPlan? {
+        didSet {
+            // Consent to vault or prune applies only to the reviewed plan.
+            onboardVaultHeaders = false
+            onboardPruneGlobal = false
+        }
+    }
+    @Published var onboardVaultHeaders: Bool = false
+    @Published var onboardPruneGlobal: Bool = false
     @Published private(set) var scanReport: ScanReport?
     @Published private(set) var scannedRepoAudits: [String: RepoAudit] = [:]
     @Published private(set) var doctorReport: DoctorReport?
@@ -185,7 +194,8 @@ final class MenuModel: ObservableObject {
         runExclusive { runner in
             do {
                 try await runner.logoutBroker(server: server)
-                self.statusBanner = "Signed out of \(server) (encrypted token & cache cleared)"
+                let vaulted = self.snapshot?.catalog.contains { $0.brokerID == server && $0.authTier == "vaulted_header" } == true
+                self.statusBanner = vaulted ? "Cleared secret for \(server)" : "Signed out of \(server) (encrypted token & cache cleared)"
                 self.errorBanner = nil
                 self.snapshot = try await runner.status()
             } catch {
@@ -216,6 +226,42 @@ final class MenuModel: ObservableObject {
                     : "Tier 2 tools/call cache set to Shadow Telemetry only"
                 self.errorBanner = nil
                 self.snapshot = try await runner.status()
+            } catch {
+                self.errorBanner = error.localizedDescription
+            }
+        }
+    }
+
+    func loadGlobalInventory() {
+        runExclusive { runner in
+            do {
+                let plan = try await runner.onboardPlan()
+                self.onboardPlan = plan
+                self.statusBanner = "Checked \(plan.sourcesScanned.count) global config(s): \(plan.candidates.count) server(s) found"
+                self.errorBanner = nil
+            } catch {
+                self.onboardPlan = nil
+                self.errorBanner = error.localizedDescription
+            }
+        }
+    }
+
+    func applyGlobalOnboard() {
+        guard let plan = onboardPlan else { return }
+        runExclusive { runner in
+            do {
+                let res = try await runner.onboardApply(
+                    planSHA: plan.planSHA256, servers: [],
+                    vaultHeaders: self.onboardVaultHeaders, pruneGlobal: self.onboardPruneGlobal
+                )
+                if let backupID = res.backupID, !backupID.isEmpty {
+                    self.lastBackupID = backupID
+                }
+                self.statusBanner = "Imported \(res.importedServers.count) server(s) (\(res.vaultedServers.count) vaulted)"
+                self.errorBanner = nil
+                self.onboardPlan = nil
+                self.snapshot = try await runner.status()
+                self.onboardPlan = try? await runner.onboardPlan()
             } catch {
                 self.errorBanner = error.localizedDescription
             }
@@ -326,6 +372,9 @@ final class MenuModel: ObservableObject {
                 self.statusBanner = "Restored backup \(res.backupID) (\(res.restoredItems.count) restored, \(res.removedPaths.count) removed)"
                 self.lastBackupID = nil
                 self.errorBanner = nil
+                if self.onboardPlan != nil {
+                    self.onboardPlan = try? await runner.onboardPlan()
+                }
                 self.snapshot = try await runner.status()
             } catch {
                 self.errorBanner = error.localizedDescription
