@@ -611,47 +611,63 @@ func cmdToggle(args []string) error {
 		return fmt.Errorf("state must be on or off, got %q", state)
 	}
 
-	m, err := manifest.Load(*mPath)
-	if err != nil {
-		return err
-	}
-	repo, ok := m.Repos[slug]
-	if !ok {
-		return fmt.Errorf("unknown repo %q in manifest", slug)
-	}
-	if _, ok := m.Servers[srvName]; !ok {
-		return fmt.Errorf("unknown server %q in manifest catalog", srvName)
-	}
-	if repo.Servers == nil {
-		repo.Servers = map[string]manifest.ServerToggle{}
-	}
-	repo.Servers[srvName] = manifest.ServerToggle{Enabled: enabled}
-	m.Repos[slug] = repo
-
-	srv := m.Servers[srvName]
-	brokered := srv.Transport == "http" && srv.EffectiveAuthTier() == "broker"
-	needsRender := false
-	var renderRep *renderer.Report
-	if !*noRender {
-		// Dry-run preflight before mutating manifest so refused repos don't drift silently.
-		pre, err := renderer.Render(m, renderer.Options{RepoFilter: slug, DryRun: true})
+	var (
+		m           *manifest.Manifest
+		srv         manifest.ServerConfig
+		brokered    bool
+		needsRender bool
+		renderRep   *renderer.Report
+	)
+	if err := manifest.WithLock(*mPath, func() error {
+		var err error
+		m, err = manifest.Load(*mPath)
 		if err != nil {
 			return err
 		}
-		for _, action := range pre.Actions {
-			if action.Status == "would_update" {
-				needsRender = true
-			}
+		repo, ok := m.Repos[slug]
+		if !ok {
+			return fmt.Errorf("unknown repo %q in manifest", slug)
 		}
-		if pre.Refused {
-			if *asJSON {
-				_ = printJSON(map[string]any{"repo": slug, "server": srvName, "enabled": enabled, "render": pre})
-			}
-			return errors.New("toggle refused: target repo stubs are foreign-managed or git-tracked")
+		if _, ok := m.Servers[srvName]; !ok {
+			return fmt.Errorf("unknown server %q in manifest catalog", srvName)
 		}
-	}
+		if repo.Servers == nil {
+			repo.Servers = map[string]manifest.ServerToggle{}
+		}
+		repo.Servers[srvName] = manifest.ServerToggle{Enabled: enabled}
+		m.Repos[slug] = repo
 
-	if err := manifest.Save(*mPath, m); err != nil {
+		srv = m.Servers[srvName]
+		brokered = srv.Transport == "http" && srv.EffectiveAuthTier() == "broker"
+		if !*noRender {
+			// Dry-run preflight before mutating manifest so refused repos don't drift silently.
+			pre, err := renderer.Render(m, renderer.Options{RepoFilter: slug, DryRun: true})
+			if err != nil {
+				return err
+			}
+			for _, action := range pre.Actions {
+				if action.Status == "would_update" {
+					needsRender = true
+				}
+			}
+			if pre.Refused {
+				if *asJSON {
+					_ = printJSON(map[string]any{"repo": slug, "server": srvName, "enabled": enabled, "render": pre})
+				}
+				return errors.New("toggle refused: target repo stubs are foreign-managed or git-tracked")
+			}
+		}
+		if err := manifest.Save(*mPath, m); err != nil {
+			return err
+		}
+		if needsRender {
+			renderRep, err = renderer.Render(m, renderer.Options{RepoFilter: slug, EnsureExclude: true})
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 	applies := "new_sessions"
@@ -659,15 +675,9 @@ func cmdToggle(args []string) error {
 		if bc, e := broker.NewClient(m.Broker); e == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			if e = bc.SetRepoServerEnabled(ctx, slug, srv.EffectiveBrokerID(srvName), enabled); e == nil {
+			if e = bc.SetRepoServerEnabled(ctx, slug, srv.EffectiveBrokerID(srvName), enabled); e == nil && !needsRender {
 				applies = "live"
 			}
-		}
-	}
-	if needsRender {
-		renderRep, err = renderer.Render(m, renderer.Options{RepoFilter: slug, EnsureExclude: true})
-		if err != nil {
-			return err
 		}
 	}
 	if *asJSON {

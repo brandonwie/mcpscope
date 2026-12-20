@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 )
 
 const SchemaVersion = 1
@@ -79,10 +80,11 @@ type Manifest struct {
 
 // BrokerConfig points to the built-in standalone `mcpscope serve` daemon.
 type BrokerConfig struct {
-	BaseURL        string `json:"base_url"`
-	SocketPath     string `json:"socket_path,omitempty"`
-	APIKeyEnv      string `json:"api_key_env,omitempty"`
-	LocalTokenFile string `json:"local_token_file,omitempty"`
+	BaseURL                string `json:"base_url"`
+	SocketPath             string `json:"socket_path,omitempty"`
+	APIKeyEnv              string `json:"api_key_env,omitempty"`
+	LocalTokenFile         string `json:"local_token_file,omitempty"`
+	AllowLegacyGlobalRoute bool   `json:"allow_legacy_global_route,omitempty"`
 }
 
 // CacheConfig configures MCPScope's RAM-only two-tier response cache.
@@ -298,6 +300,24 @@ func Load(path string) (*Manifest, error) {
 		return nil, fmt.Errorf("validate manifest %s: %w", path, err)
 	}
 	return &m, nil
+}
+
+// WithLock serializes cross-process read-modify-write manifest mutations via an advisory flock.
+func WithLock(path string, fn func() error) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create manifest lock dir %s: %w", dir, err)
+	}
+	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("open manifest lock: %w", err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return fmt.Errorf("lock manifest: %w", err)
+	}
+	defer func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }()
+	return fn()
 }
 
 // Save atomically writes a validated manifest file (0600 temp -> sync -> rename).

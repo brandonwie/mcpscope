@@ -82,27 +82,39 @@ final class BundledDaemonManager {
     }
 
     func stopForHandoff() async throws {
-        guard let proc = child, proc.isRunning else {
+        if let proc = child, proc.isRunning {
+            proc.terminate()
+            // Allow the daemon's five-second graceful shutdown to finish.
+            for _ in 0..<60 {
+                if !proc.isRunning { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            guard !proc.isRunning else {
+                throw CLIRunnerError.executionFailed(code: 1, stderr: "App-managed daemon is still stopping. Try again.")
+            }
             child = nil
+            await waitForSocket(alive: false)
             return
         }
-        proc.terminate()
-        // Allow the daemon's five-second graceful shutdown to finish.
-        for _ in 0..<60 {
-            if !proc.isRunning { break }
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        guard !proc.isRunning else {
-            throw CLIRunnerError.executionFailed(code: 1, stderr: "App-managed daemon is still stopping. Try again.")
-        }
         child = nil
+        if !hasLaunchAgent && isSocketAlive(path: sockPath) {
+            throw CLIRunnerError.executionFailed(
+                code: 1,
+                stderr: "An external mcpscope daemon is already running on \(sockPath). Stop it first before enabling the LaunchAgent."
+            )
+        }
     }
 
     func restartAfterMigration(using runner: CLIRunner) async -> String? {
         do {
-            try await stopForHandoff()
+            if let proc = child, proc.isRunning {
+                try await stopForHandoff()
+            }
             if hasLaunchAgent {
-                _ = try await runner.installService()
+                let st = try await runner.installService()
+                if !st.socketAlive {
+                    await waitForSocket(alive: true)
+                }
             }
         } catch {
             return "Migrated ~/.mcpscope, but could not restart the daemon: \(error.localizedDescription)"

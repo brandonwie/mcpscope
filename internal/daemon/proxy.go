@@ -334,14 +334,16 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) warmUpstreamTools(ctx context.Context, serverID string) error {
-	srv, st, g, ok := d.lookup(scope{server: serverID})
-	if !ok || !g.enabled {
+	srv, st, enabled, ok := d.lookupServer(serverID)
+	if !ok || !enabled {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stop := context.AfterFunc(g.ctx, cancel)
-	defer stop()
+	if st.ctx != nil {
+		stop := context.AfterFunc(st.ctx, cancel)
+		defer stop()
+	}
 	st.mu.Lock()
 	st.connecting = true
 	st.mu.Unlock()
@@ -357,7 +359,7 @@ func (d *Daemon) warmUpstreamTools(ctx context.Context, serverID string) error {
 	st.mu.Lock()
 	proto := st.upstreamProto
 	st.mu.Unlock()
-	key := cache.BuildScopedKey("", g.policyGen, st.accountGen, serverID, oauth.BindingKey(serverID, srv.URL), proto, "tools/list", []byte("{}"))
+	key := cache.BuildScopedKey("", 0, st.accountGen, serverID, oauth.BindingKey(serverID, srv.URL), proto, "tools/list", []byte("{}"))
 	_, _, err := d.cache.GetOrLoad(ctx, serverID, cache.Tier1Discovery, key, true, srv.CacheMode == "off", func(ctx context.Context) ([]byte, bool, time.Duration, error) {
 		raw, err := d.forwardUpstreamRPC(ctx, serverID, srv, st, "tools/list", []byte("{}"))
 		if err == nil {
@@ -428,7 +430,11 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, serverID string, srv
 	if json.Unmarshal(initRes.Capabilities["tools"], &tools) == nil && tools.ListChanged {
 		d.mu.RLock()
 		if st == d.states[serverID] && !d.kills[serverID] {
-			streamCtx, stop := context.WithCancel(d.grants[scope{server: serverID}].ctx)
+			parent := st.ctx
+			if parent == nil {
+				parent = d.root
+			}
+			streamCtx, stop := context.WithCancel(parent)
 			st.stopStream = stop
 			go d.listenUpstream(streamCtx, serverID, srv.URL, sessID, proto)
 		}
@@ -610,8 +616,11 @@ func scanEvents(body io.Reader, visit func([]byte) bool) error {
 }
 
 func (d *Daemon) listenUpstream(ctx context.Context, id, endpoint, sid, proto string) {
+	backoff := 2 * time.Second
+	forceRefresh := false
 	for ctx.Err() == nil {
-		token, err := d.oauth.GetValidToken(ctx, id, endpoint, false)
+		token, err := d.oauth.GetValidToken(ctx, id, endpoint, forceRefresh)
+		forceRefresh = false
 		if err != nil {
 			return
 		}
@@ -627,23 +636,43 @@ func (d *Daemon) listenUpstream(ctx context.Context, id, endpoint, sid, proto st
 		}
 		resp, err := d.httpClient.Do(req)
 		if err == nil {
-			if resp.StatusCode != http.StatusOK || !strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+			switch {
+			case resp.StatusCode == http.StatusUnauthorized:
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+				resp.Body.Close()
+				forceRefresh = true
+				continue
+			case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed:
+				resp.Body.Close()
+				return
+			case resp.StatusCode == http.StatusOK && strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream"):
+				backoff = 2 * time.Second
+				_ = scanEvents(resp.Body, func(data []byte) bool {
+					var msg struct{ Method string }
+					if json.Unmarshal(data, &msg) == nil && msg.Method == "notifications/tools/list_changed" && ctx.Err() == nil {
+						d.upstreamChanged(id)
+					}
+					return false
+				})
+				resp.Body.Close()
+			case resp.StatusCode >= 500:
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+				resp.Body.Close()
+			default:
 				resp.Body.Close()
 				return
 			}
-			_ = scanEvents(resp.Body, func(data []byte) bool {
-				var msg struct{ Method string }
-				if json.Unmarshal(data, &msg) == nil && msg.Method == "notifications/tools/list_changed" && ctx.Err() == nil {
-					d.upstreamChanged(id)
-				}
-				return false
-			})
-			resp.Body.Close()
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(5 * time.Second):
+		case <-time.After(backoff):
+			if backoff < 30*time.Second {
+				backoff *= 2
+				if backoff > 30*time.Second {
+					backoff = 30 * time.Second
+				}
+			}
 		}
 	}
 }

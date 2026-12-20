@@ -65,6 +65,16 @@ func (h *sessionHub) removeLocked(id string) {
 	delete(h.sessions, id)
 }
 
+func (h *sessionHub) closeScope(key scope) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for sid, s := range h.sessions {
+		if s.scope.server == key.server && (key.repo == "" || s.scope.repo == key.repo) {
+			h.removeLocked(sid)
+		}
+	}
+}
+
 func (h *sessionHub) use(id string, key scope, remove bool) (*session, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

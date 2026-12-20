@@ -145,6 +145,53 @@ func TestScanAGYHomePluginsAndRepository(t *testing.T) {
 		t.Fatalf("expected non-empty RepoRoot for workspace config: %+v", report.Configs[0])
 	}
 }
+
+func TestLoopbackBrokerBearerHeaderNotFlaggedAsInlineSecret(t *testing.T) {
+	repo := t.TempDir()
+	// 1. Clean Phase 2 .mcp.json + .codex/config.toml with loopback Bearer token -> MUST NOT flag ContainsSecrets / HasInlineSecrets!
+	mcpJSON := `{"_comment":"mcpscope-generated: managed by MCPScope","mcpServers":{"notion":{"type":"http","url":"http://127.0.0.1:8787/mcp/r/demo/s/notion","headers":{"Authorization":"Bearer 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}}}`
+	mcpPath := filepath.Join(repo, ".mcp.json")
+	mustWrite(t, mcpPath, mcpJSON)
+	cfg, err := InspectConfigFile(repo, mcpPath, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ContainsSecrets || len(cfg.Servers) != 1 || cfg.Servers[0].HasInlineSecrets || !cfg.Servers[0].AlreadyBrokered {
+		t.Fatalf("expected clean brokered .mcp.json without secret flags, got %+v", cfg)
+	}
+
+	codexTOML := "# mcpscope-managed-mcp-ids-v1: notion\n[mcp_servers.notion]\nurl = \"http://127.0.0.1:8787/mcp/r/demo/s/notion\"\nhttp_headers = { \"Authorization\" = \"Bearer 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\" }\n"
+	codexPath := filepath.Join(repo, ".codex", "config.toml")
+	mustMkdir(t, filepath.Dir(codexPath))
+	mustWrite(t, codexPath, codexTOML)
+	ccfg, err := InspectConfigFile(repo, codexPath, "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ccfg.ContainsSecrets || len(ccfg.Servers) != 1 || ccfg.Servers[0].HasInlineSecrets || !ccfg.Servers[0].AlreadyBrokered {
+		t.Fatalf("expected clean brokered codex config without secret flags, got %+v", ccfg)
+	}
+
+	// 2. Mixed file with a REAL non-brokered upstream Bearer token MUST STILL flag ContainsSecrets=true and HasInlineSecrets=true!
+	mixedJSON := `{"mcpServers":{"notion":{"type":"http","url":"http://127.0.0.1:8787/mcp/r/demo/s/notion","headers":{"Authorization":"Bearer 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},"direct":{"type":"http","url":"https://api.example.com/mcp","headers":{"Authorization":"Bearer real-upstream-secret-token-9999"}}}}`
+	mixedPath := filepath.Join(repo, "mixed.mcp.json")
+	mustWrite(t, mixedPath, mixedJSON)
+	mcfg, err := InspectConfigFile(repo, mixedPath, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !mcfg.ContainsSecrets {
+		t.Fatalf("expected mixed file with real upstream Bearer secret to flag ContainsSecrets=true: %+v", mcfg)
+	}
+	for _, s := range mcfg.Servers {
+		if s.Name == "notion" && s.HasInlineSecrets {
+			t.Fatalf("brokered server should not be flagged HasInlineSecrets: %+v", s)
+		}
+		if s.Name == "direct" && !s.HasInlineSecrets {
+			t.Fatalf("direct server with real Bearer token MUST be flagged HasInlineSecrets: %+v", s)
+		}
+	}
+}
 func TestLoopbackScopedPaths(t *testing.T) {
 	for _, path := range []string{"/mcp/s/x", "/mcp/r/app/s/x"} {
 		if !isLoopbackProxyPath("http://localhost:8787"+path) || isLoopbackProxyPath("https://example.org"+path) || isLoopbackProxyPath("http://localhost"+path+"/extra") {

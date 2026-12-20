@@ -61,6 +61,7 @@ type ShadowConflict struct {
 	Code             string `json:"code"`
 	Vendor           string `json:"vendor"`
 	Server           string `json:"server,omitempty"`
+	MatchedServer    string `json:"matched_server,omitempty"`
 	RepoPath         string `json:"repo_path,omitempty"`
 	GlobalConfigPath string `json:"global_config_path,omitempty"`
 	RepoConfigPath   string `json:"repo_config_path,omitempty"`
@@ -492,6 +493,7 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 					Code:             "global_direct_shadows_or_duplicates",
 					Vendor:           gs.Vendor,
 					Server:           gsrv.Name,
+					MatchedServer:    matchedName,
 					RepoPath:         repoAbs,
 					GlobalConfigPath: gs.ConfigPath,
 					Message:          fmt.Sprintf("Global %s server %q (%s) shadows or duplicates %q across all repos", gs.Vendor, gsrv.Name, gsrv.URL, matchedName),

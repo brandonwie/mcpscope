@@ -536,7 +536,9 @@ func TestScopedControlAndStreams(t *testing.T) {
 	d.hub.sessions[expired].lastActive = time.Now().Add(-25 * time.Hour)
 	d.hub.mu.Unlock()
 	call("POST", a, expired, "tools/list", 404)
-	active := open("/mcp/s/notion", "")
+	// Legacy unscoped /mcp/s/<id> MUST return 404 when repos exist unless allow_legacy_global_route is opted in.
+	call("POST", "/mcp/s/notion", "", "tools/list", 404)
+	active := open(b, "")
 	shutdown, stop := context.WithTimeout(ctx, 2*time.Second)
 	defer stop()
 	if err := d.Shutdown(shutdown); err != nil {

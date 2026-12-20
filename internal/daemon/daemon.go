@@ -65,6 +65,8 @@ type ServerRuntimeView struct {
 type serverState struct {
 	mu              sync.Mutex
 	initMu          sync.Mutex
+	ctx             context.Context
+	cancel          context.CancelFunc
 	stopStream      context.CancelFunc
 	srv             manifest.ServerConfig // guarded by Daemon.mu
 	accountGen      uint64
@@ -107,8 +109,9 @@ type Daemon struct {
 
 	mu         sync.RWMutex
 	manifest   *manifest.Manifest
-	manifestMT time.Time
-	states     map[string]*serverState
+	manifestMT   time.Time
+	manifestSize int64
+	states       map[string]*serverState
 
 	oauth      *oauth.Manager
 	cache      *cache.Cache
@@ -189,10 +192,17 @@ func New(opts Options) (*Daemon, error) {
 			Tier2TTL:      time.Duration(m.Cache.Tier2TTLSec) * time.Second,
 			Tier2ReadOnly: m.Cache.Tier2ReadOnly,
 		}),
-		httpClient: &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 30 * time.Second, IdleConnTimeout: 90 * time.Second}},
+		httpClient: &http.Client{
+			Transport: &http.Transport{
+				DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+				TLSHandshakeTimeout: 10 * time.Second,
+				IdleConnTimeout:     90 * time.Second,
+			},
+		},
 	}
 	if fi, err := os.Stat(opts.ManifestPath); err == nil {
 		d.manifestMT = fi.ModTime()
+		d.manifestSize = fi.Size()
 	}
 	d.syncStatesLocked(m)
 
@@ -351,7 +361,7 @@ func (d *Daemon) maybeReloadManifest() {
 		return
 	}
 	d.mu.RLock()
-	changed := fi.ModTime().After(d.manifestMT)
+	changed := !fi.ModTime().Equal(d.manifestMT) || fi.Size() != d.manifestSize
 	d.mu.RUnlock()
 	if !changed {
 		return
@@ -376,6 +386,7 @@ func (d *Daemon) reloadManifest() error {
 	d.manifest = m
 	if fi != nil {
 		d.manifestMT = fi.ModTime()
+		d.manifestSize = fi.Size()
 	}
 	d.syncStatesLocked(m)
 	d.mu.Unlock()
@@ -404,8 +415,12 @@ func (d *Daemon) newGrantLocked(enabled bool) grant {
 }
 
 func (d *Daemon) resetServerLocked(id string, srv manifest.ServerConfig) {
+	if old := d.states[id]; old != nil && old.cancel != nil {
+		old.cancel()
+	}
 	d.generation++
-	d.states[id] = &serverState{srv: srv, accountGen: d.generation, readOnlyTools: map[string]bool{}}
+	ctx, cancel := context.WithCancel(d.root)
+	d.states[id] = &serverState{ctx: ctx, cancel: cancel, srv: srv, accountGen: d.generation, readOnlyTools: map[string]bool{}}
 	d.invalidateLocked(id)
 }
 
@@ -430,12 +445,17 @@ func (d *Daemon) accountChanged(id string) {
 
 func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
 	desired := map[scope]bool{}
+	liveServers := map[string]bool{}
+	allowGlobal := m.Broker.AllowLegacyGlobalRoute || len(m.Repos) == 0
 	for name, srv := range m.Servers {
 		if srv.Transport != "http" || srv.EffectiveAuthTier() != "broker" {
 			continue
 		}
 		id := srv.EffectiveBrokerID(name)
-		desired[scope{server: id}] = true
+		liveServers[id] = true
+		if allowGlobal {
+			desired[scope{server: id}] = true
+		}
 		if st := d.states[id]; st == nil || st.srv.URL != srv.URL {
 			d.resetServerLocked(id, srv)
 		} else {
@@ -450,14 +470,22 @@ func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
 			}
 		}
 	}
-	for id := range d.states {
-		if !desired[scope{server: id}] {
+	for id, st := range d.states {
+		if !liveServers[id] {
+			if st.cancel != nil {
+				st.cancel()
+			}
 			delete(d.states, id)
 			d.cache.InvalidateServer(id)
+			d.hub.closeScope(scope{server: id})
 		}
 	}
 	for key, g := range d.grants {
-		if enabled, ok := desired[key]; !ok || enabled != g.enabled {
+		if enabled, ok := desired[key]; !ok {
+			g.cancel()
+			delete(d.grants, key)
+			d.hub.closeScope(key)
+		} else if enabled != g.enabled {
 			g.cancel()
 			delete(d.grants, key)
 			d.hub.broadcast(key)
@@ -468,6 +496,17 @@ func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
 			d.grants[key] = d.newGrantLocked(enabled)
 		}
 	}
+}
+
+func (d *Daemon) lookupServer(id string) (manifest.ServerConfig, *serverState, bool, bool) {
+	d.maybeReloadManifest()
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	st := d.states[id]
+	if st == nil {
+		return manifest.ServerConfig{}, nil, false, false
+	}
+	return st.srv, st, !d.kills[id], true
 }
 
 func (d *Daemon) lookup(key scope) (manifest.ServerConfig, *serverState, grant, bool) {
@@ -685,7 +724,7 @@ func (d *Daemon) handleServerAction(w http.ResponseWriter, r *http.Request) {
 	}
 	action := parts[1]
 
-	srv, _, _, ok := d.lookup(scope{server: id})
+	srv, _, _, ok := d.lookupServer(id)
 	if !ok {
 		writeAPIError(w, http.StatusNotFound, fmt.Sprintf("unknown broker server %q", id))
 		return
@@ -782,6 +821,12 @@ func (d *Daemon) handleRepoAction(w http.ResponseWriter, r *http.Request) {
 	key := scope{p[0], p[2]}
 	enabled := p[3] == "enable"
 	d.maybeReloadManifest()
+	d.mu.RLock()
+	_, exists := d.grants[key]
+	d.mu.RUnlock()
+	if !exists {
+		_ = d.reloadManifest()
+	}
 	d.mu.Lock()
 	g, ok := d.grants[key]
 	if ok && g.enabled != enabled {
@@ -831,11 +876,40 @@ func (d *Daemon) handleCacheMode(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	d.mu.Lock()
-	d.manifest.Cache.Tier2ReadOnly = body.Tier2ReadOnly
-	mCopy := *d.manifest
-	d.mu.Unlock()
-	_ = manifest.Save(d.opts.ManifestPath, &mCopy)
+	var saveErr error
+	if d.opts.ManifestPath != "" {
+		saveErr = manifest.WithLock(d.opts.ManifestPath, func() error {
+			m, err := manifest.Load(d.opts.ManifestPath)
+			if err != nil {
+				d.mu.RLock()
+				cp := *d.manifest
+				d.mu.RUnlock()
+				m = &cp
+			}
+			m.Cache.Tier2ReadOnly = body.Tier2ReadOnly
+			if err := manifest.Save(d.opts.ManifestPath, m); err != nil {
+				return err
+			}
+			fi, _ := os.Stat(d.opts.ManifestPath)
+			d.mu.Lock()
+			d.manifest = m
+			if fi != nil {
+				d.manifestMT = fi.ModTime()
+				d.manifestSize = fi.Size()
+			}
+			d.syncStatesLocked(m)
+			d.mu.Unlock()
+			return nil
+		})
+	} else {
+		d.mu.Lock()
+		d.manifest.Cache.Tier2ReadOnly = body.Tier2ReadOnly
+		d.mu.Unlock()
+	}
+	if saveErr != nil {
+		writeAPIError(w, http.StatusInternalServerError, saveErr.Error())
+		return
+	}
 	d.cache.UpdateConfig(cache.Config{Tier2ReadOnly: body.Tier2ReadOnly})
 	writeAPIJSON(w, http.StatusOK, map[string]any{"success": true, "data": d.cache.Stats()})
 }

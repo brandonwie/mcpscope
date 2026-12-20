@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/audit"
@@ -113,7 +114,11 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 		rep.Failures = append(rep.Failures, msg)
 	}
 
-	// Stage 1: Verify rendered vendor files read back from disk + anti-shadow audit.
+	// Stage 1: Verify rendered vendor files read back from disk (URL + Bearer header) + anti-shadow audit.
+	if opts.StateDir == "" {
+		opts.StateDir = manifest.DefaultStateDir()
+	}
+	localToken, tokenErr := manifest.ReadLocalToken(opts.StateDir, m.Broker.LocalTokenFile)
 	renderedEndpoint := expectedURL
 	if len(repoCfg.Vendors) == 0 {
 		rep.Warnings = append(rep.Warnings, "repo is in Track-Only mode (vendors=[]); no rendered stubs checked")
@@ -129,18 +134,27 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 			chk = VendorConfigCheck{Vendor: v, ConfigPath: path, Detail: "missing Claude project server"}
 			var doc struct {
 				Projects map[string]struct {
-					Servers map[string]struct{ URL string } `json:"mcpServers"`
+					Servers map[string]struct {
+						URL     string            `json:"url"`
+						Headers map[string]string `json:"headers"`
+					} `json:"mcpServers"`
 				}
 			}
 			if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &doc) == nil {
-				chk.RenderedURL = doc.Projects[repoAbs].Servers[opts.Server].URL
-				chk.OK = chk.RenderedURL == expectedURL || chk.RenderedURL == legacyURL
-				if chk.OK {
-					chk.Detail = "Claude project points to MCPScope"
+				entry := doc.Projects[repoAbs].Servers[opts.Server]
+				chk.RenderedURL = entry.URL
+				if chk.RenderedURL == expectedURL || chk.RenderedURL == legacyURL {
+					if localToken != "" && entry.Headers["Authorization"] != "Bearer "+localToken {
+						chk.OK = false
+						chk.Detail = "missing or stale Authorization Bearer header in Claude project config; run `mcpscope render`"
+					} else {
+						chk.OK = true
+						chk.Detail = "Claude project points to MCPScope"
+					}
 				}
 			}
 		} else {
-			chk = checkRenderedVendorURL(repoAbs, v, opts.Server, expectedURL, legacyURL)
+			chk = checkRenderedVendorURL(repoAbs, v, opts.Server, expectedURL, legacyURL, localToken)
 		}
 		if chk.OK && chk.RenderedURL == legacyURL {
 			chk.Detail = "legacy unscoped broker endpoint"
@@ -163,17 +177,16 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 	})
 	if err == nil {
 		for _, c := range auditRep.Conflicts {
-			if c.Server != "" && c.Server != opts.Server {
+			matchesServer := c.Server == "" || c.Server == opts.Server || c.MatchedServer == opts.Server
+			if !matchesServer {
 				continue
 			}
 			switch c.Code {
-			case "direct_url_bypassing_broker", "wrong_broker_endpoint":
+			case "direct_url_bypassing_broker", "wrong_broker_endpoint", "global_direct_shadows_or_duplicates":
 				if !slices.Contains(repoCfg.Vendors, c.Vendor) {
 					rep.Warnings = append(rep.Warnings, c.Message)
 					continue
 				}
-				fail(c.Message)
-			case "global_direct_shadows_or_duplicates":
 				fail(c.Message)
 			case "claude_project_entry_shadows", "codex_missing_trust_row":
 				rep.Warnings = append(rep.Warnings, c.Message)
@@ -212,12 +225,8 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 	}
 
 	// Stage 3: Live Streamable HTTP loopback TCP probe against the EXACT rendered URL!
-	if opts.StateDir == "" {
-		opts.StateDir = manifest.DefaultStateDir()
-	}
-	localToken, err := manifest.ReadLocalToken(opts.StateDir, m.Broker.LocalTokenFile)
-	if err != nil {
-		fail(fmt.Sprintf("read local token: %v", err))
+	if tokenErr != nil {
+		fail(fmt.Sprintf("read local token: %v", tokenErr))
 		return rep, nil
 	}
 	probe := broker.ProbeEndpointMCP(ctx, renderedEndpoint, localToken)
@@ -330,7 +339,7 @@ func resolveRepo(m *manifest.Manifest, ref string) (string, manifest.RepoConfig,
 	return filepath.Base(abs), manifest.RepoConfig{Path: manifest.ContractHome(abs), Vendors: []string{"claude", "codex", "agy"}}, abs, nil
 }
 
-func checkRenderedVendorURL(repoAbs, vendor, serverName, expectedURL, legacyURL string) VendorConfigCheck {
+func checkRenderedVendorURL(repoAbs, vendor, serverName, expectedURL, legacyURL, localToken string) VendorConfigCheck {
 	var cfgPath, format string
 	switch vendor {
 	case "claude":
@@ -359,6 +368,10 @@ func checkRenderedVendorURL(repoAbs, vendor, serverName, expectedURL, legacyURL 
 				return chk
 			}
 			if s.URL == expectedURL || s.URL == legacyURL {
+				if localToken != "" && !renderedHasBearer(cfgPath, format, serverName, localToken) {
+					chk.Detail = "missing or stale Authorization Bearer header; run `mcpscope render`"
+					return chk
+				}
 				chk.OK = true
 				chk.Detail = "points directly to MCPScope loopback proxy"
 				return chk
@@ -369,4 +382,45 @@ func checkRenderedVendorURL(repoAbs, vendor, serverName, expectedURL, legacyURL 
 	}
 	chk.Detail = fmt.Sprintf("server %q not found in %s", serverName, cfgPath)
 	return chk
+}
+
+func renderedHasBearer(cfgPath, format, serverName, token string) bool {
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return false
+	}
+	want := "Bearer " + token
+	if format == "codex" {
+		inTarget := false
+		for _, line := range strings.Split(string(raw), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+				sec := strings.TrimSpace(trimmed[1 : len(trimmed)-1])
+				inTarget = false
+				if strings.HasPrefix(sec, "mcp_servers.") {
+					id := strings.Trim(strings.SplitN(strings.TrimPrefix(sec, "mcp_servers."), ".", 2)[0], `"'`)
+					inTarget = (id == serverName)
+				}
+				continue
+			}
+			if inTarget && strings.Contains(line, want) && strings.Contains(strings.ToLower(line), "authorization") {
+				return true
+			}
+		}
+		return false
+	}
+	var doc struct {
+		MCPServers map[string]struct {
+			Headers map[string]string `json:"headers"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return false
+	}
+	for k, v := range doc.MCPServers[serverName].Headers {
+		if strings.EqualFold(k, "Authorization") && v == want {
+			return true
+		}
+	}
+	return false
 }

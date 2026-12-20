@@ -120,9 +120,9 @@ final class MenuModel: ObservableObject {
     }
 
     func toggleServer(repo: String, server: String, enabled: Bool) {
-        guard let runner else { return }
+        guard let runner, !busy else { return }
+        busy = true
         Task {
-            busy = true
             defer { busy = false }
             do {
                 let res = try await runner.toggle(repo: repo, server: server, enabled: enabled)
@@ -137,9 +137,9 @@ final class MenuModel: ObservableObject {
     }
 
     func setKillSwitch(server: String, killed: Bool) {
-        guard let runner else { return }
+        guard let runner, !busy else { return }
+        busy = true
         Task {
-            busy = true
             defer { busy = false }
             do {
                 let res = try await runner.setKill(server: server, killed: killed)

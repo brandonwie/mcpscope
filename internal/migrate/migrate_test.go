@@ -265,13 +265,37 @@ func TestVerifyEndToEndWithKillSwitchFalsification(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	// Missing/stale Authorization Bearer header MUST fail Verify Stage 1!
+	noAuth := strings.Replace(string(raw), `"Authorization"`, `"X-Removed"`, 1)
+	if err := os.WriteFile(path, []byte(noAuth), 0600); err != nil {
+		t.Fatal(err)
+	}
+	missingAuthRep, err := Verify(context.Background(), VerifyOptions{ManifestPath: mPath, StateDir: stateDir, RepoRef: repo, Server: "notion", HomeDir: fakeHome})
+	if err != nil || missingAuthRep.OK || !strings.Contains(strings.Join(missingAuthRep.Failures, " "), "Authorization") {
+		t.Fatalf("expected failure on missing Bearer header, got %+v err=%v", missingAuthRep, err)
+	}
+
+	// Legacy unscoped /mcp/s/<id> MUST be rejected (404) by default when repos exist,
+	// and succeed with a legacy warning only when AllowLegacyGlobalRoute is explicitly opted in.
 	legacy := strings.Replace(string(raw), vrep.ExpectedEndpoint, m.BrokerEndpointURL("notion", m.Servers["notion"]), 1)
 	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
 		t.Fatal(err)
 	}
+	deniedLegacy, err := Verify(context.Background(), VerifyOptions{ManifestPath: mPath, StateDir: stateDir, RepoRef: repo, Server: "notion", HomeDir: fakeHome})
+	if err != nil || deniedLegacy.OK {
+		t.Fatalf("expected legacy unscoped endpoint rejected by default, got %+v err=%v", deniedLegacy, err)
+	}
+	m2, err := manifest.Load(mPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2.Broker.AllowLegacyGlobalRoute = true
+	if err := manifest.Save(mPath, m2); err != nil {
+		t.Fatal(err)
+	}
 	old, err := Verify(context.Background(), VerifyOptions{ManifestPath: mPath, StateDir: stateDir, RepoRef: repo, Server: "notion", HomeDir: fakeHome})
 	if err != nil || !old.OK || !strings.Contains(strings.Join(old.Warnings, " "), "legacy") {
-		t.Fatalf("legacy verification: %+v %v", old, err)
+		t.Fatalf("legacy verification with explicit opt-in: %+v %v", old, err)
 	}
 }
 func TestMigrateHomeLegacyAndRestore(t *testing.T) {

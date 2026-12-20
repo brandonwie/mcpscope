@@ -210,29 +210,46 @@ func (c *Cache) GetOrLoad(
 		c.stats.Misses++
 		c.mu.Unlock()
 
-		payload, cacheable, customTTL, err := loader(ctx)
+		// Decouple loader lifecycle from the first caller's cancellation so one
+		// client aborting does not fail healthy coalesced waiters.
+		loadCtx := context.WithoutCancel(ctx)
+		var cancelLoad context.CancelFunc
+		if dl, ok := ctx.Deadline(); ok {
+			loadCtx, cancelLoad = context.WithDeadline(loadCtx, dl)
+		} else {
+			loadCtx, cancelLoad = context.WithTimeout(loadCtx, 60*time.Second)
+		}
+		go func() {
+			defer cancelLoad()
+			payload, cacheable, customTTL, err := loader(loadCtx)
+			c.mu.Lock()
+			fl.payload = append([]byte(nil), payload...)
+			fl.err = err
+			// A newer flight may already own this key after an invalidation.
+			if c.flights[key] == fl {
+				delete(c.flights, key)
+			}
+			if c.epochsLocked(serverID, tier) == epoch && err == nil && cacheable && len(payload) > 0 {
+				ttl := c.ttlFor(tier, customTTL)
+				c.putLocked(&Entry{
+					Key:       key,
+					ServerID:  serverID,
+					Tier:      tier,
+					Payload:   append([]byte(nil), payload...),
+					CreatedAt: time.Now(),
+					ExpiresAt: time.Now().Add(ttl),
+				})
+			}
+			c.mu.Unlock()
+			close(fl.done)
+		}()
 
-		c.mu.Lock()
-		fl.payload = append([]byte(nil), payload...)
-		fl.err = err
-		// A newer flight may already own this key after an invalidation.
-		if c.flights[key] == fl {
-			delete(c.flights, key)
+		select {
+		case <-fl.done:
+			return append([]byte(nil), fl.payload...), "MISS", fl.err
+		case <-ctx.Done():
+			return nil, "MISS", ctx.Err()
 		}
-		if c.epochsLocked(serverID, tier) == epoch && err == nil && cacheable && len(payload) > 0 {
-			ttl := c.ttlFor(tier, customTTL)
-			c.putLocked(&Entry{
-				Key:       key,
-				ServerID:  serverID,
-				Tier:      tier,
-				Payload:   append([]byte(nil), payload...),
-				CreatedAt: time.Now(),
-				ExpiresAt: time.Now().Add(ttl),
-			})
-		}
-		c.mu.Unlock()
-		close(fl.done)
-		return payload, "MISS", err
 	}
 
 	c.stats.Misses++

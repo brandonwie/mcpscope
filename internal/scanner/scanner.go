@@ -204,9 +204,6 @@ func InspectConfigFile(repoRoot, cfgPath, format string) (*DiscoveredConfig, err
 
 	text := string(raw)
 	cfg.ForeignManager = DetectForeignManager(cfgPath, cfg.SymlinkTarget, text)
-	if _, hasSec := manifest.RedactText(text); hasSec {
-		cfg.ContainsSecrets = true
-	}
 	if manifest.HasSecretRefs(text) {
 		cfg.HasSecretRefs = true
 	}
@@ -223,8 +220,17 @@ func InspectConfigFile(repoRoot, cfgPath, format string) (*DiscoveredConfig, err
 	}
 	if parseErr != nil {
 		cfg.ParseError = parseErr.Error()
+		if _, hasSec := manifest.RedactText(text); hasSec {
+			cfg.ContainsSecrets = true
+		}
 	} else if servers != nil {
 		cfg.Servers = servers
+		// Scrub loopback MCPScope Bearer headers on AlreadyBrokered entries before
+		// whole-file redaction so Phase 2 local tokens do not trigger false INLINE SECRET alarms.
+		scrubbed := scrubBrokeredLoopbackBearers(text, format, servers)
+		if _, hasSec := manifest.RedactText(scrubbed); hasSec {
+			cfg.ContainsSecrets = true
+		}
 		for _, s := range servers {
 			if s.HasInlineSecrets {
 				cfg.ContainsSecrets = true
@@ -501,6 +507,9 @@ func extractJSONServerMap(m map[string]any) []DiscoveredServer {
 					if manifest.HasSecretRefs(s) {
 						ds.HasSecretRefs = true
 					}
+					if ds.AlreadyBrokered && strings.EqualFold(k, "Authorization") && isBearerHeaderValue(s) {
+						continue
+					}
 					if err := manifest.CheckNoSecretsKeyValue(k, s); err != nil {
 						ds.HasInlineSecrets = true
 					}
@@ -647,11 +656,22 @@ func parseCodexTOMLServers(content string) ([]DiscoveredServer, error) {
 					current.HasInlineSecrets = current.HasInlineSecrets || hasSec
 					current.HasSecretRefs = current.HasSecretRefs || manifest.HasSecretRefs(arg)
 				}
-			case "env", "http_headers":
+			case "env":
 				if manifest.HasSecretRefs(val) {
 					current.HasSecretRefs = true
 				}
 				if err := manifest.CheckNoSecrets(val); err != nil {
+					current.HasInlineSecrets = true
+				}
+			case "http_headers":
+				if manifest.HasSecretRefs(val) {
+					current.HasSecretRefs = true
+				}
+				checkVal := val
+				if current.AlreadyBrokered {
+					checkVal = stripLoopbackBearerFromTOMLHeaders(val)
+				}
+				if err := manifest.CheckNoSecrets(checkVal); err != nil {
 					current.HasInlineSecrets = true
 				}
 			}
@@ -660,6 +680,83 @@ func parseCodexTOMLServers(content string) ([]DiscoveredServer, error) {
 	flush()
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+var (
+	loopbackBearerJSONRe = regexp.MustCompile(`(?i)"authorization"\s*:\s*"bearer\s+[A-Za-z0-9._~+/=-]{12,}"`)
+	loopbackBearerTOMLRe = regexp.MustCompile(`(?i)(?:"authorization"|'authorization'|authorization)\s*=\s*(?:"bearer\s+[A-Za-z0-9._~+/=-]{12,}"|'bearer\s+[A-Za-z0-9._~+/=-]{12,}')`)
+)
+
+func isBearerHeaderValue(v string) bool {
+	parts := strings.Fields(strings.TrimSpace(v))
+	return len(parts) == 2 && strings.EqualFold(parts[0], "bearer") && len(parts[1]) >= 12
+}
+
+func stripLoopbackBearerFromTOMLHeaders(val string) string {
+	return loopbackBearerTOMLRe.ReplaceAllString(val, "")
+}
+
+func scrubBrokeredLoopbackBearers(text, format string, servers []DiscoveredServer) string {
+	hasBrokered := false
+	brokeredSet := map[string]bool{}
+	for _, s := range servers {
+		if s.AlreadyBrokered {
+			hasBrokered = true
+			brokeredSet[s.Name] = true
+		}
+	}
+	if !hasBrokered {
+		return text
+	}
+	if format == "codex" {
+		var out strings.Builder
+		curBrokered := false
+		for _, line := range strings.Split(text, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+				sec := strings.TrimSpace(trimmed[1 : len(trimmed)-1])
+				curBrokered = false
+				if strings.HasPrefix(sec, "mcp_servers.") {
+					rest := strings.TrimPrefix(sec, "mcp_servers.")
+					id := strings.Trim(strings.SplitN(rest, ".", 2)[0], `"'`)
+					curBrokered = brokeredSet[id]
+				}
+			} else if curBrokered {
+				line = loopbackBearerTOMLRe.ReplaceAllString(line, "")
+			}
+			out.WriteString(line)
+			out.WriteByte('\n')
+		}
+		return out.String()
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(text), &doc); err != nil {
+		return text
+	}
+	for _, topKey := range []string{"mcpServers", "mcp"} {
+		if m, ok := doc[topKey].(map[string]any); ok {
+			for name, rawSrv := range m {
+				if !brokeredSet[name] {
+					continue
+				}
+				if obj, ok := rawSrv.(map[string]any); ok {
+					if hdrs, ok := obj["headers"].(map[string]any); ok {
+						for hk, hv := range hdrs {
+							if strings.EqualFold(hk, "Authorization") {
+								if s, ok := hv.(string); ok && isBearerHeaderValue(s) {
+									delete(hdrs, hk)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if b, err := json.Marshal(doc); err == nil {
+		return string(b)
+	}
+	return loopbackBearerJSONRe.ReplaceAllString(text, "")
 }
 
 func suggestTier(rawURL string, hasStaticOAuth bool) string {

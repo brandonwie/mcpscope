@@ -299,6 +299,7 @@ struct MenuView: View {
                     .toggleStyle(.switch)
                     .controlSize(.mini)
                     .labelsHidden()
+                    .disabled(model.busy)
                 }
             }
             if let vrep {

@@ -114,6 +114,31 @@ func writePlist(path string, data []byte) error {
 	return os.Rename(tmp.Name(), path)
 }
 
+func waitServiceStopped(domain string) {
+	deadline := time.Now().Add(6 * time.Second)
+	for time.Now().Before(deadline) {
+		loaded := launchctl("print", domain+"/"+serviceLabel) == nil
+		sockAlive := false
+		if st, err := getServiceStatus(); err == nil {
+			sockAlive = st.SocketAlive
+		}
+		if !loaded && !sockAlive {
+			return
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+}
+
+func waitServiceSocketAlive() {
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if st, err := getServiceStatus(); err == nil && st.SocketAlive {
+			return
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+}
+
 func manageService(s serviceStatus, install bool) error {
 	domain := serviceDomain()
 	if install {
@@ -133,6 +158,7 @@ func manageService(s serviceStatus, install bool) error {
 		if err := launchctl("bootout", domain+"/"+serviceLabel); err != nil {
 			return err
 		}
+		waitServiceStopped(domain)
 	}
 	if !install {
 		if s.Installed {
@@ -145,6 +171,7 @@ func manageService(s serviceStatus, install bool) error {
 	if err == nil {
 		err = launchctl("bootstrap", domain, s.PlistPath)
 		if err == nil {
+			waitServiceSocketAlive()
 			return nil
 		}
 		if s.Installed {
@@ -154,6 +181,7 @@ func manageService(s serviceStatus, install bool) error {
 		}
 	}
 	if s.Loaded && s.Installed {
+		waitServiceStopped(domain)
 		err = errors.Join(err, launchctl("bootstrap", domain, s.PlistPath))
 	}
 	return err

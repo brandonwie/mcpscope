@@ -146,3 +146,57 @@ func TestScopedKeyIsolation(t *testing.T) {
 		}
 	}
 }
+
+func TestSingleflightLeaderCancelDoesNotFailHealthyWaiter(t *testing.T) {
+	c := New(Config{Tier1TTL: time.Minute})
+	started := make(chan struct{})
+	release := make(chan struct{})
+
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	leaderDone := make(chan error, 1)
+	go func() {
+		_, _, err := c.GetOrLoad(leaderCtx, "s", Tier1Discovery, "k-leader", true, false, func(ctx context.Context) ([]byte, bool, time.Duration, error) {
+			close(started)
+			select {
+			case <-release:
+				return []byte("ok-payload"), true, 0, nil
+			case <-ctx.Done():
+				return nil, false, 0, ctx.Err()
+			}
+		})
+		leaderDone <- err
+	}()
+	<-started
+
+	waiterDone := make(chan string, 1)
+	waiterErr := make(chan error, 1)
+	go func() {
+		raw, status, err := c.GetOrLoad(context.Background(), "s", Tier1Discovery, "k-leader", true, false, func(context.Context) ([]byte, bool, time.Duration, error) {
+			t.Error("coalesced waiter should not invoke loader")
+			return nil, false, 0, nil
+		})
+		if err != nil {
+			waiterErr <- err
+			return
+		}
+		waiterDone <- status + ":" + string(raw)
+	}()
+	time.Sleep(20 * time.Millisecond)
+
+	// Abort the leader, then release the loader -> waiter MUST still succeed!
+	cancelLeader()
+	if err := <-leaderDone; err == nil {
+		t.Fatal("expected leader to observe context.Canceled")
+	}
+	close(release)
+	select {
+	case err := <-waiterErr:
+		t.Fatalf("healthy waiter failed after leader cancel: %v", err)
+	case got := <-waiterDone:
+		if got != "COALESCED:ok-payload" {
+			t.Fatalf("unexpected waiter result: %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for coalesced waiter")
+	}
+}
