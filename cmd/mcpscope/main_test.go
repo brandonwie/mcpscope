@@ -52,7 +52,13 @@ func TestCLIEndToEndWorkflow(t *testing.T) {
 	}
 	ts := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/api/v1/repos/sample/servers/notion/disable", r.URL.Path == "/healthz":
+		case strings.HasPrefix(r.URL.Path, "/api/v1/repos/sample/servers/notion/"):
+			var body struct{ Exposure string }
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || (body.Exposure != "gateway" && body.Exposure != "native") {
+				t.Error("missing exposure", err)
+			}
+			w.WriteHeader(http.StatusOK)
+		case r.URL.Path == "/healthz":
 			w.WriteHeader(http.StatusOK)
 		case r.URL.Path == "/api/v1/servers" && r.Method == http.MethodGet:
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -150,6 +156,27 @@ func TestCLIEndToEndWorkflow(t *testing.T) {
 	if err != nil || !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
 		t.Fatal("live toggle changed repo file")
 	}
+	for _, tc := range []struct{ state, flag, want, applies string }{
+		{"on", "gateway", "gateway", "live"},
+		{"off", "", "gateway", "live"},
+		{"on", "native", "native", "new_sessions"},
+	} {
+		args := []string{"toggle", "sample", "notion", tc.state, "--manifest", manifestPath, "--json"}
+		if tc.flag != "" {
+			args = append(args, "--exposure", tc.flag)
+		}
+		out, err := captureRun(t, args...)
+		var result struct {
+			Exposure string
+			Applies  string `json:"applies_to"`
+		}
+		if err != nil || json.Unmarshal([]byte(out), &result) != nil || result.Exposure != tc.want || result.Applies != tc.applies {
+			t.Fatalf("%+v: %s %v", tc, out, err)
+		}
+	}
+	if _, err := captureRun(t, "toggle", "sample", "notion", "on", "--manifest", manifestPath, "--exposure", "both"); err == nil {
+		t.Fatal("accepted invalid exposure")
+	}
 	// 5. kill switch ON -> broker reports killed=true without modifying git repo
 	killOut, err := captureRun(t, "kill", "notion", "on", "--manifest", manifestPath, "--json")
 	if err != nil || !strings.Contains(killOut, `"killed": true`) {
@@ -164,6 +191,9 @@ func TestCLIEndToEndWorkflow(t *testing.T) {
 	var statDoc map[string]any
 	if err := json.Unmarshal([]byte(statOut), &statDoc); err != nil {
 		t.Fatalf("status JSON invalid: %v\n%s", err, statOut)
+	}
+	if len(statDoc) != 10 || !strings.Contains(statOut, `"gateway_enabled": true`) || !strings.Contains(statOut, `"exposure": "native"`) {
+		t.Fatal(statOut)
 	}
 	if statDoc["broker_reachable"] != true {
 		t.Fatalf("expected broker_reachable=true, got %v", statDoc["broker_reachable"])

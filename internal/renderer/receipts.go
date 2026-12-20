@@ -350,7 +350,7 @@ func (r *reconciler) attach(wt, v string) error {
 				}
 				servers := r.servers(v)
 				for k, val := range rec.Passthrough {
-					if _, ok := servers[k]; !ok {
+					if _, ok := servers[k]; !ok && r.repo.Servers[k].EffectiveExposure() != "gateway" && k != manifest.GatewayServerName {
 						servers[k] = val
 					}
 				}
@@ -443,17 +443,21 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 func (r *reconciler) servers(v string) map[string]any {
 	names, configs := enabledServersForVendor(r.m, r.repo, v)
 	result := map[string]any{}
+	httpEntry := func(endpoint string) map[string]any {
+		entry := map[string]any{"url": endpoint, "headers": map[string]string{"Authorization": "Bearer " + r.token}}
+		if v == "claude" {
+			entry["type"] = "http"
+		}
+		return entry
+	}
+	if r.repo.GatewayEnabled() {
+		result[manifest.GatewayServerName] = httpEntry(r.m.BrokerGatewayEndpointURL(r.slug))
+	}
 	for _, name := range names {
 		srv := configs[name]
 		entry := map[string]any{}
 		if srv.Transport == "http" {
-			entry["url"] = r.m.BrokerRepoEndpointURL(r.slug, name, srv)
-			if v == "claude" {
-				entry["type"] = "http"
-			}
-			if r.token != "" {
-				entry["headers"] = map[string]string{"Authorization": "Bearer " + r.token}
-			}
+			entry = httpEntry(r.m.BrokerRepoEndpointURL(r.slug, name, srv))
 		} else {
 			cmd, args, env := expandStdio(srv)
 			entry["command"] = cmd

@@ -91,25 +91,18 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 		if len(repo.Vendors) == 0 && !opts.clean {
 			continue
 		}
-		if !opts.clean && localToken == "" {
-			for name := range repo.Servers {
-				srv := m.Servers[name]
-				if srv.Transport != "http" || srv.EffectiveAuthTier() != "broker" {
-					continue
+		if !opts.clean && localToken == "" && needsLocalToken(m, repo) {
+			if opts.DryRun || opts.CheckOnly {
+				localToken, err = manifest.ReadLocalToken(opts.StateDir, m.Broker.LocalTokenFile)
+				if errors.Is(err, os.ErrNotExist) {
+					localToken = "pending-local-token"
+					err = nil
 				}
-				if opts.DryRun || opts.CheckOnly {
-					localToken, err = manifest.ReadLocalToken(opts.StateDir, m.Broker.LocalTokenFile)
-					if errors.Is(err, os.ErrNotExist) {
-						localToken = "pending-local-token"
-						err = nil
-					}
-				} else {
-					localToken, err = manifest.EnsureLocalToken(opts.StateDir, m.Broker.LocalTokenFile)
-				}
-				if err != nil {
-					return nil, err
-				}
-				break
+			} else {
+				localToken, err = manifest.EnsureLocalToken(opts.StateDir, m.Broker.LocalTokenFile)
+			}
+			if err != nil {
+				return nil, err
 			}
 		}
 		r := &reconciler{Options: opts, m: m, slug: slug, repo: repo, root: repoAbs, token: localToken, report: report}
@@ -121,6 +114,18 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 	return report, nil
 }
 
+func needsLocalToken(m *manifest.Manifest, repo manifest.RepoConfig) bool {
+	if repo.GatewayEnabled() {
+		return true
+	}
+	for name := range repo.Servers {
+		if srv := m.Servers[name]; srv.Transport == "http" && srv.EffectiveAuthTier() == "broker" {
+			return true
+		}
+	}
+	return false
+}
+
 func enabledServersForVendor(m *manifest.Manifest, repo manifest.RepoConfig, vendor string) ([]string, map[string]manifest.ServerConfig) {
 	out := map[string]manifest.ServerConfig{}
 	var names []string
@@ -130,7 +135,7 @@ func enabledServersForVendor(m *manifest.Manifest, repo manifest.RepoConfig, ven
 			continue
 		}
 		if srv.Transport == "http" {
-			if srv.EffectiveAuthTier() != "broker" {
+			if srv.EffectiveAuthTier() != "broker" || toggle.EffectiveExposure() == "gateway" {
 				continue
 			}
 		} else if !toggle.Enabled {

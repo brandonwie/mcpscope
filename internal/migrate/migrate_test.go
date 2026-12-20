@@ -17,6 +17,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/daemon"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 func initGitRepo(t *testing.T, dir string) {
@@ -266,7 +267,7 @@ func TestVerifyEndToEndWithKillSwitchFalsification(t *testing.T) {
 		t.Fatal(e)
 	}
 	// Missing/stale Authorization Bearer header MUST fail Verify Stage 1!
-	noAuth := strings.Replace(string(raw), `"Authorization"`, `"X-Removed"`, 1)
+	noAuth := strings.ReplaceAll(string(raw), `"Authorization"`, `"X-Removed"`)
 	if err := os.WriteFile(path, []byte(noAuth), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +298,36 @@ func TestVerifyEndToEndWithKillSwitchFalsification(t *testing.T) {
 	if err != nil || !old.OK || !strings.Contains(strings.Join(old.Warnings, " "), "legacy") {
 		t.Fatalf("legacy verification with explicit opt-in: %+v %v", old, err)
 	}
+
+	// Switch the same live daemon to the gateway and verify disjointness on all vendors.
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := m2.Repos[vrep.RepoSlug]
+	cfg.Vendors = []string{"claude", "codex", "agy"}
+	cfg.Servers["notion"] = manifest.ServerToggle{Enabled: true, Exposure: "gateway"}
+	m2.Repos[vrep.RepoSlug] = cfg
+	if err := manifest.Save(mPath, m2); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := renderer.Render(m2, renderer.Options{StateDir: stateDir}); err != nil || rep.Refused {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	opts := VerifyOptions{ManifestPath: mPath, StateDir: stateDir, RepoRef: repo, Server: "notion", HomeDir: fakeHome, KillTest: true}
+	gw, err := Verify(context.Background(), opts)
+	if err != nil || !gw.OK || gw.ExpectedEndpoint != m2.BrokerGatewayEndpointURL(vrep.RepoSlug) || len(gw.VendorChecks) != 3 || gw.KillTest == nil || !gw.KillTest.Passed || !gw.KillTest.RestoredEnabled {
+		t.Fatalf("gateway verification: %+v %v", gw, err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	opts.KillTest = false
+	gw, err = Verify(context.Background(), opts)
+	if err != nil || gw.OK || !strings.Contains(strings.Join(gw.Failures, " "), "Plane A") {
+		t.Fatalf("missed duplicate: %+v %v", gw, err)
+	}
 }
+
 func TestMigrateHomeLegacyAndRestore(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

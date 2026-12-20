@@ -216,7 +216,11 @@ func RemoveCodexServers(src string, ids map[string]bool) (string, error) {
 }
 
 func (d tomlDoc) render(m *manifest.Manifest, slug string, activeNames []string, srvs map[string]manifest.ServerConfig, localToken string, takeover bool) (string, error) {
+	repo := m.Repos[slug]
 	activeSet := map[string]bool{}
+	if repo.GatewayEnabled() {
+		activeSet[manifest.GatewayServerName] = true
+	}
 	for _, id := range activeNames {
 		activeSet[id] = true
 	}
@@ -230,6 +234,10 @@ func (d tomlDoc) render(m *manifest.Manifest, slug string, activeNames []string,
 	}
 	var ownedList []string
 	for id := range d.owned {
+		// Remove old tables entirely when switching planes or retiring the gateway.
+		if !activeSet[id] && (id == manifest.GatewayServerName || repo.Servers[id].EffectiveExposure() == "gateway") {
+			continue
+		}
 		ownedList = append(ownedList, id)
 	}
 	sort.Strings(ownedList)
@@ -250,8 +258,12 @@ func (d tomlDoc) render(m *manifest.Manifest, slug string, activeNames []string,
 			continue
 		}
 		srv := srvs[id]
-		if srv.Transport == "http" {
-			b.WriteString(fmt.Sprintf("url = %q\n", m.BrokerRepoEndpointURL(slug, id, srv)))
+		if id == manifest.GatewayServerName || srv.Transport == "http" {
+			endpoint := m.BrokerRepoEndpointURL(slug, id, srv)
+			if id == manifest.GatewayServerName {
+				endpoint = m.BrokerGatewayEndpointURL(slug)
+			}
+			b.WriteString(fmt.Sprintf("url = %q\n", endpoint))
 			if localToken != "" {
 				b.WriteString(fmt.Sprintf("http_headers = { \"Authorization\" = %q }\n", "Bearer "+localToken))
 			}

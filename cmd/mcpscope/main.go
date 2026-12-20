@@ -110,7 +110,7 @@ Usage:
   mcpscope verify [--manifest PATH] [--kill-test] [--json] <repo-slug-or-path> <server>
   mcpscope render [--manifest PATH] [--repo SLUG] [--dry-run] [--check] [--no-exclude] [--json]
   mcpscope migrate-home [--manifest PATH] [--dry-run] [--json]
-  mcpscope toggle [--manifest PATH] [--no-render] [--json] <repo-slug> <server> <on|off>
+  mcpscope toggle [--manifest PATH] [--exposure native|gateway] [--no-render] [--json] <repo-slug> <server> <on|off>
   mcpscope kill [--manifest PATH] [--json] <server> <on|off>
   mcpscope add-repo [--manifest PATH] [--slug SLUG] [--vendors claude,codex,agy] [--servers s1,s2] [--from-config PATH] [--no-render] [--json] <repo-path>
   mcpscope remove-repo [--manifest PATH] [--clean] [--json] <repo-slug>
@@ -592,9 +592,10 @@ func cmdMigrateHome(args []string) error {
 func cmdToggle(args []string) error {
 	fs := flag.NewFlagSet("toggle", flag.ContinueOnError)
 	mPath := fs.String("manifest", manifest.DefaultManifestPath(), "manifest path")
+	exposure := fs.String("exposure", "", "server exposure (native or gateway)")
 	noRender := fs.Bool("no-render", false, "update manifest only without re-rendering repo files")
 	asJSON := fs.Bool("json", false, "output JSON")
-	if err := fs.Parse(reorderFlags(args, map[string]bool{"manifest": true})); err != nil {
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"manifest": true, "exposure": true})); err != nil {
 		return err
 	}
 	if fs.NArg() != 3 {
@@ -612,11 +613,12 @@ func cmdToggle(args []string) error {
 	}
 
 	var (
-		m           *manifest.Manifest
-		srv         manifest.ServerConfig
-		brokered    bool
-		needsRender bool
-		renderRep   *renderer.Report
+		m                 *manifest.Manifest
+		srv               manifest.ServerConfig
+		brokered          bool
+		needsRender       bool
+		effectiveExposure string
+		renderRep         *renderer.Report
 	)
 	if err := manifest.WithLock(*mPath, func() error {
 		var err error
@@ -634,11 +636,23 @@ func cmdToggle(args []string) error {
 		if repo.Servers == nil {
 			repo.Servers = map[string]manifest.ServerToggle{}
 		}
-		repo.Servers[srvName] = manifest.ServerToggle{Enabled: enabled}
-		m.Repos[slug] = repo
-
 		srv = m.Servers[srvName]
 		brokered = srv.Transport == "http" && srv.EffectiveAuthTier() == "broker"
+		toggle := repo.Servers[srvName]
+		toggle.Enabled = enabled
+		switch *exposure {
+		case "":
+		case "native", "gateway":
+			if *exposure == "gateway" && (!brokered || !repo.GatewayEnabled()) {
+				return errors.New("gateway exposure requires brokered HTTP and an enabled repo gateway")
+			}
+			toggle.Exposure = *exposure
+		default:
+			return fmt.Errorf("invalid exposure %q: expected native or gateway", *exposure)
+		}
+		effectiveExposure = toggle.EffectiveExposure()
+		repo.Servers[srvName] = toggle
+		m.Repos[slug] = repo
 		if !*noRender {
 			// Dry-run preflight before mutating manifest so refused repos don't drift silently.
 			pre, err := renderer.Render(m, renderer.Options{RepoFilter: slug, DryRun: true})
@@ -652,7 +666,7 @@ func cmdToggle(args []string) error {
 			}
 			if pre.Refused {
 				if *asJSON {
-					_ = printJSON(map[string]any{"repo": slug, "server": srvName, "enabled": enabled, "render": pre})
+					_ = printJSON(map[string]any{"repo": slug, "server": srvName, "enabled": enabled, "exposure": effectiveExposure, "render": pre})
 				}
 				return errors.New("toggle refused: target repo stubs are foreign-managed or git-tracked")
 			}
@@ -675,7 +689,7 @@ func cmdToggle(args []string) error {
 		if bc, e := broker.NewClient(m.Broker); e == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			if e = bc.SetRepoServerEnabled(ctx, slug, srv.EffectiveBrokerID(srvName), enabled); e == nil && !needsRender {
+			if e = bc.SetRepoServerState(ctx, slug, srv.EffectiveBrokerID(srvName), enabled, effectiveExposure); e == nil && (effectiveExposure == "gateway" || !needsRender) {
 				applies = "live"
 			}
 		}
@@ -686,6 +700,7 @@ func cmdToggle(args []string) error {
 			"server":     srvName,
 			"enabled":    enabled,
 			"applies_to": applies,
+			"exposure":   effectiveExposure,
 			"render":     renderRep,
 		})
 	}
@@ -1238,6 +1253,7 @@ func cmdStatus(args []string) error {
 		ReadOnlyToolCount int    `json:"readonly_tool_count"`
 	}
 	type repoServerRow struct {
+		Exposure    string `json:"exposure"`
 		Name        string `json:"name"`
 		Transport   string `json:"transport"`
 		AuthTier    string `json:"auth_tier"`
@@ -1249,11 +1265,12 @@ func cmdStatus(args []string) error {
 		OAuthStatus string `json:"oauth_status,omitempty"`
 	}
 	type repoRow struct {
-		Slug      string          `json:"slug"`
-		Path      string          `json:"path"`
-		TrackOnly bool            `json:"track_only"`
-		Vendors   []string        `json:"vendors"`
-		Servers   []repoServerRow `json:"servers"`
+		GatewayEnabled bool            `json:"gateway_enabled"`
+		Slug           string          `json:"slug"`
+		Path           string          `json:"path"`
+		TrackOnly      bool            `json:"track_only"`
+		Vendors        []string        `json:"vendors"`
+		Servers        []repoServerRow `json:"servers"`
 	}
 
 	catNames := make([]string, 0, len(m.Servers))
@@ -1308,6 +1325,7 @@ func cmdStatus(args []string) error {
 			sc := m.Servers[sn]
 			bid := sc.EffectiveBrokerID(sn)
 			row := repoServerRow{
+				Exposure:  r.Servers[sn].EffectiveExposure(),
 				Name:      sn,
 				Transport: sc.Transport,
 				AuthTier:  sc.EffectiveAuthTier(),
@@ -1333,11 +1351,12 @@ func cmdStatus(args []string) error {
 			vendors = []string{}
 		}
 		repos = append(repos, repoRow{
-			Slug:      slug,
-			Path:      r.Path,
-			TrackOnly: len(vendors) == 0,
-			Vendors:   vendors,
-			Servers:   rows,
+			GatewayEnabled: r.GatewayEnabled(),
+			Slug:           slug,
+			Path:           r.Path,
+			TrackOnly:      len(vendors) == 0,
+			Vendors:        vendors,
+			Servers:        rows,
 		})
 	}
 

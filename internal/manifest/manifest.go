@@ -126,8 +126,11 @@ type ServerConfig struct {
 	Notes          string            `json:"notes,omitempty"`
 }
 
+const GatewayServerName = "mcpscope"
+
 // RepoConfig declares per-repository MCP grants.
 type RepoConfig struct {
+	Gateway             *bool                   `json:"gateway,omitempty"`
 	Path                string                  `json:"path"` // $HOME-relative path, e.g. "$HOME/dev/my-app"
 	ClaudeLocalFallback bool                    `json:"claude_local_fallback,omitempty"`
 	Worktrees           string                  `json:"worktrees,omitempty"` // "auto" (default) | "none"
@@ -137,7 +140,19 @@ type RepoConfig struct {
 
 // ServerToggle enables or disables a catalog server for one repository.
 type ServerToggle struct {
-	Enabled bool `json:"enabled"`
+	Exposure string `json:"exposure,omitempty"`
+	Enabled  bool   `json:"enabled"`
+}
+
+func (t ServerToggle) EffectiveExposure() string {
+	if t.Exposure == "" {
+		return "native"
+	}
+	return t.Exposure
+}
+
+func (r RepoConfig) GatewayEnabled() bool {
+	return len(r.Vendors) > 0 && (r.Gateway == nil || *r.Gateway)
 }
 
 // DefaultBroker returns the standard local standalone `mcpscope serve` configuration.
@@ -387,6 +402,9 @@ func (m *Manifest) Validate() error {
 
 	brokerIDs := map[string]string{}
 	for name, srv := range m.Servers {
+		if name == GatewayServerName || srv.EffectiveBrokerID(name) == GatewayServerName {
+			errs = append(errs, fmt.Sprintf("servers.%s: %q is reserved for the gateway (name and broker ID)", name, GatewayServerName))
+		}
 		if srv.Transport == "http" && srv.EffectiveAuthTier() == "broker" {
 			id := srv.EffectiveBrokerID(name)
 			if !validIDRe.MatchString(id) {
@@ -482,8 +500,18 @@ func (m *Manifest) Validate() error {
 				errs = append(errs, fmt.Sprintf("repos.%s.vendors: unsupported vendor %q", slug, v))
 			}
 		}
-		for srvName := range repo.Servers {
-			if _, ok := m.Servers[srvName]; !ok {
+		for srvName, t := range repo.Servers {
+			srv, ok := m.Servers[srvName]
+			switch t.EffectiveExposure() {
+			case "native":
+			case "gateway":
+				if ok && (srv.Transport != "http" || srv.EffectiveAuthTier() != "broker") {
+					errs = append(errs, fmt.Sprintf("repos.%s.servers.%s: gateway exposure requires brokered HTTP", slug, srvName))
+				}
+			default:
+				errs = append(errs, fmt.Sprintf("repos.%s.servers.%s: invalid exposure %q", slug, srvName, t.Exposure))
+			}
+			if !ok {
 				errs = append(errs, fmt.Sprintf("repos.%s.servers.%s: unknown server in catalog", slug, srvName))
 			}
 		}
@@ -538,6 +566,18 @@ func (m *Manifest) BrokerRepoEndpointURL(repoSlug, serverName string, srv Server
 	return fmt.Sprintf("%s/mcp/r/%s/s/%s", strings.TrimRight(m.Broker.BaseURL, "/"), url.PathEscape(repoSlug), url.PathEscape(srv.EffectiveBrokerID(serverName)))
 }
 
+func (m *Manifest) BrokerGatewayEndpointURL(repoSlug string) string {
+	return strings.TrimRight(m.Broker.BaseURL, "/") + "/mcp/r/" + url.PathEscape(repoSlug) + "/gateway"
+}
+
+func ParseGatewayPath(path string) (slug string, ok bool) {
+	parts := strings.Split(path, "/")
+	if len(parts) != 5 || parts[0] != "" || parts[1] != "mcp" || parts[2] != "r" || !validIDRe.MatchString(parts[3]) || parts[4] != "gateway" {
+		return "", false
+	}
+	return parts[3], true
+}
+
 // ParseBrokerPath accepts scoped and legacy endpoints. URL.Path is already unescaped.
 func ParseBrokerPath(path string) (slug, id string, ok bool) {
 	parts := strings.Split(path, "/")
@@ -564,6 +604,9 @@ func (m *Manifest) IsBrokerEndpoint(rawURL string) (string, bool) {
 	}
 	if !strings.EqualFold(u.Scheme, bu.Scheme) || !strings.EqualFold(u.Host, bu.Host) {
 		return "", false
+	}
+	if _, ok := ParseGatewayPath(u.Path); ok {
+		return GatewayServerName, true
 	}
 	_, id, ok := ParseBrokerPath(u.Path)
 	return id, ok

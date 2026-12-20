@@ -1,0 +1,258 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+)
+
+// This scope cannot collide with a valid catalog or broker ID.
+const gatewayScopeID = "\x00gateway"
+
+const gatewayTools = `{"tools":[
+ {"name":"mcpscope_list","description":"List active gateway servers and sign-in status.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+ {"name":"mcpscope_search_tools","description":"Find gateway tools by server or text.","inputSchema":{"type":"object","properties":{"server":{"type":"string"},"query":{"type":"string"},"limit":{"type":"integer","default":20}},"additionalProperties":false}},
+ {"name":"mcpscope_call_tool","description":"Call one gateway tool with its arguments.","inputSchema":{"type":"object","properties":{"server":{"type":"string"},"tool":{"type":"string"},"arguments":{"type":"object"}},"required":["server","tool"],"additionalProperties":false}}
+]}`
+
+func (d *Daemon) handleGatewayMCP(w http.ResponseWriter, r *http.Request, slug string) {
+	started := time.Now()
+	d.maybeReloadManifest()
+	d.mu.RLock()
+	active := d.gateways[slug]
+	d.mu.RUnlock()
+	if !active {
+		http.NotFound(w, r)
+		return
+	}
+	key := scope{slug, gatewayScopeID}
+	req, ok := d.readMCP(w, r, key)
+	if !ok {
+		return
+	}
+	switch req.Method {
+	case "initialize":
+		d.initializeMCP(w, key, req, "List gateway servers, search tools, then call by server and tool name. Use native servers directly.", false, false)
+	case "resources/list":
+		writeRPCResult(w, req.ID, []byte(`{"resources":[]}`))
+	case "resources/templates/list":
+		writeRPCResult(w, req.ID, []byte(`{"resourceTemplates":[]}`))
+	case "prompts/list":
+		writeRPCResult(w, req.ID, []byte(`{"prompts":[]}`))
+	case "tools/list":
+		writeRPCResult(w, req.ID, []byte(gatewayTools))
+	case "tools/call":
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+		defer cancel()
+		bypass := strings.EqualFold(r.Header.Get("X-MCPScope-Cache"), "bypass")
+		d.gatewayCall(ctx, w, slug, req, bypass, started)
+	default:
+		writeRPCError(w, req.ID, -32601, "method not found")
+	}
+}
+
+func gatewayResult(w http.ResponseWriter, id json.RawMessage, data any) {
+	text, _ := json.Marshal(data)
+	result, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": string(text)}}, "structuredContent": data})
+	writeRPCResult(w, id, result)
+}
+
+func gatewayError(w http.ResponseWriter, id json.RawMessage, msg string) {
+	result, _ := json.Marshal(map[string]any{"isError": true, "content": []map[string]string{{"type": "text", "text": "MCPScope: " + msg}}})
+	writeRPCResult(w, id, result)
+}
+
+// Resolve catalog names, never caller-supplied broker IDs. Snapshot the
+// assignment and its revocable grant together before doing any upstream I/O.
+func (d *Daemon) gatewayTarget(slug, name string) (upstream, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	t, assigned := d.manifest.Repos[slug].Servers[name]
+	srv := d.manifest.Servers[name]
+	key := scope{slug, srv.EffectiveBrokerID(name)}
+	g := d.grants[key]
+	if assigned && (t.EffectiveExposure() == "native" || g.exposure == "native") {
+		return upstream{}, fmt.Errorf("server %q is exposed natively on Plane A. Plane B cannot access Plane A servers", name)
+	}
+	st := d.states[key.server]
+	eligible := d.gateways[slug] && assigned && t.Enabled && t.EffectiveExposure() == "gateway" &&
+		srv.Transport == "http" && srv.EffectiveAuthTier() == "broker"
+	if !eligible || st == nil || d.kills[key.server] || !g.enabled || g.exposure != "gateway" || g.ctx.Err() != nil {
+		return upstream{}, fmt.Errorf("server %q is unavailable in this gateway", name)
+	}
+	return upstream{key, srv, st, g}, nil
+}
+
+func (d *Daemon) gatewayNames(slug string) []string {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	names := []string{}
+	for name := range d.manifest.Repos[slug].Servers {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+func (d *Daemon) gatewayList(slug string) []map[string]any {
+	servers := []map[string]any{}
+	for _, name := range d.gatewayNames(slug) {
+		u, err := d.gatewayTarget(slug, name)
+		if err != nil {
+			continue
+		}
+		auth, _ := d.oauth.HasValidOrRefreshableToken(u.key.server, u.srv.URL)
+		u.st.mu.Lock()
+		status := connectionStatus(auth, u.st.connected, u.st.connecting)
+		count := u.st.toolCount
+		u.st.mu.Unlock()
+		servers = append(servers, map[string]any{
+			"server": name, "broker_id": u.key.server, "authenticated": auth,
+			"status": status, "tool_count": count, "account": u.srv.Account, "notes": u.srv.Notes,
+		})
+	}
+	return servers
+}
+
+func (d *Daemon) gatewayCall(ctx context.Context, w http.ResponseWriter, slug string, req rpcRequest, bypass bool, started time.Time) {
+	var call struct {
+		Name      string
+		Arguments json.RawMessage
+	}
+	if json.Unmarshal(req.Params, &call) != nil {
+		gatewayError(w, req.ID, "invalid tool parameters")
+		return
+	}
+	if len(call.Arguments) == 0 {
+		call.Arguments = json.RawMessage("{}")
+	}
+	decode := func(dst any) bool {
+		dec := json.NewDecoder(bytes.NewReader(call.Arguments))
+		dec.DisallowUnknownFields()
+		if call.Arguments[0] != '{' || dec.Decode(dst) != nil {
+			gatewayError(w, req.ID, "invalid arguments for "+call.Name)
+			return false
+		}
+		return true
+	}
+	switch call.Name {
+	case "mcpscope_list":
+		if decode(&struct{}{}) {
+			gatewayResult(w, req.ID, map[string]any{"servers": d.gatewayList(slug)})
+		}
+	case "mcpscope_search_tools":
+		var args struct {
+			Server *string
+			Query  string
+			Limit  int
+		}
+		args.Limit = 20
+		if !decode(&args) {
+			return
+		}
+		result, err := d.gatewaySearch(ctx, slug, args.Server, strings.ToLower(args.Query), max(1, min(50, args.Limit)), bypass)
+		if err != nil {
+			gatewayError(w, req.ID, err.Error())
+			return
+		}
+		gatewayResult(w, req.ID, result)
+	case "mcpscope_call_tool":
+		var args struct {
+			Server, Tool string
+			Arguments    json.RawMessage
+		}
+		if !decode(&args) {
+			return
+		}
+		if strings.TrimSpace(args.Server) == "" || strings.TrimSpace(args.Tool) == "" {
+			gatewayError(w, req.ID, "server and tool are required")
+			return
+		}
+		if len(args.Arguments) == 0 || string(args.Arguments) == "null" {
+			args.Arguments = json.RawMessage("{}")
+		}
+		if args.Arguments[0] != '{' {
+			gatewayError(w, req.ID, "arguments must be an object")
+			return
+		}
+		u, err := d.gatewayTarget(slug, args.Server)
+		if err != nil {
+			gatewayError(w, req.ID, err.Error())
+			return
+		}
+		if auth, _ := d.oauth.HasValidOrRefreshableToken(u.key.server, u.srv.URL); !auth {
+			gatewayError(w, req.ID, "server requires sign-in")
+			return
+		}
+		req.Params, _ = json.Marshal(map[string]any{"name": args.Tool, "arguments": args.Arguments})
+		ctx, cancel := u.g.bind(ctx)
+		defer cancel()
+		d.callUpstreamTool(ctx, w, u, req, args.Tool, bypass, started)
+	default:
+		gatewayError(w, req.ID, "unknown gateway tool")
+	}
+}
+
+func (d *Daemon) gatewaySearch(ctx context.Context, slug string, server *string, query string, limit int, bypass bool) (map[string]any, error) {
+	names := d.gatewayNames(slug)
+	if server != nil {
+		names = []string{*server}
+	}
+	tools := []map[string]any{}
+	skipped := []string{}
+	for _, name := range names {
+		u, err := d.gatewayTarget(slug, name)
+		if err != nil {
+			if server != nil {
+				return nil, err
+			}
+			continue
+		}
+		if auth, _ := d.oauth.HasValidOrRefreshableToken(u.key.server, u.srv.URL); !auth {
+			if server != nil {
+				return nil, fmt.Errorf("server %q requires sign-in", name)
+			}
+			skipped = append(skipped, name)
+			continue
+		}
+		if len(tools) >= limit {
+			continue
+		}
+		raw, _, err := d.callUpstreamToolsList(ctx, u, rpcRequest{Method: "tools/list", Params: json.RawMessage("{}")}, bypass)
+		if err != nil {
+			return nil, err
+		}
+		var list struct {
+			Tools []struct {
+				Name, Description string
+				InputSchema       json.RawMessage
+				Annotations       struct{ ReadOnlyHint bool }
+			}
+		}
+		if err := json.Unmarshal(raw, &list); err != nil {
+			return nil, err
+		}
+		for _, t := range list.Tools {
+			if !strings.Contains(strings.ToLower(t.Name), query) && !strings.Contains(strings.ToLower(t.Description), query) {
+				continue
+			}
+			tools = append(tools, map[string]any{
+				"server": name, "name": t.Name, "description": t.Description,
+				"inputSchema": t.InputSchema, "readOnlyHint": t.Annotations.ReadOnlyHint,
+			})
+			if len(tools) == limit {
+				break
+			}
+		}
+	}
+	result := map[string]any{"tools": tools}
+	if server == nil {
+		result["skipped_unauthenticated"] = skipped
+	}
+	return result, nil
+}

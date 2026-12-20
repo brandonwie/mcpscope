@@ -532,7 +532,7 @@ func TestClaudeLocalFallbackNoFalseDriftOnKeyOrderOrHTMLChars(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	customOrder := fmt.Sprintf("{\n  \"zKey\": \"<keep&me>\",\n  \"aKey\": 1,\n  \"projects\": {\n    %q: {\n      \"mcpServers\": {\n        \"notion\": {\n          \"url\": \"http://127.0.0.1:8787/mcp/r/tracked/s/notion\",\n          \"headers\": {\"Authorization\":\"Bearer %s\"},\n          \"type\": \"http\"\n        }\n      }\n    }\n  }\n}\n", realRepo, token)
+	customOrder := fmt.Sprintf("{\n  \"zKey\": \"<keep&me>\",\n  \"aKey\": 1,\n  \"projects\": {\n    %q: {\n      \"mcpServers\": {\n        \"mcpscope\": {\"type\":\"http\",\"url\":%q,\"headers\":{\"Authorization\":\"Bearer %s\"}},\n        \"notion\": {\n          \"url\": \"http://127.0.0.1:8787/mcp/r/tracked/s/notion\",\n          \"headers\": {\"Authorization\":\"Bearer %s\"},\n          \"type\": \"http\"\n        }\n      }\n    }\n  }\n}\n", realRepo, m.BrokerGatewayEndpointURL("tracked"), token, token)
 	if err := os.WriteFile(claudePath, []byte(customOrder), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -548,5 +548,53 @@ func TestClaudeLocalFallbackNoFalseDriftOnKeyOrderOrHTMLChars(t *testing.T) {
 	after, _ := os.ReadFile(claudePath)
 	if string(after) != customOrder {
 		t.Fatalf("expected ~/.claude.json untouched when managed entries match, got:\n%s", string(after))
+	}
+}
+
+func TestGatewayAttachmentsAndRetirement(t *testing.T) {
+	repo, state := t.TempDir(), t.TempDir()
+	t.Setenv("MCPSCOPE_STATE_DIR", state)
+	initGitRepo(t, repo)
+	cfg := manifest.RepoConfig{Path: repo, Vendors: []string{"claude", "codex", "agy"}, Servers: map[string]manifest.ServerToggle{}}
+	m := &manifest.Manifest{SchemaVersion: 1, Broker: manifest.DefaultBroker(), Servers: map[string]manifest.ServerConfig{"docs": {Transport: "http", URL: "https://example.org"}}, Repos: map[string]manifest.RepoConfig{}}
+	paths := []string{".mcp.json", ".codex/config.toml", ".agents/plugins/mcpscope-repo/mcp_config.json"}
+	render := func(gateway, native bool) {
+		t.Helper()
+		m.Repos["demo"] = cfg
+		if rep, err := Render(m, Options{}); err != nil || rep.Refused {
+			t.Fatalf("%+v %v", rep, err)
+		}
+		token, err := manifest.ReadLocalToken(state, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range paths {
+			raw, err := os.ReadFile(filepath.Join(repo, path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := string(raw)
+			if strings.Contains(body, m.BrokerGatewayEndpointURL("demo")) != gateway || strings.Contains(body, "docs") != native || strings.Contains(body, "Bearer "+token) != (gateway || native) || !gateway && strings.Contains(body, "mcp_servers.mcpscope") {
+				t.Fatalf("wrong attachments for %s (gateway=%v native=%v)", path, gateway, native)
+			}
+		}
+	}
+	render(true, false) // Even an empty catalog assignment needs a token.
+	cfg.Servers["docs"] = manifest.ServerToggle{Enabled: true}
+	render(true, true)
+	cfg.Servers["docs"] = manifest.ServerToggle{Enabled: true, Exposure: "gateway"}
+	render(true, false)
+	off := false
+	cfg.Gateway = &off
+	render(false, false)
+	cfg.Gateway = nil
+	render(true, false)
+	if rep, err := CleanRepo(m, "demo"); err != nil || rep.Refused {
+		t.Fatalf("clean: %+v %v", rep, err)
+	}
+	for _, path := range paths {
+		if _, err := os.Stat(filepath.Join(repo, path)); !os.IsNotExist(err) {
+			t.Errorf("%s survived clean: %v", path, err)
+		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -38,7 +39,7 @@ func TestAGYSourcesAndGlobalPlanHash(t *testing.T) {
 	}
 }
 
-func TestAuditClaudeLocalFallbackExternalWorktreeClassifiedProxied(t *testing.T) {
+func TestAuditGatewayAndClaudeLocalFallbackExternalWorktreeClassifiedProxied(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", "")
@@ -93,8 +94,28 @@ func TestAuditClaudeLocalFallbackExternalWorktreeClassifiedProxied(t *testing.T)
 		t.Fatalf("expected MigrationState=proxied for claude_local_fallback repo, got %q (conflicts=%+v)", ra.MigrationState, ra.Conflicts)
 	}
 	for _, c := range ra.Conflicts {
-		if c.Code == "direct_url_bypassing_broker" {
-			t.Fatalf("unexpected direct_url_bypassing_broker conflict on overridden worktree: %+v", c)
+		if c.Code == "direct_url_bypassing_broker" || c.Code == "claude_project_entry_shadows" || c.Code == "wrong_broker_endpoint" {
+			t.Fatalf("unexpected conflict on overridden worktree: %+v", c)
 		}
 	}
+
+	path := renderer.ClaudeConfigPath(home)
+	raw, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(raw), m.BrokerGatewayEndpointURL("repo")) {
+		t.Fatalf("missing gateway: %v", err)
+	}
+	wrong := strings.ReplaceAll(string(raw), m.BrokerGatewayEndpointURL("repo"), m.BrokerGatewayEndpointURL("other"))
+	if err := os.WriteFile(path, []byte(wrong), 0600); err != nil {
+		t.Fatal(err)
+	}
+	aud, err = Run(Options{RepoPath: repo, HomeDir: home, ClaudeConfigDir: home, Manifest: m})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range aud.Conflicts {
+		if c.Server == manifest.GatewayServerName && c.Code == "wrong_broker_endpoint" {
+			return
+		}
+	}
+	t.Fatal("missed wrong gateway repo", aud.Conflicts)
 }

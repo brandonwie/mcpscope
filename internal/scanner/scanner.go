@@ -544,6 +544,9 @@ func isLoopbackProxyPath(rawURL string) bool {
 	if h != "127.0.0.1" && h != "localhost" && h != "::1" {
 		return false
 	}
+	if _, ok := manifest.ParseGatewayPath(u.Path); ok {
+		return true
+	}
 	_, _, ok := manifest.ParseBrokerPath(u.Path)
 	return ok
 }

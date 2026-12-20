@@ -590,3 +590,309 @@ func TestScopedControlAndStreams(t *testing.T) {
 	}
 	call("POST", "/mcp/s/notion", "", "tools/list", 404)
 }
+
+func TestGatewayLiveSession(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "gateway-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	var lists, reads, writes, total atomic.Int32
+	entered, revoked := make(chan struct{}, 1), make(chan struct{}, 1)
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		total.Add(1)
+		if r.Header.Get("Authorization") != "Bearer valid" {
+			t.Error("missing upstream authentication")
+		}
+		var req rpcRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		var result string
+		switch req.Method {
+		case "initialize":
+			result = `{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}`
+		case "notifications/initialized":
+			w.WriteHeader(202)
+			return
+		case "tools/list":
+			lists.Add(1)
+			result = `{"tools":[{"name":"read","description":"Find notes","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}},{"name":"write","description":"Edit notes","inputSchema":{"type":"object"}}]}`
+		case "tools/call":
+			var p struct {
+				Name      string
+				Arguments map[string]any
+			}
+			if err := json.Unmarshal(req.Params, &p); err != nil || p.Arguments == nil {
+				t.Error("missing call arguments", err)
+			}
+			switch p.Name {
+			case "read":
+				reads.Add(1)
+				if p.Arguments["wait"] == true {
+					entered <- struct{}{}
+					select {
+					case <-r.Context().Done():
+						revoked <- struct{}{}
+					case <-ctx.Done():
+						t.Error("upstream request was not canceled")
+					}
+					return
+				}
+			case "write":
+				writes.Add(1)
+			default:
+				t.Errorf("unexpected upstream call %s", p.Name)
+			}
+			result = `{"content":[{"type":"text","text":"remote"}],"structuredContent":{"ok":true},"_meta":{"source":"upstream"}}`
+		default:
+			t.Error(req.Method)
+			return
+		}
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":%s}`, req.ID, result)
+	}))
+	defer remote.Close()
+	opts := Options{ManifestPath: filepath.Join(dir, "manifest.json"), StateDir: dir, ListenAddr: "127.0.0.1:0", WorktreeWatchInterval: -1}
+	off := false
+	repo := manifest.RepoConfig{Path: dir, Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"native": {Enabled: true}, "locked": {Enabled: true, Exposure: "gateway"}}}
+	m := &manifest.Manifest{SchemaVersion: 1, Broker: manifest.DefaultBroker(), Servers: map[string]manifest.ServerConfig{
+		"native": {Transport: "http", URL: remote.URL + "/native"},
+		"locked": {Transport: "http", URL: remote.URL + "/locked"},
+	}, Repos: map[string]manifest.RepoConfig{"app": repo, "off": {Path: dir, Vendors: repo.Vendors, Gateway: &off}}}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(manifest.Save(opts.ManifestPath, m))
+	d, err := New(opts)
+	must(err)
+	must(d.Start())
+	defer d.Shutdown(context.Background())
+	client, err := broker.NewClient(manifest.BrokerConfig{SocketPath: d.SocketPath()})
+	must(err)
+	token := d.localToken
+	const gateway = "/mcp/r/app/gateway"
+	const planeA = "/mcp/r/app/s/docs-id"
+	request := func(method, path, sid, body, host, origin, bearer string, status int) *http.Response {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, method, d.ListenURL()+path, strings.NewReader(body))
+		must(err)
+		if host != "" {
+			req.Host = host
+		}
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		if sid != "" {
+			req.Header.Set("Mcp-Session-Id", sid)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		must(err)
+		if resp.StatusCode != status {
+			resp.Body.Close()
+			t.Fatalf("%s %s got %d want %d", method, path, resp.StatusCode, status)
+		}
+		return resp
+	}
+	for _, method := range []string{"GET", "POST", "DELETE"} {
+		request(method, gateway, "", "", "bad.example", "", token, 403).Body.Close()
+		request(method, gateway, "", "", "", "null", token, 403).Body.Close()
+		request(method, gateway, "", "", "", "", "", 401).Body.Close()
+		request(method, gateway, "", "", "", "", "wrong", 401).Body.Close()
+		request(method, gateway, "unknown", "", "", "", token, 404).Body.Close()
+	}
+	for _, slug := range []string{"missing", "off"} {
+		request("POST", "/mcp/r/"+slug+"/gateway", "", "", "", "", token, 404).Body.Close()
+	}
+	post := func(path, sid, body string) (string, string) {
+		t.Helper()
+		resp := request("POST", path, sid, body, "", "", token, 200)
+		defer resp.Body.Close()
+		data, err := io.ReadAll(resp.Body)
+		must(err)
+		return resp.Header.Get("Mcp-Session-Id"), string(data)
+	}
+	check := func(body string, wants ...string) {
+		t.Helper()
+		for _, want := range wants {
+			if !strings.Contains(body, want) {
+				t.Fatalf("missing %q in %s", want, body)
+			}
+		}
+	}
+	sid, init := post(gateway, "", `{"id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
+	if sid == "" {
+		t.Fatal("missing gateway session")
+	}
+	check(init, `"name":"mcpscope"`, `"listChanged":true`, "2025-06-18", "instructions")
+	stream := request("GET", gateway, sid, "", "", "", token, 200)
+	defer stream.Body.Close()
+	rd := bufio.NewReader(stream.Body)
+	if line, _ := rd.ReadString('\n'); line != ": connected\n" {
+		t.Fatal(line)
+	}
+	rd.ReadString('\n')
+	request("POST", gateway, sid, `{"method":"notifications/initialized"}`, "", "", token, 202).Body.Close()
+	for method, want := range map[string]string{"ping": `"result":{}`, "resources/list": `"resources":[]`, "resources/templates/list": `"resourceTemplates":[]`, "prompts/list": `"prompts":[]`} {
+		_, body := post(gateway, sid, fmt.Sprintf(`{"id":2,"method":%q}`, method))
+		check(body, want)
+	}
+	_, body := post(gateway, sid, `{"id":3,"method":"tools/list"}`)
+	check(body, "mcpscope_list", "mcpscope_search_tools", "mcpscope_call_tool")
+	if strings.Count(body, `"additionalProperties":false`) != 3 {
+		t.Fatal(body)
+	}
+	payload := func(tool, args string) string {
+		return fmt.Sprintf(`{"id":4,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, tool, args)
+	}
+	call := func(tool, args string) string {
+		t.Helper()
+		_, body := post(gateway, sid, payload(tool, args))
+		return body
+	}
+	const list = "mcpscope_list"
+	const search = "mcpscope_search_tools"
+	const invoke = "mcpscope_call_tool"
+	const read = `{"server":"docs","tool":"read"}`
+	check(call(list, "{}"), `"server":"locked"`, `"authenticated":false`)
+	check(call(search, "{}"), `"skipped_unauthenticated":["locked"]`)
+	for _, name := range []string{"native", "locked", "missing"} {
+		for _, tool := range []string{search, invoke} {
+			args := fmt.Sprintf(`{"server":%q}`, name)
+			if tool == invoke {
+				args = fmt.Sprintf(`{"server":%q,"tool":"read"}`, name)
+			}
+			body := call(tool, args)
+			check(body, `"isError":true`)
+			if name == "native" {
+				check(body, "exposed natively on Plane A", "Plane B cannot access Plane A")
+			}
+		}
+	}
+	// Add both catalog and repo entries after initialize, then notify over UDS.
+	m.Servers["docs"] = manifest.ServerConfig{Transport: "http", BrokerID: "docs-id", URL: remote.URL, Account: "work", Notes: "notes", CacheMode: "read_only"}
+	repo.Servers["docs"] = manifest.ServerToggle{Enabled: true, Exposure: "gateway"}
+	must(manifest.Save(opts.ManifestPath, m))
+	must(d.oauth.Store.Put(oauth.TokenRecord{ServerID: "docs-id", UpstreamURL: remote.URL, AccessToken: "valid", ExpiresAt: time.Now().Add(time.Hour)}))
+	must(client.SetRepoServerState(ctx, "app", "docs-id", true, "gateway"))
+	check(call(list, "{}"), `"server":"docs"`, `"broker_id":"docs-id"`, `"authenticated":true`, `"account":"work"`, `"notes":"notes"`)
+	request("POST", planeA, sid, "", "", "", token, 404).Body.Close()
+	_, body = post(planeA, "", `{"id":5,"method":"tools/list"}`)
+	check(body, `"tools":[]`)
+	_, body = post(planeA, "", `{"id":6,"method":"tools/call","params":{"name":"read"}}`)
+	check(body, `"isError":true`, "routed through the Plane B gateway")
+	for _, bad := range []string{`{}`, `{"server":"docs","tool":" "}`, `{"server":"docs","tool":"read","arguments":[]}`, `{"server":"docs-id","tool":"read"}`} {
+		check(call(invoke, bad), `"isError":true`)
+	}
+	if err := client.SetRepoServerState(ctx, "app", "docs-id", true, "both"); err == nil {
+		t.Fatal("invalid UDS exposure accepted")
+	}
+	if total.Load() != 0 {
+		t.Fatal("denial contacted upstream")
+	}
+	body = call(search, `{"server":"docs","query":"NOTES","limit":0}`)
+	check(body, `"name":"read"`, `"readOnlyHint":true`, `"inputSchema":{"type":"object"}`)
+	if strings.Contains(body, "write") {
+		t.Fatal(body)
+	}
+	check(call(search, `{"query":"WRItE"}`), `"name":"write"`)
+	check(call(invoke, read), `"structuredContent":{"ok":true}`, `"_meta":{"source":"upstream"}`)
+	check(call(invoke, `{"server":"docs","tool":"read","arguments":null}`), "remote")
+	if lists.Load() != 1 || reads.Load() != 1 {
+		t.Fatalf("cache miss: lists=%d reads=%d", lists.Load(), reads.Load())
+	}
+	check(call(invoke, `{"server":"docs","tool":"write"}`), "remote")
+	check(call(invoke, read), "remote")
+	if writes.Load() != 1 || reads.Load() != 2 {
+		t.Fatal("write barrier did not invalidate read")
+	}
+	d.actMu.Lock()
+	last := d.activity[len(d.activity)-1]
+	d.actMu.Unlock()
+	if last.Method != "gateway/tools/call" || last.Tool != "read" || last.Server != "docs-id" {
+		t.Fatal(last)
+	}
+
+	for _, change := range []string{"disable", "kill", "promote"} {
+		// Hold a coalescible Tier 2 miss open so revocation must reach the loader.
+		check(call(search, `{"server":"docs"}`), `"name":"read"`)
+		body := payload(invoke, `{"server":"docs","tool":"read","arguments":{"wait":true}}`)
+		req, err := http.NewRequestWithContext(ctx, "POST", d.ListenURL()+gateway, strings.NewReader(body))
+		must(err)
+		req.Header.Set("Mcp-Session-Id", sid)
+		req.Header.Set("Authorization", "Bearer "+token)
+		done := make(chan error, 1)
+		go func() {
+			resp, err := http.DefaultClient.Do(req)
+			if err == nil {
+				resp.Body.Close()
+			}
+			done <- err
+		}()
+		select {
+		case <-entered:
+		case <-ctx.Done():
+			t.Fatal(change, "request never reached upstream")
+		}
+		switch change {
+		case "disable":
+			must(client.SetRepoServerEnabled(ctx, "app", "docs-id", false))
+		case "kill":
+			must(client.DisableServer(ctx, "docs-id"))
+		case "promote":
+			repo.Servers["docs"] = manifest.ServerToggle{Enabled: true, Exposure: "native"}
+			must(manifest.Save(opts.ManifestPath, m))
+			must(client.SetRepoServerState(ctx, "app", "docs-id", true, "native"))
+		}
+		select {
+		case <-revoked:
+		case <-ctx.Done():
+			t.Fatal(change, "did not cancel upstream")
+		}
+		must(<-done)
+		before := total.Load()
+		check(call(invoke, read), `"isError":true`)
+		check(call(search, `{"server":"docs"}`), `"isError":true`)
+		if strings.Contains(call(list, "{}"), "docs-id") || total.Load() != before {
+			t.Fatal(change, "revoked server still accessible")
+		}
+		switch change {
+		case "disable":
+			must(client.SetRepoServerEnabled(ctx, "app", "docs-id", true))
+		case "kill":
+			must(client.EnableServer(ctx, "docs-id"))
+		case "promote":
+			_, result := post(planeA, "", `{"id":7,"method":"tools/list"}`)
+			check(result, `"name":"read"`)
+		}
+	}
+	expired, _ := post(gateway, "", `{"id":1,"method":"initialize"}`)
+	d.hub.mu.Lock()
+	d.hub.sessions[expired].lastActive = time.Now().Add(-2 * sessionIdle)
+	d.hub.mu.Unlock()
+	request("POST", gateway, expired, "", "", "", token, 404).Body.Close()
+	sid2, _ := post(gateway, "", `{"id":1,"method":"initialize"}`)
+	request("DELETE", gateway, sid2, "", "", "", token, 200).Body.Close()
+	request("POST", gateway, sid2, "", "", "", token, 404).Body.Close()
+	repo.Gateway = &off
+	m.Repos["app"] = repo
+	must(manifest.Save(opts.ManifestPath, m))
+	must(client.Reload(ctx))
+	if _, err := rd.ReadByte(); err != io.EOF {
+		t.Fatal("gateway SSE still open", err)
+	}
+	request("POST", gateway, sid, "", "", "", token, 404).Body.Close()
+	repo.Gateway = nil
+	m.Repos["app"] = repo
+	must(manifest.Save(opts.ManifestPath, m))
+	must(client.Reload(ctx))
+	request("POST", gateway, sid, "", "", "", token, 404).Body.Close()
+}

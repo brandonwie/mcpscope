@@ -199,3 +199,23 @@ func TestLoopbackScopedPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayAlreadyBrokered(t *testing.T) {
+	repo := t.TempDir()
+	for format, body := range map[string]string{
+		"claude": `{"mcpServers":{"mcpscope":{"type":"http","url":"http://127.0.0.1:8787/mcp/r/demo/gateway","headers":{"Authorization":"Bearer 0123456789abcdef0123456789abcdef"}}}}`,
+		"codex": `[mcp_servers.mcpscope]
+url = "http://localhost:8787/mcp/r/demo/gateway"
+http_headers = { "Authorization" = "Bearer 0123456789abcdef0123456789abcdef" }`,
+	} {
+		path := filepath.Join(repo, format)
+		mustWrite(t, path, body)
+		cfg, err := InspectConfigFile(repo, path, format)
+		if err != nil || cfg.ContainsSecrets || len(cfg.Servers) != 1 || !cfg.Servers[0].AlreadyBrokered || cfg.Servers[0].HasInlineSecrets {
+			t.Fatalf("%s: %+v %v", format, cfg, err)
+		}
+	}
+	if isLoopbackProxyPath("https://example.org/mcp/r/demo/gateway") {
+		t.Fatal("non-loopback exemption")
+	}
+}

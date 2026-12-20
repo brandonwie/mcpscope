@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -102,13 +103,14 @@ type Daemon struct {
 	localToken string
 	kills      map[string]bool
 	grants     map[scope]grant
+	gateways   map[string]bool
 	generation uint64
 	reloadMu   sync.Mutex
 	opts       Options
 	instanceID string
 
-	mu         sync.RWMutex
-	manifest   *manifest.Manifest
+	mu           sync.RWMutex
+	manifest     *manifest.Manifest
 	manifestMT   time.Time
 	manifestSize int64
 	states       map[string]*serverState
@@ -402,16 +404,17 @@ func (d *Daemon) reloadManifest() error {
 // A grant is immutable once published. Replacing it cancels work authorized
 // under the old policy and gives subsequent calls a separate cache namespace.
 type grant struct {
+	exposure  string
 	enabled   bool
 	policyGen uint64
 	ctx       context.Context
 	cancel    context.CancelFunc
 }
 
-func (d *Daemon) newGrantLocked(enabled bool) grant {
+func (d *Daemon) newGrantLocked(enabled bool, exposure string) grant {
 	d.generation++
 	ctx, cancel := context.WithCancel(d.root)
-	return grant{enabled, d.generation, ctx, cancel}
+	return grant{exposure: exposure, enabled: enabled, policyGen: d.generation, ctx: ctx, cancel: cancel}
 }
 
 func (d *Daemon) resetServerLocked(id string, srv manifest.ServerConfig) {
@@ -428,7 +431,7 @@ func (d *Daemon) invalidateLocked(id string) {
 	for key, g := range d.grants {
 		if key.server == id {
 			g.cancel()
-			d.grants[key] = d.newGrantLocked(g.enabled)
+			d.grants[key] = d.newGrantLocked(g.enabled, g.exposure)
 		}
 	}
 	d.cache.InvalidateServer(id)
@@ -444,7 +447,8 @@ func (d *Daemon) accountChanged(id string) {
 }
 
 func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
-	desired := map[scope]bool{}
+	desired := map[scope]manifest.ServerToggle{}
+	gateways := make(map[string]bool, len(m.Repos))
 	liveServers := map[string]bool{}
 	allowGlobal := m.Broker.AllowLegacyGlobalRoute || len(m.Repos) == 0
 	for name, srv := range m.Servers {
@@ -454,7 +458,7 @@ func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
 		id := srv.EffectiveBrokerID(name)
 		liveServers[id] = true
 		if allowGlobal {
-			desired[scope{server: id}] = true
+			desired[scope{server: id}] = manifest.ServerToggle{Enabled: true}
 		}
 		if st := d.states[id]; st == nil || st.srv.URL != srv.URL {
 			d.resetServerLocked(id, srv)
@@ -463,10 +467,11 @@ func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
 		}
 	}
 	for slug, repo := range m.Repos {
+		gateways[slug] = repo.GatewayEnabled()
 		for name, t := range repo.Servers {
 			srv := m.Servers[name]
 			if srv.Transport == "http" && srv.EffectiveAuthTier() == "broker" {
-				desired[scope{slug, srv.EffectiveBrokerID(name)}] = t.Enabled
+				desired[scope{slug, srv.EffectiveBrokerID(name)}] = t
 			}
 		}
 	}
@@ -480,20 +485,27 @@ func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
 			d.hub.closeScope(scope{server: id})
 		}
 	}
+	for slug, active := range d.gateways {
+		if active && !gateways[slug] {
+			d.hub.closeScope(scope{repo: slug, server: gatewayScopeID})
+		}
+	}
 	for key, g := range d.grants {
-		if enabled, ok := desired[key]; !ok {
+		if t, ok := desired[key]; !ok {
 			g.cancel()
 			delete(d.grants, key)
 			d.hub.closeScope(key)
-		} else if enabled != g.enabled {
+		} else if t.Enabled != g.enabled || t.EffectiveExposure() != g.exposure ||
+			(g.exposure == "gateway" && d.gateways[key.repo] && !gateways[key.repo]) {
 			g.cancel()
 			delete(d.grants, key)
 			d.hub.broadcast(key)
 		}
 	}
-	for key, enabled := range desired {
+	d.gateways = gateways
+	for key, t := range desired {
 		if _, ok := d.grants[key]; !ok {
-			d.grants[key] = d.newGrantLocked(enabled)
+			d.grants[key] = d.newGrantLocked(t.Enabled, t.EffectiveExposure())
 		}
 	}
 }
@@ -560,6 +572,10 @@ func (d *Daemon) secureProxy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", 401)
 		return
 	}
+	if slug, ok := manifest.ParseGatewayPath(r.URL.Path); ok {
+		d.handleGatewayMCP(w, r, slug)
+		return
+	}
 	d.handleMCPProxy(w, r)
 }
 
@@ -618,6 +634,19 @@ func (d *Daemon) handleServersCollection(w http.ResponseWriter, r *http.Request)
 	}
 }
 
+func connectionStatus(authenticated, connected, connecting bool) string {
+	switch {
+	case !authenticated:
+		return "pending auth"
+	case connected:
+		return "ready"
+	case connecting:
+		return "connecting"
+	default:
+		return "authenticated"
+	}
+}
+
 func (d *Daemon) listServerViews() []ServerRuntimeView {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
@@ -662,19 +691,12 @@ func (d *Daemon) listServerViews() []ServerRuntimeView {
 		}
 		authOK, exp := d.oauth.HasValidOrRefreshableToken(p.bid, p.srv.URL)
 		oauthStatus := "sign_in_required"
-		status := "pending auth"
+		status := connectionStatus(authOK, connected, connecting)
 		if !enabled {
 			oauthStatus = "disabled"
 			status = "disabled"
 		} else if authOK {
 			oauthStatus = "authenticated"
-			if connected {
-				status = "ready"
-			} else if connecting {
-				status = "connecting"
-			} else {
-				status = "authenticated"
-			}
 		}
 		cm := p.srv.CacheMode
 		if cm == "" {
@@ -820,18 +842,25 @@ func (d *Daemon) handleRepoAction(w http.ResponseWriter, r *http.Request) {
 	}
 	key := scope{p[0], p[2]}
 	enabled := p[3] == "enable"
-	d.maybeReloadManifest()
-	d.mu.RLock()
-	_, exists := d.grants[key]
-	d.mu.RUnlock()
-	if !exists {
-		_ = d.reloadManifest()
+	var body struct{ Exposure string }
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil && err != io.EOF {
+		http.Error(w, "invalid JSON", 400)
+		return
 	}
+	if body.Exposure != "" && body.Exposure != "native" && body.Exposure != "gateway" {
+		http.Error(w, "invalid exposure", 400)
+		return
+	}
+	_ = d.reloadManifest()
 	d.mu.Lock()
 	g, ok := d.grants[key]
-	if ok && g.enabled != enabled {
+	exposure := body.Exposure
+	if exposure == "" {
+		exposure = g.exposure
+	}
+	if ok && (g.enabled != enabled || g.exposure != exposure) {
 		g.cancel()
-		d.grants[key] = d.newGrantLocked(enabled)
+		d.grants[key] = d.newGrantLocked(enabled, exposure)
 		d.hub.broadcast(key)
 	}
 	d.mu.Unlock()

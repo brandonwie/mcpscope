@@ -69,8 +69,8 @@ type VerifyReport struct {
 // Verify proves that a repository's server is routed cleanly through MCPScope's local daemon:
 // 1. Rendered repo config matches expected repo-scoped endpoint and zero global/direct shadows exist.
 // 2. Daemon REST API reports server enabled, authenticated, connected.
-// 3. Direct loopback TCP Streamable HTTP probe against the EXACT rendered URL returns X-MCPScope-Instance + upstream tools.
-// 4. Optional --kill-test disables the server, proves tools drop to 0, and unconditionally re-enables it.
+// 3. Probe the rendered URL for native tools or the fixed gateway tools and server membership.
+// 4. Optional --kill-test proves that native tools or gateway membership disappear and return.
 func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 	if opts.ManifestPath == "" {
 		opts.ManifestPath = manifest.DefaultManifestPath()
@@ -95,6 +95,13 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 	brokerID := sc.EffectiveBrokerID(opts.Server)
 	expectedURL := m.BrokerRepoEndpointURL(slug, opts.Server, sc)
 	legacyURL := m.BrokerEndpointURL(opts.Server, sc)
+	entryName, excluded := opts.Server, ""
+	gateway := repoCfg.Servers[opts.Server].EffectiveExposure() == "gateway"
+	if gateway {
+		expectedURL = m.BrokerGatewayEndpointURL(slug)
+		legacyURL = ""
+		entryName, excluded = manifest.GatewayServerName, opts.Server
+	}
 
 	rep := &VerifyReport{
 		OK:               true,
@@ -141,9 +148,9 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 				}
 			}
 			if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &doc) == nil {
-				entry := doc.Projects[repoAbs].Servers[opts.Server]
+				entry := doc.Projects[repoAbs].Servers[entryName]
 				chk.RenderedURL = entry.URL
-				if chk.RenderedURL == expectedURL || chk.RenderedURL == legacyURL {
+				if chk.RenderedURL == expectedURL || (legacyURL != "" && chk.RenderedURL == legacyURL) {
 					if localToken != "" && entry.Headers["Authorization"] != "Bearer "+localToken {
 						chk.OK = false
 						chk.Detail = "missing or stale Authorization Bearer header in Claude project config; run `mcpscope render`"
@@ -152,9 +159,13 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 						chk.Detail = "Claude project points to MCPScope"
 					}
 				}
+				if _, exists := doc.Projects[repoAbs].Servers[excluded]; gateway && exists {
+					chk.OK = false
+					chk.Detail = "gateway server also rendered on Plane A"
+				}
 			}
 		} else {
-			chk = checkRenderedVendorURL(repoAbs, v, opts.Server, expectedURL, legacyURL, localToken)
+			chk = checkRenderedVendorURL(repoAbs, v, entryName, expectedURL, legacyURL, localToken, excluded)
 		}
 		if chk.OK && chk.RenderedURL == legacyURL {
 			chk.Detail = "legacy unscoped broker endpoint"
@@ -177,7 +188,7 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 	})
 	if err == nil {
 		for _, c := range auditRep.Conflicts {
-			matchesServer := c.Server == "" || c.Server == opts.Server || c.MatchedServer == opts.Server
+			matchesServer := c.Server == "" || c.Server == entryName || c.Server == opts.Server || c.MatchedServer == opts.Server
 			if !matchesServer {
 				continue
 			}
@@ -229,7 +240,13 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 		fail(fmt.Sprintf("read local token: %v", tokenErr))
 		return rep, nil
 	}
-	probe := broker.ProbeEndpointMCP(ctx, renderedEndpoint, localToken)
+	probeLive := func() *broker.MCPProbeResult {
+		if gateway {
+			return broker.ProbeGatewayMCP(ctx, renderedEndpoint, localToken, opts.Server)
+		}
+		return broker.ProbeEndpointMCP(ctx, renderedEndpoint, localToken)
+	}
+	probe := probeLive()
 	rep.LiveProbe = probe
 	if probe.Error != "" {
 		fail(fmt.Sprintf("loopback MCP probe failed: %s", probe.Error))
@@ -240,6 +257,9 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 	}
 	if probe.ServerInfoName != "mcpscope" && probe.ServerInfoName != "mcpproxy-go" {
 		fail(fmt.Sprintf("unexpected MCP serverInfo.name %q (expected mcpscope)", probe.ServerInfoName))
+	}
+	if gateway && !probe.GatewayServerPresent {
+		fail(fmt.Sprintf("mcpscope_list does not include %q", opts.Server))
 	}
 	if probe.UpstreamToolCount <= 0 {
 		fail("loopback endpoint returned 0 upstream tools")
@@ -269,7 +289,7 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 			fail(kt.Detail)
 			return rep, nil
 		}
-		killedProbe := broker.ProbeEndpointMCP(ctx, renderedEndpoint, localToken)
+		killedProbe := probeLive()
 		kt.ToolsWhileKilled = killedProbe.UpstreamToolCount
 
 		restoreCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -284,15 +304,29 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 		// Poll up to 8s for upstream tools to come back after re-enabling.
 		deadline := time.Now().Add(8 * time.Second)
 		for time.Now().Before(deadline) {
-			afterProbe := broker.ProbeEndpointMCP(ctx, renderedEndpoint, localToken)
+			afterProbe := probeLive()
 			kt.ToolsAfterRestore = afterProbe.UpstreamToolCount
-			if afterProbe.UpstreamToolCount > 0 {
+			if gateway {
+				if afterProbe.Error == "" && afterProbe.GatewayServerPresent {
+					kt.Passed = killedProbe.Error == "" && !killedProbe.GatewayServerPresent
+					break
+				}
+			} else if afterProbe.UpstreamToolCount > 0 {
 				break
 			}
 			time.Sleep(400 * time.Millisecond)
 		}
 
-		if kt.ToolsWhileKilled == 0 && kt.ToolsAfterRestore > 0 {
+		if gateway {
+			// The gateway always advertises three tools. Only server membership changes.
+			if kt.Passed {
+				kt.Detail = "mcpscope_list omitted the killed server and included it after restore"
+				rep.Verdict = "VERIFIED"
+			} else {
+				kt.Detail = "gateway failed to prove server removal and restoration"
+				fail(kt.Detail)
+			}
+		} else if kt.ToolsWhileKilled == 0 && kt.ToolsAfterRestore > 0 {
 			kt.Passed = true
 			kt.Detail = fmt.Sprintf("kill switch cut tools %d -> 0 and restored to %d", kt.ToolsBeforeKill, kt.ToolsAfterRestore)
 			rep.Verdict = "VERIFIED"
@@ -339,7 +373,7 @@ func resolveRepo(m *manifest.Manifest, ref string) (string, manifest.RepoConfig,
 	return filepath.Base(abs), manifest.RepoConfig{Path: manifest.ContractHome(abs), Vendors: []string{"claude", "codex", "agy"}}, abs, nil
 }
 
-func checkRenderedVendorURL(repoAbs, vendor, serverName, expectedURL, legacyURL, localToken string) VendorConfigCheck {
+func checkRenderedVendorURL(repoAbs, vendor, serverName, expectedURL, legacyURL, localToken, excluded string) VendorConfigCheck {
 	var cfgPath, format string
 	switch vendor {
 	case "claude":
@@ -360,6 +394,14 @@ func checkRenderedVendorURL(repoAbs, vendor, serverName, expectedURL, legacyURL,
 		chk.Detail = fmt.Sprintf("missing or unreadable config: %v", err)
 		return chk
 	}
+	if excluded != "" {
+		for _, s := range cfg.Servers {
+			if s.Name == excluded {
+				chk.Detail = "gateway server also rendered on Plane A"
+				return chk
+			}
+		}
+	}
 	for _, s := range cfg.Servers {
 		if s.Name == serverName {
 			chk.RenderedURL = s.URL
@@ -367,7 +409,7 @@ func checkRenderedVendorURL(repoAbs, vendor, serverName, expectedURL, legacyURL,
 				chk.Detail = "server is explicitly disabled in config"
 				return chk
 			}
-			if s.URL == expectedURL || s.URL == legacyURL {
+			if s.URL == expectedURL || (legacyURL != "" && s.URL == legacyURL) {
 				if localToken != "" && !renderedHasBearer(cfgPath, format, serverName, localToken) {
 					chk.Detail = "missing or stale Authorization Bearer header; run `mcpscope render`"
 					return chk
@@ -403,7 +445,8 @@ func renderedHasBearer(cfgPath, format, serverName, token string) bool {
 				}
 				continue
 			}
-			if inTarget && strings.Contains(line, want) && strings.Contains(strings.ToLower(line), "authorization") {
+			if inTarget && strings.HasPrefix(trimmed, "http_headers") && strings.Contains(strings.ToLower(line), "authorization") &&
+				(strings.Contains(line, `"`+want+`"`) || strings.Contains(line, "'"+want+"'")) {
 				return true
 			}
 		}

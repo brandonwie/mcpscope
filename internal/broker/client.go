@@ -12,7 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -119,19 +119,20 @@ type ActivityEvent struct {
 
 // MCPProbeResult captures a direct Streamable HTTP loopback probe against a local MCP endpoint.
 type MCPProbeResult struct {
-	Endpoint          string   `json:"endpoint"`
-	HTTPStatus        int      `json:"http_status"`
-	InstanceHeader    string   `json:"instance_header,omitempty"`
-	SessionID         string   `json:"session_id,omitempty"`
-	ServerInfoName    string   `json:"server_info_name,omitempty"`
-	ServerInfoVersion string   `json:"server_info_version,omitempty"`
-	ProtocolVersion   string   `json:"protocol_version,omitempty"`
-	ToolCount         int      `json:"tool_count"`
-	UpstreamToolCount int      `json:"upstream_tool_count"`
-	SampleTools       []string `json:"sample_tools,omitempty"`
-	CacheHeader       string   `json:"cache_header,omitempty"`
-	LatencyMS         int64    `json:"latency_ms"`
-	Error             string   `json:"error,omitempty"`
+	GatewayServerPresent bool     `json:"gateway_server_present,omitempty"`
+	Endpoint             string   `json:"endpoint"`
+	HTTPStatus           int      `json:"http_status"`
+	InstanceHeader       string   `json:"instance_header,omitempty"`
+	SessionID            string   `json:"session_id,omitempty"`
+	ServerInfoName       string   `json:"server_info_name,omitempty"`
+	ServerInfoVersion    string   `json:"server_info_version,omitempty"`
+	ProtocolVersion      string   `json:"protocol_version,omitempty"`
+	ToolCount            int      `json:"tool_count"`
+	UpstreamToolCount    int      `json:"upstream_tool_count"`
+	SampleTools          []string `json:"sample_tools,omitempty"`
+	CacheHeader          string   `json:"cache_header,omitempty"`
+	LatencyMS            int64    `json:"latency_ms"`
+	Error                string   `json:"error,omitempty"`
 }
 
 type apiEnvelope struct {
@@ -291,11 +292,19 @@ func (c *Client) LoginServer(ctx context.Context, id string, noBrowser bool) (ma
 }
 
 func (c *Client) SetRepoServerEnabled(ctx context.Context, repoSlug, serverID string, enabled bool) error {
+	return c.SetRepoServerState(ctx, repoSlug, serverID, enabled, "")
+}
+
+func (c *Client) SetRepoServerState(ctx context.Context, repoSlug, serverID string, enabled bool, exposure string) error {
+	var body any
+	if exposure != "" {
+		body = map[string]string{"exposure": exposure}
+	}
 	action := "disable"
 	if enabled {
 		action = "enable"
 	}
-	return c.doJSON(ctx, http.MethodPost, "/api/v1/repos/"+url.PathEscape(repoSlug)+"/servers/"+url.PathEscape(serverID)+"/"+action, nil, nil)
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/repos/"+url.PathEscape(repoSlug)+"/servers/"+url.PathEscape(serverID)+"/"+action, body, nil)
 }
 
 // LogoutServer clears stored encrypted tokens and cache for one server.
@@ -410,6 +419,15 @@ func (c *Client) SyncCatalog(ctx context.Context, m *manifest.Manifest) (*SyncRe
 // ProbeEndpointMCP sends a real Streamable HTTP MCP `initialize` + `tools/list` probe
 // directly over loopback TCP to the exact rendered endpoint URL (never via UDS).
 func ProbeEndpointMCP(ctx context.Context, endpointURL, localToken string) *MCPProbeResult {
+	return probeEndpoint(ctx, endpointURL, localToken, "")
+}
+
+// ProbeGatewayMCP checks the fixed tool surface and the target's live membership.
+func ProbeGatewayMCP(ctx context.Context, endpointURL, localToken, server string) *MCPProbeResult {
+	return probeEndpoint(ctx, endpointURL, localToken, server)
+}
+
+func probeEndpoint(ctx context.Context, endpointURL, localToken, server string) *MCPProbeResult {
 	started := time.Now()
 	res := &MCPProbeResult{Endpoint: endpointURL}
 
@@ -561,6 +579,41 @@ func ProbeEndpointMCP(ctx context.Context, endpointURL, localToken string) *MCPP
 		res.UpstreamToolCount++
 		if len(res.SampleTools) < 6 {
 			res.SampleTools = append(res.SampleTools, t.Name)
+		}
+	}
+	if server == "" {
+		return res
+	}
+	if res.ServerInfoName != manifest.GatewayServerName || res.ToolCount != 3 ||
+		!slices.Contains(res.SampleTools, "mcpscope_list") ||
+		!slices.Contains(res.SampleTools, "mcpscope_search_tools") ||
+		!slices.Contains(res.SampleTools, "mcpscope_call_tool") {
+		res.Error = "unexpected gateway identity or tool list"
+		return res
+	}
+	resp, raw, err := postRPC(res.SessionID, map[string]any{
+		"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+		"params": map[string]any{"name": "mcpscope_list", "arguments": map[string]any{}},
+	})
+	res.LatencyMS = time.Since(started).Milliseconds()
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	var doc struct {
+		Result struct {
+			IsError           bool
+			StructuredContent struct{ Servers []struct{ Server string } }
+		}
+	}
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(extractSSEOrJSON(resp.Header.Get("Content-Type"), raw), &doc) != nil || doc.Result.IsError || doc.Result.StructuredContent.Servers == nil {
+		res.Error = "invalid mcpscope_list response"
+		return res
+	}
+	for _, entry := range doc.Result.StructuredContent.Servers {
+		if entry.Server == server {
+			res.GatewayServerPresent = true
+			break
 		}
 	}
 	return res

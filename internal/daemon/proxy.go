@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-
 	"strings"
 	"time"
 
@@ -38,6 +37,65 @@ type rpcError struct {
 	Message string `json:"message"`
 }
 
+func (d *Daemon) readMCP(w http.ResponseWriter, r *http.Request, key scope) (rpcRequest, bool) {
+	var sess *session
+	var ok bool
+	if ids := r.Header.Values("Mcp-Session-Id"); len(ids) > 0 {
+		if len(ids) != 1 {
+			http.NotFound(w, r)
+			return rpcRequest{}, false
+		}
+		sess, ok = d.hub.use(ids[0], key, r.Method == http.MethodDelete)
+		if !ok {
+			http.NotFound(w, r)
+			return rpcRequest{}, false
+		}
+	}
+	switch r.Method {
+	case http.MethodGet:
+		d.hub.serve(d.root, w, r, key, sess)
+		return rpcRequest{}, false
+	case http.MethodDelete:
+		if sess == nil {
+			http.Error(w, "missing session", 400)
+			return rpcRequest{}, false
+		}
+		w.WriteHeader(200)
+		return rpcRequest{}, false
+	case http.MethodPost:
+	default:
+		http.Error(w, "method not allowed", 405)
+		return rpcRequest{}, false
+	}
+
+	body, err := io.ReadAll(io.LimitReader(r.Body, 16<<20))
+	if err != nil {
+		writeRPCError(w, nil, -32700, "failed to read request body")
+		return rpcRequest{}, false
+	}
+	var req rpcRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		writeRPCError(w, nil, -32700, "invalid JSON-RPC payload")
+		return rpcRequest{}, false
+	}
+
+	// Notifications (no ID) get fast 202 Accepted.
+	if len(req.ID) == 0 || string(bytes.TrimSpace(req.ID)) == "null" {
+		if key.server != gatewayScopeID && req.Method == "notifications/tools/list_changed" {
+			d.cache.InvalidateServer(key.server)
+		}
+		w.WriteHeader(http.StatusAccepted)
+		return rpcRequest{}, false
+	}
+
+	if req.Method == "ping" {
+		writeRPCResult(w, req.ID, []byte(`{}`))
+		return rpcRequest{}, false
+	}
+
+	return req, true
+}
+
 func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	slug, serverID, ok := manifest.ParseBrokerPath(r.URL.Path)
@@ -51,119 +109,35 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	var sess *session
-	if ids := r.Header.Values("Mcp-Session-Id"); len(ids) > 0 {
-		if len(ids) != 1 {
-			http.NotFound(w, r)
-			return
-		}
-		sess, ok = d.hub.use(ids[0], key, r.Method == http.MethodDelete)
-		if !ok {
-			http.NotFound(w, r)
-			return
-		}
-	}
-	switch r.Method {
-	case http.MethodGet:
-		d.hub.serve(d.root, w, r, key, sess)
-		return
-	case http.MethodDelete:
-		if sess == nil {
-			http.Error(w, "missing session", 400)
-			return
-		}
-		w.WriteHeader(200)
-		return
-	case http.MethodPost:
-	default:
-		http.Error(w, "method not allowed", 405)
+	req, ok := d.readMCP(w, r, key)
+	if !ok {
 		return
 	}
-
-	body, err := io.ReadAll(io.LimitReader(r.Body, 16<<20))
-	if err != nil {
-		writeRPCError(w, nil, -32700, "failed to read request body")
-		return
-	}
-	var req rpcRequest
-	if err := json.Unmarshal(body, &req); err != nil {
-		writeRPCError(w, nil, -32700, "invalid JSON-RPC payload")
-		return
-	}
-
-	// Notifications (no ID) get fast 202 Accepted.
-	if len(req.ID) == 0 || string(bytes.TrimSpace(req.ID)) == "null" {
-		if req.Method == "notifications/tools/list_changed" {
-			d.cache.InvalidateServer(serverID)
-		}
-		w.WriteHeader(http.StatusAccepted)
-		return
-	}
-
-	if req.Method == "ping" {
-		writeRPCResult(w, req.ID, []byte(`{}`))
-		return
-	}
-
 	timeout := 60 * time.Second
 	if req.Method == "tools/call" {
 		timeout = 5 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
-	stop := context.AfterFunc(g.ctx, cancel)
-	defer stop()
-	if g.ctx.Err() != nil {
-		cancel()
-	}
-	r = r.WithContext(ctx)
-	enabled := g.enabled && g.ctx.Err() == nil
+	ctx, release := g.bind(ctx)
+	defer release()
+	enabled := g.enabled && g.exposure == "native" && g.ctx.Err() == nil
 	authOK, _ := d.oauth.HasValidOrRefreshableToken(serverID, srv.URL)
 
 	// Handle `initialize` directly so we always stamp serverInfo.name="mcpscope"
 	// and never trigger 401 OAuth storms when kill-switched or awaiting login.
 	if req.Method == "initialize" {
-		var initParams struct {
-			ProtocolVersion string `json:"protocolVersion"`
-		}
-		_ = json.Unmarshal(req.Params, &initParams)
-		proto := negotiateProtocol(initParams.ProtocolVersion)
-
 		var instructions string
 		var hasResources, hasPrompts bool
 		if enabled && authOK {
-			_ = d.ensureUpstreamSession(r.Context(), serverID, srv, st)
+			_ = d.ensureUpstreamSession(ctx, serverID, srv, st)
 			st.mu.Lock()
 			instructions = st.instructions
 			hasResources = st.hasResources
 			hasPrompts = st.hasPrompts
 			st.mu.Unlock()
 		}
-		caps := map[string]any{
-			"tools": map[string]any{"listChanged": true},
-		}
-		if hasResources {
-			caps["resources"] = map[string]any{}
-		}
-		if hasPrompts {
-			caps["prompts"] = map[string]any{}
-		}
-		resObj := map[string]any{
-			"protocolVersion": proto,
-			"capabilities":    caps,
-			"serverInfo": map[string]any{
-				"name":    "mcpscope",
-				"version": DaemonVersion,
-			},
-		}
-		if instructions != "" {
-			resObj["instructions"] = instructions
-		}
-		resBytes, _ := json.Marshal(resObj)
-		sid := d.hub.create(key, proto)
-		w.Header().Set("Mcp-Session-Id", sid)
-		w.Header().Set("X-MCPScope-Cache", "SKIP")
-		writeRPCResult(w, req.ID, resBytes)
+		d.initializeMCP(w, key, req, instructions, hasResources, hasPrompts)
 		d.recordActivity(ActivityEvent{
 			Server: serverID, Method: req.Method, CacheStatus: "SKIP",
 			StatusCode: http.StatusOK, LatencyMS: time.Since(started).Milliseconds(),
@@ -176,7 +150,9 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	// 401 OAuth storms or writes stale mcp-needs-auth-cache.json blockers!
 	if !enabled || !authOK {
 		reason := fmt.Sprintf("MCPScope: server %q requires sign-in. Open MCPScope in your menu bar -> Accounts -> Sign In.", serverID)
-		if !enabled {
+		if g.exposure == "gateway" {
+			reason = fmt.Sprintf("MCPScope: server %q is routed through the Plane B gateway (mcpscope)", serverID)
+		} else if !enabled {
 			reason = fmt.Sprintf("MCPScope: server %q is currently disabled. Re-enable it in MCPScope.", serverID)
 		}
 		switch req.Method {
@@ -205,132 +181,167 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	target := upstream{key, srv, st, g}
 	bypass := strings.EqualFold(r.Header.Get("X-MCPScope-Cache"), "bypass")
-	accountBinding := oauth.BindingKey(serverID, srv.URL)
-	st.mu.Lock()
-	protoVer := st.upstreamProto
-	if protoVer == "" {
-		protoVer = "2025-11-25"
-	}
-	st.mu.Unlock()
-
-	// Tier 1 Discovery Metadata Cache (default ON for tools/list, resources/list, prompts/list).
-	if isTier1Method(req.Method) && srv.CacheMode != "off" {
-		canonParams := canonicalJSON(req.Params)
-		key := cache.BuildScopedKey(slug, g.policyGen, st.accountGen, serverID, accountBinding, protoVer, req.Method, canonParams)
-		resBytes, cacheSt, callErr := d.cache.GetOrLoad(
-			r.Context(), serverID, cache.Tier1Discovery, key, true, bypass,
-			func(ctx context.Context) ([]byte, bool, time.Duration, error) {
-				rawRes, err := d.forwardUpstreamRPC(ctx, serverID, srv, st, req.Method, req.Params)
-				if err != nil {
-					return nil, false, 0, err
-				}
-				if req.Method == "tools/list" {
-					d.updateReadOnlyIndex(st, rawRes)
-				}
-				return rawRes, true, extractTTL(rawRes), nil
-			},
-		)
-		w.Header().Set("X-MCPScope-Cache", cacheSt)
-		if callErr != nil {
-			d.recordActivity(ActivityEvent{
-				Server: serverID, Method: req.Method, CacheStatus: cacheSt,
-				StatusCode: http.StatusOK, LatencyMS: time.Since(started).Milliseconds(), Error: callErr.Error(),
-			})
-			writeUpstreamError(w, req.ID, callErr)
-			return
-		}
-		writeRPCResult(w, req.ID, resBytes)
-		d.recordActivity(ActivityEvent{
-			Server: serverID, Method: req.Method, CacheStatus: cacheSt,
-			StatusCode: http.StatusOK, LatencyMS: time.Since(started).Milliseconds(),
-		})
-		return
-	}
-
-	// Tier 2 Opt-In Read-Only tools/call Cache + Write-Invalidation Barrier.
 	if req.Method == "tools/call" {
-		var callParams struct {
-			Name      string          `json:"name"`
-			Arguments json.RawMessage `json:"arguments"`
-		}
-		_ = json.Unmarshal(req.Params, &callParams)
-		toolName := callParams.Name
-
-		st.mu.Lock()
-		isReadOnly := st.readOnlyTools[toolName]
-		st.mu.Unlock()
-
-		// Write-invalidation barrier: ANY non-read-only tool call clears Tier 2 entries for this server!
-		if !isReadOnly {
-			d.cache.InvalidateServerTier2(serverID)
-			defer d.cache.InvalidateServerTier2(serverID)
-			rawRes, callErr := d.forwardUpstreamRPC(r.Context(), serverID, srv, st, req.Method, req.Params)
-			w.Header().Set("X-MCPScope-Cache", "BYPASS")
-			if callErr != nil {
-				d.recordActivity(ActivityEvent{
-					Server: serverID, Method: req.Method, Tool: toolName, CacheStatus: "BYPASS",
-					StatusCode: http.StatusOK, LatencyMS: time.Since(started).Milliseconds(), Error: callErr.Error(),
-				})
-				writeUpstreamError(w, req.ID, callErr)
-				return
-			}
-			writeRPCResult(w, req.ID, rawRes)
-			d.recordActivity(ActivityEvent{
-				Server: serverID, Method: req.Method, Tool: toolName, CacheStatus: "BYPASS",
-				StatusCode: http.StatusOK, LatencyMS: time.Since(started).Milliseconds(),
-			})
-			return
-		}
-
-		// Read-only tool: serve from Tier 2 if enabled globally or per-server (and not "off");
-		// otherwise record Shadow Mode hit telemetry while still calling upstream.
-		serveTier2 := (d.cache.Stats().Tier2Enabled || srv.CacheMode == "read_only") && srv.CacheMode != "off"
-		canonParams := canonicalJSON(req.Params)
-		key := cache.BuildScopedKey(slug, g.policyGen, st.accountGen, serverID, accountBinding, protoVer, "tools/call:"+toolName, canonParams)
-		resBytes, cacheSt, callErr := d.cache.GetOrLoad(
-			r.Context(), serverID, cache.Tier2ReadOnly, key, serveTier2, bypass,
-			func(ctx context.Context) ([]byte, bool, time.Duration, error) {
-				rawRes, err := d.forwardUpstreamRPC(ctx, serverID, srv, st, req.Method, req.Params)
-				if err != nil {
-					return nil, false, 0, err
-				}
-				return rawRes, !isToolResultError(rawRes), 0, nil
-			},
-		)
-		w.Header().Set("X-MCPScope-Cache", cacheSt)
-		if callErr != nil {
-			d.recordActivity(ActivityEvent{
-				Server: serverID, Method: req.Method, Tool: toolName, CacheStatus: cacheSt,
-				StatusCode: http.StatusOK, LatencyMS: time.Since(started).Milliseconds(), Error: callErr.Error(),
-			})
-			writeUpstreamError(w, req.ID, callErr)
-			return
-		}
-		writeRPCResult(w, req.ID, resBytes)
-		d.recordActivity(ActivityEvent{
-			Server: serverID, Method: req.Method, Tool: toolName, CacheStatus: cacheSt,
-			StatusCode: http.StatusOK, LatencyMS: time.Since(started).Milliseconds(),
-		})
+		var params struct{ Name string }
+		_ = json.Unmarshal(req.Params, &params)
+		d.callUpstreamTool(ctx, w, target, req, params.Name, bypass, started)
 		return
 	}
+	var raw json.RawMessage
+	var err error
+	status := "SKIP"
+	if isTier1Method(req.Method) {
+		raw, status, err = d.callUpstreamToolsList(ctx, target, req, bypass)
+	} else {
+		raw, err = d.forwardUpstreamRPC(ctx, serverID, srv, st, req.Method, req.Params)
+	}
+	d.finishRPC(w, req.ID, ActivityEvent{Server: serverID, Method: req.Method, CacheStatus: status}, started, raw, err)
+}
 
-	// All other MCP methods pass straight through with OAuth bearer injection.
-	rawRes, callErr := d.forwardUpstreamRPC(r.Context(), serverID, srv, st, req.Method, req.Params)
+func (d *Daemon) initializeMCP(w http.ResponseWriter, key scope, req rpcRequest, instructions string, hasResources, hasPrompts bool) {
+	var initParams struct {
+		ProtocolVersion string `json:"protocolVersion"`
+	}
+	_ = json.Unmarshal(req.Params, &initParams)
+	proto := negotiateProtocol(initParams.ProtocolVersion)
+
+	caps := map[string]any{
+		"tools": map[string]any{"listChanged": true},
+	}
+	if hasResources {
+		caps["resources"] = map[string]any{}
+	}
+	if hasPrompts {
+		caps["prompts"] = map[string]any{}
+	}
+	resObj := map[string]any{
+		"protocolVersion": proto,
+		"capabilities":    caps,
+		"serverInfo": map[string]any{
+			"name":    manifest.GatewayServerName,
+			"version": DaemonVersion,
+		},
+	}
+	if instructions != "" {
+		resObj["instructions"] = instructions
+	}
+	resBytes, _ := json.Marshal(resObj)
+	// Serialize session creation with scope retirement, even if a client
+	// delayed sending the initialize body while the gateway was turned off.
+	d.mu.RLock()
+	if key.server == gatewayScopeID && !d.gateways[key.repo] {
+		d.mu.RUnlock()
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	sid := d.hub.create(key, proto)
+	d.mu.RUnlock()
+	w.Header().Set("Mcp-Session-Id", sid)
 	w.Header().Set("X-MCPScope-Cache", "SKIP")
-	if callErr != nil {
-		d.recordActivity(ActivityEvent{
-			Server: serverID, Method: req.Method, CacheStatus: "SKIP",
-			StatusCode: http.StatusOK, LatencyMS: time.Since(started).Milliseconds(), Error: callErr.Error(),
-		})
-		writeUpstreamError(w, req.ID, callErr)
-		return
+	writeRPCResult(w, req.ID, resBytes)
+}
+
+// A cache flight outlives its first client. Always bind the loader itself
+// to the grant as well, so revocation still cancels the upstream HTTP request.
+func (g grant) bind(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	stop := context.AfterFunc(g.ctx, cancel)
+	if g.ctx.Err() != nil {
+		cancel()
 	}
-	writeRPCResult(w, req.ID, rawRes)
-	d.recordActivity(ActivityEvent{
-		Server: serverID, Method: req.Method, CacheStatus: "SKIP",
-		StatusCode: http.StatusOK, LatencyMS: time.Since(started).Milliseconds(),
-	})
+	return ctx, func() { stop(); cancel() }
+}
+
+type upstream struct {
+	key scope
+	srv manifest.ServerConfig
+	st  *serverState
+	g   grant
+}
+
+func (u upstream) cacheKey(method string, params json.RawMessage) string {
+	u.st.mu.Lock()
+	proto := u.st.upstreamProto
+	u.st.mu.Unlock()
+	if proto == "" {
+		proto = "2025-11-25"
+	}
+	return cache.BuildScopedKey(u.key.repo, u.g.policyGen, u.st.accountGen, u.key.server, oauth.BindingKey(u.key.server, u.srv.URL), proto, method, canonicalJSON(params))
+}
+
+func (d *Daemon) forwardGranted(ctx context.Context, u upstream, req rpcRequest) (json.RawMessage, error) {
+	ctx, cancel := u.g.bind(ctx)
+	defer cancel()
+	raw, err := d.forwardUpstreamRPC(ctx, u.key.server, u.srv, u.st, req.Method, req.Params)
+	if u.g.ctx.Err() != nil {
+		return nil, context.Canceled
+	}
+	return raw, err
+}
+
+// All discovery methods share the Tier 1 policy and account epochs.
+func (d *Daemon) callUpstreamToolsList(ctx context.Context, u upstream, req rpcRequest, bypass bool) (json.RawMessage, string, error) {
+	if err := u.g.ctx.Err(); err != nil {
+		return nil, "SKIP", err
+	}
+	key := u.cacheKey(req.Method, req.Params)
+	load := func(ctx context.Context) ([]byte, bool, time.Duration, error) {
+		raw, err := d.forwardGranted(ctx, u, req)
+		if err == nil && req.Method == "tools/list" {
+			d.updateReadOnlyIndex(u.st, raw)
+		}
+		return raw, true, extractTTL(raw), err
+	}
+	raw, status, err := d.cache.GetOrLoad(ctx, u.key.server, cache.Tier1Discovery, key, true, bypass || u.srv.CacheMode == "off", load)
+	if u.g.ctx.Err() != nil {
+		return nil, status, context.Canceled
+	}
+	return raw, status, err
+}
+
+func (d *Daemon) callUpstreamTool(ctx context.Context, w http.ResponseWriter, u upstream, req rpcRequest, tool string, bypass bool, started time.Time) {
+	ev := ActivityEvent{Server: u.key.server, Method: req.Method, Tool: tool, CacheStatus: "BYPASS"}
+	if u.g.exposure == "gateway" {
+		ev.Method = "gateway/tools/call"
+	}
+	// Hints affect caching only. Unknown tools also pass through the write barrier.
+	u.st.mu.Lock()
+	readOnly := u.st.readOnlyTools[tool]
+	u.st.mu.Unlock()
+	var raw json.RawMessage
+	var err error
+	if !readOnly {
+		d.cache.InvalidateServerTier2(u.key.server)
+		raw, err = d.forwardGranted(ctx, u, req)
+		d.cache.InvalidateServerTier2(u.key.server)
+	} else {
+		serve := (d.cache.Stats().Tier2Enabled || u.srv.CacheMode == "read_only") && u.srv.CacheMode != "off"
+		key := u.cacheKey("tools/call:"+tool, req.Params)
+		load := func(ctx context.Context) ([]byte, bool, time.Duration, error) {
+			result, err := d.forwardGranted(ctx, u, req)
+			return result, !isToolResultError(result), 0, err
+		}
+		raw, ev.CacheStatus, err = d.cache.GetOrLoad(ctx, u.key.server, cache.Tier2ReadOnly, key, serve, bypass, load)
+	}
+	if u.g.ctx.Err() != nil {
+		err = context.Canceled
+	}
+	d.finishRPC(w, req.ID, ev, started, raw, err)
+}
+
+func (d *Daemon) finishRPC(w http.ResponseWriter, id json.RawMessage, ev ActivityEvent, started time.Time, raw json.RawMessage, err error) {
+	w.Header().Set("X-MCPScope-Cache", ev.CacheStatus)
+	if err != nil {
+		ev.Error = err.Error()
+		writeUpstreamError(w, id, err)
+	} else {
+		writeRPCResult(w, id, raw)
+	}
+	ev.StatusCode = http.StatusOK
+	ev.LatencyMS = time.Since(started).Milliseconds()
+	d.recordActivity(ev)
 }
 
 func (d *Daemon) warmUpstreamTools(ctx context.Context, serverID string) error {
@@ -356,17 +367,8 @@ func (d *Daemon) warmUpstreamTools(ctx context.Context, serverID string) error {
 	if err := d.ensureUpstreamSession(ctx, serverID, srv, st); err != nil {
 		return err
 	}
-	st.mu.Lock()
-	proto := st.upstreamProto
-	st.mu.Unlock()
-	key := cache.BuildScopedKey("", 0, st.accountGen, serverID, oauth.BindingKey(serverID, srv.URL), proto, "tools/list", []byte("{}"))
-	_, _, err := d.cache.GetOrLoad(ctx, serverID, cache.Tier1Discovery, key, true, srv.CacheMode == "off", func(ctx context.Context) ([]byte, bool, time.Duration, error) {
-		raw, err := d.forwardUpstreamRPC(ctx, serverID, srv, st, "tools/list", []byte("{}"))
-		if err == nil {
-			d.updateReadOnlyIndex(st, raw)
-		}
-		return raw, true, extractTTL(raw), err
-	})
+	u := upstream{key: scope{server: serverID}, srv: srv, st: st, g: grant{ctx: st.ctx}}
+	_, _, err := d.callUpstreamToolsList(ctx, u, rpcRequest{Method: "tools/list", Params: json.RawMessage("{}")}, false)
 	return err
 }
 

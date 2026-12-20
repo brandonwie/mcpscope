@@ -336,3 +336,45 @@ func TestBrokerRepoEndpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayValidationAndRouting(t *testing.T) {
+	repo := RepoConfig{Path: "$HOME/repo", Servers: map[string]ServerToggle{"docs": {Exposure: "gateway"}}}
+	if repo.GatewayEnabled() || (ServerToggle{}).EffectiveExposure() != "native" {
+		t.Fatal("wrong defaults")
+	}
+	repo.Vendors = []string{"claude"}
+	if !repo.GatewayEnabled() {
+		t.Fatal("gateway should default on")
+	}
+	m := Manifest{SchemaVersion: SchemaVersion, Broker: DefaultBroker(), Repos: map[string]RepoConfig{"app": repo}, Servers: map[string]ServerConfig{"docs": {Transport: "http", URL: "https://example.org"}}}
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if id, ok := m.IsBrokerEndpoint(m.BrokerGatewayEndpointURL("app")); !ok || id != "mcpscope" {
+		t.Fatal(id)
+	}
+	for _, path := range []string{"/mcp/r//gateway", "/mcp/r/a/gateway/", "/mcp/r/bad slug/gateway", "/mcp/r/a/s/gateway"} {
+		if _, ok := ParseGatewayPath(path); ok {
+			t.Error(path)
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		srv      ServerConfig
+		exposure string
+		want     string
+	}{
+		{"mcpscope", ServerConfig{Transport: "stdio", Command: "echo"}, "native", "reserved"},
+		{"docs", ServerConfig{Transport: "http", URL: "https://example.org", BrokerID: "mcpscope"}, "native", "reserved"},
+		{"docs", ServerConfig{Transport: "stdio", Command: "echo"}, "gateway", "brokered HTTP"},
+		{"docs", ServerConfig{Transport: "http", URL: "https://example.org", AuthTier: "byo"}, "gateway", "brokered HTTP"},
+		{"docs", ServerConfig{Transport: "http", URL: "https://example.org"}, "both", "invalid exposure"},
+	} {
+		m.Servers = map[string]ServerConfig{tc.name: tc.srv}
+		repo.Servers = map[string]ServerToggle{tc.name: {Exposure: tc.exposure}}
+		m.Repos["app"] = repo
+		if err := m.Validate(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+}
