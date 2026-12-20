@@ -76,6 +76,9 @@ func getServiceStatus() (serviceStatus, error) {
 	if err != nil {
 		return serviceStatus{}, err
 	}
+	if real, e := filepath.EvalSymlinks(binary); e == nil {
+		binary = real
+	}
 	s := serviceStatus{Platform: runtime.GOOS, Label: serviceLabel, BinaryPath: binary, PlistPath: filepath.Join(home, "Library", "LaunchAgents", serviceLabel+".plist")}
 	if runtime.GOOS == "darwin" {
 		fi, e := os.Stat(s.PlistPath)

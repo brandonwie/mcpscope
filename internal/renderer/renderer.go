@@ -60,6 +60,9 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 	if opts.BinaryPath == "" {
 		opts.BinaryPath = "mcpscope"
 		if exe, err := os.Executable(); err == nil && !strings.HasSuffix(exe, ".test") {
+			if real, e := filepath.EvalSymlinks(exe); e == nil {
+				exe = real
+			}
 			opts.BinaryPath = exe
 		}
 	}
