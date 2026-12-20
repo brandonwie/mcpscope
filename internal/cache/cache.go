@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"sync"
 	"time"
 )
@@ -48,7 +49,18 @@ type Stats struct {
 	Tier2Enabled  bool  `json:"tier2_enabled"`
 }
 
+type epochs struct{ clear, server, tier2 uint64 }
+
+func (c *Cache) epochsLocked(id string, tier Tier) epochs {
+	e := epochs{clear: c.clearEpoch, server: c.serverEpochs[id]}
+	if tier == Tier2ReadOnly {
+		e.tier2 = c.tier2Epochs[id]
+	}
+	return e
+}
+
 type flightCall struct {
+	epochs  epochs
 	done    chan struct{}
 	payload []byte
 	err     error
@@ -57,13 +69,15 @@ type flightCall struct {
 // Cache is a thread-safe, strictly RAM-only bounded LRU with singleflight coalescing
 // and per-server write-invalidation barriers.
 type Cache struct {
-	mu      sync.Mutex
-	cfg     Config
-	lru     *list.List
-	items   map[string]*list.Element
-	flights map[string]*flightCall
-	shadow  map[string]time.Time // tracks recent read-only keys for shadow hit telemetry
-	stats   Stats
+	mu                        sync.Mutex
+	serverEpochs, tier2Epochs map[string]uint64
+	clearEpoch                uint64
+	cfg                       Config
+	lru                       *list.List
+	items                     map[string]*list.Element
+	flights                   map[string]*flightCall
+	shadow                    map[string]time.Time // tracks recent read-only keys for shadow hit telemetry
+	stats                     Stats
 }
 
 // New constructs a RAM-only Cache with safe defaults.
@@ -78,7 +92,7 @@ func New(cfg Config) *Cache {
 		cfg.Tier2TTL = 60 * time.Second
 	}
 	return &Cache{
-		cfg:     cfg,
+		cfg: cfg, serverEpochs: make(map[string]uint64), tier2Epochs: make(map[string]uint64),
 		lru:     list.New(),
 		items:   map[string]*list.Element{},
 		flights: map[string]*flightCall{},
@@ -120,6 +134,12 @@ func BuildKey(serverID, accountBinding, protocolVersion, method string, canonica
 	h.Write([]byte{0})
 	h.Write(canonicalParams)
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// BuildScopedKey partitions entries by repository and authorization lifetime.
+func BuildScopedKey(repoSlug string, policyGen, accountGen uint64, serverID, accountBinding, protocolVersion, method string, canonicalParams []byte) string {
+	scope, _ := json.Marshal([]any{repoSlug, policyGen, accountGen, serverID})
+	return BuildKey(string(scope), accountBinding, protocolVersion, method, canonicalParams)
 }
 
 // GetOrLoad returns a cached payload if fresh, coalesces concurrent identical misses via
@@ -168,7 +188,8 @@ func (c *Cache) GetOrLoad(
 
 	// Singleflight coalescing for concurrent identical reads.
 	if serveFromCache {
-		if fl, ok := c.flights[key]; ok {
+		epoch := c.epochsLocked(serverID, tier)
+		if fl, ok := c.flights[key]; ok && fl.epochs == epoch {
 			c.mu.Unlock()
 			select {
 			case <-fl.done:
@@ -184,7 +205,7 @@ func (c *Cache) GetOrLoad(
 				return nil, "MISS", ctx.Err()
 			}
 		}
-		fl := &flightCall{done: make(chan struct{})}
+		fl := &flightCall{epochs: epoch, done: make(chan struct{})}
 		c.flights[key] = fl
 		c.stats.Misses++
 		c.mu.Unlock()
@@ -194,8 +215,11 @@ func (c *Cache) GetOrLoad(
 		c.mu.Lock()
 		fl.payload = append([]byte(nil), payload...)
 		fl.err = err
-		delete(c.flights, key)
-		if err == nil && cacheable && len(payload) > 0 {
+		// A newer flight may already own this key after an invalidation.
+		if c.flights[key] == fl {
+			delete(c.flights, key)
+		}
+		if c.epochsLocked(serverID, tier) == epoch && err == nil && cacheable && len(payload) > 0 {
 			ttl := c.ttlFor(tier, customTTL)
 			c.putLocked(&Entry{
 				Key:       key,
@@ -222,6 +246,7 @@ func (c *Cache) GetOrLoad(
 func (c *Cache) InvalidateServer(serverID string) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.serverEpochs[serverID]++
 	removed := 0
 	for elem := c.lru.Front(); elem != nil; {
 		next := elem.Next()
@@ -243,6 +268,7 @@ func (c *Cache) InvalidateServer(serverID string) int {
 func (c *Cache) InvalidateServerTier2(serverID string) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.tier2Epochs[serverID]++
 	removed := 0
 	for elem := c.lru.Front(); elem != nil; {
 		next := elem.Next()
@@ -263,6 +289,7 @@ func (c *Cache) InvalidateServerTier2(serverID string) int {
 func (c *Cache) Clear() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.clearEpoch++
 	n := len(c.items)
 	for _, elem := range c.items {
 		ent := elem.Value.(*Entry)

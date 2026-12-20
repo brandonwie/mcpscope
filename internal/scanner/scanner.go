@@ -535,7 +535,8 @@ func isLoopbackProxyPath(rawURL string) bool {
 	if h != "127.0.0.1" && h != "localhost" && h != "::1" {
 		return false
 	}
-	return strings.HasPrefix(u.Path, "/mcp/s/")
+	_, _, ok := manifest.ParseBrokerPath(u.Path)
+	return ok
 }
 
 // ParseCodexTOMLServers parses `[mcp_servers.<id>]` tables from a Codex config.toml read-only.

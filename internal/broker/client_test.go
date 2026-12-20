@@ -203,7 +203,7 @@ func TestClientOverUDSAndLoopbackHTTP(t *testing.T) {
 		t.Fatalf("LogoutServer failed: %v", err)
 	}
 
-	// 2. Loopback HTTP fallback when socket path does not exist
+	// A missing socket must never redirect administrative calls to TCP.
 	ts := httptest.NewServer(mb.handler())
 	defer ts.Close()
 	cHTTP, err := NewClient(manifest.BrokerConfig{
@@ -213,11 +213,8 @@ func TestClientOverUDSAndLoopbackHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cHTTP.Transport != "http" {
-		t.Fatalf("expected http fallback, got %q", cHTTP.Transport)
-	}
-	if err := cHTTP.Health(ctx); err != nil {
-		t.Fatalf("Health over HTTP failed: %v", err)
+	if err := cHTTP.DisableServer(ctx, "notion"); err == nil {
+		t.Fatal("admin fell back to TCP")
 	}
 }
 

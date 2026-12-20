@@ -352,7 +352,7 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 				continue
 			}
 			for _, srv := range src.Servers {
-				if sc, ok := m.Servers[srv.Name]; ok && !srv.Disabled && srv.URL == m.BrokerEndpointURL(srv.Name, sc) {
+				if sc, ok := m.Servers[srv.Name]; ok && !srv.Disabled && (srv.URL == m.BrokerRepoEndpointURL(slug, srv.Name, sc) || srv.URL == m.BrokerEndpointURL(srv.Name, sc)) {
 					overrides[overrideKey{src.ProjectRoot, srv.Name}] = true
 					hasAnyMCPScope = true
 					hasProxied = true
@@ -364,6 +364,21 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 	repoDirectNames := map[string]string{} // name -> configPath
 	repoDirectURLs := map[string]string{}  // canonURL -> serverName
 	for _, s := range ra.Sources {
+		if m != nil && inManifest {
+			for _, srv := range s.Servers {
+				sc, known := m.Servers[srv.Name]
+				if !known || srv.Disabled || !srv.RoutesThroughSelf || srv.URL == m.BrokerRepoEndpointURL(slug, srv.Name, sc) {
+					continue
+				}
+				conflict := ShadowConflict{Severity: "critical", Code: "wrong_broker_endpoint", Vendor: s.Vendor, Server: srv.Name, RepoPath: repoAbs, RepoConfigPath: s.ConfigPath, Message: fmt.Sprintf("%s (%s) uses the wrong repo or broker ID", srv.Name, s.Vendor)}
+				if srv.URL == m.BrokerEndpointURL(srv.Name, sc) {
+					conflict.Severity = "warning"
+					conflict.Code = "legacy_broker_endpoint"
+					conflict.Message = fmt.Sprintf("%s (%s) uses a legacy unscoped endpoint. Re-render this repository.", srv.Name, s.Vendor)
+				}
+				ra.Conflicts = append(ra.Conflicts, conflict)
+			}
+		}
 		if s.Scope == "claude_project" {
 			for _, srv := range s.Servers {
 				if srv.Disabled || overrides[overrideKey{s.ProjectRoot, srv.Name}] {

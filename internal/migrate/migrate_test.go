@@ -128,7 +128,7 @@ func TestAdoptPreservesUnadoptedEntriesBackupRestoreAndPlanSHA(t *testing.T) {
 	if err := json.Unmarshal(renderedRaw, &doc); err != nil {
 		t.Fatal(err)
 	}
-	if doc.MCPServers["notion"]["url"] != "http://127.0.0.1:8787/mcp/s/notion" {
+	if doc.MCPServers["notion"]["url"] != "http://127.0.0.1:8787/mcp/r/"+adoptRep.Slug+"/s/notion" {
 		t.Fatalf("notion not routed to proxy: %+v", doc.MCPServers["notion"])
 	}
 	if doc.MCPServers["slack"]["url"] != "https://mcp.slack.com/mcp" {
@@ -245,14 +245,33 @@ func TestVerifyEndToEndWithKillSwitchFalsification(t *testing.T) {
 		t.Fatalf("Adopt clean repo: %v", err)
 	}
 
+	if err := os.WriteFile(filepath.Join(repo, "opencode.json"), []byte(`{"mcp":{"notion":{"type":"remote","url":"https://mcp.notion.com/mcp"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	vrep, err := Verify(context.Background(), VerifyOptions{
-		ManifestPath: mPath, RepoRef: repo, Server: "notion", KillTest: true, HomeDir: fakeHome,
+		ManifestPath: mPath, StateDir: stateDir, RepoRef: repo, Server: "notion", KillTest: true, HomeDir: fakeHome,
 	})
 	if err != nil {
 		t.Fatalf("Verify error: %v", err)
 	}
+	if !strings.Contains(strings.Join(vrep.Warnings, " "), "opencode") {
+		t.Errorf("missing unmanaged vendor warning: %+v", vrep)
+	}
 	if !vrep.OK || vrep.Verdict != "VERIFIED" || vrep.KillTest == nil || !vrep.KillTest.Passed || !vrep.KillTest.RestoredEnabled {
 		t.Fatalf("expected VERIFIED with passing self-restoring kill test, got %+v", vrep)
+	}
+	path := filepath.Join(repo, ".mcp.json")
+	raw, e := os.ReadFile(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	legacy := strings.Replace(string(raw), vrep.ExpectedEndpoint, m.BrokerEndpointURL("notion", m.Servers["notion"]), 1)
+	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	old, err := Verify(context.Background(), VerifyOptions{ManifestPath: mPath, StateDir: stateDir, RepoRef: repo, Server: "notion", HomeDir: fakeHome})
+	if err != nil || !old.OK || !strings.Contains(strings.Join(old.Warnings, " "), "legacy") {
+		t.Fatalf("legacy verification: %+v %v", old, err)
 	}
 }
 func TestMigrateHomeLegacyAndRestore(t *testing.T) {
@@ -380,7 +399,7 @@ func TestAdoptTrackedClaudeProjectBackup(t *testing.T) {
 	if raw, e := os.ReadFile(path); e != nil || string(raw) != direct {
 		t.Fatal("tracked config changed", e)
 	}
-	if raw, e := os.ReadFile(global); e != nil || !strings.Contains(string(raw), "/mcp/s/notion") {
+	if raw, e := os.ReadFile(global); e != nil || !strings.Contains(string(raw), "/mcp/r/"+rep.Slug+"/s/notion") {
 		t.Fatal("missing project", e)
 	}
 	if _, e := Restore(opts.StateDir, rep.BackupID); e != nil {

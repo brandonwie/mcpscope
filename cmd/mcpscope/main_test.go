@@ -3,13 +3,16 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/xml"
 	"io"
+	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -35,31 +38,42 @@ func TestCLIEndToEndWorkflow(t *testing.T) {
 	t.Setenv("MCPSCOPE_HOME", filepath.Join(tmp, "home"))
 	manifestPath := filepath.Join(tmp, "manifest.json")
 
-	// Start a mock loopback mcpproxy-go server
-	killed := false
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// Admin traffic must reach the mock exclusively over its Unix socket.
+	var killed atomic.Bool
+	dir, err := os.MkdirTemp("/tmp", "mcp-cli-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	socket := filepath.Join(dir, "cli.sock")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/healthz":
+		case r.URL.Path == "/api/v1/repos/sample/servers/notion/disable", r.URL.Path == "/healthz":
 			w.WriteHeader(http.StatusOK)
 		case r.URL.Path == "/api/v1/servers" && r.Method == http.MethodGet:
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"success": true,
 				"data": map[string]any{
 					"servers": []map[string]any{
-						{"id": "notion", "name": "notion", "enabled": !killed, "connected": !killed, "authenticated": true, "oauth_status": "authenticated", "tool_count": 4},
+						{"id": "notion", "name": "notion", "enabled": !killed.Load(), "connected": !killed.Load(), "authenticated": true, "oauth_status": "authenticated", "tool_count": 4},
 					},
 				},
 			})
 		case r.URL.Path == "/api/v1/servers/notion/disable":
-			killed = true
+			killed.Store(true)
 			w.WriteHeader(http.StatusOK)
 		case r.URL.Path == "/api/v1/servers/notion/enable":
-			killed = false
+			killed.Store(false)
 			w.WriteHeader(http.StatusOK)
 		default:
 			http.NotFound(w, r)
 		}
-	}))
+	})}
+	go ts.Serve(ln)
 	defer ts.Close()
 
 	// Create a temp git repo + nested worktree
@@ -103,10 +117,9 @@ func TestCLIEndToEndWorkflow(t *testing.T) {
 	if _, err := captureRun(t, "init", "--manifest", manifestPath); err != nil {
 		t.Fatalf("init failed: %v", err)
 	}
-	// Point broker base_url to mock server & clear default socket_path
+	// Point the manifest at the admin socket.
 	raw, _ := os.ReadFile(manifestPath)
-	rawStr := strings.ReplaceAll(string(raw), "http://127.0.0.1:8787", ts.URL)
-	rawStr = strings.ReplaceAll(rawStr, "$HOME/.mcpscope/run/mcpscope.sock", filepath.Join(tmp, "none.sock"))
+	rawStr := strings.ReplaceAll(string(raw), "$HOME/.mcpscope/run/mcpscope.sock", socket)
 	_ = os.WriteFile(manifestPath, []byte(rawStr), 0o600)
 
 	// 2. add-repo (trailing flags test!)
@@ -120,15 +133,23 @@ func TestCLIEndToEndWorkflow(t *testing.T) {
 		t.Fatalf("render --check failed: %v\n%s", err, out)
 	}
 
-	// 4. toggle OFF -> applies_to=new_sessions & re-renders
+	// A live toggle must leave the already rendered attachment untouched.
+	before, err := os.Stat(filepath.Join(repoDir, ".mcp.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	togOut, err := captureRun(t, "toggle", "sample", "notion", "off", "--manifest", manifestPath, "--json")
 	if err != nil {
 		t.Fatalf("toggle failed: %v\n%s", err, togOut)
 	}
-	if !strings.Contains(togOut, `"applies_to": "new_sessions"`) {
-		t.Errorf("expected applies_to=new_sessions, got:\n%s", togOut)
+	if !strings.Contains(togOut, `"applies_to": "live"`) {
+		t.Errorf("expected applies_to=live, got:\n%s", togOut)
 	}
 
+	after, err := os.Stat(filepath.Join(repoDir, ".mcp.json"))
+	if err != nil || !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
+		t.Fatal("live toggle changed repo file")
+	}
 	// 5. kill switch ON -> broker reports killed=true without modifying git repo
 	killOut, err := captureRun(t, "kill", "notion", "on", "--manifest", manifestPath, "--json")
 	if err != nil || !strings.Contains(killOut, `"killed": true`) {
@@ -248,5 +269,40 @@ func TestCLIStatusAndMigrateHome(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+func TestServiceStatusAndPlist(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("MCPSCOPE_HOME", home)
+	t.Setenv("MCPSCOPE_STATE_DIR", home)
+	out, err := captureRun(t, "service", "status", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status serviceStatus
+	var keys map[string]any
+	if json.Unmarshal([]byte(out), &status) != nil || json.Unmarshal([]byte(out), &keys) != nil || len(keys) != 7 || status.Label != serviceLabel || status.Platform != runtime.GOOS || status.BinaryPath == "" || status.PlistPath != filepath.Join(home, "Library", "LaunchAgents", serviceLabel+".plist") {
+		t.Fatal(out)
+	}
+	for _, field := range []string{"installed", "loaded", "socket_alive"} {
+		if _, ok := keys[field].(bool); !ok {
+			t.Error(field)
+		}
+	}
+	data := renderPlist("/Applications/A&B/mcpscope", "/state", "/config/manifest.json")
+	var doc struct {
+		Dict struct {
+			Keys   []string   `xml:"key"`
+			Values []string   `xml:"string"`
+			Flags  []struct{} `xml:"true"`
+			Args   []string   `xml:"array>string"`
+		} `xml:"dict"`
+	}
+	if err := xml.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(doc.Dict.Keys, ",") != "Label,ProgramArguments,KeepAlive,RunAtLoad,StandardOutPath,StandardErrorPath" || len(doc.Dict.Flags) != 2 || strings.Join(doc.Dict.Values, ",") != serviceLabel+",/state/logs/daemon.log,/state/logs/daemon.log" || strings.Join(doc.Dict.Args, ",") != "/Applications/A&B/mcpscope,serve,--state-dir,/state,--manifest,/config/manifest.json" {
+		t.Fatal(string(data))
 	}
 }

@@ -1,13 +1,17 @@
 package daemon
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -47,7 +51,7 @@ func TestStandaloneDaemonProxyCacheKillSwitchAndWriteBarrier(t *testing.T) {
 		case "tools/list":
 			listCalls.Add(1)
 			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = w.Write([]byte("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[{\"name\":\"notion-search\",\"annotations\":{\"readOnlyHint\":true}},{\"name\":\"notion-create-page\",\"annotations\":{\"readOnlyHint\":false}}]}}\n\n"))
+			_, _ = fmt.Fprintf(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":%v,\"result\":{\"tools\":[{\"name\":\"notion-search\",\"annotations\":{\"readOnlyHint\":true}},{\"name\":\"notion-create-page\",\"annotations\":{\"readOnlyHint\":false}}]}}\n\n", req.ID)
 		case "tools/call":
 			w.Header().Set("Content-Type", "application/json")
 			if req.Params.Name == "notion-search" {
@@ -105,7 +109,7 @@ func TestStandaloneDaemonProxyCacheKillSwitchAndWriteBarrier(t *testing.T) {
 	endpoint := d.ListenURL() + "/mcp/s/notion"
 
 	// 1. Before sign-in: MUST return HTTP 200 OK with 0 tools (zero 401 OAuth storm!)
-	unauthProbe := broker.ProbeEndpointMCP(context.Background(), endpoint, "")
+	unauthProbe := broker.ProbeEndpointMCP(context.Background(), endpoint, d.localToken)
 	if unauthProbe.Error != "" || unauthProbe.HTTPStatus != 200 || unauthProbe.UpstreamToolCount != 0 {
 		t.Fatalf("expected clean 0-tool unauth probe, got %+v", unauthProbe)
 	}
@@ -120,8 +124,8 @@ func TestStandaloneDaemonProxyCacheKillSwitchAndWriteBarrier(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	p1 := broker.ProbeEndpointMCP(context.Background(), endpoint, "")
-	p2 := broker.ProbeEndpointMCP(context.Background(), endpoint, "")
+	p1 := broker.ProbeEndpointMCP(context.Background(), endpoint, d.localToken)
+	p2 := broker.ProbeEndpointMCP(context.Background(), endpoint, d.localToken)
 	if p1.UpstreamToolCount != 2 || p2.UpstreamToolCount != 2 {
 		t.Fatalf("expected 2 tools on authenticated probes, got p1=%+v p2=%+v", p1, p2)
 	}
@@ -138,7 +142,7 @@ func TestStandaloneDaemonProxyCacheKillSwitchAndWriteBarrier(t *testing.T) {
 			"jsonrpc": "2.0", "id": 10, "method": "tools/call",
 			"params": map[string]any{"name": toolName, "arguments": map[string]any{"q": "abc"}},
 		})
-		resp, err := http.Post(endpoint, "application/json", bytes.NewReader(body))
+		resp, err := postMCP(endpoint, d.localToken, bytes.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -174,14 +178,14 @@ func TestStandaloneDaemonProxyCacheKillSwitchAndWriteBarrier(t *testing.T) {
 	if err := bc.DisableServer(context.Background(), "notion"); err != nil {
 		t.Fatal(err)
 	}
-	killedProbe := broker.ProbeEndpointMCP(context.Background(), endpoint, "")
+	killedProbe := broker.ProbeEndpointMCP(context.Background(), endpoint, d.localToken)
 	if killedProbe.HTTPStatus != 200 || killedProbe.UpstreamToolCount != 0 {
 		t.Fatalf("expected kill switch to drop tools to 0 with HTTP 200, got %+v", killedProbe)
 	}
 	if err := bc.EnableServer(context.Background(), "notion"); err != nil {
 		t.Fatal(err)
 	}
-	restoredProbe := broker.ProbeEndpointMCP(context.Background(), endpoint, "")
+	restoredProbe := broker.ProbeEndpointMCP(context.Background(), endpoint, d.localToken)
 	if restoredProbe.UpstreamToolCount != 2 {
 		t.Fatalf("expected 2 tools after re-enable, got %+v", restoredProbe)
 	}
@@ -255,7 +259,7 @@ func TestProxyMirrorsUpstreamCapabilitiesAndPreservesRPCErrorCodes(t *testing.T)
 
 	// 1. initialize MUST mirror tools-only capabilities (no fake resources/prompts!)
 	initBody := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`)
-	resp, err := http.Post(endpoint, "application/json", bytes.NewReader(initBody))
+	resp, err := postMCP(endpoint, d.localToken, bytes.NewReader(initBody))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +284,7 @@ func TestProxyMirrorsUpstreamCapabilitiesAndPreservesRPCErrorCodes(t *testing.T)
 
 	// 2. Calling prompts/list MUST preserve upstream JSON-RPC error code -32601 (NOT -32002!)
 	pBody := []byte(`{"jsonrpc":"2.0","id":2,"method":"prompts/list","params":{}}`)
-	pResp, err := http.Post(endpoint, "application/json", bytes.NewReader(pBody))
+	pResp, err := postMCP(endpoint, d.localToken, bytes.NewReader(pBody))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,4 +301,290 @@ func TestProxyMirrorsUpstreamCapabilitiesAndPreservesRPCErrorCodes(t *testing.T)
 	if errDoc.Error.Code != -32601 {
 		t.Fatalf("expected preserved -32601 error code, got %+v", errDoc.Error)
 	}
+}
+
+func postMCP(endpoint, token string, body io.Reader) (*http.Response, error) {
+	req, err := http.NewRequest(http.MethodPost, endpoint, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	return http.DefaultClient.Do(req)
+}
+func TestScopedControlAndStreams(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "scope-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	var last atomic.Int64
+	var push atomic.Bool
+	sendPush := make(chan struct{}, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			if r.Header.Get("Mcp-Session-Id") != "upstream" || r.Header.Get("Authorization") != "Bearer valid" {
+				t.Error("unauthenticated upstream GET")
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+				return
+			case <-sendPush:
+			}
+			fmt.Fprint(w, "data: {\"method\":\"notifications/tools/list_changed\"}\n\n")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		}
+		var req struct {
+			ID     int64
+			Method string
+		}
+		if e := json.NewDecoder(r.Body).Decode(&req); e != nil {
+			t.Error(e)
+			return
+		}
+		if req.Method == "notifications/initialized" {
+			w.WriteHeader(202)
+			return
+		}
+		if prev := last.Swap(req.ID); prev >= req.ID {
+			t.Errorf("non-monotonic upstream ID %d after %d", req.ID, prev)
+		}
+		if req.Method == "initialize" {
+			w.Header().Set("Mcp-Session-Id", "upstream")
+			fmt.Fprintf(w, `{"id":%d,"jsonrpc":"2.0","result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{"listChanged":true}}}}`, req.ID)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, ": heartbeat\n\ndata: {\"id\":-1,\"result\":{\"tools\":[]}}\n\n")
+		if push.Swap(false) {
+			fmt.Fprint(w, "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n")
+		}
+		fmt.Fprintf(w, "event: message\ndata: {\"id\":%d,\"result\":{\"tools\":[{\"name\":\"ok\"}]}}\n\ndata: {\"id\":-2,\"result\":{}}\n\n", req.ID)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done() // The proxy must return on the matching event before EOF.
+	}))
+	defer upstream.Close()
+	opts := Options{ManifestPath: filepath.Join(dir, "manifest.json"), StateDir: dir, ListenAddr: "127.0.0.1:0", WorktreeWatchInterval: -1}
+	m := &manifest.Manifest{SchemaVersion: 1, Broker: manifest.DefaultBroker(), Servers: map[string]manifest.ServerConfig{"alias": {Transport: "http", URL: upstream.URL, BrokerID: "notion"}}, Repos: map[string]manifest.RepoConfig{}}
+	for _, slug := range []string{"a", "b", "empty"} {
+		repo := manifest.RepoConfig{Path: filepath.Join(dir, slug), Servers: map[string]manifest.ServerToggle{}}
+		if slug != "empty" {
+			repo.Servers["alias"] = manifest.ServerToggle{Enabled: true}
+		}
+		m.Repos[slug] = repo
+	}
+	if err := manifest.Save(opts.ManifestPath, m); err != nil {
+		t.Fatal(err)
+	}
+	start := func() *Daemon {
+		d, e := New(opts)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = d.Start(); e != nil {
+			t.Fatal(e)
+		}
+		return d
+	}
+	d := start()
+	defer func() { d.Shutdown(context.Background()) }()
+	if err := d.oauth.Store.Put(oauth.TokenRecord{ServerID: "notion", UpstreamURL: upstream.URL, AccessToken: "valid", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	token := d.localToken
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client, err := broker.NewClient(manifest.BrokerConfig{SocketPath: d.SocketPath()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, e := os.Stat(d.SocketPath()); e != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("socket permissions")
+	}
+	if _, e := client.ListServers(ctx); e != nil {
+		t.Fatal(e)
+	}
+	const a, b = "/mcp/r/a/s/notion", "/mcp/r/b/s/notion"
+	request := func(method, path, session, rpc, host, origin, bearer string, status int) *http.Response {
+		t.Helper()
+		body := fmt.Sprintf(`{"id":1,"method":%q,"jsonrpc":"2.0"}`, rpc)
+		req, e := http.NewRequestWithContext(ctx, method, d.ListenURL()+path, strings.NewReader(body))
+		if e != nil {
+			t.Fatal(e)
+		}
+		if session != "" {
+			req.Header.Set("Mcp-Session-Id", session)
+		}
+		if host != "" {
+			req.Host = host
+		}
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		resp, e := http.DefaultClient.Do(req)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if resp.StatusCode != status {
+			resp.Body.Close()
+			t.Fatalf("%s %s: got %d want %d", method, path, resp.StatusCode, status)
+		}
+		return resp
+	}
+	call := func(method, path, sid, rpc string, status int) (string, string) {
+		t.Helper()
+		resp := request(method, path, sid, rpc, "", "", token, status)
+		defer resp.Body.Close()
+		data, e := io.ReadAll(resp.Body)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return resp.Header.Get("Mcp-Session-Id"), string(data)
+	}
+	for _, p := range []string{"/api/v1/servers", "/api/v1/servers/notion/disable", "/api/v1/repos/a/servers/notion/disable", "/api/v1/cache/clear", "/api/v1/activity", "/api/v1/reload", "/mcp/r/unknown/s/notion", "/mcp/r/empty/s/notion", "/mcp/r/a/s/unknown"} {
+		call("POST", p, "", "tools/list", 404)
+	}
+	request("GET", "/healthz", "", "", "", "", "", 200).Body.Close()
+	for _, method := range []string{"GET", "POST", "DELETE"} {
+		request(method, a, "", "", "bad.example:80", "", token, 403).Body.Close()
+		request(method, a, "", "", "localhost", "null", token, 403).Body.Close()
+		request(method, a, "", "", "", "", "", 401).Body.Close()
+		request(method, a, "", "", "", "", "wrong", 401).Body.Close()
+	}
+	request("POST", "/mcp/s/notion", "", "ping", "", "", "", 401).Body.Close()
+	for _, h := range []string{"localhost", "127.0.0.1:80", "[::1]", "[::1]:8787"} {
+		request("POST", a, "", "ping", h, "", token, 200).Body.Close()
+	}
+	sid, _ := call("POST", a, "", "initialize", 200)
+	if len(sid) != 32 {
+		t.Fatalf("invalid session %q", sid)
+	}
+	for _, method := range []string{"POST", "GET", "DELETE"} {
+		call(method, b, sid, "tools/list", 404)
+		call(method, a, "unknown", "tools/list", 404)
+	}
+	open := func(path, sid string) *bufio.Reader {
+		resp := request("GET", path, sid, "", "", "", token, 200)
+		t.Cleanup(func() { resp.Body.Close() })
+		rd := bufio.NewReader(resp.Body)
+		if line, _ := rd.ReadString('\n'); line != ": connected\n" || resp.Header.Get("Content-Type") != "text/event-stream" || resp.Header.Get("Cache-Control") != "no-cache" {
+			t.Fatal("SSE handshake", line)
+		}
+		rd.ReadString('\n')
+		return rd
+	}
+	changed := func(rd *bufio.Reader) {
+		t.Helper()
+		id, _ := rd.ReadString('\n')
+		data, e := rd.ReadString('\n')
+		if e != nil || !strings.HasPrefix(id, "id: ") || !strings.Contains(data, "notifications/tools/list_changed") {
+			t.Fatalf("missing SSE event %q %q %v", id, data, e)
+		}
+		rd.ReadString('\n')
+	}
+	stream := open(a, sid)
+	sendPush <- struct{}{}
+	changed(stream)
+	push.Store(true)
+	if _, body := call("POST", a, sid, "tools/list", 200); !strings.Contains(body, `"name":"ok"`) {
+		t.Fatal(body)
+	}
+	changed(stream)
+	if err := client.SetRepoServerEnabled(ctx, "a", "notion", false); err != nil {
+		t.Fatal(err)
+	}
+	changed(stream)
+	if _, body := call("POST", a, "", "tools/list", 200); !strings.Contains(body, `"tools":[]`) {
+		t.Fatal(body)
+	}
+	if _, body := call("POST", a, sid, "tools/call", 200); !strings.Contains(body, `"isError":true`) {
+		t.Fatal(body)
+	}
+	if _, body := call("POST", b, "", "tools/list", 200); !strings.Contains(body, `"name":"ok"`) {
+		t.Fatal(body)
+	}
+	if err := client.SetRepoServerEnabled(ctx, "a", "notion", true); err != nil {
+		t.Fatal(err)
+	}
+	changed(stream)
+	if err := client.DisableServer(ctx, "notion"); err != nil {
+		t.Fatal(err)
+	}
+	changed(stream)
+	if err := client.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, body := call("POST", b, "", "tools/list", 200); !strings.Contains(body, `"tools":[]`) {
+		t.Fatal(body)
+	}
+	call("DELETE", a, sid, "", 200)
+	if _, e := stream.ReadByte(); e != io.EOF {
+		t.Fatalf("stream after DELETE: %v", e)
+	}
+	for _, method := range []string{"POST", "GET", "DELETE"} {
+		call(method, a, sid, "tools/list", 404)
+	}
+	expired, _ := call("POST", a, "", "initialize", 200)
+	d.hub.mu.Lock()
+	d.hub.sessions[expired].lastActive = time.Now().Add(-25 * time.Hour)
+	d.hub.mu.Unlock()
+	call("POST", a, expired, "tools/list", 404)
+	active := open("/mcp/s/notion", "")
+	shutdown, stop := context.WithTimeout(ctx, 2*time.Second)
+	defer stop()
+	if err := d.Shutdown(shutdown); err != nil {
+		t.Fatal(err)
+	}
+	if _, e := active.ReadByte(); e != io.EOF {
+		t.Fatalf("stream after Shutdown: %v", e)
+	}
+	last.Store(0)
+	d = start()
+	if _, body := call("POST", a, "", "tools/list", 200); !strings.Contains(body, `"tools":[]`) {
+		t.Fatal("lost kill on restart", body)
+	}
+	if fi, e := os.Stat(killsPath(dir)); e != nil || fi.Mode().Perm() != 0600 {
+		t.Fatal("kill permissions")
+	}
+	if err := client.EnableServer(ctx, "notion"); err != nil {
+		t.Fatal(err)
+	}
+	if _, body := call("POST", b, "", "tools/list", 200); !strings.Contains(body, `"name":"ok"`) {
+		t.Fatal(body)
+	}
+	// Authentication transitions invalidate the account and notify active sessions.
+	authStream := open(b, "")
+	d.oauth.OnAuthReady("notion")
+	changed(authStream)
+	if err := client.LogoutServer(ctx, "notion"); err != nil {
+		t.Fatal(err)
+	}
+	changed(authStream)
+	prev := d.states["notion"]
+	m.Servers["alias"] = manifest.ServerConfig{Transport: "http", BrokerID: "notion", URL: upstream.URL + "/new"}
+	if err := manifest.Save(opts.ManifestPath, m); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.reloadManifest(); err != nil {
+		t.Fatal(err)
+	}
+	if now := d.states["notion"]; now == prev || now.upstreamSession != "" || now.connected {
+		t.Fatal("stale upstream after URL change")
+	}
+	m.Repos = nil
+	m.Servers = nil
+	if err := manifest.Save(opts.ManifestPath, m); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.reloadManifest(); err != nil {
+		t.Fatal(err)
+	}
+	call("POST", "/mcp/s/notion", "", "tools/list", 404)
 }

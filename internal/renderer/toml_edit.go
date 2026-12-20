@@ -215,7 +215,7 @@ func RemoveCodexServers(src string, ids map[string]bool) (string, error) {
 	return d.without(ids), nil
 }
 
-func (d tomlDoc) render(m *manifest.Manifest, activeNames []string, srvs map[string]manifest.ServerConfig, localToken string, takeover bool) (string, error) {
+func (d tomlDoc) render(m *manifest.Manifest, slug string, activeNames []string, srvs map[string]manifest.ServerConfig, localToken string, takeover bool) (string, error) {
 	activeSet := map[string]bool{}
 	for _, id := range activeNames {
 		activeSet[id] = true
@@ -251,7 +251,7 @@ func (d tomlDoc) render(m *manifest.Manifest, activeNames []string, srvs map[str
 		}
 		srv := srvs[id]
 		if srv.Transport == "http" {
-			b.WriteString(fmt.Sprintf("url = %q\n", m.BrokerEndpointURL(id, srv)))
+			b.WriteString(fmt.Sprintf("url = %q\n", m.BrokerRepoEndpointURL(slug, id, srv)))
 			if localToken != "" {
 				b.WriteString(fmt.Sprintf("http_headers = { \"Authorization\" = %q }\n", "Bearer "+localToken))
 			}

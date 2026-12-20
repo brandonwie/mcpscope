@@ -291,3 +291,48 @@ func TestLegacyHomePendingRespectsExplicitManifestOverride(t *testing.T) {
 		t.Fatal("expected LegacyHomePending=false when MCPSCOPE_MANIFEST env is set")
 	}
 }
+func TestLocalTokenConcurrentPublish(t *testing.T) {
+	dir := t.TempDir()
+	for _, explicit := range []string{"", filepath.Join(dir, "custom", "token")} {
+		results := make(chan string, 8)
+		for range cap(results) {
+			go func() {
+				token, err := EnsureLocalToken(dir, explicit)
+				if err != nil {
+					t.Error(err)
+				}
+				results <- token
+			}()
+		}
+		first := <-results
+		for range cap(results) - 1 {
+			if <-results != first {
+				t.Error("concurrent creators returned different tokens")
+			}
+		}
+		if len(first) != 64 || strings.Trim(first, "0123456789abcdef") != "" {
+			t.Fatal("invalid token")
+		}
+		path := explicit
+		if path == "" {
+			path = LocalTokenPath(dir)
+		}
+		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0600 {
+			t.Fatal("token not private")
+		}
+	}
+}
+
+func TestBrokerRepoEndpoint(t *testing.T) {
+	m := Manifest{Broker: DefaultBroker()}
+	srv := ServerConfig{BrokerID: "actual"}
+	endpoint := m.BrokerRepoEndpointURL("app", "alias", srv)
+	if endpoint != m.Broker.BaseURL+"/mcp/r/app/s/actual" {
+		t.Fatal(endpoint)
+	}
+	for _, raw := range []string{endpoint, m.BrokerEndpointURL("alias", srv)} {
+		if id, ok := m.IsBrokerEndpoint(raw); !ok || id != "actual" {
+			t.Error(raw)
+		}
+	}
+}

@@ -310,7 +310,7 @@ func (r *reconciler) attach(wt, v string) error {
 				if r.Takeover {
 					d.removeB3Markers()
 				}
-				result, e := d.render(r.m, names, servers, r.token, r.Takeover)
+				result, e := d.render(r.m, r.slug, names, servers, r.token, r.Takeover)
 				if e != nil {
 					return r.action(v, p, "refused_foreign", e.Error())
 				}
@@ -447,7 +447,7 @@ func (r *reconciler) servers(v string) map[string]any {
 		srv := configs[name]
 		entry := map[string]any{}
 		if srv.Transport == "http" {
-			entry["url"] = r.m.BrokerEndpointURL(name, srv)
+			entry["url"] = r.m.BrokerRepoEndpointURL(r.slug, name, srv)
 			if v == "claude" {
 				entry["type"] = "http"
 			}

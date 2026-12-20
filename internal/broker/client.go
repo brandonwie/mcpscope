@@ -117,7 +117,7 @@ type ActivityEvent struct {
 	Error       string    `json:"error,omitempty"`
 }
 
-// MCPProbeResult captures a direct Streamable HTTP loopback probe against /mcp/s/<id>.
+// MCPProbeResult captures a direct Streamable HTTP loopback probe against a local MCP endpoint.
 type MCPProbeResult struct {
 	Endpoint          string   `json:"endpoint"`
 	HTTPStatus        int      `json:"http_status"`
@@ -142,7 +142,7 @@ type apiEnvelope struct {
 }
 
 // NewClient constructs a daemon client from manifest.BrokerConfig.
-// Prefers Unix Domain Socket when alive, falling back cleanly to loopback HTTP.
+// Administrative traffic always uses the Unix socket.
 func NewClient(cfg manifest.BrokerConfig) (*Client, error) {
 	baseURL := strings.TrimRight(cfg.BaseURL, "/")
 	if baseURL == "" {
@@ -163,31 +163,13 @@ func NewClient(cfg manifest.BrokerConfig) (*Client, error) {
 		apiKey = strings.TrimSpace(os.Getenv(cfg.APIKeyEnv))
 	}
 
-	c := &Client{
-		BaseURL:    baseURL,
-		SocketPath: sockPath,
-		APIKey:     apiKey,
-		Transport:  "http",
-		HTTPClient: &http.Client{Timeout: 10 * time.Second},
-	}
-
-	if info, statErr := os.Stat(sockPath); statErr == nil && (info.Mode()&os.ModeSocket) != 0 {
-		if probe, dialErr := net.DialTimeout("unix", sockPath, 300*time.Millisecond); dialErr == nil {
-			_ = probe.Close()
-			c.Transport = "unix"
-
-			dialer := &net.Dialer{Timeout: 3 * time.Second}
-			c.HTTPClient = &http.Client{
-				Timeout: 10 * time.Second,
-				Transport: &http.Transport{
-					DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-						return dialer.DialContext(ctx, "unix", sockPath)
-					},
-				},
-			}
-
-		}
-	}
+	dialer := &net.Dialer{Timeout: 3 * time.Second}
+	c := &Client{BaseURL: baseURL, SocketPath: sockPath, APIKey: apiKey, Transport: "unix",
+		HTTPClient: &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return dialer.DialContext(ctx, "unix", sockPath)
+			},
+		}}}
 	return c, nil
 }
 
@@ -306,6 +288,14 @@ func (c *Client) LoginServer(ctx context.Context, id string, noBrowser bool) (ma
 		return nil, err
 	}
 	return out, nil
+}
+
+func (c *Client) SetRepoServerEnabled(ctx context.Context, repoSlug, serverID string, enabled bool) error {
+	action := "disable"
+	if enabled {
+		action = "enable"
+	}
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/repos/"+url.PathEscape(repoSlug)+"/servers/"+url.PathEscape(serverID)+"/"+action, nil, nil)
 }
 
 // LogoutServer clears stored encrypted tokens and cache for one server.
@@ -504,6 +494,21 @@ func ProbeEndpointMCP(ctx context.Context, endpointURL, localToken string) *MCPP
 		res.Error = initDoc.Error.Message
 		res.LatencyMS = time.Since(started).Milliseconds()
 		return res
+	}
+	if res.SessionID != "" {
+		defer func() {
+			req, e := http.NewRequestWithContext(ctx, http.MethodDelete, endpointURL, nil)
+			if e != nil {
+				return
+			}
+			req.Header.Set("Mcp-Session-Id", res.SessionID)
+			if localToken != "" {
+				req.Header.Set("Authorization", "Bearer "+localToken)
+			}
+			if resp, e := httpClient.Do(req); e == nil {
+				resp.Body.Close()
+			}
+		}()
 	}
 	res.ProtocolVersion = initDoc.Result.ProtocolVersion
 	res.ServerInfoName = initDoc.Result.ServerInfo.Name

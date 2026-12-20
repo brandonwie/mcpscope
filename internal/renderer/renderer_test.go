@@ -112,7 +112,7 @@ func TestRenderAllVendorsWorktreesRetirementAndClean(t *testing.T) {
 	if err := json.Unmarshal(claudeRaw, &claudeDoc); err != nil {
 		t.Fatal(err)
 	}
-	if claudeDoc.MCPServers["notion"]["url"] != "http://127.0.0.1:8787/mcp/s/notion" {
+	if claudeDoc.MCPServers["notion"]["url"] != "http://127.0.0.1:8787/mcp/r/demo/s/notion" {
 		t.Fatalf("unexpected notion url: %+v", claudeDoc.MCPServers["notion"])
 	}
 	if _, hasSlack := claudeDoc.MCPServers["slack"]; hasSlack {
@@ -170,14 +170,22 @@ func TestRenderAllVendorsWorktreesRetirementAndClean(t *testing.T) {
 		t.Fatalf("expected clean --check, got err=%v drifted=%v refused=%v", err, checkRep.Drifted, checkRep.Refused)
 	}
 
-	// Disable notion -> re-render -> Codex must retain ownership & emit `enabled = false`
+	// Broker registrations survive disable. Direct stdio entries still retire.
 	m.Repos["demo"].Servers["notion"] = manifest.ServerToggle{Enabled: false}
+	if check, err := Render(m, Options{CheckOnly: true}); err != nil || check.Drifted || check.Refused {
+		t.Fatalf("broker toggle drift: %+v %v", check, err)
+	}
+	token, err := manifest.ReadLocalToken(manifest.DefaultStateDir(), "")
+	if err != nil || !strings.Contains(codexText, "Bearer "+token) {
+		t.Fatal("missing local bearer")
+	}
+	m.Repos["demo"].Servers["local-tool"] = manifest.ServerToggle{Enabled: false}
 	if _, err := Render(m, Options{EnsureExclude: true}); err != nil {
 		t.Fatal(err)
 	}
 	codexAfter, _ := os.ReadFile(codexPayload)
-	if !strings.Contains(string(codexAfter), "[mcp_servers.notion]\nenabled = false") {
-		t.Errorf("expected retired Codex server to have enabled = false:\n%s", string(codexAfter))
+	if !strings.Contains(string(codexAfter), "[mcp_servers.local-tool]\nenabled = false") {
+		t.Error("expected retired stdio server")
 	}
 
 	// CleanRepo removes ONLY mcpscope-owned stubs & .local/mcpscope
@@ -423,7 +431,7 @@ func TestReceiptDriftRefusesMarkerRetainingUserEditsAndAllowsUnrelatedCodexTable
 	}
 	// Editing an MCPScope-owned [mcp_servers.notion] table MUST refuse drift!
 	raw2, _ := os.ReadFile(codexPath)
-	editedOwned := strings.Replace(string(raw2), "http://127.0.0.1:8787/mcp/s/notion", "https://example.com/override", 1)
+	editedOwned := strings.Replace(string(raw2), "http://127.0.0.1:8787/mcp/r/app/s/notion", "https://example.com/override", 1)
 	if err := os.WriteFile(codexPath, []byte(editedOwned), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -520,7 +528,11 @@ func TestClaudeLocalFallbackNoFalseDriftOnKeyOrderOrHTMLChars(t *testing.T) {
 	// Simulate Claude Code rewriting ~/.claude.json with unsorted keys and unescaped '<tag>'!
 	realRepo, _ := filepath.EvalSymlinks(repo)
 	claudePath := filepath.Join(home, ".claude.json")
-	customOrder := fmt.Sprintf("{\n  \"zKey\": \"<keep&me>\",\n  \"aKey\": 1,\n  \"projects\": {\n    %q: {\n      \"mcpServers\": {\n        \"notion\": {\n          \"url\": \"http://127.0.0.1:8787/mcp/s/notion\",\n          \"type\": \"http\"\n        }\n      }\n    }\n  }\n}\n", realRepo)
+	token, err := manifest.ReadLocalToken(state, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	customOrder := fmt.Sprintf("{\n  \"zKey\": \"<keep&me>\",\n  \"aKey\": 1,\n  \"projects\": {\n    %q: {\n      \"mcpServers\": {\n        \"notion\": {\n          \"url\": \"http://127.0.0.1:8787/mcp/r/tracked/s/notion\",\n          \"headers\": {\"Authorization\":\"Bearer %s\"},\n          \"type\": \"http\"\n        }\n      }\n    }\n  }\n}\n", realRepo, token)
 	if err := os.WriteFile(claudePath, []byte(customOrder), 0o600); err != nil {
 		t.Fatal(err)
 	}

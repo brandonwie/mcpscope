@@ -4,20 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/brandonwie/mcpscope/internal/renderer"
 	"os"
 	"path/filepath"
-	"strings"
+	"slices"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/scanner"
 )
 
 // VerifyOptions controls end-to-end cutover proof for one (repo, server).
 type VerifyOptions struct {
+	StateDir        string
 	ManifestPath    string
 	RepoRef         string // repo slug OR path
 	Server          string
@@ -65,7 +66,7 @@ type VerifyReport struct {
 }
 
 // Verify proves that a repository's server is routed cleanly through MCPScope's local daemon:
-// 1. Rendered repo config matches expected loopback /mcp/s/<id> and zero global/direct shadows exist.
+// 1. Rendered repo config matches expected repo-scoped endpoint and zero global/direct shadows exist.
 // 2. Daemon REST API reports server enabled, authenticated, connected.
 // 3. Direct loopback TCP Streamable HTTP probe against the EXACT rendered URL returns X-MCPScope-Instance + upstream tools.
 // 4. Optional --kill-test disables the server, proves tools drop to 0, and unconditionally re-enables it.
@@ -91,7 +92,8 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 	}
 
 	brokerID := sc.EffectiveBrokerID(opts.Server)
-	expectedURL := m.BrokerEndpointURL(opts.Server, sc)
+	expectedURL := m.BrokerRepoEndpointURL(slug, opts.Server, sc)
+	legacyURL := m.BrokerEndpointURL(opts.Server, sc)
 
 	rep := &VerifyReport{
 		OK:               true,
@@ -132,13 +134,17 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 			}
 			if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &doc) == nil {
 				chk.RenderedURL = doc.Projects[repoAbs].Servers[opts.Server].URL
-				chk.OK = chk.RenderedURL == expectedURL
+				chk.OK = chk.RenderedURL == expectedURL || chk.RenderedURL == legacyURL
 				if chk.OK {
 					chk.Detail = "Claude project points to MCPScope"
 				}
 			}
 		} else {
-			chk = checkRenderedVendorURL(repoAbs, v, opts.Server, expectedURL)
+			chk = checkRenderedVendorURL(repoAbs, v, opts.Server, expectedURL, legacyURL)
+		}
+		if chk.OK && chk.RenderedURL == legacyURL {
+			chk.Detail = "legacy unscoped broker endpoint"
+			rep.Warnings = append(rep.Warnings, v+" uses a legacy unscoped broker endpoint. Re-render this repository.")
 		}
 		rep.VendorChecks = append(rep.VendorChecks, chk)
 		if !chk.OK {
@@ -161,7 +167,13 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 				continue
 			}
 			switch c.Code {
-			case "global_direct_shadows_or_duplicates", "direct_url_bypassing_broker":
+			case "direct_url_bypassing_broker", "wrong_broker_endpoint":
+				if !slices.Contains(repoCfg.Vendors, c.Vendor) {
+					rep.Warnings = append(rep.Warnings, c.Message)
+					continue
+				}
+				fail(c.Message)
+			case "global_direct_shadows_or_duplicates":
 				fail(c.Message)
 			case "claude_project_entry_shadows", "codex_missing_trust_row":
 				rep.Warnings = append(rep.Warnings, c.Message)
@@ -200,13 +212,13 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 	}
 
 	// Stage 3: Live Streamable HTTP loopback TCP probe against the EXACT rendered URL!
-	localToken := ""
-	if m.Broker.LocalTokenFile != "" {
-		if p, err := manifest.ExpandHome(m.Broker.LocalTokenFile); err == nil {
-			if raw, err := os.ReadFile(p); err == nil {
-				localToken = strings.TrimSpace(string(raw))
-			}
-		}
+	if opts.StateDir == "" {
+		opts.StateDir = manifest.DefaultStateDir()
+	}
+	localToken, err := manifest.ReadLocalToken(opts.StateDir, m.Broker.LocalTokenFile)
+	if err != nil {
+		fail(fmt.Sprintf("read local token: %v", err))
+		return rep, nil
 	}
 	probe := broker.ProbeEndpointMCP(ctx, renderedEndpoint, localToken)
 	rep.LiveProbe = probe
@@ -233,6 +245,9 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 		rep.KillTest = kt
 		// Always restore enabled state even on panic/timeout/error!
 		defer func() {
+			if kt.RestoredEnabled {
+				return
+			}
 			restoreCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			if err := bc.EnableServer(restoreCtx, brokerID); err == nil {
@@ -315,7 +330,7 @@ func resolveRepo(m *manifest.Manifest, ref string) (string, manifest.RepoConfig,
 	return filepath.Base(abs), manifest.RepoConfig{Path: manifest.ContractHome(abs), Vendors: []string{"claude", "codex", "agy"}}, abs, nil
 }
 
-func checkRenderedVendorURL(repoAbs, vendor, serverName, expectedURL string) VendorConfigCheck {
+func checkRenderedVendorURL(repoAbs, vendor, serverName, expectedURL, legacyURL string) VendorConfigCheck {
 	var cfgPath, format string
 	switch vendor {
 	case "claude":
@@ -343,7 +358,7 @@ func checkRenderedVendorURL(repoAbs, vendor, serverName, expectedURL string) Ven
 				chk.Detail = "server is explicitly disabled in config"
 				return chk
 			}
-			if strings.TrimRight(s.URL, "/") == strings.TrimRight(expectedURL, "/") {
+			if s.URL == expectedURL || s.URL == legacyURL {
 				chk.OK = true
 				chk.Detail = "points directly to MCPScope loopback proxy"
 				return chk

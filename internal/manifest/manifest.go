@@ -1,6 +1,8 @@
 package manifest
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -194,6 +196,82 @@ func ReceiptsDir(state string) string { return filepath.Join(state, "state", "re
 func BackupsDir(state string) string  { return filepath.Join(state, "backups") }
 func LogsDir(state string) string     { return filepath.Join(state, "logs") }
 
+func LocalTokenPath(stateDir string) string { return filepath.Join(RunDir(stateDir), "local.token") }
+
+func tokenPath(stateDir, explicitPath string) (string, error) {
+	if explicitPath != "" {
+		return ExpandHome(explicitPath)
+	}
+	return LocalTokenPath(stateDir), nil
+}
+
+// ReadLocalToken does not create files during dry runs and verification.
+func ReadLocalToken(stateDir, explicitPath string) (string, error) {
+	path, err := tokenPath(stateDir, explicitPath)
+	if err != nil {
+		return "", err
+	}
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", errors.New("local token must be a regular file")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	token := strings.TrimSpace(string(data))
+	if token == "" || strings.ContainsAny(token, "\r\n") {
+		return "", errors.New("invalid local token")
+	}
+	return token, nil
+}
+
+// EnsureLocalToken publishes a fully written file without replacing a concurrent creator's token.
+func EnsureLocalToken(stateDir, explicitPath string) (string, error) {
+	path, err := tokenPath(stateDir, explicitPath)
+	if err != nil {
+		return "", err
+	}
+	token, err := ReadLocalToken(stateDir, explicitPath)
+	if err == nil {
+		if fi, e := os.Stat(path); e != nil {
+			return "", e
+		} else if fi.Mode().Perm() != 0600 {
+			err = os.Chmod(path, 0600)
+		}
+		return token, err
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	dir := filepath.Dir(path)
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	tmp, err := os.CreateTemp(dir, ".local-token-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(tmp.Name())
+	var b [32]byte
+	rand.Read(b[:])
+	token = hex.EncodeToString(b[:])
+	_, err = tmp.WriteString(token)
+	if e := tmp.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		return "", err
+	}
+	if err = os.Link(tmp.Name(), path); errors.Is(err, os.ErrExist) {
+		return ReadLocalToken(stateDir, explicitPath)
+	}
+	return token, err
+}
+
 // Load reads and strictly validates a manifest file.
 func Load(path string) (*Manifest, error) {
 	raw, err := os.ReadFile(path)
@@ -208,7 +286,7 @@ func Load(path string) (*Manifest, error) {
 		return nil, fmt.Errorf("parse manifest %s: %w", path, err)
 	}
 	if m.Broker.BaseURL == "" {
-		m.Broker = DefaultBroker()
+		m.Broker.BaseURL = DefaultBroker().BaseURL
 	}
 	if m.Servers == nil {
 		m.Servers = map[string]ServerConfig{}
@@ -287,7 +365,18 @@ func (m *Manifest) Validate() error {
 		errs = append(errs, "broker.local_token_file must use $HOME instead of an absolute user home path")
 	}
 
+	brokerIDs := map[string]string{}
 	for name, srv := range m.Servers {
+		if srv.Transport == "http" && srv.EffectiveAuthTier() == "broker" {
+			id := srv.EffectiveBrokerID(name)
+			if !validIDRe.MatchString(id) {
+				errs = append(errs, fmt.Sprintf("servers.%s: invalid broker id", name))
+			}
+			if other, ok := brokerIDs[id]; ok {
+				errs = append(errs, fmt.Sprintf("servers.%s and %s share broker id %q", name, other, id))
+			}
+			brokerIDs[id] = name
+		}
 		if !validIDRe.MatchString(name) {
 			errs = append(errs, fmt.Sprintf("servers.%s: invalid identifier", name))
 		}
@@ -425,7 +514,25 @@ func (m *Manifest) BrokerEndpointURL(serverName string, srv ServerConfig) string
 	return fmt.Sprintf("%s/mcp/s/%s", base, url.PathEscape(srv.EffectiveBrokerID(serverName)))
 }
 
-// IsBrokerEndpoint reports whether rawURL points at this manifest's own /mcp/s/<id> daemon endpoint.
+func (m *Manifest) BrokerRepoEndpointURL(repoSlug, serverName string, srv ServerConfig) string {
+	return fmt.Sprintf("%s/mcp/r/%s/s/%s", strings.TrimRight(m.Broker.BaseURL, "/"), url.PathEscape(repoSlug), url.PathEscape(srv.EffectiveBrokerID(serverName)))
+}
+
+// ParseBrokerPath accepts scoped and legacy endpoints. URL.Path is already unescaped.
+func ParseBrokerPath(path string) (slug, id string, ok bool) {
+	parts := strings.Split(path, "/")
+	switch {
+	case len(parts) == 4 && parts[0] == "" && parts[1] == "mcp" && parts[2] == "s":
+		id = parts[3]
+	case len(parts) == 6 && parts[0] == "" && parts[1] == "mcp" && parts[2] == "r" && validIDRe.MatchString(parts[3]) && parts[4] == "s":
+		slug, id = parts[3], parts[5]
+	default:
+		return "", "", false
+	}
+	return slug, id, validIDRe.MatchString(id)
+}
+
+// IsBrokerEndpoint recognizes both scoped and legacy endpoints on this daemon.
 func (m *Manifest) IsBrokerEndpoint(rawURL string) (string, bool) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
@@ -438,17 +545,8 @@ func (m *Manifest) IsBrokerEndpoint(rawURL string) (string, bool) {
 	if !strings.EqualFold(u.Scheme, bu.Scheme) || !strings.EqualFold(u.Host, bu.Host) {
 		return "", false
 	}
-	if strings.HasPrefix(u.Path, "/mcp/s/") {
-		id := strings.TrimPrefix(u.Path, "/mcp/s/")
-		id = strings.Trim(id, "/")
-		if id != "" && !strings.Contains(id, "/") {
-			if unesc, err := url.PathUnescape(id); err == nil {
-				return unesc, true
-			}
-			return id, true
-		}
-	}
-	return "", false
+	_, id, ok := ParseBrokerPath(u.Path)
+	return id, ok
 }
 
 // CanonicalUpstreamURL normalizes an HTTP(S) URL for collision comparison without losing query keys or path case.

@@ -4,18 +4,23 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/cache"
@@ -60,7 +65,9 @@ type ServerRuntimeView struct {
 type serverState struct {
 	mu              sync.Mutex
 	initMu          sync.Mutex
-	enabled         bool
+	stopStream      context.CancelFunc
+	srv             manifest.ServerConfig // guarded by Daemon.mu
+	accountGen      uint64
 	connected       bool
 	connecting      bool
 	lastError       string
@@ -86,6 +93,15 @@ type Options struct {
 // Daemon is MCPScope's standalone local loopback HTTP + Unix Domain Socket MCP proxy,
 // OAuth 2.1 token coordinator, and two-tier RAM-only cache engine.
 type Daemon struct {
+	root       context.Context
+	stop       context.CancelFunc
+	hub        *sessionHub
+	rpcSeq     atomic.Int64
+	localToken string
+	kills      map[string]bool
+	grants     map[scope]grant
+	generation uint64
+	reloadMu   sync.Mutex
 	opts       Options
 	instanceID string
 
@@ -147,7 +163,21 @@ func New(opts Options) (*Daemon, error) {
 	var idBytes [8]byte
 	_, _ = rand.Read(idBytes[:])
 
+	token, err := manifest.EnsureLocalToken(opts.StateDir, m.Broker.LocalTokenFile)
+	if err != nil {
+		return nil, err
+	}
+	kills := make(map[string]bool)
+	if data, e := os.ReadFile(killsPath(opts.StateDir)); e == nil {
+		if json.Unmarshal(data, &kills) != nil || kills == nil {
+			return nil, errors.New("invalid kills.json")
+		}
+	} else if !errors.Is(e, os.ErrNotExist) {
+		return nil, e
+	}
+	root, stop := context.WithCancel(context.Background())
 	d := &Daemon{
+		root: root, stop: stop, hub: newSessionHub(), localToken: token, kills: kills, grants: make(map[scope]grant),
 		opts:       opts,
 		instanceID: "mcpscope-" + hex.EncodeToString(idBytes[:]),
 		manifest:   m,
@@ -159,7 +189,7 @@ func New(opts Options) (*Daemon, error) {
 			Tier2TTL:      time.Duration(m.Cache.Tier2TTLSec) * time.Second,
 			Tier2ReadOnly: m.Cache.Tier2ReadOnly,
 		}),
-		httpClient: &http.Client{Timeout: 45 * time.Second},
+		httpClient: &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 30 * time.Second, IdleConnTimeout: 90 * time.Second}},
 	}
 	if fi, err := os.Stat(opts.ManifestPath); err == nil {
 		d.manifestMT = fi.ModTime()
@@ -167,8 +197,8 @@ func New(opts Options) (*Daemon, error) {
 	d.syncStatesLocked(m)
 
 	d.oauth.OnAuthReady = func(serverID string) {
-		d.cache.InvalidateServer(serverID)
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		d.accountChanged(serverID)
+		ctx, cancel := context.WithTimeout(d.root, 20*time.Second)
 		defer cancel()
 		_ = d.warmUpstreamTools(ctx, serverID)
 	}
@@ -226,25 +256,48 @@ func (d *Daemon) Start() error {
 		_ = tcpLn.Close()
 		return err
 	}
-	_ = os.Remove(sockPath)
+	if fi, e := os.Lstat(sockPath); e == nil {
+		if fi.Mode()&os.ModeSocket == 0 {
+			tcpLn.Close()
+			return fmt.Errorf("refusing to replace non-socket %s", sockPath)
+		}
+		if conn, err := net.DialTimeout("unix", sockPath, time.Second); err == nil {
+			conn.Close()
+			tcpLn.Close()
+			return fmt.Errorf("daemon already listening on %s", sockPath)
+		} else if !errors.Is(err, syscall.ECONNREFUSED) {
+			tcpLn.Close()
+			return err
+		}
+		if err := os.Remove(sockPath); err != nil {
+			tcpLn.Close()
+			return err
+		}
+	} else if !errors.Is(e, os.ErrNotExist) {
+		tcpLn.Close()
+		return e
+	}
 	udsLn, err := net.Listen("unix", sockPath)
 	if err != nil {
 		_ = tcpLn.Close()
 		return fmt.Errorf("listen unix %s: %w", sockPath, err)
 	}
-	_ = os.Chmod(sockPath, 0o600)
+	if err := os.Chmod(sockPath, 0600); err != nil {
+		udsLn.Close()
+		tcpLn.Close()
+		return err
+	}
 	d.udsLn = udsLn
 	d.socketPath = sockPath
 
-	handler := d.routes()
-	d.tcpServer = &http.Server{Handler: handler}
-	d.udsServer = &http.Server{Handler: handler}
+	d.tcpServer = &http.Server{Handler: d.routes(false), ReadHeaderTimeout: 10 * time.Second}
+	d.udsServer = &http.Server{Handler: d.routes(true), ReadHeaderTimeout: 10 * time.Second}
 
 	go func() { _ = d.tcpServer.Serve(tcpLn) }()
 	go func() { _ = d.udsServer.Serve(udsLn) }()
 
 	// Warm any already-authenticated servers in the background on startup.
-	go d.warmAllAuthenticated()
+	d.warmAllAuthenticated()
 	// Watch managed repos' .git/worktrees so brand-new worktrees get stubs automatically.
 	d.startWorktreeWatcher()
 	return nil
@@ -252,7 +305,9 @@ func (d *Daemon) Start() error {
 
 // Shutdown gracefully stops both listeners, the worktree watcher, and zeroes RAM-only cache entries.
 func (d *Daemon) Shutdown(ctx context.Context) error {
+	d.stop()
 	d.stopWorktreeWatcher()
+	d.httpClient.CloseIdleConnections()
 	d.cache.Clear()
 	var errs []error
 	if d.tcpServer != nil {
@@ -264,9 +319,6 @@ func (d *Daemon) Shutdown(ctx context.Context) error {
 		if err := d.udsServer.Shutdown(ctx); err != nil {
 			errs = append(errs, err)
 		}
-	}
-	if d.socketPath != "" {
-		_ = os.Remove(d.socketPath)
 	}
 	return errors.Join(errs...)
 }
@@ -284,11 +336,13 @@ func (d *Daemon) warmAllAuthenticated() {
 	}
 	d.mu.RUnlock()
 
-	for _, id := range ids {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		_ = d.warmUpstreamTools(ctx, id)
-		cancel()
-	}
+	go func() {
+		for _, id := range ids {
+			ctx, cancel := context.WithTimeout(d.root, 20*time.Second)
+			_ = d.warmUpstreamTools(ctx, id)
+			cancel()
+		}
+	}()
 }
 
 func (d *Daemon) maybeReloadManifest() {
@@ -306,12 +360,19 @@ func (d *Daemon) maybeReloadManifest() {
 }
 
 func (d *Daemon) reloadManifest() error {
+	d.reloadMu.Lock()
+	defer d.reloadMu.Unlock()
+	fi, _ := os.Stat(d.opts.ManifestPath)
 	m, err := manifest.Load(d.opts.ManifestPath)
 	if err != nil {
 		return err
 	}
-	fi, _ := os.Stat(d.opts.ManifestPath)
+	token, err := manifest.EnsureLocalToken(d.opts.StateDir, m.Broker.LocalTokenFile)
+	if err != nil {
+		return err
+	}
 	d.mu.Lock()
+	d.localToken = token
 	d.manifest = m
 	if fi != nil {
 		d.manifestMT = fi.ModTime()
@@ -327,48 +388,157 @@ func (d *Daemon) reloadManifest() error {
 	return nil
 }
 
+// A grant is immutable once published. Replacing it cancels work authorized
+// under the old policy and gives subsequent calls a separate cache namespace.
+type grant struct {
+	enabled   bool
+	policyGen uint64
+	ctx       context.Context
+	cancel    context.CancelFunc
+}
+
+func (d *Daemon) newGrantLocked(enabled bool) grant {
+	d.generation++
+	ctx, cancel := context.WithCancel(d.root)
+	return grant{enabled, d.generation, ctx, cancel}
+}
+
+func (d *Daemon) resetServerLocked(id string, srv manifest.ServerConfig) {
+	d.generation++
+	d.states[id] = &serverState{srv: srv, accountGen: d.generation, readOnlyTools: map[string]bool{}}
+	d.invalidateLocked(id)
+}
+
+func (d *Daemon) invalidateLocked(id string) {
+	for key, g := range d.grants {
+		if key.server == id {
+			g.cancel()
+			d.grants[key] = d.newGrantLocked(g.enabled)
+		}
+	}
+	d.cache.InvalidateServer(id)
+	d.hub.broadcast(scope{server: id})
+}
+
+func (d *Daemon) accountChanged(id string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if st := d.states[id]; st != nil {
+		d.resetServerLocked(id, st.srv)
+	}
+}
+
 func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
+	desired := map[scope]bool{}
 	for name, srv := range m.Servers {
 		if srv.Transport != "http" || srv.EffectiveAuthTier() != "broker" {
 			continue
 		}
-		bid := srv.EffectiveBrokerID(name)
-		if _, exists := d.states[bid]; !exists {
-			d.states[bid] = &serverState{
-				enabled:       true,
-				readOnlyTools: map[string]bool{},
+		id := srv.EffectiveBrokerID(name)
+		desired[scope{server: id}] = true
+		if st := d.states[id]; st == nil || st.srv.URL != srv.URL {
+			d.resetServerLocked(id, srv)
+		} else {
+			st.srv = srv
+		}
+	}
+	for slug, repo := range m.Repos {
+		for name, t := range repo.Servers {
+			srv := m.Servers[name]
+			if srv.Transport == "http" && srv.EffectiveAuthTier() == "broker" {
+				desired[scope{slug, srv.EffectiveBrokerID(name)}] = t.Enabled
 			}
+		}
+	}
+	for id := range d.states {
+		if !desired[scope{server: id}] {
+			delete(d.states, id)
+			d.cache.InvalidateServer(id)
+		}
+	}
+	for key, g := range d.grants {
+		if enabled, ok := desired[key]; !ok || enabled != g.enabled {
+			g.cancel()
+			delete(d.grants, key)
+			d.hub.broadcast(key)
+		}
+	}
+	for key, enabled := range desired {
+		if _, ok := d.grants[key]; !ok {
+			d.grants[key] = d.newGrantLocked(enabled)
 		}
 	}
 }
 
-func (d *Daemon) lookupBrokerServer(brokerID string) (manifest.ServerConfig, *serverState, bool) {
+func (d *Daemon) lookup(key scope) (manifest.ServerConfig, *serverState, grant, bool) {
 	d.maybeReloadManifest()
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	for name, srv := range d.manifest.Servers {
-		if srv.Transport == "http" && srv.EffectiveAuthTier() == "broker" && srv.EffectiveBrokerID(name) == brokerID {
-			st := d.states[brokerID]
-			if st == nil {
-				st = &serverState{enabled: true, readOnlyTools: map[string]bool{}}
-			}
-			return srv, st, true
-		}
+	g, ok := d.grants[key]
+	st := d.states[key.server]
+	if !ok || st == nil {
+		return manifest.ServerConfig{}, nil, grant{}, false
 	}
-	return manifest.ServerConfig{}, nil, false
+	g.enabled = g.enabled && !d.kills[key.server]
+	return st.srv, st, g, true
 }
 
-func (d *Daemon) routes() http.Handler {
+func validHost(host string) bool {
+	if host == "::1" || host == "[::1]" {
+		return true
+	}
+	if strings.Contains(host, ":") {
+		h, p, err := net.SplitHostPort(host)
+		if err != nil {
+			return false
+		}
+		if _, err = strconv.ParseUint(p, 10, 16); err != nil {
+			return false
+		}
+		if strings.HasPrefix(host, "[") {
+			return h == "::1"
+		}
+		host = h
+	}
+	return host == "127.0.0.1" || strings.EqualFold(host, "localhost")
+}
+
+func (d *Daemon) secureProxy(w http.ResponseWriter, r *http.Request) {
+	if !validHost(r.Host) {
+		http.Error(w, "forbidden host", 403)
+		return
+	}
+	for _, origin := range r.Header.Values("Origin") {
+		if origin != "" {
+			http.Error(w, "forbidden origin", 403)
+			return
+		}
+	}
+	d.mu.RLock()
+	token := d.localToken
+	d.mu.RUnlock()
+	if len(r.Header.Values("Authorization")) != 1 || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
+		http.Error(w, "unauthorized", 401)
+		return
+	}
+	d.handleMCPProxy(w, r)
+}
+
+func (d *Daemon) routes(admin bool) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", d.handleHealthz)
-	mux.HandleFunc("/api/v1/servers", d.handleServersCollection)
-	mux.HandleFunc("/api/v1/servers/", d.handleServerAction)
-	mux.HandleFunc("/api/v1/cache/stats", d.handleCacheStats)
-	mux.HandleFunc("/api/v1/cache/clear", d.handleCacheClear)
-	mux.HandleFunc("/api/v1/cache/mode", d.handleCacheMode)
-	mux.HandleFunc("/api/v1/activity", d.handleActivity)
-	mux.HandleFunc("/api/v1/reload", d.handleReload)
-	mux.HandleFunc("/mcp/s/", d.handleMCPProxy)
+	mux.HandleFunc("GET /healthz", d.handleHealthz)
+	if admin {
+		mux.HandleFunc("/api/v1/repos/", d.handleRepoAction)
+		mux.HandleFunc("/api/v1/servers", d.handleServersCollection)
+		mux.HandleFunc("/api/v1/servers/", d.handleServerAction)
+		mux.HandleFunc("/api/v1/cache/stats", d.handleCacheStats)
+		mux.HandleFunc("/api/v1/cache/clear", d.handleCacheClear)
+		mux.HandleFunc("/api/v1/cache/mode", d.handleCacheMode)
+		mux.HandleFunc("/api/v1/activity", d.handleActivity)
+		mux.HandleFunc("/api/v1/reload", d.handleReload)
+	} else {
+		mux.HandleFunc("/mcp/", d.secureProxy)
+	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-MCPScope-Instance", d.instanceID)
@@ -443,7 +613,7 @@ func (d *Daemon) listServerViews() []ServerRuntimeView {
 		roCount := 0
 		if st != nil {
 			st.mu.Lock()
-			enabled = st.enabled
+			enabled = !d.kills[p.bid]
 			connected = st.connected
 			connecting = st.connecting
 			lastErr = st.lastError
@@ -515,31 +685,20 @@ func (d *Daemon) handleServerAction(w http.ResponseWriter, r *http.Request) {
 	}
 	action := parts[1]
 
-	srv, st, ok := d.lookupBrokerServer(id)
+	srv, _, _, ok := d.lookup(scope{server: id})
 	if !ok {
 		writeAPIError(w, http.StatusNotFound, fmt.Sprintf("unknown broker server %q", id))
 		return
 	}
 
 	switch action {
-	case "disable":
-		st.mu.Lock()
-		st.enabled = false
-		st.connected = false
-		st.mu.Unlock()
-		d.cache.InvalidateServer(id)
-		writeAPIJSON(w, http.StatusOK, map[string]any{"success": true, "data": map[string]any{"id": id, "enabled": false}})
-	case "enable":
-		st.mu.Lock()
-		st.enabled = true
-		st.mu.Unlock()
-		d.cache.InvalidateServer(id)
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			_ = d.warmUpstreamTools(ctx, id)
-		}()
-		writeAPIJSON(w, http.StatusOK, map[string]any{"success": true, "data": map[string]any{"id": id, "enabled": true}})
+	case "disable", "enable":
+		enabled := action == "enable"
+		if err := d.setGlobal(id, enabled); err != nil {
+			writeAPIError(w, 500, err.Error())
+			return
+		}
+		writeAPIJSON(w, 200, map[string]any{"success": true, "data": map[string]any{"id": id, "enabled": enabled}})
 	case "login":
 		var body struct {
 			NoBrowser bool `json:"no_browser"`
@@ -563,18 +722,79 @@ func (d *Daemon) handleServerAction(w http.ResponseWriter, r *http.Request) {
 			writeAPIError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		st.mu.Lock()
-		st.connected = false
-		st.upstreamSession = ""
-		st.toolCount = 0
-		st.readOnlyTools = map[string]bool{}
-		st.lastError = ""
-		st.mu.Unlock()
-		d.cache.InvalidateServer(id)
+		d.accountChanged(id)
 		writeAPIJSON(w, http.StatusOK, map[string]any{"success": true, "data": map[string]any{"id": id, "logged_out": true}})
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func killsPath(stateDir string) string { return filepath.Join(stateDir, "state", "kills.json") }
+
+func (d *Daemon) setGlobal(id string, enabled bool) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.kills[id] == !enabled {
+		return nil
+	}
+	next := maps.Clone(d.kills)
+	if enabled {
+		delete(next, id)
+	} else {
+		next[id] = true
+	}
+	path := killsPath(d.opts.StateDir)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".kills-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	err = json.NewEncoder(tmp).Encode(next)
+	if e := tmp.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		return err
+	}
+	if err = os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	d.kills = next
+	if st := d.states[id]; st != nil {
+		d.resetServerLocked(id, st.srv)
+	}
+	return nil
+}
+
+func (d *Daemon) handleRepoAction(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	p := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/repos/"), "/")
+	if len(p) != 4 || p[0] == "" || p[1] != "servers" || (p[3] != "enable" && p[3] != "disable") {
+		http.NotFound(w, r)
+		return
+	}
+	key := scope{p[0], p[2]}
+	enabled := p[3] == "enable"
+	d.maybeReloadManifest()
+	d.mu.Lock()
+	g, ok := d.grants[key]
+	if ok && g.enabled != enabled {
+		g.cancel()
+		d.grants[key] = d.newGrantLocked(enabled)
+		d.hub.broadcast(key)
+	}
+	d.mu.Unlock()
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	writeAPIJSON(w, 200, map[string]any{"success": true, "data": map[string]any{"enabled": enabled}})
 }
 
 func (d *Daemon) handleCacheStats(w http.ResponseWriter, r *http.Request) {

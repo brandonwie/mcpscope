@@ -56,7 +56,7 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 	if opts.StateDir == "" {
 		opts.StateDir = manifest.DefaultStateDir()
 	}
-	localToken := loadLocalToken(m.Broker.LocalTokenFile)
+	var localToken string
 	report := &Report{Actions: []Action{}}
 
 	slugs := make([]string, 0, len(m.Repos))
@@ -91,6 +91,27 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 		if len(repo.Vendors) == 0 && !opts.clean {
 			continue
 		}
+		if !opts.clean && localToken == "" {
+			for name := range repo.Servers {
+				srv := m.Servers[name]
+				if srv.Transport != "http" || srv.EffectiveAuthTier() != "broker" {
+					continue
+				}
+				if opts.DryRun || opts.CheckOnly {
+					localToken, err = manifest.ReadLocalToken(opts.StateDir, m.Broker.LocalTokenFile)
+					if errors.Is(err, os.ErrNotExist) {
+						localToken = "pending-local-token"
+						err = nil
+					}
+				} else {
+					localToken, err = manifest.EnsureLocalToken(opts.StateDir, m.Broker.LocalTokenFile)
+				}
+				if err != nil {
+					return nil, err
+				}
+				break
+			}
+		}
 		r := &reconciler{Options: opts, m: m, slug: slug, repo: repo, root: repoAbs, token: localToken, report: report}
 		if err := r.run(); err != nil {
 			return report, fmt.Errorf("%s: %w", slug, err)
@@ -104,16 +125,15 @@ func enabledServersForVendor(m *manifest.Manifest, repo manifest.RepoConfig, ven
 	out := map[string]manifest.ServerConfig{}
 	var names []string
 	for name, toggle := range repo.Servers {
-		if !toggle.Enabled {
-			continue
-		}
 		srv, ok := m.Servers[name]
 		if !ok || !srv.AllowsVendor(vendor) {
 			continue
 		}
-		// vendor_managed servers (e.g. Slack) are intentionally NOT proxied through mcpproxy-go;
-		// they are skipped here unless declared directly by the user outside mcpscope.
-		if srv.Transport == "http" && srv.EffectiveAuthTier() == "vendor_managed" {
+		if srv.Transport == "http" {
+			if srv.EffectiveAuthTier() != "broker" {
+				continue
+			}
+		} else if !toggle.Enabled {
 			continue
 		}
 		out[name] = srv
@@ -265,21 +285,6 @@ func isPathInside(child, parent string) bool {
 		return false
 	}
 	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-func loadLocalToken(tokenFile string) string {
-	if strings.TrimSpace(tokenFile) == "" {
-		return ""
-	}
-	expanded, err := manifest.ExpandHome(tokenFile)
-	if err != nil {
-		return ""
-	}
-	raw, err := os.ReadFile(expanded)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(raw))
 }
 
 // ErrDrift signals that --check found out-of-date rendered files.

@@ -85,3 +85,64 @@ func TestTier1Tier2SingleflightAndWriteInvalidation(t *testing.T) {
 		t.Fatalf("expected 0 entries after Clear, got %d", c.Stats().Entries)
 	}
 }
+func TestInvalidateDuringLoad(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		invalidate func(*Cache)
+	}{
+		{"server", func(c *Cache) { c.InvalidateServer("s") }},
+		{"tier2", func(c *Cache) { c.InvalidateServerTier2("s") }},
+		{"clear", func(c *Cache) { c.Clear() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := New(Config{})
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(done)
+				c.GetOrLoad(ctx, "s", Tier2ReadOnly, "k", true, false, func(context.Context) ([]byte, bool, time.Duration, error) {
+					close(started)
+					select {
+					case <-release:
+					case <-ctx.Done():
+					}
+					return []byte("stale"), true, 0, nil
+				})
+			}()
+			<-started
+			tc.invalidate(c)
+			load := func() (string, string) {
+				raw, status, err := c.GetOrLoad(ctx, "s", Tier2ReadOnly, "k", true, false, func(context.Context) ([]byte, bool, time.Duration, error) { return []byte("fresh"), true, 0, nil })
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(raw), status
+			}
+			value, status := load()
+			close(release)
+			<-done
+			if value != "fresh" || status != "MISS" {
+				t.Fatalf("joined stale load: %s %s", value, status)
+			}
+			if value, status = load(); value != "fresh" || status != "HIT" {
+				t.Fatalf("stale refill: %s %s", value, status)
+			}
+		})
+	}
+}
+
+func TestScopedKeyIsolation(t *testing.T) {
+	keys := map[string]bool{}
+	for _, repo := range []string{"a", "b"} {
+		for p := range uint64(2) {
+			for a := range uint64(2) {
+				key := BuildScopedKey(repo, p, a, "s", "acct", "proto", "tools/list", nil)
+				if keys[key] {
+					t.Fatal("cache key collision")
+				}
+				keys[key] = true
+			}
+		}
+	}
+}

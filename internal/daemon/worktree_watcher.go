@@ -23,7 +23,7 @@ func (d *Daemon) startWorktreeWatcher() {
 	if interval == 0 {
 		interval = defaultWorktreeWatchInterval
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(d.root)
 	d.watchCancel = cancel
 	d.watchWG.Add(1)
 	go func() {

@@ -145,3 +145,10 @@ func TestScanAGYHomePluginsAndRepository(t *testing.T) {
 		t.Fatalf("expected non-empty RepoRoot for workspace config: %+v", report.Configs[0])
 	}
 }
+func TestLoopbackScopedPaths(t *testing.T) {
+	for _, path := range []string{"/mcp/s/x", "/mcp/r/app/s/x"} {
+		if !isLoopbackProxyPath("http://localhost:8787"+path) || isLoopbackProxyPath("https://example.org"+path) || isLoopbackProxyPath("http://localhost"+path+"/extra") {
+			t.Error(path)
+		}
+	}
+}

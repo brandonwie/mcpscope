@@ -48,6 +48,8 @@ func run(args []string) error {
 	sub := args[0]
 	rest := args[1:]
 	switch sub {
+	case "service":
+		return cmdService(rest)
 	case "serve":
 		return cmdServe(rest)
 	case "init":
@@ -96,6 +98,7 @@ func printUsage() {
 	fmt.Print(`mcpscope — Standalone vendor-neutral MCP proxy, OAuth coordinator, cache & per-repo manager
 
 Usage:
+  mcpscope service <status|install|uninstall> [--json]
   mcpscope serve [--manifest PATH] [--state-dir DIR] [--listen 127.0.0.1:8787] [--socket PATH]
   mcpscope init [--manifest PATH] [--force]
   mcpscope import-b3 <b3-manifest.json> [--manifest PATH] [--catalog-only] [--force] [--json]
@@ -505,6 +508,9 @@ func cmdVerify(args []string) error {
 		if rep.KillTest != nil {
 			fmt.Printf("  [kill-test] passed=%v %s\n", rep.KillTest.Passed, rep.KillTest.Detail)
 		}
+		for _, warning := range rep.Warnings {
+			fmt.Printf("  WARN: %s\n", warning)
+		}
 		for _, f := range rep.Failures {
 			fmt.Printf("  FAIL: %s\n", f)
 		}
@@ -622,12 +628,20 @@ func cmdToggle(args []string) error {
 	repo.Servers[srvName] = manifest.ServerToggle{Enabled: enabled}
 	m.Repos[slug] = repo
 
+	srv := m.Servers[srvName]
+	brokered := srv.Transport == "http" && srv.EffectiveAuthTier() == "broker"
+	needsRender := false
 	var renderRep *renderer.Report
 	if !*noRender {
 		// Dry-run preflight before mutating manifest so refused repos don't drift silently.
 		pre, err := renderer.Render(m, renderer.Options{RepoFilter: slug, DryRun: true})
 		if err != nil {
 			return err
+		}
+		for _, action := range pre.Actions {
+			if action.Status == "would_update" {
+				needsRender = true
+			}
 		}
 		if pre.Refused {
 			if *asJSON {
@@ -640,7 +654,17 @@ func cmdToggle(args []string) error {
 	if err := manifest.Save(*mPath, m); err != nil {
 		return err
 	}
-	if !*noRender {
+	applies := "new_sessions"
+	if brokered {
+		if bc, e := broker.NewClient(m.Broker); e == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if e = bc.SetRepoServerEnabled(ctx, slug, srv.EffectiveBrokerID(srvName), enabled); e == nil {
+				applies = "live"
+			}
+		}
+	}
+	if needsRender {
 		renderRep, err = renderer.Render(m, renderer.Options{RepoFilter: slug, EnsureExclude: true})
 		if err != nil {
 			return err
@@ -651,12 +675,11 @@ func cmdToggle(args []string) error {
 			"repo":       slug,
 			"server":     srvName,
 			"enabled":    enabled,
-			"applies_to": "new_sessions",
+			"applies_to": applies,
 			"render":     renderRep,
 		})
 	}
-	fmt.Printf("Toggled %s/%s -> %v (applies to new sessions; use `mcpscope kill %s on` for immediate revocation)\n",
-		slug, srvName, enabled, srvName)
+	fmt.Printf("Toggled %s/%s -> %v (applies to %s)\n", slug, srvName, enabled, applies)
 	return nil
 }
 

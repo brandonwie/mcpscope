@@ -4,14 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
+	"strconv"
+
 	"strings"
 	"time"
 
@@ -41,34 +40,43 @@ type rpcError struct {
 
 func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
-	serverID := strings.TrimPrefix(r.URL.Path, "/mcp/s/")
-	serverID = strings.Trim(serverID, "/")
-	if serverID == "" || strings.Contains(serverID, "/") {
+	slug, serverID, ok := manifest.ParseBrokerPath(r.URL.Path)
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	if unesc, err := url.PathUnescape(serverID); err == nil {
-		serverID = unesc
-	}
-
-	if r.Method == http.MethodGet {
-		// Per MCP Streamable HTTP spec, return 405 when unsolicited GET SSE is unsupported.
-		w.Header().Set("Allow", "POST, DELETE")
-		http.Error(w, "GET SSE stream not supported; use POST", http.StatusMethodNotAllowed)
-		return
-	}
-	if r.Method == http.MethodDelete {
-		w.WriteHeader(http.StatusOK)
-		return
-	}
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	srv, st, ok := d.lookupBrokerServer(serverID)
+	key := scope{slug, serverID}
+	srv, st, g, ok := d.lookup(key)
 	if !ok {
-		writeRPCError(w, nil, -32004, fmt.Sprintf("MCPScope: unknown server %q", serverID))
+		http.NotFound(w, r)
+		return
+	}
+	var sess *session
+	if ids := r.Header.Values("Mcp-Session-Id"); len(ids) > 0 {
+		if len(ids) != 1 {
+			http.NotFound(w, r)
+			return
+		}
+		sess, ok = d.hub.use(ids[0], key, r.Method == http.MethodDelete)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	switch r.Method {
+	case http.MethodGet:
+		d.hub.serve(d.root, w, r, key, sess)
+		return
+	case http.MethodDelete:
+		if sess == nil {
+			http.Error(w, "missing session", 400)
+			return
+		}
+		w.WriteHeader(200)
+		return
+	case http.MethodPost:
+	default:
+		http.Error(w, "method not allowed", 405)
 		return
 	}
 
@@ -97,9 +105,19 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	st.mu.Lock()
-	enabled := st.enabled
-	st.mu.Unlock()
+	timeout := 60 * time.Second
+	if req.Method == "tools/call" {
+		timeout = 5 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	stop := context.AfterFunc(g.ctx, cancel)
+	defer stop()
+	if g.ctx.Err() != nil {
+		cancel()
+	}
+	r = r.WithContext(ctx)
+	enabled := g.enabled && g.ctx.Err() == nil
 	authOK, _ := d.oauth.HasValidOrRefreshableToken(serverID, srv.URL)
 
 	// Handle `initialize` directly so we always stamp serverInfo.name="mcpscope"
@@ -142,7 +160,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 			resObj["instructions"] = instructions
 		}
 		resBytes, _ := json.Marshal(resObj)
-		sid := newSessionID()
+		sid := d.hub.create(key, proto)
 		w.Header().Set("Mcp-Session-Id", sid)
 		w.Header().Set("X-MCPScope-Cache", "SKIP")
 		writeRPCResult(w, req.ID, resBytes)
@@ -159,7 +177,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	if !enabled || !authOK {
 		reason := fmt.Sprintf("MCPScope: server %q requires sign-in. Open MCPScope in your menu bar -> Accounts -> Sign In.", serverID)
 		if !enabled {
-			reason = fmt.Sprintf("MCPScope: server %q is currently disabled by kill switch. Re-enable it in MCPScope.", serverID)
+			reason = fmt.Sprintf("MCPScope: server %q is currently disabled. Re-enable it in MCPScope.", serverID)
 		}
 		switch req.Method {
 		case "tools/list":
@@ -199,7 +217,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	// Tier 1 Discovery Metadata Cache (default ON for tools/list, resources/list, prompts/list).
 	if isTier1Method(req.Method) && srv.CacheMode != "off" {
 		canonParams := canonicalJSON(req.Params)
-		key := cache.BuildKey(serverID, accountBinding, protoVer, req.Method, canonParams)
+		key := cache.BuildScopedKey(slug, g.policyGen, st.accountGen, serverID, accountBinding, protoVer, req.Method, canonParams)
 		resBytes, cacheSt, callErr := d.cache.GetOrLoad(
 			r.Context(), serverID, cache.Tier1Discovery, key, true, bypass,
 			func(ctx context.Context) ([]byte, bool, time.Duration, error) {
@@ -246,6 +264,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 		// Write-invalidation barrier: ANY non-read-only tool call clears Tier 2 entries for this server!
 		if !isReadOnly {
 			d.cache.InvalidateServerTier2(serverID)
+			defer d.cache.InvalidateServerTier2(serverID)
 			rawRes, callErr := d.forwardUpstreamRPC(r.Context(), serverID, srv, st, req.Method, req.Params)
 			w.Header().Set("X-MCPScope-Cache", "BYPASS")
 			if callErr != nil {
@@ -268,7 +287,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 		// otherwise record Shadow Mode hit telemetry while still calling upstream.
 		serveTier2 := (d.cache.Stats().Tier2Enabled || srv.CacheMode == "read_only") && srv.CacheMode != "off"
 		canonParams := canonicalJSON(req.Params)
-		key := cache.BuildKey(serverID, accountBinding, protoVer, "tools/call:"+toolName, canonParams)
+		key := cache.BuildScopedKey(slug, g.policyGen, st.accountGen, serverID, accountBinding, protoVer, "tools/call:"+toolName, canonParams)
 		resBytes, cacheSt, callErr := d.cache.GetOrLoad(
 			r.Context(), serverID, cache.Tier2ReadOnly, key, serveTier2, bypass,
 			func(ctx context.Context) ([]byte, bool, time.Duration, error) {
@@ -315,15 +334,15 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) warmUpstreamTools(ctx context.Context, serverID string) error {
-	srv, st, ok := d.lookupBrokerServer(serverID)
-	if !ok {
-		return fmt.Errorf("unknown server %s", serverID)
-	}
-	st.mu.Lock()
-	if !st.enabled {
-		st.mu.Unlock()
+	srv, st, g, ok := d.lookup(scope{server: serverID})
+	if !ok || !g.enabled {
 		return nil
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(g.ctx, cancel)
+	defer stop()
+	st.mu.Lock()
 	st.connecting = true
 	st.mu.Unlock()
 	defer func() {
@@ -335,33 +354,29 @@ func (d *Daemon) warmUpstreamTools(ctx context.Context, serverID string) error {
 	if err := d.ensureUpstreamSession(ctx, serverID, srv, st); err != nil {
 		return err
 	}
-	raw, err := d.forwardUpstreamRPC(ctx, serverID, srv, st, "tools/list", []byte(`{}`))
-	if err != nil {
-		return err
-	}
-	d.updateReadOnlyIndex(st, raw)
-	// Seed Tier 1 cache right away so the first agent session gets an instant HIT!
-	accountBinding := oauth.BindingKey(serverID, srv.URL)
 	st.mu.Lock()
-	protoVer := st.upstreamProto
-	if protoVer == "" {
-		protoVer = "2025-11-25"
-	}
+	proto := st.upstreamProto
 	st.mu.Unlock()
-	key := cache.BuildKey(serverID, accountBinding, protoVer, "tools/list", canonicalJSON([]byte(`{}`)))
-	_, _, _ = d.cache.GetOrLoad(ctx, serverID, cache.Tier1Discovery, key, true, false,
-		func(context.Context) ([]byte, bool, time.Duration, error) {
-			return raw, true, extractTTL(raw), nil
-		})
-	return nil
+	key := cache.BuildScopedKey("", g.policyGen, st.accountGen, serverID, oauth.BindingKey(serverID, srv.URL), proto, "tools/list", []byte("{}"))
+	_, _, err := d.cache.GetOrLoad(ctx, serverID, cache.Tier1Discovery, key, true, srv.CacheMode == "off", func(ctx context.Context) ([]byte, bool, time.Duration, error) {
+		raw, err := d.forwardUpstreamRPC(ctx, serverID, srv, st, "tools/list", []byte("{}"))
+		if err == nil {
+			d.updateReadOnlyIndex(st, raw)
+		}
+		return raw, true, extractTTL(raw), err
+	})
+	return err
 }
 
 func (d *Daemon) ensureUpstreamSession(ctx context.Context, serverID string, srv manifest.ServerConfig, st *serverState) error {
 	st.initMu.Lock()
 	defer st.initMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	st.mu.Lock()
-	hasSess := st.upstreamSession != "" && st.connected
+	hasSess := st.connected
 	st.mu.Unlock()
 	if hasSess {
 		return nil
@@ -400,7 +415,25 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, serverID string, srv
 	st.connected = true
 	st.lastError = ""
 	st.lastConnectedAt = time.Now()
+	proto := st.upstreamProto
 	st.mu.Unlock()
+
+	// One upstream listener per negotiated session, independent of individual
+	// downstream request contexts. The global grant ends on kill, logout or removal.
+	if st.stopStream != nil {
+		st.stopStream()
+		st.stopStream = nil
+	}
+	var tools struct{ ListChanged bool }
+	if json.Unmarshal(initRes.Capabilities["tools"], &tools) == nil && tools.ListChanged {
+		d.mu.RLock()
+		if st == d.states[serverID] && !d.kills[serverID] {
+			streamCtx, stop := context.WithCancel(d.grants[scope{server: serverID}].ctx)
+			st.stopStream = stop
+			go d.listenUpstream(streamCtx, serverID, srv.URL, sessID, proto)
+		}
+		d.mu.RUnlock()
+	}
 	return nil
 }
 
@@ -473,9 +506,10 @@ func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv mani
 	if len(bytes.TrimSpace(params)) == 0 {
 		params = json.RawMessage(`{}`)
 	}
+	rpcID := d.rpcSeq.Add(1)
 	envelope := map[string]any{
 		"jsonrpc": "2.0",
-		"id":      1,
+		"id":      rpcID,
 		"method":  method,
 		"params":  json.RawMessage(params),
 	}
@@ -506,26 +540,14 @@ func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv mani
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return nil, "", errSessionExpired
 	}
-	rawBody, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if err != nil {
-		return nil, "", err
-	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := strings.TrimSpace(string(rawBody))
-		if len(msg) > 240 {
-			msg = msg[:240]
-		}
-		return nil, "", fmt.Errorf("upstream %s HTTP %d: %s", serverID, resp.StatusCode, msg)
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 240))
+		return nil, "", fmt.Errorf("upstream %s HTTP %d: %s", serverID, resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
-
 	newSess := resp.Header.Get("Mcp-Session-Id")
-	rpcPayload, err := extractRPCFromHTTP(resp.Header.Get("Content-Type"), rawBody)
+	rpcResp, err := d.readRPC(resp, serverID, rpcID)
 	if err != nil {
 		return nil, newSess, err
-	}
-	var rpcResp rpcResponse
-	if err := json.Unmarshal(rpcPayload, &rpcResp); err != nil {
-		return nil, newSess, fmt.Errorf("decode upstream JSON-RPC: %w", err)
 	}
 	if rpcResp.Error != nil {
 		return nil, newSess, &upstreamRPCError{Code: rpcResp.Error.Code, Message: rpcResp.Error.Message}
@@ -558,41 +580,115 @@ func (d *Daemon) postUpstreamNotification(ctx context.Context, serverID string, 
 	return nil
 }
 
-func extractRPCFromHTTP(contentType string, body []byte) ([]byte, error) {
-	if strings.Contains(strings.ToLower(contentType), "text/event-stream") || bytes.HasPrefix(bytes.TrimSpace(body), []byte("event:")) || bytes.HasPrefix(bytes.TrimSpace(body), []byte("data:")) {
-		scanner := bufio.NewScanner(bytes.NewReader(body))
-		scanner.Buffer(make([]byte, 0, 64*1024), 16<<20)
-		var lastData []byte
-		var curEvent strings.Builder
-		flush := func() {
-			if curEvent.Len() > 0 {
-				trimmed := bytes.TrimSpace([]byte(curEvent.String()))
-				if len(trimmed) > 0 && trimmed[0] == '{' {
-					lastData = trimmed
-				}
-				curEvent.Reset()
+// scanEvents yields complete SSE data records without waiting for the stream to close.
+func scanEvents(body io.Reader, visit func([]byte) bool) error {
+	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 4096), 16<<20)
+	var event bytes.Buffer
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(line) == 0 {
+			if event.Len() > 0 && visit(event.Bytes()) {
+				return nil
 			}
-		}
-		for scanner.Scan() {
-			line := scanner.Text()
-			if line == "" {
-				flush()
-				continue
+			event.Reset()
+		} else if data, ok := bytes.CutPrefix(line, []byte("data:")); ok {
+			if event.Len()+len(data) > 16<<20 {
+				return errors.New("upstream SSE event too large")
 			}
-			if strings.HasPrefix(line, "data:") {
-				if curEvent.Len() > 0 {
-					curEvent.WriteByte('\n')
-				}
-				curEvent.WriteString(strings.TrimSpace(strings.TrimPrefix(line, "data:")))
-			}
+			event.Write(bytes.TrimPrefix(data, []byte(" ")))
+			event.WriteByte('\n')
 		}
-		flush()
-		if len(lastData) == 0 {
-			return nil, errors.New("SSE stream contained no JSON-RPC data event")
-		}
-		return lastData, nil
 	}
-	return bytes.TrimSpace(body), nil
+	if err := scanner.Err(); err != nil {
+		return err
+	}
+	if event.Len() > 0 && visit(event.Bytes()) {
+		return nil
+	}
+	return io.EOF
+}
+
+func (d *Daemon) listenUpstream(ctx context.Context, id, endpoint, sid, proto string) {
+	for ctx.Err() == nil {
+		token, err := d.oauth.GetValidToken(ctx, id, endpoint, false)
+		if err != nil {
+			return
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return
+		}
+		req.Header.Set("Accept", "text/event-stream")
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("MCP-Protocol-Version", proto)
+		if sid != "" {
+			req.Header.Set("Mcp-Session-Id", sid)
+		}
+		resp, err := d.httpClient.Do(req)
+		if err == nil {
+			if resp.StatusCode != http.StatusOK || !strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+				resp.Body.Close()
+				return
+			}
+			_ = scanEvents(resp.Body, func(data []byte) bool {
+				var msg struct{ Method string }
+				if json.Unmarshal(data, &msg) == nil && msg.Method == "notifications/tools/list_changed" && ctx.Err() == nil {
+					d.upstreamChanged(id)
+				}
+				return false
+			})
+			resp.Body.Close()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
+	}
+}
+
+func (d *Daemon) upstreamChanged(id string) {
+	d.cache.InvalidateServer(id)
+	d.hub.broadcast(scope{server: id})
+}
+
+func (d *Daemon) readRPC(resp *http.Response, serverID string, id int64) (rpcResponse, error) {
+	var result rpcResponse
+	want := strconv.FormatInt(id, 10)
+	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+		err := scanEvents(resp.Body, func(data []byte) bool {
+			var msg struct {
+				rpcResponse
+				Method string
+			}
+			if json.Unmarshal(data, &msg) != nil {
+				return false
+			}
+			if msg.Method == "notifications/tools/list_changed" {
+				d.upstreamChanged(serverID)
+			}
+			if msg.Method != "" || string(msg.ID) != want {
+				return false
+			}
+			result = msg.rpcResponse
+			return true
+		})
+		if err != nil {
+			return result, fmt.Errorf("reading upstream SSE response %d: %w", id, err)
+		}
+	} else {
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&result); err != nil {
+			return result, fmt.Errorf("decode upstream JSON-RPC: %w", err)
+		}
+		if string(result.ID) != want {
+			return result, errors.New("unexpected upstream JSON-RPC ID")
+		}
+	}
+	if result.Error == nil && len(result.Result) == 0 {
+		return result, errors.New("missing upstream JSON-RPC result")
+	}
+	return result, nil
 }
 
 func (d *Daemon) updateReadOnlyIndex(st *serverState, rawToolsResult []byte) {
@@ -687,12 +783,6 @@ func negotiateProtocol(clientVer string) string {
 	default:
 		return "2025-11-25"
 	}
-}
-
-func newSessionID() string {
-	var b [12]byte
-	_, _ = rand.Read(b[:])
-	return "mcpscope-sess-" + hex.EncodeToString(b[:])
 }
 
 func writeRPCResult(w http.ResponseWriter, id json.RawMessage, result json.RawMessage) {
