@@ -27,7 +27,7 @@ func TestInventoryAndReversibleImport(t *testing.T) {
 	read := func(path string) []byte { t.Helper(); b, err := os.ReadFile(path); must(err); return b }
 	const key = "raw-private-value"
 	files := map[string]string{
-		".claude.json": `{"unrelated":123456789123456789,"projects":{"/never/visit":{"mcpServers":{"local":{"command":"echo"}}}},"mcpServers":{"docs":{"url":"https://example.com/mcp"},"private":{"url":"https://private.example/mcp","headers":{"X-Api-Key":"raw-private-value","X-Org":"org"}},"disabled":{"disabled":true,"command":"foo"},"already":{"url":"http://localhost:9999/mcp/r/app/s/docs"},"mcpscope":{"command":"bad"}}}`,
+		".claude.json": `{"unrelated":123456789123456789,"projects":{"/never/visit":{"mcpServers":{"local":{"command":"echo"}}}},"mcpServers":{"docs":{"url":"https://example.com/mcp"},"private":{"url":"https://private.example/mcp","headers":{"X-Api-Key":"raw-private-value","X-Workspace":"org"}},"disabled":{"disabled":true,"command":"foo"},"already":{"url":"http://localhost:9999/mcp/r/app/s/docs"},"mcpscope":{"command":"bad"}}}`,
 		".codex/config.toml": `model = "preserve"
 [mcp_servers.alias]
 url = "https://EXAMPLE.com:443/mcp/"
@@ -99,7 +99,7 @@ LANG = "en"
 	m, err := manifest.Load(o.ManifestPath)
 	must(err)
 	srv := m.Servers["private"]
-	if v, ok := store.GetHeader(srv.Headers["X-Api-Key"], srv.URL); !ok || v != key || srv.Headers["X-Org"] != "org" {
+	if v, ok := store.GetHeader(srv.Headers["X-Api-Key"], srv.URL); !ok || v != key || srv.Headers["X-Workspace"] != "org" {
 		t.Fatal("missing vaulted credential")
 	}
 	if bytes.Contains(read(claude), []byte(key)) || !bytes.Contains(read(claude), []byte("123456789123456789")) || !bytes.Contains(read(claude), []byte("projects")) {
@@ -158,5 +158,113 @@ func TestRollbackRestoresAbsentDestinationsAndSymlink(t *testing.T) {
 	}
 	if raw, err := os.ReadFile(original); err != nil || string(raw) != "before" {
 		t.Fatal("lost referent")
+	}
+}
+
+func TestPhase4ReviewRegressions(t *testing.T) {
+	home := t.TempDir()
+	state := filepath.Join(home, "state")
+	o := Options{HomeDir: home, AppSupportDir: filepath.Join(home, "apps"), ManifestPath: filepath.Join(state, "manifest.json"), StateDir: state}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(rel, raw string) {
+		p := filepath.Join(home, rel)
+		must(os.MkdirAll(filepath.Dir(p), 0700))
+		must(os.WriteFile(p, []byte(raw), 0600))
+	}
+
+	// 1. P0 custom API-key header names (Ocp-Apim-Subscription-Key, X-Auth-Key) MUST NOT leak into manifest.json,
+	//    multi-account vaulted_header servers + distinct stdio env secret refs MUST NOT collide,
+	//    Codex multiline strings + array trailing comments + [projects."..."] hints MUST parse,
+	//    embedded $HOME paths MUST contract, and mcpServers:null + &/< HTML chars MUST prune cleanly!
+	write(".claude.json", `{
+  "note": "a & b < c",
+  "mcpServers": null,
+  "servers": {
+    "azure": {"url": "https://azure.example/mcp", "headers": {"Ocp-Apim-Subscription-Key": "azure-secret-9999"}},
+    "linear-work": {"url": "https://mcp.linear.app/mcp", "headers": {"X-Auth-Key": "work-key-1111"}},
+    "pg-prod": {"command": "uvx", "args": ["pg-mcp", "--cfg=`+home+`/prod.toml"], "env": {"DSN": "secret:/prod/db"}},
+    "forbid": {"url": "https://forbid.example/mcp", "headers": {"Host": "evil.example"}}
+  }
+}`)
+	write(".codex/config.toml", `
+[projects."/work/my-repo"]
+trust_level = "trusted"
+
+[mcp_servers.linear-personal]
+url = """
+https://mcp.linear.app/mcp"""
+http_headers = { "X-Auth-Key" = "personal-key-2222" }
+
+[mcp_servers.pg-staging]
+command = "uvx"
+args = [
+  "pg-mcp", # trailing inline comment
+  "--cfg=`+home+`/prod.toml" # trailing comment without comma
+]
+[mcp_servers.pg-staging.env]
+DSN = "secret:/staging/db"
+`)
+
+	plan, err := Scan(o)
+	must(err)
+	// Verify Codex project hint extracted
+	foundCodexProj := false
+	for _, h := range plan.ProjectHints {
+		if h.Vendor == "codex" && h.RepoPath == "/work/my-repo" {
+			foundCodexProj = true
+		}
+	}
+	if !foundCodexProj {
+		t.Fatalf("missing Codex [projects] hint: %+v", plan.ProjectHints)
+	}
+	byName := map[string]Candidate{}
+	for _, c := range plan.Candidates {
+		byName[c.Name] = c
+	}
+	for _, name := range []string{"azure", "linear-work", "linear-personal"} {
+		c, ok := byName[name]
+		if !ok || c.SuggestedAuthTier != "vaulted_header" || !c.VaultImportable || c.Importable {
+			t.Fatalf("expected %s to fail closed as vaulted_header, got %+v", name, c)
+		}
+	}
+	if _, forbiddenPresent := byName["forbid"]; forbiddenPresent {
+		t.Fatal("forbidden Host header server must be skipped")
+	}
+	for _, name := range []string{"pg-prod", "pg-staging"} {
+		c, ok := byName[name]
+		if !ok || !c.Importable || c.SkipReason != "" {
+			t.Fatalf("distinct stdio env ref server %s should be importable without collision: %+v", name, c)
+		}
+	}
+
+	// Apply WITHOUT --vault-headers: azure/linear-work/linear-personal MUST be skipped (ZERO secret leak!).
+	resNoVault, err := Apply(ApplyOptions{Options: o, PlanSHA: plan.PlanSHA256, VaultHeaders: false, DryRun: true})
+	must(err)
+	if len(resNoVault.VaultedServers) != 0 || len(resNoVault.ImportedServers) != 2 {
+		t.Fatalf("expected only 2 stdio servers imported without --vault-headers, got %+v", resNoVault)
+	}
+
+	// Apply WITH --vault-headers + --prune-global: all 5 import cleanly, ZERO raw keys in manifest, &/< preserved!
+	res, err := Apply(ApplyOptions{Options: o, PlanSHA: plan.PlanSHA256, VaultHeaders: true, PruneGlobal: true})
+	must(err)
+	if len(res.VaultedServers) != 3 || len(res.ImportedServers) != 5 {
+		t.Fatalf("expected 3 vaulted + 5 total imported, got %+v", res)
+	}
+	manRaw, err := os.ReadFile(o.ManifestPath)
+	must(err)
+	for _, secret := range []string{"azure-secret-9999", "work-key-1111", "personal-key-2222"} {
+		if bytes.Contains(manRaw, []byte(secret)) {
+			t.Fatalf("P0 SECRET LEAK in manifest.json: %s", secret)
+		}
+	}
+	claudeAfter, err := os.ReadFile(filepath.Join(home, ".claude.json"))
+	must(err)
+	if !bytes.Contains(claudeAfter, []byte(`"a & b < c"`)) {
+		t.Fatalf("pruneJSON HTML-escaped unrelated fields: %s", string(claudeAfter))
 	}
 }

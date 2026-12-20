@@ -53,6 +53,8 @@ open /Applications/MCPScope.app
 | `mcpscope serve [--listen 127.0.0.1:8787]` | Run the built-in standalone proxy, OAuth 2.1, and RAM cache daemon |
 | `mcpscope init [--manifest PATH] [--force]` | Create a starter zero-secret manifest |
 | `mcpscope import-b3 <b3-manifest.json> [--catalog-only] [--force]` | Read-only import of servers/repos from B3 |
+| `mcpscope onboard [--apply] [--plan-sha SHA] [--vault-headers] [--prune-global] [--json]` | Zero-TCC global MCP inventory across Claude/Codex/AGY/Cursor/VS Code/Claude Desktop with reversible backup & encrypted header vaulting |
+| `mcpscope vault <set-header\|clear-headers> <server> [header] [--value-stdin\|--from-env VAR]` | Store or clear URL-bound static HTTP headers in `~/.mcpscope/vault/tokens.enc` (zero plaintext in `manifest.json`) |
 | `mcpscope scan [--depth N] [--json] <root>...` | Read-only TCC-safe recursive MCP config discovery |
 | `mcpscope audit [--repo PATH] [--json]` | Cross-scope global + repo collision & ownership audit |
 | `mcpscope adopt [--plan-sha SHA] [--claude-local-fallback] [--takeover-foreign] [--prune-global] [--shadow] <repo>` | Safe backed-up migration preserving all unadopted servers |

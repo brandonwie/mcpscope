@@ -95,7 +95,7 @@ func Apply(o ApplyOptions) (*ApplyResult, error) {
 					if !bytes.Equal(current, i.files[path]) {
 						return errors.New("global config changed during apply")
 					}
-					if err := migrate.WriteGlobalConfig(path, changes.updated[path]); err != nil {
+					if err := migrate.WriteGlobalConfigVerified(path, i.targets[path], i.modes[path], changes.updated[path]); err != nil {
 						return err
 					}
 				}
@@ -149,7 +149,7 @@ func (i *inventory) prepare(o ApplyOptions, r *ApplyResult) (*changeSet, error) 
 			refs := map[string]bool{}
 			for _, k := range c.HeaderKeys {
 				v := s.Headers[k]
-				if manifest.CheckNoSecretsKeyValue(k, v) == nil {
+				if isNonSecretStaticHeader(k, v) || (strings.HasPrefix(v, "${") && strings.HasSuffix(v, "}") && manifest.IsSafeSecretRef(v)) {
 					continue
 				}
 				ref := HeaderRef(c.ID, k)
@@ -203,13 +203,30 @@ func (i *inventory) prepare(o ApplyOptions, r *ApplyResult) (*changeSet, error) 
 	return ch, nil
 }
 
+func marshalNoEscape(v any, indent bool) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if indent {
+		enc.SetIndent("", "  ")
+	}
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	out := buf.Bytes()
+	if !indent {
+		out = bytes.TrimSuffix(out, []byte("\n"))
+	}
+	return out, nil
+}
+
 func pruneJSON(raw []byte, ids map[string]bool) ([]byte, error) {
 	var root, servers map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &root); err != nil {
 		return nil, err
 	}
 	key := "mcpServers"
-	if root[key] == nil {
+	if trimmed := bytes.TrimSpace(root[key]); len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		key = "servers"
 	}
 	if err := json.Unmarshal(root[key], &servers); err != nil {
@@ -221,11 +238,10 @@ func pruneJSON(raw []byte, ids map[string]bool) ([]byte, error) {
 		}
 		delete(servers, name)
 	}
-	data, err := json.Marshal(servers)
+	data, err := marshalNoEscape(servers, false)
 	if err != nil {
 		return nil, err
 	}
 	root[key] = data
-	data, err = json.MarshalIndent(root, "", "  ")
-	return append(data, '\n'), err
+	return marshalNoEscape(root, true)
 }

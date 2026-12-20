@@ -391,13 +391,18 @@ func TestVaultedHeaderValidation(t *testing.T) {
 	if err := m.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	for _, headers := range []map[string]string{nil, {"Authorization": "Bearer abc"}, {"X-API-Key": "abc"}, {"": ref}, {"X\nBad": ref}, {"x": ref + "\r"}, {"X": ref, "x": "other"}, {"X": ref, "Y": "/Users/alice/key"}, {"X": ref + "/../path"}} {
+	for _, headers := range []map[string]string{nil, {"Authorization": "Bearer abc"}, {"X-API-Key": "abc"}, {"X-Auth-Key": "secret-val"}, {"Ocp-Apim-Subscription-Key": "secret-val"}, {"Host": ref}, {"Content-Type": ref}, {"Mcp-Session-Id": ref}, {"X-API-Key": ref, "X-Other": "op://vault/item"}, {"": ref}, {"X\nBad": ref}, {"x": ref + "\r"}, {"X": ref, "x": "other"}, {"X": ref, "Y": "/Users/alice/key"}, {"X": ref + "/../path"}} {
 		bad := srv
 		bad.Headers = headers
 		m.Servers["api"] = bad
 		if m.Validate() == nil {
 			t.Errorf("accepted unsafe headers %v", headers)
 		}
+	}
+	// Vaulted header reference must be rejected on auth_tier="broker".
+	m.Servers["api"] = ServerConfig{Transport: "http", URL: srv.URL, AuthTier: "broker", Headers: map[string]string{"X-API-Key": ref}}
+	if m.Validate() == nil {
+		t.Error("accepted vaulted header ref on broker tier")
 	}
 	m.Servers["api"] = srv
 	m.Servers["other"] = ServerConfig{Transport: "stdio", Command: "echo", Headers: srv.Headers}

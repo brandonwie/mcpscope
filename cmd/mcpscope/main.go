@@ -223,12 +223,23 @@ func cmdInit(args []string) error {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	mPath := fs.String("manifest", manifest.DefaultManifestPath(), "manifest path")
 	force := fs.Bool("force", false, "overwrite existing manifest")
+	empty := fs.Bool("empty", false, "initialize an empty catalog without starter servers")
 	if err := fs.Parse(reorderFlags(args, map[string]bool{"manifest": true})); err != nil {
 		return err
 	}
 	if !*force {
 		if _, err := os.Stat(*mPath); err == nil {
 			return fmt.Errorf("manifest already exists at %s (pass --force to overwrite)", *mPath)
+		}
+	}
+	servers := map[string]manifest.ServerConfig{}
+	if !*empty {
+		servers["notion"] = manifest.ServerConfig{
+			Transport:      "http",
+			URL:            "https://mcp.notion.com/mcp",
+			BrokerID:       "notion",
+			AuthTier:       "broker",
+			AccessContract: "read_write",
 		}
 	}
 	m := &manifest.Manifest{
@@ -240,16 +251,8 @@ func cmdInit(args []string) error {
 			Tier2TTLSec:   60,
 			MaxEntries:    512,
 		},
-		Servers: map[string]manifest.ServerConfig{
-			"notion": {
-				Transport:      "http",
-				URL:            "https://mcp.notion.com/mcp",
-				BrokerID:       "notion",
-				AuthTier:       "broker",
-				AccessContract: "read_write",
-			},
-		},
-		Repos: map[string]manifest.RepoConfig{},
+		Servers: servers,
+		Repos:   map[string]manifest.RepoConfig{},
 	}
 	if err := manifest.Save(*mPath, m); err != nil {
 		return err
@@ -448,6 +451,13 @@ func cmdRestore(args []string) error {
 		return errors.New("usage: mcpscope restore <backup-id>")
 	}
 	rep, err := migrate.Restore(*stateDir, fs.Arg(0))
+	if err == nil {
+		cfg := manifest.DefaultBroker()
+		if m, lerr := manifest.Load(manifest.DefaultManifestPath()); lerr == nil {
+			cfg = m.Broker
+		}
+		onboard.Reload(cfg, *stateDir)
+	}
 	if *asJSON && rep != nil {
 		_ = printJSON(rep)
 	}
@@ -1526,12 +1536,19 @@ func cmdVault(args []string) error {
 		if !set {
 			return store.ClearHeaders(srv)
 		}
+		if manifest.IsForbiddenUpstreamHeader(key) {
+			return fmt.Errorf("header %q is forbidden on upstream proxy requests", key)
+		}
 		ref := onboard.HeaderRef(name, key)
 		if srv.Headers == nil {
 			srv.Headers = map[string]string{}
 		}
+		var supersededRefs []string
 		for k, v := range srv.Headers {
 			if strings.EqualFold(k, key) {
+				if strings.HasPrefix(v, manifest.VaultedHeaderPrefix) && v != ref {
+					supersededRefs = append(supersededRefs, v)
+				}
 				delete(srv.Headers, k)
 			} else if v == ref {
 				return errors.New("header reference conflicts with another header")
@@ -1545,7 +1562,13 @@ func cmdVault(args []string) error {
 			return err
 		}
 		return store.WithWriteLock(func(w *oauth.Writer) error {
-			return w.SetHeaderAndSave(ref, srv.URL, value, func() error { return manifest.Save(*path, m) })
+			if err := w.SetHeaderAndSave(ref, srv.URL, value, func() error { return manifest.Save(*path, m) }); err != nil {
+				return err
+			}
+			for _, oldRef := range supersededRefs {
+				_ = w.DeleteHeader(oldRef, srv.URL)
+			}
+			return nil
 		})
 	})
 	if err != nil {

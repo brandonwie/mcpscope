@@ -518,5 +518,25 @@ func WriteGlobalConfig(path string, raw []byte) error {
 	if err != nil {
 		return err
 	}
-	return writePrivateFile(target, raw, 0600)
+	mode := os.FileMode(0600)
+	if fi, err := os.Stat(target); err == nil && fi.Mode().Perm() != 0 {
+		mode = fi.Mode().Perm()
+	}
+	return writePrivateFile(target, raw, mode)
+}
+
+// WriteGlobalConfigVerified verifies the resolved symlink referent has not swapped since snapshotting
+// and preserves the referent's original file mode.
+func WriteGlobalConfigVerified(path, expectedTarget string, mode os.FileMode, raw []byte) error {
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	if expectedTarget != "" && target != expectedTarget {
+		return fmt.Errorf("global config target changed during apply (%s -> %s)", expectedTarget, target)
+	}
+	if mode == 0 {
+		mode = 0600
+	}
+	return writePrivateFile(target, raw, mode)
 }

@@ -157,6 +157,8 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 			reason = fmt.Sprintf("MCPScope: server %q is routed through the Plane B gateway (mcpscope)", serverID)
 		} else if !enabled {
 			reason = fmt.Sprintf("MCPScope: server %q is currently disabled. Re-enable it in MCPScope.", serverID)
+		} else if srv.EffectiveAuthTier() == "vaulted_header" {
+			reason = fmt.Sprintf("MCPScope: server %q is missing a vaulted header secret. Run: mcpscope vault set-header %s <HeaderName> --value-stdin", serverID, serverID)
 		}
 		switch req.Method {
 		case "tools/list":
@@ -873,6 +875,9 @@ func (d *Daemon) applyUpstreamAuth(ctx context.Context, req *http.Request, serve
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	for _, k := range slices.Sorted(maps.Keys(srv.Headers)) {
+		if manifest.IsForbiddenUpstreamHeader(k) {
+			return fmt.Errorf("forbidden upstream header %q", k)
+		}
 		if broker && strings.EqualFold(k, "Authorization") {
 			continue
 		}
@@ -892,6 +897,8 @@ func (d *Daemon) applyUpstreamAuth(ctx context.Context, req *http.Request, serve
 			if v == "" {
 				return errors.New("missing header environment variable")
 			}
+		case manifest.IsSafeSecretRef(v):
+			return fmt.Errorf("unsupported secret reference in header %q", k)
 		}
 		if strings.ContainsAny(v, "\r\n") {
 			return errors.New("invalid upstream header value")

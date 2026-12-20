@@ -131,7 +131,7 @@ public struct CLIRunner: Sendable {
     }
 
     public func ensureInitialized() async throws {
-        _ = try? await runRaw(["init"] + manifestArgs())
+        _ = try? await runRaw(["init", "--empty"] + manifestArgs())
     }
 
     public func toggle(repo: String, server: String, enabled: Bool, exposure: String? = nil) async throws -> ToggleResult {

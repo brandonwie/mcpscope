@@ -87,6 +87,10 @@ func Run(ctx context.Context, m *manifest.Manifest) *Report {
 					add("broker.server."+name, "warn", "missing vaulted header secret; run mcpscope vault set-header")
 					continue
 				}
+				if oauthSt == "vaulted_header" && strings.Contains(st.LastError, "HTTP 401") {
+					add("broker.server."+name, "warn", fmt.Sprintf("upstream rejected vaulted header (HTTP 401); rotate via `mcpscope vault set-header %s <HeaderName> --value-stdin`", name))
+					continue
+				}
 				if oauthSt == "sign_in_required" || oauthSt == "expired" || oauthSt == "error" || (!st.Authenticated && strings.Contains(strings.ToLower(st.LastError), "auth")) {
 					add("broker.server."+name, "warn", fmt.Sprintf("needs login (oauth=%s); run `mcpscope broker login %s`", oauthSt, bid))
 					continue

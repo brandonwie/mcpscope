@@ -187,10 +187,14 @@ func (s *Store) GetHeader(ref, upstreamURL string) (string, bool) {
 	return rec.AccessToken, ok && rec.AccessToken != ""
 }
 
+func (w *Writer) DeleteHeader(ref, upstreamURL string) error {
+	delete(w.s.records, BindingKey(HeaderServerID(ref), upstreamURL))
+	return w.s.saveLocked()
+}
+
 func (s *Store) DeleteHeader(ref, upstreamURL string) error {
 	return s.WithWriteLock(func(w *Writer) error {
-		delete(s.records, BindingKey(HeaderServerID(ref), upstreamURL))
-		return s.saveLocked()
+		return w.DeleteHeader(ref, upstreamURL)
 	})
 }
 
@@ -200,11 +204,16 @@ func (s *Store) HasAllVaultedHeaders(srv manifest.ServerConfig) bool {
 	}
 	found := false
 	for _, ref := range srv.Headers {
-		if strings.HasPrefix(ref, manifest.VaultedHeaderPrefix) {
+		switch {
+		case strings.HasPrefix(ref, manifest.VaultedHeaderPrefix):
 			if _, ok := s.GetHeader(ref, srv.URL); !ok {
 				return false
 			}
 			found = true
+		case strings.HasPrefix(ref, "${") && strings.HasSuffix(ref, "}") && manifest.IsSafeSecretRef(ref):
+			if os.Getenv(ref[2:len(ref)-1]) == "" {
+				return false
+			}
 		}
 	}
 	return found

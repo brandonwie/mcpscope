@@ -115,8 +115,9 @@ func (o Options) locations() ([]location, error) {
 		return nil, err
 	}
 	for _, e := range entries {
-		if e.IsDir() {
-			paths = append(paths, location{"agy", filepath.Join(plugins, e.Name(), "mcp_config.json")})
+		p := filepath.Join(plugins, e.Name())
+		if fi, serr := os.Stat(p); serr == nil && fi.IsDir() {
+			paths = append(paths, location{"agy", filepath.Join(p, "mcp_config.json")})
 		}
 	}
 	return append(paths,
@@ -128,13 +129,40 @@ func (o Options) locations() ([]location, error) {
 
 // Keep raw credentials entirely outside the public plan, even during apply.
 type inventory struct {
-	plan     Plan
-	catalog  *manifest.Manifest
-	configs  map[string]manifest.ServerConfig
-	files    map[string][]byte
-	groups   map[string]int
-	existing map[string]string
-	taken    map[string]bool
+	plan          Plan
+	catalog       *manifest.Manifest
+	configs       map[string]manifest.ServerConfig
+	files         map[string][]byte
+	targets       map[string]string
+	modes         map[string]os.FileMode
+	groups        map[string]int
+	existing      map[string]string
+	existingVault map[string]string
+	taken         map[string]bool
+}
+
+const maxGlobalConfigBytes = 4 << 20
+
+func readRegularFileLimited(path string) ([]byte, string, os.FileMode, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, "", 0, fmt.Errorf("not a regular file: %s", path)
+	}
+	if fi.Size() > maxGlobalConfigBytes {
+		return nil, "", 0, fmt.Errorf("config exceeds %d bytes: %s", maxGlobalConfigBytes, path)
+	}
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	raw, err := os.ReadFile(target)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	return raw, target, fi.Mode().Perm(), nil
 }
 
 func Scan(o Options) (*Plan, error) {
@@ -156,11 +184,14 @@ func inspect(o Options) (*inventory, error) {
 	i := &inventory{
 		plan:    Plan{SourcesScanned: []string{}, Candidates: []Candidate{}, ProjectHints: []ProjectHint{}, Warnings: []string{}},
 		configs: map[string]manifest.ServerConfig{}, files: map[string][]byte{},
-		groups: map[string]int{}, existing: map[string]string{}, taken: map[string]bool{},
+		targets: map[string]string{}, modes: map[string]os.FileMode{},
+		groups: map[string]int{}, existing: map[string]string{}, existingVault: map[string]string{}, taken: map[string]bool{},
 	}
 	h := sha256.New()
-	fingerprint := func(path string, raw []byte) {
-		target, _ := filepath.EvalSymlinks(path)
+	fingerprint := func(path, target string, raw []byte) {
+		if target == "" {
+			target, _ = filepath.EvalSymlinks(path)
+		}
 		fmt.Fprintf(h, "%s\x00%s\x00%x\n", path, target, sha256.Sum256(raw))
 	}
 	raw, err := os.ReadFile(o.ManifestPath)
@@ -174,27 +205,45 @@ func inspect(o Options) (*inventory, error) {
 			return nil, err
 		}
 	}
-	fingerprint(o.ManifestPath, raw)
+	fingerprint(o.ManifestPath, "", raw)
 	for _, name := range slices.Sorted(maps.Keys(i.catalog.Servers)) {
 		s := i.catalog.Servers[name]
-		i.existing[groupKey(s)] = name
+		if s.Transport == "http" && s.EffectiveAuthTier() == "vaulted_header" {
+			u, _ := manifest.CanonicalUpstreamURL(s.URL)
+			i.existingVault[u+"\x00"+name] = name
+			i.existingVault[u+"\x00"+slug(name)] = name
+		} else {
+			i.existing[groupKey(s)] = name
+		}
 		i.taken[name] = true
 		i.taken[s.EffectiveBrokerID(name)] = true
 	}
 	for _, loc := range paths {
-		raw, err := os.ReadFile(loc.path)
+		raw, target, mode, err := readRegularFileLimited(loc.path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			i.plan.Warnings = append(i.plan.Warnings, "Skipped unreadable config "+loc.path+": "+err.Error())
+			continue
 		}
-		fingerprint(loc.path, raw)
+		fingerprint(loc.path, target, raw)
 		i.files[loc.path] = raw
+		i.targets[loc.path] = target
+		i.modes[loc.path] = mode
 		i.plan.SourcesScanned = append(i.plan.SourcesScanned, loc.path)
 		var servers map[string]any
 		if loc.vendor == "codex" {
 			servers, err = renderer.CodexServerTables(string(raw))
+			if err == nil {
+				if projPaths, perr := renderer.CodexProjectPaths(string(raw)); perr == nil {
+					for _, pp := range projPaths {
+						if manifest.CheckNoSecrets(pp) == nil {
+							i.plan.ProjectHints = append(i.plan.ProjectHints, ProjectHint{RepoPath: pp, Vendor: "codex", Servers: []string{}})
+						}
+					}
+				}
+			}
 		} else {
 			var root map[string]any
 			err = json.Unmarshal(raw, &root)
@@ -243,13 +292,64 @@ func inspect(o Options) (*inventory, error) {
 	return i, nil
 }
 
+func mapFingerprint(m map[string]string, foldKeys bool) string {
+	if len(m) == 0 {
+		return ""
+	}
+	h := sha256.New()
+	keys := slices.Sorted(maps.Keys(m))
+	if foldKeys {
+		type kv struct{ k, v string }
+		pairs := make([]kv, 0, len(m))
+		for k, v := range m {
+			pairs = append(pairs, kv{strings.ToLower(strings.TrimSpace(k)), v})
+		}
+		slices.SortFunc(pairs, func(a, b kv) int {
+			if a.k != b.k {
+				return strings.Compare(a.k, b.k)
+			}
+			return strings.Compare(a.v, b.v)
+		})
+		for _, p := range pairs {
+			fmt.Fprintf(h, "%s\x00%s\x00", p.k, p.v)
+		}
+	} else {
+		for _, k := range keys {
+			fmt.Fprintf(h, "%s\x00%s\x00", k, m[k])
+		}
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
 func groupKey(s manifest.ServerConfig) string {
 	if s.Transport == "http" {
 		u, _ := manifest.CanonicalUpstreamURL(s.URL)
-		return u + "\x00" + s.EffectiveAuthTier()
+		tier := s.EffectiveAuthTier()
+		if tier == "vaulted_header" {
+			return u + "\x00" + tier + "\x00" + mapFingerprint(s.Headers, true)
+		}
+		return u + "\x00" + tier
 	}
-	data, _ := json.Marshal([]any{s.Command, s.Args, slices.Sorted(maps.Keys(s.Env))})
+	data, _ := json.Marshal([]any{s.Command, s.Args, mapFingerprint(s.Env, false)})
 	return string(data)
+}
+
+var safeLiteralHeaders = map[string]bool{
+	"accept-language":  true,
+	"user-agent":       true,
+	"x-client-name":    true,
+	"x-client-version": true,
+	"x-workspace":      true,
+	"x-region":         true,
+	"x-env":            true,
+	"x-environment":    true,
+}
+
+func isNonSecretStaticHeader(k, v string) bool {
+	if !safeLiteralHeaders[strings.ToLower(strings.TrimSpace(k))] {
+		return false
+	}
+	return manifest.CheckNoSecretsKeyValue(k, v) == nil && !manifest.IsSafeSecretRef(v)
 }
 
 var nonSlug = regexp.MustCompile(`[^a-zA-Z0-9_-]+`)
@@ -264,10 +364,14 @@ func slug(s string) string {
 func HeaderRef(id, key string) string { return manifest.VaultedHeaderPrefix + id + "/" + slug(key) }
 
 func contract(home, s string) string {
-	if s == home || strings.HasPrefix(s, home+"/") {
-		return "$HOME" + s[len(home):]
+	if home == "" {
+		return s
 	}
-	return s
+	clean := filepath.Clean(home)
+	if s == clean {
+		return "$HOME"
+	}
+	return strings.ReplaceAll(s, clean+"/", "$HOME/")
 }
 
 var credentialFlag = regexp.MustCompile(`(?i)(?:^|[[:space:]])(?:--?(?:[a-z0-9_-]+[-_])?(?:token|api[-_]?key|secret|password|authorization|header|bearer)(?:[=[:space:]]|$)|(?:token|secret|password|api[-_]?key)=|bearer[[:space:]])`)
@@ -322,17 +426,31 @@ func (i *inventory) add(home string, src Source, obj map[string]any) {
 		}
 		c.URL = s.URL
 		s.Headers = raw.Headers
+		hasUnsupportedRef := false
 		for k, v := range s.Headers {
-			if manifest.CheckNoSecrets(k) != nil {
+			if manifest.CheckNoSecrets(k) != nil || manifest.IsForbiddenUpstreamHeader(k) {
+				i.plan.Warnings = append(i.plan.Warnings, "Skipped server with forbidden/unsafe header in "+src.ConfigPath)
 				return
 			}
-			if manifest.CheckNoSecretsKeyValue(k, v) != nil {
+			if manifest.IsSafeSecretRef(v) {
+				if !(strings.HasPrefix(v, "${") && strings.HasSuffix(v, "}")) {
+					hasUnsupportedRef = true
+					s.AuthTier = "vendor_managed"
+				} else if strings.EqualFold(k, "Authorization") {
+					s.AuthTier = "vendor_managed"
+				}
+				continue
+			}
+			// Fail closed: any non-allowlisted literal HTTP header value (including custom
+			// API-key headers such as X-Auth-Key or Ocp-Apim-Subscription-Key) must be vaulted
+			// rather than written in plaintext into manifest.json.
+			if manifest.CheckNoSecretsKeyValue(k, v) != nil || !isNonSecretStaticHeader(k, v) {
 				c.HasInlineSecrets = true
-			} else if manifest.IsSafeSecretRef(v) || strings.EqualFold(k, "Authorization") {
-				s.AuthTier = "vendor_managed"
 			}
 		}
-		if c.HasInlineSecrets && obj["oauth"] == nil {
+		if hasUnsupportedRef {
+			s.AuthTier = "vendor_managed"
+		} else if c.HasInlineSecrets && obj["oauth"] == nil {
 			s.AuthTier = "vaulted_header"
 		}
 		c.SuggestedAuthTier = s.AuthTier
@@ -355,10 +473,14 @@ func (i *inventory) add(home string, src Source, obj map[string]any) {
 			s.Env[k] = contract(home, v)
 		}
 		c.HasInlineSecrets = ds.HasInlineSecrets
+		// Pre-validate stdio config against manifest invariants (e.g. uncontractable foreign home path).
+		probe := manifest.Manifest{SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker(), Servers: map[string]manifest.ServerConfig{slug(src.ServerName): s}, Repos: map[string]manifest.RepoConfig{}}
 		if c.HasInlineSecrets {
 			c.SkipReason = "inline_secrets"
 		} else if s.Command == "" {
 			c.SkipReason = "missing_command"
+		} else if probe.Validate() != nil {
+			c.SkipReason = "invalid_or_nonportable_paths"
 		} else {
 			c.Command, c.Args, c.Importable = s.Command, s.Args, true
 		}
@@ -379,8 +501,17 @@ func (i *inventory) add(home string, src Source, obj map[string]any) {
 	for n := 2; i.taken[c.ID] || c.ID == manifest.GatewayServerName; n++ {
 		c.ID = fmt.Sprintf("%s-%d", base, n)
 	}
-	if name, ok := i.existing[key]; ok {
-		c.ID = name
+	existingName, exists := i.existing[key]
+	if !exists && s.Transport == "http" && s.EffectiveAuthTier() == "vaulted_header" {
+		u, _ := manifest.CanonicalUpstreamURL(s.URL)
+		if name, ok := i.existingVault[u+"\x00"+src.ServerName]; ok {
+			existingName, exists = name, true
+		} else if name, ok := i.existingVault[u+"\x00"+base]; ok {
+			existingName, exists = name, true
+		}
+	}
+	if exists {
+		c.ID = existingName
 		c.AlreadyInCatalog = true
 		c.Importable, c.VaultImportable, c.SkipReason = false, false, "already_in_catalog"
 	}

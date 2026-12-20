@@ -223,7 +223,11 @@ func (d *Daemon) gatewayCall(ctx context.Context, w http.ResponseWriter, slug st
 			return
 		}
 		if auth, _, _ := d.serverAuthState(u.key.server, u.srv); !auth {
-			fail(u.key.server, args.Tool, "server requires sign-in")
+			msg := "server requires sign-in"
+			if u.srv.EffectiveAuthTier() == "vaulted_header" {
+				msg = fmt.Sprintf("server %q is missing a vaulted header secret (run: mcpscope vault set-header)", args.Server)
+			}
+			fail(u.key.server, args.Tool, msg)
 			return
 		}
 		req.Params, _ = json.Marshal(map[string]any{"name": args.Tool, "arguments": json.RawMessage(innerArgs)})
@@ -253,6 +257,9 @@ func (d *Daemon) gatewaySearch(ctx context.Context, slug string, server *string,
 		}
 		if auth, _, _ := d.serverAuthState(u.key.server, u.srv); !auth {
 			if server != nil {
+				if u.srv.EffectiveAuthTier() == "vaulted_header" {
+					return nil, fmt.Errorf("server %q is missing a vaulted header secret (run: mcpscope vault set-header)", name)
+				}
 				return nil, fmt.Errorf("server %q requires sign-in", name)
 			}
 			skipped = append(skipped, name)

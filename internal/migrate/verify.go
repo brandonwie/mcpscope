@@ -232,7 +232,11 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 		fail(fmt.Sprintf("server %q is currently disabled (kill switch ON)", brokerID))
 	}
 	if !found.Authenticated {
-		fail(fmt.Sprintf("server %q requires sign-in (oauth=%s)", brokerID, found.EffectiveOAuthStatus()))
+		if sc.EffectiveAuthTier() == "vaulted_header" {
+			fail(fmt.Sprintf("server %q is missing a vaulted header secret (status=%s); run `mcpscope vault set-header`", brokerID, found.EffectiveOAuthStatus()))
+		} else {
+			fail(fmt.Sprintf("server %q requires sign-in (oauth=%s)", brokerID, found.EffectiveOAuthStatus()))
+		}
 	}
 
 	// Stage 3: Live Streamable HTTP loopback TCP probe against the EXACT rendered URL!

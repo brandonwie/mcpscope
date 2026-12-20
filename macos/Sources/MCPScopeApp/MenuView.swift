@@ -509,6 +509,11 @@ struct MenuView: View {
                             Text("vault key missing")
                                 .font(.caption2)
                                 .foregroundStyle(.orange)
+                                .help("Run: mcpscope vault set-header \(srv.name) <HeaderName> --value-stdin")
+                        } else {
+                            Text(srv.oauthStatus ?? "vaulted")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
                         }
                     } else if srv.isDaemonProxied, let bid = srv.brokerID {
                         if srv.oauthStatus == "authenticated" {
@@ -563,9 +568,14 @@ struct MenuView: View {
             }
 
             if let plan = model.onboardPlan {
-                let readyCount = plan.candidates.filter {
+                let ready = plan.candidates.filter {
                     !$0.alreadyInCatalog && ($0.importable || (model.onboardVaultHeaders && $0.vaultImportable))
-                }.count
+                }
+                let readyCount = ready.count
+                let hasPrunableReady = ready.contains { cand in
+                    (cand.suggestedAuthTier == "broker" || cand.suggestedAuthTier == "vaulted_header") &&
+                    cand.sources.contains { ["claude", "codex", "agy"].contains($0.vendor) }
+                }
                 Text("\(plan.sourcesScanned.count) source(s) • \(plan.candidates.count) server(s)")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -574,16 +584,32 @@ struct MenuView: View {
                     onboardCandidateRow(candidate)
                 }
 
+                if let hints = plan.projectHints, !hints.isEmpty {
+                    Text("\(hints.count) project hint(s) detected in global configs")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                if let warnings = plan.warnings, !warnings.isEmpty {
+                    ForEach(warnings.prefix(3), id: \.self) { w in
+                        Text("⚠ \(w)")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
                 if plan.candidates.contains(where: { !$0.alreadyInCatalog && $0.vaultImportable }) {
                     Toggle("Vault inline HTTP API-key headers (AES-256-GCM)", isOn: $model.onboardVaultHeaders)
                         .controlSize(.small)
                         .disabled(model.busy)
                 }
                 if readyCount > 0 {
-                    Toggle("Prune imported entries from global configs (backed up)", isOn: $model.onboardPruneGlobal)
-                        .controlSize(.small)
-                        .disabled(model.busy)
-                    Button("Import \(readyCount) to ~/.mcpscope", action: model.applyGlobalOnboard)
+                    if hasPrunableReady {
+                        Toggle("Prune imported entries from global configs (backed up)", isOn: $model.onboardPruneGlobal)
+                            .controlSize(.small)
+                            .disabled(model.busy)
+                    }
+                    Button("Import \(readyCount) to \(storePath)", action: model.applyGlobalOnboard)
                         .buttonStyle(.borderedProminent)
                         .controlSize(.mini)
                         .disabled(model.busy)

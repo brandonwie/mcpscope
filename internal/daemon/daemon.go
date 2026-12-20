@@ -362,6 +362,14 @@ func (d *Daemon) warmAllAuthenticated() {
 func (d *Daemon) maybeReloadManifest() {
 	fi, err := os.Stat(d.opts.ManifestPath)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			d.mu.RLock()
+			hadManifest := !d.manifestMT.IsZero() || len(d.manifest.Servers) > 0 || len(d.manifest.Repos) > 0
+			d.mu.RUnlock()
+			if hadManifest {
+				_ = d.reloadManifest()
+			}
+		}
 		return
 	}
 	d.mu.RLock()
@@ -379,7 +387,17 @@ func (d *Daemon) reloadManifest() error {
 	fi, _ := os.Stat(d.opts.ManifestPath)
 	m, err := manifest.Load(d.opts.ManifestPath)
 	if err != nil {
-		return err
+		if errors.Is(err, os.ErrNotExist) {
+			m = &manifest.Manifest{
+				SchemaVersion: manifest.SchemaVersion,
+				Broker:        manifest.DefaultBroker(),
+				Servers:       map[string]manifest.ServerConfig{},
+				Repos:         map[string]manifest.RepoConfig{},
+			}
+			fi = nil
+		} else {
+			return err
+		}
 	}
 	token, err := manifest.EnsureLocalToken(d.opts.StateDir, m.Broker.LocalTokenFile)
 	if err != nil {
@@ -391,6 +409,9 @@ func (d *Daemon) reloadManifest() error {
 	if fi != nil {
 		d.manifestMT = fi.ModTime()
 		d.manifestSize = fi.Size()
+	} else {
+		d.manifestMT = time.Time{}
+		d.manifestSize = 0
 	}
 	d.syncStatesLocked(m)
 	d.mu.Unlock()

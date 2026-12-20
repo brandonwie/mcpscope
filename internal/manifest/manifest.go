@@ -20,9 +20,26 @@ const VaultedHeaderPrefix = "secret:/mcpscope/headers/"
 const SchemaVersion = 1
 
 var (
-	sensitiveKey    = regexp.MustCompile(`(?i)(?:^|[-_])(?:authorization|cookie|token|password|passwd|secret|api[-_]?key|private[-_]?key|x-key)$`)
+	sensitiveKey    = regexp.MustCompile(`(?i)(?:^|[-_])(?:authorization|cookie|token|password|passwd|secret|key|auth|credential|session|sig|signature)$`)
 	validHeaderName = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
 	validIDRe       = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+
+	forbiddenUpstreamHeaders = map[string]bool{
+		"host":                 true,
+		"content-length":       true,
+		"transfer-encoding":    true,
+		"connection":           true,
+		"keep-alive":           true,
+		"proxy-connection":     true,
+		"proxy-authorization":  true,
+		"te":                   true,
+		"trailer":              true,
+		"upgrade":              true,
+		"content-type":         true,
+		"accept":               true,
+		"mcp-session-id":       true,
+		"mcp-protocol-version": true,
+	}
 
 	// Hardcoded machine home path guard for git-tracked manifest portability.
 	absHomePathRe = regexp.MustCompile(`(?:/Users/[^/\s"']+|/home/[^/\s"']+|[A-Za-z]:\\Users\\[^\\\s"']+)`)
@@ -433,16 +450,21 @@ func (m *Manifest) Validate() error {
 		vaulted := false
 		for k, v := range srv.Headers {
 			key := strings.ToLower(k)
-			if !validHeaderName.MatchString(k) || seenHeaders[key] || strings.ContainsAny(v, "\r\n") ||
+			if !validHeaderName.MatchString(k) || IsForbiddenUpstreamHeader(k) || seenHeaders[key] || strings.ContainsAny(v, "\r\n") ||
 				absHomePathRe.MatchString(v) || CheckNoSecrets(k) != nil || CheckNoSecretsKeyValue(k, v) != nil {
-				errs = append(errs, fmt.Sprintf("servers.%s: invalid, duplicate or unsafe header", name))
+				errs = append(errs, fmt.Sprintf("servers.%s: invalid, duplicate, forbidden or unsafe header", name))
 			}
 			seenHeaders[key] = true
 			if strings.HasPrefix(v, VaultedHeaderPrefix) {
+				if srv.EffectiveAuthTier() != "vaulted_header" {
+					errs = append(errs, fmt.Sprintf("servers.%s: vaulted header reference requires auth_tier=vaulted_header", name))
+				}
 				if !IsSafeSecretRef(v) || strings.TrimSpace(v) != v {
 					errs = append(errs, fmt.Sprintf("servers.%s: invalid vaulted header reference", name))
 				}
 				vaulted = true
+			} else if srv.UsesDaemonProxy() && IsSafeSecretRef(v) && !(strings.HasPrefix(v, "${") && strings.HasSuffix(v, "}")) {
+				errs = append(errs, fmt.Sprintf("servers.%s: unsupported secret reference scheme in daemon-proxied header %q", name, k))
 			}
 		}
 		if srv.EffectiveAuthTier() == "vaulted_header" && (!vaulted || srv.OAuth != nil || srv.Transport != "http") {
@@ -768,6 +790,12 @@ func ValidateURL(raw string, loopbackOnly bool) error {
 	default:
 		return fmt.Errorf("unsupported scheme %q (expected https or loopback http)", u.Scheme)
 	}
+}
+
+// IsForbiddenUpstreamHeader reports whether an HTTP header name is a hop-by-hop,
+// framing, or MCP protocol header that user server configs must never override.
+func IsForbiddenUpstreamHeader(name string) bool {
+	return forbiddenUpstreamHeaders[strings.ToLower(strings.TrimSpace(name))]
 }
 
 // IsSafeSecretRef reports whether s is a validated, traversal-free secret-store reference URI or env placeholder.
