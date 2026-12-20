@@ -14,6 +14,27 @@ struct MCPScopeSmoke {
         }
     }
 
+    static func checkServiceStatus(_ runner: CLIRunner) async throws {
+        let fixture = """
+        {
+          "platform": "darwin", "label": "dev.brandonwie.mcpscope.daemon",
+          "plist_path": "/tmp/daemon.plist", "binary_path": "/tmp/mcpscope",
+          "installed": true, "loaded": false, "socket_alive": true
+        }
+        """
+        let service = try JSONDecoder().decode(ServiceStatus.self, from: Data(fixture.utf8))
+        guard service.platform == "darwin", service.label == "dev.brandonwie.mcpscope.daemon",
+              service.plistPath == "/tmp/daemon.plist", service.binaryPath == "/tmp/mcpscope",
+              service.installed, !service.loaded, service.socketAlive else {
+            throw NSError(domain: "MCPScopeSmoke", code: 11, userInfo: [NSLocalizedDescriptionKey: "unexpected service status"])
+        }
+        do {
+            _ = try await runner.serviceStatus()
+        } catch CLIRunnerError.executionFailed(_, let stderr) where stderr.contains("unknown subcommand \"service\"") {
+            print("MCPScopeSmoke: pre-Phase 2 CLI, verified service status with fixture only")
+        }
+    }
+
     static func run() async throws {
         let fm = FileManager.default
         let tmpDir = fm.temporaryDirectory.appendingPathComponent("mcpscope-swift-smoke-\(UUID().uuidString)")
@@ -47,6 +68,7 @@ struct MCPScopeSmoke {
 
         // Discover a legacy manifest before creating its destination, just like first launch.
         let runner = try CLIRunner()
+        try await checkServiceStatus(runner)
         let legacyPath = tmpDir.appendingPathComponent(".config/mcpscope/manifest.json").path
         _ = try await runner.runRaw(["init", "--manifest", legacyPath])
         let initial = try await runner.status()

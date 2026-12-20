@@ -14,6 +14,7 @@ enum PanelTab: String, CaseIterable, Identifiable {
 final class MenuModel: ObservableObject {
     @Published var selectedTab: PanelTab = .repos
     @Published private(set) var snapshot: StatusSnapshot?
+    @Published private(set) var serviceStatus: ServiceStatus?
     @Published private(set) var scanReport: ScanReport?
     @Published private(set) var scannedRepoAudits: [String: RepoAudit] = [:]
     @Published private(set) var doctorReport: DoctorReport?
@@ -28,10 +29,10 @@ final class MenuModel: ObservableObject {
 
     private var runner: CLIRunner?
     private var refreshTimer: Timer?
-    private let onHomeMigrated: () -> String?
+    private let daemonManager: BundledDaemonManager
 
-    init(onHomeMigrated: @escaping () -> String? = { nil }) {
-        self.onHomeMigrated = onHomeMigrated
+    init(daemonManager: BundledDaemonManager) {
+        self.daemonManager = daemonManager
         do {
             self.runner = try CLIRunner()
         } catch {
@@ -64,10 +65,13 @@ final class MenuModel: ObservableObject {
     }
 
     func refresh(clearErrors: Bool = true) {
-        guard let runner else { return }
+        guard let runner, !busy else { return }
+        busy = true
         Task {
-            busy = true
             defer { busy = false }
+            if daemonManager.supportsLaunchAgent {
+                serviceStatus = try? await runner.serviceStatus()
+            }
             do {
                 // Let status discover a legacy manifest before init creates a new one.
                 do {
@@ -85,6 +89,36 @@ final class MenuModel: ObservableObject {
         }
     }
 
+    func setBackgroundService(enabled: Bool) {
+        guard let runner, daemonManager.supportsLaunchAgent, !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                if enabled {
+                    try await daemonManager.stopForHandoff()
+                    serviceStatus = try await runner.installService()
+                } else {
+                    serviceStatus = try await runner.uninstallService()
+                }
+                await daemonManager.ensureRunning(afterUninstall: !enabled)
+                statusBanner = enabled ? "Background service installed" : "Background service removed"
+                errorBanner = nil
+            } catch {
+                // Restore app management if installation failed before writing the plist.
+                await daemonManager.ensureRunning()
+                serviceStatus = try? await runner.serviceStatus()
+                statusBanner = nil
+                errorBanner = error.localizedDescription
+            }
+            do {
+                snapshot = try await runner.status()
+            } catch {
+                errorBanner = errorBanner ?? error.localizedDescription
+            }
+        }
+    }
+
     func toggleServer(repo: String, server: String, enabled: Bool) {
         guard let runner else { return }
         Task {
@@ -92,7 +126,8 @@ final class MenuModel: ObservableObject {
             defer { busy = false }
             do {
                 let res = try await runner.toggle(repo: repo, server: server, enabled: enabled)
-                statusBanner = "\(res.repo)/\(res.server) \(res.enabled ? "ON" : "OFF") — applies to new sessions"
+                let timing = res.appliesTo == "live" ? "applied live" : "applies to new sessions"
+                statusBanner = "\(res.repo)/\(res.server) \(res.enabled ? "ON" : "OFF") — \(timing)"
                 errorBanner = nil
                 snapshot = try await runner.status()
             } catch {
@@ -223,7 +258,10 @@ final class MenuModel: ObservableObject {
                 let res = try await runner.migrateHome(dryRun: false)
                 // Restart any owned daemon so it picks up the migrated home & vault,
                 // and surface a clear warning if an external legacy daemon still holds :8787.
-                let daemonWarning = onHomeMigrated()
+                let daemonWarning = await daemonManager.restartAfterMigration(using: runner)
+                if daemonManager.supportsLaunchAgent {
+                    serviceStatus = try? await runner.serviceStatus()
+                }
                 lastBackupID = res.backupID.flatMap { $0.isEmpty ? nil : $0 }
                 var message = res.alreadyMigrated
                     ? "Legacy home already migrated"

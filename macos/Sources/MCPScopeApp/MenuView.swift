@@ -330,7 +330,7 @@ struct MenuView: View {
             return "vendor-managed OAuth (stays direct)"
         }
         let oauth = server.oauthStatus ?? "unknown"
-        return "proxy • \(oauth) • applies next session"
+        return "proxy • \(oauth)"
     }
 
     @ViewBuilder
@@ -386,6 +386,23 @@ struct MenuView: View {
                     .controlSize(.mini)
                     .disabled(model.busy)
                 }
+            }
+
+            if let service = model.serviceStatus {
+                HStack {
+                    Toggle("Keep daemon alive when app quits", isOn: Binding(
+                        get: { service.installed },
+                        set: { model.setBackgroundService(enabled: $0) }
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .disabled(model.busy)
+                    .help("Changing the background service (LaunchAgent) restarts the daemon.")
+                    Spacer()
+                    Text(service.loaded ? "Loaded" : service.installed ? "Not loaded" : "App-managed")
+                        .foregroundStyle(.secondary)
+                }
+                .font(.caption)
             }
 
             Text("Sign in once per remote account — shared across Claude, Codex & AGY.")

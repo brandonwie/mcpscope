@@ -20,6 +20,23 @@ public struct CacheStats: Codable, Sendable {
     }
 }
 
+public struct ServiceStatus: Codable, Sendable {
+    public let platform: String
+    public let label: String
+    public let plistPath: String
+    public let binaryPath: String
+    public let installed: Bool
+    public let loaded: Bool
+    public let socketAlive: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case platform, label, installed, loaded
+        case plistPath = "plist_path"
+        case binaryPath = "binary_path"
+        case socketAlive = "socket_alive"
+    }
+}
+
 public struct StatusSnapshot: Codable, Sendable {
     public let version: String
     public let manifestPath: String

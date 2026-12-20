@@ -3,25 +3,38 @@ import Combine
 import MCPScopeCore
 import SwiftUI
 
-/// Manages the bundled standalone `mcpscope serve` daemon automatically when MCPScope.app runs.
+/// Only a fallback started by this app is owned by the app.
+@MainActor
 final class BundledDaemonManager {
     private var child: Process?
+    private let home = FileManager.default.homeDirectoryForCurrentUser.path
+    private let env = ProcessInfo.processInfo.environment
+    private var stateOverride: String? { env["MCPSCOPE_STATE_DIR"].flatMap { $0.isEmpty ? nil : $0 } }
+    private var stateDir: String {
+        stateOverride ?? env["MCPSCOPE_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? "\(home)/.mcpscope"
+    }
+    private var sockPath: String { "\(stateDir)/run/mcpscope.sock" }
+    var supportsLaunchAgent: Bool { stateOverride == nil }
+    private var hasLaunchAgent: Bool {
+        supportsLaunchAgent && FileManager.default.fileExists(
+            atPath: "\(home)/Library/LaunchAgents/dev.brandonwie.mcpscope.daemon.plist"
+        )
+    }
 
-    func ensureRunning() {
-        guard child?.isRunning != true, let bin = CLIRunner.locateBinary() else { return }
-        let fm = FileManager.default
-        let env = ProcessInfo.processInfo.environment
-        let home = fm.homeDirectoryForCurrentUser.path
-        let mcpscopeHome = env["MCPSCOPE_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? "\(home)/.mcpscope"
-        let stateOverride = env["MCPSCOPE_STATE_DIR"].flatMap { $0.isEmpty ? nil : $0 }
-        let stateDir = stateOverride ?? mcpscopeHome
-        let sockPath = "\(stateDir)/run/mcpscope.sock"
-
-        // If an external or prior daemon already owns a live socket, leave it alone.
-        if isSocketAlive(path: sockPath) {
+    func ensureRunning(afterUninstall: Bool = false) async {
+        // launchctl can return before the outgoing service has released its socket.
+        if afterUninstall {
+            await waitForSocket(alive: false)
+        }
+        guard child?.isRunning != true, !isSocketAlive(path: sockPath) else { return }
+        // Give launchd time to bind. Never race it with a second server.
+        if hasLaunchAgent {
+            await waitForSocket()
             return
         }
 
+        guard let bin = CLIRunner.locateBinary() else { return }
+        let fm = FileManager.default
         do {
             let permissions: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
             for path in ["\(stateDir)/run", "\(stateDir)/logs"] {
@@ -55,41 +68,52 @@ final class BundledDaemonManager {
         do {
             try proc.run()
             self.child = proc
-            // Brief startup wait so the very first popover refresh sees Daemon Running (UDS).
-            for _ in 0..<20 {
-                if !proc.isRunning || isSocketAlive(path: sockPath) { break }
-                Thread.sleep(forTimeInterval: 0.1)
-            }
+            await waitForSocket()
         } catch {
             fputs("MCPScopeApp: failed to start built-in daemon: \(error)\n", stderr)
         }
     }
 
-    func restartAfterMigration() -> String? {
-        if let proc = child, proc.isRunning {
-            proc.terminate()
-            for _ in 0..<20 {
-                if !proc.isRunning { break }
-                Thread.sleep(forTimeInterval: 0.1)
-            }
-            if proc.isRunning {
-                proc.interrupt()
-            }
-            child = nil
+    private func waitForSocket(alive: Bool = true) async {
+        for _ in 0..<(alive ? 20 : 60) {
+            if isSocketAlive(path: sockPath) == alive || (alive && child?.isRunning == false) { return }
+            try? await Task.sleep(for: .milliseconds(100))
         }
-        let fm = FileManager.default
-        let env = ProcessInfo.processInfo.environment
-        let home = fm.homeDirectoryForCurrentUser.path
-        let mcpscopeHome = env["MCPSCOPE_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? "\(home)/.mcpscope"
-        let stateDir = env["MCPSCOPE_STATE_DIR"].flatMap { $0.isEmpty ? nil : $0 } ?? mcpscopeHome
-        let newSock = "\(stateDir)/run/mcpscope.sock"
+    }
+
+    func stopForHandoff() async throws {
+        guard let proc = child, proc.isRunning else {
+            child = nil
+            return
+        }
+        proc.terminate()
+        // Allow the daemon's five-second graceful shutdown to finish.
+        for _ in 0..<60 {
+            if !proc.isRunning { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        guard !proc.isRunning else {
+            throw CLIRunnerError.executionFailed(code: 1, stderr: "App-managed daemon is still stopping. Try again.")
+        }
+        child = nil
+    }
+
+    func restartAfterMigration(using runner: CLIRunner) async -> String? {
+        do {
+            try await stopForHandoff()
+            if hasLaunchAgent {
+                _ = try await runner.installService()
+            }
+        } catch {
+            return "Migrated ~/.mcpscope, but could not restart the daemon: \(error.localizedDescription)"
+        }
         let legacySock = "\(home)/.local/state/mcpscope/mcpscope.sock"
-        if legacySock != newSock && isSocketAlive(path: legacySock) && !isSocketAlive(path: newSock) {
+        if !hasLaunchAgent && legacySock != sockPath && isSocketAlive(path: legacySock) && !isSocketAlive(path: sockPath) {
             return "An external legacy v0.2 daemon is still running on ~/.local/state/mcpscope/mcpscope.sock — stop it and relaunch MCPScope to bind the migrated ~/.mcpscope vault."
         }
-        ensureRunning()
-        if !isSocketAlive(path: newSock) {
-            return "Migrated ~/.mcpscope, but the bundled daemon could not bind its socket (check if another process holds 127.0.0.1:8787)."
+        await ensureRunning()
+        if !isSocketAlive(path: sockPath) {
+            return "Migrated ~/.mcpscope, but the daemon could not bind its socket (check if another process holds 127.0.0.1:8787)."
         }
         return nil
     }
@@ -130,7 +154,7 @@ final class StatusBarController: NSObject {
     private var updates: AnyCancellable?
 
     init(daemonManager: BundledDaemonManager) {
-        model = MenuModel(onHomeMigrated: daemonManager.restartAfterMigration)
+        model = MenuModel(daemonManager: daemonManager)
         super.init()
         item.autosaveName = "MCPScope"
         if let button = item.button {
@@ -201,8 +225,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var controller: StatusBarController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        daemonManager.ensureRunning()
-        controller = StatusBarController(daemonManager: daemonManager)
+        Task {
+            await daemonManager.ensureRunning()
+            controller = StatusBarController(daemonManager: daemonManager)
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

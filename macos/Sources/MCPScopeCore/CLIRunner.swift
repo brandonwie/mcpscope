@@ -104,6 +104,18 @@ public struct CLIRunner: Sendable {
         try await runJSON(["status", "--json"] + manifestArgs())
     }
 
+    public func serviceStatus() async throws -> ServiceStatus {
+        try await runJSON(["service", "status", "--json"])
+    }
+
+    public func installService() async throws -> ServiceStatus {
+        try await runJSON(["service", "install", "--json"])
+    }
+
+    public func uninstallService() async throws -> ServiceStatus {
+        try await runJSON(["service", "uninstall", "--json"])
+    }
+
     public func ensureInitialized() async throws {
         _ = try? await runRaw(["init"] + manifestArgs())
     }
