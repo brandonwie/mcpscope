@@ -2,8 +2,12 @@ package audit
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 func TestAGYSourcesAndGlobalPlanHash(t *testing.T) {
@@ -31,5 +35,66 @@ func TestAGYSourcesAndGlobalPlanHash(t *testing.T) {
 	b, err := Run(opts)
 	if err != nil || a.Repos[0].PlanSHA256 == b.Repos[0].PlanSHA256 {
 		t.Fatal("stale plan after global edit", err)
+	}
+}
+
+func TestAuditClaudeLocalFallbackExternalWorktreeClassifiedProxied(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", home)
+
+	repo := filepath.Join(home, "repo")
+	extWT := filepath.Join(home, "ext-wt")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"config", "user.email", "t@e.com"},
+		{"config", "user.name", "T"},
+	} {
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".mcp.json"), []byte(`{"mcpServers":{"notion":{"url":"https://mcp.notion.com/mcp"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"add", ".mcp.json"},
+		{"commit", "-q", "-m", "init"},
+		{"worktree", "add", "-q", "-b", "ext", extWT},
+	} {
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+
+	m := &manifest.Manifest{
+		SchemaVersion: 1,
+		Broker:        manifest.DefaultBroker(),
+		Servers: map[string]manifest.ServerConfig{
+			"notion": {Transport: "http", URL: "https://mcp.notion.com/mcp", AuthTier: "broker"},
+		},
+		Repos: map[string]manifest.RepoConfig{
+			"repo": {Path: repo, Vendors: []string{"claude"}, ClaudeLocalFallback: true, Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}}},
+		},
+	}
+	if rep, err := renderer.Render(m, renderer.Options{StateDir: filepath.Join(home, "state"), ClaudeConfigDir: home}); err != nil || rep.Refused {
+		t.Fatalf("render fallback failed: %+v err=%v", rep, err)
+	}
+	aud, err := Run(Options{RepoPath: repo, HomeDir: home, ClaudeConfigDir: home, Manifest: m})
+	if err != nil || len(aud.Repos) != 1 {
+		t.Fatalf("audit failed: %+v err=%v", aud, err)
+	}
+	ra := aud.Repos[0]
+	if ra.MigrationState != "proxied" {
+		t.Fatalf("expected MigrationState=proxied for claude_local_fallback repo, got %q (conflicts=%+v)", ra.MigrationState, ra.Conflicts)
+	}
+	for _, c := range ra.Conflicts {
+		if c.Code == "direct_url_bypassing_broker" {
+			t.Fatalf("unexpected direct_url_bypassing_broker conflict on overridden worktree: %+v", c)
+		}
 	}
 }

@@ -30,9 +30,35 @@ func HasLegacyHome(path string, m *manifest.Manifest) bool {
 		return true
 	}
 	for _, repo := range m.Repos {
+		if len(repo.Vendors) == 0 {
+			continue
+		}
 		root, err := manifest.ExpandHome(repo.Path)
-		if err == nil {
-			if _, err := os.Lstat(filepath.Join(root, ".local", "mcpscope")); err == nil {
+		if err != nil {
+			continue
+		}
+		real, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			continue
+		}
+		files, err := renderer.LegacyFiles(real)
+		if err != nil || len(files) == 0 {
+			continue
+		}
+		enabled := map[string]bool{}
+		for _, v := range repo.Vendors {
+			enabled[v] = true
+		}
+		base := filepath.Join(real, ".local", "mcpscope")
+		for p := range files {
+			rel, _ := filepath.Rel(base, p)
+			v := "claude"
+			if strings.HasPrefix(rel, "codex/") {
+				v = "codex"
+			} else if strings.HasPrefix(rel, "agy/") {
+				v = "agy"
+			}
+			if enabled[v] {
 				return true
 			}
 		}
@@ -90,6 +116,14 @@ func snapshotRepo(bundle string, rec *BackupRecord, state, slug, root string, ve
 					return err
 				}
 				continue
+			}
+			if vendor == "agy" {
+				b3Plugin := filepath.Join(wt, ".agents", "plugins", "b3-repo-mcp")
+				if _, e := os.Lstat(b3Plugin); e == nil {
+					if err := rec.capture(bundle, "repo_stub", vendor, b3Plugin); err != nil {
+						return err
+					}
+				}
 			}
 			if vendor != "claude" {
 				dir := path

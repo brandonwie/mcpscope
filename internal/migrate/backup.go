@@ -274,7 +274,8 @@ func Restore(stateDir, backupID string) (*RestoreReport, error) {
 				if sum, e := treeDigest(item.OriginalPath); e == nil && sum == item.SHA256 {
 					continue
 				}
-			} else if err := os.RemoveAll(item.OriginalPath); err != nil {
+			}
+			if err := os.RemoveAll(item.OriginalPath); err != nil {
 				return rep, err
 			}
 			if err := copyDirPrivate(filepath.Join(bundleDir, item.SnapshotRel), item.OriginalPath); err != nil {
@@ -340,6 +341,9 @@ func copyDirPrivate(src, dst string) error {
 		if info.Mode()&os.ModeSymlink != 0 {
 			link, err := os.Readlink(path)
 			if err != nil {
+				return err
+			}
+			if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
 				return err
 			}
 			return os.Symlink(link, target)

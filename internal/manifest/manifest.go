@@ -172,6 +172,10 @@ func LegacyStateDir() string {
 	return filepath.Join(home, ".local", "state", "mcpscope")
 }
 func LegacyHomePending(path string) bool {
+	canonical := filepath.Join(DefaultHomeDir(), "manifest.json")
+	if filepath.Clean(path) != filepath.Clean(canonical) {
+		return false
+	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		return false
 	}

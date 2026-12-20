@@ -390,3 +390,81 @@ func TestAdoptTrackedClaudeProjectBackup(t *testing.T) {
 		t.Fatal("global file was not restored", e)
 	}
 }
+
+func TestHasLegacyHomeFalseWhenOnlyUnknownUserFileRemains(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, v := range []string{"MCPSCOPE_HOME", "MCPSCOPE_STATE_DIR", "MCPSCOPE_MANIFEST"} {
+		t.Setenv(v, "")
+	}
+	repo := filepath.Join(home, "app")
+	if err := os.MkdirAll(filepath.Join(repo, ".local", "mcpscope"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, repo)
+	if err := writePrivateFile(filepath.Join(repo, ".local", "mcpscope", "my-notes.txt"), []byte("keep me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &manifest.Manifest{
+		SchemaVersion: 1,
+		Broker:        manifest.DefaultBroker(),
+		Servers:       map[string]manifest.ServerConfig{},
+		Repos: map[string]manifest.RepoConfig{
+			"app": {Path: "$HOME/app", Vendors: []string{"claude"}},
+		},
+	}
+	manPath := manifest.DefaultManifestPath()
+	if err := manifest.Save(manPath, m); err != nil {
+		t.Fatal(err)
+	}
+	if HasLegacyHome(manPath, m) {
+		t.Fatal("expected HasLegacyHome=false when .local/mcpscope only holds unknown user files")
+	}
+}
+
+func TestRestoreModifiedSymlinkReferentDirWithSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(dir, "state")
+	refDir := filepath.Join(dir, "ref")
+	if err := os.MkdirAll(refDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivateFile(filepath.Join(refDir, "a.txt"), []byte("orig"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("a.txt", filepath.Join(refDir, "link-a")); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(dir, "stub")
+	if err := os.Symlink(refDir, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	bundleID := newBackupID("referent-test")
+	bundleDir := filepath.Join(backupsRoot(state), bundleID)
+	if err := os.MkdirAll(bundleDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rec := BackupRecord{SchemaVersion: 1, ID: bundleID, CreatedAt: "2026-12-20T00:00:00Z", RepoSlug: "referent-test"}
+	if err := rec.capture(bundleDir, "repo_stub", "agy", linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveReceipt(bundleDir, &rec); err != nil {
+		t.Fatal(err)
+	}
+	// Mutate referent dir: change a.txt and add an extra stale file while link-a stays present.
+	if err := writePrivateFile(filepath.Join(refDir, "a.txt"), []byte("mutated"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivateFile(filepath.Join(refDir, "stale.txt"), []byte("extra"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Restore(state, bundleID); err != nil {
+		t.Fatalf("Restore failed on modified referent dir with symlink: %v", err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(refDir, "a.txt")); err != nil || string(raw) != "orig" {
+		t.Fatalf("expected a.txt restored to orig, got %q err=%v", string(raw), err)
+	}
+	if _, err := os.Lstat(filepath.Join(refDir, "stale.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected stale.txt removed on restore, err=%v", err)
+	}
+}

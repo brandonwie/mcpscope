@@ -459,7 +459,9 @@ func pruneGlobalFile(path, repoAbs string, adoptedSet map[string]bool, m *manife
 		return nil, err
 	}
 	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.UseNumber()
+	if err := dec.Decode(&doc); err != nil {
 		return nil, err
 	}
 	pruned := []string{}
@@ -494,12 +496,14 @@ func pruneGlobalFile(path, repoAbs string, adoptedSet map[string]bool, m *manife
 		}
 	}
 	if len(pruned) > 0 {
-		out, err := json.MarshalIndent(doc, "", "  ")
-		if err != nil {
+		var buf strings.Builder
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(doc); err != nil {
 			return nil, err
 		}
-		out = append(out, '\n')
-		if err := writePrivateFile(path, out, 0o600); err != nil {
+		if err := writePrivateFile(path, []byte(buf.String()), 0o600); err != nil {
 			return nil, err
 		}
 	}

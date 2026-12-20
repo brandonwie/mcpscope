@@ -60,10 +60,11 @@ type DiscoveredConfig struct {
 
 // ScanReport is returned by ScanRoots.
 type ScanReport struct {
-	RootsScanned []string           `json:"roots_scanned"`
-	SkippedDirs  int                `json:"skipped_dirs"`
-	Configs      []DiscoveredConfig `json:"configs"`
-	Warnings     []string           `json:"warnings,omitempty"`
+	RootsScanned  []string           `json:"roots_scanned"`
+	SkippedDirs   int                `json:"skipped_dirs"`
+	Configs       []DiscoveredConfig `json:"configs"`
+	GlobalConfigs []DiscoveredConfig `json:"global_configs,omitempty"`
+	Warnings      []string           `json:"warnings,omitempty"`
 }
 
 var (
@@ -144,13 +145,23 @@ func ScanRoots(roots []string, opts Options) (*ScanReport, error) {
 		walkRoot(realRoot, cleanHome, opts.MaxDepth, visitedDirs, seenFiles, report)
 	}
 
+	globalSeen := map[string]bool{}
 	for _, path := range GlobalAGYPaths(home) {
 		if _, err := os.Lstat(path); err == nil {
-			recordConfig("", path, "agy", seenFiles, report)
+			if globalSeen[path] {
+				continue
+			}
+			globalSeen[path] = true
+			if cfg, err := InspectConfigFile("", path, "agy"); err == nil && cfg != nil {
+				report.GlobalConfigs = append(report.GlobalConfigs, *cfg)
+			}
 		}
 	}
 	sort.Slice(report.Configs, func(i, j int) bool {
 		return report.Configs[i].ConfigPath < report.Configs[j].ConfigPath
+	})
+	sort.Slice(report.GlobalConfigs, func(i, j int) bool {
+		return report.GlobalConfigs[i].ConfigPath < report.GlobalConfigs[j].ConfigPath
 	})
 	return report, nil
 }

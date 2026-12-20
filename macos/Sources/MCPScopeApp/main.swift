@@ -65,6 +65,35 @@ final class BundledDaemonManager {
         }
     }
 
+    func restartAfterMigration() -> String? {
+        if let proc = child, proc.isRunning {
+            proc.terminate()
+            for _ in 0..<20 {
+                if !proc.isRunning { break }
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+            if proc.isRunning {
+                proc.interrupt()
+            }
+            child = nil
+        }
+        let fm = FileManager.default
+        let env = ProcessInfo.processInfo.environment
+        let home = fm.homeDirectoryForCurrentUser.path
+        let mcpscopeHome = env["MCPSCOPE_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? "\(home)/.mcpscope"
+        let stateDir = env["MCPSCOPE_STATE_DIR"].flatMap { $0.isEmpty ? nil : $0 } ?? mcpscopeHome
+        let newSock = "\(stateDir)/run/mcpscope.sock"
+        let legacySock = "\(home)/.local/state/mcpscope/mcpscope.sock"
+        if legacySock != newSock && isSocketAlive(path: legacySock) && !isSocketAlive(path: newSock) {
+            return "An external legacy v0.2 daemon is still running on ~/.local/state/mcpscope/mcpscope.sock — stop it and relaunch MCPScope to bind the migrated ~/.mcpscope vault."
+        }
+        ensureRunning()
+        if !isSocketAlive(path: newSock) {
+            return "Migrated ~/.mcpscope, but the bundled daemon could not bind its socket (check if another process holds 127.0.0.1:8787)."
+        }
+        return nil
+    }
+
     func stopIfOwned() {
         guard let proc = child, proc.isRunning else { return }
         proc.terminate()
@@ -101,7 +130,7 @@ final class StatusBarController: NSObject {
     private var updates: AnyCancellable?
 
     init(daemonManager: BundledDaemonManager) {
-        model = MenuModel(onHomeMigrated: daemonManager.ensureRunning)
+        model = MenuModel(onHomeMigrated: daemonManager.restartAfterMigration)
         super.init()
         item.autosaveName = "MCPScope"
         if let button = item.button {

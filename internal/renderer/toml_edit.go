@@ -289,6 +289,25 @@ func (d tomlDoc) render(m *manifest.Manifest, activeNames []string, srvs map[str
 
 	return b.String(), nil
 }
+func (d *tomlDoc) serverHashes(ids map[string]bool) map[string]string {
+	byID := map[string]*strings.Builder{}
+	for _, part := range d.parts {
+		if part.id != "" && ids[part.id] {
+			b, ok := byID[part.id]
+			if !ok {
+				b = &strings.Builder{}
+				byID[part.id] = b
+			}
+			b.WriteString(part.raw)
+		}
+	}
+	out := make(map[string]string, len(byID))
+	for id, b := range byID {
+		out[id] = digest([]byte(strings.TrimSpace(b.String())))
+	}
+	return out
+}
+
 func formatTomlKey(id string) string {
 	for _, r := range id {
 		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-') {

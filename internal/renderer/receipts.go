@@ -39,8 +39,16 @@ const marker = "mcpscope-generated"
 
 func digest(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
 func encode(v any) []byte       { b, _ := json.MarshalIndent(v, "", "  "); return append(b, '\n') }
+func encodeNoEscape(v any) []byte {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(v)
+	return buf.Bytes()
+}
 
-func (r *reconciler) run() error {
+func (r *reconciler) run() (retErr error) {
 	path := filepath.Join(manifest.ReceiptsDir(r.StateDir), r.slug+".json")
 	r.files = map[string]receipt{}
 	old, err := os.ReadFile(path)
@@ -51,6 +59,31 @@ func (r *reconciler) run() error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
+	flushReceipt := func() error {
+		if r.CheckOnly || r.DryRun {
+			return nil
+		}
+		if len(r.files) == 0 {
+			if old != nil {
+				if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+					return err
+				}
+			}
+			return nil
+		}
+		data := encode(r.files)
+		if bytes.Equal(old, data) {
+			return nil
+		}
+		return atomicWriteFile(path, data, 0600)
+	}
+	defer func() {
+		if retErr != nil {
+			if ferr := flushReceipt(); ferr != nil {
+				retErr = errors.Join(retErr, ferr)
+			}
+		}
+	}()
 	roots := []string{r.root}
 	if r.repo.Worktrees != "none" || r.clean {
 		roots = append(roots, LinkedWorktrees(r.root)...)
@@ -84,17 +117,7 @@ func (r *reconciler) run() error {
 			return err
 		}
 	}
-	if len(r.files) == 0 {
-		if old != nil {
-			return os.Remove(path)
-		}
-		return nil
-	}
-	data := encode(r.files)
-	if bytes.Equal(old, data) {
-		return nil
-	}
-	return atomicWriteFile(path, data, 0600)
+	return flushReceipt()
 }
 
 func (r *reconciler) action(v, path, status, detail string) error {
@@ -153,8 +176,16 @@ func (r *reconciler) attach(wt, v string) error {
 				return err
 			}
 		}
-		if _, err := os.Lstat(filepath.Join(wt, ".agents/plugins/b3-repo-mcp")); err == nil && !r.clean {
-			return r.action(v, filepath.Join(wt, rel), "refused_foreign", "B3 plugin already present")
+		b3Plugin := filepath.Join(wt, ".agents/plugins/b3-repo-mcp")
+		if _, err := os.Lstat(b3Plugin); err == nil && !r.clean {
+			if !r.Takeover {
+				return r.action(v, filepath.Join(wt, rel), "refused_foreign", "B3 plugin already present")
+			}
+			if !r.DryRun && !r.CheckOnly {
+				if err := os.RemoveAll(b3Plugin); err != nil {
+					return err
+				}
+			}
 		} else if err != nil && !os.IsNotExist(err) {
 			return err
 		}
@@ -170,7 +201,7 @@ func (r *reconciler) attach(wt, v string) error {
 		if e != nil {
 			return e
 		}
-		if !r.legacyTarget(stub, target, part) {
+		if !r.legacyTarget(stub, target, part) && !r.Takeover {
 			return r.action(v, stub, "refused_foreign", "unexpected symlink")
 		}
 	}
@@ -236,8 +267,8 @@ func (r *reconciler) attach(wt, v string) error {
 			continue
 		}
 		rec := r.files[p]
-		if rec.SHA != "" && rec.SHA != digest(old) && old != nil && !marked(v, p, old) {
-			return r.action(v, p, "refused_drift", "receipt mismatch and missing ownership marker")
+		if v != "codex" && rec.SHA != "" && old != nil && rec.SHA != digest(old) && !r.Takeover {
+			return r.action(v, p, "refused_drift", "file modified since last MCPScope render (receipt SHA mismatch)")
 		}
 		if !link && old != nil && rec.SHA == "" && !marked(v, p, old) && !r.Takeover && v != "codex" {
 			return r.action(v, p, "refused_foreign", "unmanaged file")
@@ -251,6 +282,20 @@ func (r *reconciler) attach(wt, v string) error {
 			d, e := parseCodex(text)
 			if e != nil {
 				return r.action(v, p, "refused_drift", e.Error())
+			}
+			if len(rec.Servers) > 0 && old != nil && !r.Takeover {
+				wantIDs := map[string]bool{}
+				for id := range rec.Servers {
+					wantIDs[id] = true
+				}
+				curHashes := d.serverHashes(wantIDs)
+				for id, wantHash := range rec.Servers {
+					if curHash, ok := curHashes[id]; ok && curHash != wantHash {
+						return r.action(v, p, "refused_drift", "modified MCPScope-managed Codex table "+id)
+					}
+				}
+			} else if rec.SHA != "" && old != nil && rec.SHA != digest(old) && !d.marked && !r.Takeover {
+				return r.action(v, p, "refused_drift", "receipt mismatch and missing Codex ownership marker")
 			}
 			if r.clean {
 				if !d.marked {
@@ -270,6 +315,9 @@ func (r *reconciler) attach(wt, v string) error {
 					return r.action(v, p, "refused_foreign", e.Error())
 				}
 				next = []byte(result)
+				if nd, pe := parseCodex(result); pe == nil {
+					rec.Servers = nd.serverHashes(nd.owned)
+				}
 			}
 		} else if !r.clean {
 			if filepath.Base(p) == "plugin.json" {
@@ -454,22 +502,59 @@ func (r *reconciler) fallback(wt string) error {
 		obj = sub
 	}
 	for id, hash := range rec.Servers {
-		if data, ok := obj[id]; ok && digest(encode(data)) != hash {
-			return r.action("claude", path, "refused_drift", "modified project entry "+id)
+		if data, ok := obj[id]; ok {
+			curNoEsc := digest(encodeNoEscape(data))
+			curEsc := digest(encode(data))
+			if curNoEsc != hash && curEsc != hash {
+				return r.action("claude", path, "refused_drift", "modified project entry "+id)
+			}
 		}
-		delete(obj, id)
 	}
-	rec.Servers = map[string]string{}
+	desired := map[string]any{}
 	if !r.clean {
-		for id, data := range r.servers("claude") {
-			if _, ok := obj[id]; ok {
+		desired = r.servers("claude")
+	}
+	changed := false
+	for id := range rec.Servers {
+		if _, want := desired[id]; !want {
+			if _, exists := obj[id]; exists {
+				changed = true
+			}
+			delete(obj, id)
+		}
+	}
+	nextServers := map[string]string{}
+	for id, data := range desired {
+		wantHash := digest(encodeNoEscape(data))
+		if existing, exists := obj[id]; exists {
+			if _, owned := rec.Servers[id]; !owned {
 				return r.action("claude", path, "refused_foreign", "project entry "+id+" already exists")
 			}
-			obj[id] = data
-			rec.Servers[id] = digest(encode(data))
+			if digest(encodeNoEscape(existing)) != wantHash {
+				changed = true
+			}
+		} else {
+			changed = true
 		}
+		obj[id] = data
+		nextServers[id] = wantHash
 	}
-	return r.apply("claude", key, path, old, encode(doc), rec, false)
+	rec.Servers = nextServers
+	if !changed && (old != nil || r.clean) {
+		if r.clean {
+			delete(r.files, key)
+		} else {
+			rec.Path = path
+			rec.Vendor = "claude"
+			if rec.SHA == "" && old != nil {
+				rec.SHA = digest(old)
+			}
+			rec.Marker = "projects.mcpServers"
+			r.files[key] = rec
+		}
+		return r.action("claude", path, "unchanged", "")
+	}
+	return r.apply("claude", key, path, old, encodeNoEscape(doc), rec, true)
 }
 
 // LegacyFiles returns only recognized regular files, never traversing a

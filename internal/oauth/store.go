@@ -52,6 +52,8 @@ type Store struct {
 	keyPath string
 	encPath string
 	records map[string]TokenRecord
+	modTime time.Time
+	encSize int64
 }
 
 // NewStore opens or initializes the encrypted token vault inside stateDir.
@@ -95,6 +97,16 @@ func BindingKey(serverID, upstreamURL string) string {
 }
 
 func (s *Store) Get(serverID, upstreamURL string) (TokenRecord, bool) {
+	if fi, err := os.Stat(s.encPath); err == nil {
+		s.mu.RLock()
+		stale := !fi.ModTime().Equal(s.modTime) || fi.Size() != s.encSize
+		s.mu.RUnlock()
+		if stale {
+			s.mu.Lock()
+			_ = s.reloadIfChangedLocked()
+			s.mu.Unlock()
+		}
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	rec, ok := s.records[BindingKey(serverID, upstreamURL)]
@@ -104,6 +116,9 @@ func (s *Store) Get(serverID, upstreamURL string) (TokenRecord, bool) {
 func (s *Store) Put(rec TokenRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.reloadIfChangedLocked(); err != nil {
+		return err
+	}
 	rec.UpdatedAt = time.Now().UTC()
 	s.records[BindingKey(rec.ServerID, rec.UpstreamURL)] = rec
 	return s.saveLocked()
@@ -112,6 +127,9 @@ func (s *Store) Put(rec TokenRecord) error {
 func (s *Store) Delete(serverID, upstreamURL string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.reloadIfChangedLocked(); err != nil {
+		return err
+	}
 	key := BindingKey(serverID, upstreamURL)
 	if _, ok := s.records[key]; !ok {
 		// Also clean up any legacy/old URL entry for this serverID.
@@ -124,6 +142,20 @@ func (s *Store) Delete(serverID, upstreamURL string) error {
 		delete(s.records, key)
 	}
 	return s.saveLocked()
+}
+
+func (s *Store) reloadIfChangedLocked() error {
+	fi, err := os.Stat(s.encPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if fi.ModTime().Equal(s.modTime) && fi.Size() == s.encSize {
+		return nil
+	}
+	return s.loadLocked()
 }
 
 func (s *Store) loadOrCreateKey() ([]byte, error) {
@@ -154,7 +186,17 @@ func (s *Store) loadOrCreateKey() ([]byte, error) {
 func (s *Store) load() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.loadLocked()
+}
 
+func (s *Store) loadLocked() error {
+	fi, statErr := os.Stat(s.encPath)
+	if statErr != nil {
+		if errors.Is(statErr, os.ErrNotExist) {
+			return nil
+		}
+		return statErr
+	}
 	blob, err := os.ReadFile(s.encPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -163,6 +205,8 @@ func (s *Store) load() error {
 		return err
 	}
 	if len(blob) == 0 {
+		s.modTime = fi.ModTime()
+		s.encSize = fi.Size()
 		return nil
 	}
 	key, err := s.loadOrCreateKey()
@@ -192,6 +236,8 @@ func (s *Store) load() error {
 	if loaded != nil {
 		s.records = loaded
 	}
+	s.modTime = fi.ModTime()
+	s.encSize = fi.Size()
 	return nil
 }
 
@@ -217,7 +263,14 @@ func (s *Store) saveLocked() error {
 		return err
 	}
 	sealed := gcm.Seal(nonce, nonce, plain, nil)
-	return atomicWrite(s.encPath, sealed, 0o600)
+	if err := atomicWrite(s.encPath, sealed, 0o600); err != nil {
+		return err
+	}
+	if fi, err := os.Stat(s.encPath); err == nil {
+		s.modTime = fi.ModTime()
+		s.encSize = fi.Size()
+	}
+	return nil
 }
 
 func atomicWrite(path string, data []byte, mode os.FileMode) error {

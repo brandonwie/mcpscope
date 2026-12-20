@@ -266,3 +266,28 @@ func TestHomeOverridesAndLegacyManifest(t *testing.T) {
 		t.Fatal("deprecated fields saved", err)
 	}
 }
+
+func TestLegacyHomePendingRespectsExplicitManifestOverride(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("MCPSCOPE_HOME", "")
+	t.Setenv("MCPSCOPE_MANIFEST", "")
+	legacyMan := LegacyManifestPath()
+	if err := os.MkdirAll(filepath.Dir(legacyMan), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacyMan, []byte(`{"schema_version":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !LegacyHomePending(DefaultManifestPath()) {
+		t.Fatal("expected LegacyHomePending=true for default manifest path when legacy manifest exists")
+	}
+	isolated := filepath.Join(home, "isolated.json")
+	if LegacyHomePending(isolated) {
+		t.Fatal("expected LegacyHomePending=false for non-default explicit --manifest path")
+	}
+	t.Setenv("MCPSCOPE_MANIFEST", isolated)
+	if LegacyHomePending(DefaultManifestPath()) {
+		t.Fatal("expected LegacyHomePending=false when MCPSCOPE_MANIFEST env is set")
+	}
+}

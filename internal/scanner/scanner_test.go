@@ -138,7 +138,10 @@ func TestScanAGYHomePluginsAndRepository(t *testing.T) {
 		mustWrite(t, p, `{"mcpServers":{"example":{"command":"echo"}}}`)
 	}
 	report, err := ScanRoots([]string{repo}, Options{})
-	if err != nil || len(report.Configs) != 3 {
-		t.Fatalf("configs %+v err %v", report, err)
+	if err != nil || len(report.Configs) != 1 || len(report.GlobalConfigs) != 2 {
+		t.Fatalf("expected 1 repo config and 2 global configs, got %+v err %v", report, err)
+	}
+	if report.Configs[0].RepoRoot == "" {
+		t.Fatalf("expected non-empty RepoRoot for workspace config: %+v", report.Configs[0])
 	}
 }

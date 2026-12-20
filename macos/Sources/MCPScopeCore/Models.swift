@@ -107,12 +107,14 @@ public struct ScanReport: Codable, Sendable {
     public let rootsScanned: [String]
     public let skippedDirs: Int
     public let configs: [DiscoveredConfig]
+    public let globalConfigs: [DiscoveredConfig]?
     public let warnings: [String]?
 
     enum CodingKeys: String, CodingKey {
         case rootsScanned = "roots_scanned"
         case skippedDirs = "skipped_dirs"
         case configs, warnings
+        case globalConfigs = "global_configs"
     }
 }
 

@@ -271,3 +271,39 @@ func TestStaticPublicClientPKCEWithoutDCR(t *testing.T) {
 		t.Fatalf("expected stored static PKCE token, got tok=%q err=%v", tok, err)
 	}
 }
+
+func TestStoreReloadsExternallyMigratedTokensWithoutClobbering(t *testing.T) {
+	dir := t.TempDir()
+	// Live daemon opens empty store before migration.
+	live, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// External process (e.g. migrate-home) writes tokens into the same vault dir.
+	ext, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ext.Put(TokenRecord{ServerID: "notion", UpstreamURL: "https://mcp.notion.com/mcp", AccessToken: "migrated-tok"}); err != nil {
+		t.Fatal(err)
+	}
+	// Live store MUST immediately observe the externally written token on Get!
+	got, ok := live.Get("notion", "https://mcp.notion.com/mcp")
+	if !ok || got.AccessToken != "migrated-tok" {
+		t.Fatalf("expected live store to reload migrated token, got ok=%v rec=%+v", ok, got)
+	}
+	// Writing a different server from the live store MUST NOT clobber the migrated token!
+	if err := live.Put(TokenRecord{ServerID: "slack", UpstreamURL: "https://mcp.slack.com/mcp", AccessToken: "slack-tok"}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r1, ok := reloaded.Get("notion", "https://mcp.notion.com/mcp"); !ok || r1.AccessToken != "migrated-tok" {
+		t.Fatalf("migrated token was clobbered: ok=%v rec=%+v", ok, r1)
+	}
+	if r2, ok := reloaded.Get("slack", "https://mcp.slack.com/mcp"); !ok || r2.AccessToken != "slack-tok" {
+		t.Fatalf("new token missing: ok=%v rec=%+v", ok, r2)
+	}
+}

@@ -43,6 +43,7 @@ type ScopeSource struct {
 	Scope         string          `json:"scope"` // "global" | "claude_project" | "repo" | "worktree"
 	Vendor        string          `json:"vendor"`
 	ConfigPath    string          `json:"config_path"`
+	ProjectRoot   string          `json:"project_root,omitempty"`
 	Owner         string          `json:"owner"` // "mcpscope" | "b3" | "user" | "team_tracked"
 	GitTracked    bool            `json:"git_tracked"`
 	IsSymlink     bool            `json:"is_symlink"`
@@ -308,14 +309,16 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 		}
 	}
 
-	// Check Claude per-project entries inside ~/.claude.json (projects[<repoAbs>].mcpServers).
+	// Check Claude per-project entries inside ~/.claude.json (projects[<repoAbs|extWT>].mcpServers).
 	claudePaths := []string{filepath.Join(home, ".claude.json")}
 	if alt := filepath.Join(claudeDir, ".claude.json"); alt != claudePaths[0] {
 		claudePaths = append(claudePaths, alt)
 	}
 	for _, cp := range claudePaths {
-		if src := inspectClaudeProjectScope(cp, repoAbs, m); src != nil {
-			ra.Sources = append(ra.Sources, *src)
+		for _, rt := range roots {
+			if src := inspectClaudeProjectScope(cp, rt.dir, m); src != nil {
+				ra.Sources = append(ra.Sources, *src)
+			}
 		}
 	}
 
@@ -339,8 +342,10 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 	hasAnyMCPScope := false
 
 	// A verified project entry overrides the same server in a tracked
-	// Claude file. Other project entries still warrant a shadow warning.
-	overrides := map[string]bool{}
+	// Claude file (for both repo root and linked worktrees). Other project
+	// entries still warrant a shadow warning.
+	type overrideKey struct{ root, name string }
+	overrides := map[overrideKey]bool{}
 	if m != nil && m.Repos[slug].ClaudeLocalFallback {
 		for _, src := range ra.Sources {
 			if src.Scope != "claude_project" {
@@ -348,7 +353,9 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 			}
 			for _, srv := range src.Servers {
 				if sc, ok := m.Servers[srv.Name]; ok && !srv.Disabled && srv.URL == m.BrokerEndpointURL(srv.Name, sc) {
-					overrides[srv.Name] = true
+					overrides[overrideKey{src.ProjectRoot, srv.Name}] = true
+					hasAnyMCPScope = true
+					hasProxied = true
 				}
 			}
 		}
@@ -359,7 +366,7 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 	for _, s := range ra.Sources {
 		if s.Scope == "claude_project" {
 			for _, srv := range s.Servers {
-				if srv.Disabled || overrides[srv.Name] {
+				if srv.Disabled || overrides[overrideKey{s.ProjectRoot, srv.Name}] {
 					continue
 				}
 				hasShadow = true
@@ -406,9 +413,12 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 			if srv.Disabled {
 				continue
 			}
-			if s.Scope == "repo" && s.Vendor == "claude" && s.GitTracked && overrides[srv.Name] {
-				hasProxied = true
-				continue
+			if (s.Scope == "repo" || s.Scope == "worktree") && s.Vendor == "claude" && s.GitTracked {
+				cfgDir := filepath.Dir(s.ConfigPath)
+				if overrides[overrideKey{cfgDir, srv.Name}] || overrides[overrideKey{repoAbs, srv.Name}] {
+					hasProxied = true
+					continue
+				}
 			}
 			if srv.RoutesThroughSelf {
 				hasProxied = true
@@ -618,6 +628,7 @@ func inspectClaudeProjectScope(claudeJSONPath, repoAbs string, m *manifest.Manif
 		Servers:    discovered,
 	}
 	src := toScopeSource("claude_project", "claude", cfg, m)
+	src.ProjectRoot = repoAbs
 	return &src
 }
 

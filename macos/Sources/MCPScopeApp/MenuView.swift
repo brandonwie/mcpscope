@@ -466,10 +466,11 @@ struct MenuView: View {
         }
 
         if let rep = model.scanReport {
-            let grouped = Dictionary(grouping: rep.configs, by: \.repoRoot)
+            let repoConfigs = rep.configs.filter { !$0.repoRoot.isEmpty }
+            let grouped = Dictionary(grouping: repoConfigs, by: \.repoRoot)
             let repoRoots = grouped.keys.sorted()
 
-            Text("Found \(rep.configs.count) config(s) across \(repoRoots.count) repo(s) • Skipped \(rep.skippedDirs) protected/build dir(s)")
+            Text("Found \(repoConfigs.count) config(s) across \(repoRoots.count) repo(s) • Skipped \(rep.skippedDirs) protected/build dir(s)")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
 
@@ -639,10 +640,10 @@ struct MenuView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.mini)
-                    } else if state != "tracked_only" {
+                    } else if state != "tracked_only" || trackedClaudeConfig {
                         Button("Adopt with Backup…") {
                             model.pruneGlobalOnAdopt = (state == "shadowed")
-                            model.claudeLocalFallback = false
+                            model.claudeLocalFallback = (state == "tracked_only" && trackedClaudeConfig)
                             model.confirmingAdoptRepoRoot = repoRoot
                         }
                         .buttonStyle(.borderedProminent)

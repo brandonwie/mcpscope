@@ -2,6 +2,7 @@ package renderer
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -373,5 +374,167 @@ func TestTOMLRefusesAmbiguousStructures(t *testing.T) {
 		if _, err := parseCodex(src); err == nil {
 			t.Errorf("accepted %q", src)
 		}
+	}
+}
+
+func TestReceiptDriftRefusesMarkerRetainingUserEditsAndAllowsUnrelatedCodexTables(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "app")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, repo)
+	state := filepath.Join(home, "state")
+	m := &manifest.Manifest{
+		SchemaVersion: 1,
+		Broker:        manifest.DefaultBroker(),
+		Servers: map[string]manifest.ServerConfig{
+			"notion": {Transport: "http", URL: "https://mcp.notion.com/mcp", AuthTier: "broker"},
+		},
+		Repos: map[string]manifest.RepoConfig{
+			"app": {Path: repo, Vendors: []string{"claude", "codex", "agy"}, Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}}},
+		},
+	}
+	if rep, err := Render(m, Options{StateDir: state, EnsureExclude: true}); err != nil || rep.Refused {
+		t.Fatalf("initial render failed: rep=%+v err=%v", rep, err)
+	}
+	// User edits .mcp.json while keeping the mcpscope-generated comment marker -> MUST refuse drift!
+	mcpPath := filepath.Join(repo, ".mcp.json")
+	if err := os.WriteFile(mcpPath, []byte(`{"_comment":"mcpscope-generated: managed by MCPScope","mcpServers":{"notion":{"type":"http","url":"http://127.0.0.1:8787/mcp/s/notion"},"hand-added":{"command":"echo"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Render(m, Options{StateDir: state, EnsureExclude: true})
+	if err != nil || !rep.Refused || !rep.Drifted {
+		t.Fatalf("expected refused_drift on marker-retaining .mcp.json edit, got %+v err=%v", rep, err)
+	}
+	// Restore .mcp.json cleanly with Takeover so we can test Codex table-scoped drift.
+	if rep, err := Render(m, Options{StateDir: state, Takeover: true}); err != nil || rep.Refused {
+		t.Fatalf("takeover render failed: %+v err=%v", rep, err)
+	}
+	// Adding an unrelated user table to .codex/config.toml MUST succeed without drift!
+	codexPath := filepath.Join(repo, ".codex", "config.toml")
+	raw, _ := os.ReadFile(codexPath)
+	withCustom := string(raw) + "\n[mcp_servers.custom]\ncommand = \"echo\"\n"
+	if err := os.WriteFile(codexPath, []byte(withCustom), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := Render(m, Options{StateDir: state}); err != nil || rep.Refused {
+		t.Fatalf("unrelated codex table edit should be preserved, got %+v err=%v", rep, err)
+	}
+	// Editing an MCPScope-owned [mcp_servers.notion] table MUST refuse drift!
+	raw2, _ := os.ReadFile(codexPath)
+	editedOwned := strings.Replace(string(raw2), "http://127.0.0.1:8787/mcp/s/notion", "https://example.com/override", 1)
+	if err := os.WriteFile(codexPath, []byte(editedOwned), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep2, err := Render(m, Options{StateDir: state})
+	if err != nil || !rep2.Refused || !rep2.Drifted {
+		t.Fatalf("expected refused_drift when editing owned codex table, got %+v err=%v", rep2, err)
+	}
+}
+
+func TestTakeoverReplacesB3SymlinksAndPlugin(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "b3app")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, repo)
+	state := filepath.Join(home, "state")
+
+	// Simulate B3 .codex -> .local/codex symlink + .agents/plugins/b3-repo-mcp
+	b3Codex := filepath.Join(repo, ".local", "codex")
+	if err := os.MkdirAll(b3Codex, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(b3Codex, "config.toml"), []byte("# b3-managed\n[mcp_servers.keepme]\ncommand = \"echo\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(".local", "codex"), filepath.Join(repo, ".codex")); err != nil {
+		t.Fatal(err)
+	}
+	b3Agy := filepath.Join(repo, ".agents", "plugins", "b3-repo-mcp")
+	if err := os.MkdirAll(b3Agy, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(b3Agy, "mcp_config.json"), []byte(`{"mcpServers":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m := &manifest.Manifest{
+		SchemaVersion: 1,
+		Broker:        manifest.DefaultBroker(),
+		Servers: map[string]manifest.ServerConfig{
+			"notion": {Transport: "http", URL: "https://mcp.notion.com/mcp", AuthTier: "broker"},
+		},
+		Repos: map[string]manifest.RepoConfig{
+			"b3app": {Path: repo, Vendors: []string{"codex", "agy"}, Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}}},
+		},
+	}
+	// Without Takeover -> must refuse both B3 fixtures.
+	if rep, err := Render(m, Options{StateDir: state}); err != nil || !rep.Refused {
+		t.Fatalf("expected refusal without takeover, got %+v err=%v", rep, err)
+	}
+	// With Takeover -> must convert .codex to physical dir preserving keepme and replace b3-repo-mcp!
+	if rep, err := Render(m, Options{StateDir: state, Takeover: true, EnsureExclude: true}); err != nil || rep.Refused {
+		t.Fatalf("expected takeover success, got %+v err=%v", rep, err)
+	}
+	if fi, err := os.Lstat(filepath.Join(repo, ".codex")); err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("expected real physical .codex dir after takeover, got fi=%v err=%v", fi, err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(repo, ".codex", "config.toml")); err != nil || !strings.Contains(string(raw), "[mcp_servers.keepme]") {
+		t.Fatalf("expected preserved keepme table, got %q err=%v", string(raw), err)
+	}
+	if _, err := os.Lstat(b3Agy); !os.IsNotExist(err) {
+		t.Fatalf("expected b3-repo-mcp removed on takeover, err=%v", err)
+	}
+}
+
+func TestClaudeLocalFallbackNoFalseDriftOnKeyOrderOrHTMLChars(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "tracked")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, repo)
+	if err := os.WriteFile(filepath.Join(repo, ".mcp.json"), []byte(`{"mcpServers":{"notion":{"url":"https://mcp.notion.com/mcp"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", ".mcp.json")
+	runGit(t, repo, "commit", "-q", "-m", "track mcp")
+
+	state := filepath.Join(home, "state")
+	m := &manifest.Manifest{
+		SchemaVersion: 1,
+		Broker:        manifest.DefaultBroker(),
+		Servers: map[string]manifest.ServerConfig{
+			"notion": {Transport: "http", URL: "https://mcp.notion.com/mcp", AuthTier: "broker"},
+		},
+		Repos: map[string]manifest.RepoConfig{
+			"tracked": {Path: repo, Vendors: []string{"claude"}, ClaudeLocalFallback: true, Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}}},
+		},
+	}
+	if rep, err := Render(m, Options{StateDir: state, ClaudeConfigDir: home}); err != nil || rep.Refused {
+		t.Fatalf("initial fallback render failed: %+v err=%v", rep, err)
+	}
+	// Simulate Claude Code rewriting ~/.claude.json with unsorted keys and unescaped '<tag>'!
+	realRepo, _ := filepath.EvalSymlinks(repo)
+	claudePath := filepath.Join(home, ".claude.json")
+	customOrder := fmt.Sprintf("{\n  \"zKey\": \"<keep&me>\",\n  \"aKey\": 1,\n  \"projects\": {\n    %q: {\n      \"mcpServers\": {\n        \"notion\": {\n          \"url\": \"http://127.0.0.1:8787/mcp/s/notion\",\n          \"type\": \"http\"\n        }\n      }\n    }\n  }\n}\n", realRepo)
+	if err := os.WriteFile(claudePath, []byte(customOrder), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// CheckOnly MUST report zero drift, and Render MUST NOT rewrite ~/.claude.json!
+	chk, err := Render(m, Options{StateDir: state, ClaudeConfigDir: home, CheckOnly: true})
+	if err != nil || chk.Drifted || chk.Refused {
+		t.Fatalf("expected zero drift for reordered ~/.claude.json, got %+v err=%v", chk, err)
+	}
+	rep, err := Render(m, Options{StateDir: state, ClaudeConfigDir: home})
+	if err != nil || rep.Refused {
+		t.Fatalf("unexpected render error: %+v err=%v", rep, err)
+	}
+	after, _ := os.ReadFile(claudePath)
+	if string(after) != customOrder {
+		t.Fatalf("expected ~/.claude.json untouched when managed entries match, got:\n%s", string(after))
 	}
 }

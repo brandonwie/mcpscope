@@ -28,9 +28,9 @@ final class MenuModel: ObservableObject {
 
     private var runner: CLIRunner?
     private var refreshTimer: Timer?
-    private let onHomeMigrated: () -> Void
+    private let onHomeMigrated: () -> String?
 
-    init(onHomeMigrated: @escaping () -> Void = {}) {
+    init(onHomeMigrated: @escaping () -> String? = { nil }) {
         self.onHomeMigrated = onHomeMigrated
         do {
             self.runner = try CLIRunner()
@@ -196,7 +196,7 @@ final class MenuModel: ObservableObject {
                 let rep = try await runner.scan(rootPath: url.path)
                 scanReport = rep
                 var audits: [String: RepoAudit] = [:]
-                let uniqueRoots = Array(Set(rep.configs.map(\.repoRoot))).sorted()
+                let uniqueRoots = Array(Set(rep.configs.map(\.repoRoot).filter { !$0.isEmpty })).sorted()
                 for root in uniqueRoots {
                     if let aud = try? await runner.audit(repoPath: root), let first = aud.repos.first {
                         audits[root] = first
@@ -221,8 +221,9 @@ final class MenuModel: ObservableObject {
             defer { busy = false }
             do {
                 let res = try await runner.migrateHome(dryRun: false)
-                // The bundled daemon defers startup while a legacy home is pending.
-                onHomeMigrated()
+                // Restart any owned daemon so it picks up the migrated home & vault,
+                // and surface a clear warning if an external legacy daemon still holds :8787.
+                let daemonWarning = onHomeMigrated()
                 lastBackupID = res.backupID.flatMap { $0.isEmpty ? nil : $0 }
                 var message = res.alreadyMigrated
                     ? "Legacy home already migrated"
@@ -230,8 +231,12 @@ final class MenuModel: ObservableObject {
                 if !res.skipped.isEmpty {
                     message += " • \(res.skipped.count) skipped"
                 }
+                if let daemonWarning, !daemonWarning.isEmpty {
+                    errorBanner = daemonWarning
+                } else {
+                    errorBanner = nil
+                }
                 statusBanner = message
-                errorBanner = nil
                 snapshot = try await runner.status()
             } catch {
                 errorBanner = error.localizedDescription
