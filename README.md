@@ -40,12 +40,14 @@ No external proxy daemon to install. No third-party runtime. Install **one app**
 # Run Go unit & E2E tests (with race detector)
 nice -n 10 go test -race -p 2 ./...
 
-# Build and install /Applications/MCPScope.app (bundles both the Go daemon/CLI and Swift menu bar app)
+# Build and install /Applications/MCPScope.app + ~/.local/bin/mcpscope CLI symlink
 bash scripts/build-app.sh --install
 
-# Launch MCPScope (auto-starts the built-in standalone daemon on ~/.mcpscope/run/mcpscope.sock)
+# Launch MCPScope (auto-starts the built-in daemon and surfaces Zero-TCC global MCP onboarding on first launch)
 open /Applications/MCPScope.app
 ```
+
+When installed by dragging `MCPScope.app` to `/Applications`, first launch automatically runs a read-only Zero-TCC check of your existing global MCP setups (Claude, Codex, AGY, Cursor, VS Code, Claude Desktop) and offers one-click **Install CLI** (`~/.local/bin/mcpscope`, no `sudo`) and **Keep daemon alive** (LaunchAgent) controls inside the menu bar app.
 
 ---
 

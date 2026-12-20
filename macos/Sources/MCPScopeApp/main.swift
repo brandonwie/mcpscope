@@ -206,6 +206,11 @@ final class StatusBarController: NSObject {
         }
     }
 
+    func openPopover() {
+        showPopover()
+        model.refresh(clearErrors: false)
+    }
+
     private func showPopover() {
         guard let button = item.button else { return }
         NSApp.activate()
@@ -241,6 +246,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await daemonManager.ensureRunning()
             controller = StatusBarController(daemonManager: daemonManager)
         }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        controller?.openPopover()
+        return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {

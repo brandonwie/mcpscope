@@ -171,10 +171,56 @@ struct MCPScopeSmoke {
         }
     }
 
+    static func checkCLILinkManagement() throws {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("mcpscope-cli-link-\(UUID().uuidString)")
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmp) }
+
+        let bin = tmp.appendingPathComponent("MCPScope.app/Contents/Helpers/mcpscope")
+        try fm.createDirectory(at: bin.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\n".utf8).write(to: bin)
+
+        let home = tmp.appendingPathComponent("home").path
+        let initial = CLIRunner.cliLinkStatus(for: bin, homeDir: home, pathEnv: "\(home)/.local/bin:/usr/bin")
+        guard !initial.installed, !initial.conflict, initial.inShellPath, initial.linkPath == "\(home)/.local/bin/mcpscope" else {
+            throw NSError(domain: "MCPScopeSmoke", code: 16, userInfo: [NSLocalizedDescriptionKey: "unexpected initial CLI link status: \(initial)"])
+        }
+
+        try CLIRunner.installCLILink(binaryURL: bin, at: initial.linkPath)
+        let linked = CLIRunner.cliLinkStatus(for: bin, homeDir: home, pathEnv: "\(home)/.local/bin:/usr/bin")
+        guard linked.installed, !linked.conflict, linked.linkPath == initial.linkPath else {
+            throw NSError(domain: "MCPScopeSmoke", code: 17, userInfo: [NSLocalizedDescriptionKey: "CLI link install not detected: \(linked)"])
+        }
+
+        try CLIRunner.uninstallCLILink(binaryURL: bin, at: initial.linkPath)
+        let unlinked = CLIRunner.cliLinkStatus(for: bin, homeDir: home, pathEnv: "/usr/bin")
+        guard !unlinked.installed, !unlinked.conflict, !unlinked.inShellPath else {
+            throw NSError(domain: "MCPScopeSmoke", code: 18, userInfo: [NSLocalizedDescriptionKey: "CLI link uninstall failed: \(unlinked)"])
+        }
+
+        // Foreign regular file MUST be flagged as conflict and refused on install.
+        try Data("foreign".utf8).write(to: URL(fileURLWithPath: initial.linkPath))
+        let blocked = CLIRunner.cliLinkStatus(for: bin, homeDir: home, pathEnv: "\(home)/.local/bin")
+        guard !blocked.installed, blocked.conflict else {
+            throw NSError(domain: "MCPScopeSmoke", code: 19, userInfo: [NSLocalizedDescriptionKey: "foreign file conflict not detected: \(blocked)"])
+        }
+        var threw = false
+        do {
+            try CLIRunner.installCLILink(binaryURL: bin, at: initial.linkPath)
+        } catch {
+            threw = true
+        }
+        guard threw else {
+            throw NSError(domain: "MCPScopeSmoke", code: 20, userInfo: [NSLocalizedDescriptionKey: "expected installCLILink to refuse overwriting foreign file"])
+        }
+    }
+
     static func run() async throws {
         try checkGatewayExposure()
         try checkOnboardModels()
         try checkStdioModels()
+        try checkCLILinkManagement()
         let fm = FileManager.default
         let tmpDir = fm.temporaryDirectory.appendingPathComponent("mcpscope-swift-smoke-\(UUID().uuidString)")
         try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)

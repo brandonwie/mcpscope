@@ -58,6 +58,107 @@ public struct CLIRunner: Sendable {
         return nil
     }
 
+    public struct CLILinkStatus: Sendable, Equatable {
+        public let linkPath: String
+        public let targetPath: String
+        public let installed: Bool
+        public let conflict: Bool
+        public let inShellPath: Bool
+    }
+
+    public static func cliLinkStatus(for binaryURL: URL, homeDir: String? = nil, pathEnv: String? = nil) -> CLILinkStatus {
+        let fm = FileManager.default
+        let home = homeDir ?? fm.homeDirectoryForCurrentUser.path
+        let resolvedTarget = binaryURL.resolvingSymlinksInPath().path
+        let defaultLink = "\(home)/.local/bin/mcpscope"
+        let probeLinks = [defaultLink, "/opt/homebrew/bin/mcpscope", "/usr/local/bin/mcpscope"]
+
+        for candidate in probeLinks {
+            if let dest = try? fm.destinationOfSymbolicLink(atPath: candidate) {
+                let resolved = URL(fileURLWithPath: dest, relativeTo: URL(fileURLWithPath: candidate).deletingLastPathComponent())
+                    .standardizedFileURL.resolvingSymlinksInPath().path
+                if resolved == resolvedTarget {
+                    return CLILinkStatus(
+                        linkPath: candidate,
+                        targetPath: binaryURL.path,
+                        installed: true,
+                        conflict: false,
+                        inShellPath: isDirectoryInUserPath(URL(fileURLWithPath: candidate).deletingLastPathComponent().path, home: home, pathEnv: pathEnv)
+                    )
+                }
+            }
+        }
+
+        var conflict = false
+        if fm.fileExists(atPath: defaultLink) {
+            if let dest = try? fm.destinationOfSymbolicLink(atPath: defaultLink) {
+                conflict = !dest.contains("mcpscope")
+            } else {
+                conflict = true
+            }
+        } else if let dest = try? fm.destinationOfSymbolicLink(atPath: defaultLink) {
+            // Broken symlink: only treat as conflict if unrelated to mcpscope.
+            conflict = !dest.contains("mcpscope")
+        }
+
+        return CLILinkStatus(
+            linkPath: defaultLink,
+            targetPath: binaryURL.path,
+            installed: false,
+            conflict: conflict,
+            inShellPath: isDirectoryInUserPath("\(home)/.local/bin", home: home, pathEnv: pathEnv)
+        )
+    }
+
+    public static func installCLILink(binaryURL: URL, at linkPath: String) throws {
+        let fm = FileManager.default
+        let dir = URL(fileURLWithPath: linkPath).deletingLastPathComponent().path
+        try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+
+        if let existingDest = try? fm.destinationOfSymbolicLink(atPath: linkPath) {
+            guard existingDest.contains("mcpscope") else {
+                throw CLIRunnerError.executionFailed(code: 1, stderr: "Refusing to overwrite unrelated symlink at \(linkPath) -> \(existingDest)")
+            }
+            try fm.removeItem(atPath: linkPath)
+        } else if fm.fileExists(atPath: linkPath) {
+            throw CLIRunnerError.executionFailed(code: 1, stderr: "Refusing to overwrite existing file at \(linkPath)")
+        }
+
+        try fm.createSymbolicLink(atPath: linkPath, withDestinationPath: binaryURL.path)
+    }
+
+    public static func uninstallCLILink(binaryURL: URL, at linkPath: String) throws {
+        let fm = FileManager.default
+        guard let existingDest = try? fm.destinationOfSymbolicLink(atPath: linkPath) else {
+            return
+        }
+        let resolved = URL(fileURLWithPath: existingDest, relativeTo: URL(fileURLWithPath: linkPath).deletingLastPathComponent())
+            .standardizedFileURL.resolvingSymlinksInPath().path
+        guard resolved == binaryURL.resolvingSymlinksInPath().path || existingDest.contains("mcpscope") else {
+            throw CLIRunnerError.executionFailed(code: 1, stderr: "Refusing to remove unrelated symlink at \(linkPath)")
+        }
+        try fm.removeItem(atPath: linkPath)
+    }
+
+    private static func isDirectoryInUserPath(_ dir: String, home: String, pathEnv: String?) -> Bool {
+        let envPath = pathEnv ?? ProcessInfo.processInfo.environment["PATH"] ?? ""
+        let cleanDir = URL(fileURLWithPath: dir).standardizedFileURL.path
+        let entries = envPath.split(separator: ":").map { URL(fileURLWithPath: String($0)).standardizedFileURL.path }
+        if entries.contains(cleanDir) {
+            return true
+        }
+        // GUI-launched macOS apps inherit launchd's minimal PATH, so check common shell rc files too.
+        if cleanDir == "\(home)/.local/bin" {
+            for rc in [".zshrc", ".zprofile", ".bashrc", ".bash_profile"] {
+                if let text = try? String(contentsOfFile: "\(home)/\(rc)", encoding: .utf8),
+                   text.contains(".local/bin") {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     private func manifestArgs() -> [String] {
         guard let mp = manifestPath, !mp.isEmpty else { return [] }
         return ["--manifest", mp]

@@ -134,18 +134,7 @@ struct MenuView: View {
     private var reposSection: some View {
         if let snap = model.snapshot {
             if snap.repos.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("No repositories configured yet.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    Text("Choose a project folder to audit existing MCP configs and adopt safely with automatic backup.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Button("Scan Workspace Folder…", action: onPickWorkspaceFolder)
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                }
-                .padding(.vertical, 8)
+                firstRunGuide(snapshot: snap)
             } else {
                 ForEach(snap.repos) { repo in
                     repoCard(repo: repo, catalog: snap.catalog)
@@ -156,6 +145,107 @@ struct MenuView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
+    }
+
+    @ViewBuilder
+    private func firstRunGuide(snapshot: StatusSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Get Started with MCPScope")
+                .font(.subheadline.weight(.semibold))
+            Text("Keep all your MCP definitions in \(storePath), then attach them per repository with live mid-session switching.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if snapshot.hasLegacyHome == true {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Legacy MCPScope home found")
+                            .font(.caption.weight(.semibold))
+                        Text("Migrate ~/.config/mcpscope and vault into \(storePath) with SHA-256 backup.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Migrate Now") {
+                        model.migrateLegacyHome()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(model.busy)
+                }
+                .padding(8)
+                .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Label("1. Import Global MCP Setups (Zero-TCC)", systemImage: "tray.and.arrow.down")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Button(model.onboardPlan == nil ? "Check Global" : "Review & Import…") {
+                        model.selectedTab = .scan
+                        if model.onboardPlan == nil {
+                            model.loadGlobalInventory()
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.mini)
+                    .disabled(model.busy)
+                }
+                if let plan = model.onboardPlan {
+                    let available = plan.candidates.filter { !$0.alreadyInCatalog && ($0.importable || $0.vaultImportable) }.count
+                    Text("Found \(plan.candidates.count) server(s) across \(plan.sourcesScanned.count) global config(s) (\(available) ready to review).")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Inspect Claude, Codex, AGY, Cursor & VS Code global configs read-only without macOS folder prompts.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(8)
+            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Label("2. Connect a Repository", systemImage: "folder.badge.plus")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Button("Scan Workspace Folder…", action: onPickWorkspaceFolder)
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .disabled(model.busy)
+                }
+                Text("Audits existing repo configs and writes tiny git-excluded files with automatic SHA-256 backup.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(8)
+            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+
+            if let cli = model.cliLinkStatus, !cli.installed && !cli.conflict {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label("3. Install `mcpscope` CLI (optional)", systemImage: "terminal")
+                            .font(.caption.weight(.semibold))
+                        Text("Links \((cli.linkPath as NSString).abbreviatingWithTildeInPath) without sudo.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Install CLI") {
+                        model.toggleCLILink()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(model.busy)
+                }
+                .padding(8)
+                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+        .padding(.vertical, 4)
     }
 
     private func repoCard(repo: RepoRow, catalog: [CatalogServerRow]) -> some View {
@@ -540,6 +630,30 @@ struct MenuView: View {
                 }
             }
 
+            if let cli = model.cliLinkStatus {
+                HStack {
+                    Text("CLI: \(cli.installed ? (cli.linkPath as NSString).abbreviatingWithTildeInPath : "not linked")")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(cli.installed ? cli.linkPath : "Symlinks \((cli.linkPath as NSString).abbreviatingWithTildeInPath) -> \(cli.targetPath)")
+                    Spacer()
+                    if cli.conflict {
+                        Text("path occupied")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    } else {
+                        Button(cli.installed ? "Unlink CLI" : "Install CLI") {
+                            model.toggleCLILink()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .disabled(model.busy)
+                    }
+                }
+            }
+
             if let service = model.serviceStatus {
                 HStack {
                     Toggle("Keep daemon alive when app quits", isOn: Binding(
@@ -657,20 +771,35 @@ struct MenuView: View {
             }
 
             if let plan = model.onboardPlan {
-                let ready = plan.candidates.filter {
+                let selectable = plan.candidates.filter {
                     !$0.alreadyInCatalog && ($0.importable || (model.onboardVaultHeaders && $0.vaultImportable))
                 }
-                let readyCount = ready.count
-                let hasPrunableReady = ready.contains { cand in
+                let selected = selectable.filter { model.selectedOnboardIDs.contains($0.id) }
+                let selectedCount = selected.count
+                let hasPrunableSelected = selected.contains { cand in
                     (cand.suggestedAuthTier == "broker" || cand.suggestedAuthTier == "vaulted_header") &&
                     cand.sources.contains { ["claude", "codex", "agy"].contains($0.vendor) }
                 }
-                Text("\(plan.sourcesScanned.count) source(s) • \(plan.candidates.count) server(s)")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                HStack {
+                    Text("\(plan.sourcesScanned.count) source(s) • \(plan.candidates.count) server(s)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if selectable.count > 1 {
+                        Button(selectedCount == selectable.count ? "Select None" : "Select All") {
+                            model.setAllSelectableOnboard(selected: selectedCount != selectable.count)
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.caption2)
+                        .disabled(model.busy)
+                    }
+                }
 
                 ForEach(plan.candidates) { candidate in
-                    onboardCandidateRow(candidate)
+                    onboardCandidateRow(
+                        candidate,
+                        selectable: !candidate.alreadyInCatalog && (candidate.importable || (model.onboardVaultHeaders && candidate.vaultImportable))
+                    )
                 }
 
                 if let hints = plan.projectHints, !hints.isEmpty {
@@ -692,16 +821,16 @@ struct MenuView: View {
                         .controlSize(.small)
                         .disabled(model.busy)
                 }
-                if readyCount > 0 {
-                    if hasPrunableReady {
-                        Toggle("Prune imported entries from global configs (backed up)", isOn: $model.onboardPruneGlobal)
+                if !selectable.isEmpty {
+                    if hasPrunableSelected {
+                        Toggle("Prune selected entries from global configs (backed up)", isOn: $model.onboardPruneGlobal)
                             .controlSize(.small)
                             .disabled(model.busy)
                     }
-                    Button("Import \(readyCount) to \(storePath)", action: model.applyGlobalOnboard)
+                    Button(selectedCount > 0 ? "Import \(selectedCount) Selected to \(storePath)" : "Select servers to import", action: model.applyGlobalOnboard)
                         .buttonStyle(.borderedProminent)
                         .controlSize(.mini)
-                        .disabled(model.busy)
+                        .disabled(model.busy || selectedCount == 0)
                 }
             }
         }
@@ -710,9 +839,19 @@ struct MenuView: View {
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
     }
 
-    private func onboardCandidateRow(_ candidate: OnboardCandidate) -> some View {
+    private func onboardCandidateRow(_ candidate: OnboardCandidate, selectable: Bool) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 4) {
+                if selectable {
+                    Button {
+                        model.toggleOnboardSelection(id: candidate.id)
+                    } label: {
+                        Image(systemName: model.selectedOnboardIDs.contains(candidate.id) ? "checkmark.square.fill" : "square")
+                            .foregroundStyle(model.selectedOnboardIDs.contains(candidate.id) ? Color.accentColor : Color.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(model.busy)
+                }
                 Text(candidate.name)
                     .font(.caption.weight(.medium))
                     .lineLimit(1)

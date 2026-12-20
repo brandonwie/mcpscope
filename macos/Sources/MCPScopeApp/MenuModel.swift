@@ -21,14 +21,31 @@ final class MenuModel: ObservableObject {
     @Published var selectedTab: PanelTab = .repos
     @Published private(set) var snapshot: StatusSnapshot?
     @Published private(set) var serviceStatus: ServiceStatus?
+    @Published private(set) var cliLinkStatus: CLIRunner.CLILinkStatus?
     @Published private(set) var onboardPlan: OnboardPlan? {
         didSet {
             // Consent to vault or prune applies only to the reviewed plan.
             onboardVaultHeaders = false
             onboardPruneGlobal = false
+            if let plan = onboardPlan {
+                selectedOnboardIDs = Set(plan.candidates.filter { !$0.alreadyInCatalog && $0.importable }.map(\.id))
+            } else {
+                selectedOnboardIDs = []
+            }
         }
     }
-    @Published var onboardVaultHeaders: Bool = false
+    @Published var selectedOnboardIDs: Set<String> = []
+    @Published var onboardVaultHeaders: Bool = false {
+        didSet {
+            guard let plan = onboardPlan else { return }
+            let vaultIDs = Set(plan.candidates.filter { !$0.alreadyInCatalog && !$0.importable && $0.vaultImportable }.map(\.id))
+            if onboardVaultHeaders {
+                selectedOnboardIDs.formUnion(vaultIDs)
+            } else {
+                selectedOnboardIDs.subtract(vaultIDs)
+            }
+        }
+    }
     @Published var onboardPruneGlobal: Bool = false
     @Published private(set) var scanReport: ScanReport?
     @Published private(set) var scannedRepoAudits: [String: RepoAudit] = [:]
@@ -44,6 +61,7 @@ final class MenuModel: ObservableObject {
     @Published private(set) var errorBanner: String?
 
     private var activeTaskCount = 0
+    private var didAutoCheckGlobal = false
     private var runner: CLIRunner?
     private var refreshTimer: Timer?
     private let daemonManager: BundledDaemonManager
@@ -96,6 +114,7 @@ final class MenuModel: ObservableObject {
 
     func refresh(clearErrors: Bool = true, includeDoctor: Bool = false) {
         runExclusive { runner in
+            self.cliLinkStatus = CLIRunner.cliLinkStatus(for: runner.binaryURL)
             if self.daemonManager.supportsLaunchAgent {
                 self.serviceStatus = try? await runner.serviceStatus()
             }
@@ -107,6 +126,13 @@ final class MenuModel: ObservableObject {
                     try await runner.ensureInitialized()
                     self.snapshot = try await runner.status()
                 }
+                // On brand-new installs (empty catalog & no repos), run read-only Zero-TCC
+                // global discovery automatically so first-run setup surfaces existing MCPs immediately.
+                if let snap = self.snapshot, snap.repos.isEmpty, snap.catalog.isEmpty,
+                   self.onboardPlan == nil, !self.didAutoCheckGlobal {
+                    self.didAutoCheckGlobal = true
+                    self.onboardPlan = try? await runner.onboardPlan()
+                }
                 if includeDoctor {
                     self.doctorReport = try await runner.doctor()
                 }
@@ -116,6 +142,48 @@ final class MenuModel: ObservableObject {
             } catch {
                 self.errorBanner = error.localizedDescription
             }
+        }
+    }
+
+    func toggleCLILink() {
+        runExclusive { runner in
+            let current = CLIRunner.cliLinkStatus(for: runner.binaryURL)
+            do {
+                if current.installed {
+                    try CLIRunner.uninstallCLILink(binaryURL: runner.binaryURL, at: current.linkPath)
+                    self.statusBanner = "Removed CLI link \(current.linkPath)"
+                } else {
+                    try CLIRunner.installCLILink(binaryURL: runner.binaryURL, at: current.linkPath)
+                    let updated = CLIRunner.cliLinkStatus(for: runner.binaryURL)
+                    let shortPath = (updated.linkPath as NSString).abbreviatingWithTildeInPath
+                    self.statusBanner = updated.inShellPath
+                        ? "Installed `mcpscope` CLI at \(shortPath)"
+                        : "Installed `mcpscope` CLI at \(shortPath) (add ~/.local/bin to PATH)"
+                }
+                self.errorBanner = nil
+            } catch {
+                self.errorBanner = error.localizedDescription
+            }
+            self.cliLinkStatus = CLIRunner.cliLinkStatus(for: runner.binaryURL)
+        }
+    }
+
+    func toggleOnboardSelection(id: String) {
+        if selectedOnboardIDs.contains(id) {
+            selectedOnboardIDs.remove(id)
+        } else {
+            selectedOnboardIDs.insert(id)
+        }
+    }
+
+    func setAllSelectableOnboard(selected: Bool) {
+        guard let plan = onboardPlan else { return }
+        if selected {
+            selectedOnboardIDs = Set(plan.candidates.filter {
+                !$0.alreadyInCatalog && ($0.importable || (onboardVaultHeaders && $0.vaultImportable))
+            }.map(\.id))
+        } else {
+            selectedOnboardIDs = []
         }
     }
 
@@ -281,10 +349,15 @@ final class MenuModel: ObservableObject {
 
     func applyGlobalOnboard() {
         guard let plan = onboardPlan else { return }
+        let eligible = Set(plan.candidates.filter {
+            !$0.alreadyInCatalog && ($0.importable || (onboardVaultHeaders && $0.vaultImportable))
+        }.map(\.id))
+        let chosen = selectedOnboardIDs.intersection(eligible).sorted()
+        guard !chosen.isEmpty else { return }
         runExclusive { runner in
             do {
                 let res = try await runner.onboardApply(
-                    planSHA: plan.planSHA256, servers: [],
+                    planSHA: plan.planSHA256, servers: chosen,
                     vaultHeaders: self.onboardVaultHeaders, pruneGlobal: self.onboardPruneGlobal
                 )
                 if let backupID = res.backupID, !backupID.isEmpty {

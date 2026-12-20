@@ -68,8 +68,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleName</key><string>MCPScope</string>
   <key>CFBundleExecutable</key><string>MCPScopeApp</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.2.0</string>
-  <key>CFBundleVersion</key><string>2</string>
+  <key>CFBundleShortVersionString</key><string>0.3.0</string>
+  <key>CFBundleVersion</key><string>3</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
 </dict>
@@ -99,6 +99,31 @@ if [ "${1:-}" = "--install" ]; then
   codesign --verify --deep --strict "$INSTALL_DST"
   "$INSTALL_DST/Contents/Helpers/mcpscope" --version
   ROLLBACK_ARMED=0
+  CLI_DIR="$HOME/.local/bin"
+  CLI_LINK="$CLI_DIR/mcpscope"
+  CLI_TARGET="$INSTALL_DST/Contents/Helpers/mcpscope"
+  mkdir -p "$CLI_DIR"
+  if [ ! -e "$CLI_LINK" ] && [ ! -L "$CLI_LINK" ]; then
+    ln -s "$CLI_TARGET" "$CLI_LINK"
+    echo "linked CLI -> $CLI_LINK"
+  elif [ -L "$CLI_LINK" ]; then
+    CUR_TARGET="$(readlink "$CLI_LINK" || true)"
+    case "$CUR_TARGET" in
+      *mcpscope*)
+        ln -sf "$CLI_TARGET" "$CLI_LINK"
+        echo "updated CLI link -> $CLI_LINK"
+        ;;
+      *)
+        echo "skipped CLI link: $CLI_LINK points to unrelated target ($CUR_TARGET)"
+        ;;
+    esac
+  else
+    echo "skipped CLI link: $CLI_LINK already exists as a regular file"
+  fi
+  case ":${PATH:-}:" in
+    *":$CLI_DIR:"*) ;;
+    *) echo "note: add '$CLI_DIR' to your PATH to run 'mcpscope' from any shell" ;;
+  esac
   echo "[5/5] ok (installed $INSTALL_DST)"
   if [ -n "$BACKUP_PATH" ]; then
     echo "rollback command: rm -rf '$INSTALL_DST' && ditto '$BACKUP_PATH' '$INSTALL_DST'"
