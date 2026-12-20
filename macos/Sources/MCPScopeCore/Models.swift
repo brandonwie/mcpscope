@@ -90,12 +90,15 @@ public struct RepoRow: Codable, Identifiable, Sendable {
     public let slug: String
     public let path: String
     public let trackOnly: Bool?
+    public let gatewayEnabled: Bool?
+    public var isGatewayEnabled: Bool { gatewayEnabled ?? false }
     public let vendors: [String]
     public let servers: [RepoServerRow]
 
     enum CodingKeys: String, CodingKey {
         case slug, path, vendors, servers
         case trackOnly = "track_only"
+        case gatewayEnabled = "gateway_enabled"
     }
 }
 
@@ -106,13 +109,15 @@ public struct RepoServerRow: Codable, Identifiable, Sendable {
     public let authTier: String
     public let account: String?
     public let enabled: Bool
+    public let exposure: String?
+    public var isGateway: Bool { exposure == "gateway" }
     public let brokerID: String?
     public let brokerAlive: Bool
     public let killed: Bool
     public let oauthStatus: String?
 
     enum CodingKeys: String, CodingKey {
-        case name, transport, account, enabled, killed
+        case name, transport, account, enabled, exposure, killed
         case authTier = "auth_tier"
         case brokerID = "broker_id"
         case brokerAlive = "broker_alive"
@@ -358,10 +363,11 @@ public struct ToggleResult: Codable, Sendable {
     public let repo: String
     public let server: String
     public let enabled: Bool
+    public let exposure: String?
     public let appliesTo: String
 
     enum CodingKeys: String, CodingKey {
-        case repo, server, enabled
+        case repo, server, enabled, exposure
         case appliesTo = "applies_to"
     }
 }

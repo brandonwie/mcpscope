@@ -120,8 +120,12 @@ public struct CLIRunner: Sendable {
         _ = try? await runRaw(["init"] + manifestArgs())
     }
 
-    public func toggle(repo: String, server: String, enabled: Bool) async throws -> ToggleResult {
-        try await runJSON(["toggle", repo, server, enabled ? "on" : "off", "--json"] + manifestArgs())
+    public func toggle(repo: String, server: String, enabled: Bool, exposure: String? = nil) async throws -> ToggleResult {
+        var args = ["toggle", repo, server, enabled ? "on" : "off", "--json"]
+        if let exposure, !exposure.isEmpty {
+            args += ["--exposure", exposure]
+        }
+        return try await runJSON(args + manifestArgs())
     }
 
     public func setKill(server: String, killed: Bool) async throws -> KillResult {

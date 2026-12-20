@@ -119,15 +119,23 @@ final class MenuModel: ObservableObject {
         }
     }
 
-    func toggleServer(repo: String, server: String, enabled: Bool) {
+    func toggleServer(repo: String, server: String, enabled: Bool, exposure: String? = nil) {
         guard let runner, !busy else { return }
         busy = true
         Task {
             defer { busy = false }
             do {
-                let res = try await runner.toggle(repo: repo, server: server, enabled: enabled)
+                let res = try await runner.toggle(repo: repo, server: server, enabled: enabled, exposure: exposure)
                 let timing = res.appliesTo == "live" ? "applied live" : "applies to new sessions"
-                statusBanner = "\(res.repo)/\(res.server) \(res.enabled ? "ON" : "OFF") — \(timing)"
+                let target = "\(res.repo)/\(res.server)"
+                let state = res.enabled ? "ON" : "OFF"
+                if res.exposure == "gateway" {
+                    statusBanner = "\(target) \(state) (Gateway) — \(timing)"
+                } else if exposure == "native" {
+                    statusBanner = "\(target) promoted to Native — \(timing)"
+                } else {
+                    statusBanner = "\(target) \(state) — \(timing)"
+                }
                 errorBanner = nil
                 snapshot = try await runner.status()
             } catch {

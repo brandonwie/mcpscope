@@ -174,6 +174,8 @@ struct MenuView: View {
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
                                 .background(Color.blue.opacity(0.18), in: Capsule())
+                        } else if repo.isGatewayEnabled {
+                            gatewayBadge
                         }
                     }
                     Text(repo.path)
@@ -195,8 +197,17 @@ struct MenuView: View {
                 if !isTrackOnly && !unattached.isEmpty {
                     Menu {
                         ForEach(unattached) { srv in
-                            Button("Enable \(srv.name)") {
-                                model.toggleServer(repo: repo.slug, server: srv.name, enabled: true)
+                            if repo.isGatewayEnabled && srv.transport == "http" && srv.authTier == "broker" {
+                                Button("Add \(srv.name) live (Gateway)") {
+                                    model.toggleServer(repo: repo.slug, server: srv.name, enabled: true, exposure: "gateway")
+                                }
+                                Button("Add \(srv.name) (Native, next session)") {
+                                    model.toggleServer(repo: repo.slug, server: srv.name, enabled: true, exposure: "native")
+                                }
+                            } else {
+                                Button("Enable \(srv.name)") {
+                                    model.toggleServer(repo: repo.slug, server: srv.name, enabled: true)
+                                }
                             }
                         }
                     } label: {
@@ -204,6 +215,7 @@ struct MenuView: View {
                     }
                     .menuStyle(.borderlessButton)
                     .frame(width: 20)
+                    .disabled(model.busy)
                 }
                 Menu {
                     Button("Remove from manifest") {
@@ -233,7 +245,8 @@ struct MenuView: View {
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(repo.servers) { srv in
-                    repoServerRow(repoSlug: repo.slug, isTrackOnly: isTrackOnly, server: srv)
+                    repoServerRow(repoSlug: repo.slug, isTrackOnly: isTrackOnly,
+                                  gatewayEnabled: repo.isGatewayEnabled, server: srv)
                 }
             }
         }
@@ -241,7 +254,41 @@ struct MenuView: View {
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
     }
 
-    private func repoServerRow(repoSlug: String, isTrackOnly: Bool, server: RepoServerRow) -> some View {
+    private var gatewayBadge: some View {
+        Text("Gateway")
+            .font(.system(size: 9, weight: .semibold))
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(Color.indigo.opacity(0.14), in: Capsule())
+            .fixedSize()
+    }
+
+    private func exposureMenu(repoSlug: String, server: RepoServerRow) -> some View {
+        Menu {
+            if server.isGateway {
+                Button("Promote to Native") {
+                    model.toggleServer(repo: repoSlug, server: server.name, enabled: server.enabled, exposure: "native")
+                }
+            } else {
+                Button("Switch to Gateway (Live)") {
+                    model.toggleServer(repo: repoSlug, server: server.name, enabled: true, exposure: "gateway")
+                }
+            }
+        } label: {
+            Label("Change server mode", systemImage: "arrow.left.arrow.right")
+                .labelStyle(.iconOnly)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .controlSize(.mini)
+        .fixedSize()
+        .help(server.isGateway
+            ? "Switch to Plane A native tools on next session"
+            : "Activate immediately in live sessions (including Codex) via Plane B gateway")
+        .disabled(model.busy)
+    }
+
+    private func repoServerRow(repoSlug: String, isTrackOnly: Bool, gatewayEnabled: Bool, server: RepoServerRow) -> some View {
         let verifyKey = "\(repoSlug)/\(server.name)"
         let vrep = model.verifyResults[verifyKey]
 
@@ -251,6 +298,9 @@ struct MenuView: View {
                     HStack(spacing: 5) {
                         Text(server.name)
                             .font(.callout)
+                        if server.isGateway {
+                            gatewayBadge
+                        }
                         if server.killed {
                             Text("KILLED")
                                 .font(.system(size: 9, weight: .bold))
@@ -292,6 +342,9 @@ struct MenuView: View {
                     .tint(server.killed ? .green : .red)
                 }
                 if !isTrackOnly {
+                    if gatewayEnabled && server.transport == "http" && server.authTier == "broker" {
+                        exposureMenu(repoSlug: repoSlug, server: server)
+                    }
                     Toggle("", isOn: Binding(
                         get: { server.enabled },
                         set: { model.toggleServer(repo: repoSlug, server: server.name, enabled: $0) }

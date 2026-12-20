@@ -35,7 +35,54 @@ struct MCPScopeSmoke {
         }
     }
 
+    static func checkGatewayExposure() throws {
+        struct Fixture: Decodable {
+            let repo: RepoRow
+            let toggle: ToggleResult
+        }
+
+        let gateway = """
+        {
+          "repo": {
+            "slug": "demo", "path": "/tmp/demo", "vendors": ["codex"], "gateway_enabled": true,
+            "servers": [{
+              "name": "notion", "transport": "http", "auth_tier": "broker", "enabled": true,
+              "broker_alive": true, "killed": false, "exposure": "gateway"
+            }]
+          },
+          "toggle": {"repo": "demo", "server": "notion", "enabled": true, "applies_to": "live", "exposure": "gateway"}
+        }
+        """
+        let decoder = JSONDecoder()
+        let current = try decoder.decode(Fixture.self, from: Data(gateway.utf8))
+        guard current.repo.gatewayEnabled == true, current.repo.isGatewayEnabled,
+              let server = current.repo.servers.first, server.exposure == "gateway", server.isGateway,
+              current.toggle.exposure == "gateway" else {
+            throw NSError(domain: "MCPScopeSmoke", code: 12, userInfo: [NSLocalizedDescriptionKey: "unexpected gateway exposure"])
+        }
+
+        let phase2 = """
+        {
+          "repo": {
+            "slug": "demo", "path": "/tmp/demo", "vendors": ["codex"],
+            "servers": [{
+              "name": "notion", "transport": "http", "auth_tier": "broker", "enabled": true,
+              "broker_alive": true, "killed": false
+            }]
+          },
+          "toggle": {"repo": "demo", "server": "notion", "enabled": true, "applies_to": "new_sessions"}
+        }
+        """
+        let legacy = try decoder.decode(Fixture.self, from: Data(phase2.utf8))
+        guard legacy.repo.gatewayEnabled == nil, !legacy.repo.isGatewayEnabled,
+              let legacyServer = legacy.repo.servers.first, legacyServer.exposure == nil, !legacyServer.isGateway,
+              legacy.toggle.exposure == nil else {
+            throw NSError(domain: "MCPScopeSmoke", code: 13, userInfo: [NSLocalizedDescriptionKey: "unexpected Phase 2 exposure defaults"])
+        }
+    }
+
     static func run() async throws {
+        try checkGatewayExposure()
         let fm = FileManager.default
         let tmpDir = fm.temporaryDirectory.appendingPathComponent("mcpscope-swift-smoke-\(UUID().uuidString)")
         try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
