@@ -21,15 +21,17 @@ final class MenuModel: ObservableObject {
     @Published private(set) var lastBackupID: String?
     @Published var confirmingAdoptRepoRoot: String?
     @Published var pruneGlobalOnAdopt: Bool = false
-    @Published var adoptMountChoice: String = ""
+    @Published var claudeLocalFallback = false
     @Published private(set) var busy = false
     @Published private(set) var statusBanner: String?
     @Published private(set) var errorBanner: String?
 
     private var runner: CLIRunner?
     private var refreshTimer: Timer?
+    private let onHomeMigrated: () -> Void
 
-    init() {
+    init(onHomeMigrated: @escaping () -> Void = {}) {
+        self.onHomeMigrated = onHomeMigrated
         do {
             self.runner = try CLIRunner()
         } catch {
@@ -67,8 +69,13 @@ final class MenuModel: ObservableObject {
             busy = true
             defer { busy = false }
             do {
-                try await runner.ensureInitialized()
-                snapshot = try await runner.status()
+                // Let status discover a legacy manifest before init creates a new one.
+                do {
+                    snapshot = try await runner.status()
+                } catch CLIRunnerError.executionFailed where snapshot == nil {
+                    try await runner.ensureInitialized()
+                    snapshot = try await runner.status()
+                }
                 if clearErrors {
                     errorBanner = nil
                 }
@@ -207,21 +214,23 @@ final class MenuModel: ObservableObject {
         }
     }
 
-    func setMount(mode: String, repo: String? = nil, applyAll: Bool = false) {
+    func migrateLegacyHome() {
         guard let runner else { return }
         Task {
             busy = true
             defer { busy = false }
             do {
-                let res = try await runner.setMount(mode: mode, repo: repo, applyAll: applyAll)
-                let label = (res.effectiveMount ?? res.defaultMount) == "central"
-                    ? "Central Folder (~/.local/state/mcpscope/rendered)"
-                    : "Repo-Local (.local/mcpscope)"
-                if let r = res.repo, !r.isEmpty {
-                    statusBanner = "\(r) config storage -> \(label)"
-                } else {
-                    statusBanner = "Default config storage -> \(label) (\(res.migrated.count) repo(s) migrated)"
+                let res = try await runner.migrateHome(dryRun: false)
+                // The bundled daemon defers startup while a legacy home is pending.
+                onHomeMigrated()
+                lastBackupID = res.backupID.flatMap { $0.isEmpty ? nil : $0 }
+                var message = res.alreadyMigrated
+                    ? "Legacy home already migrated"
+                    : "Migrated \(res.migratedFiles.count) files and cleaned \(res.cleanedLegacyStubs.count) legacy stubs"
+                if !res.skipped.isEmpty {
+                    message += " • \(res.skipped.count) skipped"
                 }
+                statusBanner = message
                 errorBanner = nil
                 snapshot = try await runner.status()
             } catch {
@@ -230,7 +239,14 @@ final class MenuModel: ObservableObject {
         }
     }
 
-    func adoptRepo(repoRoot: String, planSHA: String?, mount: String? = nil, takeoverForeign: Bool, pruneGlobal: Bool, shadowOnly: Bool) {
+    func adoptRepo(
+        repoRoot: String,
+        planSHA: String?,
+        claudeLocalFallback: Bool = false,
+        takeoverForeign: Bool,
+        pruneGlobal: Bool,
+        shadowOnly: Bool
+    ) {
         guard let runner else { return }
         Task {
             busy = true
@@ -239,7 +255,7 @@ final class MenuModel: ObservableObject {
                 let res = try await runner.adopt(
                     repoPath: repoRoot,
                     planSHA: planSHA,
-                    mount: mount,
+                    claudeLocalFallback: claudeLocalFallback,
                     takeoverForeign: takeoverForeign,
                     pruneGlobal: pruneGlobal,
                     shadowOnly: shadowOnly

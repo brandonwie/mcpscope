@@ -20,9 +20,19 @@ struct MCPScopeSmoke {
         try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: tmpDir) }
 
+        // Keep migration discovery, vendor configs and backups away from the user's home.
+        let store = tmpDir.appendingPathComponent(".mcpscope")
+        setenv("HOME", tmpDir.path, 1)
+        setenv("MCPSCOPE_HOME", store.path, 1)
+        setenv("MCPSCOPE_STATE_DIR", tmpDir.appendingPathComponent("state").path, 1)
+        setenv("CLAUDE_CONFIG_DIR", tmpDir.appendingPathComponent(".claude").path, 1)
+        setenv("CODEX_HOME", tmpDir.appendingPathComponent(".codex").path, 1)
+        let manifestPath = store.appendingPathComponent("manifest.json").path
+        setenv("MCPSCOPE_MANIFEST", manifestPath, 1)
+
         let repoDir = tmpDir.appendingPathComponent("demo-repo")
-        try fm.createDirectory(at: repoDir, withIntermediateDirectories: true)
-        let manifestPath = tmpDir.appendingPathComponent("manifest.json").path
+        let git = try CLIRunner(binaryURL: URL(fileURLWithPath: "/usr/bin/git"))
+        _ = try await git.runRaw(["init", "--quiet", repoDir.path])
 
         // Write a sample untracked .mcp.json containing Notion + safe secret:/ ref
         let sampleMCP = """
@@ -35,8 +45,22 @@ struct MCPScopeSmoke {
         """
         try sampleMCP.write(to: repoDir.appendingPathComponent(".mcp.json"), atomically: true, encoding: .utf8)
 
-        let runner = try CLIRunner(manifestPath: manifestPath)
-        try await runner.ensureInitialized()
+        // Discover a legacy manifest before creating its destination, just like first launch.
+        let runner = try CLIRunner()
+        let legacyPath = tmpDir.appendingPathComponent(".config/mcpscope/manifest.json").path
+        _ = try await runner.runRaw(["init", "--manifest", legacyPath])
+        let initial = try await runner.status()
+        let preview = try await runner.migrateHome(dryRun: true)
+        guard initial.homeDir == store.path, initial.hasLegacyHome == true,
+              preview.dryRun, preview.homeDir == store.path, !preview.migratedFiles.isEmpty,
+              !fm.fileExists(atPath: manifestPath) else {
+            throw NSError(domain: "MCPScopeSmoke", code: 8, userInfo: [NSLocalizedDescriptionKey: "unexpected migration preview: \(preview)"])
+        }
+        let migration = try await runner.migrateHome()
+        guard !migration.dryRun, !migration.alreadyMigrated, migration.backupID?.isEmpty == false,
+              migration.migratedFiles == preview.migratedFiles, fm.fileExists(atPath: manifestPath) else {
+            throw NSError(domain: "MCPScopeSmoke", code: 9, userInfo: [NSLocalizedDescriptionKey: "home migration failed: \(migration)"])
+        }
 
         // 1. Scan must mark secret ref safely (NOT containsSecrets!)
         let scan = try await runner.scan(rootPath: tmpDir.path)
@@ -65,17 +89,14 @@ struct MCPScopeSmoke {
             throw NSError(domain: "MCPScopeSmoke", code: 4, userInfo: [NSLocalizedDescriptionKey: "status missing adopted repo"])
         }
 
-        // 4. Switch storage mode to Single Central Folder and back to Repo-Local (.local/mcpscope)
-        let toCentral = try await runner.setMount(mode: "central", repo: "demo-repo")
-        guard toCentral.effectiveMount == "central" else {
-            throw NSError(domain: "MCPScopeSmoke", code: 7, userInfo: [NSLocalizedDescriptionKey: "mount central failed: \(toCentral)"])
+        // 4. The CLI reports the canonical home even when runtime state is elsewhere.
+        guard liveStatus.homeDir == store.path, liveStatus.hasLegacyHome == false else {
+            throw NSError(domain: "MCPScopeSmoke", code: 7, userInfo: [NSLocalizedDescriptionKey: "unexpected home or legacy status"])
         }
-        if fm.fileExists(atPath: repoDir.appendingPathComponent(".local/mcpscope").path) {
-            throw NSError(domain: "MCPScopeSmoke", code: 8, userInfo: [NSLocalizedDescriptionKey: ".local/mcpscope still exists after switching to central"])
-        }
-        let toLocal = try await runner.setMount(mode: "local_stub", repo: "demo-repo")
-        guard toLocal.effectiveMount == "local_stub" else {
-            throw NSError(domain: "MCPScopeSmoke", code: 9, userInfo: [NSLocalizedDescriptionKey: "mount local_stub failed: \(toLocal)"])
+        let repeatPreview = try await runner.migrateHome(dryRun: true)
+        guard repeatPreview.alreadyMigrated, repeatPreview.migratedFiles.isEmpty,
+              repeatPreview.cleanedLegacyStubs.isEmpty, repeatPreview.skipped.isEmpty else {
+            throw NSError(domain: "MCPScopeSmoke", code: 10, userInfo: [NSLocalizedDescriptionKey: "migration still pending: \(repeatPreview)"])
         }
 
         let doc = try await runner.doctor()

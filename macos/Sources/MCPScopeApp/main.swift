@@ -8,28 +8,42 @@ final class BundledDaemonManager {
     private var child: Process?
 
     func ensureRunning() {
-        guard let bin = CLIRunner.locateBinary() else { return }
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let stateDir = ProcessInfo.processInfo.environment["MCPSCOPE_STATE_DIR"]
-            ?? "\(home)/.local/state/mcpscope"
-        let sockPath = "\(stateDir)/mcpscope.sock"
+        guard child?.isRunning != true, let bin = CLIRunner.locateBinary() else { return }
+        let fm = FileManager.default
+        let env = ProcessInfo.processInfo.environment
+        let home = fm.homeDirectoryForCurrentUser.path
+        let mcpscopeHome = env["MCPSCOPE_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? "\(home)/.mcpscope"
+        let stateOverride = env["MCPSCOPE_STATE_DIR"].flatMap { $0.isEmpty ? nil : $0 }
+        let stateDir = stateOverride ?? mcpscopeHome
+        let sockPath = "\(stateDir)/run/mcpscope.sock"
 
         // If an external or prior daemon already owns a live socket, leave it alone.
         if isSocketAlive(path: sockPath) {
             return
         }
 
-        let fm = FileManager.default
-        try? fm.createDirectory(atPath: stateDir, withIntermediateDirectories: true)
-        let logPath = "\(stateDir)/daemon.log"
+        do {
+            let permissions: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
+            for path in ["\(stateDir)/run", "\(stateDir)/logs"] {
+                try fm.createDirectory(atPath: path, withIntermediateDirectories: true, attributes: permissions)
+                try fm.setAttributes(permissions, ofItemAtPath: path)
+            }
+        } catch {
+            fputs("MCPScopeApp: failed to prepare daemon directories: \(error)\n", stderr)
+            return
+        }
+        let logPath = "\(stateDir)/logs/daemon.log"
         if !fm.fileExists(atPath: logPath) {
-            fm.createFile(atPath: logPath, contents: nil)
+            fm.createFile(atPath: logPath, contents: nil, attributes: [.posixPermissions: 0o600])
         }
 
         let proc = Process()
         proc.executableURL = bin
-        var args = ["serve", "--state-dir", stateDir]
-        if let mp = ProcessInfo.processInfo.environment["MCPSCOPE_MANIFEST"], !mp.isEmpty {
+        var args = ["serve"]
+        if let stateOverride {
+            args += ["--state-dir", stateOverride]
+        }
+        if let mp = env["MCPSCOPE_MANIFEST"], !mp.isEmpty {
             args += ["--manifest", mp]
         }
         proc.arguments = args
@@ -43,7 +57,7 @@ final class BundledDaemonManager {
             self.child = proc
             // Brief startup wait so the very first popover refresh sees Daemon Running (UDS).
             for _ in 0..<20 {
-                if isSocketAlive(path: sockPath) { break }
+                if !proc.isRunning || isSocketAlive(path: sockPath) { break }
                 Thread.sleep(forTimeInterval: 0.1)
             }
         } catch {
@@ -81,12 +95,13 @@ final class BundledDaemonManager {
 
 @MainActor
 final class StatusBarController: NSObject {
-    private let model = MenuModel()
+    private let model: MenuModel
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
     private var updates: AnyCancellable?
 
-    override init() {
+    init(daemonManager: BundledDaemonManager) {
+        model = MenuModel(onHomeMigrated: daemonManager.ensureRunning)
         super.init()
         item.autosaveName = "MCPScope"
         if let button = item.button {
@@ -158,7 +173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         daemonManager.ensureRunning()
-        controller = StatusBarController()
+        controller = StatusBarController(daemonManager: daemonManager)
     }
 
     func applicationWillTerminate(_ notification: Notification) {

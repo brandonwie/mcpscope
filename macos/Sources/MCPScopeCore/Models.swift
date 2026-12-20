@@ -23,8 +23,8 @@ public struct CacheStats: Codable, Sendable {
 public struct StatusSnapshot: Codable, Sendable {
     public let version: String
     public let manifestPath: String
-    public let defaultMount: String?
-    public let centralDir: String?
+    public let homeDir: String?
+    public let hasLegacyHome: Bool?
     public let brokerReachable: Bool
     public let brokerTransport: String
     public let brokerURL: String
@@ -35,8 +35,8 @@ public struct StatusSnapshot: Codable, Sendable {
     enum CodingKeys: String, CodingKey {
         case version, cache, catalog, repos
         case manifestPath = "manifest_path"
-        case defaultMount = "default_mount"
-        case centralDir = "central_dir"
+        case homeDir = "home_dir"
+        case hasLegacyHome = "has_legacy_home"
         case brokerReachable = "broker_reachable"
         case brokerTransport = "broker_transport"
         case brokerURL = "broker_url"
@@ -72,15 +72,12 @@ public struct RepoRow: Codable, Identifiable, Sendable {
     public var id: String { slug }
     public let slug: String
     public let path: String
-    public let mount: String?
-    public let mountOverride: String?
     public let trackOnly: Bool?
     public let vendors: [String]
     public let servers: [RepoServerRow]
 
     enum CodingKeys: String, CodingKey {
-        case slug, path, mount, vendors, servers
-        case mountOverride = "mount_override"
+        case slug, path, vendors, servers
         case trackOnly = "track_only"
     }
 }
@@ -236,7 +233,6 @@ public struct AdoptResult: Codable, Sendable {
     public let mode: String
     public let slug: String
     public let repoPath: String
-    public let mount: String?
     public let planSHA256: String
     public let backupID: String?
     public let adoptedServers: [String]
@@ -245,7 +241,7 @@ public struct AdoptResult: Codable, Sendable {
     public let prunedGlobal: [String]?
 
     enum CodingKeys: String, CodingKey {
-        case mode, slug, mount
+        case mode, slug
         case repoPath = "repo_path"
         case planSHA256 = "plan_sha256"
         case backupID = "backup_id"
@@ -367,21 +363,22 @@ public struct ClearCacheResult: Codable, Sendable {
     public let cleared: Int
 }
 
-public struct MountResult: Codable, Sendable {
-    public let scope: String
-    public let mode: String
-    public let defaultMount: String
-    public let centralDir: String?
-    public let repo: String?
-    public let effectiveMount: String?
-    public let migrated: [String]
-    public let cleanedOld: [String]
+public struct MigrateHomeResult: Codable, Sendable {
+    public let dryRun: Bool
+    public let homeDir: String
+    public let backupID: String?
+    public let migratedFiles: [String]
+    public let cleanedLegacyStubs: [String]
+    public let skipped: [String]
+    public let alreadyMigrated: Bool
 
     enum CodingKeys: String, CodingKey {
-        case scope, mode, repo, migrated
-        case defaultMount = "default_mount"
-        case centralDir = "central_dir"
-        case effectiveMount = "effective_mount"
-        case cleanedOld = "cleaned_old"
+        case skipped
+        case dryRun = "dry_run"
+        case homeDir = "home_dir"
+        case backupID = "backup_id"
+        case migratedFiles = "migrated_files"
+        case cleanedLegacyStubs = "cleaned_legacy_stubs"
+        case alreadyMigrated = "already_migrated"
     }
 }

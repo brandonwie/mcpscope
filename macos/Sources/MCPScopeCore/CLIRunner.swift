@@ -144,14 +144,12 @@ public struct CLIRunner: Sendable {
         _ = try await runRaw(["render", "--json"] + manifestArgs(), allowNonZeroWithStdout: false)
     }
 
-    public func setMount(mode: String, repo: String? = nil, applyAll: Bool = false) async throws -> MountResult {
-        var args = ["mount", mode, "--json"] + manifestArgs()
-        if let r = repo, !r.isEmpty {
-            args += ["--repo", r]
-        } else if applyAll {
-            args.append("--all")
+    public func migrateHome(dryRun: Bool = false) async throws -> MigrateHomeResult {
+        var args = ["migrate-home", "--json"]
+        if dryRun {
+            args.append("--dry-run")
         }
-        return try await runJSON(args)
+        return try await runJSON(args + manifestArgs())
     }
 
     public func scan(rootPath: String, depth: Int = 4) async throws -> ScanReport {
@@ -170,7 +168,7 @@ public struct CLIRunner: Sendable {
         repoPath: String,
         fromConfig: String? = nil,
         planSHA: String? = nil,
-        mount: String? = nil,
+        claudeLocalFallback: Bool = false,
         takeoverForeign: Bool = false,
         pruneGlobal: Bool = false,
         shadowOnly: Bool = false
@@ -182,8 +180,8 @@ public struct CLIRunner: Sendable {
         if let sha = planSHA, !sha.isEmpty {
             args += ["--plan-sha", sha]
         }
-        if let m = mount, !m.isEmpty {
-            args += ["--mount", m]
+        if claudeLocalFallback {
+            args.append("--claude-local-fallback")
         }
         if takeoverForeign {
             args.append("--takeover-foreign")
@@ -198,7 +196,11 @@ public struct CLIRunner: Sendable {
     }
 
     public func restore(backupID: String) async throws -> RestoreResult {
-        try await runJSON(["restore", backupID, "--json"])
+        var args = ["restore", backupID, "--json"]
+        if let stateDir = ProcessInfo.processInfo.environment["MCPSCOPE_STATE_DIR"], !stateDir.isEmpty {
+            args += ["--state-dir", stateDir]
+        }
+        return try await runJSON(args)
     }
 
     public func verify(repo: String, server: String, killTest: Bool = false) async throws -> VerifyReport {
