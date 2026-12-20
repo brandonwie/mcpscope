@@ -142,6 +142,49 @@ type apiEnvelope struct {
 	Message string          `json:"message,omitempty"`
 }
 
+type StdioGrant struct {
+	Enabled    bool   `json:"enabled"`
+	Killed     bool   `json:"killed"`
+	Exposure   string `json:"exposure"`
+	Generation uint64 `json:"generation"`
+	Mode       string `json:"stdio_mode,omitempty"`
+}
+
+// WatchStdio consumes one admin-only SSE stream. A dial failure permits
+// offline startup, while removal or disconnect revokes the current grant.
+func WatchStdio(ctx context.Context, socket, repo, server string, emit func(StdioGrant)) error {
+	transport := &http.Transport{ResponseHeaderTimeout: time.Second, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", socket)
+	}}
+	defer transport.CloseIdleConnections()
+	endpoint := "http://localhost/api/v1/events/stdio?" + url.Values{"repo": {repo}, "server": {server}}.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	scan := bufio.NewScanner(resp.Body)
+	for scan.Scan() {
+		line, ok := strings.CutPrefix(scan.Text(), "data:")
+		if !ok {
+			continue
+		}
+		var g StdioGrant
+		if json.Unmarshal([]byte(line), &g) != nil {
+			break
+		}
+		emit(g)
+	}
+	return nil
+}
+
 // NewClient constructs a daemon client from manifest.BrokerConfig.
 // Administrative traffic always uses the Unix socket.
 func NewClient(cfg manifest.BrokerConfig) (*Client, error) {

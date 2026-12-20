@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/scanner"
 )
 
 func initGitRepo(t *testing.T, dir string) {
@@ -73,6 +74,7 @@ func TestRenderAllVendorsWorktreesRetirementAndClean(t *testing.T) {
 			},
 			"local-tool": {
 				Transport:      "stdio",
+				StdioMode:      "direct",
 				Command:        "$HOME/bin/local-mcp",
 				Args:           []string{"--cfg", "$HOME/.config/local.json"},
 				Env:            map[string]string{"DATA_DIR": "$HOME/data"},
@@ -345,7 +347,7 @@ args = [
 	if err != nil || rep.Refused {
 		t.Fatal(rep, err)
 	}
-	if !strings.HasPrefix(read(codex), original) || !strings.Contains(read(claude), "only-claude") || strings.Contains(read(filepath.Join(repo, pluginDir, "mcp_config.json")), "private") {
+	if !strings.HasPrefix(read(codex), original) || !strings.Contains(read(claude), "only-claude") || strings.Contains(read(filepath.Join(repo, pluginDir, "mcp_config.json")), "only-claude") {
 		t.Fatal("vendor preservation failed")
 	}
 	if !strings.Contains(read(filepath.Join(manifest.ReceiptsDir(state), "app.json")), digest([]byte(read(claude)))) {
@@ -532,7 +534,7 @@ func TestClaudeLocalFallbackNoFalseDriftOnKeyOrderOrHTMLChars(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	customOrder := fmt.Sprintf("{\n  \"zKey\": \"<keep&me>\",\n  \"aKey\": 1,\n  \"projects\": {\n    %q: {\n      \"mcpServers\": {\n        \"mcpscope\": {\"type\":\"http\",\"url\":%q,\"headers\":{\"Authorization\":\"Bearer %s\"}},\n        \"notion\": {\n          \"url\": \"http://127.0.0.1:8787/mcp/r/tracked/s/notion\",\n          \"headers\": {\"Authorization\":\"Bearer %s\"},\n          \"type\": \"http\"\n        }\n      }\n    }\n  }\n}\n", realRepo, m.BrokerGatewayEndpointURL("tracked"), token, token)
+	customOrder := fmt.Sprintf("{\n  \"zKey\": \"<keep&me>\",\n  \"aKey\": 1,\n  \"projects\": {\n    %q: {\n      \"mcpServers\": {\n        \"mcpscope\": {\"type\":\"http\",\"url\":%q,\"headers\":{\"Authorization\":\"Bearer %s\",\"X-MCPScope-Worktree\":%q}},\n        \"notion\": {\n          \"url\": \"http://127.0.0.1:8787/mcp/r/tracked/s/notion\",\n          \"headers\": {\"Authorization\":\"Bearer %s\"},\n          \"type\": \"http\"\n        }\n      }\n    }\n  }\n}\n", realRepo, m.BrokerGatewayEndpointURL("tracked"), token, realRepo, token)
 	if err := os.WriteFile(claudePath, []byte(customOrder), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -596,5 +598,53 @@ func TestGatewayAttachmentsAndRetirement(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(repo, path)); !os.IsNotExist(err) {
 			t.Errorf("%s survived clean: %v", path, err)
 		}
+	}
+}
+
+func TestStdioPlanes(t *testing.T) {
+	dir := t.TempDir()
+	initGitRepo(t, dir)
+	real, _ := filepath.EvalSymlinks(dir)
+	repo := manifest.RepoConfig{Path: dir, Vendors: []string{"codex", "claude", "agy"}, Servers: map[string]manifest.ServerToggle{
+		"local": {}, "direct": {Enabled: true}, "managed": {}, "dynamic": {Exposure: "gateway", Enabled: true},
+	}}
+	m := &manifest.Manifest{SchemaVersion: 1, Broker: manifest.DefaultBroker(), Repos: map[string]manifest.RepoConfig{"r": repo}, Servers: map[string]manifest.ServerConfig{
+		"local":   {Transport: "stdio", Command: "example", Args: []string{"arg"}, Env: map[string]string{"MODE": "test"}},
+		"direct":  {Transport: "stdio", Command: "raw", StdioMode: "direct"},
+		"managed": {Transport: "stdio", Command: "hidden", StdioMode: "daemon_managed", AllowDaemonStdio: true},
+		"dynamic": {Transport: "stdio", Command: "hidden", AllowDaemonStdio: true},
+	}}
+	opts := Options{StateDir: t.TempDir(), BinaryPath: "/opt/bin/mcpscope"}
+	if report, err := Render(m, opts); err != nil || report.Refused {
+		t.Fatal(report, err)
+	}
+	for v, path := range map[string]string{"claude": ".mcp.json", "codex": ".codex/config.toml", "agy": filepath.Join(pluginDir, "mcp_config.json")} {
+		file := filepath.Join(dir, path)
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(b)
+		if strings.Count(text, "X-MCPScope-Worktree") != 2 || strings.Count(text, real) != 2 || strings.Contains(text, "hidden") || strings.Contains(text, "dynamic") || !strings.Contains(text, "/mcp/r/r/s/managed") || !strings.Contains(text, "raw") {
+			t.Fatalf("%s wrong routing", v)
+		}
+		cfg, err := scanner.InspectConfigFile(dir, file, v)
+		if err != nil || cfg.ContainsSecrets || len(cfg.Servers) != 4 {
+			t.Fatalf("%s: %+v %v", v, cfg, err)
+		}
+		found := false
+		for _, s := range cfg.Servers {
+			if s.Name == "local" {
+				found = s.AlreadyBrokered && s.Command == opts.BinaryPath && strings.Join(s.Args, " ") == "stdio-shim --repo r --server local -- example arg"
+			}
+		}
+		if !found {
+			t.Fatalf("%s: missing shim %+v", v, cfg.Servers)
+		}
+	}
+	repo.Servers["local"] = manifest.ServerToggle{Enabled: true}
+	opts.CheckOnly = true
+	if rep, err := Render(m, opts); err != nil || rep.Drifted || rep.Refused {
+		t.Fatal("shim toggle changed files", rep, err)
 	}
 }

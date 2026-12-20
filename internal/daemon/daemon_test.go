@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1184,4 +1185,192 @@ func TestVaultedHeaderBothPlanes(t *testing.T) {
 	if err == nil || err.Error() != "upstream reject rejected vaulted header (HTTP 401)" || rejected.Load() != 1 {
 		t.Fatal("unexpected 401 behavior", err, rejected.Load())
 	}
+}
+
+func TestStdioEventsAndIsolatedBridge(t *testing.T) {
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, err := os.MkdirTemp("/tmp", "mcp-stdio-")
+	must(err)
+	defer os.RemoveAll(dir)
+	dir, err = filepath.EvalSymlinks(dir)
+	must(err)
+	root := filepath.Join(dir, "main")
+	initTestRepo(t, root)
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	for _, wt := range []string{a, b} {
+		runGitCmd(t, root, "worktree", "add", "--detach", wt)
+	}
+	t.Setenv("MCPSCOPE_TEST_PRIVATE", "do-not-inherit")
+	const script = `
+ test "$MODE" = approved && test -z "$MCPSCOPE_TEST_PRIVATE" || exit 1
+ sleep 45 &
+ pid=$!
+ dd if=/dev/zero bs=1024 count=300 >&2 2>/dev/null
+ i=0
+ while [ "$i" -lt 50 ] && read -r line; do
+ i=$((i+1))
+ id=${line#*\"id\":}
+ id=${id%%,*}
+ case "$line" in
+ *notifications/initialized*) continue;;
+ *initialize*) result='{}';;
+ *tools/list*) result='{"tools":[{"name":"read","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}}]}';;
+ *tools/call*) result=$(printf '{"pid":%s,"grandchild":%s,"cwd":"%s","seq":%s,"content":[]}' "$$" "$pid" "$(pwd -P)" "$i");;
+ *) exit 3;;
+ esac
+ printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+ done
+ `
+	srv := manifest.ServerConfig{Transport: "stdio", Command: "sh", Args: []string{"-c", script}, Env: map[string]string{"MODE": "approved"}, AllowDaemonStdio: true, CacheMode: "read_only"}
+	repo := manifest.RepoConfig{Path: root, Vendors: []string{"codex"}, Servers: map[string]manifest.ServerToggle{"local": {Enabled: true, Exposure: "gateway"}}}
+	m := &manifest.Manifest{SchemaVersion: 1, Broker: manifest.DefaultBroker(), Servers: map[string]manifest.ServerConfig{"local": srv}, Repos: map[string]manifest.RepoConfig{"r": repo}}
+	opts := Options{ManifestPath: filepath.Join(dir, "manifest.json"), StateDir: dir, ListenAddr: "127.0.0.1:0", WorktreeWatchInterval: -1, StdioIdleTimeout: 800 * time.Millisecond}
+	must(manifest.Save(opts.ManifestPath, m))
+	d, err := New(opts)
+	must(err)
+	must(d.Start())
+	defer d.Shutdown(context.Background())
+	client, err := broker.NewClient(manifest.BrokerConfig{SocketPath: d.SocketPath()})
+	must(err)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	events := "/api/v1/events/stdio?repo=r&server=local"
+	resp, err := http.Get(d.ListenURL() + events)
+	must(err)
+	resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Fatalf("TCP events: %d", resp.StatusCode)
+	}
+	resp, err = client.HTTPClient.Get("http://localhost" + events)
+	must(err)
+	defer resp.Body.Close()
+	scan := bufio.NewScanner(resp.Body)
+	var last uint64
+	checkGrant := func(enabled, killed bool) {
+		t.Helper()
+		for scan.Scan() {
+			if scan.Text() == "" {
+				continue
+			}
+			var g stdioGrant
+			must(json.Unmarshal([]byte(strings.TrimPrefix(scan.Text(), "data: ")), &g))
+			if g.Enabled != enabled || g.Killed != killed || g.Generation <= last || g.Exposure != "gateway" {
+				t.Fatalf("bad grant %+v", g)
+			}
+			last = g.Generation
+			return
+		}
+		t.Fatalf("missing event: %v", scan.Err())
+	}
+	checkGrant(true, false)
+	const gateway = "/mcp/r/r/gateway"
+	const native = "/mcp/r/r/s/local"
+	const call = `{"name":"mcpscope_call_tool","arguments":{"server":"local","tool":"read"}}`
+	const search = `{"name":"mcpscope_search_tools","arguments":{"server":"local"}}`
+	type info struct {
+		PID, Grandchild, Seq int
+		CWD                  string
+	}
+	token := d.localToken
+	request := func(path, wt, params string, status int) string {
+		t.Helper()
+		body := `{"jsonrpc":"2.0","id":"outer","method":"tools/call","params":` + params + `}`
+		req, err := http.NewRequestWithContext(ctx, "POST", d.ListenURL()+path, strings.NewReader(body))
+		must(err)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set(worktreeHeader, wt)
+		res, err := http.DefaultClient.Do(req)
+		must(err)
+		defer res.Body.Close()
+		data, err := io.ReadAll(res.Body)
+		must(err)
+		if res.StatusCode != status {
+			t.Fatalf("status %d: %s", res.StatusCode, data)
+		}
+		return string(data)
+	}
+	get := func(path, wt, params string) info {
+		t.Helper()
+		data := request(path, wt, params, 200)
+		var doc struct{ Result info }
+		must(json.Unmarshal([]byte(data), &doc))
+		if doc.Result.CWD != wt || doc.Result.PID <= 0 || doc.Result.Grandchild <= 0 {
+			t.Fatalf("wrong child: %s", data)
+		}
+		return doc.Result
+	}
+	gone := func(child info) {
+		t.Helper()
+		for _, pid := range []int{child.PID, child.Grandchild} {
+			for i := 0; i < 200 && syscall.Kill(pid, 0) == nil; i++ {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if syscall.Kill(pid, 0) != syscall.ESRCH {
+				t.Fatalf("orphan pid %d", pid)
+			}
+		}
+	}
+	request(gateway, dir, call, 400)
+	request(native, a, call, 404)
+	if !strings.Contains(request(gateway, a, `{"name":"mcpscope_list"}`, 200), "local") {
+		t.Fatal("missing gateway server")
+	}
+	for _, wt := range []string{a, b} {
+		if result := request(gateway, wt, search, 200); !strings.Contains(result, "read") {
+			t.Fatal(result)
+		}
+	}
+	first, second := get(gateway, a, call), get(gateway, b, call)
+	if first.PID == second.PID || get(gateway, a, call) != first {
+		t.Fatal("shared process or missing read cache")
+	}
+	request(gateway, a, strings.Replace(call, "read", "write", 1), 200)
+	if get(gateway, a, call).Seq == first.Seq {
+		t.Fatal("missing write barrier")
+	}
+	fi, err := os.Stat(filepath.Join(dir, "logs", "stdio-local.log"))
+	must(err)
+	if fi.Mode().Perm() != 0600 || fi.Size() != stdioLogLimit {
+		t.Fatalf("stderr %v", fi)
+	}
+	must(client.SetRepoServerEnabled(ctx, "r", "local", false))
+	checkGrant(false, false)
+	gone(first)
+	gone(second)
+	must(client.SetRepoServerEnabled(ctx, "r", "local", true))
+	checkGrant(true, false)
+	third := get(gateway, a, call)
+	must(client.DisableServer(ctx, "local"))
+	checkGrant(true, true)
+	gone(third)
+	must(client.EnableServer(ctx, "local"))
+	checkGrant(true, false)
+	gone(get(gateway, b, call)) // idle expiry
+	live := get(gateway, a, call)
+	srv.AllowDaemonStdio = false
+	repo.Servers["local"] = manifest.ServerToggle{Enabled: true}
+	m.Servers["local"] = srv
+	must(manifest.Save(opts.ManifestPath, m))
+	must(d.reloadManifest())
+	gone(live)
+	if _, err := d.attachStdio(&upstream{srv: srv}, a); err == nil {
+		t.Fatal("unapproved execution")
+	}
+	if result := request(gateway, a, call, 200); !strings.Contains(result, "isError") {
+		t.Fatal(result)
+	}
+	srv.AllowDaemonStdio = true
+	srv.StdioMode = "daemon_managed"
+	m.Servers["local"] = srv
+	must(manifest.Save(opts.ManifestPath, m))
+	must(d.reloadManifest())
+	request(native, dir, call, 400)
+	final := get(native, b, `{"name":"read"}`)
+	must(d.Shutdown(ctx))
+	gone(final)
 }

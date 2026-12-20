@@ -215,7 +215,8 @@ func RemoveCodexServers(src string, ids map[string]bool) (string, error) {
 	return d.without(ids), nil
 }
 
-func (d tomlDoc) render(m *manifest.Manifest, slug string, activeNames []string, srvs map[string]manifest.ServerConfig, localToken string, takeover bool) (string, error) {
+func (d tomlDoc) render(r *reconciler, wt string, activeNames []string, srvs map[string]manifest.ServerConfig) (string, error) {
+	m, slug, localToken, takeover := r.m, r.slug, r.token, r.Takeover
 	repo := m.Repos[slug]
 	activeSet := map[string]bool{}
 	if repo.GatewayEnabled() {
@@ -258,17 +259,21 @@ func (d tomlDoc) render(m *manifest.Manifest, slug string, activeNames []string,
 			continue
 		}
 		srv := srvs[id]
-		if id == manifest.GatewayServerName || srv.Transport == "http" {
+		if id == manifest.GatewayServerName || srv.Transport == "http" || srv.UsesDaemonStdio() {
 			endpoint := m.BrokerRepoEndpointURL(slug, id, srv)
 			if id == manifest.GatewayServerName {
 				endpoint = m.BrokerGatewayEndpointURL(slug)
 			}
 			b.WriteString(fmt.Sprintf("url = %q\n", endpoint))
 			if localToken != "" {
-				b.WriteString(fmt.Sprintf("http_headers = { \"Authorization\" = %q }\n", "Bearer "+localToken))
+				fmt.Fprintf(&b, "http_headers = { \"Authorization\" = %q", "Bearer "+localToken)
+				if id == manifest.GatewayServerName || srv.UsesDaemonStdio() {
+					fmt.Fprintf(&b, ", \"X-MCPScope-Worktree\" = %q", wt)
+				}
+				b.WriteString(" }\n")
 			}
 		} else {
-			cmd, args, env := expandStdio(srv)
+			cmd, args, env := r.stdio(id, srv)
 			b.WriteString(fmt.Sprintf("command = %q\n", cmd))
 			b.WriteString("args = [")
 			for i, a := range args {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"encoding/xml"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/brandonwie/mcpscope/internal/daemon"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 )
@@ -398,5 +400,47 @@ func TestOnboardAndVaultCLI(t *testing.T) {
 	invoke("vault", "clear-headers", "docs")
 	if store.HasAllVaultedHeaders(srv) {
 		t.Fatal("credential survived clear")
+	}
+}
+
+func TestToggleStdioApproval(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "mcp-approval-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	t.Setenv("MCPSCOPE_STATE_DIR", dir)
+	t.Setenv("MCPSCOPE_MANIFEST", filepath.Join(dir, "manifest.json"))
+	t.Setenv("MCPSCOPE_HOME", dir)
+	path := manifest.DefaultManifestPath()
+	m := &manifest.Manifest{SchemaVersion: 1, Broker: manifest.DefaultBroker(), Servers: map[string]manifest.ServerConfig{"local": {Transport: "stdio", Command: "echo"}}, Repos: map[string]manifest.RepoConfig{"repo": {Path: dir, Vendors: []string{"codex"}}}}
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"toggle", "repo", "local", "on", "--exposure", "gateway", "--no-render", "--json"}
+	if _, err := captureRun(t, args...); err == nil || !strings.Contains(err.Error(), "--approve-stdio") {
+		t.Fatalf("expected approval error: %v", err)
+	}
+	d, err := daemon.New(daemon.Options{ManifestPath: path, StateDir: dir, ListenAddr: "127.0.0.1:0", WorktreeWatchInterval: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = d.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer d.Shutdown(context.Background())
+	if out, err := captureRun(t, append(args, "--approve-stdio")...); err != nil || !strings.Contains(out, `"applies_to": "live"`) {
+		t.Fatal(out, err)
+	}
+	if _, err := captureRun(t, "kill", "local", "on", "--json"); err != nil {
+		t.Fatal(err)
+	}
+	m, err = manifest.Load(path)
+	if err != nil || !m.Servers["local"].AllowDaemonStdio || m.Repos["repo"].Servers["local"].Exposure != "gateway" {
+		t.Fatal(m, err)
+	}
+	out, err := captureRun(t, "status", "--json")
+	if err != nil || strings.Count(out, `"killed": true`) != 2 || strings.Count(out, `"stdio_mode": "shim"`) != 2 || strings.Count(out, `"allow_daemon_stdio": true`) != 2 {
+		t.Fatal(out, err)
 	}
 }

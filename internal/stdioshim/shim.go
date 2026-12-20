@@ -1,0 +1,267 @@
+// Package stdioshim implements the client-spawned, policy-aware MCP server.
+package stdioshim
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/stdio"
+)
+
+type Options struct {
+	Repo, Server, ManifestPath, StateDir, Socket, Version string
+	Command                                               []string
+}
+
+func (o Options) offline() bool {
+	m, err := manifest.Load(o.ManifestPath)
+	if err != nil {
+		return false
+	}
+	srv := m.Servers[o.Server]
+	t := m.Repos[o.Repo].Servers[o.Server]
+	if srv.EffectiveStdioMode() != "shim" || !t.Enabled || t.EffectiveExposure() != "native" {
+		return false
+	}
+	b, err := os.ReadFile(filepath.Join(o.StateDir, "state", "kills.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	var kills map[string]bool
+	return err == nil && json.Unmarshal(b, &kills) == nil && kills != nil && !kills[srv.EffectiveBrokerID(o.Server)]
+}
+
+func (o Options) watch(ctx context.Context, updates chan<- bool) {
+	if o.Socket == "" {
+		o.Socket = manifest.SocketPath(o.StateDir)
+		if m, err := manifest.Load(o.ManifestPath); err == nil && m.Broker.SocketPath != "" && m.Broker.SocketPath != manifest.DefaultBroker().SocketPath {
+			o.Socket, _ = manifest.ExpandHome(m.Broker.SocketPath)
+		}
+	}
+	send := func(on bool) {
+		select {
+		case updates <- on:
+		case <-ctx.Done():
+		}
+	}
+	delay := 100 * time.Millisecond
+	for ctx.Err() == nil {
+		err := broker.WatchStdio(ctx, o.Socket, o.Repo, o.Server, func(g broker.StdioGrant) {
+			send(g.Enabled && !g.Killed && (g.Exposure == "" || g.Exposure == "native") && (g.Mode == "" || g.Mode == "shim"))
+			delay = 100 * time.Millisecond
+		})
+		if err != nil {
+			send(o.offline())
+		} else {
+			send(false)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		delay = min(delay*2, 3*time.Second)
+	}
+}
+
+func disabled(req stdio.Message, server string) stdio.Message {
+	msg := stdio.Message{JSONRPC: "2.0", ID: req.ID}
+	reason := fmt.Sprintf("MCPScope: stdio server %q is currently disabled", server)
+	switch req.Method {
+	case "tools/list":
+		msg.Result = json.RawMessage(`{"tools":[]}`)
+	case "resources/list":
+		msg.Result = json.RawMessage(`{"resources":[]}`)
+	case "resources/templates/list":
+		msg.Result = json.RawMessage(`{"resourceTemplates":[]}`)
+	case "prompts/list":
+		msg.Result = json.RawMessage(`{"prompts":[]}`)
+	case "tools/call":
+		msg.Result, _ = json.Marshal(map[string]any{"isError": true, "content": []map[string]string{{"type": "text", "text": reason}}})
+	default:
+		msg.Error, _ = json.Marshal(map[string]any{"code": -32001, "message": reason})
+	}
+	return msg
+}
+
+func (o Options) initialize(req stdio.Message) stdio.Message {
+	var p struct{ ProtocolVersion string }
+	_ = json.Unmarshal(req.Params, &p)
+	if p.ProtocolVersion == "" {
+		p.ProtocolVersion = "2025-11-25"
+	}
+	result, _ := json.Marshal(map[string]any{
+		"protocolVersion": p.ProtocolVersion, "capabilities": map[string]any{"tools": map[string]bool{"listChanged": true}},
+		"serverInfo": map[string]string{"name": "mcpscope-stdio-shim", "version": o.Version},
+	})
+	return stdio.Message{JSONRPC: "2.0", ID: req.ID, Result: result}
+}
+
+type session struct {
+	ctx    context.Context
+	revoke context.CancelFunc
+	child  *stdio.Client
+}
+
+func (s *session) start(ctx context.Context) {
+	s.ctx, s.revoke = context.WithCancel(ctx)
+}
+
+func (s *session) stop(reapers *sync.WaitGroup) {
+	if s.revoke != nil {
+		s.revoke()
+	}
+	if s.child != nil {
+		// A TERM-resistant process must not delay list_changed or blocked calls.
+		reapers.Add(1)
+		go func(child *stdio.Client) { defer reapers.Done(); child.Close() }(s.child)
+	}
+	*s = session{}
+}
+
+// Run serializes policy transitions and replies. Each pending call carries
+// its original grant so a quick OFF/ON cannot release an old response.
+func Run(parent context.Context, o Options, in io.Reader, out io.Writer) error {
+	if o.Repo == "" || o.Server == "" || len(o.Command) == 0 {
+		return errors.New("usage: mcpscope stdio-shim --repo REPO --server SERVER -- COMMAND [ARGS...]")
+	}
+	if o.ManifestPath == "" {
+		o.ManifestPath = manifest.DefaultManifestPath()
+	}
+	if o.StateDir == "" {
+		o.StateDir = manifest.DefaultStateDir()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	updates := make(chan bool)
+	go o.watch(ctx, updates)
+	requests := make(chan stdio.Message)
+	go func() {
+		defer close(requests)
+		scan := bufio.NewScanner(in)
+		scan.Buffer(make([]byte, 4096), 16<<20)
+		for scan.Scan() {
+			var msg stdio.Message
+			if json.Unmarshal(scan.Bytes(), &msg) != nil {
+				continue
+			}
+			select {
+			case requests <- msg:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	type response struct {
+		grant          context.Context
+		request, reply stdio.Message
+	}
+	replies := make(chan response)
+	deliver := func(r response) {
+		select {
+		case replies <- r:
+		case <-ctx.Done():
+		}
+	}
+	enc := json.NewEncoder(out)
+	var active session
+	var init json.RawMessage
+	var reapers sync.WaitGroup
+	defer reapers.Wait()
+	defer active.stop(&reapers)
+	var on, known, initialized bool
+	// Wait for the initial policy before dispatching calls.
+	var input <-chan stdio.Message
+	for {
+		var reply stdio.Message
+		select {
+		case <-ctx.Done():
+			return nil
+		case enabled := <-updates:
+			if known && enabled == on {
+				continue
+			}
+			active.stop(&reapers)
+			on = enabled
+			if on {
+				active.start(ctx)
+			}
+			input = requests
+			known = true
+			if !initialized {
+				continue
+			}
+			reply = stdio.Message{JSONRPC: "2.0", Method: "notifications/tools/list_changed"}
+		case r := <-replies:
+			reply = r.reply
+			if r.grant.Err() != nil {
+				if len(r.request.ID) == 0 {
+					continue
+				}
+				reply = disabled(r.request, o.Server)
+			}
+		case req, ok := <-input:
+			if !ok {
+				return nil
+			}
+			switch {
+			case req.Method == "initialize":
+				init = req.Params
+				initialized = true
+				reply = o.initialize(req)
+			case req.Method == "notifications/initialized":
+				continue
+			case req.Method == "ping":
+				reply = stdio.Message{JSONRPC: "2.0", ID: req.ID, Result: json.RawMessage("{}")}
+			case len(req.ID) == 0 || req.Method == "":
+				if on && active.child != nil {
+					go active.child.Send(active.ctx, req)
+				}
+				continue
+			case !on:
+				reply = disabled(req, o.Server)
+			default:
+				if active.child != nil {
+					select {
+					case <-active.child.Done():
+						active.child = nil
+					default:
+					}
+				}
+				if active.child == nil {
+					cmd := exec.Command(o.Command[0], o.Command[1:]...)
+					cmd.Stderr = os.Stderr
+					g := active.ctx
+					var err error
+					active.child, err = stdio.Start(g, cmd, init, func(msg stdio.Message) { deliver(response{grant: g, reply: msg}) })
+					if err != nil {
+						reply = stdio.Message{JSONRPC: "2.0", ID: req.ID, Error: json.RawMessage(`{"code":-32002,"message":"failed to start stdio server"}`)}
+						break
+					}
+				}
+				go func(g context.Context, c *stdio.Client) {
+					res, err := c.Call(g, req)
+					if err != nil {
+						res = stdio.Message{JSONRPC: "2.0", ID: req.ID, Error: json.RawMessage(`{"code":-32002,"message":"stdio request failed"}`)}
+					}
+					deliver(response{g, req, res})
+				}(active.ctx, active.child)
+				continue
+			}
+		}
+		if err := enc.Encode(reply); err != nil {
+			return err
+		}
+	}
+}

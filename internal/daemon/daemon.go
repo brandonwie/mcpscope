@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -86,6 +87,7 @@ type serverState struct {
 
 // Options configures the standalone MCPScope daemon.
 type Options struct {
+	StdioIdleTimeout      time.Duration // defaults to 10 minutes
 	ManifestPath          string
 	StateDir              string
 	ListenAddr            string        // overrides manifest.Broker.BaseURL host:port if set
@@ -96,18 +98,23 @@ type Options struct {
 // Daemon is MCPScope's standalone local loopback HTTP + Unix Domain Socket MCP proxy,
 // OAuth 2.1 token coordinator, and two-tier RAM-only cache engine.
 type Daemon struct {
-	root       context.Context
-	stop       context.CancelFunc
-	hub        *sessionHub
-	rpcSeq     atomic.Int64
-	localToken string
-	kills      map[string]bool
-	grants     map[scope]grant
-	gateways   map[string]bool
-	generation uint64
-	reloadMu   sync.Mutex
-	opts       Options
-	instanceID string
+	root         context.Context
+	stop         context.CancelFunc
+	hub          *sessionHub
+	rpcSeq       atomic.Int64
+	localToken   string
+	kills        map[string]bool
+	grants       map[scope]grant
+	stdioGrants  map[scope]stdioGrant
+	stdioStreams map[scope]map[chan stdioGrant]bool
+	bridges      map[stdioBridgeKey]*stdioBridge
+	bridgeWG     sync.WaitGroup
+	logMu        sync.Mutex
+	gateways     map[string]bool
+	generation   uint64
+	reloadMu     sync.Mutex
+	opts         Options
+	instanceID   string
 
 	mu           sync.RWMutex
 	manifest     *manifest.Manifest
@@ -181,8 +188,13 @@ func New(opts Options) (*Daemon, error) {
 		return nil, e
 	}
 	root, stop := context.WithCancel(context.Background())
+	if opts.StdioIdleTimeout <= 0 {
+		opts.StdioIdleTimeout = 10 * time.Minute
+	}
 	d := &Daemon{
-		root: root, stop: stop, hub: newSessionHub(), localToken: token, kills: kills, grants: make(map[scope]grant),
+		stdioStreams: make(map[scope]map[chan stdioGrant]bool),
+		bridges:      make(map[stdioBridgeKey]*stdioBridge),
+		root:         root, stop: stop, hub: newSessionHub(), localToken: token, kills: kills, grants: make(map[scope]grant),
 		opts:       opts,
 		instanceID: "mcpscope-" + hex.EncodeToString(idBytes[:]),
 		manifest:   m,
@@ -319,7 +331,10 @@ func (d *Daemon) Start() error {
 
 // Shutdown gracefully stops both listeners, the worktree watcher, and zeroes RAM-only cache entries.
 func (d *Daemon) Shutdown(ctx context.Context) error {
+	d.mu.Lock()
 	d.stop()
+	d.mu.Unlock()
+	d.bridgeWG.Wait()
 	d.stopWorktreeWatcher()
 	d.httpClient.CloseIdleConnections()
 	d.cache.Clear()
@@ -396,6 +411,17 @@ func (d *Daemon) reloadManifest() error {
 			}
 			fi = nil
 		} else {
+			// Removing execution approval before changing the mode can leave an
+			// invalid manifest. Never retain a previous stdio grant in that case.
+			d.mu.Lock()
+			for key, g := range d.grants {
+				if st := d.states[key.server]; st != nil && st.srv.Transport == "stdio" {
+					g.cancel()
+					delete(d.grants, key)
+				}
+			}
+			d.publishStdioLocked()
+			d.mu.Unlock()
 			return err
 		}
 	}
@@ -405,6 +431,12 @@ func (d *Daemon) reloadManifest() error {
 	}
 	d.mu.Lock()
 	d.localToken = token
+	for key, g := range d.grants {
+		if st := d.states[key.server]; st != nil && st.srv.Transport == "stdio" && d.manifest.Repos[key.repo].Path != m.Repos[key.repo].Path {
+			g.cancel()
+			delete(d.grants, key)
+		}
+	}
 	d.manifest = m
 	if fi != nil {
 		d.manifestMT = fi.ModTime()
@@ -480,7 +512,7 @@ func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
 		gateways[slug] = repo.GatewayEnabled()
 		for name, t := range repo.Servers {
 			srv := m.Servers[name]
-			if srv.UsesDaemonProxy() {
+			if srv.UsesDaemonProxy() || srv.Transport == "stdio" {
 				id := srv.EffectiveBrokerID(name)
 				desired[scope{slug, id}] = t
 				if t.EffectiveExposure() == "gateway" {
@@ -492,15 +524,15 @@ func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
 		}
 	}
 	for name, srv := range m.Servers {
-		if !srv.UsesDaemonProxy() {
+		if !srv.UsesDaemonProxy() && srv.Transport != "stdio" {
 			continue
 		}
 		id := srv.EffectiveBrokerID(name)
 		liveServers[id] = true
-		if allowGlobal && (len(m.Repos) == 0 || hasNativeRepo[id] || !hasGatewayRepo[id]) {
+		if srv.UsesDaemonProxy() && allowGlobal && (len(m.Repos) == 0 || hasNativeRepo[id] || !hasGatewayRepo[id]) {
 			desired[scope{server: id}] = manifest.ServerToggle{Enabled: true}
 		}
-		if st := d.states[id]; st == nil || st.srv.URL != srv.URL || st.srv.EffectiveAuthTier() != srv.EffectiveAuthTier() || !maps.Equal(st.srv.Headers, srv.Headers) {
+		if st := d.states[id]; st == nil || (srv.Transport == "stdio" && !reflect.DeepEqual(st.srv, srv)) || st.srv.URL != srv.URL || st.srv.EffectiveAuthTier() != srv.EffectiveAuthTier() || !maps.Equal(st.srv.Headers, srv.Headers) {
 			d.resetServerLocked(id, srv)
 		} else {
 			st.srv = srv
@@ -539,6 +571,7 @@ func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
 			d.grants[key] = d.newGrantLocked(t.Enabled, t.EffectiveExposure())
 		}
 	}
+	d.publishStdioLocked()
 }
 
 func (d *Daemon) lookupServer(id string) (manifest.ServerConfig, *serverState, bool, bool) {
@@ -614,6 +647,7 @@ func (d *Daemon) routes(admin bool) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", d.handleHealthz)
 	if admin {
+		mux.HandleFunc("GET /api/v1/events/stdio", d.handleStdioEvents)
 		mux.HandleFunc("/api/v1/repos/", d.handleRepoAction)
 		mux.HandleFunc("/api/v1/servers", d.handleServersCollection)
 		mux.HandleFunc("/api/v1/servers/", d.handleServerAction)
@@ -689,7 +723,7 @@ func (d *Daemon) listServerViews() []ServerRuntimeView {
 	var list []pair
 	seen := map[string]bool{}
 	for name, srv := range d.manifest.Servers {
-		if !srv.UsesDaemonProxy() {
+		if !srv.UsesDaemonProxy() && srv.Transport != "stdio" {
 			continue
 		}
 		bid := srv.EffectiveBrokerID(name)
@@ -734,11 +768,15 @@ func (d *Daemon) listServerViews() []ServerRuntimeView {
 				cm = "tier1_only"
 			}
 		}
+		protocol := "streamable-http"
+		if p.srv.Transport == "stdio" {
+			protocol = "stdio"
+		}
 		views = append(views, ServerRuntimeView{
 			ID:                p.bid,
 			Name:              p.bid,
 			URL:               p.srv.URL,
-			Protocol:          "streamable-http",
+			Protocol:          protocol,
 			Enabled:           enabled,
 			Quarantined:       false,
 			Connected:         connected && enabled,
@@ -780,6 +818,10 @@ func (d *Daemon) handleServerAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if srv.Transport == "stdio" && action != "disable" && action != "enable" {
+		http.Error(w, "stdio does not support account actions", 400)
+		return
+	}
 	switch action {
 	case "disable", "enable":
 		enabled := action == "enable"
@@ -864,6 +906,7 @@ func (d *Daemon) setGlobal(id string, enabled bool) error {
 	if st := d.states[id]; st != nil {
 		d.resetServerLocked(id, st.srv)
 	}
+	d.publishStdioLocked()
 	return nil
 }
 
@@ -898,10 +941,16 @@ func (d *Daemon) handleRepoAction(w http.ResponseWriter, r *http.Request) {
 	if exposure == "" {
 		exposure = g.exposure
 	}
+	if st := d.states[key.server]; st != nil && st.srv.Transport == "stdio" && exposure == "gateway" && !st.srv.AllowDaemonStdio {
+		d.mu.Unlock()
+		http.Error(w, "stdio execution approval required", 400)
+		return
+	}
 	if ok && (g.enabled != enabled || g.exposure != exposure) {
 		g.cancel()
 		d.grants[key] = d.newGrantLocked(enabled, exposure)
 		d.hub.broadcast(key)
+		d.publishStdioLocked()
 	}
 	d.mu.Unlock()
 	if !ok {
@@ -1037,6 +1086,9 @@ func writeAPIError(w http.ResponseWriter, status int, msg string) {
 }
 
 func (d *Daemon) serverAuthState(serverID string, srv manifest.ServerConfig) (bool, *time.Time, string) {
+	if srv.Transport == "stdio" {
+		return true, nil, "none"
+	}
 	if srv.EffectiveAuthTier() == "vaulted_header" {
 		if d.oauth.Store.HasAllVaultedHeaders(srv) {
 			return true, nil, "vaulted_header"

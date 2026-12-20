@@ -31,6 +31,9 @@ func (d *Daemon) handleGatewayMCP(w http.ResponseWriter, r *http.Request, slug s
 		http.NotFound(w, r)
 		return
 	}
+	if !d.validWorktreeHeader(w, r, slug) {
+		return
+	}
 	key := scope{slug, gatewayScopeID}
 	req, ok := d.readMCP(w, r, key)
 	if !ok {
@@ -51,7 +54,7 @@ func (d *Daemon) handleGatewayMCP(w http.ResponseWriter, r *http.Request, slug s
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 		defer cancel()
 		bypass := strings.EqualFold(r.Header.Get("X-MCPScope-Cache"), "bypass")
-		d.gatewayCall(ctx, w, slug, req, bypass, started)
+		d.gatewayCall(ctx, w, slug, r.Header.Get(worktreeHeader), req, bypass, started)
 	default:
 		writeRPCError(w, req.ID, -32601, "method not found")
 	}
@@ -88,11 +91,11 @@ func (d *Daemon) gatewayTarget(slug, name string) (upstream, error) {
 	}
 	st := d.states[key.server]
 	eligible := d.gateways[slug] && assigned && t.Enabled && t.EffectiveExposure() == "gateway" &&
-		srv.UsesDaemonProxy()
+		(srv.UsesDaemonProxy() || (srv.Transport == "stdio" && srv.AllowDaemonStdio))
 	if !eligible || st == nil || d.kills[key.server] || !g.enabled || g.exposure != "gateway" || g.ctx.Err() != nil {
 		return upstream{}, fmt.Errorf("server %q is unavailable in this gateway", name)
 	}
-	return upstream{key, srv, st, g}, nil
+	return upstream{key: key, srv: srv, st: st, g: g}, nil
 }
 
 func (d *Daemon) gatewayNames(slug string) []string {
@@ -126,7 +129,7 @@ func (d *Daemon) gatewayList(slug string) []map[string]any {
 	return servers
 }
 
-func (d *Daemon) gatewayCall(ctx context.Context, w http.ResponseWriter, slug string, req rpcRequest, bypass bool, started time.Time) {
+func (d *Daemon) gatewayCall(ctx context.Context, w http.ResponseWriter, slug, worktree string, req rpcRequest, bypass bool, started time.Time) {
 	var call struct {
 		Name      string
 		Arguments json.RawMessage
@@ -190,7 +193,7 @@ func (d *Daemon) gatewayCall(ctx context.Context, w http.ResponseWriter, slug st
 		if args.Server != nil {
 			targetSrv = *args.Server
 		}
-		result, err := d.gatewaySearch(ctx, slug, args.Server, strings.ToLower(args.Query), max(1, min(50, args.Limit)), bypass)
+		result, err := d.gatewaySearch(ctx, slug, worktree, args.Server, strings.ToLower(args.Query), max(1, min(50, args.Limit)), bypass)
 		if err != nil {
 			fail(targetSrv, "", err.Error())
 			return
@@ -230,6 +233,14 @@ func (d *Daemon) gatewayCall(ctx context.Context, w http.ResponseWriter, slug st
 			fail(u.key.server, args.Tool, msg)
 			return
 		}
+		if u.srv.Transport == "stdio" {
+			release, err := d.attachStdio(&u, worktree)
+			if err != nil {
+				fail(u.key.server, args.Tool, err.Error())
+				return
+			}
+			defer release()
+		}
 		req.Params, _ = json.Marshal(map[string]any{"name": args.Tool, "arguments": json.RawMessage(innerArgs)})
 		ctx, cancel := u.g.bind(ctx)
 		defer cancel()
@@ -239,7 +250,7 @@ func (d *Daemon) gatewayCall(ctx context.Context, w http.ResponseWriter, slug st
 	}
 }
 
-func (d *Daemon) gatewaySearch(ctx context.Context, slug string, server *string, query string, limit int, bypass bool) (map[string]any, error) {
+func (d *Daemon) gatewaySearch(ctx context.Context, slug, worktree string, server *string, query string, limit int, bypass bool) (map[string]any, error) {
 	names := d.gatewayNames(slug)
 	if server != nil {
 		names = []string{*server}
@@ -268,9 +279,21 @@ func (d *Daemon) gatewaySearch(ctx context.Context, slug string, server *string,
 		if len(tools) >= limit {
 			continue
 		}
+		release := func() {}
+		if u.srv.Transport == "stdio" {
+			release, err = d.attachStdio(&u, worktree)
+			if err != nil {
+				if server != nil {
+					return nil, err
+				}
+				skippedErrors[name] = err.Error()
+				continue
+			}
+		}
 		sctx, scancel := u.g.bind(ctx)
 		raw, _, err := d.callUpstreamToolsList(sctx, u, rpcRequest{Method: "tools/list", Params: json.RawMessage("{}")}, bypass)
 		scancel()
+		release()
 		if err != nil {
 			if server != nil {
 				return nil, err

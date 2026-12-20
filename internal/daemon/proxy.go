@@ -19,6 +19,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/cache"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/stdio"
 )
 
 type rpcRequest struct {
@@ -108,8 +109,11 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	key := scope{slug, serverID}
 	srv, st, g, ok := d.lookup(key)
-	if !ok {
+	if !ok || (srv.Transport == "stdio" && !srv.UsesDaemonStdio()) {
 		http.NotFound(w, r)
+		return
+	}
+	if srv.UsesDaemonStdio() && !d.validWorktreeHeader(w, r, slug) {
 		return
 	}
 	req, ok := d.readMCP(w, r, key)
@@ -132,7 +136,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	if req.Method == "initialize" {
 		var instructions string
 		var hasResources, hasPrompts bool
-		if enabled && authOK {
+		if enabled && authOK && srv.Transport == "http" {
 			_ = d.ensureUpstreamSession(ctx, serverID, srv, st)
 			st.mu.Lock()
 			instructions = st.instructions
@@ -186,7 +190,15 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	target := upstream{key, srv, st, g}
+	target := upstream{key: key, srv: srv, st: st, g: g}
+	if srv.UsesDaemonStdio() {
+		release, err := d.attachStdio(&target, r.Header.Get(worktreeHeader))
+		if err != nil {
+			writeUpstreamError(w, req.ID, err)
+			return
+		}
+		defer release()
+	}
 	bypass := strings.EqualFold(r.Header.Get("X-MCPScope-Cache"), "bypass")
 	if req.Method == "tools/call" {
 		var params struct{ Name string }
@@ -200,7 +212,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	if isTier1Method(req.Method) {
 		raw, status, err = d.callUpstreamToolsList(ctx, target, req, bypass)
 	} else {
-		raw, err = d.forwardUpstreamRPC(ctx, serverID, srv, st, req.Method, req.Params)
+		raw, err = d.forwardGranted(ctx, target, req)
 	}
 	d.finishRPC(w, req.ID, ActivityEvent{Server: serverID, Method: req.Method, CacheStatus: status}, started, raw, err)
 }
@@ -260,10 +272,11 @@ func (g grant) bind(parent context.Context) (context.Context, context.CancelFunc
 }
 
 type upstream struct {
-	key scope
-	srv manifest.ServerConfig
-	st  *serverState
-	g   grant
+	child *stdio.Client
+	key   scope
+	srv   manifest.ServerConfig
+	st    *serverState
+	g     grant
 }
 
 func (u upstream) cacheKey(method string, params json.RawMessage) string {
@@ -279,7 +292,23 @@ func (u upstream) cacheKey(method string, params json.RawMessage) string {
 func (d *Daemon) forwardGranted(ctx context.Context, u upstream, req rpcRequest) (json.RawMessage, error) {
 	ctx, cancel := u.g.bind(ctx)
 	defer cancel()
-	raw, err := d.forwardUpstreamRPC(ctx, u.key.server, u.srv, u.st, req.Method, req.Params)
+	var raw json.RawMessage
+	var err error
+	if u.child != nil {
+		var reply stdio.Message
+		reply, err = u.child.Call(ctx, stdio.Message{Method: req.Method, Params: req.Params})
+		if len(reply.Error) > 0 {
+			var rpcErr upstreamRPCError
+			if json.Unmarshal(reply.Error, &rpcErr) == nil {
+				err = &rpcErr
+			} else {
+				err = errors.New("invalid child RPC error")
+			}
+		}
+		raw = reply.Result
+	} else {
+		raw, err = d.forwardUpstreamRPC(ctx, u.key.server, u.srv, u.st, req.Method, req.Params)
+	}
 	if u.g.ctx.Err() != nil {
 		return nil, context.Canceled
 	}
@@ -362,7 +391,7 @@ func (d *Daemon) finishRPC(w http.ResponseWriter, id json.RawMessage, ev Activit
 
 func (d *Daemon) warmUpstreamTools(ctx context.Context, serverID string) error {
 	srv, st, enabled, ok := d.lookupServer(serverID)
-	if !ok || !enabled {
+	if !ok || !enabled || !srv.UsesDaemonProxy() {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(ctx)

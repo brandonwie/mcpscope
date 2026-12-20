@@ -131,21 +131,23 @@ type OAuthConfig struct {
 // so OAuth sign-in happens ONCE per account across all vendors. Local stdio servers
 // run directly under each agent client (never trapped in launchd).
 type ServerConfig struct {
-	Transport      string            `json:"transport"` // "http" | "stdio"
-	URL            string            `json:"url,omitempty"`
-	BrokerID       string            `json:"broker_id,omitempty"`  // defaults to server map key for daemon proxies
-	AuthTier       string            `json:"auth_tier,omitempty"`  // "broker" | "vaulted_header" | "vendor_managed" | "byo" | "none"
-	Account        string            `json:"account,omitempty"`    // human label, e.g. "work"
-	OAuth          *OAuthConfig      `json:"oauth,omitempty"`      // optional static public PKCE client (for non-DCR servers like Slack)
-	CacheMode      string            `json:"cache_mode,omitempty"` // "" (inherit) | "read_only" | "off"
-	Command        string            `json:"command,omitempty"`
-	Args           []string          `json:"args,omitempty"`
-	Headers        map[string]string `json:"headers,omitempty"`
-	Env            map[string]string `json:"env,omitempty"`
-	StartupTimeout int               `json:"startup_timeout_sec,omitempty"`
-	AccessContract string            `json:"access_contract,omitempty"` // "read_only" | "read_write" | "browser_control"
-	Vendors        []string          `json:"vendors,omitempty"`         // empty => all repo vendors
-	Notes          string            `json:"notes,omitempty"`
+	StdioMode        string            `json:"stdio_mode,omitempty"`
+	AllowDaemonStdio bool              `json:"allow_daemon_stdio,omitempty"`
+	Transport        string            `json:"transport"` // "http" | "stdio"
+	URL              string            `json:"url,omitempty"`
+	BrokerID         string            `json:"broker_id,omitempty"`  // defaults to server map key for daemon proxies
+	AuthTier         string            `json:"auth_tier,omitempty"`  // "broker" | "vaulted_header" | "vendor_managed" | "byo" | "none"
+	Account          string            `json:"account,omitempty"`    // human label, e.g. "work"
+	OAuth            *OAuthConfig      `json:"oauth,omitempty"`      // optional static public PKCE client (for non-DCR servers like Slack)
+	CacheMode        string            `json:"cache_mode,omitempty"` // "" (inherit) | "read_only" | "off"
+	Command          string            `json:"command,omitempty"`
+	Args             []string          `json:"args,omitempty"`
+	Headers          map[string]string `json:"headers,omitempty"`
+	Env              map[string]string `json:"env,omitempty"`
+	StartupTimeout   int               `json:"startup_timeout_sec,omitempty"`
+	AccessContract   string            `json:"access_contract,omitempty"` // "read_only" | "read_write" | "browser_control"
+	Vendors          []string          `json:"vendors,omitempty"`         // empty => all repo vendors
+	Notes            string            `json:"notes,omitempty"`
 }
 
 const GatewayServerName = "mcpscope"
@@ -427,7 +429,7 @@ func (m *Manifest) Validate() error {
 		if name == GatewayServerName || srv.EffectiveBrokerID(name) == GatewayServerName {
 			errs = append(errs, fmt.Sprintf("servers.%s: %q is reserved for the gateway (name and broker ID)", name, GatewayServerName))
 		}
-		if srv.UsesDaemonProxy() {
+		if srv.UsesDaemonProxy() || srv.Transport == "stdio" {
 			id := srv.EffectiveBrokerID(name)
 			if !validIDRe.MatchString(id) {
 				errs = append(errs, fmt.Sprintf("servers.%s: invalid broker id", name))
@@ -472,6 +474,9 @@ func (m *Manifest) Validate() error {
 		}
 		switch srv.Transport {
 		case "http":
+			if srv.StdioMode != "" || srv.AllowDaemonStdio {
+				errs = append(errs, fmt.Sprintf("servers.%s: stdio_mode and allow_daemon_stdio require stdio", name))
+			}
 			if srv.Command != "" || len(srv.Args) > 0 {
 				errs = append(errs, fmt.Sprintf("servers.%s: http server must not specify command/args", name))
 			}
@@ -494,6 +499,15 @@ func (m *Manifest) Validate() error {
 				}
 			}
 		case "stdio":
+			switch srv.EffectiveStdioMode() {
+			case "shim", "direct":
+			case "daemon_managed":
+				if !srv.AllowDaemonStdio {
+					errs = append(errs, fmt.Sprintf("servers.%s: daemon_managed requires allow_daemon_stdio: true", name))
+				}
+			default:
+				errs = append(errs, fmt.Sprintf("servers.%s: invalid stdio_mode %q", name, srv.StdioMode))
+			}
 			if srv.URL != "" {
 				errs = append(errs, fmt.Sprintf("servers.%s: stdio server must not specify url", name))
 			}
@@ -554,7 +568,11 @@ func (m *Manifest) Validate() error {
 			switch t.EffectiveExposure() {
 			case "native":
 			case "gateway":
-				if ok && !srv.UsesDaemonProxy() {
+				if ok && srv.Transport == "stdio" {
+					if !srv.AllowDaemonStdio {
+						errs = append(errs, fmt.Sprintf("repos.%s.servers.%s: gateway exposure for stdio server requires allow_daemon_stdio: true", slug, srvName))
+					}
+				} else if ok && !srv.UsesDaemonProxy() {
 					errs = append(errs, fmt.Sprintf("repos.%s.servers.%s: gateway exposure requires brokered HTTP", slug, srvName))
 				}
 				if ok && len(srv.Vendors) > 0 {
@@ -578,6 +596,20 @@ func (m *Manifest) Validate() error {
 		return errors.New(strings.Join(errs, "; "))
 	}
 	return nil
+}
+
+func (s ServerConfig) EffectiveStdioMode() string {
+	if s.Transport != "stdio" {
+		return ""
+	}
+	if s.StdioMode == "" {
+		return "shim"
+	}
+	return s.StdioMode
+}
+
+func (s ServerConfig) UsesDaemonStdio() bool {
+	return s.Transport == "stdio" && s.AllowDaemonStdio && s.EffectiveStdioMode() == "daemon_managed"
 }
 
 func (s ServerConfig) UsesDaemonProxy() bool {
@@ -915,4 +947,31 @@ func RedactText(raw string) (string, bool) {
 		return subs[1] + sep + "[REDACTED]"
 	})
 	return out, found
+}
+
+func (srv ServerConfig) ExpandStdio() (string, []string, map[string]string) {
+	cmd, err := ExpandHome(srv.Command)
+	if err != nil {
+		cmd = srv.Command
+	}
+	args := make([]string, 0, len(srv.Args))
+	for _, a := range srv.Args {
+		if exp, err := ExpandHome(a); err == nil {
+			args = append(args, exp)
+		} else {
+			args = append(args, a)
+		}
+	}
+	var env map[string]string
+	if len(srv.Env) > 0 {
+		env = make(map[string]string, len(srv.Env))
+		for k, v := range srv.Env {
+			if exp, err := ExpandHome(v); err == nil {
+				env[k] = exp
+			} else {
+				env[k] = v
+			}
+		}
+	}
+	return cmd, args, env
 }

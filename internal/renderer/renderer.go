@@ -21,6 +21,7 @@ const (
 
 // Options controls rendering behavior.
 type Options struct {
+	BinaryPath      string
 	DryRun          bool
 	CheckOnly       bool
 	RepoFilter      string
@@ -55,6 +56,12 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 	}
 	if opts.StateDir == "" {
 		opts.StateDir = manifest.DefaultStateDir()
+	}
+	if opts.BinaryPath == "" {
+		opts.BinaryPath = "mcpscope"
+		if exe, err := os.Executable(); err == nil && !strings.HasSuffix(exe, ".test") {
+			opts.BinaryPath = exe
+		}
 	}
 	var localToken string
 	report := &Report{Actions: []Action{}}
@@ -119,7 +126,7 @@ func needsLocalToken(m *manifest.Manifest, repo manifest.RepoConfig) bool {
 		return true
 	}
 	for name := range repo.Servers {
-		if srv := m.Servers[name]; srv.UsesDaemonProxy() {
+		if srv := m.Servers[name]; srv.UsesDaemonProxy() || srv.UsesDaemonStdio() {
 			return true
 		}
 	}
@@ -131,14 +138,14 @@ func enabledServersForVendor(m *manifest.Manifest, repo manifest.RepoConfig, ven
 	var names []string
 	for name, toggle := range repo.Servers {
 		srv, ok := m.Servers[name]
-		if !ok || !srv.AllowsVendor(vendor) {
+		if !ok || !srv.AllowsVendor(vendor) || toggle.EffectiveExposure() == "gateway" {
 			continue
 		}
 		if srv.Transport == "http" {
-			if !srv.UsesDaemonProxy() || toggle.EffectiveExposure() == "gateway" {
+			if !srv.UsesDaemonProxy() {
 				continue
 			}
-		} else if !toggle.Enabled {
+		} else if srv.EffectiveStdioMode() == "direct" && !toggle.Enabled {
 			continue
 		}
 		out[name] = srv
@@ -148,29 +155,11 @@ func enabledServersForVendor(m *manifest.Manifest, repo manifest.RepoConfig, ven
 	return names, out
 }
 
-func expandStdio(srv manifest.ServerConfig) (string, []string, map[string]string) {
-	cmd, err := manifest.ExpandHome(srv.Command)
-	if err != nil {
-		cmd = srv.Command
-	}
-	args := make([]string, 0, len(srv.Args))
-	for _, a := range srv.Args {
-		if exp, err := manifest.ExpandHome(a); err == nil {
-			args = append(args, exp)
-		} else {
-			args = append(args, a)
-		}
-	}
-	var env map[string]string
-	if len(srv.Env) > 0 {
-		env = make(map[string]string, len(srv.Env))
-		for k, v := range srv.Env {
-			if exp, err := manifest.ExpandHome(v); err == nil {
-				env[k] = exp
-			} else {
-				env[k] = v
-			}
-		}
+func (r *reconciler) stdio(name string, srv manifest.ServerConfig) (string, []string, map[string]string) {
+	cmd, args, env := srv.ExpandStdio()
+	if srv.EffectiveStdioMode() == "shim" {
+		args = append([]string{"stdio-shim", "--repo", r.slug, "--server", name, "--", cmd}, args...)
+		cmd = r.BinaryPath
 	}
 	return cmd, args, env
 }

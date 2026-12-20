@@ -310,7 +310,7 @@ func (r *reconciler) attach(wt, v string) error {
 				if r.Takeover {
 					d.removeB3Markers()
 				}
-				result, e := d.render(r.m, r.slug, names, servers, r.token, r.Takeover)
+				result, e := d.render(r, wt, names, servers)
 				if e != nil {
 					return r.action(v, p, "refused_foreign", e.Error())
 				}
@@ -348,7 +348,7 @@ func (r *reconciler) attach(wt, v string) error {
 						}
 					}
 				}
-				servers := r.servers(v)
+				servers := r.servers(wt, v)
 				for k, val := range rec.Passthrough {
 					if _, ok := servers[k]; !ok && r.repo.Servers[k].EffectiveExposure() != "gateway" && (!r.repo.GatewayEnabled() || k != manifest.GatewayServerName) {
 						servers[k] = val
@@ -440,26 +440,29 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 	return r.action(v, p, status, "")
 }
 
-func (r *reconciler) servers(v string) map[string]any {
+func (r *reconciler) servers(wt, v string) map[string]any {
 	names, configs := enabledServersForVendor(r.m, r.repo, v)
 	result := map[string]any{}
-	httpEntry := func(endpoint string) map[string]any {
+	httpEntry := func(endpoint string, includeWorktree bool) map[string]any {
 		entry := map[string]any{"url": endpoint, "headers": map[string]string{"Authorization": "Bearer " + r.token}}
+		if includeWorktree {
+			entry["headers"].(map[string]string)["X-MCPScope-Worktree"] = wt
+		}
 		if v == "claude" {
 			entry["type"] = "http"
 		}
 		return entry
 	}
 	if r.repo.GatewayEnabled() {
-		result[manifest.GatewayServerName] = httpEntry(r.m.BrokerGatewayEndpointURL(r.slug))
+		result[manifest.GatewayServerName] = httpEntry(r.m.BrokerGatewayEndpointURL(r.slug), true)
 	}
 	for _, name := range names {
 		srv := configs[name]
 		entry := map[string]any{}
-		if srv.Transport == "http" {
-			entry = httpEntry(r.m.BrokerRepoEndpointURL(r.slug, name, srv))
+		if srv.Transport == "http" || srv.UsesDaemonStdio() {
+			entry = httpEntry(r.m.BrokerRepoEndpointURL(r.slug, name, srv), srv.UsesDaemonStdio())
 		} else {
-			cmd, args, env := expandStdio(srv)
+			cmd, args, env := r.stdio(name, srv)
 			entry["command"] = cmd
 			entry["args"] = args
 			if len(env) > 0 {
@@ -516,7 +519,7 @@ func (r *reconciler) fallback(wt string) error {
 	}
 	desired := map[string]any{}
 	if !r.clean {
-		desired = r.servers("claude")
+		desired = r.servers(wt, "claude")
 	}
 	changed := false
 	for id := range rec.Servers {

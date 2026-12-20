@@ -27,6 +27,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/onboard"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/scanner"
+	"github.com/brandonwie/mcpscope/internal/stdioshim"
 )
 
 const version = "0.3.0-dev"
@@ -51,6 +52,21 @@ func run(args []string) error {
 	sub := args[0]
 	rest := args[1:]
 	switch sub {
+	case "stdio-shim":
+		fs := flag.NewFlagSet(sub, flag.ContinueOnError)
+		o := stdioshim.Options{Version: version}
+		fs.StringVar(&o.Repo, "repo", "", "repository slug")
+		fs.StringVar(&o.Server, "server", "", "catalog server")
+		fs.StringVar(&o.ManifestPath, "manifest", manifest.DefaultManifestPath(), "manifest path")
+		fs.StringVar(&o.StateDir, "state-dir", manifest.DefaultStateDir(), "state directory")
+		fs.StringVar(&o.Socket, "socket", "", "daemon socket")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		o.Command = fs.Args()
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGPIPE)
+		defer cancel()
+		return stdioshim.Run(ctx, o, os.Stdin, os.Stdout)
 	case "service":
 		return cmdService(rest)
 	case "serve":
@@ -106,6 +122,7 @@ func printUsage() {
 
 Usage:
   mcpscope service <status|install|uninstall> [--json]
+  mcpscope stdio-shim --repo REPO --server SERVER [--manifest PATH] [--state-dir DIR] [--socket PATH] -- COMMAND [ARGS...]
   mcpscope serve [--manifest PATH] [--state-dir DIR] [--listen 127.0.0.1:8787] [--socket PATH]
   mcpscope init [--manifest PATH] [--force]
   mcpscope import-b3 <b3-manifest.json> [--manifest PATH] [--catalog-only] [--force] [--json]
@@ -120,7 +137,7 @@ Usage:
   mcpscope verify [--manifest PATH] [--kill-test] [--json] <repo-slug-or-path> <server>
   mcpscope render [--manifest PATH] [--repo SLUG] [--dry-run] [--check] [--no-exclude] [--json]
   mcpscope migrate-home [--manifest PATH] [--dry-run] [--json]
-  mcpscope toggle [--manifest PATH] [--exposure native|gateway] [--no-render] [--json] <repo-slug> <server> <on|off>
+  mcpscope toggle [--manifest PATH] [--exposure native|gateway] [--approve-stdio] [--no-render] [--json] <repo-slug> <server> <on|off>
   mcpscope kill [--manifest PATH] [--json] <server> <on|off>
   mcpscope add-repo [--manifest PATH] [--slug SLUG] [--vendors claude,codex,agy] [--servers s1,s2] [--from-config PATH] [--no-render] [--json] <repo-path>
   mcpscope remove-repo [--manifest PATH] [--clean] [--json] <repo-slug>
@@ -612,10 +629,11 @@ func cmdMigrateHome(args []string) error {
 func cmdToggle(args []string) error {
 	fs := flag.NewFlagSet("toggle", flag.ContinueOnError)
 	mPath := fs.String("manifest", manifest.DefaultManifestPath(), "manifest path")
+	approveStdio := fs.Bool("approve-stdio", false, "allow the daemon to run this stdio command")
 	exposure := fs.String("exposure", "", "server exposure (native or gateway)")
 	noRender := fs.Bool("no-render", false, "update manifest only without re-rendering repo files")
 	asJSON := fs.Bool("json", false, "output JSON")
-	if err := fs.Parse(reorderFlags(args, map[string]bool{"manifest": true, "exposure": true})); err != nil {
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"manifest": true, "exposure": true, "approve-stdio": false})); err != nil {
 		return err
 	}
 	if fs.NArg() != 3 {
@@ -658,7 +676,7 @@ func cmdToggle(args []string) error {
 			repo.Servers = map[string]manifest.ServerToggle{}
 		}
 		srv = m.Servers[srvName]
-		brokered = srv.UsesDaemonProxy()
+		brokered = srv.UsesDaemonProxy() || srv.Transport == "stdio"
 		prevToggle, prevExists := repo.Servers[srvName]
 		wasNative = prevExists && prevToggle.EffectiveExposure() == "native"
 		toggle := prevToggle
@@ -667,8 +685,15 @@ func cmdToggle(args []string) error {
 		case "":
 		case "native", "gateway":
 			if *exposure == "gateway" {
+				if srv.Transport == "stdio" && !srv.AllowDaemonStdio {
+					if !*approveStdio {
+						return errors.New("stdio gateway requires explicit execution approval (--approve-stdio)")
+					}
+					srv.AllowDaemonStdio = true
+					m.Servers[srvName] = srv
+				}
 				if !brokered || !repo.GatewayEnabled() {
-					return errors.New("gateway exposure requires brokered HTTP and an enabled repo gateway")
+					return errors.New("gateway exposure requires an enabled repo gateway and either brokered HTTP or approved stdio")
 				}
 				for _, rv := range repo.Vendors {
 					if !srv.AllowsVendor(rv) {
@@ -720,6 +745,9 @@ func cmdToggle(args []string) error {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			nativeLive := !needsRender && (!*noRender || wasNative)
+			if srv.Transport == "stdio" {
+				nativeLive = !needsRender && srv.EffectiveStdioMode() != "direct"
+			}
 			if e = bc.SetRepoServerState(ctx, slug, srv.EffectiveBrokerID(srvName), enabled, effectiveExposure); e == nil && (effectiveExposure == "gateway" || nativeLive) {
 				applies = "live"
 			}
@@ -1271,6 +1299,8 @@ func cmdStatus(args []string) error {
 	}
 
 	type catalogRow struct {
+		StdioMode         string `json:"stdio_mode,omitempty"`
+		AllowDaemonStdio  *bool  `json:"allow_daemon_stdio,omitempty"`
 		Name              string `json:"name"`
 		Transport         string `json:"transport"`
 		URL               string `json:"url,omitempty"`
@@ -1284,16 +1314,18 @@ func cmdStatus(args []string) error {
 		ReadOnlyToolCount int    `json:"readonly_tool_count"`
 	}
 	type repoServerRow struct {
-		Exposure    string `json:"exposure"`
-		Name        string `json:"name"`
-		Transport   string `json:"transport"`
-		AuthTier    string `json:"auth_tier"`
-		Account     string `json:"account,omitempty"`
-		Enabled     bool   `json:"enabled"`
-		BrokerID    string `json:"broker_id,omitempty"`
-		BrokerAlive bool   `json:"broker_alive"`
-		Killed      bool   `json:"killed"`
-		OAuthStatus string `json:"oauth_status,omitempty"`
+		StdioMode        string `json:"stdio_mode,omitempty"`
+		AllowDaemonStdio *bool  `json:"allow_daemon_stdio,omitempty"`
+		Exposure         string `json:"exposure"`
+		Name             string `json:"name"`
+		Transport        string `json:"transport"`
+		AuthTier         string `json:"auth_tier"`
+		Account          string `json:"account,omitempty"`
+		Enabled          bool   `json:"enabled"`
+		BrokerID         string `json:"broker_id,omitempty"`
+		BrokerAlive      bool   `json:"broker_alive"`
+		Killed           bool   `json:"killed"`
+		OAuthStatus      string `json:"oauth_status,omitempty"`
 	}
 	type repoRow struct {
 		GatewayEnabled bool            `json:"gateway_enabled"`
@@ -1320,7 +1352,13 @@ func cmdStatus(args []string) error {
 			AuthTier:  sc.EffectiveAuthTier(),
 			Account:   sc.Account,
 		}
-		if sc.UsesDaemonProxy() {
+		if sc.Transport == "stdio" {
+			row.StdioMode = sc.EffectiveStdioMode()
+			row.AllowDaemonStdio = &sc.AllowDaemonStdio
+			if bs, ok := brokerByID[bid]; ok {
+				row.Killed = !bs.Enabled
+			}
+		} else if sc.UsesDaemonProxy() {
 			row.BrokerID = bid
 			if bs, ok := brokerByID[bid]; ok {
 				row.BrokerAlive = bs.Connected
@@ -1363,7 +1401,13 @@ func cmdStatus(args []string) error {
 				Account:   sc.Account,
 				Enabled:   r.Servers[sn].Enabled,
 			}
-			if sc.UsesDaemonProxy() {
+			if sc.Transport == "stdio" {
+				row.StdioMode = sc.EffectiveStdioMode()
+				row.AllowDaemonStdio = &sc.AllowDaemonStdio
+				if bs, ok := brokerByID[bid]; ok {
+					row.Killed = !bs.Enabled
+				}
+			} else if sc.UsesDaemonProxy() {
 				row.BrokerID = bid
 				if bs, ok := brokerByID[bid]; ok {
 					row.BrokerAlive = bs.Connected

@@ -224,6 +224,12 @@ func InspectConfigFile(repoRoot, cfgPath, format string) (*DiscoveredConfig, err
 			cfg.ContainsSecrets = true
 		}
 	} else if servers != nil {
+		for i, s := range servers {
+			if isStdioShimCommand(s) {
+				servers[i].AlreadyBrokered = true
+				servers[i].SuggestedAuthTier = "already_brokered"
+			}
+		}
 		cfg.Servers = servers
 		// Scrub loopback MCPScope Bearer headers on AlreadyBrokered entries before
 		// whole-file redaction so Phase 2 local tokens do not trigger false INLINE SECRET alarms.
@@ -241,6 +247,11 @@ func InspectConfigFile(repoRoot, cfgPath, format string) (*DiscoveredConfig, err
 		}
 	}
 	return &cfg, nil
+}
+
+func isStdioShimCommand(s DiscoveredServer) bool {
+	a := s.Args
+	return s.Transport == "stdio" && filepath.Base(s.Command) == "mcpscope" && len(a) >= 7 && a[0] == "stdio-shim" && a[1] == "--repo" && a[3] == "--server" && a[4] == s.Name && a[5] == "--"
 }
 
 func walkRoot(root, cleanHome string, maxDepth int, visited map[devIno]bool, seenFiles map[string]bool, report *ScanReport) {

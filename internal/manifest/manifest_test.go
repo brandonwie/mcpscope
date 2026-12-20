@@ -366,7 +366,7 @@ func TestGatewayValidationAndRouting(t *testing.T) {
 	}{
 		{"mcpscope", ServerConfig{Transport: "stdio", Command: "echo"}, "native", "reserved"},
 		{"docs", ServerConfig{Transport: "http", URL: "https://example.org", BrokerID: "mcpscope"}, "native", "reserved"},
-		{"docs", ServerConfig{Transport: "stdio", Command: "echo"}, "gateway", "brokered HTTP"},
+		{"docs", ServerConfig{Transport: "stdio", Command: "echo"}, "gateway", "allow_daemon_stdio"},
 		{"docs", ServerConfig{Transport: "http", URL: "https://example.org", AuthTier: "byo"}, "gateway", "brokered HTTP"},
 		{"docs", ServerConfig{Transport: "http", URL: "https://example.org", Vendors: []string{"claude"}}, "gateway", "exclude repo vendor"},
 		{"docs", ServerConfig{Transport: "http", URL: "https://example.org"}, "both", "invalid exposure"},
@@ -418,5 +418,46 @@ func TestVaultedHeaderValidation(t *testing.T) {
 	m.Servers["api"] = srv
 	if m.Validate() == nil {
 		t.Error("accepted mixed authentication")
+	}
+}
+
+func TestStdioApproval(t *testing.T) {
+	m := Manifest{SchemaVersion: 1, Broker: DefaultBroker(), Servers: map[string]ServerConfig{}, Repos: map[string]RepoConfig{"r": {Path: ".", Vendors: []string{"codex"}, Servers: map[string]ServerToggle{}}}}
+	for _, tc := range []struct {
+		mode                     string
+		approved, gateway, valid bool
+	}{
+		{"", false, false, true}, {"shim", false, false, true}, {"direct", false, false, true}, {"unknown", true, false, false}, {"daemon_managed", false, false, false}, {"daemon_managed", true, false, true}, {"shim", false, true, false}, {"shim", true, true, true},
+	} {
+		srv := ServerConfig{Transport: "stdio", Command: "echo", StdioMode: tc.mode, AllowDaemonStdio: tc.approved}
+		m.Servers["test"] = srv
+		toggle := ServerToggle{}
+		if tc.gateway {
+			toggle.Exposure = "gateway"
+		}
+		m.Repos["r"].Servers["test"] = toggle
+		if err := m.Validate(); (err == nil) != tc.valid {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+	srv := m.Servers["test"]
+	srv.Vendors = []string{"claude"}
+	m.Servers["test"] = srv
+	if m.Validate() == nil {
+		t.Fatal("accepted excluded gateway vendor")
+	}
+	delete(m.Repos, "r")
+	for _, srv := range []ServerConfig{{StdioMode: "shim"}, {AllowDaemonStdio: true}} {
+		srv.Transport = "http"
+		srv.URL = "https://example.org"
+		m.Servers["test"] = srv
+		if m.Validate() == nil {
+			t.Fatal("accepted stdio fields on HTTP")
+		}
+	}
+	m.Servers["test"] = ServerConfig{Transport: "stdio", Command: "echo", StdioMode: "daemon_managed", AllowDaemonStdio: true, BrokerID: "other"}
+	m.Servers["other"] = ServerConfig{Transport: "http", URL: "https://example.org"}
+	if m.Validate() == nil {
+		t.Fatal("accepted duplicate broker ID")
 	}
 }
