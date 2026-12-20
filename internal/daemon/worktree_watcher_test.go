@@ -151,18 +151,18 @@ func TestWorktreeWatcherAutoPropagatesNewWorktrees(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	acts, err := bc.Activity(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	foundSync := false
-	for _, a := range acts {
-		if a.Method == "worktree/sync" && a.Server == "managed" {
-			foundSync = true
-			break
+	// Rendering commits the files before the watcher records its event.
+	for time.Now().Before(deadline) {
+		acts, err := bc.Activity(context.Background())
+		if err != nil {
+			t.Fatal(err)
 		}
+		for _, a := range acts {
+			if a.Method == "worktree/sync" && a.Server == "managed" {
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	if !foundSync {
-		t.Errorf("expected worktree/sync event in daemon activity, got %+v", acts)
-	}
+	t.Error("expected worktree/sync event in daemon activity")
 }

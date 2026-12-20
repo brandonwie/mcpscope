@@ -83,7 +83,7 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 	if !ok {
 		return nil, fmt.Errorf("unknown server %q in manifest", opts.Server)
 	}
-	if sc.Transport != "http" || sc.EffectiveAuthTier() != "broker" {
+	if !sc.UsesDaemonProxy() {
 		return nil, fmt.Errorf("server %q is %s/%s (not a brokered remote HTTP server)", opts.Server, sc.Transport, sc.EffectiveAuthTier())
 	}
 

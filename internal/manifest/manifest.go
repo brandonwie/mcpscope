@@ -15,10 +15,14 @@ import (
 	"syscall"
 )
 
+const VaultedHeaderPrefix = "secret:/mcpscope/headers/"
+
 const SchemaVersion = 1
 
 var (
-	validIDRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+	sensitiveKey    = regexp.MustCompile(`(?i)(?:^|[-_])(?:authorization|cookie|token|password|passwd|secret|api[-_]?key|private[-_]?key|x-key)$`)
+	validHeaderName = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
+	validIDRe       = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 
 	// Hardcoded machine home path guard for git-tracked manifest portability.
 	absHomePathRe = regexp.MustCompile(`(?:/Users/[^/\s"']+|/home/[^/\s"']+|[A-Za-z]:\\Users\\[^\\\s"']+)`)
@@ -112,13 +116,14 @@ type OAuthConfig struct {
 type ServerConfig struct {
 	Transport      string            `json:"transport"` // "http" | "stdio"
 	URL            string            `json:"url,omitempty"`
-	BrokerID       string            `json:"broker_id,omitempty"`  // defaults to server map key when auth_tier == "broker"
-	AuthTier       string            `json:"auth_tier,omitempty"`  // "broker" | "vendor_managed" | "byo" | "none"
+	BrokerID       string            `json:"broker_id,omitempty"`  // defaults to server map key for daemon proxies
+	AuthTier       string            `json:"auth_tier,omitempty"`  // "broker" | "vaulted_header" | "vendor_managed" | "byo" | "none"
 	Account        string            `json:"account,omitempty"`    // human label, e.g. "work"
 	OAuth          *OAuthConfig      `json:"oauth,omitempty"`      // optional static public PKCE client (for non-DCR servers like Slack)
 	CacheMode      string            `json:"cache_mode,omitempty"` // "" (inherit) | "read_only" | "off"
 	Command        string            `json:"command,omitempty"`
 	Args           []string          `json:"args,omitempty"`
+	Headers        map[string]string `json:"headers,omitempty"`
 	Env            map[string]string `json:"env,omitempty"`
 	StartupTimeout int               `json:"startup_timeout_sec,omitempty"`
 	AccessContract string            `json:"access_contract,omitempty"` // "read_only" | "read_write" | "browser_control"
@@ -405,7 +410,7 @@ func (m *Manifest) Validate() error {
 		if name == GatewayServerName || srv.EffectiveBrokerID(name) == GatewayServerName {
 			errs = append(errs, fmt.Sprintf("servers.%s: %q is reserved for the gateway (name and broker ID)", name, GatewayServerName))
 		}
-		if srv.Transport == "http" && srv.EffectiveAuthTier() == "broker" {
+		if srv.UsesDaemonProxy() {
 			id := srv.EffectiveBrokerID(name)
 			if !validIDRe.MatchString(id) {
 				errs = append(errs, fmt.Sprintf("servers.%s: invalid broker id", name))
@@ -421,6 +426,28 @@ func (m *Manifest) Validate() error {
 		if srv.CacheMode != "" && srv.CacheMode != "default" && srv.CacheMode != "read_only" && srv.CacheMode != "off" {
 			errs = append(errs, fmt.Sprintf("servers.%s.cache_mode: invalid value %q", name, srv.CacheMode))
 		}
+		if srv.Headers != nil && srv.Transport != "http" {
+			errs = append(errs, fmt.Sprintf("servers.%s: headers require http", name))
+		}
+		seenHeaders := map[string]bool{}
+		vaulted := false
+		for k, v := range srv.Headers {
+			key := strings.ToLower(k)
+			if !validHeaderName.MatchString(k) || seenHeaders[key] || strings.ContainsAny(v, "\r\n") ||
+				absHomePathRe.MatchString(v) || CheckNoSecrets(k) != nil || CheckNoSecretsKeyValue(k, v) != nil {
+				errs = append(errs, fmt.Sprintf("servers.%s: invalid, duplicate or unsafe header", name))
+			}
+			seenHeaders[key] = true
+			if strings.HasPrefix(v, VaultedHeaderPrefix) {
+				if !IsSafeSecretRef(v) || strings.TrimSpace(v) != v {
+					errs = append(errs, fmt.Sprintf("servers.%s: invalid vaulted header reference", name))
+				}
+				vaulted = true
+			}
+		}
+		if srv.EffectiveAuthTier() == "vaulted_header" && (!vaulted || srv.OAuth != nil || srv.Transport != "http") {
+			errs = append(errs, fmt.Sprintf("servers.%s: vaulted_header requires http, a vaulted header reference and no OAuth", name))
+		}
 		switch srv.Transport {
 		case "http":
 			if srv.Command != "" || len(srv.Args) > 0 {
@@ -430,7 +457,7 @@ func (m *Manifest) Validate() error {
 				errs = append(errs, fmt.Sprintf("servers.%s.url: %v", name, err))
 			}
 			tier := srv.EffectiveAuthTier()
-			if tier != "broker" && tier != "vendor_managed" && tier != "byo" && tier != "none" {
+			if tier != "broker" && tier != "vaulted_header" && tier != "vendor_managed" && tier != "byo" && tier != "none" {
 				errs = append(errs, fmt.Sprintf("servers.%s.auth_tier: invalid value %q", name, tier))
 			}
 			if srv.OAuth != nil {
@@ -505,7 +532,7 @@ func (m *Manifest) Validate() error {
 			switch t.EffectiveExposure() {
 			case "native":
 			case "gateway":
-				if ok && (srv.Transport != "http" || srv.EffectiveAuthTier() != "broker") {
+				if ok && !srv.UsesDaemonProxy() {
 					errs = append(errs, fmt.Sprintf("repos.%s.servers.%s: gateway exposure requires brokered HTTP", slug, srvName))
 				}
 				if ok && len(srv.Vendors) > 0 {
@@ -529,6 +556,10 @@ func (m *Manifest) Validate() error {
 		return errors.New(strings.Join(errs, "; "))
 	}
 	return nil
+}
+
+func (s ServerConfig) UsesDaemonProxy() bool {
+	return s.Transport == "http" && (s.EffectiveAuthTier() == "broker" || s.EffectiveAuthTier() == "vaulted_header")
 }
 
 // EffectiveAuthTier defaults http servers to "broker" and stdio servers to "none".
@@ -810,6 +841,9 @@ func CheckNoSecretsKeyValue(key, val string) error {
 	}
 	if val == "" || IsSafeSecretRef(val) || safePlaceholderValues[strings.ToLower(strings.TrimSpace(val))] {
 		return nil
+	}
+	if sensitiveKey.MatchString(key) {
+		return errors.New("potential raw credential in key-value pair")
 	}
 	return CheckNoSecrets(key + "=" + val)
 }

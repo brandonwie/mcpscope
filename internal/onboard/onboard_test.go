@@ -1,0 +1,162 @@
+package onboard
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/migrate"
+	"github.com/brandonwie/mcpscope/internal/oauth"
+)
+
+func TestInventoryAndReversibleImport(t *testing.T) {
+	home := t.TempDir()
+	state := filepath.Join(home, "state")
+	o := Options{HomeDir: home, AppSupportDir: filepath.Join(home, "apps"), ManifestPath: filepath.Join(state, "manifest.json"), StateDir: state}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(path string) []byte { t.Helper(); b, err := os.ReadFile(path); must(err); return b }
+	const key = "raw-private-value"
+	files := map[string]string{
+		".claude.json": `{"unrelated":123456789123456789,"projects":{"/never/visit":{"mcpServers":{"local":{"command":"echo"}}}},"mcpServers":{"docs":{"url":"https://example.com/mcp"},"private":{"url":"https://private.example/mcp","headers":{"X-Api-Key":"raw-private-value","X-Org":"org"}},"disabled":{"disabled":true,"command":"foo"},"already":{"url":"http://localhost:9999/mcp/r/app/s/docs"},"mcpscope":{"command":"bad"}}}`,
+		".codex/config.toml": `model = "preserve"
+[mcp_servers.alias]
+url = "https://EXAMPLE.com:443/mcp/"
+[mcp_servers.codexkey]
+url = "https://codex.example/"
+http_headers = { Authorization = "Bearer raw-private-value" }
+[mcp_servers.cli]
+command = "echo"
+args = ["a", "b"]
+[mcp_servers.cli.env]
+LANG = "en"
+`,
+		".gemini/config/mcp_config.json":              `{"mcpServers":{"agy":{"serverUrl":"https://agy.example"}},"other":true}`,
+		".gemini/antigravity/mcp_config.json":         `{"mcpServers":{"legacy":{"command":"legacy"}}}`,
+		".gemini/config/plugins/test/mcp_config.json": `{"mcpServers":{"plugin":{"url":"https://plugin.example"}}}`,
+		".cursor/mcp.json":                            `{"mcpServers":{"unsafe":{"command":"npx","args":["--api-key","raw-private-value"]}}}`,
+		"apps/Code/User/mcp.json":                     `{"servers":{"vs":{"url":"https://vs.example"}}}`,
+		"apps/Claude/claude_desktop_config.json":      `{"mcpServers":{"desktop":{"command":"echo","args":["a","b"],"env":{"LANG":"en"}}}}`,
+	}
+	write := func(path, raw string) {
+		must(os.MkdirAll(filepath.Dir(path), 0700))
+		must(os.WriteFile(path, []byte(raw), 0600))
+	}
+	for rel, raw := range files {
+		write(filepath.Join(home, rel), raw)
+	}
+	must(manifest.Save(o.ManifestPath, &manifest.Manifest{SchemaVersion: 1, Broker: manifest.DefaultBroker()}))
+	before := read(o.ManifestPath)
+	store, err := oauth.NewStore(state)
+	must(err)
+	must(store.Put(oauth.TokenRecord{ServerID: "old", UpstreamURL: "https://old.example", AccessToken: "preserve"}))
+	vault := filepath.Join(manifest.VaultDir(state), "tokens.enc")
+	encrypted := read(vault)
+	p, err := Scan(o)
+	must(err)
+	out, err := json.Marshal(p)
+	must(err)
+	if bytes.Contains(out, []byte(key)) || len(p.SourcesScanned) != 8 || len(p.ProjectHints) != 1 || len(p.Warnings) != 1 || len(p.Candidates) != 9 {
+		t.Fatalf("unexpected plan %s", out)
+	}
+	byID := map[string]Candidate{}
+	for _, c := range p.Candidates {
+		byID[c.ID] = c
+	}
+	if len(byID["docs"].Sources) != 2 || len(byID["cli"].Sources) != 2 || !byID["private"].VaultImportable || !byID["unsafe"].HasInlineSecrets || byID["unsafe"].Importable {
+		t.Fatal("incorrect grouping or classification")
+	}
+	opts := ApplyOptions{Options: o, PlanSHA: p.PlanSHA256, PruneGlobal: true, DryRun: true}
+	dry, err := Apply(opts)
+	must(err)
+	if len(dry.VaultedServers) != 0 || !bytes.Equal(read(o.ManifestPath), before) {
+		t.Fatal("dry run mutated catalog")
+	}
+	opts.DryRun = false
+	opts.VaultHeaders = true
+	claude := filepath.Join(home, ".claude.json")
+	write(claude, strings.ReplaceAll(files[".claude.json"], key, "changed"))
+	if _, err := Apply(opts); err == nil {
+		t.Fatal("missed secret-only drift")
+	}
+	write(claude, files[".claude.json"])
+	r, err := Apply(opts)
+	must(err)
+	result, err := json.Marshal(r)
+	must(err)
+	if len(r.VaultedServers) != 2 || len(r.PrunedGlobal) != 4 || bytes.Contains(result, []byte(key)) || bytes.Contains(read(o.ManifestPath), []byte(key)) || bytes.Contains(read(vault), []byte(key)) {
+		t.Fatal("incorrect apply result or secret exposure")
+	}
+	m, err := manifest.Load(o.ManifestPath)
+	must(err)
+	srv := m.Servers["private"]
+	if v, ok := store.GetHeader(srv.Headers["X-Api-Key"], srv.URL); !ok || v != key || srv.Headers["X-Org"] != "org" {
+		t.Fatal("missing vaulted credential")
+	}
+	if bytes.Contains(read(claude), []byte(key)) || !bytes.Contains(read(claude), []byte("123456789123456789")) || !bytes.Contains(read(claude), []byte("projects")) {
+		t.Fatal("unsafe JSON pruning")
+	}
+	codex := string(read(filepath.Join(home, ".codex/config.toml")))
+	if strings.Contains(codex, "alias") || strings.Contains(codex, key) || !strings.Contains(codex, "cli.env") {
+		t.Fatal("unsafe TOML pruning")
+	}
+	_, err = migrate.Restore(state, r.BackupID)
+	must(err)
+	for rel, raw := range files {
+		if string(read(filepath.Join(home, rel))) != raw {
+			t.Error("restore failed", rel)
+		}
+	}
+	if !bytes.Equal(read(o.ManifestPath), before) || !bytes.Equal(read(vault), encrypted) || store.HasAllVaultedHeaders(srv) {
+		t.Fatal("manifest or vault restore failed")
+	}
+}
+
+func TestRollbackRestoresAbsentDestinationsAndSymlink(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "manifest.json")
+	vault := filepath.Join(manifest.VaultDir(home), "tokens.enc")
+	original := filepath.Join(home, "config")
+	link := filepath.Join(home, ".claude.json")
+	if err := os.Symlink(original, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(original, []byte("before"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(vault), 0700); err != nil {
+		t.Fatal(err)
+	}
+	failure := errors.New("simulated write failure")
+	_, err := migrate.OnboardTransaction(home, path, vault, "sha", []string{link}, func() error { return nil }, func() error {
+		for _, dest := range []string{path, vault, link} {
+			if err := os.WriteFile(dest, []byte("changed"), 0600); err != nil {
+				return err
+			}
+		}
+		return failure
+	})
+	if !errors.Is(err, failure) {
+		t.Fatal("write failure lost", err)
+	}
+	for _, dest := range []string{path, vault} {
+		if _, err := os.Stat(dest); !errors.Is(err, os.ErrNotExist) {
+			t.Error("failed to restore absent destination", dest)
+		}
+	}
+	if target, err := os.Readlink(link); err != nil || target != original {
+		t.Fatal("lost symlink")
+	}
+	if raw, err := os.ReadFile(original); err != nil || string(raw) != "before" {
+		t.Fatal("lost referent")
+	}
+}

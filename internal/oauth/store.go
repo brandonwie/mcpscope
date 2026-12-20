@@ -12,7 +12,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -47,13 +49,12 @@ func (r TokenRecord) IsExpired(skew time.Duration) bool {
 
 // Store persists TokenRecords encrypted at rest with AES-256-GCM (0700 dir / 0600 files).
 type Store struct {
-	mu      sync.RWMutex
+	mu      sync.Mutex
 	dir     string
 	keyPath string
 	encPath string
 	records map[string]TokenRecord
-	modTime time.Time
-	encSize int64
+	file    os.FileInfo
 }
 
 // NewStore opens or initializes the encrypted token vault inside stateDir.
@@ -97,68 +98,127 @@ func BindingKey(serverID, upstreamURL string) string {
 }
 
 func (s *Store) Get(serverID, upstreamURL string) (TokenRecord, bool) {
-	if fi, err := os.Stat(s.encPath); err == nil {
-		s.mu.RLock()
-		stale := !fi.ModTime().Equal(s.modTime) || fi.Size() != s.encSize
-		s.mu.RUnlock()
-		if stale {
-			s.mu.Lock()
-			_ = s.reloadIfChangedLocked()
-			s.mu.Unlock()
-		}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.reloadIfChangedLocked(); err != nil {
+		return TokenRecord{}, false
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	rec, ok := s.records[BindingKey(serverID, upstreamURL)]
 	return rec, ok
 }
 
-func (s *Store) Put(rec TokenRecord) error {
+// WithWriteLock serializes read-modify-write transactions across daemon and CLI
+// processes. The callback must use the supplied writer, never reenter Store.
+func (s *Store) WithWriteLock(fn func(*Writer) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.reloadIfChangedLocked(); err != nil {
+	return WithVaultLock(s.dir, func() error {
+		if err := s.loadLocked(); err != nil {
+			return err
+		}
+		defer func() { s.file = nil }() // Reload after a failed write or external rollback.
+		return fn(&Writer{s})
+	})
+}
+
+// WithVaultLock also protects restore, which may need to replace an unreadable vault.
+func WithVaultLock(dir string, fn func() error) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
+	f, err := os.OpenFile(filepath.Join(dir, "vault.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return fn()
+}
+
+type Writer struct{ s *Store }
+
+func (w *Writer) Path() string { return w.s.encPath }
+func (w *Writer) put(rec TokenRecord) error {
 	rec.UpdatedAt = time.Now().UTC()
-	s.records[BindingKey(rec.ServerID, rec.UpstreamURL)] = rec
-	return s.saveLocked()
+	w.s.records[BindingKey(rec.ServerID, rec.UpstreamURL)] = rec
+	return w.s.saveLocked()
+}
+
+func (s *Store) Put(rec TokenRecord) error {
+	return s.WithWriteLock(func(w *Writer) error { return w.put(rec) })
 }
 
 func (s *Store) Delete(serverID, upstreamURL string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.reloadIfChangedLocked(); err != nil {
+	return s.WithWriteLock(func(w *Writer) error {
+		key := BindingKey(serverID, upstreamURL)
+		if _, ok := s.records[key]; !ok {
+			for k, r := range s.records {
+				if r.ServerID == serverID {
+					delete(s.records, k)
+				}
+			}
+		} else {
+			delete(s.records, key)
+		}
+		return s.saveLocked()
+	})
+}
+
+func HeaderServerID(ref string) string { return "hdr:" + ref }
+func (w *Writer) PutHeader(ref, upstreamURL, secretValue string) error {
+	if !strings.HasPrefix(ref, manifest.VaultedHeaderPrefix) || !manifest.IsSafeSecretRef(ref) || strings.TrimSpace(ref) != ref || secretValue == "" || strings.ContainsAny(secretValue, "\r\n") {
+		return errors.New("invalid vaulted header reference or value")
+	}
+	if err := manifest.ValidateURL(upstreamURL, false); err != nil {
 		return err
 	}
-	key := BindingKey(serverID, upstreamURL)
-	if _, ok := s.records[key]; !ok {
-		// Also clean up any legacy/old URL entry for this serverID.
-		for k, r := range s.records {
-			if r.ServerID == serverID {
-				delete(s.records, k)
-			}
-		}
-	} else {
-		delete(s.records, key)
+	return w.put(TokenRecord{ServerID: HeaderServerID(ref), UpstreamURL: upstreamURL, AccessToken: secretValue})
+}
+
+func (s *Store) PutHeader(ref, upstreamURL, secretValue string) error {
+	return s.WithWriteLock(func(w *Writer) error { return w.PutHeader(ref, upstreamURL, secretValue) })
+}
+
+func (s *Store) GetHeader(ref, upstreamURL string) (string, bool) {
+	rec, ok := s.Get(HeaderServerID(ref), upstreamURL)
+	return rec.AccessToken, ok && rec.AccessToken != ""
+}
+
+func (s *Store) DeleteHeader(ref, upstreamURL string) error {
+	return s.WithWriteLock(func(w *Writer) error {
+		delete(s.records, BindingKey(HeaderServerID(ref), upstreamURL))
+		return s.saveLocked()
+	})
+}
+
+func (s *Store) HasAllVaultedHeaders(srv manifest.ServerConfig) bool {
+	if srv.EffectiveAuthTier() != "vaulted_header" {
+		return false
 	}
-	return s.saveLocked()
+	found := false
+	for _, ref := range srv.Headers {
+		if strings.HasPrefix(ref, manifest.VaultedHeaderPrefix) {
+			if _, ok := s.GetHeader(ref, srv.URL); !ok {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
 }
 
 func (s *Store) reloadIfChangedLocked() error {
 	fi, err := os.Stat(s.encPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	if fi.ModTime().Equal(s.modTime) && fi.Size() == s.encSize {
+	if err == nil && s.file != nil && os.SameFile(fi, s.file) && fi.ModTime().Equal(s.file.ModTime()) && fi.Size() == s.file.Size() {
 		return nil
 	}
 	return s.loadLocked()
 }
 
-func (s *Store) loadOrCreateKey() ([]byte, error) {
+func (s *Store) loadKey(create bool) ([]byte, error) {
 	raw, err := os.ReadFile(s.keyPath)
 	if err == nil {
 		decoded, derr := hex.DecodeString(string(raw))
@@ -170,7 +230,7 @@ func (s *Store) loadOrCreateKey() ([]byte, error) {
 		}
 		return nil, fmt.Errorf("corrupt vault key at %s", s.keyPath)
 	}
-	if !errors.Is(err, os.ErrNotExist) {
+	if !create || !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	key := make([]byte, 32)
@@ -190,6 +250,8 @@ func (s *Store) load() error {
 }
 
 func (s *Store) loadLocked() error {
+	s.file = nil
+	s.records = map[string]TokenRecord{}
 	fi, statErr := os.Stat(s.encPath)
 	if statErr != nil {
 		if errors.Is(statErr, os.ErrNotExist) {
@@ -205,11 +267,10 @@ func (s *Store) loadLocked() error {
 		return err
 	}
 	if len(blob) == 0 {
-		s.modTime = fi.ModTime()
-		s.encSize = fi.Size()
+		s.file = fi
 		return nil
 	}
-	key, err := s.loadOrCreateKey()
+	key, err := s.loadKey(false)
 	if err != nil {
 		return err
 	}
@@ -236,13 +297,12 @@ func (s *Store) loadLocked() error {
 	if loaded != nil {
 		s.records = loaded
 	}
-	s.modTime = fi.ModTime()
-	s.encSize = fi.Size()
+	s.file = fi
 	return nil
 }
 
 func (s *Store) saveLocked() error {
-	key, err := s.loadOrCreateKey()
+	key, err := s.loadKey(true)
 	if err != nil {
 		return err
 	}
@@ -267,8 +327,7 @@ func (s *Store) saveLocked() error {
 		return err
 	}
 	if fi, err := os.Stat(s.encPath); err == nil {
-		s.modTime = fi.ModTime()
-		s.encSize = fi.Size()
+		s.file = fi
 	}
 	return nil
 }
@@ -307,5 +366,34 @@ func atomicWrite(path string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	tmpName = ""
+	return nil
+}
+
+func (s *Store) ClearHeaders(srv manifest.ServerConfig) error {
+	return s.WithWriteLock(func(w *Writer) error {
+		for _, ref := range srv.Headers {
+			if strings.HasPrefix(ref, manifest.VaultedHeaderPrefix) {
+				delete(s.records, BindingKey(HeaderServerID(ref), srv.URL))
+			}
+		}
+		return s.saveLocked()
+	})
+}
+
+// SetHeaderAndSave restores the old binding if publishing its reference fails.
+func (w *Writer) SetHeaderAndSave(ref, upstreamURL, value string, save func() error) error {
+	key := BindingKey(HeaderServerID(ref), upstreamURL)
+	old, exists := w.s.records[key]
+	if err := w.PutHeader(ref, upstreamURL, value); err != nil {
+		return err
+	}
+	if err := save(); err != nil {
+		if exists {
+			w.s.records[key] = old
+		} else {
+			delete(w.s.records, key)
+		}
+		return errors.Join(err, w.s.saveLocked())
+	}
 	return nil
 }

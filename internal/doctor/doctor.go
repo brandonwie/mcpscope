@@ -69,7 +69,7 @@ func Run(ctx context.Context, m *manifest.Manifest) *Report {
 			sort.Strings(names)
 			for _, name := range names {
 				srv := m.Servers[name]
-				if srv.Transport != "http" || srv.EffectiveAuthTier() != "broker" {
+				if !srv.UsesDaemonProxy() {
 					continue
 				}
 				bid := srv.EffectiveBrokerID(name)
@@ -83,6 +83,10 @@ func Run(ctx context.Context, m *manifest.Manifest) *Report {
 					continue
 				}
 				oauthSt := st.EffectiveOAuthStatus()
+				if oauthSt == "header_missing" {
+					add("broker.server."+name, "warn", "missing vaulted header secret; run mcpscope vault set-header")
+					continue
+				}
 				if oauthSt == "sign_in_required" || oauthSt == "expired" || oauthSt == "error" || (!st.Authenticated && strings.Contains(strings.ToLower(st.LastError), "auth")) {
 					add("broker.server."+name, "warn", fmt.Sprintf("needs login (oauth=%s); run `mcpscope broker login %s`", oauthSt, bid))
 					continue

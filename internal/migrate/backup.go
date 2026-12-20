@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/oauth"
 )
 
 // BackedUpItem records the exact pre-adoption filesystem state of one target.
@@ -190,6 +191,26 @@ func ListBackups(stateDir string) ([]BackupRecord, error) {
 // Restore reverses a backed-up adopt transaction: verifies snapshot SHA-256 hashes first,
 // removes newly created mcpscope-owned paths, and restores original files/symlinks/dirs atomically.
 func Restore(stateDir, backupID string) (*RestoreReport, error) {
+	rec, err := readReceipt(stateDir, backupID)
+	if err != nil {
+		return nil, err
+	}
+	for _, it := range rec.Items {
+		if it.Kind == "vault" {
+			var rep *RestoreReport
+			err = manifest.WithLock(rec.ManifestPath, func() error {
+				return oauth.WithVaultLock(filepath.Dir(it.OriginalPath), func() error {
+					rep, err = restoreLocked(stateDir, backupID, rec)
+					return err
+				})
+			})
+			return rep, err
+		}
+	}
+	return restoreLocked(stateDir, backupID, rec)
+}
+
+func readReceipt(stateDir, backupID string) (*BackupRecord, error) {
 	if strings.Contains(backupID, "/") || strings.Contains(backupID, "..") || strings.TrimSpace(backupID) == "" {
 		return nil, fmt.Errorf("invalid backup id %q", backupID)
 	}
@@ -204,6 +225,11 @@ func Restore(stateDir, backupID string) (*RestoreReport, error) {
 		return nil, fmt.Errorf("parse backup receipt: %w", err)
 	}
 
+	return &rec, nil
+}
+
+func restoreLocked(stateDir, backupID string, rec *BackupRecord) (*RestoreReport, error) {
+	bundleDir := filepath.Join(backupsRoot(stateDir), backupID)
 	items := rec.restoreItems(false)
 	if err := verifySnapshots(bundleDir, items); err != nil {
 		return nil, err
@@ -286,7 +312,7 @@ func Restore(stateDir, backupID string) (*RestoreReport, error) {
 	}
 
 	rec.RestoredAt = time.Now().UTC().Format(time.RFC3339)
-	if err := saveReceipt(bundleDir, &rec); err != nil {
+	if err := saveReceipt(bundleDir, rec); err != nil {
 		return rep, err
 	}
 	return rep, nil
@@ -445,4 +471,52 @@ func (rec *BackupRecord) prepare(bundle string) error {
 func (rec *BackupRecord) complete(bundle string) error {
 	rec.CompletedAt = time.Now().UTC().Format(time.RFC3339)
 	return saveReceipt(bundle, rec)
+}
+
+// OnboardTransaction snapshots all destinations, including absent files, before
+// the first write. The caller holds both manifest and vault locks.
+func OnboardTransaction(stateDir, manifestPath, vaultPath, planSHA string, globals []string, check, write func() error) (string, error) {
+	rec := BackupRecord{SchemaVersion: 1, ID: newBackupID("onboard"), CreatedAt: time.Now().UTC().Format(time.RFC3339), ManifestPath: manifestPath, PlanSHA256: planSHA}
+	bundle := filepath.Join(backupsRoot(stateDir), rec.ID)
+	if err := os.MkdirAll(bundle, 0700); err != nil {
+		return "", err
+	}
+	for _, path := range append([]string{manifestPath, vaultPath}, globals...) {
+		kind := "global_config"
+		switch path {
+		case manifestPath:
+			kind = "manifest"
+		case vaultPath:
+			kind = "vault"
+		}
+		item, err := snapshotPath(bundle, kind, "", path)
+		if err != nil {
+			return "", err
+		}
+		rec.Items = append(rec.Items, item)
+	}
+	if err := rec.prepare(bundle); err != nil {
+		return "", err
+	}
+	if err := check(); err != nil {
+		return "", err
+	}
+	err := write()
+	if err == nil {
+		err = rec.complete(bundle)
+	}
+	if err != nil {
+		_, rollback := restoreLocked(stateDir, rec.ID, &rec)
+		return "", errors.Join(err, rollback)
+	}
+	return rec.ID, nil
+}
+
+// WriteGlobalConfig replaces the referent, preserving a user's symlink.
+func WriteGlobalConfig(path string, raw []byte) error {
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	return writePrivateFile(target, raw, 0600)
 }

@@ -119,7 +119,7 @@ func needsLocalToken(m *manifest.Manifest, repo manifest.RepoConfig) bool {
 		return true
 	}
 	for name := range repo.Servers {
-		if srv := m.Servers[name]; srv.Transport == "http" && srv.EffectiveAuthTier() == "broker" {
+		if srv := m.Servers[name]; srv.UsesDaemonProxy() {
 			return true
 		}
 	}
@@ -135,7 +135,7 @@ func enabledServersForVendor(m *manifest.Manifest, repo manifest.RepoConfig, ven
 			continue
 		}
 		if srv.Transport == "http" {
-			if srv.EffectiveAuthTier() != "broker" || toggle.EffectiveExposure() == "gateway" {
+			if !srv.UsesDaemonProxy() || toggle.EffectiveExposure() == "gateway" {
 				continue
 			}
 		} else if !toggle.Enabled {

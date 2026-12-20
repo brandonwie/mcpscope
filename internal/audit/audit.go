@@ -327,7 +327,7 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 	upstreamByCanon := map[string]string{}
 	if m != nil {
 		for name, sc := range m.Servers {
-			if sc.Transport == "http" && sc.EffectiveAuthTier() == "broker" {
+			if sc.UsesDaemonProxy() {
 				if canon, err := manifest.CanonicalUpstreamURL(sc.URL); err == nil {
 					upstreamByCanon[canon] = name
 				}

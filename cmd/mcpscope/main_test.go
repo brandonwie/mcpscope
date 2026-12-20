@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/oauth"
 )
 
 func captureRun(t *testing.T, args ...string) (string, error) {
@@ -353,5 +354,49 @@ func TestServiceStatusAndPlist(t *testing.T) {
 	}
 	if strings.Join(doc.Dict.Keys, ",") != "Label,ProgramArguments,KeepAlive,RunAtLoad,StandardOutPath,StandardErrorPath" || len(doc.Dict.Flags) != 2 || strings.Join(doc.Dict.Values, ",") != serviceLabel+",/state/logs/daemon.log,/state/logs/daemon.log" || strings.Join(doc.Dict.Args, ",") != "/Applications/A&B/mcpscope,serve,--state-dir,/state,--manifest,/config/manifest.json" {
 		t.Fatal(string(data))
+	}
+}
+
+func TestOnboardAndVaultCLI(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	t.Setenv("CODEX_HOME", filepath.Join(dir, ".codex"))
+	t.Setenv("TEST_KEY", "private-value")
+	path := filepath.Join(dir, "manifest.json")
+	if err := os.WriteFile(filepath.Join(dir, ".claude.json"), []byte(`{"mcpServers":{"docs":{"url":"https://docs.example"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	invoke := func(args ...string) string {
+		t.Helper()
+		out, err := captureRun(t, append(args, "--json", "--manifest", path, "--state-dir", dir)...)
+		if err != nil || !json.Valid([]byte(out)) || strings.Contains(out, "private-value") {
+			t.Fatalf("invalid output or error %v", err)
+		}
+		return out
+	}
+	var p struct {
+		SHA string `json:"plan_sha256"`
+	}
+	if json.Unmarshal([]byte(invoke("onboard")), &p) != nil || p.SHA == "" {
+		t.Fatal("missing plan SHA")
+	}
+	invoke("onboard", "--apply", "--plan-sha", p.SHA)
+	invoke("vault", "set-header", "docs", "X-Api-Key", "--from-env", "TEST_KEY")
+	m, err := manifest.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := m.Servers["docs"]
+	store, err := oauth.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := store.GetHeader(srv.Headers["X-Api-Key"], srv.URL); !ok || v != "private-value" || srv.AuthTier != "vaulted_header" {
+		t.Fatal("missing header")
+	}
+	invoke("vault", "clear-headers", "docs")
+	if store.HasAllVaultedHeaders(srv) {
+		t.Fatal("credential survived clear")
 	}
 }

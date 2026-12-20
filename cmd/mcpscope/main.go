@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -22,6 +23,8 @@ import (
 	"github.com/brandonwie/mcpscope/internal/doctor"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
+	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/onboard"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/scanner"
 )
@@ -60,6 +63,10 @@ func run(args []string) error {
 		return cmdScan(rest)
 	case "audit":
 		return cmdAudit(rest)
+	case "onboard":
+		return cmdOnboard(rest)
+	case "vault":
+		return cmdVault(rest)
 	case "adopt":
 		return cmdAdopt(rest)
 	case "restore":
@@ -104,6 +111,9 @@ Usage:
   mcpscope import-b3 <b3-manifest.json> [--manifest PATH] [--catalog-only] [--force] [--json]
   mcpscope scan [--depth N] [--allow-home] [--json] <root-dir>...
   mcpscope audit [--repo PATH] [--manifest PATH] [--json]
+  mcpscope onboard [--apply] [--plan-sha SHA] [--servers a,b] [--vault-headers] [--prune-global] [--dry-run] [--manifest PATH] [--state-dir DIR] [--json]
+  mcpscope vault set-header <server> <header-name> (--value-stdin | --from-env VAR) [--manifest PATH] [--state-dir DIR] [--json]
+  mcpscope vault clear-headers <server> [--manifest PATH] [--state-dir DIR] [--json]
   mcpscope adopt [--manifest PATH] [--slug S] [--vendors claude,codex,agy] [--servers s1,s2] [--from-config F] [--plan-sha SHA] [--claude-local-fallback] [--takeover-foreign] [--prune-global] [--shadow] [--dry-run] [--json] <repo-path>
   mcpscope restore [--state-dir DIR] [--json] <backup-id>
   mcpscope backups [--state-dir DIR] [--json]
@@ -638,7 +648,7 @@ func cmdToggle(args []string) error {
 			repo.Servers = map[string]manifest.ServerToggle{}
 		}
 		srv = m.Servers[srvName]
-		brokered = srv.Transport == "http" && srv.EffectiveAuthTier() == "broker"
+		brokered = srv.UsesDaemonProxy()
 		prevToggle, prevExists := repo.Servers[srvName]
 		wasNative = prevExists && prevToggle.EffectiveExposure() == "native"
 		toggle := prevToggle
@@ -870,7 +880,7 @@ func cmdAddRepo(args []string) error {
 				}
 				if s.Transport == "http" {
 					sc.URL = s.URL
-					if sc.AuthTier == "broker" {
+					if sc.UsesDaemonProxy() {
 						sc.BrokerID = s.Name
 					}
 				} else {
@@ -1300,7 +1310,7 @@ func cmdStatus(args []string) error {
 			AuthTier:  sc.EffectiveAuthTier(),
 			Account:   sc.Account,
 		}
-		if sc.Transport == "http" && row.AuthTier == "broker" {
+		if sc.UsesDaemonProxy() {
 			row.BrokerID = bid
 			if bs, ok := brokerByID[bid]; ok {
 				row.BrokerAlive = bs.Connected
@@ -1343,7 +1353,7 @@ func cmdStatus(args []string) error {
 				Account:   sc.Account,
 				Enabled:   r.Servers[sn].Enabled,
 			}
-			if sc.Transport == "http" && row.AuthTier == "broker" {
+			if sc.UsesDaemonProxy() {
 				row.BrokerID = bid
 				if bs, ok := brokerByID[bid]; ok {
 					row.BrokerAlive = bs.Connected
@@ -1404,5 +1414,147 @@ func cmdStatus(args []string) error {
 			fmt.Printf("  - %-20s %-9s tier=%-14s oauth=%s\n", s.Name, state, s.AuthTier, s.OAuthStatus)
 		}
 	}
+	return nil
+}
+
+func cmdOnboard(args []string) error {
+	fs := flag.NewFlagSet("onboard", flag.ContinueOnError)
+	var o onboard.ApplyOptions
+	fs.StringVar(&o.ManifestPath, "manifest", manifest.DefaultManifestPath(), "manifest path")
+	fs.StringVar(&o.StateDir, "state-dir", manifest.DefaultStateDir(), "state directory")
+	fs.StringVar(&o.PlanSHA, "plan-sha", "", "expected plan SHA-256")
+	fs.BoolVar(&o.VaultHeaders, "vault-headers", false, "import inline HTTP credentials into the encrypted vault")
+	fs.BoolVar(&o.PruneGlobal, "prune-global", false, "remove newly proxied global entries from Claude, Codex and AGY")
+	fs.BoolVar(&o.DryRun, "dry-run", false, "preview changes without writing")
+	servers := fs.String("servers", "", "comma-separated candidate IDs")
+	apply := fs.Bool("apply", false, "apply the plan")
+	asJSON := fs.Bool("json", false, "emit JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("onboard takes flags only")
+	}
+	if !*apply && !o.DryRun {
+		p, err := onboard.Scan(o.Options)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return printJSON(p)
+		}
+		fmt.Println("Plan SHA-256", p.PlanSHA256)
+		for _, c := range p.Candidates {
+			reason := c.SkipReason
+			if c.VaultImportable {
+				reason = "requires --vault-headers"
+			}
+			fmt.Printf("%s\t%s\t%s\t%s\n", c.ID, c.Transport, c.SuggestedAuthTier, reason)
+		}
+		for _, msg := range p.Warnings {
+			fmt.Println("Warning", msg)
+		}
+		return nil
+	}
+	if *servers != "" {
+		o.Servers = strings.Split(*servers, ",")
+	}
+	r, err := onboard.Apply(o)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return printJSON(r)
+	}
+	fmt.Printf("Dry run %v, imported %v, vaulted %v, skipped %v, pruned %v, backup %s\n", r.DryRun, r.ImportedServers, r.VaultedServers, r.SkippedServers, r.PrunedGlobal, r.BackupID)
+	for _, msg := range r.Warnings {
+		fmt.Println("Warning", msg)
+	}
+	return nil
+}
+
+func cmdVault(args []string) error {
+	if len(args) == 0 || (args[0] != "set-header" && args[0] != "clear-headers") {
+		return errors.New("usage: mcpscope vault <set-header|clear-headers>")
+	}
+	set := args[0] == "set-header"
+	fs := flag.NewFlagSet("vault "+args[0], flag.ContinueOnError)
+	path := fs.String("manifest", manifest.DefaultManifestPath(), "manifest path")
+	state := fs.String("state-dir", manifest.DefaultStateDir(), "state directory")
+	asJSON := fs.Bool("json", false, "emit JSON")
+	stdin := fs.Bool("value-stdin", false, "read one header value from stdin")
+	env := fs.String("from-env", "", "environment variable containing header value")
+	if err := fs.Parse(reorderFlags(args[1:], map[string]bool{"manifest": true, "state-dir": true, "from-env": true})); err != nil {
+		return err
+	}
+	var value string
+	if set {
+		if fs.NArg() != 2 || *stdin == (*env != "") {
+			return errors.New("set-header requires server, header name and exactly one of --value-stdin or --from-env")
+		}
+		if *stdin {
+			raw, err := io.ReadAll(os.Stdin)
+			if err != nil {
+				return err
+			}
+			value = strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")
+		} else {
+			value = os.Getenv(*env)
+		}
+		if value == "" || strings.ContainsAny(value, "\r\n") {
+			return errors.New("expected one nonempty header value")
+		}
+	} else if fs.NArg() != 1 || *stdin || *env != "" {
+		return errors.New("clear-headers requires one server")
+	}
+	name, key := fs.Arg(0), fs.Arg(1)
+	var cfg manifest.BrokerConfig
+	err := manifest.WithLock(*path, func() error {
+		m, err := manifest.Load(*path)
+		if err != nil {
+			return err
+		}
+		cfg = m.Broker
+		srv, ok := m.Servers[name]
+		if !ok || srv.Transport != "http" {
+			return errors.New("expected an HTTP server in the catalog")
+		}
+		store, err := oauth.NewStore(*state)
+		if err != nil {
+			return err
+		}
+		if !set {
+			return store.ClearHeaders(srv)
+		}
+		ref := onboard.HeaderRef(name, key)
+		if srv.Headers == nil {
+			srv.Headers = map[string]string{}
+		}
+		for k, v := range srv.Headers {
+			if strings.EqualFold(k, key) {
+				delete(srv.Headers, k)
+			} else if v == ref {
+				return errors.New("header reference conflicts with another header")
+			}
+		}
+		srv.Headers[key] = ref
+		srv.AuthTier = "vaulted_header"
+		srv.OAuth = nil
+		m.Servers[name] = srv
+		if err := m.Validate(); err != nil {
+			return err
+		}
+		return store.WithWriteLock(func(w *oauth.Writer) error {
+			return w.SetHeaderAndSave(ref, srv.URL, value, func() error { return manifest.Save(*path, m) })
+		})
+	})
+	if err != nil {
+		return err
+	}
+	onboard.Reload(cfg, *state)
+	if *asJSON {
+		return printJSON(map[string]any{"success": true, "server": name})
+	}
+	fmt.Println("Updated vaulted headers for", name)
 	return nil
 }

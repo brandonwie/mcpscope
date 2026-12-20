@@ -392,7 +392,7 @@ func (c *Client) SyncCatalog(ctx context.Context, m *manifest.Manifest) (*SyncRe
 	sort.Strings(names)
 	for _, name := range names {
 		srv := m.Servers[name]
-		if srv.Transport != "http" || srv.EffectiveAuthTier() != "broker" {
+		if !srv.UsesDaemonProxy() {
 			continue
 		}
 		brokerID := srv.EffectiveBrokerID(name)

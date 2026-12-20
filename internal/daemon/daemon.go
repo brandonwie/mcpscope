@@ -195,6 +195,8 @@ func New(opts Options) (*Daemon, error) {
 			Tier2ReadOnly: m.Cache.Tier2ReadOnly,
 		}),
 		httpClient: &http.Client{
+			// Custom API-key headers must never follow redirects to another URL.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 			Transport: &http.Transport{
 				DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 				TLSHandshakeTimeout: 10 * time.Second,
@@ -339,9 +341,9 @@ func (d *Daemon) warmAllAuthenticated() {
 	d.mu.RLock()
 	var ids []string
 	for name, srv := range d.manifest.Servers {
-		if srv.Transport == "http" && srv.EffectiveAuthTier() == "broker" {
+		if srv.UsesDaemonProxy() {
 			bid := srv.EffectiveBrokerID(name)
-			if authOK, _ := d.oauth.HasValidOrRefreshableToken(bid, srv.URL); authOK {
+			if authOK, _, _ := d.serverAuthState(bid, srv); authOK {
 				ids = append(ids, bid)
 			}
 		}
@@ -457,7 +459,7 @@ func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
 		gateways[slug] = repo.GatewayEnabled()
 		for name, t := range repo.Servers {
 			srv := m.Servers[name]
-			if srv.Transport == "http" && srv.EffectiveAuthTier() == "broker" {
+			if srv.UsesDaemonProxy() {
 				id := srv.EffectiveBrokerID(name)
 				desired[scope{slug, id}] = t
 				if t.EffectiveExposure() == "gateway" {
@@ -469,7 +471,7 @@ func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
 		}
 	}
 	for name, srv := range m.Servers {
-		if srv.Transport != "http" || srv.EffectiveAuthTier() != "broker" {
+		if !srv.UsesDaemonProxy() {
 			continue
 		}
 		id := srv.EffectiveBrokerID(name)
@@ -477,7 +479,7 @@ func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
 		if allowGlobal && (len(m.Repos) == 0 || hasNativeRepo[id] || !hasGatewayRepo[id]) {
 			desired[scope{server: id}] = manifest.ServerToggle{Enabled: true}
 		}
-		if st := d.states[id]; st == nil || st.srv.URL != srv.URL {
+		if st := d.states[id]; st == nil || st.srv.URL != srv.URL || st.srv.EffectiveAuthTier() != srv.EffectiveAuthTier() || !maps.Equal(st.srv.Headers, srv.Headers) {
 			d.resetServerLocked(id, srv)
 		} else {
 			st.srv = srv
@@ -666,7 +668,7 @@ func (d *Daemon) listServerViews() []ServerRuntimeView {
 	var list []pair
 	seen := map[string]bool{}
 	for name, srv := range d.manifest.Servers {
-		if srv.Transport != "http" || srv.EffectiveAuthTier() != "broker" {
+		if !srv.UsesDaemonProxy() {
 			continue
 		}
 		bid := srv.EffectiveBrokerID(name)
@@ -697,14 +699,11 @@ func (d *Daemon) listServerViews() []ServerRuntimeView {
 			roCount = len(st.readOnlyTools)
 			st.mu.Unlock()
 		}
-		authOK, exp := d.oauth.HasValidOrRefreshableToken(p.bid, p.srv.URL)
-		oauthStatus := "sign_in_required"
+		authOK, exp, oauthStatus := d.serverAuthState(p.bid, p.srv)
 		status := connectionStatus(authOK, connected, connecting)
 		if !enabled {
 			oauthStatus = "disabled"
 			status = "disabled"
-		} else if authOK {
-			oauthStatus = "authenticated"
 		}
 		cm := p.srv.CacheMode
 		if cm == "" {
@@ -769,6 +768,10 @@ func (d *Daemon) handleServerAction(w http.ResponseWriter, r *http.Request) {
 		}
 		writeAPIJSON(w, 200, map[string]any{"success": true, "data": map[string]any{"id": id, "enabled": enabled}})
 	case "login":
+		if srv.EffectiveAuthTier() == "vaulted_header" {
+			writeAPIError(w, 400, "server uses vaulted static headers; configure via mcpscope vault set-header")
+			return
+		}
 		var body struct {
 			NoBrowser bool `json:"no_browser"`
 		}
@@ -787,7 +790,12 @@ func (d *Daemon) handleServerAction(w http.ResponseWriter, r *http.Request) {
 		}
 		writeAPIJSON(w, http.StatusOK, map[string]any{"success": true, "data": res})
 	case "logout":
-		if err := d.oauth.Logout(id, srv.URL); err != nil {
+		if srv.EffectiveAuthTier() == "vaulted_header" {
+			err = d.oauth.Store.ClearHeaders(srv)
+		} else {
+			err = d.oauth.Logout(id, srv.URL)
+		}
+		if err != nil {
 			writeAPIError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -974,6 +982,14 @@ func (d *Daemon) handleReload(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	d.mu.Lock()
+	// A vault rotation may leave every manifest field unchanged.
+	for id, st := range d.states {
+		if st.srv.EffectiveAuthTier() == "vaulted_header" {
+			d.resetServerLocked(id, st.srv)
+		}
+	}
+	d.mu.Unlock()
 	writeAPIJSON(w, http.StatusOK, map[string]any{"success": true, "data": map[string]any{"reloaded": true}})
 }
 
@@ -997,4 +1013,18 @@ func writeAPIJSON(w http.ResponseWriter, status int, payload any) {
 
 func writeAPIError(w http.ResponseWriter, status int, msg string) {
 	writeAPIJSON(w, status, map[string]any{"success": false, "error": msg})
+}
+
+func (d *Daemon) serverAuthState(serverID string, srv manifest.ServerConfig) (bool, *time.Time, string) {
+	if srv.EffectiveAuthTier() == "vaulted_header" {
+		if d.oauth.Store.HasAllVaultedHeaders(srv) {
+			return true, nil, "vaulted_header"
+		}
+		return false, nil, "header_missing"
+	}
+	ok, exp := d.oauth.HasValidOrRefreshableToken(serverID, srv.URL)
+	if ok {
+		return true, exp, "authenticated"
+	}
+	return false, exp, "sign_in_required"
 }

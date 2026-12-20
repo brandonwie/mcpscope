@@ -88,7 +88,7 @@ func (d *Daemon) gatewayTarget(slug, name string) (upstream, error) {
 	}
 	st := d.states[key.server]
 	eligible := d.gateways[slug] && assigned && t.Enabled && t.EffectiveExposure() == "gateway" &&
-		srv.Transport == "http" && srv.EffectiveAuthTier() == "broker"
+		srv.UsesDaemonProxy()
 	if !eligible || st == nil || d.kills[key.server] || !g.enabled || g.exposure != "gateway" || g.ctx.Err() != nil {
 		return upstream{}, fmt.Errorf("server %q is unavailable in this gateway", name)
 	}
@@ -113,7 +113,7 @@ func (d *Daemon) gatewayList(slug string) []map[string]any {
 		if err != nil {
 			continue
 		}
-		auth, _ := d.oauth.HasValidOrRefreshableToken(u.key.server, u.srv.URL)
+		auth, _, _ := d.serverAuthState(u.key.server, u.srv)
 		u.st.mu.Lock()
 		status := connectionStatus(auth, u.st.connected, u.st.connecting)
 		count := u.st.toolCount
@@ -222,7 +222,7 @@ func (d *Daemon) gatewayCall(ctx context.Context, w http.ResponseWriter, slug st
 			fail(args.Server, args.Tool, err.Error())
 			return
 		}
-		if auth, _ := d.oauth.HasValidOrRefreshableToken(u.key.server, u.srv.URL); !auth {
+		if auth, _, _ := d.serverAuthState(u.key.server, u.srv); !auth {
 			fail(u.key.server, args.Tool, "server requires sign-in")
 			return
 		}
@@ -251,7 +251,7 @@ func (d *Daemon) gatewaySearch(ctx context.Context, slug string, server *string,
 			}
 			continue
 		}
-		if auth, _ := d.oauth.HasValidOrRefreshableToken(u.key.server, u.srv.URL); !auth {
+		if auth, _, _ := d.serverAuthState(u.key.server, u.srv); !auth {
 			if server != nil {
 				return nil, fmt.Errorf("server %q requires sign-in", name)
 			}

@@ -8,7 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -122,7 +125,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	ctx, release := g.bind(ctx)
 	defer release()
 	enabled := g.enabled && g.exposure == "native" && g.ctx.Err() == nil
-	authOK, _ := d.oauth.HasValidOrRefreshableToken(serverID, srv.URL)
+	authOK, _, _ := d.serverAuthState(serverID, srv)
 
 	// Handle `initialize` directly so we always stamp serverInfo.name="mcpscope"
 	// and never trigger 401 OAuth storms when kill-switched or awaiting login.
@@ -415,7 +418,9 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, serverID string, srv
 	_ = json.Unmarshal(raw, &initRes)
 
 	// Send notifications/initialized (best effort, ignoring 202/204).
-	_ = d.postUpstreamNotification(ctx, serverID, srv, sessID, "notifications/initialized")
+	if err := d.postUpstreamNotification(ctx, serverID, srv, sessID, "notifications/initialized"); err != nil {
+		return err
+	}
 
 	st.mu.Lock()
 	st.upstreamSession = sessID
@@ -449,7 +454,7 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, serverID string, srv
 			}
 			streamCtx, stop := context.WithCancel(parent)
 			st.stopStream = stop
-			go d.listenUpstream(streamCtx, serverID, srv.URL, sessID, proto)
+			go d.listenUpstream(streamCtx, serverID, srv, sessID, proto)
 		}
 		d.mu.RUnlock()
 	}
@@ -518,10 +523,6 @@ func writeUpstreamError(w http.ResponseWriter, id json.RawMessage, err error) {
 }
 
 func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv manifest.ServerConfig, sessID, method string, params json.RawMessage, refreshed bool) (json.RawMessage, string, error) {
-	tok, err := d.oauth.GetValidToken(ctx, serverID, srv.URL, refreshed)
-	if err != nil {
-		return nil, "", err
-	}
 	if len(bytes.TrimSpace(params)) == 0 {
 		params = json.RawMessage(`{}`)
 	}
@@ -540,7 +541,9 @@ func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv mani
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	req.Header.Set("Authorization", "Bearer "+tok)
+	if err = d.applyUpstreamAuth(ctx, req, serverID, srv, refreshed); err != nil {
+		return nil, "", err
+	}
 	if sessID != "" {
 		req.Header.Set("Mcp-Session-Id", sessID)
 	}
@@ -551,7 +554,10 @@ func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv mani
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusUnauthorized && !refreshed {
+	if resp.StatusCode == http.StatusUnauthorized && srv.EffectiveAuthTier() == "vaulted_header" {
+		return nil, "", vaultRejected(serverID)
+	}
+	if resp.StatusCode == http.StatusUnauthorized && !refreshed && srv.EffectiveAuthTier() == "broker" {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return d.postUpstreamOnce(ctx, serverID, srv, sessID, method, params, true)
 	}
@@ -560,8 +566,7 @@ func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv mani
 		return nil, "", errSessionExpired
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 240))
-		return nil, "", fmt.Errorf("upstream %s HTTP %d: %s", serverID, resp.StatusCode, strings.TrimSpace(string(raw)))
+		return nil, "", fmt.Errorf("upstream %s HTTP %d", serverID, resp.StatusCode)
 	}
 	newSess := resp.Header.Get("Mcp-Session-Id")
 	rpcResp, err := d.readRPC(resp, serverID, rpcID)
@@ -575,28 +580,36 @@ func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv mani
 }
 
 func (d *Daemon) postUpstreamNotification(ctx context.Context, serverID string, srv manifest.ServerConfig, sessID, method string) error {
-	tok, err := d.oauth.GetValidToken(ctx, serverID, srv.URL, false)
-	if err != nil {
-		return err
+	for refreshed := false; ; refreshed = true {
+		payload, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": method})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, bytes.NewReader(payload))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		if err = d.applyUpstreamAuth(ctx, req, serverID, srv, refreshed); err != nil {
+			return err
+		}
+		if sessID != "" {
+			req.Header.Set("Mcp-Session-Id", sessID)
+		}
+		resp, err := d.httpClient.Do(req)
+		if err != nil {
+			return err
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			return nil
+		}
+		if srv.EffectiveAuthTier() == "vaulted_header" {
+			return vaultRejected(serverID)
+		}
+		if refreshed {
+			return errors.New("upstream rejected OAuth token")
+		}
 	}
-	payload, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": method})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, bytes.NewReader(payload))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	req.Header.Set("Authorization", "Bearer "+tok)
-	if sessID != "" {
-		req.Header.Set("Mcp-Session-Id", sessID)
-	}
-	resp, err := d.httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	return nil
 }
 
 // scanEvents yields complete SSE data records without waiting for the stream to close.
@@ -628,21 +641,18 @@ func scanEvents(body io.Reader, visit func([]byte) bool) error {
 	return io.EOF
 }
 
-func (d *Daemon) listenUpstream(ctx context.Context, id, endpoint, sid, proto string) {
+func (d *Daemon) listenUpstream(ctx context.Context, id string, srv manifest.ServerConfig, sid, proto string) {
 	backoff := 2 * time.Second
 	forceRefresh := false
 	for ctx.Err() == nil {
-		token, err := d.oauth.GetValidToken(ctx, id, endpoint, forceRefresh)
-		forceRefresh = false
-		if err != nil {
-			return
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
 		if err != nil {
 			return
 		}
 		req.Header.Set("Accept", "text/event-stream")
-		req.Header.Set("Authorization", "Bearer "+token)
+		if d.applyUpstreamAuth(ctx, req, id, srv, forceRefresh) != nil {
+			return
+		}
 		req.Header.Set("MCP-Protocol-Version", proto)
 		if sid != "" {
 			req.Header.Set("Mcp-Session-Id", sid)
@@ -653,12 +663,16 @@ func (d *Daemon) listenUpstream(ctx context.Context, id, endpoint, sid, proto st
 			case resp.StatusCode == http.StatusUnauthorized:
 				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 				resp.Body.Close()
+				if forceRefresh || srv.EffectiveAuthTier() != "broker" {
+					return
+				}
 				forceRefresh = true
 				continue
 			case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed:
 				resp.Body.Close()
 				return
 			case resp.StatusCode == http.StatusOK && strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream"):
+				forceRefresh = false
 				backoff = 2 * time.Second
 				_ = scanEvents(resp.Body, func(data []byte) bool {
 					var msg struct{ Method string }
@@ -843,4 +857,46 @@ func writeRPCError(w http.ResponseWriter, id json.RawMessage, code int, msg stri
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(buf.Bytes())
+}
+
+func vaultRejected(id string) error {
+	return fmt.Errorf("upstream %s rejected vaulted header (HTTP 401)", id)
+}
+
+func (d *Daemon) applyUpstreamAuth(ctx context.Context, req *http.Request, serverID string, srv manifest.ServerConfig, forceRefresh bool) error {
+	broker := srv.EffectiveAuthTier() == "broker"
+	if broker {
+		tok, err := d.oauth.GetValidToken(ctx, serverID, srv.URL, forceRefresh)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	for _, k := range slices.Sorted(maps.Keys(srv.Headers)) {
+		if broker && strings.EqualFold(k, "Authorization") {
+			continue
+		}
+		v := srv.Headers[k]
+		switch {
+		case strings.HasPrefix(v, manifest.VaultedHeaderPrefix):
+			if broker {
+				return errors.New("vaulted header requires vaulted_header tier")
+			}
+			var ok bool
+			v, ok = d.oauth.Store.GetHeader(v, srv.URL)
+			if !ok {
+				return errors.New("missing vaulted header secret")
+			}
+		case strings.HasPrefix(v, "${") && manifest.IsSafeSecretRef(v):
+			v = os.Getenv(v[2 : len(v)-1])
+			if v == "" {
+				return errors.New("missing header environment variable")
+			}
+		}
+		if strings.ContainsAny(v, "\r\n") {
+			return errors.New("invalid upstream header value")
+		}
+		req.Header.Set(k, v)
+	}
+	return nil
 }

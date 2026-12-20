@@ -18,7 +18,9 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 func TestStandaloneDaemonProxyCacheKillSwitchAndWriteBarrier(t *testing.T) {
@@ -1067,5 +1069,119 @@ func TestGatewayReviewRegressions(t *testing.T) {
 	}
 	if _, err := io.ReadAll(br); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestVaultedHeaderBothPlanes(t *testing.T) {
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, err := os.MkdirTemp("/tmp", "hdr-")
+	must(err)
+	defer os.RemoveAll(dir)
+	t.Setenv("TEST_ORG", "org")
+	initTestRepo(t, dir)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	var rejected, calls atomic.Int32
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Api-Key") != "private" || r.Header.Get("X-Team") != "org" || r.Header.Get("X-Version") != "1" || r.Header.Get("Authorization") != "" {
+			t.Error("incorrect upstream credentials")
+		}
+		if r.URL.Path == "/reject" {
+			rejected.Add(1)
+			http.Error(w, "private", 401)
+			return
+		}
+		var req rpcRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		var result string
+		switch req.Method {
+		case "initialize":
+			result = `{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}`
+		case "notifications/initialized":
+			w.WriteHeader(202)
+			return
+		case "tools/list":
+			result = `{"tools":[{"name":"ping","inputSchema":{"type":"object"}}]}`
+		case "tools/call":
+			calls.Add(1)
+			result = `{"content":[{"type":"text","text":"pong"}]}`
+		default:
+			t.Error(req.Method)
+			return
+		}
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":%s}`, req.ID, result)
+	}))
+	defer remote.Close()
+	opts := Options{StateDir: dir, ManifestPath: filepath.Join(dir, "manifest.json"), SocketPath: filepath.Join(dir, "daemon.sock"), ListenAddr: "127.0.0.1:0", WorktreeWatchInterval: -1}
+	m := &manifest.Manifest{SchemaVersion: 1, Broker: manifest.DefaultBroker(), Servers: map[string]manifest.ServerConfig{}, Repos: map[string]manifest.RepoConfig{"app": {Path: dir, Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"native": {Enabled: true}, "gw": {Enabled: true, Exposure: "gateway"}}}}}
+	m.Broker.SocketPath = opts.SocketPath
+	store, err := oauth.NewStore(dir)
+	must(err)
+	makeServer := func(id string) manifest.ServerConfig {
+		ref := manifest.VaultedHeaderPrefix + id + "/key"
+		endpoint := remote.URL + "/" + id
+		must(store.PutHeader(ref, endpoint, "private"))
+		return manifest.ServerConfig{Transport: "http", URL: endpoint, AuthTier: "vaulted_header", Headers: map[string]string{"X-Api-Key": ref, "X-Team": "${TEST_ORG}", "X-Version": "1"}}
+	}
+	m.Servers["native"] = makeServer("native")
+	m.Servers["gw"] = makeServer("gw")
+	must(manifest.Save(opts.ManifestPath, m))
+	d, err := New(opts)
+	must(err)
+	must(d.Start())
+	defer d.Shutdown(context.Background())
+	m.Broker.BaseURL = d.ListenURL()
+	must(manifest.Save(opts.ManifestPath, m))
+	bc, err := broker.NewClient(m.Broker)
+	must(err)
+	must(bc.Reload(ctx))
+	_, err = renderer.Render(m, renderer.Options{StateDir: dir, ClaudeConfigDir: dir})
+	must(err)
+	if _, err := bc.LoginServer(ctx, "native", true); err == nil || !strings.Contains(err.Error(), "vault set-header") {
+		t.Fatal("expected static login guidance", err)
+	}
+	for _, id := range []string{"native", "gw"} {
+		report, err := migrate.Verify(ctx, migrate.VerifyOptions{ManifestPath: opts.ManifestPath, StateDir: dir, HomeDir: dir, RepoRef: "app", Server: id, KillTest: true})
+		must(err)
+		if !report.OK || report.KillTest == nil || !report.KillTest.Passed {
+			t.Fatalf("%s verify failed: %+v", id, report)
+		}
+		path, params := "/mcp/r/app/s/native", `{"name":"ping","arguments":{}}`
+		if id == "gw" {
+			path = "/mcp/r/app/gateway"
+			params = `{"name":"mcpscope_call_tool","arguments":{"server":"gw","tool":"ping","arguments":{}}}`
+		}
+		resp, err := postMCP(d.ListenURL()+path, d.localToken, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":`+params+`}`))
+		must(err)
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		must(err)
+		if !bytes.Contains(body, []byte("pong")) {
+			t.Fatalf("failed call %s", body)
+		}
+		must(bc.LogoutServer(ctx, id))
+		if store.HasAllVaultedHeaders(m.Servers[id]) {
+			t.Fatal("logout retained secret")
+		}
+		for _, v := range d.listServerViews() {
+			if v.ID == id && (v.OAuthStatus != "header_missing" || v.ToolCount != 0 || v.Authenticated) {
+				t.Fatalf("stale status after logout: %+v", v)
+			}
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatal("unexpected call count", calls.Load())
+	}
+	_, _, err = d.postUpstreamOnce(ctx, "reject", makeServer("reject"), "", "initialize", nil, false)
+	if err == nil || err.Error() != "upstream reject rejected vaulted header (HTTP 401)" || rejected.Load() != 1 {
+		t.Fatal("unexpected 401 behavior", err, rejected.Load())
 	}
 }

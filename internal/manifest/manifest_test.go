@@ -380,3 +380,38 @@ func TestGatewayValidationAndRouting(t *testing.T) {
 		}
 	}
 }
+
+func TestVaultedHeaderValidation(t *testing.T) {
+	ref := VaultedHeaderPrefix + "api/x-api-key"
+	srv := ServerConfig{Transport: "http", URL: "https://example.com/mcp", AuthTier: "vaulted_header", Headers: map[string]string{"X-API-Key": ref, "X-Team": "team"}}
+	m := Manifest{SchemaVersion: 1, Broker: DefaultBroker(), Servers: map[string]ServerConfig{"api": srv}, Repos: map[string]RepoConfig{"app": {Path: t.TempDir(), Servers: map[string]ServerToggle{"api": {Enabled: true, Exposure: "gateway"}}}}}
+	if !srv.UsesDaemonProxy() || !(ServerConfig{Transport: "http"}).UsesDaemonProxy() || (ServerConfig{Transport: "http", AuthTier: "byo"}).UsesDaemonProxy() {
+		t.Fatal("incorrect proxy classification")
+	}
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, headers := range []map[string]string{nil, {"Authorization": "Bearer abc"}, {"X-API-Key": "abc"}, {"": ref}, {"X\nBad": ref}, {"x": ref + "\r"}, {"X": ref, "x": "other"}, {"X": ref, "Y": "/Users/alice/key"}, {"X": ref + "/../path"}} {
+		bad := srv
+		bad.Headers = headers
+		m.Servers["api"] = bad
+		if m.Validate() == nil {
+			t.Errorf("accepted unsafe headers %v", headers)
+		}
+	}
+	m.Servers["api"] = srv
+	m.Servers["other"] = ServerConfig{Transport: "stdio", Command: "echo", Headers: srv.Headers}
+	if m.Validate() == nil {
+		t.Error("accepted stdio headers")
+	}
+	m.Servers["other"] = ServerConfig{Transport: "http", URL: srv.URL, BrokerID: "api"}
+	if m.Validate() == nil {
+		t.Error("accepted broker ID collision")
+	}
+	delete(m.Servers, "other")
+	srv.OAuth = &OAuthConfig{}
+	m.Servers["api"] = srv
+	if m.Validate() == nil {
+		t.Error("accepted mixed authentication")
+	}
+}
