@@ -67,7 +67,12 @@ public struct CatalogServerRow: Codable, Identifiable, Sendable {
     public let transport: String
     public let stdioMode: String?
     public let allowDaemonStdio: Bool?
+    public let command: String?
+    public let args: [String]?
     public var effectiveStdioMode: String { stdioMode ?? (transport == "stdio" ? "shim" : "") }
+    public var commandPreview: String {
+        ([command].compactMap { $0 } + (args ?? [])).joined(separator: " ")
+    }
     public let url: String?
     public let authTier: String
     public let account: String?
@@ -79,7 +84,7 @@ public struct CatalogServerRow: Codable, Identifiable, Sendable {
     public let readOnlyToolCount: Int?
 
     enum CodingKeys: String, CodingKey {
-        case name, transport, url, account, killed
+        case name, transport, command, args, url, account, killed
         case stdioMode = "stdio_mode"
         case allowDaemonStdio = "allow_daemon_stdio"
         case authTier = "auth_tier"
@@ -115,7 +120,12 @@ public struct RepoServerRow: Codable, Identifiable, Sendable {
     public let transport: String
     public let stdioMode: String?
     public let allowDaemonStdio: Bool?
+    public let command: String?
+    public let args: [String]?
     public var effectiveStdioMode: String { stdioMode ?? (transport == "stdio" ? "shim" : "") }
+    public var commandPreview: String {
+        ([command].compactMap { $0 } + (args ?? [])).joined(separator: " ")
+    }
     public let authTier: String
     public let account: String?
     public let enabled: Bool
@@ -127,7 +137,7 @@ public struct RepoServerRow: Codable, Identifiable, Sendable {
     public let oauthStatus: String?
 
     enum CodingKeys: String, CodingKey {
-        case name, transport, account, enabled, exposure, killed
+        case name, transport, command, args, account, enabled, exposure, killed
         case stdioMode = "stdio_mode"
         case allowDaemonStdio = "allow_daemon_stdio"
         case authTier = "auth_tier"

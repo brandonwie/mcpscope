@@ -118,12 +118,13 @@ func TestWorktreeWatcherAutoPropagatesNewWorktrees(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	ready := false
 	for time.Now().Before(deadline) {
+		_, errNestedClaude := os.Stat(filepath.Join(nestedWT, ".mcp.json"))
 		_, errNestedCodex := os.Stat(filepath.Join(nestedWT, ".codex", "config.toml"))
 		_, errNestedAgy := os.Stat(filepath.Join(nestedWT, ".agents", "plugins", "mcpscope-repo", "mcp_config.json"))
 		_, errExtClaude := os.Stat(filepath.Join(extWT, ".mcp.json"))
 		_, errExtCodex := os.Stat(filepath.Join(extWT, ".codex", "config.toml"))
 		_, errExtAgy := os.Stat(filepath.Join(extWT, ".agents", "plugins", "mcpscope-repo", "mcp_config.json"))
-		if errNestedCodex == nil && errNestedAgy == nil && errExtClaude == nil && errExtCodex == nil && errExtAgy == nil {
+		if errNestedClaude == nil && errNestedCodex == nil && errNestedAgy == nil && errExtClaude == nil && errExtCodex == nil && errExtAgy == nil {
 			ready = true
 			break
 		}
@@ -133,9 +134,9 @@ func TestWorktreeWatcherAutoPropagatesNewWorktrees(t *testing.T) {
 		t.Fatal("timed out waiting for worktree watcher to auto-propagate stubs to new worktrees")
 	}
 
-	// Claude MUST NOT create a duplicate .mcp.json in nested worktree (Claude walks up!).
-	if _, err := os.Lstat(filepath.Join(nestedWT, ".mcp.json")); !os.IsNotExist(err) {
-		t.Error("expected no duplicate .mcp.json in nested worktree")
+	// Claude ALSO materializes .mcp.json in nested worktrees for per-worktree isolation.
+	if f, err := os.Lstat(filepath.Join(nestedWT, ".mcp.json")); err != nil || !f.Mode().IsRegular() {
+		t.Errorf("expected physical .mcp.json in nested worktree: %v", err)
 	}
 
 	// Track-Only and worktrees=none repos MUST NOT receive worktree stubs.

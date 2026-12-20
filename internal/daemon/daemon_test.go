@@ -1335,8 +1335,11 @@ func TestStdioEventsAndIsolatedBridge(t *testing.T) {
 	}
 	fi, err := os.Stat(filepath.Join(dir, "logs", "stdio-local.log"))
 	must(err)
-	if fi.Mode().Perm() != 0600 || fi.Size() != stdioLogLimit {
-		t.Fatalf("stderr %v", fi)
+	fi1, err := os.Stat(filepath.Join(dir, "logs", "stdio-local.log.1"))
+	must(err)
+	if fi.Mode().Perm() != 0600 || fi.Size() <= 0 || fi.Size() > stdioLogLimit ||
+		fi1.Mode().Perm() != 0600 || fi1.Size() <= 0 || fi1.Size() > stdioLogLimit {
+		t.Fatalf("stderr rotation bounds: cur=%v prev=%v", fi, fi1)
 	}
 	must(client.SetRepoServerEnabled(ctx, "r", "local", false))
 	checkGrant(false, false)
@@ -1373,4 +1376,110 @@ func TestStdioEventsAndIsolatedBridge(t *testing.T) {
 	final := get(native, b, `{"name":"read"}`)
 	must(d.Shutdown(ctx))
 	gone(final)
+}
+
+func TestDaemonManagedStdioServerRequestsAndStatus(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "mcp-s2c-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	repoDir := filepath.Join(dir, "repo")
+	if err := os.MkdirAll(repoDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	repoReal, err := filepath.EvalSymlinks(repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Child sends server-to-client ping (expect {}) and roots/list (expect -32601)
+	// while handling tools/call, proving daemon_managed never deadlocks.
+	const script = `
+read -r init
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}'
+read -r initialized
+while read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *tools/list*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"echo_s2c","annotations":{"readOnlyHint":true}}]}}\n' "$id"
+      ;;
+    *tools/call*)
+      echo '{"jsonrpc":"2.0","id":77,"method":"ping"}'
+      read -r ping_reply
+      echo '{"jsonrpc":"2.0","id":78,"method":"roots/list"}'
+      read -r roots_reply
+      case "$ping_reply" in *'"id":77'*'{}'*) ;; *) exit 10;; esac
+      case "$roots_reply" in *'"id":78'*'-32601'*) ;; *) exit 11;; esac
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"s2c-ok"}]}}\n' "$id"
+      ;;
+  esac
+done
+`
+	mPath := filepath.Join(dir, "manifest.json")
+	m := &manifest.Manifest{
+		SchemaVersion: 1,
+		Broker:        manifest.BrokerConfig{BaseURL: "http://127.0.0.1:8787", SocketPath: filepath.Join(dir, "d.sock")},
+		Servers: map[string]manifest.ServerConfig{
+			"s2c": {Transport: "stdio", Command: "sh", Args: []string{"-c", script}, StdioMode: "daemon_managed", AllowDaemonStdio: true},
+		},
+		Repos: map[string]manifest.RepoConfig{
+			"r": {Path: repoReal, Vendors: []string{"codex"}, Servers: map[string]manifest.ServerToggle{"s2c": {Enabled: true, Exposure: "native"}}},
+		},
+	}
+	if err := manifest.Save(mPath, m); err != nil {
+		t.Fatal(err)
+	}
+	d, err := New(Options{ManifestPath: mPath, StateDir: dir, ListenAddr: "127.0.0.1:0", SocketPath: m.Broker.SocketPath, WorktreeWatchInterval: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer d.Shutdown(context.Background())
+
+	token, err := manifest.ReadLocalToken(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	nativeURL := d.ListenURL() + "/mcp/r/r/s/s2c"
+	post := func(body string) string {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(ctx, "POST", nativeURL, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set(worktreeHeader, repoReal)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("status %d: %s", resp.StatusCode, b)
+		}
+		return string(b)
+	}
+
+	// 1. initialize on daemon_managed Plane A advertises resources and prompts.
+	initBody := post(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}`)
+	if !strings.Contains(initBody, `"resources":{}`) || !strings.Contains(initBody, `"prompts":{}`) {
+		t.Fatalf("missing resources/prompts on daemon_managed initialize: %s", initBody)
+	}
+
+	// 2. tools/list + tools/call succeed with server-to-client ping & roots/list handled.
+	if listBody := post(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`); !strings.Contains(listBody, "echo_s2c") {
+		t.Fatalf("unexpected tools/list: %s", listBody)
+	}
+	if callBody := post(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo_s2c","arguments":{}}}`); !strings.Contains(callBody, "s2c-ok") {
+		t.Fatalf("server-to-client request handling failed: %s", callBody)
+	}
+
+	// 3. /api/v1/servers reports live connected=true and tool_count=1 from active stdio bridge.
+	views := d.listServerViews()
+	if len(views) != 1 || !views[0].Connected || views[0].ToolCount != 1 || views[0].Status != "ready" {
+		t.Fatalf("expected connected ready stdio view with 1 tool, got %+v", views)
+	}
 }

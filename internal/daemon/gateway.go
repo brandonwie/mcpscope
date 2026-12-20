@@ -109,7 +109,8 @@ func (d *Daemon) gatewayNames(slug string) []string {
 	return names
 }
 
-func (d *Daemon) gatewayList(slug string) []map[string]any {
+func (d *Daemon) gatewayList(slug, worktree string) []map[string]any {
+	resolvedWT, wtErr := d.resolveWorktree(slug, worktree)
 	servers := []map[string]any{}
 	for _, name := range d.gatewayNames(slug) {
 		u, err := d.gatewayTarget(slug, name)
@@ -117,10 +118,41 @@ func (d *Daemon) gatewayList(slug string) []map[string]any {
 			continue
 		}
 		auth, _, _ := d.serverAuthState(u.key.server, u.srv)
-		u.st.mu.Lock()
-		status := connectionStatus(auth, u.st.connected, u.st.connecting)
-		count := u.st.toolCount
-		u.st.mu.Unlock()
+		connected := false
+		connecting := false
+		count := 0
+		if u.srv.Transport == "stdio" {
+			d.mu.RLock()
+			for bk, b := range d.bridges {
+				if bk.repo != slug || bk.server != u.key.server {
+					continue
+				}
+				if wtErr == nil && bk.worktree != resolvedWT {
+					continue
+				}
+				select {
+				case <-b.client.Done():
+					continue
+				default:
+				}
+				b.state.mu.Lock()
+				if b.state.connected {
+					connected = true
+				}
+				if b.state.toolCount > count {
+					count = b.state.toolCount
+				}
+				b.state.mu.Unlock()
+			}
+			d.mu.RUnlock()
+		} else {
+			u.st.mu.Lock()
+			connected = u.st.connected
+			connecting = u.st.connecting
+			count = u.st.toolCount
+			u.st.mu.Unlock()
+		}
+		status := connectionStatus(auth, connected, connecting)
 		servers = append(servers, map[string]any{
 			"server": name, "broker_id": u.key.server, "authenticated": auth,
 			"status": status, "tool_count": count, "account": u.srv.Account, "notes": u.srv.Notes,
@@ -176,7 +208,7 @@ func (d *Daemon) gatewayCall(ctx context.Context, w http.ResponseWriter, slug, w
 	switch call.Name {
 	case "mcpscope_list":
 		if decode(&struct{}{}) {
-			gatewayResult(w, req.ID, map[string]any{"servers": d.gatewayList(slug)})
+			gatewayResult(w, req.ID, map[string]any{"servers": d.gatewayList(slug, worktree)})
 			record("", "", "")
 		}
 	case "mcpscope_search_tools":

@@ -273,13 +273,5 @@ func LinkedWorktrees(repoAbs string) []string {
 	return scanner.LinkedWorktrees(repoAbs)
 }
 
-func isPathInside(child, parent string) bool {
-	rel, err := filepath.Rel(parent, child)
-	if err != nil {
-		return false
-	}
-	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
 // ErrDrift signals that --check found out-of-date rendered files.
 var ErrDrift = errors.New("rendered repository configs are out of sync with manifest")

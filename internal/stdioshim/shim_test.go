@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -192,5 +193,209 @@ func TestOfflineGrant(t *testing.T) {
 	}
 	if err := os.WriteFile(filepath.Join(dir, "state", "kills.json"), []byte(`{"alias":true}`), 0600); err != nil || o.offline() {
 		t.Fatal("kill ignored", err)
+	}
+}
+
+func TestShimPreInitDiscoverImmediateEOFAndDaemonRestart(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "mcp-shim-reg-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	mPath := filepath.Join(dir, "manifest.json")
+	m := &manifest.Manifest{
+		SchemaVersion: 1,
+		Broker:        manifest.DefaultBroker(),
+		Servers:       map[string]manifest.ServerConfig{"s": {Transport: "stdio", Command: "sh"}},
+		Repos:         map[string]manifest.RepoConfig{"r": {Path: dir, Servers: map[string]manifest.ServerToggle{"s": {Enabled: true}}}},
+	}
+	if err := manifest.Save(mPath, m); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Immediate stdin EOF while WatchStdio is still pending must not stall.
+	slowSock := filepath.Join(dir, "slow.sock")
+	slowLn, err := net.Listen("unix", slowSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slowSrv := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	})}
+	go slowSrv.Serve(slowLn)
+	defer slowSrv.Close()
+
+	eofCtx, eofCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer eofCancel()
+	if err := Run(eofCtx, Options{Socket: slowSock, ManifestPath: mPath, StateDir: dir, Repo: "r", Server: "s", Command: []string{"true"}}, strings.NewReader(""), io.Discard); err != nil {
+		t.Fatalf("immediate EOF returned error: %v", err)
+	}
+
+	// 2. Pre-init server/discover, resources/prompts caps, daemon restart preservation,
+	//    notifications/cancelled ID translation, and explicit removal revocation.
+	socket := filepath.Join(dir, "daemon.sock")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eofTrigger := make(chan struct{})
+	removeTrigger := make(chan struct{})
+	connCount := 0
+	var connMu sync.Mutex
+	srv := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		connMu.Lock()
+		connCount++
+		n := connCount
+		connMu.Unlock()
+		if n > 2 {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: {\"enabled\":true,\"exposure\":\"native\"}\n\n")
+		w.(http.Flusher).Flush()
+		if n == 1 {
+			select {
+			case <-eofTrigger:
+			case <-r.Context().Done():
+			}
+			return
+		}
+		select {
+		case <-removeTrigger:
+			fmt.Fprintf(w, "data: {\"removed\":true}\n\n")
+			w.(http.Flusher).Flush()
+		case <-r.Context().Done():
+		}
+	})}
+	go srv.Serve(ln)
+	defer srv.Close()
+
+	startedFile := filepath.Join(dir, "started")
+	cancelFile := filepath.Join(dir, "cancelled")
+	script := fmt.Sprintf(`
+echo "$$" > %q
+read -r init
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}'
+read -r initialized
+while read -r line; do
+  case "$line" in
+    *notifications/cancelled*)
+      echo "$line" > %q
+      ;;
+    *tools/list*)
+      id=$(printf '%%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      printf '{"jsonrpc":"2.0","id":%%s,"result":{"tools":[],"pid":%%s}}\n' "$id" "$$"
+      ;;
+    *tools/call*)
+      # Hold in-flight call briefly until cancelled notification arrives
+      read -r cancel_line
+      echo "$cancel_line" > %q
+      id=$(printf '%%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      printf '{"jsonrpc":"2.0","id":%%s,"result":{"content":[]}}\n' "$id"
+      ;;
+  esac
+done
+`, startedFile, cancelFile, cancelFile)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	in, write := io.Pipe()
+	out, send := io.Pipe()
+	defer out.Close()
+	defer write.Close()
+	go func() {
+		_ = Run(ctx, Options{Socket: socket, ManifestPath: mPath, StateDir: dir, Repo: "r", Server: "s", Command: []string{"sh", "-c", script}}, in, send)
+		send.Close()
+		in.Close()
+	}()
+	messages := make(chan stdio.Message, 16)
+	go func() {
+		scan := bufio.NewScanner(out)
+		for scan.Scan() {
+			var msg stdio.Message
+			_ = json.Unmarshal(scan.Bytes(), &msg)
+			messages <- msg
+		}
+		close(messages)
+	}()
+	next := func() stdio.Message {
+		t.Helper()
+		select {
+		case msg, ok := <-messages:
+			if !ok {
+				t.Fatal("shim exited early")
+			}
+			return msg
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+			return stdio.Message{}
+		}
+	}
+	req := func(s string) {
+		if _, err := fmt.Fprintln(write, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Pre-initialize server/discover MUST return -32601 without spawning child.
+	req(`{"jsonrpc":"2.0","id":1,"method":"server/discover"}`)
+	if msg := next(); !strings.Contains(string(msg.Error), "-32601") {
+		t.Fatalf("expected -32601 for pre-init server/discover, got %+v", msg)
+	}
+	// Pre-initialize tools/list MUST return -32002 without spawning child.
+	req(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+	if msg := next(); !strings.Contains(string(msg.Error), "-32002") {
+		t.Fatalf("expected -32002 for pre-init tools/list, got %+v", msg)
+	}
+	if _, err := os.Stat(startedFile); !os.IsNotExist(err) {
+		t.Fatal("child spawned before initialize")
+	}
+
+	// initialize MUST advertise resources and prompts capabilities.
+	req(`{"jsonrpc":"2.0","id":3,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{}}}`)
+	initMsg := next()
+	if !strings.Contains(string(initMsg.Result), `"resources":{}`) || !strings.Contains(string(initMsg.Result), `"prompts":{}`) {
+		t.Fatalf("missing resources/prompts capabilities: %s", initMsg.Result)
+	}
+	req(`{"jsonrpc":"2.0","id":null,"method":"notifications/initialized"}`)
+
+	// First tools/list spawns child.
+	req(`{"jsonrpc":"2.0","id":"list-1","method":"tools/list"}`)
+	var r1 struct{ PID int }
+	if err := json.Unmarshal(next().Result, &r1); err != nil || r1.PID <= 0 {
+		t.Fatalf("unexpected list-1: %v", err)
+	}
+
+	// Simulate daemon restart EOF: child MUST NOT die and NO list_changed should fire.
+	close(eofTrigger)
+	time.Sleep(250 * time.Millisecond)
+	req(`{"jsonrpc":"2.0","id":"list-2","method":"tools/list"}`)
+	m2 := next()
+	var r2 struct{ PID int }
+	if m2.Method != "" || json.Unmarshal(m2.Result, &r2) != nil || r2.PID != r1.PID {
+		t.Fatalf("daemon restart killed child or flapped: msg=%+v pid1=%d pid2=%d", m2, r1.PID, r2.PID)
+	}
+
+	// notifications/cancelled translates client string ID "req-42" -> numeric child sequence ID.
+	req(`{"jsonrpc":"2.0","id":"req-42","method":"tools/call","params":{"name":"slow"}}`)
+	time.Sleep(80 * time.Millisecond)
+	req(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"req-42","reason":"user"}}`)
+	_ = next() // tools/call response
+	cancelBytes, err := os.ReadFile(cancelFile)
+	if err != nil || !strings.Contains(string(cancelBytes), `"requestId":4`) {
+		t.Fatalf("expected translated numeric requestId:4, got %q err=%v", string(cancelBytes), err)
+	}
+
+	// Explicit removed event MUST revoke child and emit list_changed.
+	close(removeTrigger)
+	if msg := next(); msg.Method != "notifications/tools/list_changed" {
+		t.Fatalf("expected list_changed on removed event, got %+v", msg)
+	}
+	for i := 0; i < 200 && syscall.Kill(r1.PID, 0) == nil; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if syscall.Kill(r1.PID, 0) != syscall.ESRCH {
+		t.Fatalf("child pid %d survived explicit removal", r1.PID)
 	}
 }

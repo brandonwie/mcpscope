@@ -142,16 +142,22 @@ type apiEnvelope struct {
 	Message string          `json:"message,omitempty"`
 }
 
+// ErrStdioGrantRemoved signals that the daemon explicitly removed or no longer
+// recognizes this repo/server stdio grant (as opposed to a daemon restart).
+var ErrStdioGrantRemoved = errors.New("stdio grant removed")
+
 type StdioGrant struct {
 	Enabled    bool   `json:"enabled"`
 	Killed     bool   `json:"killed"`
 	Exposure   string `json:"exposure"`
 	Generation uint64 `json:"generation"`
 	Mode       string `json:"stdio_mode,omitempty"`
+	Removed    bool   `json:"removed,omitempty"`
 }
 
-// WatchStdio consumes one admin-only SSE stream. A dial failure permits
-// offline startup, while removal or disconnect revokes the current grant.
+// WatchStdio consumes one admin-only SSE stream. Transient errors (dial failure,
+// daemon restart EOF) return a non-removal error so callers can preserve offline
+// policy, while HTTP 404 or an explicit removed event returns ErrStdioGrantRemoved.
 func WatchStdio(ctx context.Context, socket, repo, server string, emit func(StdioGrant)) error {
 	transport := &http.Transport{ResponseHeaderTimeout: time.Second, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", socket)
@@ -167,8 +173,11 @@ func WatchStdio(ctx context.Context, socket, repo, server string, emit func(Stdi
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return ErrStdioGrantRemoved
+	}
 	if resp.StatusCode != http.StatusOK {
-		return nil
+		return fmt.Errorf("stdio events returned HTTP %d", resp.StatusCode)
 	}
 	scan := bufio.NewScanner(resp.Body)
 	for scan.Scan() {
@@ -177,12 +186,18 @@ func WatchStdio(ctx context.Context, socket, repo, server string, emit func(Stdi
 			continue
 		}
 		var g StdioGrant
-		if json.Unmarshal([]byte(line), &g) != nil {
-			break
+		if err := json.Unmarshal([]byte(line), &g); err != nil {
+			return fmt.Errorf("decode stdio grant: %w", err)
 		}
 		emit(g)
+		if g.Removed {
+			return ErrStdioGrantRemoved
+		}
 	}
-	return nil
+	if err := scan.Err(); err != nil {
+		return err
+	}
+	return io.ErrUnexpectedEOF
 }
 
 // NewClient constructs a daemon client from manifest.BrokerConfig.
@@ -462,15 +477,25 @@ func (c *Client) SyncCatalog(ctx context.Context, m *manifest.Manifest) (*SyncRe
 // ProbeEndpointMCP sends a real Streamable HTTP MCP `initialize` + `tools/list` probe
 // directly over loopback TCP to the exact rendered endpoint URL (never via UDS).
 func ProbeEndpointMCP(ctx context.Context, endpointURL, localToken string) *MCPProbeResult {
-	return probeEndpoint(ctx, endpointURL, localToken, "")
+	return probeEndpoint(ctx, endpointURL, localToken, "", "")
+}
+
+// ProbeEndpointMCPWithWorktree sends a Plane A probe carrying X-MCPScope-Worktree.
+func ProbeEndpointMCPWithWorktree(ctx context.Context, endpointURL, localToken, worktree string) *MCPProbeResult {
+	return probeEndpoint(ctx, endpointURL, localToken, "", worktree)
 }
 
 // ProbeGatewayMCP checks the fixed tool surface and the target's live membership.
 func ProbeGatewayMCP(ctx context.Context, endpointURL, localToken, server string) *MCPProbeResult {
-	return probeEndpoint(ctx, endpointURL, localToken, server)
+	return probeEndpoint(ctx, endpointURL, localToken, server, "")
 }
 
-func probeEndpoint(ctx context.Context, endpointURL, localToken, server string) *MCPProbeResult {
+// ProbeGatewayMCPWithWorktree checks the gateway carrying X-MCPScope-Worktree.
+func ProbeGatewayMCPWithWorktree(ctx context.Context, endpointURL, localToken, server, worktree string) *MCPProbeResult {
+	return probeEndpoint(ctx, endpointURL, localToken, server, worktree)
+}
+
+func probeEndpoint(ctx context.Context, endpointURL, localToken, server, worktree string) *MCPProbeResult {
 	started := time.Now()
 	res := &MCPProbeResult{Endpoint: endpointURL}
 
@@ -495,6 +520,9 @@ func probeEndpoint(ctx context.Context, endpointURL, localToken, server string) 
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		if localToken != "" {
 			req.Header.Set("Authorization", "Bearer "+localToken)
+		}
+		if worktree != "" {
+			req.Header.Set("X-MCPScope-Worktree", worktree)
 		}
 		if sessID != "" {
 			req.Header.Set("Mcp-Session-Id", sessID)
@@ -565,6 +593,9 @@ func probeEndpoint(ctx context.Context, endpointURL, localToken, server string) 
 			req.Header.Set("Mcp-Session-Id", res.SessionID)
 			if localToken != "" {
 				req.Header.Set("Authorization", "Bearer "+localToken)
+			}
+			if worktree != "" {
+				req.Header.Set("X-MCPScope-Worktree", worktree)
 			}
 			if resp, e := httpClient.Do(req); e == nil {
 				resp.Body.Close()

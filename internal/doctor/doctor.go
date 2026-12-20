@@ -69,17 +69,24 @@ func Run(ctx context.Context, m *manifest.Manifest) *Report {
 			sort.Strings(names)
 			for _, name := range names {
 				srv := m.Servers[name]
-				if !srv.UsesDaemonProxy() {
+				if !srv.UsesDaemonProxy() && srv.Transport != "stdio" {
 					continue
 				}
 				bid := srv.EffectiveBrokerID(name)
 				st, exists := byName[bid]
 				if !exists {
+					if srv.Transport == "stdio" && !srv.UsesDaemonStdio() {
+						continue
+					}
 					add("broker.server."+name, "warn", "not registered in mcpscope daemon; run `mcpscope broker sync`")
 					continue
 				}
 				if !st.Enabled {
 					add("broker.server."+name, "warn", "kill-switched (disabled in mcpscope daemon)")
+					continue
+				}
+				if srv.Transport == "stdio" {
+					add("broker.server."+name, "ok", fmt.Sprintf("enabled=%v connected=%v tools=%d stdio_mode=%s", st.Enabled, st.Connected, st.ToolCount, srv.EffectiveStdioMode()))
 					continue
 				}
 				oauthSt := st.EffectiveOAuthStatus()

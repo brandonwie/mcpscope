@@ -224,12 +224,6 @@ func InspectConfigFile(repoRoot, cfgPath, format string) (*DiscoveredConfig, err
 			cfg.ContainsSecrets = true
 		}
 	} else if servers != nil {
-		for i, s := range servers {
-			if isStdioShimCommand(s) {
-				servers[i].AlreadyBrokered = true
-				servers[i].SuggestedAuthTier = "already_brokered"
-			}
-		}
 		cfg.Servers = servers
 		// Scrub loopback MCPScope Bearer headers on AlreadyBrokered entries before
 		// whole-file redaction so Phase 2 local tokens do not trigger false INLINE SECRET alarms.
@@ -249,9 +243,60 @@ func InspectConfigFile(repoRoot, cfgPath, format string) (*DiscoveredConfig, err
 	return &cfg, nil
 }
 
+// ParseStdioShimArgs parses a rendered `mcpscope stdio-shim ... -- <cmd>` command line.
+func ParseStdioShimArgs(cmd string, args []string) (repo, server string, ok bool) {
+	base := strings.TrimSuffix(filepath.Base(cmd), ".exe")
+	if base != "mcpscope" || len(args) < 7 || args[0] != "stdio-shim" {
+		return "", "", false
+	}
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return repo, server, repo != "" && server != "" && i+1 < len(args)
+		}
+		if !strings.HasPrefix(arg, "-") {
+			return "", "", false
+		}
+		flagName := strings.TrimLeft(arg, "-")
+		val := ""
+		hasEq := false
+		if k, v, found := strings.Cut(flagName, "="); found {
+			flagName, val, hasEq = k, v, true
+		}
+		switch flagName {
+		case "repo", "server", "manifest", "state-dir", "socket":
+			if !hasEq {
+				if i+1 >= len(args) {
+					return "", "", false
+				}
+				i++
+				val = args[i]
+			}
+			if flagName == "repo" {
+				repo = val
+			} else if flagName == "server" {
+				server = val
+			}
+		default:
+			return "", "", false
+		}
+	}
+	return "", "", false
+}
+
 func isStdioShimCommand(s DiscoveredServer) bool {
-	a := s.Args
-	return s.Transport == "stdio" && filepath.Base(s.Command) == "mcpscope" && len(a) >= 7 && a[0] == "stdio-shim" && a[1] == "--repo" && a[3] == "--server" && a[4] == s.Name && a[5] == "--"
+	if s.Transport != "stdio" {
+		return false
+	}
+	_, srv, ok := ParseStdioShimArgs(s.Command, s.Args)
+	return ok && srv == s.Name
+}
+
+func markStdioShim(ds *DiscoveredServer) {
+	if isStdioShimCommand(*ds) {
+		ds.AlreadyBrokered = true
+		ds.SuggestedAuthTier = "already_brokered"
+	}
 }
 
 func walkRoot(root, cleanHome string, maxDepth int, visited map[devIno]bool, seenFiles map[string]bool, report *ScanReport) {
@@ -495,6 +540,7 @@ func extractJSONServerMap(m map[string]any) []DiscoveredServer {
 					}
 				}
 			}
+			markStdioShim(&ds)
 		}
 
 		if envMap, ok := obj["env"].(map[string]any); ok {
@@ -592,6 +638,7 @@ func parseCodexTOMLServers(content string) ([]DiscoveredServer, error) {
 					current.SuggestedAuthTier = "none"
 				}
 			}
+			markStdioShim(current)
 			for _, hdrVal := range pendingHTTPHeaders {
 				checkVal := hdrVal
 				if current.AlreadyBrokered {

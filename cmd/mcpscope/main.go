@@ -64,7 +64,7 @@ func run(args []string) error {
 			return err
 		}
 		o.Command = fs.Args()
-		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGPIPE)
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 		defer cancel()
 		return stdioshim.Run(ctx, o, os.Stdin, os.Stdout)
 	case "service":
@@ -746,7 +746,7 @@ func cmdToggle(args []string) error {
 			defer cancel()
 			nativeLive := !needsRender && (!*noRender || wasNative)
 			if srv.Transport == "stdio" {
-				nativeLive = !needsRender && srv.EffectiveStdioMode() != "direct"
+				nativeLive = !needsRender && (!*noRender || wasNative) && srv.EffectiveStdioMode() != "direct"
 			}
 			if e = bc.SetRepoServerState(ctx, slug, srv.EffectiveBrokerID(srvName), enabled, effectiveExposure); e == nil && (effectiveExposure == "gateway" || nativeLive) {
 				applies = "live"
@@ -785,6 +785,18 @@ func cmdKill(args []string) error {
 	brokerID := srvName
 	if srv, ok := m.Servers[srvName]; ok {
 		brokerID = srv.EffectiveBrokerID(srvName)
+		if (mode == "on" || mode == "true" || mode == "1") && srv.Transport == "stdio" && srv.EffectiveStdioMode() == "direct" {
+			hasGateway := false
+			for _, repo := range m.Repos {
+				if t, assigned := repo.Servers[srvName]; assigned && t.EffectiveExposure() == "gateway" {
+					hasGateway = true
+					break
+				}
+			}
+			if !hasGateway {
+				return fmt.Errorf("server %q uses stdio_mode=direct and bypasses MCPScope; switch to stdio_mode=shim or gateway exposure for live kill-switch control", srvName)
+			}
+		}
 	}
 	bc, err := broker.NewClient(m.Broker)
 	if err != nil {
@@ -1298,34 +1310,45 @@ func cmdStatus(args []string) error {
 		}
 	}
 
+	offlineKills := map[string]bool{}
+	if !brokerReachable {
+		if rawKills, kerr := os.ReadFile(filepath.Join(manifest.DefaultStateDir(), "state", "kills.json")); kerr == nil {
+			_ = json.Unmarshal(rawKills, &offlineKills)
+		}
+	}
+
 	type catalogRow struct {
-		StdioMode         string `json:"stdio_mode,omitempty"`
-		AllowDaemonStdio  *bool  `json:"allow_daemon_stdio,omitempty"`
-		Name              string `json:"name"`
-		Transport         string `json:"transport"`
-		URL               string `json:"url,omitempty"`
-		AuthTier          string `json:"auth_tier"`
-		Account           string `json:"account,omitempty"`
-		BrokerID          string `json:"broker_id,omitempty"`
-		BrokerAlive       bool   `json:"broker_alive"`
-		Killed            bool   `json:"killed"`
-		OAuthStatus       string `json:"oauth_status,omitempty"`
-		ToolCount         int    `json:"tool_count"`
-		ReadOnlyToolCount int    `json:"readonly_tool_count"`
+		StdioMode         string   `json:"stdio_mode,omitempty"`
+		AllowDaemonStdio  *bool    `json:"allow_daemon_stdio,omitempty"`
+		Command           string   `json:"command,omitempty"`
+		Args              []string `json:"args,omitempty"`
+		Name              string   `json:"name"`
+		Transport         string   `json:"transport"`
+		URL               string   `json:"url,omitempty"`
+		AuthTier          string   `json:"auth_tier"`
+		Account           string   `json:"account,omitempty"`
+		BrokerID          string   `json:"broker_id,omitempty"`
+		BrokerAlive       bool     `json:"broker_alive"`
+		Killed            bool     `json:"killed"`
+		OAuthStatus       string   `json:"oauth_status,omitempty"`
+		ToolCount         int      `json:"tool_count"`
+		ReadOnlyToolCount int      `json:"readonly_tool_count"`
 	}
 	type repoServerRow struct {
-		StdioMode        string `json:"stdio_mode,omitempty"`
-		AllowDaemonStdio *bool  `json:"allow_daemon_stdio,omitempty"`
-		Exposure         string `json:"exposure"`
-		Name             string `json:"name"`
-		Transport        string `json:"transport"`
-		AuthTier         string `json:"auth_tier"`
-		Account          string `json:"account,omitempty"`
-		Enabled          bool   `json:"enabled"`
-		BrokerID         string `json:"broker_id,omitempty"`
-		BrokerAlive      bool   `json:"broker_alive"`
-		Killed           bool   `json:"killed"`
-		OAuthStatus      string `json:"oauth_status,omitempty"`
+		StdioMode        string   `json:"stdio_mode,omitempty"`
+		AllowDaemonStdio *bool    `json:"allow_daemon_stdio,omitempty"`
+		Command          string   `json:"command,omitempty"`
+		Args             []string `json:"args,omitempty"`
+		Exposure         string   `json:"exposure"`
+		Name             string   `json:"name"`
+		Transport        string   `json:"transport"`
+		AuthTier         string   `json:"auth_tier"`
+		Account          string   `json:"account,omitempty"`
+		Enabled          bool     `json:"enabled"`
+		BrokerID         string   `json:"broker_id,omitempty"`
+		BrokerAlive      bool     `json:"broker_alive"`
+		Killed           bool     `json:"killed"`
+		OAuthStatus      string   `json:"oauth_status,omitempty"`
 	}
 	type repoRow struct {
 		GatewayEnabled bool            `json:"gateway_enabled"`
@@ -1355,8 +1378,20 @@ func cmdStatus(args []string) error {
 		if sc.Transport == "stdio" {
 			row.StdioMode = sc.EffectiveStdioMode()
 			row.AllowDaemonStdio = &sc.AllowDaemonStdio
+			row.Command, _ = manifest.RedactText(sc.Command)
+			if len(sc.Args) > 0 {
+				row.Args = make([]string, len(sc.Args))
+				for i, a := range sc.Args {
+					row.Args[i], _ = manifest.RedactText(a)
+				}
+			}
 			if bs, ok := brokerByID[bid]; ok {
+				row.BrokerAlive = bs.Connected
 				row.Killed = !bs.Enabled
+				row.ToolCount = bs.ToolCount
+				row.ReadOnlyToolCount = bs.ReadOnlyToolCount
+			} else if offlineKills[bid] {
+				row.Killed = true
 			}
 		} else if sc.UsesDaemonProxy() {
 			row.BrokerID = bid
@@ -1370,6 +1405,7 @@ func cmdStatus(args []string) error {
 				row.OAuthStatus = "unregistered"
 			} else {
 				row.OAuthStatus = "daemon_offline"
+				row.Killed = offlineKills[bid]
 			}
 		}
 		catalog = append(catalog, row)
@@ -1404,8 +1440,18 @@ func cmdStatus(args []string) error {
 			if sc.Transport == "stdio" {
 				row.StdioMode = sc.EffectiveStdioMode()
 				row.AllowDaemonStdio = &sc.AllowDaemonStdio
+				row.Command, _ = manifest.RedactText(sc.Command)
+				if len(sc.Args) > 0 {
+					row.Args = make([]string, len(sc.Args))
+					for i, a := range sc.Args {
+						row.Args[i], _ = manifest.RedactText(a)
+					}
+				}
 				if bs, ok := brokerByID[bid]; ok {
+					row.BrokerAlive = bs.Connected
 					row.Killed = !bs.Enabled
+				} else if offlineKills[bid] {
+					row.Killed = true
 				}
 			} else if sc.UsesDaemonProxy() {
 				row.BrokerID = bid
@@ -1417,6 +1463,7 @@ func cmdStatus(args []string) error {
 					row.OAuthStatus = "unregistered"
 				} else {
 					row.OAuthStatus = "daemon_offline"
+					row.Killed = offlineKills[bid]
 				}
 			}
 			rows = append(rows, row)

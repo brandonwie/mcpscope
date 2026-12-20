@@ -10,6 +10,12 @@ enum PanelTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+struct PendingStdioApproval: Equatable {
+    let repoSlug: String
+    let serverName: String
+    let commandPreview: String
+}
+
 @MainActor
 final class MenuModel: ObservableObject {
     @Published var selectedTab: PanelTab = .repos
@@ -30,6 +36,7 @@ final class MenuModel: ObservableObject {
     @Published private(set) var verifyResults: [String: VerifyReport] = [:]
     @Published private(set) var lastBackupID: String?
     @Published var confirmingAdoptRepoRoot: String?
+    @Published var pendingStdioApproval: PendingStdioApproval?
     @Published var pruneGlobalOnAdopt: Bool = false
     @Published var claudeLocalFallback = false
     @Published private(set) var busy = false
@@ -140,12 +147,36 @@ final class MenuModel: ObservableObject {
         }
     }
 
+    func requestGatewayStdio(repo: String, server: String, approved: Bool, commandPreview: String) {
+        if approved {
+            pendingStdioApproval = nil
+            toggleServer(repo: repo, server: server, enabled: true, exposure: "gateway", approveStdio: false)
+        } else {
+            pendingStdioApproval = PendingStdioApproval(
+                repoSlug: repo,
+                serverName: server,
+                commandPreview: commandPreview.isEmpty ? "(command unavailable)" : commandPreview
+            )
+        }
+    }
+
+    func cancelStdioApproval() {
+        pendingStdioApproval = nil
+    }
+
+    func confirmStdioApproval() {
+        guard let pending = pendingStdioApproval else { return }
+        toggleServer(repo: pending.repoSlug, server: pending.serverName, enabled: true,
+                     exposure: "gateway", approveStdio: true)
+    }
+
     func toggleServer(repo: String, server: String, enabled: Bool, exposure: String? = nil,
                       approveStdio: Bool = false) {
         runExclusive { runner in
             do {
                 let res = try await runner.toggle(repo: repo, server: server, enabled: enabled,
                                                   exposure: exposure, approveStdio: approveStdio)
+                self.pendingStdioApproval = nil
                 let timing = res.appliesTo == "live" ? "applied live" : "applies to new sessions"
                 let target = "\(res.repo)/\(res.server)"
                 let state = res.enabled ? "ON" : "OFF"

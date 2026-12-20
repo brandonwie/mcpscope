@@ -3,6 +3,7 @@ package stdioshim
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,11 @@ import (
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/stdio"
 )
+
+func isNotificationID(id json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(id)
+	return len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null"))
+}
 
 type Options struct {
 	Repo, Server, ManifestPath, StateDir, Socket, Version string
@@ -58,13 +64,13 @@ func (o Options) watch(ctx context.Context, updates chan<- bool) {
 	delay := 100 * time.Millisecond
 	for ctx.Err() == nil {
 		err := broker.WatchStdio(ctx, o.Socket, o.Repo, o.Server, func(g broker.StdioGrant) {
-			send(g.Enabled && !g.Killed && (g.Exposure == "" || g.Exposure == "native") && (g.Mode == "" || g.Mode == "shim"))
+			send(!g.Removed && g.Enabled && !g.Killed && (g.Exposure == "" || g.Exposure == "native") && (g.Mode == "" || g.Mode == "shim"))
 			delay = 100 * time.Millisecond
 		})
-		if err != nil {
-			send(o.offline())
-		} else {
+		if errors.Is(err, broker.ErrStdioGrantRemoved) {
 			send(false)
+		} else {
+			send(o.offline())
 		}
 		select {
 		case <-ctx.Done():
@@ -102,7 +108,12 @@ func (o Options) initialize(req stdio.Message) stdio.Message {
 		p.ProtocolVersion = "2025-11-25"
 	}
 	result, _ := json.Marshal(map[string]any{
-		"protocolVersion": p.ProtocolVersion, "capabilities": map[string]any{"tools": map[string]bool{"listChanged": true}},
+		"protocolVersion": p.ProtocolVersion,
+		"capabilities": map[string]any{
+			"tools":     map[string]bool{"listChanged": true},
+			"resources": map[string]any{},
+			"prompts":   map[string]any{},
+		},
 		"serverInfo": map[string]string{"name": "mcpscope-stdio-shim", "version": o.Version},
 	})
 	return stdio.Message{JSONRPC: "2.0", ID: req.ID, Result: result}
@@ -147,7 +158,9 @@ func Run(parent context.Context, o Options, in io.Reader, out io.Writer) error {
 	updates := make(chan bool)
 	go o.watch(ctx, updates)
 	requests := make(chan stdio.Message)
+	stdinClosed := make(chan struct{})
 	go func() {
+		defer close(stdinClosed)
 		defer close(requests)
 		scan := bufio.NewScanner(in)
 		scan.Buffer(make([]byte, 4096), 16<<20)
@@ -181,12 +194,16 @@ func Run(parent context.Context, o Options, in io.Reader, out io.Writer) error {
 	defer reapers.Wait()
 	defer active.stop(&reapers)
 	var on, known, initialized bool
-	// Wait for the initial policy before dispatching calls.
+	// Wait for the initial policy before dispatching calls, while still
+	// exiting promptly if stdin reaches immediate EOF with zero unread requests.
 	var input <-chan stdio.Message
+	eofWait := stdinClosed
 	for {
 		var reply stdio.Message
 		select {
 		case <-ctx.Done():
+			return nil
+		case <-eofWait:
 			return nil
 		case enabled := <-updates:
 			if known && enabled == on {
@@ -198,6 +215,7 @@ func Run(parent context.Context, o Options, in io.Reader, out io.Writer) error {
 				active.start(ctx)
 			}
 			input = requests
+			eofWait = nil
 			known = true
 			if !initialized {
 				continue
@@ -206,7 +224,7 @@ func Run(parent context.Context, o Options, in io.Reader, out io.Writer) error {
 		case r := <-replies:
 			reply = r.reply
 			if r.grant.Err() != nil {
-				if len(r.request.ID) == 0 {
+				if isNotificationID(r.request.ID) {
 					continue
 				}
 				reply = disabled(r.request, o.Server)
@@ -224,11 +242,25 @@ func Run(parent context.Context, o Options, in io.Reader, out io.Writer) error {
 				continue
 			case req.Method == "ping":
 				reply = stdio.Message{JSONRPC: "2.0", ID: req.ID, Result: json.RawMessage("{}")}
-			case len(req.ID) == 0 || req.Method == "":
+			case req.Method == "server/discover":
+				if isNotificationID(req.ID) {
+					continue
+				}
+				reply = stdio.Message{JSONRPC: "2.0", ID: req.ID, Error: json.RawMessage(`{"code":-32601,"message":"method not found"}`)}
+			case isNotificationID(req.ID) || req.Method == "":
 				if on && active.child != nil {
-					go active.child.Send(active.ctx, req)
+					switch {
+					case req.Method == "":
+						go active.child.SendResponse(active.ctx, req)
+					case req.Method == "notifications/cancelled":
+						go active.child.CancelRequest(active.ctx, req)
+					default:
+						go active.child.Send(active.ctx, req)
+					}
 				}
 				continue
+			case !initialized:
+				reply = stdio.Message{JSONRPC: "2.0", ID: req.ID, Error: json.RawMessage(`{"code":-32002,"message":"server not initialized"}`)}
 			case !on:
 				reply = disabled(req, o.Server)
 			default:

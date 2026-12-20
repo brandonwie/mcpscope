@@ -125,17 +125,12 @@ func TestRenderAllVendorsWorktreesRetirementAndClean(t *testing.T) {
 		t.Fatalf("expected $HOME expanded in command, got %v", claudeDoc.MCPServers["local-tool"]["command"])
 	}
 
-	// Worktree asymmetry check:
-	// Claude MUST skip nested .worktrees/wt-nested (Claude walks up) AND link external wt-ext
-	if _, err := os.Lstat(filepath.Join(nestedWT, ".mcp.json")); !os.IsNotExist(err) {
-		t.Errorf("Claude should NOT materialize .mcp.json inside nested worktree")
-	}
-	if f, err := os.Lstat(filepath.Join(extWT, ".mcp.json")); err != nil || !f.Mode().IsRegular() {
-		t.Errorf("Claude SHOULD materialize .mcp.json physically in external worktree: %v", err)
-	}
-
-	// Codex MUST materialize .codex stub in BOTH nested AND external worktrees
+	// All three vendors materialize physical attachments in BOTH nested and external
+	// worktrees so per-worktree headers (e.g. X-MCPScope-Worktree) stay isolated.
 	for _, wt := range []string{nestedWT, extWT} {
+		if f, err := os.Lstat(filepath.Join(wt, ".mcp.json")); err != nil || !f.Mode().IsRegular() {
+			t.Errorf("Claude SHOULD materialize .mcp.json physically in worktree %s: %v", wt, err)
+		}
 		if f, err := os.Lstat(filepath.Join(wt, ".codex")); err != nil || !f.IsDir() {
 			t.Errorf("Codex MUST materialize .codex physically in worktree %s: %v", wt, err)
 		}
@@ -200,6 +195,9 @@ func TestRenderAllVendorsWorktreesRetirementAndClean(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(repo, ".mcp.json")); !os.IsNotExist(err) {
 		t.Error("expected .mcp.json stub removed")
+	}
+	if _, err := os.Lstat(filepath.Join(nestedWT, ".mcp.json")); !os.IsNotExist(err) {
+		t.Error("expected nested worktree .mcp.json stub removed")
 	}
 	if _, err := os.Lstat(filepath.Join(nestedWT, ".codex")); !os.IsNotExist(err) {
 		t.Error("expected nested worktree .codex stub removed")

@@ -413,7 +413,10 @@ func TestToggleStdioApproval(t *testing.T) {
 	t.Setenv("MCPSCOPE_MANIFEST", filepath.Join(dir, "manifest.json"))
 	t.Setenv("MCPSCOPE_HOME", dir)
 	path := manifest.DefaultManifestPath()
-	m := &manifest.Manifest{SchemaVersion: 1, Broker: manifest.DefaultBroker(), Servers: map[string]manifest.ServerConfig{"local": {Transport: "stdio", Command: "echo"}}, Repos: map[string]manifest.RepoConfig{"repo": {Path: dir, Vendors: []string{"codex"}}}}
+	m := &manifest.Manifest{SchemaVersion: 1, Broker: manifest.DefaultBroker(), Servers: map[string]manifest.ServerConfig{
+		"local":      {Transport: "stdio", Command: "echo", Args: []string{"hello"}},
+		"direct-srv": {Transport: "stdio", Command: "echo", Args: []string{"direct"}, StdioMode: "direct"},
+	}, Repos: map[string]manifest.RepoConfig{"repo": {Path: dir, Vendors: []string{"codex"}}}}
 	if err := manifest.Save(path, m); err != nil {
 		t.Fatal(err)
 	}
@@ -428,19 +431,38 @@ func TestToggleStdioApproval(t *testing.T) {
 	if err = d.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer d.Shutdown(context.Background())
+	// Unattached native stdio --no-render MUST report new_sessions, NOT live.
+	if out, err := captureRun(t, "toggle", "repo", "local", "on", "--no-render", "--json"); err != nil || !strings.Contains(out, `"applies_to": "new_sessions"`) {
+		d.Shutdown(context.Background())
+		t.Fatalf("expected applies_to=new_sessions for unrendered stdio, got out=%s err=%v", out, err)
+	}
+	// Kill on direct-only stdio server MUST be rejected.
+	if _, err := captureRun(t, "kill", "direct-srv", "on", "--json"); err == nil || !strings.Contains(err.Error(), "stdio_mode=direct") {
+		d.Shutdown(context.Background())
+		t.Fatalf("expected rejection for killing direct stdio server, got err=%v", err)
+	}
 	if out, err := captureRun(t, append(args, "--approve-stdio")...); err != nil || !strings.Contains(out, `"applies_to": "live"`) {
+		d.Shutdown(context.Background())
 		t.Fatal(out, err)
 	}
 	if _, err := captureRun(t, "kill", "local", "on", "--json"); err != nil {
+		d.Shutdown(context.Background())
 		t.Fatal(err)
 	}
 	m, err = manifest.Load(path)
 	if err != nil || !m.Servers["local"].AllowDaemonStdio || m.Repos["repo"].Servers["local"].Exposure != "gateway" {
+		d.Shutdown(context.Background())
 		t.Fatal(m, err)
 	}
 	out, err := captureRun(t, "status", "--json")
-	if err != nil || strings.Count(out, `"killed": true`) != 2 || strings.Count(out, `"stdio_mode": "shim"`) != 2 || strings.Count(out, `"allow_daemon_stdio": true`) != 2 {
+	if err != nil || strings.Count(out, `"killed": true`) != 2 || strings.Count(out, `"stdio_mode": "shim"`) != 2 || strings.Count(out, `"allow_daemon_stdio": true`) != 2 || !strings.Contains(out, `"command": "echo"`) {
+		d.Shutdown(context.Background())
 		t.Fatal(out, err)
+	}
+	// Offline status MUST still report killed:true from state/kills.json.
+	_ = d.Shutdown(context.Background())
+	offOut, err := captureRun(t, "status", "--json")
+	if err != nil || strings.Count(offOut, `"killed": true`) != 2 {
+		t.Fatalf("expected offline status to honor state/kills.json, got %s err=%v", offOut, err)
 	}
 }

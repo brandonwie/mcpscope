@@ -3,6 +3,7 @@ package stdio
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,9 +31,10 @@ type Client struct {
 	initErr error
 	out     chan Message
 
-	mu      sync.Mutex
-	seq     uint64
-	pending map[string]chan Message
+	mu         sync.Mutex
+	seq        uint64
+	pending    map[string]chan Message
+	byClientID map[string]json.RawMessage
 }
 
 // Start initializes once in the background. All concurrent calls wait for the
@@ -62,18 +64,34 @@ func Start(parent context.Context, cmd *exec.Cmd, init json.RawMessage, notify f
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(parent)
-	c := &Client{cancel: cancel, done: make(chan struct{}), ready: make(chan struct{}), out: make(chan Message), pending: make(map[string]chan Message)}
+	c := &Client{
+		cancel:     cancel,
+		done:       make(chan struct{}),
+		ready:      make(chan struct{}),
+		out:        make(chan Message),
+		pending:    make(map[string]chan Message),
+		byClientID: make(map[string]json.RawMessage),
+	}
 	go func() {
 		defer close(c.done)
 		waited := make(chan struct{})
 		go func() { _ = cmd.Wait(); close(waited); cancel() }()
-		<-ctx.Done()
-		terminateGroup(cmd.Process.Pid)
-		<-waited
+		select {
+		case <-waited:
+			// Leader already exited and was reaped. Only signal the process group
+			// if surviving grandchildren still hold pgid == pid (preventing reuse).
+			if syscall.Kill(-cmd.Process.Pid, 0) == nil {
+				terminateGroup(cmd.Process.Pid)
+			}
+		case <-ctx.Done():
+			terminateGroup(cmd.Process.Pid)
+			<-waited
+		}
 		stdout.Close()
 	}()
 	go func() {
 		defer cancel()
+		defer in.Close()
 		enc := json.NewEncoder(in)
 		for {
 			select {
@@ -121,7 +139,7 @@ func Start(parent context.Context, cmd *exec.Cmd, init json.RawMessage, notify f
 			err = errors.New("stdio initialize rejected")
 		}
 		if err == nil {
-			err = c.Send(initCtx, Message{Method: "notifications/initialized"})
+			err = c.sendRaw(initCtx, Message{Method: "notifications/initialized"})
 		}
 		if err != nil {
 			c.initErr = err
@@ -143,12 +161,19 @@ func terminateGroup(pid int) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	killDeadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(killDeadline) {
+		if syscall.Kill(-pid, 0) == syscall.ESRCH {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func (c *Client) Done() <-chan struct{} { return c.done }
 func (c *Client) Close()                { c.cancel(); <-c.done }
 
-func (c *Client) Send(ctx context.Context, msg Message) error {
+func (c *Client) sendRaw(ctx context.Context, msg Message) error {
 	msg.JSONRPC = "2.0"
 	select {
 	case <-ctx.Done():
@@ -158,6 +183,55 @@ func (c *Client) Send(ctx context.Context, msg Message) error {
 	case c.out <- msg:
 		return nil
 	}
+}
+
+// SendResponse delivers a JSON-RPC response to a server-to-client request
+// without waiting for handshake completion.
+func (c *Client) SendResponse(ctx context.Context, msg Message) error {
+	return c.sendRaw(ctx, msg)
+}
+
+// Send delivers a client notification after the child's initialize handshake succeeds.
+func (c *Client) Send(ctx context.Context, msg Message) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.ready:
+		if c.initErr != nil {
+			return c.initErr
+		}
+	}
+	return c.sendRaw(ctx, msg)
+}
+
+// CancelRequest rewrites notifications/cancelled params.requestId from the
+// caller's JSON-RPC ID to the child's internal sequence ID and forwards it.
+func (c *Client) CancelRequest(ctx context.Context, msg Message) error {
+	if len(msg.Params) == 0 {
+		return nil
+	}
+	var params map[string]json.RawMessage
+	if err := json.Unmarshal(msg.Params, &params); err != nil {
+		return nil
+	}
+	rawID, ok := params["requestId"]
+	if !ok {
+		return nil
+	}
+	key := string(bytes.TrimSpace(rawID))
+	c.mu.Lock()
+	childID, found := c.byClientID[key]
+	c.mu.Unlock()
+	if !found {
+		return nil
+	}
+	params["requestId"] = childID
+	rewritten, err := json.Marshal(params)
+	if err != nil {
+		return err
+	}
+	msg.Params = rewritten
+	return c.Send(ctx, msg)
 }
 
 func (c *Client) Call(ctx context.Context, msg Message) (Message, error) {
@@ -175,14 +249,26 @@ func (c *Client) Call(ctx context.Context, msg Message) (Message, error) {
 func (c *Client) call(ctx context.Context, msg Message) (Message, error) {
 	ch := make(chan Message, 1)
 	original := msg.ID
+	origKey := string(bytes.TrimSpace(original))
+	hasOrig := origKey != "" && origKey != "null"
 	c.mu.Lock()
 	c.seq++
 	msg.ID, _ = json.Marshal(c.seq)
 	id := string(msg.ID)
 	c.pending[id] = ch
+	if hasOrig {
+		c.byClientID[origKey] = msg.ID
+	}
 	c.mu.Unlock()
-	defer func() { c.mu.Lock(); delete(c.pending, id); c.mu.Unlock() }()
-	if err := c.Send(ctx, msg); err != nil {
+	defer func() {
+		c.mu.Lock()
+		delete(c.pending, id)
+		if hasOrig && bytes.Equal(c.byClientID[origKey], msg.ID) {
+			delete(c.byClientID, origKey)
+		}
+		c.mu.Unlock()
+	}()
+	if err := c.sendRaw(ctx, msg); err != nil {
 		return Message{}, err
 	}
 	select {

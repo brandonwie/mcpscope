@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -11,6 +12,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -51,6 +54,20 @@ func (d *Daemon) publishStdioLocked() {
 				case ch <- grant:
 					continue
 				default:
+				}
+			} else {
+				removed := stdioGrant{Removed: true}
+				select {
+				case ch <- removed:
+				default:
+					select {
+					case <-ch:
+					default:
+					}
+					select {
+					case ch <- removed:
+					default:
+					}
 				}
 			}
 			close(ch)
@@ -159,7 +176,8 @@ type stdioBridge struct {
 
 // attachStdio assigns a private cache epoch and read-only index to each
 // process. Revocation cancels the process even if an HTTP flight outlives
-// the request that created it.
+// the request that created it. Fork/exec happens outside d.mu so unrelated
+// requests never stall while a child starts.
 func (d *Daemon) attachStdio(u *upstream, header string) (func(), error) {
 	if u.srv.Transport != "stdio" || !u.srv.AllowDaemonStdio || !u.g.enabled || (u.g.exposure != "gateway" && !u.srv.UsesDaemonStdio()) {
 		return nil, errors.New("daemon stdio execution not approved")
@@ -172,20 +190,55 @@ func (d *Daemon) attachStdio(u *upstream, header string) (func(), error) {
 	// encoding/json orders map keys deterministically.
 	config, _ := json.Marshal([]any{command, args, env, u.g.policyGen})
 	key := stdioBridgeKey{u.key.repo, wt, u.key.server, sha256.Sum256(config)}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.root.Err() != nil || d.kills[u.key.server] || u.g.ctx.Err() != nil || d.grants[u.key].policyGen != u.g.policyGen {
-		return nil, context.Canceled
-	}
-	b := d.bridges[key]
-	if b != nil {
-		select {
-		case <-b.client.Done():
-			b = nil
-		default:
+
+	for {
+		d.mu.Lock()
+		if d.root.Err() != nil || d.kills[u.key.server] || u.g.ctx.Err() != nil || d.grants[u.key].policyGen != u.g.policyGen {
+			d.mu.Unlock()
+			return nil, context.Canceled
 		}
-	}
-	if b == nil {
+		if b := d.bridges[key]; b != nil {
+			select {
+			case <-b.client.Done():
+				delete(d.bridges, key)
+			default:
+				if b.idle != nil {
+					b.idle.Stop()
+					b.idle = nil
+				}
+				b.active++
+				u.st = b.state
+				u.child = b.client
+				d.mu.Unlock()
+				return d.stdioReleaseFunc(key, b), nil
+			}
+		}
+		if waitCh := d.stdioStarting[key]; waitCh != nil {
+			d.mu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-u.g.ctx.Done():
+				return nil, context.Canceled
+			case <-d.root.Done():
+				return nil, context.Canceled
+			}
+		}
+		waitCh := make(chan struct{})
+		d.stdioStarting[key] = waitCh
+		d.generation++
+		gen := d.generation
+		d.mu.Unlock()
+
+		finishStart := func() {
+			d.mu.Lock()
+			if d.stdioStarting[key] == waitCh {
+				delete(d.stdioStarting, key)
+				close(waitCh)
+			}
+			d.mu.Unlock()
+		}
+
 		cmd := exec.Command(command, args...)
 		cmd.Dir = wt
 		cmd.Env = []string{"PWD=" + wt}
@@ -197,12 +250,13 @@ func (d *Daemon) attachStdio(u *upstream, header string) (func(), error) {
 		for k, v := range env {
 			cmd.Env = append(cmd.Env, k+"="+v)
 		}
-		cmd.Stderr = stdioLog{d, key.server}
+		cmd.Stderr = d.stdioLogFor(key.server)
 		ctx, cancel := context.WithCancel(u.g.ctx)
-		d.generation++
-		st := &serverState{ctx: ctx, cancel: cancel, accountGen: d.generation, readOnlyTools: map[string]bool{}}
+		st := &serverState{ctx: ctx, cancel: cancel, accountGen: gen, readOnlyTools: map[string]bool{}}
 		init, _ := json.Marshal(map[string]any{"protocolVersion": "2025-11-25", "capabilities": struct{}{}, "clientInfo": map[string]string{"name": "mcpscope", "version": DaemonVersion}})
 		scopeKey := u.key
+		var clientPtr atomic.Pointer[stdio.Client]
+		clientReady := make(chan struct{})
 		client, err := stdio.Start(ctx, cmd, init, func(msg stdio.Message) {
 			if msg.Method == "notifications/tools/list_changed" {
 				st.mu.Lock()
@@ -211,15 +265,62 @@ func (d *Daemon) attachStdio(u *upstream, header string) (func(), error) {
 				d.cache.InvalidateServer(key.server)
 				d.hub.broadcast(scopeKey)
 				d.hub.broadcast(scope{key.repo, gatewayScopeID})
+				return
+			}
+			trimmedID := bytes.TrimSpace(msg.ID)
+			if len(trimmedID) > 0 && !bytes.Equal(trimmedID, []byte("null")) {
+				go func(m stdio.Message) {
+					select {
+					case <-clientReady:
+					case <-ctx.Done():
+						return
+					}
+					c := clientPtr.Load()
+					if c == nil {
+						return
+					}
+					resp := stdio.Message{ID: m.ID}
+					if m.Method == "ping" {
+						resp.Result = json.RawMessage("{}")
+					} else {
+						resp.Error = json.RawMessage(`{"code":-32601,"message":"method not found"}`)
+					}
+					_ = c.SendResponse(ctx, resp)
+				}(msg)
 			}
 		})
 		if err != nil {
+			close(clientReady)
 			cancel()
+			finishStart()
 			return nil, err
 		}
-		b = &stdioBridge{client: client, state: st}
+		clientPtr.Store(client)
+		close(clientReady)
+
+		d.mu.Lock()
+		revoked := d.root.Err() != nil || d.kills[u.key.server] || u.g.ctx.Err() != nil || d.grants[u.key].policyGen != u.g.policyGen
+		if revoked {
+			if d.stdioStarting[key] == waitCh {
+				delete(d.stdioStarting, key)
+				close(waitCh)
+			}
+			d.mu.Unlock()
+			cancel()
+			client.Close()
+			return nil, context.Canceled
+		}
+		b := &stdioBridge{client: client, state: st, active: 1}
 		d.bridges[key] = b
+		if d.stdioStarting[key] == waitCh {
+			delete(d.stdioStarting, key)
+			close(waitCh)
+		}
 		d.bridgeWG.Add(1)
+		u.st = b.state
+		u.child = b.client
+		d.mu.Unlock()
+
 		go func() {
 			defer d.bridgeWG.Done()
 			<-client.Done()
@@ -233,14 +334,11 @@ func (d *Daemon) attachStdio(u *upstream, header string) (func(), error) {
 			}
 			d.mu.Unlock()
 		}()
+		return d.stdioReleaseFunc(key, b), nil
 	}
-	if b.idle != nil {
-		b.idle.Stop()
-		b.idle = nil
-	}
-	b.active++
-	u.st = b.state
-	u.child = b.client
+}
+
+func (d *Daemon) stdioReleaseFunc(key stdioBridgeKey, b *stdioBridge) func() {
 	return func() {
 		d.mu.Lock()
 		defer d.mu.Unlock()
@@ -257,39 +355,107 @@ func (d *Daemon) attachStdio(u *upstream, header string) (func(), error) {
 			})
 			b.idle = timer
 		}
-	}, nil
+	}
 }
 
 const stdioLogLimit = 256 << 10
 
-type stdioLog struct {
-	d      *Daemon
-	server string
+type stdioLogWriter struct {
+	mu       sync.Mutex
+	dir      string
+	server   string
+	f        *os.File
+	size     int64
+	dirReady bool
+}
+
+func (d *Daemon) stdioLogFor(server string) *stdioLogWriter {
+	d.logMu.Lock()
+	defer d.logMu.Unlock()
+	if w, ok := d.stdioLogs[server]; ok {
+		return w
+	}
+	w := &stdioLogWriter{dir: manifest.LogsDir(d.opts.StateDir), server: server}
+	d.stdioLogs[server] = w
+	return w
+}
+
+func (d *Daemon) closeStdioLogs() {
+	d.logMu.Lock()
+	defer d.logMu.Unlock()
+	for _, w := range d.stdioLogs {
+		w.close()
+	}
+	d.stdioLogs = make(map[string]*stdioLogWriter)
+}
+
+func (w *stdioLogWriter) close() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.f != nil {
+		_ = w.f.Close()
+		w.f = nil
+	}
+}
+
+func (w *stdioLogWriter) openLocked(trunc bool) error {
+	if !w.dirReady {
+		if err := os.MkdirAll(w.dir, 0700); err != nil {
+			return err
+		}
+		w.dirReady = true
+	}
+	flags := os.O_CREATE | os.O_WRONLY | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	if trunc {
+		flags |= os.O_TRUNC
+	} else {
+		flags |= os.O_APPEND
+	}
+	f, err := os.OpenFile(filepath.Join(w.dir, "stdio-"+w.server+".log"), flags, 0600)
+	if err != nil {
+		w.dirReady = false
+		return err
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || f.Chmod(0600) != nil {
+		_ = f.Close()
+		return errors.New("stdio log path is not a regular file")
+	}
+	w.f = f
+	w.size = info.Size()
+	return nil
 }
 
 // Server IDs are restricted to safe filename components by the manifest.
-// Serialize appends across worktrees and keep draining after the cap.
-func (l stdioLog) Write(p []byte) (int, error) {
-	l.d.logMu.Lock()
-	defer l.d.logMu.Unlock()
-	dir := manifest.LogsDir(l.d.opts.StateDir)
-	if os.MkdirAll(dir, 0700) != nil {
-		return len(p), nil
+// Each server uses its own mutex and rotates once at 256 KiB (<= 512 KiB total).
+func (w *stdioLogWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.f == nil {
+		if w.openLocked(false) != nil {
+			return len(p), nil
+		}
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "stdio-"+l.server+".log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	chunk := p
+	if len(chunk) > stdioLogLimit {
+		chunk = chunk[len(chunk)-stdioLogLimit:]
+	}
+	if w.size+int64(len(chunk)) > stdioLogLimit {
+		_ = w.f.Close()
+		w.f = nil
+		base := filepath.Join(w.dir, "stdio-"+w.server+".log")
+		_ = os.Rename(base, base+".1")
+		if w.openLocked(true) != nil {
+			return len(p), nil
+		}
+	}
+	n, err := w.f.Write(chunk)
 	if err != nil {
+		_ = w.f.Close()
+		w.f = nil
 		return len(p), nil
 	}
-	defer f.Close()
-	if info, err := f.Stat(); err == nil && info.Mode().IsRegular() && f.Chmod(0600) == nil {
-		left := stdioLogLimit - info.Size()
-		if left < 0 {
-			_ = f.Truncate(stdioLogLimit)
-		}
-		if left > 0 {
-			_, _ = f.Write(p[:min(int64(len(p)), left)])
-		}
-	}
+	w.size += int64(n)
 	return len(p), nil
 }
 

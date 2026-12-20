@@ -137,11 +137,13 @@ struct MCPScopeSmoke {
         [
           {
             "name": "managed", "transport": "stdio", "auth_tier": "none", "enabled": true,
-            "broker_alive": false, "killed": false, "stdio_mode": "daemon_managed", "allow_daemon_stdio": true
+            "broker_alive": false, "killed": false, "stdio_mode": "daemon_managed", "allow_daemon_stdio": true,
+            "command": "npx", "args": ["-y", "@modelcontextprotocol/server-memory"]
           },
           {
             "name": "direct", "transport": "stdio", "auth_tier": "none", "enabled": true,
-            "broker_alive": false, "killed": false, "stdio_mode": "direct", "allow_daemon_stdio": false
+            "broker_alive": false, "killed": false, "stdio_mode": "direct", "allow_daemon_stdio": false,
+            "command": "uvx", "args": ["postgres-mcp"]
           },
           {
             "name": "legacy", "transport": "stdio", "auth_tier": "none", "enabled": true,
@@ -160,9 +162,11 @@ struct MCPScopeSmoke {
         let modes: [String?] = ["daemon_managed", "direct", nil, nil]
         let approvals: [Bool?] = [true, false, nil, nil]
         let effective = ["daemon_managed", "direct", "shim", ""]
+        let previews = ["npx -y @modelcontextprotocol/server-memory", "uvx postgres-mcp", "", ""]
         guard catalog.map(\.stdioMode) == modes, repo.map(\.stdioMode) == modes,
               catalog.map(\.allowDaemonStdio) == approvals, repo.map(\.allowDaemonStdio) == approvals,
-              catalog.map(\.effectiveStdioMode) == effective, repo.map(\.effectiveStdioMode) == effective else {
+              catalog.map(\.effectiveStdioMode) == effective, repo.map(\.effectiveStdioMode) == effective,
+              catalog.map(\.commandPreview) == previews, repo.map(\.commandPreview) == previews else {
             throw NSError(domain: "MCPScopeSmoke", code: 15, userInfo: [NSLocalizedDescriptionKey: "unexpected stdio mode or daemon approval"])
         }
     }

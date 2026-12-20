@@ -574,3 +574,89 @@ func TestAdoptRejectsReservedMCPScopeServerCollision(t *testing.T) {
 		t.Fatalf("expected Adopt to reject non-brokered 'mcpscope' collision, got err=%v", err)
 	}
 }
+
+func TestVerifyGatewayStdioWithWorktreeAndKillTest(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "mcp-verify-stdio-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("MCPSCOPE_HOME", dir)
+	t.Setenv("MCPSCOPE_STATE_DIR", dir)
+	t.Setenv("CODEX_HOME", filepath.Join(dir, ".codex"))
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+
+	repo := filepath.Join(dir, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, repo)
+	repoReal, _ := filepath.EvalSymlinks(repo)
+
+	const script = `
+read -r init
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}'
+read -r initialized
+while read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *tools/list*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"gw_ping","description":"ping"}]}}\n' "$id"
+      ;;
+  esac
+done
+`
+	mPath := filepath.Join(dir, "manifest.json")
+	sockPath := filepath.Join(dir, "d.sock")
+	m := &manifest.Manifest{
+		SchemaVersion: 1,
+		Broker:        manifest.BrokerConfig{BaseURL: "http://127.0.0.1:8787", SocketPath: sockPath},
+		Servers: map[string]manifest.ServerConfig{
+			"gw-stdio": {Transport: "stdio", Command: "sh", Args: []string{"-c", script}, AllowDaemonStdio: true},
+		},
+		Repos: map[string]manifest.RepoConfig{
+			"repo": {
+				Path:    repoReal,
+				Vendors: []string{"claude", "codex", "agy"},
+				Servers: map[string]manifest.ServerToggle{"gw-stdio": {Enabled: true, Exposure: "gateway"}},
+			},
+		},
+	}
+	if err := manifest.Save(mPath, m); err != nil {
+		t.Fatal(err)
+	}
+	d, err := daemon.New(daemon.Options{ManifestPath: mPath, StateDir: dir, ListenAddr: "127.0.0.1:0", SocketPath: sockPath, WorktreeWatchInterval: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer d.Shutdown(context.Background())
+
+	m.Broker.BaseURL = d.ListenURL()
+	if err := manifest.Save(mPath, m); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := renderer.Render(m, renderer.Options{StateDir: dir, EnsureExclude: true}); err != nil || rep.Refused {
+		t.Fatalf("render failed: %+v err=%v", rep, err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	vrep, err := Verify(ctx, VerifyOptions{
+		ManifestPath: mPath,
+		StateDir:     dir,
+		HomeDir:      dir,
+		RepoRef:      "repo",
+		Server:       "gw-stdio",
+		KillTest:     true,
+	})
+	if err != nil {
+		t.Fatalf("Verify failed: %v", err)
+	}
+	if !vrep.OK || vrep.Verdict != "VERIFIED" || vrep.KillTest == nil || !vrep.KillTest.Passed {
+		t.Fatalf("expected VERIFIED gateway stdio report, got %+v", vrep)
+	}
+}

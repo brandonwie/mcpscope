@@ -199,11 +199,17 @@ struct MenuView: View {
                     Menu {
                         ForEach(unattached) { srv in
                             if repo.isGatewayEnabled && srv.transport == "stdio" {
-                                Button("Add \(srv.name) live (Gateway • daemon exec)") {
-                                    model.toggleServer(repo: repo.slug, server: srv.name, enabled: true,
-                                                       exposure: "gateway", approveStdio: true)
+                                Button(srv.allowDaemonStdio == true
+                                    ? "Add \(srv.name) live (Gateway)"
+                                    : "Add \(srv.name) live (Gateway • approve exec…)") {
+                                    model.requestGatewayStdio(
+                                        repo: repo.slug,
+                                        server: srv.name,
+                                        approved: srv.allowDaemonStdio == true,
+                                        commandPreview: srv.commandPreview
+                                    )
                                 }
-                                Button("Add \(srv.name) (Live Shim, next session)") {
+                                Button(nativeAddLabel(for: srv)) {
                                     model.toggleServer(repo: repo.slug, server: srv.name, enabled: true, exposure: "native")
                                 }
                             } else if repo.isGatewayEnabled && srv.transport == "http" && srv.isDaemonProxied {
@@ -249,6 +255,10 @@ struct MenuView: View {
                     .foregroundStyle(.secondary)
             }
 
+            if let pending = model.pendingStdioApproval, pending.repoSlug == repo.slug {
+                stdioApprovalCard(pending: pending)
+            }
+
             if repo.servers.isEmpty {
                 Text("No MCP servers attached to this repo.")
                     .font(.caption)
@@ -262,6 +272,56 @@ struct MenuView: View {
         }
         .padding(9)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func nativeAddLabel(for srv: CatalogServerRow) -> String {
+        switch srv.effectiveStdioMode {
+        case "direct":
+            return "Add \(srv.name) (Direct, next session)"
+        case "daemon_managed":
+            return "Add \(srv.name) (Daemon-Managed, next session)"
+        default:
+            return "Add \(srv.name) (Live Shim, next session)"
+        }
+    }
+
+    private func stdioApprovalCard(pending: PendingStdioApproval) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Image(systemName: "terminal.fill")
+                    .foregroundStyle(.orange)
+                    .font(.caption)
+                Text("Approve daemon execution for \(pending.serverName)?")
+                    .font(.caption.weight(.semibold))
+            }
+            Text("The local MCPScope daemon will spawn this command inside \(pending.repoSlug)'s worktree so Gateway sessions can call it live:")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(pending.commandPreview)
+                .font(.system(.caption2, design: .monospaced))
+                .padding(6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.background.opacity(0.8), in: RoundedRectangle(cornerRadius: 6))
+                .textSelection(.enabled)
+            HStack(spacing: 6) {
+                Spacer()
+                Button("Cancel") {
+                    model.cancelStdioApproval()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(model.busy)
+                Button("Approve & Add Live") {
+                    model.confirmStdioApproval()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+                .disabled(model.busy)
+            }
+        }
+        .padding(8)
+        .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private var gatewayBadge: some View {
@@ -280,9 +340,16 @@ struct MenuView: View {
                     model.toggleServer(repo: repoSlug, server: server.name, enabled: server.enabled, exposure: "native")
                 }
             } else if server.transport == "stdio" {
-                Button(server.enabled ? "Switch to Gateway (Approve daemon exec)" : "Enable & Switch to Gateway (Approve daemon exec)") {
-                    model.toggleServer(repo: repoSlug, server: server.name, enabled: true,
-                                       exposure: "gateway", approveStdio: true)
+                let approved = server.allowDaemonStdio == true
+                Button(approved
+                    ? (server.enabled ? "Switch to Gateway (Live)" : "Enable & Switch to Gateway (Live)")
+                    : (server.enabled ? "Switch to Gateway (Approve exec…)" : "Enable & Switch to Gateway (Approve exec…)")) {
+                    model.requestGatewayStdio(
+                        repo: repoSlug,
+                        server: server.name,
+                        approved: approved,
+                        commandPreview: server.commandPreview
+                    )
                 }
             } else {
                 Button(server.enabled ? "Switch to Gateway (Live)" : "Enable & Switch to Gateway (Live)") {
@@ -334,7 +401,8 @@ struct MenuView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if server.isDaemonProxied {
+                if server.isDaemonProxied ||
+                    (server.transport == "stdio" && (server.isGateway || server.effectiveStdioMode == "daemon_managed") && server.allowDaemonStdio == true) {
                     Menu {
                         Button("Verify Proxy Route") {
                             model.verifyProxy(repo: repoSlug, server: server.name, killTest: false)
@@ -350,7 +418,8 @@ struct MenuView: View {
                     .controlSize(.mini)
                     .disabled(model.busy)
                 }
-                if server.isDaemonProxied || server.transport == "stdio" {
+                if server.isDaemonProxied || server.killed ||
+                    (server.transport == "stdio" && (server.isGateway || server.effectiveStdioMode != "direct")) {
                     Button(server.killed ? "Resume" : "Kill") {
                         model.setKillSwitch(server: server.brokerID ?? server.name, killed: !server.killed)
                     }

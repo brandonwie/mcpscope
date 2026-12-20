@@ -101,9 +101,6 @@ func (r *reconciler) run() (retErr error) {
 	}
 	for _, wt := range roots {
 		for _, v := range vendors {
-			if v == "claude" && isPathInside(wt, r.root) {
-				continue
-			}
 			if err := r.attach(wt, v); err != nil {
 				return err
 			}

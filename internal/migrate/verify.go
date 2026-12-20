@@ -83,24 +83,36 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 	if !ok {
 		return nil, fmt.Errorf("unknown server %q in manifest", opts.Server)
 	}
-	if !sc.UsesDaemonProxy() {
-		return nil, fmt.Errorf("server %q is %s/%s (not a brokered remote HTTP server)", opts.Server, sc.Transport, sc.EffectiveAuthTier())
-	}
 
 	slug, repoCfg, repoAbs, err := resolveRepo(m, opts.RepoRef)
 	if err != nil {
 		return nil, err
 	}
 
+	gateway := repoCfg.Servers[opts.Server].EffectiveExposure() == "gateway"
+	daemonStdio := sc.UsesDaemonStdio() || (gateway && sc.Transport == "stdio" && sc.AllowDaemonStdio)
+	if !sc.UsesDaemonProxy() && !daemonStdio {
+		if sc.Transport == "stdio" && gateway && !sc.AllowDaemonStdio {
+			return nil, fmt.Errorf("server %q is stdio on gateway without allow_daemon_stdio approval", opts.Server)
+		}
+		return nil, fmt.Errorf("server %q is %s/%s (not a daemon-proxied HTTP or daemon-managed stdio server)", opts.Server, sc.Transport, sc.EffectiveAuthTier())
+	}
+
 	brokerID := sc.EffectiveBrokerID(opts.Server)
 	expectedURL := m.BrokerRepoEndpointURL(slug, opts.Server, sc)
 	legacyURL := m.BrokerEndpointURL(opts.Server, sc)
+	if sc.UsesDaemonStdio() {
+		legacyURL = ""
+	}
 	entryName, excluded := opts.Server, ""
-	gateway := repoCfg.Servers[opts.Server].EffectiveExposure() == "gateway"
 	if gateway {
 		expectedURL = m.BrokerGatewayEndpointURL(slug)
 		legacyURL = ""
 		entryName, excluded = manifest.GatewayServerName, opts.Server
+	}
+	wantWorktree := ""
+	if gateway || sc.UsesDaemonStdio() {
+		wantWorktree = repoAbs
 	}
 
 	rep := &VerifyReport{
@@ -154,6 +166,9 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 					if localToken != "" && entry.Headers["Authorization"] != "Bearer "+localToken {
 						chk.OK = false
 						chk.Detail = "missing or stale Authorization Bearer header in Claude project config; run `mcpscope render`"
+					} else if wantWorktree != "" && entry.Headers["X-MCPScope-Worktree"] != wantWorktree {
+						chk.OK = false
+						chk.Detail = "missing or stale X-MCPScope-Worktree header in Claude project config; run `mcpscope render`"
 					} else {
 						chk.OK = true
 						chk.Detail = "Claude project points to MCPScope"
@@ -165,7 +180,7 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 				}
 			}
 		} else {
-			chk = checkRenderedVendorURL(repoAbs, v, entryName, expectedURL, legacyURL, localToken, excluded)
+			chk = checkRenderedVendorURL(repoAbs, v, entryName, expectedURL, legacyURL, localToken, wantWorktree, excluded)
 		}
 		if chk.OK && chk.RenderedURL == legacyURL {
 			chk.Detail = "legacy unscoped broker endpoint"
@@ -246,9 +261,9 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 	}
 	probeLive := func() *broker.MCPProbeResult {
 		if gateway {
-			return broker.ProbeGatewayMCP(ctx, renderedEndpoint, localToken, opts.Server)
+			return broker.ProbeGatewayMCPWithWorktree(ctx, renderedEndpoint, localToken, opts.Server, wantWorktree)
 		}
-		return broker.ProbeEndpointMCP(ctx, renderedEndpoint, localToken)
+		return broker.ProbeEndpointMCPWithWorktree(ctx, renderedEndpoint, localToken, wantWorktree)
 	}
 	probe := probeLive()
 	rep.LiveProbe = probe
@@ -376,7 +391,7 @@ func resolveRepo(m *manifest.Manifest, ref string) (string, manifest.RepoConfig,
 	return filepath.Base(abs), manifest.RepoConfig{Path: manifest.ContractHome(abs), Vendors: []string{"claude", "codex", "agy"}}, abs, nil
 }
 
-func checkRenderedVendorURL(repoAbs, vendor, serverName, expectedURL, legacyURL, localToken, excluded string) VendorConfigCheck {
+func checkRenderedVendorURL(repoAbs, vendor, serverName, expectedURL, legacyURL, localToken, wantWorktree, excluded string) VendorConfigCheck {
 	var cfgPath, format string
 	switch vendor {
 	case "claude":
@@ -413,8 +428,12 @@ func checkRenderedVendorURL(repoAbs, vendor, serverName, expectedURL, legacyURL,
 				return chk
 			}
 			if s.URL == expectedURL || (legacyURL != "" && s.URL == legacyURL) {
-				if localToken != "" && !renderedHasBearer(cfgPath, format, serverName, localToken) {
+				if localToken != "" && !renderedHasHeader(cfgPath, format, serverName, "Authorization", "Bearer "+localToken) {
 					chk.Detail = "missing or stale Authorization Bearer header; run `mcpscope render`"
+					return chk
+				}
+				if wantWorktree != "" && !renderedHasHeader(cfgPath, format, serverName, "X-MCPScope-Worktree", wantWorktree) {
+					chk.Detail = "missing or stale X-MCPScope-Worktree header; run `mcpscope render`"
 					return chk
 				}
 				chk.OK = true
@@ -429,13 +448,15 @@ func checkRenderedVendorURL(repoAbs, vendor, serverName, expectedURL, legacyURL,
 	return chk
 }
 
-func renderedHasBearer(cfgPath, format, serverName, token string) bool {
+func renderedHasHeader(cfgPath, format, serverName, headerName, want string) bool {
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {
 		return false
 	}
-	want := "Bearer " + token
 	if format == "codex" {
+		wantQuoted := fmt.Sprintf("%q", want)
+		wantSingle := "'" + want + "'"
+		headerLower := strings.ToLower(headerName)
 		inTarget := false
 		for _, line := range strings.Split(string(raw), "\n") {
 			trimmed := strings.TrimSpace(line)
@@ -445,8 +466,8 @@ func renderedHasBearer(cfgPath, format, serverName, token string) bool {
 				inTarget = ok && id == serverName
 				continue
 			}
-			if inTarget && strings.HasPrefix(trimmed, "http_headers") && strings.Contains(strings.ToLower(line), "authorization") &&
-				(strings.Contains(line, `"`+want+`"`) || strings.Contains(line, "'"+want+"'")) {
+			if inTarget && strings.HasPrefix(trimmed, "http_headers") && strings.Contains(strings.ToLower(line), headerLower) &&
+				(strings.Contains(line, wantQuoted) || strings.Contains(line, wantSingle)) {
 				return true
 			}
 		}
@@ -461,7 +482,7 @@ func renderedHasBearer(cfgPath, format, serverName, token string) bool {
 		return false
 	}
 	for k, v := range doc.MCPServers[serverName].Headers {
-		if strings.EqualFold(k, "Authorization") && v == want {
+		if strings.EqualFold(k, headerName) && v == want {
 			return true
 		}
 	}

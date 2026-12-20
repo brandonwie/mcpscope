@@ -36,6 +36,8 @@ type AuditedServer struct {
 	HasInlineSecrets  bool   `json:"has_inline_secrets"`
 	HasSecretRefs     bool   `json:"has_secret_refs,omitempty"`
 	SuggestedAuthTier string `json:"suggested_auth_tier"`
+	ShimRepo          string `json:"-"`
+	ShimServer        string `json:"-"`
 }
 
 // ScopeSource describes one global, repo, or worktree configuration file inspected read-only.
@@ -354,9 +356,10 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 			}
 			for _, srv := range src.Servers {
 				sc, known := m.Servers[srv.Name]
-				native := known && (srv.URL == m.BrokerRepoEndpointURL(slug, srv.Name, sc) || srv.URL == m.BrokerEndpointURL(srv.Name, sc))
+				nativeHTTP := known && srv.Transport == "http" && (srv.URL == m.BrokerRepoEndpointURL(slug, srv.Name, sc) || srv.URL == m.BrokerEndpointURL(srv.Name, sc))
+				nativeShim := known && srv.Transport == "stdio" && srv.RoutesThroughSelf && srv.ShimRepo == slug && srv.ShimServer == srv.Name
 				gateway := srv.Name == manifest.GatewayServerName && srv.URL == m.BrokerGatewayEndpointURL(slug)
-				if !srv.Disabled && (native || gateway) {
+				if !srv.Disabled && (nativeHTTP || nativeShim || gateway) {
 					overrides[overrideKey{src.ProjectRoot, srv.Name}] = true
 					hasAnyMCPScope = true
 					hasProxied = true
@@ -371,13 +374,34 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 		if m != nil && inManifest {
 			for _, srv := range s.Servers {
 				sc, known := m.Servers[srv.Name]
+				if srv.Disabled || !srv.RoutesThroughSelf {
+					continue
+				}
+				if srv.Transport == "stdio" {
+					if !known {
+						continue
+					}
+					if srv.ShimRepo == slug && srv.ShimServer == srv.Name {
+						continue
+					}
+					ra.Conflicts = append(ra.Conflicts, ShadowConflict{
+						Severity:       "critical",
+						Code:           "wrong_broker_endpoint",
+						Vendor:         s.Vendor,
+						Server:         srv.Name,
+						RepoPath:       repoAbs,
+						RepoConfigPath: s.ConfigPath,
+						Message:        fmt.Sprintf("%s (%s) stdio-shim targets wrong repo or server", srv.Name, s.Vendor),
+					})
+					continue
+				}
 				expected := m.BrokerRepoEndpointURL(slug, srv.Name, sc)
 				if srv.Name == manifest.GatewayServerName {
 					expected = m.BrokerGatewayEndpointURL(slug)
 				} else if !known {
 					continue
 				}
-				if srv.Disabled || !srv.RoutesThroughSelf || srv.URL == expected {
+				if srv.URL == expected {
 					continue
 				}
 				conflict := ShadowConflict{Severity: "critical", Code: "wrong_broker_endpoint", Vendor: s.Vendor, Server: srv.Name, RepoPath: repoAbs, RepoConfigPath: s.ConfigPath, Message: fmt.Sprintf("%s (%s) uses the wrong repo or broker ID", srv.Name, s.Vendor)}
@@ -596,7 +620,13 @@ func toScopeSource(scope, vendor string, cfg *scanner.DiscoveredConfig, m *manif
 			HasSecretRefs:     s.HasSecretRefs,
 			SuggestedAuthTier: s.SuggestedAuthTier,
 		}
-		if s.Transport == "http" && s.URL != "" {
+		if s.Transport == "stdio" {
+			if shimRepo, shimSrv, ok := scanner.ParseStdioShimArgs(s.Command, s.Args); ok && shimSrv == s.Name {
+				as.RoutesThroughSelf = true
+				as.ShimRepo = shimRepo
+				as.ShimServer = shimSrv
+			}
+		} else if s.Transport == "http" && s.URL != "" {
 			if m != nil {
 				if _, ok := m.IsBrokerEndpoint(s.URL); ok {
 					as.RoutesThroughSelf = true

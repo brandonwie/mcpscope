@@ -105,12 +105,14 @@ type Daemon struct {
 	localToken   string
 	kills        map[string]bool
 	grants       map[scope]grant
-	stdioGrants  map[scope]stdioGrant
-	stdioStreams map[scope]map[chan stdioGrant]bool
-	bridges      map[stdioBridgeKey]*stdioBridge
-	bridgeWG     sync.WaitGroup
-	logMu        sync.Mutex
-	gateways     map[string]bool
+	stdioGrants   map[scope]stdioGrant
+	stdioStreams  map[scope]map[chan stdioGrant]bool
+	bridges       map[stdioBridgeKey]*stdioBridge
+	stdioStarting map[stdioBridgeKey]chan struct{}
+	bridgeWG      sync.WaitGroup
+	logMu         sync.Mutex
+	stdioLogs     map[string]*stdioLogWriter
+	gateways      map[string]bool
 	generation   uint64
 	reloadMu     sync.Mutex
 	opts         Options
@@ -192,9 +194,11 @@ func New(opts Options) (*Daemon, error) {
 		opts.StdioIdleTimeout = 10 * time.Minute
 	}
 	d := &Daemon{
-		stdioStreams: make(map[scope]map[chan stdioGrant]bool),
-		bridges:      make(map[stdioBridgeKey]*stdioBridge),
-		root:         root, stop: stop, hub: newSessionHub(), localToken: token, kills: kills, grants: make(map[scope]grant),
+		stdioStreams:  make(map[scope]map[chan stdioGrant]bool),
+		bridges:       make(map[stdioBridgeKey]*stdioBridge),
+		stdioStarting: make(map[stdioBridgeKey]chan struct{}),
+		stdioLogs:     make(map[string]*stdioLogWriter),
+		root:          root, stop: stop, hub: newSessionHub(), localToken: token, kills: kills, grants: make(map[scope]grant),
 		opts:       opts,
 		instanceID: "mcpscope-" + hex.EncodeToString(idBytes[:]),
 		manifest:   m,
@@ -335,6 +339,7 @@ func (d *Daemon) Shutdown(ctx context.Context) error {
 	d.stop()
 	d.mu.Unlock()
 	d.bridgeWG.Wait()
+	d.closeStdioLogs()
 	d.stopWorktreeWatcher()
 	d.httpClient.CloseIdleConnections()
 	d.cache.Clear()
@@ -753,6 +758,31 @@ func (d *Daemon) listServerViews() []ServerRuntimeView {
 			toolCount = st.toolCount
 			roCount = len(st.readOnlyTools)
 			st.mu.Unlock()
+		}
+		if p.srv.Transport == "stdio" {
+			enabled = !d.kills[p.bid]
+			for bk, b := range d.bridges {
+				if bk.server != p.bid {
+					continue
+				}
+				select {
+				case <-b.client.Done():
+					continue
+				default:
+				}
+				b.state.mu.Lock()
+				if b.state.connected {
+					connected = true
+				}
+				if b.state.toolCount > toolCount {
+					toolCount = b.state.toolCount
+					roCount = len(b.state.readOnlyTools)
+				}
+				if lastErr == "" && b.state.lastError != "" {
+					lastErr = b.state.lastError
+				}
+				b.state.mu.Unlock()
+			}
 		}
 		authOK, exp, oauthStatus := d.serverAuthState(p.bid, p.srv)
 		status := connectionStatus(authOK, connected, connecting)

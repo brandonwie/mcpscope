@@ -143,6 +143,9 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 			hasResources = st.hasResources
 			hasPrompts = st.hasPrompts
 			st.mu.Unlock()
+		} else if srv.UsesDaemonStdio() {
+			hasResources = true
+			hasPrompts = true
 		}
 		d.initializeMCP(w, key, req, instructions, hasResources, hasPrompts)
 		d.recordActivity(ActivityEvent{
@@ -306,6 +309,15 @@ func (d *Daemon) forwardGranted(ctx context.Context, u upstream, req rpcRequest)
 			}
 		}
 		raw = reply.Result
+		u.st.mu.Lock()
+		if err == nil {
+			u.st.connected = true
+			u.st.lastError = ""
+			u.st.lastConnectedAt = time.Now()
+		} else {
+			u.st.lastError = err.Error()
+		}
+		u.st.mu.Unlock()
 	} else {
 		raw, err = d.forwardUpstreamRPC(ctx, u.key.server, u.srv, u.st, req.Method, req.Params)
 	}

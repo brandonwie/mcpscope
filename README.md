@@ -22,8 +22,11 @@ No external proxy daemon to install. No third-party runtime. Install **one app**
 3. **Per-Repository & Linked-Worktree Config Renderer:**
    - Single opinionated home at **`~/.mcpscope/`** (`MCPSCOPE_HOME` override) with zero-secret `$HOME`-relative `manifest.json` (supporting safe secret-store references `secret:/...`, `op://...`, `vault://...`, `${ENV_VAR}` while rejecting raw inline credentials), AES-256-GCM encrypted `vault/`, `0600` UDS `run/mcpscope.sock`, SHA-256 ownership `state/receipts/`, and `backups/`.
    - Reconciles tiny, git-clean **physical** per-repo and linked-worktree configs (zero symlinks, zero `.local/mcpscope/` clutter): Claude Code (`/.mcp.json`, plus opt-in `~/.claude.json` local-project fallback for git-tracked `.mcp.json`), Codex CLI (real `.codex/` dir with structural in-place patching of `/.codex/config.toml` across every worktree), and AGY (`/.agents/plugins/mcpscope-repo/`), hidden via root-anchored `<git-common-dir>/info/exclude` instead of mutating `.gitignore`.
-   - **Automatic new-worktree propagation:** `mcpscope serve` watches each managed repo's `.git/worktrees` metadata directory (low-overhead, no recursive scans) and automatically attaches `.codex/config.toml`, AGY plugin, and external `.mcp.json` files seconds after any `git worktree add`.
-   - Local `stdio` MCP servers stay direct (never trapped inside a `launchd` environment).
+   - **Automatic new-worktree propagation:** `mcpscope serve` watches each managed repo's `.git/worktrees` metadata directory (low-overhead, no recursive scans) and automatically attaches `.mcp.json`, `.codex/config.toml`, and AGY plugin files seconds after any `git worktree add`.
+   - **Live local `stdio` MCP control (`mcpscope stdio-shim` + opt-in isolated daemon bridge):**
+     - **Default (`stdio_mode: "shim"`):** Client spawns `mcpscope stdio-shim --repo <slug> --server <name> -- <cmd...>` directly inside the client's exact shell environment and working directory, lazily starting the child only when enabled, toggling live via UDS SSE (`notifications/tools/list_changed`), and reaping the full child process group (`-pgid`) on disable/kill/EOF.
+     - **Opt-in isolated daemon bridge (`allow_daemon_stdio: true`, for Plane B live mid-session add or `stdio_mode: "daemon_managed"`):** Requires explicit user approval (`--approve-stdio` or UI confirmation card), isolates processes and caches per `(repo, worktree, config_gen)` validated via `X-MCPScope-Worktree`, bounds rotated stderr logs (`256 KiB` × 2), and reaps `-pgid` on revoke or idle expiry.
+     - **Escape hatch (`stdio_mode: "direct"`):** Renders the raw command verbatim with zero shim overhead.
 4. **Safe Migration (`audit` → `adopt` → `verify` → `restore`):**
    - Never deletes existing configs first and never mutates git-tracked team files.
    - Detects global vs per-repo shadowing by **both server name and canonical upstream URL**.
@@ -62,7 +65,8 @@ open /Applications/MCPScope.app
 | `mcpscope restore <backup-id>` | Restore original files, symlinks, referents, and manifest from a SHA-256 backup bundle |
 | `mcpscope verify [--kill-test] <repo> <server>` | 4-stage live proxy proof + opt-in self-restoring kill-switch falsification |
 | `mcpscope render [--repo S] [--dry-run] [--check]` | Reconcile physical per-repo & linked-worktree configs with SHA-256 drift guards |
-| `mcpscope toggle <repo> <server> <on\|off> [--exposure native\|gateway]` | Persist per-repo toggle/exposure and apply live via SSE (Plane A) or Plane B gateway with zero repo-file churn |
+| `mcpscope toggle <repo> <server> <on\|off> [--exposure native\|gateway] [--approve-stdio]` | Persist per-repo toggle/exposure and apply live via SSE (Plane A), `stdio-shim`, or Plane B gateway with zero repo-file churn |
+| `mcpscope stdio-shim --repo R --server S -- <cmd...>` | Client-spawned policy-aware stdio MCP shim preserving exact client CWD/env with live UDS SSE toggling and `-pgid` reaping |
 | `mcpscope kill <server> <on\|off>` | Persistent global kill switch (`0` tools, live SSE push, zero git diff) |
 | `mcpscope service <status\|install\|uninstall> [--json]` | Inspect, install, or remove the macOS `launchd` user LaunchAgent (`com.mcpscope.daemon`) |
 | `mcpscope cache <stats\|clear\|mode --tier2 on\|off>` | Inspect/clear RAM cache or toggle Tier 2 read-only `tools/call` cache |
