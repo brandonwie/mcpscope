@@ -69,7 +69,6 @@ var (
 // Manifest is the zero-secret, $HOME-relative declarative source of truth.
 type Manifest struct {
 	SchemaVersion int                     `json:"schema_version"`
-	DefaultMount  string                  `json:"default_mount,omitempty"` // "local_stub" (default, inside <repo>/.local/mcpscope) | "central" (~/.local/state/mcpscope/rendered/<slug>)
 	Broker        BrokerConfig            `json:"broker"`
 	Cache         CacheConfig             `json:"cache,omitempty"`
 	Servers       map[string]ServerConfig `json:"servers"`
@@ -109,10 +108,10 @@ type OAuthConfig struct {
 type ServerConfig struct {
 	Transport      string            `json:"transport"` // "http" | "stdio"
 	URL            string            `json:"url,omitempty"`
-	BrokerID       string            `json:"broker_id,omitempty"` // defaults to server map key when auth_tier == "broker"
-	AuthTier       string            `json:"auth_tier,omitempty"` // "broker" | "vendor_managed" | "byo" | "none"
-	Account        string            `json:"account,omitempty"`   // human label, e.g. "work"
-	OAuth          *OAuthConfig      `json:"oauth,omitempty"`     // optional static public PKCE client (for non-DCR servers like Slack)
+	BrokerID       string            `json:"broker_id,omitempty"`  // defaults to server map key when auth_tier == "broker"
+	AuthTier       string            `json:"auth_tier,omitempty"`  // "broker" | "vendor_managed" | "byo" | "none"
+	Account        string            `json:"account,omitempty"`    // human label, e.g. "work"
+	OAuth          *OAuthConfig      `json:"oauth,omitempty"`      // optional static public PKCE client (for non-DCR servers like Slack)
 	CacheMode      string            `json:"cache_mode,omitempty"` // "" (inherit) | "read_only" | "off"
 	Command        string            `json:"command,omitempty"`
 	Args           []string          `json:"args,omitempty"`
@@ -125,11 +124,11 @@ type ServerConfig struct {
 
 // RepoConfig declares per-repository MCP grants.
 type RepoConfig struct {
-	Path      string                  `json:"path"`                 // $HOME-relative path, e.g. "$HOME/dev/my-app"
-	Mount     string                  `json:"mount,omitempty"`      // "" (inherit default_mount) | "local_stub" | "central" | "direct"
-	Worktrees string                  `json:"worktrees,omitempty"`  // "auto" (default) | "none"
-	Vendors   []string                `json:"vendors"`              // subset of ["claude", "codex", "agy"]
-	Servers   map[string]ServerToggle `json:"servers"`
+	Path                string                  `json:"path"` // $HOME-relative path, e.g. "$HOME/dev/my-app"
+	ClaudeLocalFallback bool                    `json:"claude_local_fallback,omitempty"`
+	Worktrees           string                  `json:"worktrees,omitempty"` // "auto" (default) | "none"
+	Vendors             []string                `json:"vendors"`             // subset of ["claude", "codex", "agy"]
+	Servers             map[string]ServerToggle `json:"servers"`
 }
 
 // ServerToggle enables or disables a catalog server for one repository.
@@ -141,33 +140,55 @@ type ServerToggle struct {
 func DefaultBroker() BrokerConfig {
 	return BrokerConfig{
 		BaseURL:    "http://127.0.0.1:8787",
-		SocketPath: "$HOME/.local/state/mcpscope/mcpscope.sock",
+		SocketPath: "$HOME/.mcpscope/run/mcpscope.sock",
 	}
 }
 
-// DefaultStateDir returns the private state directory for daemon socket, encrypted vault, and backups.
+func DefaultHomeDir() string {
+	if v := os.Getenv("MCPSCOPE_HOME"); v != "" {
+		return v
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".mcpscope")
+}
 func DefaultStateDir() string {
-	if env := strings.TrimSpace(os.Getenv("MCPSCOPE_STATE_DIR")); env != "" {
-		return env
+	if v := os.Getenv("MCPSCOPE_STATE_DIR"); v != "" {
+		return v
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ".mcpscope-state"
-	}
-	return filepath.Join(home, ".local", "state", "mcpscope")
+	return DefaultHomeDir()
 }
-
-// DefaultManifestPath returns the default manifest file location.
 func DefaultManifestPath() string {
-	if env := strings.TrimSpace(os.Getenv("MCPSCOPE_MANIFEST")); env != "" {
-		return env
+	if v := os.Getenv("MCPSCOPE_MANIFEST"); v != "" {
+		return v
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "manifest.json"
-	}
+	return filepath.Join(DefaultHomeDir(), "manifest.json")
+}
+func LegacyManifestPath() string {
+	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".config", "mcpscope", "manifest.json")
 }
+func LegacyStateDir() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".local", "state", "mcpscope")
+}
+func LegacyHomePending(path string) bool {
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		return false
+	}
+	for _, p := range []string{LegacyManifestPath(), filepath.Join(LegacyStateDir(), "tokens.enc")} {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func VaultDir(state string) string    { return filepath.Join(state, "vault") }
+func RunDir(state string) string      { return filepath.Join(state, "run") }
+func SocketPath(state string) string  { return filepath.Join(RunDir(state), "mcpscope.sock") }
+func ReceiptsDir(state string) string { return filepath.Join(state, "state", "receipts") }
+func BackupsDir(state string) string  { return filepath.Join(state, "backups") }
+func LogsDir(state string) string     { return filepath.Join(state, "logs") }
 
 // Load reads and strictly validates a manifest file.
 func Load(path string) (*Manifest, error) {
@@ -251,9 +272,6 @@ func (m *Manifest) Validate() error {
 	var errs []string
 	if m.SchemaVersion != SchemaVersion {
 		errs = append(errs, fmt.Sprintf("schema_version must be %d, got %d", SchemaVersion, m.SchemaVersion))
-	}
-	if m.DefaultMount != "" && m.DefaultMount != "local_stub" && m.DefaultMount != "central" {
-		errs = append(errs, fmt.Sprintf("default_mount: must be local_stub or central, got %q", m.DefaultMount))
 	}
 	if err := ValidateURL(m.Broker.BaseURL, true); err != nil {
 		errs = append(errs, fmt.Sprintf("broker.base_url: %v", err))
@@ -343,9 +361,6 @@ func (m *Manifest) Validate() error {
 		} else if absHomePathRe.MatchString(repo.Path) {
 			errs = append(errs, fmt.Sprintf("repos.%s.path: must use $HOME instead of hardcoded user home path", slug))
 		}
-		if repo.Mount != "" && repo.Mount != "local_stub" && repo.Mount != "central" && repo.Mount != "direct" {
-			errs = append(errs, fmt.Sprintf("repos.%s.mount: must be local_stub, central, or direct", slug))
-		}
 		if repo.Worktrees != "" && repo.Worktrees != "auto" && repo.Worktrees != "none" {
 			errs = append(errs, fmt.Sprintf("repos.%s.worktrees: must be auto or none", slug))
 		}
@@ -366,25 +381,6 @@ func (m *Manifest) Validate() error {
 		return errors.New(strings.Join(errs, "; "))
 	}
 	return nil
-}
-
-// EffectiveMount resolves the rendered payload storage mode for one repo ("local_stub" or "central").
-func (m *Manifest) EffectiveMount(repo RepoConfig) string {
-	if repo.Mount == "central" {
-		return "central"
-	}
-	if repo.Mount == "local_stub" || repo.Mount == "direct" {
-		return "local_stub"
-	}
-	if m.DefaultMount == "central" {
-		return "central"
-	}
-	return "local_stub"
-}
-
-// CentralRenderedDir returns the single centralized rendered payload folder for one repo slug.
-func CentralRenderedDir(slug string) string {
-	return filepath.Join(DefaultStateDir(), "rendered", slug)
 }
 
 // EffectiveAuthTier defaults http servers to "broker" and stdio servers to "none".

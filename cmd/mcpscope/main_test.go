@@ -32,6 +32,7 @@ func captureRun(t *testing.T, args ...string) (string, error) {
 
 func TestCLIEndToEndWorkflow(t *testing.T) {
 	tmp := t.TempDir()
+	t.Setenv("MCPSCOPE_HOME", filepath.Join(tmp, "home"))
 	manifestPath := filepath.Join(tmp, "manifest.json")
 
 	// Start a mock loopback mcpproxy-go server
@@ -105,7 +106,7 @@ func TestCLIEndToEndWorkflow(t *testing.T) {
 	// Point broker base_url to mock server & clear default socket_path
 	raw, _ := os.ReadFile(manifestPath)
 	rawStr := strings.ReplaceAll(string(raw), "http://127.0.0.1:8787", ts.URL)
-	rawStr = strings.ReplaceAll(rawStr, "$HOME/.local/state/mcpscope/mcpscope.sock", filepath.Join(tmp, "none.sock"))
+	rawStr = strings.ReplaceAll(rawStr, "$HOME/.mcpscope/run/mcpscope.sock", filepath.Join(tmp, "none.sock"))
 	_ = os.WriteFile(manifestPath, []byte(rawStr), 0o600)
 
 	// 2. add-repo (trailing flags test!)
@@ -169,8 +170,9 @@ func TestCLIEndToEndWorkflow(t *testing.T) {
 	}
 }
 
-func TestCLIMountSwitchingPreservesDataAndCleansOldDir(t *testing.T) {
+func TestCLIStatusAndMigrateHome(t *testing.T) {
 	tmp := t.TempDir()
+	t.Setenv("MCPSCOPE_HOME", filepath.Join(tmp, "home"))
 	stateDir := filepath.Join(tmp, "state")
 	t.Setenv("MCPSCOPE_STATE_DIR", stateDir)
 	manifestPath := filepath.Join(tmp, "manifest.json")
@@ -204,70 +206,47 @@ func TestCLIMountSwitchingPreservesDataAndCleansOldDir(t *testing.T) {
 	if _, err := captureRun(t, "init", "--manifest", manifestPath); err != nil {
 		t.Fatalf("init: %v", err)
 	}
-	// Add repo under default local_stub
+	// Add a managed repo
 	if out, err := captureRun(t, "add-repo", repoDir, "--slug", "app", "--servers", "notion", "--manifest", manifestPath, "--json"); err != nil {
 		t.Fatalf("add-repo: %v\n%s", err, out)
 	}
-	// Seed passthrough + custom Codex section inside repo-local payload
-	localPayload := filepath.Join(repoDir, ".local", "mcpscope")
-	if err := os.WriteFile(filepath.Join(localPayload, "claude.passthrough.json"), []byte(`{"slack":{"type":"http","url":"https://mcp.slack.com/mcp"}}`+"\n"), 0o600); err != nil {
+
+	t.Setenv("HOME", tmp)
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
 		t.Fatal(err)
 	}
-	codexLocal := filepath.Join(localPayload, "codex", "config.toml")
-	origCodex, _ := os.ReadFile(codexLocal)
-	if err := os.WriteFile(codexLocal, append(origCodex, []byte("\n[custom_section]\nflag = true\n")...), 0o600); err != nil {
+	if err := os.WriteFile(manifestPath, []byte(strings.ReplaceAll(string(raw), "127.0.0.1:8787", "127.0.0.1:1")), 0600); err != nil {
 		t.Fatal(err)
 	}
-
-	// 1. Switch global default to central -> migrates inheriting repo "app", cleans .local/mcpscope
-	out, err := captureRun(t, "mount", "central", "--manifest", manifestPath, "--json")
-	if err != nil {
-		t.Fatalf("mount central failed: %v\n%s", err, out)
-	}
-	if _, err := os.Stat(localPayload); !os.IsNotExist(err) {
-		t.Fatalf("expected old %s removed after switching to central", localPayload)
-	}
-	// Verify passthrough + custom Codex section survived into central folder!
-	claudeAfter, err := os.ReadFile(filepath.Join(repoDir, ".mcp.json"))
-	if err != nil || !strings.Contains(string(claudeAfter), `"slack"`) {
-		t.Fatalf("expected preserved slack passthrough in central .mcp.json, got %q (err=%v)", string(claudeAfter), err)
-	}
-	codexAfter, err := os.ReadFile(filepath.Join(repoDir, ".worktrees", "wt1", ".codex", "config.toml"))
-	if err != nil || !strings.Contains(string(codexAfter), "[custom_section]") {
-		t.Fatalf("expected preserved custom_section in worktree central codex config, got %q (err=%v)", string(codexAfter), err)
-	}
-
-	// 2. Override just "app" back to local_stub
-	out2, err := captureRun(t, "mount", "local_stub", "--repo", "app", "--manifest", manifestPath, "--json")
-	if err != nil {
-		t.Fatalf("mount --repo app local_stub failed: %v\n%s", err, out2)
-	}
-	if _, err := os.Stat(localPayload); err != nil {
-		t.Fatalf("expected %s recreated on local_stub override: %v", localPayload, err)
-	}
-	centralPayload := filepath.Join(stateDir, "rendered", "app")
-	if _, err := os.Stat(centralPayload); !os.IsNotExist(err) {
-		t.Fatalf("expected old central dir %s removed after switching repo back to local_stub", centralPayload)
-	}
-
-	// 3. status --json reports default_mount="central", repo mount="local_stub", mount_override="local_stub"
-	stOut, err := captureRun(t, "status", "--manifest", manifestPath, "--json")
-	if err != nil {
-		t.Fatalf("status: %v", err)
-	}
-	if !strings.Contains(stOut, `"default_mount": "central"`) || !strings.Contains(stOut, `"mount_override": "local_stub"`) {
-		t.Fatalf("unexpected status mount fields:\n%s", stOut)
-	}
-
-	// 4. Reset "app" back to inherit global default ("central")
-	out3, err := captureRun(t, "mount", "inherit", "--repo", "app", "--manifest", manifestPath, "--json")
-	if err != nil {
-		t.Fatalf("mount inherit failed: %v\n%s", err, out3)
-	}
-	if _, err := os.Stat(centralPayload); err != nil {
-		t.Fatalf("expected central dir %s restored on inherit: %v", centralPayload, err)
-	}
-	if _, err := os.Stat(localPayload); !os.IsNotExist(err) {
-		t.Fatalf("expected local payload %s cleaned on inherit", localPayload)
+	for _, cmd := range []string{"status", "migrate-home"} {
+		args := []string{cmd, "--manifest", manifestPath, "--json"}
+		if cmd == "migrate-home" {
+			args = append(args, "--dry-run")
+		}
+		out, err := captureRun(t, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(out), &payload); err != nil {
+			t.Fatal(err)
+		}
+		if cmd == "status" {
+			for _, key := range []string{"version", "home_dir", "manifest_path", "has_legacy_home", "broker_reachable", "broker_transport", "broker_url", "cache", "catalog", "repos"} {
+				if _, ok := payload[key]; !ok {
+					t.Fatalf("missing %s", key)
+				}
+			}
+			if len(payload) != 10 || payload["version"] != "0.3.0-dev" || payload["has_legacy_home"] != false || strings.Contains(out, "mount") {
+				t.Fatal(out)
+			}
+		} else {
+			for _, key := range []string{"migrated_files", "cleaned_legacy_stubs", "skipped"} {
+				if _, ok := payload[key].([]any); !ok {
+					t.Fatal(out)
+				}
+			}
+		}
 	}
 }

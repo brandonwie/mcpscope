@@ -96,12 +96,14 @@ func Run(ctx context.Context, m *manifest.Manifest) *Report {
 	rrep, rerr := renderer.Render(m, renderer.Options{CheckOnly: true})
 	if rerr != nil {
 		add("render.drift", "fail", rerr.Error())
+	} else if rrep.Refused && rrep.Drifted {
+		add("render.drift", "fail", "managed attachment changed outside MCPScope, inspect before rendering")
 	} else if rrep.Refused {
 		add("render.drift", "warn", "one or more target paths are foreign-managed or git-tracked")
 	} else if rrep.Drifted {
 		add("render.drift", "fail", "rendered per-repo configs drifted from manifest; run `mcpscope render`")
 	} else {
-		add("render.drift", "ok", "all managed repo/worktree stubs match manifest")
+		add("render.drift", "ok", "all managed repo/worktree attachments match manifest")
 	}
 
 	// 4. Codex realpath trust rows (including linked worktrees!)

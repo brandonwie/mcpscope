@@ -59,6 +59,15 @@ func NewStore(stateDir string) (*Store, error) {
 	if stateDir == "" {
 		stateDir = manifest.DefaultStateDir()
 	}
+	vault := manifest.VaultDir(stateDir)
+	if _, err := os.Stat(filepath.Join(vault, "tokens.enc")); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Stat(filepath.Join(stateDir, "tokens.enc")); err == nil {
+			vault = stateDir
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	stateDir = vault
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create state dir %s: %w", stateDir, err)
 	}

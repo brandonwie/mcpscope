@@ -231,3 +231,38 @@ func TestImportB3Fixture(t *testing.T) {
 		t.Fatalf("unexpected imported repo: %+v", repo)
 	}
 }
+func TestHomeOverridesAndLegacyManifest(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, env := range []string{"MCPSCOPE_HOME", "MCPSCOPE_MANIFEST", "MCPSCOPE_STATE_DIR"} {
+		t.Setenv(env, "")
+	}
+	root := filepath.Join(home, ".mcpscope")
+	if DefaultHomeDir() != root || DefaultManifestPath() != filepath.Join(root, "manifest.json") || DefaultStateDir() != root || SocketPath(root) != filepath.Join(root, "run", "mcpscope.sock") {
+		t.Fatal("incorrect defaults")
+	}
+	t.Setenv("MCPSCOPE_HOME", home)
+	if DefaultStateDir() != home || DefaultManifestPath() != filepath.Join(home, "manifest.json") {
+		t.Fatal("home override ignored")
+	}
+	t.Setenv("MCPSCOPE_STATE_DIR", root)
+	path := filepath.Join(home, "override.json")
+	t.Setenv("MCPSCOPE_MANIFEST", path)
+	if DefaultStateDir() != root || DefaultManifestPath() != path {
+		t.Fatal("specific overrides ignored")
+	}
+	if err := os.WriteFile(path, []byte(`{"schema_version":1,"default_mount":"obsolete","repos":{"demo":{"path":"$HOME/project","mount":"old","vendors":["claude"]}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(b), "mount") {
+		t.Fatal("deprecated fields saved", err)
+	}
+}

@@ -126,7 +126,11 @@ func TestClientOverUDSAndLoopbackHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(sockDir)
-	sockPath := filepath.Join(sockDir, "b.sock")
+	t.Setenv("MCPSCOPE_STATE_DIR", sockDir)
+	sockPath := manifest.SocketPath(sockDir)
+	if err := os.MkdirAll(filepath.Dir(sockPath), 0700); err != nil {
+		t.Fatal(err)
+	}
 
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
@@ -138,7 +142,7 @@ func TestClientOverUDSAndLoopbackHTTP(t *testing.T) {
 
 	c, err := NewClient(manifest.BrokerConfig{
 		BaseURL:    "http://127.0.0.1:19999",
-		SocketPath: sockPath,
+		SocketPath: manifest.DefaultBroker().SocketPath,
 	})
 	if err != nil {
 		t.Fatal(err)

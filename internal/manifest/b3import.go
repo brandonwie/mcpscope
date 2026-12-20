@@ -32,9 +32,8 @@ type b3ServerSet struct {
 }
 
 type b3Repo struct {
-	Path  string `json:"path"`
-	Mount string `json:"mount"`
-	MCP   struct {
+	Path string `json:"path"`
+	MCP  struct {
 		ServerSets []string                `json:"server_sets"`
 		Servers    map[string]ServerToggle `json:"servers"`
 		Vendors    map[string]struct {
@@ -150,13 +149,8 @@ func ImportB3(path string) (*Manifest, error) {
 			}
 		}
 
-		mount := "local_stub"
-		if r.Mount == "root" {
-			mount = "direct"
-		}
 		out.Repos[slug] = RepoConfig{
 			Path:      r.Path,
-			Mount:     mount,
 			Worktrees: "auto",
 			Vendors:   vendors,
 			Servers:   toggles,

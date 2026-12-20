@@ -32,6 +32,7 @@ func runGit(t *testing.T, dir string, args ...string) {
 }
 
 func TestRenderAllVendorsWorktreesRetirementAndClean(t *testing.T) {
+	t.Setenv("MCPSCOPE_STATE_DIR", t.TempDir())
 	base := t.TempDir()
 	repo := filepath.Join(base, "demo-repo")
 	if err := os.MkdirAll(repo, 0o755); err != nil {
@@ -45,8 +46,8 @@ func TestRenderAllVendorsWorktreesRetirementAndClean(t *testing.T) {
 	runGit(t, repo, "worktree", "add", "-b", "wt-nested", nestedWT)
 	runGit(t, repo, "worktree", "add", "-b", "wt-ext", extWT)
 
-	// Seed a hand-authored Codex table inside .local/mcpscope/codex/config.toml to verify preservation
-	codexPayload := filepath.Join(repo, ".local", "mcpscope", "codex", "config.toml")
+	// Seed a hand-authored Codex table inside .codex/config.toml to verify preservation
+	codexPayload := filepath.Join(repo, ".codex", "config.toml")
 	if err := os.MkdirAll(filepath.Dir(codexPayload), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -126,17 +127,17 @@ func TestRenderAllVendorsWorktreesRetirementAndClean(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(nestedWT, ".mcp.json")); !os.IsNotExist(err) {
 		t.Errorf("Claude should NOT materialize .mcp.json inside nested worktree")
 	}
-	if _, err := os.Readlink(filepath.Join(extWT, ".mcp.json")); err != nil {
-		t.Errorf("Claude SHOULD materialize .mcp.json symlink in external worktree: %v", err)
+	if f, err := os.Lstat(filepath.Join(extWT, ".mcp.json")); err != nil || !f.Mode().IsRegular() {
+		t.Errorf("Claude SHOULD materialize .mcp.json physically in external worktree: %v", err)
 	}
 
 	// Codex MUST materialize .codex stub in BOTH nested AND external worktrees
 	for _, wt := range []string{nestedWT, extWT} {
-		if _, err := os.Readlink(filepath.Join(wt, ".codex")); err != nil {
-			t.Errorf("Codex MUST materialize .codex symlink in worktree %s: %v", wt, err)
+		if f, err := os.Lstat(filepath.Join(wt, ".codex")); err != nil || !f.IsDir() {
+			t.Errorf("Codex MUST materialize .codex physically in worktree %s: %v", wt, err)
 		}
-		if _, err := os.Readlink(filepath.Join(wt, ".agents", "plugins", agyPluginName)); err != nil {
-			t.Errorf("AGY MUST materialize plugin symlink in worktree %s: %v", wt, err)
+		if f, err := os.Lstat(filepath.Join(wt, ".agents", "plugins", agyPluginName)); err != nil || !f.IsDir() {
+			t.Errorf("AGY MUST materialize plugin physically in worktree %s: %v", wt, err)
 		}
 	}
 
@@ -158,8 +159,8 @@ func TestRenderAllVendorsWorktreesRetirementAndClean(t *testing.T) {
 		t.Error("renderer must never create or modify tracked .gitignore")
 	}
 	excludeRaw, err := os.ReadFile(filepath.Join(repo, ".git", "info", "exclude"))
-	if err != nil || !strings.Contains(string(excludeRaw), ".local/mcpscope/") {
-		t.Errorf("expected .git/info/exclude to contain .local/mcpscope/, got %q (err=%v)", string(excludeRaw), err)
+	if err != nil || !strings.Contains(string(excludeRaw), "/.mcp.json\n/.codex/config.toml\n/.agents/plugins/mcpscope-repo\n") {
+		t.Errorf("expected .git/info/exclude to contain anchored patterns, got %q (err=%v)", string(excludeRaw), err)
 	}
 
 	// --check immediately after Render must report zero drift
@@ -198,6 +199,7 @@ func TestRenderAllVendorsWorktreesRetirementAndClean(t *testing.T) {
 }
 
 func TestRenderRefusesForeignB3AndGitTrackedAndUnknownSymlink(t *testing.T) {
+	t.Setenv("MCPSCOPE_STATE_DIR", t.TempDir())
 	base := t.TempDir()
 	repo := filepath.Join(base, "guarded-repo")
 	if err := os.MkdirAll(repo, 0o755); err != nil {
@@ -287,105 +289,89 @@ func TestRenderRefusesForeignB3AndGitTrackedAndUnknownSymlink(t *testing.T) {
 		t.Fatalf("expected B3 sibling AGY plugin to trigger refused_foreign, got %+v", rep2)
 	}
 }
-
-func TestRenderCentralMountAndWorktrees(t *testing.T) {
-	base := t.TempDir()
-	stateDir := filepath.Join(base, "custom-state") // intentionally omits "mcpscope" to test custom MCPSCOPE_STATE_DIR
-	t.Setenv("MCPSCOPE_STATE_DIR", stateDir)
-
-	repo := filepath.Join(base, "central-repo")
-	if err := os.MkdirAll(repo, 0o755); err != nil {
+func TestPhysicalAttachmentsOwnershipAndFallback(t *testing.T) {
+	state, repo, home := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("MCPSCOPE_STATE_DIR", state)
+	t.Setenv("CLAUDE_CONFIG_DIR", home)
+	initGitRepo(t, repo)
+	repo, _ = filepath.EvalSymlinks(repo)
+	m := &manifest.Manifest{SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker(), Servers: map[string]manifest.ServerConfig{"tool": {Transport: "stdio", Command: "echo"}}, Repos: map[string]manifest.RepoConfig{"app": {Path: repo, Vendors: []string{"claude", "codex", "agy"}, Servers: map[string]manifest.ServerToggle{"tool": {Enabled: true}}}}}
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(path string) string {
+		t.Helper()
+		b, e := os.ReadFile(path)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return string(b)
+	}
+	codex := filepath.Join(repo, ".codex/config.toml")
+	keep := filepath.Join(repo, ".codex/skills/keep.md")
+	original := `# root
+model = "local"
+instructions = """
+[mcp_servers.tool]
+"""
+[projects."/tmp/a.b"] # preserve
+trust_level = 'trusted'
+["mcp_servers".'other.id'] # untouched
+args = [
+  "a",
+  "b"
+]
+`
+	write(codex, original)
+	write(keep, "keep")
+	claude := filepath.Join(repo, ".mcp.json")
+	write(claude, `{"mcpServers":{"only-claude":{"command":"private"}}}`)
+	rep, err := Render(m, Options{Takeover: true, EnsureExclude: true})
+	if err != nil || rep.Refused {
+		t.Fatal(rep, err)
+	}
+	if !strings.HasPrefix(read(codex), original) || !strings.Contains(read(claude), "only-claude") || strings.Contains(read(filepath.Join(repo, pluginDir, "mcp_config.json")), "private") {
+		t.Fatal("vendor preservation failed")
+	}
+	if !strings.Contains(read(filepath.Join(manifest.ReceiptsDir(state), "app.json")), digest([]byte(read(claude)))) {
+		t.Fatal("missing receipt hash")
+	}
+	write(claude, "foreign")
+	rep, err = Render(m, Options{})
+	if err != nil || !rep.Refused || rep.Actions[0].Status != "refused_drift" || read(claude) != "foreign" {
+		t.Fatal(rep, err)
+	}
+	runGit(t, repo, "add", "-f", ".mcp.json")
+	cfg := m.Repos["app"]
+	cfg.ClaudeLocalFallback = true
+	m.Repos["app"] = cfg
+	global := ClaudeConfigPath("")
+	write(global, `{"unrelated":1234567890123456789,"projects":{"`+repo+`":{"mcpServers":{"keep":{"command":"other"}}}}}`)
+	rep, err = Render(m, Options{})
+	if err != nil || rep.Refused || read(claude) != "foreign" || !strings.Contains(read(global), "1234567890123456789") || !strings.Contains(read(global), `"tool"`) {
+		t.Fatal(rep, err)
+	}
+	if _, err := CleanRepo(m, "app"); err != nil {
 		t.Fatal(err)
 	}
-	initGitRepo(t, repo)
+	if read(codex) != original || read(keep) != "keep" || strings.Contains(read(global), `"tool"`) || !strings.Contains(read(global), `"keep"`) {
+		t.Fatal("cleanup damaged shared settings")
+	}
+	if !isGitTracked(t.TempDir(), "unknown") {
+		t.Fatal("git failure must block writes")
+	}
+}
 
-	nestedWT := filepath.Join(repo, ".worktrees", "wt-nested")
-	extWT := filepath.Join(base, "wt-ext")
-	runGit(t, repo, "worktree", "add", "-b", "wt-nested", nestedWT)
-	runGit(t, repo, "worktree", "add", "-b", "wt-ext", extWT)
-
-	m := &manifest.Manifest{
-		SchemaVersion: manifest.SchemaVersion,
-		DefaultMount:  "central",
-		Broker:        manifest.DefaultBroker(),
-		Servers: map[string]manifest.ServerConfig{
-			"notion": {
-				Transport: "http",
-				URL:       "https://mcp.notion.com/mcp",
-				BrokerID:  "notion",
-				AuthTier:  "broker",
-			},
-		},
-		Repos: map[string]manifest.RepoConfig{
-			"centraldemo": {
-				Path:      repo,
-				Vendors:   []string{"claude", "codex", "agy"},
-				Worktrees: "auto",
-				Servers:   map[string]manifest.ServerToggle{"notion": {Enabled: true}},
-			},
-		},
-	}
-
-	rep, err := Render(m, Options{EnsureExclude: true})
-	if err != nil {
-		t.Fatalf("central Render failed: %v", err)
-	}
-	if rep.Refused {
-		t.Fatalf("expected no refused actions in central mode, got %+v", rep.Actions)
-	}
-
-	// Zero <repo>/.local/mcpscope directory may exist inside the repository!
-	if _, err := os.Stat(filepath.Join(repo, ".local", "mcpscope")); !os.IsNotExist(err) {
-		t.Fatal("central mount must NOT create <repo>/.local/mcpscope")
-	}
-
-	centralRoot := filepath.Join(stateDir, "rendered", "centraldemo")
-	claudeTarget, err := os.Readlink(filepath.Join(repo, ".mcp.json"))
-	if err != nil || claudeTarget != filepath.Join(centralRoot, "claude.mcp.json") {
-		t.Fatalf("expected .mcp.json -> %s, got %q (err=%v)", filepath.Join(centralRoot, "claude.mcp.json"), claudeTarget, err)
-	}
-	codexTarget, err := os.Readlink(filepath.Join(repo, ".codex"))
-	if err != nil || codexTarget != filepath.Join(centralRoot, "codex") {
-		t.Fatalf("expected .codex -> %s, got %q (err=%v)", filepath.Join(centralRoot, "codex"), codexTarget, err)
-	}
-	agyTarget, err := os.Readlink(filepath.Join(repo, ".agents", "plugins", agyPluginName))
-	if err != nil || agyTarget != filepath.Join(centralRoot, "agy", agyPluginName) {
-		t.Fatalf("expected agy plugin -> %s, got %q (err=%v)", filepath.Join(centralRoot, "agy", agyPluginName), agyTarget, err)
-	}
-
-	// Nested worktree: NO duplicate .mcp.json, YES .codex + AGY pointing into centralRoot
-	if _, err := os.Lstat(filepath.Join(nestedWT, ".mcp.json")); !os.IsNotExist(err) {
-		t.Error("Claude must not create duplicate .mcp.json in nested worktree")
-	}
-	for _, wt := range []string{nestedWT, extWT} {
-		ct, err := os.Readlink(filepath.Join(wt, ".codex"))
-		if err != nil || ct != filepath.Join(centralRoot, "codex") {
-			t.Errorf("worktree %s .codex -> %q (err=%v), want %s", wt, ct, err, filepath.Join(centralRoot, "codex"))
+func TestTOMLRefusesAmbiguousStructures(t *testing.T) {
+	for _, src := range []string{"[mcp_servers.x", "key = [1,2", "mcp_servers.x.command = 'echo'", "[mcp_servers]", "bad = \"\"\"open"} {
+		if _, err := parseCodex(src); err == nil {
+			t.Errorf("accepted %q", src)
 		}
-		at, err := os.Readlink(filepath.Join(wt, ".agents", "plugins", agyPluginName))
-		if err != nil || at != filepath.Join(centralRoot, "agy", agyPluginName) {
-			t.Errorf("worktree %s agy -> %q (err=%v), want %s", wt, at, err, filepath.Join(centralRoot, "agy", agyPluginName))
-		}
-	}
-	extClaude, err := os.Readlink(filepath.Join(extWT, ".mcp.json"))
-	if err != nil || extClaude != filepath.Join(centralRoot, "claude.mcp.json") {
-		t.Errorf("external worktree .mcp.json -> %q (err=%v)", extClaude, err)
-	}
-
-	// CheckOnly immediately after central Render must report zero drift and zero refusals
-	checkRep, err := Render(m, Options{CheckOnly: true})
-	if err != nil || checkRep.Drifted || checkRep.Refused {
-		t.Fatalf("expected clean central --check, got err=%v drifted=%v refused=%v actions=%+v", err, checkRep.Drifted, checkRep.Refused, checkRep.Actions)
-	}
-
-	// CleanRepo must remove stubs AND the central rendered folder cleanly
-	if _, err := CleanRepo(m, "centraldemo"); err != nil {
-		t.Fatalf("CleanRepo central failed: %v", err)
-	}
-	if _, err := os.Stat(centralRoot); !os.IsNotExist(err) {
-		t.Errorf("expected central rendered dir %s removed by CleanRepo", centralRoot)
-	}
-	if _, err := os.Lstat(filepath.Join(nestedWT, ".codex")); !os.IsNotExist(err) {
-		t.Errorf("expected nested worktree .codex removed by CleanRepo")
 	}
 }

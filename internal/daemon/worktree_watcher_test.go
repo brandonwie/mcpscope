@@ -42,6 +42,7 @@ func TestWorktreeWatcherAutoPropagatesNewWorktrees(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(stateDir)
+	t.Setenv("MCPSCOPE_STATE_DIR", stateDir)
 
 	repoManaged := filepath.Join(stateDir, "managed-repo")
 	repoTrackOnly := filepath.Join(stateDir, "track-only-repo")
@@ -117,11 +118,11 @@ func TestWorktreeWatcherAutoPropagatesNewWorktrees(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	ready := false
 	for time.Now().Before(deadline) {
-		_, errNestedCodex := os.Readlink(filepath.Join(nestedWT, ".codex"))
-		_, errNestedAgy := os.Readlink(filepath.Join(nestedWT, ".agents", "plugins", "mcpscope-repo"))
-		_, errExtClaude := os.Readlink(filepath.Join(extWT, ".mcp.json"))
-		_, errExtCodex := os.Readlink(filepath.Join(extWT, ".codex"))
-		_, errExtAgy := os.Readlink(filepath.Join(extWT, ".agents", "plugins", "mcpscope-repo"))
+		_, errNestedCodex := os.Stat(filepath.Join(nestedWT, ".codex", "config.toml"))
+		_, errNestedAgy := os.Stat(filepath.Join(nestedWT, ".agents", "plugins", "mcpscope-repo", "mcp_config.json"))
+		_, errExtClaude := os.Stat(filepath.Join(extWT, ".mcp.json"))
+		_, errExtCodex := os.Stat(filepath.Join(extWT, ".codex", "config.toml"))
+		_, errExtAgy := os.Stat(filepath.Join(extWT, ".agents", "plugins", "mcpscope-repo", "mcp_config.json"))
 		if errNestedCodex == nil && errNestedAgy == nil && errExtClaude == nil && errExtCodex == nil && errExtAgy == nil {
 			ready = true
 			break
@@ -138,10 +139,10 @@ func TestWorktreeWatcherAutoPropagatesNewWorktrees(t *testing.T) {
 	}
 
 	// Track-Only and worktrees=none repos MUST NOT receive worktree stubs.
-	if _, err := os.Lstat(filepath.Join(trackWT, ".codex")); !os.IsNotExist(err) {
+	if _, err := os.Lstat(filepath.Join(trackWT, ".codex", "config.toml")); !os.IsNotExist(err) {
 		t.Error("Track-Only repo must not receive worktree stubs")
 	}
-	if _, err := os.Lstat(filepath.Join(optOutWT, ".codex")); !os.IsNotExist(err) {
+	if _, err := os.Lstat(filepath.Join(optOutWT, ".codex", "config.toml")); !os.IsNotExist(err) {
 		t.Error("worktrees=none repo must not receive worktree stubs")
 	}
 
@@ -164,72 +165,4 @@ func TestWorktreeWatcherAutoPropagatesNewWorktrees(t *testing.T) {
 	if !foundSync {
 		t.Errorf("expected worktree/sync event in daemon activity, got %+v", acts)
 	}
-}
-
-func TestWorktreeWatcherCentralMountAutoPropagates(t *testing.T) {
-	stateDir, err := os.MkdirTemp("/tmp", "mcpscope-wtwc-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(stateDir)
-	t.Setenv("MCPSCOPE_STATE_DIR", stateDir)
-
-	repoDir := filepath.Join(stateDir, "central-repo")
-	initTestRepo(t, repoDir)
-
-	mPath := filepath.Join(stateDir, "manifest.json")
-	sockPath := filepath.Join(stateDir, "wc.sock")
-	m := &manifest.Manifest{
-		SchemaVersion: manifest.SchemaVersion,
-		DefaultMount:  "central",
-		Broker:        manifest.BrokerConfig{BaseURL: "http://127.0.0.1:0", SocketPath: sockPath},
-		Servers: map[string]manifest.ServerConfig{
-			"notion": {Transport: "http", URL: "https://mcp.notion.com/mcp", BrokerID: "notion", AuthTier: "broker"},
-		},
-		Repos: map[string]manifest.RepoConfig{
-			"centralapp": {
-				Path:      repoDir,
-				Vendors:   []string{"claude", "codex", "agy"},
-				Worktrees: "auto",
-				Servers:   map[string]manifest.ServerToggle{"notion": {Enabled: true}},
-			},
-		},
-	}
-	if err := manifest.Save(mPath, m); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := renderer.Render(m, renderer.Options{EnsureExclude: true}); err != nil {
-		t.Fatal(err)
-	}
-
-	d, err := New(Options{
-		ManifestPath:          mPath,
-		StateDir:              stateDir,
-		ListenAddr:            "127.0.0.1:0",
-		SocketPath:            sockPath,
-		WorktreeWatchInterval: 50 * time.Millisecond,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := d.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = d.Shutdown(context.Background()) }()
-
-	wtPath := filepath.Join(repoDir, ".worktrees", "wt-central")
-	runGitCmd(t, repoDir, "worktree", "add", "-b", "wt-central", wtPath)
-
-	wantCodexTarget := filepath.Join(stateDir, "rendered", "centralapp", "codex")
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if target, err := os.Readlink(filepath.Join(wtPath, ".codex")); err == nil && target == wantCodexTarget {
-			if _, lerr := os.Stat(filepath.Join(repoDir, ".local", "mcpscope")); !os.IsNotExist(lerr) {
-				t.Fatal("central mode must not create .local/mcpscope in repo")
-			}
-			return
-		}
-		time.Sleep(40 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for central worktree .codex -> %s", wantCodexTarget)
 }

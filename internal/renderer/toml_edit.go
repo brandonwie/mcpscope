@@ -1,0 +1,299 @@
+package renderer
+
+import (
+	"fmt"
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// Consume one logical TOML statement. A bracket inside a quoted value,
+// comment, array or multiline string can never introduce a new table.
+func statement(src string) (raw, code string, err error) {
+	var quote byte
+	var stack []byte
+	multi := false
+	end := -1
+	for i := 0; i < len(src); i++ {
+		c := src[i]
+		if quote != 0 {
+			if c == '\\' && quote == '"' {
+				i++
+				continue
+			}
+			if c == '\n' && !multi {
+				return "", "", fmt.Errorf("newline in quoted TOML value")
+			}
+			if c == quote {
+				if multi {
+					n := 1
+					for i+n < len(src) && src[i+n] == quote {
+						n++
+					}
+					if n < 3 {
+						continue
+					}
+					if n > 5 {
+						return "", "", fmt.Errorf("invalid TOML quote sequence")
+					}
+					i += n - 1
+				}
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			quote = c
+			multi = i+2 < len(src) && src[i+1] == c && src[i+2] == c
+			if multi {
+				i += 2
+			}
+		case '[', '{':
+			stack = append(stack, c)
+		case ']', '}':
+			if len(stack) == 0 || stack[len(stack)-1]+2 != c {
+				return "", "", fmt.Errorf("unbalanced TOML delimiter")
+			}
+			stack = stack[:len(stack)-1]
+		case '#':
+			if len(stack) == 0 {
+				end = i
+			}
+			for i+1 < len(src) && src[i+1] != '\n' {
+				i++
+			}
+		case '\n':
+			if len(stack) == 0 {
+				if end < 0 {
+					end = i
+				}
+				return src[:i+1], strings.TrimSpace(src[:end]), nil
+			}
+		}
+	}
+	if len(stack) > 0 || quote != 0 {
+		return "", "", fmt.Errorf("unterminated TOML statement")
+	}
+	if end < 0 {
+		end = len(src)
+	}
+	return src, strings.TrimSpace(src[:end]), nil
+}
+
+var keyPart = regexp.MustCompile("^([a-zA-Z0-9_-]+|'[^'\\n]*'|\"(?:[^\"\\\\\\n]|\\\\.)*\")\\s*")
+
+func parseKeys(s string) ([]string, string, error) {
+	var path []string
+	for {
+		s = strings.TrimSpace(s)
+		match := keyPart.FindStringSubmatch(s)
+		if match == nil {
+			return nil, "", fmt.Errorf("unsupported TOML key")
+		}
+		key := match[1]
+		switch key[0] {
+		case '"':
+			var err error
+			key, err = strconv.Unquote(key)
+			if err != nil {
+				return nil, "", err
+			}
+		case '\'':
+			key = key[1 : len(key)-1]
+		}
+		path = append(path, key)
+		s = s[len(match[0]):]
+		if !strings.HasPrefix(s, ".") {
+			return path, s, nil
+		}
+		s = s[1:]
+	}
+}
+
+type tomlPart struct{ raw, id string }
+type tomlDoc struct {
+	parts  []tomlPart
+	owned  map[string]bool
+	marked bool
+}
+
+func parseCodex(src string) (tomlDoc, error) {
+	d := tomlDoc{owned: map[string]bool{}}
+	var table []string
+	id := ""
+	for len(src) > 0 {
+		raw, code, err := statement(src)
+		if err != nil {
+			return d, err
+		}
+		src = src[len(raw):]
+		line := strings.TrimSpace(raw)
+		if code == "" {
+			if strings.HasPrefix(line, strings.TrimSpace(codexOwnedMarkerPrefix)) {
+				if d.marked {
+					return d, fmt.Errorf("duplicate Codex ownership marker")
+				}
+				d.marked = true
+				for _, name := range strings.Split(strings.TrimPrefix(line, strings.TrimSpace(codexOwnedMarkerPrefix)), ",") {
+					if n := strings.TrimSpace(name); n != "" {
+						d.owned[n] = true
+					}
+				}
+				continue
+			}
+			if line == codexGeneratedNote {
+				continue
+			}
+			d.parts = append(d.parts, tomlPart{raw, ""})
+			continue
+		}
+		if code[0] == '[' {
+			array := strings.HasPrefix(code, "[[")
+			close := "]"
+			if array {
+				code = code[1:]
+				close = "]]"
+			}
+			var rest string
+			table, rest, err = parseKeys(code[1:])
+			if err != nil || rest != close {
+				return d, fmt.Errorf("unsupported TOML table")
+			}
+			id = ""
+			if table[0] == "mcp_servers" {
+				if array || len(table) < 2 {
+					return d, fmt.Errorf("ambiguous mcp_servers table")
+				}
+				id = table[1]
+			}
+		} else {
+			keys, rest, e := parseKeys(code)
+			if e != nil || !strings.HasPrefix(rest, "=") || strings.TrimSpace(rest[1:]) == "" {
+				return d, fmt.Errorf("invalid TOML assignment")
+			}
+			if len(table) == 0 && keys[0] == "mcp_servers" {
+				return d, fmt.Errorf("cannot edit inline or dotted mcp_servers")
+			}
+		}
+		d.parts = append(d.parts, tomlPart{raw, id})
+	}
+	return d, nil
+}
+
+// Only remove standalone B3 header comments during explicit adoption.
+// Marker-like strings inside values and multiline arrays remain untouched.
+func (d *tomlDoc) removeB3Markers() {
+	for i, p := range d.parts {
+		line := strings.TrimSpace(p.raw)
+		if strings.HasPrefix(line, "# b3-managed-mcp-ids-v1:") || strings.HasPrefix(line, "# b3-generated") {
+			d.parts[i].raw = ""
+		}
+	}
+}
+
+func (d tomlDoc) without(ids map[string]bool) string {
+	var b strings.Builder
+	for _, p := range d.parts {
+		if p.id == "" || !ids[p.id] {
+			b.WriteString(p.raw)
+		}
+	}
+	return b.String()
+}
+
+func RemoveCodexServers(src string, ids map[string]bool) (string, error) {
+	d, err := parseCodex(src)
+	if err != nil {
+		return "", err
+	}
+	if d.marked {
+		return "", fmt.Errorf("cannot prune managed global Codex config")
+	}
+	return d.without(ids), nil
+}
+
+func (d tomlDoc) render(m *manifest.Manifest, activeNames []string, srvs map[string]manifest.ServerConfig, localToken string, takeover bool) (string, error) {
+	activeSet := map[string]bool{}
+	for _, id := range activeNames {
+		activeSet[id] = true
+	}
+	for _, p := range d.parts {
+		if activeSet[p.id] && !d.owned[p.id] && !takeover {
+			return "", fmt.Errorf("unmanaged Codex server %q already exists", p.id)
+		}
+	}
+	for id := range activeSet {
+		d.owned[id] = true
+	}
+	var ownedList []string
+	for id := range d.owned {
+		ownedList = append(ownedList, id)
+	}
+	sort.Strings(ownedList)
+	var b strings.Builder
+	preserved := d.without(d.owned)
+	b.WriteString(preserved)
+	if preserved != "" && !strings.HasSuffix(preserved, "\n") {
+		b.WriteByte('\n')
+	}
+
+	b.WriteString(codexOwnedMarkerPrefix + strings.Join(ownedList, ", ") + "\n")
+	b.WriteString(codexGeneratedNote + "\n")
+
+	for _, id := range ownedList {
+		b.WriteString(fmt.Sprintf("[mcp_servers.%s]\n", formatTomlKey(id)))
+		if !activeSet[id] {
+			b.WriteString("enabled = false\n")
+			continue
+		}
+		srv := srvs[id]
+		if srv.Transport == "http" {
+			b.WriteString(fmt.Sprintf("url = %q\n", m.BrokerEndpointURL(id, srv)))
+			if localToken != "" {
+				b.WriteString(fmt.Sprintf("http_headers = { \"Authorization\" = %q }\n", "Bearer "+localToken))
+			}
+		} else {
+			cmd, args, env := expandStdio(srv)
+			b.WriteString(fmt.Sprintf("command = %q\n", cmd))
+			b.WriteString("args = [")
+			for i, a := range args {
+				if i > 0 {
+					b.WriteString(", ")
+				}
+				b.WriteString(fmt.Sprintf("%q", a))
+			}
+			b.WriteString("]\n")
+			if len(env) > 0 {
+				keys := make([]string, 0, len(env))
+				for k := range env {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				b.WriteString("env = { ")
+				for i, k := range keys {
+					if i > 0 {
+						b.WriteString(", ")
+					}
+					b.WriteString(fmt.Sprintf("%q = %q", k, env[k]))
+				}
+				b.WriteString(" }\n")
+			}
+			if srv.StartupTimeout > 0 {
+				b.WriteString(fmt.Sprintf("startup_timeout_sec = %d\n", srv.StartupTimeout))
+			}
+		}
+	}
+
+	return b.String(), nil
+}
+func formatTomlKey(id string) string {
+	for _, r := range id {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-') {
+			return fmt.Sprintf("%q", id)
+		}
+	}
+	return id
+}

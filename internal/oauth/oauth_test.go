@@ -33,7 +33,7 @@ func TestEncryptedStoreRoundTripAndURLBindingIsolation(t *testing.T) {
 	}
 
 	// Verify tokens.enc on disk is encrypted (never contains plaintext token!)
-	raw, err := os.ReadFile(filepath.Join(dir, "tokens.enc"))
+	raw, err := os.ReadFile(filepath.Join(dir, "vault", "tokens.enc"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,6 +41,12 @@ func TestEncryptedStoreRoundTripAndURLBindingIsolation(t *testing.T) {
 		t.Fatal("tokens.enc must not store plaintext tokens")
 	}
 
+	// Also support existing state-dir overrides with a flat vault.
+	for _, name := range []string{"tokens.enc", "vault.key"} {
+		if err := os.Rename(filepath.Join(dir, "vault", name), filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// Reload store from disk and verify exact URL binding isolation
 	st2, err := NewStore(dir)
 	if err != nil {

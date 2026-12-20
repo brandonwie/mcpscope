@@ -2,7 +2,9 @@ package migrate
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,13 +38,13 @@ type VendorConfigCheck struct {
 
 // KillTestResult records the outcome of the opt-in self-restoring kill-switch falsification proof.
 type KillTestResult struct {
-	Attempted               bool   `json:"attempted"`
-	Passed                  bool   `json:"passed"`
-	ToolsBeforeKill         int    `json:"tools_before_kill"`
-	ToolsWhileKilled        int    `json:"tools_while_killed"`
-	ToolsAfterRestore       int    `json:"tools_after_restore"`
-	RestoredEnabled         bool   `json:"restored_enabled"`
-	Detail                  string `json:"detail"`
+	Attempted         bool   `json:"attempted"`
+	Passed            bool   `json:"passed"`
+	ToolsBeforeKill   int    `json:"tools_before_kill"`
+	ToolsWhileKilled  int    `json:"tools_while_killed"`
+	ToolsAfterRestore int    `json:"tools_after_restore"`
+	RestoredEnabled   bool   `json:"restored_enabled"`
+	Detail            string `json:"detail"`
 }
 
 // VerifyReport is emitted by `mcpscope verify <repo> <server> [--kill-test] --json`.
@@ -115,7 +117,29 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 		rep.Warnings = append(rep.Warnings, "repo is in Track-Only mode (vendors=[]); no rendered stubs checked")
 	}
 	for _, v := range repoCfg.Vendors {
-		chk := checkRenderedVendorURL(repoAbs, v, opts.Server, expectedURL)
+		var chk VendorConfigCheck
+		if v == "claude" && repoCfg.ClaudeLocalFallback && renderer.IsGitTracked(repoAbs, ".mcp.json") {
+			dir := opts.ClaudeConfigDir
+			if dir == "" && os.Getenv("CLAUDE_CONFIG_DIR") == "" {
+				dir = opts.HomeDir
+			}
+			path := renderer.ClaudeConfigPath(dir)
+			chk = VendorConfigCheck{Vendor: v, ConfigPath: path, Detail: "missing Claude project server"}
+			var doc struct {
+				Projects map[string]struct {
+					Servers map[string]struct{ URL string } `json:"mcpServers"`
+				}
+			}
+			if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &doc) == nil {
+				chk.RenderedURL = doc.Projects[repoAbs].Servers[opts.Server].URL
+				chk.OK = chk.RenderedURL == expectedURL
+				if chk.OK {
+					chk.Detail = "Claude project points to MCPScope"
+				}
+			}
+		} else {
+			chk = checkRenderedVendorURL(repoAbs, v, opts.Server, expectedURL)
+		}
 		rep.VendorChecks = append(rep.VendorChecks, chk)
 		if !chk.OK {
 			fail(fmt.Sprintf("%s config check failed: %s", v, chk.Detail))

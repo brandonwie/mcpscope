@@ -74,11 +74,12 @@ func TestStandaloneDaemonProxyCacheKillSwitchAndWriteBarrier(t *testing.T) {
 	}
 	defer os.RemoveAll(stateDir)
 	mPath := filepath.Join(stateDir, "manifest.json")
-	sockPath := filepath.Join(stateDir, "d.sock")
+	t.Setenv("MCPSCOPE_STATE_DIR", stateDir)
+	sockPath := manifest.SocketPath(stateDir)
 
 	m := &manifest.Manifest{
 		SchemaVersion: manifest.SchemaVersion,
-		Broker:        manifest.BrokerConfig{BaseURL: "http://127.0.0.1:0", SocketPath: sockPath},
+		Broker:        manifest.BrokerConfig{BaseURL: "http://127.0.0.1:0", SocketPath: manifest.DefaultBroker().SocketPath},
 		Cache:         manifest.CacheConfig{Tier1TTLSec: 300, Tier2ReadOnly: true, Tier2TTLSec: 60},
 		Servers: map[string]manifest.ServerConfig{
 			"notion": {Transport: "http", URL: upstream.URL, BrokerID: "notion", AuthTier: "broker"},
@@ -89,7 +90,7 @@ func TestStandaloneDaemonProxyCacheKillSwitchAndWriteBarrier(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	d, err := New(Options{ManifestPath: mPath, StateDir: stateDir, ListenAddr: "127.0.0.1:0", SocketPath: sockPath})
+	d, err := New(Options{ManifestPath: mPath, StateDir: stateDir, ListenAddr: "127.0.0.1:0"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,6 +99,9 @@ func TestStandaloneDaemonProxyCacheKillSwitchAndWriteBarrier(t *testing.T) {
 	}
 	defer func() { _ = d.Shutdown(context.Background()) }()
 
+	if d.SocketPath() != sockPath {
+		t.Fatalf("unexpected socket %s", d.SocketPath())
+	}
 	endpoint := d.ListenURL() + "/mcp/s/notion"
 
 	// 1. Before sign-in: MUST return HTTP 200 OK with 0 tools (zero 401 OAuth storm!)

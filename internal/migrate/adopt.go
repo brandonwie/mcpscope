@@ -24,22 +24,22 @@ var ErrPlanChanged = errors.New("repository configs changed since plan review (-
 
 // AdoptOptions controls transactional repo adoption into MCPScope.
 type AdoptOptions struct {
-	ManifestPath    string
-	StateDir        string
-	RepoPath        string
-	Slug            string
-	Vendors         []string
-	Servers         []string
-	Mount           string // "" (inherit default_mount) | "local_stub" | "central"
-	FromConfig      string
-	PlanSHA256      string
-	TakeoverForeign bool
-	PruneGlobal     bool
-	ShadowOnly      bool // registers repo with vendors=[] (Track Only — zero repo writes)
-	DryRun          bool
-	HomeDir         string
-	ClaudeConfigDir string
-	CodexHome       string
+	ManifestPath        string
+	StateDir            string
+	RepoPath            string
+	Slug                string
+	Vendors             []string
+	Servers             []string
+	ClaudeLocalFallback bool
+	FromConfig          string
+	PlanSHA256          string
+	TakeoverForeign     bool
+	PruneGlobal         bool
+	ShadowOnly          bool // registers repo with vendors=[] (Track Only — zero repo writes)
+	DryRun              bool
+	HomeDir             string
+	ClaudeConfigDir     string
+	CodexHome           string
 }
 
 // AdoptReport summarizes a planned or executed adoption transaction.
@@ -47,16 +47,15 @@ type AdoptReport struct {
 	Mode                 string           `json:"mode"` // "dry_run" | "track_only" | "adopted"
 	Slug                 string           `json:"slug"`
 	RepoPath             string           `json:"repo_path"`
-	Mount                string           `json:"mount,omitempty"`
 	PlanSHA256           string           `json:"plan_sha256"`
-	BackupID             string           `json:"backup_id,omitempty"`
+	BackupID             string           `json:"backup_id"`
 	AdoptedServers       []string         `json:"adopted_servers"`
-	PreservedDirect      []string         `json:"preserved_direct,omitempty"`
-	SkippedSecretServers []string         `json:"skipped_secret_servers,omitempty"`
-	TrackedSkipped       []string         `json:"tracked_skipped,omitempty"`
-	PrunedGlobal         []string         `json:"pruned_global,omitempty"`
-	Render               *renderer.Report `json:"render,omitempty"`
-	Audit                *audit.RepoAudit `json:"audit,omitempty"`
+	PreservedDirect      []string         `json:"preserved_direct"`
+	SkippedSecretServers []string         `json:"skipped_secret_servers"`
+	TrackedSkipped       []string         `json:"-"`
+	PrunedGlobal         []string         `json:"pruned_global"`
+	Render               *renderer.Report `json:"-"`
+	Audit                *audit.RepoAudit `json:"-"`
 }
 
 // Adopt executes a safe, backed-up migration from existing direct MCP configs to MCPScope.
@@ -64,9 +63,6 @@ type AdoptReport struct {
 // are preserved intact via Claude passthrough JSON and Codex TOML table preservation; any render
 // refusal or error triggers automatic rollback from the backup bundle.
 func Adopt(opts AdoptOptions) (*AdoptReport, error) {
-	if opts.Mount != "" && opts.Mount != "local_stub" && opts.Mount != "central" {
-		return nil, fmt.Errorf("invalid mount mode %q (expected local_stub or central)", opts.Mount)
-	}
 	if opts.ManifestPath == "" {
 		opts.ManifestPath = manifest.DefaultManifestPath()
 	}
@@ -177,9 +173,6 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 	if opts.ShadowOnly {
 		repoCfg := m.Repos[slug]
 		repoCfg.Path = manifest.ContractHome(absRepo)
-		if opts.Mount != "" {
-			repoCfg.Mount = opts.Mount
-		}
 		if repoCfg.Worktrees == "" {
 			repoCfg.Worktrees = "auto"
 		}
@@ -216,7 +209,6 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 		}
 		m.Repos[slug] = repoCfg
 		rep.Mode = "track_only"
-		rep.Mount = m.EffectiveMount(repoCfg)
 		if !opts.DryRun {
 			if err := manifest.Save(opts.ManifestPath, m); err != nil {
 				return nil, err
@@ -240,7 +232,10 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 	writableVendors := make([]string, 0, len(vendors))
 	for _, v := range vendors {
 		stubRel := stubRelForVendor(v)
-		if stubRel != "" && renderer.IsGitTracked(absRepo, stubRel) {
+		if stubRel != "" && renderer.IsGitTracked(absRepo, stubRel) && !(v == "claude" && opts.ClaudeLocalFallback) {
+			if v == "claude" {
+				return rep, errors.New("refused_tracked: .mcp.json is tracked, use --claude-local-fallback to opt in")
+			}
 			rep.TrackedSkipped = append(rep.TrackedSkipped, filepath.Join(absRepo, stubRel))
 			continue
 		}
@@ -321,43 +316,17 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 		CreatedPaths:  []string{},
 	}
 
-	backupTarget := func(kind, vendor, p string) error {
-		item, err := snapshotPath(bundleDir, kind, vendor, p)
-		if err != nil {
-			return err
-		}
-		rec.Items = append(rec.Items, item)
-		return nil
-	}
-
 	// Snapshot manifest first.
-	if err := backupTarget("manifest", "", opts.ManifestPath); err != nil {
+	if err := rec.capture(bundleDir, "manifest", "", opts.ManifestPath); err != nil {
 		return nil, err
 	}
 
-	// Capture existing Claude & Codex raw configs so unadopted entries are preserved verbatim!
-	claudeOrigRaw, _ := os.ReadFile(filepath.Join(absRepo, ".mcp.json"))
-	codexOrigRaw, _ := os.ReadFile(filepath.Join(absRepo, ".codex", "config.toml"))
-
-	// Snapshot every repo + linked-worktree stub that we may replace.
-	roots := append([]string{absRepo}, renderer.LinkedWorktrees(absRepo)...)
-	for _, r := range roots {
-		for _, v := range writableVendors {
-			stubRel := stubRelForVendor(v)
-			stubAbs := filepath.Join(r, stubRel)
-			if err := backupTarget("repo_stub", v, stubAbs); err != nil {
-				return nil, err
-			}
-			// For AGY takeover, also back up B3 sibling plugin if present so renderAgy won't refuse.
-			if v == "agy" && opts.TakeoverForeign {
-				b3Agy := filepath.Join(r, ".agents", "plugins", "b3-repo-mcp")
-				if _, err := os.Lstat(b3Agy); err == nil {
-					if err := backupTarget("foreign_plugin", "agy", b3Agy); err != nil {
-						return nil, err
-					}
-				}
-			}
-		}
+	claudeDir := opts.ClaudeConfigDir
+	if claudeDir == "" && os.Getenv("CLAUDE_CONFIG_DIR") == "" {
+		claudeDir = opts.HomeDir
+	}
+	if err := snapshotRepo(bundleDir, rec, opts.StateDir, slug, absRepo, writableVendors, opts.ClaudeLocalFallback, claudeDir); err != nil {
+		return nil, err
 	}
 
 	// Snapshot global configs if --prune-global is requested.
@@ -367,7 +336,7 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 			if (c.Code == "global_direct_shadows_or_duplicates" || c.Code == "claude_project_entry_shadows") && c.GlobalConfigPath != "" {
 				if !containsStr(globalPrunePaths, c.GlobalConfigPath) {
 					globalPrunePaths = append(globalPrunePaths, c.GlobalConfigPath)
-					if err := backupTarget("global_config", c.Vendor, c.GlobalConfigPath); err != nil {
+					if err := rec.capture(bundleDir, "global_config", c.Vendor, c.GlobalConfigPath); err != nil {
 						return nil, err
 					}
 				}
@@ -375,47 +344,12 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 		}
 	}
 
-	candidateRepo := m.Repos[slug]
-	if opts.Mount != "" {
-		candidateRepo.Mount = opts.Mount
-	}
-	payloadDir, _ := renderer.PayloadRoot(m, slug, candidateRepo, absRepo)
-	if _, err := os.Stat(payloadDir); errors.Is(err, os.ErrNotExist) {
-		rec.CreatedPaths = append(rec.CreatedPaths, payloadDir)
-	}
-	if err := saveReceipt(bundleDir, rec); err != nil {
+	if err := rec.prepare(bundleDir); err != nil {
 		return nil, err
 	}
 
 	rollback := func(cause error) (*AdoptReport, error) {
-		_, _ = Restore(opts.StateDir, backupID)
-		return rep, fmt.Errorf("adopt rolled back (backup %s): %w", backupID, cause)
-	}
-
-	// 2. Seed unadopted passthrough preservation for Claude & Codex before replacing stubs.
-	if len(claudeOrigRaw) > 0 {
-		if err := writeClaudePassthrough(payloadDir, claudeOrigRaw, adoptedSet); err != nil {
-			return rollback(err)
-		}
-	}
-	if len(codexOrigRaw) > 0 {
-		codexPayload := filepath.Join(payloadDir, "codex", "config.toml")
-		// Strip B3 header markers from seeded copy so mergeCodexTOML preserves all non-adopted tables cleanly.
-		cleaned := stripForeignHeaderComments(string(codexOrigRaw))
-		if err := writePrivateFile(codexPayload, []byte(cleaned), 0o600); err != nil {
-			return rollback(err)
-		}
-	}
-
-	// 3. Remove backed-up untracked foreign/user stubs so renderer can materialize clean mcpscope stubs.
-	if opts.TakeoverForeign {
-		for _, item := range rec.Items {
-			if (item.Kind == "repo_stub" || item.Kind == "foreign_plugin") && item.EntryType != "absent" {
-				if err := os.RemoveAll(item.OriginalPath); err != nil {
-					return rollback(err)
-				}
-			}
-		}
+		return rep, rollbackError(opts.StateDir, backupID, cause)
 	}
 
 	// 4. Prune global conflicting entries if explicitly requested (--prune-global).
@@ -432,9 +366,7 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 	// 5. Update manifest & render repo + linked worktrees.
 	repoCfg := m.Repos[slug]
 	repoCfg.Path = manifest.ContractHome(absRepo)
-	if opts.Mount != "" {
-		repoCfg.Mount = opts.Mount
-	}
+	repoCfg.ClaudeLocalFallback = opts.ClaudeLocalFallback
 	if repoCfg.Worktrees == "" {
 		repoCfg.Worktrees = "auto"
 	}
@@ -446,12 +378,11 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 		repoCfg.Servers[name] = manifest.ServerToggle{Enabled: true}
 	}
 	m.Repos[slug] = repoCfg
-	rep.Mount = m.EffectiveMount(repoCfg)
 
 	if err := manifest.Save(opts.ManifestPath, m); err != nil {
 		return rollback(err)
 	}
-	renderRep, err := renderer.Render(m, renderer.Options{RepoFilter: slug, EnsureExclude: true})
+	renderRep, err := renderer.Render(m, renderer.Options{RepoFilter: slug, EnsureExclude: true, StateDir: opts.StateDir, ClaudeConfigDir: claudeDir, Takeover: opts.TakeoverForeign})
 	if err != nil {
 		return rollback(err)
 	}
@@ -460,48 +391,20 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 		return rollback(errors.New("renderer refused one or more target paths"))
 	}
 
+	if err := rec.complete(bundleDir); err != nil {
+		return rollback(err)
+	}
 	rep.Mode = "adopted"
 	rep.BackupID = backupID
 	rep.Render = renderRep
 	return rep, nil
 }
 
-func writeClaudePassthrough(payloadDir string, origRaw []byte, adoptedSet map[string]bool) error {
-	var doc map[string]any
-	if err := json.Unmarshal(origRaw, &doc); err != nil {
-		return nil
+func rollbackError(stateDir, id string, cause error) error {
+	if _, err := Restore(stateDir, id); err != nil {
+		return errors.Join(cause, fmt.Errorf("rollback failed (backup %s): %w", id, err))
 	}
-	ms, ok := doc["mcpServers"].(map[string]any)
-	if !ok {
-		return nil
-	}
-	keep := map[string]any{}
-	for k, v := range ms {
-		if !adoptedSet[k] {
-			keep[k] = v
-		}
-	}
-	if len(keep) == 0 {
-		return nil
-	}
-	encoded, err := json.MarshalIndent(keep, "", "  ")
-	if err != nil {
-		return err
-	}
-	encoded = append(encoded, '\n')
-	return writePrivateFile(filepath.Join(payloadDir, "claude.passthrough.json"), encoded, 0o600)
-}
-
-func stripForeignHeaderComments(tomlText string) string {
-	var lines []string
-	for _, line := range strings.Split(tomlText, "\n") {
-		tr := strings.TrimSpace(line)
-		if strings.HasPrefix(tr, "# b3-managed-mcp-ids-v1:") || strings.HasPrefix(tr, "# b3-generated") {
-			continue
-		}
-		lines = append(lines, line)
-	}
-	return strings.Join(lines, "\n")
+	return fmt.Errorf("rolled back (backup %s): %w", id, cause)
 }
 
 func pruneGlobalFile(path, repoAbs string, adoptedSet map[string]bool, m *manifest.Manifest) ([]string, error) {
@@ -535,26 +438,11 @@ func pruneGlobalFile(path, repoAbs string, adoptedSet map[string]bool, m *manife
 		if len(dropNames) == 0 {
 			return nil, nil
 		}
-		var outLines []string
-		skipping := false
-		for _, line := range strings.Split(string(raw), "\n") {
-			tr := strings.TrimSpace(line)
-			if strings.HasPrefix(tr, "[") && strings.HasSuffix(tr, "]") {
-				hdr := strings.TrimSpace(tr[1 : len(tr)-1])
-				skipping = false
-				if strings.HasPrefix(hdr, "mcp_servers.") {
-					rootID := strings.Trim(strings.SplitN(strings.TrimPrefix(hdr, "mcp_servers."), ".", 2)[0], `"' `)
-					if dropNames[rootID] {
-						skipping = true
-						continue
-					}
-				}
-			}
-			if !skipping {
-				outLines = append(outLines, line)
-			}
+		updated, err := renderer.RemoveCodexServers(string(raw), dropNames)
+		if err != nil {
+			return nil, err
 		}
-		if err := writePrivateFile(path, []byte(strings.Join(outLines, "\n")), 0o600); err != nil {
+		if err := writePrivateFile(path, []byte(updated), 0600); err != nil {
 			return nil, err
 		}
 		var pruned []string
@@ -624,7 +512,7 @@ func stubRelForVendor(v string) string {
 	case "claude":
 		return ".mcp.json"
 	case "codex":
-		return ".codex"
+		return ".codex/config.toml"
 	case "agy":
 		return filepath.Join(".agents", "plugins", "mcpscope-repo")
 	default:

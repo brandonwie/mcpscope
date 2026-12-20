@@ -1,0 +1,582 @@
+package renderer
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/scanner"
+)
+
+type receipt struct {
+	Path        string            `json:"path"`
+	Vendor      string            `json:"vendor"`
+	SHA         string            `json:"sha256"`
+	Marker      string            `json:"managed_marker"`
+	Preimage    string            `json:"preimage_sha256,omitempty"`
+	Passthrough map[string]any    `json:"passthrough,omitempty"`
+	Servers     map[string]string `json:"server_hashes,omitempty"`
+}
+
+type reconciler struct {
+	Options
+	m                 *manifest.Manifest
+	slug, root, token string
+	repo              manifest.RepoConfig
+	report            *Report
+	files             map[string]receipt
+}
+
+const pluginDir = ".agents/plugins/" + agyPluginName
+const marker = "mcpscope-generated"
+
+func digest(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
+func encode(v any) []byte       { b, _ := json.MarshalIndent(v, "", "  "); return append(b, '\n') }
+
+func (r *reconciler) run() error {
+	path := filepath.Join(manifest.ReceiptsDir(r.StateDir), r.slug+".json")
+	r.files = map[string]receipt{}
+	old, err := os.ReadFile(path)
+	if err == nil {
+		if err = json.Unmarshal(old, &r.files); err != nil || r.files == nil {
+			return fmt.Errorf("invalid receipt %s", path)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	roots := []string{r.root}
+	if r.repo.Worktrees != "none" || r.clean {
+		roots = append(roots, LinkedWorktrees(r.root)...)
+	}
+	vendors := r.repo.Vendors
+	if r.clean {
+		vendors = []string{"claude", "codex", "agy"}
+	}
+	var legacy map[string]string
+	if r.clean {
+		legacy, err = LegacyFiles(r.root)
+		if err != nil {
+			return err
+		}
+	}
+	for _, wt := range roots {
+		for _, v := range vendors {
+			if v == "claude" && isPathInside(wt, r.root) {
+				continue
+			}
+			if err := r.attach(wt, v); err != nil {
+				return err
+			}
+		}
+	}
+	if r.CheckOnly || r.DryRun {
+		return nil
+	}
+	if r.clean && !r.report.Refused {
+		if _, err := RemoveLegacy(r.root, legacy); err != nil {
+			return err
+		}
+	}
+	if len(r.files) == 0 {
+		if old != nil {
+			return os.Remove(path)
+		}
+		return nil
+	}
+	data := encode(r.files)
+	if bytes.Equal(old, data) {
+		return nil
+	}
+	return atomicWriteFile(path, data, 0600)
+}
+
+func (r *reconciler) action(v, path, status, detail string) error {
+	if strings.HasPrefix(status, "refused") {
+		r.report.Refused = true
+	}
+	if status == "drift" || status == "refused_drift" {
+		r.report.Drifted = true
+	}
+	r.report.Actions = append(r.report.Actions, Action{r.slug, v, path, status, detail})
+	return nil
+}
+
+func ClaudeConfigPath(dir string) string {
+	if dir == "" {
+		dir = os.Getenv("CLAUDE_CONFIG_DIR")
+	}
+	if dir == "" {
+		dir, _ = os.UserHomeDir()
+	}
+	return filepath.Join(dir, ".claude.json")
+}
+
+// Accept only the exact targets created by the legacy renderer.
+func (r *reconciler) legacyTarget(link, target, part string) bool {
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(link), target)
+	}
+	home, _ := os.UserHomeDir()
+	for _, base := range []string{filepath.Join(r.root, ".local", "mcpscope"), filepath.Join(home, ".local", "state", "mcpscope", "rendered", r.slug), filepath.Join(r.StateDir, "rendered", r.slug)} {
+		expected := filepath.Join(base, part)
+		if filepath.Clean(target) == expected {
+			return true
+		}
+		a, ea := filepath.EvalSymlinks(target)
+		b, eb := filepath.EvalSymlinks(expected)
+		if ea == nil && eb == nil && a == b {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *reconciler) attach(wt, v string) error {
+	rel, part := ".mcp.json", "claude.mcp.json"
+	switch v {
+	case "codex":
+		rel, part = ".codex", "codex"
+	case "agy":
+		rel, part = pluginDir, "agy/"+agyPluginName
+		for _, parent := range []string{".agents", ".agents/plugins"} {
+			p := filepath.Join(wt, parent)
+			if fi, err := os.Lstat(p); err == nil && !fi.IsDir() {
+				return r.action(v, p, "refused_foreign", "not a physical directory")
+			} else if err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+		if _, err := os.Lstat(filepath.Join(wt, ".agents/plugins/b3-repo-mcp")); err == nil && !r.clean {
+			return r.action(v, filepath.Join(wt, rel), "refused_foreign", "B3 plugin already present")
+		} else if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	stub := filepath.Join(wt, rel)
+	fi, err := os.Lstat(stub)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	link := fi != nil && fi.Mode()&os.ModeSymlink != 0
+	if link {
+		target, e := os.Readlink(stub)
+		if e != nil {
+			return e
+		}
+		if !r.legacyTarget(stub, target, part) {
+			return r.action(v, stub, "refused_foreign", "unexpected symlink")
+		}
+	}
+	check := rel
+	if v == "codex" && !link {
+		check += "/config.toml"
+	}
+	tracked, err := gitTracked(wt, check)
+	if err != nil {
+		return r.action(v, stub, "refused_tracked", err.Error())
+	}
+	if v == "claude" && r.clean && r.files[ClaudeConfigPath(r.ClaudeConfigDir)+"#"+wt].SHA != "" {
+		if err := r.fallback(wt); err != nil {
+			return err
+		}
+	}
+	if tracked {
+		if v == "claude" && r.repo.ClaudeLocalFallback && !r.clean {
+			return r.fallback(wt)
+		}
+		if r.clean {
+			return nil
+		}
+		return r.action(v, stub, "refused_tracked", "git-tracked attachment")
+	}
+	if r.clean && link {
+		if err := os.Remove(stub); err != nil {
+			return err
+		}
+		return r.action(v, stub, "removed", "legacy link")
+	}
+	if r.EnsureExclude && !r.DryRun && !r.CheckOnly && !r.clean {
+		pattern := rel
+		if v == "codex" {
+			pattern += "/config.toml"
+		}
+		if err := ensureGitInfoExclude(wt, []string{"/" + pattern}); err != nil {
+			return err
+		}
+	}
+	paths := []string{stub}
+	switch v {
+	case "codex":
+		paths = []string{filepath.Join(stub, "config.toml")}
+	case "agy":
+		paths = []string{filepath.Join(stub, "plugin.json"), filepath.Join(stub, "mcp_config.json")}
+	}
+	removedOwned := false
+	for _, p := range paths {
+		if !link || v != "claude" {
+			if info, e := os.Lstat(p); e == nil && !info.Mode().IsRegular() {
+				return r.action(v, p, "refused_foreign", "expected regular file")
+			} else if e != nil && !os.IsNotExist(e) {
+				return e
+			}
+		}
+		old, e := os.ReadFile(p)
+		if e != nil && !os.IsNotExist(e) {
+			return e
+		}
+		if old == nil && r.clean {
+			delete(r.files, p)
+			continue
+		}
+		rec := r.files[p]
+		if rec.SHA != "" && rec.SHA != digest(old) && old != nil && !marked(v, p, old) {
+			return r.action(v, p, "refused_drift", "receipt mismatch and missing ownership marker")
+		}
+		if !link && old != nil && rec.SHA == "" && !marked(v, p, old) && !r.Takeover && v != "codex" {
+			return r.action(v, p, "refused_foreign", "unmanaged file")
+		}
+		var next []byte
+		if v == "codex" {
+			text := string(old)
+			if scanner.DetectForeignManager(p, "", text) == "b3" && !r.Takeover {
+				return r.action(v, p, "refused_foreign", "B3 managed")
+			}
+			d, e := parseCodex(text)
+			if e != nil {
+				return r.action(v, p, "refused_drift", e.Error())
+			}
+			if r.clean {
+				if !d.marked {
+					continue
+				}
+				remaining := d.without(d.owned)
+				if strings.TrimSpace(remaining) != "" {
+					next = []byte(remaining)
+				}
+			} else {
+				names, servers := enabledServersForVendor(r.m, r.repo, v)
+				if r.Takeover {
+					d.removeB3Markers()
+				}
+				result, e := d.render(r.m, names, servers, r.token, r.Takeover)
+				if e != nil {
+					return r.action(v, p, "refused_foreign", e.Error())
+				}
+				next = []byte(result)
+			}
+		} else if !r.clean {
+			if filepath.Base(p) == "plugin.json" {
+				next = encode(map[string]string{"name": agyPluginName, "version": "0.3.0-dev", "description": "MCPScope managed per-repo MCP plugin"})
+			} else {
+				if r.Takeover && len(old) > 0 && !marked(v, p, old) {
+					var doc struct {
+						Servers map[string]any `json:"mcpServers"`
+					}
+					if err := json.Unmarshal(old, &doc); err != nil {
+						return err
+					}
+					rec.Passthrough = doc.Servers
+					for id := range r.repo.Servers {
+						delete(rec.Passthrough, id)
+					}
+				}
+				if v == "claude" && link {
+					target, err := filepath.EvalSymlinks(stub)
+					if err == nil {
+						data, e := os.ReadFile(filepath.Join(filepath.Dir(target), "claude.passthrough.json"))
+						if e == nil {
+							if err := json.Unmarshal(data, &rec.Passthrough); err != nil {
+								return err
+							}
+						} else if !os.IsNotExist(e) {
+							return e
+						}
+					}
+				}
+				servers := r.servers(v)
+				for k, val := range rec.Passthrough {
+					if _, ok := servers[k]; !ok {
+						servers[k] = val
+					}
+				}
+				next = encode(map[string]any{"_comment": marker + ": managed by MCPScope", "mcpServers": servers})
+			}
+		}
+		if link && !r.CheckOnly && !r.DryRun {
+			if err := os.Remove(stub); err != nil {
+				return err
+			}
+			link = false
+			old = nil
+		}
+		if r.clean && next == nil {
+			removedOwned = true
+		}
+		if err := r.apply(v, p, p, old, next, rec, link); err != nil {
+			return err
+		}
+	}
+	if removedOwned && v != "claude" && fi != nil && fi.IsDir() {
+		if err := os.Remove(stub); err != nil && !os.IsNotExist(err) && !errors.Is(err, syscall.ENOTEMPTY) {
+			return err
+		}
+	}
+	return nil
+}
+func marked(v, p string, raw []byte) bool {
+	if v == "codex" {
+		d, e := parseCodex(string(raw))
+		return e == nil && d.marked
+	}
+	var doc struct {
+		Comment           string `json:"_comment"`
+		Name, Description string
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return false
+	}
+	if filepath.Base(p) == "plugin.json" {
+		return doc.Name == agyPluginName && doc.Description == "MCPScope managed per-repo MCP plugin"
+	}
+	return strings.HasPrefix(doc.Comment, marker+":")
+}
+
+func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, force bool) error {
+	status := "unchanged"
+	if force || !bytes.Equal(old, next) {
+		switch {
+		case r.CheckOnly:
+			status = "drift"
+		case r.DryRun:
+			status = "would_update"
+		case next == nil:
+			if err := os.Remove(p); err != nil {
+				return err
+			}
+			status = "removed"
+		default:
+			if err := atomicWriteFile(p, next, 0600); err != nil {
+				return err
+			}
+			status = "updated"
+		}
+	}
+	if r.clean {
+		delete(r.files, key)
+	} else {
+		if rec.SHA == "" && old != nil {
+			rec.Preimage = digest(old)
+		}
+		rec.Path = p
+		rec.Vendor = v
+		rec.SHA = digest(next)
+		rec.Marker = marker
+		if v == "codex" {
+			rec.Marker = codexOwnedMarkerPrefix
+		}
+		if filepath.Base(p) == "plugin.json" {
+			rec.Marker = agyPluginName
+		}
+		if key != p {
+			rec.Marker = "projects.mcpServers"
+		}
+		r.files[key] = rec
+	}
+	return r.action(v, p, status, "")
+}
+
+func (r *reconciler) servers(v string) map[string]any {
+	names, configs := enabledServersForVendor(r.m, r.repo, v)
+	result := map[string]any{}
+	for _, name := range names {
+		srv := configs[name]
+		entry := map[string]any{}
+		if srv.Transport == "http" {
+			entry["url"] = r.m.BrokerEndpointURL(name, srv)
+			if v == "claude" {
+				entry["type"] = "http"
+			}
+			if r.token != "" {
+				entry["headers"] = map[string]string{"Authorization": "Bearer " + r.token}
+			}
+		} else {
+			cmd, args, env := expandStdio(srv)
+			entry["command"] = cmd
+			entry["args"] = args
+			if len(env) > 0 {
+				entry["env"] = env
+			}
+		}
+		result[name] = entry
+	}
+	return result
+}
+
+func (r *reconciler) fallback(wt string) error {
+	path := ClaudeConfigPath(r.ClaudeConfigDir)
+	key := path + "#" + wt
+	rec := r.files[key]
+	if fi, e := os.Lstat(path); e == nil && !fi.Mode().IsRegular() {
+		return r.action("claude", path, "refused_foreign", "expected physical Claude settings")
+	}
+	old, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if old == nil && r.clean {
+		delete(r.files, key)
+		return nil
+	}
+	doc := map[string]any{}
+	if old != nil {
+		dec := json.NewDecoder(bytes.NewReader(old))
+		dec.UseNumber()
+		if !json.Valid(old) || dec.Decode(&doc) != nil || doc == nil {
+			return fmt.Errorf("invalid Claude settings %s", path)
+		}
+	}
+	obj := doc
+	for _, part := range []string{"projects", wt, "mcpServers"} {
+		if _, ok := obj[part]; !ok {
+			obj[part] = map[string]any{}
+		}
+		sub, ok := obj[part].(map[string]any)
+		if !ok {
+			return fmt.Errorf("Claude settings %s must be an object", part)
+		}
+		obj = sub
+	}
+	for id, hash := range rec.Servers {
+		if data, ok := obj[id]; ok && digest(encode(data)) != hash {
+			return r.action("claude", path, "refused_drift", "modified project entry "+id)
+		}
+		delete(obj, id)
+	}
+	rec.Servers = map[string]string{}
+	if !r.clean {
+		for id, data := range r.servers("claude") {
+			if _, ok := obj[id]; ok {
+				return r.action("claude", path, "refused_foreign", "project entry "+id+" already exists")
+			}
+			obj[id] = data
+			rec.Servers[id] = digest(encode(data))
+		}
+	}
+	return r.apply("claude", key, path, old, encode(doc), rec, false)
+}
+
+// LegacyFiles returns only recognized regular files, never traversing a
+// symlinked directory. Unknown siblings are deliberately left in place.
+func LegacyFiles(root string) (map[string]string, error) {
+	base := filepath.Join(root, ".local", "mcpscope")
+	result := map[string]string{}
+	for _, name := range []string{"claude.mcp.json", "codex/config.toml", "agy/mcpscope-repo/plugin.json", "agy/mcpscope-repo/mcp_config.json"} {
+		p := filepath.Join(base, name)
+		real, err := filepath.EvalSymlinks(p)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if real != p || IsGitTracked(root, filepath.Join(".local", "mcpscope", name)) {
+			continue
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return nil, err
+		}
+		if name == "codex/config.toml" && marked("codex", p, raw) || name != "codex/config.toml" && marked("claude", p, raw) {
+			result[p] = digest(raw)
+		}
+	}
+	// A legacy passthrough has no marker of its own. Only remove a
+	// verified subset of the generated Claude document linked by this repo.
+	claude := filepath.Join(base, "claude.mcp.json")
+	if result[claude] != "" {
+		pt := filepath.Join(base, "claude.passthrough.json")
+		target, _ := filepath.EvalSymlinks(filepath.Join(root, ".mcp.json"))
+		if real, e := filepath.EvalSymlinks(pt); e == nil && real == pt && target == claude && !IsGitTracked(root, ".local/mcpscope/claude.passthrough.json") {
+			var doc struct {
+				Servers map[string]any `json:"mcpServers"`
+			}
+			var entries map[string]any
+			raw, err := os.ReadFile(pt)
+			if err != nil {
+				return nil, err
+			}
+			src, err := os.ReadFile(claude)
+			if err != nil {
+				return nil, err
+			}
+			if json.Unmarshal(src, &doc) == nil && json.Unmarshal(raw, &entries) == nil && entries != nil {
+				matches := true
+				for id, v := range entries {
+					if !bytes.Equal(encode(v), encode(doc.Servers[id])) {
+						matches = false
+						break
+					}
+				}
+				if matches {
+					result[pt] = digest(raw)
+				}
+			}
+		}
+	}
+	// The old AGY config lacked a marker. Require the managed sibling
+	// metadata, exact directory link and a valid MCP document.
+	plugin := filepath.Join(base, "agy", agyPluginName)
+	if result[filepath.Join(plugin, "plugin.json")] != "" {
+		link := filepath.Join(root, pluginDir)
+		fi, e := os.Lstat(link)
+		target, _ := filepath.EvalSymlinks(link)
+		cfg := filepath.Join(plugin, "mcp_config.json")
+		if e == nil && fi.Mode()&os.ModeSymlink != 0 && target == plugin && !IsGitTracked(root, ".local/mcpscope/agy/mcpscope-repo/mcp_config.json") {
+			if real, e := filepath.EvalSymlinks(cfg); e == nil && real == cfg {
+				var doc map[string]map[string]any
+				if data, e := os.ReadFile(cfg); e == nil && json.Unmarshal(data, &doc) == nil && len(doc) == 1 && doc["mcpServers"] != nil {
+					result[cfg] = digest(data)
+				}
+			}
+		}
+	}
+	return result, nil
+}
+
+func RemoveLegacy(root string, files map[string]string) ([]string, error) {
+	var removed []string
+	for p, sum := range files {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return removed, err
+		}
+		if digest(data) != sum {
+			return removed, fmt.Errorf("legacy file changed: %s", p)
+		}
+		if err := os.Remove(p); err != nil {
+			return removed, err
+		}
+		removed = append(removed, p)
+	}
+	base := filepath.Join(root, ".local", "mcpscope")
+	for _, rel := range []string{"agy/mcpscope-repo", "agy", "codex", "."} {
+		p := filepath.Join(base, rel)
+		if real, err := filepath.EvalSymlinks(p); err != nil || real != p {
+			continue
+		}
+		if info, err := os.Stat(p); err != nil || !info.IsDir() {
+			continue
+		}
+		if err := os.Remove(p); err != nil && !errors.Is(err, syscall.ENOTEMPTY) {
+			return removed, err
+		}
+	}
+	return removed, nil
+}

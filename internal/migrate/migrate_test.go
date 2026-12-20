@@ -3,6 +3,7 @@ package migrate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -252,5 +253,140 @@ func TestVerifyEndToEndWithKillSwitchFalsification(t *testing.T) {
 	}
 	if !vrep.OK || vrep.Verdict != "VERIFIED" || vrep.KillTest == nil || !vrep.KillTest.Passed || !vrep.KillTest.RestoredEnabled {
 		t.Fatalf("expected VERIFIED with passing self-restoring kill test, got %+v", vrep)
+	}
+}
+func TestMigrateHomeLegacyAndRestore(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, v := range []string{"MCPSCOPE_HOME", "MCPSCOPE_STATE_DIR", "MCPSCOPE_MANIFEST", "CLAUDE_CONFIG_DIR"} {
+		t.Setenv(v, "")
+	}
+	repo := filepath.Join(home, "app")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, repo)
+	write := func(p, s string) {
+		t.Helper()
+		if err := writePrivateFile(p, []byte(s), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := manifest.LegacyStateDir()
+	write(manifest.LegacyManifestPath(), `{"schema_version":1,"default_mount":"local_stub","repos":{"app":{"path":"$HOME/app","mount":"local_stub","vendors":["claude","codex","agy"]}}}`)
+	write(filepath.Join(old, "vault.key"), "key")
+	write(filepath.Join(old, "tokens.enc"), "encrypted")
+	write(filepath.Join(old, "backups/prior/receipt.json"), "{}")
+	base := filepath.Join(repo, ".local/mcpscope")
+	write(filepath.Join(base, "claude.mcp.json"), `{"_comment":"mcpscope-generated: old","mcpServers":{"private":{"command":"only-in-claude"}}}`)
+	write(filepath.Join(base, "claude.passthrough.json"), `{"private":{"command":"only-in-claude"}}`)
+	write(filepath.Join(base, "codex/config.toml"), "# mcpscope-managed-mcp-ids-v1: old\n[mcp_servers.old]\nenabled = false\n")
+	write(filepath.Join(base, "agy/mcpscope-repo/plugin.json"), `{"name":"mcpscope-repo","description":"MCPScope managed per-repo MCP plugin"}`)
+	write(filepath.Join(base, "agy/mcpscope-repo/mcp_config.json"), `{"mcpServers":{}}`)
+	path := manifest.DefaultManifestPath()
+	for rel, target := range map[string]string{".mcp.json": "claude.mcp.json", ".codex": "codex", ".agents/plugins/mcpscope-repo": "agy/mcpscope-repo"} {
+		p := filepath.Join(repo, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(base, target), p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := daemon.New(daemon.Options{}); err == nil {
+		t.Fatal("daemon must wait for migration")
+	}
+	m, err := LoadForStatus(path)
+	if err != nil || !HasLegacyHome(path, m) {
+		t.Fatal(err)
+	}
+	if r, err := MigrateHome(path, true); err != nil || r.AlreadyMigrated || r.BackupID != "" {
+		t.Fatal(r, err)
+	}
+	if _, err := os.Stat(manifest.DefaultHomeDir()); !os.IsNotExist(err) {
+		t.Fatal("dry-run wrote files")
+	}
+	r, err := MigrateHome(path, false)
+	if err != nil || r.BackupID == "" {
+		t.Fatal(r, err)
+	}
+	for _, p := range []string{path, filepath.Join(repo, ".mcp.json"), filepath.Join(repo, ".codex/config.toml"), filepath.Join(repo, ".agents/plugins/mcpscope-repo/mcp_config.json"), filepath.Join(manifest.DefaultStateDir(), "vault/tokens.enc"), filepath.Join(manifest.DefaultStateDir(), "backups/prior/receipt.json")} {
+		if fi, e := os.Lstat(p); e != nil || !fi.Mode().IsRegular() {
+			t.Fatal(p, e)
+		}
+	}
+	for _, name := range []string{".mcp.json", ".agents/plugins/mcpscope-repo/mcp_config.json"} {
+		raw, err := os.ReadFile(filepath.Join(repo, name))
+		if err != nil || strings.Contains(string(raw), "only-in-claude") != (name == ".mcp.json") {
+			t.Fatal("passthrough crossed vendor boundaries", err)
+		}
+	}
+	if _, e := os.Stat(base); !os.IsNotExist(e) {
+		t.Fatal("legacy files left behind", e)
+	}
+	if again, e := MigrateHome(path, false); e != nil || !again.AlreadyMigrated {
+		t.Fatal(again, e)
+	}
+	if _, e := Restore(manifest.DefaultStateDir(), r.BackupID); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := os.Readlink(filepath.Join(repo, ".codex")); e != nil {
+		t.Fatal(e)
+	}
+	if raw, e := os.ReadFile(filepath.Join(repo, ".mcp.json")); e != nil || !strings.Contains(string(raw), "old") {
+		t.Fatal(e)
+	}
+	unknown := filepath.Join(base, "keep.txt")
+	write(unknown, "mine")
+	if _, err := MigrateHome(path, false); err != nil {
+		t.Fatal(err)
+	}
+	if raw, e := os.ReadFile(unknown); e != nil || string(raw) != "mine" {
+		t.Fatal("unknown file lost", e)
+	}
+}
+
+func TestRollbackIncludesRestoreFailure(t *testing.T) {
+	cause := os.ErrPermission
+	err := rollbackError(t.TempDir(), "missing", cause)
+	if !errors.Is(err, cause) || !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "rollback failed") {
+		t.Fatal(err)
+	}
+}
+func TestAdoptTrackedClaudeProjectBackup(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", "")
+	initGitRepo(t, repo)
+	path := filepath.Join(repo, ".mcp.json")
+	direct := `{"mcpServers":{"notion":{"url":"https://mcp.notion.com/mcp"}}}`
+	if err := writePrivateFile(path, []byte(direct), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := exec.Command("git", "-C", repo, "add", ".mcp.json").Run(); err != nil {
+		t.Fatal(err)
+	}
+	global := filepath.Join(home, ".claude.json")
+	before := `{"projects":{},"theme":"dark"}`
+	if err := writePrivateFile(global, []byte(before), 0600); err != nil {
+		t.Fatal(err)
+	}
+	opts := AdoptOptions{StateDir: filepath.Join(home, "state"), ManifestPath: filepath.Join(home, "manifest.json"), RepoPath: repo, Vendors: []string{"claude"}, ClaudeLocalFallback: true}
+	rep, err := Adopt(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, e := os.ReadFile(path); e != nil || string(raw) != direct {
+		t.Fatal("tracked config changed", e)
+	}
+	if raw, e := os.ReadFile(global); e != nil || !strings.Contains(string(raw), "/mcp/s/notion") {
+		t.Fatal("missing project", e)
+	}
+	if _, e := Restore(opts.StateDir, rep.BackupID); e != nil {
+		t.Fatal(e)
+	}
+	if raw, e := os.ReadFile(global); e != nil || string(raw) != before {
+		t.Fatal("global file was not restored", e)
 	}
 }

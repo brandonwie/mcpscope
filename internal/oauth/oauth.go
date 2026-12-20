@@ -26,14 +26,14 @@ var ErrAuthRequired = errors.New("oauth sign-in required")
 
 // ASMetadata holds discovered OAuth 2.1 Authorization Server endpoints (RFC 8414 / RFC 9728).
 type ASMetadata struct {
-	Issuer                   string   `json:"issuer"`
-	AuthorizationEndpoint    string   `json:"authorization_endpoint"`
-	TokenEndpoint            string   `json:"token_endpoint"`
-	RegistrationEndpoint     string   `json:"registration_endpoint,omitempty"`
-	ScopesSupported          []string `json:"scopes_supported,omitempty"`
-	CodeChallengeMethods     []string `json:"code_challenge_methods_supported,omitempty"`
-	Resource                 string   `json:"-"`
-	ResourceScopesSupported  []string `json:"-"`
+	Issuer                  string   `json:"issuer"`
+	AuthorizationEndpoint   string   `json:"authorization_endpoint"`
+	TokenEndpoint           string   `json:"token_endpoint"`
+	RegistrationEndpoint    string   `json:"registration_endpoint,omitempty"`
+	ScopesSupported         []string `json:"scopes_supported,omitempty"`
+	CodeChallengeMethods    []string `json:"code_challenge_methods_supported,omitempty"`
+	Resource                string   `json:"-"`
+	ResourceScopesSupported []string `json:"-"`
 }
 
 // LoginStartResult is returned immediately when a browser PKCE OAuth login is initiated.
@@ -170,7 +170,7 @@ func (m *Manager) Discover(ctx context.Context, upstreamURL string) (*ASMetadata
 }
 
 func (m *Manager) probeResourceMetadataHint(ctx context.Context, upstreamURL string) string {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, upstreamURL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"mcpscope","version":"0.2.0"}}}`))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, upstreamURL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"mcpscope","version":"0.3.0-dev"}}}`))
 	if err != nil {
 		return ""
 	}

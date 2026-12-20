@@ -12,7 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
+
 	"sort"
 	"strings"
 	"time"
@@ -155,6 +155,9 @@ func NewClient(cfg manifest.BrokerConfig) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	if cfg.SocketPath == manifest.DefaultBroker().SocketPath || sockPath == "" {
+		sockPath = manifest.SocketPath(manifest.DefaultStateDir())
+	}
 	apiKey := ""
 	if cfg.APIKeyEnv != "" {
 		apiKey = strings.TrimSpace(os.Getenv(cfg.APIKeyEnv))
@@ -168,32 +171,21 @@ func NewClient(cfg manifest.BrokerConfig) (*Client, error) {
 		HTTPClient: &http.Client{Timeout: 10 * time.Second},
 	}
 
-	candidates := []string{}
-	if sockPath != "" {
-		candidates = append(candidates, sockPath)
-	}
-	defaultSock := filepath.Join(manifest.DefaultStateDir(), "mcpscope.sock")
-	if sockPath == "" {
-		candidates = append(candidates, defaultSock)
-	}
-	for _, cand := range candidates {
-		if info, statErr := os.Stat(cand); statErr == nil && (info.Mode()&os.ModeSocket) != 0 {
-			if probe, dialErr := net.DialTimeout("unix", cand, 300*time.Millisecond); dialErr == nil {
-				_ = probe.Close()
-				c.Transport = "unix"
-				c.SocketPath = cand
-				sock := cand
-				dialer := &net.Dialer{Timeout: 3 * time.Second}
-				c.HTTPClient = &http.Client{
-					Timeout: 10 * time.Second,
-					Transport: &http.Transport{
-						DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-							return dialer.DialContext(ctx, "unix", sock)
-						},
+	if info, statErr := os.Stat(sockPath); statErr == nil && (info.Mode()&os.ModeSocket) != 0 {
+		if probe, dialErr := net.DialTimeout("unix", sockPath, 300*time.Millisecond); dialErr == nil {
+			_ = probe.Close()
+			c.Transport = "unix"
+
+			dialer := &net.Dialer{Timeout: 3 * time.Second}
+			c.HTTPClient = &http.Client{
+				Timeout: 10 * time.Second,
+				Transport: &http.Transport{
+					DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+						return dialer.DialContext(ctx, "unix", sockPath)
 					},
-				}
-				break
+				},
 			}
+
 		}
 	}
 	return c, nil
@@ -473,7 +465,7 @@ func ProbeEndpointMCP(ctx context.Context, endpointURL, localToken string) *MCPP
 		"params": map[string]any{
 			"protocolVersion": "2025-11-25",
 			"capabilities":    map[string]any{},
-			"clientInfo":      map[string]any{"name": "mcpscope-verify", "version": "0.2.0"},
+			"clientInfo":      map[string]any{"name": "mcpscope-verify", "version": "0.3.0-dev"},
 		},
 	})
 	if err != nil {

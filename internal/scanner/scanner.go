@@ -144,6 +144,11 @@ func ScanRoots(roots []string, opts Options) (*ScanReport, error) {
 		walkRoot(realRoot, cleanHome, opts.MaxDepth, visitedDirs, seenFiles, report)
 	}
 
+	for _, path := range GlobalAGYPaths(home) {
+		if _, err := os.Lstat(path); err == nil {
+			recordConfig("", path, "agy", seenFiles, report)
+		}
+	}
 	sort.Slice(report.Configs, func(i, j int) bool {
 		return report.Configs[i].ConfigPath < report.Configs[j].ConfigPath
 	})
@@ -237,6 +242,13 @@ func walkRoot(root, cleanHome string, maxDepth int, visited map[devIno]bool, see
 		}
 
 		checkKnownConfigs(dir, seenFiles, report)
+		// Linked worktrees can be outside the scanned tree. Inspect only
+		// known config paths in them, without walking any external subtree.
+		if _, e := os.Lstat(filepath.Join(dir, ".git")); e == nil {
+			for _, wt := range LinkedWorktrees(dir) {
+				checkKnownConfigs(wt, seenFiles, report)
+			}
+		}
 
 		entries, err := os.ReadDir(dir)
 		if err != nil {
@@ -268,12 +280,23 @@ func walkRoot(root, cleanHome string, maxDepth int, visited map[devIno]bool, see
 	visit(root, 0)
 }
 
+// GlobalAGYPaths inspects only known settings and one level of plugins.
+func GlobalAGYPaths(home string) []string {
+	dir := filepath.Join(home, ".gemini", "config")
+	paths := []string{filepath.Join(dir, "mcp_config.json"), filepath.Join(home, ".gemini", "antigravity", "mcp_config.json")}
+	entries, _ := os.ReadDir(filepath.Join(dir, "plugins"))
+	for _, e := range entries {
+		paths = append(paths, filepath.Join(dir, "plugins", e.Name(), "mcp_config.json"))
+	}
+	return paths
+}
+
 func checkKnownConfigs(dir string, seenFiles map[string]bool, report *ScanReport) {
 	candidates := []struct {
 		rel    string
 		format string
 	}{
-		{".mcp.json", "claude"},
+		{".mcp.json", "claude"}, {".agents/mcp_config.json", "agy"},
 		{filepath.Join(".codex", "config.toml"), "codex"},
 		{filepath.Join(".cursor", "mcp.json"), "cursor"},
 		{filepath.Join(".vscode", "mcp.json"), "vscode"},
@@ -310,8 +333,9 @@ func recordConfig(repoRoot, cfgPath, format string, seenFiles map[string]bool, r
 }
 
 func isPathGitTracked(repoRoot, rel string) bool {
-	cmd := exec.Command("git", "-C", repoRoot, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", rel)
-	return cmd.Run() == nil
+	cmd := exec.Command("git", "-C", repoRoot, "--literal-pathspecs", "ls-files", "-z", "--", rel)
+	out, err := cmd.Output()
+	return err != nil || len(out) > 0
 }
 
 // DetectForeignManager identifies whether a config is owned by B3 or mcpscope.
@@ -634,4 +658,34 @@ func suggestTier(rawURL string, hasStaticOAuth bool) string {
 		return "vendor_managed"
 	}
 	return "broker"
+}
+
+// LinkedWorktrees returns realpaths of all linked git worktrees OTHER than repoAbs.
+func LinkedWorktrees(repoAbs string) []string {
+	cmd := exec.Command("git", "-C", repoAbs, "worktree", "list", "--porcelain", "-z")
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	realMain, _ := filepath.EvalSymlinks(repoAbs)
+	if realMain == "" {
+		realMain = repoAbs
+	}
+	var wts []string
+	for _, line := range strings.Split(string(out), "\x00") {
+		if !strings.HasPrefix(line, "worktree ") {
+			continue
+		}
+		wt := strings.TrimPrefix(line, "worktree ")
+		if realWT, err := filepath.EvalSymlinks(wt); err == nil {
+			wt = realWT
+		} else {
+			continue
+		}
+		if wt != "" && wt != realMain {
+			wts = append(wts, wt)
+		}
+	}
+	sort.Strings(wts)
+	return wts
 }

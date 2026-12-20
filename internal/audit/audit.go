@@ -138,11 +138,11 @@ func Run(opts Options) (*Report, error) {
 	}{
 		{"claude", filepath.Join(home, ".claude.json"), "claude"},
 		{"codex", filepath.Join(codexHome, "config.toml"), "codex"},
-		{"agy", filepath.Join(home, ".gemini", "antigravity", "mcp_config.json"), "agy"},
+
 		{"cursor", filepath.Join(home, ".cursor", "mcp.json"), "cursor"},
 		{"vscode", filepath.Join(home, "Library", "Application Support", "Code", "User", "mcp.json"), "vscode"},
 	}
-	if claudeDir != filepath.Join(home, ".claude") {
+	if claudeDir != filepath.Join(home, ".claude") || opts.ClaudeConfigDir != "" || os.Getenv("CLAUDE_CONFIG_DIR") != "" {
 		alt := filepath.Join(claudeDir, ".claude.json")
 		if alt != filepath.Join(home, ".claude.json") {
 			globalFiles = append(globalFiles, struct {
@@ -153,6 +153,9 @@ func Run(opts Options) (*Report, error) {
 		}
 	}
 
+	for _, p := range scanner.GlobalAGYPaths(home) {
+		globalFiles = append(globalFiles, struct{ vendor, path, format string }{"agy", p, "agy"})
+	}
 	for _, gf := range globalFiles {
 		if _, err := os.Lstat(gf.path); err != nil {
 			continue
@@ -278,7 +281,7 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 			vendor string
 			format string
 		}{
-			{".mcp.json", "claude", "claude"},
+			{".mcp.json", "claude", "claude"}, {".agents/mcp_config.json", "agy", "agy"},
 			{filepath.Join(".codex", "config.toml"), "codex", "codex"},
 			{filepath.Join(".cursor", "mcp.json"), "cursor", "cursor"},
 			{filepath.Join(".vscode", "mcp.json"), "vscode", "vscode"},
@@ -335,13 +338,28 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 	hasShadow := false
 	hasAnyMCPScope := false
 
+	// A verified project entry overrides the same server in a tracked
+	// Claude file. Other project entries still warrant a shadow warning.
+	overrides := map[string]bool{}
+	if m != nil && m.Repos[slug].ClaudeLocalFallback {
+		for _, src := range ra.Sources {
+			if src.Scope != "claude_project" {
+				continue
+			}
+			for _, srv := range src.Servers {
+				if sc, ok := m.Servers[srv.Name]; ok && !srv.Disabled && srv.URL == m.BrokerEndpointURL(srv.Name, sc) {
+					overrides[srv.Name] = true
+				}
+			}
+		}
+	}
 	// Inspect repo sources for ownership & direct bypasses.
 	repoDirectNames := map[string]string{} // name -> configPath
 	repoDirectURLs := map[string]string{}  // canonURL -> serverName
 	for _, s := range ra.Sources {
 		if s.Scope == "claude_project" {
 			for _, srv := range s.Servers {
-				if srv.Disabled {
+				if srv.Disabled || overrides[srv.Name] {
 					continue
 				}
 				hasShadow = true
@@ -386,6 +404,10 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 		}
 		for _, srv := range s.Servers {
 			if srv.Disabled {
+				continue
+			}
+			if s.Scope == "repo" && s.Vendor == "claude" && s.GitTracked && overrides[srv.Name] {
+				hasProxied = true
 				continue
 			}
 			if srv.RoutesThroughSelf {
@@ -515,7 +537,7 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 		ra.Explanation = "Clean repository with no conflicting stubs. Ready to add to MCPScope."
 	}
 
-	ra.PlanSHA256 = computePlanSHA(repoAbs, ra.Sources)
+	ra.PlanSHA256 = computePlanSHA(repoAbs, append(append([]ScopeSource{}, ra.Sources...), globalSources...))
 	return ra
 }
 

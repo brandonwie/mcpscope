@@ -23,7 +23,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/oauth"
 )
 
-const DaemonVersion = "0.2.0"
+const DaemonVersion = "0.3.0-dev"
 
 // ActivityEvent is one sanitized runtime request trace (never contains tokens or raw secrets).
 type ActivityEvent struct {
@@ -98,8 +98,8 @@ type Daemon struct {
 	cache      *cache.Cache
 	httpClient *http.Client
 
-	actMu      sync.Mutex
-	activity   []ActivityEvent
+	actMu    sync.Mutex
+	activity []ActivityEvent
 
 	tcpServer   *http.Server
 	udsServer   *http.Server
@@ -122,6 +122,9 @@ func New(opts Options) (*Daemon, error) {
 	m, err := manifest.Load(opts.ManifestPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			if manifest.LegacyHomePending(opts.ManifestPath) {
+				return nil, errors.New("legacy MCPScope home detected, run mcpscope migrate-home before starting the daemon")
+			}
 			m = &manifest.Manifest{
 				SchemaVersion: manifest.SchemaVersion,
 				Broker:        manifest.DefaultBroker(),
@@ -210,13 +213,13 @@ func (d *Daemon) Start() error {
 
 	sockPath := d.opts.SocketPath
 	if sockPath == "" {
-		if d.manifest.Broker.SocketPath != "" {
+		if d.manifest.Broker.SocketPath != "" && d.manifest.Broker.SocketPath != manifest.DefaultBroker().SocketPath {
 			if exp, err := manifest.ExpandHome(d.manifest.Broker.SocketPath); err == nil {
 				sockPath = exp
 			}
 		}
 		if sockPath == "" {
-			sockPath = filepath.Join(d.opts.StateDir, "mcpscope.sock")
+			sockPath = manifest.SocketPath(d.opts.StateDir)
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(sockPath), 0o700); err != nil {

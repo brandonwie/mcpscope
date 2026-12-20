@@ -109,10 +109,13 @@ func (d *Daemon) scanWorktreesOnce(seen map[string]string, initialPass bool) {
 		}
 
 		started := time.Now()
-		rep, rerr := renderer.Render(mSnap, renderer.Options{
+		rep, rerr := renderer.Render(mSnap, renderer.Options{StateDir: d.opts.StateDir,
 			RepoFilter:    slug,
 			EnsureExclude: true,
 		})
+		if rerr == nil && rep.Refused {
+			rerr = fmt.Errorf("one or more worktree attachments refused for %s", slug)
+		}
 		if rerr != nil {
 			d.recordActivity(ActivityEvent{
 				Server:     slug,
@@ -133,7 +136,7 @@ func (d *Daemon) scanWorktreesOnce(seen map[string]string, initialPass bool) {
 			d.recordActivity(ActivityEvent{
 				Server:      slug,
 				Method:      "worktree/sync",
-				Tool:        fmt.Sprintf("%d stub(s) updated", updated),
+				Tool:        fmt.Sprintf("%d attachment(s) updated", updated),
 				CacheStatus: "SKIP",
 				StatusCode:  200,
 				LatencyMS:   time.Since(started).Milliseconds(),

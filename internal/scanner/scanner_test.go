@@ -19,6 +19,7 @@ func TestScanRefusesHomeWithoutAllowHome(t *testing.T) {
 }
 
 func TestScanMultiVendorRedactionForeignAndCycles(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	root := t.TempDir()
 
 	// 1. Repo with Claude (.mcp.json containing an inline secret) + Codex (B3 owned) + OpenCode + AGY plugin
@@ -127,5 +128,17 @@ func mustWrite(t *testing.T, p, body string) {
 	t.Helper()
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+func TestScanAGYHomePluginsAndRepository(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	for _, p := range []string{filepath.Join(home, ".gemini/config/mcp_config.json"), filepath.Join(home, ".gemini/config/plugins/demo/mcp_config.json"), filepath.Join(repo, ".agents/mcp_config.json")} {
+		mustMkdir(t, filepath.Dir(p))
+		mustWrite(t, p, `{"mcpServers":{"example":{"command":"echo"}}}`)
+	}
+	report, err := ScanRoots([]string{repo}, Options{})
+	if err != nil || len(report.Configs) != 3 {
+		t.Fatalf("configs %+v err %v", report, err)
 	}
 }

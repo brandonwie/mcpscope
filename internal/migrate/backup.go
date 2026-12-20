@@ -19,18 +19,19 @@ import (
 
 // BackedUpItem records the exact pre-adoption filesystem state of one target.
 type BackedUpItem struct {
-	Kind          string   `json:"kind"` // "repo_stub" | "foreign_plugin" | "global_config" | "manifest"
-	Vendor        string   `json:"vendor,omitempty"`
-	OriginalPath  string   `json:"original_path"`
-	EntryType     string   `json:"entry_type"` // "absent" | "file" | "symlink" | "dir"
-	Mode          uint32   `json:"mode,omitempty"`
-	SymlinkTarget string   `json:"symlink_target,omitempty"`
-	SnapshotRel   string   `json:"snapshot_rel,omitempty"`
-	SHA256        string   `json:"sha256,omitempty"`
-	PrunedServers []string `json:"pruned_servers,omitempty"`
+	Kind          string        `json:"kind"` // "repo_stub" | "foreign_plugin" | "global_config" | "manifest"
+	Vendor        string        `json:"vendor,omitempty"`
+	OriginalPath  string        `json:"original_path"`
+	EntryType     string        `json:"entry_type"` // "absent" | "file" | "symlink" | "dir"
+	Mode          uint32        `json:"mode,omitempty"`
+	Referent      *BackedUpItem `json:"referent,omitempty"`
+	SymlinkTarget string        `json:"symlink_target,omitempty"`
+	SnapshotRel   string        `json:"snapshot_rel,omitempty"`
+	SHA256        string        `json:"sha256,omitempty"`
+	PrunedServers []string      `json:"pruned_servers,omitempty"`
 }
 
-// BackupRecord is the durable receipt saved at ~/.local/state/mcpscope/backups/<id>/receipt.json.
+// BackupRecord is the durable receipt saved at ~/.mcpscope/backups/<id>/receipt.json.
 type BackupRecord struct {
 	SchemaVersion int            `json:"schema_version"`
 	ID            string         `json:"id"`
@@ -41,6 +42,7 @@ type BackupRecord struct {
 	PlanSHA256    string         `json:"plan_sha256,omitempty"`
 	Items         []BackedUpItem `json:"items"`
 	CreatedPaths  []string       `json:"created_paths,omitempty"`
+	CompletedAt   string         `json:"completed_at,omitempty"`
 	RestoredAt    string         `json:"restored_at,omitempty"`
 }
 
@@ -56,7 +58,7 @@ func backupsRoot(stateDir string) string {
 	if stateDir == "" {
 		stateDir = manifest.DefaultStateDir()
 	}
-	return filepath.Join(stateDir, "backups")
+	return manifest.BackupsDir(stateDir)
 }
 
 func newBackupID(slug string) string {
@@ -97,19 +99,41 @@ func snapshotPath(bundleDir, kind, vendor, origPath string) (BackedUpItem, error
 			return item, err
 		}
 		item.SymlinkTarget = target
+		real, err := filepath.EvalSymlinks(origPath)
+		if os.IsNotExist(err) {
+			return item, nil
+		}
+		if err != nil {
+			return item, err
+		}
+		ref, err := snapshotPath(bundleDir, "referent", vendor, real)
+		if err != nil {
+			return item, err
+		}
+		item.Referent = &ref
 		return item, nil
 	}
 	if fi.IsDir() {
 		item.EntryType = "dir"
 		subRel := filepath.Join("dirs", fmt.Sprintf("%d-%s", time.Now().UnixNano(), filepath.Base(origPath)))
 		dst := filepath.Join(bundleDir, subRel)
+		if rel, e := filepath.Rel(origPath, dst); e == nil && filepath.IsLocal(rel) {
+			return item, fmt.Errorf("backup would contain itself: %s", origPath)
+		}
 		if err := copyDirPrivate(origPath, dst); err != nil {
 			return item, err
 		}
 		item.SnapshotRel = subRel
+		item.SHA256, err = treeDigest(origPath)
+		if err != nil {
+			return item, err
+		}
 		return item, nil
 	}
 
+	if !fi.Mode().IsRegular() {
+		return item, fmt.Errorf("not a regular file: %s", origPath)
+	}
 	item.EntryType = "file"
 	raw, err := os.ReadFile(origPath)
 	if err != nil {
@@ -180,20 +204,10 @@ func Restore(stateDir, backupID string) (*RestoreReport, error) {
 		return nil, fmt.Errorf("parse backup receipt: %w", err)
 	}
 
-	// Preflight: verify every snapshot object SHA-256 before touching disk.
-	for _, item := range rec.Items {
-		if item.EntryType == "file" {
-			data, err := os.ReadFile(filepath.Join(bundleDir, item.SnapshotRel))
-			if err != nil {
-				return nil, fmt.Errorf("missing snapshot for %s: %w", item.OriginalPath, err)
-			}
-			sum := sha256.Sum256(data)
-			if hex.EncodeToString(sum[:]) != item.SHA256 {
-				return nil, fmt.Errorf("snapshot checksum mismatch for %s", item.OriginalPath)
-			}
-		}
+	items := rec.restoreItems(false)
+	if err := verifySnapshots(bundleDir, items); err != nil {
+		return nil, err
 	}
-
 	rep := &RestoreReport{
 		BackupID:      backupID,
 		RestoredItems: []string{},
@@ -202,27 +216,42 @@ func Restore(stateDir, backupID string) (*RestoreReport, error) {
 
 	// 1. Remove paths created purely during adopt.
 	for _, cp := range rec.CreatedPaths {
-		if _, err := os.Lstat(cp); err == nil {
-			if err := os.RemoveAll(cp); err == nil {
-				rep.RemovedPaths = append(rep.RemovedPaths, cp)
-			}
+		if err := os.RemoveAll(cp); err != nil {
+			return rep, err
 		}
+		rep.RemovedPaths = append(rep.RemovedPaths, cp)
 	}
 
 	// 2. Restore backed-up items in reverse order.
-	for i := len(rec.Items) - 1; i >= 0; i-- {
-		item := rec.Items[i]
+	for i := len(items) - 1; i >= 0; i-- {
+		item := items[i]
 		switch item.EntryType {
 		case "absent":
-			if fi, err := os.Lstat(item.OriginalPath); err == nil {
-				if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-					_ = os.Remove(item.OriginalPath)
-					rep.RemovedPaths = append(rep.RemovedPaths, item.OriginalPath)
+			if item.Kind == "destination" {
+				if err := os.RemoveAll(item.OriginalPath); err != nil {
+					return rep, err
 				}
+				continue
+			}
+			if err := os.Remove(item.OriginalPath); err == nil {
+				rep.RemovedPaths = append(rep.RemovedPaths, item.OriginalPath)
+			} else if !os.IsNotExist(err) {
+				return rep, err
 			}
 		case "symlink":
-			_ = os.MkdirAll(filepath.Dir(item.OriginalPath), 0o755)
-			_ = os.RemoveAll(item.OriginalPath)
+			if fi, e := os.Lstat(item.OriginalPath); e == nil && fi.IsDir() && item.Kind == "repo_stub" {
+				for _, name := range map[string][]string{"codex": {"config.toml"}, "agy": {"plugin.json", "mcp_config.json"}}[item.Vendor] {
+					if err := os.Remove(filepath.Join(item.OriginalPath, name)); err != nil && !os.IsNotExist(err) {
+						return rep, err
+					}
+				}
+			}
+			if err := os.MkdirAll(filepath.Dir(item.OriginalPath), 0700); err != nil {
+				return rep, err
+			}
+			if err := os.Remove(item.OriginalPath); err != nil && !os.IsNotExist(err) {
+				return rep, err
+			}
 			if err := os.Symlink(item.SymlinkTarget, item.OriginalPath); err != nil {
 				return rep, fmt.Errorf("restore symlink %s: %w", item.OriginalPath, err)
 			}
@@ -236,13 +265,18 @@ func Restore(stateDir, backupID string) (*RestoreReport, error) {
 			if mode == 0 {
 				mode = 0o600
 			}
-			_ = os.Remove(item.OriginalPath)
 			if err := writePrivateFile(item.OriginalPath, data, mode); err != nil {
 				return rep, fmt.Errorf("restore file %s: %w", item.OriginalPath, err)
 			}
 			rep.RestoredItems = append(rep.RestoredItems, item.OriginalPath)
 		case "dir":
-			_ = os.RemoveAll(item.OriginalPath)
+			if item.Kind == "referent" {
+				if sum, e := treeDigest(item.OriginalPath); e == nil && sum == item.SHA256 {
+					continue
+				}
+			} else if err := os.RemoveAll(item.OriginalPath); err != nil {
+				return rep, err
+			}
 			if err := copyDirPrivate(filepath.Join(bundleDir, item.SnapshotRel), item.OriginalPath); err != nil {
 				return rep, fmt.Errorf("restore dir %s: %w", item.OriginalPath, err)
 			}
@@ -251,7 +285,9 @@ func Restore(stateDir, backupID string) (*RestoreReport, error) {
 	}
 
 	rec.RestoredAt = time.Now().UTC().Format(time.RFC3339)
-	_ = saveReceipt(bundleDir, &rec)
+	if err := saveReceipt(bundleDir, &rec); err != nil {
+		return rep, err
+	}
 	return rep, nil
 }
 
@@ -311,6 +347,9 @@ func copyDirPrivate(src, dst string) error {
 		if info.IsDir() {
 			return os.MkdirAll(target, 0o700)
 		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("unsupported snapshot file %s", path)
+		}
 		in, err := os.Open(path)
 		if err != nil {
 			return err
@@ -322,4 +361,84 @@ func copyDirPrivate(src, dst string) error {
 		}
 		return writePrivateFile(target, data, info.Mode().Perm())
 	})
+}
+
+func treeDigest(root string) (string, error) {
+	h := sha256.New()
+	err := filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		var data []byte
+		switch {
+		case fi.Mode().IsRegular():
+			data, err = os.ReadFile(p)
+		case fi.Mode()&os.ModeSymlink != 0:
+			var t string
+			t, err = os.Readlink(p)
+			data = []byte(t)
+		case !fi.IsDir():
+			return fmt.Errorf("unsupported file %s", p)
+		}
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(h, "%q %d %x\n", rel, fi.Mode().Type(), sha256.Sum256(data))
+		return nil
+	})
+	return hex.EncodeToString(h.Sum(nil)), err
+}
+
+func (rec *BackupRecord) restoreItems(includeSources bool) []BackedUpItem {
+	// Preflight: verify every snapshot object SHA-256 before touching disk.
+	items := []BackedUpItem{}
+	for _, it := range rec.Items {
+		if it.Kind == "source" && !includeSources {
+			continue
+		}
+		items = append(items, it)
+		if it.Referent != nil {
+			items = append(items, *it.Referent)
+		}
+	}
+	return items
+}
+
+func verifySnapshots(bundleDir string, items []BackedUpItem) error {
+	for _, item := range items {
+		if item.EntryType == "dir" && item.SHA256 != "" {
+			sum, err := treeDigest(filepath.Join(bundleDir, item.SnapshotRel))
+			if err != nil || sum != item.SHA256 {
+				return fmt.Errorf("directory snapshot checksum mismatch for %s", item.OriginalPath)
+			}
+		}
+		if item.EntryType == "file" {
+			data, err := os.ReadFile(filepath.Join(bundleDir, item.SnapshotRel))
+			if err != nil {
+				return fmt.Errorf("missing snapshot for %s: %w", item.OriginalPath, err)
+			}
+			sum := sha256.Sum256(data)
+			if hex.EncodeToString(sum[:]) != item.SHA256 {
+				return fmt.Errorf("snapshot checksum mismatch for %s", item.OriginalPath)
+			}
+		}
+	}
+
+	return nil
+}
+
+func (rec *BackupRecord) prepare(bundle string) error {
+	if err := verifySnapshots(bundle, rec.restoreItems(true)); err != nil {
+		return err
+	}
+	return saveReceipt(bundle, rec)
+}
+
+func (rec *BackupRecord) complete(bundle string) error {
+	rec.CompletedAt = time.Now().UTC().Format(time.RFC3339)
+	return saveReceipt(bundle, rec)
 }
