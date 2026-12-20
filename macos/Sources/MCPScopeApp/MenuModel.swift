@@ -27,9 +27,23 @@ final class MenuModel: ObservableObject {
     @Published private(set) var statusBanner: String?
     @Published private(set) var errorBanner: String?
 
+    private var activeTaskCount = 0
     private var runner: CLIRunner?
     private var refreshTimer: Timer?
     private let daemonManager: BundledDaemonManager
+
+    private func runExclusive(_ work: @escaping (CLIRunner) async -> Void) {
+        guard let runner, activeTaskCount == 0 else { return }
+        activeTaskCount += 1
+        busy = true
+        Task {
+            defer {
+                activeTaskCount = max(0, activeTaskCount - 1)
+                busy = activeTaskCount > 0
+            }
+            await work(runner)
+        }
+    }
 
     init(daemonManager: BundledDaemonManager) {
         self.daemonManager = daemonManager
@@ -64,180 +78,157 @@ final class MenuModel: ObservableObject {
         statusBanner = nil
     }
 
-    func refresh(clearErrors: Bool = true) {
-        guard let runner, !busy else { return }
-        busy = true
-        Task {
-            defer { busy = false }
-            if daemonManager.supportsLaunchAgent {
-                serviceStatus = try? await runner.serviceStatus()
+    func refresh(clearErrors: Bool = true, includeDoctor: Bool = false) {
+        runExclusive { runner in
+            if self.daemonManager.supportsLaunchAgent {
+                self.serviceStatus = try? await runner.serviceStatus()
             }
             do {
                 // Let status discover a legacy manifest before init creates a new one.
                 do {
-                    snapshot = try await runner.status()
-                } catch CLIRunnerError.executionFailed where snapshot == nil {
+                    self.snapshot = try await runner.status()
+                } catch CLIRunnerError.executionFailed where self.snapshot == nil {
                     try await runner.ensureInitialized()
-                    snapshot = try await runner.status()
+                    self.snapshot = try await runner.status()
+                }
+                if includeDoctor {
+                    self.doctorReport = try await runner.doctor()
                 }
                 if clearErrors {
-                    errorBanner = nil
+                    self.errorBanner = nil
                 }
             } catch {
-                errorBanner = error.localizedDescription
+                self.errorBanner = error.localizedDescription
             }
         }
     }
 
     func setBackgroundService(enabled: Bool) {
-        guard let runner, daemonManager.supportsLaunchAgent, !busy else { return }
-        busy = true
-        Task {
-            defer { busy = false }
+        guard daemonManager.supportsLaunchAgent else { return }
+        runExclusive { runner in
             do {
                 if enabled {
-                    try await daemonManager.stopForHandoff()
-                    serviceStatus = try await runner.installService()
+                    try await self.daemonManager.stopForHandoff()
+                    self.serviceStatus = try await runner.installService()
                 } else {
-                    serviceStatus = try await runner.uninstallService()
+                    self.serviceStatus = try await runner.uninstallService()
                 }
-                await daemonManager.ensureRunning(afterUninstall: !enabled)
-                statusBanner = enabled ? "Background service installed" : "Background service removed"
-                errorBanner = nil
+                await self.daemonManager.ensureRunning(afterUninstall: !enabled)
+                self.statusBanner = enabled ? "Background service installed" : "Background service removed"
+                self.errorBanner = nil
             } catch {
                 // Restore app management if installation failed before writing the plist.
-                await daemonManager.ensureRunning()
-                serviceStatus = try? await runner.serviceStatus()
-                statusBanner = nil
-                errorBanner = error.localizedDescription
+                await self.daemonManager.ensureRunning()
+                self.serviceStatus = try? await runner.serviceStatus()
+                self.statusBanner = nil
+                self.errorBanner = error.localizedDescription
             }
             do {
-                snapshot = try await runner.status()
+                self.snapshot = try await runner.status()
             } catch {
-                errorBanner = errorBanner ?? error.localizedDescription
+                self.errorBanner = self.errorBanner ?? error.localizedDescription
             }
         }
     }
 
     func toggleServer(repo: String, server: String, enabled: Bool, exposure: String? = nil) {
-        guard let runner, !busy else { return }
-        busy = true
-        Task {
-            defer { busy = false }
+        runExclusive { runner in
             do {
                 let res = try await runner.toggle(repo: repo, server: server, enabled: enabled, exposure: exposure)
                 let timing = res.appliesTo == "live" ? "applied live" : "applies to new sessions"
                 let target = "\(res.repo)/\(res.server)"
                 let state = res.enabled ? "ON" : "OFF"
                 if res.exposure == "gateway" {
-                    statusBanner = "\(target) \(state) (Gateway) — \(timing)"
+                    self.statusBanner = "\(target) \(state) (Gateway) — \(timing)"
                 } else if exposure == "native" {
-                    statusBanner = "\(target) promoted to Native — \(timing)"
+                    self.statusBanner = "\(target) promoted to Native (\(state)) — \(timing)"
                 } else {
-                    statusBanner = "\(target) \(state) — \(timing)"
+                    self.statusBanner = "\(target) \(state) — \(timing)"
                 }
-                errorBanner = nil
-                snapshot = try await runner.status()
+                self.errorBanner = nil
+                self.snapshot = try await runner.status()
             } catch {
-                errorBanner = error.localizedDescription
+                self.errorBanner = error.localizedDescription
             }
         }
     }
 
     func setKillSwitch(server: String, killed: Bool) {
-        guard let runner, !busy else { return }
-        busy = true
-        Task {
-            defer { busy = false }
+        runExclusive { runner in
             do {
                 let res = try await runner.setKill(server: server, killed: killed)
-                statusBanner = res.killed
+                self.statusBanner = res.killed
                     ? "Kill switch ON for \(res.server) (0 tools immediately, zero git diff)"
                     : "Re-enabled \(res.server) in MCPScope daemon"
-                errorBanner = nil
-                snapshot = try await runner.status()
+                self.errorBanner = nil
+                self.snapshot = try await runner.status()
             } catch {
-                errorBanner = error.localizedDescription
+                self.errorBanner = error.localizedDescription
             }
         }
     }
 
     func loginServer(server: String) {
-        guard let runner else { return }
-        Task {
-            busy = true
-            defer { busy = false }
+        runExclusive { runner in
             do {
                 try await runner.loginBroker(server: server)
-                statusBanner = "Browser OAuth started for \(server) — shared once across Claude, Codex & AGY"
-                errorBanner = nil
-                snapshot = try await runner.status()
+                self.statusBanner = "Browser OAuth started for \(server) — shared once across Claude, Codex & AGY"
+                self.errorBanner = nil
+                self.snapshot = try await runner.status()
             } catch {
-                errorBanner = error.localizedDescription
+                self.errorBanner = error.localizedDescription
             }
         }
     }
 
     func logoutServer(server: String) {
-        guard let runner else { return }
-        Task {
-            busy = true
-            defer { busy = false }
+        runExclusive { runner in
             do {
                 try await runner.logoutBroker(server: server)
-                statusBanner = "Signed out of \(server) (encrypted token & cache cleared)"
-                errorBanner = nil
-                snapshot = try await runner.status()
+                self.statusBanner = "Signed out of \(server) (encrypted token & cache cleared)"
+                self.errorBanner = nil
+                self.snapshot = try await runner.status()
             } catch {
-                errorBanner = error.localizedDescription
+                self.errorBanner = error.localizedDescription
             }
         }
     }
 
     func clearCache(server: String? = nil) {
-        guard let runner else { return }
-        Task {
-            busy = true
-            defer { busy = false }
+        runExclusive { runner in
             do {
                 let res = try await runner.clearCache(server: server)
-                statusBanner = "Cleared \(res.cleared) RAM cache entry(ies)"
-                errorBanner = nil
-                snapshot = try await runner.status()
+                self.statusBanner = "Cleared \(res.cleared) RAM cache entry(ies)"
+                self.errorBanner = nil
+                self.snapshot = try await runner.status()
             } catch {
-                errorBanner = error.localizedDescription
+                self.errorBanner = error.localizedDescription
             }
         }
     }
 
     func setTier2Cache(enabled: Bool) {
-        guard let runner else { return }
-        Task {
-            busy = true
-            defer { busy = false }
+        runExclusive { runner in
             do {
                 let st = try await runner.setTier2Cache(enabled: enabled)
-                statusBanner = st.tier2Enabled
+                self.statusBanner = st.tier2Enabled
                     ? "Tier 2 read-only tools/call cache ON (auto-invalidated on writes)"
                     : "Tier 2 tools/call cache set to Shadow Telemetry only"
-                errorBanner = nil
-                snapshot = try await runner.status()
+                self.errorBanner = nil
+                self.snapshot = try await runner.status()
             } catch {
-                errorBanner = error.localizedDescription
+                self.errorBanner = error.localizedDescription
             }
         }
     }
 
     func scanFolder(url: URL) {
-        guard let runner else { return }
         selectedTab = .scan
         confirmingAdoptRepoRoot = nil
-        Task {
-            busy = true
-            defer { busy = false }
+        runExclusive { runner in
             do {
                 let rep = try await runner.scan(rootPath: url.path)
-                scanReport = rep
+                self.scanReport = rep
                 var audits: [String: RepoAudit] = [:]
                 let uniqueRoots = Array(Set(rep.configs.map(\.repoRoot).filter { !$0.isEmpty })).sorted()
                 for root in uniqueRoots {
@@ -248,29 +239,26 @@ final class MenuModel: ObservableObject {
                 if uniqueRoots.isEmpty, let aud = try? await runner.audit(repoPath: url.path), let first = aud.repos.first {
                     audits[url.path] = first
                 }
-                scannedRepoAudits = audits
-                statusBanner = "Scanned \(url.lastPathComponent): \(rep.configs.count) config(s) across \(max(uniqueRoots.count, audits.count)) repo(s)"
-                errorBanner = nil
+                self.scannedRepoAudits = audits
+                self.statusBanner = "Scanned \(url.lastPathComponent): \(rep.configs.count) config(s) across \(max(uniqueRoots.count, audits.count)) repo(s)"
+                self.errorBanner = nil
             } catch {
-                errorBanner = error.localizedDescription
+                self.errorBanner = error.localizedDescription
             }
         }
     }
 
     func migrateLegacyHome() {
-        guard let runner else { return }
-        Task {
-            busy = true
-            defer { busy = false }
+        runExclusive { runner in
             do {
                 let res = try await runner.migrateHome(dryRun: false)
                 // Restart any owned daemon so it picks up the migrated home & vault,
                 // and surface a clear warning if an external legacy daemon still holds :8787.
-                let daemonWarning = await daemonManager.restartAfterMigration(using: runner)
-                if daemonManager.supportsLaunchAgent {
-                    serviceStatus = try? await runner.serviceStatus()
+                let daemonWarning = await self.daemonManager.restartAfterMigration(using: runner)
+                if self.daemonManager.supportsLaunchAgent {
+                    self.serviceStatus = try? await runner.serviceStatus()
                 }
-                lastBackupID = res.backupID.flatMap { $0.isEmpty ? nil : $0 }
+                self.lastBackupID = res.backupID.flatMap { $0.isEmpty ? nil : $0 }
                 var message = res.alreadyMigrated
                     ? "Legacy home already migrated"
                     : "Migrated \(res.migratedFiles.count) files and cleaned \(res.cleanedLegacyStubs.count) legacy stubs"
@@ -278,14 +266,14 @@ final class MenuModel: ObservableObject {
                     message += " • \(res.skipped.count) skipped"
                 }
                 if let daemonWarning, !daemonWarning.isEmpty {
-                    errorBanner = daemonWarning
+                    self.errorBanner = daemonWarning
                 } else {
-                    errorBanner = nil
+                    self.errorBanner = nil
                 }
-                statusBanner = message
-                snapshot = try await runner.status()
+                self.statusBanner = message
+                self.snapshot = try await runner.status()
             } catch {
-                errorBanner = error.localizedDescription
+                self.errorBanner = error.localizedDescription
             }
         }
     }
@@ -298,10 +286,7 @@ final class MenuModel: ObservableObject {
         pruneGlobal: Bool,
         shadowOnly: Bool
     ) {
-        guard let runner else { return }
-        Task {
-            busy = true
-            defer { busy = false }
+        runExclusive { runner in
             do {
                 let res = try await runner.adopt(
                     repoPath: repoRoot,
@@ -311,112 +296,98 @@ final class MenuModel: ObservableObject {
                     pruneGlobal: pruneGlobal,
                     shadowOnly: shadowOnly
                 )
-                confirmingAdoptRepoRoot = nil
+                self.confirmingAdoptRepoRoot = nil
                 if let bid = res.backupID, !bid.isEmpty {
-                    lastBackupID = bid
+                    self.lastBackupID = bid
                 }
                 if res.mode == "track_only" {
-                    statusBanner = "Tracking \(res.slug) read-only (0 repo files changed)"
+                    self.statusBanner = "Tracking \(res.slug) read-only (0 repo files changed)"
                 } else {
                     var msg = "Adopted \(res.slug): \(res.adoptedServers.count) server(s) routed via MCPScope"
                     if let preserved = res.preservedDirect, !preserved.isEmpty {
                         msg += " • \(preserved.count) local/direct preserved"
                     }
-                    statusBanner = msg
+                    self.statusBanner = msg
                 }
-                errorBanner = nil
-                snapshot = try await runner.status()
-                selectedTab = .repos
+                self.errorBanner = nil
+                self.snapshot = try await runner.status()
+                self.selectedTab = .repos
             } catch {
-                errorBanner = error.localizedDescription
+                self.errorBanner = error.localizedDescription
             }
         }
     }
 
     func restoreLastBackup() {
-        guard let runner, let bid = lastBackupID else { return }
-        Task {
-            busy = true
-            defer { busy = false }
+        guard let bid = lastBackupID else { return }
+        runExclusive { runner in
             do {
                 let res = try await runner.restore(backupID: bid)
-                statusBanner = "Restored backup \(res.backupID) (\(res.restoredItems.count) restored, \(res.removedPaths.count) removed)"
-                lastBackupID = nil
-                errorBanner = nil
-                snapshot = try await runner.status()
+                self.statusBanner = "Restored backup \(res.backupID) (\(res.restoredItems.count) restored, \(res.removedPaths.count) removed)"
+                self.lastBackupID = nil
+                self.errorBanner = nil
+                self.snapshot = try await runner.status()
             } catch {
-                errorBanner = error.localizedDescription
+                self.errorBanner = error.localizedDescription
             }
         }
     }
 
     func verifyProxy(repo: String, server: String, killTest: Bool) {
-        guard let runner else { return }
         let key = "\(repo)/\(server)"
-        Task {
-            busy = true
-            defer { busy = false }
+        runExclusive { runner in
             do {
                 let rep = try await runner.verify(repo: repo, server: server, killTest: killTest)
-                verifyResults[key] = rep
+                self.verifyResults[key] = rep
                 if rep.ok {
                     let tools = rep.liveProbe?.upstreamToolCount ?? 0
                     let ms = rep.liveProbe?.latencyMS ?? 0
-                    statusBanner = "\(rep.verdict): \(key) via mcpscope (\(tools) tools, \(ms)ms)"
-                    errorBanner = nil
+                    self.statusBanner = "\(rep.verdict): \(key) via mcpscope (\(tools) tools, \(ms)ms)"
+                    self.errorBanner = nil
                 } else {
-                    errorBanner = rep.failures.first ?? "Verification failed for \(key)"
+                    self.errorBanner = rep.failures.first ?? "Verification failed for \(key)"
                 }
-                snapshot = try await runner.status()
+                self.snapshot = try await runner.status()
             } catch {
-                errorBanner = error.localizedDescription
+                self.errorBanner = error.localizedDescription
             }
         }
     }
 
     func removeRepo(slug: String, clean: Bool) {
-        guard let runner else { return }
-        Task {
-            busy = true
-            defer { busy = false }
+        runExclusive { runner in
             do {
                 try await runner.removeRepo(slug: slug, clean: clean)
-                statusBanner = clean ? "Removed \(slug) and cleaned mcpscope stubs" : "Removed \(slug) from manifest"
-                errorBanner = nil
-                snapshot = try await runner.status()
+                self.statusBanner = clean ? "Removed \(slug) and cleaned mcpscope stubs" : "Removed \(slug) from manifest"
+                self.errorBanner = nil
+                self.snapshot = try await runner.status()
             } catch {
-                errorBanner = error.localizedDescription
+                self.errorBanner = error.localizedDescription
             }
         }
     }
 
     func runDoctor() {
-        guard let runner else { return }
-        Task {
-            busy = true
-            defer { busy = false }
+        runExclusive { runner in
             do {
-                doctorReport = try await runner.doctor()
-                errorBanner = nil
+                self.doctorReport = try await runner.doctor()
+                self.errorBanner = nil
             } catch {
-                errorBanner = error.localizedDescription
+                self.errorBanner = error.localizedDescription
             }
         }
     }
 
     func renderAll() {
-        guard let runner else { return }
-        Task {
-            busy = true
-            defer { busy = false }
+        runExclusive { runner in
             do {
                 try await runner.renderAll()
-                statusBanner = "Rendered all managed repos & linked worktrees"
-                errorBanner = nil
-                snapshot = try await runner.status()
-                doctorReport = try await runner.doctor()
+                self.statusBanner = "Rendered all managed repos & linked worktrees"
+                self.errorBanner = nil
+                self.snapshot = try await runner.status()
+                self.doctorReport = try await runner.doctor()
             } catch {
-                errorBanner = error.localizedDescription
+                self.errorBanner = error.localizedDescription
             }
         }
     }

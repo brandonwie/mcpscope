@@ -350,7 +350,7 @@ func (r *reconciler) attach(wt, v string) error {
 				}
 				servers := r.servers(v)
 				for k, val := range rec.Passthrough {
-					if _, ok := servers[k]; !ok && r.repo.Servers[k].EffectiveExposure() != "gateway" && k != manifest.GatewayServerName {
+					if _, ok := servers[k]; !ok && r.repo.Servers[k].EffectiveExposure() != "gateway" && (!r.repo.GatewayEnabled() || k != manifest.GatewayServerName) {
 						servers[k] = val
 					}
 				}

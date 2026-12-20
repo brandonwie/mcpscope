@@ -896,3 +896,176 @@ func TestGatewayLiveSession(t *testing.T) {
 	must(client.Reload(ctx))
 	request("POST", gateway, sid, "", "", "", token, 404).Body.Close()
 }
+
+func TestGatewayReviewRegressions(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	goodUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage
+			Method string
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}`, req.ID)
+		case "notifications/initialized":
+			w.WriteHeader(202)
+		case "tools/list":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"healthy_ping","description":"ok","inputSchema":{"type":"object"}}]}}`, req.ID)
+		}
+	}))
+	defer goodUpstream.Close()
+	badUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream exploded", http.StatusBadGateway)
+	}))
+	defer badUpstream.Close()
+
+	home := t.TempDir()
+	sockDir, err := os.MkdirTemp("/tmp", "mcp-gw-reg-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(sockDir)
+	m := &manifest.Manifest{
+		SchemaVersion: manifest.SchemaVersion,
+		Broker:        manifest.BrokerConfig{BaseURL: "http://127.0.0.1:8787", SocketPath: filepath.Join(sockDir, "d.sock"), AllowLegacyGlobalRoute: true},
+		Servers: map[string]manifest.ServerConfig{
+			"good": {Transport: "http", URL: goodUpstream.URL, BrokerID: "good", AuthTier: "broker"},
+			"bad":  {Transport: "http", URL: badUpstream.URL, BrokerID: "bad", AuthTier: "broker"},
+			"nat":  {Transport: "http", URL: goodUpstream.URL, BrokerID: "nat", AuthTier: "broker"},
+		},
+		Repos: map[string]manifest.RepoConfig{
+			"app": {
+				Path:    "$HOME/app",
+				Vendors: []string{"codex"},
+				Servers: map[string]manifest.ServerToggle{
+					"good": {Enabled: true, Exposure: "gateway"},
+					"bad":  {Enabled: true, Exposure: "gateway"},
+					"nat":  {Enabled: true, Exposure: "native"},
+				},
+			},
+		},
+	}
+	mPath := filepath.Join(home, "manifest.json")
+	if err := manifest.Save(mPath, m); err != nil {
+		t.Fatal(err)
+	}
+	store, err := oauth.NewStore(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, u := range map[string]string{"good": goodUpstream.URL, "bad": badUpstream.URL, "nat": goodUpstream.URL} {
+		if err := store.Put(oauth.TokenRecord{ServerID: id, UpstreamURL: u, AccessToken: "tok", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, err := New(Options{ManifestPath: mPath, StateDir: home, ListenAddr: "127.0.0.1:0", WorktreeWatchInterval: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer d.Shutdown(context.Background())
+
+	token, err := manifest.ReadLocalToken(home, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gwURL := d.ListenURL() + "/mcp/r/app/gateway"
+	post := func(url, sid, body string) (*http.Response, string) {
+		req, _ := http.NewRequestWithContext(ctx, "POST", url, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		if sid != "" {
+			req.Header.Set("Mcp-Session-Id", sid)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp, string(b)
+	}
+
+	// 1. Legacy global route must NOT expose gateway-only server "good" on /mcp/s/good.
+	resp, _ := post(d.ListenURL()+"/mcp/s/good", "", `{"jsonrpc":"2.0","id":1,"method":"initialize"}`)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for gateway-only server on legacy global route, got %d", resp.StatusCode)
+	}
+
+	// 2. Gateway tools/list exposes readOnlyHint:true on discovery tools and false on mcpscope_call_tool.
+	initResp, _ := post(gwURL, "", `{"jsonrpc":"2.0","id":1,"method":"initialize"}`)
+	sid := initResp.Header.Get("Mcp-Session-Id")
+	_, listBody := post(gwURL, sid, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+	if !strings.Contains(listBody, `"mcpscope_list"`) || !strings.Contains(listBody, `"readOnlyHint":true`) || !strings.Contains(listBody, `"readOnlyHint":false`) {
+		t.Fatalf("missing expected gateway tool annotations: %s", listBody)
+	}
+
+	// 3. Valid "arguments": null accepted on mcpscope_list and mcpscope_search_tools, and unfiltered search survives broken upstream!
+	_, listNull := post(gwURL, sid, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mcpscope_list","arguments":null}}`)
+	if strings.Contains(listNull, `"isError":true`) || !strings.Contains(listNull, `"good"`) {
+		t.Fatalf("mcpscope_list with arguments:null failed: %s", listNull)
+	}
+	_, searchNull := post(gwURL, sid, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"mcpscope_search_tools","arguments":null}}`)
+	if strings.Contains(searchNull, `"isError":true`) || !strings.Contains(searchNull, `"healthy_ping"`) || !strings.Contains(searchNull, `"skipped_errors"`) {
+		t.Fatalf("mcpscope_search_tools with null args & partial upstream error failed: %s", searchNull)
+	}
+
+	// 4. Plane A bypass attempt is rejected AND recorded in /api/v1/activity.
+	_, bypassRes := post(gwURL, sid, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"mcpscope_call_tool","arguments":{"server":"nat","tool":"healthy_ping"}}}`)
+	if !strings.Contains(bypassRes, `"isError":true`) {
+		t.Fatalf("expected Plane A bypass rejection, got: %s", bypassRes)
+	}
+	bc, err := broker.NewClient(m.Broker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acts, err := bc.Activity(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawBypass := false
+	for _, a := range acts {
+		if a.Method == "gateway/mcpscope_call_tool" && a.Server == "nat" && a.Error != "" {
+			sawBypass = true
+		}
+	}
+	if !sawBypass {
+		t.Fatalf("expected rejected Plane A bypass logged in activity: %+v", acts)
+	}
+
+	// 5. ProbeGatewayMCP reports real upstream tool count (1), NOT 3 gateway meta-tools.
+	probe := broker.ProbeGatewayMCP(ctx, gwURL, token, "good")
+	if probe.Error != "" || !probe.GatewayServerPresent || probe.UpstreamToolCount != 1 {
+		t.Fatalf("expected UpstreamToolCount=1 from ProbeGatewayMCP, got %+v", probe)
+	}
+
+	// 6. Stateless GET SSE stream closes immediately when gateway:false retires scope.
+	sseReq, _ := http.NewRequestWithContext(ctx, "GET", gwURL, nil)
+	sseReq.Header.Set("Authorization", "Bearer "+token)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil || sseResp.StatusCode != 200 {
+		t.Fatalf("stateless gateway SSE failed: %v %v", sseResp, err)
+	}
+	defer sseResp.Body.Close()
+	br := bufio.NewReader(sseResp.Body)
+	if _, err := br.ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	off := false
+	repo := m.Repos["app"]
+	repo.Gateway = &off
+	m.Repos["app"] = repo
+	if err := manifest.Save(mPath, m); err != nil {
+		t.Fatal(err)
+	}
+	if err := bc.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(br); err != nil {
+		t.Fatal(err)
+	}
+}

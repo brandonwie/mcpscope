@@ -27,6 +27,7 @@ type session struct {
 type subscription struct {
 	scope
 	changed chan uint64
+	done    chan struct{}
 }
 
 type sessionHub struct {
@@ -71,6 +72,12 @@ func (h *sessionHub) closeScope(key scope) {
 	for sid, s := range h.sessions {
 		if s.scope.server == key.server && (key.repo == "" || s.scope.repo == key.repo) {
 			h.removeLocked(sid)
+		}
+	}
+	for sub := range h.streams {
+		if sub.scope.server == key.server && (key.repo == "" || sub.scope.repo == key.repo) {
+			close(sub.done)
+			delete(h.streams, sub)
 		}
 	}
 }
@@ -121,7 +128,7 @@ func (h *sessionHub) broadcast(key scope) {
 }
 
 func (h *sessionHub) serve(root context.Context, w http.ResponseWriter, r *http.Request, key scope, s *session) {
-	sub := &subscription{scope: key, changed: make(chan uint64, 1)}
+	sub := &subscription{scope: key, changed: make(chan uint64, 1), done: make(chan struct{})}
 	h.mu.Lock()
 	h.streams[sub] = struct{}{}
 	if last, err := strconv.ParseUint(r.Header.Get("Last-Event-ID"), 10, 64); err == nil && s != nil && s.lastChange > last {
@@ -153,6 +160,8 @@ func (h *sessionHub) serve(root context.Context, w http.ResponseWriter, r *http.
 		case <-root.Done():
 			return
 		case <-done:
+			return
+		case <-sub.done:
 			return
 		case <-tick.C:
 			if s != nil {

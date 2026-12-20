@@ -315,7 +315,7 @@ func TestVerifyEndToEndWithKillSwitchFalsification(t *testing.T) {
 	}
 	opts := VerifyOptions{ManifestPath: mPath, StateDir: stateDir, RepoRef: repo, Server: "notion", HomeDir: fakeHome, KillTest: true}
 	gw, err := Verify(context.Background(), opts)
-	if err != nil || !gw.OK || gw.ExpectedEndpoint != m2.BrokerGatewayEndpointURL(vrep.RepoSlug) || len(gw.VendorChecks) != 3 || gw.KillTest == nil || !gw.KillTest.Passed || !gw.KillTest.RestoredEnabled {
+	if err != nil || !gw.OK || gw.ExpectedEndpoint != m2.BrokerGatewayEndpointURL(vrep.RepoSlug) || len(gw.VendorChecks) != 3 || gw.LiveProbe == nil || gw.LiveProbe.UpstreamToolCount != 1 || gw.KillTest == nil || !gw.KillTest.Passed || gw.KillTest.ToolsWhileKilled != 0 || gw.KillTest.ToolsAfterRestore != 1 || !gw.KillTest.RestoredEnabled {
 		t.Fatalf("gateway verification: %+v %v", gw, err)
 	}
 	if err := os.WriteFile(path, raw, 0600); err != nil {
@@ -539,5 +539,38 @@ func TestRestoreModifiedSymlinkReferentDirWithSymlinks(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(refDir, "stale.txt")); !os.IsNotExist(err) {
 		t.Fatalf("expected stale.txt removed on restore, err=%v", err)
+	}
+}
+
+func TestAdoptRejectsReservedMCPScopeServerCollision(t *testing.T) {
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "collide-repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, repo)
+	if err := writePrivateFile(filepath.Join(repo, ".mcp.json"), []byte(`{"mcpServers":{"mcpscope":{"command":"echo","args":["custom"]}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mPath := filepath.Join(tmp, "manifest.json")
+	stateDir := filepath.Join(tmp, "state")
+	m := &manifest.Manifest{
+		SchemaVersion: manifest.SchemaVersion,
+		Broker:        manifest.DefaultBroker(),
+		Servers:       map[string]manifest.ServerConfig{},
+		Repos:         map[string]manifest.RepoConfig{},
+	}
+	if err := manifest.Save(mPath, m); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Adopt(AdoptOptions{
+		ManifestPath:    mPath,
+		StateDir:        stateDir,
+		RepoPath:        repo,
+		TakeoverForeign: true,
+		HomeDir:         tmp,
+	})
+	if err == nil || !strings.Contains(err.Error(), "reserved for MCPScope Plane B gateway") {
+		t.Fatalf("expected Adopt to reject non-brokered 'mcpscope' collision, got err=%v", err)
 	}
 }

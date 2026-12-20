@@ -326,7 +326,18 @@ func (d *Daemon) callUpstreamTool(ctx context.Context, w http.ResponseWriter, u 
 		raw, ev.CacheStatus, err = d.cache.GetOrLoad(ctx, u.key.server, cache.Tier2ReadOnly, key, serve, bypass, load)
 	}
 	if u.g.ctx.Err() != nil {
-		err = context.Canceled
+		reason := fmt.Sprintf("MCPScope: server %q was disabled or revoked while calling %q", u.key.server, tool)
+		errPayload, _ := json.Marshal(map[string]any{
+			"isError": true,
+			"content": []map[string]string{{"type": "text", "text": reason}},
+		})
+		w.Header().Set("X-MCPScope-Cache", ev.CacheStatus)
+		writeRPCResult(w, req.ID, errPayload)
+		ev.Error = reason
+		ev.StatusCode = http.StatusOK
+		ev.LatencyMS = time.Since(started).Milliseconds()
+		d.recordActivity(ev)
+		return
 	}
 	d.finishRPC(w, req.ID, ev, started, raw, err)
 }

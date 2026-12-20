@@ -314,6 +314,7 @@ public struct MCPProbeResult: Codable, Sendable {
     public let instanceHeader: String?
     public let serverInfoName: String?
     public let upstreamToolCount: Int
+    public let gatewayServerPresent: Bool?
     public let cacheHeader: String?
     public let latencyMS: Int64
     public let error: String?
@@ -324,6 +325,7 @@ public struct MCPProbeResult: Codable, Sendable {
         case instanceHeader = "instance_header"
         case serverInfoName = "server_info_name"
         case upstreamToolCount = "upstream_tool_count"
+        case gatewayServerPresent = "gateway_server_present"
         case cacheHeader = "cache_header"
         case latencyMS = "latency_ms"
     }

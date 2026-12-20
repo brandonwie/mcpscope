@@ -617,6 +617,7 @@ func cmdToggle(args []string) error {
 		srv               manifest.ServerConfig
 		brokered          bool
 		needsRender       bool
+		wasNative         bool
 		effectiveExposure string
 		renderRep         *renderer.Report
 	)
@@ -638,13 +639,22 @@ func cmdToggle(args []string) error {
 		}
 		srv = m.Servers[srvName]
 		brokered = srv.Transport == "http" && srv.EffectiveAuthTier() == "broker"
-		toggle := repo.Servers[srvName]
+		prevToggle, prevExists := repo.Servers[srvName]
+		wasNative = prevExists && prevToggle.EffectiveExposure() == "native"
+		toggle := prevToggle
 		toggle.Enabled = enabled
 		switch *exposure {
 		case "":
 		case "native", "gateway":
-			if *exposure == "gateway" && (!brokered || !repo.GatewayEnabled()) {
-				return errors.New("gateway exposure requires brokered HTTP and an enabled repo gateway")
+			if *exposure == "gateway" {
+				if !brokered || !repo.GatewayEnabled() {
+					return errors.New("gateway exposure requires brokered HTTP and an enabled repo gateway")
+				}
+				for _, rv := range repo.Vendors {
+					if !srv.AllowsVendor(rv) {
+						return fmt.Errorf("gateway exposure cannot be used when server %q excludes repo vendor %q", srvName, rv)
+					}
+				}
 			}
 			toggle.Exposure = *exposure
 		default:
@@ -689,7 +699,8 @@ func cmdToggle(args []string) error {
 		if bc, e := broker.NewClient(m.Broker); e == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			if e = bc.SetRepoServerState(ctx, slug, srv.EffectiveBrokerID(srvName), enabled, effectiveExposure); e == nil && (effectiveExposure == "gateway" || !needsRender) {
+			nativeLive := !needsRender && (!*noRender || wasNative)
+			if e = bc.SetRepoServerState(ctx, slug, srv.EffectiveBrokerID(srvName), enabled, effectiveExposure); e == nil && (effectiveExposure == "gateway" || nativeLive) {
 				applies = "live"
 			}
 		}

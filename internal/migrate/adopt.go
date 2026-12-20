@@ -260,6 +260,9 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 			if s.Disabled || s.RoutesThroughSelf {
 				continue
 			}
+			if s.Name == manifest.GatewayServerName && !opts.ShadowOnly {
+				return nil, fmt.Errorf("repository already defines a non-brokered server named %q (reserved for MCPScope Plane B gateway); rename it before adopting or use --shadow", manifest.GatewayServerName)
+			}
 			if s.HasInlineSecrets {
 				rep.SkippedSecretServers = append(rep.SkippedSecretServers, s.Name)
 				rep.PreservedDirect = append(rep.PreservedDirect, s.Name)

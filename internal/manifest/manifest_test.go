@@ -368,9 +368,11 @@ func TestGatewayValidationAndRouting(t *testing.T) {
 		{"docs", ServerConfig{Transport: "http", URL: "https://example.org", BrokerID: "mcpscope"}, "native", "reserved"},
 		{"docs", ServerConfig{Transport: "stdio", Command: "echo"}, "gateway", "brokered HTTP"},
 		{"docs", ServerConfig{Transport: "http", URL: "https://example.org", AuthTier: "byo"}, "gateway", "brokered HTTP"},
+		{"docs", ServerConfig{Transport: "http", URL: "https://example.org", Vendors: []string{"claude"}}, "gateway", "exclude repo vendor"},
 		{"docs", ServerConfig{Transport: "http", URL: "https://example.org"}, "both", "invalid exposure"},
 	} {
 		m.Servers = map[string]ServerConfig{tc.name: tc.srv}
+		repo.Vendors = []string{"claude", "codex"}
 		repo.Servers = map[string]ServerToggle{tc.name: {Exposure: tc.exposure}}
 		m.Repos["app"] = repo
 		if err := m.Validate(); err == nil || !strings.Contains(err.Error(), tc.want) {

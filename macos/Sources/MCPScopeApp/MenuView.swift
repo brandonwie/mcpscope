@@ -72,12 +72,12 @@ struct MenuView: View {
                     .controlSize(.small)
             }
             Button {
-                model.refresh(clearErrors: true)
-                if model.selectedTab == .doctor { model.runDoctor() }
+                model.refresh(clearErrors: true, includeDoctor: model.selectedTab == .doctor)
             } label: {
                 Image(systemName: "arrow.clockwise")
             }
             .buttonStyle(.borderless)
+            .disabled(model.busy)
             .help("Refresh status")
         }
     }
@@ -116,6 +116,7 @@ struct MenuView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
+                .disabled(model.busy)
             }
             Button {
                 model.dismissBanners()
@@ -231,6 +232,7 @@ struct MenuView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .frame(width: 20)
+                .disabled(model.busy)
             }
 
             if isTrackOnly {
@@ -270,7 +272,7 @@ struct MenuView: View {
                     model.toggleServer(repo: repoSlug, server: server.name, enabled: server.enabled, exposure: "native")
                 }
             } else {
-                Button("Switch to Gateway (Live)") {
+                Button(server.enabled ? "Switch to Gateway (Live)" : "Enable & Switch to Gateway (Live)") {
                     model.toggleServer(repo: repoSlug, server: server.name, enabled: true, exposure: "gateway")
                 }
             }
@@ -333,6 +335,7 @@ struct MenuView: View {
                     }
                     .menuStyle(.borderedButton)
                     .controlSize(.mini)
+                    .disabled(model.busy)
 
                     Button(server.killed ? "Resume" : "Kill") {
                         model.setKillSwitch(server: bid, killed: !server.killed)
@@ -340,9 +343,10 @@ struct MenuView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
                     .tint(server.killed ? .green : .red)
+                    .disabled(model.busy)
                 }
                 if !isTrackOnly {
-                    if gatewayEnabled && server.transport == "http" && server.authTier == "broker" {
+                    if (gatewayEnabled || server.isGateway) && server.transport == "http" && server.authTier == "broker" {
                         exposureMenu(repoSlug: repoSlug, server: server)
                     }
                     Toggle("", isOn: Binding(
@@ -401,6 +405,7 @@ struct MenuView: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
+                        .disabled(model.busy)
                     }
                     HStack(spacing: 12) {
                         Text("Hits: \(cache.hits)")
@@ -420,6 +425,7 @@ struct MenuView: View {
                     }
                     .toggleStyle(.switch)
                     .controlSize(.mini)
+                    .disabled(model.busy)
                 }
                 .padding(8)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
@@ -495,13 +501,14 @@ struct MenuView: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.mini)
+                            .disabled(model.busy)
                         } else {
                             Button("Sign In") {
                                 model.loginServer(server: bid)
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.mini)
-                            .disabled(!snap.brokerReachable)
+                            .disabled(!snap.brokerReachable || model.busy)
                         }
                     }
                 }
@@ -761,6 +768,7 @@ struct MenuView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            .disabled(model.busy)
         }
 
         if let doc = model.doctorReport {

@@ -307,8 +307,8 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 			afterProbe := probeLive()
 			kt.ToolsAfterRestore = afterProbe.UpstreamToolCount
 			if gateway {
-				if afterProbe.Error == "" && afterProbe.GatewayServerPresent {
-					kt.Passed = killedProbe.Error == "" && !killedProbe.GatewayServerPresent
+				if afterProbe.Error == "" && afterProbe.GatewayServerPresent && afterProbe.UpstreamToolCount > 0 {
+					kt.Passed = killedProbe.Error == "" && !killedProbe.GatewayServerPresent && kt.ToolsWhileKilled == 0
 					break
 				}
 			} else if afterProbe.UpstreamToolCount > 0 {
@@ -318,12 +318,11 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 		}
 
 		if gateway {
-			// The gateway always advertises three tools. Only server membership changes.
 			if kt.Passed {
-				kt.Detail = "mcpscope_list omitted the killed server and included it after restore"
+				kt.Detail = fmt.Sprintf("kill switch cut gateway server tools %d -> 0 (omitted from mcpscope_list) and restored to %d", kt.ToolsBeforeKill, kt.ToolsAfterRestore)
 				rep.Verdict = "VERIFIED"
 			} else {
-				kt.Detail = "gateway failed to prove server removal and restoration"
+				kt.Detail = fmt.Sprintf("gateway kill-switch falsification mismatch (before=%d, killed=%d, after=%d)", kt.ToolsBeforeKill, kt.ToolsWhileKilled, kt.ToolsAfterRestore)
 				fail(kt.Detail)
 			}
 		} else if kt.ToolsWhileKilled == 0 && kt.ToolsAfterRestore > 0 {
@@ -438,11 +437,8 @@ func renderedHasBearer(cfgPath, format, serverName, token string) bool {
 			trimmed := strings.TrimSpace(line)
 			if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
 				sec := strings.TrimSpace(trimmed[1 : len(trimmed)-1])
-				inTarget = false
-				if strings.HasPrefix(sec, "mcp_servers.") {
-					id := strings.Trim(strings.SplitN(strings.TrimPrefix(sec, "mcp_servers."), ".", 2)[0], `"'`)
-					inTarget = (id == serverName)
-				}
+				id, ok := scanner.ParseCodexMCPTableServerID(sec)
+				inTarget = ok && id == serverName
 				continue
 			}
 			if inTarget && strings.HasPrefix(trimmed, "http_headers") && strings.Contains(strings.ToLower(line), "authorization") &&

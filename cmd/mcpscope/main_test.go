@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
 func captureRun(t *testing.T, args ...string) (string, error) {
@@ -209,6 +211,23 @@ func TestCLIEndToEndWorkflow(t *testing.T) {
 	}
 	if !strings.Contains(docOut, "mcp-needs-auth-cache.json") {
 		t.Errorf("expected doctor to warn on stale Claude needs-auth cache, got:\n%s", docOut)
+	}
+
+	// Toggle --no-render on a newly promoted native server must NOT falsely report applies_to=live.
+	mDoc, err := manifest.Load(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mDoc.Servers["extra"] = manifest.ServerConfig{Transport: "http", URL: "https://extra.example.com/mcp", BrokerID: "extra", AuthTier: "broker"}
+	if err := manifest.Save(manifestPath, mDoc); err != nil {
+		t.Fatal(err)
+	}
+	noRenderOut, err := captureRun(t, "toggle", "sample", "extra", "on", "--no-render", "--manifest", manifestPath, "--json")
+	if err != nil {
+		t.Fatalf("toggle --no-render failed: %v\n%s", err, noRenderOut)
+	}
+	if !strings.Contains(noRenderOut, `"applies_to": "new_sessions"`) {
+		t.Errorf("expected applies_to=new_sessions for unrendered brand-new native server, got:\n%s", noRenderOut)
 	}
 
 	// 8. remove-repo --clean removes stubs cleanly

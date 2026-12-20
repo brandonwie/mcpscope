@@ -219,3 +219,32 @@ http_headers = { "Authorization" = "Bearer 0123456789abcdef0123456789abcdef" }`,
 		t.Fatal("non-loopback exemption")
 	}
 }
+
+func TestCodexDottedIDHeaderOrderAndIDEFormatsScrubbing(t *testing.T) {
+	repo := t.TempDir()
+	// Codex dotted server ID with http_headers appearing BEFORE url.
+	codexBody := "[mcp_servers.\"a.b\"]\nhttp_headers = { \"Authorization\" = \"Bearer 0123456789abcdef0123456789abcdef\" }\nurl = \"http://127.0.0.1:8787/mcp/r/demo/s/a.b\"\n"
+	codexPath := filepath.Join(repo, ".codex", "config.toml")
+	mustMkdir(t, filepath.Dir(codexPath))
+	mustWrite(t, codexPath, codexBody)
+	ccfg, err := InspectConfigFile(repo, codexPath, "codex")
+	if err != nil || ccfg.ContainsSecrets || len(ccfg.Servers) != 1 || ccfg.Servers[0].Name != "a.b" || !ccfg.Servers[0].AlreadyBrokered || ccfg.Servers[0].HasInlineSecrets {
+		t.Fatalf("dotted codex id / header-before-url failed: %+v err=%v", ccfg, err)
+	}
+
+	// VS Code (`servers`) and OpenCode (`mcp.servers`) loopback Bearer scrubbing.
+	vscodePath := filepath.Join(repo, ".vscode", "mcp.json")
+	mustMkdir(t, filepath.Dir(vscodePath))
+	mustWrite(t, vscodePath, `{"servers":{"mcpscope":{"url":"http://127.0.0.1:8787/mcp/r/demo/gateway","headers":{"Authorization":"Bearer 0123456789abcdef0123456789abcdef"}}}}`)
+	vcfg, err := InspectConfigFile(repo, vscodePath, "vscode")
+	if err != nil || vcfg.ContainsSecrets || len(vcfg.Servers) != 1 || !vcfg.Servers[0].AlreadyBrokered {
+		t.Fatalf("vscode brokered bearer scrubbing failed: %+v err=%v", vcfg, err)
+	}
+
+	ocPath := filepath.Join(repo, "opencode.json")
+	mustWrite(t, ocPath, `{"mcp":{"servers":{"mcpscope":{"url":"http://127.0.0.1:8787/mcp/r/demo/gateway","headers":{"Authorization":"Bearer 0123456789abcdef0123456789abcdef"}}}}}`)
+	ocfg, err := InspectConfigFile(repo, ocPath, "opencode")
+	if err != nil || ocfg.ContainsSecrets || len(ocfg.Servers) != 1 || !ocfg.Servers[0].AlreadyBrokered {
+		t.Fatalf("opencode brokered bearer scrubbing failed: %+v err=%v", ocfg, err)
+	}
+}

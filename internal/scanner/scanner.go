@@ -559,6 +559,7 @@ func ParseCodexTOMLServers(content string) ([]DiscoveredServer, error) {
 func parseCodexTOMLServers(content string) ([]DiscoveredServer, error) {
 	var out []DiscoveredServer
 	var current *DiscoveredServer
+	var pendingHTTPHeaders []string
 	flush := func() {
 		if current != nil {
 			if current.Transport == "" {
@@ -580,9 +581,19 @@ func parseCodexTOMLServers(content string) ([]DiscoveredServer, error) {
 					current.SuggestedAuthTier = "none"
 				}
 			}
+			for _, hdrVal := range pendingHTTPHeaders {
+				checkVal := hdrVal
+				if current.AlreadyBrokered {
+					checkVal = stripLoopbackBearerFromTOMLHeaders(hdrVal)
+				}
+				if err := manifest.CheckNoSecrets(checkVal); err != nil {
+					current.HasInlineSecrets = true
+				}
+			}
 			sort.Strings(current.EnvKeys)
 			out = append(out, *current)
 			current = nil
+			pendingHTTPHeaders = nil
 		}
 	}
 
@@ -670,13 +681,7 @@ func parseCodexTOMLServers(content string) ([]DiscoveredServer, error) {
 				if manifest.HasSecretRefs(val) {
 					current.HasSecretRefs = true
 				}
-				checkVal := val
-				if current.AlreadyBrokered {
-					checkVal = stripLoopbackBearerFromTOMLHeaders(val)
-				}
-				if err := manifest.CheckNoSecrets(checkVal); err != nil {
-					current.HasInlineSecrets = true
-				}
+				pendingHTTPHeaders = append(pendingHTTPHeaders, val)
 			}
 		}
 	}
@@ -699,6 +704,48 @@ func stripLoopbackBearerFromTOMLHeaders(val string) string {
 	return loopbackBearerTOMLRe.ReplaceAllString(val, "")
 }
 
+// ParseCodexMCPTableServerID extracts the top-level server key from a TOML
+// section header such as `mcp_servers.notion`, `mcp_servers."a.b"`, or `mcp_servers.'a.b'.env`.
+func ParseCodexMCPTableServerID(section string) (string, bool) {
+	if !strings.HasPrefix(section, "mcp_servers.") {
+		return "", false
+	}
+	rest := strings.TrimSpace(strings.TrimPrefix(section, "mcp_servers."))
+	if rest == "" {
+		return "", false
+	}
+	if rest[0] == '"' {
+		var b strings.Builder
+		escaped := false
+		for i := 1; i < len(rest); i++ {
+			c := rest[i]
+			if escaped {
+				b.WriteByte(c)
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == '"' {
+				return b.String(), b.Len() > 0
+			}
+			b.WriteByte(c)
+		}
+		return "", false
+	}
+	if rest[0] == '\'' {
+		end := strings.IndexByte(rest[1:], '\'')
+		if end <= 0 {
+			return "", false
+		}
+		return rest[1 : 1+end], true
+	}
+	id := strings.TrimSpace(strings.SplitN(rest, ".", 2)[0])
+	return id, id != ""
+}
+
 func scrubBrokeredLoopbackBearers(text, format string, servers []DiscoveredServer) string {
 	hasBrokered := false
 	brokeredSet := map[string]bool{}
@@ -718,12 +765,8 @@ func scrubBrokeredLoopbackBearers(text, format string, servers []DiscoveredServe
 			trimmed := strings.TrimSpace(line)
 			if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
 				sec := strings.TrimSpace(trimmed[1 : len(trimmed)-1])
-				curBrokered = false
-				if strings.HasPrefix(sec, "mcp_servers.") {
-					rest := strings.TrimPrefix(sec, "mcp_servers.")
-					id := strings.Trim(strings.SplitN(rest, ".", 2)[0], `"'`)
-					curBrokered = brokeredSet[id]
-				}
+				id, ok := ParseCodexMCPTableServerID(sec)
+				curBrokered = ok && brokeredSet[id]
 			} else if curBrokered {
 				line = loopbackBearerTOMLRe.ReplaceAllString(line, "")
 			}
@@ -736,22 +779,30 @@ func scrubBrokeredLoopbackBearers(text, format string, servers []DiscoveredServe
 	if err := json.Unmarshal([]byte(text), &doc); err != nil {
 		return text
 	}
-	for _, topKey := range []string{"mcpServers", "mcp"} {
-		if m, ok := doc[topKey].(map[string]any); ok {
-			for name, rawSrv := range m {
-				if !brokeredSet[name] {
-					continue
-				}
-				if obj, ok := rawSrv.(map[string]any); ok {
-					if hdrs, ok := obj["headers"].(map[string]any); ok {
-						for hk, hv := range hdrs {
-							if strings.EqualFold(hk, "Authorization") {
-								if s, ok := hv.(string); ok && isBearerHeaderValue(s) {
-									delete(hdrs, hk)
-								}
+	scrubMap := func(m map[string]any) {
+		for name, rawSrv := range m {
+			if !brokeredSet[name] {
+				continue
+			}
+			if obj, ok := rawSrv.(map[string]any); ok {
+				if hdrs, ok := obj["headers"].(map[string]any); ok {
+					for hk, hv := range hdrs {
+						if strings.EqualFold(hk, "Authorization") {
+							if s, ok := hv.(string); ok && isBearerHeaderValue(s) {
+								delete(hdrs, hk)
 							}
 						}
 					}
+				}
+			}
+		}
+	}
+	for _, topKey := range []string{"mcpServers", "servers", "mcp"} {
+		if m, ok := doc[topKey].(map[string]any); ok {
+			scrubMap(m)
+			if topKey == "mcp" {
+				if nested, ok := m["servers"].(map[string]any); ok {
+					scrubMap(nested)
 				}
 			}
 		}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -15,9 +16,9 @@ import (
 const gatewayScopeID = "\x00gateway"
 
 const gatewayTools = `{"tools":[
- {"name":"mcpscope_list","description":"List active gateway servers and sign-in status.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
- {"name":"mcpscope_search_tools","description":"Find gateway tools by server or text.","inputSchema":{"type":"object","properties":{"server":{"type":"string"},"query":{"type":"string"},"limit":{"type":"integer","default":20}},"additionalProperties":false}},
- {"name":"mcpscope_call_tool","description":"Call one gateway tool with its arguments.","inputSchema":{"type":"object","properties":{"server":{"type":"string"},"tool":{"type":"string"},"arguments":{"type":"object"}},"required":["server","tool"],"additionalProperties":false}}
+ {"name":"mcpscope_list","description":"List active gateway servers and sign-in status.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},
+ {"name":"mcpscope_search_tools","description":"Find gateway tools by server or text.","inputSchema":{"type":"object","properties":{"server":{"type":"string"},"query":{"type":"string"},"limit":{"type":"integer","default":20}},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},
+ {"name":"mcpscope_call_tool","description":"Call one gateway tool with its arguments.","inputSchema":{"type":"object","properties":{"server":{"type":"string"},"tool":{"type":"string"},"arguments":{"type":"object"}},"required":["server","tool"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":true}}
 ]}`
 
 func (d *Daemon) handleGatewayMCP(w http.ResponseWriter, r *http.Request, slug string) {
@@ -72,12 +73,18 @@ func gatewayError(w http.ResponseWriter, id json.RawMessage, msg string) {
 func (d *Daemon) gatewayTarget(slug, name string) (upstream, error) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	t, assigned := d.manifest.Repos[slug].Servers[name]
+	repo := d.manifest.Repos[slug]
+	t, assigned := repo.Servers[name]
 	srv := d.manifest.Servers[name]
 	key := scope{slug, srv.EffectiveBrokerID(name)}
 	g := d.grants[key]
 	if assigned && (t.EffectiveExposure() == "native" || g.exposure == "native") {
 		return upstream{}, fmt.Errorf("server %q is exposed natively on Plane A. Plane B cannot access Plane A servers", name)
+	}
+	for _, rv := range repo.Vendors {
+		if !srv.AllowsVendor(rv) {
+			return upstream{}, fmt.Errorf("server %q restricts vendor %q and cannot be served via shared repo gateway", name, rv)
+		}
 	}
 	st := d.states[key.server]
 	eligible := d.gateways[slug] && assigned && t.Enabled && t.EffectiveExposure() == "gateway" &&
@@ -124,18 +131,41 @@ func (d *Daemon) gatewayCall(ctx context.Context, w http.ResponseWriter, slug st
 		Name      string
 		Arguments json.RawMessage
 	}
+	record := func(server, tool, errMsg string) {
+		if server == "" {
+			server = "gateway:" + slug
+		}
+		d.recordActivity(ActivityEvent{
+			Server:      server,
+			Method:      "gateway/" + call.Name,
+			Tool:        tool,
+			CacheStatus: "SKIP",
+			StatusCode:  http.StatusOK,
+			LatencyMS:   time.Since(started).Milliseconds(),
+			Error:       errMsg,
+		})
+	}
+	fail := func(server, tool, msg string) {
+		gatewayError(w, req.ID, msg)
+		record(server, tool, msg)
+	}
 	if json.Unmarshal(req.Params, &call) != nil {
-		gatewayError(w, req.ID, "invalid tool parameters")
+		fail("", "", "invalid tool parameters")
 		return
 	}
-	if len(call.Arguments) == 0 {
-		call.Arguments = json.RawMessage("{}")
+	rawArgs := bytes.TrimSpace(call.Arguments)
+	if len(rawArgs) == 0 || bytes.Equal(rawArgs, []byte("null")) {
+		rawArgs = json.RawMessage("{}")
 	}
 	decode := func(dst any) bool {
-		dec := json.NewDecoder(bytes.NewReader(call.Arguments))
+		if rawArgs[0] != '{' {
+			fail("", "", "invalid arguments for "+call.Name)
+			return false
+		}
+		dec := json.NewDecoder(bytes.NewReader(rawArgs))
 		dec.DisallowUnknownFields()
-		if call.Arguments[0] != '{' || dec.Decode(dst) != nil {
-			gatewayError(w, req.ID, "invalid arguments for "+call.Name)
+		if dec.Decode(dst) != nil || dec.Decode(&struct{}{}) != io.EOF {
+			fail("", "", "invalid arguments for "+call.Name)
 			return false
 		}
 		return true
@@ -144,6 +174,7 @@ func (d *Daemon) gatewayCall(ctx context.Context, w http.ResponseWriter, slug st
 	case "mcpscope_list":
 		if decode(&struct{}{}) {
 			gatewayResult(w, req.ID, map[string]any{"servers": d.gatewayList(slug)})
+			record("", "", "")
 		}
 	case "mcpscope_search_tools":
 		var args struct {
@@ -155,12 +186,17 @@ func (d *Daemon) gatewayCall(ctx context.Context, w http.ResponseWriter, slug st
 		if !decode(&args) {
 			return
 		}
+		targetSrv := ""
+		if args.Server != nil {
+			targetSrv = *args.Server
+		}
 		result, err := d.gatewaySearch(ctx, slug, args.Server, strings.ToLower(args.Query), max(1, min(50, args.Limit)), bypass)
 		if err != nil {
-			gatewayError(w, req.ID, err.Error())
+			fail(targetSrv, "", err.Error())
 			return
 		}
 		gatewayResult(w, req.ID, result)
+		record(targetSrv, "", "")
 	case "mcpscope_call_tool":
 		var args struct {
 			Server, Tool string
@@ -170,31 +206,32 @@ func (d *Daemon) gatewayCall(ctx context.Context, w http.ResponseWriter, slug st
 			return
 		}
 		if strings.TrimSpace(args.Server) == "" || strings.TrimSpace(args.Tool) == "" {
-			gatewayError(w, req.ID, "server and tool are required")
+			fail(args.Server, args.Tool, "server and tool are required")
 			return
 		}
-		if len(args.Arguments) == 0 || string(args.Arguments) == "null" {
-			args.Arguments = json.RawMessage("{}")
+		innerArgs := bytes.TrimSpace(args.Arguments)
+		if len(innerArgs) == 0 || bytes.Equal(innerArgs, []byte("null")) {
+			innerArgs = json.RawMessage("{}")
 		}
-		if args.Arguments[0] != '{' {
-			gatewayError(w, req.ID, "arguments must be an object")
+		if innerArgs[0] != '{' {
+			fail(args.Server, args.Tool, "arguments must be an object")
 			return
 		}
 		u, err := d.gatewayTarget(slug, args.Server)
 		if err != nil {
-			gatewayError(w, req.ID, err.Error())
+			fail(args.Server, args.Tool, err.Error())
 			return
 		}
 		if auth, _ := d.oauth.HasValidOrRefreshableToken(u.key.server, u.srv.URL); !auth {
-			gatewayError(w, req.ID, "server requires sign-in")
+			fail(u.key.server, args.Tool, "server requires sign-in")
 			return
 		}
-		req.Params, _ = json.Marshal(map[string]any{"name": args.Tool, "arguments": args.Arguments})
+		req.Params, _ = json.Marshal(map[string]any{"name": args.Tool, "arguments": json.RawMessage(innerArgs)})
 		ctx, cancel := u.g.bind(ctx)
 		defer cancel()
 		d.callUpstreamTool(ctx, w, u, req, args.Tool, bypass, started)
 	default:
-		gatewayError(w, req.ID, "unknown gateway tool")
+		fail("", "", "unknown gateway tool")
 	}
 }
 
@@ -205,6 +242,7 @@ func (d *Daemon) gatewaySearch(ctx context.Context, slug string, server *string,
 	}
 	tools := []map[string]any{}
 	skipped := []string{}
+	skippedErrors := map[string]string{}
 	for _, name := range names {
 		u, err := d.gatewayTarget(slug, name)
 		if err != nil {
@@ -223,9 +261,15 @@ func (d *Daemon) gatewaySearch(ctx context.Context, slug string, server *string,
 		if len(tools) >= limit {
 			continue
 		}
-		raw, _, err := d.callUpstreamToolsList(ctx, u, rpcRequest{Method: "tools/list", Params: json.RawMessage("{}")}, bypass)
+		sctx, scancel := u.g.bind(ctx)
+		raw, _, err := d.callUpstreamToolsList(sctx, u, rpcRequest{Method: "tools/list", Params: json.RawMessage("{}")}, bypass)
+		scancel()
 		if err != nil {
-			return nil, err
+			if server != nil {
+				return nil, err
+			}
+			skippedErrors[name] = err.Error()
+			continue
 		}
 		var list struct {
 			Tools []struct {
@@ -235,7 +279,11 @@ func (d *Daemon) gatewaySearch(ctx context.Context, slug string, server *string,
 			}
 		}
 		if err := json.Unmarshal(raw, &list); err != nil {
-			return nil, err
+			if server != nil {
+				return nil, err
+			}
+			skippedErrors[name] = err.Error()
+			continue
 		}
 		for _, t := range list.Tools {
 			if !strings.Contains(strings.ToLower(t.Name), query) && !strings.Contains(strings.ToLower(t.Description), query) {
@@ -253,6 +301,9 @@ func (d *Daemon) gatewaySearch(ctx context.Context, slug string, server *string,
 	result := map[string]any{"tools": tools}
 	if server == nil {
 		result["skipped_unauthenticated"] = skipped
+		if len(skippedErrors) > 0 {
+			result["skipped_errors"] = skippedErrors
+		}
 	}
 	return result, nil
 }

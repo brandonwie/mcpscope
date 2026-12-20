@@ -450,29 +450,37 @@ func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
 	desired := map[scope]manifest.ServerToggle{}
 	gateways := make(map[string]bool, len(m.Repos))
 	liveServers := map[string]bool{}
+	hasNativeRepo := map[string]bool{}
+	hasGatewayRepo := map[string]bool{}
 	allowGlobal := m.Broker.AllowLegacyGlobalRoute || len(m.Repos) == 0
+	for slug, repo := range m.Repos {
+		gateways[slug] = repo.GatewayEnabled()
+		for name, t := range repo.Servers {
+			srv := m.Servers[name]
+			if srv.Transport == "http" && srv.EffectiveAuthTier() == "broker" {
+				id := srv.EffectiveBrokerID(name)
+				desired[scope{slug, id}] = t
+				if t.EffectiveExposure() == "gateway" {
+					hasGatewayRepo[id] = true
+				} else {
+					hasNativeRepo[id] = true
+				}
+			}
+		}
+	}
 	for name, srv := range m.Servers {
 		if srv.Transport != "http" || srv.EffectiveAuthTier() != "broker" {
 			continue
 		}
 		id := srv.EffectiveBrokerID(name)
 		liveServers[id] = true
-		if allowGlobal {
+		if allowGlobal && (len(m.Repos) == 0 || hasNativeRepo[id] || !hasGatewayRepo[id]) {
 			desired[scope{server: id}] = manifest.ServerToggle{Enabled: true}
 		}
 		if st := d.states[id]; st == nil || st.srv.URL != srv.URL {
 			d.resetServerLocked(id, srv)
 		} else {
 			st.srv = srv
-		}
-	}
-	for slug, repo := range m.Repos {
-		gateways[slug] = repo.GatewayEnabled()
-		for name, t := range repo.Servers {
-			srv := m.Servers[name]
-			if srv.Transport == "http" && srv.EffectiveAuthTier() == "broker" {
-				desired[scope{slug, srv.EffectiveBrokerID(name)}] = t
-			}
 		}
 	}
 	for id, st := range d.states {
@@ -851,7 +859,10 @@ func (d *Daemon) handleRepoAction(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid exposure", 400)
 		return
 	}
-	_ = d.reloadManifest()
+	if err := d.reloadManifest(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("reload manifest: %v", err))
+		return
+	}
 	d.mu.Lock()
 	g, ok := d.grants[key]
 	exposure := body.Exposure

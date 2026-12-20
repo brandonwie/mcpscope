@@ -508,6 +508,13 @@ func (m *Manifest) Validate() error {
 				if ok && (srv.Transport != "http" || srv.EffectiveAuthTier() != "broker") {
 					errs = append(errs, fmt.Sprintf("repos.%s.servers.%s: gateway exposure requires brokered HTTP", slug, srvName))
 				}
+				if ok && len(srv.Vendors) > 0 {
+					for _, rv := range repo.Vendors {
+						if !srv.AllowsVendor(rv) {
+							errs = append(errs, fmt.Sprintf("repos.%s.servers.%s: gateway exposure cannot be used when server vendors exclude repo vendor %q", slug, srvName, rv))
+						}
+					}
+				}
 			default:
 				errs = append(errs, fmt.Sprintf("repos.%s.servers.%s: invalid exposure %q", slug, srvName, t.Exposure))
 			}

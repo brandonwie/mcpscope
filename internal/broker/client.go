@@ -584,10 +584,15 @@ func probeEndpoint(ctx context.Context, endpointURL, localToken, server string) 
 	if server == "" {
 		return res
 	}
+	// Reset UpstreamToolCount for gateway probes — the 3 fixed meta-tools are
+	// gateway plumbing, not upstream tools of the target server.
+	metaTools := append([]string(nil), res.SampleTools...)
+	res.UpstreamToolCount = 0
+	res.SampleTools = nil
 	if res.ServerInfoName != manifest.GatewayServerName || res.ToolCount != 3 ||
-		!slices.Contains(res.SampleTools, "mcpscope_list") ||
-		!slices.Contains(res.SampleTools, "mcpscope_search_tools") ||
-		!slices.Contains(res.SampleTools, "mcpscope_call_tool") {
+		!slices.Contains(metaTools, "mcpscope_list") ||
+		!slices.Contains(metaTools, "mcpscope_search_tools") ||
+		!slices.Contains(metaTools, "mcpscope_call_tool") {
 		res.Error = "unexpected gateway identity or tool list"
 		return res
 	}
@@ -614,6 +619,57 @@ func probeEndpoint(ctx context.Context, endpointURL, localToken, server string) 
 		if entry.Server == server {
 			res.GatewayServerPresent = true
 			break
+		}
+	}
+	if !res.GatewayServerPresent {
+		return res
+	}
+	// Prove live upstream connectivity and populate real upstream tool count via mcpscope_search_tools.
+	sResp, sRaw, err := postRPC(res.SessionID, map[string]any{
+		"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+		"params": map[string]any{"name": "mcpscope_search_tools", "arguments": map[string]any{"server": server, "limit": 50}},
+	})
+	res.LatencyMS = time.Since(started).Milliseconds()
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	var searchDoc struct {
+		Result struct {
+			IsError bool `json:"isError"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+			StructuredContent struct {
+				Tools []struct {
+					Name string `json:"name"`
+				} `json:"tools"`
+			} `json:"structuredContent"`
+		} `json:"result"`
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if sResp.StatusCode != http.StatusOK || json.Unmarshal(extractSSEOrJSON(sResp.Header.Get("Content-Type"), sRaw), &searchDoc) != nil {
+		res.Error = "invalid mcpscope_search_tools response"
+		return res
+	}
+	if searchDoc.Error != nil {
+		res.Error = searchDoc.Error.Message
+		return res
+	}
+	if searchDoc.Result.IsError {
+		if len(searchDoc.Result.Content) > 0 && searchDoc.Result.Content[0].Text != "" {
+			res.Error = searchDoc.Result.Content[0].Text
+		} else {
+			res.Error = "mcpscope_search_tools returned error"
+		}
+		return res
+	}
+	res.UpstreamToolCount = len(searchDoc.Result.StructuredContent.Tools)
+	for _, t := range searchDoc.Result.StructuredContent.Tools {
+		if len(res.SampleTools) < 6 {
+			res.SampleTools = append(res.SampleTools, t.Name)
 		}
 	}
 	return res
