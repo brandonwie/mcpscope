@@ -134,10 +134,14 @@ public struct CLIRunner: Sendable {
         _ = try? await runRaw(["init", "--empty"] + manifestArgs())
     }
 
-    public func toggle(repo: String, server: String, enabled: Bool, exposure: String? = nil) async throws -> ToggleResult {
+    public func toggle(repo: String, server: String, enabled: Bool, exposure: String? = nil,
+                       approveStdio: Bool = false) async throws -> ToggleResult {
         var args = ["toggle", repo, server, enabled ? "on" : "off", "--json"]
         if let exposure, !exposure.isEmpty {
             args += ["--exposure", exposure]
+        }
+        if approveStdio {
+            args.append("--approve-stdio")
         }
         return try await runJSON(args + manifestArgs())
     }

@@ -132,9 +132,45 @@ struct MCPScopeSmoke {
         }
     }
 
+    static func checkStdioModels() throws {
+        let fixture = """
+        [
+          {
+            "name": "managed", "transport": "stdio", "auth_tier": "none", "enabled": true,
+            "broker_alive": false, "killed": false, "stdio_mode": "daemon_managed", "allow_daemon_stdio": true
+          },
+          {
+            "name": "direct", "transport": "stdio", "auth_tier": "none", "enabled": true,
+            "broker_alive": false, "killed": false, "stdio_mode": "direct", "allow_daemon_stdio": false
+          },
+          {
+            "name": "legacy", "transport": "stdio", "auth_tier": "none", "enabled": true,
+            "broker_alive": false, "killed": false
+          },
+          {
+            "name": "remote", "transport": "http", "auth_tier": "broker", "enabled": true,
+            "broker_alive": true, "killed": false
+          }
+        ]
+        """
+        let decoder = JSONDecoder()
+        let data = Data(fixture.utf8)
+        let catalog = try decoder.decode([CatalogServerRow].self, from: data)
+        let repo = try decoder.decode([RepoServerRow].self, from: data)
+        let modes: [String?] = ["daemon_managed", "direct", nil, nil]
+        let approvals: [Bool?] = [true, false, nil, nil]
+        let effective = ["daemon_managed", "direct", "shim", ""]
+        guard catalog.map(\.stdioMode) == modes, repo.map(\.stdioMode) == modes,
+              catalog.map(\.allowDaemonStdio) == approvals, repo.map(\.allowDaemonStdio) == approvals,
+              catalog.map(\.effectiveStdioMode) == effective, repo.map(\.effectiveStdioMode) == effective else {
+            throw NSError(domain: "MCPScopeSmoke", code: 15, userInfo: [NSLocalizedDescriptionKey: "unexpected stdio mode or daemon approval"])
+        }
+    }
+
     static func run() async throws {
         try checkGatewayExposure()
         try checkOnboardModels()
+        try checkStdioModels()
         let fm = FileManager.default
         let tmpDir = fm.temporaryDirectory.appendingPathComponent("mcpscope-swift-smoke-\(UUID().uuidString)")
         try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)

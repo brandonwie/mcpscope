@@ -140,10 +140,12 @@ final class MenuModel: ObservableObject {
         }
     }
 
-    func toggleServer(repo: String, server: String, enabled: Bool, exposure: String? = nil) {
+    func toggleServer(repo: String, server: String, enabled: Bool, exposure: String? = nil,
+                      approveStdio: Bool = false) {
         runExclusive { runner in
             do {
-                let res = try await runner.toggle(repo: repo, server: server, enabled: enabled, exposure: exposure)
+                let res = try await runner.toggle(repo: repo, server: server, enabled: enabled,
+                                                  exposure: exposure, approveStdio: approveStdio)
                 let timing = res.appliesTo == "live" ? "applied live" : "applies to new sessions"
                 let target = "\(res.repo)/\(res.server)"
                 let state = res.enabled ? "ON" : "OFF"

@@ -65,6 +65,9 @@ public struct CatalogServerRow: Codable, Identifiable, Sendable {
     public var isDaemonProxied: Bool { authTier == "broker" || authTier == "vaulted_header" }
     public let name: String
     public let transport: String
+    public let stdioMode: String?
+    public let allowDaemonStdio: Bool?
+    public var effectiveStdioMode: String { stdioMode ?? (transport == "stdio" ? "shim" : "") }
     public let url: String?
     public let authTier: String
     public let account: String?
@@ -77,6 +80,8 @@ public struct CatalogServerRow: Codable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case name, transport, url, account, killed
+        case stdioMode = "stdio_mode"
+        case allowDaemonStdio = "allow_daemon_stdio"
         case authTier = "auth_tier"
         case brokerID = "broker_id"
         case brokerAlive = "broker_alive"
@@ -108,6 +113,9 @@ public struct RepoServerRow: Codable, Identifiable, Sendable {
     public var isDaemonProxied: Bool { authTier == "broker" || authTier == "vaulted_header" }
     public let name: String
     public let transport: String
+    public let stdioMode: String?
+    public let allowDaemonStdio: Bool?
+    public var effectiveStdioMode: String { stdioMode ?? (transport == "stdio" ? "shim" : "") }
     public let authTier: String
     public let account: String?
     public let enabled: Bool
@@ -120,6 +128,8 @@ public struct RepoServerRow: Codable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case name, transport, account, enabled, exposure, killed
+        case stdioMode = "stdio_mode"
+        case allowDaemonStdio = "allow_daemon_stdio"
         case authTier = "auth_tier"
         case brokerID = "broker_id"
         case brokerAlive = "broker_alive"

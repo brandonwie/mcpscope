@@ -198,7 +198,15 @@ struct MenuView: View {
                 if !isTrackOnly && !unattached.isEmpty {
                     Menu {
                         ForEach(unattached) { srv in
-                            if repo.isGatewayEnabled && srv.transport == "http" && srv.isDaemonProxied {
+                            if repo.isGatewayEnabled && srv.transport == "stdio" {
+                                Button("Add \(srv.name) live (Gateway • daemon exec)") {
+                                    model.toggleServer(repo: repo.slug, server: srv.name, enabled: true,
+                                                       exposure: "gateway", approveStdio: true)
+                                }
+                                Button("Add \(srv.name) (Live Shim, next session)") {
+                                    model.toggleServer(repo: repo.slug, server: srv.name, enabled: true, exposure: "native")
+                                }
+                            } else if repo.isGatewayEnabled && srv.transport == "http" && srv.isDaemonProxied {
                                 Button("Add \(srv.name) live (Gateway)") {
                                     model.toggleServer(repo: repo.slug, server: srv.name, enabled: true, exposure: "gateway")
                                 }
@@ -271,6 +279,11 @@ struct MenuView: View {
                 Button("Promote to Native") {
                     model.toggleServer(repo: repoSlug, server: server.name, enabled: server.enabled, exposure: "native")
                 }
+            } else if server.transport == "stdio" {
+                Button(server.enabled ? "Switch to Gateway (Approve daemon exec)" : "Enable & Switch to Gateway (Approve daemon exec)") {
+                    model.toggleServer(repo: repoSlug, server: server.name, enabled: true,
+                                       exposure: "gateway", approveStdio: true)
+                }
             } else {
                 Button(server.enabled ? "Switch to Gateway (Live)" : "Enable & Switch to Gateway (Live)") {
                     model.toggleServer(repo: repoSlug, server: server.name, enabled: true, exposure: "gateway")
@@ -321,7 +334,7 @@ struct MenuView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if server.isDaemonProxied, let bid = server.brokerID {
+                if server.isDaemonProxied {
                     Menu {
                         Button("Verify Proxy Route") {
                             model.verifyProxy(repo: repoSlug, server: server.name, killTest: false)
@@ -336,9 +349,10 @@ struct MenuView: View {
                     .menuStyle(.borderedButton)
                     .controlSize(.mini)
                     .disabled(model.busy)
-
+                }
+                if server.isDaemonProxied || server.transport == "stdio" {
                     Button(server.killed ? "Resume" : "Kill") {
-                        model.setKillSwitch(server: bid, killed: !server.killed)
+                        model.setKillSwitch(server: server.brokerID ?? server.name, killed: !server.killed)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
@@ -346,7 +360,8 @@ struct MenuView: View {
                     .disabled(model.busy)
                 }
                 if !isTrackOnly {
-                    if (gatewayEnabled || server.isGateway) && server.transport == "http" && server.isDaemonProxied {
+                    if (gatewayEnabled || server.isGateway) &&
+                        (server.transport == "stdio" || (server.transport == "http" && server.isDaemonProxied)) {
                         exposureMenu(repoSlug: repoSlug, server: server)
                     }
                     Toggle("", isOn: Binding(
@@ -381,11 +396,16 @@ struct MenuView: View {
     }
 
     private func subtitleFor(_ server: RepoServerRow) -> String {
+        if server.transport == "stdio" {
+            if server.isGateway { return "stdio (daemon gateway • live)" }
+            switch server.effectiveStdioMode {
+            case "direct": return "stdio (direct • applies next session)"
+            case "daemon_managed": return "stdio (daemon-managed • live)"
+            default: return "stdio (live shim • exact CWD)"
+            }
+        }
         if server.authTier == "vaulted_header" {
             return "vaulted header • \(server.oauthStatus ?? "unknown")"
-        }
-        if server.transport == "stdio" {
-            return "stdio (local direct) • applies next session"
         }
         if server.authTier == "vendor_managed" {
             return "vendor-managed OAuth (stays direct)"
