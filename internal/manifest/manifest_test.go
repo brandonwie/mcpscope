@@ -461,3 +461,34 @@ func TestStdioApproval(t *testing.T) {
 		t.Fatal("accepted duplicate broker ID")
 	}
 }
+
+func TestImportB3LazyPostgresLauncher(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "b3.json")
+	if err := os.WriteFile(src, []byte(`{"servers":{
+  "local": {"transport":"stdio","launcher":"postgres_mcp_lazy","command":"uvx","args":["--from","postgres-mcp==0.3.0"],
+    "uv_overrides":"$HOME/o.txt","adapter_source":"$HOME/lazy.py","secret_source":"$HOME/.env.local","secret_key":"PW",
+    "credential_template":"postgresql://app:{secret}@127.0.0.1/db","connect_timeout_seconds":5},
+  "aws": {"transport":"stdio","launcher":"postgres_mcp_lazy","command":"uvx","adapter_source":"$HOME/lazy.py",
+    "aws_secret_id":"id","aws_profile":"work","aws_region":"r1","aws_secret_field":"f","credential_template":"p://{secret}@h"},
+  "odd": {"transport":"stdio","launcher":"something_new","command":"uvx"},
+  "plain": {"transport":"stdio","launcher":"direct","command":"npx","args":["-y","x"]}
+}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, skipped, err := ImportB3WithSkipped(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"local": "--from postgres-mcp==0.3.0 --overrides $HOME/o.txt python $HOME/lazy.py --env-file $HOME/.env.local --secret-key PW --uri-template postgresql://app:{secret}@127.0.0.1/db --connect-timeout-seconds 5",
+		"aws":   "python $HOME/lazy.py --aws-secret-id id --aws-profile work --aws-region r1 --aws-secret-field f --uri-template p://{secret}@h --connect-timeout-seconds 5",
+		"plain": "-y x",
+	} {
+		if got := strings.Join(m.Servers[name].Args, " "); got != want {
+			t.Errorf("%s:\n got %s\nwant %s", name, got, want)
+		}
+	}
+	if _, ok := m.Servers["odd"]; ok || strings.Join(skipped, ",") != "odd" {
+		t.Fatalf("unknown launcher was not reported: %v", skipped)
+	}
+}

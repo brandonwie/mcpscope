@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
+	"strings"
 )
 
 // b3Manifest represents the read-only subset of B3's repo-capability-manifest.json
@@ -25,6 +27,56 @@ type b3Server struct {
 	AccessContract string            `json:"access_contract"`
 	Vendors        []string          `json:"vendors"`
 	OAuth          map[string]any    `json:"oauth"`
+
+	// Launcher says how B3 turns command and args into the real command line.
+	Launcher       string  `json:"launcher"`
+	AdapterSource  string  `json:"adapter_source"`
+	UVOverrides    string  `json:"uv_overrides"`
+	SecretSource   string  `json:"secret_source"`
+	SecretKey      string  `json:"secret_key"`
+	AWSSecretID    string  `json:"aws_secret_id"`
+	AWSSecretField string  `json:"aws_secret_field"`
+	AWSProfile     string  `json:"aws_profile"`
+	AWSRegion      string  `json:"aws_region"`
+	Template       string  `json:"credential_template"`
+	ConnectTimeout float64 `json:"connect_timeout_seconds"`
+}
+
+// commandArgs returns the full argument list of a stdio server. It returns false
+// for a launcher that MCPScope does not know, because command and args alone
+// would start the wrong program.
+func (s b3Server) commandArgs() ([]string, bool) {
+	switch s.Launcher {
+	case "", "direct":
+		return s.Args, true
+	case "postgres_mcp_lazy":
+	default:
+		return nil, false
+	}
+	if s.AdapterSource == "" || strings.Count(s.Template, "{secret}") != 1 {
+		return nil, false
+	}
+	args := append([]string(nil), s.Args...)
+	if s.UVOverrides != "" {
+		args = append(args, "--overrides", s.UVOverrides)
+	}
+	args = append(args, "python", s.AdapterSource)
+	switch {
+	case s.AWSSecretID != "" && s.AWSProfile != "" && s.AWSRegion != "":
+		args = append(args, "--aws-secret-id", s.AWSSecretID, "--aws-profile", s.AWSProfile, "--aws-region", s.AWSRegion)
+		if s.AWSSecretField != "" {
+			args = append(args, "--aws-secret-field", s.AWSSecretField)
+		}
+	case s.SecretSource != "" && s.SecretKey != "":
+		args = append(args, "--env-file", s.SecretSource, "--secret-key", s.SecretKey)
+	default:
+		return nil, false
+	}
+	timeout := s.ConnectTimeout
+	if timeout <= 0 {
+		timeout = 5
+	}
+	return append(args, "--uri-template", s.Template, "--connect-timeout-seconds", strconv.FormatFloat(timeout, 'f', -1, 64)), true
 }
 
 type b3ServerSet struct {
@@ -48,14 +100,21 @@ type b3Repo struct {
 // e.g. Slack) preserve their public OAuth config so MCPScope can coordinate one
 // shared login across all vendors.
 func ImportB3(path string) (*Manifest, error) {
+	m, _, err := ImportB3WithSkipped(path)
+	return m, err
+}
+
+// ImportB3WithSkipped also returns the servers whose launcher is unknown.
+func ImportB3WithSkipped(path string) (*Manifest, []string, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read B3 manifest %s: %w", path, err)
+		return nil, nil, fmt.Errorf("read B3 manifest %s: %w", path, err)
 	}
 	var src b3Manifest
 	if err := json.Unmarshal(raw, &src); err != nil {
-		return nil, fmt.Errorf("parse B3 manifest %s: %w", path, err)
+		return nil, nil, fmt.Errorf("parse B3 manifest %s: %w", path, err)
 	}
+	var skipped []string
 
 	out := &Manifest{
 		SchemaVersion: SchemaVersion,
@@ -66,6 +125,11 @@ func ImportB3(path string) (*Manifest, error) {
 
 	for name, s := range src.Servers {
 		if s.Transport != "http" && s.Transport != "stdio" {
+			continue
+		}
+		args, ok := s.commandArgs()
+		if !ok {
+			skipped = append(skipped, name)
 			continue
 		}
 		var vendors []string
@@ -80,7 +144,7 @@ func ImportB3(path string) (*Manifest, error) {
 			Transport:      s.Transport,
 			URL:            s.URL,
 			Command:        s.Command,
-			Args:           s.Args,
+			Args:           args,
 			Env:            s.Env,
 			StartupTimeout: s.StartupTimeout,
 			AccessContract: s.AccessContract,
@@ -158,7 +222,8 @@ func ImportB3(path string) (*Manifest, error) {
 	}
 
 	if err := out.Validate(); err != nil {
-		return nil, fmt.Errorf("imported B3 manifest failed validation: %w", err)
+		return nil, nil, fmt.Errorf("imported B3 manifest failed validation: %w", err)
 	}
-	return out, nil
+	sort.Strings(skipped)
+	return out, skipped, nil
 }
