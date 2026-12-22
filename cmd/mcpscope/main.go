@@ -143,7 +143,7 @@ Usage:
   mcpscope add-repo [--manifest PATH] [--slug SLUG] [--vendors claude,codex,agy,opencode] [--servers s1,s2] [--from-config PATH] [--no-render] [--json] <repo-path>
   mcpscope remove-repo [--manifest PATH] [--clean] [--json] <repo-slug>
   mcpscope cache <stats|clear|mode> [--manifest PATH] [--server ID] [--tier2 on|off] [--json]
-  mcpscope broker <status|sync|login|logout|activity> [--manifest PATH] [--no-browser] [--json] [server]
+  mcpscope broker <status|sync|login|logout|activity> [--manifest PATH] [--no-browser] [--ssh HOST] [--json] [server]
   mcpscope doctor [--manifest PATH] [--json]
   mcpscope status [--manifest PATH] [--json]
 `)
@@ -1167,9 +1167,16 @@ func cmdBroker(args []string) error {
 	fs := flag.NewFlagSet("broker "+action, flag.ContinueOnError)
 	mPath := fs.String("manifest", manifest.DefaultManifestPath(), "manifest path")
 	noBrowser := fs.Bool("no-browser", false, "do not open browser automatically during login")
+	sshHost := fs.String("ssh", "", "login: sign in the daemon on this SSH host with the local browser")
 	asJSON := fs.Bool("json", false, "output JSON")
-	if err := fs.Parse(reorderFlags(args[1:], map[string]bool{"manifest": true})); err != nil {
+	if err := fs.Parse(reorderFlags(args[1:], map[string]bool{"manifest": true, "ssh": true})); err != nil {
 		return err
+	}
+	if *sshHost != "" {
+		if action != "login" || fs.NArg() != 1 {
+			return errors.New("usage: mcpscope broker login <server> --ssh <host>")
+		}
+		return loginOverSSH(*sshHost, fs.Arg(0), 3*time.Second)
 	}
 	m, err := manifest.Load(*mPath)
 	if err != nil {
@@ -1239,6 +1246,10 @@ func cmdBroker(args []string) error {
 		}
 		if *asJSON {
 			return printJSON(res)
+		}
+		if opened, _ := res["browser_opened"].(bool); !opened {
+			fmt.Printf("Open this link to sign in to %s:\n%v\n", fs.Arg(0), res["auth_url"])
+			return nil
 		}
 		fmt.Printf("Started browser OAuth login for %s\n", fs.Arg(0))
 		return nil

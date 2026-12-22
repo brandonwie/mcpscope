@@ -47,6 +47,13 @@ bash scripts/build-app.sh --install
 open /Applications/MCPScope.app
 ```
 
+On Linux, build the CLI and install the `systemd` user service. Sign-ins stay on each host, so run the sign-in from a computer with a browser:
+
+```bash
+go build -o ~/.local/bin/mcpscope ./cmd/mcpscope && mcpscope init --empty && mcpscope service install
+mcpscope broker login notion --ssh my-linux-host   # on the computer with the browser
+```
+
 When installed by dragging `MCPScope.app` to `/Applications`, first launch automatically runs a read-only Zero-TCC check of your existing global MCP setups (Claude, Codex, AGY, Cursor, VS Code, Claude Desktop) and offers one-click **Install CLI** (`~/.local/bin/mcpscope`, no `sudo`) and **Keep daemon alive** (LaunchAgent) controls inside the menu bar app.
 
 ---
@@ -72,7 +79,7 @@ When installed by dragging `MCPScope.app` to `/Applications`, first launch autom
 | `mcpscope kill <server> <on\|off>` | Persistent global kill switch (`0` tools, live SSE push, zero git diff) |
 | `mcpscope service <status\|install\|uninstall> [--json]` | Inspect, install, or remove the background service: a `launchd` LaunchAgent on macOS, a `systemd` user unit on Linux |
 | `mcpscope cache <stats\|clear\|mode --tier2 on\|off>` | Inspect/clear RAM cache or toggle Tier 2 read-only `tools/call` cache |
-| `mcpscope broker <status\|login\|logout\|activity> [server]` | Control built-in daemon exclusively over the `0600` Unix domain socket |
+| `mcpscope broker <status\|login\|logout\|activity> [server]` | Control built-in daemon exclusively over the `0600` Unix domain socket. `login <server> --ssh <host>` signs in the daemon on another host with the local browser |
 | `mcpscope doctor [--json]` | Validate manifest, daemon OAuth, drift, Codex worktree trust, and stale caches |
 
 ## License

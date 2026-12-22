@@ -357,8 +357,8 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = fmt.Fprintf(w, `<!doctype html><html><body style="font-family:-apple-system,sans-serif;max-width:460px;margin:64px auto;text-align:center;">
 <h2>MCPScope Signed In</h2>
-<p><strong>%s</strong> is now authenticated once for Claude Code, Codex CLI, and AGY.</p>
-<p style="color:#666;">You can close this tab and return to the MCPScope menu bar app.</p>
+<p><strong>%s</strong> is now authenticated once for Claude Code, Codex CLI, AGY, and OpenCode.</p>
+<p style="color:#666;">You can close this tab.</p>
 </body></html>`, htmlEscape(serverID))
 		if m.OnAuthReady != nil {
 			go m.OnAuthReady(serverID)
@@ -406,7 +406,7 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 
 	browserOpened := false
 	if !opts.NoBrowser {
-		if err := openBrowser(authURL); err == nil {
+		if err := OpenBrowser(authURL); err == nil {
 			browserOpened = true
 		}
 	}
@@ -681,7 +681,8 @@ func randomURLSafe(nBytes int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-func openBrowser(rawURL string) error {
+// OpenBrowser opens a page in the default browser of this computer.
+func OpenBrowser(rawURL string) error {
 	switch runtime.GOOS {
 	case "darwin":
 		return exec.Command("open", rawURL).Start()
