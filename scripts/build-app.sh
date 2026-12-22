@@ -125,6 +125,9 @@ if [ "${1:-}" = "--install" ]; then
     *) echo "note: add '$CLI_DIR' to your PATH to run 'mcpscope' from any shell" ;;
   esac
   echo "[5/5] ok (installed $INSTALL_DST)"
+  if "$CLI_TARGET" service status --json 2>/dev/null | grep -q '"loaded": true'; then
+    echo "note: the background daemon still runs the old build. When no agent session needs it, run: mcpscope service install"
+  fi
   if [ -n "$BACKUP_PATH" ]; then
     echo "rollback command: rm -rf '$INSTALL_DST' && ditto '$BACKUP_PATH' '$INSTALL_DST'"
   fi
