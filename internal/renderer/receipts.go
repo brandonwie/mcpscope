@@ -160,6 +160,7 @@ func (r *reconciler) legacyTarget(link, target, part string) bool {
 
 func (r *reconciler) attach(wt, v string) error {
 	rel, part := ".mcp.json", "claude.mcp.json"
+	var carried map[string]any // servers of a B3 AGY plugin that takeover replaces
 	switch v {
 	case "codex":
 		rel, part = ".codex", "codex"
@@ -177,6 +178,9 @@ func (r *reconciler) attach(wt, v string) error {
 		if _, err := os.Lstat(b3Plugin); err == nil && !r.clean {
 			if !r.Takeover {
 				return r.action(v, filepath.Join(wt, rel), "refused_foreign", "B3 plugin already present")
+			}
+			if carried, err = pluginServers(b3Plugin); err != nil {
+				return err
 			}
 			if !r.DryRun && !r.CheckOnly {
 				if err := os.RemoveAll(b3Plugin); err != nil {
@@ -345,6 +349,17 @@ func (r *reconciler) attach(wt, v string) error {
 						}
 					}
 				}
+				for id, srv := range carried {
+					if _, managed := r.repo.Servers[id]; managed {
+						continue
+					}
+					if rec.Passthrough == nil {
+						rec.Passthrough = map[string]any{}
+					}
+					if _, kept := rec.Passthrough[id]; !kept {
+						rec.Passthrough[id] = srv
+					}
+				}
 				servers := r.servers(wt, v)
 				for k, val := range rec.Passthrough {
 					if _, ok := servers[k]; !ok && r.repo.Servers[k].EffectiveExposure() != "gateway" && (!r.repo.GatewayEnabled() || k != manifest.GatewayServerName) {
@@ -375,6 +390,28 @@ func (r *reconciler) attach(wt, v string) error {
 	}
 	return nil
 }
+
+// pluginServers reads the MCP entries of an AGY plugin folder. A plugin without
+// a config has none. An unreadable config is an error, so takeover never drops
+// servers that it could not read.
+func pluginServers(dir string) (map[string]any, error) {
+	path := filepath.Join(dir, "mcp_config.json")
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		Servers map[string]any `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return doc.Servers, nil
+}
+
 func marked(v, p string, raw []byte) bool {
 	if v == "codex" {
 		d, e := parseCodex(string(raw))

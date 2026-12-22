@@ -465,7 +465,7 @@ func TestTakeoverReplacesB3SymlinksAndPlugin(t *testing.T) {
 	if err := os.MkdirAll(b3Agy, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(b3Agy, "mcp_config.json"), []byte(`{"mcpServers":{}}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(b3Agy, "mcp_config.json"), []byte(`{"mcpServers":{"notion":{"url":"https://mcp.notion.com/mcp"},"browser":{"command":"npx","args":["-y","browser-mcp"]}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -495,6 +495,50 @@ func TestTakeoverReplacesB3SymlinksAndPlugin(t *testing.T) {
 	}
 	if _, err := os.Lstat(b3Agy); !os.IsNotExist(err) {
 		t.Fatalf("expected b3-repo-mcp removed on takeover, err=%v", err)
+	}
+	// The plugin's unmanaged server must survive takeover and later renders, and
+	// its managed server must go through the proxy.
+	checkAGY := func(when string) {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(repo, ".agents", "plugins", "mcpscope-repo", "mcp_config.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Servers map[string]struct {
+				URL     string   `json:"url"`
+				Command string   `json:"command"`
+				Args    []string `json:"args"`
+			} `json:"mcpServers"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if b := doc.Servers["browser"]; b.Command != "npx" || len(b.Args) != 2 || b.Args[1] != "browser-mcp" {
+			t.Fatalf("%s: AGY lost the unmanaged server: %s", when, raw)
+		}
+		if n := doc.Servers["notion"]; !strings.HasPrefix(n.URL, m.Broker.BaseURL) {
+			t.Fatalf("%s: notion bypasses the proxy: %s", when, raw)
+		}
+	}
+	checkAGY("takeover")
+	if rep, err := Render(m, Options{StateDir: state}); err != nil || rep.Refused || rep.Drifted {
+		t.Fatalf("expected a clean re-render, got %+v err=%v", rep, err)
+	}
+	checkAGY("re-render")
+
+	// A plugin that cannot be read must stop takeover and stay in place.
+	if err := os.MkdirAll(b3Agy, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(b3Agy, "mcp_config.json"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Render(m, Options{StateDir: state, Takeover: true}); err == nil {
+		t.Fatal("expected takeover to fail on an unreadable B3 plugin")
+	}
+	if _, err := os.Lstat(filepath.Join(b3Agy, "mcp_config.json")); err != nil {
+		t.Fatalf("unreadable plugin was removed: %v", err)
 	}
 }
 
