@@ -11,6 +11,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
+	_ "github.com/brandonwie/mcpscope/internal/testenv"
 )
 
 func runGitCmd(t *testing.T, dir string, args ...string) {

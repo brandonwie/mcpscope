@@ -9,6 +9,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
+	_ "github.com/brandonwie/mcpscope/internal/testenv"
 )
 
 func TestAGYSourcesAndGlobalPlanHash(t *testing.T) {

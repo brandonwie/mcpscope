@@ -11,6 +11,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/scanner"
+	_ "github.com/brandonwie/mcpscope/internal/testenv"
 )
 
 func initGitRepo(t *testing.T, dir string) {

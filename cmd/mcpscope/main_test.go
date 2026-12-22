@@ -21,6 +21,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/daemon"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
+	_ "github.com/brandonwie/mcpscope/internal/testenv"
 )
 
 func captureRun(t *testing.T, args ...string) (string, error) {
