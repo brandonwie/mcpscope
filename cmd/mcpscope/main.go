@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -131,7 +132,7 @@ Usage:
   mcpscope onboard [--apply] [--plan-sha SHA] [--servers a,b] [--vault-headers] [--prune-global] [--dry-run] [--manifest PATH] [--state-dir DIR] [--json]
   mcpscope vault set-header <server> <header-name> (--value-stdin | --from-env VAR) [--manifest PATH] [--state-dir DIR] [--json]
   mcpscope vault clear-headers <server> [--manifest PATH] [--state-dir DIR] [--json]
-  mcpscope adopt [--manifest PATH] [--slug S] [--vendors claude,codex,agy] [--servers s1,s2] [--from-config F] [--plan-sha SHA] [--claude-local-fallback] [--takeover-foreign] [--prune-global] [--shadow] [--dry-run] [--json] <repo-path>
+  mcpscope adopt [--manifest PATH] [--slug S] [--vendors claude,codex,agy,opencode] [--servers s1,s2] [--from-config F] [--plan-sha SHA] [--claude-local-fallback] [--takeover-foreign] [--prune-global] [--shadow] [--confirm worktree,untrack,prune] [--dry-run] [--json] <repo-path>
   mcpscope restore [--state-dir DIR] [--json] <backup-id>
   mcpscope backups [--state-dir DIR] [--json]
   mcpscope verify [--manifest PATH] [--kill-test] [--json] <repo-slug-or-path> <server>
@@ -139,7 +140,7 @@ Usage:
   mcpscope migrate-home [--manifest PATH] [--dry-run] [--json]
   mcpscope toggle [--manifest PATH] [--exposure native|gateway] [--approve-stdio] [--no-render] [--json] <repo-slug> <server> <on|off>
   mcpscope kill [--manifest PATH] [--json] <server> <on|off>
-  mcpscope add-repo [--manifest PATH] [--slug SLUG] [--vendors claude,codex,agy] [--servers s1,s2] [--from-config PATH] [--no-render] [--json] <repo-path>
+  mcpscope add-repo [--manifest PATH] [--slug SLUG] [--vendors claude,codex,agy,opencode] [--servers s1,s2] [--from-config PATH] [--no-render] [--json] <repo-path>
   mcpscope remove-repo [--manifest PATH] [--clean] [--json] <repo-slug>
   mcpscope cache <stats|clear|mode> [--manifest PATH] [--server ID] [--tier2 on|off] [--json]
   mcpscope broker <status|sync|login|logout|activity> [--manifest PATH] [--no-browser] [--json] [server]
@@ -295,7 +296,7 @@ func cmdImportB3(args []string) error {
 			return fmt.Errorf("manifest already exists at %s (pass --force to overwrite)", *mPath)
 		}
 	}
-	m, err := manifest.ImportB3(fs.Arg(0))
+	m, skipped, err := manifest.ImportB3WithSkipped(fs.Arg(0))
 	if err != nil {
 		return err
 	}
@@ -310,9 +311,13 @@ func cmdImportB3(args []string) error {
 			"manifest": *mPath,
 			"servers":  len(m.Servers),
 			"repos":    len(m.Repos),
+			"skipped":  skipped,
 		})
 	}
 	fmt.Printf("Imported %d servers and %d repos from B3 (read-only) -> %s\n", len(m.Servers), len(m.Repos), *mPath)
+	if len(skipped) > 0 {
+		fmt.Printf("Skipped servers with an unknown launcher: %s\n", strings.Join(skipped, ", "))
+	}
 	return nil
 }
 
@@ -397,7 +402,7 @@ func cmdAdopt(args []string) error {
 	mPath := fs.String("manifest", manifest.DefaultManifestPath(), "manifest path")
 	stateDir := fs.String("state-dir", manifest.DefaultStateDir(), "backup state directory")
 	slug := fs.String("slug", "", "repository slug")
-	vendors := fs.String("vendors", "claude,codex,agy", "comma-separated vendors")
+	vendors := fs.String("vendors", "claude,codex,agy,opencode", "comma-separated vendors")
 	servers := fs.String("servers", "", "comma-separated catalog servers to enable")
 	localFallback := fs.Bool("claude-local-fallback", false, "use Claude local project config for tracked .mcp.json")
 	fromConfig := fs.String("from-config", "", "specific reviewed config file to adopt from")
@@ -405,11 +410,12 @@ func cmdAdopt(args []string) error {
 	takeover := fs.Bool("takeover-foreign", false, "back up and replace untracked existing/B3 stubs")
 	pruneGlobal := fs.Bool("prune-global", false, "back up and prune conflicting global entries for adopted servers")
 	shadow := fs.Bool("shadow", false, "track read-only without writing repo stubs")
+	confirm := fs.String("confirm", "", "comma-separated risks you accept: worktree, untrack, prune (see --dry-run)")
 	dryRun := fs.Bool("dry-run", false, "preview adoption plan without writing")
 	asJSON := fs.Bool("json", false, "output JSON")
 	valFlags := map[string]bool{
 		"manifest": true, "state-dir": true, "slug": true, "vendors": true,
-		"servers": true, "from-config": true, "plan-sha": true,
+		"servers": true, "from-config": true, "plan-sha": true, "confirm": true,
 	}
 	if err := fs.Parse(reorderFlags(args, valFlags)); err != nil {
 		return err
@@ -442,6 +448,7 @@ func cmdAdopt(args []string) error {
 		TakeoverForeign:     *takeover,
 		PruneGlobal:         *pruneGlobal,
 		ShadowOnly:          *shadow,
+		Confirm:             splitList(*confirm),
 		DryRun:              *dryRun,
 	})
 	if *asJSON && rep != nil {
@@ -453,8 +460,21 @@ func cmdAdopt(args []string) error {
 	if !*asJSON {
 		fmt.Printf("Adopt (%s) %s: adopted=%v preserved=%v backup=%s\n",
 			rep.Mode, rep.Slug, rep.AdoptedServers, rep.PreservedDirect, rep.BackupID)
+		for _, r := range rep.Risks {
+			fmt.Printf("  ! %s: %s\n", r.Code, r.Message)
+		}
 	}
 	return nil
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
 }
 
 func cmdRestore(args []string) error {
@@ -834,19 +854,20 @@ func cmdAddRepo(args []string) error {
 	fs := flag.NewFlagSet("add-repo", flag.ContinueOnError)
 	mPath := fs.String("manifest", manifest.DefaultManifestPath(), "manifest path")
 	slugFlag := fs.String("slug", "", "repository slug (defaults to directory basename)")
-	vendorsFlag := fs.String("vendors", "claude,codex,agy", "comma-separated vendors (claude,codex,agy)")
+	vendorsFlag := fs.String("vendors", "claude,codex,agy,opencode", "comma-separated vendors (claude,codex,agy,opencode)")
 	serversFlag := fs.String("servers", "", "comma-separated catalog server names to enable")
 	fromConfig := fs.String("from-config", "", "optional reviewed MCP config file to import servers from")
 	noRender := fs.Bool("no-render", false, "update manifest only without rendering")
+	confirm := fs.String("confirm", "", "accept a risk: worktree")
 	asJSON := fs.Bool("json", false, "output JSON")
 	valFlags := map[string]bool{
-		"manifest": true, "slug": true, "vendors": true, "servers": true, "from-config": true,
+		"manifest": true, "slug": true, "vendors": true, "servers": true, "from-config": true, "confirm": true,
 	}
 	if err := fs.Parse(reorderFlags(args, valFlags)); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return errors.New("usage: mcpscope add-repo [--slug SLUG] [--vendors claude,codex,agy] [--servers s1,s2] [--from-config PATH] <repo-path>")
+		return errors.New("usage: mcpscope add-repo [--slug SLUG] [--vendors claude,codex,agy,opencode] [--servers s1,s2] [--from-config PATH] <repo-path>")
 	}
 
 	rawPath, err := manifest.ExpandHome(fs.Arg(0))
@@ -878,6 +899,9 @@ func cmdAddRepo(args []string) error {
 		}
 	}
 
+	if owner := audit.WorktreeOwner(m, absPath); owner != "" && !slices.Contains(splitList(*confirm), "worktree") {
+		return fmt.Errorf("%s is a worktree of %q, and MCPScope already keeps its configs up to date; to register it as a separate repo, add --confirm worktree", filepath.Base(absPath), owner)
+	}
 	slug := strings.TrimSpace(*slugFlag)
 	if slug == "" {
 		slug = slugFromPath(absPath)
@@ -1007,7 +1031,7 @@ func detectFormatFromPath(p string) string {
 	switch {
 	case base == "config.toml":
 		return "codex"
-	case base == "opencode.json":
+	case base == "opencode.json" || base == "opencode.jsonc":
 		return "opencode"
 	case base == "mcp_config.json":
 		return "agy"

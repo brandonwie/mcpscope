@@ -365,15 +365,14 @@ func GlobalAGYPaths(home string) []string {
 }
 
 func checkKnownConfigs(dir string, seenFiles map[string]bool, report *ScanReport) {
-	candidates := []struct {
-		rel    string
-		format string
-	}{
+	candidates := []struct{ rel, format string }{
 		{".mcp.json", "claude"}, {".agents/mcp_config.json", "agy"},
 		{filepath.Join(".codex", "config.toml"), "codex"},
 		{filepath.Join(".cursor", "mcp.json"), "cursor"},
 		{filepath.Join(".vscode", "mcp.json"), "vscode"},
-		{"opencode.json", "opencode"},
+	}
+	for _, rel := range OpenCodeConfigFiles {
+		candidates = append(candidates, struct{ rel, format string }{rel, "opencode"})
 	}
 
 	for _, c := range candidates {
@@ -462,19 +461,83 @@ func parseStandardJSONServers(raw []byte) ([]DiscoveredServer, error) {
 	return extractJSONServerMap(serversRaw), nil
 }
 
+// OpenCodeConfigFiles lists the project files OpenCode 2 merges, weakest first.
+// A later file replaces the whole entry of a server with the same name.
+var OpenCodeConfigFiles = []string{
+	"opencode.json",
+	"opencode.jsonc",
+	filepath.Join(".opencode", "opencode.json"),
+	filepath.Join(".opencode", "opencode.jsonc"),
+}
+
 func parseOpenCodeJSONServers(raw []byte) ([]DiscoveredServer, error) {
 	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	if err := json.Unmarshal(stripJSONC(raw), &doc); err != nil {
 		return nil, err
 	}
 	mcpMap, ok := doc["mcp"].(map[string]any)
 	if !ok {
 		return nil, nil
 	}
-	if nested, ok := mcpMap["servers"].(map[string]any); ok {
-		return extractJSONServerMap(nested), nil
+	// OpenCode 2 keeps servers under mcp.servers. It still reads the version 1
+	// form, with the server names directly under mcp.
+	all := map[string]any{}
+	for name, v := range mcpMap {
+		if name != "servers" && name != "timeout" {
+			all[name] = v
+		}
 	}
-	return extractJSONServerMap(mcpMap), nil
+	if nested, ok := mcpMap["servers"].(map[string]any); ok {
+		for name, v := range nested {
+			all[name] = v
+		}
+	}
+	return extractJSONServerMap(all), nil
+}
+
+// stripJSONC turns JSON with comments and trailing commas into plain JSON.
+// Strings stay untouched, so a URL such as "https://x" survives.
+func stripJSONC(raw []byte) []byte {
+	out := make([]byte, 0, len(raw))
+	inString := false
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		switch {
+		case inString:
+			out = append(out, c)
+			if c == '\\' && i+1 < len(raw) {
+				i++
+				out = append(out, raw[i])
+			} else if c == '"' {
+				inString = false
+			}
+		case c == '"':
+			inString = true
+			out = append(out, c)
+		case c == '/' && i+1 < len(raw) && raw[i+1] == '/':
+			for i+1 < len(raw) && raw[i+1] != '\n' {
+				i++
+			}
+		case c == '/' && i+1 < len(raw) && raw[i+1] == '*':
+			i += 2
+			for i < len(raw) && !(raw[i] == '*' && i+1 < len(raw) && raw[i+1] == '/') {
+				i++
+			}
+			i++
+		case c == '}' || c == ']':
+			end := len(out)
+			for end > 0 && strings.IndexByte(" \t\r\n", out[end-1]) >= 0 {
+				end--
+			}
+			if end > 0 && out[end-1] == ',' {
+				out = append(out[:end-1], out[end:]...)
+			}
+			out = append(out, c)
+		default:
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // ExtractJSONServerMap parses a JSON mcpServers/servers object into DiscoveredServer records.
@@ -543,7 +606,11 @@ func extractJSONServerMap(m map[string]any) []DiscoveredServer {
 			markStdioShim(&ds)
 		}
 
-		if envMap, ok := obj["env"].(map[string]any); ok {
+		envMap, ok := obj["env"].(map[string]any)
+		if !ok {
+			envMap, ok = obj["environment"].(map[string]any) // OpenCode
+		}
+		if ok {
 			for k, v := range envMap {
 				ds.EnvKeys = append(ds.EnvKeys, k)
 				if s, ok := v.(string); ok {

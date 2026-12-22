@@ -690,3 +690,148 @@ func TestStdioPlanes(t *testing.T) {
 		t.Fatal("shim toggle changed files", rep, err)
 	}
 }
+
+func openCodeManifest(repo string) *manifest.Manifest {
+	return &manifest.Manifest{
+		SchemaVersion: manifest.SchemaVersion,
+		Broker:        manifest.DefaultBroker(),
+		Servers: map[string]manifest.ServerConfig{
+			"notion": {Transport: "http", URL: "https://mcp.notion.com/mcp", BrokerID: "notion", AuthTier: "broker"},
+			"local":  {Transport: "stdio", StdioMode: "direct", Command: "uvx", Args: []string{"tool", "--ro"}, Env: map[string]string{"MODE": "ro"}},
+		},
+		Repos: map[string]manifest.RepoConfig{"demo": {
+			Path: repo, Vendors: []string{"opencode"}, Worktrees: "auto",
+			Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}, "local": {Enabled: true}},
+		}},
+	}
+}
+
+func readJSON(t *testing.T, path string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("%v in %s", err, raw)
+	}
+	return doc
+}
+
+func TestOpenCodeSharesItsProjectFile(t *testing.T) {
+	t.Setenv("MCPSCOPE_STATE_DIR", t.TempDir())
+	repo := filepath.Join(t.TempDir(), "demo")
+	if err := os.MkdirAll(filepath.Join(repo, ".opencode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, repo)
+	wt := filepath.Join(repo, ".worktrees", "wt")
+	runGit(t, repo, "worktree", "add", "-b", "wt", wt)
+	path := filepath.Join(repo, OpenCodeConfigRel)
+	own := `{"theme":"mine","mcp":{"timeout":5,"servers":{"private":{"type":"local","command":["x"]}}}}`
+	if err := os.WriteFile(path, []byte(own), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := openCodeManifest(repo)
+	render := func(o Options) *Report {
+		t.Helper()
+		o.EnsureExclude = true
+		rep, err := Render(m, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	if rep := render(Options{}); rep.Refused {
+		t.Fatalf("refused: %+v", rep.Actions)
+	}
+
+	for _, p := range []string{path, filepath.Join(wt, OpenCodeConfigRel)} {
+		servers := readJSON(t, p)["mcp"].(map[string]any)["servers"].(map[string]any)
+		remote := servers["notion"].(map[string]any)
+		headers, _ := remote["headers"].(map[string]any)
+		if remote["type"] != "remote" || remote["url"] != "http://127.0.0.1:8787/mcp/r/demo/s/notion" || remote["oauth"] != false || !strings.HasPrefix(fmt.Sprint(headers["Authorization"]), "Bearer ") {
+			t.Fatalf("%s: unexpected remote entry %+v", p, remote)
+		}
+		local := servers["local"].(map[string]any)
+		if local["type"] != "local" || fmt.Sprint(local["command"]) != "[uvx tool --ro]" || fmt.Sprint(local["environment"]) != "map[MODE:ro]" || local["args"] != nil || local["env"] != nil {
+			t.Fatalf("%s: unexpected local entry %+v", p, local)
+		}
+	}
+	doc := readJSON(t, path)
+	mcp := doc["mcp"].(map[string]any)
+	if doc["theme"] != "mine" || mcp["timeout"] != 5.0 || mcp["servers"].(map[string]any)["private"] == nil {
+		t.Fatalf("user content lost: %+v", doc)
+	}
+	if out, err := exec.Command("git", "-C", wt, "status", "--porcelain").Output(); err != nil || len(out) != 0 {
+		t.Fatalf("worktree is not clean: %s %v", out, err)
+	}
+	for _, a := range render(Options{CheckOnly: true}).Actions {
+		if a.Status != "unchanged" {
+			t.Fatalf("second render is not stable: %+v", a)
+		}
+	}
+
+	// An edit of an entry that MCPScope owns is drift. Other edits are not.
+	raw, _ := os.ReadFile(path)
+	if err := os.WriteFile(path, []byte(strings.Replace(string(raw), "/s/notion", "/s/other", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rep := render(Options{}); !rep.Refused {
+		t.Fatalf("edited entry was not refused: %+v", rep.Actions)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(string(raw), "mine", "other", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rep := render(Options{}); rep.Refused {
+		t.Fatalf("unrelated edit was refused: %+v", rep.Actions)
+	}
+
+	if _, err := CleanRepo(m, "demo"); err != nil {
+		t.Fatal(err)
+	}
+	left := readJSON(t, path)
+	servers := left["mcp"].(map[string]any)["servers"].(map[string]any)
+	if left["theme"] != "other" || len(servers) != 1 || servers["private"] == nil {
+		t.Fatalf("clean touched user content: %+v", left)
+	}
+	if _, err := os.Stat(filepath.Join(wt, ".opencode")); !os.IsNotExist(err) {
+		t.Fatalf("clean left the file it created: %v", err)
+	}
+}
+
+func TestOpenCodeRefusesFilesItCannotEditSafely(t *testing.T) {
+	for name, setup := range map[string]func(t *testing.T, repo string){
+		"refused_tracked": func(t *testing.T, repo string) {
+			if err := os.WriteFile(filepath.Join(repo, OpenCodeConfigRel), []byte("{}"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			runGit(t, repo, "add", "-f", OpenCodeConfigRel)
+			runGit(t, repo, "commit", "-m", "track")
+		},
+		"refused_foreign": func(t *testing.T, repo string) {
+			if err := os.WriteFile(filepath.Join(repo, OpenCodeConfigRel), []byte("{\n // note\n}"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("MCPSCOPE_STATE_DIR", t.TempDir())
+			repo := t.TempDir()
+			initGitRepo(t, repo)
+			if err := os.MkdirAll(filepath.Join(repo, ".opencode"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			setup(t, repo)
+			before, _ := os.ReadFile(filepath.Join(repo, OpenCodeConfigRel))
+			rep, err := Render(openCodeManifest(repo), Options{EnsureExclude: true})
+			if err != nil || !rep.Refused || rep.Actions[0].Status != name {
+				t.Fatalf("got %+v, %v", rep, err)
+			}
+			if after, _ := os.ReadFile(filepath.Join(repo, OpenCodeConfigRel)); string(after) != string(before) {
+				t.Fatalf("refused file changed: %s", after)
+			}
+		})
+	}
+}

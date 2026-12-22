@@ -306,7 +306,9 @@ public struct CLIRunner: Sendable {
         claudeLocalFallback: Bool = false,
         takeoverForeign: Bool = false,
         pruneGlobal: Bool = false,
-        shadowOnly: Bool = false
+        shadowOnly: Bool = false,
+        confirm: [String] = [],
+        dryRun: Bool = false
     ) async throws -> AdoptResult {
         var args = ["adopt", repoPath, "--json"] + manifestArgs()
         if let cfg = fromConfig, !cfg.isEmpty {
@@ -326,6 +328,12 @@ public struct CLIRunner: Sendable {
         }
         if shadowOnly {
             args.append("--shadow")
+        }
+        if !confirm.isEmpty {
+            args += ["--confirm", confirm.joined(separator: ",")]
+        }
+        if dryRun {
+            args.append("--dry-run")
         }
         return try await runJSON(args)
     }

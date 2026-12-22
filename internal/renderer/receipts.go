@@ -90,7 +90,7 @@ func (r *reconciler) run() (retErr error) {
 	}
 	vendors := r.repo.Vendors
 	if r.clean {
-		vendors = []string{"claude", "codex", "agy"}
+		vendors = []string{"claude", "codex", "agy", "opencode"}
 	}
 	var legacy map[string]string
 	if r.clean {
@@ -159,6 +159,9 @@ func (r *reconciler) legacyTarget(link, target, part string) bool {
 }
 
 func (r *reconciler) attach(wt, v string) error {
+	if v == "opencode" {
+		return r.attachOpenCode(wt)
+	}
 	rel, part := ".mcp.json", "claude.mcp.json"
 	var carried map[string]any // servers of a B3 AGY plugin that takeover replaces
 	switch v {
@@ -505,15 +508,108 @@ func (r *reconciler) servers(wt, v string) map[string]any {
 		}
 		result[name] = entry
 	}
+	if v == "opencode" {
+		for name, entry := range result {
+			result[name] = openCodeEntry(entry.(map[string]any))
+		}
+	}
 	return result
+}
+
+// OpenCodeConfigRel is the project file MCPScope shares with the user. OpenCode
+// 2 lets it override opencode.json, so the user's own file is never edited.
+var OpenCodeConfigRel = filepath.Join(".opencode", "opencode.json")
+
+// openCodeEntry converts a rendered entry to the OpenCode 2 schema. OAuth is off
+// because the daemon signs in to the upstream server.
+func openCodeEntry(entry map[string]any) map[string]any {
+	if url, ok := entry["url"]; ok {
+		return map[string]any{"type": "remote", "url": url, "headers": entry["headers"], "oauth": false}
+	}
+	command := []string{entry["command"].(string)}
+	if args, ok := entry["args"].([]string); ok {
+		command = append(command, args...)
+	}
+	out := map[string]any{"type": "local", "command": command}
+	if env, ok := entry["env"]; ok {
+		out["environment"] = env
+	}
+	return out
+}
+
+func (r *reconciler) attachOpenCode(wt string) error {
+	path := filepath.Join(wt, OpenCodeConfigRel)
+	dir := filepath.Dir(path)
+	if fi, err := os.Lstat(dir); err == nil && !fi.IsDir() {
+		if r.clean {
+			return nil
+		}
+		return r.action("opencode", dir, "refused_foreign", "not a physical directory")
+	} else if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	tracked, err := gitTracked(wt, OpenCodeConfigRel)
+	if err != nil {
+		return r.action("opencode", path, "refused_tracked", err.Error())
+	}
+	if tracked {
+		if r.clean {
+			return nil
+		}
+		return r.action("opencode", path, "refused_tracked", "git-tracked attachment")
+	}
+	if r.EnsureExclude && !r.DryRun && !r.CheckOnly && !r.clean {
+		if err := ensureGitInfoExclude(wt, []string{"/" + filepath.ToSlash(OpenCodeConfigRel)}); err != nil {
+			return err
+		}
+	}
+	desired := map[string]any{}
+	if !r.clean {
+		desired = r.servers(wt, "opencode")
+	}
+	if err := r.reconcileShared(sharedJSON{
+		vendor: "opencode", path: path, key: path, marker: marker,
+		noun: "OpenCode config", entry: "server", object: []string{"mcp", "servers"},
+		seed:     map[string]any{"$schema": "https://opencode.ai/config.json"},
+		takeover: r.Takeover,
+	}, desired); err != nil {
+		return err
+	}
+	if r.clean {
+		if err := os.Remove(dir); err != nil && !os.IsNotExist(err) && !errors.Is(err, syscall.ENOTEMPTY) && !errors.Is(err, syscall.EEXIST) {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *reconciler) fallback(wt string) error {
 	path := ClaudeConfigPath(r.ClaudeConfigDir)
-	key := path + "#" + wt
+	desired := map[string]any{}
+	if !r.clean {
+		desired = r.servers(wt, "claude")
+	}
+	return r.reconcileShared(sharedJSON{
+		vendor: "claude", path: path, key: path + "#" + wt, marker: "projects.mcpServers",
+		noun: "Claude settings", entry: "project entry", object: []string{"projects", wt, "mcpServers"},
+	}, desired)
+}
+
+// sharedJSON names a JSON file that MCPScope edits together with its owner.
+// Only the entries recorded in the receipt belong to MCPScope.
+type sharedJSON struct {
+	vendor, path, key, marker string
+	noun, entry               string         // words for messages
+	object                    []string       // path to the server object
+	seed                      map[string]any // content of a file that MCPScope creates
+	takeover                  bool           // replace an entry MCPScope does not own yet
+}
+
+func (r *reconciler) reconcileShared(t sharedJSON, desired map[string]any) error {
+	path, key := t.path, t.key
 	rec := r.files[key]
 	if fi, e := os.Lstat(path); e == nil && !fi.Mode().IsRegular() {
-		return r.action("claude", path, "refused_foreign", "expected physical Claude settings")
+		return r.action(t.vendor, path, "refused_foreign", "expected physical "+t.noun)
 	}
 	old, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
@@ -523,37 +619,46 @@ func (r *reconciler) fallback(wt string) error {
 		delete(r.files, key)
 		return nil
 	}
+	if old == nil && len(desired) == 0 {
+		return r.action(t.vendor, path, "unchanged", "")
+	}
 	doc := map[string]any{}
+	for k, v := range t.seed {
+		if old == nil {
+			doc[k] = v
+		}
+	}
 	if old != nil {
 		dec := json.NewDecoder(bytes.NewReader(old))
 		dec.UseNumber()
 		if !json.Valid(old) || dec.Decode(&doc) != nil || doc == nil {
-			return fmt.Errorf("invalid Claude settings %s", path)
+			if t.seed != nil {
+				return r.action(t.vendor, path, "refused_foreign", "not plain JSON, so MCPScope cannot edit it without losing comments")
+			}
+			return fmt.Errorf("invalid %s %s", t.noun, path)
 		}
 	}
 	obj := doc
-	for _, part := range []string{"projects", wt, "mcpServers"} {
+	for _, part := range t.object {
 		if _, ok := obj[part]; !ok {
 			obj[part] = map[string]any{}
 		}
 		sub, ok := obj[part].(map[string]any)
 		if !ok {
-			return fmt.Errorf("Claude settings %s must be an object", part)
+			return fmt.Errorf("%s %s must be an object", t.noun, part)
 		}
 		obj = sub
 	}
-	for id, hash := range rec.Servers {
-		if data, ok := obj[id]; ok {
-			curNoEsc := digest(encodeNoEscape(data))
-			curEsc := digest(encode(data))
-			if curNoEsc != hash && curEsc != hash {
-				return r.action("claude", path, "refused_drift", "modified project entry "+id)
+	if !t.takeover {
+		for id, hash := range rec.Servers {
+			if data, ok := obj[id]; ok {
+				curNoEsc := digest(encodeNoEscape(data))
+				curEsc := digest(encode(data))
+				if curNoEsc != hash && curEsc != hash {
+					return r.action(t.vendor, path, "refused_drift", "modified "+t.entry+" "+id)
+				}
 			}
 		}
-	}
-	desired := map[string]any{}
-	if !r.clean {
-		desired = r.servers(wt, "claude")
 	}
 	changed := false
 	for id := range rec.Servers {
@@ -568,8 +673,8 @@ func (r *reconciler) fallback(wt string) error {
 	for id, data := range desired {
 		wantHash := digest(encodeNoEscape(data))
 		if existing, exists := obj[id]; exists {
-			if _, owned := rec.Servers[id]; !owned {
-				return r.action("claude", path, "refused_foreign", "project entry "+id+" already exists")
+			if _, owned := rec.Servers[id]; !owned && !t.takeover {
+				return r.action(t.vendor, path, "refused_foreign", t.entry+" "+id+" already exists")
 			}
 			if digest(encodeNoEscape(existing)) != wantHash {
 				changed = true
@@ -586,16 +691,44 @@ func (r *reconciler) fallback(wt string) error {
 			delete(r.files, key)
 		} else {
 			rec.Path = path
-			rec.Vendor = "claude"
+			rec.Vendor = t.vendor
 			if rec.SHA == "" && old != nil {
 				rec.SHA = digest(old)
 			}
-			rec.Marker = "projects.mcpServers"
+			rec.Marker = t.marker
 			r.files[key] = rec
 		}
-		return r.action("claude", path, "unchanged", "")
+		return r.action(t.vendor, path, "unchanged", "")
 	}
-	return r.apply("claude", key, path, old, encodeNoEscape(doc), rec, true)
+	if r.clean && t.seed != nil && onlySeedLeft(doc, t) {
+		return r.apply(t.vendor, key, path, old, nil, rec, true)
+	}
+	return r.apply(t.vendor, key, path, old, encodeNoEscape(doc), rec, true)
+}
+
+// onlySeedLeft reports whether a shared file holds nothing but what MCPScope
+// itself wrote when it created the file.
+func onlySeedLeft(doc map[string]any, t sharedJSON) bool {
+	for k, v := range doc {
+		if want, ok := t.seed[k]; ok && v == want {
+			continue
+		}
+		obj, ok := v.(map[string]any)
+		if k != t.object[0] || !ok {
+			return false
+		}
+		for _, part := range t.object[1:] {
+			next, ok := obj[part].(map[string]any)
+			if !ok || len(obj) != 1 {
+				return false
+			}
+			obj = next
+		}
+		if len(obj) != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // LegacyFiles returns only recognized regular files, never traversing a

@@ -10,6 +10,13 @@ enum PanelTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+struct PendingConfirm {
+    let title: String
+    let message: String
+    let button: String
+    let action: () -> Void
+}
+
 struct PendingStdioApproval: Equatable {
     let repoSlug: String
     let serverName: String
@@ -54,6 +61,7 @@ final class MenuModel: ObservableObject {
     @Published private(set) var lastBackupID: String?
     @Published var confirmingAdoptRepoRoot: String?
     @Published var pendingStdioApproval: PendingStdioApproval?
+    @Published private(set) var pendingConfirm: PendingConfirm?
     @Published var pruneGlobalOnAdopt: Bool = false
     @Published var claudeLocalFallback = false
     @Published private(set) var busy = false
@@ -228,6 +236,21 @@ final class MenuModel: ObservableObject {
         }
     }
 
+    /// Shows the confirm panel. The action runs only after the user accepts it.
+    func ask(_ title: String, _ message: String, button: String, action: @escaping () -> Void) {
+        pendingConfirm = PendingConfirm(title: title, message: message, button: button, action: action)
+    }
+
+    func cancelConfirm() {
+        pendingConfirm = nil
+    }
+
+    func acceptConfirm() {
+        let action = pendingConfirm?.action
+        pendingConfirm = nil
+        action?()
+    }
+
     func cancelStdioApproval() {
         pendingStdioApproval = nil
     }
@@ -282,7 +305,7 @@ final class MenuModel: ObservableObject {
         runExclusive { runner in
             do {
                 try await runner.loginBroker(server: server)
-                self.statusBanner = "Browser OAuth started for \(server) — shared once across Claude, Codex & AGY"
+                self.statusBanner = "Browser OAuth started for \(server) — shared once across Claude, Codex, AGY & OpenCode"
                 self.errorBanner = nil
                 self.snapshot = try await runner.status()
             } catch {
@@ -436,17 +459,41 @@ final class MenuModel: ObservableObject {
         claudeLocalFallback: Bool = false,
         takeoverForeign: Bool,
         pruneGlobal: Bool,
-        shadowOnly: Bool
+        shadowOnly: Bool,
+        confirm: [String]? = nil
     ) {
         runExclusive { runner in
             do {
+                if confirm == nil {
+                    let plan = try await runner.adopt(
+                        repoPath: repoRoot,
+                        planSHA: planSHA,
+                        claudeLocalFallback: claudeLocalFallback,
+                        takeoverForeign: takeoverForeign,
+                        pruneGlobal: pruneGlobal,
+                        shadowOnly: shadowOnly,
+                        dryRun: true
+                    )
+                    if let risks = plan.risks, !risks.isEmpty {
+                        self.ask("Continue with \(URL(fileURLWithPath: repoRoot).lastPathComponent)?",
+                                 risks.map(\.message).joined(separator: "\n\n"),
+                                 button: shadowOnly ? "Track Only" : "Adopt with Backup") {
+                            self.adoptRepo(repoRoot: repoRoot, planSHA: planSHA,
+                                           claudeLocalFallback: claudeLocalFallback,
+                                           takeoverForeign: takeoverForeign, pruneGlobal: pruneGlobal,
+                                           shadowOnly: shadowOnly, confirm: risks.map(\.code))
+                        }
+                        return
+                    }
+                }
                 let res = try await runner.adopt(
                     repoPath: repoRoot,
                     planSHA: planSHA,
                     claudeLocalFallback: claudeLocalFallback,
                     takeoverForeign: takeoverForeign,
                     pruneGlobal: pruneGlobal,
-                    shadowOnly: shadowOnly
+                    shadowOnly: shadowOnly,
+                    confirm: confirm ?? []
                 )
                 self.confirmingAdoptRepoRoot = nil
                 if let bid = res.backupID, !bid.isEmpty {

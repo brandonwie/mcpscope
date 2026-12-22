@@ -255,3 +255,65 @@ func TestAuditRenderedStdioShimCleanAndClaudeLocalFallback(t *testing.T) {
 		t.Fatalf("expected wrong_broker_endpoint for mismatched shim --repo, got %+v", aud2.Conflicts)
 	}
 }
+
+func TestOpenCodeOverrideAndWorktreeOwner(t *testing.T) {
+	base, _ := filepath.EvalSymlinks(t.TempDir())
+	repo := filepath.Join(base, "app")
+	wt := filepath.Join(base, "wt")
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main", repo},
+		{"-C", repo, "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "init"},
+		{"-C", repo, "worktree", "add", "-q", "-b", "wt", wt},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	m := &manifest.Manifest{
+		SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker(),
+		Servers: map[string]manifest.ServerConfig{"notion": {Transport: "http", URL: "https://mcp.notion.com/mcp", BrokerID: "notion", AuthTier: "broker"}},
+		Repos:   map[string]manifest.RepoConfig{"app": {Path: repo, Vendors: []string{"opencode"}, Worktrees: "auto", Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}}}},
+	}
+	put := func(rel, url string) {
+		t.Helper()
+		p := filepath.Join(repo, rel)
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(`{"mcp":{"servers":{"notion":{"type":"remote","url":"`+url+`"}}}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	direct := func() (files []string) {
+		t.Helper()
+		rep, err := Run(Options{RepoPath: repo, HomeDir: base, Manifest: m})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range rep.Repos[0].Conflicts {
+			if c.Code == "direct_url_bypassing_broker" {
+				rel, _ := filepath.Rel(repo, c.RepoConfigPath)
+				files = append(files, rel)
+			}
+		}
+		return files
+	}
+	put("opencode.json", "https://mcp.notion.com/mcp")
+	if got := direct(); len(got) != 1 || got[0] != "opencode.json" {
+		t.Fatalf("direct entry not reported: %v", got)
+	}
+	put(filepath.Join(".opencode", "opencode.json"), "http://127.0.0.1:8787/mcp/r/app/s/notion")
+	if got := direct(); len(got) != 0 {
+		t.Fatalf("overridden entry still reported: %v", got)
+	}
+	put(filepath.Join(".opencode", "opencode.jsonc"), "https://mcp.notion.com/mcp")
+	if got := direct(); len(got) != 1 || got[0] != filepath.Join(".opencode", "opencode.jsonc") {
+		t.Fatalf("stronger direct entry not reported: %v", got)
+	}
+
+	rep, err := Run(Options{RepoPath: wt, HomeDir: base, Manifest: m})
+	if err != nil || rep.Repos[0].WorktreeOf != "app" {
+		t.Fatalf("worktree owner not found: %+v %v", rep, err)
+	}
+	if got := WorktreeOwner(m, repo); got != "" {
+		t.Fatalf("a managed root is not a worktree: %q", got)
+	}
+}

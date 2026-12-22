@@ -248,3 +248,29 @@ func TestCodexDottedIDHeaderOrderAndIDEFormatsScrubbing(t *testing.T) {
 		t.Fatalf("opencode brokered bearer scrubbing failed: %+v err=%v", ocfg, err)
 	}
 }
+
+func TestOpenCodeReadsCommentsAndBothSchemas(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "opencode.jsonc")
+	mustWrite(t, path, `{
+  // comment with "quotes" and a trailing comma below
+  "mcp": {
+    "timeout": 5000,
+    "old": { "type": "remote", "url": "https://old.example.com/mcp" }, /* version 1 */
+    "servers": {
+      "new": { "type": "remote", "url": "https://new.example.com/mcp?a=,}" },
+      "tool": { "type": "local", "command": ["uvx", "tool"], "environment": { "MODE": "ro" }, },
+    },
+  },
+}`)
+	cfg, err := InspectConfigFile("", path, "opencode")
+	if err != nil || cfg.ParseError != "" {
+		t.Fatalf("%v %q", err, cfg.ParseError)
+	}
+	got := map[string]DiscoveredServer{}
+	for _, s := range cfg.Servers {
+		got[s.Name] = s
+	}
+	if len(got) != 3 || got["old"].URL != "https://old.example.com/mcp" || got["new"].URL != "https://new.example.com/mcp?a=,}" || got["tool"].Command != "uvx" || len(got["tool"].EnvKeys) != 1 {
+		t.Fatalf("unexpected servers: %+v", got)
+	}
+}

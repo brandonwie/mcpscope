@@ -109,7 +109,7 @@ func TestAdoptPreservesUnadoptedEntriesBackupRestoreAndPlanSHA(t *testing.T) {
 	adoptRep, err := Adopt(AdoptOptions{
 		ManifestPath: mPath, StateDir: stateDir, RepoPath: repo, HomeDir: fakeHome,
 		Vendors: []string{"claude"}, PlanSHA256: aud.Repos[0].PlanSHA256,
-		TakeoverForeign: true, PruneGlobal: true,
+		TakeoverForeign: true, PruneGlobal: true, Confirm: []string{"prune"},
 	})
 	if err != nil {
 		t.Fatalf("Adopt failed: %v", err)
@@ -658,5 +658,112 @@ done
 	}
 	if !vrep.OK || vrep.Verdict != "VERIFIED" || vrep.KillTest == nil || !vrep.KillTest.Passed {
 		t.Fatalf("expected VERIFIED gateway stdio report, got %+v", vrep)
+	}
+}
+
+func TestAdoptAddsOpenCodeToManagedRepo(t *testing.T) {
+	base := t.TempDir()
+	repo, state, mPath := filepath.Join(base, "app"), filepath.Join(base, "state"), filepath.Join(base, "manifest.json")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, repo)
+	old := []string{"claude", "codex"}
+	remote := func(name string, vendors []string) manifest.ServerConfig {
+		return manifest.ServerConfig{Transport: "http", URL: "https://" + name + ".example.com/mcp", BrokerID: name, AuthTier: "broker", Vendors: vendors}
+	}
+	m := &manifest.Manifest{
+		SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker(),
+		Servers: map[string]manifest.ServerConfig{"shared": remote("shared", old), "narrow": remote("narrow", []string{"claude"}), "found": remote("found", []string{"claude"})},
+		Repos: map[string]manifest.RepoConfig{"app": {Path: repo, Vendors: old, Worktrees: "auto", Servers: map[string]manifest.ServerToggle{
+			"shared": {Enabled: true}, "narrow": {Enabled: true}, "found": {Enabled: true},
+		}}},
+	}
+	if err := manifest.Save(mPath, m); err != nil {
+		t.Fatal(err)
+	}
+	userFile := `{"mcp":{"found":{"type":"remote","url":"https://found.example.com/mcp"}}}`
+	if err := os.WriteFile(filepath.Join(repo, "opencode.json"), []byte(userFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Adopt(AdoptOptions{ManifestPath: mPath, StateDir: state, RepoPath: repo, HomeDir: base, TakeoverForeign: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := manifest.Load(mPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{"shared": true, "found": true, "narrow": false} {
+		if got := after.Servers[name].AllowsVendor("opencode"); got != want {
+			t.Errorf("%s open to OpenCode = %v, want %v", name, got, want)
+		}
+	}
+	if after.Servers["shared"].AllowsVendor("cursor") || !containsStr(after.Repos["app"].Vendors, "opencode") {
+		t.Fatalf("unexpected manifest: %+v", after)
+	}
+	path := filepath.Join(repo, renderer.OpenCodeConfigRel)
+	endpoint := after.BrokerRepoEndpointURL("app", "found", after.Servers["found"])
+	if chk := checkRenderedVendorURL(repo, "opencode", "found", endpoint, "", "", "", ""); !chk.OK {
+		t.Fatalf("rendered OpenCode entry not verified: %+v", chk)
+	}
+	if got, _ := os.ReadFile(filepath.Join(repo, "opencode.json")); string(got) != userFile {
+		t.Fatalf("user file changed: %s", got)
+	}
+	if _, err := Restore(state, rep.BackupID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("restore left %s: %v", path, err)
+	}
+}
+
+func TestAdoptAsksBeforeRiskyEffects(t *testing.T) {
+	base, _ := filepath.EvalSymlinks(t.TempDir())
+	repo, wt, mPath := filepath.Join(base, "app"), filepath.Join(base, "wt"), filepath.Join(base, "manifest.json")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, repo)
+	if out, err := exec.Command("git", "-C", repo, "worktree", "add", "-b", "wt", wt).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	global := `{"mcpServers":{"notion":{"type":"http","url":"https://mcp.notion.com/mcp"}}}`
+	if err := os.WriteFile(filepath.Join(base, ".claude.json"), []byte(global), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts := AdoptOptions{ManifestPath: mPath, StateDir: filepath.Join(base, "state"), RepoPath: repo, HomeDir: base, TakeoverForeign: true}
+	if err := manifest.Save(mPath, &manifest.Manifest{
+		SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker(),
+		Servers: map[string]manifest.ServerConfig{"notion": {Transport: "http", URL: "https://mcp.notion.com/mcp", BrokerID: "notion", AuthTier: "broker"}},
+		Repos:   map[string]manifest.RepoConfig{"app": {Path: repo, Vendors: []string{"claude"}, Worktrees: "auto", Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for code, change := range map[string]func(*AdoptOptions){
+		"worktree": func(o *AdoptOptions) { o.RepoPath = wt },
+		"untrack":  func(o *AdoptOptions) { o.ShadowOnly = true },
+		"prune":    func(o *AdoptOptions) { o.PruneGlobal = true },
+	} {
+		t.Run(code, func(t *testing.T) {
+			o := opts
+			change(&o)
+			before, _ := os.ReadFile(mPath)
+			if _, err := Adopt(o); !errors.Is(err, ErrNeedsConfirmation) || !strings.Contains(err.Error(), "--confirm "+code) {
+				t.Fatalf("not refused: %v", err)
+			}
+			if after, _ := os.ReadFile(mPath); string(after) != string(before) {
+				t.Fatal("a refused adoption changed the manifest")
+			}
+			o.DryRun = true
+			rep, err := Adopt(o)
+			if err != nil || len(rep.Risks) != 1 || rep.Risks[0].Code != code || rep.Risks[0].Message == "" {
+				t.Fatalf("dry run did not list the risk: %+v %v", rep, err)
+			}
+		})
+	}
+	opts.ShadowOnly, opts.Confirm = true, []string{"untrack"}
+	if rep, err := Adopt(opts); err != nil || rep.Mode != "track_only" {
+		t.Fatalf("confirmed adoption failed: %+v %v", rep, err)
 	}
 }

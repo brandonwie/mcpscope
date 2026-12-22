@@ -35,7 +35,8 @@ type AdoptOptions struct {
 	PlanSHA256          string
 	TakeoverForeign     bool
 	PruneGlobal         bool
-	ShadowOnly          bool // registers repo with vendors=[] (Track Only — zero repo writes)
+	ShadowOnly          bool     // registers repo with vendors=[] (Track Only — zero repo writes)
+	Confirm             []string // risk codes that the user accepted
 	DryRun              bool
 	HomeDir             string
 	ClaudeConfigDir     string
@@ -54,8 +55,54 @@ type AdoptReport struct {
 	SkippedSecretServers []string         `json:"skipped_secret_servers"`
 	TrackedSkipped       []string         `json:"-"`
 	PrunedGlobal         []string         `json:"pruned_global"`
+	Risks                []Risk           `json:"risks,omitempty"`
 	Render               *renderer.Report `json:"-"`
 	Audit                *audit.RepoAudit `json:"-"`
+}
+
+// Risk is an effect beyond the adopted repo that the user must accept by name.
+type Risk struct {
+	Code    string `json:"code"` // "worktree" | "untrack" | "prune"
+	Message string `json:"message"`
+}
+
+// ErrNeedsConfirmation reports risks that --confirm did not name.
+var ErrNeedsConfirmation = errors.New("needs confirmation")
+
+func adoptRisks(ra audit.RepoAudit, m *manifest.Manifest, slug string, opts AdoptOptions) []Risk {
+	var risks []Risk
+	if ra.WorktreeOf != "" {
+		risks = append(risks, Risk{"worktree", fmt.Sprintf("%s is a worktree of %q, and MCPScope already keeps its configs up to date. This registers it as a second, separate repo.", filepath.Base(ra.RepoPath), ra.WorktreeOf)})
+	}
+	if opts.ShadowOnly && len(m.Repos[slug].Vendors) > 0 {
+		risks = append(risks, Risk{"untrack", fmt.Sprintf("MCPScope stops updating the config files of %q. The current files stay and can go stale.", slug)})
+	}
+	if opts.PruneGlobal && !opts.ShadowOnly {
+		var entries []string
+		for _, c := range ra.Conflicts {
+			if c.Code == "global_direct_shadows_or_duplicates" {
+				entries = append(entries, fmt.Sprintf("%s from %s", c.Server, manifest.ContractHome(c.GlobalConfigPath)))
+			}
+		}
+		if len(entries) > 0 {
+			risks = append(risks, Risk{"prune", "This removes " + strings.Join(entries, ", ") + ". Every repo that MCPScope does not manage loses it too."})
+		}
+	}
+	return risks
+}
+
+func unconfirmed(risks []Risk, confirm []string) error {
+	var codes, lines []string
+	for _, r := range risks {
+		if !containsStr(confirm, r.Code) {
+			codes = append(codes, r.Code)
+			lines = append(lines, r.Message)
+		}
+	}
+	if len(codes) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: %s To proceed, add --confirm %s", ErrNeedsConfirmation, strings.Join(lines, " "), strings.Join(codes, ","))
 }
 
 // Adopt executes a safe, backed-up migration from existing direct MCP configs to MCPScope.
@@ -136,6 +183,13 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 		Audit:                &ra,
 	}
 
+	rep.Risks = adoptRisks(ra, m, slug, opts)
+	if !opts.DryRun {
+		if err := unconfirmed(rep.Risks, opts.Confirm); err != nil {
+			return rep, err
+		}
+	}
+
 	// Collect candidate servers from --from-config (or all discovered repo sources) + --servers.
 	selectedSources := []audit.ScopeSource{}
 	fromAbs := ""
@@ -182,7 +236,7 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 		}
 		for _, src := range selectedSources {
 			for _, s := range src.Servers {
-				if s.Disabled || s.HasInlineSecrets || s.RoutesThroughSelf {
+				if s.Disabled || s.Overridden || s.HasInlineSecrets || s.RoutesThroughSelf {
 					if s.HasInlineSecrets {
 						rep.SkippedSecretServers = append(rep.SkippedSecretServers, s.Name)
 					}
@@ -226,7 +280,7 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 
 	vendors := opts.Vendors
 	if len(vendors) == 0 {
-		vendors = []string{"claude", "codex", "agy"}
+		vendors = []string{"claude", "codex", "agy", "opencode"}
 	}
 	// Filter out any vendor whose target stub is git-tracked (NEVER mutate shared team files!).
 	writableVendors := make([]string, 0, len(vendors))
@@ -245,6 +299,7 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 
 	// Decide which brokered remote servers to adopt into manifest (all other servers stay preserved verbatim!).
 	adoptedSet := map[string]bool{}
+	foundIn := map[string][]string{} // vendors whose own config had the server
 	for _, sn := range opts.Servers {
 		sn = strings.TrimSpace(sn)
 		if sn == "" {
@@ -257,7 +312,7 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 	}
 	for _, src := range selectedSources {
 		for _, s := range src.Servers {
-			if s.Disabled || s.RoutesThroughSelf {
+			if s.Disabled || s.Overridden || s.RoutesThroughSelf {
 				continue
 			}
 			if s.Name == manifest.GatewayServerName && !opts.ShadowOnly {
@@ -283,6 +338,7 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 					}
 				}
 				adoptedSet[s.Name] = true
+				foundIn[s.Name] = append(foundIn[s.Name], src.Vendor)
 			} else {
 				// Local stdio and vendor_managed (e.g. Slack) stay direct/preserved untouched!
 				rep.PreservedDirect = append(rep.PreservedDirect, s.Name)
@@ -373,6 +429,7 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 	if repoCfg.Worktrees == "" {
 		repoCfg.Worktrees = "auto"
 	}
+	hadVendors := repoCfg.Vendors
 	repoCfg.Vendors = writableVendors
 	if repoCfg.Servers == nil {
 		repoCfg.Servers = map[string]manifest.ServerToggle{}
@@ -380,6 +437,7 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 	for name := range adoptedSet {
 		repoCfg.Servers[name] = manifest.ServerToggle{Enabled: true}
 	}
+	openServersToVendors(m, repoCfg, hadVendors, foundIn)
 	m.Repos[slug] = repoCfg
 
 	if err := manifest.Save(opts.ManifestPath, m); err != nil {
@@ -401,6 +459,34 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 	rep.BackupID = backupID
 	rep.Render = renderRep
 	return rep, nil
+}
+
+// openServersToVendors extends a server's vendor list when this adoption adds a
+// vendor that clearly should get it: the vendor's own config already had the
+// server, or the server was open to every vendor the repo had before. A server
+// kept to fewer vendors on purpose stays that way.
+func openServersToVendors(m *manifest.Manifest, repo manifest.RepoConfig, had []string, foundIn map[string][]string) {
+	for name := range repo.Servers {
+		srv, ok := m.Servers[name]
+		if !ok || len(srv.Vendors) == 0 {
+			continue
+		}
+		openToAll := len(had) > 0
+		for _, v := range had {
+			openToAll = openToAll && srv.AllowsVendor(v)
+		}
+		list := append([]string(nil), srv.Vendors...)
+		for _, v := range repo.Vendors {
+			if !srv.AllowsVendor(v) && (containsStr(foundIn[name], v) || (openToAll && !containsStr(had, v))) {
+				list = append(list, v)
+			}
+		}
+		if len(list) != len(srv.Vendors) {
+			sort.Strings(list)
+			srv.Vendors = list
+			m.Servers[name] = srv
+		}
+	}
 }
 
 func rollbackError(stateDir, id string, cause error) error {
@@ -522,6 +608,8 @@ func stubRelForVendor(v string) string {
 		return ".codex/config.toml"
 	case "agy":
 		return filepath.Join(".agents", "plugins", "mcpscope-repo")
+	case "opencode":
+		return renderer.OpenCodeConfigRel
 	default:
 		return ""
 	}

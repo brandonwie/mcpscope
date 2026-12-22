@@ -84,9 +84,10 @@ var (
 	}
 
 	validVendors = map[string]bool{
-		"claude": true,
-		"codex":  true,
-		"agy":    true,
+		"claude":   true,
+		"codex":    true,
+		"agy":      true,
+		"opencode": true,
 	}
 )
 
@@ -158,7 +159,7 @@ type RepoConfig struct {
 	Path                string                  `json:"path"` // $HOME-relative path, e.g. "$HOME/dev/my-app"
 	ClaudeLocalFallback bool                    `json:"claude_local_fallback,omitempty"`
 	Worktrees           string                  `json:"worktrees,omitempty"` // "auto" (default) | "none"
-	Vendors             []string                `json:"vendors"`             // subset of ["claude", "codex", "agy"]
+	Vendors             []string                `json:"vendors"`             // subset of ["claude", "codex", "agy", "opencode"]
 	Servers             map[string]ServerToggle `json:"servers"`
 }
 

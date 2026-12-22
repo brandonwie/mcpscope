@@ -36,6 +36,7 @@ type AuditedServer struct {
 	HasInlineSecrets  bool   `json:"has_inline_secrets"`
 	HasSecretRefs     bool   `json:"has_secret_refs,omitempty"`
 	SuggestedAuthTier string `json:"suggested_auth_tier"`
+	Overridden        bool   `json:"overridden,omitempty"` // a stronger OpenCode file replaces this entry
 	ShimRepo          string `json:"-"`
 	ShimServer        string `json:"-"`
 }
@@ -81,7 +82,8 @@ type RepoAudit struct {
 	RepoPath          string           `json:"repo_path"`
 	Slug              string           `json:"slug"`
 	InManifest        bool             `json:"in_manifest"`
-	MigrationState    string           `json:"migration_state"` // "clean" | "proxied" | "shadowed" | "foreign_managed" | "tracked_only" | "unmanaged_direct"
+	WorktreeOf        string           `json:"worktree_of,omitempty"` // managed repo that already covers this worktree
+	MigrationState    string           `json:"migration_state"`       // "clean" | "proxied" | "shadowed" | "foreign_managed" | "tracked_only" | "unmanaged_direct"
 	CanAdoptSafe      bool             `json:"can_adopt_safe"`
 	RequiresTakeover  bool             `json:"requires_takeover"`
 	RecommendedAction string           `json:"recommended_action"` // "adopt" | "adopt_with_backup" | "track_only" | "verify" | "none"
@@ -296,7 +298,13 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 			{filepath.Join(".codex", "config.toml"), "codex", "codex"},
 			{filepath.Join(".cursor", "mcp.json"), "cursor", "cursor"},
 			{filepath.Join(".vscode", "mcp.json"), "vscode", "vscode"},
-			{"opencode.json", "opencode", "opencode"},
+		}
+		for _, rel := range scanner.OpenCodeConfigFiles {
+			candidates = append(candidates, struct {
+				rel    string
+				vendor string
+				format string
+			}{rel, "opencode", "opencode"})
 		}
 		for _, c := range candidates {
 			p := filepath.Join(rt.dir, c.rel)
@@ -330,6 +338,11 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 				ra.Sources = append(ra.Sources, *src)
 			}
 		}
+	}
+
+	markOverriddenOpenCode(ra.Sources)
+	if !inManifest {
+		ra.WorktreeOf = WorktreeOwner(m, repoAbs)
 	}
 
 	// Build catalog upstream URL lookup so we catch renamed duplicates (e.g. `notion-work` vs `notion`).
@@ -442,7 +455,10 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 		if s.Owner == "mcpscope" {
 			hasAnyMCPScope = true
 		}
-		if s.Owner == "b3" {
+		// MCPScope overrides opencode.json from its own file and never edits it, so
+		// its owner does not block adoption.
+		readOnly := s.Vendor == "opencode" && !strings.HasSuffix(s.ConfigPath, renderer.OpenCodeConfigRel)
+		if s.Owner == "b3" && !readOnly {
 			hasB3 = true
 			ra.Conflicts = append(ra.Conflicts, ShadowConflict{
 				Severity:       "warning",
@@ -454,7 +470,7 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 				Remediation:    "Track read-only, change the URL in B3, or adopt explicitly with backup (--takeover-foreign)",
 			})
 		}
-		if s.GitTracked {
+		if s.GitTracked && !readOnly {
 			hasTracked = true
 			ra.Conflicts = append(ra.Conflicts, ShadowConflict{
 				Severity:       "warning",
@@ -466,7 +482,7 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 			})
 		}
 		for _, srv := range s.Servers {
-			if srv.Disabled {
+			if srv.Disabled || srv.Overridden {
 				continue
 			}
 			if (s.Scope == "repo" || s.Scope == "worktree") && s.Vendor == "claude" && s.GitTracked {
@@ -487,6 +503,10 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 					repoDirectURLs[srv.CanonicalURL] = srv.Name
 				}
 				if hasAnyMCPScope || (m != nil && inManifest) {
+					remediation := "Run `mcpscope adopt` (with automatic backup) to route through MCPScope"
+					if strings.HasSuffix(s.ConfigPath, filepath.Join(".opencode", "opencode.jsonc")) {
+						remediation = "Remove this entry by hand. OpenCode prefers this file over the .opencode/opencode.json that MCPScope writes"
+					}
 					ra.Conflicts = append(ra.Conflicts, ShadowConflict{
 						Severity:       "critical",
 						Code:           "direct_url_bypassing_broker",
@@ -495,7 +515,7 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 						RepoPath:       repoAbs,
 						RepoConfigPath: s.ConfigPath,
 						Message:        fmt.Sprintf("%s (%s) still points directly to %s instead of MCPScope", srv.Name, s.Vendor, srv.URL),
-						Remediation:    "Run `mcpscope adopt` (with automatic backup) to route through MCPScope",
+						Remediation:    remediation,
 					})
 				}
 			}
@@ -571,7 +591,7 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 		ra.CanAdoptSafe = !hasB3 && !hasTracked
 		ra.RequiresTakeover = hasB3
 		ra.RecommendedAction = "adopt_with_backup"
-		ra.Explanation = "Global or project-level direct MCP entries overlap this repo and can bypass or double-load tokens. Adopt with backup + prune global."
+		ra.Explanation = "Global or project-level direct MCP entries overlap this repo and can bypass or double-load tokens. Adopt with backup. Prune the global entries only if no other repo needs them."
 	case hasB3:
 		ra.MigrationState = "foreign_managed"
 		ra.CanAdoptSafe = false
@@ -604,8 +624,66 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 		ra.Explanation = "Clean repository with no conflicting stubs. Ready to add to MCPScope."
 	}
 
+	if ra.WorktreeOf != "" {
+		ra.RecommendedAction = "none"
+		ra.Explanation = fmt.Sprintf("Worktree of %q. MCPScope already keeps its configs up to date, so you do not need to add it.", ra.WorktreeOf)
+	}
+
 	ra.PlanSHA256 = computePlanSHA(repoAbs, append(append([]ScopeSource{}, ra.Sources...), globalSources...))
 	return ra
+}
+
+// markOverriddenOpenCode flags entries that a stronger OpenCode file in the same
+// project replaces. Sources keep the order of scanner.OpenCodeConfigFiles.
+func markOverriddenOpenCode(sources []ScopeSource) {
+	root := func(p string) string {
+		dir := filepath.Dir(p)
+		if filepath.Base(dir) == ".opencode" {
+			dir = filepath.Dir(dir)
+		}
+		return dir
+	}
+	last := map[[2]string]int{}
+	for i, s := range sources {
+		if s.Vendor == "opencode" {
+			for _, srv := range s.Servers {
+				last[[2]string{root(s.ConfigPath), srv.Name}] = i
+			}
+		}
+	}
+	for i, s := range sources {
+		if s.Vendor == "opencode" {
+			for j, srv := range s.Servers {
+				sources[i].Servers[j].Overridden = last[[2]string{root(s.ConfigPath), srv.Name}] != i
+			}
+		}
+	}
+}
+
+// WorktreeOwner returns the managed repo that already attaches configs to the
+// given linked worktree, or "" when there is none.
+func WorktreeOwner(m *manifest.Manifest, repoAbs string) string {
+	if m == nil {
+		return ""
+	}
+	for slug, repo := range m.Repos {
+		root, err := manifest.ExpandHome(repo.Path)
+		if err != nil || len(repo.Vendors) == 0 || repo.Worktrees == "none" {
+			continue
+		}
+		if real, err := filepath.EvalSymlinks(root); err == nil {
+			root = real
+		}
+		if filepath.Clean(root) == filepath.Clean(repoAbs) {
+			continue
+		}
+		for _, wt := range renderer.LinkedWorktrees(root) {
+			if filepath.Clean(wt) == filepath.Clean(repoAbs) {
+				return slug
+			}
+		}
+	}
+	return ""
 }
 
 func toScopeSource(scope, vendor string, cfg *scanner.DiscoveredConfig, m *manifest.Manifest) ScopeSource {

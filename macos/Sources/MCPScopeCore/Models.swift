@@ -342,6 +342,7 @@ public struct RepoAudit: Codable, Identifiable, Sendable {
     public let explanation: String
     public let planSHA256: String
     public let conflicts: [ShadowConflict]
+    public let worktreeOf: String?
 
     enum CodingKeys: String, CodingKey {
         case slug, explanation, conflicts
@@ -351,6 +352,7 @@ public struct RepoAudit: Codable, Identifiable, Sendable {
         case canAdoptSafe = "can_adopt_safe"
         case requiresTakeover = "requires_takeover"
         case recommendedAction = "recommended_action"
+        case worktreeOf = "worktree_of"
         case planSHA256 = "plan_sha256"
     }
 }
@@ -365,6 +367,12 @@ public struct ShadowConflict: Codable, Identifiable, Sendable {
     public let remediation: String?
 }
 
+/// An effect beyond the adopted repo that the user must accept by name.
+public struct AdoptRisk: Codable, Sendable {
+    public let code: String
+    public let message: String
+}
+
 public struct AdoptResult: Codable, Sendable {
     public let mode: String
     public let slug: String
@@ -375,9 +383,10 @@ public struct AdoptResult: Codable, Sendable {
     public let preservedDirect: [String]?
     public let skippedSecretServers: [String]?
     public let prunedGlobal: [String]?
+    public let risks: [AdoptRisk]?
 
     enum CodingKeys: String, CodingKey {
-        case mode, slug
+        case mode, slug, risks
         case repoPath = "repo_path"
         case planSHA256 = "plan_sha256"
         case backupID = "backup_id"

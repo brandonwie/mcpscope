@@ -29,6 +29,10 @@ struct MenuView: View {
                 bannerView(text: msg, tint: .accentColor, symbol: "info.circle.fill", showRestore: model.lastBackupID != nil)
             }
 
+            if let pending = model.pendingConfirm {
+                confirmCard(pending)
+            }
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     switch model.selectedTab {
@@ -51,6 +55,38 @@ struct MenuView: View {
         }
         .padding(12)
         .frame(width: 440)
+    }
+
+    private func confirmCard(_ pending: PendingConfirm) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                Text(pending.title)
+                    .font(.caption.weight(.semibold))
+            }
+            Text(pending.message)
+                .font(.caption)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 6) {
+                Spacer()
+                Button("Cancel", action: model.cancelConfirm)
+                    .buttonStyle(.bordered)
+                    .keyboardShortcut(.cancelAction)
+                Button(pending.button, role: .destructive, action: model.acceptConfirm)
+                    .buttonStyle(.bordered)
+                    .disabled(model.busy)
+            }
+            .controlSize(.small)
+        }
+        .padding(8)
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func askSignOut(_ server: String) {
+        model.ask("Sign out of \(server)?",
+                  "This deletes the stored token. Every repo and agent on this Mac loses \(server) until you sign in again.",
+                  button: "Sign Out") { model.logoutServer(server: server) }
     }
 
     private var headerBar: some View {
@@ -111,8 +147,10 @@ struct MenuView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if showRestore {
-                Button("Undo") {
-                    model.restoreLastBackup()
+                Button("Undo…") {
+                    model.ask("Restore backup \(model.lastBackupID ?? "")?",
+                              "This puts back the files as they were before the last change. Edits made to those files since then are lost.",
+                              button: "Restore", action: model.restoreLastBackup)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
@@ -323,12 +361,18 @@ struct MenuView: View {
                     .disabled(model.busy)
                 }
                 Menu {
-                    Button("Remove from manifest") {
-                        model.removeRepo(slug: repo.slug, clean: false)
+                    Button("Remove from manifest…") {
+                        model.ask("Remove \(repo.slug) from MCPScope?",
+                                  isTrackOnly
+                                      ? "MCPScope forgets this repo. No file in the repo changes."
+                                      : "The config files stay in the repo, but their MCPScope servers stop working until you add the repo again.",
+                                  button: "Remove") { model.removeRepo(slug: repo.slug, clean: false) }
                     }
                     if !isTrackOnly {
-                        Button("Remove & clean mcpscope stubs", role: .destructive) {
-                            model.removeRepo(slug: repo.slug, clean: true)
+                        Button("Remove & clean mcpscope stubs…", role: .destructive) {
+                            model.ask("Remove \(repo.slug) and its MCPScope files?",
+                                      "MCPScope deletes the entries it wrote in this repo and its worktrees. Direct entries that it replaced do not come back. To get those, restore the backup instead.",
+                                      button: "Remove & Clean") { model.removeRepo(slug: repo.slug, clean: true) }
                         }
                     }
                 } label: {
@@ -671,7 +715,7 @@ struct MenuView: View {
                 .font(.caption)
             }
 
-            Text("Sign in once per remote account — shared across Claude, Codex & AGY.")
+            Text("Sign in once per remote account — shared across Claude, Codex, AGY & OpenCode.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -702,8 +746,10 @@ struct MenuView: View {
                     Spacer()
                     if srv.authTier == "vaulted_header" {
                         if srv.oauthStatus == "vaulted_header", let bid = srv.brokerID {
-                            Button("Clear Secret") {
-                                model.logoutServer(server: bid)
+                            Button("Clear Secret…") {
+                                model.ask("Clear the secret for \(srv.name)?",
+                                          "This deletes the stored header. Every repo and agent on this Mac loses \(srv.name) until you enter it again.",
+                                          button: "Clear Secret") { model.logoutServer(server: bid) }
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.mini)
@@ -720,8 +766,8 @@ struct MenuView: View {
                         }
                     } else if srv.isDaemonProxied, let bid = srv.brokerID {
                         if srv.oauthStatus == "authenticated" {
-                            Button("Sign Out") {
-                                model.logoutServer(server: bid)
+                            Button("Sign Out…") {
+                                askSignOut(bid)
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.mini)
@@ -827,7 +873,7 @@ struct MenuView: View {
                             .controlSize(.small)
                             .disabled(model.busy)
                     }
-                    Button(selectedCount > 0 ? "Import \(selectedCount) Selected to \(storePath)" : "Select servers to import", action: model.applyGlobalOnboard)
+                    Button(selectedCount > 0 ? "Import \(selectedCount) Selected to \(storePath)" : "Select servers to import", action: importSelectedGlobals)
                         .buttonStyle(.borderedProminent)
                         .controlSize(.mini)
                         .disabled(model.busy || selectedCount == 0)
@@ -837,6 +883,16 @@ struct MenuView: View {
         .font(.caption)
         .padding(8)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func importSelectedGlobals() {
+        guard model.onboardPruneGlobal else {
+            model.applyGlobalOnboard()
+            return
+        }
+        model.ask("Import and remove from global configs?",
+                  "This removes the selected servers from your global configs after a backup. Every repo that MCPScope does not manage loses them.",
+                  button: "Import & Prune", action: model.applyGlobalOnboard)
     }
 
     private func onboardCandidateRow(_ candidate: OnboardCandidate, selectable: Bool) -> some View {
@@ -937,6 +993,13 @@ struct MenuView: View {
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
                     .background(stateBadgeColor(state), in: Capsule())
+                if let owner = repoAudit?.worktreeOf {
+                    Text("worktree of \(owner)")
+                        .font(.system(size: 9, weight: .medium))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.gray.opacity(0.22), in: Capsule())
+                }
                 if hasSecretRefs {
                     Text("secret ref")
                         .font(.system(size: 9, weight: .medium))
@@ -1002,7 +1065,7 @@ struct MenuView: View {
 
             if isConfirming {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Writes tiny git-excluded config files for Claude, Codex & AGY. The source of truth stays in \(storePath).")
+                    Text("Writes tiny git-excluded config files for Claude, Codex, AGY & OpenCode. The source of truth stays in \(storePath).")
                         .font(.caption2)
                         .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1072,7 +1135,7 @@ struct MenuView: View {
                         .controlSize(.mini)
                     } else if state != "tracked_only" || trackedClaudeConfig {
                         Button("Adopt with Backup…") {
-                            model.pruneGlobalOnAdopt = (state == "shadowed")
+                            model.pruneGlobalOnAdopt = false
                             model.claudeLocalFallback = (state == "tracked_only" && trackedClaudeConfig)
                             model.confirmingAdoptRepoRoot = repoRoot
                         }

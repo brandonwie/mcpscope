@@ -388,7 +388,7 @@ func resolveRepo(m *manifest.Manifest, ref string) (string, manifest.RepoConfig,
 			return slug, r, abs, nil
 		}
 	}
-	return filepath.Base(abs), manifest.RepoConfig{Path: manifest.ContractHome(abs), Vendors: []string{"claude", "codex", "agy"}}, abs, nil
+	return filepath.Base(abs), manifest.RepoConfig{Path: manifest.ContractHome(abs), Vendors: []string{"claude", "codex", "agy", "opencode"}}, abs, nil
 }
 
 func checkRenderedVendorURL(repoAbs, vendor, serverName, expectedURL, legacyURL, localToken, wantWorktree, excluded string) VendorConfigCheck {
@@ -403,6 +403,9 @@ func checkRenderedVendorURL(repoAbs, vendor, serverName, expectedURL, legacyURL,
 	case "agy":
 		cfgPath = filepath.Join(repoAbs, ".agents", "plugins", "mcpscope-repo", "mcp_config.json")
 		format = "agy"
+	case "opencode":
+		cfgPath = filepath.Join(repoAbs, renderer.OpenCodeConfigRel)
+		format = "opencode"
 	default:
 		return VendorConfigCheck{Vendor: vendor, OK: false, Detail: "unsupported vendor"}
 	}
@@ -473,15 +476,23 @@ func renderedHasHeader(cfgPath, format, serverName, headerName, want string) boo
 		}
 		return false
 	}
+	type entries map[string]struct {
+		Headers map[string]string `json:"headers"`
+	}
 	var doc struct {
-		MCPServers map[string]struct {
-			Headers map[string]string `json:"headers"`
-		} `json:"mcpServers"`
+		MCPServers entries `json:"mcpServers"`
+		MCP        struct {
+			Servers entries `json:"servers"`
+		} `json:"mcp"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return false
 	}
-	for k, v := range doc.MCPServers[serverName].Headers {
+	servers := doc.MCPServers
+	if format == "opencode" {
+		servers = doc.MCP.Servers
+	}
+	for k, v := range servers[serverName].Headers {
 		if strings.EqualFold(k, headerName) && v == want {
 			return true
 		}

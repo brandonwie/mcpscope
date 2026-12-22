@@ -311,6 +311,21 @@ struct MCPScopeSmoke {
             throw NSError(domain: "MCPScopeSmoke", code: 5, userInfo: [NSLocalizedDescriptionKey: "doctor missing manifest.validate ok"])
         }
 
+        // 5. Track Only on a managed repo must name its effect and wait for a confirmation.
+        let risky = try await runner.adopt(repoPath: repoDir.path, shadowOnly: true, dryRun: true)
+        guard risky.risks?.map(\.code) == ["untrack"] else {
+            throw NSError(domain: "MCPScopeSmoke", code: 21, userInfo: [NSLocalizedDescriptionKey: "missing untrack risk: \(risky)"])
+        }
+        var refused = false
+        do {
+            _ = try await runner.adopt(repoPath: repoDir.path, shadowOnly: true)
+        } catch CLIRunnerError.executionFailed(_, let stderr) where stderr.contains("--confirm untrack") {
+            refused = true
+        }
+        guard refused else {
+            throw NSError(domain: "MCPScopeSmoke", code: 22, userInfo: [NSLocalizedDescriptionKey: "unconfirmed Track Only was not refused"])
+        }
+
         let restored = try await runner.restore(backupID: backupID)
         guard !restored.restoredItems.isEmpty else {
             throw NSError(domain: "MCPScopeSmoke", code: 6, userInfo: [NSLocalizedDescriptionKey: "restore returned no restored items"])

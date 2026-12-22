@@ -49,7 +49,7 @@ type Report struct {
 	Refused bool     `json:"refused"`
 }
 
-// Render reconciles per-repo and linked-worktree configs for Claude Code, Codex CLI, and AGY.
+// Render reconciles per-repo and linked-worktree configs for Claude Code, Codex CLI, AGY, and OpenCode.
 func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
