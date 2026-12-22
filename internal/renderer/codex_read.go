@@ -38,8 +38,6 @@ func CodexProjectPaths(src string) ([]string, error) {
 	return paths, nil
 }
 
-// CodexServerTables uses the editor's statement boundaries so discovery and
-// removal agree even when comments or strings contain table-like text.
 // CodexServerText returns only the raw mcp_servers tables of a Codex config, so a
 // caller can tell an MCP change from any other edit to the same file.
 func CodexServerText(src string) (string, error) {
@@ -57,6 +55,8 @@ func CodexServerText(src string) (string, error) {
 	return b.String(), nil
 }
 
+// CodexServerTables uses the editor's statement boundaries so discovery and
+// removal agree even when comments or strings contain table-like text.
 func CodexServerTables(src string) (map[string]any, error) {
 	doc, err := parseCodex(src)
 	if err != nil {

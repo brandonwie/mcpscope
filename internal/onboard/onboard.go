@@ -227,7 +227,6 @@ func inspect(o Options) (*inventory, error) {
 			i.plan.Warnings = append(i.plan.Warnings, "Skipped unreadable config "+loc.path+": "+err.Error())
 			continue
 		}
-		fingerprint(loc.path, target, raw)
 		i.files[loc.path] = raw
 		i.targets[loc.path] = target
 		i.modes[loc.path] = mode
@@ -272,9 +271,17 @@ func inspect(o Options) (*inventory, error) {
 			}
 		}
 		if err != nil {
+			fingerprint(loc.path, target, raw)
 			i.plan.Warnings = append(i.plan.Warnings, "Cannot parse "+loc.path)
 			continue
 		}
+		// Agents rewrite these files during normal use, so only the MCP entries may
+		// invalidate a reviewed plan.
+		entries, err := json.Marshal(servers)
+		if err != nil {
+			return nil, err
+		}
+		fingerprint(loc.path, target, entries)
 		for _, name := range slices.Sorted(maps.Keys(servers)) {
 			obj, ok := servers[name].(map[string]any)
 			if !ok {

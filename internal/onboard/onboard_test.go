@@ -268,3 +268,37 @@ DSN = "secret:/staging/db"
 		t.Fatalf("pruneJSON HTML-escaped unrelated fields: %s", string(claudeAfter))
 	}
 }
+
+func TestPlanHashTracksOnlyMCPEntries(t *testing.T) {
+	home := t.TempDir()
+	o := Options{HomeDir: home, AppSupportDir: filepath.Join(home, "apps")}
+	plan := func(claude, codex string) string {
+		t.Helper()
+		for rel, raw := range map[string]string{".claude.json": claude, ".codex/config.toml": codex} {
+			path := filepath.Join(home, rel)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		p, err := Scan(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.PlanSHA256
+	}
+	const claude = `{"numStartups":1,"mcpServers":{"a":{"command":"echo"}}}`
+	const codex = "model = \"one\"\n\n[mcp_servers.b]\ncommand = \"echo\"\n"
+	base := plan(claude, codex)
+	if plan(strings.Replace(claude, ":1,", ":2,", 1), strings.Replace(codex, "one", "two", 1)) != base {
+		t.Error("unrelated state changed the plan")
+	}
+	if plan(strings.Replace(claude, "echo", "other", 1), codex) == base {
+		t.Error("a Claude server change did not change the plan")
+	}
+	if plan(claude, strings.Replace(codex, "echo", "other", 1)) == base {
+		t.Error("a Codex server change did not change the plan")
+	}
+}
