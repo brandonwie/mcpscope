@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/broker"
@@ -55,6 +56,108 @@ func renderPlist(binary, stateDir, manifestPath string) []byte {
 `, serviceLabel, escape(binary), escape(stateDir), escape(manifestPath), escape(log), escape(log)))
 }
 
+// renderUnit returns the systemd user unit. It keeps the installing shell's PATH,
+// because systemd starts services with a short one that lacks npx and uvx.
+func renderUnit(binary, stateDir, manifestPath, pathEnv string) []byte {
+	percent := strings.NewReplacer("%", "%%").Replace
+	quote := func(s string) string {
+		return "\"" + strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "%", "%%").Replace(s) + "\""
+	}
+	arg := func(s string) string { return strings.ReplaceAll(quote(s), "$", "$$") }
+	log := percent(filepath.Join(manifest.LogsDir(stateDir), "daemon.log"))
+	return []byte(fmt.Sprintf(`[Unit]
+Description=MCPScope daemon
+
+[Service]
+Type=exec
+ExecStart=%s serve --state-dir %s --manifest %s
+Environment=%s
+Restart=always
+RestartSec=2
+StandardOutput=append:%s
+StandardError=append:%s
+
+[Install]
+WantedBy=default.target
+`, arg(binary), arg(stateDir), arg(manifestPath), quote("PATH="+pathEnv), log, log))
+}
+
+func systemctl(args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "systemctl", append([]string{"--user"}, args...)...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("systemctl --user %s: %w: %s", args[0], err, bytes.TrimSpace(out))
+	}
+	return nil
+}
+
+// servicePath returns the file that registers the background service: a
+// LaunchAgent plist on macOS, a systemd user unit elsewhere.
+func servicePath(home string) string {
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(home, "Library", "LaunchAgents", serviceLabel+".plist")
+	}
+	config := os.Getenv("XDG_CONFIG_HOME")
+	if config == "" {
+		config = filepath.Join(home, ".config")
+	}
+	return filepath.Join(config, "systemd", "user", serviceLabel+".service")
+}
+
+func manageSystemd(s serviceStatus, install bool) error {
+	unit := filepath.Base(s.PlistPath)
+	if !install && !s.Installed {
+		return nil
+	}
+	if err := systemctl("show-environment"); err != nil {
+		return fmt.Errorf("this host has no systemd user services, so start `mcpscope serve` from its own startup script: %w", err)
+	}
+	if !install {
+		if err := systemctl("disable", "--now", unit); err != nil {
+			return err
+		}
+		if err := os.Remove(s.PlistPath); err != nil {
+			return err
+		}
+		return systemctl("daemon-reload")
+	}
+	if err := os.MkdirAll(manifest.LogsDir(manifest.DefaultStateDir()), 0700); err != nil {
+		return err
+	}
+	var old []byte
+	if s.Installed {
+		var err error
+		if old, err = os.ReadFile(s.PlistPath); err != nil {
+			return err
+		}
+	}
+	apply := func(data []byte, steps ...[]string) error {
+		if err := writePlist(s.PlistPath, data); err != nil {
+			return err
+		}
+		for _, step := range steps {
+			if err := systemctl(step...); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	reload, enable, restart := []string{"daemon-reload"}, []string{"enable", unit}, []string{"restart", unit}
+	err := apply(renderUnit(s.BinaryPath, manifest.DefaultStateDir(), manifest.DefaultManifestPath(), os.Getenv("PATH")), reload, enable, restart)
+	if err == nil {
+		waitServiceSocketAlive()
+		return nil
+	}
+	if !s.Installed {
+		return errors.Join(err, systemctl("disable", "--now", unit), os.Remove(s.PlistPath), systemctl("daemon-reload"))
+	}
+	if s.Loaded {
+		return errors.Join(err, apply(old, reload, restart))
+	}
+	return errors.Join(err, apply(old, reload))
+}
+
 func launchctl(args ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -79,10 +182,13 @@ func getServiceStatus() (serviceStatus, error) {
 	if real, e := filepath.EvalSymlinks(binary); e == nil {
 		binary = real
 	}
-	s := serviceStatus{Platform: runtime.GOOS, Label: serviceLabel, BinaryPath: binary, PlistPath: filepath.Join(home, "Library", "LaunchAgents", serviceLabel+".plist")}
-	if runtime.GOOS == "darwin" {
-		fi, e := os.Stat(s.PlistPath)
-		s.Installed = e == nil && fi.Mode().IsRegular()
+	s := serviceStatus{Platform: runtime.GOOS, Label: serviceLabel, BinaryPath: binary, PlistPath: servicePath(home)}
+	fi, e := os.Stat(s.PlistPath)
+	s.Installed = e == nil && fi.Mode().IsRegular()
+	switch {
+	case runtime.GOOS == "linux":
+		s.Loaded = s.Installed && systemctl("is-active", "--quiet", filepath.Base(s.PlistPath)) == nil
+	case runtime.GOOS == "darwin":
 		s.Loaded = launchctl("print", serviceDomain()+"/"+serviceLabel) == nil
 	}
 	cfg := manifest.DefaultBroker()
@@ -205,16 +311,20 @@ func cmdService(args []string) error {
 		return err
 	}
 	if action != "status" {
-		if runtime.GOOS == "darwin" {
-			if err = manageService(s, action == "install"); err != nil {
-				return err
-			}
-			s, err = getServiceStatus()
-			if err != nil {
-				return err
-			}
-		} else if !*asJSON {
-			return errors.New("LaunchAgents require macOS")
+		manage := manageService
+		switch runtime.GOOS {
+		case "darwin":
+		case "linux":
+			manage = manageSystemd
+		default:
+			return fmt.Errorf("background services are not supported on %s", runtime.GOOS)
+		}
+		if err = manage(s, action == "install"); err != nil {
+			return err
+		}
+		s, err = getServiceStatus()
+		if err != nil {
+			return err
 		}
 	}
 	if *asJSON {

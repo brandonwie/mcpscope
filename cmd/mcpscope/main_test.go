@@ -334,7 +334,7 @@ func TestServiceStatusAndPlist(t *testing.T) {
 	}
 	var status serviceStatus
 	var keys map[string]any
-	if json.Unmarshal([]byte(out), &status) != nil || json.Unmarshal([]byte(out), &keys) != nil || len(keys) != 7 || status.Label != serviceLabel || status.Platform != runtime.GOOS || status.BinaryPath == "" || status.PlistPath != filepath.Join(home, "Library", "LaunchAgents", serviceLabel+".plist") {
+	if json.Unmarshal([]byte(out), &status) != nil || json.Unmarshal([]byte(out), &keys) != nil || len(keys) != 7 || status.Label != serviceLabel || status.Platform != runtime.GOOS || status.BinaryPath == "" || status.PlistPath != servicePath(home) {
 		t.Fatal(out)
 	}
 	for _, field := range []string{"installed", "loaded", "socket_alive"} {
@@ -464,5 +464,20 @@ func TestToggleStdioApproval(t *testing.T) {
 	offOut, err := captureRun(t, "status", "--json")
 	if err != nil || strings.Count(offOut, `"killed": true`) != 2 {
 		t.Fatalf("expected offline status to honor state/kills.json, got %s err=%v", offOut, err)
+	}
+}
+
+func TestSystemdUnitQuotesPaths(t *testing.T) {
+	unit := string(renderUnit("/opt/my tools/mcpscope", "/state%1", "/cfg/$x.json", "/usr/bin:/mnt/c/Program Files (x86)"))
+	for _, want := range []string{
+		`ExecStart="/opt/my tools/mcpscope" serve --state-dir "/state%%1" --manifest "/cfg/$$x.json"`,
+		`Environment="PATH=/usr/bin:/mnt/c/Program Files (x86)"`,
+		"StandardOutput=append:/state%%1/logs/daemon.log",
+		"Restart=always",
+		"WantedBy=default.target",
+	} {
+		if !strings.Contains(unit, want+"\n") {
+			t.Errorf("missing %s in:\n%s", want, unit)
+		}
 	}
 }
