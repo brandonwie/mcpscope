@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
@@ -177,7 +178,7 @@ func checkCodexTrustRows(m *manifest.Manifest, add func(string, string, string))
 			paths = append(paths, listLinkedWorktrees(repoAbs)...)
 		}
 		for _, p := range paths {
-			if !hasCodexTrustRow(text, p) {
+			if !audit.CodexTrusted(text, repoAbs, p) {
 				missing = append(missing, p)
 			}
 		}
@@ -186,30 +187,8 @@ func checkCodexTrustRows(m *manifest.Manifest, add func(string, string, string))
 	if len(missing) > 0 {
 		add("codex.trust", "warn", fmt.Sprintf("missing realpath trust_level = \"trusted\" in %s for: %s", cfgPath, strings.Join(missing, ", ")))
 	} else {
-		add("codex.trust", "ok", "all Codex repos and linked worktrees have realpath trust rows")
+		add("codex.trust", "ok", "Codex trusts every managed repo and linked worktree")
 	}
-}
-
-func hasCodexTrustRow(tomlText, realPath string) bool {
-	wantHeader := fmt.Sprintf("[projects.%q]", realPath)
-	inSection := false
-	for _, line := range strings.Split(tomlText, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-			inSection = (trimmed == wantHeader)
-			continue
-		}
-		if inSection && strings.HasPrefix(trimmed, "trust_level") {
-			parts := strings.SplitN(trimmed, "=", 2)
-			if len(parts) == 2 && strings.Trim(strings.TrimSpace(parts[1]), `"'`) == "trusted" {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func listLinkedWorktrees(repoAbs string) []string {

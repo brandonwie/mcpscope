@@ -568,7 +568,7 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 		for _, rt := range roots {
 			codexCfg := filepath.Join(rt.dir, ".codex", "config.toml")
 			if _, err := os.Lstat(codexCfg); err == nil {
-				if !hasCodexTrust(codexGlobalText, rt.dir) {
+				if !CodexTrusted(codexGlobalText, repoAbs, rt.dir) {
 					ra.Conflicts = append(ra.Conflicts, ShadowConflict{
 						Severity:         "warning",
 						Code:             "codex_missing_trust_row",
@@ -808,26 +808,32 @@ func jsonDigest(v any) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func hasCodexTrust(tomlText, realPath string) bool {
+// CodexTrusted reports whether Codex loads the project config at path. A linked
+// worktree follows the trust of its main folder unless it has a row of its own.
+func CodexTrusted(tomlText, repoRoot, path string) bool {
+	level := codexTrustLevel(tomlText, path)
+	if level == "" {
+		level = codexTrustLevel(tomlText, repoRoot)
+	}
+	return level == "trusted"
+}
+
+func codexTrustLevel(tomlText, realPath string) string {
 	want := fmt.Sprintf("[projects.%q]", realPath)
 	in := false
 	for _, line := range strings.Split(tomlText, "\n") {
 		tr := strings.TrimSpace(line)
-		if tr == "" || strings.HasPrefix(tr, "#") {
-			continue
-		}
 		if strings.HasPrefix(tr, "[") && strings.HasSuffix(tr, "]") {
-			in = (tr == want)
+			in = tr == want
 			continue
 		}
 		if in && strings.HasPrefix(tr, "trust_level") {
-			parts := strings.SplitN(tr, "=", 2)
-			if len(parts) == 2 && strings.Trim(strings.TrimSpace(parts[1]), `"'`) == "trusted" {
-				return true
+			if _, value, ok := strings.Cut(tr, "="); ok {
+				return strings.Trim(strings.TrimSpace(value), "\"'")
 			}
 		}
 	}
-	return false
+	return ""
 }
 
 func computePlanSHA(repoAbs string, sources []ScopeSource) string {
