@@ -39,6 +39,61 @@ func TestAGYSourcesAndGlobalPlanHash(t *testing.T) {
 	}
 }
 
+// Claude and Codex rewrite their global files all the time. Only a change to the
+// MCP entries may invalidate a reviewed plan.
+func TestPlanHashTracksOnlyMCPEntriesOfGlobalConfigs(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	if real, err := filepath.EvalSymlinks(repo); err == nil {
+		repo = real
+	}
+	claude, codex := filepath.Join(home, ".claude.json"), filepath.Join(home, ".codex", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(codex), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plan := func(claudeText, codexText string) string {
+		t.Helper()
+		if err := os.WriteFile(claude, []byte(claudeText), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(codex, []byte(codexText), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rep, err := Run(Options{RepoPath: repo, HomeDir: home})
+		if err != nil || len(rep.Repos) != 1 {
+			t.Fatalf("%+v %v", rep, err)
+		}
+		return rep.Repos[0].PlanSHA256
+	}
+	claudeDoc := func(startups, global, project string) string {
+		return `{"numStartups":` + startups + `,"mcpServers":{"a":{"command":"` + global + `"}},"projects":{"` + repo + `":{"mcpServers":{"b":{"command":"` + project + `"}}}}}`
+	}
+	const codexDoc = "model = \"one\"\n\n[mcp_servers.c]\ncommand = \"echo\"\nstartup_timeout_sec = 10\n"
+	base := plan(claudeDoc("1", "echo", "echo"), codexDoc)
+
+	same := map[string]string{
+		"claude state": plan(claudeDoc("2", "echo", "echo"), codexDoc),
+		"codex state":  plan(claudeDoc("1", "echo", "echo"), strings.Replace(codexDoc, "one", "two", 1)+"\n[projects.\"/tmp/x\"]\ntrust_level = \"trusted\"\n"),
+	}
+	for name, got := range same {
+		if got != base {
+			t.Errorf("%s changed the plan", name)
+		}
+	}
+	changed := map[string]string{
+		"claude global server":  plan(claudeDoc("1", "other", "echo"), codexDoc),
+		"claude project server": plan(claudeDoc("1", "echo", "other"), codexDoc),
+		"codex server":          plan(claudeDoc("1", "echo", "echo"), strings.Replace(codexDoc, "= 10", "= 20", 1)),
+	}
+	for name, got := range changed {
+		if got == base {
+			t.Errorf("%s did not change the plan", name)
+		}
+	}
+}
+
 func TestAuditGatewayAndClaudeLocalFallbackExternalWorktreeClassifiedProxied(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

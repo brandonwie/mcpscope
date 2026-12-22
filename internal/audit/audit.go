@@ -55,6 +55,11 @@ type ScopeSource struct {
 	HasSecrets    bool            `json:"has_inline_secrets,omitempty"`
 	ParseError    string          `json:"parse_error,omitempty"`
 	Servers       []AuditedServer `json:"servers"`
+
+	// planDigest replaces SHA256 in the plan hash for files that also hold
+	// unrelated state. Claude and Codex rewrite their global files during normal
+	// use, and that must not invalidate a reviewed plan.
+	planDigest string
 }
 
 // ShadowConflict describes a cross-scope collision, shadowing risk, or ownership blocker.
@@ -168,7 +173,9 @@ func Run(opts Options) (*Report, error) {
 		if cfg == nil {
 			continue
 		}
-		rep.GlobalSources = append(rep.GlobalSources, toScopeSource("global", gf.vendor, cfg, opts.Manifest))
+		src := toScopeSource("global", gf.vendor, cfg, opts.Manifest)
+		src.planDigest = mcpEntriesDigest(gf.path, gf.format)
+		rep.GlobalSources = append(rep.GlobalSources, src)
 	}
 
 	// 2. Collect target repositories to audit.
@@ -685,7 +692,42 @@ func inspectClaudeProjectScope(claudeJSONPath, repoAbs string, m *manifest.Manif
 	}
 	src := toScopeSource("claude_project", "claude", cfg, m)
 	src.ProjectRoot = repoAbs
+	src.planDigest = jsonDigest(msRaw)
 	return &src
+}
+
+// mcpEntriesDigest fingerprints only the MCP server entries of a global config.
+// It returns "" when they cannot be read, and the plan then uses the file hash.
+func mcpEntriesDigest(path, format string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	if format == "codex" {
+		text, err := renderer.CodexServerText(string(raw))
+		if err != nil {
+			return ""
+		}
+		return jsonDigest(text)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return ""
+	}
+	servers, ok := doc["mcpServers"].(map[string]any)
+	if !ok {
+		servers, _ = doc["servers"].(map[string]any)
+	}
+	return jsonDigest(servers)
+}
+
+func jsonDigest(v any) string {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 func hasCodexTrust(tomlText, realPath string) bool {
@@ -719,7 +761,11 @@ func computePlanSHA(repoAbs string, sources []ScopeSource) string {
 	for _, s := range sorted {
 		h.Write([]byte(s.ConfigPath))
 		h.Write([]byte{0})
-		h.Write([]byte(s.SHA256))
+		if s.planDigest != "" {
+			h.Write([]byte(s.planDigest))
+		} else {
+			h.Write([]byte(s.SHA256))
+		}
 		h.Write([]byte{0})
 		h.Write([]byte(s.SymlinkTarget))
 		h.Write([]byte{0})

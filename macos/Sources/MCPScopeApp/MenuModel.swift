@@ -465,7 +465,16 @@ final class MenuModel: ObservableObject {
                 self.snapshot = try await runner.status()
                 self.selectedTab = .repos
             } catch {
-                self.errorBanner = error.localizedDescription
+                let message = error.localizedDescription
+                // A stale plan can never succeed on retry. Show the current state
+                // and let the user review it before confirming again.
+                if message.contains("--plan-sha mismatch"),
+                   let fresh = try? await runner.audit(repoPath: repoRoot), let current = fresh.repos.first {
+                    self.scannedRepoAudits[repoRoot] = current
+                    self.errorBanner = "MCP configs changed after the scan. This card now shows the current state. Review it, then confirm again."
+                } else {
+                    self.errorBanner = message
+                }
             }
         }
     }
