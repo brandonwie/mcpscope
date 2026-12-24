@@ -42,7 +42,7 @@ extension MCPScopeSmoke {
         try expect(!store.isPending(.global(.refresh)) && store.lastUpdated != nil && store.cliLink != nil, "a finished refresh")
         try expect(store.repos.map(\.slug) == ["docs-site", "web-app"] && store.server("notion")?.usedBy == ["docs-site", "web-app"],
                    "the repos and servers of the status")
-        try expect(store.overall == .needsAttention(1) && store.menuBarNumber == 1, "one thing that needs the user")
+        try expect(store.overall == .needsAttention(1), "one thing that needs the user")
 
         // The same answer must not redraw a view.
         let isDrawnAgain = Flag()
@@ -537,7 +537,7 @@ extension MCPScopeSmoke {
     static func checkPlaces() async throws {
         let cli = FakeBackend(), host = FakeHost(), defaults = MemoryDefaults()
         let store = makeStore(cli, host: host, defaults: defaults)
-        try expect(store.route == .overview && store.preferences.showsMenuBarIcon && store.preferences.menuBarNumber == .attention, "the defaults")
+        try expect(store.route == .overview && store.preferences.showsMenuBarIcon, "the defaults")
         store.route = .repos("web-app")
         store.section = .servers
         store.route = .servers("notion")
@@ -548,14 +548,12 @@ extension MCPScopeSmoke {
         store.open(URL(string: "mcpscope://toggle/notion")!)
         try expect(host.opened == ["settings", "window"] && store.route == .overview && cli.calls.isEmpty, "the overview for an unknown link")
         store.section = .servers
-        store.preferences.menuBarNumber = .serversOn
         store.preferences.showsMenuBarIcon = false
         await store.refresh().value
-        try expect(store.menuBarNumber == 3, "the number of servers that are on")
 
         let next = makeStore(cli, defaults: defaults)
         try expect(next.route == .servers("notion") && next.preferences.lastOpenedRepo == "web-app"
-            && next.preferences.menuBarNumber == .serversOn && !next.preferences.showsMenuBarIcon, "the choices after a new start")
+            && !next.preferences.showsMenuBarIcon, "the choices after a new start")
         try expect(store.command(for: .serverInRepo(server: "notion", repo: "web-app")) == "mcpscope off notion --repo web-app"
             && store.command(for: .server("linear")) == "mcpscope login linear"
             && store.command(for: .repo("/tmp/it's")) == #"mcpscope adopt '/tmp/it'\''s'"#, "the same in the terminal")

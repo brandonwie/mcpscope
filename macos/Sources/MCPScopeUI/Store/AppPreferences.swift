@@ -8,32 +8,18 @@ import Observation
 @MainActor
 @Observable
 public final class AppPreferences {
-    /// What the number next to the menu bar icon counts.
-    public enum MenuBarNumber: String, CaseIterable, Identifiable, Sendable {
-        /// No number.
-        case off
-        /// The problems that need the user. No number when there are none.
-        case attention
-        /// The servers that are on, over all repos.
-        case serversOn
-        public var id: String { rawValue }
-    }
-
     /// The keys in `UserDefaults`, for `defaults read dev.brandonwie.mcpscope`.
     public enum Key {
         public static let showsMenuBarIcon = "menuBar.showsIcon"
-        public static let menuBarNumber = "menuBar.number"
         public static let lastOpenedRepo = "lastOpenedRepo"
         public static let lastOpenedServer = "lastOpenedServer"
         public static let windowSection = "window.section"
     }
 
-    /// The menu bar icon is there. On by default. Without it, only the app icon opens the window.
+    /// The menu bar icon is there. On by default. Without it, opening the app again shows the window, so the
+    /// user can always come back to this choice.
     public var showsMenuBarIcon: Bool {
         didSet { defaults.set(showsMenuBarIcon, forKey: Key.showsMenuBarIcon) }
-    }
-    public var menuBarNumber: MenuBarNumber {
-        didSet { defaults.set(menuBarNumber.rawValue, forKey: Key.menuBarNumber) }
     }
     /// The slug of the repo that the user looked at last, in the panel or in the window.
     public var lastOpenedRepo: String? {
@@ -54,7 +40,6 @@ public final class AppPreferences {
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         showsMenuBarIcon = defaults.object(forKey: Key.showsMenuBarIcon) as? Bool ?? true
-        menuBarNumber = defaults.string(forKey: Key.menuBarNumber).flatMap(MenuBarNumber.init) ?? .attention
         lastOpenedRepo = defaults.string(forKey: Key.lastOpenedRepo)
         lastOpenedServer = defaults.string(forKey: Key.lastOpenedServer)
         windowSection = defaults.string(forKey: Key.windowSection).flatMap(Route.Section.init) ?? .overview

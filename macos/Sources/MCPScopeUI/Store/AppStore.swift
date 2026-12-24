@@ -265,20 +265,6 @@ public final class AppStore {
         return count == 0 ? .fine : .needsAttention(count)
     }
 
-    /// The number for the menu bar icon, as the user chose it in the settings. Nil shows no number.
-    public var menuBarNumber: Int? {
-        switch preferences.menuBarNumber {
-        case .off:
-            return nil
-        case .attention:
-            guard case let .needsAttention(count) = overall else { return nil }
-            return count
-        case .serversOn:
-            let count = repos.reduce(0) { $0 + $1.servers.filter(\.enabled).count }
-            return count == 0 ? nil : count
-        }
-    }
-
     /// The connected repo with this slug.
     public func repo(_ slug: String) -> RepoRow? {
         repos.first { $0.slug == slug }
