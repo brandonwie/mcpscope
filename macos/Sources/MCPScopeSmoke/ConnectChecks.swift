@@ -189,6 +189,14 @@ extension MCPScopeSmoke {
         review = try await choose(store) { $0.keepsTrackedClaudeConfig = false }
         try expect(review.leftOut.count == 2 && review.agents.map(\.isOn) == [false, false, true, true]
             && cli.adopts == ["adopt docs-site dry-run takeover agents=agy,opencode"], "no Claude Code without its own settings")
+
+        // Only the dry run knows that a whole folder is a link in Git.
+        cli.plans["web-app"] = ["adopted_servers": ["notion"], "skipped_agents": [["agent": "codex", "path": FolderBackend.path("web-app/.codex"), "reason": ""]]]
+        cli.connect("web-app", agents: ["claude"])
+        cli.facts["web-app"] = ["migration_state": "proxied", "sources": [FolderBackend.file("web-app/.codex/config.toml", "codex", ["notion"])]]
+        review = try await self.review("web-app", store)
+        try expect(review.isWorthwhile && review.leftOut == ["Codex is left out, because .codex is shared in Git."] && !review.agents[1].isOn
+            && !review.agents[1].canChange && review.handled.isEmpty, "an agent that the dry run leaves out")
     }
 
     // MARK: Texts
@@ -211,25 +219,29 @@ extension MCPScopeSmoke {
             FolderBackend.file("web-app/.mcp.json", "claude", ["notion", "linear", "github!", "postgres-local", "slack~"]),
         ], "conflicts": [
             FolderBackend.conflict(global, "claude", server: "notion"), FolderBackend.conflict(global, "codex", server: "notion"),
-            FolderBackend.conflict(global, "vscode", server: "linear"), FolderBackend.conflict(global, "cursor", server: "sentry"),
+            FolderBackend.conflict(global, "vscode", server: "linear"), FolderBackend.conflict(global, "cursor", server: "linear"),
+            FolderBackend.conflict(global, "claude", server: "sentry"),
             FolderBackend.conflict("codex_missing_trust_row", "codex"), FolderBackend.conflict("something_new", "codex", message: "A new kind of conflict."),
         ]]
         cli.plans["web-app"] = ["slug": "web-app-2", "adopted_servers": ["notion", "linear"],
-                                "preserved_direct": ["github", "postgres-local", "slack", "figma (catalog URL mismatch)"], "skipped_secret_servers": ["github"]]
+                                "preserved_direct": ["github", "postgres-local", "slack", "figma (catalog URL mismatch)",
+                                                     "Team Notes (MCPScope cannot use its name or address)"], "skipped_secret_servers": ["github"]]
         cli.connect("web-app", agents: ["claude"], at: "other/web-app")
         var review = try await review("web-app", store)
-        try expect(review.row == nil && review.handled == ["linear", "notion"] && review.kept.map(\.name) == ["figma", "github", "postgres-local", "slack"]
-            && review.kept.map(\.reason) == ["MCPScope knows this name with another address.", "Has a key in the file.",
-                                             "Each agent starts it on this Mac.", "Each agent signs in to it itself."], "each server once, with a reason")
+        try expect(review.row == nil && review.handled == ["linear", "notion"]
+            && review.kept.map(\.name) == ["Team Notes", "figma", "github", "postgres-local", "slack"]
+            && review.kept.map(\.reason) == ["MCPScope cannot use its name or address.", "MCPScope knows this name with another address.",
+                                             "Has a key in the file.", "Each agent starts it on this Mac.", "Each agent signs in to it itself."],
+            "each server once, with a reason")
         try expect(review.text == "linear, notion and sentry are also in the global settings of Claude Code, Codex, Cursor and VS Code. "
             + "Agents could load them twice or go around MCPScope.", "the servers that agents also get from somewhere else")
-        try expect(review.removal == "Also remove notion from my global settings", "only what MCPScope takes over, and nothing from VS Code")
+        try expect(review.removal == "Also remove notion from my global settings", "only what these agents get from MCPScope, and nothing from Cursor or VS Code")
         try expect(review.notes == [
             "MCPScope calls it web-app-2, because another repository has the name web-app.",
             "Codex does not trust this folder yet, so it ignores its settings. Open the folder once in Codex and accept.",
             "A new kind of conflict.",
         ], "what else the user should know")
-        try expect(review.effect(dataFolder: "~/.mcpscope").contains("Claude Code, Codex, Antigravity and OpenCode"), "the agents that get files")
+        try expect(review.effect(dataFolder: "~/.mcpscope").contains(" for Claude Code, Codex, Antigravity and OpenCode in this repository"), "the agents that get files")
         review = try await choose(store) { $0.removesGlobalEntries = true }
         try expect(review.button == "Connect…", "a question before the global settings change")
         review = try await choose(store) { $0.readOnly = true }
@@ -251,6 +263,34 @@ extension MCPScopeSmoke {
         let review = try currentReview(store)
         try expect(review.title == "Connected" && review.row?.vendors == ["claude", "agy", "opencode"] && !review.isOpen
             && !store.isPending(.repo(review.repo.root)), "a review that closes when its work is done")
+
+        // The agents that leave lose their entries, and the notice names a file that MCPScope could not clean.
+        let fewer = try await choose(store) { $0.setAgent("opencode", on: false) }
+        try expect(fewer.isWorthwhile && fewer.effect(dataFolder: "").contains("It removes its entries for OpenCode."), "what an agent loses that leaves")
+        cli.plans["web-app"] = ["left_files": [["agent": "opencode", "path": "/tmp/opencode.json", "reason": "somebody changed it"]], "preserved_direct": ["files"]]
+        await store.connect(fewer.repo).value
+        try expect(store.notices.last?.detail == "1 server stays as before. /tmp/opencode.json still has entries for OpenCode: somebody changed it.",
+                   "a file that still has entries")
+
+        // Read only ends the work for the agents, so there is a backup.
+        cli.plans["web-app"] = ["backup_id": "before"]
+        await store.connect(try await choose(store) { $0.readOnly = true }.repo).value
+        try expect(store.notices.last?.text == "web-app is connected read only." && store.notices.last?.backupID == "before", "a way back from read only")
+        try expect(!(try currentReview(store).isOpen), "no next step after the user has made it read only")
+
+        // Undo takes the choice back too. Otherwise the page would offer the same change again.
+        store.askToUndo(store.notices.last!)
+        guard let undo = store.confirmation else { throw Failure(description: "expected a question before the undo") }
+        cli.connect("web-app", agents: ["opencode", "agy"])
+        store.accept(undo)
+        try await eventually("the state before") { store.notices.last?.text == "The change is undone." && !store.isPending(.backup("before")) }
+        let before = try currentReview(store)
+        try expect(!before.isOpen && !before.repo.options.readOnly && before.repo.options.agents == ["agy", "opencode"], "the choices of the state before")
+
+        // Somebody changes the agents on the page of the repository.
+        cli.connect("web-app", agents: ["claude"])
+        await store.refresh().value
+        try expect(!(try currentReview(store).isOpen), "no offer to change that back")
     }
 
     static func checkConnectedRepos() async throws {
@@ -278,6 +318,7 @@ extension MCPScopeSmoke {
         ]]
         review = try await self.review("web-app", store)
         try expect(review.isWorthwhile && review.text == "Its config files are missing. Connect it again to write them.", "missing files")
+        try await checkCopies(cli, store)
         cli.facts["web-app"] = ["migration_state": "clean", "sources": []]
         cli.connect("web-app", agents: Agent.connectable, isOn: false)
         review = try await self.review("web-app", store)
@@ -290,6 +331,27 @@ extension MCPScopeSmoke {
         review = try await self.review("notes", store)
         try expect(review.glyph == .fine && review.title == "Connected read only" && !review.isOpen && review.reviewButton == nil,
                    "read only is all that MCPScope can do outside Git")
+    }
+
+    /// The servers of a connected repository can still be in the global settings.
+    private static func checkCopies(_ cli: FolderBackend, _ store: AppStore) async throws {
+        let global = "global_direct_shadows_or_duplicates"
+        cli.connect("web-app", agents: Agent.connectable)
+        cli.facts["web-app"] = ["migration_state": "shadowed", "conflicts": [
+            FolderBackend.conflict(global, "claude", server: "notion"), FolderBackend.conflict(global, "cursor", server: "notion"),
+        ]]
+        var review = try await review("web-app", store)
+        try expect(review.glyph == .fine && !review.isOpen && review.removal == "Also remove notion from my global settings"
+            && review.text == "notion is also in the global settings of Claude Code and Cursor. Agents could load it twice or go around MCPScope. "
+                + "Connect Again can remove it from the settings of Claude Code.", "copies that MCPScope can remove")
+        review = try await choose(store) { $0.removesGlobalEntries = true }
+        try expect(review.isOpen && review.isWorthwhile && review.button == "Connect Again…" && cli.adopts.last == "adopt web-app dry-run takeover prune",
+                   "a question before it does that")
+        review = try await choose(store) { $0.setAgent("claude", on: false) }
+        try expect(review.removal == nil && review.button == "Connect Again" && cli.adopts.last?.contains("prune") == false,
+                   "nothing to remove without the agent that has the copy")
+        cli.facts["web-app"] = ["migration_state": "shadowed", "conflicts": [FolderBackend.conflict(global, "claude", server: "notion")]]
+        try expect(try await self.review("web-app", store).text.hasSuffix(" Connect Again can remove it there."), "a short word when it can remove all of them")
     }
 
     /// The dry run names every server in every file. The page offers only a repair that works.
@@ -328,19 +390,13 @@ extension MCPScopeSmoke {
 
     static func checkRiskQuestions() async throws {
         let cli = FolderBackend(), store = makeStore(cli)
-        cli.facts["web-app"] = ["migration_state": "shadowed", "conflicts": [
-            FolderBackend.conflict("global_direct_shadows_or_duplicates", "codex", server: "notion"),
-            FolderBackend.conflict("claude_project_entry_shadows", "claude", server: "linear"),
-        ]]
-        cli.plans["web-app"] = ["adopted_servers": ["linear", "notion"]]
         let repo = try await review("web-app", store).repo
         func question(_ codes: String...) throws -> ConnectQuestion {
             ConnectQuestion(about: try codes.map { try FolderBackend.answer(["code": $0, "message": "This affects \($0)."]) }, in: repo)
         }
         let prune = try question("prune"), untrack = try question("untrack"), both = try question("untrack", "prune"), new = try question("something_new")
         try expect(prune.title == "Also remove the global copies?" && prune.button == "Connect and Remove" && prune.isDestructive
-            && prune.message == "This removes linear and notion from /tmp/dev/global.json and Claude Code's own entry for this folder. "
-                + "Every repository that MCPScope does not manage loses them too.", "what goes away, and where")
+            && prune.message == "This affects prune.", "the command line tool says what goes away, and where")
         try expect(untrack.title == "Make web-app read only?" && untrack.button == "Make Read Only" && !untrack.isDestructive, "no danger in reading")
         try expect(both.title == "Continue with web-app?" && both.message == untrack.message + "\n\n" + prune.message, "one question about two effects")
         try expect(new.message == "This affects something_new.", "the text of the CLI about an effect that the app does not know")
@@ -546,6 +602,10 @@ private final class FolderBackend: PartialBackend {
         if !dryRun { connect(name, agents: agents) }
         let usual: [String: Any] = ["mode": shadowOnly ? "track_only" : "adopted", "slug": name, "repo_path": repoPath, "plan_sha256": "plan", "adopted_servers": []]
         return try Self.answer(usual.merging(plans[name] ?? [:]) { $1 })
+    }
+
+    func restore(backupID: String) async throws -> RestoreResult {
+        try Self.answer(["backup_id": backupID, "restored_items": [String](), "removed_paths": [String]()])
     }
 
     func onboardPlan() async throws -> OnboardPlan {

@@ -22,6 +22,8 @@ final class Sample: PartialBackend {
     /// Repositories that a picture has connected.
     private var connected: [(slug: String, servers: [String])] = []
     private var readOnly: Set<String> = []
+    /// The repositories whose servers are no longer in the global settings.
+    private var withoutCopies: Set<String> = []
     /// The command line tool, when a picture is about it.
     var link: CLILinkStatus?
     var hasLegacyHome = false
@@ -286,10 +288,14 @@ final class Sample: PartialBackend {
         if let error = folder.error { throw CLIRunnerError.executionFailed(code: 1, stderr: error) }
         let isConnected = repos.contains { $0.slug == name }, main = NSHomeDirectory() + "/dev/" + (folder.main ?? name)
         let files = isConnected && folder.files.isEmpty ? [SampleFolder.File(path: ".mcp.json", vendor: "claude", servers: ["notion"])] : folder.files
+        // Connecting repairs everything in the repository. The global settings change only when the user wants it.
+        let stays = ["codex_missing_trust_row"] + (withoutCopies.contains(name) ? [] : ["global_direct_shadows_or_duplicates"])
+        let conflicts = folder.conflicts.filter { !isConnected || stays.contains($0["code"] as? String ?? "") }
+        let state = !isConnected ? folder.state : conflicts.contains { $0["global_config_path"] != nil } ? "shadowed" : "proxied"
         return try answer([
             "timestamp": time(0), "conflicts": [],
             "summary": ["global_sources": 3, "repos_audited": 1, "critical_count": 0, "warning_count": 1, "direct_remote_hits": 0],
-            "repos": [["repo_path": path, "slug": name, "in_manifest": isConnected, "migration_state": isConnected ? "proxied" : folder.state,
+            "repos": [["repo_path": path, "slug": name, "in_manifest": isConnected, "migration_state": state,
                        "can_adopt_safe": true, "requires_takeover": false, "recommended_action": "adopt", "explanation": "", "plan_sha256": "plan",
                        "git_root": !folder.isInGit ? "" : folder.main == nil || folder.isWorktree ? path : main,
                        "main_worktree": folder.isInGit ? main : "",
@@ -297,7 +303,7 @@ final class Sample: PartialBackend {
                            ["scope": "repo", "vendor": file.vendor, "config_path": path + "/" + file.path, "git_tracked": file.isTracked,
                             "servers": file.facts.map { $0.merging(["routes_through_proxy": isConnected]) { $1 } }]
                        },
-                       "conflicts": folder.conflicts.filter { !isConnected || $0["code"] as? String == "codex_missing_trust_row" }.map { conflict in
+                       "conflicts": conflicts.map { conflict in
                            conflict.merging((conflict["repo_config_path"] as? String).map { ["repo_config_path": path + "/" + $0] } ?? [:]) { $1 }
                        }] as [String: Any]],
         ] as [String: Any])
@@ -310,11 +316,13 @@ final class Sample: PartialBackend {
         if !dryRun {
             connected.append((name, folder.adopted))
             if shadowOnly { readOnly.insert(name) }
+            if pruneGlobal { withoutCopies.insert(name) }
         }
         return try answer([
             "mode": shadowOnly ? "track_only" : "adopted", "slug": folder.slug ?? name, "repo_path": repoPath, "plan_sha256": "plan",
             "backup_id": dryRun ? "" : "backup-0", "adopted_servers": isConnected ? [] : folder.adopted, "preserved_direct": folder.kept,
-            "risks": pruneGlobal && confirm.isEmpty ? [["code": "prune", "message": ""]] : [],
+            "risks": pruneGlobal && confirm.isEmpty ? [["code": "prune", "message": "This removes linear and notion from ~/.claude.json and "
+                + "notion from ~/.codex/config.toml. Repositories that are not connected lose them too."]] : [],
         ] as [String: Any])
     }
 

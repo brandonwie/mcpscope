@@ -52,15 +52,13 @@ struct Scene {
             await $0.loadImports().value
         },
         .connect("connected", "admin-panel", then: connectFirst),
+        .connect("copies", "admin-panel") {
+            await connectFirst(in: $0)
+            await removeCopies(in: $0)
+        },
         .connect("read-only", "design-tokens", then: connectFirst),
         Scene(name: "window-connect-loading", surface: .window(.connect), mood: .fine, setUp: { $0.importsHang = true }),
-        Scene(name: "window-connect-question", surface: .window(.connect), mood: .fine) { store in
-            await store.scan(folder: dev("admin-panel")).value
-            guard let repo = store.scan.value?.repos.first else { return }
-            var options = repo.options
-            options.removesGlobalEntries = true
-            await store.setOptions(options, of: repo).value
-        },
+        .connect("question", "admin-panel", then: removeCopies),
         Scene(name: "window-connect-many", surface: .window(.connect), mood: .many) { await $0.loadImports().value },
         Scene(name: "window-connect-long-name", surface: .window(.connect), mood: .many) {
             await $0.scan(folder: dev("customer-support-dashboard-next")).value
@@ -98,6 +96,15 @@ struct Scene {
     private static func connectFirst(in store: AppStore) async {
         guard let repo = store.scan.value?.repos.first else { return }
         await store.connect(repo).value
+    }
+
+    /// The user wants to remove the copies in the global settings too.
+    @MainActor
+    private static func removeCopies(in store: AppStore) async {
+        guard let repo = store.scan.value?.repos.first else { return }
+        var options = repo.options
+        options.removesGlobalEntries = true
+        await store.setOptions(options, of: repo).value
     }
 
     private static func dev(_ folder: String) -> URL {

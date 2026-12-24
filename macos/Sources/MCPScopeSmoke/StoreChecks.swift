@@ -382,7 +382,7 @@ extension MCPScopeSmoke {
         cli.risks = ["prune"]
         let item = PendingItem.repo(repo.root)
         store.surfaceAppeared(.window)
-        await store.setOptions(ConnectOptions(removesGlobalEntries: true, agents: ["claude", "codex"]), of: repo).value
+        await store.setOptions(ConnectOptions(removesGlobalEntries: true, agents: ["claude"]), of: repo).value
         guard let chosen = store.scan.value?.repos.last else { throw Failure(description: "expected a repo") }
         cli.calls = []
         let connect = store.connect(chosen)
@@ -390,14 +390,13 @@ extension MCPScopeSmoke {
         await connect.value
         guard let question = store.confirmation else { throw Failure(description: "expected a question") }
         try expect(question.title == "Also remove the global copies?" && question.button == "Connect and Remove" && question.item == item
-            && question.message == "This removes linear from /tmp/.claude.json. Every repository that MCPScope does not manage loses it too."
-            && store.repo("mobile-app") == nil, "the effect, before it happens")
+            && question.message == "This affects prune." && store.repo("mobile-app") == nil, "the effect, before it happens")
         store.accept(question)
         try await eventually("a connected repo") { store.repo("mobile-app") != nil && !store.isPending(item) }
         try expect(cli.calls.filter { $0.hasPrefix("adopt") } == [
-            "adopt mobile-app plan-1 dry-run takeover prune agents=claude,codex",
-            "adopt mobile-app plan-1 takeover prune confirm=prune agents=claude,codex",
-            "adopt mobile-app plan-1 dry-run takeover agents=claude,codex",
+            "adopt mobile-app plan-1 dry-run takeover prune agents=claude",
+            "adopt mobile-app plan-1 takeover prune confirm=prune agents=claude",
+            "adopt mobile-app plan-1 dry-run takeover agents=claude",
         ], "a dry run, the accepted change, then a look at the new state")
         try expect(store.notices.first?.backupID == "backup-1" && store.scan.value?.repos.last?.connectedSlug == "mobile-app", "a backup to undo it")
 
