@@ -224,13 +224,13 @@ struct MCPScopeSmoke {
         try checkStatusFields()
         try checkRecords()
         try checkStreamLines()
+        try await checkMenuBarIcon()
+        try await checkPanelPlacement()
         try await checkRoutes()
         try await checkRunner()
         try await checkCancellation()
         try await checkEventStream()
         try await checkStore()
-        try await checkMenuBarIcon()
-        try await checkPanelPlacement()
         let fm = FileManager.default
         // The path is short, because the socket of the service below it may have at most 104 characters.
         let tmpDir = fm.temporaryDirectory.appendingPathComponent("ms-\(UUID().uuidString.prefix(8))")
