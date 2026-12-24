@@ -124,18 +124,14 @@ extension AppDelegate: AppHost {
 
     private func askToQuit() {
         guard NSApp.modalWindow == nil else { return }
+        var answers: [(title: String, action: () -> Void)] = [("Quit", { NSApp.terminate(nil) }), ("Cancel", {})]
+        if store.canKeepRunning { answers.insert(("Keep Service Running and Quit", keepServiceAndQuit), at: 0) }
         let question = NSAlert()
         question.messageText = "Quit MCPScope?"
         question.informativeText = "The service stops with the app, and your agents lose these tools."
-        if store.canKeepRunning { question.addButton(withTitle: "Keep Service Running and Quit") }
-        question.addButton(withTitle: "Quit")
-        question.addButton(withTitle: "Cancel")
+        answers.forEach { question.addButton(withTitle: $0.title) }
         let button = activator.ask(question).rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
-        switch question.buttons.indices.contains(button) ? question.buttons[button].title : "" {
-        case "Quit": NSApp.terminate(nil)
-        case "Keep Service Running and Quit": keepServiceAndQuit()
-        default: break
-        }
+        if answers.indices.contains(button) { answers[button].action() }
     }
 
     private func keepServiceAndQuit() {
