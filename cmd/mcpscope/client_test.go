@@ -1,0 +1,60 @@
+package main
+
+import (
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/brandonwie/mcpscope/internal/daemon"
+)
+
+func TestASlowServerIsNotAServiceThatIsDown(t *testing.T) {
+	limit := remoteTimeout
+	remoteTimeout = 200 * time.Millisecond
+	defer func() { remoteTimeout = limit }()
+	home := testHome(t)
+	saveFixture(t, home)
+	fakeService(t, home, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if r.URL.Path != "/healthz" { // the service waits for linear
+			<-r.Context().Done()
+		}
+	})
+	if _, err := captureRun(t, "login", "linear"); err == nil || !strings.Contains(err.Error(), "linear did not answer in time") || strings.Contains(err.Error(), "service") {
+		t.Errorf("login: %v", err)
+	}
+}
+
+func TestServeSaysWhoHasItsPlace(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	d, err := daemon.New(daemon.Options{ManifestPath: path, StateDir: home, ListenAddr: "127.0.0.1:0", WorktreeWatchInterval: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stop := func() { _ = d.Shutdown(context.Background()) }
+	defer stop()
+	other, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	try := func(what, address, want string) {
+		t.Helper()
+		r := launch(t, commandProcess("serve", "--listen", address))
+		if code := r.exitCode(t); code != 1 || !strings.Contains(r.stderr.String(), want) {
+			t.Errorf("%s: exit %d, stderr %q", what, code, r.stderr.String())
+		}
+	}
+	try("the same socket", "127.0.0.1:0", "the MCPScope service already runs")
+	try("the same port", other.Addr().String(), "the MCPScope service already runs")
+	stop()
+	try("the port of another program", other.Addr().String(), "another program has the address of the service")
+}

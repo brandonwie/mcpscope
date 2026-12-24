@@ -38,12 +38,18 @@ func setupCache(fs *flag.FlagSet) action {
 				return nil
 			})
 		case "clear":
-			return call(func(ctx context.Context, bc *broker.Client, _ *manifest.Manifest) error {
-				n, err := bc.ClearCache(ctx, *server)
+			return call(func(ctx context.Context, bc *broker.Client, m *manifest.Manifest) (err error) {
+				id := "" // of all servers
+				if *server != "" {
+					if id, err = serviceID(m, *server); err != nil {
+						return err
+					}
+				}
+				n, err := bc.ClearCache(ctx, id)
 				if err != nil || *asJSON {
 					return printResult(map[string]any{"cleared": n, "server": *server}, err)
 				}
-				fmt.Printf("Cleared %s. The next requests go to the servers.\n", count(n, "cached answer", "cached answers"))
+				say("Cleared %s. The next requests go to the servers.\n", count(n, "cached answer", "cached answers"))
 				return nil
 			})
 		}
@@ -61,9 +67,9 @@ func setupCache(fs *flag.FlagSet) action {
 				return printResult(st, err)
 			}
 			if keep {
-				fmt.Println("The cache now also keeps read-only tool results for a short time.")
+				say("The cache now also keeps read-only tool results for a short time.\n")
 			} else {
-				fmt.Println("The cache no longer keeps read-only tool results. It still keeps the lists of tools.")
+				say("The cache no longer keeps read-only tool results. It still keeps the lists of tools.\n")
 			}
 			return nil
 		})
