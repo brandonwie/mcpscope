@@ -40,6 +40,8 @@ public protocol Backend: Sendable {
                pruneGlobal: Bool, shadowOnly: Bool, confirm: [String], dryRun: Bool) async throws -> AdoptResult
     func removeRepo(slug: String, clean: Bool) async throws
     func renderAll() async throws
+    /// Writes the config files of one repo and its worktrees again.
+    func render(repo: String) async throws
     func restore(backupID: String) async throws -> RestoreResult
 
     // MARK: Managing
@@ -118,6 +120,7 @@ extension PartialBackend {
                       dryRun: Bool) async throws -> AdoptResult { throw unavailable }
     public func removeRepo(slug: String, clean: Bool) async throws { throw unavailable }
     public func renderAll() async throws { throw unavailable }
+    public func render(repo: String) async throws { throw unavailable }
     public func restore(backupID: String) async throws -> RestoreResult { throw unavailable }
 
     public func addServer(_ server: NewServer) async throws { throw unavailable }

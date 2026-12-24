@@ -311,6 +311,10 @@ public struct CLIRunner: Sendable {
         try await change(["render", "--json"] + manifestArgs())
     }
 
+    public func render(repo: String) async throws {
+        try await change(["render", "--repo", repo, "--json"] + manifestArgs())
+    }
+
     public func migrateHome(dryRun: Bool = false) async throws -> MigrateHomeResult {
         var args = ["migrate-home", "--json"]
         if dryRun {
