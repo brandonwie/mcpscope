@@ -29,6 +29,7 @@ func gitRepo(t *testing.T, dir string) {
 }
 
 func TestWorktrees(t *testing.T) {
+	t.Setenv("GIT_DEFAULT_REF_FORMAT", "files") // a newer git may default to reftable
 	base := realPath(t.TempDir())
 	at := func(name string) string { return filepath.Join(base, name) }
 	gitRepo(t, at("web-app"))
@@ -86,4 +87,10 @@ func TestWorktrees(t *testing.T) {
 	}
 	check("relative path to a worktree", at("web-app"), login, review)
 	check("relative path to the main repo", at("login"), review, Worktree{at("web-app"), "main"})
+
+	// In a repo with the reftable format, git writes this instead of the branch.
+	if err := os.WriteFile(at("web-app/.git/worktrees/login/HEAD"), []byte("ref: refs/heads/.invalid\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check("branch that git hides", at("web-app"), Worktree{at("login"), ""}, review)
 }
