@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
+	"github.com/brandonwie/mcpscope/internal/term"
 	"github.com/brandonwie/mcpscope/internal/version"
 )
 
@@ -18,7 +20,11 @@ func exitCode(err error) int {
 	if err == nil {
 		return 0
 	}
-	fmt.Fprintf(os.Stderr, "mcpscope: %v\n", err)
+	lines := strings.Split(err.Error(), "\n")
+	for i, line := range lines { // an error can repeat what a server or a file said
+		lines[i] = term.Clean(line)
+	}
+	fmt.Fprintf(os.Stderr, "mcpscope: %s\n", strings.Join(lines, "\n"))
 	var wrong *usageError
 	if errors.As(err, &wrong) {
 		return 2
@@ -46,6 +52,12 @@ func run(args []string) error {
 	}
 	return c.run(rest)
 }
+
+// say prints a text for people. The arguments can come from a server or a file: see term.Clean.
+func say(format string, args ...any) { term.New(os.Stdout).Printf(format, args...) }
+
+// warn is say for what must not get between the output that a program reads.
+func warn(format string, args ...any) { term.New(os.Stderr).Printf(format, args...) }
 
 func printJSON(v any) error {
 	enc := json.NewEncoder(os.Stdout)

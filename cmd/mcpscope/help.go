@@ -59,7 +59,7 @@ func (c command) printHelp() error {
 	p := term.New(os.Stdout)
 	p.Printf("%s.\n", c.summary)
 	if c.about != "" {
-		p.Printf("\n%s\n", c.about)
+		fmt.Fprintln(p.W, "\n"+c.about) // Printf would show its line breaks as signs
 	}
 	p.Printf("\n%s\n  %s\n", p.Bold("Usage"), c.usage())
 	var rows [][]string

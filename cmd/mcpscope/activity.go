@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -51,7 +52,7 @@ func showActivity(path string, asJSON bool) error {
 // followActivity prints what the service remembers, and then each new request.
 func followActivity(path string, asJSON bool) error {
 	return untilStopped(false, func(ctx context.Context, p *term.Printer) {
-		table := liveTable{p: p, widths: []int{8, 10, 24, 6, 7}}
+		table := liveTable{p: p, widths: []int{8, 10, 10, 24, 6, 7}}
 		var printed []broker.ActivityEvent // the last ones, because a new connection repeats them
 		show := func(m *manifest.Manifest, a broker.ActivityEvent) {
 			a.Timestamp = a.Timestamp.UTC() // so that == compares only the time
@@ -72,7 +73,7 @@ func followActivity(path string, asJSON bool) error {
 			switch {
 			case ev.Type == "hello":
 				if away {
-					fmt.Fprintln(os.Stderr, "mcpscope: the service is back")
+					warn("mcpscope: the service is back\n")
 				}
 				away = false
 				_ = callService(path, serviceTimeout, func(_ context.Context, bc *broker.Client, now *manifest.Manifest) error {
@@ -82,7 +83,7 @@ func followActivity(path string, asJSON bool) error {
 						show(m, a)
 					}
 					if err == nil && len(printed) == 0 && !asJSON {
-						fmt.Fprintln(os.Stderr, "mcpscope: no requests since the service started. Waiting for the first one")
+						warn("mcpscope: no requests since the service started. Waiting for the first one\n")
 					}
 					return err
 				})
@@ -91,7 +92,7 @@ func followActivity(path string, asJSON bool) error {
 			}
 		}, func(reason, fix string) {
 			away = true
-			fmt.Fprintf(os.Stderr, "mcpscope: %s\n", reason+fix)
+			warn("mcpscope: %s\n", reason+fix)
 		})
 	})
 }
@@ -111,15 +112,26 @@ func (t *liveTable) print(row []string) {
 }
 
 func activityRow(p *term.Printer, a broker.ActivityEvent, server string) []string {
-	request := a.Method
+	repo, request, source := a.Repo, a.Method, "-"
+	if repo == "" { // an old address of a server, which names no repository
+		repo = "-"
+	}
 	if a.Tool != "" {
 		request += " " + a.Tool
 	}
-	source := "-"
 	if a.CacheStatus == "HIT" || a.CacheStatus == "COALESCED" {
 		source = p.Green("cached")
 	}
-	return []string{p.Dim(clock(a.Timestamp)), server, request, source, fmt.Sprintf("%d ms", a.LatencyMS), problem(p, a)}
+	// The names of the method and the tool are what the agent sent.
+	return []string{p.Dim(when(a.Timestamp)), repo, server, term.Clean(request), source, fmt.Sprintf("%d ms", a.LatencyMS), problem(p, a)}
+}
+
+// when is the time of a request, with the date if that was not today.
+func when(t time.Time) string {
+	if t = t.Local(); t.Format(time.DateOnly) != time.Now().Format(time.DateOnly) {
+		return t.Format(time.DateTime)
+	}
+	return clock(t)
 }
 
 func problem(p *term.Printer, a broker.ActivityEvent) string {

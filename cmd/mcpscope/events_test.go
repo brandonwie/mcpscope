@@ -22,40 +22,6 @@ import (
 	"github.com/brandonwie/mcpscope/internal/term"
 )
 
-// readStream stands in for broker.WatchEvents until the change of the service that brings it
-// is on this branch. useStream then leaves it alone, and it can go.
-func readStream(ctx context.Context, socket string, emit func(broker.Event)) error {
-	client := http.Client{Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-	}}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/api/v1/events", nil)
-	if err != nil {
-		return err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	lines := bufio.NewScanner(resp.Body)
-	for lines.Scan() {
-		if data, ok := strings.CutPrefix(lines.Text(), "data:"); ok {
-			var ev broker.Event
-			if err := json.Unmarshal([]byte(data), &ev); err != nil {
-				return err
-			}
-			emit(ev)
-		}
-	}
-	return io.EOF
-}
-
-func useStream() {
-	if err := broker.WatchEvents(context.Background(), "/nonexistent", nil); err != nil && err.Error() == "not implemented" {
-		watchEvents = readStream
-	}
-}
-
 // fakeStream is a service with an event stream that the test writes.
 type fakeStream struct {
 	send chan string // an event, or "close" to end the stream
@@ -178,9 +144,8 @@ func TestEventsEndsNormally(t *testing.T) {
 		{"SIGTERM", nil, func(r *runningCommand, _, _ *os.File) { _ = r.cmd.Process.Signal(syscall.SIGTERM) }},
 		{"closed input", []string{"--exit-on-stdin-close"}, func(_ *runningCommand, stdin, _ *os.File) { stdin.Close() }},
 		{"closed output", nil, func(_ *runningCommand, stdin, stdout *os.File) {
-			stdin.Close() // without the flag, this must not end it
-			stdout.Close()
-			service.send <- helloEvent
+			stdin.Close()  // without the flag, this must not end it
+			stdout.Close() // nothing comes that the command could write, so a failed write cannot end it
 		}},
 	} {
 		r, stdin, stdout := launchWithPipes(t, append([]string{"events", "--json"}, tc.args...)...)
@@ -274,7 +239,7 @@ func TestEventsForPeople(t *testing.T) {
 	}{
 		{broker.Event{Type: "hello", Version: "0.4.0", Commit: "0123456789ab"}, "03:04:05  connected  service 0.4.0 (0123456789ab)\n"},
 		{broker.Event{Type: "change", Topics: []string{"auth", "config", "servers"}}, "03:04:05  changed    sign-in, settings, servers\n"},
-		{broker.Event{Type: "activity", Activity: &broker.ActivityEvent{Timestamp: at, Server: "linear-team", Method: "tools/call", Tool: "search", CacheStatus: "HIT", LatencyMS: 3}}, "03:04:05  request    linear  tools/call search  cached  3 ms\n"},
+		{broker.Event{Type: "activity", Activity: &broker.ActivityEvent{Timestamp: at, Repo: "web-app", Server: "linear-team", Method: "tools/call", Tool: "search", CacheStatus: "HIT", LatencyMS: 3}}, "03:04:05  request    web-app  linear  tools/call search  cached  3 ms\n"},
 	} {
 		var out strings.Builder
 		tc.ev.Time = at
@@ -330,5 +295,24 @@ func TestActivityFollow(t *testing.T) {
 	_, _, stdout = launchWithPipes(t, "activity", "--follow", "--json")
 	if got := decode[broker.ActivityEvent](t, readLines(stdout).next(t)); got != first {
 		t.Errorf("--json printed %+v, want %+v", got, first)
+	}
+}
+
+func TestActivityNamesTheRepositoryAndTheDay(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	now := time.Now()
+	old := time.Date(2026, 1, 2, 3, 4, 5, 0, time.Local)
+	service := &fakeStream{}
+	service.remember(
+		broker.ActivityEvent{Timestamp: old, Repo: "web-app", Server: "linear-team", Method: "tools/call", Tool: "one", LatencyMS: 3},
+		broker.ActivityEvent{Timestamp: now, Server: "notion", Method: "tools/call", Tool: "two\x1b[2J\nthree", Error: "bad\x1b]0;x\x07", LatencyMS: 4},
+	)
+	fakeService(t, home, service.ServeHTTP)
+	out, err := captureRun(t, "activity")
+	want := "2026-01-02 03:04:05  web-app  linear  tools/call one            -  3 ms\n" +
+		now.Format(time.TimeOnly) + "             -        notion  tools/call two␛[2J␊three  -  4 ms  bad␛]0;x␇\n"
+	if err != nil || out != want {
+		t.Errorf("%v\ngot:\n%q\nwant:\n%q", err, out, want)
 	}
 }
