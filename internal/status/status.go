@@ -48,11 +48,12 @@ type Snapshot struct {
 	Catalog         []Server     `json:"catalog"`
 	Repos           []Repo       `json:"repos"`
 
-	damaged string // why the manifest cannot be used, or empty
-	oldData bool   // the folders of an older version wait for migrate-home
-	stuck   bool   // the daemon runs but does not answer
-	blocked bool   // the system does not let this process connect to the daemon
-	byHand  bool   // the daemon does not run, and nothing on this computer can keep it running
+	damaged   string // why the manifest cannot be used, or empty
+	oldData   bool   // the folders of an older version wait for migrate-home
+	stuck     bool   // the daemon runs but does not answer
+	blocked   bool   // the system does not let this process connect to the daemon
+	installed bool   // launchd or systemd runs the daemon
+	byHand    bool   // nothing on this computer can keep the daemon running
 }
 
 // ServerInfo is what a catalog row and a repo row both say about a server.
@@ -138,6 +139,7 @@ func snapshot(ctx context.Context, manifestPath string) (*Snapshot, error) {
 		ManifestPath: manifestPath,
 		HomeDir:      manifest.DefaultHomeDir(),
 		oldData:      manifest.LegacyHomePending(manifestPath),
+		installed:    ServiceInstalled(),
 	}
 	var live map[string]broker.ServerStatus
 	// Without an address there is no daemon to ask, but the files still tell their part.
@@ -158,7 +160,10 @@ func snapshot(ctx context.Context, manifestPath string) (*Snapshot, error) {
 	}
 	s.BrokerURL = m.Broker.BaseURL
 	s.HasLegacyHome = migrate.HasLegacyHome(manifestPath, m)
-	s.byHand = !s.BrokerReachable && !s.stuck && !s.blocked && !CanInstallService(ctx)
+	if !s.BrokerReachable || !s.installed { // else nobody has to know it
+		// A daemon that hangs has used up the time of ctx.
+		s.byHand = !CanInstallService(context.WithoutCancel(ctx))
+	}
 	s.addServers(m, live)
 	s.addRepos(m)
 	s.Attention = attention(s)

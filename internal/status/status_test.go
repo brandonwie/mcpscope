@@ -36,6 +36,7 @@ func fixture(t *testing.T, m *manifest.Manifest) (home, path string) {
 	t.Setenv("HOME", home)
 	t.Setenv("MCPSCOPE_HOME", home)
 	t.Setenv("MCPSCOPE_STATE_DIR", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
 	withoutSystemd(t)
 	m.SchemaVersion = manifest.SchemaVersion
 	m.Broker = manifest.BrokerConfig{BaseURL: "http://127.0.0.1:0", SocketPath: manifest.DefaultBroker().SocketPath}
@@ -317,14 +318,14 @@ func TestWithoutHome(t *testing.T) {
 func TestServiceThatDoesNotAnswer(t *testing.T) {
 	hang := func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
 	for name, tc := range map[string]struct {
-		routes map[string]http.HandlerFunc
-		locked bool // this process may not use the socket
-		action string
+		routes          map[string]http.HandlerFunc
+		locked          bool // this process may not use the socket
+		action, command string
 	}{
-		"not running":           {nil, false, "start_service"},
-		"hangs at once":         {map[string]http.HandlerFunc{"/": hang}, false, "restart_service"},
-		"hangs after the hello": {map[string]http.HandlerFunc{"/": hang, "/healthz": reply(health)}, false, "restart_service"},
-		"runs out of reach":     {map[string]http.HandlerFunc{"/healthz": reply(health)}, true, ""},
+		"not running":           {nil, false, "start_service", "mcpscope service install"},
+		"hangs at once":         {map[string]http.HandlerFunc{"/": hang}, false, "restart_service", "mcpscope service install"},
+		"hangs after the hello": {map[string]http.HandlerFunc{"/": hang, "/healthz": reply(health)}, false, "restart_service", "mcpscope service install"},
+		"runs out of reach":     {map[string]http.HandlerFunc{"/healthz": reply(health)}, true, "", "mcpscope status"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if tc.locked && os.Getuid() == 0 {
@@ -339,6 +340,9 @@ func TestServiceThatDoesNotAnswer(t *testing.T) {
 					Path: "$HOME", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"linear": {Enabled: true}, "sentry": {Enabled: true}},
 				}},
 			})
+			// The advice needs an answer of systemd, also when the service used up all the time.
+			on(t, "linux")
+			fakeSystemd(t, "0")
 			if err := os.Mkdir(filepath.Join(home, "state"), 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -366,8 +370,8 @@ func TestServiceThatDoesNotAnswer(t *testing.T) {
 			if s.BrokerReachable || s.Revision != 0 || s.server("linear").OAuthStatus != "daemon_offline" || !s.server("sentry").Killed {
 				t.Errorf("not the offline view: %+v", s)
 			}
-			if got := codes(s.Attention); got != "service_offline , server_paused sentry" || s.Attention[0].Action != tc.action {
-				t.Errorf("attention %q with %+v, want the action %s", got, s.Attention[0], tc.action)
+			if got := codes(s.Attention); got != "service_offline , server_paused sentry" || s.Attention[0].Action != tc.action || s.Attention[0].Command != tc.command {
+				t.Errorf("attention %q with %+v, want the action %q and the command %q", got, s.Attention[0], tc.action, tc.command)
 			}
 		})
 	}

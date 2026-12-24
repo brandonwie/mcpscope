@@ -1,9 +1,11 @@
 package status
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"time"
 
@@ -22,6 +24,22 @@ var goos = runtime.GOOS
 // Every service since 0.4 also counts its revisions, so one without them is older.
 func OtherBuild(service *broker.DaemonInfo, commit string) bool {
 	return service.Version != version.Version || commit != "" && (service.Commit != commit || service.Revision == 0)
+}
+
+// ServiceInstalled reports whether launchd or systemd runs the service. Only then can a command
+// restart it.
+func ServiceInstalled() bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	file := filepath.Join(home, "Library/LaunchAgents/dev.brandonwie.mcpscope.daemon.plist")
+	if goos != "darwin" {
+		config := cmp.Or(os.Getenv("XDG_CONFIG_HOME"), filepath.Join(home, ".config"))
+		file = filepath.Join(config, "systemd/user/dev.brandonwie.mcpscope.daemon.service")
+	}
+	fi, err := os.Stat(file)
+	return err == nil && fi.Mode().IsRegular()
 }
 
 // CanInstallService reports whether `mcpscope service install` works on this computer. A Linux

@@ -21,7 +21,7 @@ func repo(slug string, servers ...string) Repo {
 }
 
 func online(servers []Server, repos ...Repo) *Snapshot {
-	return &Snapshot{BrokerReachable: true, DaemonVersion: "0.4.0", CLIVersion: "0.4.0", Catalog: servers, Repos: repos}
+	return &Snapshot{BrokerReachable: true, DaemonVersion: "0.4.0", CLIVersion: "0.4.0", Catalog: servers, Repos: repos, installed: true}
 }
 
 func TestAttention(t *testing.T) {
@@ -64,13 +64,19 @@ func TestAttention(t *testing.T) {
 			&Snapshot{byHand: true}, []string{"service_offline/critical///start_service/mcpscope serve"},
 		},
 		"a service that hangs needs a restart": {
-			&Snapshot{stuck: true}, []string{"service_offline/critical///restart_service/mcpscope service restart"},
+			&Snapshot{stuck: true, installed: true}, []string{"service_offline/critical///restart_service/mcpscope service restart"},
+		},
+		"no command restarts a service that is not installed": {
+			&Snapshot{stuck: true}, []string{"service_offline/critical///restart_service/mcpscope service install"},
+		},
+		"without systemd, this command says how to restart it by hand": {
+			&Snapshot{stuck: true, byHand: true}, []string{"service_offline/critical///restart_service/mcpscope service restart"},
 		},
 		"this process may not ask the service": {
 			&Snapshot{blocked: true}, []string{"service_offline/warning////mcpscope status"},
 		},
 		"another build of the service": {
-			&Snapshot{BrokerReachable: true, DaemonOutdated: true, DaemonVersion: "0.3.2", CLIVersion: "0.4.0"},
+			&Snapshot{BrokerReachable: true, DaemonOutdated: true, DaemonVersion: "0.3.2", CLIVersion: "0.4.0", installed: true},
 			[]string{"service_outdated/warning///restart_service/mcpscope service restart"},
 		},
 		"only existing repos that have the server on count": {

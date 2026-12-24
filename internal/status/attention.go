@@ -18,6 +18,8 @@ type Attention struct {
 	Repo     string `json:"repo,omitempty"`
 	Action   string `json:"action"`
 	Command  string `json:"command"`
+
+	first string // what to do before the command, only for the terminal: the app has its own way
 }
 
 // The severities, most severe first.
@@ -163,6 +165,14 @@ func attention(s *Snapshot) []Attention {
 			}
 			if sub.repo != nil {
 				item.Repo = sub.repo.Slug
+			}
+			// A command can only restart an installed service. Every other one belongs to the program
+			// that started it. Where none can be installed, `service restart` says what to do by hand.
+			if r.action == "restart_service" && !s.installed && !s.byHand {
+				item.first, item.Command = "First quit the MCPScope app, or the terminal that runs it.", "mcpscope service install"
+				if goos != "darwin" {
+					item.first = "First stop it in the terminal that runs it."
+				}
 			}
 			items = append(items, item)
 			break

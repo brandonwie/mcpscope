@@ -2,8 +2,10 @@ package status
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/brandonwie/mcpscope/internal/broker"
@@ -84,6 +86,58 @@ func TestHowToStartTheService(t *testing.T) {
 			got := collect(t, path).Attention
 			if len(got) != 1 || got[0].Code != "service_offline" || got[0].Command != tc.want {
 				t.Errorf("got %+v, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// A command can only restart an installed service. Every other one belongs to the app or the
+// terminal that started it.
+func TestHowToRestartTheService(t *testing.T) {
+	const restart, install = "mcpscope service restart", "mcpscope service install"
+	systemd := func(t *testing.T) { fakeSystemd(t, "0") }
+	for name, tc := range map[string]struct {
+		system         string
+		setUp          func(*testing.T)
+		file           string // of the installed service, in the home folder
+		command, first string
+	}{
+		"macOS":                          {"darwin", withoutSystemd, "Library/LaunchAgents/dev.brandonwie.mcpscope.daemon.plist", restart, ""},
+		"macOS, not installed":           {"darwin", withoutSystemd, "", install, "First quit the MCPScope app, or the terminal that runs it."},
+		"Linux":                          {"linux", systemd, ".config/systemd/user/dev.brandonwie.mcpscope.daemon.service", restart, ""},
+		"Linux, not installed":           {"linux", systemd, "", install, "First stop it in the terminal that runs it."},
+		"Linux without a way to install": {"linux", withoutSystemd, "", restart, ""}, // it says how to do it by hand
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, path := fixture(t, &manifest.Manifest{
+				Servers: map[string]manifest.ServerConfig{"linear": {Transport: "http", URL: "https://mcp.example.com/linear"}},
+				Repos:   map[string]manifest.RepoConfig{"web-app": {Path: "$HOME", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"linear": {Enabled: true}}}},
+			})
+			on(t, tc.system)
+			tc.setUp(t)
+			if tc.file != "" {
+				file := filepath.Join(home, tc.file)
+				if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stub(t, home, map[string]http.HandlerFunc{"/healthz": reply(health), "/api/v1/servers": reply(`{"success":true,"data":{"servers":[]}}`)})
+			s := collect(t, path)
+			if got := codes(s.Attention); got != "service_outdated , server_error linear" {
+				t.Fatalf("attention %q", got)
+			}
+			shown := strings.Join(strings.Fields(text(s, "", false)), " ")
+			for _, a := range s.Attention {
+				if a.Action != "restart_service" || a.Command != tc.command || !strings.Contains(shown, strings.TrimSpace(a.Detail+" "+tc.first)+" "+tc.command) {
+					t.Errorf("want %q and %q, got %+v in\n%s", tc.first, tc.command, a, shown)
+				}
+				// The app has its own way to restart the service that it started.
+				if strings.Contains(a.Detail, "First") {
+					t.Errorf("the app would show %q", a.Detail)
+				}
 			}
 		})
 	}
