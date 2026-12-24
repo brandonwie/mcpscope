@@ -119,17 +119,21 @@ private func render(to folder: String, _ options: Options) async {
     // One wait for all windows: lists and materials need a moment to draw.
     try? await Task.sleep(for: .seconds(1.2))
     for act in acts { await act() }
-    // The system refuses some of the pictures when it has to take all of them at once.
+    func shoot(_ window: NSWindow, _ name: String) -> Process {
+        let shot = Process()
+        shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        shot.arguments = ["-x", "-o", "-l\(window.windowNumber)", "\(folder)/\(name).png"]
+        try? shot.run()
+        return shot
+    }
+    // The system refuses some of the pictures when it has to take many at once.
     for start in stride(from: 0, to: ready.count, by: 8) {
-        let shots = ready[start ..< min(start + 8, ready.count)].map { window, name, _ -> Process in
-            let shot = Process()
-            shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            shot.arguments = ["-x", "-o", "-l\(window.windowNumber)", "\(folder)/\(name).png"]
-            try? shot.run()
+        let shots = ready[start ..< min(start + 8, ready.count)].map { window, name, _ in (window, name, shoot(window, name)) }
+        for (window, name, shot) in shots {
+            shot.waitUntilExit()
+            if shot.terminationStatus != 0 { shoot(window, name).waitUntilExit() }
             print("\(name).png \(Int(window.frame.width))x\(Int(window.frame.height))")
-            return shot
         }
-        shots.forEach { $0.waitUntilExit() }
     }
 }
 

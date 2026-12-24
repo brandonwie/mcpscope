@@ -52,6 +52,7 @@ struct Scene {
         Scene(name: "window-servers-stopped", surface: .window(.servers("github")), mood: .stopped),
         Scene(name: "window-servers-empty", surface: .window(.servers()), mood: .empty),
         Scene(name: "window-servers-unreadable", surface: .window(.servers("linear")), mood: .fine, sample: { _ in Unreadable() }),
+        Scene(name: "window-servers-notice", surface: .window(.servers("notion")), mood: .fine) { await $0.setPaused(true, server: "notion").value },
         Scene(name: "window-servers-without-details", surface: .window(.servers("linear")), mood: .attention) { $0.preferences.showsInspector = false },
         Scene(name: "form-key", surface: .form(AnyView(EnterKeySheet(server: "github"))), mood: .fine),
         Scene(name: "form-add-server", surface: .form(AnyView(AddServerSheet())), mood: .fine),
