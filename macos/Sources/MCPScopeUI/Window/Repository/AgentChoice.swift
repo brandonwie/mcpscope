@@ -9,7 +9,7 @@ public struct AgentChoice: Equatable, Identifiable, Sendable {
     public let canChange: Bool
 
     public var name: String { Agent.name(of: id) }
-    /// What MCPScope writes for this agent, seen from the folder of the repository.
+    /// Where this agent gets the servers from, seen from the folder of the repository.
     public var file: String? {
         switch id {
         case "claude": return ".mcp.json"
@@ -23,9 +23,11 @@ public struct AgentChoice: Equatable, Identifiable, Sendable {
     /// For the tooltip of its check box.
     public func explanation(in repo: String) -> String {
         guard canChange else { return "One agent stays on. To take MCPScope out of \(repo), disconnect it." }
-        guard let file else { return "MCPScope writes the config files of \(name)." }
-        return "MCPScope writes \(file) for \(name)."
-            + (id == "claude" ? " When Git tracks that file, it writes your own ~/.claude.json instead." : "")
+        guard let file else { return "\(name) gets the servers from its own config file." }
+        return "\(name) gets the servers from \(file)."
+            // Connect offers this. A click on the check box alone would only be refused.
+            + (id == "claude" ? " MCPScope does not change that file when Git tracks it. To use your own Claude Code settings instead, "
+                + "connect the repository again." : "")
     }
 }
 
@@ -38,10 +40,10 @@ extension RepoRow {
         }
     }
 
-    /// Which file belongs to which agent.
+    /// Which file belongs to which agent, on or off.
     public var agentFiles: String {
         let files = agentChoices.compactMap { agent in agent.file.map { "\($0) for \(agent.name)" } }
-        return "MCPScope writes \(files.formatted(.list(type: .and))). Git ignores these files."
+        return "Each agent has its own file: \(files.formatted(.list(type: .and))). Git ignores the files that MCPScope writes."
     }
 
     /// The agents of the repository after one of them has changed.
