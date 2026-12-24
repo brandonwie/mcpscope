@@ -79,6 +79,7 @@ public struct ConnectReview: Equatable, Sendable {
         }
         if lacksFiles { return "Its config files are missing. Connect it again to write them." }
         if hasWrongAddress { return "Some of its entries have a wrong address. Connect it again to repair them." }
+        if !blockedFiles.isEmpty { return "MCPScope can no longer change \(blockedFiles.inWords). Connect it again to repair that." }
         switch repo.state {
         case .clean: return "None of its servers is on. Open it to turn some on."
         case .overlapsGlobalConfig: return copies
@@ -104,8 +105,10 @@ public struct ConnectReview: Equatable, Sendable {
     }
 
     /// Something in a connected repo does not go through MCPScope. Connecting it again repairs that.
-    private var needsRepair: Bool { row?.isReadOnly == false && (!handled.isEmpty || lacksFiles || hasWrongAddress) }
+    private var needsRepair: Bool { row?.isReadOnly == false && (!handled.isEmpty || lacksFiles || hasWrongAddress || !blockedFiles.isEmpty) }
     private var hasWrongAddress: Bool { !conflicts("wrong_broker_endpoint").isEmpty || !conflicts("legacy_broker_endpoint").isEmpty }
+    /// The files that a switch cannot change any more, for example after a change by hand.
+    private var blockedFiles: [String] { Set(conflicts("blocked_file").map(file)).sorted() }
     /// The repo uses servers, but no config file of an agent leads to MCPScope.
     private var lacksFiles: Bool {
         guard let row, !row.isReadOnly, row.servers.contains(where: \.enabled), let audit = repo.audit else { return false }
@@ -246,6 +249,8 @@ public struct ConnectReview: Equatable, Sendable {
             if conflict.code == "git_tracked_team_config", Agent.connectable.contains(where: { repo.trackedFile(of: $0) == file(of: conflict) }) {
                 continue
             }
+            // The text already says what to do with this file.
+            if conflict.code == "blocked_file", obstacle?.contains(file(of: conflict)) == true { continue }
             // In a repo that MCPScope only watches, every server is reached directly.
             if conflict.code == "direct_url_bypassing_broker", row?.isReadOnly == true || handled.contains(Self.server(conflict)) { continue }
             let same = conflicts(conflict.code).filter { $0.server == conflict.server }
@@ -268,6 +273,8 @@ public struct ConnectReview: Equatable, Sendable {
         case "git_tracked_team_config": return "\(file(of: conflict)) is shared in Git. MCPScope never changes it."
         case "codex_missing_trust_row":
             return "Codex does not trust this folder yet, so it ignores its settings. Open the folder once in Codex and accept."
+        case "blocked_file": // The message starts with the whole path.
+            return conflict.message.replacingOccurrences(of: (repo.root as NSString).abbreviatingWithTildeInPath + "/", with: "")
         default: return conflict.message
         }
     }
