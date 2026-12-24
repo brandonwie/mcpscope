@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/migrate"
 )
 
 // MCPScope writes into the main folder of a repository and into all its worktrees, so it takes
@@ -136,7 +137,9 @@ func TestAdoptSaysWhatItDoes(t *testing.T) {
 	succeeds(t, "adopt api-server --vendors codex", "MCPScope writes no config file there", "tracked by Git, so not changed: ~/api-server/.codex/config.toml")
 }
 
-func TestRemoveRepoCleansEverythingOrNothing(t *testing.T) {
+// Disconnecting always goes through, because the person asked for it. What MCPScope may not clean
+// stays, and the report names it.
+func TestRemoveRepoNamesWhatStays(t *testing.T) {
 	home := testHome(t)
 	path := saveFixture(t, home)
 	t.Chdir(home)
@@ -145,8 +148,11 @@ func TestRemoveRepoCleansEverythingOrNothing(t *testing.T) {
 	for _, name := range []string{"web-app/.mcp.json", "web-app/.codex/config.toml"} {
 		files[name] = readFile(t, name)
 	}
-	unchanged := func(when string) {
+	connected := func(when string) {
 		t.Helper()
+		if _, ok := readManifest(t, path).Repos["web-app"]; !ok {
+			t.Errorf("%s: web-app is not connected", when)
+		}
 		for name, want := range files {
 			if raw, err := os.ReadFile(name); err != nil || string(raw) != want {
 				t.Errorf("%s: %s changed: %v", when, name, err)
@@ -154,18 +160,27 @@ func TestRemoveRepoCleansEverythingOrNothing(t *testing.T) {
 		}
 	}
 
-	git(t, "web-app", "add", "-f", ".mcp.json")
-	refuses(t, "remove-repo web-app --clean", "web-app is still connected", "~/web-app/.mcp.json: Git tracks it.", "mcpscope remove-repo web-app")
-	out, err := captureRun(t, "remove-repo", "web-app", "--clean", "--json")
-	got := decode[struct {
-		Removed *string
-		Cleaned *bool
-		Left    []leftFile
-	}](t, out)
-	if err == nil || got.Cleaned == nil || *got.Cleaned || *got.Removed != "" || len(got.Left) != 1 || got.Left[0].Path != filepath.Join(home, "web-app/.mcp.json") {
-		t.Errorf("%v: %s", err, out)
+	refuses(t, "remove-repo web-ap --clean", `Did you mean "web-app"?`)
+	if left, err := migrate.ListBackups(home); err != nil || len(left) > 0 {
+		t.Errorf("nothing was changed, but there are backups: %v %v", left, err)
 	}
-	unchanged("after the refusal")
+	git(t, "web-app", "add", "-f", ".mcp.json")
+	got := decode[migrate.DisconnectReport](t, succeeds(t, "remove-repo web-app --clean --json"))
+	if got.Removed != "web-app" || got.Cleaned || len(got.Left) != 1 || got.Left[0].Path != filepath.Join(home, "web-app/.mcp.json") {
+		t.Errorf("%+v", got)
+	}
+	if _, ok := readManifest(t, path).Repos["web-app"]; ok {
+		t.Error("web-app is still connected")
+	}
+	if _, err := os.Stat("web-app/.codex/config.toml"); err == nil || readFile(t, "web-app/.mcp.json") != files["web-app/.mcp.json"] {
+		t.Errorf("only the file in Git stays: %v", err)
+	}
+	succeeds(t, "restore "+got.BackupID, "Put web-app back")
+	connected("after the first restore")
+
+	out := succeeds(t, "remove-repo web-app --clean", "could not remove everything", "~/web-app/.mcp.json: Git tracks this file", "Take out by hand: linear")
+	succeeds(t, "restore "+restoreID(t, out), "Put web-app back")
+	connected("after the second restore")
 
 	git(t, "web-app", "rm", "-q", "--cached", ".mcp.json")
 	out = succeeds(t, "remove-repo web-app --clean", "Disconnected web-app and removed what MCPScope wrote into it.")
@@ -175,10 +190,20 @@ func TestRemoveRepoCleansEverythingOrNothing(t *testing.T) {
 		}
 	}
 	succeeds(t, "restore "+restoreID(t, out), "Put web-app back")
-	if _, back := readManifest(t, path).Repos["web-app"]; !back {
-		t.Error("the backup did not connect web-app again")
+	connected("after the last restore")
+}
+
+// The files of a worktree belong to its main repository again when its own entry goes.
+func TestRemoveRepoOfAWorktree(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	addWorktree(t, "web-app", filepath.Join(home, "web-app-fix"))
+	succeeds(t, "adopt web-app-fix --servers notion --confirm worktree")
+	succeeds(t, "remove-repo web-app-fix --clean", "It is a worktree of web-app, so its agents get the servers of web-app now.")
+	if got := readFile(t, "web-app-fix/.mcp.json"); !strings.Contains(got, "/web-app/") || strings.Contains(got, "/web-app-fix/") {
+		t.Errorf("the worktree does not have the servers of web-app: %s", got)
 	}
-	unchanged("after the restore")
 }
 
 func TestRemoveRepoWithoutFilesOfMCPScope(t *testing.T) {
@@ -196,7 +221,7 @@ func TestRemoveRepoWithoutFilesOfMCPScope(t *testing.T) {
 	if err := os.RemoveAll("web-app"); err != nil {
 		t.Fatal(err)
 	}
-	succeeds(t, "remove-repo web-app --clean", "Its folder is gone")
+	succeeds(t, "remove-repo web-app --clean", "Disconnected web-app", "folder", "is gone")
 	if m := readManifest(t, path); len(m.Repos) != 0 {
 		t.Errorf("still connected: %v", m.Repos)
 	}

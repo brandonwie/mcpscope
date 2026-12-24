@@ -11,7 +11,6 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
-	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/onboard"
 	"github.com/brandonwie/mcpscope/internal/term"
 )
@@ -63,26 +62,13 @@ func createManifest(path string, force bool, m *manifest.Manifest) (old oldManif
 			}
 			return nil
 		}
-		old.backup, err = backUp(manifest.DefaultStateDir(), path, nil, save)
+		old.backup, err = migrate.StartOver(manifest.DefaultStateDir(), path, m)
 		return err
 	})
 	if err == nil {
 		tellService(path, manifest.DefaultStateDir())
 	}
 	return old, err
-}
-
-// backUp makes a backup of the manifest, the key store and the files before it runs change, and
-// returns its ID. When change fails, everything goes back. The caller holds the lock of the
-// manifest.
-func backUp(state, path string, files []string, change func() error) (id string, err error) {
-	vault := manifest.VaultDir(state)
-	err = oauth.WithVaultLock(vault, func() (err error) {
-		noCheck := func() error { return nil }
-		id, err = migrate.OnboardTransaction(state, path, filepath.Join(vault, "tokens.enc"), "", files, noCheck, change)
-		return err
-	})
-	return id, err
 }
 
 func setupInit(fs *flag.FlagSet) action {

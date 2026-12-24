@@ -1,25 +1,16 @@
 package main
 
 import (
-	"errors"
 	"flag"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
 )
 
-// restored is what restore prints as JSON.
-type restored struct {
-	*migrate.RestoreReport
-	UndoBackupID string `json:"undo_backup_id"` // a restore of this backup takes the restore back
-}
-
 func setupRestore(fs *flag.FlagSet) action {
 	stateDir := stateDirFlag(fs)
-	confirm := fs.String("confirm", "", "accept this `effect`: overwrite, when later work goes away too")
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
 		backups, err := migrate.ListBackups(*stateDir)
@@ -31,32 +22,19 @@ func setupRestore(fs *flag.FlagSet) action {
 			return unknownBackup(backups, args[0])
 		}
 		rec := backups[i]
-		rec.RepoSlug = aboutRepo(*stateDir, rec)
-		if rec.ManifestPath == "" {
-			rec.ManifestPath = manifest.DefaultManifestPath()
-		}
-		if !slices.Contains(splitList(*confirm), "overwrite") {
-			lost, err := losses(*stateDir, rec, backups)
-			if err != nil {
-				return err
-			}
-			if len(lost) > 0 {
-				return fmt.Errorf("a restore of this backup takes more back than its own change. This would go away too:\n  %s\nTo do it anyway, with a new backup first: mcpscope restore %s --confirm overwrite", strings.Join(lost, "\n  "), rec.ID)
-			}
-		}
-		out := restored{}
-		if out.UndoBackupID, err = saveBeforeRestore(*stateDir, rec); err != nil {
+		rep, err := migrate.Undo(*stateDir, rec.ID)
+		if err != nil {
 			return err
 		}
-		if out.RestoreReport, err = migrate.Restore(*stateDir, rec.ID); err != nil {
-			_, back := migrate.Restore(*stateDir, out.UndoBackupID)
-			return errors.Join(fmt.Errorf("the restore failed, so everything went back to how it was: %w", err), back)
+		path := rec.ManifestPath
+		if path == "" { // a very old backup
+			path = manifest.DefaultManifestPath()
 		}
-		tellService(rec.ManifestPath, *stateDir)
+		tellService(path, *stateDir)
 		if *asJSON {
-			return printJSON(out)
+			return printJSON(rep)
 		}
-		out.print(rec)
+		printRestore(rep, rec)
 		return nil
 	}
 }
@@ -73,22 +51,40 @@ func unknownBackup(backups []migrate.BackupRecord, id string) error {
 	return fmt.Errorf("there is no backup %q%s List them with: mcpscope backups", id, hint)
 }
 
-func (r *restored) print(rec migrate.BackupRecord) {
-	what := rec.RepoSlug + " back to how it was"
-	if rec.RepoSlug == "" || rec.RepoSlug == "home" { // an import, or the move of the old data folders
-		what = "the settings back to how they were"
+// changeWords say what MCPScope did after it made a backup, by the kind of the backup.
+var changeWords = map[string]string{
+	"connect": "connected", "read_only": "connected read only:", "disconnect": "disconnected", "restore": "restored",
+	"import": "imported servers", "move": "moved the files of version 0.2", "start_over": "started over",
+}
+
+// changeOf names the change that a restore of a backup takes back.
+func changeOf(b migrate.BackupRecord) string {
+	words := changeWords[b.Kind]
+	if words == "" {
+		words = b.Kind
 	}
-	say("Put %s before %s.\n", what, localTime(rec.CreatedAt))
+	if b.RepoPath != "" { // the other kinds are not about one repository
+		words += " " + b.RepoSlug
+	}
+	return words
+}
+
+func printRestore(rep *migrate.RestoreReport, rec migrate.BackupRecord) {
+	if rec.RepoPath != "" {
+		say("Put %s back to how it was before %s.\n", rec.RepoSlug, localTime(rec.CreatedAt))
+	} else {
+		say("Took back what MCPScope did at %s: %s.\n", localTime(rec.CreatedAt), changeOf(rec))
+	}
 	for _, row := range []struct {
 		label string
 		paths []string
-	}{{"put back", r.RestoredItems}, {"removed, because it was not there", r.RemovedPaths}} {
+	}{{"put back", rep.RestoredItems}, {"removed, because it was not there", rep.RemovedPaths}} {
 		if paths := slices.Compact(slices.Sorted(slices.Values(tildes(row.paths)))); len(paths) > 0 {
 			say("  %s: %s\n", row.label, join(paths))
 		}
 	}
-	for _, note := range r.Skipped {
+	for _, note := range rep.Skipped {
 		say("  %s\n", note)
 	}
-	say("Undo with: mcpscope restore %s\n", r.UndoBackupID)
+	say("Undo with: mcpscope restore %s\n", rep.UndoBackupID)
 }

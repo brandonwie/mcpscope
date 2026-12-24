@@ -392,10 +392,10 @@ func setupBackups(fs *flag.FlagSet) action {
 			if b.RestoredAt != "" {
 				note = "restored " + localTime(b.RestoredAt)
 			}
-			rows[i] = []string{b.ID, localTime(b.CreatedAt), aboutRepo(*stateDir, b), p.Dim(note)}
+			rows[i] = []string{b.ID, localTime(b.CreatedAt), changeOf(b), p.Dim(note)}
 		}
 		p.Table("", rows)
-		p.Printf("Put the files of one back with: mcpscope restore <backup-id>\n")
+		p.Printf("Take one of these changes back with: mcpscope restore <backup-id>\n")
 		return nil
 	}
 }
