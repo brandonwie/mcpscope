@@ -25,23 +25,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/cache"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/version"
 )
 
-// ActivityEvent is one sanitized runtime request trace (never contains tokens or raw secrets).
-type ActivityEvent struct {
-	Timestamp   time.Time `json:"timestamp"`
-	Server      string    `json:"server"`
-	Method      string    `json:"method"`
-	Tool        string    `json:"tool,omitempty"`
-	CacheStatus string    `json:"cache_status,omitempty"`
-	StatusCode  int       `json:"status_code"`
-	LatencyMS   int64     `json:"latency_ms"`
-	Error       string    `json:"error,omitempty"`
-}
+type ActivityEvent = broker.ActivityEvent
 
 // ServerRuntimeView is returned by GET /api/v1/servers.
 type ServerRuntimeView struct {
@@ -63,6 +54,8 @@ type ServerRuntimeView struct {
 	CacheMode         string     `json:"cache_mode"`
 }
 
+// serverState is the connection to one upstream server. Write to it through
+// Daemon.changeServer when status shows the field.
 type serverState struct {
 	mu              sync.Mutex
 	initMu          sync.Mutex
@@ -100,6 +93,7 @@ type Daemon struct {
 	root          context.Context
 	stop          context.CancelFunc
 	hub           *sessionHub
+	events        *eventHub
 	rpcSeq        atomic.Int64
 	localToken    string
 	kills         map[string]bool
@@ -117,11 +111,13 @@ type Daemon struct {
 	opts          Options
 	instanceID    string
 
-	mu           sync.RWMutex
+	mu           sync.RWMutex // see changes.go for the lock order
 	manifest     *manifest.Manifest
+	manifestErr  string // why manifest.json on disk cannot be used, or empty
 	manifestMT   time.Time
 	manifestSize int64
 	states       map[string]*serverState
+	auth         map[string]authView // written under reloadMu and mu
 
 	oauth      *oauth.Manager
 	cache      *cache.Cache
@@ -154,12 +150,7 @@ func New(opts Options) (*Daemon, error) {
 			if manifest.LegacyHomePending(opts.ManifestPath) {
 				return nil, errors.New("legacy MCPScope home detected, run mcpscope migrate-home before starting the daemon")
 			}
-			m = &manifest.Manifest{
-				SchemaVersion: manifest.SchemaVersion,
-				Broker:        manifest.DefaultBroker(),
-				Servers:       map[string]manifest.ServerConfig{},
-				Repos:         map[string]manifest.RepoConfig{},
-			}
+			m = emptyManifest()
 			if serr := manifest.Save(opts.ManifestPath, m); serr != nil {
 				return nil, fmt.Errorf("initialize manifest: %w", serr)
 			}
@@ -197,18 +188,13 @@ func New(opts Options) (*Daemon, error) {
 		bridges:       make(map[stdioBridgeKey]*stdioBridge),
 		stdioStarting: make(map[stdioBridgeKey]chan struct{}),
 		stdioLogs:     make(map[string]*stdioLogWriter),
-		root:          root, stop: stop, hub: newSessionHub(), localToken: token, kills: kills, grants: make(map[scope]grant),
+		root:          root, stop: stop, hub: newSessionHub(), events: newEventHub(), localToken: token, kills: kills, grants: make(map[scope]grant),
 		opts:       opts,
 		instanceID: "mcpscope-" + hex.EncodeToString(idBytes[:]),
 		manifest:   m,
 		states:     map[string]*serverState{},
 		oauth:      oauth.NewManager(store),
-		cache: cache.New(cache.Config{
-			MaxEntries:    m.Cache.MaxEntries,
-			Tier1TTL:      time.Duration(m.Cache.Tier1TTLSec) * time.Second,
-			Tier2TTL:      time.Duration(m.Cache.Tier2TTLSec) * time.Second,
-			Tier2ReadOnly: m.Cache.Tier2ReadOnly,
-		}),
+		cache:      cache.New(cacheConfig(m)),
 		httpClient: &http.Client{
 			// Custom API-key headers must never follow redirects to another URL.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -224,15 +210,34 @@ func New(opts Options) (*Daemon, error) {
 		d.manifestSize = fi.Size()
 	}
 	d.syncStatesLocked(m)
+	d.auth = d.readAuth(m)
 
 	d.oauth.OnAuthReady = func(serverID string) {
-		d.accountChanged(serverID)
+		d.refreshAuth(serverID)
 		ctx, cancel := context.WithTimeout(d.root, 20*time.Second)
 		defer cancel()
 		_ = d.warmUpstreamTools(ctx, serverID)
 	}
 
 	return d, nil
+}
+
+func emptyManifest() *manifest.Manifest {
+	return &manifest.Manifest{
+		SchemaVersion: manifest.SchemaVersion,
+		Broker:        manifest.DefaultBroker(),
+		Servers:       map[string]manifest.ServerConfig{},
+		Repos:         map[string]manifest.RepoConfig{},
+	}
+}
+
+func cacheConfig(m *manifest.Manifest) cache.Config {
+	return cache.Config{
+		MaxEntries:    m.Cache.MaxEntries,
+		Tier1TTL:      time.Duration(m.Cache.Tier1TTLSec) * time.Second,
+		Tier2TTL:      time.Duration(m.Cache.Tier2TTLSec) * time.Second,
+		Tier2ReadOnly: m.Cache.Tier2ReadOnly,
+	}
 }
 
 // InstanceID returns this daemon's unique runtime fingerprint (returned in X-MCPScope-Instance).
@@ -392,7 +397,8 @@ func (d *Daemon) maybeReloadManifest() {
 		return
 	}
 	d.mu.RLock()
-	changed := !fi.ModTime().Equal(d.manifestMT) || fi.Size() != d.manifestSize
+	// A repair can bring back the time and size of the last good file.
+	changed := d.manifestErr != "" || !fi.ModTime().Equal(d.manifestMT) || fi.Size() != d.manifestSize
 	d.mu.RUnlock()
 	if !changed {
 		return
@@ -405,19 +411,13 @@ func (d *Daemon) reloadManifest() error {
 	defer d.reloadMu.Unlock()
 	fi, _ := os.Stat(d.opts.ManifestPath)
 	m, err := manifest.Load(d.opts.ManifestPath)
+	if errors.Is(err, os.ErrNotExist) {
+		m, fi, err = emptyManifest(), nil, nil
+	}
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			m = &manifest.Manifest{
-				SchemaVersion: manifest.SchemaVersion,
-				Broker:        manifest.DefaultBroker(),
-				Servers:       map[string]manifest.ServerConfig{},
-				Repos:         map[string]manifest.RepoConfig{},
-			}
-			fi = nil
-		} else {
+		return d.changeState(func() error {
 			// Removing execution approval before changing the mode can leave an
 			// invalid manifest. Never retain a previous stdio grant in that case.
-			d.mu.Lock()
 			for key, g := range d.grants {
 				if st := d.states[key.server]; st != nil && st.srv.Transport == "stdio" {
 					g.cancel()
@@ -425,39 +425,36 @@ func (d *Daemon) reloadManifest() error {
 				}
 			}
 			d.publishStdioLocked()
-			d.mu.Unlock()
+			d.manifestErr = err.Error()
 			return err
-		}
+		})
 	}
 	token, err := manifest.EnsureLocalToken(d.opts.StateDir, m.Broker.LocalTokenFile)
 	if err != nil {
 		return err
 	}
-	d.mu.Lock()
-	d.localToken = token
-	for key, g := range d.grants {
-		if st := d.states[key.server]; st != nil && st.srv.Transport == "stdio" && d.manifest.Repos[key.repo].Path != m.Repos[key.repo].Path {
-			g.cancel()
-			delete(d.grants, key)
+	auth := d.readAuth(m)
+	return d.changeState(func() error {
+		d.localToken = token
+		for key, g := range d.grants {
+			if st := d.states[key.server]; st != nil && st.srv.Transport == "stdio" && d.manifest.Repos[key.repo].Path != m.Repos[key.repo].Path {
+				g.cancel()
+				delete(d.grants, key)
+			}
 		}
-	}
-	d.manifest = m
-	if fi != nil {
-		d.manifestMT = fi.ModTime()
-		d.manifestSize = fi.Size()
-	} else {
-		d.manifestMT = time.Time{}
-		d.manifestSize = 0
-	}
-	d.syncStatesLocked(m)
-	d.mu.Unlock()
-	d.cache.UpdateConfig(cache.Config{
-		MaxEntries:    m.Cache.MaxEntries,
-		Tier1TTL:      time.Duration(m.Cache.Tier1TTLSec) * time.Second,
-		Tier2TTL:      time.Duration(m.Cache.Tier2TTLSec) * time.Second,
-		Tier2ReadOnly: m.Cache.Tier2ReadOnly,
+		d.manifest, d.manifestErr = m, ""
+		if fi != nil {
+			d.manifestMT = fi.ModTime()
+			d.manifestSize = fi.Size()
+		} else {
+			d.manifestMT = time.Time{}
+			d.manifestSize = 0
+		}
+		d.syncStatesLocked(m)
+		d.setAuthLocked(auth, "")
+		d.cache.UpdateConfig(cacheConfig(m))
+		return nil
 	})
-	return nil
 }
 
 // A grant is immutable once published. Replacing it cancels work authorized
@@ -495,14 +492,6 @@ func (d *Daemon) invalidateLocked(id string) {
 	}
 	d.cache.InvalidateServer(id)
 	d.hub.broadcast(scope{server: id})
-}
-
-func (d *Daemon) accountChanged(id string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if st := d.states[id]; st != nil {
-		d.resetServerLocked(id, st.srv)
-	}
 }
 
 func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
@@ -651,6 +640,7 @@ func (d *Daemon) routes(admin bool) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", d.handleHealthz)
 	if admin {
+		mux.HandleFunc("GET /api/v1/events", d.handleEvents)
 		mux.HandleFunc("GET /api/v1/events/stdio", d.handleStdioEvents)
 		mux.HandleFunc("/api/v1/repos/", d.handleRepoAction)
 		mux.HandleFunc("/api/v1/servers", d.handleServersCollection)
@@ -674,7 +664,9 @@ func (d *Daemon) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	writeAPIJSON(w, http.StatusOK, map[string]any{
 		"status":      "ok",
 		"version":     version.Version,
+		"commit":      version.Commit(),
 		"instance_id": d.instanceID,
+		"revision":    d.events.current(),
 	})
 }
 
@@ -682,6 +674,7 @@ func (d *Daemon) handleServersCollection(w http.ResponseWriter, r *http.Request)
 	d.maybeReloadManifest()
 	switch r.Method {
 	case http.MethodGet:
+		d.refreshAuth("") // The reply shows the vault as it is now, so tell the other readers too.
 		views := d.listServerViews()
 		writeAPIJSON(w, http.StatusOK, map[string]any{
 			"success": true,
@@ -741,51 +734,16 @@ func (d *Daemon) listServerViews() []ServerRuntimeView {
 
 	views := make([]ServerRuntimeView, 0, len(list))
 	for _, p := range list {
-		st := d.states[p.bid]
-		enabled := true
-		connected := false
+		rt := d.runtimeLocked(p.bid)
 		connecting := false
-		lastErr := ""
-		toolCount := 0
-		roCount := 0
-		if st != nil {
+		if st := d.states[p.bid]; st != nil {
 			st.mu.Lock()
-			enabled = !d.kills[p.bid]
-			connected = st.connected
 			connecting = st.connecting
-			lastErr = st.lastError
-			toolCount = st.toolCount
-			roCount = len(st.readOnlyTools)
 			st.mu.Unlock()
 		}
-		if p.srv.Transport == "stdio" {
-			enabled = !d.kills[p.bid]
-			for bk, b := range d.bridges {
-				if bk.server != p.bid {
-					continue
-				}
-				select {
-				case <-b.client.Done():
-					continue
-				default:
-				}
-				b.state.mu.Lock()
-				if b.state.connected {
-					connected = true
-				}
-				if b.state.toolCount > toolCount {
-					toolCount = b.state.toolCount
-					roCount = len(b.state.readOnlyTools)
-				}
-				if lastErr == "" && b.state.lastError != "" {
-					lastErr = b.state.lastError
-				}
-				b.state.mu.Unlock()
-			}
-		}
 		authOK, exp, oauthStatus := d.serverAuthState(p.bid, p.srv)
-		status := connectionStatus(authOK, connected, connecting)
-		if !enabled {
+		status := connectionStatus(authOK, rt.connected, connecting)
+		if rt.paused {
 			oauthStatus = "disabled"
 			status = "disabled"
 		}
@@ -806,14 +764,14 @@ func (d *Daemon) listServerViews() []ServerRuntimeView {
 			Name:              p.bid,
 			URL:               p.srv.URL,
 			Protocol:          protocol,
-			Enabled:           enabled,
+			Enabled:           !rt.paused,
 			Quarantined:       false,
-			Connected:         connected && enabled,
+			Connected:         rt.connected,
 			Connecting:        connecting,
 			Status:            status,
-			LastError:         lastErr,
-			ToolCount:         toolCount,
-			ReadOnlyToolCount: roCount,
+			LastError:         rt.lastError,
+			ToolCount:         rt.tools,
+			ReadOnlyToolCount: rt.readOnlyTools,
 			Authenticated:     authOK,
 			OAuthStatus:       oauthStatus,
 			TokenExpiresAt:    exp,
@@ -882,16 +840,10 @@ func (d *Daemon) handleServerAction(w http.ResponseWriter, r *http.Request) {
 		}
 		writeAPIJSON(w, http.StatusOK, map[string]any{"success": true, "data": res})
 	case "logout":
-		if srv.EffectiveAuthTier() == "vaulted_header" {
-			err = d.oauth.Store.ClearHeaders(srv)
-		} else {
-			err = d.oauth.Logout(id, srv.URL)
-		}
-		if err != nil {
+		if err := d.signOut(id, srv); err != nil {
 			writeAPIError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		d.accountChanged(id)
 		writeAPIJSON(w, http.StatusOK, map[string]any{"success": true, "data": map[string]any{"id": id, "logged_out": true}})
 	default:
 		http.NotFound(w, r)
@@ -901,8 +853,10 @@ func (d *Daemon) handleServerAction(w http.ResponseWriter, r *http.Request) {
 func killsPath(stateDir string) string { return filepath.Join(stateDir, "state", "kills.json") }
 
 func (d *Daemon) setGlobal(id string, enabled bool) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+	return d.changeState(func() error { return d.setGlobalLocked(id, enabled) })
+}
+
+func (d *Daemon) setGlobalLocked(id string, enabled bool) error {
 	if d.kills[id] == !enabled {
 		return nil
 	}
@@ -964,29 +918,39 @@ func (d *Daemon) handleRepoAction(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("reload manifest: %v", err))
 		return
 	}
-	d.mu.Lock()
+	switch err := d.changeState(func() error { return d.setGrantLocked(key, enabled, body.Exposure) }); err {
+	case nil:
+		writeAPIJSON(w, 200, map[string]any{"success": true, "data": map[string]any{"enabled": enabled}})
+	case errStdioApproval:
+		http.Error(w, err.Error(), 400)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+var (
+	errStdioApproval = errors.New("stdio execution approval required")
+	errNoGrant       = errors.New("server is not assigned to this repository")
+)
+
+func (d *Daemon) setGrantLocked(key scope, enabled bool, exposure string) error {
 	g, ok := d.grants[key]
-	exposure := body.Exposure
 	if exposure == "" {
 		exposure = g.exposure
 	}
 	if st := d.states[key.server]; st != nil && st.srv.Transport == "stdio" && exposure == "gateway" && !st.srv.AllowDaemonStdio {
-		d.mu.Unlock()
-		http.Error(w, "stdio execution approval required", 400)
-		return
+		return errStdioApproval
 	}
-	if ok && (g.enabled != enabled || g.exposure != exposure) {
+	if !ok {
+		return errNoGrant
+	}
+	if g.enabled != enabled || g.exposure != exposure {
 		g.cancel()
 		d.grants[key] = d.newGrantLocked(enabled, exposure)
 		d.hub.broadcast(key)
 		d.publishStdioLocked()
 	}
-	d.mu.Unlock()
-	if !ok {
-		http.NotFound(w, r)
-		return
-	}
-	writeAPIJSON(w, 200, map[string]any{"success": true, "data": map[string]any{"enabled": enabled}})
+	return nil
 }
 
 func (d *Daemon) handleCacheStats(w http.ResponseWriter, r *http.Request) {
@@ -1004,6 +968,9 @@ func (d *Daemon) handleCacheClear(w http.ResponseWriter, r *http.Request) {
 		cleared = d.cache.InvalidateServer(srvID)
 	} else {
 		cleared = d.cache.Clear()
+	}
+	if cleared > 0 {
+		d.events.publish(topicCache)
 	}
 	writeAPIJSON(w, http.StatusOK, map[string]any{
 		"success": true,
@@ -1023,41 +990,24 @@ func (d *Daemon) handleCacheMode(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var saveErr error
-	if d.opts.ManifestPath != "" {
-		saveErr = manifest.WithLock(d.opts.ManifestPath, func() error {
-			m, err := manifest.Load(d.opts.ManifestPath)
-			if err != nil {
-				d.mu.RLock()
-				cp := *d.manifest
-				d.mu.RUnlock()
-				m = &cp
-			}
-			m.Cache.Tier2ReadOnly = body.Tier2ReadOnly
-			if err := manifest.Save(d.opts.ManifestPath, m); err != nil {
-				return err
-			}
-			fi, _ := os.Stat(d.opts.ManifestPath)
-			d.mu.Lock()
-			d.manifest = m
-			if fi != nil {
-				d.manifestMT = fi.ModTime()
-				d.manifestSize = fi.Size()
-			}
-			d.syncStatesLocked(m)
-			d.mu.Unlock()
-			return nil
-		})
-	} else {
-		d.mu.Lock()
-		d.manifest.Cache.Tier2ReadOnly = body.Tier2ReadOnly
-		d.mu.Unlock()
+	err := manifest.WithLock(d.opts.ManifestPath, func() error {
+		m, err := manifest.Load(d.opts.ManifestPath)
+		if errors.Is(err, os.ErrNotExist) {
+			m, err = emptyManifest(), nil
+		}
+		if err != nil {
+			return err // Saving now would replace a file that a person is still editing.
+		}
+		m.Cache.Tier2ReadOnly = body.Tier2ReadOnly
+		return manifest.Save(d.opts.ManifestPath, m)
+	})
+	if err == nil {
+		err = d.reloadManifest()
 	}
-	if saveErr != nil {
-		writeAPIError(w, http.StatusInternalServerError, saveErr.Error())
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	d.cache.UpdateConfig(cache.Config{Tier2ReadOnly: body.Tier2ReadOnly})
 	writeAPIJSON(w, http.StatusOK, map[string]any{"success": true, "data": d.cache.Stats()})
 }
 
@@ -1081,25 +1031,31 @@ func (d *Daemon) handleReload(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	d.mu.Lock()
-	// A vault rotation may leave every manifest field unchanged.
-	for id, st := range d.states {
-		if st.srv.EffectiveAuthTier() == "vaulted_header" {
-			d.resetServerLocked(id, st.srv)
-		}
-	}
-	d.mu.Unlock()
 	writeAPIJSON(w, http.StatusOK, map[string]any{"success": true, "data": map[string]any{"reloaded": true}})
 }
 
 func (d *Daemon) recordActivity(ev ActivityEvent) {
-	ev.Timestamp = time.Now().UTC()
+	for _, text := range []*string{&ev.Server, &ev.Method, &ev.Tool, &ev.Error} {
+		*text = clip(*text)
+	}
 	d.actMu.Lock()
 	defer d.actMu.Unlock()
+	ev.Timestamp = time.Now().UTC()
 	d.activity = append(d.activity, ev)
 	if len(d.activity) > 100 {
 		d.activity = d.activity[len(d.activity)-100:]
 	}
+	d.events.publishActivity(ev)
+}
+
+// clip shortens a text that came from an agent or an upstream server. Neither has a limit
+// of its own, but a line of the event stream and the status reply have one.
+func clip(s string) string {
+	const limit = 1 << 10
+	if len(s) <= limit {
+		return s
+	}
+	return strings.ToValidUTF8(s[:limit], "") + "…"
 }
 
 func writeAPIJSON(w http.ResponseWriter, status int, payload any) {

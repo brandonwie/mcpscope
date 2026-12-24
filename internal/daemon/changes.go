@@ -1,0 +1,267 @@
+package daemon
+
+import (
+	"maps"
+	"reflect"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/oauth"
+)
+
+// This file decides what counts as a change. Code that can move a value of
+// `mcpscope status --json` runs inside changeState or changeServer. Both compare what
+// status shows before and after, so an action without a visible effect stays silent. Two
+// things have their own comparison: handleCacheClear, and scanWorktreesOnce for the folders
+// of the repositories.
+//
+// Lock order: serverState.initMu or Daemon.reloadMu, then Daemon.mu, then one of
+// serverState.mu, sessionHub.mu, the cache and the vault. eventHub.mu is always the last
+// one, also after actMu: its holder takes no other lock.
+
+// statusView holds the values of `mcpscope status --json` that this daemon can move.
+type statusView struct {
+	manifest    *manifest.Manifest
+	manifestErr string
+	grants      map[scope]grantView
+	cache       cacheView
+	servers     map[string]runtimeView
+	auth        map[string]authView
+}
+
+type grantView struct {
+	enabled  bool
+	exposure string
+}
+
+type cacheView struct {
+	tier2      bool
+	maxEntries int
+}
+
+// runtimeView is what status shows about the connection of one server.
+type runtimeView struct {
+	paused, connected    bool
+	lastError            string
+	tools, readOnlyTools int
+}
+
+// authView is what status shows about the sign-in of one server. The stamp also moves
+// when one valid credential replaces another.
+type authView struct {
+	ok      bool
+	status  string
+	expires int64
+	stamp   int64
+}
+
+// changeState runs fn under d.mu and publishes what it changed. It publishes before it
+// releases the lock: a reader that the event wakes has to wait for the lock to read the
+// state, so nobody can combine the new revision with the old state.
+func (d *Daemon) changeState(fn func() error) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	before := d.viewLocked()
+	err := fn()
+	d.events.publish(before.changed(d.viewLocked()))
+	return err
+}
+
+// changeServer runs fn, which writes to the runtime state st of server id. A state that a
+// reset replaced in the meantime is no longer in the status, so writing to it stays silent.
+func (d *Daemon) changeServer(id string, st *serverState, fn func()) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.changeServerLocked(id, func() {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		fn()
+	})
+}
+
+func (d *Daemon) changeServerLocked(id string, fn func()) {
+	before := d.runtimeLocked(id)
+	fn()
+	if d.runtimeLocked(id) != before {
+		d.events.publish(topicServers)
+	}
+}
+
+// changed returns the topics in which now differs. A server that came or went is a config
+// change, so the other topics compare only the servers that both views have.
+func (before statusView) changed(now statusView) topics {
+	var t topics
+	if before.manifestErr != now.manifestErr || !maps.Equal(before.grants, now.grants) || !sameConfig(before.manifest, now.manifest) {
+		t |= topicConfig
+	}
+	if before.cache != now.cache {
+		t |= topicCache
+	}
+	for id, v := range now.servers {
+		if old, ok := before.servers[id]; ok && old != v {
+			t |= topicServers
+		}
+	}
+	for id, v := range now.auth {
+		if old, ok := before.auth[id]; ok && old != v {
+			t |= topicAuth
+		}
+	}
+	return t
+}
+
+// The cache section has its own topic. A loaded manifest is never written to, so the same
+// pointer means the same content.
+func sameConfig(a, b *manifest.Manifest) bool {
+	return a == b || a.Broker == b.Broker && reflect.DeepEqual(a.Servers, b.Servers) && reflect.DeepEqual(a.Repos, b.Repos)
+}
+
+func (d *Daemon) viewLocked() statusView {
+	stats := d.cache.Stats()
+	v := statusView{
+		manifest: d.manifest, manifestErr: d.manifestErr, auth: d.auth,
+		cache:   cacheView{tier2: stats.Tier2Enabled, maxEntries: stats.MaxEntries},
+		grants:  make(map[scope]grantView, len(d.grants)),
+		servers: make(map[string]runtimeView, len(d.states)),
+	}
+	for key, g := range d.grants {
+		v.grants[key] = grantView{enabled: g.enabled, exposure: g.exposure}
+	}
+	for id := range d.states {
+		v.servers[id] = d.runtimeLocked(id)
+	}
+	return v
+}
+
+// runtimeLocked needs d.mu for reading. A stdio server can run once per worktree, and
+// status shows all its processes as one server.
+func (d *Daemon) runtimeLocked(id string) runtimeView {
+	v := runtimeView{paused: d.kills[id]}
+	st := d.states[id]
+	if st == nil {
+		return v
+	}
+	v.add(st)
+	if st.srv.Transport == "stdio" {
+		for key, b := range d.bridges {
+			if key.server == id {
+				v.add(b.state)
+			}
+		}
+	}
+	v.connected = v.connected && !v.paused
+	return v
+}
+
+// add gives the same result in every order, because Go ranges over d.bridges in a random one.
+func (v *runtimeView) add(st *serverState) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	v.connected = v.connected || st.connected
+	if ro := len(st.readOnlyTools); st.toolCount > v.tools || st.toolCount == v.tools && ro > v.readOnlyTools {
+		v.tools, v.readOnlyTools = st.toolCount, ro
+	}
+	if st.lastError != "" && (v.lastError == "" || st.lastError < v.lastError) {
+		v.lastError = st.lastError
+	}
+}
+
+// refreshAuth looks for changes in the vault. The watcher calls it for what happens without a
+// request to this daemon: a token that expired and has no refresh token, a refreshed token,
+// or another process that wrote the vault. account names a server that just signed in.
+func (d *Daemon) refreshAuth(account string) {
+	d.reloadMu.Lock()
+	defer d.reloadMu.Unlock()
+	d.refreshAuthLocked(account)
+}
+
+// refreshAuthLocked needs d.reloadMu, so an older look at the vault never replaces a newer one.
+func (d *Daemon) refreshAuthLocked(account string) {
+	d.mu.RLock()
+	m := d.manifest
+	d.mu.RUnlock()
+	auth := d.readAuth(m)
+	if account == "" && maps.Equal(auth, d.auth) {
+		return
+	}
+	_ = d.changeState(func() error {
+		d.setAuthLocked(auth, account)
+		return nil
+	})
+}
+
+// signOut deletes the credentials of server id.
+func (d *Daemon) signOut(id string, srv manifest.ServerConfig) error {
+	d.reloadMu.Lock()
+	defer d.reloadMu.Unlock()
+	before := d.authOf(id, srv)
+	var err error
+	if srv.EffectiveAuthTier() == "vaulted_header" {
+		err = d.oauth.Store.ClearHeaders(srv)
+	} else {
+		err = d.oauth.Logout(id, srv.URL)
+	}
+	if err != nil {
+		return err
+	}
+	// Compare with the state right before the sign-out. The last look can be older than a
+	// sign-in that status has already shown.
+	d.mu.Lock()
+	d.auth = maps.Clone(d.auth)
+	d.auth[id] = before
+	d.mu.Unlock()
+	d.refreshAuthLocked(id)
+	return nil
+}
+
+// readAuth reads the vault file. Call it without d.mu.
+func (d *Daemon) readAuth(m *manifest.Manifest) map[string]authView {
+	auth := make(map[string]authView, len(m.Servers))
+	for name, srv := range m.Servers {
+		if srv.UsesDaemonProxy() {
+			id := srv.EffectiveBrokerID(name)
+			auth[id] = d.authOf(id, srv)
+		}
+	}
+	return auth
+}
+
+func (d *Daemon) authOf(id string, srv manifest.ServerConfig) authView {
+	ok, expires, status := d.serverAuthState(id, srv)
+	v := authView{ok: ok, status: status, stamp: d.credentialStamp(id, srv)}
+	if expires != nil {
+		v.expires = expires.UnixNano()
+	}
+	return v
+}
+
+// credentialStamp moves with every write of a credential that srv uses.
+func (d *Daemon) credentialStamp(id string, srv manifest.ServerConfig) int64 {
+	if srv.EffectiveAuthTier() != "vaulted_header" {
+		rec, ok := d.oauth.Store.Get(id, srv.URL)
+		if !ok {
+			return 0
+		}
+		return rec.UpdatedAt.UnixNano()
+	}
+	var sum int64
+	for _, ref := range srv.Headers {
+		if rec, ok := d.oauth.Store.Get(oauth.HeaderServerID(ref), srv.URL); ok {
+			sum += rec.UpdatedAt.UnixNano()
+		}
+	}
+	return sum
+}
+
+// setAuthLocked stores a new look at the vault. The connection and the cached results of a
+// server belong to one account, so they go when the account or a vaulted header changed. A
+// rotated header can leave every manifest field unchanged.
+func (d *Daemon) setAuthLocked(auth map[string]authView, account string) {
+	for id, st := range d.states {
+		old, known := d.auth[id]
+		rotated := known && st.srv.EffectiveAuthTier() == "vaulted_header" && old.stamp != auth[id].stamp
+		if rotated || id == account {
+			d.resetServerLocked(id, st.srv)
+		}
+	}
+	d.auth = auth
+}
