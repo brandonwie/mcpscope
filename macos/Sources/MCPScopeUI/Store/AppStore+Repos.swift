@@ -80,7 +80,9 @@ public struct FoundRepo: Equatable, Identifiable, Sendable {
     public var connectedSlug: String? { audit?.inManifest == true ? audit?.slug : nil }
 
     /// Whether there is something to connect. Nobody should connect what they could not look at.
-    public var canConnect: Bool { plan != nil }
+    public var canConnect: Bool { plan != nil && !lacksAgents }
+    /// MCPScope has to leave out every chosen agent. Without one it can only connect the repo read only.
+    public var lacksAgents: Bool { !options.readOnly && agents.isEmpty }
     /// The MCP config files in the folder itself, without the ones in worktrees and in global configs.
     public var files: [AuditSource] { audit?.sources.filter { $0.scope == "repo" } ?? [] }
     /// B3 writes config files here. That can be true together with any `state`.
@@ -191,6 +193,19 @@ extension AppStore {
                 throw MissingFolder()
             }
         }
+    }
+
+    /// Scans the folder that the user has dropped on the window, or the one that a link leads to. False when there is none, or
+    /// more than one.
+    public func scan(dropped items: [URL]) -> Bool {
+        let folders = items.filter { (try? $0.resolvingSymlinksInPath().resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+        guard let folder = folders.first else { return false }
+        guard folders.count == 1 else {
+            post(.info, "Drop one folder, or the folder that holds them.")
+            return false
+        }
+        scan(folder: folder)
+        return true
     }
 
     private func look(into folder: URL) async throws -> FolderScan {
@@ -308,6 +323,12 @@ extension AppStore {
         // The files of a folder that somebody has moved or copied still lead to its old entry. The agents of that entry
         // are the first choice here too, and only the CLI knows them.
         let hasOldEntry = isFirstLook && repo.row == nil && repo.files.contains { !$0.gitTracked && $0.servers.contains(where: \.routesThroughProxy) }
+        // The CLI takes no agent for "those from before" or for "all of them". Here it means that the user has to choose one,
+        // and until then everything else about the plan stays true.
+        guard hasOldEntry || !repo.lacksAgents else {
+            repo.plan = old.plan
+            return repo
+        }
         do {
             let plan = try await adopt(repo, agents: hasOldEntry ? [] : repo.agents, dryRun: true)
             if hasOldEntry, let agents = plan.agents, !agents.isEmpty {
@@ -353,24 +374,37 @@ extension AppStore {
     }
 
     /// Reads the found repos again that are connected in another way than before. That happens on the page of a repo and
-    /// in the Terminal, while Connect is closed.
+    /// in the Terminal.
     func checkChangedRepos() async {
-        for found in scan.value?.repos ?? [] {
-            let now = repos.first { $0.fullPath == found.root } ?? found.connectedSlug.flatMap(repo)
-            if now?.vendors != found.row?.vendors { await checkAgain(found.root) }
+        // The page that asks for this can go away. A check that ends halfway would look like one that has failed.
+        await Task {
+            // A change of the app itself looks at the repo when it is done.
+            for found in scan.value?.repos ?? [] where !isPending(.repo(found.root)) {
+                let now = repos.first { $0.fullPath == found.root } ?? found.connectedSlug.flatMap(repo)
+                if now?.vendors != found.row?.vendors { await checkAgain(found.root) }
+            }
+        }.value
+    }
+
+    /// Reads all found repos again after a change to the catalog or to the global settings. All of them share those, so
+    /// what the page says about any of them can be old, and connecting it would fail.
+    func checkFoundRepos(except done: String? = nil) async {
+        let roots = (scan.value?.repos ?? []).map(\.root).filter { $0 != done }
+        await withTaskGroup(of: Void.self) { group in
+            for (index, root) in roots.enumerated() {
+                // Four at a time, like a scan.
+                if index >= 4 { await group.next() }
+                group.addTask { await self.checkAgain(root) }
+            }
         }
     }
 
-    /// False when the repo could not be read.
-    @discardableResult
-    func checkAgain(_ root: String) async -> Bool {
+    func checkAgain(_ root: String) async {
         self[found: root]?.checks += 1
-        guard let repo = self[found: root] else { return false }
+        guard let repo = self[found: root] else { return }
         let checked = await check(repo)
         // A later check knows more: the user has changed an option, or a change has finished.
-        guard self[found: root]?.checks == repo.checks else { return true }
-        self[found: root] = checked
-        return checked.checkError == nil
+        if self[found: root]?.checks == repo.checks { self[found: root] = checked }
     }
 }
 
@@ -389,16 +423,18 @@ extension AppStore {
     @discardableResult
     public func connect(_ repo: FoundRepo) -> Task<Void, Never> {
         // It uses up the plan of the scan, so a second click could only fail.
-        guard !isPending(.repo(repo.root)) else { return Task {} }
-        return connect(repo, accepted: nil)
+        guard repo.canConnect, !isPending(.repo(repo.root)) else { return Task {} }
+        return connect(repo, accepted: [])
     }
 
     @discardableResult
-    private func connect(_ repo: FoundRepo, accepted: [String]?) -> Task<Void, Never> {
+    private func connect(_ repo: FoundRepo, accepted: [String]) -> Task<Void, Never> {
         let item = PendingItem.repo(repo.root)
         return change(item, failure: "Could not connect \(repo.name)") { [self] in
+            var isDryRun = true
             do {
-                if accepted == nil, let risks = try await adopt(repo, dryRun: true).risks, !risks.isEmpty {
+                let risks = try await adopt(repo, dryRun: true).risks ?? []
+                guard risks.allSatisfy({ accepted.contains($0.code) }) else {
                     let question = ConnectQuestion(about: risks, in: repo)
                     ask(question.title, question.message, button: question.button, isDestructive: question.isDestructive,
                         about: item) { [self] in
@@ -406,16 +442,22 @@ extension AppStore {
                     }
                     return
                 }
-                let result = try await adopt(repo, confirm: accepted ?? [], dryRun: false)
+                isDryRun = false
+                let result = try await adopt(repo, confirm: accepted, dryRun: false)
                 // The list of connected repos comes first. The other way round, the found repo would say for a
                 // moment that it is connected, and nobody would know how.
                 await reload().value
                 postConnected(result, item)
                 self[found: repo.root]?.options.removesGlobalEntries = false
                 await checkAgain(repo.root)
-            } catch where describe(error).contains("--plan-sha mismatch") {
-                // This plan can never succeed again.
-                guard await checkAgain(repo.root) else { throw error }
+                if imports.value != nil { loadImports() }
+                Task { await checkFoundRepos(except: repo.root) }
+            } catch {
+                // An old plan can never succeed again.
+                await checkAgain(repo.root)
+                // The dry run changes nothing, so somebody else has changed the files, no matter how the CLI says it. After the
+                // real run only the CLI knows what has happened to them.
+                guard isDryRun, let now = self[found: repo.root]?.audit, now.planSHA256 != repo.audit?.planSHA256 else { throw error }
                 post(.warning, "The MCP settings of \(repo.name) changed since you looked.",
                      detail: "Here is the current state. Please check it and confirm again.", about: item)
             }
@@ -477,6 +519,7 @@ extension AppStore {
                 if route == .repos(slug) { route = .repos() }
                 post(.success, "Disconnected \(slug).", about: .repo(slug))
                 if let root = scan.value?.repos.first(where: { $0.connectedSlug == slug })?.root { await checkAgain(root) }
+                if imports.value != nil { loadImports() }
             }
         }
     }

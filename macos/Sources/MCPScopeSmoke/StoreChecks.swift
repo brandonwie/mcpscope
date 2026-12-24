@@ -393,12 +393,14 @@ extension MCPScopeSmoke {
             && question.message == "This affects prune." && store.repo("mobile-app") == nil, "the effect, before it happens")
         store.accept(question)
         try await eventually("a connected repo") { store.repo("mobile-app") != nil && !store.isPending(item) }
-        try expect(cli.calls.filter { $0.hasPrefix("adopt") } == [
-            "adopt mobile-app plan-1 dry-run takeover prune agents=claude",
-            "adopt mobile-app plan-1 takeover prune confirm=prune agents=claude",
-            "adopt mobile-app plan-1 dry-run takeover agents=claude",
-        ], "a dry run, the accepted change, then a look at the new state")
+        let look = "adopt mobile-app plan-1 dry-run takeover prune agents=claude"
+        try expect(cli.calls.filter { $0.hasPrefix("adopt mobile-app") } == [
+            look, look, "adopt mobile-app plan-1 takeover prune confirm=prune agents=claude", "adopt mobile-app plan-1 dry-run takeover agents=claude",
+        ], "a dry run before the question and after the answer, the accepted change, then a look at the new state")
         try expect(store.notices.first?.backupID == "backup-1" && store.scan.value?.repos.last?.connectedSlug == "mobile-app", "a backup to undo it")
+        try await eventually("a new look at the other repo, because the global settings are not the same") {
+            cli.calls.contains("audit /tmp/projects/api-server")
+        }
 
         // Undo.
         store.askToUndo(store.notices[0])

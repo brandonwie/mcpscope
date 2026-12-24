@@ -207,7 +207,8 @@ final class FakeBackend: PartialBackend {
                      agents == Agent.connectable || agents.isEmpty ? nil : "agents=" + agents.joined(separator: ",")]
         try await run((["adopt \(slug) \(planSHA ?? "")"] + flags.compactMap { $0 }).joined(separator: " "))
         guard planSHA == self.planSHA else {
-            throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: --plan-sha mismatch; rescan")
+            throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: the config files changed since the audit. "
+                + "Look at them again with: mcpscope audit \(repoPath)")
         }
         if !dryRun { on[slug] = ["linear": true] }
         return try answer(["mode": shadowOnly ? "track_only" : "adopted", "slug": slug, "repo_path": repoPath, "plan_sha256": self.planSHA,

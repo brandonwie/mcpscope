@@ -137,6 +137,7 @@ extension AppStore {
                 return
             }
             loadImports()
+            Task { await checkFoundRepos() }
         }
     }
 
