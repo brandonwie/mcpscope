@@ -23,7 +23,7 @@ final class PanelController: NSObject {
     private var topLeft = NSPoint.zero
     private let visit = PanelVisit()
     private lazy var rules = ClosingRules(panel: panel, statusItem: statusItem) { [weak self] in self?.close($0) }
-    private var lastClose = (date: Date.distantPast, reason: ClosingRules.Reason.program)
+    private var lastClose = (time: -TimeInterval.infinity, reason: ClosingRules.Reason.program)
 
     /// - Parameters:
     ///   - name: What VoiceOver says for the icon and the panel.
@@ -67,7 +67,7 @@ final class PanelController: NSObject {
 
     func close(_ reason: ClosingRules.Reason = .program) {
         guard isOpen else { return }
-        lastClose = (Date(), reason)
+        lastClose = (ProcessInfo.processInfo.systemUptime, reason)
         log.debug("closed: \(reason.rawValue, privacy: .public)")
         rules.stop()
         panel.orderOut(nil)
@@ -126,7 +126,7 @@ final class PanelController: NSObject {
     /// A press on the icon can close the panel through another rule before the icon reacts, for example because
     /// it takes the focus from the app. The same press must not open the panel again.
     private var closedMomentsAgo: Bool {
-        -lastClose.date.timeIntervalSinceNow < 0.3
+        ProcessInfo.processInfo.systemUptime - lastClose.time < 0.3
     }
 
     private func showSecondaryMenu() {
@@ -190,6 +190,7 @@ final class PanelController: NSObject {
             // Opened by code or VoiceOver, so without a session. This click closes the panel.
             close(.icon)
         } else if closedMomentsAgo, lastClose.reason != .icon {
+            // After `.icon` this would be a new click: macOS starts no session for the click that ends one.
             MenuBarSession.end(on: item)
         } else {
             open()

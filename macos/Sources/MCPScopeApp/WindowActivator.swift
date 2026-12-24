@@ -7,7 +7,7 @@ final class WindowActivator: NSObject {
     private let windows = NSHashTable<NSWindow>.weakObjects()
     /// Most recent first.
     private var otherApps: [NSRunningApplication] = []
-    private var lastReopen = Date.distantPast
+    private var lastReopen = -TimeInterval.infinity
 
     /// Create it when the app starts: it remembers which app was in front, to give the focus back later.
     override init() {
@@ -33,7 +33,7 @@ final class WindowActivator: NSObject {
     }
 
     /// True right after this object has opened the app again. Then no person has asked for a window.
-    var hasReopenedApp: Bool { -lastReopen.timeIntervalSinceNow < 2 }
+    var hasReopenedApp: Bool { ProcessInfo.processInfo.systemUptime - lastReopen < 2 }
 
     /// `NSApp.activate()` is only a request. macOS 27 refuses it after a click on the status item, after a key
     /// press in a panel, and a second after a click. Naming the app that is in front works in all these cases.
@@ -46,8 +46,9 @@ final class WindowActivator: NSObject {
             guard let self, let window, window.isVisible, NSWorkspace.shared.frontmostApplication == front else { return }
             // Refused. Opening the app again works like a double-click in Finder. macOS then also calls
             // applicationShouldHandleReopen, which may present the window again: that must not start another round.
-            guard -self.lastReopen.timeIntervalSinceNow > 5 else { return }
-            self.lastReopen = Date()
+            let time = ProcessInfo.processInfo.systemUptime
+            guard time - self.lastReopen > 5 else { return }
+            self.lastReopen = time
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.activates = true
             NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration)
