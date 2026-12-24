@@ -34,7 +34,7 @@ type subject struct {
 	service *Snapshot
 	server  *Server
 	repo    *Repo
-	usedBy  []string // the repos in which agents miss the server
+	usedBy  []string // the repos in which agents notice the problem
 }
 
 // rules say what needs a person. The first rule that applies to a subject wins, so one
@@ -157,18 +157,26 @@ func attention(s *Snapshot) []Attention {
 	return items
 }
 
-// missedIn names the repos whose agents notice when the server fails. In a read-only
+// missedIn names the repos whose agents notice a problem of the server. In a read-only
 // repo agents keep their own configs, and in a missing folder there are none.
 func (s *Snapshot) missedIn(server string) []string {
 	var slugs []string
 	for _, r := range s.Repos {
 		if r.PathExists && !r.TrackOnly && slices.ContainsFunc(r.Servers, func(sv RepoServer) bool {
-			return sv.Name == server && sv.Enabled
+			return sv.Name == server && sv.Enabled && sv.throughMCPScope()
 		}) {
 			slugs = append(slugs, r.Slug)
 		}
 	}
 	return slugs
+}
+
+// throughMCPScope reports whether what the service says about a server matters in this repo.
+// Agents start a local server themselves, unless it is behind the gateway or the service runs
+// it. A pause also stops one that they start through MCPScope.
+func (sv RepoServer) throughMCPScope() bool {
+	return sv.Transport != "stdio" || sv.Exposure == "gateway" || sv.StdioMode == "daemon_managed" ||
+		sv.StdioMode == "shim" && sv.Killed
 }
 
 func (s subject) words() *strings.Replacer {

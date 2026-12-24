@@ -133,6 +133,23 @@ Worktrees
 	}
 }
 
+func TestTextOfALocalServer(t *testing.T) {
+	s := localServer("shim", false)
+	if got := text(s, "", false); !strings.Contains(got, "\n  on  postgres-local  local\n") || !strings.Contains(got, "\n  on  postgres-local  failing\n") {
+		t.Errorf("only the agents of web-app notice the failure:\n%s", got)
+	}
+	s.Repos = s.Repos[:1]
+	if got := text(s, "api-server", false); !strings.HasPrefix(got, "Everything works in api-server.\n") {
+		t.Errorf("api-server starts the server itself:\n%s", got)
+	}
+	// With both repos affected, the advice for one of them must not name the other.
+	s = localServer("daemon_managed", false)
+	s.Repos = s.Repos[1:]
+	if got := text(s, "web-app", false); !strings.Contains(got, "mcpscope verify web-app postgres-local") || strings.Contains(got, "api-server") {
+		t.Errorf("web-app is not alone in its own status:\n%s", got)
+	}
+}
+
 func TestHeadline(t *testing.T) {
 	paused := remote("sentry", "disabled")
 	paused.Killed = true

@@ -18,7 +18,10 @@ var agents = []struct{ id, name string }{
 // WriteText prints the snapshot for a person: does everything work, what needs them, and
 // what each repo has. A repo slug means that s.Repos holds only that repo.
 func WriteText(p *term.Printer, s *Snapshot, repo string) {
-	items := slices.DeleteFunc(slices.Clone(s.Attention), func(a Attention) bool { return !s.shows(a) })
+	items := s.Attention
+	if repo != "" {
+		items = attention(s) // the full list also has the problems and the names of other repos
+	}
 	p.Printf("%s\n", p.Bold(headline(p, items, repo)))
 	for _, a := range items {
 		mark := map[string]string{Critical: p.Red("!"), Warning: p.Yellow("!"), Info: "-"}[a.Severity]
@@ -28,7 +31,7 @@ func WriteText(p *term.Printer, s *Snapshot, repo string) {
 		}
 		p.Printf("    %s\n", p.Cyan(a.Command))
 	}
-	tables := s.tables(p)
+	tables := s.tables(p, items)
 	for i, r := range s.Repos {
 		r.writeTitle(p)
 		p.Table("  ", tables[i])
@@ -45,17 +48,6 @@ func WriteText(p *term.Printer, s *Snapshot, repo string) {
 	if repo == "" {
 		s.writeUnused(p)
 	}
-}
-
-// shows reports whether an item is about the service or about a repo of the snapshot.
-func (s *Snapshot) shows(a Attention) bool {
-	switch {
-	case a.Server != "":
-		return len(s.missedIn(a.Server)) > 0
-	case a.Repo != "":
-		return slices.ContainsFunc(s.Repos, func(r Repo) bool { return r.Slug == a.Repo })
-	}
-	return true
 }
 
 func headline(p *term.Printer, items []Attention, repo string) string {
@@ -114,14 +106,14 @@ func (r Repo) note() string {
 }
 
 // tables returns the server rows of each repo. The columns line up across all repos.
-func (s *Snapshot) tables(p *term.Printer) [][][]string {
+func (s *Snapshot) tables(p *term.Printer, items []Attention) [][][]string {
 	tools, problems := map[string]int{}, map[string]string{}
 	digits := 1
 	for _, row := range s.Catalog {
 		tools[row.Name] = row.ToolCount
 		digits = max(digits, len(strconv.Itoa(row.ToolCount)))
 	}
-	for _, a := range s.Attention {
+	for _, a := range items {
 		problems[a.Server] = a.Code
 	}
 	tables := make([][][]string, len(s.Repos))
@@ -131,11 +123,15 @@ func (s *Snapshot) tables(p *term.Printer) [][][]string {
 		}
 		for _, sv := range r.Servers {
 			row := []string{p.Green("on"), sv.Name, access(sv, r.TrackOnly), ""}
-			switch n, problem := tools[sv.Name], problems[sv.Name]; {
+			n, problem := tools[sv.Name], problems[sv.Name]
+			if !sv.throughMCPScope() {
+				problem = ""
+			}
+			switch {
 			case !sv.Enabled:
 				row = []string{p.Dim("off"), p.Dim(row[1]), p.Dim(row[2]), ""}
 			case r.TrackOnly:
-			case sv.Killed:
+			case problem == "server_paused":
 				row[0] = p.Yellow("paused")
 			case problem == "server_error":
 				row[2] = p.Yellow("failing")

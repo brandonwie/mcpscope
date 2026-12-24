@@ -77,8 +77,8 @@ func TestAttention(t *testing.T) {
 			[]string{"server_error/warning/linear//restart_service/mcpscope service restart"},
 		},
 		"no connection": {
-			online(last(`Post "https://mcp.example.com": dial tcp: no such host`, false, 0), repo("web-app", "linear")),
-			[]string{"server_error/warning/linear///mcpscope verify web-app linear"},
+			online(last(`Post "https://mcp.example.com": dial tcp: no such host`, false, 0), repo("api-server", "linear"), repo("web-app", "linear")),
+			[]string{"server_error/warning/linear///mcpscope verify api-server linear"},
 		},
 		"a failure after a good start": {
 			online(last("upstream linear HTTP 502", true, 5), repo("web-app", "linear")),
@@ -141,5 +141,37 @@ func TestOneItemPerProblem(t *testing.T) {
 	signedOut.Killed = true
 	if got = attention(online([]Server{signedOut}, repos...)); len(got) != 1 || got[0].Code != "server_paused" {
 		t.Fatalf("a paused server must not also ask for a sign-in: %+v", got)
+	}
+}
+
+// The agents of api-server start this local server themselves. Those of web-app reach it
+// through the service, so only they notice what is wrong with it there.
+func localServer(mode string, paused bool) *Snapshot {
+	server := remote("postgres-local", "")
+	server.Transport, server.StdioMode, server.Killed, server.LastError = "stdio", mode, paused, "upstream RPC error -32000: no database"
+	api, web := repo("api-server", "postgres-local"), repo("web-app", "postgres-local")
+	api.Servers[0].ServerInfo, web.Servers[0].ServerInfo = server.ServerInfo, server.ServerInfo
+	api.Servers[0].Exposure, web.Servers[0].Exposure = "native", "gateway"
+	s := online([]Server{server}, api, web)
+	s.Attention = attention(s)
+	return s
+}
+
+func TestAttentionForALocalServer(t *testing.T) {
+	for _, tc := range []struct {
+		mode    string
+		paused  bool
+		command string
+		agents  string
+	}{
+		{"shim", false, "mcpscope verify web-app postgres-local", "agents in web-app may not"},
+		{"daemon_managed", false, "mcpscope verify api-server postgres-local", "agents in api-server and web-app may not"},
+		{"shim", true, "mcpscope resume postgres-local", "Agents in api-server and web-app cannot"}, // api-server starts it through MCPScope
+		{"direct", true, "mcpscope resume postgres-local", "Agents in web-app cannot"},
+	} {
+		got := localServer(tc.mode, tc.paused).Attention
+		if len(got) != 1 || got[0].Command != tc.command || !strings.Contains(got[0].Detail, tc.agents) {
+			t.Errorf("%s, paused %v: want %q and %q, got %+v", tc.mode, tc.paused, tc.command, tc.agents, got)
+		}
 	}
 }
