@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/scanner"
 	"github.com/brandonwie/mcpscope/internal/stdio"
@@ -312,18 +313,29 @@ func (d *Daemon) attachStdio(u *upstream, header string) (func(), error) {
 		u.child = b.client
 		d.mu.Unlock()
 
+		server := u.local
 		go func() {
 			defer d.bridgeWG.Done()
 			<-client.Done()
 			cancel()
+			startErr := client.StartError()
 			d.mu.Lock()
+			defer d.mu.Unlock()
 			if b.idle != nil {
 				b.idle.Stop()
 			}
-			if d.bridges[key] == b {
-				d.dropBridgeLocked(key)
+			if d.bridges[key] != b {
+				return // the next process has its place, and that one can work
 			}
-			d.mu.Unlock()
+			d.changeServerLocked(key.server, func() {
+				delete(d.bridges, key)
+				if startErr != nil && !errors.Is(startErr, context.Canceled) {
+					// The agent can be gone by now, and then no request brings the error.
+					server.mu.Lock()
+					server.lastError = clip(failure.Clean(startErr.Error()))
+					server.mu.Unlock()
+				}
+			})
 		}()
 		return d.stdioReleaseFunc(key, b), nil
 	}

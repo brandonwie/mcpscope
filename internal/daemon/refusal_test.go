@@ -50,10 +50,12 @@ func TestBlockedRequests(t *testing.T) {
 			"figma":  remoteServer("https://figma.invalid/mcp"),
 			"sentry": keyServer("https://sentry.invalid/mcp"),
 			"github": {Transport: "http", URL: "https://github.invalid/mcp", AuthTier: "vaulted_header", Headers: map[string]string{"X-Api-Key": manifest.VaultedHeaderPrefix + "github/key", "X-Team": "${MCPSCOPE_TEST_NO_SUCH_VARIABLE}"}},
+			// Each agent signs in to this one itself, so it never goes through the service.
+			"playwright": {Transport: "http", URL: "https://playwright.invalid/mcp", AuthTier: "vendor_managed"},
 		},
 		Repos: map[string]manifest.RepoConfig{
 			"web-app": {Path: "/tmp/web-app", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{
-				"notion": {Enabled: true}, "linear": {Enabled: false}, "sentry": {Enabled: true}, "github": {Enabled: true}, "figma": gateway,
+				"notion": {Enabled: true}, "linear": {Enabled: false}, "sentry": {Enabled: true}, "github": {Enabled: true}, "figma": gateway, "playwright": {Enabled: true},
 			}},
 			"docs-site": {Path: "/tmp/docs-site", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{
 				"notion": gateway, "linear": {Enabled: false, Exposure: "gateway"}, "sentry": gateway,
@@ -88,7 +90,10 @@ func TestBlockedRequests(t *testing.T) {
 		{"live, without a key", nil, nil, "docs-site", "sentry", true, "sentry", "key_missing", words("sentry", failure.KeyMissing, "", "X-Api-Key").String()},
 		{"live, not in this repository", nil, nil, "docs-site", "figma", true, "figma", "off", strings.Replace(words("figma", failure.Off, "docs-site", "").String(), "mcpscope on figma --repo docs-site", "mcpscope toggle docs-site figma on --exposure gateway", 1)},
 		{"live, but its own tools are there", nil, nil, "web-app", "notion", true, "notion-id", "", "notion is not behind the gateway in web-app. Call its own tools instead"},
-		{"live, unknown", nil, nil, "web-app", "postgres-local", true, "postgres-local", "", "MCPScope has no server with this name. List the servers with the tool mcpscope_list"},
+		{"live, with its own tools, paused", pause, resume, "web-app", "notion", true, "notion-id", "paused", words("notion", failure.Paused, "", "").String()},
+		{"live, with its own tools, off", nil, nil, "web-app", "linear", true, "linear", "off", words("linear", failure.Off, "web-app", "").String()},
+		{"live, with a sign-in of each agent", nil, nil, "web-app", "playwright", true, "playwright", "", "playwright is not behind the gateway in web-app. Call its own tools instead"},
+		{"live, unknown", nil, nil, "web-app", "postgres-local", true, "postgres-local", "", `There is no server "postgres-local" in MCPScope. List the servers with the tool mcpscope_list`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.before != nil {
@@ -140,17 +145,35 @@ func TestActivityExplainsFailures(t *testing.T) {
 	}
 }
 
-// Somebody pauses the server, or turns it off, while it works on a request.
+// Somebody pauses the server, turns it off or restarts the service while it works on a request. The
+// server has the request by then, so an agent that repeats a tool that writes can write twice.
 func TestBlockedDuringARequest(t *testing.T) {
 	ctx := context.Background()
+	notion := failure.Server{Name: "notion"}
+	pause := func(_ *Daemon, c *broker.Client) error { return c.DisableServer(ctx, "notion") }
+	anotherAccount := func(d *Daemon, _ *broker.Client) error { d.refreshAuth("notion"); return nil }
+	stop := func(d *Daemon, _ *broker.Client) error { return d.Shutdown(ctx) }
+	const (
+		changed = "The key, the sign-in or the settings of notion changed during the request"
+		stopped = "The service stopped or restarted during the request"
+		twice   = ". The request may have worked, so check before you repeat it"
+	)
 	for name, tc := range map[string]struct {
 		act     func(*Daemon, *broker.Client) error
+		tool    string
 		blocked string
-		want    failure.Words
+		cause   string
+		want    string
 	}{
-		"paused":          {func(_ *Daemon, c *broker.Client) error { return c.DisableServer(ctx, "notion") }, "paused", failure.Server{Name: "notion"}.Blocked(failure.Paused, "web-app")},
-		"off":             {turnOffNotion, "off", failure.Server{Name: "notion"}.Blocked(failure.Off, "web-app")},
-		"another account": {func(d *Daemon, _ *broker.Client) error { d.refreshAuth("notion"); return nil }, "", failure.Words{Cause: "The settings of notion changed during the request", Fix: "Try again"}},
+		"paused": {pause, "write", "paused", "notion is paused everywhere",
+			strings.Replace(notion.Blocked(failure.Paused, "").String(), "everywhere", "everywhere"+twice, 1)},
+		"paused, and it only reads": {pause, "search", "paused", "notion is paused everywhere", notion.Blocked(failure.Paused, "").String()},
+		"off": {turnOffNotion, "write", "off", "notion is off in web-app",
+			strings.Replace(notion.Blocked(failure.Off, "web-app").String(), "web-app", "web-app"+twice, 1)},
+		"another account":                    {anotherAccount, "write", "", changed, changed + twice},
+		"another account, and it only reads": {anotherAccount, "search", "", changed, changed + ". Try again"},
+		"restart":                            {stop, "write", "", stopped, stopped + twice},
+		"restart, and it only reads":         {stop, "search", "", stopped, stopped + ". Try again"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			working, end := make(chan struct{}), make(chan struct{})
@@ -159,16 +182,35 @@ func TestBlockedDuringARequest(t *testing.T) {
 			defer close(end)
 			d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"notion": remoteServer(url)}))
 			signInto(t, d, client, "notion", url)
+			asAgent(t, d, "notion", "tools/list", "{}") // the service learns which tools only read
 			done := make(chan error, 1)
 			go func() { <-working; done <- tc.act(d, client) }()
-			got := post(t, d, "/mcp/r/web-app/s/notion", "tools/call", `{"name":"write"}`)
+			got := post(t, d, "/mcp/r/web-app/s/notion", "tools/call", fmt.Sprintf(`{"name":%q}`, tc.tool))
 			noErr(t, <-done)
-			if act := lastActivity(t, client); got != "MCPScope: "+tc.want.String() || act.Blocked != tc.blocked || act.Reason != tc.want.Cause {
+			d.actMu.Lock() // after a restart nobody can ask for them
+			act := d.activity[len(d.activity)-1]
+			d.actMu.Unlock()
+			if got != "MCPScope: "+tc.want || act.Blocked != tc.blocked || act.Reason != tc.cause {
 				t.Fatalf("got  %s\nwant MCPScope: %s\n%+v", got, tc.want, act)
 			}
-			if s := serverStatus(t, client, "notion"); s.LastError != "" {
-				t.Fatalf("a request that MCPScope ended counts as a failure of the server: %q", s.LastError)
+			d.mu.RLock()
+			defer d.mu.RUnlock()
+			if last := d.runtimeLocked("notion").lastError; last != "" {
+				t.Fatalf("a request that MCPScope ended counts as a failure of the server: %q", last)
 			}
 		})
+	}
+}
+
+// Two servers of the catalog can have the same ID when only one of them goes through the service.
+func TestWordsNameTheServerOfTheRequest(t *testing.T) {
+	d, _ := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{
+		"notion":      {Transport: "http", URL: "https://notion.invalid/mcp", AuthTier: "vendor_managed"},
+		"notion-work": {Transport: "http", URL: "https://notion.invalid/work", BrokerID: "notion"},
+	}))
+	for range 20 { // the order in a map is random
+		if got := d.describe("notion").Name; got != "notion-work" {
+			t.Fatalf("the words name %s", got)
+		}
 	}
 }

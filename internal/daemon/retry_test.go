@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -91,6 +93,50 @@ func TestPausesGrow(t *testing.T) {
 	}
 }
 
+// A server that got too many requests says when it wants the next one, or it needs some minutes.
+func TestBusyServerGetsTime(t *testing.T) {
+	inTenMinutes := time.Now().Add(10 * time.Minute)
+	for name, tc := range map[string]struct {
+		retryAfter string
+		want       time.Duration
+	}{
+		"no time":     {"", 5 * time.Minute},
+		"seconds":     {"120", 2 * time.Minute},
+		"a date":      {inTenMinutes.UTC().Format(http.TimeFormat), 10 * time.Minute},
+		"a whole day": {"86400", time.Hour}, // the status must not wait that long
+		"nonsense":    {"soon", 5 * time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			url, _, _ := scriptedServer(t, answers{"tools/list": func(w http.ResponseWriter, _ json.RawMessage) {
+				if tc.retryAfter != "" {
+					w.Header().Set("Retry-After", tc.retryAfter)
+				}
+				http.Error(w, "slow down", http.StatusTooManyRequests)
+			}})
+			closed, _, _ := scriptedServer(t, answers{"initialize": dropped})
+			d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"notion": remoteServer(url), "linear": remoteServer(closed)}))
+			signInto(t, d, client, "notion", url)
+			signInto(t, d, client, "linear", closed)
+			asAgent(t, d, "notion", "tools/list", "{}")
+			check := func(when string) {
+				t.Helper()
+				if left := time.Until(planned(d)["notion"].due); left < tc.want-10*time.Second || left > tc.want*5/4 {
+					t.Errorf("%s: the next check is in %s, want about %s", when, left, tc.want)
+				}
+			}
+			check("after the refusal")
+			asAgent(t, d, "linear", "tools/list", "{}")
+			d.proxy.retries.answered("linear")
+			check("after another server answered")
+			d.proxy.retries.mu.Lock()
+			p := d.proxy.retries.plans["notion"]
+			d.proxy.retries.mu.Unlock()
+			d.try("notion", p)
+			check("after a check")
+		})
+	}
+}
+
 // The first server that answers again shows that the network is back.
 func TestOneAnswerWakesTheOthers(t *testing.T) {
 	urlA, nowA, _ := scriptedServer(t, answers{"initialize": dropped})
@@ -151,7 +197,7 @@ func TestWhoIsTriedAgain(t *testing.T) {
 			if tc.act != nil {
 				noErr(t, tc.act(d, client))
 			}
-			if useful, wanted := d.mayTry("notion"); useful != tc.useful || wanted != tc.wanted {
+			if useful, wanted := d.mayTry("notion", false); useful != tc.useful || wanted != tc.wanted {
 				t.Fatalf("useful %v, wanted %v", useful, wanted)
 			}
 			// The same answer decides about a real request.
@@ -183,7 +229,7 @@ func TestLocalServerIsNotTriedAgain(t *testing.T) {
 		"figma": {Transport: "stdio", Command: "/opt/no-such-program", StdioMode: "daemon_managed", AllowDaemonStdio: true},
 	}))
 	asAgent(t, d, "figma", "tools/list", "{}")
-	if useful, _ := d.mayTry("figma"); useful {
+	if useful, _ := d.mayTry("figma", true); useful {
 		t.Error("the service starts a local server without an agent")
 	}
 	waitFor(t, "no plan", func() bool { return len(planned(d)) == 0 })
