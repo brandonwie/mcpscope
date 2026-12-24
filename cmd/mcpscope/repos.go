@@ -241,9 +241,9 @@ type newRepo struct {
 	servers, confirm              []string
 	render                        bool
 
-	before           *manifest.Manifest
-	imported, secret []string
-	left             []migrate.FileNote // files that MCPScope could not clean, of agents that left
+	before                    *manifest.Manifest
+	imported, secret, partial []string
+	left                      []migrate.FileNote // files that MCPScope could not clean, of agents that left
 }
 
 func setupAddRepo(fs *flag.FlagSet) action {
@@ -263,13 +263,13 @@ func setupAddRepo(fs *flag.FlagSet) action {
 		r := newRepo{
 			dir: dir, slug: *slug, agents: *vendors, fromConfig: strings.TrimSpace(*fromConfig),
 			servers: splitList(*servers), confirm: splitList(*confirm),
-			render: !*noRender, imported: []string{}, secret: []string{},
+			render: !*noRender, imported: []string{}, secret: []string{}, partial: []string{},
 		}
 		rendered, err := r.add(*path)
 		if *asJSON && (err == nil || rendered != nil) {
 			if e := printJSON(map[string]any{
 				"slug": r.slug, "path": manifest.ContractHome(dir), "imported_servers": r.imported,
-				"skipped_secret_servers": r.secret, "render": rendered,
+				"skipped_secret_servers": r.secret, "skipped_incomplete_servers": r.partial, "render": rendered,
 			}); err == nil {
 				err = e
 			}
@@ -286,6 +286,9 @@ func setupAddRepo(fs *flag.FlagSet) action {
 		}
 		if len(r.secret) > 0 {
 			say("  left out, because their settings hold a key: %s\n", join(r.secret))
+		}
+		if len(r.partial) > 0 {
+			say("  left out, because they need variables or headers that this command does not copy: %s\n", join(r.partial))
 		}
 		if len(r.left) > 0 {
 			say("MCPScope could not remove everything that it wrote for the agents that left:\n")
@@ -443,6 +446,10 @@ func (r *newRepo) importServers(m *manifest.Manifest, repo manifest.RepoConfig) 
 			continue
 		}
 		if _, exists := m.Servers[s.Name]; !exists {
+			if len(s.EnvKeys)+len(s.HeaderKeys) > 0 { // the scanner tells only their names
+				r.partial = append(r.partial, s.Name)
+				continue
+			}
 			m.Servers[s.Name] = catalogEntry(s)
 			r.imported = append(r.imported, s.Name)
 		}

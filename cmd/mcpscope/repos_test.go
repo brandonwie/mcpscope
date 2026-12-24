@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -152,6 +153,36 @@ func TestAdoptAMovedFolder(t *testing.T) {
 	if got := readManifest(t, path).Repos["web-app-2"]; !slices.Equal(got.Vendors, []string{"claude", "codex"}) || !got.Servers["linear"].Enabled {
 		t.Errorf("%+v", got)
 	}
+}
+
+// A server without its variables or headers would fail later, and nobody would know why.
+func TestAddRepoLeavesOutWhatItCannotCopy(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	m := readManifest(t, path)
+	m.Servers, m.Repos = map[string]manifest.ServerConfig{"linear": m.Servers["linear"]}, map[string]manifest.RepoConfig{}
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(home)
+	writeFile(t, "servers.json", `{"mcpServers":{
+		"postgres-local": {"command":"postgres-mcp","args":["--read-only"]},
+		"playwright": {"command":"npx","env":{"LOG_LEVEL":"debug"}},
+		"sentry": {"type":"http","url":"https://sentry.example.com/mcp","headers":{"X-Team":"web"}},
+		"linear": {"type":"http","url":"https://linear.example.com/mcp","headers":{"X-Team":"web"}},
+		"figma": {"command":"figma-mcp","env":{"FIGMA_API_KEY":"made-up-value"}}}}`)
+	out := succeeds(t, "add-repo web-app --from-config servers.json --json")
+	rep := decode[map[string]any](t, out)
+	for key, want := range map[string][]any{"imported_servers": {"postgres-local"}, "skipped_secret_servers": {"figma"}, "skipped_incomplete_servers": {"playwright", "sentry"}} {
+		if !reflect.DeepEqual(rep[key], want) {
+			t.Errorf("%s is %v, want %v", key, rep[key], want)
+		}
+	}
+	m = readManifest(t, path)
+	if on := slices.Sorted(maps.Keys(m.Repos["web-app"].Servers)); !slices.Equal(on, []string{"linear", "postgres-local"}) || len(m.Servers) != 2 {
+		t.Errorf("on: %v, servers: %v", on, m.Servers)
+	}
+	succeeds(t, "add-repo docs-site --from-config servers.json", "left out, because they need variables or headers that this command does not copy: playwright, sentry\n")
 }
 
 func TestReadOnlyStaysReadOnly(t *testing.T) {
