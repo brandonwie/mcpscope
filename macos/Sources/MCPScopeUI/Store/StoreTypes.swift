@@ -77,6 +77,8 @@ public struct Notice: Identifiable, Equatable, Sendable {
     public let item: PendingItem?
     /// The backup from before the change. When there is one, offer Undo with `AppStore.askToUndo(_:)`.
     public let backupID: String?
+    /// The repo whose files the user has to look at. When there is one, offer Review with `AppStore.review(_:)`.
+    public var review: String?
 }
 
 /// A question that the user must answer before a risky action runs. The main window shows it.

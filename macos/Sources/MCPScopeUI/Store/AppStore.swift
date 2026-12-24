@@ -85,6 +85,8 @@ public final class AppStore {
     /// The versions of the parts of MCPScope. See `loadVersions()`.
     public internal(set) var versions = Loadable<VersionInfo>()
     var connectionTests: [ServerInRepo: ConnectionTest] = [:]
+    /// The config files that the last rewrite of a repo has left alone, by slug. See `rewriteConfigFiles(of:)`.
+    var refusedFiles: [String: [ConfigFile]] = [:]
 
     /// The requests of the agents. It is an object of its own, so that a busy feed redraws only the
     /// views that show it.

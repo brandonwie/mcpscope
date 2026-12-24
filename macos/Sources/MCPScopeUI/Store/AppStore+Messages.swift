@@ -18,10 +18,10 @@ extension AppStore {
     }
 
     func post(_ kind: Notice.Kind, _ text: String, detail: String? = nil, about item: PendingItem? = nil,
-              backupID: String? = nil) {
+              backupID: String? = nil, review: String? = nil) {
         removeNotices(about: item)
         let undo = backupID.flatMap { $0.isEmpty ? nil : $0 }
-        let notice = Notice(kind: kind, text: text, detail: detail, item: item, backupID: undo)
+        let notice = Notice(kind: kind, text: text, detail: detail, item: item, backupID: undo, review: review)
         notices.append(notice)
         // An error waits for the user, so it is the last to go.
         if notices.count > 4 { notices.remove(at: notices.firstIndex { $0.kind != .error } ?? 0) }
