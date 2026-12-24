@@ -84,7 +84,7 @@ type Options struct {
 	StateDir              string
 	ListenAddr            string        // overrides manifest.Broker.BaseURL host:port if set
 	SocketPath            string        // overrides manifest.Broker.SocketPath if set
-	WorktreeWatchInterval time.Duration // 0 => 2s default, <0 disables automatic worktree sync
+	WorktreeWatchInterval time.Duration // 0 => 2s default, <0 disables the loop of startWatcher
 }
 
 // Daemon is MCPScope's standalone local loopback HTTP + Unix Domain Socket MCP proxy,
@@ -119,6 +119,9 @@ type Daemon struct {
 	states       map[string]*serverState
 	auth         map[string]authView // written under reloadMu and mu
 
+	folderTurn chan struct{}     // a lock with a limit for the wait: whoever put a value in has it
+	folders    map[string]string // what status shows about the folder of a repository, by path
+
 	oauth      *oauth.Manager
 	cache      *cache.Cache
 	httpClient *http.Client
@@ -126,14 +129,13 @@ type Daemon struct {
 	actMu    sync.Mutex
 	activity []ActivityEvent
 
-	tcpServer   *http.Server
-	udsServer   *http.Server
-	tcpLn       net.Listener
-	udsLn       net.Listener
-	socketPath  string
-	listenURL   string
-	watchCancel context.CancelFunc
-	watchWG     sync.WaitGroup
+	tcpServer  *http.Server
+	udsServer  *http.Server
+	tcpLn      net.Listener
+	udsLn      net.Listener
+	socketPath string
+	listenURL  string
+	watchWG    sync.WaitGroup
 }
 
 // New constructs a standalone Daemon ready to Start.
@@ -193,6 +195,7 @@ func New(opts Options) (*Daemon, error) {
 		instanceID: "mcpscope-" + hex.EncodeToString(idBytes[:]),
 		manifest:   m,
 		states:     map[string]*serverState{},
+		folderTurn: make(chan struct{}, 1),
 		oauth:      oauth.NewManager(store),
 		cache:      cache.New(cacheConfig(m)),
 		httpClient: &http.Client{
@@ -332,8 +335,7 @@ func (d *Daemon) Start() error {
 
 	// Warm any already-authenticated servers in the background on startup.
 	d.warmAllAuthenticated()
-	// Watch managed repos' .git/worktrees so brand-new worktrees get stubs automatically.
-	d.startWorktreeWatcher()
+	d.startWatcher()
 	return nil
 }
 
@@ -344,7 +346,7 @@ func (d *Daemon) Shutdown(ctx context.Context) error {
 	d.mu.Unlock()
 	d.bridgeWG.Wait()
 	d.closeStdioLogs()
-	d.stopWorktreeWatcher()
+	d.watchWG.Wait() // A repository whose config files are only half written would refuse the next sync.
 	d.httpClient.CloseIdleConnections()
 	d.cache.Clear()
 	var errs []error
@@ -381,6 +383,13 @@ func (d *Daemon) warmAllAuthenticated() {
 			cancel()
 		}
 	}()
+}
+
+// currentManifest returns the manifest in use. Nobody ever writes to it: a reload replaces it.
+func (d *Daemon) currentManifest() *manifest.Manifest {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.manifest
 }
 
 func (d *Daemon) maybeReloadManifest() {
@@ -671,10 +680,9 @@ func (d *Daemon) handleHealthz(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handleServersCollection(w http.ResponseWriter, r *http.Request) {
-	d.maybeReloadManifest()
 	switch r.Method {
 	case http.MethodGet:
-		d.refreshAuth("") // The reply shows the vault as it is now, so tell the other readers too.
+		d.refresh() // The reply shows the state as it is now, so tell the other readers too.
 		views := d.listServerViews()
 		writeAPIJSON(w, http.StatusOK, map[string]any{
 			"success": true,
@@ -1031,6 +1039,7 @@ func (d *Daemon) handleReload(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	d.refreshFolders() // The first look at a new repository, so whatever happens there next is a change.
 	writeAPIJSON(w, http.StatusOK, map[string]any{"success": true, "data": map[string]any{"reloaded": true}})
 }
 

@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -546,8 +547,10 @@ done
 }
 
 func TestEventStreamSeesWhatNoRequestTells(t *testing.T) {
+	folder := filepath.Join(t.TempDir(), "docs-site")
 	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: 20 * time.Millisecond}, &manifest.Manifest{
 		Servers: map[string]manifest.ServerConfig{"notion": remoteServer("https://notion.invalid/mcp")},
+		Repos:   map[string]manifest.RepoConfig{"docs-site": {Path: folder}},
 	})
 	log := readEvents(t, d)
 	log.next("hello")
@@ -565,6 +568,10 @@ func TestEventStreamSeesWhatNoRequestTells(t *testing.T) {
 	}
 	if !slices.Equal(ev.Topics, []string{"auth"}) || s.OAuthStatus != "sign_in_required" {
 		t.Fatalf("expired token: %v %+v", ev.Topics, s)
+	}
+	noErr(t, os.Mkdir(folder, 0o755))
+	if ev := log.next("change"); !slices.Equal(ev.Topics, []string{"config"}) {
+		t.Fatalf("new folder: %v", ev.Topics)
 	}
 }
 
@@ -585,25 +592,26 @@ func TestManifestEditIsSeenWithoutARequest(t *testing.T) {
 	}
 }
 
-// Status reads the folder of each repository, so a change there is a change of the status.
-// The two repositories are checkouts of one Git repository. Each lists only the other one, so
-// one branch belongs to one of them.
+// Status reads the folder of each repository, so a change there is a change of the status. A
+// client asks the daemon for the servers first. After that, it must hear of every change to
+// the folder that it read, also when the daemon knew the folder only since that moment.
 func TestEventStreamFollowsTheRepositoryFolders(t *testing.T) {
+	ctx := context.Background()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	noErr(t, err)
-	root, linked, extra := filepath.Join(dir, "web-app"), filepath.Join(dir, "docs-site"), filepath.Join(dir, "extra")
+	folder := func(name string) string { return filepath.Join(dir, name) }
+	root, linked, extra := folder("web-app"), folder("docs-site"), folder("extra")
 	initTestRepo(t, root)
 	runGitCmd(t, root, "worktree", "add", "-b", "docs", linked)
-	// Both are read only, so the watcher writes nothing into them.
-	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{
-		Repos: map[string]manifest.RepoConfig{"web-app": {Path: root}, "docs-site": {Path: linked}, "mobile-app": {Path: filepath.Join(dir, "mobile-app")}},
-	})
+	initTestRepo(t, folder("api-server"))
+	// Without vendors the daemon writes nothing into a repository.
+	m := &manifest.Manifest{Repos: map[string]manifest.RepoConfig{"web-app": {Path: root}, "docs-site": {Path: linked}, "mobile-app": {Path: folder("mobile-app")}}}
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, m)
 	log := readEvents(t, d)
 	log.next("hello")
 	git := func(dir string, args ...string) func() {
 		return func() { t.Helper(); runGitCmd(t, dir, args...) }
 	}
-	seen, shown := map[string]string{}, map[string]string{}
 	for _, step := range []struct {
 		name    string
 		act     func()
@@ -614,16 +622,29 @@ func TestEventStreamFollowsTheRepositoryFolders(t *testing.T) {
 		{"new branch in the linked checkout", git(linked, "switch", "-c", "docs-2"), 1},
 		{"new branch in the main checkout", git(root, "switch", "-c", "next"), 1},
 		{"commit", git(root, "commit", "--allow-empty", "-m", "work"), 0},
-		{"new worktree with a relative path", git(root, "-c", "worktree.useRelativePaths=true", "worktree", "add", "--detach", extra), 2},
+		{"start of a rebase", git(linked, "checkout", "--detach"), 1},
+		{"end of the rebase", git(linked, "switch", "docs-2"), 1},
+		{"new worktree with a relative path", git(root, "-c", "worktree.useRelativePaths=true", "worktree", "add", "--detach", extra), 1},
 		{"other commit without a branch", git(extra, "checkout", "--detach", "HEAD~1"), 0},
-		{"deleted worktree", func() { noErr(t, os.RemoveAll(extra)) }, 2},
+		{"deleted worktree", func() { noErr(t, os.RemoveAll(extra)) }, 1},
 		{"pruned worktree", git(root, "worktree", "prune"), 0},
-		{"new folder", func() { noErr(t, os.Mkdir(filepath.Join(dir, "mobile-app"), 0o755)) }, 1},
-		{"deleted folder", func() { noErr(t, os.Remove(filepath.Join(dir, "mobile-app"))) }, 1},
+		{"new folder", func() { noErr(t, os.Mkdir(folder("mobile-app"), 0o755)) }, 1},
+		{"deleted folder", func() { noErr(t, os.Remove(folder("mobile-app"))) }, 1},
+		{"new repository and at once its first worktree", func() {
+			m.Repos["api-server"] = manifest.RepoConfig{Path: folder("api-server")}
+			noErr(t, errors.Join(manifest.Save(d.opts.ManifestPath, m), client.Reload(ctx)))
+			runGitCmd(t, folder("api-server"), "worktree", "add", folder("api-server-2"))
+		}, 2},
+		{"only the linked checkout stays", func() {
+			m.Repos = map[string]manifest.RepoConfig{"docs-site": {Path: linked}}
+			noErr(t, errors.Join(manifest.Save(d.opts.ManifestPath, m), client.Reload(ctx)))
+		}, 1},
+		{"new branch in its own folder", git(linked, "switch", "-c", "docs-3"), 0},
 	} {
 		before := revision(t, client)
 		step.act()
-		d.scanWorktreesOnce(seen, shown, false)
+		_, err := client.ListServers(ctx)
+		noErr(t, err)
 		if got := revision(t, client) - before; got != step.changes {
 			t.Fatalf("%s: %d changes, want %d", step.name, got, step.changes)
 		}
@@ -631,6 +652,85 @@ func TestEventStreamFollowsTheRepositoryFolders(t *testing.T) {
 			t.Fatalf("%s: topics %q", step.name, got)
 		}
 	}
+}
+
+// holdReader waits until the daemon reads the named pipe at path. It then keeps the daemon
+// waiting there until the test closes the result.
+func holdReader(t *testing.T, path string) *os.File {
+	t.Helper()
+	var pipe *os.File
+	waitFor(t, "a reader of "+filepath.Base(path), func() bool {
+		var err error
+		pipe, err = os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0) // fails without a reader
+		return err == nil
+	})
+	t.Cleanup(func() { _ = pipe.Close() })
+	return pipe
+}
+
+// addWorktree makes a linked worktree without a branch: its folder and what Git notes about it.
+func addWorktree(t *testing.T, root, folder string) {
+	t.Helper()
+	meta := filepath.Join(root, ".git", "worktrees", filepath.Base(folder))
+	noErr(t, errors.Join(os.MkdirAll(meta, 0o755), os.Mkdir(folder, 0o755), os.WriteFile(filepath.Join(meta, "gitdir"), []byte(folder+"/.git\n"), 0o644)))
+}
+
+func TestSyncRunsOncePerChange(t *testing.T) {
+	dir := t.TempDir()
+	folder := func(name string) string { return filepath.Join(dir, name) }
+	d, _ := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{Repos: map[string]manifest.RepoConfig{
+		"web-app":   {Path: folder("web-app"), Vendors: []string{"claude"}},
+		"docs-site": {Path: folder("docs-site"), Vendors: []string{"claude"}, Worktrees: "none"},
+	}})
+	receipts := manifest.ReceiptsDir(d.opts.StateDir)
+	noErr(t, os.MkdirAll(receipts, 0o700))
+	for _, slug := range []string{"web-app", "docs-site"} {
+		addWorktree(t, folder(slug), folder(slug+"-1"))
+		// With a broken receipt each sync fails, so each one leaves an activity.
+		noErr(t, os.WriteFile(filepath.Join(receipts, slug+".json"), []byte("{"), 0o600))
+	}
+	synced := map[string]string{}
+	for pass, want := range []int{1, 1, 2, 2} {
+		if pass == 2 {
+			addWorktree(t, folder("web-app"), folder("web-app-2"))
+		}
+		d.syncWorktrees(synced)
+		if len(d.activity) != want {
+			t.Fatalf("pass %d: %d syncs, want %d: %+v", pass, len(d.activity), want, d.activity)
+		}
+	}
+	if a := d.activity[0]; a.Method != "worktree/sync" || a.Repo != "web-app" || a.Server != "web-app" || a.Error == "" {
+		t.Fatalf("activity %+v", a)
+	}
+}
+
+// Whoever reads a folder on a network drive that is gone waits for good. A pipe that nobody
+// writes to does the same. Everything else must go on.
+func TestLostFolderHoldsUpNothing(t *testing.T) {
+	root := t.TempDir()
+	gitdir := filepath.Join(root, ".git", "worktrees", "docs", "gitdir")
+	noErr(t, errors.Join(os.MkdirAll(filepath.Dir(gitdir), 0o755), syscall.Mkfifo(gitdir, 0o600)))
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: 20 * time.Millisecond}, &manifest.Manifest{
+		Repos: map[string]manifest.RepoConfig{"web-app": {Path: root}},
+	})
+	holdReader(t, gitdir)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := client.ListServers(ctx); err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	log := readEvents(t, d)
+	log.next("hello")
+	noErr(t, manifest.Save(d.opts.ManifestPath, emptyManifest()))
+	if ev := log.next("change"); !slices.Equal(ev.Topics, []string{"config"}) {
+		t.Fatalf("topics %v", ev.Topics)
+	}
+	// Each look that waits costs a thread, and Go ends a process that has too many.
+	stacks := make([]byte, 1<<20)
+	if n := bytes.Count(stacks[:runtime.Stack(stacks, true)], []byte("compareFolders(")); n != 1 {
+		t.Fatalf("%d looks wait for the folder", n)
+	}
+	noErr(t, d.Shutdown(ctx))
 }
 
 // stalledReader opens a stream and does not read it until the test asks for the events.

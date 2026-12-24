@@ -3,6 +3,7 @@ package daemon
 import (
 	"maps"
 	"reflect"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
@@ -11,12 +12,12 @@ import (
 // This file decides what counts as a change. Code that can move a value of
 // `mcpscope status --json` runs inside changeState or changeServer. Both compare what
 // status shows before and after, so an action without a visible effect stays silent. Two
-// things have their own comparison: handleCacheClear, and scanWorktreesOnce for the folders
-// of the repositories.
+// things have their own comparison: handleCacheClear, and refreshFolders for the folders of
+// the repositories.
 //
-// Lock order: serverState.initMu or Daemon.reloadMu, then Daemon.mu, then one of
-// serverState.mu, sessionHub.mu, the cache and the vault. eventHub.mu is always the last
-// one, also after actMu: its holder takes no other lock.
+// Lock order: serverState.initMu, Daemon.reloadMu or Daemon.folderTurn, then Daemon.mu, then
+// one of serverState.mu, sessionHub.mu, the cache and the vault. eventHub.mu is always the
+// last one, also after actMu: its holder takes no other lock.
 
 // statusView holds the values of `mcpscope status --json` that this daemon can move.
 type statusView struct {
@@ -165,9 +166,16 @@ func (v *runtimeView) add(st *serverState) {
 	}
 }
 
-// refreshAuth looks for changes in the vault. The watcher calls it for what happens without a
-// request to this daemon: a token that expired and has no refresh token, a refreshed token,
-// or another process that wrote the vault. account names a server that just signed in.
+// refresh looks for everything that changes without a request to this daemon.
+func (d *Daemon) refresh() {
+	d.maybeReloadManifest()
+	d.refreshAuth("")
+	d.refreshFolders()
+}
+
+// refreshAuth looks for changes in the vault: a token that expired and has no refresh token,
+// a refreshed token, or another process that wrote the vault. account names a server that
+// just signed in.
 func (d *Daemon) refreshAuth(account string) {
 	d.reloadMu.Lock()
 	defer d.reloadMu.Unlock()
@@ -176,10 +184,7 @@ func (d *Daemon) refreshAuth(account string) {
 
 // refreshAuthLocked needs d.reloadMu, so an older look at the vault never replaces a newer one.
 func (d *Daemon) refreshAuthLocked(account string) {
-	d.mu.RLock()
-	m := d.manifest
-	d.mu.RUnlock()
-	auth := d.readAuth(m)
+	auth := d.readAuth(d.currentManifest())
 	if account == "" && maps.Equal(auth, d.auth) {
 		return
 	}
@@ -264,4 +269,49 @@ func (d *Daemon) setAuthLocked(auth map[string]authView, account string) {
 		}
 	}
 	d.auth = auth
+}
+
+// folderWait is far more than a look at the folders takes, and little for a person who waits
+// for the status.
+const folderWait = 500 * time.Millisecond
+
+// refreshFolders compares the folder of each repository with the last look. Status reads
+// these folders itself, right after GET /api/v1/servers, and that request comes here first.
+// So whatever happens to a folder after a client read it, the next look finds a difference.
+// For the same reason the first look at a folder can stay silent.
+//
+// A folder can block for good, for example on a network drive that is gone. Then this
+// returns without a result, and the look goes on by itself. No other look starts until it ends.
+func (d *Daemon) refreshFolders() {
+	limit := time.After(folderWait)
+	select {
+	case d.folderTurn <- struct{}{}:
+	case <-limit: // the look before this one is stuck
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		d.compareFolders()
+		<-d.folderTurn
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-limit:
+	}
+}
+
+// compareFolders needs d.folderTurn.
+func (d *Daemon) compareFolders() {
+	views, changed := map[string]string{}, false
+	for _, repo := range d.currentManifest().Repos {
+		view := folderView(repoFolder(repo))
+		old, known := d.folders[repo.Path]
+		changed = changed || known && old != view
+		views[repo.Path] = view
+	}
+	d.folders = views
+	if changed {
+		d.events.publish(topicConfig)
+	}
 }
