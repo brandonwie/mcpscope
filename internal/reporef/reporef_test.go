@@ -54,6 +54,13 @@ func TestResolve(t *testing.T) {
 			t.Errorf("%s: got %q, %v; want %q", tc.name, got, err, tc.want)
 		}
 	}
+	// A Mac does not look at the letter case of a path.
+	typed := filepath.Join(base, "WEB-APP", "src")
+	if _, err := os.Stat(typed); err == nil {
+		if got, err := Resolve(m, "", typed); err != nil || got != "web-app" {
+			t.Errorf("a path in other letters: got %q, %v", got, err)
+		}
+	}
 	if _, err := Resolve(m, "", outside); !errors.Is(err, ErrNotManaged) {
 		t.Errorf("a sibling with the same name prefix must not match: %v", err)
 	}
