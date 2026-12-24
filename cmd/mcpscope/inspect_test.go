@@ -11,6 +11,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/migrate"
 )
 
 func TestAuditKnowsWhatIsConnected(t *testing.T) {
@@ -65,6 +66,11 @@ func TestVerifyNeedsAServerThatIsOn(t *testing.T) {
 	refuses(t, "verify web-ap linear", `Did you mean "web-app"?`)
 	succeeds(t, "adopt mobile-app --shadow")
 	refuses(t, "verify mobile-app linear", "mobile-app is connected read only")
+
+	out, _ := captureRun(t, "verify", "web-app", "notion", "--json")
+	if rep := decode[migrate.VerifyReport](t, out); rep.OK || rep.RepoSlug != "web-app" || len(rep.Failures) != 1 || !strings.HasPrefix(rep.Failures[0], "notion is off in web-app.") {
+		t.Errorf("the JSON says %+v", rep)
+	}
 }
 
 func TestDoctorCountsAMissingService(t *testing.T) {

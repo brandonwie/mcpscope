@@ -56,6 +56,7 @@ render
 render --check
 on notion --repo web-app
 verify web-app linear
+verify web-app playwright
 backups
 pause linear
 resume linear

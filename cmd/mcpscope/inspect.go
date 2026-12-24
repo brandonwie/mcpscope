@@ -215,11 +215,11 @@ func setupVerify(fs *flag.FlagSet) action {
 		if err != nil {
 			return err
 		}
-		if err := notServed(m, slug, args[1]); err != nil {
+		if err := notOn(m, slug, args[1]); err != nil {
+			if *asJSON { // like every other check that fails
+				err = errors.Join(printJSON(failedVerify(m, slug, args[1], err)), err)
+			}
 			return err
-		}
-		if !m.Repos[slug].Servers[args[1]].Enabled {
-			return fmt.Errorf("%s is off in %s. Turn it on with: mcpscope on %s --repo %s", args[1], slug, args[1], slug)
 		}
 		// The pause test allows the server again before it returns, so a signal must not end the
 		// command at once. A second one does.
@@ -247,6 +247,26 @@ func setupVerify(fs *flag.FlagSet) action {
 			err = fmt.Errorf("%s does not reach %s", rep.RepoSlug, rep.Server)
 		}
 		return err
+	}
+}
+
+// notOn says why the agents of a repository do not have a server, or returns nil when they do.
+func notOn(m *manifest.Manifest, slug, server string) error {
+	if err := notServed(m, slug, server); err != nil {
+		return err
+	}
+	if !m.Repos[slug].Servers[server].Enabled {
+		return fmt.Errorf("%s is off in %s. Turn it on with: mcpscope on %s --repo %s", server, slug, server, slug)
+	}
+	return nil
+}
+
+// failedVerify is the report of a check that did not have to start.
+func failedVerify(m *manifest.Manifest, slug, server string, reason error) migrate.VerifyReport {
+	path, _ := manifest.ExpandHome(m.Repos[slug].Path)
+	return migrate.VerifyReport{
+		Verdict: "FAILED", RepoSlug: slug, RepoPath: path, Server: server, BrokerID: m.Servers[server].EffectiveBrokerID(server),
+		VendorChecks: []migrate.VendorConfigCheck{}, Failures: []string{reason.Error()}, Warnings: []string{},
 	}
 }
 
