@@ -106,6 +106,11 @@ func TestVerifyNeedsAServerThatIsOn(t *testing.T) {
 	home := testHome(t)
 	saveFixture(t, home)
 	t.Chdir(home)
+	refuses(t, "verify web-app linear", "the MCPScope service is not running. Start it with: mcpscope service install")
+	out, _ := captureRun(t, "verify", "web-app", "linear", "--json")
+	if rep := decode[migrate.VerifyReport](t, out); rep.OK || len(rep.VendorChecks) != 2 {
+		t.Errorf("without a service the JSON says %+v", rep)
+	}
 	service := &serviceState{}
 	fakeService(t, home, service.ServeHTTP)
 	refuses(t, "verify web-app notion --kill-test", "notion is off in web-app. Turn it on with: mcpscope on notion --repo web-app")
@@ -114,7 +119,7 @@ func TestVerifyNeedsAServerThatIsOn(t *testing.T) {
 	succeeds(t, "adopt mobile-app --shadow")
 	refuses(t, "verify mobile-app linear", "mobile-app is connected read only")
 
-	out, _ := captureRun(t, "verify", "web-app", "notion", "--json")
+	out, _ = captureRun(t, "verify", "web-app", "notion", "--json")
 	if rep := decode[migrate.VerifyReport](t, out); rep.OK || rep.RepoSlug != "web-app" || len(rep.Failures) != 1 || !strings.HasPrefix(rep.Failures[0], "notion is off in web-app.") {
 		t.Errorf("the JSON says %+v", rep)
 	}

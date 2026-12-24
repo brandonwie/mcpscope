@@ -222,6 +222,11 @@ func setupVerify(fs *flag.FlagSet) action {
 			}
 			return err
 		}
+		if !*asJSON { // a person starts the service first; the JSON also has the config files then
+			if _, err := askService(*path); err != nil {
+				return err
+			}
+		}
 		// The pause test allows the server again before it returns, so a signal must not end the
 		// command at once. A second one does.
 		stopped, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

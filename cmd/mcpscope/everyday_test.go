@@ -117,6 +117,7 @@ func TestTextDoesNotRepeatItself(t *testing.T) {
 	home := testHome(t)
 	saveFixture(t, home)
 	t.Chdir(home)
+	fakeService(t, home, (&serviceState{}).ServeHTTP)
 	for _, tc := range []struct {
 		line, want string
 		times      int
