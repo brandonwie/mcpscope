@@ -1,0 +1,40 @@
+import MCPScopeCore
+import SwiftUI
+
+/// The switch of one server in one repo. It moves at once, and it moves back when the change fails.
+struct ServerSwitch: View {
+    @Environment(AppStore.self) private var store
+    let server: RepoServerRow
+    let repo: RepoRow
+
+    var body: some View {
+        HStack(spacing: 6) {
+            LateProgress(isActive: store.isPending(.serverInRepo(server: server.name, repo: repo.slug)))
+            Toggle(server.name, isOn: Binding(
+                get: { server.enabled },
+                set: { store.setServer(server.name, in: repo.slug, on: $0) }
+            ))
+            .toggleStyle(.switch)
+            .labelsHidden()
+        }
+    }
+}
+
+/// A small spinner for work that takes longer than a moment. Quick work shows nothing, so nothing flickers.
+struct LateProgress: View {
+    let isActive: Bool
+    @State private var isLate = false
+
+    var body: some View {
+        ProgressView()
+            .controlSize(.mini)
+            .opacity(isActive && isLate ? 1 : 0)
+            .accessibilityHidden(!(isActive && isLate))
+            .task(id: isActive) {
+                isLate = false
+                guard isActive else { return }
+                try? await Task.sleep(for: .milliseconds(600))
+                isLate = !Task.isCancelled
+            }
+    }
+}
