@@ -472,7 +472,10 @@ func (d *Daemon) reloadManifest() error {
 			return err
 		})
 	}
-	token, tokenErr := manifest.EnsureLocalToken(d.opts.StateDir, m.Broker.LocalTokenFile)
+	token, tokenErr := d.ownToken(), error(nil)
+	if problem == "" { // Without a manifest the whole folder can be gone, and it must not come back by itself.
+		token, tokenErr = manifest.KeepLocalToken(d.opts.StateDir, m.Broker.LocalTokenFile, token)
+	}
 	auth := d.readAuth(m)
 	return d.changeState(func() error {
 		// Without its token file the rest of the manifest counts all the same, above all a

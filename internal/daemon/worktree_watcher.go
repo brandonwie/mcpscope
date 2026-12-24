@@ -59,12 +59,16 @@ func (d *Daemon) startWatcher() {
 	}()
 	go func() {
 		defer d.watchWG.Done()
-		synced := map[string]string{}
+		synced, token := map[string]string{}, ""
 		for {
 			select {
 			case <-d.root.Done():
 				return
 			case <-looked:
+				if now := d.ownToken(); now != token { // It is in the config files of every repository.
+					clear(synced)
+					token = now
+				}
 				d.syncWorktrees(synced)
 			}
 		}
@@ -73,7 +77,8 @@ func (d *Daemon) startWatcher() {
 
 // syncWorktrees writes the config files of each repository whose worktrees changed since
 // they got their files. synced holds these worktrees by slug. It is empty when the daemon
-// starts, so the first pass covers the worktrees that came while the daemon was stopped.
+// starts, so the first pass writes every repository: another version of MCPScope can have
+// written the files in its own form, and worktrees can have come while the daemon was stopped.
 func (d *Daemon) syncWorktrees(synced map[string]string) {
 	repos := d.currentManifest().Repos
 	maps.DeleteFunc(synced, func(slug, _ string) bool { _, ok := repos[slug]; return !ok })
@@ -82,7 +87,7 @@ func (d *Daemon) syncWorktrees(synced map[string]string) {
 			continue
 		}
 		found, ok := d.worktreesOf(repos[slug].Path)
-		if !ok || found == synced[slug] {
+		if last, known := synced[slug]; !ok || known && found == last {
 			continue
 		}
 		done, err := d.syncRepo(slug)

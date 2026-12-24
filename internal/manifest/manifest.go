@@ -290,20 +290,28 @@ func ReadLocalToken(stateDir, explicitPath string) (string, error) {
 	return token, nil
 }
 
-// EnsureLocalToken publishes a fully written file without replacing a concurrent creator's token.
+// EnsureLocalToken returns the local token, and makes one when there is none.
 func EnsureLocalToken(stateDir, explicitPath string) (string, error) {
+	var b [32]byte
+	rand.Read(b[:])
+	return KeepLocalToken(stateDir, explicitPath, hex.EncodeToString(b[:]))
+}
+
+// KeepLocalToken publishes this token as a fully written file when there is none. It never replaces
+// the token of somebody else, and returns the one that counts.
+func KeepLocalToken(stateDir, explicitPath, token string) (string, error) {
 	path, err := tokenPath(stateDir, explicitPath)
 	if err != nil {
 		return "", err
 	}
-	token, err := ReadLocalToken(stateDir, explicitPath)
+	found, err := ReadLocalToken(stateDir, explicitPath)
 	if err == nil {
 		if fi, e := os.Stat(path); e != nil {
 			return "", e
 		} else if fi.Mode().Perm() != 0600 {
 			err = os.Chmod(path, 0600)
 		}
-		return token, err
+		return found, err
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return "", err
@@ -317,9 +325,6 @@ func EnsureLocalToken(stateDir, explicitPath string) (string, error) {
 		return "", err
 	}
 	defer os.Remove(tmp.Name())
-	var b [32]byte
-	rand.Read(b[:])
-	token = hex.EncodeToString(b[:])
 	_, err = tmp.WriteString(token)
 	if e := tmp.Close(); err == nil {
 		err = e

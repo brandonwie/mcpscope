@@ -1199,7 +1199,7 @@ func TestEditCountsWithoutItsTokenFile(t *testing.T) {
 	serverStatus(t, client, "figma") // This look finds no file and writes one.
 	token, err := manifest.ReadLocalToken(d.opts.StateDir, m.Broker.LocalTokenFile)
 	noErr(t, err)
-	if accepts(old) || !accepts(token) {
+	if token != old || !accepts(token) { // Its own token, because it is in all config files.
 		t.Fatal("the repaired token file does not count")
 	}
 	if got := log.catchUp(client); got != "" {

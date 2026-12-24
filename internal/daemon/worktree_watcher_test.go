@@ -616,3 +616,56 @@ func TestShutdownLeavesALostFolder(t *testing.T) {
 	}
 	comeBack()
 }
+
+// The local token is in the config files of every repository. So a running daemon puts its file back,
+// before a command that writes config files makes another token, and a daemon that starts with
+// another token writes the files of all repositories, also of one without a worktree.
+func TestConfigFilesKeepTheTokenOfTheDaemon(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	noErr(t, err)
+	m := &manifest.Manifest{Servers: map[string]manifest.ServerConfig{"notion": remoteServer("https://notion.invalid/mcp")}, Repos: map[string]manifest.RepoConfig{}}
+	var files []string
+	for _, slug := range []string{"web-app", "api-server"} {
+		folder := filepath.Join(dir, slug)
+		initTestRepo(t, folder)
+		repo := managed(folder)
+		repo.Servers = map[string]manifest.ServerToggle{"notion": {Enabled: true}}
+		m.Repos[slug] = repo
+		files = append(files, filepath.Join(folder, ".mcp.json"))
+	}
+	d, _ := startEventDaemon(t, Options{WorktreeWatchInterval: 20 * time.Millisecond}, m)
+	state := d.opts.StateDir
+	allHave := func(token string) func() bool {
+		return func() bool {
+			return !slices.ContainsFunc(files, func(file string) bool {
+				raw, _ := os.ReadFile(file)
+				return !strings.Contains(string(raw), token)
+			})
+		}
+	}
+	own := d.ownToken()
+	waitFor(t, "the files of both repositories", allHave(own))
+
+	noErr(t, os.Remove(manifest.LocalTokenPath(state)))
+	waitFor(t, "the file of the token", func() bool {
+		token, err := manifest.ReadLocalToken(state, "")
+		return err == nil && token == own
+	})
+	if !allHave(own)() {
+		t.Error("the config files changed")
+	}
+
+	const other = "a-token-that-somebody-else-made"
+	noErr(t, os.WriteFile(manifest.LocalTokenPath(state), []byte(other), 0o600))
+	waitFor(t, "the files with the other token", allHave(other))
+	if d.ownToken() != other {
+		t.Error("the daemon does not accept what the config files say")
+	}
+
+	// Somebody removed the whole folder. It must not come back by itself.
+	noErr(t, os.RemoveAll(manifest.RunDir(state)))
+	time.Sleep(100 * time.Millisecond)
+	if _, err := os.Stat(manifest.RunDir(state)); err == nil {
+		t.Error("the folder of the daemon came back")
+	}
+}

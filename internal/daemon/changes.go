@@ -215,9 +215,35 @@ func (v *runtimeView) add(st *serverState) {
 
 // refresh looks for everything that changes without a request to this daemon.
 func (d *Daemon) refresh() {
+	d.keepToken()
 	d.maybeReloadManifest()
 	d.refreshAuth("")
 	d.refreshFolders()
+}
+
+// keepToken puts the file of the local token back when it is gone, and takes over a token that
+// somebody else put there. Without the file, the next command that writes config files makes another
+// token, and then no agent reaches this daemon with the config files that are already there.
+func (d *Daemon) keepToken() {
+	if _, err := os.Stat(manifest.RunDir(d.opts.StateDir)); err != nil {
+		return // Somebody removed the whole folder, and it must not come back by itself.
+	}
+	d.reloadMu.Lock()
+	defer d.reloadMu.Unlock()
+	own := d.ownToken()
+	token, err := manifest.KeepLocalToken(d.opts.StateDir, d.currentManifest().Broker.LocalTokenFile, own)
+	if err != nil || token == own {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.localToken = token
+}
+
+func (d *Daemon) ownToken() string {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.localToken
 }
 
 // refreshAuth looks for changes in the vault: a token that expired and has no refresh token,
