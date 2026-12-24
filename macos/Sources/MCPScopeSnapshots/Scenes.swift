@@ -1,4 +1,5 @@
 import Foundation
+import MCPScopeCore
 import MCPScopeUI
 import SwiftUI
 
@@ -8,6 +9,8 @@ struct Scene {
         case panel
         case window(Route)
         case settings
+        /// A form alone, because the picture of a window has no sheets.
+        case form(AnyView)
     }
 
     let name: String
@@ -15,6 +18,10 @@ struct Scene {
     let mood: Sample.Mood
     /// Loads or opens what the picture shows, as a user would.
     var prepare: @MainActor (AppStore) async -> Void = { _ in }
+    /// Other made-up data than that of the mood.
+    var sample: @MainActor (Sample.Mood) -> any Backend = { Sample($0) }
+    /// What the user does in the open window.
+    var act: @MainActor (AppStore, NSWindow) async -> Void = { _, _ in }
 
     @MainActor static let all: [Scene] = [
         Scene(name: "panel-ok", surface: .panel, mood: .fine),
@@ -30,18 +37,6 @@ struct Scene {
         Scene(name: "window-activity", surface: .window(.activity()), mood: .attention),
         Scene(name: "window-repository", surface: .window(.repos("web-app")), mood: .fine),
         Scene(name: "window-repository-attention", surface: .window(.repos("web-app")), mood: .attention),
-        Scene(name: "window-repository-tested", surface: .window(.repos("web-app")), mood: .unusual) {
-            await $0.testConnections(in: "web-app").value
-        },
-        Scene(name: "window-repository-changed", surface: .window(.repos("web-app")), mood: .fine) {
-            await $0.setServer("figma", in: "web-app", on: true).value
-        },
-        Scene(name: "window-repository-read-only", surface: .window(.repos("docs-site")), mood: .unusual),
-        Scene(name: "window-repository-missing", surface: .window(.repos("mobile-app")), mood: .unusual),
-        Scene(name: "window-repository-no-servers", surface: .window(.repos("playground")), mood: .many),
-        Scene(name: "window-repository-many", surface: .window(.repos("customer-support-dashboard-next")), mood: .many),
-        Scene(name: "window-repository-stopped", surface: .window(.repos("web-app")), mood: .stopped),
-        Scene(name: "window-repository-none", surface: .window(.repos()), mood: .empty),
         Scene(name: "window-connect-first-start", surface: .window(.connect), mood: .empty) { await $0.loadImports().value },
         Scene(name: "window-connect-review", surface: .window(.connect), mood: .fine) {
             await $0.scan(folder: URL(fileURLWithPath: NSHomeDirectory() + "/dev")).value
@@ -49,5 +44,5 @@ struct Scene {
         Scene(name: "window-health", surface: .window(.health), mood: .attention) { await $0.loadHealth().value },
         Scene(name: "window-backups", surface: .window(.backups("backup-1")), mood: .fine) { await $0.loadBackups().value },
         Scene(name: "settings", surface: .settings, mood: .fine) { await $0.loadVersions().value },
-    ]
+    ] + repository
 }
