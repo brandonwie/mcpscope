@@ -31,26 +31,33 @@ struct ReviewRows: View {
     // MARK: What it is
 
     private func state(_ review: ConnectReview, isOpen: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.gap) {
+        let text = Text(review.text).foregroundStyle(.detail).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        return VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: Theme.gap) {
-                if !isListed, let glyph = review.glyph { GlyphView(glyph: glyph, size: 15) }
-                VStack(alignment: .leading, spacing: 3) {
-                    if !isListed { Text(review.title).fontWeight(.semibold) }
-                    Text(review.text).foregroundStyle(.detail).textSelection(.enabled)
+                if isListed {
+                    text
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: Theme.gap) {
+                        if let glyph = review.glyph { GlyphView(glyph: glyph, size: 15).frame(width: glyphWidth) }
+                        Text(review.title).fontWeight(.semibold)
+                    }
+                    // VoiceOver reads the text with the title, and not after the buttons.
+                    .accessibilityElement(children: .combine).accessibilityValue(review.text)
                 }
-                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: Theme.gap)
+                if review.isBlocked || !isOpen { LateProgress(isActive: store.isPending(item)) }
+                if review.isBlocked {
+                    Button("Check Again") { store.checkAgain(repo) }
+                } else if !isOpen, let title = review.reviewButton {
+                    Button(title) { openReview() }.disabled(store.isPending(item))
+                }
+                if !isOpen || !review.canConnect { openButton(review).buttonStyle(.borderedProminent) }
             }
-            .accessibilityElement(children: .combine)
-            Spacer(minLength: Theme.gap)
-            if review.isBlocked || !isOpen { LateProgress(isActive: store.isPending(item)) }
-            if review.isBlocked {
-                Button("Check Again") { store.checkAgain(repo) }
-            } else if !isOpen, let title = review.reviewButton {
-                Button(title) { openReview() }.disabled(store.isPending(item))
-            }
-            if !isOpen || !review.canConnect { openButton(review).buttonStyle(.borderedProminent) }
+            if !isListed { text.padding(.leading, review.glyph == nil ? 0 : glyphWidth + Theme.gap).accessibilityHidden(true) }
         }
     }
+
+    private var glyphWidth: CGFloat { 18 }
 
     private func openReview() {
         opensReview = true

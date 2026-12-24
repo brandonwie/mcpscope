@@ -17,23 +17,10 @@ public struct ConnectQuestion: Equatable, Sendable {
         }
         isDestructive = codes.contains("prune")
         message = risks.map { risk in
-            switch risk.code {
-            case "untrack":
-                return "MCPScope will only read \(name) from now on. It stops updating the config files there. The files stay "
-                    + "and can go out of date."
-            case "prune": return Self.removal(of: repo.removableEntries)
-            default: return risk.message
-            }
+            // The command line tool names each server and each file that it changes. Nothing here can know that better.
+            risk.code != "untrack" ? risk.message : "MCPScope will only read \(name) from now on. It stops updating the config files there. "
+                + "The files stay and can go out of date."
         }.joined(separator: "\n\n")
-    }
-
-    private static func removal(of entries: [ShadowConflict]) -> String {
-        let servers = Set(entries.compactMap { $0.matchedServer ?? $0.server }).sorted()
-        let files = Set(entries.filter { $0.code != "claude_project_entry_shadows" }.compactMap(\.globalConfigPath)).sorted()
-        var places = files.map { ($0 as NSString).abbreviatingWithTildeInPath }
-        if entries.contains(where: { $0.code == "claude_project_entry_shadows" }) { places.append("Claude Code's own entry for this folder") }
-        return "This removes \(servers.inWords) from \(places.inWords). Every repository that MCPScope does not manage loses "
-            + "\(servers.count == 1 ? "it" : "them") too."
     }
 }
 

@@ -125,7 +125,11 @@ public struct ConnectReview: Equatable, Sendable {
         }
         if !own.isEmpty { text += "Claude Code \(global.isEmpty ? "" : "also ")has its own entry for this folder: \(Self.servers(own).inWords). " }
         text += isHere ? "Agents could load \(them) twice or go around MCPScope." : "Agents reach \(them) here without MCPScope."
-        return repo.removableEntries.isEmpty ? text + " Remove \(them) there if no other repository needs \(them)." : text
+        let removable = repo.removableEntries, servers = Self.servers(removable), owners = Self.agents(removable)
+        if removable.isEmpty { return text + " Remove \(them) there if no other repository needs \(them)." }
+        // The option is in the review, which is closed at first for a connected repo.
+        return row == nil ? text : text + " Connect Again can remove \(servers == names ? them : servers.inWords) "
+            + (owners == Self.agents(global + own) ? "there." : "from the settings of \(owners).")
     }
 
     // MARK: Servers
@@ -147,12 +151,15 @@ public struct ConnectReview: Equatable, Sendable {
     /// The servers that stay as they are, and why.
     public var kept: [KeptServer] {
         guard let plan = repo.plan else { return [] }
-        let mismatch = " (catalog URL mismatch)"
+        let names = repo.files.flatMap(\.servers).map(\.name)
         return Set((plan.preservedDirect ?? []) + (plan.skippedSecretServers ?? [])).sorted().map { entry in
-            guard !entry.hasSuffix(mismatch) else {
-                return KeptServer(name: String(entry.dropLast(mismatch.count)), reason: "MCPScope knows this name with another address.")
+            // The reason can stand behind the name.
+            guard !names.contains(entry), entry.hasSuffix(")"), let start = entry.range(of: " (", options: .backwards) else {
+                return KeptServer(name: entry, reason: reason(toKeep: entry))
             }
-            return KeptServer(name: entry, reason: reason(toKeep: entry))
+            let reason = entry[start.upperBound...].dropLast()
+            return KeptServer(name: String(entry[..<start.lowerBound]),
+                              reason: reason == "catalog URL mismatch" ? "MCPScope knows this name with another address." : "\(reason).")
         }
     }
 
@@ -295,7 +302,10 @@ public struct ConnectReview: Equatable, Sendable {
     public var isWorthwhile: Bool {
         guard !isBlocked, repo.isInGit else { return false }
         guard let row else { return true }
-        return needsRepair || row.isReadOnly != repo.options.readOnly || !row.isReadOnly && Set(row.vendors) != Set(repo.agents)
+        // It is connected in another way since the last check. The choices are about the way before.
+        guard row.vendors == repo.row?.vendors else { return false }
+        return needsRepair || removesCopies || row.isReadOnly != repo.options.readOnly
+            || !row.isReadOnly && Set(row.vendors) != Set(repo.agents)
     }
 
     /// Connecting also changes the global settings of the agents, so there is a question first.
@@ -318,8 +328,15 @@ public struct ConnectReview: Equatable, Sendable {
     /// What the button of the review does with files.
     public func effect(dataFolder: String) -> String {
         guard repo.options.readOnly else {
-            return "MCPScope makes a backup first. Then it writes small config files for \(repo.agents.map(Agent.name(of:)).inWords) in "
-                + "this repository and its worktrees. Git ignores them. The settings themselves stay in \(dataFolder)."
+            func names(_ agents: [String]) -> String { agents.map(Agent.name(of:)).inWords }
+            // Next to a shared .mcp.json, Claude Code gets its servers somewhere else. The option for that says where.
+            let writes = repo.agents.filter { $0 != "claude" || !repo.hasTrackedClaudeConfig }
+            let leaves = row?.vendors.filter { !repo.agents.contains($0) } ?? []
+            return "MCPScope makes a backup first. "
+                + (writes.isEmpty ? "" : "Then it writes small config files for \(names(writes)) in this repository and its worktrees. "
+                    + "Git ignores them. ")
+                + (leaves.isEmpty ? "" : "It removes its entries for \(names(leaves)). ")
+                + "The settings themselves stay in \(dataFolder)."
         }
         switch row?.isReadOnly {
         case nil where !repo.isInGit: return "Without Git, MCPScope can only show the servers here. It changes no file."

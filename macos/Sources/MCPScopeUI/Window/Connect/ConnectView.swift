@@ -22,7 +22,10 @@ struct ConnectView: View {
             store.scan(folder: folder)
             return true
         } isTargeted: { isDropTarget = $0 }
-        .task { store.loadImports() }
+        .task {
+            store.loadImports()
+            await store.checkChangedRepos()
+        }
     }
 
     private var isFirstStart: Bool { store.snapshot != nil && store.repos.isEmpty }
