@@ -16,7 +16,17 @@ import (
 	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
-const defaultWorktreeWatchInterval = 2 * time.Second
+const (
+	defaultWorktreeWatchInterval = 2 * time.Second
+
+	// lockPause is the turn of the commands that wait for the lock of the manifest. They
+	// look for it every few milliseconds, so the watcher must not take it again at once.
+	lockPause = 100 * time.Millisecond
+
+	// unfinished stands for worktrees whose config files have to be written again. No look
+	// at a repository gives this text.
+	unfinished = "?"
+)
 
 // startWatcher starts two loops that run until the daemon stops. They are apart, because
 // writing the config files of many worktrees takes seconds, and an edit of manifest.json
@@ -49,35 +59,93 @@ func (d *Daemon) startWatcher() {
 	loop(func() { d.syncWorktrees(synced) })
 }
 
-// syncWorktrees writes the config files of each repository whose worktrees changed since the
-// last pass. synced holds these worktrees by slug. It is empty when the daemon starts, so the
-// first pass covers the worktrees that came while the daemon was stopped.
+// syncWorktrees writes the config files of each repository whose worktrees changed since
+// they got their files. synced holds these worktrees by slug. It is empty when the daemon
+// starts, so the first pass covers the worktrees that came while the daemon was stopped.
 func (d *Daemon) syncWorktrees(synced map[string]string) {
 	repos := d.currentManifest().Repos
 	maps.DeleteFunc(synced, func(slug, _ string) bool { _, ok := repos[slug]; return !ok })
 	for _, slug := range slices.Sorted(maps.Keys(repos)) {
-		if d.root.Err() != nil {
-			return
-		}
-		m := d.currentManifest() // again, because the repositories before this one took time
-		repo := m.Repos[slug]
-		// Skip Track-Only repos (vendors == []) and repos opting out of worktree propagation.
-		if len(repo.Vendors) == 0 || repo.Worktrees == "none" {
+		if !getsWorktreeFiles(repos[slug]) {
 			continue
 		}
 		var folders []string
-		for _, c := range otherCheckouts(repoFolder(repo)) {
+		for _, c := range otherCheckouts(repoFolder(repos[slug])) {
 			folders = append(folders, c.folder)
 		}
-		if found := strings.Join(folders, "|"); found != synced[slug] {
+		found := strings.Join(folders, "|")
+		if found == synced[slug] {
+			continue
+		}
+		done, err := d.syncRepo(slug)
+		if err != nil && synced[slug] != unfinished { // Once is enough: each pass tries again.
+			d.recordSync(slug, 0, 0, err)
+		}
+		synced[slug] = unfinished
+		if done {
 			synced[slug] = found
-			d.syncRepo(m, slug)
+		}
+		select {
+		case <-d.root.Done():
+			return
+		case <-time.After(lockPause):
 		}
 	}
 }
 
-// syncRepo writes the config files of one repository and records what it did.
-func (d *Daemon) syncRepo(m *manifest.Manifest, slug string) {
+// getsWorktreeFiles leaves out a repository that is read only, and one whose worktrees
+// somebody left out.
+func getsWorktreeFiles(repo manifest.RepoConfig) bool {
+	return len(repo.Vendors) > 0 && repo.Worktrees != "none"
+}
+
+// syncRepo writes the config files of one repository. A command that changes the same
+// repository holds the lock of the manifest until it is done, and so does this, so neither
+// can undo the work of the other. It holds no lock of the daemon while it waits. done is
+// false when the files still have to be written, and err says why the lock is out of reach.
+func (d *Daemon) syncRepo(slug string) (done bool, err error) {
+	var written bool
+	var lockErr error
+	started, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		lockErr = manifest.WithLock(d.opts.ManifestPath, func() error {
+			d.mu.RLock() // Shutdown holds d.mu when it stops the daemon, so nothing starts after that.
+			stopped := d.root.Err() != nil
+			if !stopped {
+				close(started)
+			}
+			d.mu.RUnlock()
+			written = !stopped && d.writeRepo(slug)
+			return nil
+		})
+	}()
+	select {
+	case <-ended:
+	case <-d.root.Done():
+		select {
+		case <-started: // A repository whose files are only half written can refuse the next sync.
+			<-ended
+		default: // Only the lock holds this up, and a command can keep it for long.
+			return false, nil
+		}
+	}
+	return written, lockErr
+}
+
+// writeRepo needs the lock of the manifest. It writes the files from the manifest that is on
+// disk now, because the daemon can still have the one before the last command.
+func (d *Daemon) writeRepo(slug string) bool {
+	m, err := manifest.Load(d.opts.ManifestPath)
+	if err != nil || !getsWorktreeFiles(m.Repos[slug]) {
+		return false // The next look at the manifest finds the same.
+	}
+	d.render(m, slug)
+	return true
+}
+
+// render writes the config files of one repository and records what it did.
+func (d *Daemon) render(m *manifest.Manifest, slug string) {
 	started := time.Now()
 	rep, err := renderer.Render(m, renderer.Options{StateDir: d.opts.StateDir,
 		RepoFilter:    slug,
@@ -86,24 +154,31 @@ func (d *Daemon) syncRepo(m *manifest.Manifest, slug string) {
 	if err == nil && rep.Refused {
 		err = fmt.Errorf("one or more worktree attachments refused for %s", slug)
 	}
-	// Older clients look for the repository in Server.
-	ev := ActivityEvent{Server: slug, Repo: slug, Method: "worktree/sync", LatencyMS: time.Since(started).Milliseconds()}
-	if err != nil {
-		ev.StatusCode, ev.Error = 500, err.Error()
-		d.recordActivity(ev)
-		return
-	}
 	updated := 0
-	for _, a := range rep.Actions {
-		if a.Status == "updated" {
-			updated++
+	if err == nil {
+		for _, a := range rep.Actions {
+			if a.Status == "updated" {
+				updated++
+			}
 		}
 	}
-	if updated > 0 {
+	d.recordSync(slug, time.Since(started), updated, err)
+}
+
+// recordSync stays silent when nothing had to be written.
+func (d *Daemon) recordSync(slug string, took time.Duration, updated int, err error) {
+	// Older clients look for the repository in Server.
+	ev := ActivityEvent{Server: slug, Repo: slug, Method: "worktree/sync", LatencyMS: took.Milliseconds()}
+	switch {
+	case err != nil:
+		ev.StatusCode, ev.Error = 500, err.Error()
+	case updated > 0:
 		ev.StatusCode, ev.CacheStatus = 200, "SKIP"
 		ev.Tool = fmt.Sprintf("%d attachment(s) updated", updated)
-		d.recordActivity(ev)
+	default:
+		return
 	}
+	d.recordActivity(ev)
 }
 
 // repoFolder returns the folder of a repository without symlinks, as Git names it.

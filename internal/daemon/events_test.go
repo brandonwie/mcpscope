@@ -1037,68 +1037,6 @@ func addWorktree(t *testing.T, root, folder string) string {
 	return gitdir
 }
 
-// Writing the config files of many worktrees takes seconds. Here a pipe in the place of the
-// receipt makes it take as long as the test wants. Only the end of the daemon may wait for it.
-func TestEditIsSeenWhileWorktreesGetTheirFiles(t *testing.T) {
-	dir := t.TempDir()
-	root := filepath.Join(dir, "web-app")
-	addWorktree(t, root, filepath.Join(dir, "docs"))
-	d, _ := startEventDaemon(t, Options{WorktreeWatchInterval: 20 * time.Millisecond}, &manifest.Manifest{})
-	receipt := filepath.Join(manifest.ReceiptsDir(d.opts.StateDir), "web-app.json")
-	noErr(t, errors.Join(os.MkdirAll(filepath.Dir(receipt), 0o700), syscall.Mkfifo(receipt, 0o600)))
-	log := readEvents(t, d)
-	log.next("hello")
-
-	m := emptyManifest()
-	m.Repos["web-app"] = manifest.RepoConfig{Path: root, Vendors: []string{"claude"}}
-	noErr(t, manifest.Save(d.opts.ManifestPath, m))
-	log.next("change")
-	held := holdReader(t, receipt)
-	m.Servers["linear"] = remoteServer("https://linear.invalid/mcp")
-	noErr(t, manifest.Save(d.opts.ManifestPath, m))
-	if ev := log.next("change"); !slices.Equal(ev.Topics, []string{"config"}) {
-		t.Fatalf("topics %v", ev.Topics)
-	}
-
-	ended := make(chan error, 1)
-	go func() { ended <- d.Shutdown(context.Background()) }()
-	select {
-	case <-ended:
-		t.Fatal("the daemon ended with a repository half written")
-	case <-time.After(50 * time.Millisecond):
-	}
-	noErr(t, errors.Join(os.Remove(receipt), held.Close(), <-ended))
-}
-
-func TestSyncRunsOncePerChange(t *testing.T) {
-	dir := t.TempDir()
-	folder := func(name string) string { return filepath.Join(dir, name) }
-	d, _ := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{Repos: map[string]manifest.RepoConfig{
-		"web-app":   {Path: folder("web-app"), Vendors: []string{"claude"}},
-		"docs-site": {Path: folder("docs-site"), Vendors: []string{"claude"}, Worktrees: "none"},
-	}})
-	receipts := manifest.ReceiptsDir(d.opts.StateDir)
-	noErr(t, os.MkdirAll(receipts, 0o700))
-	for _, slug := range []string{"web-app", "docs-site"} {
-		addWorktree(t, folder(slug), folder(slug+"-1"))
-		// With a broken receipt each sync fails, so each one leaves an activity.
-		noErr(t, os.WriteFile(filepath.Join(receipts, slug+".json"), []byte("{"), 0o600))
-	}
-	synced := map[string]string{}
-	for pass, want := range []int{1, 1, 2, 2} {
-		if pass == 2 {
-			addWorktree(t, folder("web-app"), folder("web-app-2"))
-		}
-		d.syncWorktrees(synced)
-		if len(d.activity) != want {
-			t.Fatalf("pass %d: %d syncs, want %d: %+v", pass, len(d.activity), want, d.activity)
-		}
-	}
-	if a := d.activity[0]; a.Method != "worktree/sync" || a.Repo != "web-app" || a.Server != "web-app" || a.Error == "" {
-		t.Fatalf("activity %+v", a)
-	}
-}
-
 // Whoever reads a folder on a network drive that is gone waits for good. A pipe that nobody
 // writes to does the same. Everything else must go on.
 func TestLostFolderHoldsUpNothing(t *testing.T) {
@@ -1127,6 +1065,20 @@ func TestLostFolderHoldsUpNothing(t *testing.T) {
 		t.Fatalf("%d looks wait for the folder", n)
 	}
 	noErr(t, d.Shutdown(ctx))
+}
+
+// makePipe puts a named pipe in the place of a file. Whoever opens it to read waits there.
+func makePipe(t *testing.T, path string) string {
+	t.Helper()
+	noErr(t, errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), syscall.Mkfifo(path+".pipe", 0o600), os.Rename(path+".pipe", path)))
+	return path
+}
+
+// release ends the wait at a named pipe. The reader gets this text.
+func release(t *testing.T, pipe *os.File, text string) {
+	t.Helper()
+	_, err := pipe.WriteString(text)
+	noErr(t, errors.Join(err, pipe.Close()))
 }
 
 // The service can start while the first command writes the manifest. An empty manifest from

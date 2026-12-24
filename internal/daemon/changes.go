@@ -16,9 +16,11 @@ import (
 // things have their own comparison: handleCacheClear, and refreshFolders for the folders of
 // the repositories.
 //
-// Lock order: serverState.initMu, Daemon.reloadMu or Daemon.folderTurn, then Daemon.mu, then
-// one of serverState.mu, sessionHub.mu, the cache and the vault. eventHub.mu is always the
-// last one, also after actMu: its holder takes no other lock.
+// Lock order: the lock of manifest.json, serverState.initMu, Daemon.reloadMu or
+// Daemon.folderTurn, then Daemon.mu, then one of serverState.mu, sessionHub.mu, the cache and
+// the vault. eventHub.mu is always the last one, also after actMu: its holder takes no other
+// lock. A command can keep the lock of manifest.json for seconds, so nobody waits for it with
+// a lock of the daemon in hand.
 
 // statusView holds the values of `mcpscope status --json` that this daemon can move.
 type statusView struct {
