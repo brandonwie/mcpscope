@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -247,7 +248,25 @@ func TestFollowEventsWaitsLongerEachTime(t *testing.T) {
 	}
 }
 
+func TestStreamEnd(t *testing.T) {
+	testHome(t)
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{&net.OpError{Op: "dial", Err: syscall.ENOENT}, "the MCPScope service is not running. Start it with: mcpscope service install"},
+		{fmt.Errorf("read event stream: %w", io.ErrUnexpectedEOF), "the service closed the connection"}, // it was killed
+		{fmt.Errorf("dial: %w", context.DeadlineExceeded), "the MCPScope service does not answer. Restart it with: mcpscope service restart"},
+		{errors.New("the service is too old"), "the service is too old. Restart it with: mcpscope service restart"},
+	} {
+		if reason, fix := streamEnd(tc.err); reason+fix != tc.want {
+			t.Errorf("%v: got %q, want %q", tc.err, reason+fix, tc.want)
+		}
+	}
+}
+
 func TestEventsForPeople(t *testing.T) {
+	m := readManifest(t, saveFixture(t, testHome(t)))
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.Local)
 	for _, tc := range []struct {
 		ev   broker.Event
@@ -255,13 +274,13 @@ func TestEventsForPeople(t *testing.T) {
 	}{
 		{broker.Event{Type: "hello", Version: "0.4.0", Commit: "0123456789ab"}, "03:04:05  connected  service 0.4.0 (0123456789ab)\n"},
 		{broker.Event{Type: "change", Topics: []string{"auth", "config", "servers"}}, "03:04:05  changed    sign-in, settings, servers\n"},
-		{broker.Event{Type: "activity", Activity: &broker.ActivityEvent{Timestamp: at, Server: "notion", Method: "tools/call", Tool: "search", CacheStatus: "HIT", LatencyMS: 3}}, "03:04:05  request    notion  tools/call search  cached  3 ms\n"},
+		{broker.Event{Type: "activity", Activity: &broker.ActivityEvent{Timestamp: at, Server: "linear-team", Method: "tools/call", Tool: "search", CacheStatus: "HIT", LatencyMS: 3}}, "03:04:05  request    linear  tools/call search  cached  3 ms\n"},
 	} {
 		var out strings.Builder
 		tc.ev.Time = at
-		printEvent(&term.Printer{W: &out}, tc.ev)
-		if got := strings.TrimRight(out.String(), " \n") + "\n"; got != tc.want {
-			t.Errorf("got %q, want %q", got, tc.want)
+		printEvent(&term.Printer{W: &out}, m, tc.ev)
+		if out.String() != tc.want {
+			t.Errorf("got %q, want %q", out.String(), tc.want)
 		}
 	}
 }

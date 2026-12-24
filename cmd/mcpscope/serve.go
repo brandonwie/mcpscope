@@ -28,7 +28,7 @@ func setupServe(fs *flag.FlagSet) action {
 		if err := d.Start(); err != nil {
 			return err
 		}
-		fmt.Fprintf(os.Stderr, "mcpscope daemon %s listening on %s and unix://%s (instance=%s)\n",
+		fmt.Fprintf(os.Stderr, "mcpscope service %s listens on %s and unix://%s (instance %s)\n",
 			version.Version, d.ListenURL(), d.SocketPath(), d.InstanceID())
 
 		stopped := make(chan os.Signal, 2)

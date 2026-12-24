@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,7 +63,7 @@ func scanRow(p *term.Printer, c scanner.DiscoveredConfig) []string {
 
 func setupAudit(fs *flag.FlagSet) action {
 	path := manifestFlag(fs)
-	repo := fs.String("repo", "", "repository `folder`, the same as the argument")
+	repo := fs.String("repo", "", "the `repo`, by name or path; the same as the argument")
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
 		target := *repo
@@ -70,6 +71,11 @@ func setupAudit(fs *flag.FlagSet) action {
 			target = args[0]
 		}
 		m, _ := manifest.Load(*path) // an audit also works before there is a manifest
+		if m != nil {
+			if r, ok := m.Repos[target]; ok {
+				target = r.Path
+			}
+		}
 		rep, err := audit.Run(audit.Options{RepoPath: target, Manifest: m})
 		if err != nil {
 			return err
@@ -146,10 +152,12 @@ func printVerdict(p *term.Printer, rep *migrate.VerifyReport) {
 		p.Printf("%s reaches %s.\n", rep.RepoSlug, rep.Server)
 	}
 	var rows [][]string
+	var failed []string // the details in the rows, which rep.Failures repeats
 	add := func(ok bool, what, detail string) {
 		status := "ok"
 		if !ok {
 			status = "fail"
+			failed = append(failed, detail)
 		}
 		rows = append(rows, []string{mark(p, status), what, detail})
 	}
@@ -171,7 +179,9 @@ func printVerdict(p *term.Printer, rep *migrate.VerifyReport) {
 		p.Printf("  %s  %s\n", mark(p, "warn"), w)
 	}
 	for _, f := range rep.Failures {
-		p.Printf("  %s  %s\n", mark(p, "fail"), f)
+		if !slices.ContainsFunc(failed, func(detail string) bool { return strings.Contains(f, detail) }) {
+			p.Printf("  %s  %s\n", mark(p, "fail"), f)
+		}
 	}
 }
 

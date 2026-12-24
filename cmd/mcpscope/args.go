@@ -124,6 +124,8 @@ func flagError(fs *flag.FlagSet, err error) error {
 		}
 	} else if name, ok := strings.CutPrefix(msg, "flag needs an argument: -"); ok {
 		msg = "--" + name + " needs a value"
+	} else {
+		msg = strings.NewReplacer(" for flag -", " for --", " for -", " for --").Replace(msg)
 	}
 	return usagef("%s", msg)
 }

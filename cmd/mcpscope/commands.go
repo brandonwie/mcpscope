@@ -184,7 +184,7 @@ func inspectCommands() []command {
 		{
 			name: "audit", args: "[repo-folder]", setup: setupAudit,
 			summary: "Check which servers a repository gets, and from where",
-			about:   "Without a folder it checks every connected repository. It only reads files.",
+			about:   "Name a folder or a connected repository, or nothing for all of them. It only reads files.",
 			example: "mcpscope audit ~/dev/web-app",
 		},
 		{
@@ -233,13 +233,15 @@ func advancedCommands() []command {
 		{
 			name: "toggle", args: "<repo> <server> <on|off>", setup: setupToggle,
 			summary: "Turn a server on or off in a repository, and choose how agents get it",
-			about: `With --exposure native, agents see the server itself, in new sessions. With gateway, running
+			about: `mcpscope on and mcpscope off are shorter, and they know the repository around the current folder.
+With --exposure native, agents see the server itself, in new sessions. With gateway, running
 agents reach it live, through the gateway.`,
 			example: "mcpscope toggle web-app notion on --exposure gateway",
 		},
 		{
 			name: "kill", args: "<server> <on|off>", setup: setupKill,
 			summary: "Pause (on) or resume (off) a server everywhere",
+			about:   "The same as mcpscope pause and mcpscope resume.",
 			example: "mcpscope kill notion on",
 		},
 		{

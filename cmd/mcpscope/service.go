@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/term"
 	"github.com/brandonwie/mcpscope/internal/version"
@@ -192,11 +191,7 @@ func getServiceStatus() (serviceStatus, error) {
 	case runtime.GOOS == "darwin":
 		s.Loaded = launchctl("print", serviceDomain()+"/"+serviceLabel) == nil
 	}
-	cfg := manifest.DefaultBroker()
-	if m, e := manifest.Load(manifest.DefaultManifestPath()); e == nil {
-		cfg = m.Broker
-	}
-	if client, e := broker.NewClient(cfg); e == nil {
+	if client, e := serviceClient(manifest.DefaultManifestPath()); e == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		s.SocketAlive = client.Health(ctx) == nil
@@ -322,8 +317,12 @@ func setupService(fs *flag.FlagSet) action {
 			return errors.New("the service is not installed. Install and start it with: mcpscope service install")
 		}
 		if verb != "status" {
+			before := runningInstance()
 			if s, err = changeService(s, verb != "uninstall"); err != nil {
 				return err
+			}
+			if verb == "restart" && before != "" && runningInstance() == before {
+				return errors.New("the service that runs now is not the installed one, so it did not restart. Stop it in the app or in the terminal that started it, then try again")
 			}
 		}
 		if *asJSON {
@@ -336,6 +335,15 @@ func setupService(fs *flag.FlagSet) action {
 		s.print(p)
 		return nil
 	}
+}
+
+// runningInstance identifies the service that answers now, or returns "".
+func runningInstance() string {
+	info, err := askService(manifest.DefaultManifestPath())
+	if err != nil {
+		return ""
+	}
+	return info.InstanceID
 }
 
 func changeService(s serviceStatus, install bool) (serviceStatus, error) {

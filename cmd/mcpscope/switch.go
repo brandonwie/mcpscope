@@ -32,7 +32,8 @@ type switchResult struct {
 	Exposure string           `json:"exposure"`
 	Render   *renderer.Report `json:"render"`
 
-	readOnly, offline bool
+	readOnly string // the folder, when the repository is connected read only
+	offline  bool
 }
 
 func setupToggle(fs *flag.FlagSet) action {
@@ -100,7 +101,7 @@ func (s serverSwitch) run(asJSON bool) error {
 		return err
 	}
 	blocked := ""
-	if s.enabled && !res.offline && !res.readOnly {
+	if s.enabled && !res.offline && res.readOnly == "" {
 		blocked = blocker(s.manifestPath, s.server)
 	}
 	res.print(term.New(os.Stdout), blocked)
@@ -138,8 +139,8 @@ func (r *switchResult) print(p *term.Printer, blocked string) {
 	switch {
 	case blocked != "":
 		p.Printf("%s\n", blocked)
-	case r.readOnly:
-		p.Printf("It is connected read only, so agents do not see this. To change that: mcpscope adopt <folder>\n")
+	case r.readOnly != "":
+		p.Printf("It is connected read only, so agents do not see this. To change that: mcpscope adopt %s\n", shellPath(r.readOnly))
 	case r.Applies == "live":
 		p.Printf("Running agents see it now.\n")
 	case r.offline:
@@ -168,7 +169,9 @@ func (s serverSwitch) apply() (*switchResult, error) {
 		}
 		previous, had := repo.Servers[s.server]
 		wasNative = had && previous.EffectiveExposure() == "native"
-		res.readOnly = len(repo.Vendors) == 0
+		if len(repo.Vendors) == 0 {
+			res.readOnly = repo.Path
+		}
 		if err := s.change(m); err != nil {
 			return err
 		}

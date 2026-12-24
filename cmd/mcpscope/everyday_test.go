@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -90,6 +92,51 @@ func TestOutsideOfAConnectedRepository(t *testing.T) {
 	} {
 		if _, err := captureRun(t, strings.Fields(tc.line)...); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: got %v, want %q", tc.line, err, tc.want)
+		}
+	}
+}
+
+func TestAuditAndRenderTakeANameOrAPath(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	for _, ref := range []string{"web-app", "./web-app", filepath.Join(home, "web-app")} {
+		out, err := captureRun(t, "render", "--repo", ref, "--json")
+		if err != nil {
+			t.Fatalf("render --repo %s: %v", ref, err)
+		}
+		type action struct{ Repo string }
+		actions := decode[struct{ Actions []action }](t, out).Actions
+		if len(actions) == 0 || slices.ContainsFunc(actions, func(a action) bool { return a.Repo != "web-app" }) {
+			t.Errorf("render --repo %s wrote %v", ref, actions)
+		}
+		if out, err = captureRun(t, "audit", ref, "--json"); err != nil {
+			t.Fatalf("audit %s: %v", ref, err)
+		}
+		type repo struct{ Slug string }
+		if repos := decode[struct{ Repos []repo }](t, out).Repos; len(repos) != 1 || repos[0].Slug != "web-app" {
+			t.Errorf("audit %s checked %v", ref, repos)
+		}
+	}
+}
+
+// The text for people says a thing once, and does not ask for what is already done.
+func TestTextDoesNotRepeatItself(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	for _, tc := range []struct {
+		line, want string
+		times      int
+		never      string
+	}{
+		{"render --check", "out of date", 3, "up to date"},
+		{"verify web-app linear", "missing or unreadable config", 2, "config check failed"}, // Claude Code and Codex
+		{"adopt web-app --shadow --dry-run", "--confirm untrack", 1, "Connected"},
+		{"adopt web-app --shadow --confirm untrack", "Connected web-app read only", 1, "--confirm"},
+	} {
+		if out, _ := captureRun(t, strings.Fields(tc.line)...); strings.Count(out, tc.want) != tc.times || strings.Contains(out, tc.never) {
+			t.Errorf("%s printed:\n%s", tc.line, out)
 		}
 	}
 }
@@ -190,6 +237,17 @@ func TestOnSaysWhatIsStillMissing(t *testing.T) {
 		if out, err := captureRun(t, "on", "linear", "--repo", "web-app"); err != nil || !strings.Contains(out, tc.want) {
 			t.Errorf("%+v: %q, %v", tc, out, err)
 		}
+	}
+}
+
+var realOpenApp = openApp // TestMain replaces it
+
+func TestOpenWithoutTheApp(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("here it would open the app")
+	}
+	if err := realOpenApp("mcpscope://show/overview"); err == nil || !strings.Contains(err.Error(), "macOS") || !strings.Contains(err.Error(), "mcpscope status") {
+		t.Error(err)
 	}
 }
 

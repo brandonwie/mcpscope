@@ -61,6 +61,7 @@ func TestWritersKeepEachOthersChanges(t *testing.T) {
 		[]string{"toggle", "web-app", "notion", "on", "--no-render"},
 		[]string{"vault", "set-header", "sentry", "X-Org-Key", "--from-env", "TEST_KEY"},
 		[]string{"onboard", "--apply", "--servers", "figma"},
+		[]string{"render"}, // it writes config files, which must fit the newest manifest
 	)
 	for _, r := range running {
 		// No service runs in this test, and that is not a problem to report.

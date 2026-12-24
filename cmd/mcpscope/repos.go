@@ -52,6 +52,9 @@ func repoFlag(fs *flag.FlagSet, usage string) *string {
 // findRepo returns the name of the repository that ref names, by name or path. An empty ref
 // means the repository around the current folder.
 func findRepo(m *manifest.Manifest, ref string) (string, error) {
+	if _, ok := m.Repos[ref]; ok {
+		return ref, nil
+	}
 	here, err := os.Getwd()
 	if err != nil {
 		return "", err
@@ -141,8 +144,10 @@ func printAdoption(p *term.Printer, rep *migrate.AdoptReport) {
 			p.Printf("  %s: %s\n", row.label, join(row.names))
 		}
 	}
-	for _, r := range rep.Risks {
-		p.Printf("  %s %s Accept it with: --confirm %s\n", p.Yellow("careful:"), r.Message, r.Code)
+	if rep.Mode == "dry_run" { // a real run needs every risk accepted before it starts
+		for _, r := range rep.Risks {
+			p.Printf("  %s %s Accept it with: --confirm %s\n", p.Yellow("careful:"), r.Message, r.Code)
+		}
 	}
 	if rep.Mode != "adopted" {
 		return
