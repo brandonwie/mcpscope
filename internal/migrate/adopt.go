@@ -325,13 +325,28 @@ func (c *connection) record(kind string) BackupRecord {
 	return BackupRecord{Kind: kind, RepoSlug: c.folder.Name, RepoPath: c.folder.Path, ManifestPath: c.ManifestPath, PlanSHA256: c.rep.PlanSHA256}
 }
 
+// leaving returns the agents that MCPScope writes no config for any more, and that have some. The
+// old entry does not name all of them: read only, it names none, and the files are still there.
+// An agent without an entry of MCPScope is not in the list, because its file is not ours to save
+// or to put back.
+func (c *connection) leaving() ([]string, error) {
+	others := slices.DeleteFunc(slices.Clone(renderer.Agents), func(agent string) bool { return slices.Contains(c.repo.Vendors, agent) })
+	opts := c.renderOptions()
+	opts.DryRun = true
+	found, err := renderer.CleanAgents(c.m, c.folder.Name, others, opts)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(others, func(agent string) bool {
+		return !slices.Contains(c.was.Vendors, agent) && !slices.ContainsFunc(found.Actions, func(a renderer.Action) bool { return a.Vendor == agent })
+	}), nil
+}
+
 // save connects the repository.
 func (c *connection) save() error {
-	var left []string // agents that the repository had
-	for _, agent := range c.was.Vendors {
-		if !slices.Contains(c.repo.Vendors, agent) {
-			left = append(left, agent)
-		}
+	left, err := c.leaving()
+	if err != nil {
+		return err
 	}
 	id, err := withBackup(c.StateDir, c.record("connect"), func(b *change) error {
 		if err := b.save("manifest", "", c.ManifestPath); err != nil {

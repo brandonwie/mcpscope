@@ -254,6 +254,35 @@ func TestAWorktreeLeavesItsMainRepository(t *testing.T) {
 	})
 }
 
+// Read only, the files of the agents stay as they are. If the repository is connected for others
+// later, the old ones must not keep entries that nobody updates.
+func TestAgentsLeaveAlsoAfterReadOnly(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	codex, opencode := filepath.Join(web, ".codex", "config.toml"), filepath.Join(web, ".opencode", "opencode.json")
+	mine := `{"mcp": {"servers": {"postgres-local": {"type": "local", "command": ["postgres-mcp"]}}}}`
+	s.write(opencode, mine)
+	s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"claude", "codex"} })
+	s.connect(web, func(o *AdoptOptions) { o.ShadowOnly, o.Confirm = true, []string{"untrack"} })
+	before := s.tree(s.home)
+	rep := s.connect(web, func(o *AdoptOptions) { o.Vendors = []string{"claude"} })
+	if text := s.read(codex); text != "" {
+		t.Errorf("Codex still has entries of MCPScope: %s", text)
+	}
+	s.restore(rep.BackupID)
+	s.same("after the undo", s.tree(s.home), before)
+
+	// OpenCode never had one, so its file is not in the backup and keeps later changes.
+	later := strings.Replace(mine, "postgres-mcp", "postgres-mcp-2", 1)
+	rep = s.connect(web, func(o *AdoptOptions) { o.Vendors = []string{"claude"} })
+	s.write(opencode, later)
+	s.restore(rep.BackupID)
+	if text := s.read(opencode); text != later {
+		t.Errorf("the restore changed a file that the connect did not touch: %s", text)
+	}
+}
+
 // A file that Git shares can come from other people. Its entries must not give the folder the
 // servers of another repository.
 func TestASharedFileBringsNoServersAlong(t *testing.T) {
