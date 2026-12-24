@@ -52,9 +52,6 @@ func cmdStatus(args []string) error {
 	if *asJSON {
 		return printJSON(snap)
 	}
-	if err := checkOldHome(*mPath); err != nil {
-		say("%s\n", sentence(err.Error()))
-	}
 	status.WriteText(term.New(os.Stdout), snap, slug)
 	return nil
 }

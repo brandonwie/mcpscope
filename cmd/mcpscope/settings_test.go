@@ -51,7 +51,7 @@ func TestOldSettingsMoveFirst(t *testing.T) {
 			t.Fatalf("%s made new settings, and the move does not touch the old ones after that", line)
 		}
 	}
-	if out, err := captureRun(t, "status"); err != nil || !strings.HasPrefix(out, "Your settings are still in the folders of MCPScope 0.2.") || !strings.Contains(out, "web-app") {
+	if out, err := captureRun(t, "status"); err != nil || !strings.Contains(out, "mcpscope migrate-home") || strings.Contains(out, "service install") || !strings.Contains(out, "web-app") {
 		t.Errorf("status: %v\n%s", err, out)
 	}
 
