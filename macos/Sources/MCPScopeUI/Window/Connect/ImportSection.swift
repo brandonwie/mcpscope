@@ -29,7 +29,7 @@ struct ImportSection: View {
 
     private var header: some View {
         HStack(alignment: .lastTextBaseline) {
-            PartHeading(title: "Servers Your Agents Already Have", text: [list?.summary, "MCPScope only reads these files."]
+            PartHeading(title: "Servers Your Agents Already Have", text: [list?.summary, list?.promise ?? "MCPScope only reads these files."]
                 .compactMap { $0 }.joined(separator: " "))
             Spacer(minLength: Theme.gap)
             if list?.offersAll == true, let draft = store.imports.value {
@@ -45,7 +45,7 @@ struct ImportSection: View {
     @ViewBuilder
     private func rows(_ list: ImportList, _ draft: ImportDraft) -> some View {
         ForEach(list.rows) { row in ImportRow(row: row) }
-        if list.rows.isEmpty { Text(emptyText(list)).foregroundStyle(.detail) }
+        if list.rows.isEmpty { Text(list.emptyText).foregroundStyle(.detail) }
         else if !list.known.isEmpty { knownServers(list.known) }
         if !list.warnings.isEmpty { warnings(list.warnings) }
         if draft.offersSecrets {
@@ -70,14 +70,6 @@ struct ImportSection: View {
             if !list.rows.isEmpty {
                 Button(list.button) { store.importSelected() }.disabled(!list.canImport || store.isPending(.global(.importing)))
             }
-        }
-    }
-
-    private func emptyText(_ list: ImportList) -> String {
-        switch list.known.count {
-        case 0: return "Your agents have no MCP servers in their global settings."
-        case 1: return "\(list.known[0]) is in MCPScope already."
-        default: return "All of them are in MCPScope already."
         }
     }
 

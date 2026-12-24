@@ -19,12 +19,13 @@ public struct ImportList: Equatable, Sendable {
     public let rows: [Row]
     /// The servers that MCPScope knows already.
     public let known: [String]
+    /// Each of them once. Two servers can have the same problem.
     public let warnings: [String]
     private let draft: ImportDraft
 
     public init(_ draft: ImportDraft) {
         self.draft = draft
-        warnings = draft.plan.warnings ?? []
+        warnings = (draft.plan.warnings ?? []).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
         known = draft.plan.candidates.filter(\.alreadyInCatalog).map(\.id).sorted()
         rows = draft.plan.candidates.filter { !$0.alreadyInCatalog }
             .sorted { (Self.group($0), $0.name.lowercased(), $0.id) < (Self.group($1), $1.name.lowercased(), $1.id) }
@@ -52,6 +53,20 @@ public struct ImportList: Equatable, Sendable {
         return "\(count) \(count == 1 ? "server" : "servers") found in \(agents.inWords)."
     }
 
+    /// What MCPScope does with the files of the agents. Both sentences are short, so that no choice moves the list below.
+    public var promise: String { removesEntries ? "An import changes these files." : "MCPScope only reads these files." }
+    private var removesEntries: Bool { draft.removesGlobalEntries && draft.offersRemoval }
+
+    /// What stands in the place of the list when nothing is in it.
+    public var emptyText: String {
+        switch known.count {
+        case 0 where !warnings.isEmpty: return "MCPScope found no servers in the files that it could read."
+        case 0: return "Your agents have no MCP servers in their global settings."
+        case 1: return "\(known[0]) is in MCPScope already."
+        default: return "All of them are in MCPScope already."
+        }
+    }
+
     /// Whether to offer all servers with one click.
     public var offersAll: Bool { rows.filter(\.canSelect).count > 1 }
     /// The servers that need the option to store keys: their names, or how many they are.
@@ -63,7 +78,7 @@ public struct ImportList: Equatable, Sendable {
     public var button: String {
         let count = draft.selected.count
         let title = count == 0 ? "Import" : "Import \(count) \(count == 1 ? "Server" : "Servers")"
-        return draft.removesGlobalEntries && draft.offersRemoval ? title + "…" : title
+        return removesEntries ? title + "…" : title
     }
     public var canImport: Bool { !draft.selected.isEmpty }
 }
