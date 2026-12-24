@@ -55,17 +55,32 @@ func headline(p *term.Printer, items []Attention, repo string) string {
 	if repo != "" {
 		where = " in " + repo
 	}
+	paused := 0
+	for _, a := range items {
+		if a.Severity == Info {
+			paused++
+		}
+	}
 	switch {
 	case len(items) == 0:
 		return p.Green("Everything works" + where + ".")
 	case items[0].Severity == Critical:
 		return p.Red("MCPScope is not working.")
-	case items[0].Severity == Info:
+	case len(items) == paused:
 		return p.Green("Everything works" + where + " except what you paused.")
-	case len(items) == 1:
-		return p.Yellow("1 thing needs your attention" + where + ".")
 	}
-	return p.Yellow(fmt.Sprintf("%d things need your attention%s.", len(items), where))
+	line := count(len(items)-paused, "thing needs", "things need") + " your attention" + where
+	if paused > 0 {
+		line += ", and " + count(paused, "server is", "servers are") + " paused"
+	}
+	return p.Yellow(line + ".")
+}
+
+func count(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return strconv.Itoa(n) + " " + many
 }
 
 func (r Repo) writeTitle(p *term.Printer) {
@@ -95,14 +110,10 @@ func (r Repo) note() string {
 	case len(agents):
 		note = "all agents"
 	}
-	switch n := len(r.Worktrees); n {
-	case 0:
-		return note
-	case 1:
-		return note + "  1 worktree"
-	default:
-		return note + fmt.Sprintf("  %d worktrees", n)
+	if n := len(r.Worktrees); n > 0 {
+		note += "  " + count(n, "worktree", "worktrees")
 	}
+	return note
 }
 
 // tables returns the server rows of each repo. The columns line up across all repos.

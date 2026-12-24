@@ -54,7 +54,7 @@ func mixed() *Snapshot {
 
 func TestText(t *testing.T) {
 	t.Setenv("HOME", "/code")
-	want := `4 things need your attention.
+	want := `3 things need your attention, and 1 server is paused.
 
   ! The last request to github failed
     It answered with HTTP 500, so agents in api-server may not be able to use
@@ -131,6 +131,9 @@ Worktrees
 	if got := only("mobile-app"); !strings.HasPrefix(got, "1 thing needs your attention in mobile-app.\n") || strings.Contains(got, "linear") {
 		t.Errorf("missing repo: %s", got)
 	}
+	if got := only("api-server"); !strings.HasPrefix(got, "2 things need your attention in api-server, and 1 server is paused.\n") {
+		t.Errorf("repo with problems: %s", got)
+	}
 }
 
 func TestTextOfALocalServer(t *testing.T) {
@@ -151,11 +154,13 @@ func TestTextOfALocalServer(t *testing.T) {
 }
 
 func TestHeadline(t *testing.T) {
-	paused := remote("sentry", "disabled")
-	paused.Killed = true
+	paused, alsoPaused := remote("sentry", "disabled"), remote("figma", "disabled")
+	paused.Killed, alsoPaused.Killed = true, true
 	for want, s := range map[string]*Snapshot{
-		"Everything works.":                           online(nil, repo("web-app")),
-		"Everything works except what you paused.":    online([]Server{paused}, repo("web-app", "sentry")),
+		"Everything works.":                        online(nil, repo("web-app")),
+		"Everything works except what you paused.": online([]Server{paused}, repo("web-app", "sentry")),
+		"1 thing needs your attention, and 2 servers are paused.": online(
+			[]Server{paused, alsoPaused, remote("linear", "sign_in_required")}, repo("web-app", "figma", "linear", "sentry")),
 		"MCPScope is not working.":                    {Catalog: []Server{paused}, Repos: []Repo{repo("web-app", "sentry")}},
 		"1 thing needs your attention.":               online([]Server{remote("linear", "sign_in_required")}, repo("web-app", "linear")),
 		"No repository is connected yet. Connect one": online(nil),
