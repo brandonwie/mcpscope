@@ -116,29 +116,35 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"
 cp "$SWIFT_BIN" "$APP/Contents/MacOS/MCPScopeApp"
 cp "$ROOT/build/mcpscope" "$APP/Contents/Helpers/mcpscope"
 chmod 0755 "$APP/Contents/MacOS/MCPScopeApp" "$APP/Contents/Helpers/mcpscope"
+cp "$ROOT/macos/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 
-cat > "$APP/Contents/Info.plist" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleIdentifier</key><string>dev.brandonwie.mcpscope</string>
-  <key>CFBundleName</key><string>MCPScope</string>
-  <key>CFBundleExecutable</key><string>MCPScopeApp</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.3.0</string>
-  <key>CFBundleVersion</key><string>3</string>
-  <key>LSMinimumSystemVersion</key><string>14.0</string>
-  <key>LSUIElement</key><true/>
-</dict>
-</plist>
-PLIST
+VERSION="$("$ROOT/build/mcpscope" --version | awk 'NR == 1 && $1 == "mcpscope" { print $2 }')"
+if [ -z "$VERSION" ]; then
+  echo "cannot read the version from: build/mcpscope --version" >&2
+  exit 1
+fi
+# Go records the commit in the binary. Read it there, so the app and its CLI name the same one.
+COMMIT="$(go version -m "$ROOT/build/mcpscope" | awk -F= '
+  /vcs\.revision=/ { commit = substr($2, 1, 12) }
+  /vcs\.modified=true/ { dirty = "-dirty" }
+  END { if (commit) print commit dirty }')"
+# A source download has no Git history. It keeps the build number 0 of the tracked file.
+BUILD=0
+if [ "$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null)" -ef "$ROOT" ]; then
+  BUILD="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null)" || BUILD=0
+fi
+PLIST="$APP/Contents/Info.plist"
+cp "$ROOT/macos/Resources/Info.plist" "$PLIST"
+plutil -replace CFBundleShortVersionString -string "$VERSION" "$PLIST"
+plutil -replace CFBundleVersion -string "$BUILD" "$PLIST"
+plutil -replace MCPScopeCommit -string "$COMMIT" "$PLIST"
+plutil -lint "$PLIST"
 
 codesign --force --sign - "$APP/Contents/Helpers/mcpscope"
 codesign --force --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 "$APP/Contents/Helpers/mcpscope" --version
-echo "[4/5] ok"
+echo "[4/5] ok (version $VERSION, build $BUILD, commit ${COMMIT:-unknown})"
 
 STEP="install"
 # /Applications, not ~/Applications: macOS menu bar managers (e.g. Hidden Bar)
