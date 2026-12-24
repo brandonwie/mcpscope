@@ -44,7 +44,7 @@ func TestPlacesListsAllThatChanges(t *testing.T) {
 		{"writing", func() (*Report, error) { return Render(r.m, Options{Takeover: true, EnsureExclude: true}) }},
 		{"cleaning", func() (*Report, error) { return CleanRepo(r.m, "web-app") }},
 	} {
-		places, err := Places(r.m, "web-app", allAgents, Options{})
+		places, err := Places(r.m, "web-app", Agents, Options{})
 		if err != nil {
 			t.Fatal(err)
 		}

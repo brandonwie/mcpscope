@@ -91,6 +91,20 @@ func (r *reconciler) withoutCommand(v string) string {
 	return r.adoptCommand("--vendors " + strings.Join(rest, ","))
 }
 
+// FileError says that MCPScope could not change a file. The error of the system can name a
+// temporary file instead.
+func FileError(path string, err error) error {
+	var file *os.PathError
+	var link *os.LinkError
+	switch {
+	case errors.As(err, &file):
+		err = file.Err
+	case errors.As(err, &link):
+		err = link.Err
+	}
+	return fmt.Errorf("cannot change %s: %w", Tilde(path), err)
+}
+
 // Tilde shortens a path in the home folder for people.
 func Tilde(path string) string {
 	home, err := os.UserHomeDir()

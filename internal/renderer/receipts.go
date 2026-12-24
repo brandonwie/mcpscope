@@ -75,7 +75,7 @@ func (r *reconciler) run() (retErr error) {
 		agents = r.repo.Vendors
 	}
 	var legacy map[string]string
-	if r.clean && r.root != "" && len(agents) == len(allAgents) {
+	if r.clean && r.root != "" && len(agents) == len(Agents) {
 		// Now, because the links into the old folder tell which of its files are MCPScope's.
 		if legacy, err = LegacyFiles(r.root); err != nil {
 			return err
@@ -301,7 +301,10 @@ func (r *reconciler) write(p string, old, next []byte) (status string, err error
 		return "", errFileChanged
 	}
 	if next == nil {
-		return "removed", os.Remove(p)
+		if err := os.Remove(p); err != nil {
+			return "", FileError(p, err)
+		}
+		return "removed", nil
 	}
 	return "updated", atomicWriteFile(p, next, 0600)
 }

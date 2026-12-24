@@ -99,10 +99,23 @@ func touched(dir, agent string) []string {
 	return paths
 }
 
+// SharedInGit returns the place for the config of an agent when Git shares it, or "". It is also
+// "" when Git gives no answer: then writing there is refused, and that says why.
+func SharedInGit(dir, agent string) string {
+	rel := hiddenFiles[agent]
+	if fi, err := os.Lstat(filepath.Join(dir, ".codex")); agent == "codex" && err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		rel = ".codex" // Git knows only the link
+	}
+	if tracked, _ := GitTracked(dir, rel); !tracked {
+		return ""
+	}
+	return filepath.Join(dir, filepath.FromSlash(rel))
+}
+
 // sharedFiles returns the config files of all agents that Git shares in a folder.
 func sharedFiles(dir string) []string {
 	args := []string{"-C", dir, "--literal-pathspecs", "ls-files", "-z", "--"}
-	for _, v := range allAgents {
+	for _, v := range Agents {
 		args = append(args, agentFiles[v]...)
 	}
 	out, _ := exec.Command("git", args...).Output() // nothing is shared without Git

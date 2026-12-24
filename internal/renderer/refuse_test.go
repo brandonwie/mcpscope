@@ -210,3 +210,49 @@ func TestShellPath(t *testing.T) {
 		}
 	}
 }
+
+// B3 writes its files as a whole, so entries that MCPScope adds there would vanish without a word.
+// Codex had this check already.
+func TestFilesOfB3AreTakenOverOnlyAfterAReview(t *testing.T) {
+	r := newSharedRepo(t)
+	for _, rel := range []string{".mcp.json", agyConfig} {
+		r.write(rel, `{"_comment": "b3-generated: do not edit", "mcpServers": {"postgres-local": `+r.postgres+`}}`)
+	}
+	rep, err := Render(r.m, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := map[string]Action{}
+	for _, a := range rep.Actions {
+		if a.refused() {
+			refused[strings.TrimPrefix(a.Path, r.dir+"/")] = a
+		}
+	}
+	for _, rel := range []string{".mcp.json", agyConfig} {
+		if a := refused[rel]; a.Detail != "B3 manages this file" || !strings.HasSuffix(a.Repair, "--takeover-foreign") {
+			t.Errorf("%s: %+v", rel, a)
+		}
+	}
+	r.render(Options{Takeover: true})
+	r.render(Options{}) // B3 no longer claims the files
+	for _, rel := range []string{".mcp.json", agyConfig} {
+		if text := r.read(rel); strings.Contains(text, "b3-generated") || !strings.Contains(text, r.postgres) {
+			t.Errorf("%s: %s", rel, text)
+		}
+	}
+}
+
+// The error of the system named a temporary file that nobody knows.
+func TestAWriteErrorNamesTheFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write everywhere")
+	}
+	r := newSharedRepo(t)
+	if err := os.Mkdir(filepath.Join(r.dir, ".codex"), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Render(r.m, Options{})
+	if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "cannot change ~/web-app/.codex/config.toml: ") {
+		t.Fatal(err)
+	}
+}

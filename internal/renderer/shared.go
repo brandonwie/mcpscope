@@ -68,7 +68,10 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 	}
 	rec := r.files[t.key]
 	plan := r.planEntries(t, rec, old, names, entries, desired)
+	b3 := t.note && doc.writtenByB3(t.first[0])
 	switch {
+	case b3 && !r.Takeover && !r.clean:
+		return r.refuse(t.vendor, t.path, "refused_foreign", "B3 manages this file", r.takeoverCommand())
 	case len(plan.changed) > 0:
 		return r.refuse(t.vendor, t.path, "refused_drift", changedReason(plan.changed), r.takeoverCommand())
 	case len(plan.foreign) > 0:
@@ -100,7 +103,7 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 	made := t.removable && old != nil && rec.Preimage == "" && (t.whole || rec.SHA != "" || marked(t.vendor, t.path, old))
 	if r.clean && t.note && marked(t.vendor, t.path, doc.Bytes()) {
 		doc.Drop(nil, t.first[0])
-	} else if _, there := doc.member(doc.root().at, t.first[0]); t.note && !there && len(plan.set) > 0 {
+	} else if _, there := doc.member(doc.root().at, t.first[0]); t.note && (b3 && r.Takeover || !there && len(plan.set) > 0) {
 		_, _ = doc.Set(nil, t.first[0], t.first[1], t.first[0])
 	}
 	if len(desired) == 0 {
@@ -213,6 +216,13 @@ func (r *reconciler) planEntries(t sharedJSON, rec receipt, old []byte, names []
 		}
 	}
 	return plan
+}
+
+// writtenByB3 reports whether the comment of a file says that B3 generates it. B3 would then
+// write over the entries of MCPScope.
+func (d *JSONDoc) writtenByB3(comment string) bool {
+	at, there := d.member(d.root().at, comment)
+	return there && scanner.DetectForeignManager("", "", string(d.src[at.value:at.end])) == "b3"
 }
 
 type author int

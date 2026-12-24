@@ -177,7 +177,7 @@ func (r *reconciler) stdio(name string, srv manifest.ServerConfig) (string, []st
 // CleanRepo takes everything that MCPScope wrote out of a repository, its worktrees and
 // Claude Code's settings for them. Everything else stays in the same files.
 func CleanRepo(m *manifest.Manifest, slug string) (*Report, error) {
-	return CleanAgents(m, slug, allAgents, Options{})
+	return CleanAgents(m, slug, Agents, Options{})
 }
 
 // CleanAgents does the same for some agents of the repository.
@@ -189,7 +189,12 @@ func CleanAgents(m *manifest.Manifest, slug string, agents []string, opts Option
 	return Render(m, opts)
 }
 
-func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
+func atomicWriteFile(path string, data []byte, mode os.FileMode) (err error) {
+	defer func() {
+		if err != nil {
+			err = FileError(path, err)
+		}
+	}()
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err

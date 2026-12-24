@@ -24,8 +24,10 @@ const (
 	b3PluginDir = ".agents/plugins/b3-repo-mcp"
 )
 
+// Agents are the coding agents that MCPScope writes config files for.
+var Agents = []string{"claude", "codex", "agy", "opencode"}
+
 var (
-	allAgents = []string{"claude", "codex", "agy", "opencode"}
 	// agentFiles lists the files that MCPScope writes for an agent, below the folder of the
 	// repository. The first one holds the servers.
 	agentFiles = map[string][]string{
