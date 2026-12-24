@@ -45,9 +45,7 @@ struct Sidebar: View {
         }
     }
 
-    private var problems: Int {
-        store.attention.filter { $0.severity != .info }.count
-    }
+    private var problems: Int { store.problemCount }
 
     private var badge: Text? {
         problems == 0 ? nil : Text("\(problems)").foregroundStyle(SidebarDetail())
@@ -168,7 +166,7 @@ private struct ServiceLine: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("Show Health")
+        .help(line.help)
     }
 }
 

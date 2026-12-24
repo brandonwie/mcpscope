@@ -7,6 +7,7 @@ struct ReadOnlyRepository: View {
     let repo: RepoRow
 
     var body: some View {
+        if store.loadError != nil { Section { AnswerBlock(scope: .repo(repo.slug)) } }
         Section {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {

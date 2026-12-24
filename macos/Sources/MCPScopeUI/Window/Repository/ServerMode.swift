@@ -38,7 +38,12 @@ extension AppStore {
         guard hasSwitch(server, in: repo) else { return nil }
         let canChoose = canRunLive(server.name, in: repo.slug)
         guard !server.isGateway else {
-            return ServerMode(current: .gateway, canChoose: canChoose, explanation: "Agents that run now see a change at once.")
+            return ServerMode(
+                current: .gateway, canChoose: canChoose,
+                explanation: repo.isGatewayEnabled ? "Agents that run now see a change at once."
+                    : "No agent gets \(server.name) here, because the settings file of MCPScope turns the gateway off for \(repo.slug). "
+                        + "In New Sessions works."
+            )
         }
         return ServerMode(
             current: .native, canChoose: canChoose,

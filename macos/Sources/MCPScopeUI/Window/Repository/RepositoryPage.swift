@@ -19,10 +19,11 @@ extension AppStore {
     /// The page for a place in the window. Without a name it shows the repository that the user looked at last.
     public func repositoryPage(for slug: String?) -> RepositoryPage {
         guard !repos.isEmpty else {
-            let isHidden = snapshot == nil || attention.contains { $0.severity == .critical }
+            let isHidden = snapshot == nil || loadError != nil || attention.contains { $0.severity == .critical }
             return isHidden ? .noState : .noRepository
         }
-        guard let repo = shownRepo(slug) else { return .notConnected(slug ?? "") }
+        // An older state does not know if the repository is connected now.
+        guard let repo = shownRepo(slug) else { return loadError == nil ? .notConnected(slug ?? "") : .noState }
         if repo.isMissing { return .missing(repo) }
         if repo.isReadOnly { return .readOnly(repo) }
         return repo.servers.isEmpty ? .withoutServers(repo) : .normal(repo)
