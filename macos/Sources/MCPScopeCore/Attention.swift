@@ -1,0 +1,51 @@
+import Foundation
+
+/// One thing that needs the user, as `mcpscope status --json` reports it.
+public struct AttentionItem: Codable, Equatable, Identifiable, Sendable {
+    public enum Severity: String, Codable, Sendable {
+        case critical, warning, info
+    }
+
+    /// What repairs the problem.
+    public enum Action: String, Codable, Sendable {
+        case startService = "start_service"
+        case restartService = "restart_service"
+        case signIn = "sign_in"
+        case resume
+        case setHeader = "set_header"
+        case removeRepo = "remove_repo"
+    }
+
+    public var id: String { [code, server ?? "", repo ?? ""].joined(separator: ":") }
+    /// Stable name of the problem, for example `sign_in_required`. Show `title` to people.
+    public let code: String
+    public let severity: Severity
+    public let title: String
+    public let detail: String
+    public let server: String?
+    public let repo: String?
+    /// Nil when no single command repairs it, or when a newer CLI names an action this app does not know.
+    public let action: Action?
+    /// The CLI command that does the same as `action`.
+    public let command: String
+
+    enum CodingKeys: String, CodingKey {
+        case code, severity, title, detail, server, repo, action, command
+    }
+
+    // A value from a newer CLI must not hide the rest of the status.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func text(_ key: CodingKeys) throws -> String? {
+            try c.decodeIfPresent(String.self, forKey: key).flatMap { $0.isEmpty ? nil : $0 }
+        }
+        code = try c.decode(String.self, forKey: .code)
+        severity = try text(.severity).flatMap(Severity.init) ?? .warning
+        title = try text(.title) ?? code
+        detail = try text(.detail) ?? ""
+        server = try text(.server)
+        repo = try text(.repo)
+        action = try text(.action).flatMap(Action.init)
+        command = try text(.command) ?? ""
+    }
+}

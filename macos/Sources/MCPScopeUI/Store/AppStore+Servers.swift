@@ -1,0 +1,236 @@
+import Foundation
+import MCPScopeCore
+
+// MARK: - A server in one repo
+
+extension AppStore {
+    /// Turns a server on or off for the agents in one repo. The switch moves at once.
+    ///
+    /// Also use it to add a server that the repo does not have yet (`availableServers(for:)`), and to
+    /// change how the repo gets the server:
+    ///
+    /// - `exposure: nil` keeps what the repo has. A new server starts in new sessions.
+    /// - `.gateway` makes it live in sessions that already run. Ask `canRunLive(_:in:)` first. For a
+    ///   command on this Mac that MCPScope may not run yet, the store shows the command and asks for
+    ///   approval first. Nothing changes until the user accepts.
+    /// - `.native` writes it to the agents' config files, for new sessions.
+    ///
+    /// A notice says when running sessions do not see the change.
+    @discardableResult
+    public func setServer(_ server: String, in repo: String, on: Bool, exposure: Exposure? = nil) -> Task<Void, Never> {
+        let row = repoServer(server, in: repo)
+        if exposure == .gateway, let row, !row.isRemote, row.allowDaemonStdio != true {
+            ask("Let MCPScope run \(server)?",
+                "MCPScope will run this command on your Mac, in the folder of \(repo), so that running sessions can use it. "
+                    + "Allow it only when you know this command.",
+                command: row.commandPreview.isEmpty ? "(command unavailable)" : row.commandPreview,
+                button: on ? "Allow and Turn On" : "Allow", about: .serverInRepo(server: server, repo: repo)) { [self] in
+                setServer(server, in: repo, on: on, exposure: exposure, approvesCommand: true)
+            }
+            return Task {}
+        }
+        return setServer(server, in: repo, on: on, exposure: exposure, approvesCommand: false)
+    }
+
+    @discardableResult
+    private func setServer(_ server: String, in repo: String, on: Bool, exposure: Exposure?,
+                           approvesCommand: Bool) -> Task<Void, Never> {
+        let item = PendingItem.serverInRepo(server: server, repo: repo)
+        return change(item, failure: "Could not turn \(server) \(on ? "on" : "off") in \(repo)", edit: {
+            $0.snapshot?.setServer(server, in: repo, on: on, exposure: exposure)
+        }) { [self] in
+            let result = try await backend.toggle(repo: repo, server: server, enabled: on, exposure: exposure?.rawValue,
+                                                  approveStdio: approvesCommand)
+            if result.appliesTo != "live" {
+                post(.info, "\(server) is \(result.enabled ? "on" : "off") in \(repo) for new sessions.",
+                     detail: "Agent sessions that already run do not see this change.", about: item)
+            }
+        }
+    }
+
+    /// The catalog servers that this repo does not have, for an Add menu.
+    public func availableServers(for repo: String) -> [CatalogServerRow] {
+        let present = Set(self.repo(repo)?.servers.map(\.name) ?? [])
+        return servers.filter { !present.contains($0.name) }
+    }
+
+    /// Whether this server can reach sessions of this repo that already run (`Exposure.gateway`).
+    public func canRunLive(_ server: String, in repo: String) -> Bool {
+        guard let row = repoServer(server, in: repo), let repo = self.repo(repo) else { return false }
+        return (repo.isGatewayEnabled || row.isGateway) && (!row.isRemote || row.isDaemonProxied)
+    }
+
+    /// The row of the repo, or the row that the server would get there.
+    private func repoServer(_ name: String, in repo: String) -> RepoServerRow? {
+        self.repo(repo)?.servers.first { $0.name == name }
+            ?? server(name).map { RepoServerRow($0, enabled: false, exposure: nil) }
+    }
+}
+
+// MARK: - Connection test
+
+extension AppStore {
+    /// Tests the whole way from the agents' config files through the service to the server. Read the
+    /// result with `connectionTest(of:in:)`.
+    ///
+    /// With `includingPause` the test also pauses the server for a moment and checks that its tools
+    /// disappear and come back. Every repo notices that, so ask the user before.
+    @discardableResult
+    public func testConnection(of server: String, in repo: String, includingPause: Bool = false) -> Task<Void, Never> {
+        let key = ServerInRepo(server: server, repo: repo)
+        guard includingPause else {
+            return load(\.[test: key]) { [backend] in
+                try await backend.verify(repo: repo, server: server, killTest: false)
+            }
+        }
+        self[test: key].isLoading = true
+        return change(.serverInRepo(server: server, repo: repo), failure: "Could not test \(server) in \(repo)") { [self] in
+            defer { self[test: key].isLoading = false }
+            do {
+                self[test: key].value = try await backend.verify(repo: repo, server: server, killTest: true)
+                self[test: key].error = nil
+            } catch {
+                self[test: key].error = describe(error)
+                throw error
+            }
+        }
+    }
+
+    /// The last test of this server in this repo. `value.ok` says if it works, `value.failures` why not.
+    /// A test that could not run at all has an `error`.
+    public func connectionTest(of server: String, in repo: String) -> Loadable<VerifyReport> {
+        self[test: ServerInRepo(server: server, repo: repo)]
+    }
+
+    subscript(test key: ServerInRepo) -> Loadable<VerifyReport> {
+        get { connectionTests[key] ?? Loadable() }
+        set { connectionTests[key] = newValue }
+    }
+}
+
+extension RepoServerRow {
+    /// Whether `AppStore.testConnection` works for this server. MCPScope can only test what goes through it.
+    public var canTestConnection: Bool {
+        isRemote ? isDaemonProxied : allowDaemonStdio == true && (isGateway || effectiveStdioMode == "daemon_managed")
+    }
+}
+
+// MARK: - A server everywhere
+
+extension AppStore {
+    /// Pauses a server in every repo at once, or resumes it. The repos keep their own switches.
+    @discardableResult
+    public func setPaused(_ paused: Bool, server: String) -> Task<Void, Never> {
+        change(.server(server), failure: "Could not \(paused ? "pause" : "resume") \(server)", edit: {
+            $0.snapshot?.setPaused(paused, server: server)
+        }) { [self] in
+            _ = try await backend.setKill(server: server, killed: paused)
+            if paused {
+                post(.info, "\(server) is paused everywhere.", detail: "Agents get no tools from it until you resume it.",
+                     about: .server(server))
+            }
+        }
+    }
+
+    /// Whether MCPScope can pause this server. It cannot when agents run a command directly.
+    public func canPause(_ server: String) -> Bool {
+        guard let row = self.server(server) else { return false }
+        return row.isPaused || (row.isRemote ? row.isDaemonProxied : row.effectiveStdioMode != "direct")
+            || repos.contains { $0.servers.contains { $0.name == server && $0.isGateway } }
+    }
+
+    /// Opens the browser to sign in to a remote server. One sign-in serves every repo and every agent.
+    ///
+    /// `isSigningIn(to:)` is true until the user has finished in the browser. Then the server row shows
+    /// the account and a notice says so.
+    @discardableResult
+    public func signIn(to server: String) -> Task<Void, Never> {
+        change(.server(server), failure: "Could not start the sign-in to \(server)") { [self] in
+            let start = try await backend.loginBroker(server: self.server(server)?.brokerKey ?? server)
+            if start.browserOpened == false, let page = start.authURL.flatMap(URL.init(string:)) { host?.open(page) }
+            waitForSignIn(to: server)
+            post(.info, "Finish the sign-in to \(server) in your browser.", about: .server(server))
+        }
+    }
+
+    /// The user has a sign-in page for this server open. Show "Waiting for your browser" and let them
+    /// start again.
+    public func isSigningIn(to server: String) -> Bool {
+        signIns.contains(server)
+    }
+
+    /// Whether to offer Sign In: the service runs, and the server uses an account that is not signed in.
+    public func canSignIn(to server: String) -> Bool {
+        guard let row = self.server(server), row.isRemote, row.authTier == "broker", !row.isPaused else { return false }
+        return row.signIn != .signedIn && snapshot?.brokerReachable == true
+    }
+
+    /// Whether to offer Sign Out, or Clear Secret when `signIn` is `.secretStored`.
+    public func canSignOut(of server: String) -> Bool {
+        guard let state = self.server(server)?.signIn else { return false }
+        return state == .signedIn || state == .secretStored
+    }
+
+    /// Asks if the stored sign-in or the stored secret of this server should be deleted.
+    public func askToSignOut(of server: String) {
+        let isSecret = self.server(server)?.signIn == .secretStored
+        let loss = "Every repository and agent on this Mac loses \(server) until you "
+        ask(isSecret ? "Clear the secret of \(server)?" : "Sign out of \(server)?",
+            isSecret ? "This deletes the stored key. \(loss)enter it again." : "This deletes the stored sign-in. \(loss)sign in again.",
+            button: isSecret ? "Clear Secret" : "Sign Out", isDestructive: true, about: .server(server)) { [self] in
+            change(.server(server), failure: isSecret ? "Could not clear the secret of \(server)" : "Could not sign out of \(server)") { [self] in
+                try await backend.logoutBroker(server: self.server(server)?.brokerKey ?? server)
+                post(.success, isSecret ? "Cleared the secret of \(server)." : "Signed out of \(server).", about: .server(server))
+            }
+        }
+    }
+
+    private func waitForSignIn(to server: String) {
+        signIns.insert(server)
+        signInTimers[server]?.cancel()
+        signInTimers[server] = Task {
+            try? await Task.sleep(for: timing.signIn)
+            guard !Task.isCancelled else { return }
+            signIns.remove(server)
+        }
+    }
+
+    /// The sign-in ends in the browser, so only the status can tell that it worked.
+    func finishSignIns() {
+        for name in signIns where server(name)?.signIn == .signedIn {
+            signIns.remove(name)
+            signInTimers.removeValue(forKey: name)?.cancel()
+            post(.success, "Signed in to \(name).", about: .server(name))
+        }
+    }
+}
+
+// MARK: - The new position of a switch
+
+extension StatusSnapshot {
+    mutating func setServer(_ name: String, in slug: String, on: Bool, exposure: Exposure?) {
+        guard let r = repos.firstIndex(where: { $0.slug == slug }) else { return }
+        if let s = repos[r].servers.firstIndex(where: { $0.name == name }) {
+            repos[r].servers[s].enabled = on
+            if let exposure { repos[r].servers[s].exposure = exposure.rawValue }
+        } else if let server = catalog.first(where: { $0.name == name }) {
+            let row = RepoServerRow(server, enabled: on, exposure: (exposure ?? .native).rawValue)
+            repos[r].servers.insert(row, at: repos[r].servers.firstIndex { $0.name > name } ?? repos[r].servers.endIndex)
+        }
+        if let c = catalog.firstIndex(where: { $0.name == name }) {
+            catalog[c].usedBy = (catalog[c].usedBy.filter { $0 != slug } + (on ? [slug] : [])).sorted()
+        }
+    }
+
+    /// Catalog entries can share one account in the service. A pause stops all of them.
+    mutating func setPaused(_ paused: Bool, server name: String) {
+        guard let key = catalog.first(where: { $0.name == name })?.brokerKey else { return }
+        for c in catalog.indices where catalog[c].brokerKey == key { catalog[c].killed = paused }
+        for r in repos.indices {
+            for s in repos[r].servers.indices where repos[r].servers[s].brokerKey == key {
+                repos[r].servers[s].killed = paused
+            }
+        }
+        if !paused { attention.removeAll { $0.code == "server_paused" && $0.server == name } }
+    }
+}

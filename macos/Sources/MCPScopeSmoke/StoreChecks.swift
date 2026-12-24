@@ -1,0 +1,559 @@
+import Foundation
+import MCPScopeCore
+import MCPScopeUI
+import Observation
+
+// `AppStore` with `FakeBackend`. Nothing here starts a process or touches the user's state.
+@MainActor
+extension MCPScopeSmoke {
+    static func checkStore() async throws {
+        let checks: [@MainActor () async throws -> Void] = [
+            checkRefresh, checkOldAnswers, checkLaunch, checkFirstRun, checkSwitch, checkQuickSwitches, checkCommandApproval,
+            checkSignIn, checkEvents, checkActivityLog, checkConnect, checkImport, checkService, checkMigration, checkResults,
+            checkPlaces,
+        ]
+        for check in checks { try await check() }
+    }
+
+    private static func makeStore(_ cli: FakeBackend, daemon: FakeDaemon? = nil, host: FakeHost? = nil,
+                                  defaults: UserDefaults = MemoryDefaults(), signIn: Duration = .seconds(60)) -> AppStore {
+        var timing = AppStore.Timing()
+        timing.poll = .milliseconds(40)
+        timing.hiddenPoll = .milliseconds(40)
+        timing.success = .milliseconds(500)
+        timing.info = .milliseconds(500)
+        timing.signIn = signIn
+        return AppStore(backend: cli, daemon: daemon, host: host, preferences: AppPreferences(defaults: defaults), timing: timing)
+    }
+
+    private static func isOn(_ store: AppStore, _ server: String, _ repo: String) -> Bool? {
+        store.repo(repo)?.servers.first { $0.name == server }?.enabled
+    }
+
+    // MARK: Refreshing
+
+    static func checkRefresh() async throws {
+        let cli = FakeBackend()
+        let store = makeStore(cli)
+        try expect(store.overall == .starting && store.repos.isEmpty, "no alarm before the first status")
+        let refresh = store.refresh()
+        try expect(store.isPending(.global(.refresh)), "a spinner for a refresh that the user asked for")
+        await refresh.value
+        try expect(!store.isPending(.global(.refresh)) && store.lastUpdated != nil && store.cliLink != nil, "a finished refresh")
+        try expect(store.repos.map(\.slug) == ["docs-site", "web-app"] && store.server("notion")?.usedBy == ["docs-site", "web-app"],
+                   "the repos and servers of the status")
+        try expect(store.overall == .needsAttention(1) && store.menuBarNumber == 1, "one thing that needs the user")
+
+        // The same answer must not redraw a view.
+        let isDrawnAgain = Flag()
+        withObservationTracking { _ = store.repos } onChange: { isDrawnAgain.set() }
+        await store.refresh().value
+        try expect(!isDrawnAgain.isSet, "no change of repos without a difference")
+
+        cli.failures["status"] = "broken"
+        await store.refresh().value
+        try expect(store.loadError == "broken" && store.repos.count == 2, "the error, and still the last state")
+        cli.failures = [:]
+        await store.refresh().value
+        try expect(store.loadError == nil, "no error after a refresh that worked")
+    }
+
+    static func checkOldAnswers() async throws {
+        let cli = FakeBackend()
+        let store = makeStore(cli)
+        cli.revision = 5
+        await store.refresh().value
+        (cli.revision, cli.paused) = (4, ["notion"])
+        await store.refresh().value
+        try expect(store.server("notion")?.isPaused == false, "the newer state instead of an old answer")
+        cli.revision = 5
+        await store.refresh().value
+        try expect(store.server("notion")?.isPaused == true, "an answer of the same revision")
+        (cli.instance, cli.revision, cli.paused) = ("second", 1, [])
+        await store.refresh().value
+        try expect(store.server("notion")?.isPaused == false, "revision 1 of a service that started again")
+    }
+
+    static func checkLaunch() async throws {
+        let cli = FakeBackend(), daemon = FakeDaemon(cli)
+        cli.isRunning = false
+        cli.hasManifest = false
+        daemon.isSlow = true
+        let store = makeStore(cli, daemon: daemon)
+        let start = store.start()
+        try expect(store.overall == .starting, "starting, not stopped")
+        try await eventually("the repos while the service starts") { !store.repos.isEmpty }
+        try expect(store.overall == .starting && store.attention.isEmpty, "no alarm while the service starts")
+        daemon.isSlow = false
+        await start.value
+        try expect(cli.count("init") == 1 && store.snapshot?.brokerReachable == true && store.overall == .needsAttention(1),
+                   "a new manifest and a running service")
+        store.stop()
+
+        // A service that cannot start is an alarm, and one click tries again.
+        (cli.isRunning, daemon.canStart) = (false, false)
+        let second = makeStore(cli, daemon: daemon)
+        await second.start().value
+        try expect(second.overall == .stopped && second.attention.first?.action == .startService, "a stopped service")
+        second.fix(second.attention[0])
+        try expect(second.overall == .starting && second.isFixing(second.attention[0]), "a service that starts again")
+        try await eventually("an error with the place of the log") {
+            second.notices.first?.detail?.contains("/tmp/state/logs/daemon.log") == true && second.overall == .stopped
+        }
+        daemon.canStart = true
+        await second.startService().value
+        try expect(second.overall == .needsAttention(1) && second.notices.isEmpty, "a service that started after all")
+        second.stop()
+
+        // Only launchd starts a service that is registered with it.
+        (cli.isRunning, cli.isInstalled, daemon.canStart) = (false, true, false)
+        let third = makeStore(cli, daemon: daemon)
+        await third.refresh().value
+        await third.startService().value
+        try expect(cli.count("restart") == 1 && third.overall == .needsAttention(1), "a background service that runs again")
+    }
+
+    static func checkFirstRun() async throws {
+        let cli = FakeBackend()
+        cli.on = [:]
+        let store = makeStore(cli)
+        await store.refresh().value
+        try await eventually("the servers that the agents have") { store.imports.value != nil }
+        await store.refresh().value
+        try expect(cli.count("onboard") == 1, "one look at the global configs")
+    }
+
+    // MARK: Switches
+
+    static func checkSwitch() async throws {
+        let cli = FakeBackend()
+        let store = makeStore(cli)
+        await store.refresh().value
+        let item = PendingItem.serverInRepo(server: "notion", repo: "web-app")
+
+        cli.held = ["toggle"]
+        let off = store.setServer("notion", in: "web-app", on: false)
+        try expect(isOn(store, "notion", "web-app") == false && store.server("notion")?.usedBy == ["docs-site"], "the new position at once")
+        try expect(store.isPending(item) && !store.isPending(.server("notion"))
+            && !store.isPending(.serverInRepo(server: "linear", repo: "web-app")), "progress only on that switch")
+        await store.refresh().value
+        try expect(isOn(store, "notion", "web-app") == false, "the new position also after a refresh with the old state")
+        cli.release()
+        await off.value
+        try expect(!store.isPending(item) && isOn(store, "notion", "web-app") == false && cli.on["web-app"]?["notion"] == false,
+                   "a finished switch")
+        try expect(store.notices.first?.kind == .info, "a note that running sessions do not see it")
+
+        // An answer from before a change can arrive after it. It must not move the switch back.
+        cli.held = ["status"]
+        let asked = cli.count("status")
+        let slow = store.refresh()
+        try await eventually("a slow status") { cli.count("status") == asked + 1 }
+        let again = store.setServer("notion", in: "web-app", on: true)
+        try await eventually("a change during the status") { cli.on["web-app"]?["notion"] == true && !store.notices.isEmpty }
+        let isMoved = Flag()
+        withObservationTracking { _ = store.repos } onChange: { isMoved.set() }
+        cli.release()
+        await slow.value
+        await again.value
+        try expect(!isMoved.isSet && isOn(store, "notion", "web-app") == true && cli.count("status") >= asked + 2, "a second look instead of the old answer")
+        await store.setServer("notion", in: "web-app", on: false).value
+
+        // A failure takes the switch back and says why.
+        cli.failures["toggle"] = "the file is in Git"
+        let on = store.setServer("notion", in: "web-app", on: true)
+        try expect(isOn(store, "notion", "web-app") == true && store.notices.isEmpty, "the new position, without the old notice")
+        await on.value
+        try expect(isOn(store, "notion", "web-app") == false && store.notices.map(\.detail) == ["the file is in Git"]
+            && store.notices.first?.kind == .error, "the old position and the reason")
+        try await Task.sleep(for: .milliseconds(800))
+        try expect(store.notices.count == 1, "an error that stays")
+        store.dismiss(store.notices[0])
+        try expect(store.notices.isEmpty, "a dismissed error")
+        cli.failures = [:]
+
+        // A server that the repo does not have yet.
+        try expect(store.availableServers(for: "web-app").map(\.name) == ["sentry"], "the servers to add")
+        let add = store.setServer("sentry", in: "web-app", on: true)
+        try expect(store.repo("web-app")?.servers.map(\.name) == ["linear", "notion", "playwright", "sentry"], "the new server in its place")
+        await add.value
+        try expect(isOn(store, "sentry", "web-app") == true, "an added server")
+    }
+
+    static func checkQuickSwitches() async throws {
+        let cli = FakeBackend()
+        let store = makeStore(cli)
+        await store.refresh().value
+        cli.held = ["toggle"]
+        store.setServer("notion", in: "web-app", on: false)
+        let second = store.setServer("notion", in: "web-app", on: true)
+        let other = store.setServer("linear", in: "web-app", on: false)
+        try expect(isOn(store, "notion", "web-app") == true && isOn(store, "linear", "web-app") == false, "the last positions at once")
+        func switches() -> [String] { cli.calls.filter { $0.hasPrefix("toggle") } }
+        try await eventually("the first switch") { !switches().isEmpty }
+        try await Task.sleep(for: .milliseconds(50))
+        try expect(switches() == ["toggle web-app notion off"], "one change at a time")
+        cli.release()
+        await second.value
+        await other.value
+        try expect(switches() == ["toggle web-app notion off", "toggle web-app notion on", "toggle web-app linear off"], "every switch, in order")
+        try expect(isOn(store, "notion", "web-app") == true && isOn(store, "linear", "web-app") == false, "the last positions in the end")
+
+        // A failure does not drop the changes behind it.
+        cli.failures["kill"] = "no answer"
+        store.setPaused(true, server: "linear")
+        let last = store.setServer("linear", in: "web-app", on: true)
+        try expect(store.server("linear")?.isPaused == true, "a paused server at once")
+        await last.value
+        try expect(store.server("linear")?.isPaused == false && isOn(store, "linear", "web-app") == true, "only the failed change taken back")
+        cli.failures = [:]
+
+        await store.setPaused(true, server: "notion").value
+        try expect(cli.paused == ["notion"] && store.repo("docs-site")?.servers.first?.isPaused == true && store.canPause("notion"),
+                   "a server that is paused in every repo")
+        try expect(store.overall == .needsAttention(1) && store.command(for: .server("notion")) == "mcpscope resume notion",
+                   "a pause that the user chose is no alarm")
+    }
+
+    static func checkCommandApproval() async throws {
+        let cli = FakeBackend(), host = FakeHost()
+        let store = makeStore(cli, host: host)
+        await store.refresh().value
+        store.surfaceAppeared(.panel)
+        try expect(store.canRunLive("playwright", in: "web-app"), "a server that can run live")
+        await store.setServer("playwright", in: "web-app", on: true, exposure: .gateway).value
+        try expect(store.confirmation?.command == "npx @playwright/mcp" && cli.count("toggle") == 0
+            && isOn(store, "playwright", "web-app") == false, "the command, before anything runs")
+        try expect(host.opened == ["window"] && store.route == .repos("web-app"), "a question in the window, not in the panel")
+        store.cancelConfirmation()
+        try expect(store.confirmation == nil, "a cancelled question")
+
+        store.setServer("playwright", in: "web-app", on: true, exposure: .gateway)
+        guard let question = store.confirmation else { throw Failure(description: "expected a question") }
+        // SwiftUI can clear the binding first, and a fast double click can accept twice.
+        store.cancelConfirmation()
+        store.accept(question)
+        store.accept(question)
+        try await eventually("a server that runs live") { cli.gateway == ["web-app/playwright"] }
+        try expect(cli.calls.filter { $0.hasPrefix("toggle") } == ["toggle web-app playwright on gateway approved"], "one approved switch")
+
+        store.surfaceAppeared(.window)
+        store.surfaceDisappeared(.panel)
+        host.opened = []
+        store.askToSignOut(of: "notion")
+        try expect(host.opened.isEmpty && store.confirmation?.isDestructive == true, "a question where the user already is")
+        store.surfaceDisappeared(.window)
+        try expect(store.confirmation == nil, "no question after its window closed")
+    }
+
+    static func checkSignIn() async throws {
+        let cli = FakeBackend(), host = FakeHost()
+        let store = makeStore(cli, host: host)
+        await store.refresh().value
+        try expect(store.canSignIn(to: "linear") && !store.canSignIn(to: "notion") && store.canSignOut(of: "notion")
+            && !store.canSignIn(to: "playwright"), "who can sign in")
+        store.fix(store.attention[0])
+        try expect(store.isFixing(store.attention[0]), "a sign-in that starts")
+        try await eventually("the sign-in page") { host.opened == ["https://example.com/authorize"] }
+        try await eventually("a sign-in that waits for the browser") { store.isSigningIn(to: "linear") && !store.isPending(.server("linear")) }
+        try expect(cli.calls.contains("login linear-id"), "the broker ID in the sign-in")
+        cli.signedOut = []
+        await store.refresh().value
+        try expect(!store.isSigningIn(to: "linear") && store.notices.last?.text == "Signed in to linear." && store.overall == .fine, "a finished sign-in")
+        try await eventually("no notice after its time") { store.notices.isEmpty }
+
+        cli.signedOut = ["linear"]
+        let impatient = makeStore(cli, signIn: .milliseconds(100))
+        await impatient.refresh().value
+        await impatient.signIn(to: "linear").value
+        try await eventually("no endless wait for the browser") { !impatient.isSigningIn(to: "linear") }
+    }
+
+    // MARK: The event stream
+
+    static func checkEvents() async throws {
+        let cli = FakeBackend()
+        let store = makeStore(cli)
+        await store.start().value
+        cli.send(.hello(DaemonInfo(instanceID: "first", revision: 1)))
+        try await eventually("a live connection with the recent requests") { store.connection == .live && store.activity.events.count == 1 }
+        await store.refresh().value
+
+        // Somebody changes something in a terminal, and the service reports it ten times.
+        var before = cli.count("status")
+        cli.paused = ["notion"]
+        for revision in 2...11 {
+            cli.revision = revision
+            cli.send(.change(revision: UInt64(revision), topics: ["servers"]))
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try await eventually("the change from outside") { store.server("notion")?.isPaused == true }
+        try await Task.sleep(for: .milliseconds(250))
+        // One is normal. A busy computer can stretch the burst beyond one debounce.
+        try expect((1...3).contains(cli.count("status") - before), "few refreshes for ten events, not \(cli.count("status") - before)")
+
+        // The refresh after our own change has read this revision already.
+        await store.setPaused(false, server: "notion").value
+        before = cli.count("status")
+        cli.send(.change(revision: UInt64(cli.revision), topics: ["servers"]))
+        try await Task.sleep(for: .milliseconds(250))
+        try expect(cli.count("status") == before, "no refresh for a known revision")
+
+        // Without the stream a timer finds the changes.
+        cli.send(.interrupted("gone"))
+        try await eventually("a timer") { store.connection == .polling }
+        cli.paused = ["linear"]
+        try await eventually("a change that the timer found") { store.server("linear")?.isPaused == true }
+
+        cli.send(.hello(DaemonInfo(instanceID: "first", revision: UInt64(cli.revision))))
+        try await eventually("a live connection again") { store.connection == .live }
+        await store.refresh().value
+        before = cli.count("status")
+        try await Task.sleep(for: .milliseconds(150))
+        try expect(cli.count("status") == before, "no timer with a live stream")
+
+        cli.isRunning = false
+        cli.send(.offline("no socket"))
+        try await eventually("a stopped service") { store.connection == .offline && store.overall == .stopped }
+        store.stop()
+
+        let old = FakeBackend()
+        let polling = makeStore(old)
+        await polling.start().value
+        old.send(.unsupported)
+        try await eventually("a timer for an older CLI") { polling.connection == .polling }
+        old.paused = ["notion"]
+        try await eventually("a change without any event") { polling.server("notion")?.isPaused == true }
+        polling.stop()
+    }
+
+    static func checkActivityLog() async throws {
+        let cli = FakeBackend()
+        let store = makeStore(cli)
+        await store.start().value
+        cli.send(.hello(DaemonInfo(instanceID: "first", revision: 1)))
+        try await eventually("the recent requests") { store.activity.events.count == 1 }
+        await store.refresh().value
+        let isDrawnAgain = Flag()
+        withObservationTracking { _ = (store.repos, store.attention, store.notices, store.lastUpdated) } onChange: { isDrawnAgain.set() }
+        for second in 0..<600 {
+            let time = Date(timeIntervalSince1970: 1_800_000_000 + Double(second)).formatted(.iso8601)
+            let json = #"{"type":"activity","activity":{"timestamp":"\#(time)","server":"linear-id","method":"tools/call"}}"#
+            guard let event = StreamEvent(jsonLine: Data(json.utf8)) else { throw Failure(description: "expected an event") }
+            cli.send(event)
+            cli.send(event)
+        }
+        try await eventually("the newest requests") { store.activity.events.count == ActivityLog.limit }
+        let times = store.activity.events.map(\.time)
+        try expect(times == times.sorted(by: >) && Set(store.activity.events.map(\.id)).count == ActivityLog.limit, "each request once, newest first")
+        try expect(!isDrawnAgain.isSet, "no redraw of the rest of the app")
+        try expect(store.serverName(for: store.activity.events[0]) == "linear", "the name of a server from its broker ID")
+        store.stop()
+    }
+
+    // MARK: Setup flows
+
+    static func checkConnect() async throws {
+        let cli = FakeBackend(), host = FakeHost()
+        host.folder = URL(fileURLWithPath: "/tmp/projects")
+        let store = makeStore(cli, host: host)
+        await store.refresh().value
+        await store.chooseFolder().value
+        guard let scan = store.scan.value, let repo = scan.repos.last else { throw Failure(description: "expected a scan") }
+        try expect(host.opened == ["window"] && store.route == .connect && scan.repos.map(\.name) == ["api-server", "mobile-app"]
+            && repo.state == .hasOwnConfig && repo.canConnect && repo.needsReview && repo.connectedSlug == nil, "two repos that can be connected")
+
+        // A second folder ends the scan of the first one.
+        cli.held = ["scan"]
+        let slow = store.scan(folder: URL(fileURLWithPath: "/tmp/huge"))
+        let quick = store.scan(folder: URL(fileURLWithPath: "/tmp/projects"))
+        try await eventually("a running scan") { cli.count("scan /tmp/huge") == 1 }
+        cli.release()
+        await slow.value
+        try expect(store.scan.isLoading && store.scan.value == scan, "the last result while the new scan runs")
+        await quick.value
+        try expect(!store.scan.isLoading && store.scan.value == scan && store.scan.error == nil, "only the result of the last scan")
+
+        // An effect outside of the repo needs an answer first.
+        cli.risks = ["prune"]
+        let item = PendingItem.repo(repo.root)
+        store.surfaceAppeared(.window)
+        let connect = store.connect(repo, options: ConnectOptions(removesGlobalEntries: true))
+        try expect(store.isPending(item), "progress on the repo")
+        await connect.value
+        guard let question = store.confirmation else { throw Failure(description: "expected a question") }
+        try expect(question.message == "This affects prune." && question.item == item && store.repo("mobile-app") == nil, "the effect, before it happens")
+        store.accept(question)
+        try await eventually("a connected repo") { store.repo("mobile-app") != nil && !store.isPending(item) }
+        try expect(cli.calls.filter { $0.hasPrefix("adopt") } == [
+            "adopt mobile-app plan-1 dry-run takeover prune", "adopt mobile-app plan-1 takeover prune confirm=prune",
+        ], "a dry run, then the accepted change")
+        try expect(store.notices.first?.backupID == "backup-1" && store.scan.value?.repos.last?.connectedSlug == "mobile-app", "a backup to undo it")
+
+        // Undo.
+        store.askToUndo(store.notices[0])
+        guard let undo = store.confirmation else { throw Failure(description: "expected a question before the undo") }
+        store.accept(undo)
+        try await eventually("a repo that is gone again") { store.repo("mobile-app") == nil && cli.count("restore backup-1") == 1 }
+        try await eventually("no more undo") { store.notices.allSatisfy { $0.backupID == nil } && store.scan.value?.repos.last?.connectedSlug == nil }
+
+        // The files changed after the scan.
+        guard let other = store.scan.value?.repos.first else { throw Failure(description: "expected a repo") }
+        (cli.risks, cli.planSHA) = ([], "plan-2")
+        await store.connect(other, options: other.suggestedOptions).value
+        try expect(store.repo("api-server") == nil && store.notices.last?.kind == .warning
+            && store.scan.value?.repos.first?.audit?.planSHA256 == "plan-2", "a new review instead of a change")
+        guard let fresh = store.scan.value?.repos.first else { throw Failure(description: "expected a repo") }
+        await store.connect(fresh, options: ConnectOptions(readOnly: true)).value
+        try expect(cli.calls.last { $0.hasPrefix("adopt") } == "adopt api-server plan-2 shadow" && store.repo("api-server") != nil, "a read-only repo")
+
+        store.askToDisconnect("api-server", removingFiles: true)
+        guard let goodbye = store.confirmation else { throw Failure(description: "expected a question before the end") }
+        store.accept(goodbye)
+        try await eventually("a disconnected repo") { store.repo("api-server") == nil && cli.count("remove-repo api-server clean") == 1 }
+    }
+
+    static func checkImport() async throws {
+        let cli = FakeBackend()
+        let store = makeStore(cli)
+        await store.refresh().value
+        await store.loadImports().value
+        func names() -> [String]? { store.imports.value?.selected.map(\.name) }
+        func candidate(_ name: String) throws -> OnboardCandidate {
+            guard let found = store.imports.value?.plan.candidates.first(where: { $0.name == name }) else {
+                throw Failure(description: "expected \(name)")
+            }
+            return found
+        }
+        try expect(names() == ["notion", "sentry"] && store.imports.value?.isEverythingSelected == true, "only what can be imported")
+        store.setImportStoresSecrets(true)
+        try expect(names() == ["notion", "sentry", "github"], "also a server with a key, after the user agreed")
+        store.setImportStoresSecrets(false)
+        store.setImport(try candidate("figma"), selected: true)
+        store.setImport(try candidate("sentry"), selected: false)
+        try expect(names() == ["notion"], "no server that cannot be imported")
+        await store.loadImports().value
+        try expect(names() == ["notion"], "the same choices for the same list")
+
+        // Removing global entries needs one more answer.
+        store.setImportRemovesGlobalEntries(true)
+        store.importSelected()
+        guard let question = store.confirmation else { throw Failure(description: "expected a question") }
+        try expect(cli.calls.allSatisfy { !$0.hasPrefix("import") }, "no import before the answer")
+
+        // The global configs change while the question is open.
+        (cli.planSHA, cli.candidates) = ("plan-2", ["sentry"])
+        store.accept(question)
+        try await eventually("a new list to review") { store.imports.value?.plan.planSHA256 == "plan-2" }
+        try expect(names() == ["sentry"] && store.imports.value?.removesGlobalEntries == false, "new choices for a new list")
+        try await eventually("the reason") { store.notices.last?.kind == .warning }
+
+        store.importSelected()
+        try await eventually("an import") { store.notices.last?.backupID == "backup-2" }
+        try expect(cli.calls.filter { $0.hasPrefix("import") } == ["import plan-1 notion prune", "import plan-2 sentry"], "the exact choices")
+    }
+
+    static func checkService() async throws {
+        let cli = FakeBackend(), daemon = FakeDaemon(cli)
+        let store = makeStore(cli, daemon: daemon)
+        await store.refresh().value
+        cli.calls = []
+        func steps() -> [String] { cli.calls.filter { !["status", "activity"].contains($0) } }
+
+        let on = store.setKeepsRunning(true)
+        try expect(store.keepsRunning && store.canKeepRunning && store.overall == .starting, "the new position at once")
+        await on.value
+        try expect(steps() == ["stopForHandoff", "install", "ensureRunning"] && store.keepsRunning && store.notices.isEmpty,
+                   "the app's service stops before the other one starts")
+        cli.calls = []
+        await store.restartService().value
+        try expect(steps() == ["restart", "ensureRunning"], "a restart of the background service")
+        cli.calls = []
+        await store.setKeepsRunning(false).value
+        try expect(steps() == ["uninstall", "ensureRunning after uninstall", "ensureRunning"] && !store.keepsRunning, "back to the app's service")
+
+        // A service that somebody else started holds the socket.
+        daemon.strangerHoldsSocket = true
+        cli.calls = []
+        await store.setKeepsRunning(true).value
+        try expect(steps() == ["stopForHandoff", "ensureRunning"] && !store.keepsRunning && store.notices.last?.kind == .error
+            && store.overall == .needsAttention(1), "the old state and an error")
+
+        let link = store.setCommandLineTool(installed: true)
+        try expect(store.cliLink?.installed == true, "the new position at once")
+        await link.value
+        try expect(cli.hasLink && store.notices.last?.detail?.contains("/tmp/bin") == true, "a hint about the PATH")
+
+        // The cache switch goes back, because this backend cannot change it.
+        let cache = store.setCachesReadOnlyResults(true)
+        try expect(store.cache?.tier2Enabled == true, "the new position at once")
+        await cache.value
+        try expect(store.cache?.tier2Enabled == false, "the old position after a failure")
+    }
+
+    static func checkMigration() async throws {
+        let cli = FakeBackend(), daemon = FakeDaemon(cli)
+        cli.hasLegacyHome = true
+        daemon.migrationWarning = "an old service still runs"
+        let store = makeStore(cli, daemon: daemon)
+        await store.refresh().value
+        try expect(store.hasLegacyHome, "files of an old version")
+        await store.migrateLegacyHome().value
+        try expect(cli.calls.filter { ["migrate-home", "restartAfterMigration"].contains($0) } == ["migrate-home", "restartAfterMigration"]
+            && !store.hasLegacyHome, "moved files, then a new start of the service")
+        try expect(store.notices.last?.kind == .warning && store.notices.last?.backupID == "backup-3"
+            && store.notices.last?.detail == "1 file did not move. an old service still runs", "what did not work")
+    }
+
+    static func checkResults() async throws {
+        let cli = FakeBackend()
+        let store = makeStore(cli)
+        await store.refresh().value
+        cli.held = ["doctor"]
+        let health = store.loadHealth()
+        try expect(store.health.isLoading && store.health.value == nil, "a first load")
+        // A slow check must not hold up a switch.
+        await store.setServer("notion", in: "web-app", on: false).value
+        try expect(store.health.isLoading, "a switch that did not wait for the health")
+        cli.release()
+        await health.value
+        try expect(!store.health.isLoading && store.health.value?.ok == true, "a result")
+        cli.failures["doctor"] = "broken"
+        await store.loadHealth().value
+        try expect(store.health.error == "broken" && store.health.value?.ok == true, "the error next to the last result")
+
+        await store.testConnection(of: "notion", in: "docs-site", includingPause: true).value
+        let test = store.connectionTest(of: "notion", in: "docs-site")
+        try expect(test.value?.failures == ["no answer"] && !test.isLoading && store.connectionTest(of: "notion", in: "web-app").value == nil,
+                   "the test of one server in one repo")
+        await store.loadVersions().value
+        try expect(store.versions.error != nil && store.versions.value == nil, "an error without a result")
+    }
+
+    static func checkPlaces() async throws {
+        let cli = FakeBackend(), host = FakeHost(), defaults = MemoryDefaults()
+        let store = makeStore(cli, host: host, defaults: defaults)
+        try expect(store.route == .overview && store.preferences.showsMenuBarIcon && store.preferences.menuBarNumber == .attention, "the defaults")
+        store.route = .repos("web-app")
+        store.section = .servers
+        store.route = .servers("notion")
+        store.section = .repos
+        try expect(store.route == .repos("web-app"), "a section with the item from last time")
+        store.open(URL(string: "mcpscope://show/settings")!)
+        try expect(host.opened == ["settings"] && store.route == .repos("web-app"), "the settings in their own window")
+        store.open(URL(string: "mcpscope://toggle/notion")!)
+        try expect(host.opened == ["settings", "window"] && store.route == .overview && cli.calls.isEmpty, "the overview for an unknown link")
+        store.section = .servers
+        store.preferences.menuBarNumber = .serversOn
+        store.preferences.showsMenuBarIcon = false
+        await store.refresh().value
+        try expect(store.menuBarNumber == 3, "the number of servers that are on")
+
+        let next = makeStore(cli, defaults: defaults)
+        try expect(next.route == .servers("notion") && next.preferences.lastOpenedRepo == "web-app"
+            && next.preferences.menuBarNumber == .serversOn && !next.preferences.showsMenuBarIcon, "the choices after a new start")
+        try expect(store.command(for: .serverInRepo(server: "notion", repo: "web-app")) == "mcpscope off notion --repo web-app"
+            && store.command(for: .server("linear")) == "mcpscope login linear"
+            && store.command(for: .repo("/tmp/it's")) == #"mcpscope adopt '/tmp/it'\''s'"#, "the same in the terminal")
+    }
+}

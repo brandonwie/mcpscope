@@ -1,0 +1,336 @@
+import Foundation
+import MCPScopeCore
+import MCPScopeUI
+
+/// A small MCPScope in memory. It answers with JSON, so that each check also decodes real models.
+///
+/// Repos: `web-app` has `notion`, `linear` and `playwright` (off), and `docs-site` has `notion`.
+@MainActor
+final class FakeBackend: PartialBackend {
+    // The state. A check changes it, or the commands do.
+    var instance = "first"
+    var revision = 1
+    var isRunning = true
+    var hasManifest = true
+    var on: [String: [String: Bool]] = [
+        "web-app": ["notion": true, "linear": true, "playwright": false], "docs-site": ["notion": true],
+    ]
+    var gateway: Set<String> = []
+    var paused: Set<String> = []
+    var signedOut: Set<String> = ["linear"]
+    var hasLegacyHome = false
+    var candidates = ["notion", "sentry"]
+    var planSHA = "plan-1"
+    var risks: [String] = []
+    var isInstalled = false
+    var hasLink = false
+
+    /// The commands in the order they came.
+    var calls: [String] = []
+    /// A command with a name in here fails with this text.
+    var failures: [String: String] = [:]
+    /// A command with a name in here waits for `release()`.
+    var held: Set<String> = []
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    private let stream = AsyncStream.makeStream(of: StreamEvent.self)
+
+    nonisolated func events() -> AsyncStream<StreamEvent> { stream.stream }
+    func send(_ event: StreamEvent) { stream.continuation.yield(event) }
+
+    func release() {
+        held = []
+        for command in waiting { command.resume() }
+        waiting = []
+    }
+
+    func count(_ command: String) -> Int { calls.filter { $0 == command }.count }
+
+    private func run(_ command: String) async throws {
+        calls.append(command)
+        let name = String(command.prefix { $0 != " " })
+        if held.contains(name) { await withCheckedContinuation { waiting.append($0) } }
+        if let text = failures[name] { throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: \(text)\n") }
+    }
+
+    private func answer<T: Decodable>(_ json: Any) throws -> T {
+        try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+
+    // MARK: State
+
+    func status() async throws -> StatusSnapshot {
+        // The answer is from the moment of the question, also when it arrives late.
+        let now = Result { try snapshot() }
+        try await run("status")
+        return try now.get()
+    }
+
+    private func snapshot() throws -> StatusSnapshot {
+        guard hasManifest else { throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: no manifest") }
+        func server(_ name: String) -> [String: Any] {
+            let isPaused = paused.contains(name)
+            let row: [String: Any] = ["name": name, "broker_alive": isRunning && !isPaused, "killed": isPaused]
+            let kind: [String: Any] = name == "playwright"
+                ? ["transport": "stdio", "auth_tier": "none", "command": "npx", "args": ["@playwright/mcp"]]
+                : ["transport": "http", "auth_tier": "broker", "broker_id": "\(name)-id",
+                   "oauth_status": !isRunning ? "unknown" : isPaused ? "disabled"
+                       : signedOut.contains(name) ? "sign_in_required" : "authenticated"]
+            return row.merging(kind) { $1 }
+        }
+        let names = Set(on.values.flatMap(\.keys)).union(on.isEmpty ? [] : ["sentry"]).sorted()
+        let repos = on.keys.sorted().map { slug -> [String: Any] in
+            ["slug": slug, "path": "/tmp/\(slug)", "vendors": ["claude"], "gateway_enabled": true,
+             "servers": on[slug]!.keys.sorted().map { name in
+                 server(name).merging(["enabled": on[slug]![name]!,
+                                       "exposure": gateway.contains("\(slug)/\(name)") ? "gateway" : "native"]) { $1 }
+             }]
+        }
+        var attention: [[String: Any]] = []
+        if !isRunning {
+            attention = [["code": "service_offline", "severity": "critical", "title": "The service is not running",
+                          "action": "start_service", "command": "mcpscope service install"]]
+        } else {
+            attention = signedOut.sorted().map {
+                ["code": "sign_in_required", "severity": "warning", "title": "Sign in to \($0)", "server": $0,
+                 "action": "sign_in", "command": "mcpscope login \($0)"]
+            } + paused.sorted().map {
+                ["code": "server_paused", "severity": "info", "title": "\($0) is paused", "server": $0,
+                 "action": "resume", "command": "mcpscope resume \($0)"]
+            }
+        }
+        return try answer([
+            "version": "0.4.0", "manifest_path": "/tmp/manifest.json", "has_legacy_home": hasLegacyHome,
+            "broker_reachable": isRunning, "broker_transport": "unix", "broker_url": "http://127.0.0.1:1",
+            "instance_id": isRunning ? instance : "", "revision": isRunning ? revision : 0,
+            "socket_path": "/tmp/state/run/mcpscope.sock",
+            "catalog": names.map { name in
+                server(name).merging(["used_by": on.keys.sorted().filter { on[$0]?[name] == true }]) { $1 }
+            },
+            "repos": repos, "attention": attention,
+            "cache": ["entries": 0, "max_entries": 1, "hits": 0, "misses": 0, "coalesced": 0, "shadow_hits": 0,
+                      "invalidations": 0, "bytes_saved": 0, "tier2_enabled": false] as [String: Any],
+        ] as [String: Any])
+    }
+
+    func ensureInitialized() async throws {
+        try await run("init")
+        hasManifest = true
+    }
+
+    func activity() async throws -> [ActivityEvent] {
+        try await run("activity")
+        return try answer([["timestamp": "2026-01-02T03:04:05Z", "server": "notion-id", "method": "tools/list"]])
+    }
+
+    func doctor() async throws -> DoctorReport {
+        try await run("doctor")
+        return try answer(["ok": true, "checks": []] as [String: Any])
+    }
+
+    func backups() async throws -> [BackupRecord] {
+        try await run("backups")
+        return []
+    }
+
+    // MARK: Servers
+
+    func toggle(repo: String, server: String, enabled: Bool, exposure: String?, approveStdio: Bool) async throws -> ToggleResult {
+        try await run("toggle \(repo) \(server) \(enabled ? "on" : "off")"
+            + (exposure.map { " \($0)" } ?? "") + (approveStdio ? " approved" : ""))
+        on[repo]?[server] = enabled
+        if exposure == "gateway" { gateway.insert("\(repo)/\(server)") }
+        revision += 1
+        let isLive = gateway.contains("\(repo)/\(server)")
+        return try answer(["repo": repo, "server": server, "enabled": enabled, "applies_to": isLive ? "live" : "new_sessions"] as [String: Any])
+    }
+
+    func setKill(server: String, killed: Bool) async throws -> KillResult {
+        try await run("kill \(server) \(killed ? "on" : "off")")
+        if killed { paused.insert(server) } else { paused.remove(server) }
+        revision += 1
+        return try answer(["server": server, "killed": killed, "transport": "unix"] as [String: Any])
+    }
+
+    func loginBroker(server: String) async throws -> LoginStart {
+        try await run("login \(server)")
+        return LoginStart(authURL: "https://example.com/authorize", browserOpened: false)
+    }
+
+    func logoutBroker(server: String) async throws { try await run("logout \(server)") }
+
+    func verify(repo: String, server: String, killTest: Bool) async throws -> VerifyReport {
+        try await run("verify \(repo) \(server)" + (killTest ? " kill-test" : ""))
+        return try answer(["ok": false, "verdict": "broken", "repo_slug": repo, "server": server, "expected_endpoint": "",
+                           "failures": ["no answer"], "warnings": []] as [String: Any])
+    }
+
+    func setTier2Cache(enabled: Bool) async throws -> CacheStats {
+        try await run("tier2 \(enabled ? "on" : "off")")
+        throw CommandUnavailable()
+    }
+
+    // MARK: Repos
+
+    func scan(rootPath: String, depth: Int) async throws -> ScanReport {
+        try await run("scan \(rootPath)")
+        try Task.checkCancellation()
+        return try answer(["roots_scanned": [rootPath], "skipped_dirs": 2, "configs": ["mobile-app", "api-server"].map {
+            ["repo_root": "\(rootPath)/\($0)", "config_path": "\(rootPath)/\($0)/.mcp.json", "format": "claude", "sha256": "x",
+             "is_symlink": false, "contains_secrets": false, "servers": []] as [String: Any]
+        }] as [String: Any])
+    }
+
+    func audit(repoPath: String?) async throws -> AuditReport {
+        try await run("audit \(repoPath ?? "")")
+        let path = repoPath ?? "", slug = (path as NSString).lastPathComponent
+        return try answer([
+            "timestamp": "", "conflicts": [], "summary": ["global_sources": 0, "repos_audited": 1, "critical_count": 0,
+                                                          "warning_count": 0, "direct_remote_hits": 0],
+            "repos": [["repo_path": path, "slug": slug, "in_manifest": on[slug] != nil, "conflicts": [],
+                       "migration_state": on[slug] != nil ? "proxied" : "unmanaged_direct", "can_adopt_safe": true,
+                       "requires_takeover": false, "recommended_action": "adopt", "explanation": "", "plan_sha256": planSHA] as [String: Any]],
+        ] as [String: Any])
+    }
+
+    func adopt(repoPath: String, fromConfig: String?, planSHA: String?, claudeLocalFallback: Bool, takeoverForeign: Bool,
+               pruneGlobal: Bool, shadowOnly: Bool, confirm: [String], dryRun: Bool) async throws -> AdoptResult {
+        let slug = (repoPath as NSString).lastPathComponent
+        let flags = [dryRun ? "dry-run" : nil, takeoverForeign ? "takeover" : nil, pruneGlobal ? "prune" : nil,
+                     shadowOnly ? "shadow" : nil, confirm.isEmpty ? nil : "confirm=" + confirm.joined(separator: ",")]
+        try await run((["adopt \(slug) \(planSHA ?? "")"] + flags.compactMap { $0 }).joined(separator: " "))
+        guard planSHA == self.planSHA else {
+            throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: --plan-sha mismatch; rescan")
+        }
+        if !dryRun { on[slug] = ["linear": true] }
+        return try answer(["mode": shadowOnly ? "track_only" : "adopted", "slug": slug, "repo_path": repoPath, "plan_sha256": self.planSHA,
+                           "backup_id": dryRun || shadowOnly ? "" : "backup-1", "adopted_servers": ["linear"], "preserved_direct": ["figma"],
+                           "risks": risks.map { ["code": $0, "message": "This affects \($0)."] }] as [String: Any])
+    }
+
+    func removeRepo(slug: String, clean: Bool) async throws {
+        try await run("remove-repo \(slug)" + (clean ? " clean" : ""))
+        on[slug] = nil
+    }
+
+    func renderAll() async throws { try await run("render") }
+
+    func restore(backupID: String) async throws -> RestoreResult {
+        try await run("restore \(backupID)")
+        on["mobile-app"] = nil
+        return try answer(["backup_id": backupID, "restored_items": ["/tmp/a"], "removed_paths": []] as [String: Any])
+    }
+
+    // MARK: Import and setup
+
+    func onboardPlan() async throws -> OnboardPlan {
+        try await run("onboard")
+        func candidate(_ name: String, _ more: [String: Any]) -> [String: Any] {
+            let row: [String: Any] = [
+                "id": name, "name": name, "transport": "http", "suggested_auth_tier": "broker", "has_inline_secrets": false,
+                "vault_importable": false, "importable": true, "already_in_catalog": false,
+                "sources": [["vendor": "claude", "config_path": "/tmp/.claude.json", "server_name": name]],
+            ]
+            return row.merging(more) { $1 }
+        }
+        return try answer(["plan_sha256": planSHA, "sources_scanned": ["/tmp/.claude.json"], "candidates": candidates.map { candidate($0, [:]) } + [
+            candidate("github", ["importable": false, "vault_importable": true, "suggested_auth_tier": "vaulted_header"]),
+            candidate("figma", ["importable": false, "skip_reason": "missing_command"]),
+            candidate("linear", ["already_in_catalog": true]),
+        ]] as [String: Any])
+    }
+
+    func onboardApply(planSHA: String, servers: [String], vaultHeaders: Bool, pruneGlobal: Bool) async throws -> OnboardApplyResult {
+        try await run("import \(planSHA) \(servers.joined(separator: ","))" + (vaultHeaders ? " vault" : "") + (pruneGlobal ? " prune" : ""))
+        guard planSHA == self.planSHA else {
+            throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: onboarding plan SHA mismatch; rescan before applying")
+        }
+        return try answer(["dry_run": false, "plan_sha256": planSHA, "backup_id": "backup-2", "imported_servers": servers,
+                           "vaulted_servers": [], "skipped_servers": [], "pruned_global": []] as [String: Any])
+    }
+
+    func migrateHome(dryRun: Bool) async throws -> MigrateHomeResult {
+        try await run("migrate-home")
+        hasLegacyHome = false
+        return try answer(["dry_run": dryRun, "home_dir": "/tmp", "backup_id": "backup-3", "migrated_files": ["a", "b"],
+                           "cleaned_legacy_stubs": [], "skipped": ["c"], "already_migrated": false] as [String: Any])
+    }
+
+    func serviceStatus() async throws -> ServiceStatus {
+        try answer(["platform": "darwin", "label": "x", "plist_path": "", "binary_path": "", "installed": isInstalled,
+                    "loaded": isInstalled, "socket_alive": isRunning] as [String: Any])
+    }
+
+    func installService() async throws -> ServiceStatus {
+        try await run("install")
+        (isInstalled, isRunning) = (true, true)
+        return try await serviceStatus()
+    }
+
+    func uninstallService() async throws -> ServiceStatus {
+        try await run("uninstall")
+        (isInstalled, isRunning) = (false, false)
+        return try await serviceStatus()
+    }
+
+    func restartService() async throws -> ServiceStatus {
+        try await run("restart")
+        isRunning = true
+        return try await serviceStatus()
+    }
+
+    func cliLinkStatus() async -> CLILinkStatus {
+        CLILinkStatus(linkPath: "/tmp/bin/mcpscope", targetPath: "/tmp/mcpscope", installed: hasLink, conflict: false, inShellPath: false)
+    }
+    func installCLILink() async throws { try await run("link"); hasLink = true }
+    func uninstallCLILink() async throws { try await run("unlink"); hasLink = false }
+}
+
+@MainActor
+final class FakeDaemon: DaemonManaging {
+    let cli: FakeBackend
+    var supportsLaunchAgent = true
+    var canStart = true
+    /// The service needs as long as the check wants.
+    var isSlow = false
+    var strangerHoldsSocket = false
+    var migrationWarning: String?
+
+    init(_ cli: FakeBackend) { self.cli = cli }
+
+    func ensureRunning(afterUninstall: Bool) async {
+        cli.calls.append(afterUninstall ? "ensureRunning after uninstall" : "ensureRunning")
+        for _ in 0..<1000 where isSlow { try? await Task.sleep(for: .milliseconds(5)) }
+        cli.isRunning = cli.isRunning || canStart
+    }
+
+    func stopForHandoff() async throws {
+        cli.calls.append("stopForHandoff")
+        guard !strangerHoldsSocket else { throw Failure(description: "another service") }
+        cli.isRunning = false
+    }
+
+    func restartAfterMigration(using backend: any Backend) async -> String? {
+        cli.calls.append("restartAfterMigration")
+        return migrationWarning
+    }
+}
+
+@MainActor
+final class FakeHost: AppHost {
+    var opened: [String] = []
+    var folder: URL?
+    func openWindow() { opened.append("window") }
+    func openSettings() { opened.append("settings") }
+    func open(_ page: URL) { opened.append(page.absoluteString) }
+    func chooseFolder(title: String, message: String) async -> URL? { folder }
+}
+
+/// Keeps the values in memory, so that no check writes into the user's Library folder.
+final class MemoryDefaults: UserDefaults {
+    private var values: [String: Any] = [:]
+    override func object(forKey key: String) -> Any? { values[key] }
+    override func string(forKey key: String) -> String? { values[key] as? String }
+    override func set(_ value: Any?, forKey key: String) { values[key] = value }
+    override func set(_ value: Bool, forKey key: String) { values[key] = value }
+}

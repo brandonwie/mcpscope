@@ -1,0 +1,142 @@
+import Foundation
+import MCPScopeCore
+
+/// The servers that the agents on this Mac already use, and which of them the user wants to import.
+///
+/// Read it from `AppStore.imports`, and change it with `setImport(_:selected:)` and the methods next
+/// to it. All choices start again when the global configs have changed, because the user made them for
+/// the old list.
+public struct ImportDraft: Equatable, Sendable {
+    /// What MCPScope found. Show its `candidates` and `warnings`. `projectHints` names repos whose
+    /// servers are in the config of an agent. Scan those folders to connect them.
+    public let plan: OnboardPlan
+    /// MCPScope may copy keys from the global configs into its encrypted vault. Servers that need
+    /// this can be selected only while it is on.
+    public internal(set) var storesSecrets = false {
+        didSet { chosen = storesSecrets ? chosen.union(secretIDs) : chosen.subtracting(secretIDs) }
+    }
+    /// The imported servers leave the global configs of the agents, after a backup.
+    public internal(set) var removesGlobalEntries = false
+    var chosen: Set<String>
+
+    init(plan: OnboardPlan) {
+        self.plan = plan
+        chosen = Set(plan.candidates.filter { $0.importable && !$0.alreadyInCatalog }.map(\.id))
+    }
+
+    private var secretIDs: [String] {
+        plan.candidates.filter { !$0.alreadyInCatalog && !$0.importable && $0.vaultImportable }.map(\.id)
+    }
+
+    /// Whether the user can select this server. If not, its `skipExplanation` says why.
+    public func canSelect(_ candidate: OnboardCandidate) -> Bool {
+        !candidate.alreadyInCatalog && (candidate.importable || storesSecrets && candidate.vaultImportable)
+    }
+    public func isSelected(_ candidate: OnboardCandidate) -> Bool {
+        canSelect(candidate) && chosen.contains(candidate.id)
+    }
+    public var selected: [OnboardCandidate] { plan.candidates.filter(isSelected) }
+    /// For a button that changes between Select All and Select None.
+    public var isEverythingSelected: Bool { !selected.isEmpty && selected.count == plan.candidates.filter(canSelect).count }
+
+    /// Whether to show the option `storesSecrets`.
+    public var offersSecrets: Bool { plan.candidates.contains { !$0.alreadyInCatalog && $0.vaultImportable } }
+    /// Whether to show the option `removesGlobalEntries`. MCPScope removes only servers that it signs
+    /// in to itself, and only from agents that it can give them back to.
+    public var offersRemoval: Bool {
+        selected.contains { candidate in
+            ["broker", "vaulted_header"].contains(candidate.suggestedAuthTier)
+                && candidate.sources.contains { ["claude", "codex", "agy"].contains($0.vendor) }
+        }
+    }
+}
+
+extension AppStore {
+    /// Looks for servers in the global configs of the agents. It only reads, and it does not touch
+    /// folders that make macOS ask for permission. The result is in `imports`. For a new user the store
+    /// does this by itself.
+    @discardableResult
+    public func loadImports() -> Task<Void, Never> {
+        load(\.imports) { [self] in
+            let plan = try await backend.onboardPlan()
+            // The choices stay as long as the list is the one that they were made for.
+            return imports.value.flatMap { $0.plan == plan ? $0 : nil } ?? ImportDraft(plan: plan)
+        }
+    }
+
+    /// Selects a server for the import or leaves it out.
+    public func setImport(_ candidate: OnboardCandidate, selected: Bool) {
+        if selected {
+            imports.value?.chosen.insert(candidate.id)
+        } else {
+            imports.value?.chosen.remove(candidate.id)
+        }
+    }
+
+    /// Selects every server that can be selected, or none.
+    public func setAllImports(selected: Bool) {
+        guard let draft = imports.value else { return }
+        imports.value?.chosen = selected ? Set(draft.plan.candidates.filter(draft.canSelect).map(\.id)) : []
+    }
+
+    /// Lets MCPScope copy keys into its vault, and selects the servers that need this.
+    public func setImportStoresSecrets(_ on: Bool) {
+        imports.value?.storesSecrets = on
+    }
+
+    /// Removes the imported servers from the global configs of the agents. The store asks again before
+    /// it does that.
+    public func setImportRemovesGlobalEntries(_ on: Bool) {
+        imports.value?.removesGlobalEntries = on
+    }
+
+    /// Adds the selected servers to the catalog. They are off in every repo until the user turns them on.
+    ///
+    /// When the global configs changed after the check, nothing is imported. The store shows the new list
+    /// and asks the user to review it.
+    public func importSelected() {
+        // An import uses up its plan, so a second click could only fail.
+        guard let draft = imports.value, !draft.selected.isEmpty, !isPending(.global(.importing)) else { return }
+        guard draft.removesGlobalEntries, draft.offersRemoval else {
+            runImport(draft, removing: false)
+            return
+        }
+        ask("Import and remove from the global configs?",
+            "The selected servers leave the global configs of your agents, after a backup. Every repository that "
+                + "MCPScope does not manage loses them.",
+            button: "Import and Remove", isDestructive: true, about: .global(.importing)) { [self] in
+            runImport(draft, removing: true)
+        }
+    }
+
+    private func runImport(_ draft: ImportDraft, removing: Bool) {
+        change(.global(.importing), failure: "Could not import the servers") { [self] in
+            do {
+                let result = try await backend.onboardApply(
+                    planSHA: draft.plan.planSHA256, servers: draft.selected.map(\.id).sorted(),
+                    vaultHeaders: draft.storesSecrets, pruneGlobal: removing
+                )
+                let count = result.importedServers.count, secrets = result.vaultedServers.count
+                post(.success, "Imported \(count) \(count == 1 ? "server" : "servers").",
+                     detail: "Turn \(count == 1 ? "it" : "them") on in a repository to use \(count == 1 ? "it" : "them")."
+                         + (secrets == 0 ? "" : " \(secrets) \(secrets == 1 ? "key is" : "keys are") in the vault now."),
+                     about: .global(.importing), backupID: result.backupID)
+                imports.value = nil
+            } catch where isStaleImport(error) {
+                // This plan can never succeed again.
+                guard let plan = try? await backend.onboardPlan() else { throw error }
+                imports.value = ImportDraft(plan: plan)
+                post(.warning, "The global configs changed after the check.",
+                     detail: "You now see how they are at this moment. Review the list, then import again.",
+                     about: .global(.importing))
+                return
+            }
+            loadImports()
+        }
+    }
+
+    private func isStaleImport(_ error: any Error) -> Bool {
+        let text = describe(error)
+        return ["plan SHA mismatch", "sources changed before apply", "config changed during apply"].contains(where: text.contains)
+    }
+}
