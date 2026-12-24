@@ -13,6 +13,7 @@ struct GeneralSettings: View {
             MenuBarIconRow()
             if store.canKeepRunning { ServiceRow() }
             SettingsProblem(item: .global(.service))
+            SettingsProblem(item: .global(.migration))
         }
     }
 }
@@ -62,8 +63,8 @@ private struct ServiceRow: View {
     @State private var asksToTurnOff = false
 
     var body: some View {
-        let isPending = store.isPending(.global(.service))
-        let note = ServiceNote(store.service, overall: isPending ? .starting : store.overall)
+        let isPending = store.isPending(.global(.service)), isMoving = store.isPending(.global(.migration))
+        let note = ServiceNote(store.service, overall: isPending ? .starting : store.overall, hasOldData: store.hasLegacyHome)
         OptionRow("Keep the service running when MCPScope is closed", note.repair == nil ? note.text : nil, isPending: isPending,
                   isOn: Binding { store.keepsRunning } set: { isOn in
                       if isOn { store.setKeepsRunning(true) } else { asksToTurnOff = true }
@@ -74,11 +75,20 @@ private struct ServiceRow: View {
             } message: {
                 Text("The service restarts now. From then on it runs only while MCPScope is open, and your agents lose these tools when you quit.")
             }
+            .disabled(note.repair == .moveData)
         if let repair = note.repair {
             FactRow(note.text, nil, glyph: repair == .start ? .critical : .problem) {
                 switch repair {
                 case .start: Button("Start") { store.startService() }
                 case .register: Button("Try Again") { store.setKeepsRunning(true) }
+                case .moveData:
+                    LateProgress(isActive: isMoving)
+                    Button("Move Data…") {
+                        // The main window asks the question, and it can be behind this one.
+                        store.show(store.route)
+                        store.askToMoveData()
+                    }
+                    .disabled(isMoving)
                 }
             }
         }

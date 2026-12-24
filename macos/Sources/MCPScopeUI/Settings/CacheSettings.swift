@@ -9,7 +9,7 @@ struct CacheSettings: View {
         Section("Cache") {
             if let cache = store.cache {
                 OptionRow("Cache read-only results",
-                          "The same question gets the same answer from memory, until an agent changes something on that server.",
+                          "The same question gets the same answer from memory for one minute, or until an agent changes something on that server.",
                           isOn: Binding { cache.tier2Enabled } set: { store.setCachesReadOnlyResults($0) })
                 HStack(alignment: .top) {
                     number(cache.hits.formatted(), "from the cache", "Answers from the cache since the service started")

@@ -15,7 +15,8 @@ struct StorageSettings: View {
             }
             versions
         }
-        .task { store.loadVersions() }
+        // Another service can have another version.
+        .task(id: store.snapshot?.instanceID) { store.loadVersions() }
     }
 
     @ViewBuilder

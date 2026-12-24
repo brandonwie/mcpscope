@@ -7,6 +7,8 @@ public struct ServiceNote: Equatable, Sendable {
         case start
         /// macOS knows the service, but does not run it. Another one answers, which stops with the app.
         case register
+        /// The files of version 0.2 are at their old place, and the service does not start before they move.
+        case moveData
     }
 
     public let text: String
@@ -14,9 +16,10 @@ public struct ServiceNote: Equatable, Sendable {
     public let repair: Repair?
 
     /// - Parameter overall: `.starting` also while the user changes how the service runs.
-    public init(_ service: ServiceStatus?, overall: AppStore.Overall) {
+    public init(_ service: ServiceStatus?, overall: AppStore.Overall, hasOldData: Bool = false) {
         let isRegistered = service?.installed ?? false
         switch overall {
+        case _ where hasOldData: (text, repair) = ("Your data must move once. Then the service can start.", .moveData)
         case .starting: (text, repair) = ("Starting the service…", nil)
         case .stopped: (text, repair) = ("The service is stopped.", .start)
         case _ where isRegistered && service?.loaded == false:

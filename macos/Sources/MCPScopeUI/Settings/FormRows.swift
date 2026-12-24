@@ -47,18 +47,19 @@ struct OptionRow: View {
     }
 
     var body: some View {
-        Toggle(isOn: $isOn) {
-            HStack(spacing: Theme.gap) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                    if let text { Text(text).font(.detail).foregroundStyle(.detail) }
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: Theme.gap)
-                LateProgress(isActive: isPending)
-            }
+        HStack(alignment: .firstTextBaseline, spacing: Theme.gap) {
+            // A form can put a label of its own under the switch, so the text stands beside it. VoiceOver reads it with the switch.
+            label.fixedSize(horizontal: false, vertical: true).accessibilityHidden(true)
+            Spacer(minLength: Theme.gap)
+            LateProgress(isActive: isPending)
+            Toggle(isOn: $isOn) { label }.labelsHidden().toggleStyle(.switch).controlSize(.small)
         }
-        .toggleStyle(.switch)
-        .controlSize(.small)
+    }
+
+    private var label: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+            if let text { Text(text).font(.detail).foregroundStyle(.detail) }
+        }
     }
 }
