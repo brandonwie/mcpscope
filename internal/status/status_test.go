@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,8 +45,8 @@ func fixture(t *testing.T, m *manifest.Manifest) (home, path string) {
 	return home, path
 }
 
-// stub plays the daemon on the socket of an isolated home.
-func stub(t *testing.T, home string, routes map[string]http.HandlerFunc) {
+// stub plays the daemon on the socket of an isolated home, and counts its open connections.
+func stub(t *testing.T, home string, routes map[string]http.HandlerFunc) *atomic.Int32 {
 	t.Helper()
 	if err := os.MkdirAll(manifest.RunDir(home), 0o700); err != nil {
 		t.Fatal(err)
@@ -58,9 +59,18 @@ func stub(t *testing.T, home string, routes map[string]http.HandlerFunc) {
 	for route, handle := range routes {
 		mux.HandleFunc(route, handle)
 	}
-	srv := &http.Server{Handler: mux}
+	var open atomic.Int32
+	srv := &http.Server{Handler: mux, ConnState: func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			open.Add(1)
+		case http.StateClosed:
+			open.Add(-1)
+		}
+	}}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
+	return &open
 }
 
 func reply(body string) http.HandlerFunc {
@@ -241,17 +251,45 @@ func TestHeaderToSave(t *testing.T) {
 	}
 }
 
+func TestCollectClosesItsConnections(t *testing.T) {
+	home, path := fixture(t, &manifest.Manifest{})
+	open := stub(t, home, map[string]http.HandlerFunc{"/healthz": reply(upToDate), "/api/v1/servers": reply(`{"success":true,"data":{"servers":[]}}`)})
+	if s := collect(t, path); !s.BrokerReachable {
+		t.Fatal("the stub was not asked")
+	}
+	for deadline := time.Now().Add(5 * time.Second); open.Load() > 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d connections are still open", open.Load())
+		}
+	}
+}
+
+// An agent can start the command without HOME. The files still tell their part.
+func TestWithoutHome(t *testing.T) {
+	_, path := fixture(t, &manifest.Manifest{Repos: map[string]manifest.RepoConfig{"web-app": {Path: "$HOME/web-app"}}})
+	t.Setenv("HOME", "")
+	s := collect(t, path)
+	if got := codes(s.Attention); got != "service_offline " {
+		t.Errorf("a repo that cannot be found without HOME is not missing: %q", got)
+	}
+}
+
 func TestServiceThatDoesNotAnswer(t *testing.T) {
 	hang := func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
 	for name, tc := range map[string]struct {
 		routes map[string]http.HandlerFunc
+		locked bool // this process may not use the socket
 		action string
 	}{
-		"not running":           {nil, "start_service"},
-		"hangs at once":         {map[string]http.HandlerFunc{"/": hang}, "restart_service"},
-		"hangs after the hello": {map[string]http.HandlerFunc{"/": hang, "/healthz": reply(health)}, "restart_service"},
+		"not running":           {nil, false, "start_service"},
+		"hangs at once":         {map[string]http.HandlerFunc{"/": hang}, false, "restart_service"},
+		"hangs after the hello": {map[string]http.HandlerFunc{"/": hang, "/healthz": reply(health)}, false, "restart_service"},
+		"runs out of reach":     {map[string]http.HandlerFunc{"/healthz": reply(health)}, true, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if tc.locked && os.Getuid() == 0 {
+				t.Skip("root may use every socket")
+			}
 			home, path := fixture(t, &manifest.Manifest{
 				Servers: map[string]manifest.ServerConfig{
 					"linear": {Transport: "http", URL: "https://mcp.example.com/linear"},
@@ -269,6 +307,11 @@ func TestServiceThatDoesNotAnswer(t *testing.T) {
 			}
 			if tc.routes != nil {
 				stub(t, home, tc.routes)
+			}
+			if tc.locked {
+				if err := os.Chmod(manifest.SocketPath(home), 0); err != nil {
+					t.Fatal(err)
+				}
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 			defer cancel()

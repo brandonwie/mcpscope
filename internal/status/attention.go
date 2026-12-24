@@ -45,6 +45,13 @@ var rules = []struct {
 	title, detail, command string
 }{
 	{
+		applies: func(s subject) bool { return s.service != nil && s.service.blocked },
+		code:    "service_offline", severity: Warning, // it may well run
+		title:   "The MCPScope service cannot be asked from here",
+		detail:  "The system blocks the connection, as it does in a sandbox, so only a normal terminal can show the state of the servers.",
+		command: "mcpscope status",
+	},
+	{
 		applies: func(s subject) bool { return s.service != nil && s.service.stuck },
 		code:    "service_offline", severity: Critical, action: "restart_service",
 		title:   "The MCPScope service does not answer",

@@ -45,7 +45,8 @@ type Snapshot struct {
 	Catalog         []Server     `json:"catalog"`
 	Repos           []Repo       `json:"repos"`
 
-	stuck bool // the daemon runs but does not answer
+	stuck   bool // the daemon runs but does not answer
+	blocked bool // the system does not let this process connect to the daemon
 }
 
 // ServerInfo is what a catalog row and a repo row both say about a server.
@@ -105,19 +106,19 @@ func Collect(ctx context.Context, manifestPath string) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	client, err := broker.NewClient(m.Broker)
-	if err != nil {
-		return nil, err
-	}
 	s := &Snapshot{
-		Version:         version.Version,
-		CLIVersion:      version.Version,
-		ManifestPath:    manifestPath,
-		HomeDir:         manifest.DefaultHomeDir(),
-		BrokerTransport: client.Transport,
-		SocketPath:      client.SocketPath,
+		Version:      version.Version,
+		CLIVersion:   version.Version,
+		ManifestPath: manifestPath,
+		HomeDir:      manifest.DefaultHomeDir(),
 	}
-	live := s.askDaemon(ctx, client)
+	var live map[string]broker.ServerStatus
+	// Without an address there is no daemon to ask, but the files still tell their part.
+	if client, err := broker.NewClient(m.Broker); err == nil {
+		defer client.HTTPClient.CloseIdleConnections()
+		s.BrokerTransport, s.SocketPath = client.Transport, client.SocketPath
+		live = s.askDaemon(ctx, client)
+	}
 	// The first read only told where the daemon is. A client that gets revision N expects
 	// every change up to N in the same snapshot, so the manifest is read after the revision.
 	if m, err = migrate.LoadForStatus(manifestPath); err != nil {
@@ -139,8 +140,12 @@ func (s *Snapshot) askDaemon(ctx context.Context, client *broker.Client) map[str
 		list, err = client.ListServers(ctx)
 	}
 	if err != nil {
+		// Without a connection nobody listens, unless the system forbids it or the daemon is
+		// too busy to accept one.
 		var dial *net.OpError
-		s.stuck = !errors.As(err, &dial) || dial.Op != "dial"
+		connected := !errors.As(err, &dial) || dial.Op != "dial"
+		s.blocked = errors.Is(err, fs.ErrPermission)
+		s.stuck = !s.blocked && (connected || dial.Timeout())
 		return nil
 	}
 	s.BrokerReachable = true
@@ -271,12 +276,11 @@ func (s *Snapshot) addRepos(m *manifest.Manifest) {
 			GatewayEnabled: r.GatewayEnabled(),
 			Slug:           slug,
 			Path:           r.Path,
-			AbsPath:        absPath(r.Path),
 			TrackOnly:      len(r.Vendors) == 0,
 			Vendors:        append([]string{}, r.Vendors...),
 			Servers:        make([]RepoServer, 0, len(r.Servers)),
 		}
-		row.PathExists = folderExists(row.AbsPath)
+		row.AbsPath, row.PathExists = locate(r.Path)
 		row.Worktrees = worktrees(row.AbsPath)
 		for _, name := range slices.Sorted(maps.Keys(r.Servers)) {
 			row.Servers = append(row.Servers, RepoServer{
@@ -289,23 +293,21 @@ func (s *Snapshot) addRepos(m *manifest.Manifest) {
 	}
 }
 
-func absPath(path string) string {
-	if expanded, err := manifest.ExpandHome(path); err == nil {
-		path = expanded
-	}
-	if abs, err := filepath.Abs(path); err == nil {
-		path = abs
-	}
-	return path
-}
-
-func folderExists(path string) bool {
-	fi, err := os.Stat(path)
+// locate returns the absolute path of a repo and whether its folder is there. Status tells
+// people to remove a missing one, so a folder that this process cannot look at counts as there.
+func locate(path string) (abs string, exists bool) {
+	abs, err := manifest.ExpandHome(path)
 	if err != nil {
-		// A folder that this process may not look at is not a missing one.
-		return errors.Is(err, fs.ErrPermission)
+		return path, true // $HOME is not set
 	}
-	return fi.IsDir()
+	if full, err := filepath.Abs(abs); err == nil {
+		abs = full
+	}
+	fi, err := os.Stat(abs)
+	if err != nil {
+		return abs, errors.Is(err, fs.ErrPermission)
+	}
+	return abs, fi.IsDir()
 }
 
 // ShortPath writes a path for people, with the home folder as ~.

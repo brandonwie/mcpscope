@@ -54,6 +54,9 @@ func TestAttention(t *testing.T) {
 		"a service that hangs needs a restart": {
 			&Snapshot{stuck: true}, []string{"service_offline/critical///restart_service/mcpscope service restart"},
 		},
+		"this process may not ask the service": {
+			&Snapshot{blocked: true}, []string{"service_offline/warning////mcpscope status"},
+		},
 		"another build of the service": {
 			&Snapshot{BrokerReachable: true, DaemonOutdated: true, DaemonVersion: "0.3.2", CLIVersion: "0.4.0"},
 			[]string{"service_outdated/warning///restart_service/mcpscope service restart"},
