@@ -174,6 +174,15 @@ func TestTheAdviceBringsTheSettingsBack(t *testing.T) {
 	}
 }
 
+// After a typing mistake in --manifest, `mcpscope init` does not help: it makes another file.
+func TestInitIsNoAdviceForAnotherPath(t *testing.T) {
+	home := isolatedHome(t)
+	c := find(t, doctor.RunFile(context.Background(), filepath.Join(home, "manifst.json")), "manifest.validate")
+	if c.Status != "fail" || c.Message != "There is no settings file at ~/manifst.json." || c.Remediation == "" || strings.Contains(c.Remediation, "init") {
+		t.Errorf("%+v", c)
+	}
+}
+
 func TestOldFoldersAreNotAMissingFile(t *testing.T) {
 	isolatedHome(t)
 	write(t, manifest.LegacyManifestPath(), "{}")

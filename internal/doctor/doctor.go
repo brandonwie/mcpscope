@@ -77,21 +77,23 @@ func badSettings(path string, err error) CheckResult {
 	file := words.Path(path)
 	c := CheckResult{Name: "manifest.validate", Status: "fail", Detail: err.Error()}
 	saved, when := savedSettings(path)
-	putBack := fmt.Sprintf("put back the copy from %s (later changes are lost): cp %s %s", when, words.ShellPath(saved), words.ShellPath(path))
+	theCopy := fmt.Sprintf("the copy from %s (later changes are lost): cp %s %s", when, words.ShellPath(saved), words.ShellPath(path))
 	damaged := "MCPScope's settings file " + file + " is damaged"
 	switch {
 	case manifest.LegacyHomePending(path):
 		c.Message, c.Remediation = "The settings are still in the folders of an older version.", "Move them with: mcpscope migrate-home"
 	case errors.Is(err, os.ErrPermission):
 		c.Message, c.Remediation = "MCPScope is not allowed to read its settings file "+file+".", "Give your user the right to read and write it."
-	case errors.Is(err, os.ErrNotExist) && saved == "":
+	case errors.Is(err, os.ErrNotExist) && saved != "":
+		c.Message, c.Remediation = "MCPScope's settings file "+file+" is gone.", "Put back "+theCopy
+	case errors.Is(err, os.ErrNotExist) && path == manifest.DefaultManifestPath():
 		c.Message, c.Remediation = "There is no settings file yet at "+file+".", "Make one with: mcpscope init"
-	case errors.Is(err, os.ErrNotExist):
-		c.Message, c.Remediation = "MCPScope's settings file "+file+" is gone.", "Make a new one with `mcpscope init`, or "+putBack
+	case errors.Is(err, os.ErrNotExist): // init would not make this one
+		c.Message, c.Remediation = "There is no settings file at "+file+".", "Check the path after --manifest."
 	case saved == "":
 		c.Message, c.Remediation = damaged+mistake(path, err)+".", "Correct the file. MCPScope has no backup of it."
 	default:
-		c.Message, c.Remediation = damaged+mistake(path, err)+".", "Correct the file, or "+putBack
+		c.Message, c.Remediation = damaged+mistake(path, err)+".", "Correct the file, or put back "+theCopy
 	}
 	return c
 }
