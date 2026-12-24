@@ -1,0 +1,259 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"os/exec"
+	"os/signal"
+	"reflect"
+	"slices"
+	"strings"
+	"syscall"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/onboard"
+)
+
+// keyChange stores a key for a server, or takes all its keys away.
+type keyChange struct {
+	path, state    string
+	server, header string // without a header, the keys go away
+	confirmed      bool   // the key may take the place of a sign-in
+	signIn         bool   // without its keys, the server uses a sign-in
+}
+
+func setupVault(fs *flag.FlagSet) action {
+	path := manifestFlag(fs)
+	state := stateDirFlag(fs)
+	stdin := fs.Bool("value-stdin", false, "set-header: read the key from standard input; in a terminal it asks for the key")
+	env := fs.String("from-env", "", "set-header: read the key from this environment `variable`")
+	confirm := fs.String("confirm", "", "set-header: accept this `effect`: sign-in, when the key replaces a sign-in")
+	signIn := fs.Bool("sign-in", false, "clear-headers: use a sign-in for this server from now on")
+	asJSON := jsonFlag(fs)
+	return func(args []string) error {
+		c := keyChange{path: *path, state: *state, server: args[1], signIn: *signIn}
+		if args[0] == "set-header" {
+			if len(args) != 3 || *stdin == (*env != "") || *signIn {
+				return usagef("set-header needs a header name, and either --value-stdin or --from-env")
+			}
+			c.header, c.confirmed = args[2], slices.Contains(splitList(*confirm), "sign-in")
+		} else if len(args) != 2 || *stdin || *env != "" || *confirm != "" {
+			return usagef("clear-headers needs only the name of the server")
+		}
+		// Look first, so that nobody types a key for a server that cannot take it.
+		if _, _, err := c.load(); err != nil {
+			return err
+		}
+		value := ""
+		if c.header != "" {
+			var err error
+			if value, err = readKey(*stdin, *env, fmt.Sprintf("Key for the header %s of %s (it stays hidden): ", c.header, c.server)); err != nil {
+				return err
+			}
+		}
+		text, err := c.run(value)
+		if err != nil {
+			return err
+		}
+		tellService(*path, *state)
+		if *asJSON {
+			return printJSON(map[string]any{"success": true, "server": c.server})
+		}
+		fmt.Println(cleanLines(text))
+		return nil
+	}
+}
+
+// readKey reads a key that is one line. In a terminal it asks for it.
+func readKey(stdin bool, env, question string) (value string, err error) {
+	if stdin {
+		value, err = askHidden(question)
+		if errors.Is(err, errNoTerminal) {
+			var raw []byte
+			raw, err = io.ReadAll(os.Stdin)
+			value = string(raw)
+		}
+		value = strings.TrimSuffix(strings.TrimSuffix(value, "\n"), "\r")
+	} else if v, set := os.LookupEnv(env); set {
+		value = v
+	} else {
+		err = fmt.Errorf("the environment variable %s is not set", env)
+	}
+	if err == nil && (value == "" || strings.ContainsAny(value, "\r\n")) {
+		err = errors.New("the key must be one line that is not empty")
+	}
+	return value, err
+}
+
+var errNoTerminal = errors.New("standard input is not a terminal")
+
+// askHidden asks for one line in a terminal, which does not show it.
+func askHidden(question string) (string, error) {
+	// From here on, Ctrl-C must not end the command before the terminal shows the typing again.
+	stopped, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if fi, err := os.Stdin.Stat(); err != nil || fi.Mode()&os.ModeCharDevice == 0 || stty("-echo") != nil {
+		return "", errNoTerminal
+	}
+	defer func() {
+		_ = stty("echo")
+		warn("\n")
+	}()
+	warn("%s", question)
+	typed := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		typed <- line
+	}()
+	select {
+	case line := <-typed:
+		return line, nil
+	case <-stopped.Done():
+		return "", errors.New("stopped, and nothing changed")
+	}
+}
+
+// stty changes the terminal on standard input. It fails when that is something else.
+func stty(setting string) error {
+	cmd := exec.Command("stty", setting)
+	cmd.Stdin = os.Stdin
+	return cmd.Run()
+}
+
+// load reads the settings and the keys, and checks that the server can have the change.
+func (c keyChange) load() (*manifest.Manifest, *oauth.Store, error) {
+	m, err := loadServer(c.path, c.server)
+	if err != nil {
+		return nil, nil, err
+	}
+	store, err := oauth.NewStore(c.state)
+	if err != nil {
+		return nil, nil, err
+	}
+	srv := m.Servers[c.server]
+	_, signedIn := store.Get(srv.EffectiveBrokerID(c.server), srv.URL)
+	switch {
+	case srv.Transport != "http":
+		err = fmt.Errorf("%s runs on this computer. Only a remote server takes a header", c.server)
+	case manifest.IsForbiddenUpstreamHeader(c.header):
+		err = fmt.Errorf("the header %q belongs to the protocol, so MCPScope cannot set it", c.header)
+	case c.header != "" && !c.confirmed && srv.EffectiveAuthTier() == "broker" && (signedIn || srv.OAuth != nil):
+		err = fmt.Errorf("%s uses a sign-in, and a key would take its place for all your agents. To do that, add --confirm sign-in. To go back later: mcpscope vault clear-headers %s", c.server, c.server)
+	}
+	return m, store, err
+}
+
+// run makes the change and returns the text for the person who asked for it.
+func (c keyChange) run(value string) (text string, err error) {
+	err = manifest.WithLock(c.path, func() error {
+		m, store, err := c.load()
+		if err != nil {
+			return err
+		}
+		if c.header == "" {
+			text, err = c.clear(m, store)
+			return err
+		}
+		text, err = c.set(m, store, value)
+		return err
+	})
+	return text, err
+}
+
+func (c keyChange) set(m *manifest.Manifest, store *oauth.Store, value string) (string, error) {
+	old, ref := m.Servers[c.server], onboard.HeaderRef(c.server, c.header)
+	srv := old
+	if old.BeforeKey == nil || old.EffectiveAuthTier() != "vaulted_header" {
+		srv.BeforeKey = &manifest.AuthSettings{AuthTier: old.AuthTier, OAuth: old.OAuth, Headers: old.Headers}
+	}
+	srv.AuthTier, srv.OAuth, srv.Headers = "vaulted_header", nil, map[string]string{c.header: ref}
+	var superseded []string
+	for k, v := range old.Headers {
+		switch {
+		case !strings.EqualFold(k, c.header) && v == ref:
+			return "", fmt.Errorf("the header %q is too similar to %q, which has its own key", c.header, k)
+		case !strings.EqualFold(k, c.header):
+			srv.Headers[k] = v
+		case strings.HasPrefix(v, manifest.VaultedHeaderPrefix) && v != ref:
+			superseded = append(superseded, v)
+		}
+	}
+	m.Servers[c.server] = srv
+	if err := m.Validate(); err != nil {
+		return "", err
+	}
+	err := store.WithWriteLock(func(w *oauth.Writer) error {
+		if err := w.SetHeaderAndSave(ref, srv.URL, value, func() error { return manifest.Save(c.path, m) }); err != nil {
+			return err
+		}
+		for _, old := range superseded {
+			_ = w.DeleteHeader(old, srv.URL)
+		}
+		return nil
+	})
+	next := "Agents use it from now on."
+	if on := slices.ContainsFunc(slices.Collect(maps.Values(m.Repos)), func(r manifest.RepoConfig) bool { return r.Servers[c.server].Enabled }); !on {
+		next = "Turn the server on in a repository with: mcpscope on " + c.server
+	} else if !old.UsesDaemonProxy() { // so far, each agent connected to it by itself
+		next = "Agents use it after: mcpscope render"
+	}
+	return fmt.Sprintf("Stored the %s header of %s in the encrypted vault. %s", c.header, c.server, next), err
+}
+
+// clear takes the keys away and puts back what the first of them replaced.
+func (c keyChange) clear(m *manifest.Manifest, store *oauth.Store) (string, error) {
+	old := m.Servers[c.server]
+	srv := old
+	srv.BeforeKey = nil
+	if before := old.BeforeKey; before != nil && old.EffectiveAuthTier() == "vaulted_header" {
+		srv.AuthTier, srv.OAuth, srv.Headers = before.AuthTier, before.OAuth, before.Headers
+	}
+	if c.signIn && srv.EffectiveAuthTier() == "vaulted_header" {
+		srv.AuthTier = "broker"
+		maps.DeleteFunc(srv.Headers, func(_, v string) bool { return strings.HasPrefix(v, manifest.VaultedHeaderPrefix) })
+	}
+	changed := !reflect.DeepEqual(srv, old)
+	if !changed && !slices.ContainsFunc(slices.Collect(maps.Values(old.Headers)), func(ref string) bool {
+		_, stored := store.GetHeader(ref, old.URL)
+		return stored
+	}) {
+		return c.server + " has no stored key.", nil
+	}
+	if err := store.ClearHeaders(old); err != nil {
+		return "", err
+	}
+	if changed {
+		m.Servers[c.server] = srv
+		if err := manifest.Save(c.path, m); err != nil {
+			return "", err
+		}
+	}
+	return fmt.Sprintf("Removed the stored keys of %s. %s", c.server, c.withoutKey(srv, store)), nil
+}
+
+// withoutKey says how agents get to a server that lost its keys.
+func (c keyChange) withoutKey(srv manifest.ServerConfig, store *oauth.Store) string {
+	switch srv.EffectiveAuthTier() {
+	case "vaulted_header":
+		header := ""
+		for _, k := range slices.Sorted(maps.Keys(srv.Headers)) {
+			if header == "" && strings.HasPrefix(srv.Headers[k], manifest.VaultedHeaderPrefix) {
+				header = k
+			}
+		}
+		return fmt.Sprintf("It needs a new one: mcpscope vault set-header %s %s --value-stdin\nIf it has a sign-in page, use that instead: mcpscope vault clear-headers %s --sign-in", c.server, header, c.server)
+	case "broker":
+		if _, signedIn := store.Get(srv.EffectiveBrokerID(c.server), srv.URL); signedIn {
+			return "It uses your sign-in again."
+		}
+		return "If it needs a sign-in: mcpscope login " + c.server
+	}
+	return "Each agent connects to it by itself again. Update the config files with: mcpscope render"
+}

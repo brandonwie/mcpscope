@@ -128,6 +128,14 @@ type OAuthConfig struct {
 	Scopes       []string `json:"scopes,omitempty"`
 }
 
+// AuthSettings say how a server knows its user. ServerConfig.BeforeKey keeps the ones that a stored
+// key replaced, so that the server can go back to them without that key.
+type AuthSettings struct {
+	AuthTier string            `json:"auth_tier,omitempty"`
+	OAuth    *OAuthConfig      `json:"oauth,omitempty"`
+	Headers  map[string]string `json:"headers,omitempty"`
+}
+
 // ServerConfig describes one logical MCP server.
 // Remote HTTP servers route through MCPScope's built-in daemon (/mcp/s/<broker_id>)
 // so OAuth sign-in happens ONCE per account across all vendors. Local stdio servers
@@ -145,6 +153,7 @@ type ServerConfig struct {
 	Command          string            `json:"command,omitempty"`
 	Args             []string          `json:"args,omitempty"`
 	Headers          map[string]string `json:"headers,omitempty"`
+	BeforeKey        *AuthSettings     `json:"before_key,omitempty"` // set and removed by `mcpscope vault`
 	Env              map[string]string `json:"env,omitempty"`
 	StartupTimeout   int               `json:"startup_timeout_sec,omitempty"`
 	AccessContract   string            `json:"access_contract,omitempty"` // "read_only" | "read_write" | "browser_control"

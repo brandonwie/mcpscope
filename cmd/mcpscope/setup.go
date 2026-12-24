@@ -4,11 +4,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -303,117 +301,4 @@ func printImport(p *term.Printer, r *onboard.ApplyResult) {
 	if r.BackupID != "" {
 		p.Printf("Next, connect a repository: mcpscope adopt <folder>\nUndo the import with: mcpscope restore %s\n", r.BackupID)
 	}
-}
-
-func setupVault(fs *flag.FlagSet) action {
-	path := manifestFlag(fs)
-	state := stateDirFlag(fs)
-	stdin := fs.Bool("value-stdin", false, "set-header: read the key from standard input")
-	env := fs.String("from-env", "", "set-header: read the key from this environment `variable`")
-	asJSON := jsonFlag(fs)
-	return func(args []string) error {
-		set, name, header := args[0] == "set-header", args[1], ""
-		var value string
-		if set {
-			if len(args) != 3 || *stdin == (*env != "") {
-				return usagef("set-header needs a header name, and either --value-stdin or --from-env")
-			}
-			header = args[2]
-			var err error
-			if value, err = readKey(*stdin, *env); err != nil {
-				return err
-			}
-		} else if len(args) != 2 || *stdin || *env != "" {
-			return usagef("clear-headers needs only the name of the server")
-		}
-		if err := changeVault(*path, *state, name, header, value); err != nil {
-			return err
-		}
-		tellService(*path, *state)
-		switch {
-		case *asJSON:
-			return printJSON(map[string]any{"success": true, "server": name})
-		case set:
-			fmt.Printf("Stored the %s header of %s in the encrypted vault. Agents use it from now on.\n", header, name)
-		default:
-			fmt.Printf("Removed the stored keys of %s. Set a new one with: mcpscope vault set-header %s <header> --value-stdin\n", name, name)
-		}
-		return nil
-	}
-}
-
-func readKey(stdin bool, env string) (string, error) {
-	value := os.Getenv(env)
-	if stdin {
-		raw, err := io.ReadAll(os.Stdin)
-		if err != nil {
-			return "", err
-		}
-		value = strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")
-	}
-	if value == "" || strings.ContainsAny(value, "\r\n") {
-		return "", errors.New("the key must be one line that is not empty")
-	}
-	return value, nil
-}
-
-// changeVault stores value for a header, or clears every stored header when header is empty.
-func changeVault(path, state, name, header, value string) error {
-	return manifest.WithLock(path, func() error {
-		m, err := loadManifest(path)
-		if err != nil {
-			return err
-		}
-		srv, ok := m.Servers[name]
-		if !ok {
-			return unknownServer(m, name)
-		}
-		if srv.Transport != "http" {
-			return fmt.Errorf("%s runs on this computer. Only a remote server takes a header", name)
-		}
-		store, err := oauth.NewStore(state)
-		if err != nil {
-			return err
-		}
-		if header == "" {
-			return store.ClearHeaders(srv)
-		}
-		return storeHeader(path, m, store, name, header, value)
-	})
-}
-
-func storeHeader(path string, m *manifest.Manifest, store *oauth.Store, name, header, value string) error {
-	if manifest.IsForbiddenUpstreamHeader(header) {
-		return fmt.Errorf("the header %q belongs to the protocol, so MCPScope cannot set it", header)
-	}
-	srv, ref := m.Servers[name], onboard.HeaderRef(name, header)
-	if srv.Headers == nil {
-		srv.Headers = map[string]string{}
-	}
-	var superseded []string
-	for k, v := range srv.Headers {
-		if strings.EqualFold(k, header) {
-			if strings.HasPrefix(v, manifest.VaultedHeaderPrefix) && v != ref {
-				superseded = append(superseded, v)
-			}
-			delete(srv.Headers, k)
-		} else if v == ref {
-			return fmt.Errorf("the header %q is too similar to %q, which has its own key", header, k)
-		}
-	}
-	srv.Headers[header] = ref
-	srv.AuthTier, srv.OAuth = "vaulted_header", nil
-	m.Servers[name] = srv
-	if err := m.Validate(); err != nil {
-		return err
-	}
-	return store.WithWriteLock(func(w *oauth.Writer) error {
-		if err := w.SetHeaderAndSave(ref, srv.URL, value, func() error { return manifest.Save(path, m) }); err != nil {
-			return err
-		}
-		for _, old := range superseded {
-			_ = w.DeleteHeader(old, srv.URL)
-		}
-		return nil
-	})
 }
