@@ -193,7 +193,7 @@ func access(sv RepoServer, readOnly bool) string {
 func (r Repo) writeWorktrees(p *term.Printer) {
 	var rows [][]string
 	for _, wt := range r.Worktrees {
-		rows = append(rows, []string{wt.Branch, p.Dim(ShortPath(wt.Path))})
+		rows = append(rows, []string{printable(wt.Branch), p.Dim(ShortPath(wt.Path))})
 	}
 	if len(rows) > 0 {
 		p.Printf("\n%s\n", p.Bold("Worktrees"))

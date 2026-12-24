@@ -1,7 +1,6 @@
 package status
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -24,11 +23,12 @@ func online(servers []Server, repos ...Repo) *Snapshot {
 }
 
 func TestAttention(t *testing.T) {
-	failing := func(lastError string, connected bool) []Server {
+	last := func(lastError string, connected bool, tools int) []Server {
 		s := remote("linear", "authenticated")
-		s.LastError, s.Connected = lastError, connected
+		s.LastError, s.Connected, s.ToolCount = clean(lastError), connected, tools
 		return []Server{s}
 	}
+	const givenUp = `Post "https://mcp.example.com": context canceled`
 	paused := remote("sentry", "disabled")
 	paused.Killed = true
 	figma := remote("figma", "header_missing")
@@ -77,22 +77,36 @@ func TestAttention(t *testing.T) {
 			[]string{"server_error/warning/linear//restart_service/mcpscope service restart"},
 		},
 		"no connection": {
-			online(failing(`Post "https://mcp.example.com": dial tcp: no such host`, false), repo("web-app", "linear")),
+			online(last(`Post "https://mcp.example.com": dial tcp: no such host`, false, 0), repo("web-app", "linear")),
 			[]string{"server_error/warning/linear///mcpscope verify web-app linear"},
 		},
 		"a failure after a good start": {
-			online(failing("upstream linear HTTP 502", true), repo("web-app", "linear")),
+			online(last("upstream linear HTTP 502", true, 5), repo("web-app", "linear")),
 			[]string{"server_error/warning/linear///mcpscope verify web-app linear"},
 		},
 		"a server that refuses to start a session": {
-			online(failing("upstream RPC error -32000: not ready", false), repo("web-app", "linear")),
+			online(last("upstream RPC error -32000: not ready", false, 0), repo("web-app", "linear")),
 			[]string{"server_error/warning/linear///mcpscope verify web-app linear"},
 		},
-		"one request that a working server refused": {
-			online(failing("upstream RPC error -32602: unknown tool", true), repo("web-app", "linear")), nil,
+		"a server that refuses to list its tools": {
+			online(last("upstream RPC error -32603: not in this plan", true, 0), repo("web-app", "linear")),
+			[]string{"server_error/warning/linear///mcpscope verify web-app linear"},
 		},
-		"an agent that hung up": {
-			online(failing(`Post "https://mcp.example.com": context canceled`, false), repo("web-app", "linear")), nil,
+		"a server that has no tools": {
+			online(last("upstream RPC error -32601: Method not found", true, 0), repo("web-app", "linear")), nil,
+		},
+		"one request that a working server refused": {
+			online(last("upstream RPC error -32602: unknown tool", true, 5), repo("web-app", "linear")), nil,
+		},
+		"a refusal in the words of the service": {
+			online(last("upstream RPC error -32602: upstream linear rejected vaulted header (HTTP 401)", true, 5), repo("web-app", "linear")), nil,
+		},
+		"an agent that gave up on one request": {
+			online(last(givenUp, true, 5), repo("web-app", "linear")), nil,
+		},
+		"an agent that gave up on a server that does not answer": {
+			online(last(givenUp, false, 0), repo("web-app", "linear")),
+			[]string{"server_error/warning/linear///mcpscope verify web-app linear"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -127,19 +141,5 @@ func TestOneItemPerProblem(t *testing.T) {
 	signedOut.Killed = true
 	if got = attention(online([]Server{signedOut}, repos...)); len(got) != 1 || got[0].Code != "server_paused" {
 		t.Fatalf("a paused server must not also ask for a sign-in: %+v", got)
-	}
-}
-
-func TestReason(t *testing.T) {
-	long := strings.Repeat("x", 300)
-	for in, want := range map[string]string{
-		"upstream linear HTTP 502":                                  "It answered with HTTP 502",
-		`Post "https://mcp.example.com": context deadline exceeded`: "It did not respond",
-		"tls: bad\n certificate":                                    `It failed with "tls: bad certificate"`,
-		long:                                                        fmt.Sprintf(`It failed with "%s..."`, long[:97]),
-	} {
-		if got := reason(in); got != want {
-			t.Errorf("reason(%.60q) = %q, want %q", in, got, want)
-		}
 	}
 }

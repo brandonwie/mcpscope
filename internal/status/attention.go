@@ -2,8 +2,6 @@ package status
 
 import (
 	"cmp"
-	"context"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -89,10 +87,8 @@ var rules = []struct {
 		command: "mcpscope vault set-header {server} {header} --value-stdin",
 	},
 	{
-		applies: func(s subject) bool {
-			return s.server != nil && strings.Contains(s.server.LastError, "rejected vaulted header")
-		},
-		code: "server_error", severity: Warning, action: "set_header",
+		applies: func(s subject) bool { return s.server != nil && keyRefused.MatchString(s.server.LastError) },
+		code:    "server_error", severity: Warning, action: "set_header",
 		title:   "{server} does not accept the saved API key",
 		detail:  "Agents in {repos} cannot use it until you save a new value for {headers}.",
 		command: "mcpscope vault set-header {server} {header} --value-stdin",
@@ -193,35 +189,6 @@ func (s subject) words() *strings.Replacer {
 	default:
 		return strings.NewReplacer("{repo}", s.repo.Slug, "{path}", ShortPath(s.repo.AbsPath))
 	}
-}
-
-// failing reports a last error that can keep agents from using the server. An agent that
-// hung up, or one request that a working server refused, does not.
-func (row *Server) failing() bool {
-	if row.LastError == "" || strings.HasSuffix(row.LastError, context.Canceled.Error()) {
-		return false
-	}
-	return !row.Connected || !strings.HasPrefix(row.LastError, "upstream RPC error")
-}
-
-var (
-	httpStatus  = regexp.MustCompile(`HTTP [1-5]\d\d`)
-	unreachable = regexp.MustCompile(`no such host|connection re(fused|set)|no route to host|network is (unreachable|down)|time(d )?out|deadline exceeded|EOF`)
-)
-
-// reason starts a sentence that says why the last request failed.
-func reason(lastError string) string {
-	if code := httpStatus.FindString(lastError); code != "" {
-		return "It answered with " + code
-	}
-	if unreachable.MatchString(lastError) {
-		return "It did not respond"
-	}
-	text := []rune(strings.Join(strings.Fields(lastError), " "))
-	if len(text) > 100 {
-		text = append(text[:97], []rune("...")...)
-	}
-	return `It failed with "` + string(text) + `"`
 }
 
 // list joins names for a sentence: "a", "a and b", "a, b and c".

@@ -176,6 +176,11 @@ func TestWordsForPeople(t *testing.T) {
 			t.Errorf("%s says %q", r.code, word)
 		}
 	}
+	for _, r := range reasons {
+		if word := internal.FindString(r.words); word != "" {
+			t.Errorf("a reason says %q", word)
+		}
+	}
 	s := mixed()
 	for i := range 12 {
 		s.Repos = append(s.Repos, repo(fmt.Sprintf("web-app-%d", i), "linear"))

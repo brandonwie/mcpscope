@@ -11,7 +11,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -230,22 +229,8 @@ func (row *Server) addLive(st broker.ServerStatus) {
 	row.BrokerAlive, row.Connected = st.Connected, st.Connected
 	row.Killed = !st.Enabled
 	row.ToolCount, row.ReadOnlyToolCount = st.ToolCount, st.ReadOnlyToolCount
-	row.LastError, _ = manifest.RedactText(st.LastError)
+	row.LastError = clean(st.LastError)
 	row.TokenExpiresAt = st.TokenExpiresAt
-}
-
-// signInRefused matches the daemon's errors after which only a new sign-in helps. A token
-// server that cannot be reached is not one of them.
-var signInRefused = regexp.MustCompile(`^oauth sign-in required$|token endpoint (HTTP 40[013]|error)|rejected OAuth token|HTTP 401$`)
-
-// signInState corrects the daemon in one case: it keeps the old tokens after the account
-// refused them, and still calls the server signed in.
-func signInState(st broker.ServerStatus) string {
-	state := st.EffectiveOAuthStatus()
-	if state == "authenticated" && signInRefused.MatchString(st.LastError) {
-		return "sign_in_required"
-	}
-	return state
 }
 
 func (s *Snapshot) addRepos(m *manifest.Manifest) {
@@ -297,8 +282,9 @@ func folderExists(path string) bool {
 	return fi.IsDir()
 }
 
-// ShortPath writes the home folder as ~.
+// ShortPath writes a path for people, with the home folder as ~.
 func ShortPath(path string) string {
+	path = printable(path)
 	if rest, ok := strings.CutPrefix(manifest.ContractHome(path), "$HOME"); ok {
 		return "~" + rest
 	}
