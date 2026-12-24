@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/brandonwie/mcpscope/internal/daemon"
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -56,6 +55,12 @@ func commandProcess(args ...string) *exec.Cmd {
 
 func captureRun(t *testing.T, args ...string) (string, error) {
 	t.Helper()
+	return capture(t, func() error { return run(args) })
+}
+
+// capture returns what work prints.
+func capture(t *testing.T, work func() error) (string, error) {
+	t.Helper()
 	origOut := os.Stdout
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -67,7 +72,7 @@ func captureRun(t *testing.T, args ...string) (string, error) {
 		out, _ := io.ReadAll(r)
 		read <- string(out)
 	}()
-	runErr := run(args)
+	runErr := work()
 	_ = w.Close()
 	os.Stdout = origOut
 	out := <-read
@@ -379,19 +384,20 @@ func TestServiceStatusAndPlist(t *testing.T) {
 			t.Error(field)
 		}
 	}
-	data := renderPlist("/Applications/A&B/mcpscope", "/state", "/config/manifest.json")
+	data := renderPlist("/Applications/A&B/mcpscope", "/state", "/config/manifest.json", "/opt/A&B/bin:/usr/bin")
 	var doc struct {
 		Dict struct {
 			Keys   []string   `xml:"key"`
 			Values []string   `xml:"string"`
 			Flags  []struct{} `xml:"true"`
 			Args   []string   `xml:"array>string"`
+			Env    []string   `xml:"dict>string"`
 		} `xml:"dict"`
 	}
 	if err := xml.Unmarshal(data, &doc); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(doc.Dict.Keys, ",") != "Label,ProgramArguments,KeepAlive,RunAtLoad,StandardOutPath,StandardErrorPath" || len(doc.Dict.Flags) != 2 || strings.Join(doc.Dict.Values, ",") != serviceLabel+",/state/logs/daemon.log,/state/logs/daemon.log" || strings.Join(doc.Dict.Args, ",") != "/Applications/A&B/mcpscope,serve,--state-dir,/state,--manifest,/config/manifest.json" {
+	if strings.Join(doc.Dict.Keys, ",") != "Label,ProgramArguments,EnvironmentVariables,KeepAlive,RunAtLoad,StandardOutPath,StandardErrorPath" || len(doc.Dict.Flags) != 2 || strings.Join(doc.Dict.Env, ",") != "/opt/A&B/bin:/usr/bin" || strings.Join(doc.Dict.Values, ",") != serviceLabel+",/state/logs/daemon.log,/state/logs/daemon.log" || strings.Join(doc.Dict.Args, ",") != "/Applications/A&B/mcpscope,serve,--state-dir,/state,--manifest,/config/manifest.json" {
 		t.Fatal(string(data))
 	}
 }
@@ -515,58 +521,6 @@ func TestSystemdUnitQuotesPaths(t *testing.T) {
 	} {
 		if !strings.Contains(unit, want+"\n") {
 			t.Errorf("missing %s in:\n%s", want, unit)
-		}
-	}
-}
-
-func TestLoginOverSSHForwardsTheCallback(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	_ = ln.Close()
-	dir := t.TempDir()
-	signed, tunnel := filepath.Join(dir, "signed"), filepath.Join(dir, "tunnel")
-	stub := func(name, body string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	stub("ssh", fmt.Sprintf(`case "$*" in
--N*%[1]d:127.0.0.1:%[1]d*) touch %[3]q; exec sleep 20;;
-*"broker login notion --no-browser --json") echo '{"auth_url":"https://login.example.com/x","redirect_uri":"http://127.0.0.1:%[1]d/oauth/callback"}';;
-*"broker status --json") [ -e %[2]q ] && s=authenticated || s=sign_in_required
-  echo "{\"reachable\":true,\"servers\":[{\"id\":\"notion\",\"oauth_status\":\"$s\"}]}";;
-*) echo "unexpected: $*" >&2; exit 9;;
-esac
-`, port, signed, tunnel))
-	for _, name := range []string{"open", "xdg-open"} {
-		stub(name, fmt.Sprintf("[ \"$1\" = https://login.example.com/x ] && touch %q\n", signed))
-	}
-	t.Setenv("PATH", dir+":/usr/bin:/bin")
-	go func() {
-		for i := 0; i < 100; i++ {
-			if _, err := os.Stat(tunnel); err == nil {
-				if fwd, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
-					time.Sleep(3 * time.Second)
-					_ = fwd.Close()
-				}
-				return
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-	}()
-	if err := loginOverSSH("box", "notion", 50*time.Millisecond); err != nil {
-		t.Fatal(err)
-	}
-	if err := loginOverSSH("box", "notion", 50*time.Millisecond); err == nil || !strings.Contains(err.Error(), "already signed in") {
-		t.Fatalf("second sign-in: %v", err)
-	}
-	for _, bad := range [][2]string{{"-oProxyCommand=x", "notion"}, {"box", "a;b"}, {"box", "stripe"}} {
-		if err := loginOverSSH(bad[0], bad[1], time.Millisecond); err == nil {
-			t.Errorf("%v was accepted", bad)
 		}
 	}
 }

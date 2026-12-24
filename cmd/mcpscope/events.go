@@ -95,7 +95,7 @@ func streamEnd(err error) (reason, fix string) {
 	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) {
 		return "the service closed the connection", ""
 	}
-	return err.Error(), restartHint // such as a service that is too old to have a stream
+	return err.Error(), restartHint() // such as a service that is too old to have a stream
 }
 
 // untilStopped runs work until somebody ends the command: with a signal, by closing its

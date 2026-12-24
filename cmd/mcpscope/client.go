@@ -20,9 +20,39 @@ import (
 func loadManifest(path string) (*manifest.Manifest, error) {
 	m, err := manifest.Load(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("there is no manifest at %s. Create one with: mcpscope init", tilde(path))
+		return nil, noManifest(path)
 	}
 	return m, err
+}
+
+// loadOrNew is for the commands that also work before there is a manifest.
+func loadOrNew(path string) (*manifest.Manifest, error) {
+	m, err := manifest.Load(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return newManifest(), nil
+	}
+	return m, err
+}
+
+// noManifest says what to do about settings that are not there.
+func noManifest(path string) error {
+	if err := checkOldHome(path); err != nil {
+		return err
+	}
+	text := "there is no manifest at " + tilde(path)
+	if path == manifest.DefaultManifestPath() { // init would not create any other one
+		text += ". Create one with: mcpscope init"
+	}
+	return errors.New(text)
+}
+
+// checkOldHome stops a command that would start new settings while those of version 0.2 wait for
+// their move. After that the move would find new settings and leave the old ones out.
+func checkOldHome(path string) error {
+	if !manifest.LegacyHomePending(path) {
+		return nil
+	}
+	return errors.New("your settings are still in the folders of MCPScope 0.2. Move them first with: mcpscope migrate-home")
 }
 
 // loadServer also checks that MCPScope has the server that a person named.
@@ -35,6 +65,18 @@ func loadServer(path, name string) (*manifest.Manifest, error) {
 		return nil, unknownServer(m, name)
 	}
 	return m, nil
+}
+
+// serviceID turns the name of a server into its ID in the service. The ID itself works too: the
+// app and the scripts for version 0.3 pass it.
+func serviceID(m *manifest.Manifest, ref string) (string, error) {
+	if srv, named := m.Servers[ref]; named {
+		return srv.EffectiveBrokerID(ref), nil
+	}
+	if catalogName(m, ref) != ref {
+		return ref, nil
+	}
+	return "", unknownServer(m, ref)
 }
 
 // catalogName returns the name that people see for an ID of the service.
@@ -82,8 +124,12 @@ func serviceClient(path string) (*broker.Client, error) {
 	return broker.NewClient(cfg)
 }
 
-// callService runs call against the running service.
-func callService(manifestPath string, timeout time.Duration, call func(ctx context.Context, bc *broker.Client, m *manifest.Manifest) error) error {
+// remoteTimeout is the limit for a request that the service passes on to a remote server. It is a
+// variable for the test.
+var remoteTimeout = time.Minute
+
+// callService runs call against the running service. The limit is for all that call does.
+func callService(manifestPath string, limit time.Duration, call func(ctx context.Context, bc *broker.Client, m *manifest.Manifest) error) error {
 	m, err := loadManifest(manifestPath)
 	if err != nil {
 		return err
@@ -92,9 +138,24 @@ func callService(manifestPath string, timeout time.Duration, call func(ctx conte
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	bc.HTTPClient.Timeout = 0 // the limit counts, which can be longer
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
-	return serviceError(call(ctx, bc, m))
+	return serviceError(tooSlow(bc, "the MCPScope service", call(ctx, bc, m)))
+}
+
+// tooSlow tells a slow answer of who from a service that hangs. The advice to restart the service
+// does not help a person whose remote server is slow.
+func tooSlow(bc *broker.Client, who string, err error) error {
+	if !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if bc.Health(ctx) != nil {
+		return err
+	}
+	return fmt.Errorf("%s did not answer in time. Try again in a moment", who)
 }
 
 // serviceError says in plain words that the service is not there, or what it answered.
@@ -115,7 +176,14 @@ func serviceError(err error) error {
 	return err
 }
 
-const restartHint = ". Restart it with: mcpscope service restart"
+// restartHint says how to start the service again. There is a command only for an installed one:
+// every other service belongs to the program that started it.
+func restartHint() string {
+	if serviceInstalled() {
+		return ". Restart it with: mcpscope service restart"
+	}
+	return ". Quit the MCPScope app or the terminal that runs it, then start it again"
+}
 
 // outage says why the service cannot be reached, and how to change that. It returns nothing
 // for an error that means something else.
@@ -124,7 +192,7 @@ func outage(err error) (reason, fix string) {
 	case notRunning(err):
 		return "the MCPScope service is not running", ". Start it with: " + startCommand()
 	case errors.Is(err, context.DeadlineExceeded):
-		return "the MCPScope service does not answer", restartHint
+		return "the MCPScope service does not answer", restartHint()
 	}
 	return "", ""
 }

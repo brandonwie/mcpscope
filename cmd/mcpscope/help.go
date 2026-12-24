@@ -92,6 +92,13 @@ func tilde(path string) string {
 	return strings.Replace(manifest.ContractHome(path), "$HOME", "~", 1)
 }
 
+func tildes(paths []string) (short []string) {
+	for _, path := range paths {
+		short = append(short, tilde(path))
+	}
+	return short
+}
+
 var plainPath = regexp.MustCompile(`^[\w~/.,:@%+-]+$`)
 
 // shellPath is a path for a command that people copy into a shell.

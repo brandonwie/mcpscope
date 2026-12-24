@@ -26,7 +26,7 @@ type versions struct {
 	AppVersion     string `json:"app_version"`
 	AppPath        string `json:"app_path"`
 	AppOutdated    bool   `json:"app_outdated"`
-	Command        string `json:"command"` // what makes the service the same build, or empty
+	Command        string `json:"command"` // what makes the service the same build, or empty when no command does
 }
 
 // appFolders are the places of the desktop app. A test must not look at the real one.
@@ -40,7 +40,7 @@ func setupVersion(fs *flag.FlagSet) action {
 		info, serviceErr := askService(*path)
 		if serviceErr == nil {
 			v.DaemonRunning, v.DaemonVersion, v.DaemonCommit = true, info.Version, info.Commit
-			if v.DaemonOutdated = otherBuild(info.Version, info.Commit); v.DaemonOutdated {
+			if v.DaemonOutdated = otherBuild(info, version.Commit()); v.DaemonOutdated && serviceInstalled() {
 				v.Command = "mcpscope service restart"
 			}
 		}
@@ -76,9 +76,11 @@ func askService(manifestPath string) (*broker.DaemonInfo, error) {
 	return info, serviceError(err)
 }
 
-// otherBuild compares a build with this one. The commits count only when both are known.
-func otherBuild(ver, commit string) bool {
-	return ver != version.Version || commit != "" && version.Commit() != "" && commit != version.Commit()
+// otherBuild compares the service with this command, which was built from commit. A build that
+// knows its commit is a release or a local build, and the same build of the service knows it too.
+// Every service since 0.4 also counts its revisions, so one without them is older.
+func otherBuild(service *broker.DaemonInfo, commit string) bool {
+	return service.Version != version.Version || commit != "" && (service.Commit != commit || service.Revision == 0)
 }
 
 func (v *versions) findApp() {
@@ -142,6 +144,6 @@ func (v *versions) print(p *term.Printer, serviceErr error) {
 	case serviceErr != nil:
 		p.Printf("%s\n", sentence(serviceErr.Error()))
 	case v.DaemonOutdated:
-		p.Printf("The service still runs the other version. Update it with: %s\n", v.Command)
+		p.Printf("The service still runs the other version%s\n", restartHint())
 	}
 }

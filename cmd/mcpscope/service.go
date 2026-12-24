@@ -11,12 +11,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/term"
-	"github.com/brandonwie/mcpscope/internal/version"
 )
 
 const serviceLabel = "dev.brandonwie.mcpscope.daemon"
@@ -31,7 +32,8 @@ type serviceStatus struct {
 	SocketAlive bool   `json:"socket_alive"`
 }
 
-func renderPlist(binary, stateDir, manifestPath string) []byte {
+// renderPlist returns the LaunchAgent. It keeps a PATH like renderUnit does.
+func renderPlist(binary, stateDir, manifestPath, pathEnv string) []byte {
 	escape := func(s string) string {
 		var b bytes.Buffer
 		_ = xml.EscapeText(&b, []byte(s))
@@ -48,13 +50,16 @@ func renderPlist(binary, stateDir, manifestPath string) []byte {
   <string>--state-dir</string><string>%s</string>
   <string>--manifest</string><string>%s</string>
  </array>
+ <key>EnvironmentVariables</key><dict>
+  <key>PATH</key><string>%s</string>
+ </dict>
  <key>KeepAlive</key><true/>
  <key>RunAtLoad</key><true/>
  <key>StandardOutPath</key><string>%s</string>
  <key>StandardErrorPath</key><string>%s</string>
 </dict>
 </plist>
-`, serviceLabel, escape(binary), escape(stateDir), escape(manifestPath), escape(log), escape(log)))
+`, serviceLabel, escape(binary), escape(stateDir), escape(manifestPath), escape(pathEnv), escape(log), escape(log)))
 }
 
 // renderUnit returns the systemd user unit. It keeps the installing shell's PATH,
@@ -81,6 +86,37 @@ StandardError=append:%s
 [Install]
 WantedBy=default.target
 `, arg(binary), arg(stateDir), arg(manifestPath), quote("PATH="+pathEnv), log, log))
+}
+
+// systemFolders are the whole PATH of a program that launchd starts, such as the app.
+var systemFolders = []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"}
+
+// pathForService returns the PATH that finds npx and uvx, because the service starts the local
+// servers with them. A terminal has it, and the app must ask the login shell.
+func pathForService() string {
+	path := os.Getenv("PATH")
+	if slices.ContainsFunc(filepath.SplitList(path), func(dir string) bool { return !slices.Contains(systemFolders, dir) }) {
+		return path
+	}
+	if long := loginShellPath(); long != "" {
+		return long
+	}
+	return path
+}
+
+func loginShellPath() (path string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// Many people set PATH in a file that only an interactive shell reads.
+	cmd := exec.CommandContext(ctx, os.Getenv("SHELL"), "-ilc", "/usr/bin/env")
+	cmd.WaitDelay = time.Second // something that the shell started can keep the output open
+	out, _ := cmd.Output()      // an error in the startup files does not make the PATH wrong
+	for _, line := range strings.Split(string(out), "\n") {
+		if value, ok := strings.CutPrefix(line, "PATH="); ok {
+			path = value
+		}
+	}
+	return path
 }
 
 // The calls to the service manager are variables, because a test must never change the
@@ -154,7 +190,7 @@ func manageSystemd(s serviceStatus, install bool) error {
 		return nil
 	}
 	reload, enable, restart := []string{"daemon-reload"}, []string{"enable", unit}, []string{"restart", unit}
-	err := apply(renderUnit(s.BinaryPath, manifest.DefaultStateDir(), manifest.DefaultManifestPath(), os.Getenv("PATH")), reload, enable, restart)
+	err := apply(renderUnit(s.BinaryPath, manifest.DefaultStateDir(), manifest.DefaultManifestPath(), pathForService()), reload, enable, restart)
 	if err == nil {
 		waitServiceSocketAlive()
 		return nil
@@ -234,8 +270,12 @@ func waitServiceStopped(domain string) {
 	}
 }
 
+// startLimit is generous, because macOS checks a new program before its first start. It is a
+// variable for the test.
+var startLimit = 10 * time.Second
+
 func waitServiceSocketAlive() {
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(startLimit)
 	for time.Now().Before(deadline) {
 		if st, err := getServiceStatus(); err == nil && st.SocketAlive {
 			return
@@ -271,7 +311,7 @@ func manageService(s serviceStatus, install bool) error {
 		}
 		return nil
 	}
-	data := renderPlist(s.BinaryPath, manifest.DefaultStateDir(), manifest.DefaultManifestPath())
+	data := renderPlist(s.BinaryPath, manifest.DefaultStateDir(), manifest.DefaultManifestPath(), pathForService())
 	err = writePlist(s.PlistPath, data)
 	if err == nil {
 		err = launchctl("bootstrap", domain, s.PlistPath)
@@ -305,45 +345,71 @@ func serviceInstalled() bool {
 func setupService(fs *flag.FlagSet) action {
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
-		verb := args[0]
 		s, err := getServiceStatus()
 		if err != nil {
 			return err
 		}
-		if verb == "restart" && !s.Installed {
-			if s.SocketAlive {
-				return errors.New("the service is not installed: the app or a terminal started the one that runs now. Stop it there, then install it with: mcpscope service install")
-			}
-			return errors.New("the service is not installed. Install and start it with: mcpscope service install")
-		}
-		if verb != "status" {
-			before := runningInstance()
-			if s, err = changeService(s, verb != "uninstall"); err != nil {
+		p := term.New(os.Stdout)
+		switch verb := args[0]; verb {
+		case "uninstall":
+			if s, err = changeService(s, false); err != nil {
 				return err
 			}
-			if verb == "restart" && before != "" && runningInstance() == before {
-				return errors.New("the service that runs now is not the installed one, so it did not restart. Stop it in the app or in the terminal that started it, then try again")
+		case "install", "restart":
+			if err := s.mayStart(verb); err != nil {
+				return err
+			}
+			before, _ := askService(manifest.DefaultManifestPath())
+			if s, err = changeService(s, true); err != nil {
+				return err
+			}
+			now, err := startedService(before)
+			if err != nil {
+				if *asJSON {
+					err = errors.Join(printJSON(s), err)
+				}
+				return err
+			}
+			if !*asJSON {
+				p.Printf("%s the service. It runs version %s.\n", map[string]string{"install": "Installed", "restart": "Restarted"}[verb], build(now.Version, now.Commit))
 			}
 		}
 		if *asJSON {
 			return printJSON(s)
-		}
-		p := term.New(os.Stdout)
-		if verb == "restart" && s.SocketAlive {
-			p.Printf("Restarted the service with version %s.\n", version.Version)
 		}
 		s.print(p)
 		return nil
 	}
 }
 
-// runningInstance identifies the service that answers now, or returns "".
-func runningInstance() string {
-	info, err := askService(manifest.DefaultManifestPath())
-	if err != nil {
-		return ""
+// mayStart refuses a start that cannot work, while nothing is changed yet.
+func (s serviceStatus) mayStart(verb string) error {
+	switch err := checkOldHome(manifest.DefaultManifestPath()); {
+	case err != nil:
+		return err
+	case !s.Installed && !s.Loaded && s.SocketAlive: // two services cannot have the same address
+		return errors.New("the service is not installed: the app or a terminal started the one that runs now. Stop it there, then install it with: mcpscope service install")
+	case !s.Installed && verb == "restart":
+		return errors.New("the service is not installed. Install and start it with: mcpscope service install")
 	}
-	return info.InstanceID
+	return nil
+}
+
+// startedService asks who answers after a start. The service manager also reports success for a
+// service that ends at once. before is the one that answered before the start, or nil.
+func startedService(before *broker.DaemonInfo) (*broker.DaemonInfo, error) {
+	now, err := askService(manifest.DefaultManifestPath())
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("the service is installed, but it does not answer. Its log says why: %s", tilde(serviceLog()))
+	case before != nil && before.InstanceID != "" && before.InstanceID == now.InstanceID:
+		return nil, errors.New("the service that runs now is not the installed one, so it did not restart. Stop it in the app or in the terminal that started it, then try again")
+	}
+	return now, nil
+}
+
+func serviceLog() string {
+	return filepath.Join(manifest.LogsDir(manifest.DefaultStateDir()), "daemon.log")
 }
 
 func changeService(s serviceStatus, install bool) (serviceStatus, error) {
@@ -362,12 +428,11 @@ func changeService(s serviceStatus, install bool) (serviceStatus, error) {
 }
 
 func (s serviceStatus) print(p *term.Printer) {
-	log := tilde(filepath.Join(manifest.LogsDir(manifest.DefaultStateDir()), "daemon.log"))
 	switch {
 	case s.Installed && s.SocketAlive:
 		p.Printf("The service is %s. It starts by itself when you log in.\n", p.Green("running"))
 	case s.Installed:
-		p.Printf("The service is installed, but it %s. Read %s, then run: mcpscope service restart\n", p.Red("does not answer"), log)
+		p.Printf("The service is installed, but it %s. Read %s, then run: mcpscope service restart\n", p.Red("does not answer"), tilde(serviceLog()))
 	case s.SocketAlive:
 		p.Printf("The service is %s, but it is not installed. It stops with the app or the terminal that started it.\nTo keep it running: mcpscope service install\n", p.Green("running"))
 	default:

@@ -221,12 +221,16 @@ func TestStreamEnd(t *testing.T) {
 	}{
 		{&net.OpError{Op: "dial", Err: syscall.ENOENT}, "the MCPScope service is not running. Start it with: mcpscope service install"},
 		{fmt.Errorf("read event stream: %w", io.ErrUnexpectedEOF), "the service closed the connection"}, // it was killed
-		{fmt.Errorf("dial: %w", context.DeadlineExceeded), "the MCPScope service does not answer. Restart it with: mcpscope service restart"},
-		{errors.New("the service is too old"), "the service is too old. Restart it with: mcpscope service restart"},
+		{fmt.Errorf("dial: %w", context.DeadlineExceeded), "the MCPScope service does not answer. Quit the MCPScope app or the terminal that runs it, then start it again"},
+		{errors.New("the service is too old"), "the service is too old. Quit the MCPScope app or the terminal that runs it, then start it again"},
 	} {
 		if reason, fix := streamEnd(tc.err); reason+fix != tc.want {
 			t.Errorf("%v: got %q, want %q", tc.err, reason+fix, tc.want)
 		}
+	}
+	installServiceFile(t)
+	if reason, fix := streamEnd(context.DeadlineExceeded); reason+fix != "the MCPScope service does not answer. Restart it with: mcpscope service restart" {
+		t.Errorf("an installed service: got %q", reason+fix)
 	}
 }
 
