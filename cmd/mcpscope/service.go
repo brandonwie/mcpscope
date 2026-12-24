@@ -16,6 +16,8 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/term"
+	"github.com/brandonwie/mcpscope/internal/version"
 )
 
 const serviceLabel = "dev.brandonwie.mcpscope.daemon"
@@ -82,12 +84,21 @@ WantedBy=default.target
 `, arg(binary), arg(stateDir), arg(manifestPath), quote("PATH="+pathEnv), log, log))
 }
 
-func systemctl(args ...string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+// The calls to the service manager are variables, because a test must never change the
+// services of the computer it runs on.
+var (
+	launchctl = func(args ...string) error { return runTool(10*time.Second, "/bin/launchctl", args...) }
+	systemctl = func(args ...string) error {
+		return runTool(20*time.Second, "systemctl", append([]string{"--user"}, args...)...)
+	}
+)
+
+func runTool(limit time.Duration, tool string, args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "systemctl", append([]string{"--user"}, args...)...).CombinedOutput()
+	out, err := exec.CommandContext(ctx, tool, args...).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("systemctl --user %s: %w: %s", args[0], err, bytes.TrimSpace(out))
+		return fmt.Errorf("%s %s: %w: %s", filepath.Base(tool), strings.Join(args, " "), err, bytes.TrimSpace(out))
 	}
 	return nil
 }
@@ -156,16 +167,6 @@ func manageSystemd(s serviceStatus, install bool) error {
 		return errors.Join(err, apply(old, reload, restart))
 	}
 	return errors.Join(err, apply(old, reload))
-}
-
-func launchctl(args ...string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "/bin/launchctl", args...).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("launchctl %s: %w: %s", args[0], err, out)
-	}
-	return nil
 }
 
 func serviceDomain() string { return fmt.Sprintf("gui/%d", os.Getuid()) }
@@ -296,40 +297,75 @@ func manageService(s serviceStatus, install bool) error {
 	return err
 }
 
-func cmdService(args []string) error {
-	fs := flag.NewFlagSet("service", flag.ContinueOnError)
-	asJSON := fs.Bool("json", false, "output JSON")
-	if err := fs.Parse(reorderFlags(args, nil)); err != nil {
-		return err
-	}
-	action := fs.Arg(0)
-	if fs.NArg() != 1 || (action != "status" && action != "install" && action != "uninstall") {
-		return errors.New("usage: mcpscope service <status|install|uninstall> [--json]")
-	}
-	s, err := getServiceStatus()
+// serviceInstalled reports if this computer starts the service by itself.
+func serviceInstalled() bool {
+	home, err := os.UserHomeDir()
 	if err != nil {
-		return err
+		return false
 	}
-	if action != "status" {
-		manage := manageService
-		switch runtime.GOOS {
-		case "darwin":
-		case "linux":
-			manage = manageSystemd
-		default:
-			return fmt.Errorf("background services are not supported on %s", runtime.GOOS)
-		}
-		if err = manage(s, action == "install"); err != nil {
-			return err
-		}
-		s, err = getServiceStatus()
+	fi, err := os.Stat(servicePath(home))
+	return err == nil && fi.Mode().IsRegular()
+}
+
+func setupService(fs *flag.FlagSet) action {
+	asJSON := jsonFlag(fs)
+	return func(args []string) error {
+		verb := args[0]
+		s, err := getServiceStatus()
 		if err != nil {
 			return err
 		}
+		if verb == "restart" && !s.Installed {
+			if s.SocketAlive {
+				return errors.New("the service is not installed: the app or a terminal started the one that runs now. Stop it there, then install it with: mcpscope service install")
+			}
+			return errors.New("the service is not installed. Install and start it with: mcpscope service install")
+		}
+		if verb != "status" {
+			if s, err = changeService(s, verb != "uninstall"); err != nil {
+				return err
+			}
+		}
+		if *asJSON {
+			return printJSON(s)
+		}
+		p := term.New(os.Stdout)
+		if verb == "restart" && s.SocketAlive {
+			p.Printf("Restarted the service with version %s.\n", version.Version)
+		}
+		s.print(p)
+		return nil
 	}
-	if *asJSON {
-		return printJSON(s)
+}
+
+func changeService(s serviceStatus, install bool) (serviceStatus, error) {
+	manage := manageService
+	switch runtime.GOOS {
+	case "darwin":
+	case "linux":
+		manage = manageSystemd
+	default:
+		return s, fmt.Errorf("MCPScope cannot install a background service on %s. Run `mcpscope serve` instead", runtime.GOOS)
 	}
-	fmt.Printf("%s (%s) installed=%t loaded=%t socket_alive=%t\n%s\n", s.Label, s.Platform, s.Installed, s.Loaded, s.SocketAlive, s.PlistPath)
-	return nil
+	if err := manage(s, install); err != nil {
+		return s, err
+	}
+	return getServiceStatus()
+}
+
+func (s serviceStatus) print(p *term.Printer) {
+	log := tilde(filepath.Join(manifest.LogsDir(manifest.DefaultStateDir()), "daemon.log"))
+	switch {
+	case s.Installed && s.SocketAlive:
+		p.Printf("The service is %s. It starts by itself when you log in.\n", p.Green("running"))
+	case s.Installed:
+		p.Printf("The service is installed, but it %s. Read %s, then run: mcpscope service restart\n", p.Red("does not answer"), log)
+	case s.SocketAlive:
+		p.Printf("The service is %s, but it is not installed. It stops with the app or the terminal that started it.\nTo keep it running: mcpscope service install\n", p.Green("running"))
+	default:
+		p.Printf("The service is %s. Start it with: mcpscope service install\n", p.Yellow("not installed"))
+	}
+	if s.Installed {
+		p.Printf("  file: %s\n", tilde(s.PlistPath))
+	}
 }

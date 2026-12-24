@@ -1,0 +1,151 @@
+package main
+
+import (
+	"context"
+	"encoding/xml"
+	"flag"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/term"
+	"github.com/brandonwie/mcpscope/internal/version"
+)
+
+// versions is what `version --json` prints. A part that is not there has an empty version.
+type versions struct {
+	CLIVersion     string `json:"cli_version"`
+	CLICommit      string `json:"cli_commit"`
+	CLIPath        string `json:"cli_path"`
+	DaemonRunning  bool   `json:"daemon_running"` // it answers
+	DaemonVersion  string `json:"daemon_version"`
+	DaemonCommit   string `json:"daemon_commit"`
+	DaemonOutdated bool   `json:"daemon_outdated"` // it answers, and it is another build
+	AppVersion     string `json:"app_version"`
+	AppPath        string `json:"app_path"`
+	AppOutdated    bool   `json:"app_outdated"`
+	Command        string `json:"command"` // what makes the service the same build, or empty
+}
+
+// appFolders are the places of the desktop app. A test must not look at the real one.
+var appFolders = []string{"/Applications", "$HOME/Applications"}
+
+func setupVersion(fs *flag.FlagSet) action {
+	path := manifestFlag(fs)
+	asJSON := jsonFlag(fs)
+	return func([]string) error {
+		v := versions{CLIVersion: version.Version, CLICommit: version.Commit(), CLIPath: ownPath()}
+		serviceErr := v.askService(*path)
+		v.findApp()
+		if *asJSON {
+			return printJSON(v)
+		}
+		v.print(term.New(os.Stdout), serviceErr)
+		return nil
+	}
+}
+
+func ownPath() string {
+	path, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return real
+	}
+	return path
+}
+
+func (v *versions) askService(manifestPath string) error {
+	cfg := manifest.DefaultBroker()
+	if m, err := manifest.Load(manifestPath); err == nil {
+		cfg = m.Broker
+	}
+	bc, err := broker.NewClient(cfg)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	info, err := bc.Info(ctx)
+	if err != nil {
+		return serviceError(err)
+	}
+	v.DaemonRunning, v.DaemonVersion, v.DaemonCommit = true, info.Version, info.Commit
+	if v.DaemonOutdated = otherBuild(info.Version, info.Commit); v.DaemonOutdated {
+		v.Command = "mcpscope service restart"
+	}
+	return nil
+}
+
+// otherBuild compares a build with this one. The commits count only when both are known.
+func otherBuild(ver, commit string) bool {
+	return ver != version.Version || commit != "" && version.Commit() != "" && commit != version.Commit()
+}
+
+func (v *versions) findApp() {
+	for _, folder := range appFolders {
+		folder, err := manifest.ExpandHome(folder)
+		if err != nil {
+			continue
+		}
+		app := filepath.Join(folder, "MCPScope.app")
+		if ver := bundleVersion(filepath.Join(app, "Contents", "Info.plist")); ver != "" {
+			v.AppVersion, v.AppPath, v.AppOutdated = ver, app, ver != version.Version
+			return
+		}
+	}
+}
+
+// bundleVersion reads the version from the Info.plist of an app, without starting a tool.
+func bundleVersion(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	var plist struct {
+		Dict struct {
+			Items []struct {
+				XMLName xml.Name
+				Text    string `xml:",chardata"`
+			} `xml:",any"`
+		} `xml:"dict"`
+	}
+	if err := xml.NewDecoder(f).Decode(&plist); err != nil {
+		return ""
+	}
+	items := plist.Dict.Items
+	for i := range items {
+		if items[i].Text == "CFBundleShortVersionString" && i+1 < len(items) {
+			return items[i+1].Text
+		}
+	}
+	return ""
+}
+
+func (v *versions) print(p *term.Printer, serviceErr error) {
+	compare := func(other bool) string {
+		if other {
+			return p.Yellow("another version than this command")
+		}
+		return ""
+	}
+	service := []string{"service", "-", ""}
+	if serviceErr == nil {
+		service = []string{"service", build(v.DaemonVersion, v.DaemonCommit), compare(v.DaemonOutdated)}
+	}
+	rows := [][]string{{"mcpscope", build(v.CLIVersion, v.CLICommit), tilde(v.CLIPath)}, service}
+	if v.AppPath != "" {
+		rows = append(rows, []string{"app", v.AppVersion, tilde(v.AppPath) + "  " + compare(v.AppOutdated)})
+	}
+	p.Table("", rows)
+	switch {
+	case serviceErr != nil:
+		p.Printf("%s\n", sentence(serviceErr.Error()))
+	case v.DaemonOutdated:
+		p.Printf("The service still runs the other version. Update it with: %s\n", v.Command)
+	}
+}
