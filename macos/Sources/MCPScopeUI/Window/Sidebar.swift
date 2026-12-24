@@ -14,19 +14,27 @@ struct Sidebar: View {
     var body: some View {
         // Not an inset of the list: a long list would shine through the line.
         VStack(spacing: 0) {
-            List(selection: selection) {
-                Label("Overview", systemImage: "gauge.with.dots.needle.50percent")
-                    .badge(badge).accessibilityValue(problems == 0 ? "" : "\(problems) \(problems == 1 ? "problem" : "problems")")
-                    .tag(Item.section(.overview))
-                Label("Servers", systemImage: "server.rack").tag(Item.section(.servers))
-                Label("Activity", systemImage: "list.bullet.rectangle").tag(Item.section(.activity))
-                SidebarRepositories()
-                Section {
-                    Label("Connect", systemImage: "plus.circle").tag(Item.section(.connect))
-                    Label("Health", systemImage: "stethoscope").tag(Item.section(.health))
-                    Label("Backups", systemImage: "clock.arrow.circlepath").tag(Item.section(.backups))
-                } header: {
-                    Text("Setup").foregroundStyle(SidebarDetail())
+            ScrollViewReader { list in
+                List(selection: selection) {
+                    Label("Overview", systemImage: "gauge.with.dots.needle.50percent")
+                        .badge(badge).accessibilityValue(problems == 0 ? "" : "\(problems) \(problems == 1 ? "problem" : "problems")")
+                        .isPlace(.section(.overview))
+                    Label("Servers", systemImage: "server.rack").isPlace(.section(.servers))
+                    Label("Activity", systemImage: "list.bullet.rectangle").isPlace(.section(.activity))
+                    SidebarRepositories()
+                    Section {
+                        Label("Connect", systemImage: "plus.circle").isPlace(.section(.connect))
+                        Label("Health", systemImage: "stethoscope").isPlace(.section(.health))
+                        Label("Backups", systemImage: "clock.arrow.circlepath").isPlace(.section(.backups))
+                    } header: {
+                        Text("Setup").foregroundStyle(SidebarDetail())
+                    }
+                }
+                // The panel, a link or a button can open a place that a long list does not show now. In a new window the
+                // list has no size yet. Without the wait it would scroll away from a place that it shows anyway.
+                .task(id: selection.wrappedValue) {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    if !Task.isCancelled, let place = selection.wrappedValue { list.scrollTo(place) }
                 }
             }
             ServiceLine()
@@ -65,6 +73,11 @@ struct Sidebar: View {
     }
 }
 
+private extension View {
+    /// A row that opens this place, and that the list can scroll to.
+    func isPlace(_ item: Sidebar.Item) -> some View { tag(item).id(item) }
+}
+
 /// The colour of all text here that is no name of a place. The system's own colour for titles is hard to read.
 private struct SidebarDetail: ShapeStyle {
     func resolve(in environment: EnvironmentValues) -> Color {
@@ -82,7 +95,7 @@ private struct SidebarRepositories: View {
         Section {
             if isOpen {
                 ForEach(store.reposByName) { repo in
-                    SidebarRepository(repo: repo).tag(Sidebar.Item.repo(repo.slug))
+                    SidebarRepository(repo: repo).isPlace(.repo(repo.slug))
                 }
             }
             if store.repos.isEmpty, store.snapshot != nil {
