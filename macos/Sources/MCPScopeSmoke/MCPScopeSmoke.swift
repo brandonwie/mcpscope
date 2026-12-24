@@ -228,6 +228,7 @@ struct MCPScopeSmoke {
         try await checkRunner()
         try await checkCancellation()
         try await checkEventStream()
+        try await checkPanel()
         try await checkStore()
         let fm = FileManager.default
         // The path is short, because the socket of the service below it may have at most 104 characters.
