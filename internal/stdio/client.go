@@ -24,6 +24,11 @@ type Message struct {
 	Error   json.RawMessage `json:"error,omitempty"`
 }
 
+// Experimental goes into the capabilities of every "initialize" answer. Codex keeps the tool list of
+// an address for half an hour, so without it a new chat in a running Codex still has the tools of a
+// server that was turned off. The other agents ignore it.
+var Experimental = map[string]any{"codex/tool-catalog-cache": map[string]bool{"cacheable": false}}
+
 type Client struct {
 	cancel  context.CancelCauseFunc
 	done    chan struct{}

@@ -110,9 +110,10 @@ func (o Options) initialize(req stdio.Message) stdio.Message {
 	result, _ := json.Marshal(map[string]any{
 		"protocolVersion": p.ProtocolVersion,
 		"capabilities": map[string]any{
-			"tools":     map[string]bool{"listChanged": true},
-			"resources": map[string]any{},
-			"prompts":   map[string]any{},
+			"tools":        map[string]bool{"listChanged": true},
+			"resources":    map[string]any{},
+			"prompts":      map[string]any{},
+			"experimental": stdio.Experimental,
 		},
 		"serverInfo": map[string]string{"name": "mcpscope-stdio-shim", "version": o.Version},
 	})

@@ -118,7 +118,7 @@ func TestLiveShim(t *testing.T) {
 		}
 	}
 	request(`{"jsonrpc":"2.0","id":"init","method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"test-client"},"capabilities":{}}}`)
-	if msg := next(); !strings.Contains(string(msg.Result), "mcpscope-stdio-shim") {
+	if msg := next(); !strings.Contains(string(msg.Result), "mcpscope-stdio-shim") || !strings.Contains(string(msg.Result), `"codex/tool-catalog-cache":{"cacheable":false}`) {
 		t.Fatal(string(msg.Result))
 	}
 	request(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)

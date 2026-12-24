@@ -218,7 +218,8 @@ func (d *Daemon) initializeMCP(w http.ResponseWriter, key scope, req rpcRequest,
 	proto := negotiateProtocol(initParams.ProtocolVersion)
 
 	caps := map[string]any{
-		"tools": map[string]any{"listChanged": true},
+		"tools":        map[string]any{"listChanged": true},
+		"experimental": stdio.Experimental,
 	}
 	if hasResources {
 		caps["resources"] = map[string]any{}
