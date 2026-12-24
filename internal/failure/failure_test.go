@@ -37,6 +37,25 @@ func TestClean(t *testing.T) {
 	}
 }
 
+func TestHide(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		keys []string
+		want string
+	}{
+		{"the key blue-lagoon is wrong", []string{"blue-lagoon"}, "the key [REDACTED] is wrong"},
+		{"blue-lagoon and blue-lagoon", []string{"", "blue-lagoon"}, "[REDACTED] and [REDACTED]"},
+		{"got Bearer blue-lagoon", []string{"blue-lagoon", "Bearer blue-lagoon"}, "got [REDACTED]"},
+		{"no refresh_token=1%2F%2Fblue+lagoon", []string{"1//blue lagoon"}, "no refresh_token=[REDACTED]"},
+		{`{"error":"1\/\/blue-lagoon is over"}`, []string{"1//blue-lagoon"}, `{"error":"[REDACTED] is over"}`},
+		{"the version is wrong", []string{"is"}, "the version is wrong"}, // no key is that short
+	} {
+		if got := Hide(tc.text, tc.keys...); got != tc.want {
+			t.Errorf("Hide(%q, %q) = %q, want %q", tc.text, tc.keys, got, tc.want)
+		}
+	}
+}
+
 // A server can answer with a whole web page. The cut must not leave a part of a key, which no
 // pattern knows any more.
 func TestCleanCutsLongTexts(t *testing.T) {
@@ -172,10 +191,12 @@ func TestExplain(t *testing.T) {
 		{"no session", "the command refused to start a session: needs a license", `linear refused to start a session: "needs a license"` + log},
 		{"a wrong list", "json: cannot unmarshal string into Go struct field .Tools of type []daemon.gatewayTool", "linear sent an answer that is not MCP. " + address},
 		{"silent command", "the command closed its output", "The command of linear stopped answering" + log},
+		{"slow command", "the command did not answer in time", "The command of linear did not answer in time" + log},
 		{"refusal", "upstream RPC error -32000: not ready", `linear answered "not ready"`},
 		{"refusal that looks like something else", "upstream RPC error -32000: oauth sign-in required", `linear answered "oauth sign-in required"`},
 		{"refusal without a text", "upstream RPC error -32000: ", "linear refused the request"},
 		{"cancelled", "context canceled", "The agent stopped the request"},
+		{"another account", "the sign-in changed during the request: context canceled", "The sign-in of linear changed during the request. Try again"},
 		{"unknown", "it is " + strings.Repeat("x", 200), `The request to linear failed with "it is ` + strings.Repeat("x", 91) + `..."`},
 	} {
 		linear := Server{Name: "linear", Header: "X-Api-Key", Log: "/home/person/.mcpscope/logs/stdio-linear.log"}

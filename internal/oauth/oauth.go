@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/version"
 	"io"
 	"net"
@@ -24,6 +25,10 @@ import (
 
 // ErrAuthRequired signals that no usable token is stored and browser login is needed.
 var ErrAuthRequired = errors.New("oauth sign-in required")
+
+// ErrAccountChanged ends a request during which somebody signed out or in again. Like every other
+// cancelled request, it says nothing about the server.
+var ErrAccountChanged = fmt.Errorf("the sign-in changed during the request: %w", context.Canceled)
 
 // ASMetadata holds discovered OAuth 2.1 Authorization Server endpoints (RFC 8414 / RFC 9728).
 type ASMetadata struct {
@@ -535,9 +540,11 @@ func (m *Manager) GetValidToken(ctx context.Context, serverID, upstreamURL strin
 		return "", ErrAuthRequired
 	}
 
-	// Singleflight refresh per serverID so concurrent agent sessions never race refresh rotation.
+	// Singleflight refresh per sign-in so concurrent agent sessions never race refresh rotation. A
+	// request for a new sign-in does not wait for the one before it.
+	flight := serverID + "\x00" + rec.RefreshToken
 	m.mu.Lock()
-	if existing, inFlight := m.refreshFlight[serverID]; inFlight {
+	if existing, inFlight := m.refreshFlight[flight]; inFlight {
 		m.mu.Unlock()
 		select {
 		case <-existing.done:
@@ -547,25 +554,42 @@ func (m *Manager) GetValidToken(ctx context.Context, serverID, upstreamURL strin
 		}
 	}
 	call := &refreshCall{done: make(chan struct{})}
-	m.refreshFlight[serverID] = call
+	m.refreshFlight[flight] = call
 	m.mu.Unlock()
 
 	defer func() {
 		m.mu.Lock()
-		delete(m.refreshFlight, serverID)
+		delete(m.refreshFlight, flight)
 		m.mu.Unlock()
 		close(call.done)
 	}()
+	call.token, call.err = m.refresh(ctx, rec)
+	return call.token, call.err
+}
 
+// refresh exchanges the refresh token of rec for new tokens and stores them. Its answer belongs to
+// this sign-in only: when the vault holds another one or none by then, that stays as it is.
+func (m *Manager) refresh(ctx context.Context, rec TokenRecord) (string, error) {
+	sent := rec.RefreshToken
+	now, ok := m.Store.Get(rec.ServerID, rec.UpstreamURL)
+	switch {
+	case !ok:
+		return "", ErrAccountChanged
+	case now.AccessToken != rec.AccessToken:
+		// It changed since the caller looked, and many servers accept a refresh token only once.
+		return now.AccessToken, nil
+	}
 	form := url.Values{
 		"grant_type":    {"refresh_token"},
-		"refresh_token": {rec.RefreshToken},
+		"refresh_token": {sent},
 		"client_id":     {rec.ClientID},
 	}
 	tr, err := m.postTokenForm(ctx, rec.TokenEndpoint, form)
 	if err != nil {
-		call.err = fmt.Errorf("refresh token failed (%w): %v", ErrAuthRequired, err)
-		return "", call.err
+		if now, ok := m.Store.Get(rec.ServerID, rec.UpstreamURL); !ok || now.RefreshToken != sent {
+			return "", ErrAccountChanged
+		}
+		return "", fmt.Errorf("refresh token failed (%w): %v", ErrAuthRequired, err)
 	}
 	rec.AccessToken = tr.AccessToken
 	if tr.RefreshToken != "" {
@@ -580,11 +604,9 @@ func (m *Manager) GetValidToken(ctx context.Context, serverID, upstreamURL strin
 	if tr.ExpiresIn > 0 {
 		rec.ExpiresAt = time.Now().UTC().Add(time.Duration(tr.ExpiresIn) * time.Second)
 	}
-	if err := m.Store.Put(rec); err != nil {
-		call.err = err
+	if err := m.Store.replace(sent, rec); err != nil {
 		return "", err
 	}
-	call.token = rec.AccessToken
 	return rec.AccessToken, nil
 }
 
@@ -610,7 +632,17 @@ func (m *Manager) Logout(serverID, upstreamURL string) error {
 	return m.Store.Delete(serverID, upstreamURL)
 }
 
+// postTokenForm asks a token server for tokens. A server can repeat what it got, so the error does
+// not show the keys of the form.
 func (m *Manager) postTokenForm(ctx context.Context, endpoint string, form url.Values) (*tokenResponse, error) {
+	tr, err := m.sendTokenForm(ctx, endpoint, form)
+	if err != nil {
+		return nil, errors.New(failure.Hide(err.Error(), form.Get("refresh_token"), form.Get("code"), form.Get("code_verifier")))
+	}
+	return tr, nil
+}
+
+func (m *Manager) sendTokenForm(ctx context.Context, endpoint string, form url.Values) (*tokenResponse, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, err

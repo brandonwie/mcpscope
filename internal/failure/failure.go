@@ -7,8 +7,10 @@ package failure
 
 import (
 	"context"
+	"net/url"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"unicode"
@@ -94,6 +96,24 @@ func start(text string) string {
 }
 
 const redacted = "[REDACTED]"
+
+// Hide hides keys that the service sent itself. A server can repeat them in its answer, and Clean
+// knows only the keys that look like one.
+func Hide(text string, keys ...string) string {
+	const shortest = 8 // a shorter value is no key, but it can be a part of any word
+	var forms []string
+	for _, key := range keys {
+		if len(key) >= shortest { // also as a web form holds it, and as some programs write JSON
+			forms = append(forms, key, url.QueryEscape(key), strings.ReplaceAll(key, "/", `\/`))
+		}
+	}
+	// One of them can be a part of another one, such as a token of "Bearer <token>".
+	slices.SortFunc(forms, func(a, b string) int { return len(b) - len(a) })
+	for _, form := range forms {
+		text = strings.ReplaceAll(text, form, redacted)
+	}
+	return text
+}
 
 // noSecret finds what RedactText takes for a secret by mistake: its own mark, because the service
 // and the status both clean a text, and the example in the advice about a secret in the settings.

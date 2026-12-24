@@ -30,6 +30,7 @@ var reasons = []struct {
 	// A server writes the text of its own refusal, so nothing after this line can come from there.
 	{regexp.MustCompile(`^` + refusal + `-?\d+: (.+)$`), Words{Cause: `{server} answered "{found}"`}},
 	{regexp.MustCompile(`^` + refusal), Words{Cause: "{server} refused the request"}},
+	{regexp.MustCompile(`^the sign-in changed during the request`), Words{Cause: "The sign-in of {server} changed during the request", Fix: "Try again"}},
 	{regexp.MustCompile(`context canceled$`), Words{Cause: "The agent stopped the request"}},
 
 	// The account or the key.
@@ -52,6 +53,7 @@ var reasons = []struct {
 	{regexp.MustCompile(`^the command ended at once \((.+)\)$`), Words{Cause: "The command of {server} ended at once ({found})", Fix: seeLog}},
 	{regexp.MustCompile(`^the command ended \((.+)\)$`), Words{Cause: "The command of {server} ended ({found})", Fix: seeLog}},
 	{regexp.MustCompile(`^the command closed its output$`), Words{Cause: "The command of {server} stopped answering", Fix: seeLog}},
+	{regexp.MustCompile(`^the command did not answer in time$`), Words{Cause: "The command of {server} did not answer in time", Fix: seeLog}},
 	{regexp.MustCompile(`^the command refused to start a session: (.+)$`), Words{Cause: `{server} refused to start a session: "{found}"`, Fix: seeLog}},
 
 	// The way to a remote server.

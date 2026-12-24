@@ -307,3 +307,31 @@ func TestStoreReloadsExternallyMigratedTokensWithoutClobbering(t *testing.T) {
 		t.Fatalf("new token missing: ok=%v rec=%+v", ok, r2)
 	}
 }
+
+// Two requests see that the token has expired. The second one gets its turn when the first has
+// already used the refresh token, which many servers accept only once.
+func TestRefreshTokenIsSentOnce(t *testing.T) {
+	var asked atomic.Int32
+	tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "access-2", "refresh_token": "refresh-2", "expires_in": 3600})
+	}))
+	defer tokens.Close()
+	st, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expired := TokenRecord{ServerID: "notion", UpstreamURL: "https://notion.invalid/mcp", AccessToken: "access-1", RefreshToken: "refresh-1",
+		ClientID: "client", TokenEndpoint: tokens.URL, ExpiresAt: time.Now().Add(-time.Hour)}
+	if err := st.Put(expired); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if token, err := NewManager(st).refresh(context.Background(), expired); err != nil || token != "access-2" {
+			t.Errorf("got %q %v", token, err)
+		}
+	}
+	if n := asked.Load(); n != 1 {
+		t.Errorf("the token server got the refresh token %d times", n)
+	}
+}
