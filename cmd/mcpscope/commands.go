@@ -162,6 +162,15 @@ it is. Files that Git tracks are never changed. Look first with --dry-run.`,
 			about:   "The key goes into the encrypted vault and never into the manifest.",
 			example: "mcpscope vault set-header sentry X-Api-Key --from-env SENTRY_KEY",
 		},
+		{
+			name: "completion", args: "<zsh|bash|fish>", setup: setupCompletion,
+			summary: "Complete commands, servers and repositories with the Tab key",
+			about: `It prints a script. Load it in each new shell with one line in the settings of the shell:
+  zsh   ~/.zshrc                    source <(mcpscope completion zsh)
+  bash  ~/.bashrc                   eval "$(mcpscope completion bash)"
+  fish  ~/.config/fish/config.fish  mcpscope completion fish | source`,
+			example: "mcpscope completion zsh",
+		},
 	}
 }
 

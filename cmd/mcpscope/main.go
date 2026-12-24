@@ -37,6 +37,8 @@ func run(args []string) error {
 	case "-version", "--version":
 		fmt.Printf("mcpscope %s\n", version.Version)
 		return nil
+	case "__complete": // for the scripts of `mcpscope completion`, so it is in no list
+		return printCandidates(rest)
 	}
 	c, err := findCommand(name)
 	if err != nil {
