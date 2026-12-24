@@ -35,8 +35,9 @@ func CheckFolder(m *manifest.Manifest, path, name string, readOnly bool) (Folder
 	if fi, err := os.Stat(f.Path); err != nil || !fi.IsDir() {
 		return f, fmt.Errorf("repo path %s is not a readable directory", f.Path)
 	}
-	f.Name = connectedAt(m, f.Path)
-	f.Known = f.Name != ""
+	if f.Name = connectedAt(m, f.Path); f.Name != "" {
+		f.Known, f.Path = true, repoFolder(m.Repos[f.Name]) // as MCPScope spells it
+	}
 	place, err := gitrepo.Locate(f.Path)
 	switch {
 	case errors.Is(err, gitrepo.ErrNotGit) && !readOnly:
@@ -51,7 +52,7 @@ func CheckFolder(m *manifest.Manifest, path, name string, readOnly bool) (Folder
 		}
 		return f, fmt.Errorf("%w: %s", ErrWrongFolder, text)
 	case err == nil && place.Linked() && !f.Known:
-		f.Use, f.Keeper = place.Main, keeperOf(m, f.Path, place.Main)
+		f.Use, f.Keeper = place.Main, keeperOf(m, f.Path)
 		f.Risk = f.worktreeRisk()
 	}
 	if f.Name, err = chooseName(m, f, name); err != nil {
@@ -68,11 +69,17 @@ func (f Folder) worktreeRisk() *Risk {
 	return &Risk{"worktree", fmt.Sprintf("%s is a linked worktree. If you connect %s instead, MCPScope keeps all its worktrees up to date. This connects the worktree on its own, with its own switches. %s", name, renderer.Tilde(f.Use), others)}
 }
 
-// keeperOf returns the connected repository that keeps the config files of a linked worktree up to
-// date together with its own, or "".
-func keeperOf(m *manifest.Manifest, worktree, main string) string {
-	slug := connectedAt(m, main)
-	if len(m.Repos[slug].Vendors) == 0 || !slices.Contains(renderer.Folders(m, slug), worktree) {
+// keeperOf returns the connected repository that keeps the config files of a folder up to date
+// together with its own, because the folder is one of its linked worktrees. It returns "" when there
+// is none, and when the folder has an entry of its own.
+func keeperOf(m *manifest.Manifest, folder string) string {
+	place, err := gitrepo.Locate(folder)
+	if err != nil || place.Top != folder || !place.Linked() {
+		return ""
+	}
+	slug := connectedAt(m, place.Main)
+	kept := func(dir string) bool { return renderer.SameFolder(dir, folder) }
+	if len(m.Repos[slug].Vendors) == 0 || !slices.ContainsFunc(renderer.Folders(m, slug), kept) {
 		return ""
 	}
 	return slug
@@ -133,7 +140,7 @@ func sanitizeSlug(s string) string {
 // connectedAt returns the name under which a folder is connected, or "".
 func connectedAt(m *manifest.Manifest, folder string) string {
 	for _, slug := range sortedKeys(m.Repos) {
-		if repoFolder(m.Repos[slug]) == folder {
+		if renderer.SameFolder(repoFolder(m.Repos[slug]), folder) {
 			return slug
 		}
 	}

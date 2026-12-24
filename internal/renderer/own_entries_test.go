@@ -35,6 +35,7 @@ func newSharedRepo(t *testing.T) *sharedRepo {
 		t.Setenv(v, home)
 	}
 	t.Setenv("MCPSCOPE_STATE_DIR", filepath.Join(home, "state"))
+	t.Setenv("CODEX_HOME", "")
 	r := &sharedRepo{t: t, home: home, dir: filepath.Join(home, "web-app"), opts: Options{EnsureExclude: true},
 		configs:  []string{".mcp.json", ".codex/config.toml", agyConfig, ".opencode/opencode.json"},
 		postgres: `{ "command": "postgres-local", "args": ["--port", "5432"] }`,
@@ -258,6 +259,58 @@ func TestCleanUnderstandsFilesOfVersion03(t *testing.T) {
 				t.Errorf("servers left: %v, want %v\n%s", got, tc.want, r.read(".mcp.json"))
 			}
 		})
+	}
+}
+
+// Owners add their tables at the end of a file, behind those of MCPScope. That is no reason to
+// write the file again, or to call it out of date.
+func TestATableBehindOursStaysWhereItIs(t *testing.T) {
+	r := newSharedRepo(t)
+	r.render(Options{})
+	file := ".codex/config.toml"
+	r.write(file, r.read(file)+"\n# mine\n[mcp_servers.postgres-local]\ncommand = \"postgres-local\"\n")
+	mine := r.read(file)
+	if rep := r.render(Options{CheckOnly: true}); rep.Drifted {
+		t.Errorf("out of date: %+v", rep.Actions)
+	}
+	r.render(Options{})
+	if got := r.read(file); got != mine {
+		t.Errorf("the file was written again\n got  %s\n want %s", got, mine)
+	}
+	// With another change it is written, and the table stays too.
+	r.m.Servers["linear"] = manifest.ServerConfig{Transport: "http", URL: "https://mcp.linear.app/mcp", BrokerID: "linear", AuthTier: "broker"}
+	r.m.Repos["web-app"].Servers["linear"] = manifest.ServerToggle{Enabled: true}
+	r.render(Options{})
+	for _, want := range []string{"/s/linear", "/s/notion", "[mcp_servers.postgres-local]\ncommand = \"postgres-local\"\n", "# mine\n"} {
+		if got := r.read(file); !strings.Contains(got, want) {
+			t.Errorf("no %q in %s", want, got)
+		}
+	}
+}
+
+// Codex does not start in a folder where a table says only that a server is off, unless its own
+// settings have that server. So every table of MCPScope is a whole one.
+func TestCodexGetsWholeTablesOnly(t *testing.T) {
+	r := newSharedRepo(t)
+	file, servers := ".codex/config.toml", r.m.Repos["web-app"].Servers
+	postgres := manifest.ServerConfig{Transport: "stdio", StdioMode: "direct", Command: "postgres-mcp", Args: []string{"--port", "5432"}}
+	r.m.Servers["postgres-local"], servers["postgres-local"] = postgres, manifest.ServerToggle{Enabled: true}
+	r.render(Options{})
+	servers["postgres-local"] = manifest.ServerToggle{}
+	r.render(Options{})
+	off := "[mcp_servers.postgres-local]\nenabled = false\ncommand = \"postgres-mcp\"\nargs = [\"--port\", \"5432\"]\n"
+	if got := r.read(file); !strings.Contains(got, off) {
+		t.Errorf("a command that is off\n got  %s\n want %s", got, off)
+	}
+	// Servers that are for other agents now have none.
+	for _, name := range []string{"notion", "postgres-local"} {
+		srv := r.m.Servers[name]
+		srv.Vendors = []string{"claude"}
+		r.m.Servers[name] = srv
+	}
+	r.render(Options{})
+	if got := r.read(file); strings.Contains(got, "[mcp_servers.notion]") || strings.Contains(got, "[mcp_servers.postgres-local]") {
+		t.Errorf("servers that are not for Codex:\n%s", got)
 	}
 }
 

@@ -19,10 +19,12 @@ func (a Action) refused() bool { return strings.HasPrefix(a.Status, "refused") }
 // repairs it. It is nil when nothing was refused.
 func (r *Report) RefusedError() error {
 	var lines []string
+	paths := map[string]bool{}
 	for _, a := range r.Actions {
 		if !a.refused() {
 			continue
 		}
+		paths[a.Path] = true
 		line := Tilde(a.Path) + ": " + a.Detail + "."
 		if a.Repair != "" {
 			line += " Repair it with: " + a.Repair
@@ -33,8 +35,8 @@ func (r *Report) RefusedError() error {
 		return nil
 	}
 	files := "this file"
-	if len(lines) > 1 {
-		files = fmt.Sprintf("these %d files", len(lines))
+	if len(paths) > 1 {
+		files = fmt.Sprintf("these %d files", len(paths))
 	}
 	return fmt.Errorf("%w %s:\n  %s", ErrRefused, files, strings.Join(lines, "\n  "))
 }

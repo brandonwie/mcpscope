@@ -380,6 +380,9 @@ func (r *reconciler) attachCodex(wt string) error {
 		if err != nil {
 			return err
 		}
+		if was, _ := parseCodex(string(old)); was.marked && !r.Takeover && was.sameServers(written) {
+			next = old // only the order differs, because the owner added something behind our tables
+		}
 		rec.Servers = written.serverHashes(written.owned)
 		if err := r.hide(wt, "codex"); err != nil {
 			return err

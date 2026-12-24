@@ -254,6 +254,60 @@ func TestAWorktreeLeavesItsMainRepository(t *testing.T) {
 	})
 }
 
+// Most Mac disks ignore upper and lower case in names. A folder that somebody typed in another way
+// got a second entry, and both wrote the same files.
+func TestAFolderInAnotherSpellingIsTheSame(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	login := s.worktree(web, "web-app-login")
+	typed := func(dir string) string { return filepath.Join(filepath.Dir(dir), strings.ToUpper(filepath.Base(dir))) }
+	if _, err := os.Stat(typed(web)); err != nil {
+		t.Skip("this disk tells upper and lower case apart")
+	}
+	s.connect(web, with("notion"))
+	before := s.tree(s.home)
+	rep := s.connect(typed(web))
+	if rep.Slug != "web-app" || rep.RepoPath != web || len(s.settings().Repos) != 1 {
+		t.Errorf("connected again: %+v", rep)
+	}
+	s.restore(rep.BackupID)
+	s.same("after the restore", s.tree(s.home), before)
+	rep = s.connect(typed(login), dryRun)
+	if len(rep.Risks) != 1 || !strings.Contains(rep.Risks[0].Message, "a worktree of web-app") {
+		t.Errorf("the worktree: %+v", rep.Risks)
+	}
+}
+
+// Read only, the files of the agents stay as they are. If the repository is connected for others
+// later, the old ones must not keep entries that nobody updates.
+func TestAgentsLeaveAlsoAfterReadOnly(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	codex, opencode := filepath.Join(web, ".codex", "config.toml"), filepath.Join(web, ".opencode", "opencode.json")
+	mine := `{"mcp": {"servers": {"postgres-local": {"type": "local", "command": ["postgres-mcp"]}}}}`
+	s.write(opencode, mine)
+	s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"claude", "codex"} })
+	s.connect(web, func(o *AdoptOptions) { o.ShadowOnly, o.Confirm = true, []string{"untrack"} })
+	before := s.tree(s.home)
+	rep := s.connect(web, func(o *AdoptOptions) { o.Vendors = []string{"claude"} })
+	if text := s.read(codex); text != "" {
+		t.Errorf("Codex still has entries of MCPScope: %s", text)
+	}
+	s.restore(rep.BackupID)
+	s.same("after the undo", s.tree(s.home), before)
+
+	// OpenCode never had one, so its file is not in the backup and keeps later changes.
+	later := strings.Replace(mine, "postgres-mcp", "postgres-mcp-2", 1)
+	rep = s.connect(web, func(o *AdoptOptions) { o.Vendors = []string{"claude"} })
+	s.write(opencode, later)
+	s.restore(rep.BackupID)
+	if text := s.read(opencode); text != later {
+		t.Errorf("the restore changed a file that the connect did not touch: %s", text)
+	}
+}
+
 // A file that Git shares can come from other people. Its entries must not give the folder the
 // servers of another repository.
 func TestASharedFileBringsNoServersAlong(t *testing.T) {
@@ -440,6 +494,39 @@ func TestConnectNamesTheFilesInTheWay(t *testing.T) {
 		t.Errorf("a change that never began left a backup: %v %v", list, err)
 	}
 	s.connect(web, with("notion"), takeover)
+}
+
+// A server that Codex's own settings have in another form stops Codex in the whole repository, so
+// connecting names it. Before, it wrote the file, and Codex did not start there any more.
+func TestConnectNamesTheServerThatWouldStopCodex(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion", "linear"))
+	web := s.newRepo("web-app")
+	codex := filepath.Join(s.home, ".codex", "config.toml")
+	linear := "[mcp_servers.linear]\nurl = \"https://mcp.linear.app/mcp\"\n"
+	s.write(codex, linear+"[mcp_servers.notion]\ncommand = \"my-notion\"\n")
+	before := s.tree(s.home)
+	agents := func(names ...string) func(*AdoptOptions) { return func(o *AdoptOptions) { o.Vendors = names } }
+	refused := func(change ...func(*AdoptOptions)) {
+		t.Helper()
+		rep, err := Adopt(s.options(web, change...))
+		s.mentions(err, "~/.codex/config.toml: it has a command for notion, and MCPScope has an address for it", "codex mcp remove notion")
+		if errors.Is(err, ErrTakeoverRequired) || len(rep.BlockedFiles) != 1 || rep.BlockedFiles[0].Path != codex || rep.BlockedFiles[0].Repair != "codex mcp remove notion" {
+			t.Errorf("%v %+v", err, rep.BlockedFiles)
+		}
+	}
+	refused(with("notion", "linear"), dryRun)
+	refused(with("notion", "linear"), takeover)
+	s.same("after the refusals", s.tree(s.home), before)
+
+	s.connect(web, with("notion", "linear"), agents("claude"))
+	refused(agents("claude", "codex"))
+	s.write(codex, linear)
+	s.connect(web, agents("claude", "codex"))
+
+	// The user can add the command later. That does not keep MCPScope from doing other changes.
+	s.write(codex, "[mcp_servers.notion]\ncommand = \"my-notion\"\n")
+	s.connect(web, agents("codex"))
 }
 
 // The move of the old data stops at the same files.

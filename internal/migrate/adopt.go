@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -69,9 +70,10 @@ type AdoptReport struct {
 	Audit                *audit.RepoAudit `json:"-"`
 }
 
-// FileNote is a config file that MCPScope did not write or clean, with the reason.
+// FileNote is a config file that MCPScope did not write or clean, with the reason. It can also be
+// a whole folder that is gone.
 type FileNote struct {
-	Agent  string `json:"agent"`
+	Agent  string `json:"agent"` // "" for a folder
 	Path   string `json:"path"`
 	Reason string `json:"reason"`
 	Repair string `json:"repair"` // the command that lets MCPScope write the file, or ""
@@ -127,6 +129,7 @@ type connection struct {
 	rep    *AdoptReport
 	folder Folder
 	found  *audit.Report
+	before *manifest.Manifest  // as it is
 	m      *manifest.Manifest  // as it will be; saved at the end
 	behind string              // the name of the entry that a new folder has belonged to so far, or ""
 	was    manifest.RepoConfig // the entry of the folder so far, empty when it has none
@@ -175,7 +178,7 @@ func (c *connection) review() error {
 	if err != nil {
 		return err
 	}
-	c.m = m
+	c.before, c.m = cloneManifest(m), m
 	c.folder, err = CheckFolder(m, c.RepoPath, c.Slug, c.ShadowOnly)
 	c.rep.Slug, c.rep.RepoPath, c.rep.UsePath = c.folder.Name, c.folder.Path, c.folder.Use
 	if err != nil {
@@ -270,7 +273,14 @@ func (c *connection) renderOptions() renderer.Options {
 	if claudeDir == "" && os.Getenv("CLAUDE_CONFIG_DIR") == "" {
 		claudeDir = c.HomeDir
 	}
-	return renderer.Options{RepoFilter: c.folder.Name, StateDir: c.StateDir, ClaudeConfigDir: claudeDir, Takeover: c.TakeoverForeign, EnsureExclude: true}
+	codexDir := c.CodexHome
+	if codexDir == "" && os.Getenv("CODEX_HOME") == "" && c.HomeDir != "" {
+		codexDir = filepath.Join(c.HomeDir, ".codex")
+	}
+	return renderer.Options{
+		RepoFilter: c.folder.Name, StateDir: c.StateDir, ClaudeConfigDir: claudeDir, CodexHome: codexDir,
+		Takeover: c.TakeoverForeign, EnsureExclude: true,
+	}
 }
 
 // checkFiles finds the files that MCPScope may not write, before anything is written.
@@ -286,6 +296,7 @@ func (c *connection) checkFiles() error {
 		return err
 	}
 	review := false
+	rendered.Actions = append(rendered.Actions, renderer.CodexClashes(c.before, c.m, c.folder.Name, opts)...)
 	for _, a := range rendered.Actions {
 		if strings.HasPrefix(a.Status, "refused") {
 			c.rep.BlockedFiles = append(c.rep.BlockedFiles, fileNote(a))
@@ -300,6 +311,9 @@ func (c *connection) checkFiles() error {
 }
 
 func fileNote(a renderer.Action) FileNote {
+	if a.Status == "skipped_missing" {
+		a.Vendor = ""
+	}
 	return FileNote{Agent: a.Vendor, Path: a.Path, Reason: a.Detail, Repair: a.Repair}
 }
 
@@ -325,13 +339,28 @@ func (c *connection) record(kind string) BackupRecord {
 	return BackupRecord{Kind: kind, RepoSlug: c.folder.Name, RepoPath: c.folder.Path, ManifestPath: c.ManifestPath, PlanSHA256: c.rep.PlanSHA256}
 }
 
+// leaving returns the agents that MCPScope writes no config for any more, and that have some. The
+// old entry does not name all of them: read only, it names none, and the files are still there.
+// An agent without an entry of MCPScope is not in the list, because its file is not ours to save
+// or to put back.
+func (c *connection) leaving() ([]string, error) {
+	others := slices.DeleteFunc(slices.Clone(renderer.Agents), func(agent string) bool { return slices.Contains(c.repo.Vendors, agent) })
+	opts := c.renderOptions()
+	opts.DryRun = true
+	found, err := renderer.CleanAgents(c.m, c.folder.Name, others, opts)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(others, func(agent string) bool {
+		return !slices.Contains(c.was.Vendors, agent) && !slices.ContainsFunc(found.Actions, func(a renderer.Action) bool { return a.Vendor == agent })
+	}), nil
+}
+
 // save connects the repository.
 func (c *connection) save() error {
-	var left []string // agents that the repository had
-	for _, agent := range c.was.Vendors {
-		if !slices.Contains(c.repo.Vendors, agent) {
-			left = append(left, agent)
-		}
+	left, err := c.leaving()
+	if err != nil {
+		return err
 	}
 	id, err := withBackup(c.StateDir, c.record("connect"), func(b *change) error {
 		if err := b.save("manifest", "", c.ManifestPath); err != nil {
@@ -384,7 +413,7 @@ func (c *connection) write(left []string) (err error) {
 func leftFiles(rep *renderer.Report) []FileNote {
 	left := []FileNote{}
 	for _, a := range rep.Actions {
-		if a.Status == "kept" || strings.HasPrefix(a.Status, "refused") {
+		if a.Status == "kept" || a.Status == "skipped_missing" || strings.HasPrefix(a.Status, "refused") {
 			left = append(left, fileNote(a))
 		}
 	}

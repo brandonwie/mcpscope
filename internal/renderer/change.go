@@ -13,6 +13,8 @@ import (
 // An agent whose config stays the same is not looked at. So a file that MCPScope may not
 // write blocks only a change that needs this file, and most switches need none: the service
 // does them. The report has no actions when there is nothing to write.
+//
+// Nothing is written either when the change would stop Codex in the repository: see CodexClashes.
 func RenderChange(before, after *manifest.Manifest, slug string, opts Options) (*Report, error) {
 	repo, ok := after.Repos[slug]
 	if !ok {
@@ -29,6 +31,11 @@ func RenderChange(before, after *manifest.Manifest, slug string, opts Options) (
 		if len(repo.Vendors) > 0 && !slices.Contains(repo.Vendors, v) {
 			left = append(left, v)
 		}
+	}
+	if slices.Contains(changed, "codex") {
+		rep.Actions = append(rep.Actions, CodexClashes(before, after, slug, opts)...)
+		rep.Refused = len(rep.Actions) > 0
+		opts.DryRun = opts.DryRun || rep.Refused // the rest only shows what else is in the way
 	}
 	if len(left) > 0 {
 		cleaned, err := CleanAgents(after, slug, left, opts)
@@ -49,6 +56,7 @@ func RenderChange(before, after *manifest.Manifest, slug string, opts Options) (
 	rendered, err := Render(after, opts)
 	if rendered != nil {
 		rendered.Actions = append(rep.Actions, rendered.Actions...)
+		rendered.Refused = rendered.Refused || rep.Refused
 	}
 	return rendered, err
 }
@@ -65,7 +73,7 @@ func wanted(m *manifest.Manifest, slug, v string) string {
 	if v == "codex" {
 		for _, name := range sortedKeys(repo.Servers) { // Codex also has tables for servers that are off
 			if srv := m.Servers[name]; srv.AllowsVendor(v) {
-				want = append(want, name, repo.Servers[name].EffectiveExposure(), srv.StartupTimeout)
+				want = append(want, name, repo.Servers[name].EffectiveExposure(), srv.StartupTimeout, r.entry("", v, name, srv))
 			}
 		}
 	}

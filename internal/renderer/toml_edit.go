@@ -2,6 +2,7 @@ package renderer
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -282,13 +283,11 @@ func (d tomlDoc) render(r *reconciler, wt string, activeNames []string, srvs map
 	}
 	var ownedList []string
 	for id := range d.owned {
-		// A server that is off keeps a table that says so, because Codex would load a global
-		// server with this name instead. All other old tables go away.
-		toggle, listed := repo.Servers[id]
-		if !activeSet[id] && (!listed || toggle.EffectiveExposure() == "gateway") {
-			continue
+		// A command that is off keeps its table, because Codex would load a global server with this
+		// name instead. All other old tables go away.
+		if activeSet[id] || offInCodex(m, repo, id) {
+			ownedList = append(ownedList, id)
 		}
-		ownedList = append(ownedList, id)
 	}
 	sort.Strings(ownedList)
 	var b strings.Builder
@@ -303,11 +302,12 @@ func (d tomlDoc) render(r *reconciler, wt string, activeNames []string, srvs map
 
 	for _, id := range ownedList {
 		b.WriteString(fmt.Sprintf("[mcp_servers.%s]\n", formatTomlKey(id)))
-		if !activeSet[id] {
-			b.WriteString("enabled = false\n")
-			continue
-		}
 		srv := srvs[id]
+		if !activeSet[id] {
+			// The rest of the table has to follow. Without a global server Codex would not start.
+			b.WriteString("enabled = false\n")
+			srv = m.Servers[id]
+		}
 		if id == manifest.GatewayServerName || srv.Transport == "http" || srv.UsesDaemonStdio() {
 			endpoint := m.BrokerRepoEndpointURL(slug, id, srv)
 			if id == manifest.GatewayServerName {
@@ -356,6 +356,13 @@ func (d tomlDoc) render(r *reconciler, wt string, activeNames []string, srvs map
 	return b.String()
 }
 
+// offInCodex reports whether a repository has a server that Codex starts itself, and it is off.
+func offInCodex(m *manifest.Manifest, repo manifest.RepoConfig, id string) bool {
+	toggle, listed := repo.Servers[id]
+	srv := m.Servers[id]
+	return listed && !toggle.Enabled && toggle.EffectiveExposure() == "native" && srv.EffectiveStdioMode() == "direct" && srv.AllowsVendor("codex")
+}
+
 // serverHashes returns a hash of each server table, or only of the given ones.
 func (d *tomlDoc) serverHashes(ids map[string]bool) map[string]string {
 	byID := map[string]*strings.Builder{}
@@ -374,6 +381,11 @@ func (d *tomlDoc) serverHashes(ids map[string]bool) map[string]string {
 		out[id] = digest([]byte(strings.TrimSpace(b.String())))
 	}
 	return out
+}
+
+// sameServers reports whether two configs have the same servers, and the same ones of MCPScope.
+func (d *tomlDoc) sameServers(o tomlDoc) bool {
+	return maps.Equal(d.owned, o.owned) && maps.Equal(d.serverHashes(nil), o.serverHashes(nil))
 }
 
 func formatTomlKey(id string) string {
