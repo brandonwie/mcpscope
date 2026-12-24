@@ -1,0 +1,245 @@
+package migrate
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/oauth"
+)
+
+// A restore takes back one connect. It put the whole settings file of that time back, so every
+// repository that was connected later was gone, and its files still pointed to MCPScope.
+func TestRestoreKeepsWhatCameLater(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web, api := s.newRepo("web-app"), s.newRepo("api-server")
+	mine := `{"mcpServers": {` + postgresEntry + `, ` + linearEntry + `}}`
+	s.write(filepath.Join(web, ".mcp.json"), mine)
+	first := s.connect(web, with("notion"), takeover)
+	s.connect(api, with("notion", "linear"))
+
+	m := s.settings()
+	later := m.Repos["api-server"]
+	later.Servers["notion"] = manifest.ServerToggle{Enabled: false}
+	m.Repos["api-server"] = later
+	m.Servers["figma"] = catalog("figma").Servers["figma"]
+	s.save(m)
+	apiFiles := s.tree(api)
+
+	s.restore(first.BackupID)
+	after := s.settings()
+	if _, there := after.Repos["web-app"]; there {
+		t.Error("the restored repository is still connected")
+	}
+	if !reflect.DeepEqual(after.Repos["api-server"], later) {
+		t.Errorf("the later repository changed: %+v", after.Repos["api-server"])
+	}
+	for _, name := range []string{"notion", "linear", "figma"} { // linear came with web-app, but api-server uses it now
+		if _, there := after.Servers[name]; !there {
+			t.Errorf("the server %s is gone", name)
+		}
+	}
+	s.same("the later repository", s.tree(api), apiFiles)
+	if got := s.read(filepath.Join(web, ".mcp.json")); got != mine {
+		t.Errorf("the file of the user did not come back: %s", got)
+	}
+	if got := s.read(filepath.Join(web, ".codex", "config.toml")); got != "" {
+		t.Errorf("a file that was not there before stays: %s", got)
+	}
+}
+
+// A server that came with a connect goes away with it, when nobody else uses it.
+func TestRestoreRemovesTheServersOfTheChange(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+linearEntry+`}}`)
+	before := s.tree(s.home)
+	rep := s.connect(web, takeover)
+	if _, there := s.settings().Servers["linear"]; !there {
+		t.Fatal("connecting did not take over linear")
+	}
+	s.restore(rep.BackupID)
+	after := s.tree(s.home)
+	for path := range after { // the token of the service stays, because the next connect needs the same one
+		if strings.HasPrefix(path, filepath.Join(s.state, "run")) {
+			delete(after, path)
+		}
+	}
+	delete(after, filepath.Join(s.state, "state"))
+	delete(after, filepath.Join(s.state, "state", "receipts"))
+	s.same("after the restore", after, before)
+}
+
+// The backup of the first connect is older than the settings file. A restore deleted the file,
+// and then neither the command nor the app worked.
+func TestRestoreNeverDeletesTheSettings(t *testing.T) {
+	t.Run("first connect", func(t *testing.T) {
+		s := newSandbox(t)
+		web := s.newRepo("web-app")
+		s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+notionEntry+`}}`)
+		rep := s.connect(web, takeover)
+		s.restore(rep.BackupID)
+		if m := s.settings(); len(m.Repos) != 0 || len(m.Servers) != 0 {
+			t.Errorf("something of the connect is left: %+v", m)
+		}
+	})
+	t.Run("move of the old data", func(t *testing.T) {
+		s := newSandbox(t)
+		web := s.newRepo("web-app")
+		m := catalog("notion")
+		m.Repos["web-app"] = manifest.RepoConfig{Path: web, Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}}}
+		s.must(manifest.Save(manifest.LegacyManifestPath(), m))
+		moved, err := MigrateHome(s.path, false)
+		s.must(err)
+		api := s.newRepo("api-server")
+		s.connect(api, with("notion"))
+		s.restore(moved.BackupID)
+		if m := s.settings(); len(m.Repos) != 2 {
+			t.Errorf("the settings lost a repository: %+v", m.Repos)
+		}
+	})
+}
+
+// Restoring an import put the whole key store of that time back, or deleted it, and so ended
+// every later sign-in.
+func TestRestoreOfAnImportKeepsLaterSignIns(t *testing.T) {
+	for _, first := range []bool{true, false} {
+		t.Run(map[bool]string{true: "first import", false: "with an older key store"}[first], func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion", "linear"))
+			notion, linear := s.settings().Servers["notion"], s.settings().Servers["linear"]
+			store, err := oauth.NewStore(s.state)
+			s.must(err)
+			if !first {
+				s.must(store.Put(oauth.TokenRecord{ServerID: "linear", UpstreamURL: linear.URL, AccessToken: "older"}))
+			}
+			claude := filepath.Join(s.home, ".claude.json")
+			s.write(claude, `{"mcpServers": {"sentry": {"type": "http", "url": "https://mcp.sentry.dev/mcp", "headers": {"X-Api-Key": "key-1"}}}}`)
+			id := s.importSentry(claude)
+
+			later := manifest.VaultedHeaderPrefix + "figma/x-api-key"
+			s.must(store.Put(oauth.TokenRecord{ServerID: "notion", UpstreamURL: notion.URL, AccessToken: "later"}))
+			s.must(store.PutHeader(later, "https://mcp.figma.com/mcp", "key-2"))
+			s.write(claude, `{"numStartups": 7, "mcpServers": {}}`) // Claude Code writes this file all day
+
+			s.restore(id)
+			store, err = oauth.NewStore(s.state)
+			s.must(err)
+			if token, ok := store.Get("notion", notion.URL); !ok || token.AccessToken != "later" {
+				t.Error("the later sign-in is lost")
+			}
+			if key, ok := store.GetHeader(later, "https://mcp.figma.com/mcp"); !ok || key != "key-2" {
+				t.Error("the later key is lost")
+			}
+			if _, ok := store.Get("linear", linear.URL); ok == first {
+				t.Errorf("the older sign-in: %v", ok)
+			}
+			if _, ok := store.GetHeader(sentryRef, "https://mcp.sentry.dev/mcp"); ok {
+				t.Error("the key of the import is still there")
+			}
+			if _, there := s.settings().Servers["sentry"]; there {
+				t.Error("the imported server is still there")
+			}
+			if got := s.read(claude); !strings.Contains(got, "key-1") || !strings.Contains(got, `"numStartups": 7`) {
+				t.Errorf("wrong global config: %s", got)
+			}
+		})
+	}
+}
+
+const sentryRef = manifest.VaultedHeaderPrefix + "sentry/x-api-key"
+
+// importSentry imports a server with its key and takes it out of a global config, as the import
+// from the global settings does.
+func (s *sandbox) importSentry(global string) (backupID string) {
+	s.Helper()
+	store, err := oauth.NewStore(s.state)
+	s.must(err)
+	s.must(manifest.WithLock(s.path, func() error {
+		m, err := manifest.Load(s.path)
+		if err != nil {
+			return err
+		}
+		m.Servers["sentry"] = manifest.ServerConfig{
+			Transport: "http", URL: "https://mcp.sentry.dev/mcp", BrokerID: "sentry", AuthTier: "vaulted_header",
+			Headers: map[string]string{"X-Api-Key": sentryRef},
+		}
+		return store.WithWriteLock(func(w *oauth.Writer) error {
+			backupID, err = OnboardTransaction(s.state, s.path, w.Path(), "sha", []string{global}, func() error { return nil }, func() error {
+				if err := w.PutHeader(sentryRef, "https://mcp.sentry.dev/mcp", "key-1"); err != nil {
+					return err
+				}
+				if err := manifest.Save(s.path, m); err != nil {
+					return err
+				}
+				return WriteGlobalConfig(global, []byte(`{"mcpServers": {}}`))
+			})
+			return err
+		})
+	}))
+	return backupID
+}
+
+// A restore that stops in the middle left a mix of old and new files.
+func TestRestoreIsAllOrNothing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write everywhere")
+	}
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`, `+linearEntry+`}}`)
+	s.write(filepath.Join(web, ".codex", "config.toml"), "model = \"o3\"\n")
+	s.write(filepath.Join(s.home, ".claude.json"), `{"mcpServers": {`+notionEntry+`}}`)
+	rep := s.connect(web, with("notion"), takeover, func(o *AdoptOptions) { o.PruneGlobal, o.Confirm = true, []string{"prune"} })
+
+	closed := filepath.Join(web, ".codex")
+	s.must(os.Chmod(closed, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
+	before := s.tree(s.home)
+	_, err := Restore(s.state, rep.BackupID)
+	if err == nil {
+		t.Fatal("the restore could not write a file, and said nothing")
+	}
+	s.same("after a restore that failed", s.tree(s.home), before)
+	if !strings.Contains(err.Error(), "rolled back") || !strings.Contains(err.Error(), "~/web-app/.codex/config.toml") {
+		t.Errorf("the error does not say what happened: %v", err)
+	}
+
+	s.must(os.Chmod(closed, 0o700))
+	s.restore(rep.BackupID)
+	if got := s.read(filepath.Join(closed, "config.toml")); got != "model = \"o3\"\n" {
+		t.Errorf("the second try did not work: %s", got)
+	}
+}
+
+// A global agent config belongs to its agent, which writes it all day. A restore wrote the old
+// file over it.
+func TestRestoreLeavesTheRestOfAGlobalConfigAlone(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	claude, codex := filepath.Join(s.home, ".claude.json"), filepath.Join(s.home, ".codex", "config.toml")
+	s.write(claude, "{\n  \"numStartups\": 1,\n  \"mcpServers\": {\n    "+notionEntry+",\n    "+postgresEntry+"\n  }\n}\n")
+	s.write(codex, "model = \"o3\"\n\n[mcp_servers.notion]\nurl = \"https://mcp.notion.com/mcp\"\n")
+	rep := s.connect(web, with("notion"), func(o *AdoptOptions) { o.PruneGlobal, o.Confirm = true, []string{"prune"} })
+	if text := s.read(claude) + s.read(codex); strings.Contains(text, "mcp.notion.com") {
+		t.Fatalf("notion is still there: %s", text)
+	}
+	s.write(claude, "{\n  \"numStartups\": 2,\n  \"mcpServers\": {\n    "+postgresEntry+",\n    "+linearEntry+"\n  },\n  \"theme\": \"dark\"\n}\n")
+	s.write(codex, "model = \"o4\"\n")
+
+	s.restore(rep.BackupID)
+	want := "{\n  \"numStartups\": 2,\n  \"mcpServers\": {\n    " + notionEntry + ",\n    " + postgresEntry + ",\n    " + linearEntry + "\n  },\n  \"theme\": \"dark\"\n}\n"
+	if got := s.read(claude); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	if got := s.read(codex); !strings.HasPrefix(got, "model = \"o4\"\n") || !strings.Contains(got, "[mcp_servers.notion]\nurl = \"https://mcp.notion.com/mcp\"\n") {
+		t.Errorf("wrong Codex config: %s", got)
+	}
+}

@@ -1,0 +1,186 @@
+package migrate
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+)
+
+func (s *sandbox) disconnect(slug string, clean bool) *DisconnectReport {
+	s.Helper()
+	rep, err := Disconnect(DisconnectOptions{ManifestPath: s.path, StateDir: s.state, Slug: slug, Clean: clean})
+	s.must(err)
+	return rep
+}
+
+// A disconnect ends the choices for a repository and changes files with work of the user, so it
+// makes a backup, and a restore of that brings everything back.
+func TestADisconnectCanBeTakenBack(t *testing.T) {
+	for _, clean := range []bool{true, false} {
+		t.Run(map[bool]string{true: "with cleaning", false: "without cleaning"}[clean], func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion", "linear"))
+			web := s.newRepo("web-app")
+			login := s.worktree(web, "web-app-login")
+			s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}, "note": "mine"}`)
+			s.connect(web, with("notion", "linear"), func(o *AdoptOptions) { o.Vendors = []string{"claude", "agy"} })
+			m := s.settings()
+			m.Repos["web-app"].Servers["linear"] = manifest.ServerToggle{Enabled: false}
+			s.save(m)
+			before := s.tree(s.home)
+
+			rep := s.disconnect("web-app", clean)
+			if rep.Removed != "web-app" || rep.Cleaned != clean || (rep.Clean != nil) != clean || rep.BackupID == "" || rep.Left == nil || len(rep.Left) != 0 {
+				t.Errorf("%+v", rep)
+			}
+			if len(s.settings().Repos) != 0 {
+				t.Error("the repository is still connected")
+			}
+			if clean {
+				if got, want := s.read(filepath.Join(web, ".mcp.json")), `{"mcpServers": {`+postgresEntry+`}, "note": "mine"}`; got != want {
+					t.Errorf("got  %s\nwant %s", got, want)
+				}
+				for path, text := range s.tree(web, login) {
+					if strings.Contains(text, "127.0.0.1") {
+						t.Errorf("an entry of MCPScope is left in %s", path)
+					}
+				}
+			}
+			if restored := s.restore(rep.BackupID); len(restored.Skipped) != 0 {
+				t.Errorf("%q", restored.Skipped)
+			}
+			s.same("after the restore", s.tree(s.home), before)
+		})
+	}
+}
+
+// The answer said "cleaned" although a file still had the entries of MCPScope.
+func TestDisconnectSaysWhichFilesStay(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.connect(web, with("notion"))
+	file := filepath.Join(web, ".mcp.json")
+	edited := strings.Replace(s.read(file), "{", "{ // my note", 1) // MCPScope would lose the comment
+	s.write(file, edited)
+
+	rep := s.disconnect("web-app", true)
+	if rep.Cleaned || len(rep.Left) != 1 || rep.Left[0].Path != file || rep.Left[0].Agent != "claude" || !strings.Contains(rep.Left[0].Reason, "the entries of MCPScope stay in it") {
+		t.Errorf("%+v", rep)
+	}
+	if got := s.read(file); got != edited {
+		t.Errorf("the file changed: %s", got)
+	}
+	if text := s.read(filepath.Join(web, ".codex", "config.toml")); text != "" {
+		t.Errorf("one file in the way kept the others from being cleaned: %s", text)
+	}
+}
+
+// Another folder can have the name by the time that a disconnect is taken back.
+func TestARestoredRepositoryGetsAFreeName(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	first, second := s.newRepo("one/web-app"), s.newRepo("two/web-app")
+	s.connect(first, with("notion"))
+	id := s.disconnect("web-app", true).BackupID
+	s.connect(second, with("notion"))
+	was := s.settings().Repos["web-app"]
+
+	s.says(s.restore(id), "~/one/web-app is called web-app-2 now", "~/two/web-app has the name web-app")
+	repos := s.settings().Repos
+	if !reflect.DeepEqual(repos["web-app"], was) || repos["web-app-2"].Path != manifest.ContractHome(first) {
+		t.Errorf("connected: %+v", repos)
+	}
+	if text := s.read(filepath.Join(first, ".mcp.json")); !strings.Contains(text, "/web-app-2/") {
+		t.Errorf("the file leads to the other folder: %s", text)
+	}
+	if rep := s.disconnect("web-app-2", true); !rep.Cleaned {
+		t.Errorf("%+v", rep)
+	}
+}
+
+// A worktree that was connected on its own belongs to its main repository again. Without that, its
+// agents had no servers until the next start of the service.
+func TestAWorktreeGoesBackToItsMainRepository(t *testing.T) {
+	alone := func(o *AdoptOptions) { o.Confirm = []string{"worktree"} }
+	belongs := func(s *sandbox, worktree string) {
+		s.Helper()
+		if text := s.read(filepath.Join(worktree, ".mcp.json")); !strings.Contains(text, "/mcp/r/web-app/s/linear") || strings.Contains(text, "/mcp/r/web-app-login/") {
+			s.Errorf("the worktree does not belong to the main repository: %s", text)
+		}
+	}
+	t.Run("disconnect", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion", "linear"))
+		web := s.newRepo("web-app")
+		login := s.worktree(web, "web-app-login")
+		s.connect(web, with("linear"))
+		covered := s.tree(web, login)
+		s.connect(login, with("notion"), alone)
+		own := s.tree(login)
+		for _, clean := range []bool{true, false} {
+			rep := s.disconnect("web-app-login", clean)
+			if rep.WorktreeOf != "web-app" || rep.Cleaned != clean {
+				t.Errorf("%+v", rep)
+			}
+			belongs(s, login)
+			if clean { // else the entries change in place, and their order differs
+				s.same("after the disconnect", s.tree(web, login), covered)
+			}
+			s.restore(rep.BackupID)
+			s.same("the worktree on its own again", s.tree(login), own)
+		}
+	})
+	t.Run("restore", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion", "linear"))
+		web := s.newRepo("web-app")
+		login := s.worktree(web, "web-app-login")
+		id := s.connect(login, with("notion"), alone).BackupID
+		own := s.tree(login)
+		s.connect(web, with("linear"))
+		undo := s.restore(id).UndoBackupID
+		belongs(s, login)
+		s.restore(undo)
+		s.same("the worktree on its own again", s.tree(login), own)
+	})
+}
+
+// A folder can be gone, or lie on a disk that is not there.
+func TestDisconnectWithoutTheFolder(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+notionEntry+`}}`)
+	s.git(web, "add", ".mcp.json")
+	claude := filepath.Join(s.home, ".claude.json")
+	s.write(claude, `{"numStartups": 1}`)
+	s.connect(web, takeover, func(o *AdoptOptions) { o.ClaudeLocalFallback = true })
+	if text := s.read(claude); !strings.Contains(text, "127.0.0.1") {
+		t.Fatalf("no entry for the folder: %s", text)
+	}
+	s.must(os.Rename(web, web+"-old"))
+	rep := s.disconnect("web-app", true)
+	if text := s.read(claude); !rep.Cleaned || strings.Contains(text, "127.0.0.1") || !strings.Contains(text, `"numStartups": 1`) {
+		t.Errorf("%+v\n%s", rep, text)
+	}
+	if !slices.Equal(sortedKeys(s.settings().Repos), nil) {
+		t.Error("the repository is still connected")
+	}
+}
+
+func TestDisconnectOfAnUnknownRepository(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	if rep, err := Disconnect(DisconnectOptions{ManifestPath: s.path, StateDir: s.state, Slug: "docs-site"}); err == nil || rep != nil {
+		t.Errorf("%+v", rep)
+	}
+	if list, _ := ListBackups(s.state); len(list) != 0 {
+		t.Errorf("backups: %+v", list)
+	}
+}

@@ -1,0 +1,258 @@
+package renderer
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+)
+
+// changed returns a copy of the manifest with a change in web-app.
+func (r *sharedRepo) changed(change func(m *manifest.Manifest, repo *manifest.RepoConfig)) *manifest.Manifest {
+	r.t.Helper()
+	raw, err := json.Marshal(r.m)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var m manifest.Manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		r.t.Fatal(err)
+	}
+	repo := m.Repos["web-app"]
+	change(&m, &repo)
+	m.Repos["web-app"] = repo
+	return &m
+}
+
+func (r *sharedRepo) turn(name string, toggle manifest.ServerToggle) *manifest.Manifest {
+	return r.changed(func(_ *manifest.Manifest, repo *manifest.RepoConfig) { repo.Servers[name] = toggle })
+}
+
+// T16 and T26: a refusal said only that something is foreign or tracked, and one such file
+// blocked every switch of the repository.
+func TestRefusalNamesEachFileTheReasonAndTheRepair(t *testing.T) {
+	r := newSharedRepo(t)
+	r.render(Options{})
+	moved := strings.Replace(r.read(".mcp.json"), "http://127.0.0.1:8787/mcp/r/web-app/s/notion", "https://mcp.notion.com/mcp", 1)
+	r.write(".mcp.json", moved)
+	r.write(".codex/config.toml", strings.Replace(r.read(".codex/config.toml"), "[mcp_servers.notion]\n", "[mcp_servers.notion]\ntool_timeout_sec = 9\n", 1))
+	r.write(".opencode/opencode.json", "{\n  // mine\n}")
+	runGit(t, r.dir, "add", "-f", agyConfig)
+
+	rep, err := Render(r.m, Options{})
+	if err != nil || !rep.Refused {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	err = rep.RefusedError()
+	if !errors.Is(err, ErrRefused) {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"these 4 files",
+		"~/web-app/.mcp.json: somebody changed the entry notion after MCPScope wrote it. Repair it with: mcpscope adopt ~/web-app --takeover-foreign\n",
+		"~/web-app/.codex/config.toml: somebody changed the entry notion after MCPScope wrote it. Repair it with: mcpscope adopt ~/web-app --takeover-foreign\n",
+		"~/web-app/.agents/plugins/mcpscope-repo: Git tracks this file, so MCPScope does not change it. Repair it with: mcpscope adopt ~/web-app --vendors claude,codex,opencode\n",
+		"~/web-app/.opencode/opencode.json: it is not plain JSON (it has comments or an error), so MCPScope cannot edit it without losing something. Repair it with: mcpscope adopt ~/web-app --vendors claude,codex,agy",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal does not say %q:\n%v", want, err)
+		}
+	}
+	if ok := (&Report{Actions: []Action{{Status: "updated"}}}).RefusedError(); ok != nil {
+		t.Errorf("nothing was refused: %v", ok)
+	}
+
+	// The service switches a server off without any file.
+	if rep, err := RenderChange(r.m, r.turn("notion", manifest.ServerToggle{}), "web-app", Options{DryRun: true}); err != nil || rep.Refused || len(rep.Actions) != 0 {
+		t.Errorf("a switch that needs no file is blocked: %+v %v", rep, err)
+	}
+	// Through the gateway, the agents need other files, and then each of them is in the way.
+	if rep, err := RenderChange(r.m, r.turn("notion", manifest.ServerToggle{Enabled: true, Exposure: "gateway"}), "web-app", Options{DryRun: true}); err != nil || !rep.Refused {
+		t.Errorf("%+v %v", rep, err)
+	}
+	// A server for one agent needs only the file of that agent.
+	if err := os.Remove(filepath.Join(r.dir, ".opencode/opencode.json")); err != nil {
+		t.Fatal(err)
+	}
+	next := r.changed(func(m *manifest.Manifest, repo *manifest.RepoConfig) {
+		m.Servers["linear"] = manifest.ServerConfig{Transport: "http", URL: "https://mcp.linear.app/mcp", BrokerID: "linear", AuthTier: "broker", Vendors: []string{"opencode"}}
+		repo.Servers["linear"] = manifest.ServerToggle{Enabled: true}
+	})
+	rep, err = RenderChange(r.m, next, "web-app", Options{EnsureExclude: true})
+	if err != nil || rep.Refused || len(rep.Actions) != 1 || !strings.Contains(r.read(".opencode/opencode.json"), "/s/linear") {
+		t.Errorf("%+v %v", rep, err)
+	}
+	if r.read(".mcp.json") != moved {
+		t.Error("a refused file changed")
+	}
+}
+
+func TestAnAgentThatLeavesLosesOnlyMCPScopesEntries(t *testing.T) {
+	r := newSharedRepo(t)
+	files := r.ownFiles()
+	r.render(Options{Takeover: true})
+	next := r.changed(func(_ *manifest.Manifest, repo *manifest.RepoConfig) { repo.Vendors = []string{"claude", "agy"} })
+	claude := r.read(".mcp.json")
+	rep, err := RenderChange(r.m, next, "web-app", Options{EnsureExclude: true})
+	if err != nil || rep.Refused {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	for _, rel := range []string{".codex/config.toml", ".opencode/opencode.json"} {
+		if r.read(rel) != files[rel] {
+			t.Errorf("%s is not as it was before: %s", rel, r.read(rel))
+		}
+	}
+	if r.read(".mcp.json") != claude {
+		t.Error("the file of an agent that stays changed")
+	}
+	exclude := r.read(".git/info/exclude")
+	if strings.Contains(exclude, "opencode") || !strings.Contains(exclude, "/.mcp.json\n") {
+		t.Errorf("wrong exclude lines: %q", exclude)
+	}
+}
+
+// Somebody can turn an entry of MCPScope into one of their own. Then it stays.
+func TestCleanKeepsAnEntryThatNoLongerLeadsToMCPScope(t *testing.T) {
+	r := newSharedRepo(t)
+	r.render(Options{})
+	for _, rel := range r.configs {
+		text := strings.Replace(r.read(rel), "http://127.0.0.1:8787/mcp/r/web-app/s/notion", "https://mcp.notion.com/mcp", 1)
+		r.write(rel, strings.Replace(text, "/mcp/r/web-app/gateway", "/mcp/r/web-app/gateway?mine", 1))
+	}
+	rep := r.clean()
+	for _, rel := range r.configs {
+		if text := r.read(rel); !strings.Contains(text, "mcp.notion.com") || strings.Contains(text, "127.0.0.1") {
+			t.Errorf("%s: %s", rel, text)
+		}
+	}
+	if note := rep.Actions[0].Detail; !strings.Contains(note, "kept the entry notion") {
+		t.Errorf("the report does not say so: %+v", rep.Actions)
+	}
+}
+
+func TestCleanSaysWhatItMustLeave(t *testing.T) {
+	r := newSharedRepo(t)
+	r.render(Options{})
+	runGit(t, r.dir, "add", "-f", ".mcp.json")
+	r.write(".opencode/opencode.json", "// mine\n"+r.read(".opencode/opencode.json"))
+	rep, err := CleanRepo(r.m, "web-app")
+	if err != nil || !rep.Refused {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	err = rep.RefusedError()
+	for _, want := range []string{"Git tracks this file, so MCPScope does not change it, so the entries of MCPScope stay in it.", "opencode.json: it is not plain JSON"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%q is missing in: %v", want, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(r.dir, ".codex")); !os.IsNotExist(err) {
+		t.Error("one file in the way kept the others from being cleaned")
+	}
+	if !strings.Contains(r.read(".git/info/exclude"), "/.opencode/opencode.json\n") {
+		t.Error("Git sees the file that still has the access token")
+	}
+}
+
+func TestAFolderWithoutGitIsRefusedInWords(t *testing.T) {
+	r := newSharedRepo(t)
+	if err := os.Rename(filepath.Join(r.dir, ".git"), filepath.Join(r.home, "gone")); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Render(r.m, Options{})
+	if err != nil || !rep.Refused || rep.Actions[0].Status != "refused_no_git" || !strings.Contains(rep.RefusedError().Error(), "not a Git repository") {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	// What MCPScope wrote while there was a Git repository can still go away.
+	if err := os.Rename(filepath.Join(r.home, "gone"), filepath.Join(r.dir, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	r.render(Options{})
+	if err := os.Rename(filepath.Join(r.dir, ".git"), filepath.Join(r.home, "gone")); err != nil {
+		t.Fatal(err)
+	}
+	r.clean()
+	if _, err := os.Stat(filepath.Join(r.dir, ".mcp.json")); !os.IsNotExist(err) {
+		t.Error("the file stayed", err)
+	}
+}
+
+// T13, for a folder below the root that version 0.3 connected: the exclude line did not
+// match, so Git offered the file with the access token for a commit.
+func TestConfigBelowTheRootIsHiddenFromGit(t *testing.T) {
+	r := newSharedRepo(t)
+	repo := r.m.Repos["web-app"]
+	repo.Path = "$HOME/web-app/services/api server"
+	r.m.Repos["web-app"] = repo
+	if err := os.MkdirAll(filepath.Join(r.dir, "services/api server"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.render(Options{})
+	if text := r.read(".git/info/exclude"); !strings.Contains(text, "\n/services/api server/.mcp.json\n") {
+		t.Errorf("%s", text)
+	}
+}
+
+func TestShellPath(t *testing.T) {
+	t.Setenv("HOME", "/home/me")
+	for path, want := range map[string]string{
+		"/home/me/dev/web-app": "~/dev/web-app",
+		"/home/me/my app":      "'/home/me/my app'",
+		"/srv/it's":            `'/srv/it'\''s'`,
+		"/srv/web-app":         "/srv/web-app",
+		"/home/me":             "/home/me",
+	} {
+		if got := ShellPath(path); got != want {
+			t.Errorf("ShellPath(%s) = %s, want %s", path, got, want)
+		}
+	}
+}
+
+// B3 writes its files as a whole, so entries that MCPScope adds there would vanish without a word.
+// Codex had this check already.
+func TestFilesOfB3AreTakenOverOnlyAfterAReview(t *testing.T) {
+	r := newSharedRepo(t)
+	for _, rel := range []string{".mcp.json", agyConfig} {
+		r.write(rel, `{"_comment": "b3-generated: do not edit", "mcpServers": {"postgres-local": `+r.postgres+`}}`)
+	}
+	rep, err := Render(r.m, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := map[string]Action{}
+	for _, a := range rep.Actions {
+		if a.refused() {
+			refused[strings.TrimPrefix(a.Path, r.dir+"/")] = a
+		}
+	}
+	for _, rel := range []string{".mcp.json", agyConfig} {
+		if a := refused[rel]; a.Detail != "B3 manages this file" || !strings.HasSuffix(a.Repair, "--takeover-foreign") {
+			t.Errorf("%s: %+v", rel, a)
+		}
+	}
+	r.render(Options{Takeover: true})
+	r.render(Options{}) // B3 no longer claims the files
+	for _, rel := range []string{".mcp.json", agyConfig} {
+		if text := r.read(rel); strings.Contains(text, "b3-generated") || !strings.Contains(text, r.postgres) {
+			t.Errorf("%s: %s", rel, text)
+		}
+	}
+}
+
+// The error of the system named a temporary file that nobody knows.
+func TestAWriteErrorNamesTheFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write everywhere")
+	}
+	r := newSharedRepo(t)
+	if err := os.Mkdir(filepath.Join(r.dir, ".codex"), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Render(r.m, Options{})
+	if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "cannot change ~/web-app/.codex/config.toml: ") {
+		t.Fatal(err)
+	}
+}

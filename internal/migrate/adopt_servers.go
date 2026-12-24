@@ -1,0 +1,255 @@
+package migrate
+
+import (
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/brandonwie/mcpscope/internal/audit"
+	"github.com/brandonwie/mcpscope/internal/manifest"
+)
+
+// keptServer is a server in a config file that connecting does not take over.
+type keptServer struct {
+	name, agent string
+	secret      bool
+	note        string // stands behind the name in the report, and the app looks for it
+}
+
+// entryBehind returns the name of the entry that a new folder has belonged to so far, or "". The
+// config files of a linked worktree belong to its main repository, and those of a folder that
+// somebody moved or copied still lead to the old entry. The folder starts with the agents and
+// switches of that entry, because connecting would take the servers away from its agents otherwise.
+func (c *connection) entryBehind() string {
+	names := []string{c.folder.Keeper}
+	for _, s := range c.routed() {
+		names = append(names, repoBehind(s))
+	}
+	for _, name := range names {
+		if _, ok := c.m.Repos[name]; ok {
+			return name
+		}
+	}
+	return ""
+}
+
+// routed returns the servers that the agents of a new folder have through MCPScope already. A file
+// that Git shares does not count: it can come from other people, and connecting does not change it.
+func (c *connection) routed() (list []audit.AuditedServer) {
+	if c.folder.Known {
+		return nil
+	}
+	for _, src := range c.rep.Audit.Sources {
+		if own := src.Scope == "repo" || src.Scope == "claude_project" && src.ProjectRoot == c.folder.Path; !own || src.GitTracked || !c.chosen(src) {
+			continue
+		}
+		for _, s := range src.Servers {
+			if s.RoutesThroughSelf && !s.Disabled && !s.Overridden {
+				list = append(list, s)
+			}
+		}
+	}
+	return list
+}
+
+// repoBehind returns the name of the repository in an entry that leads to MCPScope. Entries of very
+// old versions have none.
+func repoBehind(s audit.AuditedServer) string {
+	if s.Transport != "http" {
+		return s.ShimRepo
+	}
+	u, err := url.Parse(s.URL)
+	if err != nil {
+		return ""
+	}
+	if slug, gateway := manifest.ParseGatewayPath(u.Path); gateway {
+		return slug
+	}
+	slug, _, _ := manifest.ParseBrokerPath(u.Path)
+	return slug
+}
+
+// startServers returns the servers that a new folder brings along, because its agents have them
+// through MCPScope already. Their switches come with the old entry. After a disconnect there is
+// none any more, and then the servers are on.
+func (c *connection) startServers() map[string]bool {
+	if c.behind == "" {
+		for _, s := range c.routed() {
+			if c.serves(s.Name) {
+				c.repo.Servers[s.Name] = manifest.ServerToggle{Enabled: true}
+			}
+		}
+	}
+	brought := map[string]bool{}
+	for name, toggle := range c.repo.Servers {
+		if !c.folder.Known && toggle.Enabled && c.serves(name) {
+			brought[name] = true
+		}
+	}
+	return brought
+}
+
+// serves reports whether MCPScope has a server that agents get through it.
+func (c *connection) serves(name string) bool {
+	srv, ok := c.m.Servers[name]
+	return ok && (srv.Transport == "stdio" || srv.UsesDaemonProxy())
+}
+
+// pickServers decides which servers go through MCPScope. A switch that the repository has already
+// stays as it is, also when its server is in a config file again.
+func (c *connection) pickServers() error {
+	adopted, foundIn := c.startServers(), map[string][]string{}
+	for _, name := range c.Servers {
+		if name = strings.TrimSpace(name); name == "" {
+			continue
+		}
+		if _, ok := c.m.Servers[name]; !ok {
+			return fmt.Errorf("unknown server %q in manifest catalog", name)
+		}
+		toggle := c.repo.Servers[name] // it keeps its mode
+		toggle.Enabled = true
+		c.repo.Servers[name], adopted[name] = toggle, true
+	}
+	sources, err := c.sources()
+	if err != nil {
+		return err
+	}
+	var kept []keptServer
+	for _, src := range sources {
+		for _, s := range src.Servers {
+			if s.Disabled || s.Overridden || s.RoutesThroughSelf {
+				continue
+			}
+			if s.Name == manifest.GatewayServerName && !c.ShadowOnly {
+				return fmt.Errorf("repository already defines a non-brokered server named %q (reserved for MCPScope Plane B gateway); rename it before adopting or use --shadow", manifest.GatewayServerName)
+			}
+			if why := c.keepServer(s); why != nil {
+				why.name, why.agent = s.Name, src.Vendor
+				kept = append(kept, *why)
+				continue
+			}
+			if _, listed := c.repo.Servers[s.Name]; !listed {
+				c.repo.Servers[s.Name] = manifest.ServerToggle{Enabled: true}
+			}
+			adopted[s.Name] = true
+			foundIn[s.Name] = append(foundIn[s.Name], src.Vendor)
+		}
+	}
+	if !c.ShadowOnly {
+		var had []string
+		if c.folder.Known { // a new folder does not change what other repositories get
+			had = c.was.Vendors
+		}
+		openServersToVendors(c.m, c.repo, had, foundIn)
+	}
+	c.reportServers(adopted, kept)
+	return nil
+}
+
+// sources returns the config files of the folder, or the one that the user chose.
+func (c *connection) sources() (sources []audit.ScopeSource, err error) {
+	for _, src := range c.rep.Audit.Sources {
+		if src.Scope == "repo" && c.chosen(src) {
+			sources = append(sources, src)
+		}
+	}
+	if strings.TrimSpace(c.FromConfig) != "" && len(sources) == 0 {
+		return nil, fmt.Errorf("config %s not found in audited repo %s", c.FromConfig, c.folder.Path)
+	}
+	return sources, nil
+}
+
+// chosen reports whether a config file counts. Without a choice all of them do.
+func (c *connection) chosen(src audit.ScopeSource) bool {
+	file := strings.TrimSpace(c.FromConfig)
+	return file == "" || realPath(src.ConfigPath) == realPath(file) || filepath.Clean(src.ConfigPath) == filepath.Clean(file)
+}
+
+// keepServer says why a server stays as it is, or nil when MCPScope takes it over. A new one
+// comes into the list of servers.
+func (c *connection) keepServer(s audit.AuditedServer) *keptServer {
+	if s.HasInlineSecrets {
+		return &keptServer{secret: true}
+	}
+	if s.Transport != "http" || s.SuggestedAuthTier != "broker" {
+		return &keptServer{} // local, or the agent signs in by itself
+	}
+	if known, ok := c.m.Servers[s.Name]; ok {
+		if !known.UsesDaemonProxy() || !urlsEquivalent(known.URL, s.URL) {
+			return &keptServer{note: "catalog URL mismatch"}
+		}
+		return nil
+	}
+	c.m.Servers[s.Name] = manifest.ServerConfig{Transport: "http", URL: s.URL, BrokerID: s.Name, AuthTier: "broker"}
+	if c.m.Validate() != nil {
+		delete(c.m.Servers, s.Name)
+		return &keptServer{note: "MCPScope cannot use its name or address"}
+	}
+	return nil
+}
+
+func (c *connection) reportServers(adopted map[string]bool, kept []keptServer) {
+	for _, k := range kept {
+		_, listed := c.repo.Servers[k.name]
+		if listed && c.serves(k.name) && c.m.Servers[k.name].AllowsVendor(k.agent) && slices.Contains(c.repo.Vendors, k.agent) {
+			adopted[k.name] = true // MCPScope answers under this name here, so it replaces the entry
+			continue
+		}
+		if k.secret {
+			c.rep.SkippedSecretServers = append(c.rep.SkippedSecretServers, k.name)
+		}
+		if k.note != "" {
+			k.name += " (" + k.note + ")"
+		}
+		c.rep.PreservedDirect = append(c.rep.PreservedDirect, k.name)
+	}
+	c.rep.AdoptedServers = append(c.rep.AdoptedServers, sortedKeys(adopted)...)
+	for _, name := range sortedKeys(c.repo.Servers) {
+		if c.repo.Servers[name].Enabled && c.serves(name) {
+			c.rep.ServersOn = append(c.rep.ServersOn, name)
+		}
+	}
+	for _, list := range []*[]string{&c.rep.PreservedDirect, &c.rep.SkippedSecretServers} {
+		slices.Sort(*list)
+		*list = slices.Compact(*list)
+	}
+}
+
+// openServersToVendors extends a server's vendor list when this adoption adds a
+// vendor that clearly should get it: the vendor's own config already had the
+// server, or the server was open to every vendor the repo had before. A server
+// kept to fewer vendors on purpose stays that way.
+func openServersToVendors(m *manifest.Manifest, repo manifest.RepoConfig, had []string, foundIn map[string][]string) {
+	for name := range repo.Servers {
+		srv, ok := m.Servers[name]
+		if !ok || len(srv.Vendors) == 0 {
+			continue
+		}
+		openToAll := len(had) > 0
+		for _, v := range had {
+			openToAll = openToAll && srv.AllowsVendor(v)
+		}
+		list := slices.Clone(srv.Vendors)
+		for _, v := range repo.Vendors {
+			if !srv.AllowsVendor(v) && (slices.Contains(foundIn[name], v) || openToAll && !slices.Contains(had, v)) {
+				list = append(list, v)
+			}
+		}
+		if len(list) != len(srv.Vendors) {
+			slices.Sort(list)
+			srv.Vendors = list
+			m.Servers[name] = srv
+		}
+	}
+}
+
+func urlsEquivalent(a, b string) bool {
+	ca, err1 := manifest.CanonicalUpstreamURL(a)
+	cb, err2 := manifest.CanonicalUpstreamURL(b)
+	if err1 != nil || err2 != nil {
+		return strings.TrimRight(a, "/") == strings.TrimRight(b, "/")
+	}
+	return ca == cb
+}

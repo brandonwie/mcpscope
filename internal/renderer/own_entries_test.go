@@ -1,0 +1,313 @@
+package renderer
+
+import (
+	"encoding/json"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+)
+
+// This file uses only what version 0.3 had too, so that it can run against the old code and
+// show which rules that broke.
+
+const agyConfig = pluginDir + "/mcp_config.json"
+
+// sharedRepo is a connected repository with one server through MCPScope.
+type sharedRepo struct {
+	t               *testing.T
+	dir, home       string
+	m               *manifest.Manifest
+	opts            Options
+	configs         []string // the files with servers, below dir
+	postgres, extra string   // servers of the owner
+}
+
+func newSharedRepo(t *testing.T) *sharedRepo {
+	t.Helper()
+	home := t.TempDir()
+	home, _ = filepath.EvalSymlinks(home)
+	for _, v := range []string{"HOME", "CLAUDE_CONFIG_DIR"} {
+		t.Setenv(v, home)
+	}
+	t.Setenv("MCPSCOPE_STATE_DIR", filepath.Join(home, "state"))
+	r := &sharedRepo{t: t, home: home, dir: filepath.Join(home, "web-app"), opts: Options{EnsureExclude: true},
+		configs:  []string{".mcp.json", ".codex/config.toml", agyConfig, ".opencode/opencode.json"},
+		postgres: `{ "command": "postgres-local", "args": ["--port", "5432"] }`,
+		extra:    `{"command": "playwright"}`,
+	}
+	if err := os.MkdirAll(r.dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, r.dir)
+	r.m = &manifest.Manifest{
+		SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker(),
+		Servers: map[string]manifest.ServerConfig{"notion": {Transport: "http", URL: "https://mcp.notion.com/mcp", BrokerID: "notion", AuthTier: "broker"}},
+		Repos: map[string]manifest.RepoConfig{"web-app": {Path: "$HOME/web-app", Vendors: []string{"claude", "codex", "agy", "opencode"},
+			Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}}}},
+	}
+	return r
+}
+
+func (r *sharedRepo) write(rel, text string) {
+	r.t.Helper()
+	path := filepath.Join(r.dir, rel)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *sharedRepo) read(rel string) string {
+	r.t.Helper()
+	raw, err := os.ReadFile(filepath.Join(r.dir, rel))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func (r *sharedRepo) render(o Options) *Report {
+	r.t.Helper()
+	o.EnsureExclude = true
+	rep, err := Render(r.m, o)
+	if err != nil || rep.Refused {
+		r.t.Fatalf("%+v %v", rep, err)
+	}
+	return rep
+}
+
+func (r *sharedRepo) clean() *Report {
+	r.t.Helper()
+	rep, err := CleanRepo(r.m, "web-app")
+	if err != nil || rep.Refused {
+		r.t.Fatalf("%+v %v", rep, err)
+	}
+	return rep
+}
+
+// ownFiles writes a config of the owner for each agent and returns their text.
+func (r *sharedRepo) ownFiles() map[string]string {
+	r.t.Helper()
+	files := map[string]string{
+		".mcp.json":                "{\n\t\"$schema\": \"https://example.com/mcp.json\",\n\t\"mcpServers\": {\n\t\t\"postgres-local\": " + r.postgres + "\n\t},\n\t\"allow\": [1.50, \"<b>\"]\n}\n",
+		".codex/config.toml":       "model = \"gpt\" # mine\n[mcp_servers.postgres-local]\ncommand = \"postgres-local\"\n",
+		agyConfig:                  `{"mcpServers":{"postgres-local":` + r.postgres + `},"note":"mine"}`,
+		pluginDir + "/plugin.json": `{"name":"mcpscope-repo","description":"MCPScope managed per-repo MCP plugin"}`,
+		".opencode/opencode.json":  "{\n    \"theme\": \"mine\",\n    \"mcp\": {\"timeout\": 5}\n}",
+	}
+	for rel, text := range files {
+		r.write(rel, text)
+	}
+	return files
+}
+
+// T1: taking MCPScope out of a repository deleted .mcp.json and the Antigravity config with
+// the owner's servers in them.
+func TestCleanLeavesTheOwnersFilesAsTheyWere(t *testing.T) {
+	r := newSharedRepo(t)
+	wt := filepath.Join(r.home, "web-app-fix")
+	runGit(t, r.dir, "worktree", "add", "-b", "fix", wt)
+	files := r.ownFiles()
+	if err := os.WriteFile(filepath.Join(wt, ".mcp.json"), []byte(files[".mcp.json"]), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exclude := r.read(".git/info/exclude")
+
+	r.render(Options{Takeover: true})
+	for _, rel := range r.configs {
+		if text := r.read(rel); !strings.Contains(text, "/mcp/r/web-app/s/notion") {
+			t.Fatalf("%s has no server from MCPScope: %s", rel, text)
+		}
+	}
+	r.clean()
+	for _, rel := range r.configs {
+		if text := r.read(rel); text != files[rel] {
+			t.Errorf("%s is not as it was before:\n%s\nwant\n%s", rel, text, files[rel])
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(wt, ".mcp.json")); err != nil || string(raw) != files[".mcp.json"] {
+		t.Errorf("the worktree is not as it was before: %s %v", raw, err)
+	}
+	if text := r.read(".git/info/exclude"); text != exclude {
+		t.Errorf("lines stayed in the exclude file: %q", text)
+	}
+}
+
+// T1 and T2: servers that the owner adds later, in files that MCPScope made, are the owner's.
+func TestServersAddedByHandStay(t *testing.T) {
+	r := newSharedRepo(t)
+	r.render(Options{})
+	r.write(".codex/config.toml", r.read(".codex/config.toml")+"[mcp_servers.playwright]\ncommand = \"playwright\"\n")
+	for _, rel := range []string{".mcp.json", agyConfig, ".opencode/opencode.json"} {
+		r.write(rel, strings.Replace(r.read(rel), `"notion": {`, `"playwright": `+r.extra+`, "notion": {`, 1))
+	}
+	stays := func(when string) {
+		t.Helper()
+		for _, rel := range r.configs {
+			if !strings.Contains(r.read(rel), "playwright") {
+				t.Errorf("%s: %s lost the owner's server", when, rel)
+			}
+		}
+	}
+	if rep, err := Render(r.m, r.opts); err != nil || rep.Refused || rep.Drifted {
+		t.Errorf("a server beside MCPScope's own is in its way: %+v %v", rep, err)
+	}
+	stays("rewriting the config files")
+	r.render(Options{Takeover: true})
+	stays("connecting again")
+
+	rep := r.clean()
+	stays("taking MCPScope out")
+	for _, rel := range r.configs {
+		if text := r.read(rel); strings.Contains(text, "/mcp/r/") || strings.Contains(text, "mcpscope-generated") {
+			t.Errorf("%s still has something of MCPScope: %s\n%+v", rel, text, rep.Actions)
+		}
+	}
+}
+
+// T3: connecting dropped every key of .mcp.json except the servers.
+func TestTakeoverKeepsTheRestOfTheFile(t *testing.T) {
+	r := newSharedRepo(t)
+	before := "{\n   \"zebra\": {\"b\": 1, \"a\": 12345678901234567890},\n   \"mcpServers\": {\n      \"notion\": {\"url\": \"https://mcp.notion.com/mcp\"},\n      \"postgres-local\": " + r.postgres + "\n   },\n   \"allow\": [ \"a&b\" ]\n}\n"
+	r.write(".mcp.json", before)
+	r.render(Options{Takeover: true})
+	after := r.read(".mcp.json")
+	for _, part := range []string{
+		"   \"zebra\": {\"b\": 1, \"a\": 12345678901234567890},\n   \"mcpServers\": {\n      \"notion\": {",
+		"      \"postgres-local\": " + r.postgres,
+		"\n   },\n   \"allow\": [ \"a&b\" ]\n}\n",
+	} {
+		if !strings.Contains(after, part) {
+			t.Errorf("the rest of the file changed:\n%s\nwas\n%s", after, before)
+		}
+	}
+	if strings.Contains(after, "mcp.notion.com") || !strings.Contains(after, "/mcp/r/web-app/s/notion") {
+		t.Errorf("notion does not go through MCPScope:\n%s", after)
+	}
+}
+
+// A takeover replaces only what MCPScope answers for. An own sign-in server, and one that is
+// kept from an agent, would be gone for that agent otherwise.
+func TestTakeoverKeepsServersThatMCPScopeDoesNotServe(t *testing.T) {
+	r := newSharedRepo(t)
+	r.m.Servers["github"] = manifest.ServerConfig{Transport: "http", URL: "https://api.githubcopilot.com/mcp", AuthTier: "vendor_managed"}
+	r.m.Servers["figma"] = manifest.ServerConfig{Transport: "http", URL: "https://mcp.figma.com/mcp", BrokerID: "figma", AuthTier: "broker", Vendors: []string{"codex"}}
+	for _, name := range []string{"github", "figma"} {
+		r.m.Repos["web-app"].Servers[name] = manifest.ServerToggle{Enabled: true}
+	}
+	r.write(".mcp.json", `{"mcpServers":{"github":{"url":"https://api.githubcopilot.com/mcp"},"figma":{"url":"https://mcp.figma.com/mcp"}}}`)
+	r.render(Options{Takeover: true})
+	for _, url := range []string{"https://api.githubcopilot.com/mcp", "https://mcp.figma.com/mcp"} {
+		if !strings.Contains(r.read(".mcp.json"), url) {
+			t.Errorf("Claude Code lost %s: %s", url, r.read(".mcp.json"))
+		}
+	}
+}
+
+// Files and receipts as version 0.3 left them.
+func TestCleanUnderstandsFilesOfVersion03(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(text string) string // what the owner did after 0.3 wrote the file
+		gone   bool                     // without a receipt
+		want   []string
+	}{
+		{"unchanged", func(s string) string { return s }, false, []string{"postgres-local"}},
+		{"with a server added by hand", func(s string) string {
+			return strings.Replace(s, `"mcpServers": {`, `"mcpServers": {"playwright": {"command": "playwright"},`, 1)
+		}, false, []string{"playwright", "postgres-local"}},
+		{"without its receipt", func(s string) string { return s }, true, []string{"postgres-local"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSharedRepo(t)
+			r.m.Servers["sentry"] = manifest.ServerConfig{Transport: "stdio", StdioMode: "direct", Command: "sentry"}
+			r.m.Repos["web-app"].Servers["sentry"] = manifest.ServerToggle{Enabled: true}
+			own := map[string]any{"postgres-local": map[string]any{"command": "postgres-local"}}
+			entry := func(path string) map[string]any {
+				return map[string]any{"type": "http", "url": "http://127.0.0.1:8787/mcp/r/web-app" + path, "headers": map[string]string{"Authorization": "Bearer x"}}
+			}
+			raw := encode(map[string]any{"_comment": "mcpscope-generated: managed by MCPScope", "mcpServers": map[string]any{
+				"mcpscope": entry("/gateway"), "notion": entry("/s/notion"), "postgres-local": own["postgres-local"],
+				"sentry": map[string]any{"command": "sentry", "args": []string{}},
+			}})
+			path := filepath.Join(r.dir, ".mcp.json")
+			receipts := filepath.Join(manifest.ReceiptsDir(filepath.Join(r.home, "state")), "web-app.json")
+			if !tc.gone {
+				if err := atomicWriteFile(receipts, encode(map[string]any{path: map[string]any{
+					"path": path, "vendor": "claude", "sha256": digest(raw), "managed_marker": "mcpscope-generated", "preimage_sha256": "1", "passthrough": own,
+				}}), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.write(".mcp.json", tc.change(string(raw)))
+			r.clean()
+			var doc struct {
+				Servers map[string]any `json:"mcpServers"`
+			}
+			if err := json.Unmarshal([]byte(r.read(".mcp.json")), &doc); err != nil {
+				t.Fatal(err)
+			}
+			if got := slices.Sorted(maps.Keys(doc.Servers)); strings.Join(got, " ") != strings.Join(tc.want, " ") {
+				t.Errorf("servers left: %v, want %v\n%s", got, tc.want, r.read(".mcp.json"))
+			}
+		})
+	}
+}
+
+// A linked worktree that is connected as a repository of its own keeps its own entries.
+func TestAWorktreeConnectedOnItsOwnBelongsToItself(t *testing.T) {
+	r := newSharedRepo(t)
+	wt := filepath.Join(r.home, "web-app-fix")
+	runGit(t, r.dir, "worktree", "add", "-b", "fix", wt)
+	fix := r.m.Repos["web-app"]
+	fix.Path, fix.Worktrees = "$HOME/web-app-fix", "none"
+	r.m.Repos["web-app-fix"] = fix
+	r.render(Options{})
+	r.render(Options{})
+	text, err := os.ReadFile(filepath.Join(wt, ".mcp.json"))
+	if err != nil || !strings.Contains(string(text), "/mcp/r/web-app-fix/s/notion") || strings.Contains(string(text), "/mcp/r/web-app/") {
+		t.Fatalf("the worktree does not have its own entries: %s %v", text, err)
+	}
+	r.clean()
+	delete(r.m.Repos, "web-app")
+	if after, err := os.ReadFile(filepath.Join(wt, ".mcp.json")); err != nil || string(after) != string(text) {
+		t.Errorf("cleaning the main folder changed the other repository: %s %v", after, err)
+	}
+	if !strings.Contains(r.read(".git/info/exclude"), "/.mcp.json\n") {
+		t.Error("Git sees the config of the other repository now, with the access token in it")
+	}
+}
+
+// Entries in Claude Code's own settings go away too when their worktree is already gone.
+func TestCleanReachesSettingsOfAWorktreeThatIsGone(t *testing.T) {
+	r := newSharedRepo(t)
+	repo := r.m.Repos["web-app"]
+	repo.Vendors, repo.ClaudeLocalFallback = []string{"claude"}, true
+	r.m.Repos["web-app"] = repo
+	r.write(".mcp.json", `{"mcpServers":{}}`)
+	runGit(t, r.dir, "add", ".mcp.json")
+	runGit(t, r.dir, "commit", "-m", "share")
+	wt := filepath.Join(r.home, "web-app-fix")
+	runGit(t, r.dir, "worktree", "add", "-b", "fix", wt)
+	settings := filepath.Join(r.home, ".claude.json")
+	before := "{\n  \"numStartups\": 7,\n  \"projects\": {\n    \"" + r.dir + "\": {\n      \"history\": []\n    }\n  }\n}\n"
+	if err := os.WriteFile(settings, []byte(before), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.render(Options{})
+	if raw, _ := os.ReadFile(settings); strings.Count(string(raw), "/mcp/r/web-app/s/notion") != 2 {
+		t.Fatalf("%s", raw)
+	}
+	runGit(t, r.dir, "worktree", "remove", "--force", wt)
+	r.clean()
+	if raw, _ := os.ReadFile(settings); string(raw) != before {
+		t.Errorf("not as it was before:\n%s\nwant\n%s", raw, before)
+	}
+}

@@ -373,7 +373,7 @@ args = [
 	if read(codex) != original || read(keep) != "keep" || strings.Contains(read(global), `"tool"`) || !strings.Contains(read(global), `"keep"`) {
 		t.Fatal("cleanup damaged shared settings")
 	}
-	if !isGitTracked(t.TempDir(), "unknown") {
+	if !IsGitTracked(t.TempDir(), "unknown") {
 		t.Fatal("git failure must block writes")
 	}
 }
