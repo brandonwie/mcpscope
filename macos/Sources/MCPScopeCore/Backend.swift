@@ -1,0 +1,123 @@
+import Foundation
+
+public typealias CLILinkStatus = CLIRunner.CLILinkStatus
+
+/// Everything the app asks of MCPScope.
+///
+/// `CLIRunner` answers with the command line tool. Tests, previews and snapshots answer from
+/// memory: conform to `PartialBackend` and write only the commands they use.
+public protocol Backend: Sendable {
+    // MARK: State
+
+    func status() async throws -> StatusSnapshot
+    /// Creates an empty manifest when there is none.
+    func ensureInitialized() async throws
+    /// Reports changes until the reader stops. `unsupported` ends the stream.
+    func events() -> AsyncStream<StreamEvent>
+    /// The last requests, oldest first.
+    func activity() async throws -> [ActivityEvent]
+    func version() async throws -> VersionInfo
+    func doctor() async throws -> DoctorReport
+    /// The saved backups, newest first.
+    func backups() async throws -> [BackupRecord]
+
+    // MARK: Servers
+
+    func toggle(repo: String, server: String, enabled: Bool, exposure: String?, approveStdio: Bool) async throws -> ToggleResult
+    func setKill(server: String, killed: Bool) async throws -> KillResult
+    /// `server` is a broker ID here and in `logoutBroker` and `clearCache` (`ServerFacts.brokerKey`).
+    func loginBroker(server: String) async throws -> LoginStart
+    func logoutBroker(server: String) async throws
+    func verify(repo: String, server: String, killTest: Bool) async throws -> VerifyReport
+    func clearCache(server: String?) async throws -> ClearCacheResult
+    func setTier2Cache(enabled: Bool) async throws -> CacheStats
+
+    // MARK: Repositories
+
+    func scan(rootPath: String, depth: Int) async throws -> ScanReport
+    func audit(repoPath: String?) async throws -> AuditReport
+    func adopt(repoPath: String, fromConfig: String?, planSHA: String?, claudeLocalFallback: Bool, takeoverForeign: Bool,
+               pruneGlobal: Bool, shadowOnly: Bool, confirm: [String], dryRun: Bool) async throws -> AdoptResult
+    func removeRepo(slug: String, clean: Bool) async throws
+    func renderAll() async throws
+    func restore(backupID: String) async throws -> RestoreResult
+
+    // MARK: Import and setup
+
+    func onboardPlan() async throws -> OnboardPlan
+    func onboardApply(planSHA: String, servers: [String], vaultHeaders: Bool, pruneGlobal: Bool) async throws -> OnboardApplyResult
+    func migrateHome(dryRun: Bool) async throws -> MigrateHomeResult
+    func serviceStatus() async throws -> ServiceStatus
+    func installService() async throws -> ServiceStatus
+    func uninstallService() async throws -> ServiceStatus
+    func restartService() async throws -> ServiceStatus
+    func cliLinkStatus() async -> CLILinkStatus
+    func installCLILink() async throws
+    func uninstallCLILink() async throws
+}
+
+/// A backend for tests, previews and snapshots. Each command that the conforming type does not
+/// write throws `unavailable`, and the event stream reports `unsupported`.
+///
+/// `CLIRunner` conforms to `Backend` itself, so the compiler still finds a command that it lacks.
+public protocol PartialBackend: Backend {
+    var unavailable: any Error { get }
+}
+
+public struct CommandUnavailable: LocalizedError {
+    public var errorDescription: String? { "This command is not available here." }
+    public init() {}
+}
+
+/// Answers every command with the same error. The app uses it when it cannot find the CLI, so that
+/// the window opens and says why nothing works.
+public struct UnavailableBackend: PartialBackend {
+    public let unavailable: any Error
+    public init(_ error: any Error) { unavailable = error }
+}
+
+extension PartialBackend {
+    public var unavailable: any Error { CommandUnavailable() }
+
+    public func status() async throws -> StatusSnapshot { throw unavailable }
+    public func ensureInitialized() async throws { throw unavailable }
+    public func events() -> AsyncStream<StreamEvent> {
+        AsyncStream { $0.yield(.unsupported); $0.finish() }
+    }
+    public func activity() async throws -> [ActivityEvent] { throw unavailable }
+    public func version() async throws -> VersionInfo { throw unavailable }
+    public func doctor() async throws -> DoctorReport { throw unavailable }
+    public func backups() async throws -> [BackupRecord] { throw unavailable }
+
+    public func toggle(repo: String, server: String, enabled: Bool, exposure: String?,
+                       approveStdio: Bool) async throws -> ToggleResult { throw unavailable }
+    public func setKill(server: String, killed: Bool) async throws -> KillResult { throw unavailable }
+    public func loginBroker(server: String) async throws -> LoginStart { throw unavailable }
+    public func logoutBroker(server: String) async throws { throw unavailable }
+    public func verify(repo: String, server: String, killTest: Bool) async throws -> VerifyReport { throw unavailable }
+    public func clearCache(server: String?) async throws -> ClearCacheResult { throw unavailable }
+    public func setTier2Cache(enabled: Bool) async throws -> CacheStats { throw unavailable }
+
+    public func scan(rootPath: String, depth: Int) async throws -> ScanReport { throw unavailable }
+    public func audit(repoPath: String?) async throws -> AuditReport { throw unavailable }
+    public func adopt(repoPath: String, fromConfig: String?, planSHA: String?, claudeLocalFallback: Bool,
+                      takeoverForeign: Bool, pruneGlobal: Bool, shadowOnly: Bool, confirm: [String],
+                      dryRun: Bool) async throws -> AdoptResult { throw unavailable }
+    public func removeRepo(slug: String, clean: Bool) async throws { throw unavailable }
+    public func renderAll() async throws { throw unavailable }
+    public func restore(backupID: String) async throws -> RestoreResult { throw unavailable }
+
+    public func onboardPlan() async throws -> OnboardPlan { throw unavailable }
+    public func onboardApply(planSHA: String, servers: [String], vaultHeaders: Bool,
+                             pruneGlobal: Bool) async throws -> OnboardApplyResult { throw unavailable }
+    public func migrateHome(dryRun: Bool) async throws -> MigrateHomeResult { throw unavailable }
+    public func serviceStatus() async throws -> ServiceStatus { throw unavailable }
+    public func installService() async throws -> ServiceStatus { throw unavailable }
+    public func uninstallService() async throws -> ServiceStatus { throw unavailable }
+    public func restartService() async throws -> ServiceStatus { throw unavailable }
+    public func cliLinkStatus() async -> CLILinkStatus {
+        CLILinkStatus(linkPath: "", targetPath: "", installed: false, conflict: false, inShellPath: false)
+    }
+    public func installCLILink() async throws { throw unavailable }
+    public func uninstallCLILink() async throws { throw unavailable }
+}
