@@ -315,7 +315,7 @@ func inspect(o Options) (*inventory, error) {
 }
 
 func (i *inventory) warn(format string, args ...any) {
-	i.plan.Warnings = append(i.plan.Warnings, fmt.Sprintf(format, args...))
+	i.plan.Warnings = append(i.plan.Warnings, words.Printable(fmt.Sprintf(format, args...)))
 }
 
 // reason explains every candidate, also one that can be imported: a line without a word looks broken.

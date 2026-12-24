@@ -333,6 +333,12 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 		}
 	}
 	advise(&ra, f, m)
+	// The names in these texts come from files that anybody can have written.
+	ra.Explanation = words.Printable(ra.Explanation)
+	for i := range ra.Conflicts {
+		c := &ra.Conflicts[i]
+		c.Message, c.Remediation = words.Printable(c.Message), words.Printable(c.Remediation)
+	}
 	ra.PlanSHA256 = computePlanSHA(repoAbs, append(append([]ScopeSource{}, ra.Sources...), globalSources...))
 	return ra
 }

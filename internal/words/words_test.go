@@ -15,6 +15,8 @@ func TestWords(t *testing.T) {
 		{List([]string{"notion"}), "notion"},
 		{List([]string{"notion", "linear"}), "notion and linear"},
 		{List([]string{"notion", "linear", "sentry"}), "notion, linear and sentry"},
+		{Printable("no\x1b[2Jtion\u009b8m\u202e\r\n"), "no [2Jtion 8m   "},
+		{Printable("설정 – “café” ✓"), "설정 – “café” ✓"},
 		{Path(filepath.Join(home, "web-app")), "~/web-app"},
 		{Path("$HOME/web-app"), "~/web-app"},
 		{Path("/srv/web-app"), "/srv/web-app"},

@@ -5,6 +5,7 @@ package words
 import (
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 )
@@ -29,6 +30,17 @@ func List(names []string) string {
 	}
 	last := len(names) - 1
 	return strings.Join(names[:last], ", ") + " and " + names[last]
+}
+
+// Printable puts a space where a terminal would act on a character instead of showing it. Names and
+// errors can come from the files and the servers of other people.
+func Printable(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+		return ' '
+	}, text)
 }
 
 // Path writes a path in the home folder as ~/…

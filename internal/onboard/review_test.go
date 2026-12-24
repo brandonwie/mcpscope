@@ -175,3 +175,14 @@ func TestEveryCandidateHasAReasonAndAFinalName(t *testing.T) {
 		t.Errorf("the warnings do not name what is missing: %s", all)
 	}
 }
+
+func TestAServerNameCannotRewriteAWarning(t *testing.T) {
+	o := newOptions(t, map[string]string{".claude.json": `{"mcpServers":{"notion\u001b[2J":{"type":"http","url":"http://mcp.notion.com/mcp"}}}`}, map[string]manifest.ServerConfig{})
+	plan, err := Scan(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Warnings) != 1 || !strings.Contains(plan.Warnings[0], "notion") || strings.Contains(plan.Warnings[0], "\x1b") {
+		t.Errorf("%q", plan.Warnings)
+	}
+}

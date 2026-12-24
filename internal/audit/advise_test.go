@@ -2,6 +2,7 @@ package audit_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -379,5 +380,23 @@ func TestConflictMessagesNameTheFile(t *testing.T) {
 	want := []string{"claude_project_entry_shadows", "codex_missing_trust_row", "direct_url_bypassing_broker", "global_direct_shadows_or_duplicates", "wrong_broker_endpoint"}
 	if have := slices.Sorted(maps.Keys(codes)); !slices.Equal(have, want) {
 		t.Errorf("got the codes %v, want %v", have, want)
+	}
+}
+
+// Anybody can have written the names in a config file. They must not act on the terminal in which
+// somebody reads the review.
+func TestAServerNameCannotRewriteTheReview(t *testing.T) {
+	home := isolatedHome(t)
+	webApp := newRepo(t, filepath.Join(home, "web-app"))
+	write(t, filepath.Join(webApp, ".mcp.json"), mcpJSON(`"notion\u001b[2J":{"type":"http","url":"https://mcp.notion.com/mcp"}`, `"linear\r":{"command":"linear-mcp"}`))
+	for _, repos := range []map[string]manifest.RepoConfig{nil, {"web-app": {Path: webApp, Vendors: []string{"claude"}}}} {
+		got := review(t, webApp, newManifest(repos))
+		texts := fmt.Sprint(got["explanation"])
+		for _, c := range got["conflicts"].([]any) {
+			texts += fmt.Sprint(c.(map[string]any)["message"], c.(map[string]any)["remediation"])
+		}
+		if !strings.Contains(texts, "notion") || strings.ContainsAny(texts, "\x1b\r") {
+			t.Errorf("%q", texts)
+		}
 	}
 }
