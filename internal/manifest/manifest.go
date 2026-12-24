@@ -862,12 +862,12 @@ func HasSecretRefs(raw string) bool {
 func CheckNoSecrets(raw string) error {
 	for _, re := range hardSecretPatterns {
 		if re.MatchString(raw) {
-			return errors.New("potential raw credential matched fail-closed secret guard")
+			return errors.New("it holds a key or token in plain text")
 		}
 	}
 	for _, m := range urlUserinfoRe.FindAllStringSubmatch(raw, -1) {
 		if len(m) >= 3 && !templateVarRe.MatchString(m[2]) && !IsSafeSecretRef(m[2]) {
-			return errors.New("potential embedded URL credential matched fail-closed secret guard")
+			return errors.New("it holds an address with a password in it")
 		}
 	}
 	for _, loc := range kvSecretRe.FindAllStringSubmatchIndex(raw, -1) {
@@ -890,7 +890,7 @@ func CheckNoSecrets(raw string) error {
 		if strings.HasPrefix(val, "<") && strings.HasSuffix(val, ">") {
 			continue
 		}
-		return fmt.Errorf("potential inline secret detected for key %q (use a secret reference like secret:/... or ${ENV_VAR} instead)", key)
+		return fmt.Errorf("the value of %q looks like a secret; write a reference such as ${NAME} instead", key)
 	}
 	return nil
 }
@@ -904,7 +904,7 @@ func CheckNoSecretsKeyValue(key, val string) error {
 		return nil
 	}
 	if sensitiveKey.MatchString(key) {
-		return errors.New("potential raw credential in key-value pair")
+		return errors.New("its value looks like a secret; write a reference such as ${NAME} instead")
 	}
 	return CheckNoSecrets(key + "=" + val)
 }
