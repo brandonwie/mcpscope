@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"maps"
 	"reflect"
 	"strings"
@@ -17,7 +18,7 @@ import (
 // the repositories.
 //
 // Lock order: the lock of manifest.json, serverState.initMu, Daemon.reloadMu or
-// Daemon.folderTurn, then Daemon.mu, then one of serverState.mu, sessionHub.mu, the cache and
+// Daemon.folderMu, then Daemon.mu, then one of serverState.mu, sessionHub.mu, the cache and
 // the vault. eventHub.mu is always the last one, also after actMu: its holder takes no other
 // lock. A command can keep the lock of manifest.json for seconds, so nobody waits for it with
 // a lock of the daemon in hand.
@@ -312,47 +313,113 @@ func (d *Daemon) setAuthLocked(auth map[string]authView, account string) {
 	d.auth = auth
 }
 
-// folderWait is far more than a look at the folders takes, and little for a person who waits
+// folderWait is far more than a look at a folder takes, and little for a person who waits
 // for the status.
 const folderWait = 500 * time.Millisecond
+
+// repoFolder is what the daemon knows about the folder of a repository. Whoever reads that
+// folder can wait for good, for example for a network drive that is gone.
+type repoFolder struct {
+	shown     string        // what status shows about it, empty before the first look
+	worktrees string        // the other checkouts, which need the same config files
+	look      chan struct{} // closed at the end of the look that runs now, nil without one
+	since     time.Time     // the start of that look
+	next      chan struct{} // closed at the end of the look that follows, nil when nobody needs one
+	writing   bool          // the daemon writes config files there
+}
+
+// silent reports whether the folder has not answered for that long. It needs Daemon.folderMu.
+func (f *repoFolder) silent(limit time.Duration) bool {
+	return f.look != nil && time.Since(f.since) >= limit
+}
 
 // refreshFolders compares the folder of each repository with the last look. Status reads
 // these folders itself, right after GET /api/v1/servers, and that request comes here first.
 // So whatever happens to a folder after a client read it, the next look finds a difference.
-// For the same reason the first look at a folder can stay silent.
 //
-// A folder can block for good, for example on a network drive that is gone. Then this
-// returns without a result, and the look goes on by itself. No other look starts until it ends.
+// A folder that does not answer holds up neither the others nor this call for long. Its look
+// goes on by itself, and a later call tells what it found.
 func (d *Daemon) refreshFolders() {
-	limit := time.After(folderWait)
-	select {
-	case d.folderTurn <- struct{}{}:
-	case <-limit: // the look before this one is stuck
-		return
+	looks := d.lookAtFolders()
+	limit, cancel := context.WithTimeout(d.root, folderWait)
+	defer cancel()
+	for _, look := range looks {
+		select {
+		case <-look:
+		case <-limit.Done():
+		}
 	}
-	done := make(chan struct{})
-	go func() {
-		d.compareFolders()
-		<-d.folderTurn
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-limit:
+	d.folderMu.Lock()
+	defer d.folderMu.Unlock()
+	if d.folderNews {
+		d.folderNews = false
+		d.events.publish(topicConfig)
 	}
 }
 
-// compareFolders needs d.folderTurn.
-func (d *Daemon) compareFolders() {
-	views, changed := map[string]string{}, false
+// lookAtFolders starts a look at the folder of each repository in the manifest. It returns the
+// ones that are worth a wait. It forgets the folders that left the manifest, so a repository
+// that comes back starts with a first look.
+func (d *Daemon) lookAtFolders() []chan struct{} {
+	d.folderMu.Lock()
+	defer d.folderMu.Unlock()
+	wanted := map[string]bool{}
 	for _, repo := range d.currentManifest().Repos {
-		view := folderView(repoFolder(repo))
-		old, known := d.folders[repo.Path]
-		changed = changed || known && old != view
-		views[repo.Path] = view
+		wanted[repo.Path] = true
 	}
-	d.folders = views
-	if changed {
-		d.events.publish(topicConfig)
+	for path, f := range d.folders {
+		switch {
+		case wanted[path]:
+		case f.look == nil && !f.writing:
+			delete(d.folders, path)
+		default: // Somebody still waits for this folder.
+			f.shown = ""
+		}
 	}
+	var looks []chan struct{}
+	for path := range wanted {
+		if d.folders[path] == nil {
+			d.folders[path] = &repoFolder{}
+		}
+		f := d.folders[path]
+		if look := d.lookLocked(path, f); !f.silent(folderWait) {
+			looks = append(looks, look)
+		}
+	}
+	return looks
+}
+
+// lookLocked starts a look at a folder. The result is closed at its end. When a look runs
+// already, one more follows it, because the first one can be past what changed since. All
+// callers share that one, so a lost folder keeps one thread and not one per call: Go ends a
+// process that has too many. lookLocked needs d.folderMu.
+func (d *Daemon) lookLocked(path string, f *repoFolder) chan struct{} {
+	switch {
+	case f.look == nil:
+		f.look, f.since = make(chan struct{}), time.Now()
+		go func() {
+			for d.lookOnce(path, f) {
+			}
+		}()
+		return f.look
+	case f.next == nil:
+		f.next = make(chan struct{})
+	}
+	return f.next
+}
+
+// lookOnce reports whether one more look has to follow.
+func (d *Daemon) lookOnce(path string, f *repoFolder) bool {
+	shown, worktrees := readFolder(path)
+	d.folderMu.Lock()
+	defer d.folderMu.Unlock()
+	// The first look is no news for a client that waited for it, because the client read the
+	// folder after that. A client that did not wait can have read something older.
+	if shown != f.shown && (f.shown != "" || f.silent(folderWait)) {
+		d.folderNews = true
+	}
+	f.shown, f.worktrees = shown, worktrees
+	close(f.look)
+	f.look, f.since, f.next = f.next, time.Now(), nil
+	return f.look != nil
 }

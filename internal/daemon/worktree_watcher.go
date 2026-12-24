@@ -28,9 +28,9 @@ const (
 	unfinished = "?"
 )
 
-// startWatcher starts two loops that run until the daemon stops. They are apart, because
-// writing the config files of many worktrees takes seconds, and an edit of manifest.json
-// must not wait for that.
+// startWatcher starts two loops that run until the daemon stops. The first one looks for
+// changes and the second one writes config files. They are apart, because writing the files
+// of many worktrees takes seconds, and an edit of manifest.json must not wait for that.
 func (d *Daemon) startWatcher() {
 	interval := d.opts.WorktreeWatchInterval
 	if interval < 0 {
@@ -39,24 +39,36 @@ func (d *Daemon) startWatcher() {
 	if interval == 0 {
 		interval = defaultWorktreeWatchInterval
 	}
-	loop := func(pass func()) {
-		d.watchWG.Add(1)
-		go func() {
-			defer d.watchWG.Done()
-			ticker := time.NewTicker(interval)
-			defer ticker.Stop()
-			for d.root.Err() == nil {
-				pass()
-				select {
-				case <-d.root.Done():
-				case <-ticker.C:
-				}
+	looked := make(chan struct{}, 1)
+	d.watchWG.Add(2)
+	go func() {
+		defer d.watchWG.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for d.root.Err() == nil {
+			d.refresh()
+			select {
+			case looked <- struct{}{}:
+			default: // The second loop is busy, and has one more pass waiting already.
 			}
-		}()
-	}
-	loop(d.refresh)
-	synced := map[string]string{}
-	loop(func() { d.syncWorktrees(synced) })
+			select {
+			case <-d.root.Done():
+			case <-ticker.C:
+			}
+		}
+	}()
+	go func() {
+		defer d.watchWG.Done()
+		synced := map[string]string{}
+		for {
+			select {
+			case <-d.root.Done():
+				return
+			case <-looked:
+				d.syncWorktrees(synced)
+			}
+		}
+	}()
 }
 
 // syncWorktrees writes the config files of each repository whose worktrees changed since
@@ -69,12 +81,8 @@ func (d *Daemon) syncWorktrees(synced map[string]string) {
 		if !getsWorktreeFiles(repos[slug]) {
 			continue
 		}
-		var folders []string
-		for _, c := range otherCheckouts(repoFolder(repos[slug])) {
-			folders = append(folders, c.folder)
-		}
-		found := strings.Join(folders, "|")
-		if found == synced[slug] {
+		found, ok := d.worktreesOf(repos[slug].Path)
+		if !ok || found == synced[slug] {
 			continue
 		}
 		done, err := d.syncRepo(slug)
@@ -134,14 +142,75 @@ func (d *Daemon) syncRepo(slug string) (done bool, err error) {
 }
 
 // writeRepo needs the lock of the manifest. It writes the files from the manifest that is on
-// disk now, because the daemon can still have the one before the last command.
+// disk now, because the daemon can still have the one before the last command. A folder can
+// get lost in the middle. Then writeRepo gives up, so that no command waits for that folder,
+// and the files are written again when the folder is back.
 func (d *Daemon) writeRepo(slug string) bool {
 	m, err := manifest.Load(d.opts.ManifestPath)
 	if err != nil || !getsWorktreeFiles(m.Repos[slug]) {
 		return false // The next look at the manifest finds the same.
 	}
-	d.render(m, slug)
+	path := m.Repos[slug].Path
+	if !d.startWriting(path) {
+		return false
+	}
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		d.render(m, slug)
+		d.endWriting(path)
+	}()
+	for d.answers(path) {
+		select {
+		case <-written:
+			return true
+		case <-time.After(d.lostAfter): // As long as the folder answers, this is only much work.
+		}
+	}
+	return false
+}
+
+// worktreesOf returns the worktrees that the last look at a folder found. It returns false
+// when the watcher must not write there now.
+func (d *Daemon) worktreesOf(path string) (string, bool) {
+	d.folderMu.Lock()
+	defer d.folderMu.Unlock()
+	f := d.folders[path]
+	if f == nil || f.shown == "" || f.writing || f.silent(d.lostAfter) {
+		return "", false
+	}
+	return f.worktrees, true
+}
+
+// startWriting returns false when the folder is lost, or when an older pass still waits there.
+func (d *Daemon) startWriting(path string) bool {
+	d.folderMu.Lock()
+	defer d.folderMu.Unlock()
+	f := d.folders[path]
+	if f == nil || f.writing || f.silent(d.lostAfter) {
+		return false
+	}
+	f.writing = true
 	return true
+}
+
+// answers returns false when a folder that the daemon writes to is lost. Else it starts one
+// more look there.
+func (d *Daemon) answers(path string) bool {
+	d.folderMu.Lock()
+	defer d.folderMu.Unlock()
+	f := d.folders[path]
+	if f.silent(d.lostAfter) {
+		return false
+	}
+	d.lookLocked(path, f)
+	return true
+}
+
+func (d *Daemon) endWriting(path string) {
+	d.folderMu.Lock()
+	defer d.folderMu.Unlock()
+	d.folders[path].writing = false
 }
 
 // render writes the config files of one repository and records what it did.
@@ -181,26 +250,26 @@ func (d *Daemon) recordSync(slug string, took time.Duration, updated int, err er
 	d.recordActivity(ev)
 }
 
-// repoFolder returns the folder of a repository without symlinks, as Git names it.
-func repoFolder(repo manifest.RepoConfig) string {
-	folder, err := manifest.ExpandHome(repo.Path)
+// readFolder returns what status shows about the folder of a repository: whether it exists,
+// its other checkouts and their branches. worktrees names these checkouts alone.
+func readFolder(path string) (shown, worktrees string) {
+	folder, err := manifest.ExpandHome(path)
 	if err != nil {
-		return repo.Path
+		folder = path
 	}
-	if real, err := filepath.EvalSymlinks(folder); err == nil {
-		return real
+	if real, err := filepath.EvalSymlinks(folder); err == nil { // Git names folders without symlinks.
+		folder = real
 	}
-	return folder
-}
-
-// folderView is what status shows about the folder of a repository: whether it exists, its
-// other checkouts and their branches.
-func folderView(folder string) string {
 	// Status does not call a folder missing that nobody may look at.
 	if fi, err := os.Stat(folder); err != nil && !errors.Is(err, fs.ErrPermission) || err == nil && !fi.IsDir() {
-		return "missing"
+		return "missing", ""
 	}
-	return fmt.Sprint(otherCheckouts(folder))
+	list := otherCheckouts(folder)
+	folders := make([]string, len(list))
+	for i, c := range list {
+		folders[i] = c.folder
+	}
+	return fmt.Sprint(list), strings.Join(folders, "|")
 }
 
 // checkout is one more folder with files of the same Git repository.

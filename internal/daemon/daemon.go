@@ -120,8 +120,10 @@ type Daemon struct {
 	states        map[string]*serverState
 	auth          map[string]authView // written under reloadMu and mu
 
-	folderTurn chan struct{}     // a lock with a limit for the wait: whoever put a value in has it
-	folders    map[string]string // what status shows about the folder of a repository, by path
+	folderMu   sync.Mutex
+	folders    map[string]*repoFolder // by the path in the manifest
+	folderNews bool                   // a look found a change that no event told yet
+	lostAfter  time.Duration          // the time after which a folder that does not answer is lost
 
 	oauth      *oauth.Manager
 	cache      *cache.Cache
@@ -187,7 +189,8 @@ func New(opts Options) (*Daemon, error) {
 		manifest:     m,
 		manifestFile: fi,
 		states:       map[string]*serverState{},
-		folderTurn:   make(chan struct{}, 1),
+		folders:      map[string]*repoFolder{},
+		lostAfter:    2 * time.Second,
 		oauth:        oauth.NewManager(store),
 		cache:        cache.New(cacheConfig(m)),
 		httpClient: &http.Client{
@@ -360,7 +363,17 @@ func (d *Daemon) Shutdown(ctx context.Context) error {
 	d.mu.Unlock()
 	d.bridgeWG.Wait()
 	d.closeStdioLogs()
-	d.watchWG.Wait() // A repository whose config files are only half written would refuse the next sync.
+	// A repository whose config files are only half written can refuse the next sync. The
+	// watcher itself does not wait for a folder that is lost.
+	watching := make(chan struct{})
+	go func() {
+		d.watchWG.Wait()
+		close(watching)
+	}()
+	select {
+	case <-watching:
+	case <-ctx.Done():
+	}
 	d.httpClient.CloseIdleConnections()
 	d.cache.Clear()
 	var errs []error

@@ -1,11 +1,13 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -342,6 +344,16 @@ func TestEditIsSeenWhileWorktreesGetTheirFiles(t *testing.T) {
 		t.Fatal("the daemon ended with a repository half written")
 	case <-time.After(50 * time.Millisecond):
 	}
+	// Whoever ends the daemon sets a limit, and that counts more.
+	limit, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	limited := make(chan error, 1)
+	go func() { limited <- d.Shutdown(limit) }()
+	select {
+	case <-limited:
+	case <-time.After(5 * time.Second):
+		t.Error("the daemon ignores the limit for its end")
+	}
 	noErr(t, errors.Join(os.Remove(receipt), held.Close(), <-ended))
 }
 
@@ -417,4 +429,190 @@ func TestSyncWithoutTheLock(t *testing.T) {
 			t.Fatalf("pass %d: %d activities, want %d: %+v", pass, n, want, d.activity)
 		}
 	}
+}
+
+// Whoever reads a folder on a network drive that is gone waits for good. A pipe that nobody
+// writes to does the same. Everything else must go on, also the files and the changes of the
+// other repositories.
+func TestLostFolderHoldsUpNothing(t *testing.T) {
+	dir := t.TempDir()
+	lost, healthy := filepath.Join(dir, "api-server"), filepath.Join(dir, "web-app")
+	gitdir := makePipe(t, addWorktree(t, lost, lost+"-1"))
+	addWorktree(t, healthy, healthy+"-1")
+	m := &manifest.Manifest{Repos: map[string]manifest.RepoConfig{"api-server": managed(lost), "web-app": managed(healthy)}}
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: 20 * time.Millisecond}, m)
+	holdReader(t, gitdir)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	quickest := time.Hour
+	for range 4 { // Only the first call may wait for the folder.
+		before := time.Now()
+		if _, err := client.ListServers(ctx); err != nil {
+			t.Fatalf("status: %v", err)
+		}
+		quickest = min(quickest, time.Since(before))
+	}
+	if quickest >= folderWait {
+		t.Fatalf("each status request takes %s", quickest)
+	}
+	waitFor(t, "the files of the healthy repository", func() bool { return syncs(d, "web-app") == 1 })
+	log := readEvents(t, d)
+	log.next("hello")
+	noErr(t, os.Remove(healthy+"-1"))
+	if ev := log.next("change"); !slices.Equal(ev.Topics, []string{"config"}) {
+		t.Fatalf("a deleted worktree: topics %v", ev.Topics)
+	}
+	m.Servers = map[string]manifest.ServerConfig{"linear": remoteServer("https://linear.invalid/mcp")}
+	noErr(t, manifest.Save(d.opts.ManifestPath, m))
+	if ev := log.next("change"); !slices.Equal(ev.Topics, []string{"config"}) {
+		t.Fatalf("an edit: topics %v", ev.Topics)
+	}
+	// Each look that waits costs a thread, and Go ends a process that has too many.
+	stacks := make([]byte, 1<<20)
+	if n := bytes.Count(stacks[:runtime.Stack(stacks, true)], []byte("daemon.readFolder(")); n != 1 {
+		t.Fatalf("%d looks wait for the folder", n)
+	}
+	before := time.Now()
+	noErr(t, d.Shutdown(ctx))
+	if took := time.Since(before); took > time.Second {
+		t.Fatalf("the daemon needed %s to end", took)
+	}
+}
+
+// The first look at a folder that was lost ends when the drive is back. No client waited that
+// long, so the daemon has to tell what it found. Then it writes the files that are missing.
+func TestLostFolderComesBack(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "web-app")
+	gitdir := addWorktree(t, root, root+"-1")
+	content, err := os.ReadFile(gitdir)
+	noErr(t, err)
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: 20 * time.Millisecond}, &manifest.Manifest{})
+	log := readEvents(t, d)
+	log.next("hello")
+	makePipe(t, gitdir)
+	noErr(t, edit(d, func(m *manifest.Manifest) { m.Repos["web-app"] = managed(root) }))
+	log.next("change")
+	held := holdReader(t, gitdir)
+	_, err = client.ListServers(context.Background())
+	noErr(t, err)
+	noErr(t, errors.Join(os.Remove(gitdir), os.WriteFile(gitdir, content, 0o644)))
+	release(t, held, string(content))
+	if ev := log.next("change"); !slices.Equal(ev.Topics, []string{"config"}) {
+		t.Fatalf("topics %v", ev.Topics)
+	}
+	waitFor(t, "the config files", func() bool { return syncs(d, "web-app") == 1 })
+}
+
+// A folder on a slow network drive answers, but each look at it takes longer than a client
+// waits. It is not lost, so its worktrees get their files.
+func TestSlowFolderGetsItsFiles(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "web-app")
+	gitdir := addWorktree(t, root, root+"-1")
+	content, err := os.ReadFile(gitdir)
+	noErr(t, err)
+	makePipe(t, gitdir)
+	d := newEventDaemon(t, Options{WorktreeWatchInterval: 20 * time.Millisecond}, &manifest.Manifest{Repos: map[string]manifest.RepoConfig{"web-app": managed(root)}})
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		for range 100 { // Each reader of the pipe gets the text only after a while.
+			var pipe *os.File
+			for err := errors.New("no reader yet"); err != nil; {
+				select {
+				case <-stop:
+					return
+				case <-time.After(time.Millisecond):
+					pipe, err = os.OpenFile(gitdir, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+				}
+			}
+			time.Sleep(folderWait + 100*time.Millisecond)
+			_, _ = pipe.Write(content)
+			_ = pipe.Close()
+		}
+	}()
+	start(t, d)
+	waitFor(t, "the config files", func() bool { return syncs(d, "web-app") > 0 })
+}
+
+// loseFolder starts a daemon and lets the folder of a repository get lost while the daemon
+// writes config files there. comeBack ends that and waits for the end of the sync.
+func loseFolder(t *testing.T) (d *Daemon, comeBack func()) {
+	t.Helper()
+	dir := t.TempDir()
+	lost, healthy := filepath.Join(dir, "api-server"), filepath.Join(dir, "web-app")
+	gitdir := addWorktree(t, lost, lost+"-1")
+	addWorktree(t, healthy, healthy+"-1")
+	content, err := os.ReadFile(gitdir)
+	noErr(t, err)
+	d = newEventDaemon(t, Options{WorktreeWatchInterval: 20 * time.Millisecond}, &manifest.Manifest{
+		Repos: map[string]manifest.RepoConfig{"api-server": managed(lost), "web-app": managed(healthy)},
+	})
+	if d.lostAfter > 2*time.Second {
+		t.Fatalf("a daemon that ends waits %s for a lost folder", d.lostAfter)
+	}
+	d.lostAfter = 200 * time.Millisecond
+	receipt := holdSync(t, d, "api-server")
+	start(t, d)
+	sync := holdReader(t, receipt)
+	makePipe(t, gitdir)
+	look := holdReader(t, gitdir)
+	return d, func() {
+		t.Helper()
+		noErr(t, errors.Join(os.Remove(receipt), os.Remove(gitdir), os.WriteFile(gitdir, content, 0o644)))
+		release(t, look, string(content))
+		release(t, sync, "{")
+		waitFor(t, "the end of the sync", func() bool { return syncs(d, "api-server") > 0 })
+	}
+}
+
+// Every command that changes something needs the lock of the manifest, so a lost folder must
+// not keep it. What the daemon wrote there after that can be old, so it writes once more.
+func TestFolderGetsLostDuringASync(t *testing.T) {
+	d, comeBack := loseFolder(t)
+	waitFor(t, "the files of the next repository", func() bool { return syncs(d, "web-app") == 1 })
+	waitFor(t, "the lock", func() bool {
+		unlock, ok := tryLock(t, d)
+		if ok {
+			unlock()
+		}
+		return ok
+	})
+	if n := syncs(d, "api-server"); n != 0 {
+		t.Fatalf("%d syncs of a folder that does not answer", n)
+	}
+	comeBack()
+	waitFor(t, "the second sync", func() bool { return syncs(d, "api-server") == 2 })
+}
+
+// The daemon looked at the folder, and then it had to wait for a command.
+func TestFolderGetsLostBeforeASync(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "web-app")
+	gitdir := addWorktree(t, root, root+"-1")
+	d := newEventDaemon(t, Options{WorktreeWatchInterval: 20 * time.Millisecond}, &manifest.Manifest{Repos: map[string]manifest.RepoConfig{"web-app": managed(root)}})
+	d.lostAfter = 100 * time.Millisecond
+	unlock, ok := tryLock(t, d)
+	if !ok {
+		t.Fatal("the lock is not free")
+	}
+	start(t, d)
+	time.Sleep(100 * time.Millisecond) // The watcher now waits for the lock.
+	makePipe(t, gitdir)
+	holdReader(t, gitdir)
+	time.Sleep(2 * d.lostAfter)
+	unlock()
+	time.Sleep(100 * time.Millisecond)
+	if n := syncs(d, "web-app"); n != 0 {
+		t.Errorf("%d syncs of a folder that does not answer", n)
+	}
+}
+
+func TestShutdownLeavesALostFolder(t *testing.T) {
+	d, comeBack := loseFolder(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	noErr(t, d.Shutdown(ctx))
+	if ctx.Err() != nil {
+		t.Error("the daemon waited for the folder until somebody ended it")
+	}
+	comeBack()
 }

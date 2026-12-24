@@ -13,7 +13,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -996,6 +995,10 @@ func TestEventStreamFollowsTheRepositoryFolders(t *testing.T) {
 			noErr(t, errors.Join(manifest.Save(d.opts.ManifestPath, m), client.Reload(ctx)))
 		}, 1},
 		{"new branch in its own folder", git(linked, "switch", "-c", "docs-3"), 0},
+		{"the main checkout comes back", func() {
+			m.Repos["web-app"] = manifest.RepoConfig{Path: root}
+			noErr(t, errors.Join(manifest.Save(d.opts.ManifestPath, m), client.Reload(ctx)))
+		}, 1},
 	} {
 		before := revision(t, client)
 		step.act()
@@ -1007,6 +1010,39 @@ func TestEventStreamFollowsTheRepositoryFolders(t *testing.T) {
 		if got := log.catchUp(client); step.changes > 0 && got != "config" {
 			t.Fatalf("%s: topics %q", step.name, got)
 		}
+	}
+}
+
+// A look that runs already can be past the place of a change. A client that asks after the
+// change needs one more look. Else the daemon keeps the state before it in mind, and has
+// nothing to tell when the folder changes back.
+func TestCallGetsALookThatStartsAfterIt(t *testing.T) {
+	ctx := context.Background()
+	root := filepath.Join(t.TempDir(), "web-app")
+	head := filepath.Join(filepath.Dir(addWorktree(t, root, root+"-1")), "HEAD")
+	gitdir := addWorktree(t, root, root+"-2")
+	content, err := os.ReadFile(gitdir)
+	noErr(t, err)
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{Repos: map[string]manifest.RepoConfig{"web-app": {Path: root}}})
+	_, err = client.ListServers(ctx)
+	noErr(t, err)
+	before := revision(t, client)
+
+	makePipe(t, gitdir)
+	started := time.Now()
+	go d.refreshFolders()
+	held := holdReader(t, gitdir) // This look knows the branch of the first worktree already.
+	noErr(t, errors.Join(os.Remove(gitdir), os.WriteFile(gitdir, content, 0o644), os.WriteFile(head, []byte("ref: refs/heads/docs\n"), 0o644)))
+	answered := make(chan error, 1)
+	go func() { _, err := client.ListServers(ctx); answered <- err }()
+	time.Sleep(50 * time.Millisecond) // The call now waits.
+	release(t, held, string(content))
+	noErr(t, <-answered)
+	if time.Since(started) >= folderWait {
+		t.Skip("this machine is too slow: the call did not wait for its look")
+	}
+	if got := revision(t, client) - before; got != 1 {
+		t.Fatalf("%d changes, want 1", got)
 	}
 }
 
@@ -1035,36 +1071,6 @@ func addWorktree(t *testing.T, root, folder string) string {
 		noErr(t, os.WriteFile(head, []byte("ref: refs/heads/main\n"), 0o644))
 	}
 	return gitdir
-}
-
-// Whoever reads a folder on a network drive that is gone waits for good. A pipe that nobody
-// writes to does the same. Everything else must go on.
-func TestLostFolderHoldsUpNothing(t *testing.T) {
-	root := t.TempDir()
-	gitdir := filepath.Join(root, ".git", "worktrees", "docs", "gitdir")
-	noErr(t, errors.Join(os.MkdirAll(filepath.Dir(gitdir), 0o755), syscall.Mkfifo(gitdir, 0o600),
-		os.WriteFile(filepath.Join(root, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644)))
-	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: 20 * time.Millisecond}, &manifest.Manifest{
-		Repos: map[string]manifest.RepoConfig{"web-app": {Path: root}},
-	})
-	holdReader(t, gitdir)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if _, err := client.ListServers(ctx); err != nil {
-		t.Fatalf("status: %v", err)
-	}
-	log := readEvents(t, d)
-	log.next("hello")
-	noErr(t, manifest.Save(d.opts.ManifestPath, emptyManifest()))
-	if ev := log.next("change"); !slices.Equal(ev.Topics, []string{"config"}) {
-		t.Fatalf("topics %v", ev.Topics)
-	}
-	// Each look that waits costs a thread, and Go ends a process that has too many.
-	stacks := make([]byte, 1<<20)
-	if n := bytes.Count(stacks[:runtime.Stack(stacks, true)], []byte("compareFolders(")); n != 1 {
-		t.Fatalf("%d looks wait for the folder", n)
-	}
-	noErr(t, d.Shutdown(ctx))
 }
 
 // makePipe puts a named pipe in the place of a file. Whoever opens it to read waits there.
