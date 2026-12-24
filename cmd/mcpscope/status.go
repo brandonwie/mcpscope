@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"slices"
 	"time"
@@ -22,12 +24,17 @@ func cmdStatus(args []string) error {
 	if err := fs.Parse(reorderFlags(args, map[string]bool{"manifest": true, "repo": true})); err != nil {
 		return err
 	}
+	// Checked before the service is asked, which can take seconds: is anything set up, and
+	// does the repo exist?
+	m, err := migrate.LoadForStatus(*mPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("there is no manifest at %s. Create one with: mcpscope init", status.ShortPath(*mPath))
+	}
+	if err != nil {
+		return err
+	}
 	slug := ""
 	if *repo != "" {
-		m, err := migrate.LoadForStatus(*mPath)
-		if err != nil {
-			return err
-		}
 		dir, err := os.Getwd()
 		if err != nil {
 			return err

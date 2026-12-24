@@ -11,12 +11,28 @@ import (
 	"github.com/brandonwie/mcpscope/internal/status"
 )
 
-func TestStatusOfOneRepo(t *testing.T) {
+func emptyHome(t *testing.T) string {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("MCPSCOPE_HOME", filepath.Join(home, "state"))
 	t.Setenv("MCPSCOPE_STATE_DIR", filepath.Join(home, "state"))
 	t.Setenv("MCPSCOPE_MANIFEST", filepath.Join(home, "state", "manifest.json"))
+	return home
+}
+
+func TestStatusBeforeSetup(t *testing.T) {
+	emptyHome(t)
+	const want = "there is no manifest at ~/state/manifest.json. Create one with: mcpscope init"
+	for _, args := range [][]string{{"status"}, {"status", "--json"}, {"status", "--repo", "web-app"}} {
+		if out, err := captureRun(t, args...); err == nil || err.Error() != want || out != "" {
+			t.Errorf("%v: got %v\n%s", args, err, out)
+		}
+	}
+}
+
+func TestStatusOfOneRepo(t *testing.T) {
+	home := emptyHome(t)
 	m := &manifest.Manifest{
 		SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker(),
 		Servers: map[string]manifest.ServerConfig{"linear": {Transport: "http", URL: "https://mcp.example.com/linear"}},
