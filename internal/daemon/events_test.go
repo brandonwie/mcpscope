@@ -1,0 +1,744 @@
+package daemon
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/version"
+)
+
+const sentryRef = manifest.VaultedHeaderPrefix + "sentry/key"
+
+func noErr(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// startEventDaemon runs a daemon with its own state folder. The folder is in /tmp, because
+// macOS allows only 104 bytes for the path of a socket.
+func startEventDaemon(t *testing.T, opts Options, m *manifest.Manifest) (*Daemon, *broker.Client) {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "mcpscope-ev-")
+	noErr(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	t.Setenv("MCPSCOPE_HOME", dir)
+	opts.StateDir, opts.ManifestPath, opts.ListenAddr = dir, filepath.Join(dir, "manifest.json"), "127.0.0.1:0"
+	m.SchemaVersion, m.Broker = manifest.SchemaVersion, manifest.DefaultBroker()
+	noErr(t, manifest.Save(opts.ManifestPath, m))
+	d, err := New(opts)
+	noErr(t, err)
+	noErr(t, d.Start())
+	t.Cleanup(func() { _ = d.Shutdown(context.Background()) })
+	client, err := broker.NewClient(manifest.BrokerConfig{SocketPath: d.SocketPath()})
+	noErr(t, err)
+	return d, client
+}
+
+func remoteServer(url string) manifest.ServerConfig {
+	return manifest.ServerConfig{Transport: "http", URL: url}
+}
+
+// eventLog keeps the events of one reader.
+type eventLog struct {
+	t      *testing.T
+	events chan broker.Event
+	ended  chan error
+	last   uint64 // the newest revision that next returned
+}
+
+func readEvents(t *testing.T, d *Daemon) *eventLog {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	l := &eventLog{t: t, events: make(chan broker.Event, 1<<14), ended: make(chan error, 1)}
+	go func() { l.ended <- broker.WatchEvents(ctx, d.SocketPath(), func(ev broker.Event) { l.events <- ev }) }()
+	return l
+}
+
+func (l *eventLog) next(kind string) broker.Event {
+	l.t.Helper()
+	timeout := time.After(5 * time.Second)
+	for {
+		select {
+		case ev := <-l.events:
+			l.last = max(l.last, ev.Revision)
+			if ev.Type == kind {
+				return ev
+			}
+		case err := <-l.ended:
+			l.t.Fatalf("stream ended before %q: %v", kind, err)
+		case <-timeout:
+			l.t.Fatalf("no %q event", kind)
+		}
+	}
+}
+
+// catchUp reads up to the current revision and returns the topics of these changes. The
+// daemon may merge changes, so their number depends on the speed of the reader.
+func (l *eventLog) catchUp(client *broker.Client) string {
+	l.t.Helper()
+	var all []string
+	for now := revision(l.t, client); l.last < now; {
+		all = append(all, l.next("change").Topics...)
+	}
+	slices.Sort(all)
+	return strings.Join(slices.Compact(all), ",")
+}
+
+func serverStatus(t *testing.T, client *broker.Client, id string) broker.ServerStatus {
+	t.Helper()
+	list, err := client.ListServers(context.Background())
+	noErr(t, err)
+	for _, s := range list {
+		if s.ID == id {
+			return s
+		}
+	}
+	t.Fatalf("no server %q in %+v", id, list)
+	return broker.ServerStatus{}
+}
+
+func revision(t *testing.T, client *broker.Client) uint64 {
+	t.Helper()
+	info, err := client.Info(context.Background())
+	noErr(t, err)
+	return info.Revision
+}
+
+func TestEventStreamReportsEachChangeOnce(t *testing.T) {
+	ctx := context.Background()
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{
+		Servers: map[string]manifest.ServerConfig{
+			"notion": remoteServer("https://notion.invalid/mcp"),
+			"sentry": {Transport: "http", URL: "https://sentry.invalid/mcp", AuthTier: "vaulted_header", Headers: map[string]string{"X-Api-Key": sentryRef}},
+		},
+		Repos: map[string]manifest.RepoConfig{
+			"web-app": {Path: "/tmp/web-app", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}}},
+		},
+	})
+	path := d.opts.ManifestPath
+	edit := func(change func(*manifest.Manifest)) error {
+		m, err := manifest.Load(path)
+		if err != nil {
+			return err
+		}
+		change(m)
+		return manifest.Save(path, m)
+	}
+	toggle := func(enabled bool) error {
+		if err := edit(func(m *manifest.Manifest) {
+			m.Repos["web-app"].Servers["notion"] = manifest.ServerToggle{Enabled: enabled}
+		}); err != nil {
+			return err
+		}
+		return client.SetRepoServerState(ctx, "web-app", "notion", enabled, "native")
+	}
+	otherProcess, err := oauth.NewStore(d.opts.StateDir)
+	noErr(t, err)
+	signInElsewhere := func() error {
+		return otherProcess.Put(oauth.TokenRecord{ServerID: "notion", UpstreamURL: "https://notion.invalid/mcp", AccessToken: "token", ExpiresAt: time.Now().Add(time.Hour)})
+	}
+	setHeader := func() error {
+		if err := otherProcess.PutHeader(sentryRef, "https://sentry.invalid/mcp", "value"); err != nil {
+			return err
+		}
+		return client.Reload(ctx)
+	}
+	cacheMode := func(on bool) func() error {
+		return func() error { _, err := client.SetCacheMode(ctx, on); return err }
+	}
+	clearCache := func() error { _, err := client.ClearCache(ctx, ""); return err }
+	notion := func() broker.ServerStatus { return serverStatus(t, client, "notion") }
+	sentry := func() broker.ServerStatus { return serverStatus(t, client, "sentry") }
+	var good []byte
+	var goodTime time.Time
+
+	logs := []*eventLog{readEvents(t, d), readEvents(t, d)}
+	for _, l := range logs {
+		hello := <-l.events
+		info, err := client.Info(ctx)
+		noErr(t, err)
+		if hello.Type != "hello" || hello.Revision != 1 || hello.Time.IsZero() || hello.InstanceID != d.InstanceID() || hello.Version != version.Version || hello.Commit != version.Commit() ||
+			*info != (broker.DaemonInfo{Version: hello.Version, Commit: hello.Commit, InstanceID: hello.InstanceID, Revision: 1}) {
+			t.Fatalf("hello %+v does not match healthz %+v", hello, info)
+		}
+	}
+	last := uint64(1)
+	for _, step := range []struct {
+		name   string
+		act    func() error
+		topics []string    // nil when nothing may be published
+		shown  func() bool // what a reader must see as soon as it has the event
+	}{
+		{"turn a server off", func() error { return toggle(false) }, []string{"config"}, nil},
+		{"turn it off again", func() error { return toggle(false) }, nil, nil},
+		{"turn it on", func() error { return toggle(true) }, []string{"config"}, nil},
+		{"pause", func() error { return client.DisableServer(ctx, "notion") }, []string{"servers"}, func() bool { return !notion().Enabled }},
+		{"pause again", func() error { return client.DisableServer(ctx, "notion") }, nil, nil},
+		{"resume", func() error { return client.EnableServer(ctx, "notion") }, []string{"servers"}, func() bool { return notion().Enabled }},
+		{"sign out without an account", func() error { return client.LogoutServer(ctx, "notion") }, nil, nil},
+		{"sign in from another process", func() error { return errors.Join(signInElsewhere(), client.Reload(ctx)) }, []string{"auth"}, func() bool { return notion().Authenticated }},
+		{"sign out", func() error { return client.LogoutServer(ctx, "notion") }, []string{"auth"}, func() bool { return !notion().Authenticated }},
+		{"sign out of an account that the daemon did not notice", func() error { return errors.Join(signInElsewhere(), client.LogoutServer(ctx, "notion")) }, []string{"auth"}, func() bool { return !notion().Authenticated }},
+		{"set a vaulted header", setHeader, []string{"auth"}, func() bool { return sentry().Authenticated }},
+		{"replace the vaulted header", setHeader, []string{"auth"}, nil},
+		{"clear the vaulted header", func() error { return client.LogoutServer(ctx, "sentry") }, []string{"auth"}, func() bool { return sentry().OAuthStatus == "header_missing" }},
+		{"cache mode", cacheMode(true), []string{"cache"}, func() bool { return d.cache.Stats().Tier2Enabled }},
+		{"same cache mode", cacheMode(true), nil, nil},
+		{"clear an empty cache", clearCache, nil, nil},
+		{"clear the cache", func() error {
+			_, _, err := d.cache.GetOrLoad(ctx, "notion", "", "key", true, false, func(context.Context) ([]byte, bool, time.Duration, error) { return []byte("{}"), true, 0, nil })
+			return errors.Join(err, clearCache())
+		}, []string{"cache"}, func() bool { return d.cache.Stats().Entries == 0 }},
+		{"edit the manifest", func() error {
+			return errors.Join(edit(func(m *manifest.Manifest) {
+				m.Repos["docs-site"] = manifest.RepoConfig{Path: "/tmp/docs-site"}
+				m.Cache.Tier2ReadOnly = false
+			}), client.Reload(ctx))
+		}, []string{"cache", "config"}, func() bool { return !d.cache.Stats().Tier2Enabled }},
+		{"write the same manifest again", func() error { return errors.Join(edit(func(*manifest.Manifest) {}), client.Reload(ctx)) }, nil, nil},
+		{"break the manifest", func() error {
+			good, _ = os.ReadFile(path)
+			fi, err := os.Stat(path)
+			if err != nil {
+				return err
+			}
+			goodTime = fi.ModTime()
+			if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+				return err
+			}
+			if client.Reload(ctx) == nil {
+				return errors.New("a broken manifest was accepted")
+			}
+			return nil
+		}, []string{"config"}, nil},
+		{"read the broken manifest again", func() error { _, err := client.ListServers(ctx); return err }, nil, nil},
+		{"put the last good manifest back with its old time", func() error {
+			if err := errors.Join(os.WriteFile(path, good, 0o600), os.Chtimes(path, goodTime, goodTime)); err != nil {
+				return err
+			}
+			_, err := client.ListServers(ctx)
+			return err
+		}, []string{"config"}, nil},
+	} {
+		if err := step.act(); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if step.topics != nil {
+			last++
+			for _, l := range logs {
+				ev := l.next("change")
+				if ev.Revision != last || !slices.Equal(ev.Topics, step.topics) || ev.Time.IsZero() {
+					t.Fatalf("%s: got revision %d %v, want %d %v", step.name, ev.Revision, ev.Topics, last, step.topics)
+				}
+				if step.shown != nil && !step.shown() {
+					t.Fatalf("%s: the event came before the new state", step.name)
+				}
+			}
+		}
+		if got := revision(t, client); got != last {
+			t.Fatalf("%s: revision is %d, want %d", step.name, got, last)
+		}
+	}
+}
+
+func TestEventStreamIsAdminOnly(t *testing.T) {
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{})
+	req, err := http.NewRequest(http.MethodGet, d.ListenURL()+"/api/v1/events", nil)
+	noErr(t, err)
+	req.Header.Set("Authorization", "Bearer "+d.localToken)
+	resp, err := http.DefaultClient.Do(req)
+	noErr(t, err)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("TCP answered HTTP %d", resp.StatusCode)
+	}
+	resp, err = client.HTTPClient.Post("http://localhost/api/v1/events", "", nil)
+	noErr(t, err)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("POST answered HTTP %d", resp.StatusCode)
+	}
+}
+
+// fakeUpstream is a remote MCP server whose tool count and health a test can change.
+func fakeUpstream(t *testing.T) (url string, tools *atomic.Int32, down *atomic.Bool) {
+	tools, down = new(atomic.Int32), new(atomic.Bool)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req rpcRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch {
+		case down.Load():
+			http.Error(w, "down", http.StatusBadGateway)
+		case req.Method == "initialize":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}`, req.ID)
+		case len(req.ID) == 0:
+			w.WriteHeader(http.StatusAccepted)
+		default:
+			list := make([]string, tools.Load())
+			for i := range list {
+				list[i] = fmt.Sprintf(`{"name":"tool-%d"}`, i)
+			}
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"tools":[%s]}}`, req.ID, strings.Join(list, ","))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, tools, down
+}
+
+func callUncached(t *testing.T, d *Daemon, path, rpc string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, d.ListenURL()+path, strings.NewReader(fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q}`, rpc)))
+	noErr(t, err)
+	req.Header.Set("Authorization", "Bearer "+d.localToken)
+	req.Header.Set("X-MCPScope-Cache", "bypass")
+	resp, err := http.DefaultClient.Do(req)
+	noErr(t, err)
+	defer resp.Body.Close()
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("%s: HTTP %d %v", rpc, resp.StatusCode, err)
+	}
+}
+
+func TestEventStreamFollowsTheConnection(t *testing.T) {
+	url, tools, down := fakeUpstream(t)
+	tools.Store(2)
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{
+		Servers: map[string]manifest.ServerConfig{"notion": remoteServer(url)},
+		Repos: map[string]manifest.RepoConfig{
+			"web-app": {Path: "/tmp/web-app", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}}},
+		},
+	})
+	log := readEvents(t, d)
+	log.next("hello")
+	notion := func() broker.ServerStatus { return serverStatus(t, client, "notion") }
+	list := func() { t.Helper(); callUncached(t, d, "/mcp/r/web-app/s/notion", "tools/list") }
+
+	// The OAuth callback stores the token and then calls OnAuthReady.
+	noErr(t, d.oauth.Store.Put(oauth.TokenRecord{ServerID: "notion", UpstreamURL: url, AccessToken: "token", ExpiresAt: time.Now().Add(time.Hour)}))
+	d.oauth.OnAuthReady("notion")
+	if got, s := log.catchUp(client), notion(); got != "auth,servers" || !s.Authenticated || !s.Connected || s.ToolCount != 2 {
+		t.Fatalf("sign in: %q %+v", got, s)
+	}
+	list()
+	if act := log.next("activity"); act.Revision != 0 || act.Activity == nil || act.Activity.Repo != "web-app" || act.Activity.Server != "notion" || act.Activity.Method != "tools/list" || act.Time != act.Activity.Timestamp {
+		t.Fatalf("activity %+v", act)
+	}
+	if got := log.catchUp(client); got != "" {
+		t.Fatalf("the same tool count published %q", got)
+	}
+	tools.Store(3)
+	list()
+	if got, s := log.catchUp(client), notion(); got != "servers" || s.ToolCount != 3 {
+		t.Fatalf("new tool: %q %+v", got, s)
+	}
+	down.Store(true)
+	list()
+	if got, s := log.catchUp(client), notion(); got != "servers" || !strings.Contains(s.LastError, "502") {
+		t.Fatalf("failure: %q %+v", got, s)
+	}
+	list()
+	if got := log.catchUp(client); got != "" {
+		t.Fatalf("the same error published %q", got)
+	}
+	down.Store(false)
+	list()
+	if got, s := log.catchUp(client), notion(); got != "servers" || s.LastError != "" {
+		t.Fatalf("recovery: %q %+v", got, s)
+	}
+}
+
+// Every command that writes the manifest asks for a reload, so a reload must not cut the
+// connections of servers that nobody touched.
+func TestReloadKeepsConnectionsUntilTheVaultedHeaderChanges(t *testing.T) {
+	url, tools, _ := fakeUpstream(t)
+	tools.Store(1)
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{
+		Servers: map[string]manifest.ServerConfig{"sentry": {Transport: "http", URL: url, AuthTier: "vaulted_header", Headers: map[string]string{"X-Api-Key": sentryRef}}},
+		Repos: map[string]manifest.RepoConfig{
+			"web-app": {Path: "/tmp/web-app", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"sentry": {Enabled: true}}},
+		},
+	})
+	ctx := context.Background()
+	sentry := func() broker.ServerStatus { return serverStatus(t, client, "sentry") }
+	noErr(t, d.oauth.Store.PutHeader(sentryRef, url, "old"))
+	noErr(t, client.Reload(ctx))
+	callUncached(t, d, "/mcp/r/web-app/s/sentry", "tools/list")
+	before := revision(t, client)
+	noErr(t, client.Reload(ctx))
+	if s := sentry(); !s.Connected || s.ToolCount != 1 || revision(t, client) != before {
+		t.Fatalf("a reload without a change touched the connection: %+v", s)
+	}
+	log := readEvents(t, d)
+	log.next("hello")
+	noErr(t, d.oauth.Store.PutHeader(sentryRef, url, "new"))
+	noErr(t, client.Reload(ctx))
+	if ev := log.next("change"); !slices.Equal(ev.Topics, []string{"auth", "servers"}) || sentry().Connected {
+		t.Fatalf("rotated header: %v, connected=%v", ev.Topics, sentry().Connected)
+	}
+}
+
+// Two worktrees share one stdio server, and status shows them as one.
+func TestEventStreamShowsStdioProcessesAsOneServer(t *testing.T) {
+	const script = `
+i=0
+while [ "$i" -lt 20 ] && read -r line; do
+  i=$((i+1))
+  id=${line#*\"id\":}
+  id=${id%%,*}
+  case "$line" in
+    *notifications/initialized*) continue;;
+    *initialize*) result='{}';;
+    *) result='{"tools":[{"name":"query"}]}';;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done
+`
+	root := filepath.Join(t.TempDir(), "main")
+	initTestRepo(t, root)
+	root, err := filepath.EvalSymlinks(root)
+	noErr(t, err)
+	linked := filepath.Join(filepath.Dir(root), "linked")
+	runGitCmd(t, root, "worktree", "add", "--detach", linked)
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1, StdioIdleTimeout: 300 * time.Millisecond}, &manifest.Manifest{
+		Servers: map[string]manifest.ServerConfig{"postgres-local": {Transport: "stdio", Command: "sh", Args: []string{"-c", script}, StdioMode: "daemon_managed", AllowDaemonStdio: true}},
+		Repos: map[string]manifest.RepoConfig{
+			"api-server": {Path: root, Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"postgres-local": {Enabled: true}}},
+		},
+	})
+	log := readEvents(t, d)
+	log.next("hello")
+	list := func(worktree string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, d.ListenURL()+"/mcp/r/api-server/s/postgres-local", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		noErr(t, err)
+		req.Header.Set("Authorization", "Bearer "+d.localToken)
+		req.Header.Set("X-MCPScope-Cache", "bypass")
+		req.Header.Set(worktreeHeader, worktree)
+		resp, err := http.DefaultClient.Do(req)
+		noErr(t, err)
+		defer resp.Body.Close()
+		if body, err := io.ReadAll(resp.Body); err != nil || !strings.Contains(string(body), "query") {
+			t.Fatalf("%s %v", body, err)
+		}
+	}
+	postgres := func() broker.ServerStatus { return serverStatus(t, client, "postgres-local") }
+	list(root)
+	if got, s := log.catchUp(client), postgres(); got != "servers" || !s.Connected || s.ToolCount != 1 {
+		t.Fatalf("first process: %q %+v", got, s)
+	}
+	list(linked)
+	if got := log.catchUp(client); got != "" {
+		t.Fatalf("a second process of the same server published %q", got)
+	}
+	before := log.last
+	if ev := log.next("change"); ev.Revision != before+1 {
+		t.Fatalf("the end of both processes took %d changes", ev.Revision-before)
+	}
+	if s := postgres(); s.Connected || s.ToolCount != 0 {
+		t.Fatalf("status shows a process that ended: %+v", s)
+	}
+}
+
+func TestEventStreamSeesWhatNoRequestTells(t *testing.T) {
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: 20 * time.Millisecond}, &manifest.Manifest{
+		Servers: map[string]manifest.ServerConfig{"notion": remoteServer("https://notion.invalid/mcp")},
+	})
+	log := readEvents(t, d)
+	log.next("hello")
+	otherProcess, err := oauth.NewStore(d.opts.StateDir)
+	noErr(t, err)
+	// No refresh token, so the sign-in ends with the access token.
+	noErr(t, otherProcess.Put(oauth.TokenRecord{ServerID: "notion", UpstreamURL: "https://notion.invalid/mcp", AccessToken: "token", ExpiresAt: time.Now().Add(time.Second)}))
+	if ev := log.next("change"); !slices.Equal(ev.Topics, []string{"auth"}) || !serverStatus(t, client, "notion").Authenticated {
+		t.Fatalf("sign-in by another process: %v", ev.Topics)
+	}
+	if ev := log.next("change"); !slices.Equal(ev.Topics, []string{"auth"}) || serverStatus(t, client, "notion").OAuthStatus != "sign_in_required" {
+		t.Fatalf("expired token: %v", ev.Topics)
+	}
+}
+
+// The daemon here has no repository and gets no request, and its watcher has the interval
+// of a real one.
+func TestManifestEditIsSeenWithoutARequest(t *testing.T) {
+	d, _ := startEventDaemon(t, Options{}, &manifest.Manifest{})
+	log := readEvents(t, d)
+	log.next("hello")
+	m := emptyManifest()
+	m.Servers["linear"] = remoteServer("https://linear.invalid/mcp")
+	started := time.Now()
+	noErr(t, manifest.Save(d.opts.ManifestPath, m))
+	if ev := log.next("change"); !slices.Equal(ev.Topics, []string{"config"}) {
+		t.Fatalf("topics %v", ev.Topics)
+	}
+	if took := time.Since(started); took > 3*time.Second {
+		t.Fatalf("the edit took %s", took)
+	}
+}
+
+// stalledReader opens a stream and does not read it until the test asks for the events.
+func stalledReader(t *testing.T, d *Daemon) *bufio.Reader {
+	t.Helper()
+	conn, err := net.Dial("unix", d.SocketPath())
+	noErr(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	_, err = io.WriteString(conn, "GET /api/v1/events HTTP/1.1\r\nHost: localhost\r\n\r\n")
+	noErr(t, err)
+	var reader *eventReader
+	waitFor(t, "the stalled reader", func() bool {
+		d.events.mu.Lock()
+		defer d.events.mu.Unlock()
+		for r := range d.events.readers {
+			reader = r
+		}
+		return reader != nil
+	})
+	// More than every socket buffer on the way can take.
+	big := strings.Repeat("x", 4<<10)
+	for i := range 3000 {
+		d.recordActivity(ActivityEvent{Server: big, Method: big, Tool: big, Error: big, LatencyMS: int64(i)})
+	}
+	pending := func() int {
+		d.events.mu.Lock()
+		defer d.events.mu.Unlock()
+		return len(reader.activity)
+	}
+	waitFor(t, "a full socket buffer", func() bool {
+		n := pending()
+		time.Sleep(50 * time.Millisecond)
+		return n > 0 && n == pending()
+	})
+	return bufio.NewReader(conn)
+}
+
+func waitFor(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+}
+
+func TestSlowReaderGetsMergedEvents(t *testing.T) {
+	ctx := context.Background()
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{
+		Servers: map[string]manifest.ServerConfig{"notion": remoteServer("https://notion.invalid/mcp")},
+		Repos: map[string]manifest.RepoConfig{
+			"web-app": {Path: "/tmp/web-app", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}}},
+		},
+	})
+	conn := stalledReader(t, d)
+	healthy := readEvents(t, d)
+	healthy.next("hello")
+	started := time.Now()
+	noErr(t, client.DisableServer(ctx, "notion"))
+	_, err := client.SetCacheMode(ctx, true)
+	noErr(t, err)
+	noErr(t, client.SetRepoServerEnabled(ctx, "web-app", "notion", false))
+	for want := uint64(2); want <= 4; want++ {
+		if ev := healthy.next("change"); ev.Revision != want {
+			t.Fatalf("the healthy reader got revision %d, want %d", ev.Revision, want)
+		}
+	}
+	if took := time.Since(started); took > 2*time.Second {
+		t.Fatalf("a stalled reader slowed the daemon down to %s", took)
+	}
+
+	resp, err := http.ReadResponse(conn, nil)
+	noErr(t, err)
+	scan := bufio.NewScanner(resp.Body)
+	scan.Buffer(nil, 1<<20)
+	var changes []broker.Event
+	var seen []int64
+	for (len(seen) == 0 || seen[len(seen)-1] != 2999) && scan.Scan() {
+		var ev broker.Event
+		if data, ok := strings.CutPrefix(scan.Text(), "data: "); !ok {
+			continue
+		} else if err := json.Unmarshal([]byte(data), &ev); err != nil {
+			t.Fatal(err)
+		}
+		switch ev.Type {
+		case "change":
+			changes = append(changes, ev)
+		case "activity":
+			if len(ev.Activity.Error) > 2<<10 {
+				t.Fatalf("an upstream text of %d bytes is on the stream", len(ev.Activity.Error))
+			}
+			seen = append(seen, ev.Activity.LatencyMS)
+		}
+	}
+	if len(changes) != 1 || changes[0].Revision != 4 || !slices.Equal(changes[0].Topics, []string{"cache", "config", "servers"}) {
+		t.Fatalf("three changes must merge into one: %+v", changes)
+	}
+	if len(seen) >= 3000 || len(seen) < maxPendingActivity || !slices.IsSorted(seen) {
+		t.Fatalf("got %d of 3000 activities, sorted=%v (%v)", len(seen), slices.IsSorted(seen), scan.Err())
+	}
+	for i, n := range seen[len(seen)-maxPendingActivity:] {
+		if want := int64(3000 - maxPendingActivity + i); n != want {
+			t.Fatalf("the newest activities have a gap: %d instead of %d", n, want)
+		}
+	}
+}
+
+func TestShutdownEndsEventStreams(t *testing.T) {
+	d, _ := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{})
+	stalledReader(t, d)
+	healthy := readEvents(t, d)
+	healthy.next("hello")
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	if err := d.Shutdown(ctx); err != nil {
+		t.Fatalf("shutdown with open streams: %v", err)
+	}
+	select {
+	case err := <-healthy.ended:
+		if !errors.Is(err, io.EOF) {
+			t.Fatalf("the stream broke instead of ending: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the stream is still open after the shutdown")
+	}
+	if n := len(d.events.readers); n != 0 {
+		t.Fatalf("%d readers are left", n)
+	}
+}
+
+func TestEventStreamPings(t *testing.T) {
+	dir := t.TempDir()
+	d, err := New(Options{StateDir: dir, ManifestPath: filepath.Join(dir, "manifest.json")})
+	noErr(t, err)
+	d.events.ping = 10 * time.Millisecond
+	srv := httptest.NewServer(d.routes(true))
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + "/api/v1/events")
+	noErr(t, err)
+	defer resp.Body.Close()
+	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+		t.Fatalf("content type %q", ct)
+	}
+	scan := bufio.NewScanner(resp.Body)
+	for scan.Scan() {
+		if scan.Text() == ": ping" {
+			return
+		}
+	}
+	t.Fatalf("no ping: %v", scan.Err())
+}
+
+// Each pause adds one paused server and one revision. So a reader that has revision r must
+// find at least r-1 paused servers, whatever else runs at the same time.
+func TestEventStreamUnderLoad(t *testing.T) {
+	const servers, writers, readers = 48, 4, 4
+	m := &manifest.Manifest{Servers: map[string]manifest.ServerConfig{}, Repos: map[string]manifest.RepoConfig{
+		"web-app": {Path: "/tmp/web-app", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{}},
+	}}
+	for i := range servers {
+		name := fmt.Sprintf("server-%d", i)
+		m.Servers[name] = remoteServer("https://" + name + ".invalid/mcp")
+		m.Repos["web-app"].Servers[name] = manifest.ServerToggle{Enabled: true}
+	}
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: 5 * time.Millisecond}, m)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	var reading, writing sync.WaitGroup
+	failed := make(chan string, readers+writers+1)
+	fail := func(format string, args ...any) {
+		select {
+		case failed <- fmt.Sprintf(format, args...):
+		default:
+		}
+		cancel()
+	}
+	for range readers {
+		log := readEvents(t, d)
+		log.next("hello")
+		reading.Add(1)
+		go func() {
+			defer reading.Done()
+			for last := uint64(1); last < 1+servers; {
+				select {
+				case <-ctx.Done():
+					fail("a reader stopped at revision %d", last)
+					return
+				case ev := <-log.events:
+					if ev.Type != "change" {
+						continue
+					}
+					if ev.Revision <= last {
+						fail("revision %d came after %d", ev.Revision, last)
+						return
+					}
+					last = ev.Revision
+					list, err := client.ListServers(ctx)
+					if err != nil {
+						fail("list servers: %v", err)
+						return
+					}
+					paused := 0
+					for _, s := range list {
+						if !s.Enabled {
+							paused++
+						}
+					}
+					if uint64(paused) < last-1 {
+						fail("revision %d shows only %d paused servers", last, paused)
+						return
+					}
+				}
+			}
+		}()
+	}
+	for w := range writers {
+		writing.Add(1)
+		go func() {
+			defer writing.Done()
+			for i := w; i < servers; i += writers {
+				if err := client.DisableServer(ctx, fmt.Sprintf("server-%d", i)); err != nil {
+					fail("pause: %v", err)
+				}
+				d.recordActivity(ActivityEvent{Server: "server-0", Method: "tools/list"})
+			}
+		}()
+	}
+	// A reload without a change must stay silent, also between two real changes.
+	writing.Add(1)
+	go func() {
+		defer writing.Done()
+		for range 20 {
+			if err := client.Reload(ctx); err != nil {
+				fail("reload: %v", err)
+			}
+		}
+	}()
+	writing.Wait()
+	reading.Wait()
+	select {
+	case msg := <-failed:
+		t.Fatal(msg)
+	default:
+	}
+	if got := revision(t, client); got != 1+servers {
+		t.Fatalf("%d changes gave revision %d", servers, got)
+	}
+}

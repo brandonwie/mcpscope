@@ -54,6 +54,7 @@ func (d *Daemon) stopWorktreeWatcher() {
 
 func (d *Daemon) scanWorktreesOnce(seen map[string]string, initialPass bool) {
 	d.maybeReloadManifest()
+	d.refreshAuth("")
 	d.mu.RLock()
 	mSnap := cloneManifestShallow(d.manifest)
 	d.mu.RUnlock()
@@ -118,7 +119,8 @@ func (d *Daemon) scanWorktreesOnce(seen map[string]string, initialPass bool) {
 		}
 		if rerr != nil {
 			d.recordActivity(ActivityEvent{
-				Server:     slug,
+				Server:     slug, // older clients look for the repository here
+				Repo:       slug,
 				Method:     "worktree/sync",
 				StatusCode: 500,
 				LatencyMS:  time.Since(started).Milliseconds(),
@@ -135,6 +137,7 @@ func (d *Daemon) scanWorktreesOnce(seen map[string]string, initialPass bool) {
 		if updated > 0 {
 			d.recordActivity(ActivityEvent{
 				Server:      slug,
+				Repo:        slug,
 				Method:      "worktree/sync",
 				Tool:        fmt.Sprintf("%d attachment(s) updated", updated),
 				CacheStatus: "SKIP",

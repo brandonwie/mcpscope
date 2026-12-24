@@ -201,7 +201,7 @@ func (d *Daemon) attachStdio(u *upstream, header string) (func(), error) {
 		if b := d.bridges[key]; b != nil {
 			select {
 			case <-b.client.Done():
-				delete(d.bridges, key)
+				d.dropBridgeLocked(key)
 			default:
 				if b.idle != nil {
 					b.idle.Stop()
@@ -260,9 +260,7 @@ func (d *Daemon) attachStdio(u *upstream, header string) (func(), error) {
 		clientReady := make(chan struct{})
 		client, err := stdio.Start(ctx, cmd, init, func(msg stdio.Message) {
 			if msg.Method == "notifications/tools/list_changed" {
-				st.mu.Lock()
-				st.readOnlyTools = map[string]bool{}
-				st.mu.Unlock()
+				d.changeServer(key.server, st, func() { st.readOnlyTools = map[string]bool{} })
 				d.cache.InvalidateServer(key.server)
 				d.hub.broadcast(scopeKey)
 				d.hub.broadcast(scope{key.repo, gatewayScopeID})
@@ -331,12 +329,17 @@ func (d *Daemon) attachStdio(u *upstream, header string) (func(), error) {
 				b.idle.Stop()
 			}
 			if d.bridges[key] == b {
-				delete(d.bridges, key)
+				d.dropBridgeLocked(key)
 			}
 			d.mu.Unlock()
 		}()
 		return d.stdioReleaseFunc(key, b), nil
 	}
+}
+
+// dropBridgeLocked forgets a child process. Status then no longer shows its tools.
+func (d *Daemon) dropBridgeLocked(key stdioBridgeKey) {
+	d.changeServerLocked(key.server, func() { delete(d.bridges, key) })
 }
 
 func (d *Daemon) stdioReleaseFunc(key stdioBridgeKey, b *stdioBridge) func() {
@@ -350,7 +353,7 @@ func (d *Daemon) stdioReleaseFunc(key stdioBridgeKey, b *stdioBridge) func() {
 				d.mu.Lock()
 				defer d.mu.Unlock()
 				if b.idle == timer && d.bridges[key] == b {
-					delete(d.bridges, key)
+					d.dropBridgeLocked(key)
 					b.state.cancel()
 				}
 			})

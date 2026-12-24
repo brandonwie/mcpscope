@@ -150,7 +150,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 		}
 		d.initializeMCP(w, key, req, instructions, hasResources, hasPrompts)
 		d.recordActivity(ActivityEvent{
-			Server: serverID, Method: req.Method, CacheStatus: "SKIP",
+			Server: serverID, Repo: slug, Method: req.Method, CacheStatus: "SKIP",
 			StatusCode: http.StatusOK, LatencyMS: time.Since(started).Milliseconds(),
 		})
 		return
@@ -188,7 +188,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 			writeRPCError(w, req.ID, -32001, reason)
 		}
 		d.recordActivity(ActivityEvent{
-			Server: serverID, Method: req.Method, CacheStatus: "SKIP",
+			Server: serverID, Repo: slug, Method: req.Method, CacheStatus: "SKIP",
 			StatusCode: http.StatusOK, LatencyMS: time.Since(started).Milliseconds(), Error: reason,
 		})
 		return
@@ -218,7 +218,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	} else {
 		raw, err = d.forwardGranted(ctx, target, req)
 	}
-	d.finishRPC(w, req.ID, ActivityEvent{Server: serverID, Method: req.Method, CacheStatus: status}, started, raw, err)
+	d.finishRPC(w, req.ID, ActivityEvent{Server: serverID, Repo: slug, Method: req.Method, CacheStatus: status}, started, raw, err)
 }
 
 func (d *Daemon) initializeMCP(w http.ResponseWriter, key scope, req rpcRequest, instructions string, hasResources, hasPrompts bool) {
@@ -310,15 +310,15 @@ func (d *Daemon) forwardGranted(ctx context.Context, u upstream, req rpcRequest)
 			}
 		}
 		raw = reply.Result
-		u.st.mu.Lock()
-		if err == nil {
-			u.st.connected = true
-			u.st.lastError = ""
-			u.st.lastConnectedAt = time.Now()
-		} else {
-			u.st.lastError = err.Error()
-		}
-		u.st.mu.Unlock()
+		d.changeServer(u.key.server, u.st, func() {
+			if err == nil {
+				u.st.connected = true
+				u.st.lastError = ""
+				u.st.lastConnectedAt = time.Now()
+			} else {
+				u.st.lastError = clip(err.Error())
+			}
+		})
 	} else {
 		raw, err = d.forwardUpstreamRPC(ctx, u.key.server, u.srv, u.st, req.Method, req.Params)
 	}
@@ -337,7 +337,7 @@ func (d *Daemon) callUpstreamToolsList(ctx context.Context, u upstream, req rpcR
 	load := func(ctx context.Context) ([]byte, bool, time.Duration, error) {
 		raw, err := d.forwardGranted(ctx, u, req)
 		if err == nil && req.Method == "tools/list" {
-			d.updateReadOnlyIndex(u.st, raw)
+			d.updateReadOnlyIndex(u.key.server, u.st, raw)
 		}
 		return raw, true, extractTTL(raw), err
 	}
@@ -349,7 +349,7 @@ func (d *Daemon) callUpstreamToolsList(ctx context.Context, u upstream, req rpcR
 }
 
 func (d *Daemon) callUpstreamTool(ctx context.Context, w http.ResponseWriter, u upstream, req rpcRequest, tool string, bypass bool, started time.Time) {
-	ev := ActivityEvent{Server: u.key.server, Method: req.Method, Tool: tool, CacheStatus: "BYPASS"}
+	ev := ActivityEvent{Server: u.key.server, Repo: u.key.repo, Method: req.Method, Tool: tool, CacheStatus: "BYPASS"}
 	if u.g.exposure == "gateway" {
 		ev.Method = "gateway/tools/call"
 	}
@@ -447,10 +447,10 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, serverID string, srv
 	initParams := json.RawMessage(`{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"mcpscope","version":"0.2.0"}}`)
 	raw, sessID, err := d.postUpstreamOnce(ctx, serverID, srv, "", "initialize", initParams, false)
 	if err != nil {
-		st.mu.Lock()
-		st.connected = false
-		st.lastError = err.Error()
-		st.mu.Unlock()
+		d.changeServer(serverID, st, func() {
+			st.connected = false
+			st.lastError = clip(err.Error())
+		})
 		return err
 	}
 
@@ -466,21 +466,20 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, serverID string, srv
 		return err
 	}
 
-	st.mu.Lock()
-	st.upstreamSession = sessID
-	if initRes.ProtocolVersion != "" {
-		st.upstreamProto = initRes.ProtocolVersion
-	} else {
-		st.upstreamProto = "2025-11-25"
+	proto := initRes.ProtocolVersion
+	if proto == "" {
+		proto = "2025-11-25"
 	}
-	st.instructions = initRes.Instructions
-	st.hasResources = initRes.Capabilities != nil && len(initRes.Capabilities["resources"]) > 0 && string(initRes.Capabilities["resources"]) != "null"
-	st.hasPrompts = initRes.Capabilities != nil && len(initRes.Capabilities["prompts"]) > 0 && string(initRes.Capabilities["prompts"]) != "null"
-	st.connected = true
-	st.lastError = ""
-	st.lastConnectedAt = time.Now()
-	proto := st.upstreamProto
-	st.mu.Unlock()
+	d.changeServer(serverID, st, func() {
+		st.upstreamSession = sessID
+		st.upstreamProto = proto
+		st.instructions = initRes.Instructions
+		st.hasResources = initRes.Capabilities != nil && len(initRes.Capabilities["resources"]) > 0 && string(initRes.Capabilities["resources"]) != "null"
+		st.hasPrompts = initRes.Capabilities != nil && len(initRes.Capabilities["prompts"]) > 0 && string(initRes.Capabilities["prompts"]) != "null"
+		st.connected = true
+		st.lastError = ""
+		st.lastConnectedAt = time.Now()
+	})
 
 	// One upstream listener per negotiated session, independent of individual
 	// downstream request contexts. The global grant ends on kill, logout or removal.
@@ -517,10 +516,10 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, serverID string, srv ma
 	if err != nil {
 		// If upstream session expired (404/400), re-initialize once and retry.
 		if errors.Is(err, errSessionExpired) {
-			st.mu.Lock()
-			st.upstreamSession = ""
-			st.connected = false
-			st.mu.Unlock()
+			d.changeServer(serverID, st, func() {
+				st.upstreamSession = ""
+				st.connected = false
+			})
 			if ierr := d.ensureUpstreamSession(ctx, serverID, srv, st); ierr != nil {
 				return nil, ierr
 			}
@@ -531,18 +530,16 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, serverID string, srv ma
 		}
 	}
 	if err != nil {
-		st.mu.Lock()
-		st.lastError = err.Error()
-		st.mu.Unlock()
+		d.changeServer(serverID, st, func() { st.lastError = clip(err.Error()) })
 		return nil, err
 	}
-	st.mu.Lock()
-	if newSess != "" {
-		st.upstreamSession = newSess
-	}
-	st.connected = true
-	st.lastError = ""
-	st.mu.Unlock()
+	d.changeServer(serverID, st, func() {
+		if newSess != "" {
+			st.upstreamSession = newSess
+		}
+		st.connected = true
+		st.lastError = ""
+	})
 	return raw, nil
 }
 
@@ -791,7 +788,7 @@ func (d *Daemon) readRPC(resp *http.Response, serverID string, id int64) (rpcRes
 	return result, nil
 }
 
-func (d *Daemon) updateReadOnlyIndex(st *serverState, rawToolsResult []byte) {
+func (d *Daemon) updateReadOnlyIndex(serverID string, st *serverState, rawToolsResult []byte) {
 	var doc struct {
 		Tools []struct {
 			Name        string `json:"name"`
@@ -812,10 +809,10 @@ func (d *Daemon) updateReadOnlyIndex(st *serverState, rawToolsResult []byte) {
 			}
 		}
 	}
-	st.mu.Lock()
-	st.toolCount = len(doc.Tools)
-	st.readOnlyTools = ro
-	st.mu.Unlock()
+	d.changeServer(serverID, st, func() {
+		st.toolCount = len(doc.Tools)
+		st.readOnlyTools = ro
+	})
 }
 
 func isTier1Method(method string) bool {

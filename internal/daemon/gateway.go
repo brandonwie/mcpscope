@@ -172,6 +172,7 @@ func (d *Daemon) gatewayCall(ctx context.Context, w http.ResponseWriter, slug, w
 		}
 		d.recordActivity(ActivityEvent{
 			Server:      server,
+			Repo:        slug,
 			Method:      "gateway/" + call.Name,
 			Tool:        tool,
 			CacheStatus: "SKIP",

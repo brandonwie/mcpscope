@@ -160,7 +160,7 @@ func TestWorktreeWatcherAutoPropagatesNewWorktrees(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, a := range acts {
-			if a.Method == "worktree/sync" && a.Server == "managed" {
+			if a.Method == "worktree/sync" && a.Server == "managed" && a.Repo == "managed" {
 				return
 			}
 		}
