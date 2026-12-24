@@ -1,10 +1,14 @@
 package scanner
 
 import (
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	_ "github.com/brandonwie/mcpscope/internal/testenv"
 )
 
 func TestScanRefusesHomeWithoutAllowHome(t *testing.T) {
@@ -13,8 +17,8 @@ func TestScanRefusesHomeWithoutAllowHome(t *testing.T) {
 		t.Skip("no home dir")
 	}
 	_, err = ScanRoots([]string{home}, Options{MaxDepth: 1, AllowHome: false})
-	if err == nil || !strings.Contains(err.Error(), "TCC") {
-		t.Fatalf("expected $HOME refusal citing TCC, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "home folder") {
+		t.Fatalf("the refusal does not name the home folder: %v", err)
 	}
 }
 
@@ -272,5 +276,158 @@ func TestOpenCodeReadsCommentsAndBothSchemas(t *testing.T) {
 	}
 	if len(got) != 3 || got["old"].URL != "https://old.example.com/mcp" || got["new"].URL != "https://new.example.com/mcp?a=,}" || got["tool"].Command != "uvx" || len(got["tool"].EnvKeys) != 1 {
 		t.Fatalf("unexpected servers: %+v", got)
+	}
+}
+
+// realTempDir returns a path like the ones in reports, which hold no symlinks.
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// scanJSON scans root and returns the text of the report and its configs by path below root.
+func scanJSON(t *testing.T, root string) (string, map[string]map[string]any) {
+	t.Helper()
+	report, err := ScanRoots([]string{root}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct{ Configs []map[string]any }
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	configs := map[string]map[string]any{}
+	for _, c := range doc.Configs {
+		rel, err := filepath.Rel(root, c["config_path"].(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		configs[rel] = c
+	}
+	return string(raw), configs
+}
+
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+// A subfolder and a linked worktree are not repositories of their own, and a folder outside Git
+// shares nothing.
+func TestScanNamesTheFolderToConnect(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := realTempDir(t)
+	const config = `{"mcpServers":{"notion":{"type":"http","url":"https://mcp.notion.com/mcp"}}}`
+	webApp, docsSite := filepath.Join(root, "web-app"), filepath.Join(root, "docs-site")
+	worktree := filepath.Join(root, "web-app-login")
+	for _, dir := range []string{filepath.Join(webApp, "packages", "api"), docsSite} {
+		mustMkdir(t, dir)
+		mustWrite(t, filepath.Join(dir, ".mcp.json"), config)
+	}
+	git(t, webApp, "init", "-q")
+	git(t, webApp, "add", "packages")
+	git(t, webApp, "commit", "-q", "-m", "start")
+	git(t, webApp, "worktree", "add", "-q", worktree)
+	mustWrite(t, filepath.Join(webApp, ".mcp.json"), config)
+	mustWrite(t, filepath.Join(worktree, ".mcp.json"), config)
+
+	_, configs := scanJSON(t, root)
+	for _, tc := range []struct {
+		file, gitRoot, main string
+		tracked             bool
+	}{
+		{"web-app/.mcp.json", webApp, webApp, false},
+		{"web-app/packages/api/.mcp.json", webApp, webApp, true},
+		{"web-app-login/.mcp.json", worktree, webApp, false},
+		{"docs-site/.mcp.json", "", "", false},
+	} {
+		c := configs[tc.file]
+		if c == nil {
+			t.Errorf("%s is missing", tc.file)
+		} else if c["git_root"] != tc.gitRoot || c["main_worktree"] != tc.main || c["git_tracked"] != tc.tracked {
+			t.Errorf("%s: git_root %v, main_worktree %v, git_tracked %v", tc.file, c["git_root"], c["main_worktree"], c["git_tracked"])
+		}
+	}
+}
+
+// The settings of a repository can name a program that Git starts to look for changed files.
+func TestScanStartsNoProgramOfTheRepository(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := realTempDir(t)
+	webApp, started := filepath.Join(root, "web-app"), filepath.Join(root, "started")
+	mustMkdir(t, webApp)
+	mustWrite(t, filepath.Join(webApp, ".mcp.json"), `{"mcpServers":{}}`)
+	mustWrite(t, filepath.Join(root, "monitor.sh"), "#!/bin/sh\ntouch '"+started+"'\n")
+	if err := os.Chmod(filepath.Join(root, "monitor.sh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	git(t, webApp, "init", "-q")
+	git(t, webApp, "add", ".mcp.json")
+	git(t, webApp, "config", "core.fsmonitor", filepath.Join(root, "monitor.sh"))
+	_, configs := scanJSON(t, root)
+	if configs["web-app/.mcp.json"]["git_tracked"] != true {
+		t.Errorf("the file is in Git: %v", configs)
+	}
+	if _, err := os.Stat(started); err == nil {
+		t.Error("the scan started the file monitor of the repository")
+	}
+}
+
+func TestScanHidesSecretsInCommands(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := realTempDir(t)
+	mustMkdir(t, filepath.Join(root, ".codex"))
+	mustWrite(t, filepath.Join(root, ".mcp.json"),
+		`{"mcpServers":{"sentry":{"command":"npx","args":["-y","sentry-mcp","--token","hunter2horse","--port","3000"]}}}`)
+	mustWrite(t, filepath.Join(root, "opencode.json"),
+		`{"mcp":{"sentry":{"type":"local","command":["npx","-y","sentry-mcp","--token","hunter2horse","--port","3000"]}}}`)
+	mustWrite(t, filepath.Join(root, ".codex", "config.toml"), `
+[mcp_servers.sentry]
+command = "npx"
+args = [ # one per line, that's how formatters write it
+  "-y",
+  "sentry-mcp", # ["not", "an argument"]
+  "--token", "hunter2horse",
+  "--port", '3000',
+]
+enabled = true
+
+[mcp_servers.figma]
+command = "figma-mcp"
+args = ["--headers", "{\"X-Token\": \"hunter2horse\", \"X-Teams\": \"[web] #1\"}"] # one line
+`)
+	text, configs := scanJSON(t, root)
+	if strings.Contains(text, "hunter2horse") {
+		t.Errorf("the report shows the secret: %s", text)
+	}
+	want := map[string][]string{
+		"sentry": {"-y", "sentry-mcp", "--token", "[REDACTED]", "--port", "3000"},
+		"figma":  {"--headers", `{"X-Token": "[REDACTED]", "X-Teams": "[web] #1"}`},
+	}
+	for file, names := range map[string][]string{
+		".mcp.json": {"sentry"}, "opencode.json": {"sentry"}, ".codex/config.toml": {"figma", "sentry"},
+	} {
+		servers, _ := configs[file]["servers"].([]any)
+		if len(servers) != len(names) {
+			t.Fatalf("%s: got %v, want %v", file, servers, names)
+		}
+		for i, name := range names {
+			server := servers[i].(map[string]any)
+			got, _ := json.Marshal(server["args"])
+			if wantArgs, _ := json.Marshal(want[name]); server["name"] != name || server["has_inline_secrets"] != true || string(got) != string(wantArgs) {
+				t.Errorf("%s: %s has the arguments %s, want %s", file, server["name"], got, wantArgs)
+			}
+		}
 	}
 }
