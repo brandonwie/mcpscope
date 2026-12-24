@@ -283,10 +283,8 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 
 	// Connecting the main folder also writes into its linked worktrees. Any other folder is on its own.
 	roots := []auditRoot{{"repo", repoAbs}}
-	if place.Main == repoAbs && repo.Worktrees != "none" {
-		for _, wt := range renderer.LinkedWorktrees(repoAbs) {
-			roots = append(roots, auditRoot{"worktree", wt})
-		}
+	for _, wt := range CoveredWorktrees(m, repoAbs, repo) {
+		roots = append(roots, auditRoot{"worktree", wt})
 	}
 	for _, rt := range roots {
 		ra.Sources = append(ra.Sources, fileSources(rt, m)...)

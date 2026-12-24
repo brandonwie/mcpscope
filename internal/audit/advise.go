@@ -335,6 +335,19 @@ func WorktreeOwner(m *manifest.Manifest, repoAbs string) string {
 	return ""
 }
 
+// CoveredWorktrees returns the linked worktrees whose config files MCPScope writes together with
+// those of root. Only the main folder has any, and a worktree that is connected by itself has its
+// own entry.
+func CoveredWorktrees(m *manifest.Manifest, root string, repo manifest.RepoConfig) []string {
+	if place, _ := gitrepo.Locate(root); place.Main != root || repo.Worktrees == "none" {
+		return nil
+	}
+	return slices.DeleteFunc(renderer.LinkedWorktrees(root), func(wt string) bool {
+		slug, _ := connectedAt(m, wt)
+		return slug != ""
+	})
+}
+
 // connectedAt returns the connected repository whose folder is path.
 func connectedAt(m *manifest.Manifest, path string) (string, manifest.RepoConfig) {
 	if m != nil && path != "" {

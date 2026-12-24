@@ -171,6 +171,27 @@ func TestWorktreeOwnerOfABareRepository(t *testing.T) {
 	}
 }
 
+// A worktree that is connected by itself has its own review. The review of the main folder called its
+// file wrong, and proposed to write it again for the main folder.
+func TestReviewLeavesOutAWorktreeThatIsConnectedByItself(t *testing.T) {
+	home := isolatedHome(t)
+	webApp, worktree := newRepo(t, filepath.Join(home, "web-app")), filepath.Join(home, "web-app-login")
+	git(t, "-C", webApp, "worktree", "add", "-q", "-b", "login", worktree)
+	for slug, dir := range map[string]string{"web-app": webApp, "web-app-login": worktree} {
+		write(t, filepath.Join(dir, ".mcp.json"), mcpJSON(`"notion":{"type":"http","url":"http://127.0.0.1:8787/mcp/r/`+slug+`/s/notion"}`))
+	}
+	on := func(path string) manifest.RepoConfig {
+		return manifest.RepoConfig{Path: path, Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}}}
+	}
+	m := newManifest(map[string]manifest.RepoConfig{"web-app": on(webApp), "web-app-login": on(worktree)})
+	for _, dir := range []string{webApp, worktree} {
+		got := review(t, dir, m)
+		if sources, conflicts := got["sources"].([]any), got["conflicts"].([]any); len(sources) != 1 || len(conflicts) != 0 {
+			t.Errorf("%s: %d files, conflicts %v", dir, len(sources), conflicts)
+		}
+	}
+}
+
 // The review promises what connecting does. So connect every folder with what its review says, and
 // compare the servers. A folder with only local servers was called clean, and then connecting failed.
 func TestReviewTellsWhatConnectDoes(t *testing.T) {
