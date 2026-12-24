@@ -28,9 +28,11 @@ type Options struct {
 	EnsureExclude   bool
 	StateDir        string
 	ClaudeConfigDir string
-	// Takeover is set only by adoption after a verified backup.
+	// Takeover is set only by adoption after a verified backup. It replaces entries under the
+	// names that MCPScope answers for, and keeps every other entry.
 	Takeover bool
-	clean    bool
+	clean    bool     // take MCPScope's entries out again
+	agents   []string // only these agents; nil means those of the repository
 }
 
 // Action records one planned or executed attachment change.
@@ -38,8 +40,11 @@ type Action struct {
 	Repo   string `json:"repo"`
 	Vendor string `json:"vendor"`
 	Path   string `json:"path"`
-	Status string `json:"status"` // "unchanged" | "updated" | "would_update" | "drift" | "refused_foreign" | "refused_tracked" | "skipped_missing"
-	Detail string `json:"detail,omitempty"`
+	// "unchanged" | "updated" | "removed" | "kept" | "would_update" | "drift" | "skipped_missing" |
+	// "refused_foreign" | "refused_drift" | "refused_tracked" | "refused_no_git"
+	Status string `json:"status"`
+	Detail string `json:"detail,omitempty"` // the reason in plain words
+	Repair string `json:"repair,omitempty"` // the command that lets MCPScope write the file
 }
 
 // Report summarizes a Render invocation.
@@ -90,11 +95,13 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 				Vendor: "all",
 				Path:   repoAbs,
 				Status: "skipped_missing",
-				Detail: "repository directory not found on this host",
+				Detail: "the folder of the repository is gone",
 			})
-			continue
-		}
-		if realPath, err := filepath.EvalSymlinks(repoAbs); err == nil {
+			if !opts.clean {
+				continue
+			}
+			repoAbs = "" // worktrees and Claude Code's own settings can still have entries
+		} else if realPath, err := filepath.EvalSymlinks(repoAbs); err == nil {
 			repoAbs = realPath
 		}
 
@@ -167,11 +174,19 @@ func (r *reconciler) stdio(name string, srv manifest.ServerConfig) (string, []st
 	return cmd, args, env
 }
 
+// CleanRepo takes everything that MCPScope wrote out of a repository, its worktrees and
+// Claude Code's settings for them. Everything else stays in the same files.
 func CleanRepo(m *manifest.Manifest, slug string) (*Report, error) {
+	return CleanAgents(m, slug, allAgents, Options{})
+}
+
+// CleanAgents does the same for some agents of the repository.
+func CleanAgents(m *manifest.Manifest, slug string, agents []string, opts Options) (*Report, error) {
 	if _, ok := m.Repos[slug]; !ok {
 		return nil, fmt.Errorf("unknown repo %q", slug)
 	}
-	return Render(m, Options{RepoFilter: slug, clean: true})
+	opts.RepoFilter, opts.clean, opts.agents, opts.Takeover = slug, true, agents, false
+	return Render(m, opts)
 }
 
 func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
@@ -224,51 +239,6 @@ func gitTracked(repoAbs, rel string) (bool, error) {
 	cmd := exec.Command("git", "-C", repoAbs, "--literal-pathspecs", "ls-files", "-z", "--", rel)
 	out, err := cmd.Output()
 	return len(out) > 0, err
-}
-
-func ensureGitInfoExclude(repoAbs string, patterns []string) error {
-	cmd := exec.Command("git", "-C", repoAbs, "rev-parse", "--git-common-dir")
-	out, err := cmd.Output()
-	if err != nil {
-		return err
-	}
-	gitDir := strings.TrimSpace(string(out))
-	if !filepath.IsAbs(gitDir) {
-		gitDir = filepath.Join(repoAbs, gitDir)
-	}
-	excludePath := filepath.Join(gitDir, "info", "exclude")
-	if err := os.MkdirAll(filepath.Dir(excludePath), 0o755); err != nil {
-		return err
-	}
-	existingBytes, err := os.ReadFile(excludePath)
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	existing := string(existingBytes)
-	lines := map[string]bool{}
-	for _, l := range strings.Split(existing, "\n") {
-		lines[strings.TrimSpace(l)] = true
-	}
-	var toAppend []string
-	for _, p := range patterns {
-		p = filepath.ToSlash(p)
-		if !lines[p] {
-			toAppend = append(toAppend, p)
-			lines[p] = true
-		}
-	}
-	if len(toAppend) == 0 {
-		return nil
-	}
-	var b strings.Builder
-	b.WriteString(existing)
-	if len(existing) > 0 && !strings.HasSuffix(existing, "\n") {
-		b.WriteString("\n")
-	}
-	for _, p := range toAppend {
-		b.WriteString(p + "\n")
-	}
-	return atomicWriteFile(excludePath, []byte(b.String()), 0o644)
 }
 
 // LinkedWorktrees returns realpaths of all linked git worktrees OTHER than repoAbs.

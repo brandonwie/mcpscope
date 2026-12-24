@@ -2,11 +2,13 @@ package renderer
 
 import (
 	"fmt"
-	"github.com/brandonwie/mcpscope/internal/manifest"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
 // Consume one logical TOML statement. A bracket inside a quoted value,
@@ -215,8 +217,30 @@ func RemoveCodexServers(src string, ids map[string]bool) (string, error) {
 	return d.without(ids), nil
 }
 
-func (d tomlDoc) render(r *reconciler, wt string, activeNames []string, srvs map[string]manifest.ServerConfig) (string, error) {
-	m, slug, localToken, takeover := r.m, r.slug, r.token, r.Takeover
+// tables returns the text of one server.
+func (d tomlDoc) tables(id string) string {
+	var b strings.Builder
+	for _, p := range d.parts {
+		if p.id == id {
+			b.WriteString(p.raw)
+		}
+	}
+	return b.String()
+}
+
+// unowned returns those of the ids that have a table which is not MCPScope's.
+func (d tomlDoc) unowned(ids []string) []string {
+	var out []string
+	for _, p := range d.parts {
+		if p.id != "" && !d.owned[p.id] && slices.Contains(ids, p.id) && !slices.Contains(out, p.id) {
+			out = append(out, p.id)
+		}
+	}
+	return out
+}
+
+func (d tomlDoc) render(r *reconciler, wt string, activeNames []string, srvs map[string]manifest.ServerConfig) string {
+	m, slug, localToken := r.m, r.slug, r.token
 	repo := m.Repos[slug]
 	activeSet := map[string]bool{}
 	if repo.GatewayEnabled() {
@@ -225,18 +249,15 @@ func (d tomlDoc) render(r *reconciler, wt string, activeNames []string, srvs map
 	for _, id := range activeNames {
 		activeSet[id] = true
 	}
-	for _, p := range d.parts {
-		if activeSet[p.id] && !d.owned[p.id] && !takeover {
-			return "", fmt.Errorf("unmanaged Codex server %q already exists", p.id)
-		}
-	}
 	for id := range activeSet {
 		d.owned[id] = true
 	}
 	var ownedList []string
 	for id := range d.owned {
-		// Remove old tables entirely when switching planes or retiring the gateway.
-		if !activeSet[id] && (id == manifest.GatewayServerName || repo.Servers[id].EffectiveExposure() == "gateway") {
+		// A server that is off keeps a table that says so, because Codex would load a global
+		// server with this name instead. All other old tables go away.
+		toggle, listed := repo.Servers[id]
+		if !activeSet[id] && (!listed || toggle.EffectiveExposure() == "gateway") {
 			continue
 		}
 		ownedList = append(ownedList, id)
@@ -304,12 +325,14 @@ func (d tomlDoc) render(r *reconciler, wt string, activeNames []string, srvs map
 		}
 	}
 
-	return b.String(), nil
+	return b.String()
 }
+
+// serverHashes returns a hash of each server table, or only of the given ones.
 func (d *tomlDoc) serverHashes(ids map[string]bool) map[string]string {
 	byID := map[string]*strings.Builder{}
 	for _, part := range d.parts {
-		if part.id != "" && ids[part.id] {
+		if part.id != "" && (ids == nil || ids[part.id]) {
 			b, ok := byID[part.id]
 			if !ok {
 				b = &strings.Builder{}
