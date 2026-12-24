@@ -1,0 +1,92 @@
+import AppKit
+
+/// Brings normal windows of a menu bar app to the front with the keyboard focus. The app has a Dock icon
+/// and an app menu while such a window exists, and goes back to the menu bar when the last one closes.
+@MainActor
+final class WindowActivator: NSObject {
+    private let windows = NSHashTable<NSWindow>.weakObjects()
+    private var lastOtherApp: NSRunningApplication?
+    private var lastReopen = Date.distantPast
+
+    /// Create it when the app starts: it remembers which app was in front, to give the focus back later.
+    override init() {
+        super.init()
+        remember(NSWorkspace.shared.frontmostApplication)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(appActivated), name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(windowWillClose), name: NSWindow.willCloseNotification, object: nil)
+    }
+
+    func present(_ window: NSWindow) {
+        windows.add(window)
+        let becomesRegular = NSApp.activationPolicy() != .regular
+        if becomesRegular { NSApp.setActivationPolicy(.regular) }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        takeFocus(for: window)
+        if becomesRegular {
+            // An app that was active before it became regular (macOS opened a link or the app itself) shows its
+            // menus, but they do not react to clicks until the menu bar is drawn again.
+            NSMenu.setMenuBarVisible(false)
+            NSMenu.setMenuBarVisible(true)
+        }
+    }
+
+    /// Asks a question in front of all apps. The app needs no Dock icon for it.
+    func ask(_ question: NSAlert) -> NSApplication.ModalResponse {
+        // A log out must not wait for the answer.
+        question.window.preventsApplicationTerminationWhenModal = false
+        takeFocus(for: question.window)
+        defer { giveFocusBack() }
+        return question.runModal()
+    }
+
+    /// True right after this object has opened the app again. Then no person has asked for a window.
+    var hasReopenedApp: Bool { -lastReopen.timeIntervalSinceNow < 2 }
+
+    /// `NSApp.activate()` is only a request. macOS 27 refuses it after a click on the status item, after a key
+    /// press in a panel, and a second after a click. Naming the app that is in front works in all these cases.
+    /// `NSApp.isActive` is no help: it is true while a non-activating panel has the keyboard.
+    private func takeFocus(for window: NSWindow) {
+        guard let front = NSWorkspace.shared.frontmostApplication, front != .current else { return NSApp.activate() }
+        NSRunningApplication.current.activate(from: front, options: [])
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self, weak window] in
+            guard let self, let window, window.isVisible, NSWorkspace.shared.frontmostApplication == front else { return }
+            // Refused. Opening the app again works like a double-click in Finder. macOS then also calls
+            // applicationShouldHandleReopen, which may present the window again: that must not start another round.
+            guard -self.lastReopen.timeIntervalSinceNow > 5 else { return }
+            self.lastReopen = Date()
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.activates = true
+            NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration)
+        }
+    }
+
+    @objc private func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, windows.contains(window) else { return }
+        windows.remove(window)
+        guard !hasWindow else { return }
+        giveFocusBack()
+        NSApp.setActivationPolicy(.accessory)
+    }
+
+    var hasWindow: Bool {
+        windows.allObjects.contains { $0.isVisible || $0.isMiniaturized }
+    }
+
+    /// Left alone, macOS sometimes picks another app than the one the user came from.
+    private func giveFocusBack() {
+        guard !hasWindow, NSWorkspace.shared.frontmostApplication == .current, let next = lastOtherApp, !next.isTerminated else { return }
+        next.activate(from: .current, options: [])
+    }
+
+    @objc private func appActivated(_ notification: Notification) {
+        remember(notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)
+    }
+
+    private func remember(_ app: NSRunningApplication?) {
+        // Background helpers come to the front for a moment too. Only apps with a Dock icon count.
+        guard let app, app != .current, app.activationPolicy == .regular else { return }
+        lastOtherApp = app
+    }
+}
