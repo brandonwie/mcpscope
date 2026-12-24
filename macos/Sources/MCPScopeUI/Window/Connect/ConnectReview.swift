@@ -1,0 +1,326 @@
+import Foundation
+import MCPScopeCore
+
+/// What the Connect page says about a found repo before the user connects it. `FoundRepo` has the facts.
+public struct ConnectReview: Equatable, Sendable {
+    public let repo: FoundRepo
+    /// The repo in the list of connected ones. Nil for a new repo.
+    public let row: RepoRow?
+    private let takenNames: Set<String>
+
+    public init(_ repo: FoundRepo, connected: [RepoRow]) {
+        self.repo = repo
+        row = connected.first { $0.slug == repo.connectedSlug }
+        takenNames = Set(connected.map(\.slug))
+    }
+
+    /// The user must change something in the folder before MCPScope can connect it. `text` says what.
+    public var isBlocked: Bool { !repo.canConnect || obstacle != nil || !repo.isInGit && row?.isReadOnly != true }
+
+    /// Nil for a new repo that can be connected.
+    public var glyph: StateGlyph? { isBlocked || needsRepair ? .problem : row == nil ? nil : .fine }
+
+    /// What the folder is, in a few words.
+    public var title: String {
+        if repo.checkError != nil { return "Could not be checked" }
+        if row?.isReadOnly == true { return "Connected read only" }
+        if !repo.isInGit { return "Not a Git repository" }
+        if repo.refusal != nil { return row == nil ? "Cannot be connected yet" : "Connected, with a problem" }
+        if row != nil { return "Connected" }
+        if obstacle != nil { return "Something is in the way" }
+        switch repo.state {
+        case .clean: return "Ready"
+        case .hasOwnConfig: return "Has its own servers"
+        case .overlapsGlobalConfig: return "Also set up globally"
+        case .managedByOtherTool: return "Managed by B3"
+        case .trackedInGit: return "Shared in Git"
+        case .usesMCPScope: return "Already uses MCPScope"
+        }
+    }
+
+    /// What that means for the user.
+    public var text: String {
+        if let error = repo.checkError { return error }
+        if !repo.isInGit, row?.isReadOnly != true {
+            return "MCPScope needs Git to keep its own files out of your commits. Choose a repository, or run \u{201C}git init\u{201D} in "
+                + "this folder first."
+        }
+        return repo.refusal ?? obstacle ?? row.map(text(of:)) ?? textOfNewRepo
+    }
+
+    private var textOfNewRepo: String {
+        switch repo.state {
+        case .clean: return "Nothing is in the way. Connect it, then choose its servers."
+        case .hasOwnConfig where handled.isEmpty:
+            return "MCPScope makes a backup and leaves these servers as they are. Choose others after you connect it."
+        case .hasOwnConfig:
+            return "MCPScope makes a backup, takes over the remote servers, and leaves local servers and servers with their own "
+                + "sign-in as they are."
+        case .overlapsGlobalConfig: return copies
+        case .managedByOtherTool:
+            return "B3 writes these files again and again. Connect read only to look at them, or connect with a backup if you "
+                + "move this repository away from B3."
+        case .trackedInGit: return "The MCP settings are part of the repository in Git. MCPScope does not change shared files."
+        case .usesMCPScope: return "The config files point to MCPScope, but this repository is not connected. Connect it to use its switches."
+        }
+    }
+
+    private func text(of row: RepoRow) -> String {
+        if row.isReadOnly { return "MCPScope shows its servers and changes no file there." }
+        if lacksFiles { return "Its config files are missing. Connect it again to write them." }
+        if !handled.isEmpty {
+            return "\(handled.inWords) still \(handled.count == 1 ? "goes" : "go") around MCPScope. Connect it again to change that."
+        }
+        if hasWrongAddress { return "Some of its entries have a wrong address. Connect it again to repair them." }
+        switch repo.state {
+        case .clean: return "None of its servers is on. Open it to turn some on."
+        case .overlapsGlobalConfig: return copies
+        default: return "The config files point to MCPScope. Test a server to be sure."
+        }
+    }
+
+    /// What a real change would meet, although the dry run does not mind it: a file that MCPScope cannot write. The
+    /// check knows that, and has no better advice then.
+    private var obstacle: String? {
+        guard row == nil, repo.isInGit, repo.canConnect, !repo.options.readOnly, let audit = repo.audit, audit.recommendedAction == "none",
+              !audit.explanation.isEmpty else { return nil }
+        let start = "MCPScope cannot connect this folder yet. "
+        return audit.explanation.hasPrefix(start) ? String(audit.explanation.dropFirst(start.count)) : audit.explanation
+    }
+
+    /// Something in a connected repo does not go through MCPScope. Connecting it again repairs that.
+    private var needsRepair: Bool { row?.isReadOnly == false && (!handled.isEmpty || lacksFiles || hasWrongAddress) }
+    private var hasWrongAddress: Bool { !conflicts("wrong_broker_endpoint").isEmpty || !conflicts("legacy_broker_endpoint").isEmpty }
+    /// The repo uses servers, but no config file is there.
+    private var lacksFiles: Bool { repo.state == .clean && row?.isReadOnly == false && row?.servers.contains(where: \.enabled) == true }
+
+    /// Servers that agents also get from somewhere else. That is no error, but a pause does not reach those.
+    private var copies: String {
+        let global = conflicts("global_direct_shadows_or_duplicates"), own = conflicts("claude_project_entry_shadows")
+        let count = Set((global + own).map(Self.server)).count
+        var text = ""
+        if !global.isEmpty {
+            let servers = Self.servers(global)
+            text += "\(servers.inWords) \(servers.count == 1 ? "is" : "are") also in the global settings of \(Self.agents(global)). "
+        }
+        if !own.isEmpty { text += "Claude Code \(global.isEmpty ? "" : "also ")has its own entry for this folder: \(Self.servers(own).inWords). " }
+        text += "Agents could load \(count == 1 ? "it" : "them") twice or go around MCPScope."
+        guard repo.removableEntries.isEmpty else { return text }
+        return text + " Remove \(count == 1 ? "it" : "them") there if no other repository needs \(count == 1 ? "it" : "them")."
+    }
+
+    // MARK: Servers
+
+    /// The servers that go through MCPScope after this.
+    public var handled: [String] { repo.plan?.adoptedServers.sorted() ?? [] }
+
+    public struct KeptServer: Equatable, Identifiable, Sendable {
+        public var id: String { name }
+        public let name: String
+        public let reason: String
+    }
+
+    /// The servers that stay as they are, and why.
+    public var kept: [KeptServer] {
+        guard let plan = repo.plan else { return [] }
+        let mismatch = " (catalog URL mismatch)"
+        return Set((plan.preservedDirect ?? []) + (plan.skippedSecretServers ?? [])).sorted().map { entry in
+            guard !entry.hasSuffix(mismatch) else {
+                return KeptServer(name: String(entry.dropLast(mismatch.count)), reason: "MCPScope knows this name with another address.")
+            }
+            return KeptServer(name: entry, reason: reason(toKeep: entry))
+        }
+    }
+
+    private func reason(toKeep name: String) -> String {
+        let entries = repo.files.flatMap(\.servers).filter { $0.name == name && $0.disabled != true }
+        if entries.contains(where: \.hasInlineSecrets) { return "Has a key in the file." }
+        if entries.contains(where: { $0.transport != "http" }) { return "Each agent starts it on this Mac." }
+        if entries.contains(where: { $0.hasSecretRefs == true }) { return "Reads its key from another place." }
+        return "Each agent signs in to it itself."
+    }
+
+    // MARK: Agents
+
+    public struct AgentBox: Equatable, Identifiable, Sendable {
+        /// The ID in `Agent.connectable`.
+        public let id: String
+        public let isOn: Bool
+        /// False for an agent that MCPScope must leave out, and for the last one that is on.
+        public let canChange: Bool
+        public var name: String { Agent.name(of: id) }
+    }
+
+    public var agents: [AgentBox] {
+        let on = repo.agents
+        return Agent.connectable.map { id in
+            AgentBox(id: id, isOn: on.contains(id), canChange: !isLeftOut(id) && on != [id])
+        }
+    }
+
+    /// Why an agent cannot be chosen.
+    public var leftOut: [String] {
+        Agent.connectable.filter(isLeftOut).map { id in
+            "\(Agent.name(of: id)) is left out, because \(repo.trackedFile(of: id) ?? "") is shared in Git."
+        }
+    }
+
+    private func isLeftOut(_ id: String) -> Bool {
+        repo.trackedFile(of: id) != nil && !(id == "claude" && repo.options.keepsTrackedClaudeConfig)
+    }
+
+    // MARK: Options
+
+    /// The option to remove the global copies too. Nil when MCPScope would remove nothing.
+    public var removal: String? {
+        let servers = Self.servers(repo.removableEntries)
+        guard !servers.isEmpty else { return nil }
+        return "Also remove \(servers.count > 3 ? "these \(servers.count) servers" : servers.inWords) from my global settings"
+    }
+
+    // MARK: Notes
+
+    /// What else the user should know before connecting it.
+    public var notes: [String] {
+        guard repo.audit != nil, repo.isInGit else { return [] }
+        var notes: [String] = []
+        if let name = newName {
+            notes.append("MCPScope calls it \(name)" + (takenNames.contains(repo.name.lowercased())
+                ? ", because another repository has the name \(repo.name.lowercased())." : "."))
+        }
+        for part in repo.parts where !part.isWorktree {
+            notes.append("\(folder(part)) has MCP settings of its own. MCPScope leaves them as they are.")
+        }
+        if repo.isManagedByOtherTool, !(repo.state == .managedByOtherTool && repo.options.readOnly) {
+            notes.append("B3 also manages this repository. It can write its own files again, unless you turn this repository off in B3 too.")
+        }
+        return notes + conflictNotes
+    }
+
+    /// The name in MCPScope, when it is not the name of the folder.
+    private var newName: String? {
+        guard repo.connectedSlug == nil, let slug = repo.plan?.slug, slug != repo.name else { return nil }
+        return slug
+    }
+
+    public var worktrees: [String] { repo.parts.filter(\.isWorktree).map(folder) }
+
+    private func folder(_ part: FoundRepo.Part) -> String { part.name(in: repo) }
+
+    /// Every conflict that nothing else on the page tells. One line for all agents with the same one.
+    private var conflictNotes: [String] {
+        let told = ["global_direct_shadows_or_duplicates", "claude_project_entry_shadows", "foreign_managed_stub"]
+        var notes: [String] = []
+        for conflict in repo.audit?.conflicts ?? [] where !told.contains(conflict.code) {
+            if conflict.code == "git_tracked_team_config", Agent.connectable.contains(where: { repo.trackedFile(of: $0) == file(of: conflict) }) {
+                continue
+            }
+            let same = conflicts(conflict.code).filter { $0.server == conflict.server }
+            let note = words(for: conflict, agents: Self.agents(same))
+            if !notes.contains(note) { notes.append(note) }
+        }
+        return notes
+    }
+
+    private func words(for conflict: ShadowConflict, agents: String) -> String {
+        let server = conflict.server ?? ""
+        switch conflict.code {
+        case "direct_url_bypassing_broker" where file(of: conflict) == ".opencode/opencode.jsonc":
+            return "\(server) goes to its server directly, not through MCPScope. OpenCode prefers .opencode/opencode.jsonc, so "
+                + "remove the entry there by hand."
+        case "direct_url_bypassing_broker":
+            return "\(server) goes to its server directly here, not through MCPScope (\(agents))."
+        case "wrong_broker_endpoint": return "The entry for \(server) points to another repository (\(agents))."
+        case "legacy_broker_endpoint": return "The entry for \(server) uses an old address (\(agents))."
+        case "git_tracked_team_config": return "\(file(of: conflict)) is shared in Git. MCPScope never changes it."
+        case "codex_missing_trust_row":
+            return "Codex does not trust this folder yet, so it ignores its settings. Open the folder once in Codex and accept."
+        default: return conflict.message
+        }
+    }
+
+    /// The path of the config file, seen from the repo.
+    private func file(of conflict: ShadowConflict) -> String {
+        let path = conflict.repoConfigPath ?? conflict.globalConfigPath ?? ""
+        return path.hasPrefix(repo.root + "/") ? String(path.dropFirst(repo.root.count + 1)) : (path as NSString).abbreviatingWithTildeInPath
+    }
+
+    private func conflicts(_ code: String) -> [ShadowConflict] { repo.audit?.conflicts.filter { $0.code == code } ?? [] }
+
+    private static func server(_ conflict: ShadowConflict) -> String { conflict.matchedServer ?? conflict.server ?? "" }
+    private static func servers(_ conflicts: [ShadowConflict]) -> [String] { Set(conflicts.map(server)).sorted() }
+    private static func agents(_ conflicts: [ShadowConflict]) -> String { Set(conflicts.map { Agent.name(of: $0.vendor) }).sorted().inWords }
+
+    // MARK: Buttons
+
+    /// The button that connects the repo. Nil when that would change nothing or is not possible.
+    public var button: String? {
+        guard repo.canConnect else { return nil }
+        guard let row else { return repo.options.readOnly ? "Connect Read Only" : removesCopies ? "Connect…" : "Connect" }
+        switch (row.isReadOnly, repo.options.readOnly) {
+        case (true, true): return nil
+        case (true, false): return removesCopies ? "Connect Fully…" : "Connect Fully"
+        case (false, true): return "Make Read Only…"
+        case (false, false): return removesCopies ? "Connect Again…" : "Connect Again"
+        }
+    }
+
+    /// Whether that button is the next step. A connected repo without any news needs none.
+    public var isWorthwhile: Bool {
+        guard !isBlocked, repo.isInGit else { return false }
+        guard let row else { return true }
+        return needsRepair || row.isReadOnly != repo.options.readOnly || !row.isReadOnly && Set(row.vendors) != Set(repo.agents)
+    }
+
+    /// Connecting also changes the global settings of the agents, so there is a question first.
+    private var removesCopies: Bool { !repo.options.readOnly && repo.options.removesGlobalEntries && removal != nil }
+
+    /// Whether to show the review without being asked.
+    public var isOpen: Bool { row == nil || isWorthwhile }
+
+    /// The button that opens the page of a connected repo. A long name does not fit, and it stands above the button.
+    public var openButton: String? {
+        row.map { $0.slug.count > 24 ? "Open Repository" : "Open \($0.slug)" }
+    }
+
+    /// The button that opens the review of a connected repo. Outside Git there is nothing to choose.
+    public var reviewButton: String? {
+        guard let row, repo.isInGit else { return nil }
+        return row.isReadOnly ? "Connect Fully…" : "Connect Again…"
+    }
+
+    /// What the button of the review does with files.
+    public func effect(dataFolder: String) -> String {
+        guard repo.options.readOnly else {
+            return "MCPScope makes a backup first. Then it writes small config files for \(repo.agents.map(Agent.name(of:)).inWords) in "
+                + "this repository and its worktrees. Git ignores them. The settings themselves stay in \(dataFolder)."
+        }
+        switch row?.isReadOnly {
+        case nil where !repo.isInGit: return "Without Git, MCPScope can only show the servers here. It changes no file."
+        case nil: return "You can connect it fully at any time later."
+        case false?: return "The config files stay, but MCPScope stops updating them."
+        case true?: return "Turn off Read only to connect it fully."
+        }
+    }
+}
+
+extension FoundRepo.Part {
+    /// The path below the repo, or only the name of a worktree that is somewhere else.
+    func name(in repo: FoundRepo) -> String {
+        !isWorktree && path.hasPrefix(repo.root + "/") ? String(path.dropFirst(repo.root.count + 1)) : (path as NSString).lastPathComponent
+    }
+}
+
+extension FolderScan {
+    /// Why the review is about another folder than the chosen one. Nil when it is the same.
+    public func choiceNote(isConnected: Bool) -> String? {
+        guard let part = chosenPart, let repo = repos.first else { return nil }
+        let name = part.name(in: repo)
+        guard part.isWorktree else {
+            return "You chose \(name), which is a folder in \(repo.name). MCPScope connects the whole repository."
+        }
+        return isConnected
+            ? "You chose \(name), a worktree of \(repo.name). MCPScope already keeps it up to date, so you do not need to connect it."
+            : "You chose \(name), a worktree of \(repo.name). MCPScope connects the whole repository with all its worktrees."
+    }
+}

@@ -1,0 +1,194 @@
+import MCPScopeCore
+import SwiftUI
+
+/// Everything that the user should know and can choose before MCPScope connects a repository.
+struct ReviewRows: View {
+    @Environment(AppStore.self) private var store
+    let repo: FoundRepo
+    /// Why this is not the folder that the user chose.
+    let choiceNote: String?
+    /// In a list the row above says the name and the state already.
+    let isListed: Bool
+    /// A connected repository needs no review, but the user can ask for it, for example to add an agent.
+    @State private var opensReview = false
+
+    var body: some View {
+        let review = ConnectReview(repo, connected: store.repos), isOpen = opensReview || review.isOpen
+        Group {
+            if let choiceNote { Text(choiceNote).fixedSize(horizontal: false, vertical: true) }
+            state(review, isOpen: isOpen)
+            if isOpen, repo.audit != nil, repo.isInGit {
+                if !repo.options.readOnly, repo.canConnect { servers(review) }
+                if !repo.options.readOnly { agents(review) }
+                options(review)
+            }
+            if !review.notes.isEmpty { notes(review.notes) }
+            if isOpen, repo.canConnect { buttons(review) }
+        }
+        .padding(.leading, isListed ? 14 + Theme.gap : 0)
+    }
+
+    // MARK: What it is
+
+    private func state(_ review: ConnectReview, isOpen: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.gap) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.gap) {
+                if !isListed, let glyph = review.glyph { GlyphView(glyph: glyph, size: 15) }
+                VStack(alignment: .leading, spacing: 3) {
+                    if !isListed { Text(review.title).fontWeight(.semibold) }
+                    Text(review.text).foregroundStyle(.detail).textSelection(.enabled)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: Theme.gap)
+            if review.isBlocked || !isOpen { LateProgress(isActive: store.isPending(item)) }
+            if review.isBlocked {
+                Button("Check Again") { store.checkAgain(repo) }
+            } else if !isOpen, let title = review.reviewButton {
+                Button(title) { openReview() }.disabled(store.isPending(item))
+            }
+            if !isOpen || !repo.canConnect { openButton(review).buttonStyle(.borderedProminent) }
+        }
+    }
+
+    private func openReview() {
+        opensReview = true
+        change { $0.readOnly = false }
+    }
+
+    @ViewBuilder
+    private func openButton(_ review: ConnectReview) -> some View {
+        if let title = review.openButton, let slug = review.row?.slug { Button(title) { store.show(.repos(slug)) } }
+    }
+
+    // MARK: Servers
+
+    @ViewBuilder
+    private func servers(_ review: ConnectReview) -> some View {
+        if !review.handled.isEmpty {
+            ReviewRow("MCPScope will handle") { Text(review.handled.joined(separator: ", ")) }.accessibilityElement(children: .combine)
+        }
+        if !review.kept.isEmpty {
+            ReviewRow("Stays as it is") {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(review.kept) { server in
+                        HStack(alignment: .firstTextBaseline, spacing: Theme.gap) {
+                            Text(server.name)
+                            Text(server.reason).font(.detail).foregroundStyle(.detail)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            }
+        }
+        if !review.worktrees.isEmpty {
+            ReviewRow("Worktrees") { Text(review.worktrees.joined(separator: ", ")) }.accessibilityElement(children: .combine)
+        }
+    }
+
+    // MARK: Agents
+
+    private func agents(_ review: ConnectReview) -> some View {
+        ReviewRow("Agents") {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 18) {
+                    ForEach(review.agents) { agent in
+                        Toggle(agent.name, isOn: option(agent.isOn) { $0.setAgent(agent.id, on: $1) })
+                            .toggleStyle(.checkbox)
+                            .disabled(!agent.canChange)
+                    }
+                }
+                ForEach(review.leftOut, id: \.self) { Text($0).font(.detail).foregroundStyle(.detail) }
+            }
+        }
+    }
+
+    // MARK: Options
+
+    @ViewBuilder
+    private func options(_ review: ConnectReview) -> some View {
+        if !repo.options.readOnly {
+            if repo.hasTrackedClaudeConfig {
+                OptionRow("Leave the shared .mcp.json alone and use my own Claude Code settings",
+                          "MCPScope writes to ~/.claude.json for this repository. Without this, Claude Code is left out.",
+                          isOn: option(repo.options.keepsTrackedClaudeConfig) { $0.keepsTrackedClaudeConfig = $1 })
+            }
+            if let removal = review.removal {
+                OptionRow(removal, "MCPScope makes a backup first. Every repository that MCPScope does not manage loses them.",
+                          isOn: option(repo.options.removesGlobalEntries) { $0.removesGlobalEntries = $1 })
+            }
+        }
+        OptionRow("Read only", "MCPScope shows the servers here and changes no file.",
+                  isOn: option(repo.options.readOnly) { $0.readOnly = $1 })
+    }
+
+    private func option(_ isOn: Bool, set: @escaping (inout ConnectOptions, Bool) -> Void) -> Binding<Bool> {
+        Binding { isOn } set: { isOn in change { set(&$0, isOn) } }
+    }
+
+    private func change(_ edit: (inout ConnectOptions) -> Void) {
+        var options = repo.options
+        edit(&options)
+        store.setOptions(options, of: repo)
+    }
+
+    // MARK: Notes and buttons
+
+    private func notes(_ notes: [String]) -> some View {
+        ReviewRow("Good to know") {
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(notes, id: \.self) { Text($0) }
+            }
+        }
+    }
+
+    private func buttons(_ review: ConnectReview) -> some View {
+        HStack(spacing: Theme.gap) {
+            Text(review.effect(dataFolder: dataFolder))
+                .font(.detail).foregroundStyle(.detail)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 16)
+            if !review.isBlocked { LateProgress(isActive: store.isPending(item)) }
+            openButton(review).prominent(!review.isWorthwhile)
+            if let title = review.button {
+                Button(title) { connect() }.prominent(review.isWorthwhile).disabled(store.isPending(item))
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    /// The review stays open until the repository is connected as the user wants it.
+    private func connect() {
+        opensReview = false
+        store.connect(repo)
+    }
+
+    private var item: PendingItem { .repo(repo.root) }
+    private var dataFolder: String { ((store.snapshot?.homeDir ?? "~/.mcpscope") as NSString).abbreviatingWithTildeInPath }
+}
+
+/// A fact about the repository: its name at the left, and what it is beside it.
+private struct ReviewRow<Content: View>: View {
+    let label: String
+    let content: Content
+
+    init(_ label: String, @ViewBuilder content: () -> Content) {
+        self.label = label
+        self.content = content()
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.gap) {
+            Text(label).frame(width: 150, alignment: .leading)
+            content.frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func prominent(_ isProminent: Bool) -> some View {
+        if isProminent { buttonStyle(.borderedProminent) } else { buttonStyle(.bordered) }
+    }
+}
