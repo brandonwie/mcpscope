@@ -221,8 +221,17 @@ struct MCPScopeSmoke {
         try checkOnboardModels()
         try checkStdioModels()
         try checkCLILinkManagement()
+        try checkStatusFields()
+        try checkRecords()
+        try checkStreamLines()
+        try await checkRoutes()
+        try await checkRunner()
+        try await checkCancellation()
+        try await checkEventStream()
+        try await checkStore()
         let fm = FileManager.default
-        let tmpDir = fm.temporaryDirectory.appendingPathComponent("mcpscope-swift-smoke-\(UUID().uuidString)")
+        // The path is short, because the socket of the service below it may have at most 104 characters.
+        let tmpDir = fm.temporaryDirectory.appendingPathComponent("ms-\(UUID().uuidString.prefix(8))")
         try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: tmpDir) }
 
@@ -330,5 +339,8 @@ struct MCPScopeSmoke {
         guard !restored.restoredItems.isEmpty else {
             throw NSError(domain: "MCPScopeSmoke", code: 6, userInfo: [NSLocalizedDescriptionKey: "restore returned no restored items"])
         }
+
+        // 6. The app's store does the same through the real CLI, first without and then with a service.
+        try await checkLiveStore(runner, in: tmpDir)
     }
 }
