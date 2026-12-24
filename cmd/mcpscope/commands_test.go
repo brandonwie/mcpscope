@@ -145,6 +145,10 @@ func TestWrongCommandLines(t *testing.T) {
 		{"broker login", "needs the name of a server"},
 		{"broker status notion", "takes no server"},
 		{"cache mode", "expected on or off"},
+		{"cache clear notion", "mcpscope cache clear --server notion"},
+		{"cache stats notion", "stats takes no name"},
+		{"stdio-shim --server playwright -- npx", "needs --repo and --server"},
+		{"stdio-shim --repo web-app -- npx", "needs --repo and --server"},
 		{"vault set-header docs", "needs a header name"},
 		{"scan", "missing <folder>"},
 	} {
