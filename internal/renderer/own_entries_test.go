@@ -287,6 +287,32 @@ func TestATableBehindOursStaysWhereItIs(t *testing.T) {
 	}
 }
 
+// Codex does not start in a folder where a table says only that a server is off, unless its own
+// settings have that server. So every table of MCPScope is a whole one.
+func TestCodexGetsWholeTablesOnly(t *testing.T) {
+	r := newSharedRepo(t)
+	file, servers := ".codex/config.toml", r.m.Repos["web-app"].Servers
+	postgres := manifest.ServerConfig{Transport: "stdio", StdioMode: "direct", Command: "postgres-mcp", Args: []string{"--port", "5432"}}
+	r.m.Servers["postgres-local"], servers["postgres-local"] = postgres, manifest.ServerToggle{Enabled: true}
+	r.render(Options{})
+	servers["postgres-local"] = manifest.ServerToggle{}
+	r.render(Options{})
+	off := "[mcp_servers.postgres-local]\nenabled = false\ncommand = \"postgres-mcp\"\nargs = [\"--port\", \"5432\"]\n"
+	if got := r.read(file); !strings.Contains(got, off) {
+		t.Errorf("a command that is off\n got  %s\n want %s", got, off)
+	}
+	// Servers that are for other agents now have none.
+	for _, name := range []string{"notion", "postgres-local"} {
+		srv := r.m.Servers[name]
+		srv.Vendors = []string{"claude"}
+		r.m.Servers[name] = srv
+	}
+	r.render(Options{})
+	if got := r.read(file); strings.Contains(got, "[mcp_servers.notion]") || strings.Contains(got, "[mcp_servers.postgres-local]") {
+		t.Errorf("servers that are not for Codex:\n%s", got)
+	}
+}
+
 // A linked worktree that is connected as a repository of its own keeps its own entries.
 func TestAWorktreeConnectedOnItsOwnBelongsToItself(t *testing.T) {
 	r := newSharedRepo(t)

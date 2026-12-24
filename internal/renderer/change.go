@@ -65,7 +65,7 @@ func wanted(m *manifest.Manifest, slug, v string) string {
 	if v == "codex" {
 		for _, name := range sortedKeys(repo.Servers) { // Codex also has tables for servers that are off
 			if srv := m.Servers[name]; srv.AllowsVendor(v) {
-				want = append(want, name, repo.Servers[name].EffectiveExposure(), srv.StartupTimeout)
+				want = append(want, name, repo.Servers[name].EffectiveExposure(), srv.StartupTimeout, r.entry("", v, name, srv))
 			}
 		}
 	}

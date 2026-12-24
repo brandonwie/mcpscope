@@ -209,7 +209,8 @@ func TestAWorktreeGoesBackToItsMainRepository(t *testing.T) {
 		s.save(m)
 		s.update()
 		for path, text := range s.tree(login) {
-			if strings.Contains(text, "playwright-mcp") {
+			off := strings.Contains(text, "enabled = false\ncommand = \"playwright-mcp\"") // Codex keeps its table
+			if strings.Contains(text, "playwright-mcp") && !off {
 				t.Errorf("a server that is off stays in %s: %s", path, text)
 			}
 		}

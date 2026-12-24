@@ -91,6 +91,23 @@ func TestRefusalNamesEachFileTheReasonAndTheRepair(t *testing.T) {
 	}
 }
 
+// Codex keeps the table of a command that is off, so another command needs its file too.
+func TestAnotherCommandReachesTheTableThatIsOff(t *testing.T) {
+	r := newSharedRepo(t)
+	r.m.Servers["postgres-local"] = manifest.ServerConfig{Transport: "stdio", StdioMode: "direct", Command: "postgres-mcp"}
+	r.m.Repos["web-app"].Servers["postgres-local"] = manifest.ServerToggle{Enabled: true}
+	r.render(Options{})
+	r.m = r.turn("postgres-local", manifest.ServerToggle{})
+	r.render(Options{})
+	next := r.changed(func(m *manifest.Manifest, _ *manifest.RepoConfig) {
+		m.Servers["postgres-local"] = manifest.ServerConfig{Transport: "stdio", StdioMode: "direct", Command: "postgres-mcp-2"}
+	})
+	rep, err := RenderChange(r.m, next, "web-app", Options{EnsureExclude: true})
+	if err != nil || len(rep.Actions) != 1 || !strings.Contains(r.read(".codex/config.toml"), "enabled = false\ncommand = \"postgres-mcp-2\"\n") {
+		t.Errorf("%+v %v\n%s", rep, err, r.read(".codex/config.toml"))
+	}
+}
+
 func TestAnAgentThatLeavesLosesOnlyMCPScopesEntries(t *testing.T) {
 	r := newSharedRepo(t)
 	files := r.ownFiles()
