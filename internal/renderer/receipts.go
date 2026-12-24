@@ -116,6 +116,54 @@ func (r *reconciler) saveReceipts(path string, old []byte) error {
 	return nil
 }
 
+// PutReceiptsBack restores what MCPScope knows about the files of a repository after a backup put
+// them back. saved are the receipts of that time, back tells which files are in that state, and name
+// is what the repository is called from now on. The lines that hid the files from Git come back too,
+// because the files can hold the access token.
+func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved [][]byte, back func(path string) bool, opts Options) error {
+	r := &reconciler{Options: opts, m: m, slug: slug, repo: m.Repos[slug]}
+	path, old, err := r.loadReceipts()
+	if err != nil {
+		return err
+	}
+	maps.DeleteFunc(r.files, func(key string, _ receipt) bool { return back(key) })
+	folders := Folders(m, slug)
+	for _, text := range saved {
+		var was map[string]receipt
+		if err := json.Unmarshal(text, &was); err != nil {
+			return fmt.Errorf("invalid receipt in the backup: %w", err)
+		}
+		for _, key := range sortedKeys(was) {
+			rec := was[key]
+			if rec.Vendor != "git" {
+				if back(key) && slices.Contains(folders, rec.folder(key)) {
+					r.files[key] = rec
+				}
+				continue
+			}
+			if !slices.ContainsFunc(folders, func(dir string) bool { p, _, _ := ExcludeFile(dir, "claude"); return p == key }) {
+				continue
+			}
+			if _, err := addExcludeLines(key, rec.Lines...); err != nil {
+				return err
+			}
+			for _, line := range r.files[key].Lines {
+				if !slices.Contains(rec.Lines, line) {
+					rec.Lines = append(rec.Lines, line)
+				}
+			}
+			r.files[key] = rec
+		}
+	}
+	if name != slug {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		path, old = filepath.Join(manifest.ReceiptsDir(opts.StateDir), name+".json"), nil
+	}
+	return r.saveReceipts(path, old)
+}
+
 // Folders returns the folders whose config files MCPScope keeps for a connected repository: its
 // own folder and the linked worktrees that have no entry of their own.
 func Folders(m *manifest.Manifest, slug string) []string {

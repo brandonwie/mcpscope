@@ -45,21 +45,8 @@ func (r *reconciler) hide(wt, v string) error {
 	if err != nil {
 		return err
 	}
-	old, err := readFile(path)
-	if err != nil {
-		return err
-	}
-	if slices.ContainsFunc(strings.Split(string(old), "\n"), func(l string) bool { return strings.TrimSpace(l) == line }) {
-		return nil
-	}
-	text := string(old)
-	if text != "" && !strings.HasSuffix(text, "\n") {
-		text += "\n"
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	if err := atomicWriteFile(path, []byte(text+line+"\n"), 0o644); err != nil {
+	added, err := addExcludeLines(path, line)
+	if len(added) == 0 || err != nil {
 		return err
 	}
 	rec := r.files[path]
@@ -67,6 +54,31 @@ func (r *reconciler) hide(wt, v string) error {
 	rec.Lines = append(rec.Lines, line)
 	r.files[path] = rec
 	return nil
+}
+
+// addExcludeLines appends the lines that an exclude file does not have yet, and returns them.
+func addExcludeLines(path string, lines ...string) (added []string, err error) {
+	old, err := readFile(path)
+	if err != nil {
+		return nil, err
+	}
+	text := string(old)
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	for _, line := range lines {
+		if !slices.ContainsFunc(strings.Split(text, "\n"), func(l string) bool { return strings.TrimSpace(l) == line }) {
+			text += line + "\n"
+			added = append(added, line)
+		}
+	}
+	if len(added) == 0 {
+		return nil, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
+	return added, atomicWriteFile(path, []byte(text), 0o644)
 }
 
 // unhide takes back the lines that hide added for the agents that were cleaned.
