@@ -59,29 +59,51 @@ esac
 INSTALL_DST="$INSTALL_DIR/MCPScope.app"
 
 LOG="/tmp/mcpscope-build-$(date +%Y%m%d-%H%M%S).log"
-# -i: Ctrl-C must not take away the output of the rollback.
-exec > >(tee -ai "$LOG") 2>&1
+# tee must outlive Ctrl-C, a closed terminal and a closed pipe. Without it the output of a rollback
+# is lost, and bash 3.2 then puts the lost text into the next $(...).
+exec > >(
+  trap '' HUP INT QUIT TERM PIPE
+  exec tee -a "$LOG"
+) 2>&1
 
 STEP="preflight"
 BACKUP_PATH=""
 ROLLBACK_ARMED=0
-OLD_APP="" # pids of the installed app when the install began
+DONE=0
+OLD_APP=""  # pids of the installed app when the install began
+SERVICES="" # pids of the services of the apps that were asked to quit
 
-# EXIT, not ERR: it also runs after a failure inside a function, an unset variable and a signal.
-on_exit() {
-  local rc=$?
-  [ "$rc" -ne 0 ] || return 0
-  set +e
-  trap '' HUP INT TERM PIPE # nothing may stop a rollback halfway
+# Every end of the script comes here: a failure, an unset variable, a signal and the last line.
+# The signal traps call it directly. With an exit in them, a second signal could skip the rollback.
+leave() { # <exit code>
+  trap '' HUP INT QUIT TERM PIPE # nothing may stop a rollback halfway
+  [ "$DONE" -eq 0 ] || return 0
+  DONE=1
+  set +eu
+  local rc=$1
+  [ "$rc" -ne 0 ] || rc=1 # bash 3.2 reports 0 after an unset variable
   echo "FAIL exit $rc during step: $STEP (log: $LOG)" >&2
   [ "$ROLLBACK_ARMED" -eq 0 ] || roll_back
   exit "$rc"
 }
-trap on_exit EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 141' PIPE
-trap 'exit 143' TERM
+trap 'leave $?' EXIT
+trap 'leave 129' HUP
+trap 'leave 130' INT
+trap 'leave 131' QUIT
+trap 'leave 141' PIPE
+trap 'leave 143' TERM
+
+# Puts a path in quotes, so that a printed command can be pasted into a shell. Not printf %q:
+# bash 3.2 breaks letters such as Hangul into bytes that a terminal cannot show.
+quoted() {
+  local q=\'
+  echo "$q${1//$q/$q\\$q$q}$q"
+}
+
+# env -i: see start_app.
+open_command() {
+  echo "env -i open $(quoted "$INSTALL_DST")"
+}
 
 roll_back() {
   # The new version can be up already, or the old one can still be on its way out.
@@ -106,7 +128,7 @@ roll_back() {
     if start_app; then
       echo "Reopened the old version." >&2
     else
-      echo "The old version did not start again. Open it yourself: open '$INSTALL_DST'" >&2
+      echo "The old version did not start again. Open it yourself: $(open_command)" >&2
     fi
   fi
 }
@@ -116,7 +138,8 @@ same_app() {
 }
 
 # Prints the pids of the apps that run from $INSTALL_DST. With "quit" it also asks them to quit.
-# It compares folders, not identifiers, so a copy in another folder keeps running.
+# It compares folders, not identifiers, so a copy in another folder keeps running. It fails when
+# this shell cannot see the running apps.
 installed_app() {
   osascript -l JavaScript - "$INSTALL_DST" "${1:-}" <<'JXA'
 ObjC.import('AppKit');
@@ -124,6 +147,8 @@ const real = (path) => $.NSURL.fileURLWithPath(path).URLByResolvingSymlinksInPat
 function run([bundle, action]) {
   const pids = [];
   const apps = $.NSWorkspace.sharedWorkspace.runningApplications;
+  // In a sandbox the list is empty. Anywhere else it holds at least the Finder or the Dock.
+  if (Number(apps.count) === 0) throw new Error('macOS does not tell this shell which apps run');
   for (let i = 0; i < apps.count; i++) {
     const app = apps.objectAtIndex(i);
     if (app.bundleURL.isNil() || real(app.bundleURL.path) !== real(bundle)) continue;
@@ -147,21 +172,24 @@ wait_until_gone() { # <deadline in $SECONDS> <pids>
 
 # Fails when the installed app still runs after 10 seconds.
 quit_app() {
-  local pids children deadline=$((SECONDS + 10))
+  local pids deadline=$((SECONDS + 10))
   pids="$(installed_app)" || return 1
-  [ -n "$pids" ] || return 0
-  # The app stops its own service when it quits. Wait for that one too: a new app that finds the
-  # old service alive uses it, and then loses it.
-  children="$(pgrep -P "${pids// /,}" || true)"
-  installed_app quit >/dev/null || return 1
-  wait_until_gone "$deadline" "$pids" || return 1
-  wait_until_gone "$deadline" "$children" || true
+  if [ -n "$pids" ]; then
+    SERVICES="$SERVICES $(pgrep -P "${pids// /,}" || true)"
+    installed_app quit >/dev/null || return 1
+    wait_until_gone "$deadline" "$pids" || return 1
+  fi
+  # The app stops its own service when it quits. Wait for that one too, also after a signal cut an
+  # earlier call: a new app that finds the old service alive uses it, and then loses it.
+  wait_until_gone "$deadline" "$SERVICES" || true
 }
 
-# Opens the installed app without taking the focus, and checks that it stays up.
+# Opens the installed app as a menu bar icon only, and checks that it stays up. open hands its own
+# environment on. With CLAUDE_CONFIG_DIR or MCPSCOPE_STATE_DIR of this shell, the app would work on
+# another profile until somebody quits it.
 start_app() {
   local pids="" deadline=$((SECONDS + 20))
-  open -g "$INSTALL_DST" || return 1
+  env -i /usr/bin/open -g "$INSTALL_DST" --args --background || return 1
   while [ -z "$pids" ]; do
     [ "$SECONDS" -lt "$deadline" ] || return 1
     sleep 0.5
@@ -198,6 +226,10 @@ installed_sdks() {
 choose_sdk() {
   local default error sdk tried
   if [ -n "${SDKROOT:-}" ]; then
+    if ! xcrun --show-sdk-version >/dev/null; then
+      echo "SDKROOT=$SDKROOT names no SDK on this Mac. Unset it, and the script chooses one." >&2
+      return 1
+    fi
     echo "SDK: $SDKROOT (you set SDKROOT)"
     return
   fi
@@ -228,6 +260,47 @@ choose_sdk() {
   return 1
 }
 
+# Links the CLI, but never touches a file or a link that belongs to something else. The app works
+# without the link, so a failure here does not undo the install.
+link_cli() { # <link> <target>
+  local current
+  if [ -z "${HOME:-}" ]; then
+    echo "HOME is not set, so there is no folder for the CLI link." >&2
+    return 1
+  fi
+  mkdir -p "${1%/*}" || return 1
+  if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+    ln -s "$2" "$1" || return 1
+    echo "linked CLI -> $1"
+  elif [ -L "$1" ]; then
+    current="$(readlink "$1" || true)"
+    case "$current" in
+      *mcpscope*)
+        # -n: replace a link to a folder too, instead of writing into that folder.
+        ln -sfn "$2" "$1" || return 1
+        echo "updated CLI link -> $1"
+        ;;
+      *)
+        echo "skipped CLI link: $1 points to unrelated target ($current)"
+        ;;
+    esac
+  else
+    echo "skipped CLI link: $1 already exists as a regular file"
+  fi
+}
+
+# An app inside another app breaks the signature of the outer one, and the outer one stays old.
+refuse_app_as_folder() { # <install folder>
+  local path="$1/"
+  case "$path" in
+    *.app/*)
+      echo "$1 is an app or lies inside one. Give the folder that holds the app:" >&2
+      echo "  scripts/build-app.sh --install-dir $(quoted "$(dirname "${path%%.app/*}")")" >&2
+      exit 1
+      ;;
+  esac
+}
+
 echo "[1/5] preflight checks"
 for bin in go swift codesign ditto; do
   if ! command -v "$bin" >/dev/null 2>&1; then
@@ -236,6 +309,7 @@ for bin in go swift codesign ditto; do
   fi
 done
 if [ "$INSTALL" -eq 1 ]; then
+  refuse_app_as_folder "$INSTALL_DIR" # before mkdir, which would make a folder with an app's name
   mkdir -p "$INSTALL_DIR" || true
   if [ ! -w "$INSTALL_DIR" ] || { [ -e "$INSTALL_DST" ] && [ ! -w "$INSTALL_DST" ]; }; then
     echo "You cannot write to $INSTALL_DST. Without admin rights, use a folder of your own:" >&2
@@ -247,6 +321,7 @@ if [ "$INSTALL" -eq 1 ]; then
     exit 1
   fi
   INSTALL_DST="$(cd "$INSTALL_DIR" && pwd)/MCPScope.app"
+  refuse_app_as_folder "$(cd "$INSTALL_DIR" && pwd -P)" # a link or a relative path can lead there too
 fi
 choose_sdk
 echo "[1/5] ok"
@@ -255,7 +330,15 @@ STEP="go build"
 echo "[2/5] build Go mcpscope helper"
 cd "$ROOT"
 mkdir -p "$ROOT/build"
-nice -n 10 go build -p 2 -o "$ROOT/build/mcpscope" ./cmd/mcpscope
+# A source download has no Git history. It keeps the build number 0 of the tracked Info.plist, and
+# Go must not record the commit of another repository around it.
+BUILD=0
+VCS=false
+if [ "$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null)" -ef "$ROOT" ]; then
+  BUILD="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null)" || BUILD=0
+  VCS=auto
+fi
+nice -n 10 go build -p 2 -o "$ROOT/build/mcpscope" -buildvcs="$VCS" ./cmd/mcpscope
 echo "[2/5] ok"
 
 STEP="swift build"
@@ -289,11 +372,6 @@ COMMIT="$(go version -m "$ROOT/build/mcpscope" | awk -F= '
   /vcs\.revision=/ { commit = substr($2, 1, 12) }
   /vcs\.modified=true/ { dirty = "-dirty" }
   END { if (commit) print commit dirty }')"
-# A source download has no Git history. It keeps the build number 0 of the tracked file.
-BUILD=0
-if [ "$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null)" -ef "$ROOT" ]; then
-  BUILD="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null)" || BUILD=0
-fi
 PLIST="$APP/Contents/Info.plist"
 cp "$ROOT/macos/Resources/Info.plist" "$PLIST"
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$PLIST"
@@ -319,8 +397,10 @@ if [ "$INSTALL" -eq 1 ]; then
 
   STEP="replace the installed app"
   ROLLBACK_ARMED=1
-  OLD_APP="$(installed_app)" || OLD_APP=""
-  if [ -n "$OLD_APP" ]; then
+  NEXT="start it with: $(open_command)"
+  if ! OLD_APP="$(installed_app)"; then
+    NEXT="note: this shell cannot see whether MCPScope runs. If it does, it is still the old version. Quit it, then run: $(open_command)"
+  elif [ -n "$OLD_APP" ]; then
     echo "MCPScope runs from there, so ask it to quit"
     quit_app || echo "MCPScope did not quit. The install continues, and the old version runs until you quit it."
   fi
@@ -330,45 +410,33 @@ if [ "$INSTALL" -eq 1 ]; then
   "$INSTALL_DST/Contents/Helpers/mcpscope" --version
 
   STEP="start the new version"
-  if [ -z "$OLD_APP" ]; then
-    NEXT="start it with: open '$INSTALL_DST'"
-  elif [ -n "$(installed_app)" ]; then
-    NEXT="note: the old version still runs. Quit MCPScope, then run: open '$INSTALL_DST'"
-  elif start_app; then
-    NEXT="MCPScope runs again, now version $VERSION"
-  else
-    echo "MCPScope $VERSION did not start" >&2
-    exit 1
+  # From here on a signal comes too late. macOS lists a new app only after a moment, and the app
+  # starts its service even later, so a rollback in between would miss one of them. What is left
+  # takes a few seconds and has its own time limits.
+  trap '' HUP INT QUIT TERM PIPE
+  if [ -n "$OLD_APP" ]; then
+    if [ -n "$(installed_app)" ]; then
+      NEXT="note: the old version still runs. Quit MCPScope, then run: $(open_command)"
+    elif start_app; then
+      NEXT="MCPScope runs again, now version $VERSION"
+    else
+      echo "MCPScope $VERSION did not start" >&2
+      exit 1
+    fi
   fi
   ROLLBACK_ARMED=0
 
   STEP="link the CLI"
-  CLI_DIR="$HOME/.local/bin"
-  CLI_LINK="$CLI_DIR/mcpscope"
+  CLI_DIR="${HOME:-}/.local/bin"
   CLI_TARGET="$INSTALL_DST/Contents/Helpers/mcpscope"
-  mkdir -p "$CLI_DIR"
-  if [ ! -e "$CLI_LINK" ] && [ ! -L "$CLI_LINK" ]; then
-    ln -s "$CLI_TARGET" "$CLI_LINK"
-    echo "linked CLI -> $CLI_LINK"
-  elif [ -L "$CLI_LINK" ]; then
-    CUR_TARGET="$(readlink "$CLI_LINK" || true)"
-    case "$CUR_TARGET" in
-      *mcpscope*)
-        # -n: replace a link to a folder too, instead of writing into that folder.
-        ln -sfn "$CLI_TARGET" "$CLI_LINK"
-        echo "updated CLI link -> $CLI_LINK"
-        ;;
-      *)
-        echo "skipped CLI link: $CLI_LINK points to unrelated target ($CUR_TARGET)"
-        ;;
+  if link_cli "$CLI_DIR/mcpscope" "$CLI_TARGET"; then
+    case ":${PATH:-}:" in
+      *":$CLI_DIR:"*) ;;
+      *) echo "note: add '$CLI_DIR' to your PATH to run 'mcpscope' from any shell" ;;
     esac
   else
-    echo "skipped CLI link: $CLI_LINK already exists as a regular file"
+    echo "note: the CLI is not linked. MCPScope $VERSION is installed and works without the link."
   fi
-  case ":${PATH:-}:" in
-    *":$CLI_DIR:"*) ;;
-    *) echo "note: add '$CLI_DIR' to your PATH to run 'mcpscope' from any shell" ;;
-  esac
   echo "[5/5] ok (installed $INSTALL_DST)"
   echo "$NEXT"
   case "$("$CLI_TARGET" service status --json 2>/dev/null || true)" in
@@ -377,9 +445,10 @@ if [ "$INSTALL" -eq 1 ]; then
       ;;
   esac
   if [ -n "$BACKUP_PATH" ]; then
-    echo "rollback command: rm -rf '$INSTALL_DST' && ditto '$BACKUP_PATH' '$INSTALL_DST'"
+    echo "rollback command: rm -rf $(quoted "$INSTALL_DST") && ditto $(quoted "$BACKUP_PATH") $(quoted "$INSTALL_DST")"
   fi
 else
   echo "[5/5] ok (built at $APP; pass --install to copy to $INSTALL_DST)"
 fi
 echo "log: $LOG"
+DONE=1
