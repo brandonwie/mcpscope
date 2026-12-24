@@ -7,7 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
+	"fmt"
 	"os"
 	"os/exec"
 	"sync"
@@ -25,8 +25,9 @@ type Message struct {
 }
 
 type Client struct {
-	cancel  context.CancelFunc
+	cancel  context.CancelCauseFunc
 	done    chan struct{}
+	endErr  error // why the process is gone, set before done closes
 	ready   chan struct{}
 	initErr error
 	out     chan Message
@@ -36,6 +37,9 @@ type Client struct {
 	pending    map[string]chan Message
 	byClientID map[string]json.RawMessage
 }
+
+// errClosedOutput ends a command that still runs but can no longer answer.
+var errClosedOutput = errors.New("the command closed its output")
 
 // Start initializes once in the background. All concurrent calls wait for the
 // same handshake. The owner's context controls the whole process lifetime.
@@ -63,7 +67,7 @@ func Start(parent context.Context, cmd *exec.Cmd, init json.RawMessage, notify f
 		stdout.Close()
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(parent)
+	ctx, cancel := context.WithCancelCause(parent)
 	c := &Client{
 		cancel:     cancel,
 		done:       make(chan struct{}),
@@ -75,7 +79,19 @@ func Start(parent context.Context, cmd *exec.Cmd, init json.RawMessage, notify f
 	go func() {
 		defer close(c.done)
 		waited := make(chan struct{})
-		go func() { _ = cmd.Wait(); close(waited); cancel() }()
+		go func() { _ = cmd.Wait(); close(waited); cancel(nil) }()
+		select {
+		case <-waited:
+		case <-ctx.Done():
+			// A process that exits closes its output first. Give it the moment to do so, because
+			// its exit status says more.
+			if errors.Is(context.Cause(ctx), errClosedOutput) {
+				select {
+				case <-waited:
+				case <-time.After(100 * time.Millisecond):
+				}
+			}
+		}
 		select {
 		case <-waited:
 			// Leader already exited and was reaped. Only signal the process group
@@ -83,14 +99,16 @@ func Start(parent context.Context, cmd *exec.Cmd, init json.RawMessage, notify f
 			if syscall.Kill(-cmd.Process.Pid, 0) == nil {
 				terminateGroup(cmd.Process.Pid)
 			}
-		case <-ctx.Done():
+			c.endErr = c.exited(cmd.ProcessState)
+		default:
 			terminateGroup(cmd.Process.Pid)
 			<-waited
+			c.endErr = context.Cause(ctx)
 		}
 		stdout.Close()
 	}()
 	go func() {
-		defer cancel()
+		defer cancel(errClosedOutput)
 		defer in.Close()
 		enc := json.NewEncoder(in)
 		for {
@@ -105,7 +123,7 @@ func Start(parent context.Context, cmd *exec.Cmd, init json.RawMessage, notify f
 		}
 	}()
 	go func() {
-		defer cancel()
+		defer cancel(errClosedOutput)
 		scan := bufio.NewScanner(stdout)
 		scan.Buffer(make([]byte, 4096), 16<<20)
 		for scan.Scan() {
@@ -132,21 +150,42 @@ func Start(parent context.Context, cmd *exec.Cmd, init json.RawMessage, notify f
 	}()
 	go func() {
 		defer close(c.ready)
-		initCtx, stop := context.WithTimeout(ctx, 30*time.Second)
+		// Not a child of ctx: when the process ends, c.done brings the reason.
+		initCtx, stop := context.WithTimeout(parent, 30*time.Second)
 		defer stop()
 		reply, err := c.call(initCtx, Message{Method: "initialize", Params: init})
 		if err == nil && len(reply.Error) > 0 {
-			err = errors.New("stdio initialize rejected")
+			err = fmt.Errorf("the command refused to start a session: %s", refusal(reply.Error))
 		}
 		if err == nil {
 			err = c.sendRaw(initCtx, Message{Method: "notifications/initialized"})
 		}
 		if err != nil {
 			c.initErr = err
-			cancel()
+			cancel(nil)
 		}
 	}()
 	return c, nil
+}
+
+// refusal returns the message of a JSON-RPC error.
+func refusal(raw json.RawMessage) string {
+	var e struct{ Message string }
+	if json.Unmarshal(raw, &e) != nil || e.Message == "" {
+		return "no reason"
+	}
+	return e.Message
+}
+
+// exited says how a command ended by itself. A command that never answered the handshake could
+// not run at all, which is another problem than one that stops in the middle of its work.
+func (c *Client) exited(state *os.ProcessState) error {
+	select {
+	case <-c.ready:
+		return fmt.Errorf("the command ended (%s)", state)
+	default:
+		return fmt.Errorf("the command ended at once (%s)", state)
+	}
 }
 
 func terminateGroup(pid int) {
@@ -171,7 +210,7 @@ func terminateGroup(pid int) {
 }
 
 func (c *Client) Done() <-chan struct{} { return c.done }
-func (c *Client) Close()                { c.cancel(); <-c.done }
+func (c *Client) Close()                { c.cancel(nil); <-c.done }
 
 func (c *Client) sendRaw(ctx context.Context, msg Message) error {
 	msg.JSONRPC = "2.0"
@@ -179,7 +218,7 @@ func (c *Client) sendRaw(ctx context.Context, msg Message) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-c.done:
-		return io.EOF
+		return c.endErr
 	case c.out <- msg:
 		return nil
 	}
@@ -275,7 +314,7 @@ func (c *Client) call(ctx context.Context, msg Message) (Message, error) {
 	case <-ctx.Done():
 		return Message{}, ctx.Err()
 	case <-c.done:
-		return Message{}, io.EOF
+		return Message{}, c.endErr
 	case reply := <-ch:
 		reply.ID = original
 		return reply, nil
