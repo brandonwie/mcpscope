@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
 )
 
 // Worktree is another folder with a checkout of the same Git repo.
@@ -19,7 +21,7 @@ type Worktree struct {
 func worktrees(root string) []Worktree {
 	list := []Worktree{}
 	self := realPath(root)
-	common, linked := commonGitDir(self)
+	common, linked := gitrepo.CommonDir(self)
 	if common == "" {
 		return list
 	}
@@ -39,46 +41,12 @@ func worktrees(root string) []Worktree {
 	entries, _ := os.ReadDir(filepath.Join(common, "worktrees"))
 	for _, e := range entries {
 		meta := filepath.Join(common, "worktrees", e.Name())
-		if dotGit := readPath(filepath.Join(meta, "gitdir"), ""); dotGit != "" {
+		if dotGit := gitrepo.ReadPath(filepath.Join(meta, "gitdir"), ""); dotGit != "" {
 			add(filepath.Dir(dotGit), filepath.Join(meta, "HEAD"))
 		}
 	}
 	slices.SortFunc(list, func(a, b Worktree) int { return strings.Compare(a.Path, b.Path) })
 	return list
-}
-
-// commonGitDir returns the Git folder that all checkouts of the repo at root share, and
-// whether root is a linked worktree. It returns "" when root is not a Git root.
-func commonGitDir(root string) (dir string, linked bool) {
-	dotGit := filepath.Join(root, ".git")
-	if fi, err := os.Stat(dotGit); err == nil && fi.IsDir() {
-		return dotGit, false
-	}
-	gitDir := readPath(dotGit, "gitdir:")
-	if gitDir == "" {
-		return "", false
-	}
-	if common := readPath(filepath.Join(gitDir, "commondir"), ""); common != "" {
-		return common, true
-	}
-	return gitDir, false // a submodule
-}
-
-// readPath reads a one-line file that holds a path, relative to the folder of the file or
-// absolute. It returns "" when the file does not start with prefix.
-func readPath(file, prefix string) string {
-	raw, err := os.ReadFile(file)
-	if err != nil {
-		return ""
-	}
-	path, ok := strings.CutPrefix(string(raw), prefix)
-	if path = strings.TrimSpace(path); !ok || path == "" {
-		return ""
-	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(filepath.Dir(file), path)
-	}
-	return filepath.Clean(path)
 }
 
 func branch(headFile string) string {

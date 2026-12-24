@@ -784,7 +784,7 @@ func TestGatewayLiveSession(t *testing.T) {
 			body := call(tool, args)
 			check(body, `"isError":true`)
 			if name == "native" {
-				check(body, "exposed natively on Plane A", "Plane B cannot access Plane A")
+				check(body, "native is not behind the gateway in app. Call its own tools instead")
 			}
 		}
 	}
@@ -799,7 +799,7 @@ func TestGatewayLiveSession(t *testing.T) {
 	_, body = post(planeA, "", `{"id":5,"method":"tools/list"}`)
 	check(body, `"tools":[]`)
 	_, body = post(planeA, "", `{"id":6,"method":"tools/call","params":{"name":"read"}}`)
-	check(body, `"isError":true`, "routed through the Plane B gateway")
+	check(body, `"isError":true`, "docs is live in app, through the gateway. Use the tool mcpscope_call_tool of the server mcpscope")
 	for _, bad := range []string{`{}`, `{"server":"docs","tool":" "}`, `{"server":"docs","tool":"read","arguments":[]}`, `{"server":"docs-id","tool":"read"}`} {
 		check(call(invoke, bad), `"isError":true`)
 	}

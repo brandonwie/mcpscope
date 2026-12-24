@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/brandonwie/mcpscope/internal/version"
+	"github.com/brandonwie/mcpscope/internal/failure"
 )
 
 // Attention is one real problem, in words for a person, with the command that fixes it.
@@ -18,6 +18,8 @@ type Attention struct {
 	Repo     string `json:"repo,omitempty"`
 	Action   string `json:"action"`
 	Command  string `json:"command"`
+
+	first string // what to do before the command, only for the terminal: the app has its own way
 }
 
 // The severities, most severe first.
@@ -45,6 +47,20 @@ var rules = []struct {
 	title, detail, command string
 }{
 	{
+		applies: func(s subject) bool { return s.service != nil && s.service.damaged != "" },
+		code:    "settings_damaged", severity: Critical,
+		title:   "MCPScope cannot use its settings file",
+		detail:  "{damage}. Until it is repaired, nothing can be changed, and the service cannot start again.",
+		command: "mcpscope doctor",
+	},
+	{
+		applies: func(s subject) bool { return s.service != nil && s.service.oldData },
+		code:    "old_data", severity: Critical, action: "move_data",
+		title:   "Your settings are still in the folders of an older version",
+		detail:  "The service does not start until you move them. Your sign-ins move with them.",
+		command: "mcpscope migrate-home",
+	},
+	{
 		applies: func(s subject) bool { return s.service != nil && s.service.blocked },
 		code:    "service_offline", severity: Warning, // it may well run
 		title:   "The MCPScope service cannot be asked from here",
@@ -63,13 +79,13 @@ var rules = []struct {
 		code:    "service_offline", severity: Critical, action: "start_service",
 		title:   "The MCPScope service is not running",
 		detail:  "Agents cannot use the servers that go through MCPScope until it runs.",
-		command: "mcpscope service install", // also starts a service that is installed
+		command: "{start}",
 	},
 	{
 		applies: func(s subject) bool { return s.service != nil && s.service.DaemonOutdated },
 		code:    "service_outdated", severity: Warning, action: "restart_service",
 		title:   "The service runs a different version of MCPScope",
-		detail:  "It runs {running}, not {installed}, so some features may not work until it restarts.",
+		detail:  "It runs {build}, so some features may not work until it restarts.",
 		command: "mcpscope service restart",
 	},
 	{
@@ -94,7 +110,7 @@ var rules = []struct {
 		command: "mcpscope vault set-header {server} {header} --value-stdin",
 	},
 	{
-		applies: func(s subject) bool { return s.server != nil && keyRefused.MatchString(s.server.LastError) },
+		applies: func(s subject) bool { return s.server != nil && failure.KeyRefused(s.server.LastError) },
 		code:    "server_error", severity: Warning, action: "set_header",
 		title:   "{server} does not accept the saved API key",
 		detail:  "Agents in {repos} cannot use it until you save a new value for {headers}.",
@@ -111,8 +127,8 @@ var rules = []struct {
 		applies: func(s subject) bool { return s.server != nil && s.server.failing() },
 		code:    "server_error", severity: Warning,
 		title:   "The last request to {server} failed",
-		detail:  "{reason}, so agents in {repos} may not be able to use it.",
-		command: "mcpscope verify {repo} {server}", // a request that works clears the error
+		detail:  "{cause}, so agents in {repos} may not be able to use it.{fix}",
+		command: "{help}",
 	},
 	{
 		applies: func(s subject) bool { return s.repo != nil && !s.repo.PathExists },
@@ -150,6 +166,14 @@ func attention(s *Snapshot) []Attention {
 			if sub.repo != nil {
 				item.Repo = sub.repo.Slug
 			}
+			// A command can only restart an installed service. Every other one belongs to the program
+			// that started it. Where none can be installed, `service restart` says what to do by hand.
+			if r.action == "restart_service" && !s.installed && !s.byHand {
+				item.first, item.Command = "First quit the MCPScope app, or the terminal that runs it.", "mcpscope service install"
+				if goos != "darwin" {
+					item.first = "First stop it in the terminal that runs it."
+				}
+			}
 			items = append(items, item)
 			break
 		}
@@ -186,21 +210,36 @@ func (sv RepoServer) throughMCPScope() bool {
 		sv.StdioMode == "shim" && sv.Killed
 }
 
+// failing reports a last error that can keep agents from using the server.
+func (row *Server) failing() bool {
+	return failure.Matters(row.LastError, row.Connected, row.ToolCount)
+}
+
 func (s subject) words() *strings.Replacer {
 	switch {
 	case s.service != nil:
-		running, installed := s.service.DaemonVersion, s.service.CLIVersion
-		if running == installed {
-			running, installed = running+" ("+s.service.DaemonCommit+")", installed+" ("+version.Commit()+")"
+		build := s.service.DaemonVersion + ", not " + s.service.CLIVersion
+		if s.service.DaemonVersion == s.service.CLIVersion {
+			build = "another build of " + s.service.DaemonVersion
 		}
-		return strings.NewReplacer("{running}", running, "{installed}", installed)
+		start := "mcpscope service install" // also starts a service that is installed
+		if s.service.byHand {
+			start = "mcpscope serve"
+		}
+		return strings.NewReplacer("{build}", build, "{start}", start, "{damage}", s.service.damaged)
 	case s.server != nil:
 		header, headers := "<header>", "its key"
-		if names := s.server.keyHeaders; len(names) > 0 {
+		if names := s.server.toSave; len(names) > 0 {
 			header, headers = names[0], list(names)
 		}
-		return strings.NewReplacer("{server}", s.server.Name, "{repos}", list(s.usedBy), "{repo}", s.usedBy[0],
-			"{header}", header, "{headers}", headers, "{reason}", reason(s.server.LastError))
+		why := failure.Server{Name: s.server.Name, Address: s.server.URL, Header: header, Log: s.server.log}.Explain(s.server.LastError)
+		// A request that works clears the error.
+		help := cmp.Or(why.Command, "mcpscope verify "+s.usedBy[0]+" "+s.server.Name)
+		if why.Fix != "" {
+			why.Fix = " " + why.Fix + "."
+		}
+		return strings.NewReplacer("{server}", s.server.Name, "{repos}", list(s.usedBy),
+			"{header}", header, "{headers}", headers, "{cause}", why.Cause, "{fix}", why.Fix, "{help}", help)
 	default:
 		return strings.NewReplacer("{repo}", s.repo.Slug, "{path}", ShortPath(s.repo.AbsPath))
 	}

@@ -11,15 +11,18 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/cache"
+	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/stdio"
 	"github.com/brandonwie/mcpscope/internal/version"
 )
 
@@ -45,8 +48,12 @@ type Snapshot struct {
 	Catalog         []Server     `json:"catalog"`
 	Repos           []Repo       `json:"repos"`
 
-	stuck   bool // the daemon runs but does not answer
-	blocked bool // the system does not let this process connect to the daemon
+	damaged   string // why the manifest cannot be used, or empty
+	oldData   bool   // the folders of an older version wait for migrate-home
+	stuck     bool   // the daemon runs but does not answer
+	blocked   bool   // the system does not let this process connect to the daemon
+	installed bool   // launchd or systemd runs the daemon
+	byHand    bool   // nothing on this computer can keep the daemon running
 }
 
 // ServerInfo is what a catalog row and a repo row both say about a server.
@@ -68,15 +75,19 @@ type ServerInfo struct {
 // Server is one catalog row.
 type Server struct {
 	ServerInfo
-	URL               string     `json:"url,omitempty"`
+	URL               string     `json:"url,omitempty"` // to show, without the values that can be a key
 	ToolCount         int        `json:"tool_count"`
 	ReadOnlyToolCount int        `json:"readonly_tool_count"`
 	Connected         bool       `json:"connected"`
 	LastError         string     `json:"last_error,omitempty"` // may be old or harmless; Attention says what matters
 	TokenExpiresAt    *time.Time `json:"token_expires_at,omitempty"`
-	UsedBy            []string   `json:"used_by"`
+	UsedBy            []string   `json:"used_by"`                  // the repos whose agents get it from MCPScope
+	KeyHeaders        []string   `json:"key_headers"`              // the headers whose values are saved or needed
+	EnvNames          []string   `json:"env_names"`                // never the values
+	AccountStatus     string     `json:"account_status,omitempty"` // as oauth_status, but right also for a paused server
 
-	keyHeaders []string // the headers whose values a person has to save
+	toSave []string // the headers whose values a person has to save
+	log    string   // the file with the messages of a local command, if there are any
 }
 
 // RepoServer is one server of a repo.
@@ -100,7 +111,8 @@ type Repo struct {
 }
 
 // Collect reads the manifest, the repo folders and the daemon. When no daemon answers
-// before ctx ends, the snapshot says what the files alone tell.
+// before ctx ends, the snapshot says what the files alone tell. A manifest that cannot be used
+// gives an error and also a snapshot, which has empty lists and says what is wrong.
 func Collect(ctx context.Context, manifestPath string) (*Snapshot, error) {
 	notLoaded := func(row Server) bool { return row.OAuthStatus == "unregistered" }
 	s, err := snapshot(ctx, manifestPath)
@@ -114,33 +126,48 @@ func Collect(ctx context.Context, manifestPath string) (*Snapshot, error) {
 
 func snapshot(ctx context.Context, manifestPath string) (*Snapshot, error) {
 	m, err := migrate.LoadForStatus(manifestPath)
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil, err
+	}
+	daemon := manifest.DefaultBroker() // where it usually is, if the manifest does not tell
+	if err == nil {
+		daemon = m.Broker
 	}
 	s := &Snapshot{
 		Version:      version.Version,
 		CLIVersion:   version.Version,
 		ManifestPath: manifestPath,
 		HomeDir:      manifest.DefaultHomeDir(),
+		oldData:      manifest.LegacyHomePending(manifestPath),
+		installed:    ServiceInstalled(),
 	}
 	var live map[string]broker.ServerStatus
 	// Without an address there is no daemon to ask, but the files still tell their part.
-	if client, err := broker.NewClient(m.Broker); err == nil {
+	if client, err := broker.NewClient(daemon); err == nil {
 		defer client.HTTPClient.CloseIdleConnections()
 		s.BrokerTransport, s.SocketPath = client.Transport, client.SocketPath
 		live = s.askDaemon(ctx, client)
 	}
 	// The first read only told where the daemon is. A client that gets revision N expects
 	// every change up to N in the same snapshot, so the manifest is read after the revision.
-	if m, err = migrate.LoadForStatus(manifestPath); err != nil {
+	if m, err = migrate.LoadForStatus(manifestPath); errors.Is(err, fs.ErrNotExist) {
 		return nil, err
+	}
+	if err != nil {
+		m = &manifest.Manifest{Broker: daemon}
+		s.damaged = damage(manifestPath, err)
+		err = errors.New(s.damaged + ". Find out more with: mcpscope doctor")
 	}
 	s.BrokerURL = m.Broker.BaseURL
 	s.HasLegacyHome = migrate.HasLegacyHome(manifestPath, m)
+	if !s.BrokerReachable || !s.installed { // else nobody has to know it
+		// A daemon that hangs has used up the time of ctx.
+		s.byHand = !CanInstallService(context.WithoutCancel(ctx))
+	}
 	s.addServers(m, live)
 	s.addRepos(m)
 	s.Attention = attention(s)
-	return s, nil
+	return s, err
 }
 
 // askDaemon returns the live state of each server by broker ID.
@@ -161,7 +188,7 @@ func (s *Snapshot) askDaemon(ctx context.Context, client *broker.Client) map[str
 	}
 	s.BrokerReachable = true
 	s.DaemonVersion, s.DaemonCommit = info.Version, info.Commit
-	s.DaemonOutdated = otherBuild(info.Version, info.Commit, version.Version, version.Commit())
+	s.DaemonOutdated = OtherBuild(info, version.Commit())
 	s.InstanceID, s.Revision = info.InstanceID, info.Revision
 	if stats, err := client.CacheStats(ctx); err == nil {
 		s.Cache = stats
@@ -173,12 +200,6 @@ func (s *Snapshot) askDaemon(ctx context.Context, client *broker.Client) map[str
 	return live
 }
 
-// otherBuild compares two builds. Commits count only when both builds recorded one.
-func otherBuild(daemonVersion, daemonCommit, ownVersion, ownCommit string) bool {
-	return daemonVersion != ownVersion ||
-		daemonCommit != "" && ownCommit != "" && daemonCommit != ownCommit
-}
-
 func (s *Snapshot) addServers(m *manifest.Manifest, live map[string]broker.ServerStatus) {
 	paused := map[string]bool{}
 	if !s.BrokerReachable {
@@ -188,57 +209,128 @@ func (s *Snapshot) addServers(m *manifest.Manifest, live map[string]broker.Serve
 		}
 	}
 	slugs := slices.Sorted(maps.Keys(m.Repos))
+	refused := refusedSignIns()
 	s.Catalog = make([]Server, 0, len(m.Servers))
 	for _, name := range slices.Sorted(maps.Keys(m.Servers)) {
 		srv := m.Servers[name]
 		row := describe(name, srv)
 		for _, slug := range slugs {
-			if m.Repos[slug].Servers[name].Enabled {
+			// In a read-only repo agents keep their own configs.
+			if r := m.Repos[slug]; r.Servers[name].Enabled && len(r.Vendors) > 0 {
 				row.UsedBy = append(row.UsedBy, slug)
 			}
 		}
 		// Agents reach every other kind of server without the daemon.
 		if srv.UsesDaemonProxy() || srv.Transport == "stdio" {
 			id := srv.EffectiveBrokerID(name)
-			signIn := "daemon_offline"
+			account := "daemon_offline"
 			if st, ok := live[id]; ok {
 				row.addLive(st)
-				signIn = signInState(st)
+				row.log = stdio.Messages(manifest.DefaultStateDir(), id)
+				account = accountState(st, row.AuthTier, refused(id, srv.URL))
 			} else if s.BrokerReachable {
-				signIn = "unregistered"
+				account = "unregistered"
 			} else {
 				row.Killed = paused[id]
 			}
 			if srv.UsesDaemonProxy() {
-				row.BrokerID, row.OAuthStatus = id, signIn
-				row.keyHeaders = headersFrom(srv, manifest.VaultedHeaderPrefix)
-				if signIn == "header_missing" {
-					row.keyHeaders = headersWithoutValue(srv)
+				row.BrokerID, row.OAuthStatus, row.AccountStatus = id, account, account
+				if st, ok := live[id]; ok && row.Killed {
+					row.OAuthStatus = st.EffectiveOAuthStatus()
 				}
+				row.addKeys(srv)
 			}
 		}
 		s.Catalog = append(s.Catalog, row)
 	}
 }
 
+// accountState says whether the account of a server works, also while the server is paused. The
+// daemon does not say that directly, and it calls an account signed in as long as it has tokens.
+func accountState(st broker.ServerStatus, tier string, refused bool) string {
+	state := st.EffectiveOAuthStatus()
+	switch {
+	case st.Enabled:
+	case tier == "vaulted_header" && st.Authenticated:
+		state = "vaulted_header"
+	case tier == "vaulted_header":
+		state = "header_missing"
+	case st.Authenticated:
+		state = "authenticated"
+	default:
+		state = "sign_in_required"
+	}
+	if state == "authenticated" && (refused || failure.SignInRefused(st.LastError)) {
+		return "sign_in_required"
+	}
+	return state
+}
+
+// refusedSignIns tells which sign-ins in the vault their server does not accept any more. The
+// daemon keeps them in a file, each with the time at which that sign-in got into the vault.
+func refusedSignIns() func(id, url string) bool {
+	var times map[string]int64
+	if raw, err := os.ReadFile(filepath.Join(manifest.DefaultStateDir(), "state", "refused.json")); err == nil {
+		_ = json.Unmarshal(raw, &times)
+	}
+	return func(id, url string) bool {
+		if times[id] == 0 {
+			return false
+		}
+		vault, err := oauth.NewStore(manifest.DefaultStateDir())
+		if err != nil {
+			return false
+		}
+		saved, ok := vault.Get(id, url)
+		return ok && saved.UpdatedAt.UnixNano() == times[id]
+	}
+}
+
 // describe returns what the manifest says about a server.
 func describe(name string, srv manifest.ServerConfig) Server {
-	row := Server{URL: srv.URL, UsedBy: []string{}, ServerInfo: ServerInfo{
+	row := Server{URL: failure.Address(srv.URL), UsedBy: []string{}, KeyHeaders: []string{}, ServerInfo: ServerInfo{
 		Name:      name,
 		Transport: srv.Transport,
 		AuthTier:  srv.EffectiveAuthTier(),
 		Account:   srv.Account,
 	}}
+	row.EnvNames = slices.AppendSeq([]string{}, maps.Keys(srv.Env))
+	slices.Sort(row.EnvNames)
 	if srv.Transport == "stdio" {
 		row.StdioMode = srv.EffectiveStdioMode()
 		row.AllowDaemonStdio = &srv.AllowDaemonStdio
-		row.Command, _ = manifest.RedactText(srv.Command)
-		for _, arg := range srv.Args {
-			arg, _ = manifest.RedactText(arg)
-			row.Args = append(row.Args, arg)
-		}
+		row.Command, row.Args = redactCommand(srv.Command, srv.Args)
 	}
 	return row
+}
+
+// secretFlag is an option whose value is the next argument, such as --api-key.
+var secretFlag = regexp.MustCompile(`(?i)^--?[\w-]*(?:token|password|passwd|secret|key|bearer|authorization|credentials?)$`)
+
+// redactCommand hides the keys in a command line, also a key that is an argument of its own.
+func redactCommand(command string, args []string) (string, []string) {
+	command, _ = manifest.RedactText(command)
+	var shown []string
+	for i, arg := range args {
+		text, _ := manifest.RedactText(arg)
+		if i > 0 && secretFlag.MatchString(args[i-1]) && !strings.HasPrefix(arg, "-") && !manifest.IsSafeSecretRef(arg) {
+			text = "[REDACTED]"
+		}
+		shown = append(shown, text)
+	}
+	return command, shown
+}
+
+// addKeys names the headers of srv whose values are keys.
+func (row *Server) addKeys(srv manifest.ServerConfig) {
+	row.toSave = headersFrom(srv, manifest.VaultedHeaderPrefix)
+	row.KeyHeaders = append(row.KeyHeaders, row.toSave...)
+	if row.AccountStatus == "header_missing" {
+		row.toSave = headersWithoutValue(srv)
+		row.KeyHeaders = append(row.KeyHeaders, row.toSave...) // also the one of an unset variable
+	}
+	slices.Sort(row.KeyHeaders)
+	row.KeyHeaders = slices.Compact(row.KeyHeaders)
 }
 
 // headersFrom names the headers whose values start with prefix, in order.
@@ -271,7 +363,7 @@ func (row *Server) addLive(st broker.ServerStatus) {
 	row.BrokerAlive, row.Connected = st.Connected, st.Connected
 	row.Killed = !st.Enabled
 	row.ToolCount, row.ReadOnlyToolCount = st.ToolCount, st.ReadOnlyToolCount
-	row.LastError = clean(st.LastError)
+	row.LastError = failure.Clean(st.LastError)
 	row.TokenExpiresAt = st.TokenExpiresAt
 }
 
@@ -323,7 +415,7 @@ func locate(path string) (abs string, exists bool) {
 
 // ShortPath writes a path for people, with the home folder as ~.
 func ShortPath(path string) string {
-	path = printable(path)
+	path = failure.Printable(path)
 	if rest, ok := strings.CutPrefix(manifest.ContractHome(path), "$HOME"); ok {
 		return "~" + rest
 	}
