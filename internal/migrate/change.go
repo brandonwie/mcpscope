@@ -121,7 +121,7 @@ func (c *change) complete(stateDir string) error {
 		case "global_config":
 			err = c.completeGlobal(item)
 		case "repo_stub":
-			err = item.completeNewFile()
+			err = c.completeFile(item)
 		}
 		if err != nil {
 			return err
@@ -172,15 +172,28 @@ func (c *change) completeVault(item *BackedUpItem, stateDir string) error {
 	return nil
 }
 
-// completeNewFile notes the text of a file that the change made. As long as it stays like that,
-// nobody else uses the file.
-func (item *BackedUpItem) completeNewFile() error {
-	if item.EntryType != "absent" {
+// completeFile notes how the change left a file of a repository, because it also saves files that it
+// then does not have to touch. It can bring servers of the owner into a file when it is a restore.
+func (c *change) completeFile(item *BackedUpItem) error {
+	if item.EntryType != "file" && item.EntryType != "absent" {
 		return nil
 	}
-	now, _, err := describe(item.OriginalPath)
+	saved, err := item.content(c.bundle)
+	if err != nil {
+		return err
+	}
+	now, text, err := describe(item.OriginalPath)
+	if err != nil {
+		return err
+	}
 	item.AfterSHA256 = now.SHA256
-	return err
+	_, added := compareGlobals(item.OriginalPath, saved, text)
+	for _, e := range added {
+		if !e.server().AlreadyBrokered {
+			item.Added = append(item.Added, e.EntryRef)
+		}
+	}
+	return nil
 }
 
 func (c *change) completeGlobal(item *BackedUpItem) error {

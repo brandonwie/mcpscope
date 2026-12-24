@@ -30,13 +30,16 @@ import (
 //	                      added to a server goes away, unless another
 //	                      repository needs it.
 //	files of the          Go back, with their         Not touched.              Go back to the links,
-//	repository            receipts. A file that was                             with the files behind
-//	                      not there loses the                                   them, in repositories
-//	                      entries of MCPScope. It                               that are connected now.
-//	                      stays if its owner uses
-//	                      it now. The old entry is
-//	                      written again, so that
-//	                      new worktrees get it too.
+//	repository            receipts, if the change                               with the files behind
+//	                      touched them. Servers that                            them, in repositories
+//	                      came later stay in them.                              that are connected now.
+//	                      A file that was not there
+//	                      loses the entries of
+//	                      MCPScope. It stays if its
+//	                      owner uses it now. The old
+//	                      entry is written again, so
+//	                      that new worktrees get it
+//	                      too.
 //	.git/info/exclude     Loses the lines that the    Not touched.              As in the first column.
 //	                      change added, and gets
 //	                      back those that it had. A
@@ -93,7 +96,7 @@ type restoration struct {
 	repos   []restoredRepo
 	folders []string          // of these repositories and their worktrees
 	files   []*BackedUpItem   // of these folders: they go back
-	asMade  []string          // paths of files that the change made and nobody changed since then
+	asLeft  []string          // paths of files that are still as the change left them
 	inPlace []string          // paths that are as the backup has them
 	notes   map[string]string // sentences for the report, by path
 }
@@ -338,8 +341,11 @@ func (r *restoration) goesBack(item *BackedUpItem) bool {
 	if err == nil && item.sameAs(now) {
 		return true
 	}
-	if err == nil && item.EntryType == "absent" && now.SHA256 != "" && now.SHA256 == item.AfterSHA256 {
-		r.asMade = append(r.asMade, item.OriginalPath)
+	if item.AfterSHA256 != "" && item.AfterSHA256 == item.SHA256 {
+		return false // the change did not touch it, so that is later work
+	}
+	if err == nil && now.SHA256 != "" && now.SHA256 == item.AfterSHA256 {
+		r.asLeft = append(r.asLeft, item.OriginalPath)
 	}
 	about, reason := r.obstacle(item)
 	if reason != "" {
@@ -466,12 +472,13 @@ func (r *restoration) putFilesBack() error {
 
 func (r *restoration) putFileBack(item *BackedUpItem) error {
 	path := item.OriginalPath
-	now, _, err := describe(path)
+	now, text, err := describe(path)
 	if err != nil {
 		return err
 	}
+	var later []globalEntry
 	if !item.sameAs(now) {
-		if item.EntryType == "absent" && item.Kind == "repo_stub" && !slices.Contains(r.asMade, path) {
+		if item.EntryType == "absent" && item.Kind == "repo_stub" && !slices.Contains(r.asLeft, path) {
 			if _, said := r.notes[path]; !said {
 				r.notes[path] = renderer.Tilde(path) + " stays, because it has other content now."
 				if r.next == nil || r.writer(item.folder(), item.Vendor) == "" {
@@ -479,6 +486,9 @@ func (r *restoration) putFileBack(item *BackedUpItem) error {
 				}
 			}
 			return nil
+		}
+		if later, err = r.laterServers(item, text); err != nil {
+			return err
 		}
 		if err := item.putBack(r.bundle, now); err != nil {
 			return err
@@ -491,7 +501,53 @@ func (r *restoration) putFileBack(item *BackedUpItem) error {
 	}
 	delete(r.notes, path)
 	r.inPlace = append(r.inPlace, path)
-	return nil
+	return r.keep(path, later)
+}
+
+// laterServers returns the servers that somebody put into a file of a repository after the change.
+// text is the file now, without the entries of MCPScope.
+func (r *restoration) laterServers(item *BackedUpItem, text []byte) ([]globalEntry, error) {
+	if item.Kind != "repo_stub" || item.EntryType != "file" || slices.Contains(r.asLeft, item.OriginalPath) {
+		return nil, nil
+	}
+	saved, err := item.content(r.bundle)
+	if err != nil {
+		return nil, err
+	}
+	old, err := parseGlobal(item.OriginalPath, saved)
+	if err != nil {
+		return nil, nil // nothing can be added to such a file
+	}
+	was := old.byKey()
+	_, others := compareGlobals(item.OriginalPath, saved, text)
+	return slices.DeleteFunc(others, func(e globalEntry) bool {
+		_, known := was[e.key()]
+		return known || slices.ContainsFunc(item.Added, func(a EntryRef) bool { return a.key() == e.key() && a.SHA256 == e.SHA256 })
+	}), nil
+}
+
+// keep adds servers to a file that is back.
+func (r *restoration) keep(path string, later []globalEntry) error {
+	if len(later) == 0 {
+		return nil
+	}
+	var notes []string
+	err := editGlobal(path, func(text []byte) ([]byte, error) {
+		g, err := parseGlobal(path, text)
+		if err != nil {
+			return nil, err
+		}
+		notes = nil
+		for _, e := range later {
+			if err := g.put(e, nil); err != nil {
+				return nil, err
+			}
+			notes = append(notes, fmt.Sprintf("%s in %s came later, so it stays.", e.Name, renderer.Tilde(path)))
+		}
+		return g.bytes(), nil
+	})
+	r.notes[path] = strings.Join(notes, " ")
+	return err
 }
 
 // putReceiptsBack tells the renderer again what is MCPScope's own in the files that are back.

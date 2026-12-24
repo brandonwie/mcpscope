@@ -187,6 +187,15 @@ func (s *sandbox) tree(dirs ...string) map[string]string {
 	return files
 }
 
+// files returns the whole home folder without the records of the renderer. These can differ, as long
+// as they fit the files.
+func (s *sandbox) files() map[string]string {
+	s.Helper()
+	all := s.tree(s.home)
+	maps.DeleteFunc(all, func(path, _ string) bool { return strings.Contains(path, "/receipts") })
+	return all
+}
+
 // same fails when files differ, and names them.
 func (s *sandbox) same(when string, got, want map[string]string) {
 	s.Helper()

@@ -2,7 +2,6 @@ package migrate
 
 import (
 	"encoding/json"
-	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -183,6 +182,67 @@ func TestARestoreRemembersEntriesWithoutARepository(t *testing.T) {
 	s.same("after the second undo", s.tree(s.home), before)
 }
 
+// Connecting again also saves the files that it does not have to change. What their owner writes
+// there later has nothing to do with it, and a restore lost it.
+func TestRestoreLeavesFilesThatTheChangeDidNotTouch(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	agents := func(agents ...string) func(*AdoptOptions) { return func(o *AdoptOptions) { o.Vendors = agents } }
+	s.connect(web, with("notion"), agents("claude", "codex"))
+	id := s.connect(web, agents("claude", "codex", "opencode")).BackupID
+	claude, codex := filepath.Join(web, ".mcp.json"), filepath.Join(web, ".codex", "config.toml")
+	s.write(claude, strings.Replace(s.read(claude), `"mcpServers": {`, `"mcpServers": { `+postgresEntry+`,`, 1))
+	s.write(codex, s.read(codex)+"\n[mcp_servers.postgres-local]\ncommand = \"postgres-mcp\"\n")
+	before := s.files()
+
+	undo := s.restore(id).UndoBackupID
+	for _, file := range []string{claude, codex} {
+		if text := s.read(file); !strings.Contains(text, "postgres-mcp") || !strings.Contains(text, "/s/notion") {
+			t.Errorf("%s: %s", file, text)
+		}
+	}
+	if text := s.read(filepath.Join(web, ".opencode", "opencode.json")); text != "" {
+		t.Errorf("the file of the new agent stays: %s", text)
+	}
+	s.restore(undo)
+	s.same("after the undo", s.files(), before)
+}
+
+// A restore puts the files of a repository back as a whole. Servers that somebody added to them
+// after the change were gone.
+func TestRestoreKeepsServersThatCameLater(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	claude, codex, opencode := filepath.Join(web, ".mcp.json"), filepath.Join(web, ".codex", "config.toml"), filepath.Join(web, ".opencode", "opencode.json")
+	s.write(claude, `{"mcpServers": {`+notionEntry+`}, "note": "mine"}`)
+	s.write(codex, "model = \"o3\"\n\n[mcp_servers.notion]\nurl = \"https://mcp.notion.com/mcp\"\n")
+	s.write(opencode, `{"mcp": {"servers": {"notion": {"type": "remote", "url": "https://mcp.notion.com/mcp"}}}}`)
+	old := map[string]string{claude: s.read(claude), codex: s.read(codex), opencode: s.read(opencode)}
+	id := s.connect(web, takeover).BackupID
+	s.write(claude, strings.Replace(s.read(claude), `"mcpServers": {`, `"mcpServers": { `+postgresEntry+`,`, 1))
+	s.write(codex, s.read(codex)+"\n[mcp_servers.postgres-local]\ncommand = \"postgres-mcp\"\n")
+	s.write(opencode, strings.Replace(s.read(opencode), `"servers": {`, `"servers": { "postgres-local": {"type": "local", "command": ["postgres-mcp"]},`, 1))
+	before := s.files()
+
+	rep := s.restore(id)
+	for file, text := range old {
+		s.says(rep, "postgres-local in ~/web-app/"+strings.TrimPrefix(file, web+"/")+" came later, so it stays")
+		now := s.read(file)
+		if !strings.Contains(now, "postgres-mcp") || strings.Contains(now, "127.0.0.1") || !strings.Contains(now, "https://mcp.notion.com/mcp") || len(now) < len(text) {
+			t.Errorf("%s: %s", file, now)
+		}
+	}
+	if len(s.settings().Repos) != 0 {
+		t.Error("the repository is still connected")
+	}
+	if rep = s.restore(rep.UndoBackupID); len(rep.Skipped) != 0 {
+		t.Errorf("%q", rep.Skipped)
+	}
+	s.same("after the undo", s.files(), before)
+}
+
 // A restore can bring a file back that its owner deleted since then. Taking the restore back left it.
 func TestTheUndoTakesAwayWhatTheRestoreBrought(t *testing.T) {
 	s := newSandbox(t)
@@ -256,17 +316,12 @@ func TestARestoreAroundAWorktreeCanBeTakenBack(t *testing.T) {
 			s.save(catalog("notion"))
 			web := s.newRepo("web-app")
 			login := s.worktree(web, "web-app-login")
-			files := func() map[string]string { // the records can differ, as long as they fit
-				all := s.tree(s.home)
-				maps.DeleteFunc(all, func(path, _ string) bool { return strings.Contains(path, "/receipts") })
-				return all
-			}
 			id := tc.change(s, web, login)
-			before := files()
+			before := s.files()
 			if rep := s.restore(s.restore(id).UndoBackupID); len(rep.Skipped) != 0 {
 				t.Errorf("%q", rep.Skipped)
 			}
-			s.same("after the undo", files(), before)
+			s.same("after the undo", s.files(), before)
 			check, err := renderer.Render(s.settings(), renderer.Options{StateDir: s.state, CheckOnly: true})
 			if err != nil || check.Drifted || check.Refused {
 				t.Errorf("MCPScope does not know its own entries any more: %+v %v", check, err)
