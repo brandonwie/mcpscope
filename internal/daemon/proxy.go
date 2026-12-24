@@ -28,6 +28,7 @@ import (
 // proxyMemory is what the proxy knows besides the state of each server. The zero value is ready.
 type proxyMemory struct {
 	userPath stdio.UserPath
+	retries  retries
 }
 
 type rpcRequest struct {
@@ -324,6 +325,7 @@ func (d *Daemon) failed(id string, st *serverState, err error, also func()) {
 			also()
 		}
 	})
+	d.proxy.retries.failed(id)
 }
 
 // All discovery methods share the Tier 1 policy and account epochs.
@@ -421,7 +423,7 @@ func (d *Daemon) warmUpstreamTools(ctx context.Context, serverID string) error {
 		return err
 	}
 	u := upstream{key: scope{server: serverID}, srv: srv, st: st, g: grant{ctx: st.ctx}}
-	_, _, err := d.callUpstreamToolsList(ctx, u, rpcRequest{Method: "tools/list", Params: json.RawMessage("{}")}, false)
+	_, _, err := d.callUpstreamToolsList(ctx, u, rpcRequest{Method: "tools/list", Params: json.RawMessage("{}")}, true)
 	return err
 }
 
@@ -536,6 +538,7 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, serverID string, srv ma
 		st.connected = true
 		st.lastError = ""
 	})
+	d.proxy.retries.answered(serverID)
 	return raw, nil
 }
 

@@ -364,6 +364,8 @@ func (d *Daemon) Shutdown(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// warmAllAuthenticated contacts every server with an account or a key once. The servers that do not
+// answer are tried again, see retry.go.
 func (d *Daemon) warmAllAuthenticated() {
 	d.mu.RLock()
 	var ids []string
@@ -377,13 +379,10 @@ func (d *Daemon) warmAllAuthenticated() {
 	}
 	d.mu.RUnlock()
 
-	go func() {
-		for _, id := range ids {
-			ctx, cancel := context.WithTimeout(d.root, 20*time.Second)
-			_ = d.warmUpstreamTools(ctx, id)
-			cancel()
-		}
-	}()
+	for _, id := range ids { // side by side, because one can take its whole limit
+		go d.warm(id)
+	}
+	go d.keepTrying()
 }
 
 func (d *Daemon) maybeReloadManifest() {
