@@ -53,7 +53,7 @@ final class ClosingRules: NSObject {
     }
 
     private func mouseDownElsewhere() {
-        guard isPointerOnIcon else { return close(.clickOutside) }
+        guard statusItem.iconFrame.contains(NSEvent.mouseLocation) else { return close(.clickOutside) }
         // The icon's window belongs to another process, so its clicks arrive here too, before the button acts.
         // Closing now would let the button open the panel again. A running system session is the exception:
         // macOS reports nothing for the second click.
@@ -71,8 +71,6 @@ final class ClosingRules: NSObject {
             guard let self, !self.monitors.isEmpty else { return }
             // Windows above the normal level belong to the panel: an alert, a popover, AutoFill suggestions.
             if let key = NSApp.keyWindow, key.level > .normal { return }
-            // A press on the icon closes the panel by itself. Closing here first would make it open again.
-            if NSEvent.pressedMouseButtons != 0, self.isPointerOnIcon { return }
             self.close(.focusLost)
         }
     }
@@ -96,6 +94,4 @@ final class ClosingRules: NSObject {
         // Also posted when only the menu bar or the Dock hides or shows, which is no reason to close.
         if NSScreen.screens.map(\.frame) != screens { close(.screenChange) }
     }
-
-    private var isPointerOnIcon: Bool { statusItem.iconFrame.contains(NSEvent.mouseLocation) }
 }

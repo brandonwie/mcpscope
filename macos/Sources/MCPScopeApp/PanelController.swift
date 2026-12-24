@@ -1,4 +1,5 @@
 import AppKit
+import MCPScopeUI
 import os
 import SwiftUI
 
@@ -22,7 +23,7 @@ final class PanelController: NSObject {
     private var topLeft = NSPoint.zero
     private let visit = PanelVisit()
     private lazy var rules = ClosingRules(panel: panel, statusItem: statusItem) { [weak self] in self?.close($0) }
-    private var lastClose = Date.distantPast
+    private var lastClose = (date: Date.distantPast, reason: ClosingRules.Reason.program)
 
     /// - Parameters:
     ///   - name: What VoiceOver says for the icon and the panel.
@@ -48,11 +49,12 @@ final class PanelController: NSObject {
     var isOpen: Bool { panel.isVisible }
 
     func open() {
+        guard !isOpen, let (icon, screen) = statusItem.place else { return }
         // While the app asks a question, the panel would not react to anything.
-        guard !isOpen, NSApp.modalWindow == nil, let icon = PanelPlacement.icon(of: statusItem) else { return }
-        let visible = icon.screen.visibleFrame
-        topLeft = PanelPlacement.topLeft(icon: icon.frame, visible: visible, width: width)
-        visit.maxHeight = min(maxHeight, topLeft.y - visible.minY - PanelPlacement.margin)
+        guard NSApp.modalWindow == nil else { return MenuBarSession.end(on: statusItem) }
+        let place = PanelPlacement.place(under: icon, on: screen, width: width)
+        topLeft = place.topLeft
+        visit.maxHeight = min(maxHeight, place.maxHeight)
         visit.number += 1
         onOpen()
         // The new view is laid out now, so the first frame has the right height.
@@ -65,7 +67,7 @@ final class PanelController: NSObject {
 
     func close(_ reason: ClosingRules.Reason = .program) {
         guard isOpen else { return }
-        lastClose = Date()
+        lastClose = (Date(), reason)
         log.debug("closed: \(reason.rawValue, privacy: .public)")
         rules.stop()
         panel.orderOut(nil)
@@ -115,11 +117,16 @@ final class PanelController: NSObject {
 
     @objc private func iconPressed() {
         if isOpen { return close(.icon) }
-        // Without a pause, this is the press that has just closed the panel: other rules may see it before the button does.
-        guard -lastClose.timeIntervalSinceNow > 0.3 else { return }
+        guard !closedMomentsAgo else { return }
         let event = NSApp.currentEvent
         let isSecondary = event?.type == .rightMouseDown || (event?.type == .leftMouseDown && event?.modifierFlags.contains(.control) == true)
         if isSecondary, secondaryMenu != nil { showSecondaryMenu() } else { open() }
+    }
+
+    /// A press on the icon can close the panel through another rule before the icon reacts, for example because
+    /// it takes the focus from the app. The same press must not open the panel again.
+    private var closedMomentsAgo: Bool {
+        -lastClose.date.timeIntervalSinceNow < 0.3
     }
 
     private func showSecondaryMenu() {
@@ -179,9 +186,14 @@ final class PanelController: NSObject {
 
     @objc(statusItem:didBeginExpandedInterfaceSession:)
     private func sessionBegan(_ item: NSStatusItem, session: NSObject) {
-        // The panel may be open without a session, from code or VoiceOver. Then this click closes it.
-        if isOpen { close(.icon) } else { open() }
-        if !isOpen { MenuBarSession.end(on: item) }
+        if isOpen {
+            // Opened by code or VoiceOver, so without a session. This click closes the panel.
+            close(.icon)
+        } else if closedMomentsAgo, lastClose.reason != .icon {
+            MenuBarSession.end(on: item)
+        } else {
+            open()
+        }
     }
 
     @objc(statusItemDidEndExpandedInterfaceSession:animated:)

@@ -1,6 +1,7 @@
+import Foundation
 import MCPScopeUI
 
-// What the app shell shows without a view: the menu bar icon and its words.
+// What the app shell decides without a view: the menu bar icon with its words, and the place of the panel.
 @MainActor
 extension MCPScopeSmoke {
     static func checkMenuBarIcon() async throws {
@@ -34,5 +35,35 @@ extension MCPScopeSmoke {
         await other.refresh().value
         try expect(other.menuBarState.shape == .stopped && other.menuBarState.lines == ["MCPScope cannot read its state"],
                    "no answer at all, not \(other.menuBarState)")
+    }
+
+    static func checkPanelPlacement() throws {
+        typealias Screen = PanelPlacement.Screen
+        let main = Screen(frame: NSRect(x: 0, y: 0, width: 3840, height: 2160), visible: NSRect(x: 0, y: 0, width: 3840, height: 2130))
+        func icon(_ x: CGFloat) -> NSRect { NSRect(x: x, y: 2130, width: 32, height: 27) }
+        func expectPlace(_ icon: NSRect, _ screen: Screen, _ topLeft: NSPoint, _ maxHeight: CGFloat, _ what: String) throws {
+            let place = PanelPlacement.place(under: icon, on: screen, width: 360)
+            try expect(place.topLeft == topLeft && place.maxHeight == maxHeight, "\(what), not \(place)")
+        }
+        try expectPlace(icon(2303), main, NSPoint(x: 2303, y: 2124), 2116, "the left edge on the icon")
+        try expectPlace(icon(3473), main, NSPoint(x: 3473 + 32 - 360, y: 2124), 2116, "the right edge on the icon when the left does not fit")
+        try expectPlace(icon(3830), main, NSPoint(x: 3840 - 8 - 360, y: 2124), 2116, "a margin beside an icon at the end of the menu bar")
+        let hidden = Screen(frame: main.frame, visible: main.frame)
+        try expectPlace(icon(2303), hidden, NSPoint(x: 2303, y: 2124), 2116, "the same place when the menu bar hides by itself")
+        let small = Screen(frame: NSRect(x: 0, y: 0, width: 360, height: 600), visible: NSRect(x: 0, y: 80, width: 360, height: 495))
+        try expectPlace(NSRect(x: 100, y: 575, width: 32, height: 24), small, NSPoint(x: 8, y: 569), 481, "no more height than above the Dock")
+
+        // A second display at the left, with a higher menu bar. AppKit knows only the icon on the main one.
+        let left = Screen(frame: NSRect(x: -1512, y: 1000, width: 1512, height: 982), visible: NSRect(x: -1512, y: 1000, width: 1512, height: 944))
+        func expectIcon(_ pointer: NSPoint, _ x: CGFloat, _ y: CGFloat, _ screen: Screen, _ what: String, left: Screen = left) throws {
+            let found = PanelPlacement.icon(icon(2303), home: main, screens: [main, left], pointer: pointer)
+            try expect(found.icon == NSRect(x: x, y: y, width: 32, height: 27) && found.screen == screen, "\(what), not \(found)")
+        }
+        try expectIcon(NSPoint(x: 2310, y: 2140), 2303, 2130, main, "the known icon after a click on it")
+        try expectIcon(NSPoint(x: -500, y: 1982), -516, 1944, left, "the icon of the other display at the upper edge of the screen")
+        try expectIcon(NSPoint(x: -500, y: 1945), -516, 1944, left, "the icon of the other display at the lower edge of the menu bar")
+        try expectIcon(NSPoint(x: -500, y: 1500), 2303, 2130, main, "the known icon when the pointer is not in a menu bar")
+        let bare = Screen(frame: left.frame, visible: left.frame)
+        try expectIcon(NSPoint(x: -500, y: 1960), -516, 1952, bare, "the icon of a display whose menu bar hides by itself", left: bare)
     }
 }
