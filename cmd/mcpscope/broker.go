@@ -1,0 +1,119 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/term"
+)
+
+const serviceTimeout = 15 * time.Second
+
+func setupBroker(fs *flag.FlagSet) action {
+	path := manifestFlag(fs)
+	noBrowser := noBrowserFlag(fs)
+	sshHost := sshFlag(fs)
+	asJSON := jsonFlag(fs)
+	return func(args []string) error {
+		verb, server := args[0], ""
+		if len(args) == 2 {
+			server = args[1]
+		}
+		if needs := verb == "login" || verb == "logout"; needs != (server != "") {
+			if needs {
+				return usagef("%s needs the name of a server", verb)
+			}
+			return usagef("%s takes no server", verb)
+		}
+		if *sshHost != "" && verb != "login" {
+			return usagef("--ssh works only with login")
+		}
+		switch verb {
+		case "status":
+			return brokerStatus(*path, *asJSON)
+		case "sync":
+			return brokerSync(*path, *asJSON)
+		case "login":
+			if *sshHost != "" {
+				return loginOverSSH(*sshHost, server, 3*time.Second)
+			}
+			return login(*path, server, server, *noBrowser, *asJSON)
+		case "logout":
+			return logout(*path, server, server, *asJSON)
+		default:
+			return showActivity(*path, *asJSON)
+		}
+	}
+}
+
+func brokerStatus(path string, asJSON bool) error {
+	return callService(path, serviceTimeout, func(ctx context.Context, bc *broker.Client, _ *manifest.Manifest) error {
+		down := bc.Health(ctx)
+		servers := []broker.ServerStatus{}
+		var listErr error
+		if down == nil {
+			if list, err := bc.ListServers(ctx); err != nil {
+				listErr = err
+			} else {
+				servers = list
+			}
+		}
+		if asJSON {
+			out := map[string]any{
+				"reachable": down == nil, "transport": bc.Transport, "endpoint": bc.BaseURL,
+				"socket": bc.SocketPath, "servers": servers,
+			}
+			if down != nil {
+				out["error"] = down.Error()
+			}
+			return printJSON(out)
+		}
+		p := term.New(os.Stdout)
+		if down != nil {
+			p.Printf("%s\n", sentence(serviceError(down).Error()))
+			return nil
+		}
+		p.Printf("The service is running with %s.\n", count(len(servers), "server", "servers"))
+		var rows [][]string
+		for _, s := range servers {
+			rows = append(rows, []string{s.Name, signInWords(s.EffectiveOAuthStatus()), count(s.ToolCount, "tool", "tools"), s.LastError})
+		}
+		p.Table("  ", rows)
+		return listErr
+	})
+}
+
+var signInStates = map[string]string{
+	"authenticated": "signed in", "sign_in_required": "needs a sign-in", "expired": "needs a sign-in",
+	"error": "needs a sign-in", "disabled": "paused", "none": "needs no sign-in",
+	"vaulted_header": "has a stored key", "header_missing": "needs its key",
+}
+
+func signInWords(status string) string {
+	if words := signInStates[status]; words != "" {
+		return words
+	}
+	return status
+}
+
+func brokerSync(path string, asJSON bool) error {
+	return callService(path, serviceTimeout, func(ctx context.Context, bc *broker.Client, m *manifest.Manifest) error {
+		res, err := bc.SyncCatalog(ctx, m)
+		if err != nil {
+			return err
+		}
+		if asJSON {
+			return printJSON(res)
+		}
+		fmt.Printf("The service read the manifest again. New: %d. Known before: %d.\n", len(res.Created), len(res.Skipped))
+		for _, e := range res.Errors {
+			fmt.Fprintf(os.Stderr, "  could not add %s\n", e)
+		}
+		return nil
+	})
+}

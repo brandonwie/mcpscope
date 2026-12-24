@@ -1,0 +1,69 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/term"
+)
+
+func setupKill(fs *flag.FlagSet) action {
+	path := manifestFlag(fs)
+	asJSON := jsonFlag(fs)
+	return func(args []string) error {
+		paused, err := parseSwitch(args[1])
+		if err != nil {
+			return err
+		}
+		return setPaused(*path, args[0], paused, *asJSON)
+	}
+}
+
+// setPaused stops or allows a server in every repository at once. The service remembers it
+// outside of the manifest, so that no config file changes.
+func setPaused(path, name string, paused, asJSON bool) error {
+	return callService(path, 10*time.Second, func(ctx context.Context, bc *broker.Client, m *manifest.Manifest) error {
+		id := name // kill also takes the ID that the service uses
+		if srv, ok := m.Servers[name]; ok {
+			if paused && !reachesService(m, name, srv) {
+				return fmt.Errorf("each agent starts %s by itself (stdio_mode=direct), so MCPScope cannot pause it. Set stdio_mode to shim in the manifest, or use the gateway", name)
+			}
+			id = srv.EffectiveBrokerID(name)
+		}
+		change := bc.EnableServer
+		if paused {
+			change = bc.DisableServer
+		}
+		if err := change(ctx, id); err != nil {
+			return err
+		}
+		if asJSON {
+			return printJSON(map[string]any{"server": id, "killed": paused, "transport": bc.Transport})
+		}
+		p := term.New(os.Stdout)
+		if paused {
+			p.Printf("%s %s everywhere. Agents get no tools from it until: mcpscope kill %s off\n", p.Yellow("Paused"), name, name)
+		} else {
+			p.Printf("%s %s. The repositories that have it on can use it again.\n", p.Green("Resumed"), name)
+		}
+		return nil
+	})
+}
+
+// reachesService reports if MCPScope sits between the agents and this server anywhere.
+func reachesService(m *manifest.Manifest, name string, srv manifest.ServerConfig) bool {
+	if srv.EffectiveStdioMode() != "direct" {
+		return true
+	}
+	for _, repo := range m.Repos {
+		if t, ok := repo.Servers[name]; ok && t.EffectiveExposure() == "gateway" {
+			return true
+		}
+	}
+	return false
+}

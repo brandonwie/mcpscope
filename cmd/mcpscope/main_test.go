@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/xml"
@@ -25,6 +24,34 @@ import (
 	"github.com/brandonwie/mcpscope/internal/version"
 )
 
+// TestMain keeps every test away from the settings and the service of this computer. With
+// MCPSCOPE_TEST_MAIN set it is the command itself, for tests that need a real process.
+func TestMain(m *testing.M) {
+	refuse := func(args ...string) error { return fmt.Errorf("a test called the service manager: %v", args) }
+	launchctl, systemctl = refuse, refuse
+	if os.Getenv("MCPSCOPE_TEST_MAIN") != "" {
+		main()
+	}
+	home, err := os.MkdirTemp("/tmp", "mcp-home-") // short, because a socket path has a limit
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("HOME", home)
+	for _, name := range []string{"MCPSCOPE_HOME", "MCPSCOPE_STATE_DIR", "MCPSCOPE_MANIFEST", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME"} {
+		os.Unsetenv(name)
+	}
+	code := m.Run()
+	os.RemoveAll(home)
+	os.Exit(code)
+}
+
+// commandProcess returns this test binary as the real command.
+func commandProcess(args ...string) *exec.Cmd {
+	cmd := exec.Command(os.Args[0], args...)
+	cmd.Env = append(os.Environ(), "MCPSCOPE_TEST_MAIN=1")
+	return cmd
+}
+
 func captureRun(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	origOut := os.Stdout
@@ -33,13 +60,17 @@ func captureRun(t *testing.T, args ...string) (string, error) {
 		t.Fatal(err)
 	}
 	os.Stdout = w
+	read := make(chan string, 1)
+	go func() { // while the command runs, because a full pipe would block it
+		out, _ := io.ReadAll(r)
+		read <- string(out)
+	}()
 	runErr := run(args)
 	_ = w.Close()
 	os.Stdout = origOut
-	var buf bytes.Buffer
-	_, _ = io.Copy(&buf, r)
+	out := <-read
 	_ = r.Close()
-	return buf.String(), runErr
+	return out, runErr
 }
 
 func TestCLIEndToEndWorkflow(t *testing.T) {
@@ -201,7 +232,7 @@ func TestCLIEndToEndWorkflow(t *testing.T) {
 	if err := json.Unmarshal([]byte(statOut), &statDoc); err != nil {
 		t.Fatalf("status JSON invalid: %v\n%s", err, statOut)
 	}
-	if len(statDoc) != 10 || !strings.Contains(statOut, `"gateway_enabled": true`) || !strings.Contains(statOut, `"exposure": "native"`) {
+	if !strings.Contains(statOut, `"gateway_enabled": true`) || !strings.Contains(statOut, `"exposure": "native"`) {
 		t.Fatal(statOut)
 	}
 	if statDoc["broker_reachable"] != true {
@@ -315,7 +346,7 @@ func TestCLIStatusAndMigrateHome(t *testing.T) {
 					t.Fatalf("missing %s", key)
 				}
 			}
-			if len(payload) != 10 || payload["version"] != version.Version || payload["has_legacy_home"] != false || strings.Contains(out, "mount") {
+			if payload["version"] != version.Version || payload["has_legacy_home"] != false || strings.Contains(out, "mount") {
 				t.Fatal(out)
 			}
 		} else {

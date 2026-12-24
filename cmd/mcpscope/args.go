@@ -1,0 +1,218 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+)
+
+// usageError is a wrong command line. It exits with 2, any other error with 1.
+type usageError struct {
+	msg  string
+	help string // the usage line, added when the command is known
+}
+
+func (e *usageError) Error() string {
+	if e.help == "" {
+		return e.msg
+	}
+	return e.msg + "\n" + e.help
+}
+
+func usagef(format string, args ...any) error {
+	return &usageError{msg: fmt.Sprintf(format, args...)}
+}
+
+// run parses args and does the work of the command.
+func (c command) run(args []string) error {
+	fs, do := c.flags()
+	err := c.parse(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return c.printHelp()
+	}
+	if err == nil {
+		err = do(fs.Args())
+	}
+	var wrong *usageError
+	if errors.As(err, &wrong) {
+		wrong.help = "Usage: " + c.usage() + "\nHelp:  mcpscope help " + c.name
+	}
+	return err
+}
+
+func (c command) flags() (*flag.FlagSet, action) {
+	fs := flag.NewFlagSet(c.name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard) // main prints the error, and printHelp prints the help
+	return fs, c.setup(fs)
+}
+
+func (c command) parse(fs *flag.FlagSet, args []string) error {
+	if !c.wraps {
+		args = reorderFlags(args, valueFlags(fs))
+	}
+	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+		return err
+	} else if err != nil {
+		return flagError(fs, err)
+	}
+	return checkArgs(placeholders(c.args), fs.Args())
+}
+
+func (c command) usage() string {
+	usage := strings.TrimSpace("mcpscope " + c.name + " " + c.args)
+	if fs, _ := c.flags(); len(flagNames(fs)) > 0 {
+		if before, after, ok := strings.Cut(usage, " -- "); ok {
+			return before + " [flags] -- " + after
+		}
+		usage += " [flags]"
+	}
+	return usage
+}
+
+// reorderFlags moves the flags before the arguments, because people also write them at the end.
+func reorderFlags(args []string, valueFlags map[string]bool) []string {
+	var flags, pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			pos = append(pos, a)
+			continue
+		}
+		flags = append(flags, a)
+		if name := strings.TrimLeft(a, "-"); !strings.Contains(name, "=") && valueFlags[name] {
+			if i+1 == len(args) {
+				return flags // with nothing after it, Parse reports the missing value
+			}
+			i++
+			flags = append(flags, args[i])
+		}
+	}
+	return append(append(flags, "--"), pos...)
+}
+
+func isSwitch(f *flag.Flag) bool {
+	b, ok := f.Value.(interface{ IsBoolFlag() bool })
+	return ok && b.IsBoolFlag()
+}
+
+func valueFlags(fs *flag.FlagSet) map[string]bool {
+	out := map[string]bool{}
+	fs.VisitAll(func(f *flag.Flag) { out[f.Name] = !isSwitch(f) })
+	return out
+}
+
+func flagNames(fs *flag.FlagSet) []string {
+	var out []string
+	fs.VisitAll(func(f *flag.Flag) { out = append(out, f.Name) })
+	return out
+}
+
+// flagError rewrites the messages of the flag package, which name every flag with one dash.
+func flagError(fs *flag.FlagSet, err error) error {
+	msg := err.Error()
+	if name, ok := strings.CutPrefix(msg, "flag provided but not defined: -"); ok {
+		msg = "unknown flag --" + name
+		if near := closest(name, flagNames(fs)); near != "" {
+			msg += ". Did you mean --" + near + "?"
+		}
+	} else if name, ok := strings.CutPrefix(msg, "flag needs an argument: -"); ok {
+		msg = "--" + name + " needs a value"
+	}
+	return usagef("%s", msg)
+}
+
+// placeholder is one argument in the usage text of a command.
+type placeholder struct {
+	name     string   // "server", or "on|off"
+	choices  []string // the only words that fit, if the command knows them
+	optional bool
+	many     bool
+}
+
+func placeholders(usage string) []placeholder {
+	var out []placeholder
+	for _, word := range strings.Fields(usage) {
+		if word == "--" {
+			continue
+		}
+		word, many := strings.CutSuffix(word, "...")
+		p := placeholder{name: strings.Trim(word, "<>[]"), optional: strings.HasPrefix(word, "["), many: many}
+		if strings.Contains(p.name, "|") {
+			p.choices = strings.Split(p.name, "|")
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func checkArgs(want []placeholder, got []string) error {
+	for i, p := range want {
+		if i >= len(got) {
+			if p.optional {
+				return nil
+			}
+			return usagef("missing <%s>", p.name)
+		}
+		if p.many {
+			return nil
+		}
+		// toggle and kill also take the older words true, false, 1 and 0.
+		if p.choices != nil && p.name != "on|off" && !slices.Contains(p.choices, got[i]) {
+			return usagef("%q is not one of %s%s", got[i], strings.Join(p.choices, ", "), didYouMean(got[i], p.choices))
+		}
+	}
+	if len(got) > len(want) {
+		return usagef("unexpected argument %q", got[len(want)])
+	}
+	return nil
+}
+
+func didYouMean(word string, names []string) string {
+	if near := closest(word, names); near != "" {
+		return fmt.Sprintf(". Did you mean %q?", near)
+	}
+	return ""
+}
+
+// closest returns the name that word was probably meant to be, or "" when none is near.
+func closest(word string, names []string) string {
+	word = strings.ToLower(word)
+	best, bestEdits := "", min(2, len(word)/2)+1
+	for _, name := range names {
+		edits := editDistance(word, strings.ToLower(name))
+		if len(word) > 1 && strings.HasPrefix(name, word) {
+			edits = 0
+		}
+		if edits < bestEdits {
+			best, bestEdits = name, edits
+		}
+	}
+	return best
+}
+
+func editDistance(a, b string) int {
+	row := make([]int, len(b)+1)
+	for j := range row {
+		row[j] = j
+	}
+	for i := range len(a) {
+		diagonal := row[0]
+		row[0] = i + 1
+		for j := range len(b) {
+			edit := diagonal
+			if a[i] != b[j] {
+				edit++
+			}
+			diagonal = row[j+1]
+			row[j+1] = min(edit, row[j]+1, row[j+1]+1)
+		}
+	}
+	return row[len(b)]
+}

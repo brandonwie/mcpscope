@@ -1,0 +1,70 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"os"
+	"strings"
+
+	"github.com/brandonwie/mcpscope/internal/renderer"
+	"github.com/brandonwie/mcpscope/internal/term"
+)
+
+func setupRender(fs *flag.FlagSet) action {
+	path := manifestFlag(fs)
+	repo := fs.String("repo", "", "rewrite only this `repo`, by name")
+	dryRun := fs.Bool("dry-run", false, "show what would change, and change nothing")
+	check := fs.Bool("check", false, "change nothing, and exit with 1 when a file is out of date")
+	noExclude := fs.Bool("no-exclude", false, "do not hide the files from Git in .git/info/exclude")
+	asJSON := jsonFlag(fs)
+	return func([]string) error {
+		m, err := loadManifest(*path)
+		if err != nil {
+			return err
+		}
+		if _, ok := m.Repos[*repo]; !ok && *repo != "" {
+			return unknownRepo(m, *repo)
+		}
+		rep, err := renderer.Render(m, renderer.Options{DryRun: *dryRun, CheckOnly: *check, RepoFilter: *repo, EnsureExclude: !*noExclude})
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			if err := printJSON(rep); err != nil {
+				return err
+			}
+		} else {
+			printRender(term.New(os.Stdout), rep)
+		}
+		switch {
+		case *check && rep.Drifted:
+			return errors.New("some config files are out of date. Rewrite them with: mcpscope render")
+		case rep.Refused:
+			return errors.New("some config files were not written, because Git tracks them or another tool wrote them")
+		}
+		return nil
+	}
+}
+
+var renderWords = map[string]string{
+	"updated": "updated", "would_update": "would change", "drift": "out of date", "removed": "removed",
+	"skipped_missing": "folder is missing",
+}
+
+func printRender(p *term.Printer, rep *renderer.Report) {
+	var rows [][]string
+	same := 0
+	for _, a := range rep.Actions {
+		if a.Status == "unchanged" {
+			same++
+			continue
+		}
+		word := renderWords[a.Status]
+		if strings.HasPrefix(a.Status, "refused") {
+			word = p.Red("not written")
+		}
+		rows = append(rows, []string{word, a.Repo, agentName(a.Vendor), tilde(a.Path), a.Detail})
+	}
+	p.Table("", rows)
+	p.Printf("%s up to date.\n", count(same, "config file is", "config files are"))
+}
