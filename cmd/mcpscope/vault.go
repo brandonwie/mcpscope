@@ -216,15 +216,18 @@ func (c keyChange) clear(m *manifest.Manifest, store *oauth.Store) (string, erro
 		srv.AuthTier, srv.OAuth, srv.Headers = before.AuthTier, before.OAuth, before.Headers
 	}
 	if c.signIn && srv.EffectiveAuthTier() == "vaulted_header" {
-		srv.AuthTier = "broker"
+		srv.AuthTier, srv.Headers = "broker", maps.Clone(srv.Headers) // old still says which keys go away
 		maps.DeleteFunc(srv.Headers, func(_, v string) bool { return strings.HasPrefix(v, manifest.VaultedHeaderPrefix) })
 	}
-	changed := !reflect.DeepEqual(srv, old)
-	if !changed && !slices.ContainsFunc(slices.Collect(maps.Values(old.Headers)), func(ref string) bool {
+	done, changed := "Removed the stored keys of "+c.server, !reflect.DeepEqual(srv, old)
+	if !slices.ContainsFunc(slices.Collect(maps.Values(old.Headers)), func(ref string) bool {
 		_, stored := store.GetHeader(ref, old.URL)
 		return stored
 	}) {
-		return c.server + " has no stored key.", nil
+		if !changed {
+			return c.server + " has no stored key.", nil
+		}
+		done = c.server + " had no stored key"
 	}
 	if err := store.ClearHeaders(old); err != nil {
 		return "", err
@@ -235,7 +238,7 @@ func (c keyChange) clear(m *manifest.Manifest, store *oauth.Store) (string, erro
 			return "", err
 		}
 	}
-	return fmt.Sprintf("Removed the stored keys of %s. %s", c.server, c.withoutKey(srv, store)), nil
+	return done + ". " + c.withoutKey(srv, store), nil
 }
 
 // withoutKey says how agents get to a server that lost its keys.

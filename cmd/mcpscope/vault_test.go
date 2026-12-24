@@ -73,9 +73,22 @@ func TestClearTheKeysOfAKeyServer(t *testing.T) {
 		t.Error("the key is still there")
 	}
 	succeeds(t, "vault clear-headers sentry", "sentry has no stored key.")
-	succeeds(t, "vault clear-headers sentry --sign-in", "mcpscope login sentry")
+	succeeds(t, "vault clear-headers sentry --sign-in", "sentry had no stored key. If it needs a sign-in: mcpscope login sentry")
 	if after := readManifest(t, path).Servers["sentry"]; after.EffectiveAuthTier() != "broker" || len(after.Headers) != 0 {
 		t.Errorf("with a sign-in: %+v", after)
+	}
+}
+
+// An import from the agents stores a key too, but it has no settings to go back to.
+func TestASignInInPlaceOfAnImportedKey(t *testing.T) {
+	home := testHome(t)
+	url, ref := readManifest(t, saveFixture(t, home)).Servers["sentry"].URL, onboard.HeaderRef("sentry", "X-Api-Key")
+	if err := keyStore(t, home).PutHeader(ref, url, "private-value"); err != nil {
+		t.Fatal(err)
+	}
+	succeeds(t, "vault clear-headers sentry --sign-in", "Removed the stored keys of sentry. If it needs a sign-in: mcpscope login sentry")
+	if _, stored := keyStore(t, home).GetHeader(ref, url); stored {
+		t.Error("the key is still there")
 	}
 }
 
