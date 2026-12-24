@@ -62,6 +62,7 @@ agents claude agy --repo web-app
 remove notion --dry-run
 remove notion
 add notion https://notion.example.com/mcp
+disallow playwright
 verify web-app linear
 verify web-app playwright
 backups

@@ -266,6 +266,13 @@ agents reach it live, through the gateway.`,
 			example: "mcpscope toggle web-app notion on --exposure gateway",
 		},
 		{
+			name: "disallow", args: "<server>", setup: setupDisallow,
+			summary: "Take back that the service may run the command of a local server",
+			about: `mcpscope toggle --approve-stdio gives this permission. Without it, the command ends at once where
+the service runs it, and agents start the server themselves, in new sessions.`,
+			example: "mcpscope disallow playwright",
+		},
+		{
 			name: "kill", args: "<server> <on|off>", setup: setupKill,
 			summary: "Pause (on) or resume (off) a server everywhere",
 			about:   "The same as mcpscope pause and mcpscope resume.",
