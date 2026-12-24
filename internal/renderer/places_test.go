@@ -90,6 +90,29 @@ func TestAWorktreeOnItsOwnLeavesTheOthersAlone(t *testing.T) {
 	}
 }
 
+// When a worktree has no entry of its own any more, its main folder takes it back. It still has a
+// record of what it wrote there before, so it took the newer entries for edits of the user.
+func TestTheMainFolderTakesAWorktreeBack(t *testing.T) {
+	r := newSharedRepo(t)
+	r.m.Servers["postgres-local"] = manifest.ServerConfig{Transport: "stdio", StdioMode: "shim", Command: "postgres-mcp"}
+	r.m.Repos["web-app"].Servers["postgres-local"] = manifest.ServerToggle{Enabled: true}
+	worktree := filepath.Join(r.home, "web-app-login")
+	runGit(t, r.dir, "worktree", "add", "-q", "-b", "login", worktree)
+	r.render(Options{})
+	alone := r.m.Repos["web-app"]
+	alone.Path, alone.Worktrees = "$HOME/web-app-login", "none"
+	r.m.Repos["login"] = alone
+	r.render(Options{RepoFilter: "login"})
+	delete(r.m.Repos, "login")
+	r.render(Options{})
+	for _, rel := range r.configs {
+		raw, err := os.ReadFile(filepath.Join(worktree, rel))
+		if text := string(raw); err != nil || !strings.Contains(text, "/mcp/r/web-app/s/notion") || strings.Contains(text, "/mcp/r/login/") || strings.Contains(text, `"login"`) {
+			t.Errorf("%s does not belong to the main folder: %s %v", rel, text, err)
+		}
+	}
+}
+
 // The folder of a bare repository holds no files, so Git cannot tell what is shared there.
 func TestWorktreesOfABareRepository(t *testing.T) {
 	r := newSharedRepo(t)

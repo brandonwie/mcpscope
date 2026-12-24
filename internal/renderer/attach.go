@@ -413,7 +413,7 @@ func (r *reconciler) claimTables(d *tomlDoc, rec receipt, wanted []string) (chan
 		take := r.Takeover && r.served("codex")[id]
 		hash, known := rec.Servers[id]
 		switch {
-		case !known || hash == hashes[id]:
+		case !known || hash == hashes[id] || r.forAnother(id, table[id]):
 			d.owned[id] = d.owned[id] || known || here || take
 		case take, here && (r.clean || r.Takeover):
 			d.owned[id] = true

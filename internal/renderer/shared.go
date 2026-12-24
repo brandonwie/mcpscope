@@ -236,7 +236,7 @@ const (
 // author tells who wrote an entry of a shared file.
 func (r *reconciler) author(t sharedJSON, rec receipt, old []byte, name string, value any) author {
 	if hash, ok := rec.Servers[name]; ok {
-		if hash == entryHash(value) || hash == digest(encode(value)) {
+		if hash == entryHash(value) || hash == digest(encode(value)) || r.forAnother(name, value) {
 			return ours
 		}
 		return changed
@@ -273,22 +273,37 @@ func entryHash(value any) string { return digest(encodeNoEscape(value)) }
 // pointsHere reports whether an entry sends its agent to MCPScope under this name. Nobody
 // else writes such an entry, so it is MCPScope's own even when no receipt tells.
 func pointsHere(m *manifest.Manifest, name string, value any) bool {
+	_, here := leadsTo(m, name, value)
+	return here
+}
+
+// forAnother reports whether an entry sends its agent to MCPScope for another repository. MCPScope
+// wrote that one too, when the folder had its own entry in the manifest or another name.
+func (r *reconciler) forAnother(name string, value any) bool {
+	slug, here := leadsTo(r.m, name, value)
+	return here && slug != "" && slug != r.slug
+}
+
+// leadsTo returns the repository that an entry names when it sends its agent to MCPScope. Very old
+// entries name none.
+func leadsTo(m *manifest.Manifest, name string, value any) (slug string, here bool) {
 	found := scanner.ExtractJSONServerMap(map[string]any{name: value})
 	if len(found) != 1 || !found[0].AlreadyBrokered {
-		return false
+		return "", false
 	}
-	if found[0].Transport != "http" {
-		return true // the wrapper command names the server itself
+	if found[0].Transport != "http" { // the wrapper command names the server itself
+		slug, _, _ = scanner.ParseStdioShimArgs(found[0].Command, found[0].Args)
+		return slug, true
 	}
 	u, err := url.Parse(found[0].URL)
 	if err != nil {
-		return false
+		return "", false
 	}
-	if _, gateway := manifest.ParseGatewayPath(u.Path); gateway {
-		return name == manifest.GatewayServerName
+	if slug, gateway := manifest.ParseGatewayPath(u.Path); gateway {
+		return slug, name == manifest.GatewayServerName
 	}
-	_, id, ok := manifest.ParseBrokerPath(u.Path)
-	return ok && (id == name || id == m.Servers[name].EffectiveBrokerID(name))
+	slug, id, ok := manifest.ParseBrokerPath(u.Path)
+	return slug, ok && (id == name || id == m.Servers[name].EffectiveBrokerID(name))
 }
 
 // served returns the names that MCPScope answers for in the config of an agent, also when a
