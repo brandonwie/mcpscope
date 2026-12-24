@@ -68,9 +68,12 @@ func TestWatchEventsGivesUpOnAnEndlessLine(t *testing.T) {
 	left := make(chan struct{})
 	socket := serveEvents(t, func(w http.ResponseWriter, r *http.Request) {
 		defer close(left)
+		_, _ = io.WriteString(w, "data: ")
 		chunk := strings.Repeat("x", 64<<10)
-		for _, err := io.WriteString(w, "data: "); err == nil; {
-			_, err = io.WriteString(w, chunk)
+		for range 256 { // 16 MiB, so that a client without a limit fails too
+			if _, err := io.WriteString(w, chunk); err != nil {
+				return
+			}
 		}
 	})
 	err := WatchEvents(context.Background(), socket, func(Event) { t.Error("event from an endless line") })

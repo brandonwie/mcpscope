@@ -10,7 +10,9 @@ import (
 
 // This file decides what counts as a change. Code that can move a value of
 // `mcpscope status --json` runs inside changeState or changeServer. Both compare what
-// status shows before and after, so an action without a visible effect stays silent.
+// status shows before and after, so an action without a visible effect stays silent. Two
+// things have their own comparison: handleCacheClear, and scanWorktreesOnce for the folders
+// of the repositories.
 //
 // Lock order: serverState.initMu or Daemon.reloadMu, then Daemon.mu, then one of
 // serverState.mu, sessionHub.mu, the cache and the vault. eventHub.mu is always the last

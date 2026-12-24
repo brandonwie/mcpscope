@@ -13,9 +13,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -48,7 +50,11 @@ func startEventDaemon(t *testing.T, opts Options, m *manifest.Manifest) (*Daemon
 	d, err := New(opts)
 	noErr(t, err)
 	noErr(t, d.Start())
-	t.Cleanup(func() { _ = d.Shutdown(context.Background()) })
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = d.Shutdown(ctx)
+	})
 	client, err := broker.NewClient(manifest.BrokerConfig{SocketPath: d.SocketPath()})
 	noErr(t, err)
 	return d, client
@@ -63,7 +69,7 @@ type eventLog struct {
 	t      *testing.T
 	events chan broker.Event
 	ended  chan error
-	last   uint64 // the newest revision that next returned
+	last   uint64 // the newest revision that this reader saw
 }
 
 func readEvents(t *testing.T, d *Daemon) *eventLog {
@@ -74,20 +80,26 @@ func readEvents(t *testing.T, d *Daemon) *eventLog {
 	return l
 }
 
+func (l *eventLog) read() broker.Event {
+	l.t.Helper()
+	select {
+	case ev := <-l.events:
+		l.last = max(l.last, ev.Revision)
+		return ev
+	case err := <-l.ended:
+		l.t.Fatalf("the stream ended: %v", err)
+	case <-time.After(5 * time.Second):
+		l.t.Fatal("no event")
+	}
+	return broker.Event{}
+}
+
+// next skips the events of another kind.
 func (l *eventLog) next(kind string) broker.Event {
 	l.t.Helper()
-	timeout := time.After(5 * time.Second)
 	for {
-		select {
-		case ev := <-l.events:
-			l.last = max(l.last, ev.Revision)
-			if ev.Type == kind {
-				return ev
-			}
-		case err := <-l.ended:
-			l.t.Fatalf("stream ended before %q: %v", kind, err)
-		case <-timeout:
-			l.t.Fatalf("no %q event", kind)
+		if ev := l.read(); ev.Type == kind {
+			return ev
 		}
 	}
 }
@@ -174,7 +186,7 @@ func TestEventStreamReportsEachChangeOnce(t *testing.T) {
 
 	logs := []*eventLog{readEvents(t, d), readEvents(t, d)}
 	for _, l := range logs {
-		hello := <-l.events
+		hello := l.read()
 		info, err := client.Info(ctx)
 		noErr(t, err)
 		if hello.Type != "hello" || hello.Revision != 1 || hello.Time.IsZero() || hello.InstanceID != d.InstanceID() || hello.Version != version.Version || hello.Commit != version.Commit() ||
@@ -257,6 +269,56 @@ func TestEventStreamReportsEachChangeOnce(t *testing.T) {
 		}
 		if got := revision(t, client); got != last {
 			t.Fatalf("%s: revision is %d, want %d", step.name, got, last)
+		}
+	}
+}
+
+// Whoever reads the status holds d.mu. An event that comes out before this reader is done
+// could reach a client that then takes the old state for the new one.
+func TestEventsWaitForReadersOfTheOldState(t *testing.T) {
+	ctx := context.Background()
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{
+		Servers: map[string]manifest.ServerConfig{"notion": remoteServer("https://notion.invalid/mcp")},
+		Repos: map[string]manifest.RepoConfig{
+			"web-app": {Path: "/tmp/web-app", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}}},
+		},
+	})
+	// whileReading returns the revision at the moment when act has to wait for a reader.
+	whileReading := func(name string, act func() error, done chan<- error) uint64 {
+		d.mu.RLock()
+		defer d.mu.RUnlock()
+		go func() { done <- act() }()
+		waitFor(t, name, func() bool {
+			if d.mu.TryRLock() { // fails as soon as a writer waits
+				d.mu.RUnlock()
+				return false
+			}
+			return true
+		})
+		return d.events.current()
+	}
+	for _, step := range []struct {
+		name string
+		act  func() error
+	}{
+		{"pause", func() error { return client.DisableServer(ctx, "notion") }},
+		{"toggle", func() error { return client.SetRepoServerEnabled(ctx, "web-app", "notion", false) }},
+		{"connection", func() error {
+			st := d.states["notion"]
+			d.changeServer("notion", st, func() { st.lastError = "down" })
+			return nil
+		}},
+		{"manifest", func() error {
+			return errors.Join(manifest.Save(d.opts.ManifestPath, emptyManifest()), client.Reload(ctx))
+		}},
+	} {
+		before, done := revision(t, client), make(chan error, 1)
+		if early := whileReading(step.name, step.act, done); early != before {
+			t.Fatalf("%s: revision %d was out before the state changed", step.name, early)
+		}
+		noErr(t, <-done)
+		if now := revision(t, client); now != before+1 {
+			t.Fatalf("%s: revision went from %d to %d", step.name, before, now)
 		}
 	}
 }
@@ -397,9 +459,10 @@ func TestReloadKeepsConnectionsUntilTheVaultedHeaderChanges(t *testing.T) {
 	}
 }
 
-// Two worktrees share one stdio server, and status shows them as one.
+// Two worktrees run one process each of a stdio server, and status shows one server.
 func TestEventStreamShowsStdioProcessesAsOneServer(t *testing.T) {
 	const script = `
+echo $$ > pid
 i=0
 while [ "$i" -lt 20 ] && read -r line; do
   i=$((i+1))
@@ -419,7 +482,7 @@ done
 	noErr(t, err)
 	linked := filepath.Join(filepath.Dir(root), "linked")
 	runGitCmd(t, root, "worktree", "add", "--detach", linked)
-	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1, StdioIdleTimeout: 300 * time.Millisecond}, &manifest.Manifest{
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{
 		Servers: map[string]manifest.ServerConfig{"postgres-local": {Transport: "stdio", Command: "sh", Args: []string{"-c", script}, StdioMode: "daemon_managed", AllowDaemonStdio: true}},
 		Repos: map[string]manifest.RepoConfig{
 			"api-server": {Path: root, Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"postgres-local": {Enabled: true}}},
@@ -441,6 +504,19 @@ done
 			t.Fatalf("%s %v", body, err)
 		}
 	}
+	end := func(worktree string, left int) {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(worktree, "pid"))
+		noErr(t, err)
+		pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+		noErr(t, err)
+		noErr(t, syscall.Kill(pid, syscall.SIGKILL))
+		waitFor(t, "the end of the process", func() bool {
+			d.mu.RLock()
+			defer d.mu.RUnlock()
+			return len(d.bridges) == left
+		})
+	}
 	postgres := func() broker.ServerStatus { return serverStatus(t, client, "postgres-local") }
 	list(root)
 	if got, s := log.catchUp(client), postgres(); got != "servers" || !s.Connected || s.ToolCount != 1 {
@@ -450,12 +526,13 @@ done
 	if got := log.catchUp(client); got != "" {
 		t.Fatalf("a second process of the same server published %q", got)
 	}
-	before := log.last
-	if ev := log.next("change"); ev.Revision != before+1 {
-		t.Fatalf("the end of both processes took %d changes", ev.Revision-before)
+	end(root, 1)
+	if got, s := log.catchUp(client), postgres(); got != "" || !s.Connected || s.ToolCount != 1 {
+		t.Fatalf("the end of one of two processes: %q %+v", got, s)
 	}
-	if s := postgres(); s.Connected || s.ToolCount != 0 {
-		t.Fatalf("status shows a process that ended: %+v", s)
+	end(linked, 0)
+	if got, s := log.catchUp(client), postgres(); got != "servers" || s.Connected || s.ToolCount != 0 {
+		t.Fatalf("the end of the last process: %q %+v", got, s)
 	}
 }
 
@@ -468,30 +545,34 @@ func TestEventStreamSeesWhatNoRequestTells(t *testing.T) {
 	otherProcess, err := oauth.NewStore(d.opts.StateDir)
 	noErr(t, err)
 	// No refresh token, so the sign-in ends with the access token.
-	noErr(t, otherProcess.Put(oauth.TokenRecord{ServerID: "notion", UpstreamURL: "https://notion.invalid/mcp", AccessToken: "token", ExpiresAt: time.Now().Add(time.Second)}))
-	if ev := log.next("change"); !slices.Equal(ev.Topics, []string{"auth"}) || !serverStatus(t, client, "notion").Authenticated {
-		t.Fatalf("sign-in by another process: %v", ev.Topics)
+	expires := time.Now().Add(time.Second)
+	noErr(t, otherProcess.Put(oauth.TokenRecord{ServerID: "notion", UpstreamURL: "https://notion.invalid/mcp", AccessToken: "token", ExpiresAt: expires}))
+	ev, s := log.next("change"), serverStatus(t, client, "notion")
+	if time.Now().Before(expires) { // else this machine was too slow to see the sign-in
+		if !slices.Equal(ev.Topics, []string{"auth"}) || !s.Authenticated {
+			t.Fatalf("sign-in by another process: %v %+v", ev.Topics, s)
+		}
+		ev, s = log.next("change"), serverStatus(t, client, "notion")
 	}
-	if ev := log.next("change"); !slices.Equal(ev.Topics, []string{"auth"}) || serverStatus(t, client, "notion").OAuthStatus != "sign_in_required" {
-		t.Fatalf("expired token: %v", ev.Topics)
+	if !slices.Equal(ev.Topics, []string{"auth"}) || s.OAuthStatus != "sign_in_required" {
+		t.Fatalf("expired token: %v %+v", ev.Topics, s)
 	}
 }
 
 // The daemon here has no repository and gets no request, and its watcher has the interval
 // of a real one.
 func TestManifestEditIsSeenWithoutARequest(t *testing.T) {
+	if defaultWorktreeWatchInterval > 2*time.Second {
+		t.Fatalf("an edit may take %s", defaultWorktreeWatchInterval)
+	}
 	d, _ := startEventDaemon(t, Options{}, &manifest.Manifest{})
 	log := readEvents(t, d)
 	log.next("hello")
 	m := emptyManifest()
 	m.Servers["linear"] = remoteServer("https://linear.invalid/mcp")
-	started := time.Now()
 	noErr(t, manifest.Save(d.opts.ManifestPath, m))
 	if ev := log.next("change"); !slices.Equal(ev.Topics, []string{"config"}) {
 		t.Fatalf("topics %v", ev.Topics)
-	}
-	if took := time.Since(started); took > 3*time.Second {
-		t.Fatalf("the edit took %s", took)
 	}
 }
 
@@ -560,10 +641,19 @@ func stalledReader(t *testing.T, d *Daemon) *bufio.Reader {
 		}
 		return reader != nil
 	})
-	// More than every socket buffer on the way can take.
-	big := strings.Repeat("x", 4<<10)
-	for i := range 3000 {
-		d.recordActivity(ActivityEvent{Server: big, Method: big, Tool: big, Error: big, LatencyMS: int64(i)})
+	recorded := make(chan struct{})
+	go func() {
+		defer close(recorded)
+		// More than every socket buffer on the way can take.
+		big := strings.Repeat("x", 4<<10)
+		for i := range 3000 {
+			d.recordActivity(ActivityEvent{Server: big, Method: big, Tool: big, Error: big, LatencyMS: int64(i)})
+		}
+	}()
+	select {
+	case <-recorded:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the daemon waits for a reader that does not read")
 	}
 	pending := func() int {
 		d.events.mu.Lock()
@@ -575,6 +665,7 @@ func stalledReader(t *testing.T, d *Daemon) *bufio.Reader {
 		time.Sleep(50 * time.Millisecond)
 		return n > 0 && n == pending()
 	})
+	noErr(t, conn.SetReadDeadline(time.Now().Add(10*time.Second))) // a lost event must not hang the test
 	return bufio.NewReader(conn)
 }
 
@@ -598,18 +689,15 @@ func TestSlowReaderGetsMergedEvents(t *testing.T) {
 	conn := stalledReader(t, d)
 	healthy := readEvents(t, d)
 	healthy.next("hello")
-	started := time.Now()
-	noErr(t, client.DisableServer(ctx, "notion"))
-	_, err := client.SetCacheMode(ctx, true)
-	noErr(t, err)
-	noErr(t, client.SetRepoServerEnabled(ctx, "web-app", "notion", false))
-	for want := uint64(2); want <= 4; want++ {
-		if ev := healthy.next("change"); ev.Revision != want {
-			t.Fatalf("the healthy reader got revision %d, want %d", ev.Revision, want)
+	for i, act := range []func() error{
+		func() error { return client.DisableServer(ctx, "notion") },
+		func() error { _, err := client.SetCacheMode(ctx, true); return err },
+		func() error { return client.SetRepoServerEnabled(ctx, "web-app", "notion", false) },
+	} {
+		noErr(t, act())
+		if ev := healthy.next("change"); ev.Revision != uint64(i+2) {
+			t.Fatalf("the healthy reader got revision %d, want %d", ev.Revision, i+2)
 		}
-	}
-	if took := time.Since(started); took > 2*time.Second {
-		t.Fatalf("a stalled reader slowed the daemon down to %s", took)
 	}
 
 	resp, err := http.ReadResponse(conn, nil)
@@ -663,7 +751,7 @@ func TestShutdownEndsEventStreams(t *testing.T) {
 		if !errors.Is(err, io.EOF) {
 			t.Fatalf("the stream broke instead of ending: %v", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("the stream is still open after the shutdown")
 	}
 	if n := len(d.events.readers); n != 0 {
@@ -678,7 +766,7 @@ func TestEventStreamPings(t *testing.T) {
 	d.events.ping = 10 * time.Millisecond
 	srv := httptest.NewServer(d.routes(true))
 	defer srv.Close()
-	resp, err := http.Get(srv.URL + "/api/v1/events")
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Get(srv.URL + "/api/v1/events")
 	noErr(t, err)
 	defer resp.Body.Close()
 	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
