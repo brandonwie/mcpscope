@@ -46,16 +46,17 @@ final class WindowController: NSObject, NSWindowDelegate {
 
 extension NSWindow {
     static func main(store: AppStore) -> NSWindow {
-        let hosting = NSHostingController(rootView: MainWindowView(store: store))
-        // The user decides how large the window is, not the page in it.
-        hosting.sizingOptions = []
+        // The hosting controller replaces the smallest size of the window with the one of its view, so the view
+        // has to say it: 900 by 560, without the 52 points of the title bar. Above that, the user decides how
+        // large the window is, and not the page in it.
+        let hosting = NSHostingController(rootView: MainWindowView(store: store).frame(minWidth: 900, minHeight: 560 - 52))
+        hosting.sizingOptions = .minSize
         hosting.sceneBridgingOptions = [.toolbars, .title]
-        let window = NSWindow(contentViewController: hosting)
-        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-        window.title = "MCPScope"
+        let window = NSWindow.titled([.miniaturizable, .resizable, .fullSizeContentView], "MCPScope")
         window.toolbarStyle = .unified
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenPrimary]
-        window.contentMinSize = NSSize(width: 900, height: 560)
+        // The style comes first: only then the hosting controller gives the window a toolbar.
+        window.contentViewController = hosting
         window.setContentSize(NSSize(width: 1180, height: 760))
         window.restorePlace("MCPScopeMain")
         return window
@@ -63,11 +64,18 @@ extension NSWindow {
 
     static func settings(store: AppStore, loginItem: any LoginItemManaging) -> NSWindow {
         let hosting = NSHostingController(rootView: SettingsView(store: store, loginItem: loginItem))
-        let window = NSWindow(contentViewController: hosting)
-        window.styleMask = [.titled, .closable]
-        window.title = "MCPScope Settings"
+        let window = NSWindow.titled([], "MCPScope Settings")
         window.collectionBehavior = .moveToActiveSpace
+        window.contentViewController = hosting
+        // Without its real size, the window would not open in the middle.
+        window.setContentSize(hosting.view.fittingSize)
         window.restorePlace("MCPScopeSettings")
+        return window
+    }
+
+    private static func titled(_ style: StyleMask, _ title: String) -> NSWindow {
+        let window = NSWindow(contentRect: .zero, styleMask: style.union([.titled, .closable]), backing: .buffered, defer: true)
+        window.title = title
         return window
     }
 
