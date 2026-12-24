@@ -93,15 +93,20 @@ func setupSwitch(enabled bool) func(*flag.FlagSet) action {
 	}
 }
 
-// checkRepoFlag refuses an empty --repo. A script can have a variable that is not set, and then the
-// command must not change the repository that it happens to run in.
-func checkRepoFlag(fs *flag.FlagSet) (err error) {
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "repo" && strings.TrimSpace(f.Value.String()) == "" {
-			err = usagef("--repo is empty. Name a repository, or leave --repo out for the one around the current folder")
-		}
-	})
-	return err
+// checkRepoFlag refuses an empty --repo, so that a command does not change the repository that it
+// happens to run in.
+func checkRepoFlag(fs *flag.FlagSet) error {
+	if isEmpty(fs, "repo") {
+		return usagef("--repo is empty. Name a repository, or leave --repo out for the one around the current folder")
+	}
+	return nil
+}
+
+// isEmpty reports whether a flag is there without a value, such as from a script with a variable that
+// is not set.
+func isEmpty(fs *flag.FlagSet, name string) (empty bool) {
+	fs.Visit(func(f *flag.Flag) { empty = empty || f.Name == name && strings.TrimSpace(f.Value.String()) == "" })
+	return empty
 }
 
 func parseSwitch(word string) (bool, error) {

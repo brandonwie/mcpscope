@@ -59,6 +59,10 @@ func TestCompletion(t *testing.T) {
 		{"mcpscope completion ", "zsh bash fish"},
 		{"mcpscope adopt . --servers notion,", "notion,github notion,linear notion,playwright notion,postgres-local notion,sentry"},
 		{"mcpscope adopt . --vendors ", "claude codex agy opencode"},
+		{"mcpscope agents claude ", "codex agy opencode"},
+		{"mcpscope agents claude,", "claude,codex claude,agy claude,opencode"},
+		{"mcpscope agents claude --repo ", "docs-site web-app"},
+		{"mcpscope off linear --remove --repo ", "docs-site web-app"},
 		{"mcpscope adopt ", ":files"},
 		{"mcpscope scan ~/a ", ":files"}, // it takes many folders
 		{"mcpscope stdio-shim --repo web-app -- npx ", ":files"},

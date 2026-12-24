@@ -1,0 +1,227 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/migrate"
+	"github.com/brandonwie/mcpscope/internal/renderer"
+)
+
+// agentsReport is what `agents --json` prints.
+type agentsReport struct {
+	Repo    string           `json:"repo"`
+	Agents  []string         `json:"agents"`
+	Added   []string         `json:"added"`
+	Removed []string         `json:"removed"`
+	Render  *renderer.Report `json:"render"`
+}
+
+func setupAgents(fs *flag.FlagSet) action {
+	path := manifestFlag(fs)
+	repo := repoFlag(fs, "show or change this")
+	asJSON := jsonFlag(fs)
+	return func(args []string) error {
+		agents, err := parseAgents(args)
+		if err != nil {
+			return err
+		}
+		if err := checkRepoFlag(fs); err != nil {
+			return err
+		}
+		m, err := loadManifest(*path)
+		if err != nil {
+			return err
+		}
+		slug, err := findRepo(m, *repo)
+		if err != nil {
+			return err
+		}
+		r := &agentsReport{
+			Repo: slug, Agents: append([]string{}, m.Repos[slug].Vendors...), Added: []string{}, Removed: []string{},
+			Render: &renderer.Report{Actions: []renderer.Action{}},
+		}
+		if len(agents) > 0 {
+			err = r.change(*path, agents)
+		}
+		if *asJSON && (err == nil || r.Render.Refused) {
+			if e := printJSON(r); err == nil {
+				err = e
+			}
+		}
+		if err != nil || *asJSON {
+			return err
+		}
+		if m, err = loadManifest(*path); err != nil {
+			return err
+		}
+		r.print(m, len(agents) > 0)
+		return nil
+	}
+}
+
+// parseAgents reads the agents of a command line. People write them with spaces or with commas.
+func parseAgents(args []string) ([]string, error) {
+	agents := splitList(strings.Join(args, ","))
+	for _, agent := range agents {
+		if slices.Contains(allAgents, agent) {
+			continue
+		}
+		hint := didYouMean(agent, allAgents)
+		for _, id := range allAgents {
+			if strings.EqualFold(agent, id) || strings.EqualFold(agent, agentName(id)) {
+				hint = fmt.Sprintf(". Did you mean %q?", id)
+			}
+		}
+		if hint == "" {
+			hint = "."
+		}
+		return nil, usagef("MCPScope writes no config files for %q%s It knows %s", agent, hint, inWords(allAgents))
+	}
+	if len(args) > 0 && len(agents) == 0 {
+		return nil, usagef("name at least one agent: %s. To take a repository away from all of them, connect it read only with: mcpscope adopt <folder> --shadow", inWords(allAgents))
+	}
+	slices.Sort(agents)
+	return slices.Compact(agents), nil
+}
+
+// change gives the servers of the repository to exactly these agents.
+func (r *agentsReport) change(path string, agents []string) error {
+	err := manifest.WithLock(path, func() error {
+		m, err := loadManifest(path)
+		if err != nil {
+			return err
+		}
+		repo, ok := m.Repos[r.Repo]
+		if !ok {
+			return unknownRepo(m, r.Repo)
+		}
+		if err := noAgents(m, r.Repo); err != nil {
+			return err
+		}
+		added, removed := except(agents, repo.Vendors), except(repo.Vendors, agents)
+		if len(added)+len(removed) == 0 {
+			return nil
+		}
+		rep, err := migrate.SetAgents(m, path, manifest.DefaultStateDir(), r.Repo, agents)
+		if errors.Is(err, renderer.ErrRefused) {
+			r.Render = rep
+			return agentsInTheWay(r.Repo, repo.Path, agents, rep)
+		}
+		if err != nil {
+			return err
+		}
+		r.Agents, r.Added, r.Removed, r.Render = agents, added, removed, rep
+		return nil
+	})
+	if err == nil {
+		tellService(path, manifest.DefaultStateDir())
+	}
+	return err
+}
+
+// except returns the words of a list that another list does not have. It is never nil, because JSON
+// shows it.
+func except(list, other []string) []string {
+	return append([]string{}, slices.DeleteFunc(slices.Clone(list), func(word string) bool { return slices.Contains(other, word) })...)
+}
+
+// agentsInTheWay names the files that keep agents from coming, and the ways to go on: without these
+// agents, or by connecting the repository again.
+func agentsInTheWay(slug, folder string, agents []string, rep *renderer.Report) error {
+	lines, rest, flags := []string{"MCPScope may not change these config files, so nothing changed:"}, agents, ""
+	for _, a := range rep.Actions {
+		if !refused(a) {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("  %s: %s.", tilde(a.Path), a.Detail))
+		rest = except(rest, []string{a.Vendor})
+		for _, flag := range []string{" --takeover-foreign", " --claude-local-fallback"} {
+			if strings.HasSuffix(a.Repair, flag) && !strings.Contains(flags, flag) {
+				flags += flag
+			}
+		}
+	}
+	if len(rest) > 0 {
+		lines = append(lines, fmt.Sprintf("To leave %s out: mcpscope agents %s --repo %s", agentsInWords(except(agents, rest)), strings.Join(rest, " "), slug))
+	}
+	again := fmt.Sprintf("mcpscope adopt %s --vendors %s%s", shellPath(folder), strings.Join(agents, ","), flags)
+	if strings.Contains(flags, "takeover") {
+		lines = append(lines, "To let MCPScope write them, after a backup: "+again)
+	} else if flags != "" {
+		lines = append(lines, "To use your own Claude Code settings instead of the shared file: "+again)
+	}
+	return errors.New(strings.Join(lines, "\n"))
+}
+
+// print says which agents get the servers, and what a change did.
+func (r *agentsReport) print(m *manifest.Manifest, asked bool) {
+	changed := len(r.Added)+len(r.Removed) > 0
+	switch {
+	case len(r.Agents) == 0:
+		say("%s\n", noAgents(m, r.Repo))
+		return
+	case asked && !changed:
+		say("%s has exactly these agents already, so nothing changed.\n", r.Repo)
+		return
+	}
+	say("%s %s the servers of %s.", agentsInWords(r.Agents), oneOrMany(r.Agents, "gets", "get"), r.Repo)
+	if others := except(allAgents, r.Agents); len(others) > 0 {
+		say(" %s %s not.", agentsInWords(others), oneOrMany(others, "does", "do"))
+	}
+	say("\n")
+	if !changed {
+		say("To choose, name all that should get them: mcpscope agents %s --repo %s\n", strings.Join(allAgents, " "), r.Repo)
+		return
+	}
+	if len(r.Added) > 0 {
+		say("  %s can use them in new sessions.\n", agentsInWords(r.Added))
+	}
+	if len(r.Removed) > 0 {
+		say("  %s %s them in new sessions. %s own servers stay.\n", agentsInWords(r.Removed), oneOrMany(r.Removed, "loses", "lose"), oneOrMany(r.Removed, "Its", "Their"))
+	}
+	repo := m.Repos[r.Repo]
+	for _, agent := range r.Added {
+		closed := slices.DeleteFunc(slices.Sorted(maps.Keys(repo.Servers)), func(name string) bool {
+			return !repo.Servers[name].Enabled || m.Servers[name].AllowsVendor(agent)
+		})
+		if len(closed) > 0 {
+			say("  %s does not get %s. Only other agents can use %s.\n", agentName(agent), inWords(closed), oneOrMany(closed, "it", "them"))
+		}
+	}
+	for _, a := range r.Render.Actions {
+		switch {
+		case a.Status == "skipped_missing":
+		case a.Status == "kept":
+			say("  But %s still reads %s: %s.\n", agentName(a.Vendor), tilde(a.Path), a.Detail)
+		case a.Detail != "":
+			say("  %s: %s.\n", tilde(a.Path), a.Detail)
+		case a.Repo != r.Repo && a.Status == "updated":
+			say("  %s changed too, because %s can use one more server.\n", tilde(a.Path), agentName(a.Vendor))
+		}
+	}
+}
+
+// agentsInWords names agents in a sentence, in the usual order.
+func agentsInWords(ids []string) string {
+	var names []string
+	for _, id := range allAgents {
+		if slices.Contains(ids, id) {
+			names = append(names, agentName(id))
+		}
+	}
+	return inWords(names)
+}
+
+// oneOrMany picks the word that fits the number of names.
+func oneOrMany(names []string, one, many string) string {
+	if len(names) == 1 {
+		return one
+	}
+	return many
+}

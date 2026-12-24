@@ -158,6 +158,14 @@ and mcpscope restore brings the repository back.`,
 			example: "mcpscope remove-repo web-app",
 		},
 		{
+			name: "agents", args: "[agent]...", setup: setupAgents,
+			summary: "Show or choose the agents that get the servers of a repository",
+			about: `Name every agent that should get them: claude, codex, agy (Antigravity) and opencode. An agent
+that you leave out loses only what MCPScope wrote into its config file. Without --repo it is
+about the repository around the current folder.`,
+			example: "mcpscope agents claude codex --repo web-app",
+		},
+		{
 			name: "vault", args: "<set-header|clear-headers> <server> [header]", setup: setupVault,
 			summary: "Store or clear the key of a server that has no sign-in page",
 			about: `The key goes into the encrypted vault and never into the manifest. clear-headers also brings

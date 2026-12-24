@@ -55,6 +55,10 @@ add-repo api-server
 render
 render --check
 on notion --repo web-app
+off notion --remove --repo web-app
+off notion --remove --repo web-app
+agents --repo web-app
+agents claude agy --repo web-app
 verify web-app linear
 verify web-app playwright
 backups

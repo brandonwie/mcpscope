@@ -167,6 +167,8 @@ func (l *commandLine) values(kind string, choices []string, word string) []candi
 			out = append(out, candidate{id, agentName(id)})
 		}
 		return listed(word, out)
+	case "agent":
+		return slices.DeleteFunc(l.values("agents", nil, word), func(c candidate) bool { return slices.Contains(l.args, c.word) })
 	case "effect", "effects":
 		var out []candidate
 		for _, effect := range effects[l.command.name] {

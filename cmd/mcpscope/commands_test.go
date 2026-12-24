@@ -147,6 +147,12 @@ func TestWrongCommandLines(t *testing.T) {
 		{"cache mode", "expected on or off"},
 		{"vault set-header docs", "needs a header name"},
 		{"scan", "missing <folder>"},
+		{"on notion --repo=", "--repo is empty"}, // as from a script whose variable is not set
+		{"off notion --repo=", "--repo is empty"},
+		{"agents claude --repo=", "--repo is empty"},
+		{"agents claude,cursor", `no config files for "cursor". It knows claude, codex, agy and opencode`},
+		{"agents Antigravity", `Did you mean "agy"?`},
+		{"agents ,", "name at least one agent"},
 	} {
 		out, err := captureRun(t, strings.Fields(tc.line)...)
 		var wrong *usageError
