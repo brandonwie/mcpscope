@@ -495,6 +495,54 @@ func TestManifestEditIsSeenWithoutARequest(t *testing.T) {
 	}
 }
 
+// Status reads the folder of each repository, so a change there is a change of the status.
+// The two repositories are checkouts of one Git repository. Each lists only the other one, so
+// one branch belongs to one of them.
+func TestEventStreamFollowsTheRepositoryFolders(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	noErr(t, err)
+	root, linked, extra := filepath.Join(dir, "web-app"), filepath.Join(dir, "docs-site"), filepath.Join(dir, "extra")
+	initTestRepo(t, root)
+	runGitCmd(t, root, "worktree", "add", "-b", "docs", linked)
+	// Both are read only, so the watcher writes nothing into them.
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{
+		Repos: map[string]manifest.RepoConfig{"web-app": {Path: root}, "docs-site": {Path: linked}, "mobile-app": {Path: filepath.Join(dir, "mobile-app")}},
+	})
+	log := readEvents(t, d)
+	log.next("hello")
+	git := func(dir string, args ...string) func() {
+		return func() { t.Helper(); runGitCmd(t, dir, args...) }
+	}
+	seen, shown := map[string]string{}, map[string]string{}
+	for _, step := range []struct {
+		name    string
+		act     func()
+		changes uint64
+	}{
+		{"first look", func() {}, 0},
+		{"nothing", func() {}, 0},
+		{"new branch in the linked checkout", git(linked, "switch", "-c", "docs-2"), 1},
+		{"new branch in the main checkout", git(root, "switch", "-c", "next"), 1},
+		{"commit", git(root, "commit", "--allow-empty", "-m", "work"), 0},
+		{"new worktree with a relative path", git(root, "-c", "worktree.useRelativePaths=true", "worktree", "add", "--detach", extra), 2},
+		{"other commit without a branch", git(extra, "checkout", "--detach", "HEAD~1"), 0},
+		{"deleted worktree", func() { noErr(t, os.RemoveAll(extra)) }, 2},
+		{"pruned worktree", git(root, "worktree", "prune"), 0},
+		{"new folder", func() { noErr(t, os.Mkdir(filepath.Join(dir, "mobile-app"), 0o755)) }, 1},
+		{"deleted folder", func() { noErr(t, os.Remove(filepath.Join(dir, "mobile-app"))) }, 1},
+	} {
+		before := revision(t, client)
+		step.act()
+		d.scanWorktreesOnce(seen, shown, false)
+		if got := revision(t, client) - before; got != step.changes {
+			t.Fatalf("%s: %d changes, want %d", step.name, got, step.changes)
+		}
+		if got := log.catchUp(client); step.changes > 0 && got != "config" {
+			t.Fatalf("%s: topics %q", step.name, got)
+		}
+	}
+}
+
 // stalledReader opens a stream and does not read it until the test asks for the events.
 func stalledReader(t *testing.T, d *Daemon) *bufio.Reader {
 	t.Helper()

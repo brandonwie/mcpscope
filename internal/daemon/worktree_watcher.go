@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -28,9 +30,9 @@ func (d *Daemon) startWorktreeWatcher() {
 	d.watchWG.Add(1)
 	go func() {
 		defer d.watchWG.Done()
-		seen := map[string]string{}
+		seen, shown := map[string]string{}, map[string]string{}
 		// Run an initial pass right away so worktrees created while the daemon was stopped are synced.
-		d.scanWorktreesOnce(seen, true)
+		d.scanWorktreesOnce(seen, shown, true)
 
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
@@ -39,7 +41,7 @@ func (d *Daemon) startWorktreeWatcher() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				d.scanWorktreesOnce(seen, false)
+				d.scanWorktreesOnce(seen, shown, false)
 			}
 		}
 	}()
@@ -52,22 +54,24 @@ func (d *Daemon) stopWorktreeWatcher() {
 	d.watchWG.Wait()
 }
 
-func (d *Daemon) scanWorktreesOnce(seen map[string]string, initialPass bool) {
+// scanWorktreesOnce compares each repository with the last pass. seen tells by slug which
+// worktrees got their config files. shown tells by path what status says about the folder.
+func (d *Daemon) scanWorktreesOnce(seen, shown map[string]string, initialPass bool) {
 	d.maybeReloadManifest()
 	d.refreshAuth("")
 	d.mu.RLock()
 	mSnap := cloneManifestShallow(d.manifest)
 	d.mu.RUnlock()
 
-	if mSnap == nil || len(mSnap.Repos) == 0 {
+	if mSnap == nil {
 		return
 	}
 
-	activeSlugs := map[string]bool{}
+	activeSlugs, activePaths := map[string]bool{}, map[string]bool{}
 	slugs := make([]string, 0, len(mSnap.Repos))
-	for slug := range mSnap.Repos {
+	for slug, repo := range mSnap.Repos {
 		slugs = append(slugs, slug)
-		activeSlugs[slug] = true
+		activeSlugs[slug], activePaths[repo.Path] = true, true
 	}
 	sort.Strings(slugs)
 
@@ -77,13 +81,14 @@ func (d *Daemon) scanWorktreesOnce(seen map[string]string, initialPass bool) {
 			delete(seen, slug)
 		}
 	}
+	for path := range shown {
+		if !activePaths[path] {
+			delete(shown, path)
+		}
+	}
 
 	for _, slug := range slugs {
 		repo := mSnap.Repos[slug]
-		// Skip Track-Only repos (vendors == []) and repos opting out of worktree propagation.
-		if len(repo.Vendors) == 0 || repo.Worktrees == "none" {
-			continue
-		}
 		repoAbs, err := manifest.ExpandHome(repo.Path)
 		if err != nil || repoAbs == "" {
 			continue
@@ -91,11 +96,19 @@ func (d *Daemon) scanWorktreesOnce(seen map[string]string, initialPass bool) {
 		if realP, err := filepath.EvalSymlinks(repoAbs); err == nil {
 			repoAbs = realP
 		}
-		fp, hasWorktrees := worktreesFingerprint(repoAbs)
+		fp, view := worktreesFingerprint(repoAbs)
+		if old, known := shown[repo.Path]; known && old != view {
+			d.events.publish(topicConfig)
+		}
+		shown[repo.Path] = view
+		// Skip Track-Only repos (vendors == []) and repos opting out of worktree propagation.
+		if len(repo.Vendors) == 0 || repo.Worktrees == "none" {
+			continue
+		}
 		prev, known := seen[slug]
 		if !known {
 			seen[slug] = fp
-			if !hasWorktrees {
+			if fp == "" {
 				continue
 			}
 			// On initial startup with existing worktrees, run one idempotent render pass
@@ -148,71 +161,88 @@ func (d *Daemon) scanWorktreesOnce(seen map[string]string, initialPass bool) {
 	}
 }
 
-// worktreesFingerprint computes a fast, syscall-only fingerprint of <gitDir>/worktrees
-// without spawning a `git` subprocess on idle ticks.
-func worktreesFingerprint(repoAbs string) (string, bool) {
-	gitPath := filepath.Join(repoAbs, ".git")
-	fi, err := os.Stat(gitPath)
-	if err != nil {
-		return "", false
+// worktreesFingerprint looks at a repository with a few system calls, because an idle tick
+// must not spawn a `git` subprocess. worktrees changes when a linked worktree comes or goes,
+// and it is empty without one. shown changes when status shows something else about the
+// folder: whether it exists, its other checkouts and their branches.
+func worktreesFingerprint(repoAbs string) (worktrees, shown string) {
+	fi, err := os.Stat(repoAbs)
+	if err != nil && !errors.Is(err, fs.ErrPermission) || err == nil && !fi.IsDir() {
+		return "", "missing"
 	}
-	gitDir := gitPath
-	if !fi.IsDir() {
-		raw, err := os.ReadFile(gitPath)
-		if err != nil {
-			return "", false
-		}
-		line := strings.TrimSpace(string(raw))
-		if !strings.HasPrefix(line, "gitdir:") {
-			return "", false
-		}
-		target := strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(repoAbs, target)
-		}
-		// If repoAbs itself is a linked worktree, walk up to common git dir via commondir.
-		if cdRaw, err := os.ReadFile(filepath.Join(target, "commondir")); err == nil {
-			cd := strings.TrimSpace(string(cdRaw))
-			if !filepath.IsAbs(cd) {
-				cd = filepath.Join(target, cd)
-			}
-			gitDir = filepath.Clean(cd)
-		} else {
-			gitDir = filepath.Clean(target)
-		}
+	gitDir, linked := commonGitDir(repoAbs)
+	if gitDir == "" {
+		return "", ""
 	}
-
+	var parts, checkouts []string
+	if linked {
+		checkouts = append(checkouts, "main@"+branchOf(gitDir))
+	}
 	wtMetaDir := filepath.Join(gitDir, "worktrees")
-	entries, err := os.ReadDir(wtMetaDir)
-	if err != nil || len(entries) == 0 {
-		return "", false
-	}
-
-	var parts []string
+	entries, _ := os.ReadDir(wtMetaDir) // sorted by name
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
 		}
-		gdPath := filepath.Join(wtMetaDir, e.Name(), "gitdir")
-		gdBytes, err := os.ReadFile(gdPath)
-		if err != nil {
+		meta := filepath.Join(wtMetaDir, e.Name())
+		dotGit := readGitPath(filepath.Join(meta, "gitdir"), "")
+		if dotGit == "" {
 			parts = append(parts, e.Name()+":pending")
 			continue
 		}
-		gdTarget := strings.TrimSpace(string(gdBytes))
-		wtRoot := filepath.Dir(gdTarget)
+		wtRoot := filepath.Dir(dotGit)
 		// Check whether the worktree directory is materialized on disk yet.
 		exists := "0"
 		if st, err := os.Stat(wtRoot); err == nil && st.IsDir() {
 			exists = "1"
+			if wtRoot != repoAbs {
+				checkouts = append(checkouts, wtRoot+"@"+branchOf(meta))
+			}
 		}
 		parts = append(parts, e.Name()+"="+wtRoot+":"+exists)
 	}
-	sort.Strings(parts)
-	if len(parts) == 0 {
+	return strings.Join(parts, "|"), strings.Join(checkouts, "|")
+}
+
+// commonGitDir returns the Git folder that all checkouts of a repository share, and whether
+// repoAbs is a linked worktree. It returns "" when repoAbs is not a checkout.
+func commonGitDir(repoAbs string) (dir string, linked bool) {
+	dotGit := filepath.Join(repoAbs, ".git")
+	if fi, err := os.Stat(dotGit); err == nil && fi.IsDir() {
+		return dotGit, false
+	}
+	gitDir := readGitPath(dotGit, "gitdir:")
+	if gitDir == "" {
 		return "", false
 	}
-	return strings.Join(parts, "|"), true
+	if common := readGitPath(filepath.Join(gitDir, "commondir"), ""); common != "" {
+		return common, true
+	}
+	return gitDir, false // a submodule
+}
+
+// readGitPath reads one of Git's files that hold a path, absolute or relative to the folder
+// of the file. It returns "" when there is no path after prefix.
+func readGitPath(file, prefix string) string {
+	raw, _ := os.ReadFile(file)
+	path, ok := strings.CutPrefix(string(raw), prefix)
+	if path = strings.TrimSpace(path); !ok || path == "" {
+		return ""
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(filepath.Dir(file), path)
+	}
+	return filepath.Clean(path)
+}
+
+// branchOf reads the branch of one checkout. Status shows every commit without a branch as
+// "detached", so moving from one such commit to another is no change.
+func branchOf(gitDir string) string {
+	head, _ := os.ReadFile(filepath.Join(gitDir, "HEAD"))
+	if ref, ok := strings.CutPrefix(string(head), "ref: "); ok {
+		return strings.TrimSpace(ref)
+	}
+	return "detached"
 }
 
 func cloneManifestShallow(m *manifest.Manifest) *manifest.Manifest {
