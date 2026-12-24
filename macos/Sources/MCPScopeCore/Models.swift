@@ -293,10 +293,12 @@ public struct OnboardCandidate: Codable, Equatable, Identifiable, Sendable {
     public let importable: Bool
     public let alreadyInCatalog: Bool
     public let skipReason: String?
+    /// `skipReason` in words. Nil from an older CLI.
+    public let reason: String?
     public let sources: [OnboardSource]
 
     enum CodingKeys: String, CodingKey {
-        case id, name, transport, url, command, args, importable, sources
+        case id, name, transport, url, command, args, importable, reason, sources
         case suggestedAuthTier = "suggested_auth_tier"
         case headerKeys = "header_keys"
         case envKeys = "env_keys"
@@ -312,6 +314,7 @@ extension OnboardCandidate {
     public var skipExplanation: String? {
         switch skipReason {
         case nil, "": return nil
+        case _ where reason?.isEmpty == false: return reason
         case "already_in_catalog": return "Already in MCPScope."
         case "vendor_managed": return "Each agent signs in to this server itself. MCPScope leaves it alone."
         case "inline_secrets": return "The command contains a key or password. MCPScope does not copy it."

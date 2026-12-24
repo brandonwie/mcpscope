@@ -44,7 +44,7 @@ public struct FoundRepo: Equatable, Identifiable, Sendable {
     public var id: String { root }
     public let root: String
     public var name: String { URL(fileURLWithPath: root).lastPathComponent }
-    /// False for a folder outside Git. MCPScope connects only Git repositories.
+    /// False for a folder outside Git. MCPScope connects it only read only.
     public internal(set) var isInGit = true
     /// The parts that have config files of their own, by path.
     public internal(set) var parts: [Part] = []
@@ -166,18 +166,26 @@ extension AppStore {
     public func scan(folder: URL) -> Task<Void, Never> {
         cancelScan()
         scannedFolder = folder
+        // An old error is about another folder, or about an older try.
+        scan.error = nil
         return load(\.scan) { [self] in
             guard folder.standardizedFileURL.path != NSHomeDirectory() else { throw HomeFolder() }
             // The scan names only folders with config files. The chosen folder can be a repo without any, and
             // that is the easiest one to connect. It can also be a part of a repo.
-            async let place = try? backend.audit(repoPath: folder.path).repos.first
+            async let chosen = backend.audit(repoPath: folder.path).repos.first
             let report = try await backend.scan(rootPath: folder.path, depth: 4)
             var found = Self.repos(with: report.configs), chosenPart: FoundRepo.Part?
-            if let place = await place, let gitRoot = place.gitRoot, !gitRoot.isEmpty {
-                let main = place.mainWorktree ?? gitRoot
-                let known = found.firstIndex { $0.root == main }.map { found.remove(at: $0) }
-                found.insert(known ?? FoundRepo(root: main), at: 0)
-                if main != place.repoPath { chosenPart = .init(path: place.repoPath, isWorktree: place.repoPath == gitRoot) }
+            do {
+                if let place = try await chosen, let gitRoot = place.gitRoot, !gitRoot.isEmpty {
+                    // A worktree that is connected by itself is a repo of its own for MCPScope.
+                    let isOwnRepo = place.inManifest && place.repoPath == gitRoot
+                    let main = isOwnRepo ? gitRoot : Self.mainFolder(place.mainWorktree, gitRoot) ?? gitRoot
+                    let known = found.firstIndex { $0.root == main }.map { found.remove(at: $0) }
+                    found.insert(known ?? FoundRepo(root: main), at: 0)
+                    if main != place.repoPath { chosenPart = .init(path: place.repoPath, isWorktree: place.repoPath == gitRoot) }
+                }
+            } catch where !found.isEmpty {
+                // Every repo gets its own check below, and shows when that fails. Without a repo this error is the result.
             }
             let repos = await checkAll(found)
             try Task.checkCancellation()
@@ -202,11 +210,16 @@ extension AppStore {
         var errorDescription: String? { "MCPScope could not check this folder." }
     }
 
+    /// The folder to connect. Nil outside Git, and when an older CLI does not say it.
+    private static func mainFolder(_ mainWorktree: String?, _ gitRoot: String?) -> String? {
+        [mainWorktree, gitRoot].compactMap { $0 }.first { !$0.isEmpty }
+    }
+
     /// The repositories that hold these config files, by path.
     private static func repos(with configs: [DiscoveredConfig]) -> [FoundRepo] {
         var repos: [String: FoundRepo] = [:]
         for config in configs where !config.repoRoot.isEmpty {
-            let main = [config.mainWorktree, config.gitRoot].compactMap { $0 }.first { !$0.isEmpty } ?? config.repoRoot
+            let main = mainFolder(config.mainWorktree, config.gitRoot) ?? config.repoRoot
             let part = FoundRepo.Part(path: config.repoRoot, isWorktree: config.repoRoot == config.gitRoot)
             var repo = repos[main] ?? FoundRepo(root: main)
             repo.isInGit = config.gitRoot != ""
@@ -226,7 +239,7 @@ extension AppStore {
             var checked = repos, waiting = repos.indices.makeIterator()
             func checkNext() {
                 guard let index = waiting.next() else { return }
-                group.addTask { (index, await self.check(repos[index], isNew: true)) }
+                group.addTask { (index, await self.check(repos[index])) }
             }
             for _ in 0..<4 { checkNext() }
             for await (index, repo) in group {
@@ -238,7 +251,7 @@ extension AppStore {
     }
 
     /// Reads the current state of a repo, and finds out what connecting it would do.
-    private func check(_ old: FoundRepo, isNew: Bool = false) async -> FoundRepo {
+    private func check(_ old: FoundRepo) async -> FoundRepo {
         var repo = old
         (repo.audit, repo.checkError, repo.plan, repo.refusal) = (nil, nil, nil, nil)
         do {
@@ -249,8 +262,10 @@ extension AppStore {
             repo.checkError = describe(error)
             return repo
         }
-        if isNew { repo.options = firstOptions(for: repo) }
-        guard repo.isInGit else { return repo }
+        // Nobody can have chosen anything before the first answer, or while there was no choice.
+        if old.audit == nil || old.isInGit != repo.isInGit { repo.options = firstOptions(for: repo) }
+        // Outside Git there may be something to look at, but nothing to change.
+        guard repo.isInGit || !repo.files.isEmpty else { return repo }
         do {
             repo.plan = try await adopt(repo, dryRun: true)
         } catch {
@@ -259,10 +274,11 @@ extension AppStore {
         return repo
     }
 
-    /// Connecting again keeps the choices. Read only is the safe start when another tool writes the files.
+    /// Connecting again keeps the choices. For a new repo read only is the safe start when another tool writes
+    /// the files, and the only way outside Git. One that is connected read only can only be connected fully.
     private func firstOptions(for repo: FoundRepo) -> ConnectOptions {
         let row = repo.connectedSlug.flatMap(self.repo)
-        return ConnectOptions(readOnly: repo.isManagedByOtherTool && row?.isReadOnly != false,
+        return ConnectOptions(readOnly: !repo.isInGit || repo.isManagedByOtherTool && row == nil,
                               keepsTrackedClaudeConfig: repo.hasTrackedClaudeConfig,
                               agents: row.flatMap { $0.isReadOnly ? nil : $0.vendors } ?? Agent.connectable)
     }
@@ -283,8 +299,14 @@ extension AppStore {
         return Task { await checkAgain(repo.root) }
     }
 
-    /// Reads the current state of one found repo again. The choices of the user stay. False when the repo
-    /// could not be read.
+    /// Reads one found repo again, for example after the user has repaired something in it. The choices of the
+    /// user stay.
+    @discardableResult
+    public func checkAgain(_ repo: FoundRepo) -> Task<Void, Never> {
+        change(.repo(repo.root), failure: "Could not check \(repo.name)") { [self] in await checkAgain(repo.root) }
+    }
+
+    /// False when the repo could not be read.
     @discardableResult
     func checkAgain(_ root: String) async -> Bool {
         self[found: root]?.checks += 1
@@ -332,6 +354,9 @@ extension AppStore {
                 let result = try await adopt(repo, confirm: accepted ?? [], dryRun: false)
                 postConnected(result, item)
                 self[found: repo.root]?.options.removesGlobalEntries = false
+                // The list of connected repos comes first. The other way round, the found repo would say for a
+                // moment that it is connected, and nobody would know how.
+                await reload().value
                 await checkAgain(repo.root)
             } catch where describe(error).contains("--plan-sha mismatch") {
                 // This plan can never succeed again.
