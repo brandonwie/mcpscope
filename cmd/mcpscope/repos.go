@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -36,9 +37,10 @@ func setupAdopt(fs *flag.FlagSet) action {
 	vendors := vendorsFlag(fs)
 	servers := fs.String("servers", "", "also turn on these `servers`, separated by commas")
 	fs.BoolVar(&o.ClaudeLocalFallback, "claude-local-fallback", false, "when Git tracks .mcp.json, use your own Claude Code settings instead")
+	fs.BoolVar(&o.NoClaudeLocalFallback, "no-claude-local-fallback", false, "take that back, and use .mcp.json again")
 	fs.StringVar(&o.FromConfig, "from-config", "", "take the servers from this `file` only")
 	fs.StringVar(&o.PlanSHA256, "plan-sha", "", "stop if the files changed since the audit with this `hash`")
-	fs.BoolVar(&o.TakeoverForeign, "takeover-foreign", false, "replace config files that you or another tool wrote; the backup keeps them")
+	fs.BoolVar(&o.TakeoverForeign, "takeover-foreign", false, "replace the entries of the servers that MCPScope takes over; the backup keeps them")
 	fs.BoolVar(&o.PruneGlobal, "prune-global", false, "remove these servers from the global settings of your agents")
 	fs.BoolVar(&o.ShadowOnly, "shadow", false, "connect it read only: show its servers, and never write to it")
 	confirm := fs.String("confirm", "", "accept these `effects`: worktree, untrack, prune")
@@ -49,9 +51,13 @@ func setupAdopt(fs *flag.FlagSet) action {
 			return err
 		}
 		o.Servers, o.Confirm = splitList(*servers), splitList(*confirm)
-		given := false
-		fs.Visit(func(f *flag.Flag) { given = given || f.Name == "claude-local-fallback" })
-		f, err := checkAdoption(&o, *vendors, given)
+		fs.Visit(func(f *flag.Flag) { // scripts for version 0.3 pass --claude-local-fallback=false
+			o.NoClaudeLocalFallback = o.NoClaudeLocalFallback || f.Name == "claude-local-fallback" && !o.ClaudeLocalFallback
+		})
+		if o.Vendors, err = agentsOf(*vendors); err != nil {
+			return err
+		}
+		before, err := checkAdoption(o)
 		if err != nil {
 			return err
 		}
@@ -59,86 +65,56 @@ func setupAdopt(fs *flag.FlagSet) action {
 		if err == nil && !o.DryRun {
 			tellService(o.ManifestPath, o.StateDir)
 		}
-		if err == nil && o.DryRun {
-			f.addRisk(rep)
-		}
 		if *asJSON && rep != nil {
 			_ = printJSON(rep)
 		}
 		if err != nil || *asJSON {
-			return adoptError(err, o, rep)
+			return adoptError(err, o, rep, before)
 		}
-		return printAdoption(term.New(os.Stdout), o, rep, f)
+		return printAdoption(term.New(os.Stdout), o, rep, before)
 	}
 }
 
-// checkAdoption looks at the folder first, and fills in what a connected repository keeps when no
-// flag changes it: its name, its agents and its Claude fallback.
-func checkAdoption(o *migrate.AdoptOptions, agents string, fallbackGiven bool) (f folder, err error) {
-	if err := checkOldHome(o.ManifestPath); err != nil {
-		return f, err
+// checkAdoption finds what a person typed wrong, and returns the settings before the change.
+func checkAdoption(o migrate.AdoptOptions) (before *manifest.Manifest, err error) {
+	if o.ClaudeLocalFallback && o.NoClaudeLocalFallback {
+		return nil, usagef("--claude-local-fallback and --no-claude-local-fallback are opposites. Use one of them")
 	}
-	m, err := loadOrNew(o.ManifestPath)
-	if err != nil {
-		return f, err
+	if err := checkOldHome(o.ManifestPath); err != nil {
+		return nil, err
+	}
+	if before, err = loadOrNew(o.ManifestPath); err != nil {
+		return nil, err
 	}
 	for _, name := range o.Servers {
-		if _, ok := m.Servers[name]; !ok {
-			return f, unknownServer(m, name)
+		if _, ok := before.Servers[name]; !ok {
+			return nil, unknownServer(before, name)
 		}
 	}
-	if f, err = checkFolder(m, o.RepoPath, o.Slug, o.ShadowOnly); err != nil {
-		return f, err
-	}
-	if f.main != "" && !o.DryRun && !slices.Contains(o.Confirm, "worktree") {
-		return f, f.worktreeError(m)
-	}
-	repo := m.Repos[f.name]
-	o.Slug = f.name
-	if !fallbackGiven {
-		o.ClaudeLocalFallback = repo.ClaudeLocalFallback
-	}
-	o.Vendors, err = chosenAgents(agents, repo.Vendors)
-	return f, err
+	return before, checkHome(o.RepoPath)
 }
 
-// adoptError names the flags of this command for what is in the way.
-func adoptError(err error, o migrate.AdoptOptions, rep *migrate.AdoptReport) error {
-	dir := shellPath(o.RepoPath)
-	if err != nil && rep != nil && rep.Render != nil && rep.Render.Refused { // and everything went back
-		o.DryRun = true
-		if m, e := connectedSettings(o, rep); e == nil {
-			return fmt.Errorf("%w\nTo connect it read only instead: mcpscope adopt %s --shadow", refusal(nothingChanged, m, rep.Render.Actions), dir)
-		}
-	}
+// adoptError adds the command that helps where the package cannot know it.
+func adoptError(err error, o migrate.AdoptOptions, rep *migrate.AdoptReport, before *manifest.Manifest) error {
 	switch {
-	case err == migrate.ErrTakeoverRequired: // one with more to say is wrapped
-		return fmt.Errorf("the repository has config files that MCPScope did not write. Use --takeover-foreign, which keeps a backup, or --shadow to connect it read only. See them with: mcpscope audit %s", dir)
 	case errors.Is(err, migrate.ErrPlanChanged):
-		return fmt.Errorf("the config files changed since the audit. Look at them again with: mcpscope audit %s", dir)
-	case err != nil && strings.HasPrefix(err.Error(), "refused_tracked"):
-		return errors.New("Git tracks .mcp.json, so MCPScope does not change it. Use --claude-local-fallback to put the servers into your own Claude Code settings, or --shadow to connect it read only")
+		return fmt.Errorf("the config files changed since the audit. Look at them again with: mcpscope audit %s", shellPath(o.RepoPath))
+	case errors.Is(err, migrate.ErrNeedsConfirmation) && rep.UsePath != "" && len(before.Repos[connectedAt(before, rep.UsePath)].Vendors) == 0:
+		return wholeInstead(err, rep.UsePath)
 	}
 	return err
 }
 
+// wholeInstead ends the question about a linked worktree with the better way.
+func wholeInstead(question error, main string) error {
+	return fmt.Errorf("%w\nTo connect the whole repository instead: mcpscope adopt %s", question, shellPath(main))
+}
+
 // printAdoption names all servers of the repository, and not only those that this run took over:
 // a repository that was connected before already has some.
-func printAdoption(p *term.Printer, o migrate.AdoptOptions, rep *migrate.AdoptReport, f folder) error {
-	m, err := connectedSettings(o, rep)
-	if err != nil {
-		return err
-	}
-	repo := m.Repos[rep.Slug]
-	var on []string
-	for _, name := range slices.Sorted(maps.Keys(repo.Servers)) {
-		if repo.Servers[name].Enabled && throughService(m.Servers[name]) {
-			on = append(on, name)
-		}
-	}
-	readOnly := len(repo.Vendors) == 0
+func printAdoption(p *term.Printer, o migrate.AdoptOptions, rep *migrate.AdoptReport, before *manifest.Manifest) error {
 	servers := "through MCPScope"
-	if readOnly {
+	if o.ShadowOnly {
 		servers = "servers"
 	}
 	switch {
@@ -146,30 +122,37 @@ func printAdoption(p *term.Printer, o migrate.AdoptOptions, rep *migrate.AdoptRe
 		p.Printf("This is what connecting %s would do. Nothing was changed.\n  name: %s\n", tilde(rep.RepoPath), rep.Slug)
 	case o.ShadowOnly:
 		p.Printf("Connected %s read only. MCPScope shows its servers and never writes to it.\n", rep.Slug)
-	case readOnly:
-		p.Printf("Connected %s, but MCPScope writes no config file there, because Git tracks them all. Its agents get no server from MCPScope.\n", rep.Slug)
 	default:
 		p.Printf("Connected %s.\n", rep.Slug)
 	}
-	f.printName()
+	if o.Slug == "" {
+		sayName(before, rep.Slug, rep.RepoPath)
+	}
 	for _, row := range []struct {
 		label string
 		names []string
 	}{
-		{servers, on},
-		{"left as they are", rep.PreservedDirect},
-		{"tracked by Git, so not changed", tildes(rep.TrackedSkipped)},
-		{"removed from global settings", rep.PrunedGlobal},
+		{servers, rep.ServersOn},
+		{"left as they are", without(rep.PreservedDirect, rep.SkippedSecretServers)},
+		{"left as they are, because they hold a key", rep.SkippedSecretServers},
+		{"removed from your global settings", prunedNames(rep.PrunedGlobal)},
 	} {
 		if len(row.names) > 0 {
 			p.Printf("  %s: %s\n", row.label, join(row.names))
 		}
 	}
+	for _, f := range rep.SkippedAgents {
+		p.Printf("  not for %s: %s: %s\n", agentName(f.Agent), tilde(f.Path), f.Reason)
+	}
+	if len(rep.LeftFiles) > 0 {
+		p.Printf("MCPScope could not remove everything that it wrote for the agents that left:\n")
+		sayLeft(rep.LeftFiles)
+	}
 	switch {
 	case o.DryRun:
-		return printPlannedFiles(p, m, rep)
-	case readOnly:
-	case len(on) == 0:
+		return printPlannedFiles(p, o, rep)
+	case o.ShadowOnly:
+	case len(rep.ServersOn) == 0:
 		p.Printf("No server goes through MCPScope yet. Turn one on with: mcpscope on <server> --repo %s\n", rep.Slug)
 	default:
 		p.Printf("New agent sessions use it.\n")
@@ -180,56 +163,71 @@ func printAdoption(p *term.Printer, o migrate.AdoptOptions, rep *migrate.AdoptRe
 	return nil
 }
 
-// connectedSettings returns the settings with the repository in them. After a dry run it is not
-// there, so this puts it into what it returns.
-func connectedSettings(o migrate.AdoptOptions, rep *migrate.AdoptReport) (*manifest.Manifest, error) {
-	m, err := loadOrNew(o.ManifestPath)
-	if err != nil || !o.DryRun {
-		return m, err
+var numbered = regexp.MustCompile(`^(.+)-[0-9]+$`)
+
+// sayName tells a person about a name that they did not expect: another folder has the name that
+// a new one would get.
+func sayName(before *manifest.Manifest, slug, dir string) {
+	if _, known := before.Repos[slug]; known || strings.EqualFold(slug, filepath.Base(dir)) {
+		return
 	}
-	repo := m.Repos[rep.Slug]
-	repo.Path, repo.Vendors = manifest.ContractHome(rep.RepoPath), o.Vendors
-	if o.ShadowOnly {
-		repo.Vendors = nil
-	}
-	if repo.Servers == nil {
-		repo.Servers = map[string]manifest.ServerToggle{}
-	}
-	for _, name := range rep.AdoptedServers {
-		turnOn(repo, name)
-		if _, ok := m.Servers[name]; !ok { // it comes with this repository
-			m.Servers[name] = manifest.ServerConfig{Transport: "http"}
+	if parts := numbered.FindStringSubmatch(slug); parts != nil {
+		if other, taken := before.Repos[parts[1]]; taken {
+			say("  its name is %s, because %s has the other one. Choose another name with --slug\n", slug, tilde(other.Path))
 		}
 	}
-	m.Repos[rep.Slug] = repo
-	return m, nil
+}
+
+// prunedNames turns "<file>:<server>" of a report into words. "#project" stands for the entry
+// that Claude Code has for one folder.
+func prunedNames(labels []string) (names []string) {
+	for _, label := range labels {
+		i := strings.LastIndex(label, ":")
+		file, own := strings.CutSuffix(label[:max(i, 0)], "#project")
+		name := label[i+1:] + " from " + tilde(file)
+		if own {
+			name += " for this folder"
+		}
+		names = append(names, name)
+	}
+	return names
+}
+
+func without(names, others []string) []string {
+	return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return slices.Contains(others, name) })
 }
 
 // printPlannedFiles ends the text of a dry run: the files by folder, because every worktree gets
 // its own, and what the person has to accept. A real run asks for that before it starts.
-func printPlannedFiles(p *term.Printer, m *manifest.Manifest, rep *migrate.AdoptReport) error {
-	plan, err := renderer.Render(m, renderer.Options{RepoFilter: rep.Slug, DryRun: true, Takeover: true})
+func printPlannedFiles(p *term.Printer, o migrate.AdoptOptions, rep *migrate.AdoptReport) error {
+	plan, err := migrate.PlannedFiles(o)
 	if err != nil {
 		return err
 	}
 	folders := append([]string{rep.RepoPath}, renderer.LinkedWorktrees(rep.RepoPath)...)
-	files := map[string][]string{}
+	files := map[string][]string{} // "" is outside of them, in the settings of an agent
 	for _, a := range plan.Actions {
-		best := ""
-		for _, dir := range folders { // a worktree can be inside the main folder
-			if strings.HasPrefix(a.Path, dir+string(filepath.Separator)) && len(dir) > len(best) {
-				best = dir
-			}
-		}
-		if strings.HasPrefix(a.Status, "refused") || a.Status == "skipped_missing" || best == "" {
+		if a.Status != "would_update" {
 			continue
 		}
-		files[best] = append(files[best], strings.TrimPrefix(a.Path, best+string(filepath.Separator)))
+		best, name := "", tilde(a.Path)
+		for _, dir := range folders { // a worktree can be inside the main folder
+			if rel, below := strings.CutPrefix(a.Path, dir+string(filepath.Separator)); below && len(dir) > len(best) {
+				best, name = dir, rel
+			}
+		}
+		files[best] = append(files[best], name)
 	}
 	for _, dir := range folders {
 		if len(files[dir]) > 0 {
 			p.Printf("  writes in %s: %s\n", tilde(dir), join(files[dir]))
 		}
+	}
+	if len(files[""]) > 0 {
+		p.Printf("  writes %s\n", join(files[""]))
+	}
+	if len(files) == 0 && !o.ShadowOnly {
+		p.Printf("  no config file has to change\n")
 	}
 	for _, r := range rep.Risks {
 		p.Printf("  %s %s Accept it with: --confirm %s\n", p.Yellow("careful:"), r.Message, r.Code)
@@ -243,8 +241,9 @@ type newRepo struct {
 	servers, confirm              []string
 	render                        bool
 
-	folder           folder
+	before           *manifest.Manifest
 	imported, secret []string
+	left             []migrate.FileNote // files that MCPScope could not clean, of agents that left
 }
 
 func setupAddRepo(fs *flag.FlagSet) action {
@@ -279,12 +278,18 @@ func setupAddRepo(fs *flag.FlagSet) action {
 			return err
 		}
 		say("Connected %s (%s). New agent sessions use it.\n", r.slug, tilde(dir))
-		r.folder.printName()
+		if *slug == "" {
+			sayName(r.before, r.slug, dir)
+		}
 		if len(r.imported) > 0 {
 			say("  new servers in MCPScope: %s\n", join(r.imported))
 		}
 		if len(r.secret) > 0 {
 			say("  left out, because their settings hold a key: %s\n", join(r.secret))
+		}
+		if len(r.left) > 0 {
+			say("MCPScope could not remove everything that it wrote for the agents that left:\n")
+			sayLeft(r.left)
 		}
 		return nil
 	}
@@ -301,6 +306,9 @@ func (r *newRepo) add(path string) (rendered *renderer.Report, err error) {
 		if err != nil {
 			return err
 		}
+		if r.before, err = loadOrNew(path); err != nil { // apply works on the maps of m
+			return err
+		}
 		if err := r.apply(m); err != nil {
 			return err
 		}
@@ -311,14 +319,14 @@ func (r *newRepo) add(path string) (rendered *renderer.Report, err error) {
 			}
 			if pre.Refused {
 				rendered = pre
-				return refusal(nothingChanged, m, pre.Actions)
+				return pre.RefusedError()
 			}
 		}
 		if err := manifest.Save(path, m); err != nil {
 			return err
 		}
 		if r.render {
-			rendered, err = renderer.Render(m, renderer.Options{RepoFilter: r.slug, EnsureExclude: true})
+			rendered, err = r.write(m)
 		}
 		return err
 	})
@@ -328,26 +336,63 @@ func (r *newRepo) add(path string) (rendered *renderer.Report, err error) {
 	return rendered, err
 }
 
+// write brings the config files up to date. An agent that left loses the entries of MCPScope.
+func (r *newRepo) write(m *manifest.Manifest) (*renderer.Report, error) {
+	rendered, err := renderer.Render(m, renderer.Options{RepoFilter: r.slug, EnsureExclude: true})
+	leaving := without(r.before.Repos[r.slug].Vendors, m.Repos[r.slug].Vendors)
+	if err != nil || len(leaving) == 0 {
+		return rendered, err
+	}
+	cleaned, err := renderer.CleanAgents(m, r.slug, leaving, renderer.Options{EnsureExclude: true})
+	if cleaned != nil {
+		rendered.Actions = append(rendered.Actions, cleaned.Actions...)
+		for _, a := range cleaned.Actions {
+			if a.Status == "kept" || refused(a) {
+				r.left = append(r.left, migrate.FileNote{Agent: a.Vendor, Path: a.Path, Reason: a.Detail})
+			}
+		}
+	}
+	return rendered, err
+}
+
+// check returns the folder with its name. It takes only what this command can connect.
+func (r *newRepo) check(m *manifest.Manifest) (f migrate.Folder, err error) {
+	if err := checkHome(r.dir); err != nil {
+		return f, err
+	}
+	f, err = migrate.CheckFolder(m, r.dir, r.slug, false)
+	here := shellPath(r.dir)
+	switch {
+	case errors.Is(err, migrate.ErrWrongFolder) && f.Use == "": // it is not in Git, and --shadow is not a flag of this command
+		return f, fmt.Errorf("%w: mcpscope adopt %s --shadow", err, here)
+	case err != nil:
+		return f, err
+	case f.Keeper != "": // only adopt hands its switches and its files over
+		return f, fmt.Errorf("%s is a worktree of %s, and MCPScope already keeps its config files up to date. To give it switches of its own: mcpscope adopt %s --confirm worktree", filepath.Base(r.dir), f.Keeper, here)
+	case f.Known && len(m.Repos[f.Name].Vendors) == 0:
+		return f, fmt.Errorf("%s is connected read only. To let MCPScope write its config files, with a backup of the old ones: mcpscope adopt %s", f.Name, here)
+	}
+	if err := f.Confirm(r.confirm); err != nil {
+		return f, wholeInstead(err, f.Use)
+	}
+	return f, nil
+}
+
 // apply changes only what a flag names when the repository is connected already.
-func (r *newRepo) apply(m *manifest.Manifest) (err error) {
-	if r.folder, err = checkFolder(m, r.dir, r.slug, false); err != nil {
+func (r *newRepo) apply(m *manifest.Manifest) error {
+	f, err := r.check(m)
+	if err != nil {
 		return err
 	}
-	if r.folder.main != "" && !slices.Contains(r.confirm, "worktree") {
-		return r.folder.worktreeError(m)
-	}
-	r.slug = r.folder.name
+	r.slug = f.Name
 	repo := m.Repos[r.slug]
-	if r.folder.known && len(repo.Vendors) == 0 {
-		return fmt.Errorf("%s is connected read only. To let MCPScope write its config files, with a backup of the old ones: mcpscope adopt %s", r.slug, shellPath(r.dir))
-	}
 	if repo.Vendors, err = chosenAgents(r.agents, repo.Vendors); err != nil {
 		return err
 	}
-	if !r.folder.known {
+	if !f.Known {
 		repo.Path = manifest.ContractHome(r.dir)
 	}
-	if r.folder.main != "" { // it is on its own, so nothing outside of it changes
+	if f.Risk != nil { // a worktree on its own, so nothing outside of it changes
 		repo.Worktrees = "none"
 	} else if repo.Worktrees == "" {
 		repo.Worktrees = "auto"
