@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net"
 	"net/http"
@@ -111,12 +112,13 @@ type Daemon struct {
 	opts          Options
 	instanceID    string
 
-	mu           sync.RWMutex // see changes.go for the lock order
-	manifest     *manifest.Manifest
-	manifestErr  string      // why manifest.json on disk cannot be used, or empty
-	manifestFile os.FileInfo // the version of manifest.json that is in use, nil without a file
-	states       map[string]*serverState
-	auth         map[string]authView // written under reloadMu and mu
+	mu            sync.RWMutex // see changes.go for the lock order
+	manifest      *manifest.Manifest
+	manifestErr   string      // why manifest.json on disk cannot be used, or empty
+	manifestFile  os.FileInfo // the version of manifest.json that was read last, nil without a file
+	manifestAgain bool        // something outside that file was in the way, so read it again
+	states        map[string]*serverState
+	auth          map[string]authView // written under reloadMu and mu
 
 	folderTurn chan struct{}     // a lock with a limit for the wait: whoever put a value in has it
 	folders    map[string]string // what status shows about the folder of a repository, by path
@@ -405,36 +407,42 @@ func (d *Daemon) currentManifest() *manifest.Manifest {
 }
 
 func (d *Daemon) maybeReloadManifest() {
-	fi, err := os.Stat(d.opts.ManifestPath)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return
-	}
+	fi, _ := os.Stat(d.opts.ManifestPath)
 	d.mu.RLock()
-	// A repair can bring back the time and size of the last good file.
-	changed := d.manifestErr != "" || !sameVersion(fi, d.manifestFile)
+	changed := d.manifestAgain || !sameVersion(fi, d.manifestFile)
 	d.mu.RUnlock()
 	if changed {
 		_ = d.reloadManifest()
 	}
 }
 
-// sameVersion compares two looks at one file. A look is nil when there was no file.
+// sameVersion compares two looks at one file. A look is nil when there was no file. Each save
+// makes a new file, which tells two saves of the same moment apart. The mode says whether
+// the daemon may read it.
 func sameVersion(a, b os.FileInfo) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	return a.ModTime().Equal(b.ModTime()) && a.Size() == b.Size()
+	return os.SameFile(a, b) && a.ModTime().Equal(b.ModTime()) && a.Size() == b.Size() && a.Mode() == b.Mode()
 }
+
+// noManifest is the problem of a daemon whose manifest is gone. It then serves nothing, as
+// with an empty manifest, but status shows an error and not an empty list.
+const noManifest = "there is no manifest"
 
 func (d *Daemon) reloadManifest() error {
 	d.reloadMu.Lock()
 	defer d.reloadMu.Unlock()
 	fi, _ := os.Stat(d.opts.ManifestPath)
 	m, err := manifest.Load(d.opts.ManifestPath)
+	problem := ""
 	if errors.Is(err, os.ErrNotExist) {
-		m, fi, err = emptyManifest(), nil, nil
+		m, fi, err, problem = emptyManifest(), nil, nil, noManifest
 	}
 	if err != nil {
+		// A file that could not be read can be fine the next time, and its version is the same.
+		var unreadable *fs.PathError
+		again := errors.As(err, &unreadable)
 		return d.changeState(func() error {
 			// Removing execution approval before changing the mode can leave an
 			// invalid manifest. Never retain a previous stdio grant in that case.
@@ -445,7 +453,7 @@ func (d *Daemon) reloadManifest() error {
 				}
 			}
 			d.publishStdioLocked()
-			d.manifestErr = err.Error()
+			d.manifestErr, d.manifestFile, d.manifestAgain = err.Error(), fi, again
 			return err
 		})
 	}
@@ -453,10 +461,10 @@ func (d *Daemon) reloadManifest() error {
 	auth := d.readAuth(m)
 	return d.changeState(func() error {
 		// Without its token file the rest of the manifest counts all the same, above all a
-		// server that was turned off. The old token then stays valid, and so does the noted
-		// version of the file, so that each look tries again.
+		// server that was turned off. The old token then stays valid, and each look tries again.
+		d.manifestFile, d.manifestAgain = fi, tokenErr != nil
 		if tokenErr == nil {
-			d.localToken, d.manifestFile = token, fi
+			d.localToken = token
 		}
 		for key, g := range d.grants {
 			if st := d.states[key.server]; st != nil && st.srv.Transport == "stdio" && d.manifest.Repos[key.repo].Path != m.Repos[key.repo].Path {
@@ -464,7 +472,7 @@ func (d *Daemon) reloadManifest() error {
 				delete(d.grants, key)
 			}
 		}
-		d.manifest, d.manifestErr = m, ""
+		d.manifest, d.manifestErr = m, problem
 		d.syncStatesLocked(m)
 		d.setAuthLocked(auth, "")
 		d.cache.UpdateConfig(cacheConfig(m))

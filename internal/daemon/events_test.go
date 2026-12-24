@@ -301,7 +301,30 @@ func TestEventStreamReportsEachChangeOnce(t *testing.T) {
 		{"put the last good manifest back with its old time", func() error {
 			return errors.Join(os.WriteFile(path, good, 0o600), os.Chtimes(path, goodTime, goodTime), readStatus())
 		}, []string{"config"}, nil},
+		{"break it without a change of its size", func() error {
+			damaged := append(good[:len(good)-1:len(good)-1], 'x')
+			return errors.Join(os.WriteFile(path, damaged, 0o600), readStatus(), os.Chtimes(path, goodTime, goodTime), readStatus())
+		}, []string{"config"}, nil},
+		// Nobody can see that repair without reading the file, and a look does not read a file
+		// that it refused before.
+		{"repair it with the same size and time", func() error {
+			return errors.Join(os.WriteFile(path, good, 0o600), os.Chtimes(path, goodTime, goodTime), readStatus())
+		}, nil, nil},
+		{"ask for a reload", func() error { return client.Reload(ctx) }, []string{"config"}, nil},
 		{"delete the manifest", func() error { return errors.Join(os.Remove(path), readStatus()) }, []string{"config"}, nil},
+		{"look again without a manifest", readStatus, nil, nil},
+		// Status fails without a manifest, so each of these is a change for whoever shows it.
+		{"write an empty manifest", func() error { return errors.Join(manifest.Save(path, emptyManifest()), readStatus()) }, []string{"config"}, nil},
+		{"delete the empty manifest", func() error { return errors.Join(os.Remove(path), readStatus()) }, []string{"config"}, nil},
+		{"bring the good one back", func() error { return errors.Join(os.WriteFile(path, good, 0o600), readStatus()) }, []string{"config"}, nil},
+		{"save another one of the same size at the same moment", func() error {
+			fi, err := os.Stat(path)
+			if err != nil {
+				return err
+			}
+			other := bytes.ReplaceAll(good, []byte("docs-site"), []byte("docs-next"))
+			return errors.Join(os.WriteFile(path+".new", other, 0o600), os.Chtimes(path+".new", fi.ModTime(), fi.ModTime()), os.Rename(path+".new", path), readStatus())
+		}, []string{"config"}, nil},
 	} {
 		if err := step.act(); err != nil {
 			t.Fatalf("%s: %v", step.name, err)
@@ -321,6 +344,47 @@ func TestEventStreamReportsEachChangeOnce(t *testing.T) {
 		if got := revision(t, client); got != last {
 			t.Fatalf("%s: revision is %d, want %d", step.name, got, last)
 		}
+	}
+}
+
+// The content of the file is the same all the time, and so are its time and size.
+func TestManifestThatNobodyMayRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may read everything")
+	}
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{})
+	for _, step := range []struct {
+		mode    os.FileMode
+		changes uint64
+	}{{0, 1}, {0, 0}, {0o600, 1}, {0o600, 0}} {
+		before := revision(t, client)
+		noErr(t, os.Chmod(d.opts.ManifestPath, step.mode))
+		_, err := client.ListServers(context.Background())
+		noErr(t, err)
+		if got := revision(t, client) - before; got != step.changes {
+			t.Fatalf("mode %o: %d changes, want %d", step.mode, got, step.changes)
+		}
+	}
+}
+
+// Here the process has too many open files for a moment. Nothing in the file tells when such a
+// problem is over, so each look has to try again.
+func TestManifestThatCannotBeOpenedNow(t *testing.T) {
+	d, _ := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{})
+	before := d.events.current()
+	var normal syscall.Rlimit
+	noErr(t, syscall.Getrlimit(syscall.RLIMIT_NOFILE, &normal))
+	few := normal
+	few.Cur = 1
+	noErr(t, syscall.Setrlimit(syscall.RLIMIT_NOFILE, &few))
+	err := d.reloadManifest()
+	noErr(t, syscall.Setrlimit(syscall.RLIMIT_NOFILE, &normal))
+	if err == nil || d.events.current() != before+1 {
+		t.Fatalf("the problem: %v, %d changes", err, d.events.current()-before)
+	}
+	d.maybeReloadManifest()
+	if got := d.events.current(); got != before+2 {
+		t.Fatalf("after the problem: %d changes, want 2", got-before)
 	}
 }
 
