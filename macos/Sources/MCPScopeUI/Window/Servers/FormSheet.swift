@@ -26,10 +26,7 @@ struct FormSheet<Fields: View>: View {
             }
             .fixedSize(horizontal: false, vertical: true)
             .padding([.horizontal, .top], 20)
-            Form { fields }
-                .formStyle(.grouped)
-                .scrollDisabled(true)
-                .fixedSize(horizontal: false, vertical: true)
+            // The menu with the saved passwords of macOS opens below a key field and would cover it there.
             if let failure {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.gap) {
                     GlyphView(glyph: .critical, size: 13)
@@ -39,8 +36,12 @@ struct FormSheet<Fields: View>: View {
                     }
                 }
                 .padding(.horizontal, 20)
-                .padding(.bottom, 12)
+                .padding(.top, 12)
             }
+            Form { fields }
+                .formStyle(.grouped)
+                .scrollDisabled(true)
+                .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Text(missing ?? "").font(.detail).foregroundStyle(.detail)
                 Spacer()
