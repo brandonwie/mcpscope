@@ -584,6 +584,8 @@ public struct AdoptResult: Codable, Equatable, Sendable {
     public let skippedSecretServers: [String]?
     public let prunedGlobal: [String]?
     public let risks: [AdoptRisk]?
+    /// The agents that get the servers. When the user has chosen none, these are the ones that the CLI proposes.
+    public let agents: [String]?
     /// The agents that get no servers, because their file is shared in Git.
     public let skippedAgents: [FileNote]?
     /// The files that still have entries for an agent that the user has taken out.
@@ -597,7 +599,7 @@ public struct AdoptResult: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case mode, slug, risks
+        case mode, slug, risks, agents
         case repoPath = "repo_path"
         case planSHA256 = "plan_sha256"
         case backupID = "backup_id"

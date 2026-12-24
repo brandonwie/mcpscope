@@ -294,8 +294,9 @@ extension AppStore {
             repo.checkError = describe(error)
             return repo
         }
-        if old.audit == nil || old.isInGit != repo.isInGit {
-            // Nobody can have chosen anything before the first answer, or while there was no choice.
+        // Nobody can have chosen anything before the first answer, or while there was no choice.
+        let isFirstLook = old.audit == nil || old.isInGit != repo.isInGit
+        if isFirstLook {
             repo.options = firstOptions(for: repo)
         } else if let row = repo.row, row.vendors != old.row?.vendors {
             // It is connected in another way now, for example after Undo. The older choices were made for the way before.
@@ -304,8 +305,16 @@ extension AppStore {
         }
         // Outside Git there may be something to look at, but nothing to change.
         guard repo.isInGit || !repo.files.isEmpty else { return repo }
+        // The files of a folder that somebody has moved or copied still lead to its old entry. The agents of that entry
+        // are the first choice here too, and only the CLI knows them.
+        let hasOldEntry = isFirstLook && repo.row == nil && repo.files.contains { !$0.gitTracked && $0.servers.contains(where: \.routesThroughProxy) }
         do {
-            repo.plan = try await adopt(repo, dryRun: true)
+            let plan = try await adopt(repo, agents: hasOldEntry ? [] : repo.agents, dryRun: true)
+            if hasOldEntry, let agents = plan.agents, !agents.isEmpty {
+                repo.options = ConnectOptions(keepsTrackedClaudeConfig: repo.options.keepsTrackedClaudeConfig,
+                                              agents: agents + (plan.skippedAgents ?? []).map(\.agent))
+            }
+            repo.plan = plan
         } catch {
             repo.refusal = describe(error)
         }
@@ -413,10 +422,10 @@ extension AppStore {
         }
     }
 
-    private func adopt(_ repo: FoundRepo, confirm: [String] = [], dryRun: Bool) async throws -> AdoptResult {
+    private func adopt(_ repo: FoundRepo, agents: [String]? = nil, confirm: [String] = [], dryRun: Bool) async throws -> AdoptResult {
         let options = repo.options, writes = !options.readOnly
         return try await backend.adopt(
-            repoPath: repo.root, agents: writes ? repo.agents : [], fromConfig: nil, planSHA: repo.audit?.planSHA256,
+            repoPath: repo.root, agents: writes ? agents ?? repo.agents : [], fromConfig: nil, planSHA: repo.audit?.planSHA256,
             claudeLocalFallback: writes && options.keepsTrackedClaudeConfig && repo.hasTrackedClaudeConfig,
             // The user has seen the files that MCPScope takes over.
             takeoverForeign: writes, pruneGlobal: writes && options.removesGlobalEntries && !repo.removableEntries.isEmpty,
