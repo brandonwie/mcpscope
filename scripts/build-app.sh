@@ -28,6 +28,63 @@ on_err() {
 }
 trap on_err ERR
 
+# Type-checks a small view. In the macOS 27 SDK @State is a macro, and its compiler plugin comes
+# only with Xcode, so this fails on a Mac that has just the Command Line Tools.
+probe_sdk() {
+  swiftc -typecheck -target "$(uname -m)-apple-macosx14.0" - 2>&1 <<'SWIFT'
+import SwiftUI
+struct Probe: View {
+  @State private var on = false
+  var body: some View { Toggle("", isOn: $on) }
+}
+SWIFT
+}
+
+# Newest first, one line for each name: "MacOSX26.5.sdk<tab>/real/path".
+installed_sdks() {
+  local tools dir sdk
+  tools="$(xcode-select --print-path)"
+  for dir in "$tools/SDKs" "$tools/Platforms/MacOSX.platform/Developer/SDKs" /Library/Developer/CommandLineTools/SDKs; do
+    for sdk in "$dir"/MacOSX[0-9]*.sdk; do
+      [ ! -d "$sdk" ] || printf '%s\t%s\n' "${sdk##*/}" "$(cd "$sdk" && pwd -P)"
+    done
+  done | sort -rV
+}
+
+# Keeps the default SDK when it works. If not, exports SDKROOT for the newest one that does.
+choose_sdk() {
+  local default error sdk tried
+  if [ -n "${SDKROOT:-}" ]; then
+    echo "SDK: $SDKROOT (you set SDKROOT)"
+    return
+  fi
+  # The first run on a Mac compiles the SwiftUI interface and can take half a minute.
+  echo "looking for a macOS SDK that compiles SwiftUI ..."
+  if error="$(probe_sdk)"; then
+    echo "SDK: $(xcrun --show-sdk-path) (default)"
+    return
+  fi
+  default="$(cd "$(xcrun --show-sdk-path)" && pwd -P)"
+  tried=":$default:"
+  while IFS=$'\t' read -r _ sdk; do
+    case "$tried" in *":$sdk:"*) continue ;; esac
+    tried="$tried$sdk:"
+    if SDKROOT="$sdk" probe_sdk >/dev/null; then
+      export SDKROOT="$sdk"
+      echo "SDK: $sdk (the default ${default##*/} cannot compile SwiftUI's @State here)"
+      return
+    fi
+  done < <(installed_sdks)
+  {
+    echo "No macOS SDK on this Mac can build the app. The compiler says:"
+    grep -m1 'error' <<<"$error" || echo "$error"
+    echo "Install Xcode from the App Store, then run: sudo xcode-select --switch /Applications/Xcode.app"
+    echo "Or update the Command Line Tools in System Settings > General > Software Update. They also"
+    echo "bring the macOS 26 SDK, which needs no Xcode."
+  } >&2
+  return 1
+}
+
 echo "[1/5] preflight checks"
 for bin in go swift codesign ditto; do
   if ! command -v "$bin" >/dev/null 2>&1; then
@@ -35,6 +92,7 @@ for bin in go swift codesign ditto; do
     exit 1
   fi
 done
+choose_sdk
 echo "[1/5] ok"
 
 STEP="go build"
