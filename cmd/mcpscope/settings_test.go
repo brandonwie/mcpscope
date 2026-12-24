@@ -41,7 +41,7 @@ func TestOldSettingsMoveFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, line := range []string{
-		"init", "init --empty --force", "import-b3 " + b3, "onboard",
+		"init", "init --empty --force", "import-b3 " + b3, "onboard", "adopt web-app", "add-repo web-app --no-render",
 		"on notion --repo web-app", "doctor", "service install",
 	} {
 		if _, err := captureRun(t, strings.Fields(line)...); err == nil || !strings.Contains(err.Error(), "mcpscope migrate-home") {

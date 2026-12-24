@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -28,15 +27,8 @@ func TestOnAndOffFindTheRepository(t *testing.T) {
 	home := testHome(t)
 	path := saveFixture(t, home)
 	web := filepath.Join(home, "web-app")
-	git := func(args ...string) {
-		t.Helper()
-		if out, err := exec.Command("git", append([]string{"-C", web, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...).CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
-	git("commit", "-q", "--allow-empty", "-m", "init")
 	worktree := filepath.Join(home, "elsewhere", "feature")
-	git("worktree", "add", "-q", "-b", "feature", worktree)
+	addWorktree(t, web, worktree)
 	if err := os.MkdirAll(filepath.Join(web, "src"), 0o755); err != nil {
 		t.Fatal(err)
 	}
