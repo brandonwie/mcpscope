@@ -59,29 +59,39 @@ esac
 INSTALL_DST="$INSTALL_DIR/MCPScope.app"
 
 LOG="/tmp/mcpscope-build-$(date +%Y%m%d-%H%M%S).log"
-# -i: Ctrl-C must not take away the output of the rollback.
-exec > >(tee -ai "$LOG") 2>&1
+# tee must outlive Ctrl-C, a closed terminal and a closed pipe. Without it the output of a rollback
+# is lost, and bash 3.2 then puts the lost text into the next $(...).
+exec > >(
+  trap '' HUP INT QUIT TERM PIPE
+  exec tee -a "$LOG"
+) 2>&1
 
 STEP="preflight"
 BACKUP_PATH=""
 ROLLBACK_ARMED=0
-OLD_APP="" # pids of the installed app when the install began
+DONE=0
+OLD_APP=""  # pids of the installed app when the install began
+SERVICES="" # pids of the services of the apps that were asked to quit
 
-# EXIT, not ERR: it also runs after a failure inside a function, an unset variable and a signal.
-on_exit() {
-  local rc=$?
-  [ "$rc" -ne 0 ] || return 0
-  set +e
-  trap '' HUP INT TERM PIPE # nothing may stop a rollback halfway
+# Every end of the script comes here: a failure, an unset variable, a signal and the last line.
+# The signal traps call it directly. With an exit in them, a second signal could skip the rollback.
+leave() { # <exit code>
+  trap '' HUP INT QUIT TERM PIPE # nothing may stop a rollback halfway
+  [ "$DONE" -eq 0 ] || return 0
+  DONE=1
+  set +eu
+  local rc=$1
+  [ "$rc" -ne 0 ] || rc=1 # bash 3.2 reports 0 after an unset variable
   echo "FAIL exit $rc during step: $STEP (log: $LOG)" >&2
   [ "$ROLLBACK_ARMED" -eq 0 ] || roll_back
   exit "$rc"
 }
-trap on_exit EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 141' PIPE
-trap 'exit 143' TERM
+trap 'leave $?' EXIT
+trap 'leave 129' HUP
+trap 'leave 130' INT
+trap 'leave 131' QUIT
+trap 'leave 141' PIPE
+trap 'leave 143' TERM
 
 roll_back() {
   # The new version can be up already, or the old one can still be on its way out.
@@ -147,15 +157,16 @@ wait_until_gone() { # <deadline in $SECONDS> <pids>
 
 # Fails when the installed app still runs after 10 seconds.
 quit_app() {
-  local pids children deadline=$((SECONDS + 10))
+  local pids deadline=$((SECONDS + 10))
   pids="$(installed_app)" || return 1
-  [ -n "$pids" ] || return 0
-  # The app stops its own service when it quits. Wait for that one too: a new app that finds the
-  # old service alive uses it, and then loses it.
-  children="$(pgrep -P "${pids// /,}" || true)"
-  installed_app quit >/dev/null || return 1
-  wait_until_gone "$deadline" "$pids" || return 1
-  wait_until_gone "$deadline" "$children" || true
+  if [ -n "$pids" ]; then
+    SERVICES="$SERVICES $(pgrep -P "${pids// /,}" || true)"
+    installed_app quit >/dev/null || return 1
+    wait_until_gone "$deadline" "$pids" || return 1
+  fi
+  # The app stops its own service when it quits. Wait for that one too, also after a signal cut an
+  # earlier call: a new app that finds the old service alive uses it, and then loses it.
+  wait_until_gone "$deadline" "$SERVICES" || true
 }
 
 # Opens the installed app without taking the focus, and checks that it stays up.
@@ -330,6 +341,10 @@ if [ "$INSTALL" -eq 1 ]; then
   "$INSTALL_DST/Contents/Helpers/mcpscope" --version
 
   STEP="start the new version"
+  # From here on a signal comes too late. macOS lists a new app only after a moment, and the app
+  # starts its service even later, so a rollback in between would miss one of them. What is left
+  # takes a few seconds and has its own time limits.
+  trap '' HUP INT QUIT TERM PIPE
   if [ -z "$OLD_APP" ]; then
     NEXT="start it with: open '$INSTALL_DST'"
   elif [ -n "$(installed_app)" ]; then
@@ -383,3 +398,4 @@ else
   echo "[5/5] ok (built at $APP; pass --install to copy to $INSTALL_DST)"
 fi
 echo "log: $LOG"
+DONE=1
