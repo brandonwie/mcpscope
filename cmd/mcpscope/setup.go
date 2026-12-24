@@ -58,7 +58,10 @@ func createManifest(path string, force bool, m *manifest.Manifest) (old oldManif
 			if err := os.Rename(path, old.file); err != nil {
 				return err
 			}
-			return save()
+			if err := save(); err != nil {
+				return errors.Join(err, os.Rename(old.file, path))
+			}
+			return nil
 		}
 		old.backup, err = backUp(manifest.DefaultStateDir(), path, nil, save)
 		return err

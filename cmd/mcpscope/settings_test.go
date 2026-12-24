@@ -122,6 +122,11 @@ func TestInitWithADamagedManifest(t *testing.T) {
 	if _, err := captureRun(t, "init"); err == nil || !strings.Contains(err.Error(), "cannot read it") || !strings.Contains(err.Error(), "--force") {
 		t.Errorf("init: %v", err)
 	}
+	wrong := newManifest()
+	wrong.Servers["linear"] = manifest.ServerConfig{Transport: "http"} // without an address it cannot be saved
+	if _, err := createManifest(path, true, wrong); err == nil || readFile(t, path) != damaged {
+		t.Errorf("after a failure, the old file is not in its place: %v", err)
+	}
 	out, err := captureRun(t, "init", "--force")
 	if err != nil {
 		t.Fatal(err)
