@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
 // completed returns the words that a shell gets for a line. A line that ends with a space
@@ -74,6 +76,22 @@ func TestCompletion(t *testing.T) {
 		if got := completed(t, line); len(got) != len(allCommands()) || !slices.Contains(got, "status") || slices.Contains(got, "__complete") {
 			t.Errorf("%q gave %q", line, got)
 		}
+	}
+}
+
+// The shell shows the address of a server next to its name.
+func TestCompletionHidesKeysInAddresses(t *testing.T) {
+	path := saveFixture(t, testHome(t))
+	m := readManifest(t, path)
+	linear := m.Servers["linear"]
+	linear.URL += "?workspace=private-value"
+	m.Servers["linear"] = linear
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	out, err := captureRun(t, "__complete", "on", "")
+	if err != nil || !strings.Contains(out, "\nlinear\thttps://linear.example.com/mcp?workspace=") || strings.Contains(out, "private-value") {
+		t.Errorf("%v\n%s", err, out)
 	}
 }
 

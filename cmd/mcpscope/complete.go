@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
 )
@@ -208,7 +209,7 @@ func (l *commandLine) servers() []candidate {
 	var out []candidate
 	for _, name := range slices.Sorted(maps.Keys(m.Servers)) {
 		srv := m.Servers[name]
-		about := srv.URL
+		about := failure.Address(srv.URL)
 		if srv.Transport == "stdio" {
 			about = "local"
 		}
