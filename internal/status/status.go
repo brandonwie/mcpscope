@@ -183,7 +183,7 @@ func (s *Snapshot) askDaemon(ctx context.Context, client *broker.Client) map[str
 	}
 	s.BrokerReachable = true
 	s.DaemonVersion, s.DaemonCommit = info.Version, info.Commit
-	s.DaemonOutdated = otherBuild(info.Version, info.Commit, version.Version, version.Commit())
+	s.DaemonOutdated = OtherBuild(info, version.Commit())
 	s.InstanceID, s.Revision = info.InstanceID, info.Revision
 	if stats, err := client.CacheStats(ctx); err == nil {
 		s.Cache = stats
@@ -193,12 +193,6 @@ func (s *Snapshot) askDaemon(ctx context.Context, client *broker.Client) map[str
 		live[st.Name] = st
 	}
 	return live
-}
-
-// otherBuild compares two builds. Commits count only when both builds recorded one.
-func otherBuild(daemonVersion, daemonCommit, ownVersion, ownCommit string) bool {
-	return daemonVersion != ownVersion ||
-		daemonCommit != "" && ownCommit != "" && daemonCommit != ownCommit
 }
 
 func (s *Snapshot) addServers(m *manifest.Manifest, live map[string]broker.ServerStatus) {

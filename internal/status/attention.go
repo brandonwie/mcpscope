@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/failure"
-	"github.com/brandonwie/mcpscope/internal/version"
 )
 
 // Attention is one real problem, in words for a person, with the command that fixes it.
@@ -84,7 +83,7 @@ var rules = []struct {
 		applies: func(s subject) bool { return s.service != nil && s.service.DaemonOutdated },
 		code:    "service_outdated", severity: Warning, action: "restart_service",
 		title:   "The service runs a different version of MCPScope",
-		detail:  "It runs {running}, not {installed}, so some features may not work until it restarts.",
+		detail:  "It runs {build}, so some features may not work until it restarts.",
 		command: "mcpscope service restart",
 	},
 	{
@@ -209,15 +208,15 @@ func (row *Server) failing() bool {
 func (s subject) words() *strings.Replacer {
 	switch {
 	case s.service != nil:
-		running, installed := s.service.DaemonVersion, s.service.CLIVersion
-		if running == installed {
-			running, installed = running+" ("+s.service.DaemonCommit+")", installed+" ("+version.Commit()+")"
+		build := s.service.DaemonVersion + ", not " + s.service.CLIVersion
+		if s.service.DaemonVersion == s.service.CLIVersion {
+			build = "another build of " + s.service.DaemonVersion
 		}
 		start := "mcpscope service install" // also starts a service that is installed
 		if s.service.byHand {
 			start = "mcpscope serve"
 		}
-		return strings.NewReplacer("{running}", running, "{installed}", installed, "{start}", start, "{damage}", s.service.damaged)
+		return strings.NewReplacer("{build}", build, "{start}", start, "{damage}", s.service.damaged)
 	case s.server != nil:
 		header, headers := "<header>", "its key"
 		if names := s.server.toSave; len(names) > 0 {

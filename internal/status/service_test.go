@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/version"
 )
 
 // withoutSystemd keeps a test away from the systemd of the computer that it runs on.
@@ -35,6 +37,28 @@ func fakeSystemd(t *testing.T, exit string) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
+}
+
+func TestOtherBuild(t *testing.T) {
+	const own = version.Version
+	for _, tc := range []struct {
+		service broker.DaemonInfo
+		commit  string // of this program
+		want    bool
+	}{
+		{broker.DaemonInfo{Version: own, Commit: "aaa", Revision: 7}, "aaa", false},
+		{broker.DaemonInfo{Version: own, Commit: "bbb", Revision: 7}, "aaa", true},
+		{broker.DaemonInfo{Version: "0.3.2"}, "aaa", true},
+		{broker.DaemonInfo{Version: own}, "aaa", true},                // before 0.4 it did not tell its commit
+		{broker.DaemonInfo{Version: own, Commit: "aaa"}, "aaa", true}, // or count its revisions
+		// A program that does not know its commit can only compare the versions.
+		{broker.DaemonInfo{Version: own, Commit: "bbb", Revision: 7}, "", false},
+		{broker.DaemonInfo{Version: "0.3.2", Commit: "bbb", Revision: 7}, "", true},
+	} {
+		if got := OtherBuild(&tc.service, tc.commit); got != tc.want {
+			t.Errorf("%+v and commit %q: got %v", tc.service, tc.commit, got)
+		}
+	}
 }
 
 func TestHowToStartTheService(t *testing.T) {

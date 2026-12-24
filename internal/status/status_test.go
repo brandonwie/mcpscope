@@ -373,23 +373,6 @@ func TestServiceThatDoesNotAnswer(t *testing.T) {
 	}
 }
 
-func TestOtherBuild(t *testing.T) {
-	for _, tc := range []struct {
-		daemonVersion, daemonCommit, commit string
-		want                                bool
-	}{
-		{"0.4.0", "aaa", "aaa", false},
-		{"0.4.0", "aaa", "bbb", true},
-		{"0.3.2", "", "bbb", true},
-		{"0.4.0", "", "bbb", false}, // a build without a commit proves nothing
-		{"0.4.0", "aaa", "", false},
-	} {
-		if got := otherBuild(tc.daemonVersion, tc.daemonCommit, "0.4.0", tc.commit); got != tc.want {
-			t.Errorf("%+v: got %v", tc, got)
-		}
-	}
-}
-
 // The rules read the error texts of the daemon, so this test uses the real one.
 func TestAttentionWithTheRealDaemon(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

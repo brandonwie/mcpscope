@@ -147,6 +147,19 @@ func TestAttention(t *testing.T) {
 	}
 }
 
+// Two builds can have the same number.
+func TestWordsForAnotherBuild(t *testing.T) {
+	for service, want := range map[string]string{
+		"0.3.2": "It runs 0.3.2, not 0.4.0, so some features may not work until it restarts.",
+		"0.4.0": "It runs another build of 0.4.0, so some features may not work until it restarts.",
+	} {
+		got := attention(&Snapshot{BrokerReachable: true, DaemonOutdated: true, DaemonVersion: service, CLIVersion: "0.4.0"})
+		if len(got) != 1 || got[0].Detail != want {
+			t.Errorf("got %+v, want %q", got, want)
+		}
+	}
+}
+
 func TestOneItemPerProblem(t *testing.T) {
 	signedOut := remote("linear", "sign_in_required")
 	signedOut.LastError, signedOut.Connected = "upstream linear HTTP 500", false
