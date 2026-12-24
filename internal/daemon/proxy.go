@@ -29,6 +29,7 @@ import (
 type proxyMemory struct {
 	userPath stdio.UserPath
 	retries  retries
+	refused  refusedAccounts
 }
 
 type rpcRequest struct {
@@ -319,6 +320,12 @@ func (d *Daemon) failed(id string, st *serverState, err error, also func()) {
 		return
 	}
 	text := clip(failure.Clean(err.Error()))
+	if failure.SignInRefused(text) {
+		d.mu.RLock()
+		srv := st.srv
+		d.mu.RUnlock()
+		d.proxy.refused.set(d.opts.StateDir, id, d.credentialStamp(id, srv))
+	}
 	d.changeServer(id, st, func() {
 		st.lastError = text
 		if also != nil {
@@ -531,6 +538,7 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, serverID string, srv ma
 		d.failed(serverID, st, err, nil)
 		return nil, err
 	}
+	d.proxy.refused.set(d.opts.StateDir, serverID, 0)
 	d.changeServer(serverID, st, func() {
 		if newSess != "" {
 			st.upstreamSession = newSess
