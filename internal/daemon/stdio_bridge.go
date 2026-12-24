@@ -379,8 +379,7 @@ const stdioLogLimit = 256 << 10
 
 type stdioLogWriter struct {
 	mu       sync.Mutex
-	dir      string
-	server   string
+	file     string
 	f        *os.File
 	size     int64
 	dirReady bool
@@ -392,7 +391,7 @@ func (d *Daemon) stdioLogFor(server string) *stdioLogWriter {
 	if w, ok := d.stdioLogs[server]; ok {
 		return w
 	}
-	w := &stdioLogWriter{dir: manifest.LogsDir(d.opts.StateDir), server: server}
+	w := &stdioLogWriter{file: stdio.LogFile(d.opts.StateDir, server)}
 	d.stdioLogs[server] = w
 	return w
 }
@@ -417,7 +416,7 @@ func (w *stdioLogWriter) close() {
 
 func (w *stdioLogWriter) openLocked(trunc bool) error {
 	if !w.dirReady {
-		if err := os.MkdirAll(w.dir, 0700); err != nil {
+		if err := os.MkdirAll(filepath.Dir(w.file), 0700); err != nil {
 			return err
 		}
 		w.dirReady = true
@@ -428,7 +427,7 @@ func (w *stdioLogWriter) openLocked(trunc bool) error {
 	} else {
 		flags |= os.O_APPEND
 	}
-	f, err := os.OpenFile(filepath.Join(w.dir, "stdio-"+w.server+".log"), flags, 0600)
+	f, err := os.OpenFile(w.file, flags, 0600)
 	if err != nil {
 		w.dirReady = false
 		return err
@@ -460,8 +459,7 @@ func (w *stdioLogWriter) Write(p []byte) (int, error) {
 	if w.size+int64(len(chunk)) > stdioLogLimit {
 		_ = w.f.Close()
 		w.f = nil
-		base := filepath.Join(w.dir, "stdio-"+w.server+".log")
-		_ = os.Rename(base, base+".1")
+		_ = os.Rename(w.file, w.file+".1")
 		if w.openLocked(true) != nil {
 			return len(p), nil
 		}

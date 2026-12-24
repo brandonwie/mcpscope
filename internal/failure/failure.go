@@ -95,13 +95,22 @@ func start(text string) string {
 
 const redacted = "[REDACTED]"
 
-// redact leaves alone what is redacted already, because the service and the status both clean a text.
+// noSecret finds what RedactText takes for a secret by mistake: its own mark, because the service
+// and the status both clean a text, and the example in the advice about a secret in the settings.
+var noSecret = regexp.MustCompile(`\[REDACTED\]|secret:/\.\.\.`)
+
 func redact(text string) string {
-	parts := strings.Split(text, redacted)
-	for i, part := range parts {
-		parts[i], _ = manifest.RedactText(part)
+	var out strings.Builder
+	for {
+		loc := noSecret.FindStringIndex(text)
+		if loc == nil {
+			rest, _ := manifest.RedactText(text)
+			return out.String() + rest
+		}
+		part, _ := manifest.RedactText(text[:loc[0]])
+		out.WriteString(part + text[loc[0]:loc[1]])
+		text = text[loc[1]:]
 	}
-	return strings.Join(parts, redacted)
 }
 
 // Printable puts a space where a terminal would act on a character instead of showing it.
@@ -137,6 +146,7 @@ type Server struct {
 	Name    string // its name in the catalog
 	Address string // the address of a remote server, or empty to say where to find it
 	Header  string // the header that holds its key, or empty when nobody looked
+	Log     string // the file with the messages of its command, or empty when there are none
 }
 
 // Words is a failure for a person.
@@ -206,9 +216,12 @@ func (s Server) words(w Words, found string) Words {
 	if header == "" {
 		header = "<header>"
 	}
-	logs := manifest.ContractHome(manifest.LogsDir(manifest.DefaultStateDir()))
+	messages := "Try the command in a terminal"
+	if s.Log != "" {
+		messages = "Read its messages in " + strings.Replace(manifest.ContractHome(s.Log), "$HOME", "~", 1)
+	}
 	fill := strings.NewReplacer("{server}", s.Name, "{address}", address, "{header}", header,
-		"{logs}", strings.Replace(logs, "$HOME", "~", 1), "{found}", shorten(found)).Replace
+		"{messages}", messages, "{found}", shorten(found)).Replace
 	return Words{Cause: fill(w.Cause), Fix: fill(w.Fix), Command: fill(w.Command), App: fill(w.App)}
 }
 

@@ -17,6 +17,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/stdio"
 )
 
 // answers is what a remote server does with a request, by method. A test changes it while the
@@ -287,6 +288,7 @@ done
 		"figma":          local("/opt/no-such-program"),
 		"playwright":     local("no-such-program"),
 		"postgres-local": local("sh", "-c", script),
+		"github":         local("sh", "-c", "echo 'no licence' >&2; exit 4"),
 	})
 	repo := m.Repos["web-app"]
 	repo.Path = root
@@ -294,12 +296,16 @@ done
 	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, m)
 	log := readEvents(t, d)
 	log.next("hello")
-	for server, want := range map[string]string{
-		"figma":          "fork/exec /opt/no-such-program: no such file or directory",
-		"playwright":     `exec: "no-such-program": executable file not found in $PATH`,
-		"postgres-local": "the command ended at once (exit status 3)",
+	for server, tc := range map[string]struct{ want, help string }{
+		"figma":          {"fork/exec /opt/no-such-program: no such file or directory", "Install what is missing"},
+		"playwright":     {`exec: "no-such-program": executable file not found in $PATH`, "Install it. If it is installed, restart the service"},
+		"postgres-local": {"the command ended at once (exit status 3)", "Try the command in a terminal"},
+		"github":         {"the command ended at once (exit status 4)", "Read its messages in " + stdio.LogFile(d.opts.StateDir, "github")},
 	} {
-		call(t, d, server, "tools/list", "{}")
+		want := tc.want
+		if answer := call(t, d, server, "tools/list", "{}"); !strings.Contains(answer, ". "+tc.help+`"`) {
+			t.Errorf("%s: the answer does not say %q: %s", server, tc.help, answer)
+		}
 		if a := lastActivity(t, client); a.Server != server || a.Method != "tools/list" || a.Error != want {
 			t.Errorf("%s: activity %+v, want the error %q", server, a, want)
 		}

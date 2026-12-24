@@ -12,11 +12,12 @@ func TestClean(t *testing.T) {
 	for in, want := range map[string]string{
 		"upstream linear HTTP 502": "upstream linear HTTP 502",
 		// The address of a server can hold a key that RedactText does not know.
-		`Post "https://mcp.example.com/notion?token=FAKE": EOF`:               "EOF",
-		`reading: parse "https://mcp.example.com/notion?key=\"FAKE": no data`: "reading: no data",
-		"see https://mcp.example.com/help?token=FAKE for help":                "see https://mcp.example.com/help for help",
-		"api_key=abcdefghijklmnop refused":                                    "api_key=[REDACTED] refused",
-		"the key " + fakeKey + " has no access":                               "the key [REDACTED] has no access",
+		`Post "https://mcp.example.com/notion?token=FAKE": EOF`:                          "EOF",
+		`reading: parse "https://mcp.example.com/notion?key=\"FAKE": no data`:            "reading: no data",
+		"see https://mcp.example.com/help?token=FAKE for help":                           "see https://mcp.example.com/help for help",
+		"api_key=abcdefghijklmnop refused":                                               "api_key=[REDACTED] refused",
+		"the key " + fakeKey + " has no access":                                          "the key [REDACTED] has no access",
+		`use a secret reference like secret:/... or ${ENV_VAR}, password=hunter2hunter2`: "use a secret reference like secret:/... or ${ENV_VAR}, password=[REDACTED]",
 		// These would clear the screen, set the window title, hide text and turn it around.
 		"bad\x1b[2J \x1b]0;owned\a\u009b8m\u202e\r\n answer":  "bad answer",
 		"no end \x1b]0;owned":                                 "no end 0;owned",
@@ -113,11 +114,10 @@ func TestMatters(t *testing.T) {
 
 func TestExplain(t *testing.T) {
 	t.Setenv("HOME", "/home/person")
-	t.Setenv("MCPSCOPE_STATE_DIR", "/home/person/.mcpscope")
 	const (
 		address = "Check the address with: mcpscope status"
 		signIn  = ". Sign in again with: mcpscope login linear"
-		log     = ". Read its messages in ~/.mcpscope/logs"
+		log     = ". Read its messages in ~/.mcpscope/logs/stdio-linear.log"
 	)
 	onLinux(t)
 	for _, tc := range []struct{ what, raw, want string }{
@@ -178,8 +178,13 @@ func TestExplain(t *testing.T) {
 		{"cancelled", "context canceled", "The agent stopped the request"},
 		{"unknown", "it is " + strings.Repeat("x", 200), `The request to linear failed with "it is ` + strings.Repeat("x", 91) + `..."`},
 	} {
-		if got := (Server{Name: "linear", Header: "X-Api-Key"}).Explain(tc.raw).String(); got != tc.want {
+		linear := Server{Name: "linear", Header: "X-Api-Key", Log: "/home/person/.mcpscope/logs/stdio-linear.log"}
+		if got := linear.Explain(tc.raw).String(); got != tc.want {
 			t.Errorf("%s:\n got %s\nwant %s", tc.what, got, tc.want)
+		}
+		linear.Log = "" // the command wrote nothing
+		if got, want := linear.Explain(tc.raw).String(), strings.Replace(tc.want, log, ". Try the command in a terminal", 1); got != want {
+			t.Errorf("%s, without messages:\n got %s\nwant %s", tc.what, got, want)
 		}
 	}
 	// The status knows the address, so nobody has to look for it.

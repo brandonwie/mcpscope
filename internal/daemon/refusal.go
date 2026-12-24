@@ -12,6 +12,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/stdio"
 )
 
 // refused is a request that MCPScope itself does not let through.
@@ -74,7 +75,8 @@ func (d *Daemon) describe(id string) failure.Server {
 	d.mu.RUnlock()
 	for name, srv := range m.Servers {
 		if srv.EffectiveBrokerID(name) == id {
-			return failure.Server{Name: name, Header: cmp.Or(d.missingKey(srv), firstKey(srv, func(string) bool { return true }))}
+			return failure.Server{Name: name, Header: cmp.Or(d.missingKey(srv), firstKey(srv, func(string) bool { return true })),
+				Log: stdio.Messages(d.opts.StateDir, id)}
 		}
 	}
 	return failure.Server{Name: id}

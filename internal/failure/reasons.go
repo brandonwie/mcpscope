@@ -10,7 +10,7 @@ const (
 	appLogin = "choose Sign In for {server}"
 	appKey   = "choose Enter Key for {server}"
 
-	seeLog = "Read its messages in {logs}"
+	seeLog = "{messages}"
 )
 
 var (
