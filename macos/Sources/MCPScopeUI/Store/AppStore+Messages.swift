@@ -1,0 +1,181 @@
+import Foundation
+import MCPScopeCore
+
+// MARK: - Notices
+
+extension AppStore {
+    /// Removes a notice before its time is over.
+    public func dismiss(_ notice: Notice) {
+        notices.removeAll { $0.id == notice.id }
+    }
+
+    /// Asks if the change behind this notice should be undone. It puts back the files from the backup
+    /// that MCPScope made before the change. Offer it when `notice.backupID` is not nil. Older changes
+    /// are in the Backups section.
+    public func askToUndo(_ notice: Notice) {
+        guard let id = notice.backupID else { return }
+        askToRestore(id, "Undo this change?", button: "Undo", done: "The change is undone.")
+    }
+
+    func post(_ kind: Notice.Kind, _ text: String, detail: String? = nil, about item: PendingItem? = nil,
+              backupID: String? = nil) {
+        removeNotices(about: item)
+        let undo = backupID.flatMap { $0.isEmpty ? nil : $0 }
+        let notice = Notice(kind: kind, text: text, detail: detail, item: item, backupID: undo)
+        notices.append(notice)
+        // An error waits for the user, so it is the last to go.
+        if notices.count > 4 { notices.remove(at: notices.firstIndex { $0.kind != .error } ?? 0) }
+        let life: Duration
+        switch kind {
+        case .error: return
+        case .success: life = timing.success
+        case .info: life = timing.info
+        case .warning: life = timing.warning
+        }
+        Task {
+            try? await Task.sleep(for: undo == nil ? life : max(life, timing.undo))
+            dismiss(notice)
+        }
+    }
+
+    /// A newer message about the same thing replaces the older one.
+    func removeNotices(about item: PendingItem?) {
+        guard let item, notices.contains(where: { $0.item == item }) else { return }
+        notices.removeAll { $0.item == item }
+    }
+
+    func report(_ error: any Error, as failure: String, about item: PendingItem) {
+        guard !(error is CancellationError) else { return }
+        post(.error, failure + ".", detail: describe(error), about: item)
+    }
+
+    /// The text of an error without the "mcpscope:" that the CLI puts in front.
+    func describe(_ error: any Error) -> String {
+        let text = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.hasPrefix("mcpscope: ") ? String(text.dropFirst("mcpscope: ".count)) : text
+    }
+}
+
+// MARK: - Questions
+
+extension AppStore {
+    /// Runs the action of the question. Pass the value that the dialog showed: SwiftUI can clear the
+    /// binding of a dialog before it calls the button's action.
+    public func accept(_ question: Confirmation) {
+        guard question.id != acceptedConfirmation else { return }
+        acceptedConfirmation = question.id
+        if confirmation?.id == question.id { confirmation = nil }
+        question.action()
+    }
+
+    /// Closes the open question without its action.
+    public func cancelConfirmation() {
+        confirmation = nil
+    }
+
+    func ask(_ title: String, _ message: String, command: String? = nil, button: String, isDestructive: Bool = false,
+             about item: PendingItem, action: @escaping @MainActor () -> Void) {
+        confirmation = Confirmation(title: title, message: message, command: command, button: button,
+                                    isDestructive: isDestructive, item: item, action: action)
+        // The panel cannot show a question: a dialog takes the focus from the panel, and that closes it.
+        if visible.contains(.panel) || !visible.contains(.window) { show(place(of: item)) }
+    }
+
+    private func place(of item: PendingItem) -> Route {
+        switch item {
+        case let .serverInRepo(_, slug): return .repos(slug)
+        case let .server(name): return .servers(name)
+        case let .repo(id): return repo(id) == nil ? .connect : .repos(id)
+        case let .backup(id): return .backups(id)
+        case .global(.importing): return .connect
+        case .global: return route
+        }
+    }
+}
+
+// MARK: - Attention
+
+extension AppStore {
+    /// Repairs a problem with one click: starts the service, signs in, resumes the server. For a problem
+    /// that needs more from the user it opens the window at the right place.
+    public func fix(_ item: AttentionItem) {
+        switch (item.action, item.server, item.repo) {
+        case (.startService, _, _): startService()
+        case (.restartService, _, _): restartService()
+        case let (.signIn, server?, _): signIn(to: server)
+        case let (.resume, server?, _): setPaused(false, server: server)
+        case let (.removeRepo, _, repo?): askToDisconnect(repo, removingFiles: false)
+        case let (_, server?, _): show(.servers(server))
+        case let (_, _, repo?): show(.repos(repo))
+        default: show(.health)
+        }
+    }
+
+    /// True while `fix(_:)` works on this item.
+    public func isFixing(_ item: AttentionItem) -> Bool {
+        switch (item.action, item.server, item.repo) {
+        case (.startService, _, _), (.restartService, _, _): return isPending(.global(.service))
+        case let (_, server?, _): return isPending(.server(server)) || isSigningIn(to: server)
+        case let (_, _, repo?): return isPending(.repo(repo))
+        default: return false
+        }
+    }
+}
+
+// MARK: - Navigation
+
+extension AppStore {
+    /// Opens the main window at this place, or the settings window, and brings it to the front.
+    public func show(_ route: Route) {
+        guard route != .settings else {
+            host?.openSettings()
+            return
+        }
+        self.route = route
+        host?.openWindow()
+    }
+
+    /// Follows a `mcpscope://` link. A link that the app does not know opens the overview. Any web page
+    /// can open such a link, so this only navigates.
+    public func open(_ link: URL) {
+        show(Route(link: link) ?? .overview)
+    }
+
+    /// The command that does the same in the terminal as the main control of this item does now: the
+    /// switch, pause or resume, sign in. "Copy Command" puts it on the clipboard. An `AttentionItem` has
+    /// its own `command`.
+    public func command(for item: PendingItem) -> String? {
+        switch item {
+        case let .serverInRepo(server, slug):
+            let isOn = repo(slug)?.servers.first { $0.name == server }?.enabled ?? false
+            return "mcpscope \(isOn ? "off" : "on") \(server) --repo \(slug)"
+        case let .server(name):
+            guard let server = server(name) else { return nil }
+            return "mcpscope \(server.isPaused ? "resume" : server.signIn == .required ? "login" : "pause") \(name)"
+        case let .repo(id):
+            return repo(id) == nil ? "mcpscope adopt '\(id.replacingOccurrences(of: "'", with: "'\\''"))'" : "mcpscope status --repo \(id)"
+        case let .backup(id): return "mcpscope restore \(id)"
+        case .global(.refresh): return "mcpscope status"
+        case .global(.service): return "mcpscope service restart"
+        case .global(.cache): return "mcpscope cache clear"
+        case .global(.importing): return "mcpscope onboard"
+        case .global(.migration): return "mcpscope migrate-home"
+        case .global(.configFiles): return "mcpscope render"
+        case .global(.commandLineTool): return nil
+        }
+    }
+}
+
+extension AttentionItem {
+    /// The title for the button that calls `AppStore.fix(_:)`.
+    public var buttonTitle: String {
+        switch action {
+        case .startService: return "Start"
+        case .restartService: return "Restart"
+        case .signIn: return "Sign In"
+        case .resume: return "Resume"
+        case .removeRepo: return "Remove…"
+        case .setHeader, nil: return "Show"
+        }
+    }
+}

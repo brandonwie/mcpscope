@@ -1,0 +1,589 @@
+import Foundation
+import MCPScopeCore
+import Observation
+
+/// The one state of the app. The menu bar panel, the main window and the settings show the same instance.
+///
+/// ## Reading
+///
+/// Read the properties in the `body` of a view. The store sets a property only when its content is
+/// different, so a view redraws only for what it reads.
+///
+/// - `repos`, `servers`, `attention` and `cache` already contain the switches that the user has just
+///   flipped. Show them as they are, and never keep a copy in `@State`.
+/// - Never grey out or block a view because the store refreshes. Refreshes in the background are
+///   silent. `isPending(_:)` names the one control that has work in progress.
+/// - Results that somebody has to ask for (`health`, `backups`, `scan`, …) are `Loadable`: the old
+///   value stays while a new one loads.
+///
+/// ## Changing
+///
+/// Call a method. It returns at once, so the action of a button or the setter of a toggle can call it
+/// directly. Changes run one after the other in the order of the calls, and none is ever dropped.
+///
+/// - A switch (`setServer`, `setPaused`, `setKeepsRunning`, …) shows its new position at once. When the
+///   change fails, the switch goes back and an error notice says why.
+/// - A method that starts with `ask` changes nothing yet. It fills `confirmation`, and the action runs
+///   when the user accepts it. `setServer`, `connect` and `importSelected` also ask when there is a
+///   risk. Only the main window shows a question, so a question from the panel opens the window.
+/// - The task that a method returns ends after the change and the refresh that follows it. Views ignore
+///   it. Tests wait for it.
+///
+/// Reading commands such as `loadHealth()` wait for the changes that were asked for before them.
+/// They do not hold up later changes.
+///
+/// ## Staying current
+///
+/// After `start()` the store listens to `mcpscope events` and reads the status about 100 ms after each
+/// change, no matter if the app, the CLI or an agent made it. While there is no event stream
+/// (`connection` is not `.live`) it reads the status on a slow timer. It also reads it when a surface
+/// appears, so call `surfaceAppeared(_:)` and `surfaceDisappeared(_:)`.
+@MainActor
+@Observable
+public final class AppStore {
+
+    // MARK: - State
+
+    /// The connected repos with their servers, sorted by slug.
+    public internal(set) var repos: [RepoRow] = []
+    /// The catalog: every server that MCPScope knows, sorted by name.
+    public internal(set) var servers: [CatalogServerRow] = []
+    /// What needs the user, most severe first. Repair an item with `fix(_:)`.
+    public internal(set) var attention: [AttentionItem] = []
+    /// The cache of read-only results. Nil while the service does not answer.
+    public internal(set) var cache: CacheStats?
+    /// The last status as a whole, for its versions and paths. It changes more often than `repos` and
+    /// `servers`, so a list should read those. Nil until the first status is there.
+    public internal(set) var snapshot: StatusSnapshot?
+    /// The registration of the background service. Nil when this app cannot have one.
+    public internal(set) var service: ServiceStatus?
+    /// The `mcpscope` command in the user's shell. Nil until the first refresh.
+    public internal(set) var cliLink: CLILinkStatus?
+
+    /// Why the last refresh failed. Nil after a refresh that worked. The other properties still hold the
+    /// last state that could be read.
+    public internal(set) var loadError: String?
+    /// When the state was read last.
+    public internal(set) var lastUpdated: Date?
+    /// How the store learns about changes.
+    public internal(set) var connection: Connection = .connecting
+    /// The app starts or restarts the service at this moment.
+    public internal(set) var isServiceStarting = false
+
+    // MARK: - Results
+
+    /// The repos in the last scanned folder. Start with `scan(folder:)` or `chooseFolder()`.
+    public internal(set) var scan = Loadable<FolderScan>()
+    /// The servers in the global configs of the agents, with the user's selection. See `loadImports()`.
+    public internal(set) var imports = Loadable<ImportDraft>()
+    /// The checks of `mcpscope doctor`. See `loadHealth()`.
+    public internal(set) var health = Loadable<DoctorReport>()
+    /// Servers that agents get in the connected repos without MCPScope. See `loadAudit()`.
+    public internal(set) var audit = Loadable<AuditReport>()
+    /// The saved config files, newest first. See `loadBackups()`.
+    public internal(set) var backups = Loadable<[BackupRecord]>()
+    /// The versions of the parts of MCPScope. See `loadVersions()`.
+    public internal(set) var versions = Loadable<VersionInfo>()
+    var connectionTests: [ServerInRepo: Loadable<VerifyReport>] = [:]
+
+    /// The requests of the agents. It is an object of its own, so that a busy feed redraws only the
+    /// views that show it.
+    public let activity = ActivityLog()
+
+    // MARK: - Messages and navigation
+
+    /// Messages about finished work, oldest first. They leave by themselves, except errors, which stay
+    /// until the user dismisses them or tries the same thing again.
+    public internal(set) var notices: [Notice] = []
+    /// The open question, or nil. The main window shows it as an alert or a dialog with its `button` and
+    /// Cancel, and calls `accept(_:)` or `cancelConfirmation()`. There is never more than one.
+    public internal(set) var confirmation: Confirmation?
+    @ObservationIgnored var acceptedConfirmation: Confirmation.ID?
+    /// Where the main window is. Set it to move inside the window. `show(_:)` also opens the window.
+    /// It is never `.settings`, because the settings have their own window.
+    public var route: Route {
+        didSet { preferences.remember(route) }
+    }
+    /// The section of `route`, for the sidebar. A section opens with the item that the user looked at
+    /// last in it.
+    public var section: Route.Section {
+        get { route.section }
+        set { if newValue != route.section { route = preferences.lastPlace(in: newValue) } }
+    }
+    public let preferences: AppPreferences
+
+    // MARK: - Machinery
+
+    /// What the CLI has confirmed. The public properties are this plus `edits`.
+    struct Facts {
+        var snapshot: StatusSnapshot?
+        var service: ServiceStatus?
+        var cliLink: CLILinkStatus?
+    }
+    typealias Edit = (inout Facts) -> Void
+
+    struct ServerInRepo: Hashable {
+        let server: String
+        let repo: String
+    }
+
+    @ObservationIgnored let backend: any Backend
+    @ObservationIgnored let daemon: (any DaemonManaging)?
+    @ObservationIgnored let host: (any AppHost)?
+    @ObservationIgnored let timing: Timing
+
+    @ObservationIgnored var confirmed = Facts()
+    /// Switches that show their new position before the CLI has answered, oldest first.
+    @ObservationIgnored private var edits: [(id: Int, apply: Edit)] = []
+    private var pending: [PendingItem: Int] = [:]
+    var signIns: Set<String> = []
+    @ObservationIgnored var signInTimers: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var visible: Set<Surface> = []
+
+    @ObservationIgnored private var lastID = 0
+    @ObservationIgnored private var lastChange: Task<Void, Never>?
+    @ObservationIgnored private var changesDone = 0
+    @ObservationIgnored private var loads: [AnyKeyPath: (id: Int, task: Task<Void, Never>)] = [:]
+
+    @ObservationIgnored private var reloading: Task<Void, Never>?
+    @ObservationIgnored private var reloadAgain = false
+    @ObservationIgnored private var wantsSetup = false
+    @ObservationIgnored private var newestRevision: [String: UInt64] = [:]
+    @ObservationIgnored private var didLookForImports = false
+
+    @ObservationIgnored private var starting: Task<Void, Never>?
+    @ObservationIgnored private var listening: Task<Void, Never>?
+    @ObservationIgnored private var polling: Task<Void, Never>?
+    @ObservationIgnored private var debounce: Task<Void, Never>?
+    @ObservationIgnored private var streamInstance: String?
+    @ObservationIgnored private var announcedRevision: UInt64 = 0
+
+    /// - Parameters:
+    ///   - backend: Answers the commands. The app passes a `CLIRunner`, tests and snapshots a fake.
+    ///   - daemon: Starts and stops the app's own service. Without one the store only talks to the
+    ///     service that already runs.
+    ///   - host: Opens the window, web pages and the folder picker.
+    public init(backend: any Backend, daemon: (any DaemonManaging)? = nil, host: (any AppHost)? = nil,
+                preferences: AppPreferences? = nil, timing: Timing = Timing()) {
+        self.backend = backend
+        self.daemon = daemon
+        self.host = host
+        self.timing = timing
+        let preferences = preferences ?? AppPreferences()
+        self.preferences = preferences
+        route = preferences.lastPlace(in: preferences.windowSection)
+    }
+
+    /// The store of the real app. When the CLI is missing, the store still works and `loadError` says so.
+    public convenience init(daemon: any DaemonManaging, host: any AppHost) {
+        let backend: any Backend
+        do {
+            backend = try CLIRunner()
+        } catch {
+            backend = UnavailableBackend(error)
+        }
+        self.init(backend: backend, daemon: daemon, host: host)
+    }
+
+    // MARK: - Life cycle
+
+    /// Reads the state, starts the service if needed, and keeps the state current. Call it once at launch.
+    ///
+    /// The repos are there at once, also while the service still starts. The task ends when the service
+    /// has answered or has failed to start. Tests and snapshots that need only one state await
+    /// `refresh()` instead.
+    @discardableResult
+    public func start() -> Task<Void, Never> {
+        if let starting { return starting }
+        isServiceStarting = daemon != nil
+        let first = reload(includingSetup: true)
+        let task = Task {
+            await daemon?.ensureRunning(afterUninstall: false)
+            await first.value
+            guard !Task.isCancelled else { return }
+            isServiceStarting = false
+            listen()
+            await reload(includingSetup: true).value
+        }
+        starting = task
+        return task
+    }
+
+    /// Stops the listener and the timers. Call it when the app quits. A change that already runs still
+    /// finishes.
+    public func stop() {
+        for task in [starting, listening, polling, debounce] { task?.cancel() }
+        (starting, listening, polling, debounce) = (nil, nil, nil, nil)
+        cancelScan()
+    }
+
+    /// Call it when the panel or a window becomes visible. The store then refreshes at once.
+    public func surfaceAppeared(_ surface: Surface) {
+        visible.insert(surface)
+        reload(includingSetup: true)
+    }
+
+    /// Call it when the panel or a window goes away. A question that is still open in the main window
+    /// counts as cancelled.
+    public func surfaceDisappeared(_ surface: Surface) {
+        visible.remove(surface)
+        if surface == .window { confirmation = nil }
+    }
+
+    /// Reads the state again because the user asked for it. `isPending(.global(.refresh))` is true
+    /// meanwhile, for a small spinner in a toolbar.
+    @discardableResult
+    public func refresh() -> Task<Void, Never> {
+        begin(.global(.refresh))
+        return Task {
+            await reload(includingSetup: true).value
+            end(.global(.refresh))
+        }
+    }
+
+    // MARK: - Questions that every view has
+
+    /// True while a change to this item waits or runs. Show a small spinner on that one control, and
+    /// disable it only when a second click makes no sense, as for Sign In.
+    public func isPending(_ item: PendingItem) -> Bool {
+        pending[item] != nil
+    }
+
+    /// The short answer to "is everything fine?", for the menu bar icon and the head of the panel.
+    public var overall: Overall {
+        if isServiceStarting { return .starting }
+        guard let snapshot else { return loadError == nil ? .starting : .stopped }
+        guard snapshot.brokerReachable else { return .stopped }
+        let count = attention.filter { $0.severity != .info }.count
+        return count == 0 ? .fine : .needsAttention(count)
+    }
+
+    /// The number for the menu bar icon, as the user chose it in the settings. Nil shows no number.
+    public var menuBarNumber: Int? {
+        switch preferences.menuBarNumber {
+        case .off:
+            return nil
+        case .attention:
+            guard case let .needsAttention(count) = overall else { return nil }
+            return count
+        case .serversOn:
+            let count = repos.reduce(0) { $0 + $1.servers.filter(\.enabled).count }
+            return count == 0 ? nil : count
+        }
+    }
+
+    /// The connected repo with this slug.
+    public func repo(_ slug: String) -> RepoRow? {
+        repos.first { $0.slug == slug }
+    }
+
+    /// The catalog server with this name.
+    public func server(_ name: String) -> CatalogServerRow? {
+        servers.first { $0.name == name }
+    }
+
+    /// The name to show for the `server` of an activity event, which is a broker ID.
+    public func serverName(for event: ActivityEvent) -> String {
+        servers.first { $0.brokerKey == event.server }?.name ?? event.server
+    }
+}
+
+// MARK: - Types
+
+extension AppStore {
+    /// How the store learns about changes.
+    public enum Connection: Equatable, Sendable {
+        /// The app has just started.
+        case connecting
+        /// Every change arrives at once.
+        case live
+        /// The service does not answer. The store notices when it is back.
+        case offline
+        /// There is no event stream, so the store reads the state on a timer.
+        case polling
+    }
+
+    public enum Overall: Equatable, Sendable {
+        /// The app or the service has just started. Nothing is wrong yet.
+        case starting
+        case fine
+        /// This many things need the user. Something that the user chose, such as a paused server, is
+        /// in `attention` but does not count.
+        case needsAttention(Int)
+        /// The service does not run, or the state cannot be read at all (then see `loadError`).
+        case stopped
+    }
+
+    /// The pauses and life times of the store. Only tests change them.
+    public struct Timing: Sendable {
+        /// From the first change event to the refresh. Later events in between join it.
+        public var debounce: Duration = .milliseconds(100)
+        /// Between two refreshes without an event stream, while a surface is visible or not.
+        public var poll: Duration = .seconds(15)
+        public var hiddenPoll: Duration = .seconds(60)
+        /// How long a notice stays. A notice with Undo stays longer. An error stays.
+        public var success: Duration = .seconds(5)
+        public var info: Duration = .seconds(8)
+        public var warning: Duration = .seconds(20)
+        public var undo: Duration = .seconds(60)
+        /// How long the store waits for the user to finish a sign-in in the browser.
+        public var signIn: Duration = .seconds(300)
+        public init() {}
+    }
+}
+
+// MARK: - Showing facts and switches
+
+extension AppStore {
+    /// Shows what is confirmed plus the switches that still wait for the CLI.
+    func publish() {
+        var facts = confirmed
+        for edit in edits { edit.apply(&facts) }
+        func set<T: Equatable>(_ property: ReferenceWritableKeyPath<AppStore, T>, _ value: T) {
+            if self[keyPath: property] != value { self[keyPath: property] = value }
+        }
+        set(\.repos, facts.snapshot?.repos ?? [])
+        set(\.servers, facts.snapshot?.catalog ?? [])
+        set(\.attention, facts.snapshot?.attention ?? [])
+        set(\.cache, facts.snapshot?.cache)
+        set(\.snapshot, facts.snapshot)
+        set(\.service, facts.service)
+        set(\.cliLink, facts.cliLink)
+    }
+
+    private func nextID() -> Int {
+        lastID += 1
+        return lastID
+    }
+
+    private func begin(_ item: PendingItem) {
+        pending[item, default: 0] += 1
+    }
+
+    private func end(_ item: PendingItem) {
+        guard let count = pending[item] else { return }
+        pending[item] = count > 1 ? count - 1 : nil
+    }
+
+    /// Runs one change after all changes that were asked for before it, then refreshes.
+    ///
+    /// `edit` shows the result at once. A failure takes it back and posts `failure` with the reason.
+    /// Never await `load` or another change inside `work`: both wait for this change.
+    @discardableResult
+    func change(_ item: PendingItem, failure: String, edit: Edit? = nil,
+                _ work: @escaping @MainActor () async throws -> Void) -> Task<Void, Never> {
+        removeNotices(about: item)
+        begin(item)
+        let id = nextID()
+        if let edit {
+            edits.append((id, edit))
+            publish()
+        }
+        let previous = lastChange
+        let run = Task {
+            await previous?.value
+            do {
+                try await work()
+                edit?(&confirmed)
+            } catch {
+                report(error, as: failure, about: item)
+            }
+            edits.removeAll { $0.id == id }
+            changesDone += 1
+            publish()
+        }
+        lastChange = run
+        return Task {
+            await run.value
+            await reload(includingSetup: item.changesSetup).value
+            end(item)
+        }
+    }
+
+    /// Reads a result after the changes that were asked for before it. Two loads of the same result run
+    /// in order, so the last one wins.
+    @discardableResult
+    func load<Value>(_ target: ReferenceWritableKeyPath<AppStore, Loadable<Value>>,
+                     _ work: @escaping @MainActor () async throws -> Value) -> Task<Void, Never> {
+        let change = lastChange, previous = loads[target]?.task, id = nextID()
+        self[keyPath: target].isLoading = true
+        let task = Task {
+            await change?.value
+            await previous?.value
+            do {
+                let value = try await work()
+                self[keyPath: target].value = value
+                self[keyPath: target].error = nil
+            } catch is CancellationError {
+                // The user no longer wants it.
+            } catch {
+                self[keyPath: target].error = describe(error)
+            }
+            if loads[target]?.id == id { self[keyPath: target].isLoading = false }
+        }
+        loads[target] = (id, task)
+        return task
+    }
+
+    func cancelLoad<Value>(_ target: ReferenceWritableKeyPath<AppStore, Loadable<Value>>) {
+        loads[target]?.task.cancel()
+    }
+}
+
+// MARK: - Refreshing
+
+extension AppStore {
+    /// Reads the state now. Calls during a read share one more read after it, so the state is never
+    /// older than the call.
+    @discardableResult
+    func reload(includingSetup: Bool = false) -> Task<Void, Never> {
+        wantsSetup = wantsSetup || includingSetup
+        if let reloading {
+            reloadAgain = true
+            return reloading
+        }
+        let task = Task {
+            repeat {
+                reloadAgain = false
+                await readState()
+            } while reloadAgain
+            reloading = nil
+        }
+        reloading = task
+        return task
+    }
+
+    private func readState() async {
+        // An answer that was asked for before a change finished can be from before that change.
+        let changesBefore = changesDone
+        func isCurrent() -> Bool {
+            if changesBefore != changesDone { reloadAgain = true }
+            return changesBefore == changesDone
+        }
+        do {
+            let fresh = try await readStatus()
+            guard isCurrent() else { return }
+            accept(fresh)
+        } catch {
+            loadError = describe(error)
+        }
+        guard wantsSetup else { return }
+        let link = await backend.cliLinkStatus()
+        let service = daemon?.supportsLaunchAgent == true ? try? await backend.serviceStatus() : nil
+        guard isCurrent() else { return }
+        wantsSetup = false
+        confirmed.cliLink = link
+        confirmed.service = service ?? confirmed.service
+        publish()
+    }
+
+    private func readStatus() async throws -> StatusSnapshot {
+        do {
+            return try await backend.status()
+        } catch CLIRunnerError.executionFailed where confirmed.snapshot == nil {
+            // Only now: status finds the files of an old installation, and a new manifest would hide them.
+            try await backend.ensureInitialized()
+            return try await backend.status()
+        }
+    }
+
+    private func accept(_ answer: StatusSnapshot) {
+        loadError = nil
+        lastUpdated = Date()
+        guard !isOutdated(answer) else { return }
+        var fresh = answer
+        if isServiceStarting, !fresh.brokerReachable {
+            // The app starts or restarts the service at this moment, so no answer from it is no alarm.
+            // At launch this shows the repos at once. Later it would only hide what is known.
+            guard confirmed.snapshot == nil else { return }
+            fresh.attention = []
+        }
+        confirmed.snapshot = fresh
+        publish()
+        finishSignIns()
+        lookForImportsOnFirstRun()
+    }
+
+    /// Two readers can answer in the wrong order. Revisions only compare within one daemon instance.
+    private func isOutdated(_ fresh: StatusSnapshot) -> Bool {
+        guard let instance = fresh.instanceID, !instance.isEmpty, let revision = fresh.revision else { return false }
+        if let newest = newestRevision[instance], revision < newest { return true }
+        newestRevision[instance] = revision
+        return false
+    }
+
+    /// A new user has no servers and no repos. Show at once what the agents already have. This only
+    /// reads, and it does not touch folders that make macOS ask for permission.
+    private func lookForImportsOnFirstRun() {
+        guard !didLookForImports, let snapshot = confirmed.snapshot, snapshot.repos.isEmpty, snapshot.catalog.isEmpty
+        else { return }
+        didLookForImports = true
+        if imports.value == nil { loadImports() }
+    }
+
+    private func listen() {
+        connection = .connecting
+        poll()
+        listening = Task { [weak self, backend] in
+            for await event in backend.events() { self?.handle(event) }
+            guard !Task.isCancelled else { return }
+            self?.setConnection(.polling)
+        }
+    }
+
+    private func handle(_ event: StreamEvent) {
+        switch event {
+        case let .hello(daemon):
+            streamInstance = daemon.instanceID
+            announcedRevision = daemon.revision
+            setConnection(.live)
+            reload(includingSetup: true)
+            loadActivity()
+        case let .change(revision, _):
+            announcedRevision = max(announcedRevision, revision)
+            reloadSoon()
+        case let .activity(event):
+            activity.receive(event)
+        case .offline:
+            setConnection(.offline)
+            reloadSoon()
+        case .interrupted, .unsupported:
+            setConnection(.polling)
+        }
+    }
+
+    private func reloadSoon() {
+        guard debounce == nil else { return }
+        debounce = Task {
+            try? await Task.sleep(for: timing.debounce)
+            debounce = nil
+            guard !Task.isCancelled else { return }
+            // The refresh after our own change has often read this revision already.
+            let known = confirmed.snapshot
+            if connection == .live, known?.instanceID == streamInstance, let revision = known?.revision,
+               revision >= announcedRevision { return }
+            reload()
+        }
+    }
+
+    private func setConnection(_ new: Connection) {
+        guard connection != new else { return }
+        connection = new
+        poll()
+    }
+
+    /// Reads the state on a timer, but only while no event stream reports changes.
+    private func poll() {
+        polling?.cancel()
+        polling = nil
+        guard connection != .live else { return }
+        polling = Task { [weak self] in
+            while let pause = self.map({ $0.visible.isEmpty ? $0.timing.hiddenPoll : $0.timing.poll }) {
+                try? await Task.sleep(for: pause)
+                guard !Task.isCancelled, let self else { return }
+                await reload(includingSetup: true).value
+                if !visible.isEmpty { loadActivity() }
+            }
+        }
+    }
+}
