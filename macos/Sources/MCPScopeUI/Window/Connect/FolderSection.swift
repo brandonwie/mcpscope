@@ -50,7 +50,7 @@ struct FolderSection: View {
         if isFirstStart {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Connect your first repository").font(.pageHeadline).foregroundStyle(.primary)
-                Text("MCPScope runs your MCP servers once and shares them with Claude Code, Codex, Antigravity and OpenCode. "
+                Text("MCPScope signs in to your MCP servers once and shares them with Claude Code, Codex, Antigravity and OpenCode. "
                     + "Choose a repository, and you see what changes there before anything changes.")
                     .font(.body).foregroundStyle(.detail)
                     .fixedSize(horizontal: false, vertical: true)
@@ -104,7 +104,8 @@ struct FolderSection: View {
     }
 
     private func failure(_ error: String) -> some View {
-        FactRow("MCPScope could not look through \(folderName)", error, glyph: .problem) {
+        FactRow("MCPScope could not look through \(folderName)", [error, FolderScan.wayToAllow([error])].compactMap { $0 }.joined(separator: "\n"),
+                glyph: .problem) {
             // The home folder can only fail again.
             if let folder = store.scannedFolder, folder.standardizedFileURL.path != NSHomeDirectory() {
                 Button("Try Again") { store.scan(folder: folder) }
@@ -114,13 +115,14 @@ struct FolderSection: View {
 
     @ViewBuilder
     private func nothing(in scan: FolderScan) -> some View {
-        let title = "No repository with MCP settings in \((scan.folder.path as NSString).abbreviatingWithTildeInPath)"
+        let folder = (scan.folder.path as NSString).abbreviatingWithTildeInPath
         if scan.warnings.isEmpty {
-            FactRow(title, "This folder is not a Git repository itself. If it holds repositories, choose one of them: it does not need any MCP "
-                + "settings. In a new project, run \u{201C}git init\u{201D} first.") {}
+            FactRow("No repository with MCP settings in \(folder)", "This folder is not a Git repository itself. If it holds repositories, choose one "
+                + "of them: it does not need any MCP settings. In a new project, run \u{201C}git init\u{201D} first.") {}
         } else {
-            // There can be one in a folder that MCPScope could not read.
-            FactRow(title, scan.warnings.joined(separator: "\n"), glyph: .problem) { Button("Try Again") { store.scan(folder: scan.folder) } }
+            // There can be a repository in a folder that MCPScope could not read.
+            FactRow("MCPScope could not look through all of \(folder)", (scan.warnings + [FolderScan.wayToAllow(scan.warnings)].compactMap { $0 })
+                .joined(separator: "\n"), glyph: .problem) { Button("Try Again") { store.scan(folder: scan.folder) } }
         }
     }
 }

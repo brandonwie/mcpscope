@@ -15,7 +15,16 @@ public struct ConnectReview: Equatable, Sendable {
     }
 
     /// The user must change something in the folder before MCPScope can connect it. `text` says what.
-    public var isBlocked: Bool { obstacle != nil || row?.isReadOnly != true && (!repo.canConnect || !repo.isInGit) }
+    public var isBlocked: Bool {
+        obstacle != nil || row?.isReadOnly != true && (!repo.canConnect && missingChoice == nil || !repo.isInGit)
+    }
+
+    /// What the user has to choose before a button can connect it. Nil when nothing is missing.
+    public var missingChoice: String? {
+        guard repo.lacksAgents, obstacle == nil else { return nil }
+        return "Choose at least one agent" + (repo.hasTrackedClaudeConfig && !repo.options.keepsTrackedClaudeConfig
+            ? ", or leave the shared .mcp.json alone." : ".")
+    }
 
     /// Whether a button can connect it now, as `button` says. Read only needs less than the rest.
     public var canConnect: Bool { repo.canConnect && obstacle == nil }
@@ -33,7 +42,7 @@ public struct ConnectReview: Equatable, Sendable {
         if !repo.isInGit { return "Not a Git repository" }
         if obstacle != nil { return row == nil ? "Cannot be connected yet" : "Connected, with a problem" }
         if row != nil { return "Connected" }
-        switch repo.state {
+        switch state {
         case .clean: return "Ready"
         case .hasOwnConfig: return "Has its own servers"
         case .overlapsGlobalConfig: return "Also set up globally"
@@ -56,8 +65,17 @@ public struct ConnectReview: Equatable, Sendable {
         return obstacle ?? row.map(text(of:)) ?? textOfNewRepo
     }
 
+    /// Files without a server are nothing to talk about. MCPScope leaves one behind when it takes its own servers away.
+    private var state: FoundRepo.State {
+        let hasServers = repo.audit?.sources.contains { $0.scope != "global" && !$0.servers.isEmpty } == true
+        return repo.state == .hasOwnConfig && !hasServers ? .clean : repo.state
+    }
+
     private var textOfNewRepo: String {
-        switch repo.state {
+        switch state {
+        case .clean where repo.options.readOnly: return "MCPScope has found no servers here, so there is nothing to show yet."
+        case .hasOwnConfig where repo.options.readOnly: return "Its servers stay as they are, and your agents work as before."
+        case .usesMCPScope where repo.options.readOnly: return "The config files point to MCPScope, and they stay as they are."
         case .clean: return "Nothing is in the way. Connect it, then choose its servers."
         case .hasOwnConfig where handled.isEmpty:
             return "MCPScope makes a backup and leaves these servers as they are. Choose others after you connect it."
@@ -74,17 +92,25 @@ public struct ConnectReview: Equatable, Sendable {
     }
 
     private func text(of row: RepoRow) -> String {
+        if !needsRepair {
+            let hasCopies = repo.state == .overlapsGlobalConfig
+            guard row.servers.contains(where: \.enabled) else {
+                return "None of its servers is on. Open it to turn some on." + (hasCopies ? " " + copies : "")
+            }
+            return hasCopies ? copies : "The config files point to MCPScope. Test a server to be sure."
+        }
+        let problem: String
         if !handled.isEmpty {
-            return "\(handled.inWords) still \(handled.count == 1 ? "goes" : "go") around MCPScope. Connect it again to change that."
+            problem = "\(handled.inWords) still \(handled.count == 1 ? "goes" : "go") around MCPScope. Connect it again to change that."
+        } else if lacksFiles {
+            problem = "Its config files are missing. Connect it again to write them."
+        } else if hasWrongAddress {
+            problem = "Some of its entries have a wrong address. Connect it again to repair them."
+        } else {
+            problem = "MCPScope can no longer change \(blockedFiles.inWords). Connect it again to repair that."
         }
-        if lacksFiles { return "Its config files are missing. Connect it again to write them." }
-        if hasWrongAddress { return "Some of its entries have a wrong address. Connect it again to repair them." }
-        if !blockedFiles.isEmpty { return "MCPScope can no longer change \(blockedFiles.inWords). Connect it again to repair that." }
-        switch repo.state {
-        case .clean: return "None of its servers is on. Open it to turn some on."
-        case .overlapsGlobalConfig: return copies
-        default: return "The config files point to MCPScope. Test a server to be sure."
-        }
+        return blockedFiles.isEmpty ? problem
+            : problem + " Your own changes in \(blockedFiles.inWords) are replaced. The backup keeps them."
     }
 
     /// Why MCPScope cannot write its files here. The check says it in plain words, and it also knows files that the dry
@@ -108,7 +134,7 @@ public struct ConnectReview: Equatable, Sendable {
     private var needsRepair: Bool { row?.isReadOnly == false && (!handled.isEmpty || lacksFiles || hasWrongAddress || !blockedFiles.isEmpty) }
     private var hasWrongAddress: Bool { !conflicts("wrong_broker_endpoint").isEmpty || !conflicts("legacy_broker_endpoint").isEmpty }
     /// The files that a switch cannot change any more, for example after a change by hand.
-    private var blockedFiles: [String] { Set(conflicts("blocked_file").map(file)).sorted() }
+    private var blockedFiles: [String] { Set(conflicts("blocked_file").map(file(of:))).sorted() }
     /// The repo uses servers, but no config file of an agent leads to MCPScope.
     private var lacksFiles: Bool {
         guard let row, !row.isReadOnly, row.servers.contains(where: \.enabled), let audit = repo.audit else { return false }
@@ -119,8 +145,9 @@ public struct ConnectReview: Equatable, Sendable {
     private var copies: String {
         let global = conflicts("global_direct_shadows_or_duplicates"), own = conflicts("claude_project_entry_shadows")
         let names = Self.servers(global + own), them = names.count == 1 ? "it" : "them"
-        // MCPScope can know a global server that this repo does not use. Then nothing loads it twice.
-        let used = (row?.servers.map(\.name) ?? []) + repo.files.flatMap(\.servers).map(\.name), isHere = used.contains(where: names.contains)
+        // MCPScope can know a global server that this repo does not use, or that is off here. Then nothing loads it twice.
+        let used = (row?.servers.filter(\.enabled).map(\.name) ?? []) + repo.files.flatMap(\.servers).map(\.name)
+        let isHere = used.contains(where: names.contains)
         var text = ""
         if !global.isEmpty {
             let servers = Self.servers(global)
@@ -146,7 +173,8 @@ public struct ConnectReview: Equatable, Sendable {
     }
 
     public struct KeptServer: Equatable, Identifiable, Sendable {
-        public var id: String { name }
+        /// Two files can have a server of this name, each with a problem of its own.
+        public var id: [String] { [name, reason] }
         public let name: String
         public let reason: String
     }
@@ -155,7 +183,7 @@ public struct ConnectReview: Equatable, Sendable {
     public var kept: [KeptServer] {
         guard let plan = repo.plan else { return [] }
         let names = repo.files.flatMap(\.servers).map(\.name)
-        return Set((plan.preservedDirect ?? []) + (plan.skippedSecretServers ?? [])).sorted().map { entry in
+        let here = Set((plan.preservedDirect ?? []) + (plan.skippedSecretServers ?? [])).sorted().map { entry in
             // The reason can stand behind the name.
             guard !names.contains(entry), entry.hasSuffix(")"), let start = entry.range(of: " (", options: .backwards) else {
                 return KeptServer(name: entry, reason: reason(toKeep: entry))
@@ -164,6 +192,31 @@ public struct ConnectReview: Equatable, Sendable {
             return KeptServer(name: String(entry[..<start.lowerBound]),
                               reason: reason == "catalog URL mismatch" ? "MCPScope knows this name with another address." : "\(reason).")
         }
+        let known = names + here.map(\.name) + plan.adoptedServers + (row?.servers.map(\.name) ?? [])
+        return (here + onlyInWorktrees.filter { !known.contains($0.name) }).sorted { $0.name < $1.name }
+    }
+
+    /// The servers in the files of worktrees. MCPScope writes its own entries beside them.
+    private var onlyInWorktrees: [KeptServer] {
+        var places: [String: Set<String>] = [:]
+        for source in repo.audit?.sources ?? [] {
+            guard let worktree = worktree(of: source.configPath) else { continue }
+            for server in source.servers where !server.routesThroughProxy && server.disabled != true {
+                places[server.name, default: []].insert(worktree)
+            }
+        }
+        return places.map { name, worktrees in
+            KeptServer(name: name, reason: "Only in the \(worktrees.count == 1 ? "worktree" : "worktrees") \(worktrees.sorted().inWords).")
+        }
+    }
+
+    /// The worktree that has this config file. Nil for a file of the repo itself.
+    private func worktree(of configPath: String) -> String? {
+        guard repo.audit?.sources.contains(where: { $0.scope == "worktree" && $0.configPath == configPath }) == true else { return nil }
+        // The file can be in a hidden folder of the worktree, such as .codex.
+        var folder = (configPath as NSString).deletingLastPathComponent as NSString
+        while folder.lastPathComponent.hasPrefix(".") { folder = folder.deletingLastPathComponent as NSString }
+        return folder.lastPathComponent
     }
 
     private func reason(toKeep name: String) -> String {
@@ -216,7 +269,7 @@ public struct ConnectReview: Equatable, Sendable {
 
     /// What else the user should know before connecting it.
     public var notes: [String] {
-        guard repo.audit != nil, repo.isInGit else { return [] }
+        guard repo.audit != nil, repo.isInGit else { return brokenFiles }
         var notes: [String] = []
         if let name = newName {
             notes.append("MCPScope calls it \(name)" + (takenNames.contains(repo.name.lowercased())
@@ -228,7 +281,13 @@ public struct ConnectReview: Equatable, Sendable {
         if repo.isManagedByOtherTool, !(repo.state == .managedByOtherTool && repo.options.readOnly) {
             notes.append("B3 also manages this repository. It can write its own files again, unless you turn this repository off in B3 too.")
         }
-        return notes + conflictNotes
+        return notes + brokenFiles + conflictNotes
+    }
+
+    /// The files that MCPScope could not read, unless the text is about them already.
+    private var brokenFiles: [String] {
+        let files = (repo.audit?.sources ?? []).filter { $0.parseError?.isEmpty == false }.map { file(at: $0.configPath) }
+        return files.filter { obstacle?.contains($0) != true }.map { "\($0) has an error, so MCPScope does not know its servers." }
     }
 
     /// The name in MCPScope, when it is not the name of the folder.
@@ -237,7 +296,15 @@ public struct ConnectReview: Equatable, Sendable {
         return slug
     }
 
-    public var worktrees: [String] { repo.parts.filter(\.isWorktree).map(folder) }
+    /// The worktrees, which get the same files. In a new repo MCPScope has seen only those that have settings.
+    public var worktrees: String? {
+        let all = (row?.worktrees ?? []).map { ($0.path as NSString).lastPathComponent }.sorted()
+        guard all.isEmpty else { return all.joined(separator: ", ") }
+        // The scan of a subfolder has not seen them, but the check has.
+        let checked = (repo.audit?.sources ?? []).compactMap { worktree(of: $0.configPath) }
+        let own = Set(repo.parts.filter(\.isWorktree).map(folder) + checked).sorted()
+        return own.isEmpty ? nil : "\(own.inWords) \(own.count == 1 ? "has its" : "have their") own MCP settings. MCPScope connects every worktree."
+    }
 
     private func folder(_ part: FoundRepo.Part) -> String { part.name(in: repo) }
 
@@ -254,20 +321,20 @@ public struct ConnectReview: Equatable, Sendable {
             // In a repo that MCPScope only watches, every server is reached directly.
             if conflict.code == "direct_url_bypassing_broker", row?.isReadOnly == true || handled.contains(Self.server(conflict)) { continue }
             let same = conflicts(conflict.code).filter { $0.server == conflict.server }
-            let note = words(for: conflict, agents: Self.agents(same))
+            let note = words(for: conflict, agents: Self.agents(same), place: place(of: same))
             if !notes.contains(note) { notes.append(note) }
         }
         return notes
     }
 
-    private func words(for conflict: ShadowConflict, agents: String) -> String {
+    private func words(for conflict: ShadowConflict, agents: String, place: String) -> String {
         let server = conflict.server ?? ""
         switch conflict.code {
         case "direct_url_bypassing_broker" where file(of: conflict) == ".opencode/opencode.jsonc":
             return "\(server) goes to its server directly, not through MCPScope. OpenCode prefers .opencode/opencode.jsonc, so "
                 + "remove the entry there by hand."
         case "direct_url_bypassing_broker":
-            return "\(server) goes to its server directly here, not through MCPScope (\(agents))."
+            return "\(server) goes to its server directly \(place), not through MCPScope (\(agents))."
         case "wrong_broker_endpoint": return "The entry for \(server) points to another repository (\(agents))."
         case "legacy_broker_endpoint": return "The entry for \(server) uses an old address (\(agents))."
         case "git_tracked_team_config": return "\(file(of: conflict)) is shared in Git. MCPScope never changes it."
@@ -279,10 +346,17 @@ public struct ConnectReview: Equatable, Sendable {
         }
     }
 
-    /// The path of the config file, seen from the repo.
-    private func file(of conflict: ShadowConflict) -> String {
-        let path = conflict.repoConfigPath ?? conflict.globalConfigPath ?? ""
-        return path.hasPrefix(repo.root + "/") ? String(path.dropFirst(repo.root.count + 1)) : (path as NSString).abbreviatingWithTildeInPath
+    /// "here", "in web-app-login", or both.
+    private func place(of conflicts: [ShadowConflict]) -> String {
+        let places = conflicts.map { $0.repoConfigPath.flatMap(worktree) }, worktrees = Set(places.compactMap { $0 }).sorted()
+        return [places.contains(nil) ? "here" : nil, worktrees.isEmpty ? nil : "in " + worktrees.inWords].compactMap { $0 }.joined(separator: " and ")
+    }
+
+    private func file(of conflict: ShadowConflict) -> String { file(at: conflict.repoConfigPath ?? conflict.globalConfigPath ?? "") }
+
+    /// The path of a config file, seen from the repo.
+    private func file(at path: String) -> String {
+        path.hasPrefix(repo.root + "/") ? String(path.dropFirst(repo.root.count + 1)) : (path as NSString).abbreviatingWithTildeInPath
     }
 
     private func conflicts(_ code: String) -> [ShadowConflict] { repo.audit?.conflicts.filter { $0.code == code } ?? [] }
@@ -362,6 +436,22 @@ extension FoundRepo.Part {
 }
 
 extension FolderScan {
+    /// The folder can hold more repositories than the scan has found. False when the user has chosen a single one.
+    public var canHoldMore: Bool {
+        guard repos.count == 1 else { return true }
+        return chosenPart == nil && URL(fileURLWithPath: repos[0].root).resolvingSymlinksInPath().path != folder.resolvingSymlinksInPath().path
+    }
+
+    /// Where the user can give access to a folder that MCPScope could not read. Nil when the errors are about something else.
+    public static func wayToAllow(_ errors: [String]) -> String? {
+        // macOS says this about a place that it protects from apps, such as Documents.
+        if errors.contains(where: { $0.contains("operation not permitted") }) {
+            return "macOS does not let MCPScope in. Allow it in System Settings > Privacy & Security > Files and Folders."
+        }
+        guard errors.contains(where: { $0.contains("permission denied") }) else { return nil }
+        return "You have no permission to read it. In the Finder, choose File > Get Info and change Sharing & Permissions."
+    }
+
     /// Why the review is about another folder than the chosen one. Nil when it is the same.
     public func choiceNote(for review: ConnectReview) -> String? {
         let repo = review.repo

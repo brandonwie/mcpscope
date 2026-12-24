@@ -21,6 +21,8 @@ struct FoundRepos: View {
                 ReviewRows(repo: repo, choiceNote: choiceNote(for: repo), isListed: false)
             } header: {
                 PartHeading(title: repo.name, text: repo.shortPath).contextMenu { RepoMenu(repo: repo) }
+            } footer: {
+                footer
             }
         } else {
             Section {
@@ -31,13 +33,24 @@ struct FoundRepos: View {
             } header: {
                 PartHeading(title: "\(scan.repos.count) Repositories in \((scan.folder.path as NSString).abbreviatingWithTildeInPath)", text: nil)
             } footer: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("MCPScope looks four levels deep. It skips build folders, and folders such as Downloads. A repository that is "
-                        + "not in the list may have no MCP settings yet: choose its own folder.")
-                    ForEach(scan.warnings, id: \.self) { Text($0) }
-                }
-                .font(.detail).foregroundStyle(.detail)
+                footer
             }
+        }
+    }
+
+    /// Why a repository can be missing here.
+    @ViewBuilder
+    private var footer: some View {
+        if scan.canHoldMore || !scan.warnings.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                if scan.canHoldMore {
+                    Text("MCPScope looks four levels deep. It skips build folders, and folders such as Downloads. A repository that is "
+                        + "not here may have no MCP settings yet: choose its own folder.")
+                }
+                ForEach(scan.warnings, id: \.self) { Text($0) }
+                if let way = FolderScan.wayToAllow(scan.warnings) { Text(way) }
+            }
+            .font(.detail).foregroundStyle(.detail)
         }
     }
 

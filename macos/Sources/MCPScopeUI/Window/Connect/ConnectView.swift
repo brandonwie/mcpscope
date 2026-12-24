@@ -17,22 +17,13 @@ struct ConnectView: View {
             }
         }
         .navigationTitle("Connect")
-        .dropDestination(for: URL.self) { items, _ in
-            guard !store.hasLegacyHome, let folder = items.first(where: \.isFolder) else { return false }
-            store.scan(folder: folder)
-            return true
-        } isTargeted: { isDropTarget = $0 }
-        .task {
-            store.loadImports()
-            await store.checkChangedRepos()
-        }
+        .dropDestination(for: URL.self) { items, _ in !store.hasLegacyHome && store.scan(dropped: items) } isTargeted: { isDropTarget = $0 }
+        // Somebody can also import servers and connect repositories in the Terminal while the page is open.
+        .task(id: store.servers.map(\.name)) { store.loadImports() }
+        .task(id: store.repos.map { [$0.slug] + $0.vendors }) { await store.checkChangedRepos() }
     }
 
     private var isFirstStart: Bool { store.snapshot != nil && store.repos.isEmpty }
-}
-
-private extension URL {
-    var isFolder: Bool { (try? resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
 }
 
 /// The service does not start while the files of version 0.2 are at their old place, so nothing else can work.

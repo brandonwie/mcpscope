@@ -18,15 +18,18 @@ struct ReviewRows: View {
             if let choiceNote { Text(choiceNote).fixedSize(horizontal: false, vertical: true) }
             state(review, isOpen: isOpen)
             if isOpen, repo.audit != nil, repo.isInGit {
-                if !repo.options.readOnly, review.canConnect { servers(review) }
+                if !repo.options.readOnly, isOffered(review) { servers(review) }
                 if !repo.options.readOnly { agents(review) }
                 options(review)
             }
             if !review.notes.isEmpty { notes(review.notes) }
-            if isOpen, review.canConnect { buttons(review) }
+            if isOpen, isOffered(review) { buttons(review) }
         }
         .padding(.leading, isListed ? 14 + Theme.gap : 0)
     }
+
+    /// While only a choice is missing, everything else about the connection stays in its place.
+    private func isOffered(_ review: ConnectReview) -> Bool { review.canConnect || review.missingChoice != nil }
 
     // MARK: What it is
 
@@ -51,7 +54,7 @@ struct ReviewRows: View {
                 } else if !isOpen, let title = review.reviewButton {
                     Button(title) { openReview() }.disabled(store.isPending(item))
                 }
-                if !isOpen || !review.canConnect { openButton(review).buttonStyle(.borderedProminent) }
+                if !isOpen || !isOffered(review) { openButton(review).buttonStyle(.borderedProminent) }
             }
             if !isListed { text.padding(.leading, review.glyph == nil ? 0 : glyphWidth + Theme.gap).accessibilityHidden(true) }
         }
@@ -89,8 +92,8 @@ struct ReviewRows: View {
                 }
             }
         }
-        if !review.worktrees.isEmpty {
-            ReviewRow("Worktrees") { Text(review.worktrees.joined(separator: ", ")) }.accessibilityElement(children: .combine)
+        if let worktrees = review.worktrees {
+            ReviewRow("Worktrees") { Text(worktrees) }.accessibilityElement(children: .combine)
         }
     }
 
@@ -152,9 +155,14 @@ struct ReviewRows: View {
 
     private func buttons(_ review: ConnectReview) -> some View {
         HStack(spacing: Theme.gap) {
-            Text(review.effect(dataFolder: dataFolder))
-                .font(.detail).foregroundStyle(.detail)
-                .fixedSize(horizontal: false, vertical: true)
+            if let missing = review.missingChoice {
+                GlyphView(glyph: .problem, size: 14)
+                Text(missing).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(review.effect(dataFolder: dataFolder))
+                    .font(.detail).foregroundStyle(.detail)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Spacer(minLength: 16)
             if !review.isBlocked { LateProgress(isActive: store.isPending(item)) }
             openButton(review).prominent(!review.isWorthwhile)
