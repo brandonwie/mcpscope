@@ -2,6 +2,7 @@ package renderer
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -374,6 +375,11 @@ func (d *tomlDoc) serverHashes(ids map[string]bool) map[string]string {
 		out[id] = digest([]byte(strings.TrimSpace(b.String())))
 	}
 	return out
+}
+
+// sameServers reports whether two configs have the same servers, and the same ones of MCPScope.
+func (d *tomlDoc) sameServers(o tomlDoc) bool {
+	return maps.Equal(d.owned, o.owned) && maps.Equal(d.serverHashes(nil), o.serverHashes(nil))
 }
 
 func formatTomlKey(id string) string {

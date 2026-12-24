@@ -261,6 +261,32 @@ func TestCleanUnderstandsFilesOfVersion03(t *testing.T) {
 	}
 }
 
+// Owners add their tables at the end of a file, behind those of MCPScope. That is no reason to
+// write the file again, or to call it out of date.
+func TestATableBehindOursStaysWhereItIs(t *testing.T) {
+	r := newSharedRepo(t)
+	r.render(Options{})
+	file := ".codex/config.toml"
+	r.write(file, r.read(file)+"\n# mine\n[mcp_servers.postgres-local]\ncommand = \"postgres-local\"\n")
+	mine := r.read(file)
+	if rep := r.render(Options{CheckOnly: true}); rep.Drifted {
+		t.Errorf("out of date: %+v", rep.Actions)
+	}
+	r.render(Options{})
+	if got := r.read(file); got != mine {
+		t.Errorf("the file was written again\n got  %s\n want %s", got, mine)
+	}
+	// With another change it is written, and the table stays too.
+	r.m.Servers["linear"] = manifest.ServerConfig{Transport: "http", URL: "https://mcp.linear.app/mcp", BrokerID: "linear", AuthTier: "broker"}
+	r.m.Repos["web-app"].Servers["linear"] = manifest.ServerToggle{Enabled: true}
+	r.render(Options{})
+	for _, want := range []string{"/s/linear", "/s/notion", "[mcp_servers.postgres-local]\ncommand = \"postgres-local\"\n", "# mine\n"} {
+		if got := r.read(file); !strings.Contains(got, want) {
+			t.Errorf("no %q in %s", want, got)
+		}
+	}
+}
+
 // A linked worktree that is connected as a repository of its own keeps its own entries.
 func TestAWorktreeConnectedOnItsOwnBelongsToItself(t *testing.T) {
 	r := newSharedRepo(t)
