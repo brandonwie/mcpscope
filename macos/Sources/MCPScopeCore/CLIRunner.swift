@@ -69,13 +69,17 @@ public struct CLIRunner: Sendable {
         public var installed: Bool
         public let conflict: Bool
         public let inShellPath: Bool
+        /// Another copy of MCPScope that the command starts now. Installing replaces the link to it.
+        public let otherCopy: String?
 
-        public init(linkPath: String, targetPath: String, installed: Bool, conflict: Bool, inShellPath: Bool) {
+        public init(linkPath: String, targetPath: String, installed: Bool, conflict: Bool, inShellPath: Bool,
+                    otherCopy: String? = nil) {
             self.linkPath = linkPath
             self.targetPath = targetPath
             self.installed = installed
             self.conflict = conflict
             self.inShellPath = inShellPath
+            self.otherCopy = otherCopy
         }
     }
 
@@ -102,24 +106,17 @@ public struct CLIRunner: Sendable {
             }
         }
 
-        var conflict = false
-        if fm.fileExists(atPath: defaultLink) {
-            if let dest = try? fm.destinationOfSymbolicLink(atPath: defaultLink) {
-                conflict = !dest.contains("mcpscope")
-            } else {
-                conflict = true
-            }
-        } else if let dest = try? fm.destinationOfSymbolicLink(atPath: defaultLink) {
-            // Broken symlink: only treat as conflict if unrelated to mcpscope.
-            conflict = !dest.contains("mcpscope")
-        }
-
+        // A file and a link to another program stay. A link to another copy of MCPScope can be replaced.
+        let dest = try? fm.destinationOfSymbolicLink(atPath: defaultLink)
+        let isCopy = dest?.contains("mcpscope") == true
+        let leadsSomewhere = fm.fileExists(atPath: defaultLink)
         return CLILinkStatus(
             linkPath: defaultLink,
             targetPath: binaryURL.path,
             installed: false,
-            conflict: conflict,
-            inShellPath: isDirectoryInUserPath("\(home)/.local/bin", home: home, pathEnv: pathEnv)
+            conflict: dest == nil ? leadsSomewhere : !isCopy,
+            inShellPath: isDirectoryInUserPath("\(home)/.local/bin", home: home, pathEnv: pathEnv),
+            otherCopy: isCopy && leadsSomewhere ? dest : nil
         )
     }
 
