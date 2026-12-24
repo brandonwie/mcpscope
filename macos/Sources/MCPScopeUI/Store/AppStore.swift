@@ -84,7 +84,7 @@ public final class AppStore {
     public internal(set) var backups = Loadable<[BackupRecord]>()
     /// The versions of the parts of MCPScope. See `loadVersions()`.
     public internal(set) var versions = Loadable<VersionInfo>()
-    var connectionTests: [ServerInRepo: Loadable<VerifyReport>] = [:]
+    var connectionTests: [ServerInRepo: ConnectionTest] = [:]
 
     /// The requests of the agents. It is an object of its own, so that a busy feed redraws only the
     /// views that show it.
@@ -356,6 +356,7 @@ extension AppStore {
         set(\.snapshot, facts.snapshot)
         set(\.service, facts.service)
         set(\.cliLink, facts.cliLink)
+        forgetOldTests()
     }
 
     private func nextID() -> Int {
@@ -397,6 +398,7 @@ extension AppStore {
             }
             edits.removeAll { $0.id == id }
             changesDone += 1
+            forgetTests(after: item)
             publish()
         }
         lastChange = run
@@ -426,6 +428,7 @@ extension AppStore {
             } catch {
                 self[keyPath: target].error = describe(error)
             }
+            if !Task.isCancelled { self[keyPath: target].loadedAt = Date() }
             if loads[target]?.id == id { self[keyPath: target].isLoading = false }
         }
         loads[target] = (id, task)

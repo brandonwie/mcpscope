@@ -94,6 +94,7 @@ extension AppStore {
     @discardableResult
     public func testConnection(of server: String, in repo: String, includingPause: Bool = false) -> Task<Void, Never> {
         let key = ServerInRepo(server: server, repo: repo)
+        beginTest(key)
         guard includingPause else {
             return load(\.[test: key]) { [backend] in
                 try await backend.verify(repo: repo, server: server, killTest: false)
@@ -101,9 +102,13 @@ extension AppStore {
         }
         self[test: key].isLoading = true
         return change(.serverInRepo(server: server, repo: repo), failure: "Could not test \(server) in \(repo)") { [self] in
-            defer { self[test: key].isLoading = false }
+            defer { (self[test: key].isLoading, self[test: key].loadedAt) = (false, Date()) }
             do {
-                self[test: key].value = try await backend.verify(repo: repo, server: server, killTest: true)
+                let report = try await backend.verify(repo: repo, server: server, killTest: true)
+                // The status can still say that the server is paused. That is no reason to forget the result.
+                await reload().value
+                beginTest(key)
+                self[test: key].value = report
                 self[test: key].error = nil
             } catch {
                 self[test: key].error = describe(error)
@@ -113,15 +118,76 @@ extension AppStore {
     }
 
     /// The last test of this server in this repo. `value.ok` says if it works, `value.failures` why not.
-    /// A test that could not run at all has an `error`.
+    /// A test that could not run at all has an `error`. The result goes away when the switch, a pause, the
+    /// sign-in, the agents, the config files or the service change after the test.
     public func connectionTest(of server: String, in repo: String) -> Loadable<VerifyReport> {
-        self[test: ServerInRepo(server: server, repo: repo)]
+        guard let test = connectionTests[ServerInRepo(server: server, repo: repo)],
+              test.state != nil || test.result.isLoading else { return Loadable() }
+        return test.result
     }
 
     subscript(test key: ServerInRepo) -> Loadable<VerifyReport> {
-        get { connectionTests[key] ?? Loadable() }
-        set { connectionTests[key] = newValue }
+        get { connectionTests[key]?.result ?? Loadable() }
+        set { connectionTests[key, default: ConnectionTest()].result = newValue }
     }
+
+    private func beginTest(_ key: ServerInRepo) {
+        connectionTests[key, default: ConnectionTest()].state = testedState(of: key)
+    }
+
+    private func testedState(of key: ServerInRepo) -> TestedState? {
+        guard let repo = repo(key.repo), let server = repo.servers.first(where: { $0.name == key.server }) else { return nil }
+        return TestedState(
+            service: snapshot?.brokerReachable == true ? snapshot?.instanceID ?? "" : nil,
+            agents: Set(repo.vendors), isMissing: repo.isMissing, isOn: server.enabled, isLive: server.isGateway,
+            isPaused: server.isPaused, isSignedOut: [.required, .secretMissing].contains(server.signIn),
+            command: "\(server.effectiveStdioMode) \(server.commandPreview)"
+        )
+    }
+
+    /// Drops the results whose state is gone. The old state can come back, for example after Undo, but the
+    /// test did not see what happened in between.
+    func forgetOldTests() {
+        for (key, test) in connectionTests where test.state != testedState(of: key) { forgetTest(key) }
+    }
+
+    /// Drops the results that a change makes old although the status does not show the change, such as a new
+    /// key or new config files.
+    func forgetTests(after change: PendingItem) {
+        for key in connectionTests.keys {
+            switch change {
+            case .server(key.server), .repo(key.repo), .backup, .global(.configFiles), .global(.migration), .global(.service):
+                forgetTest(key)
+            default: break
+            }
+        }
+    }
+
+    /// Also ends a test that still runs, because its answer would be about the old state. Only the pause test
+    /// goes on: it changes something and must take that back.
+    private func forgetTest(_ key: ServerInRepo) {
+        guard let test = connectionTests[key] else { return }
+        guard test.result.isLoading else { return connectionTests[key] = nil }
+        guard test.state != nil else { return }
+        connectionTests[key] = ConnectionTest(result: Loadable(isLoading: true))
+        cancelLoad(\.[test: key])
+    }
+}
+
+/// A connection test, and the state that it looked at.
+struct ConnectionTest {
+    var result = Loadable<VerifyReport>()
+    /// Nil when this state is gone. Then the result says nothing any more.
+    var state: TestedState?
+}
+
+/// What the status says about everything that a connection test depends on.
+struct TestedState: Equatable {
+    /// The run of the service, or nil while it does not answer.
+    let service: String?
+    let agents: Set<String>
+    let isMissing, isOn, isLive, isPaused, isSignedOut: Bool
+    let command: String
 }
 
 extension RepoServerRow {
