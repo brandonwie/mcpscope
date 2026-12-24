@@ -19,13 +19,13 @@ func text(s *Snapshot, repo string, colour bool) string {
 // mixed has one of everything that a person can see.
 func mixed() *Snapshot {
 	row := func(s Server, tools int) Server { s.ToolCount = tools; return s }
-	paused, local, slack := remote("sentry", "disabled"), remote("postgres-local", ""), remote("slack", "")
-	paused.Killed, local.Transport, slack.AuthTier = true, "stdio", "vendor_managed"
+	paused, local := remote("sentry", "disabled"), remote("postgres-local", "")
+	paused.Killed, local.Transport = true, "stdio"
 	failing := remote("github", "authenticated")
 	failing.LastError, failing.Connected = "upstream github HTTP 500", false
 	catalog := []Server{
 		row(remote("figma", "vaulted_header"), 1), failing, remote("linear", "sign_in_required"),
-		row(remote("notion", "authenticated"), 66), local, paused, slack,
+		row(remote("notion", "authenticated"), 66), local, paused,
 	}
 	info := map[string]ServerInfo{}
 	for i := range catalog {
@@ -34,7 +34,7 @@ func mixed() *Snapshot {
 	}
 	unused := remote("playwright", "")
 	unused.UsedBy = []string{}
-	api := repo("api-server", "figma", "github", "linear", "notion", "postgres-local", "sentry", "slack")
+	api := repo("api-server", "figma", "github", "linear", "notion", "postgres-local", "sentry")
 	api.Vendors = []string{"agy", "claude", "codex", "opencode"}
 	api.Servers[3].Enabled = false
 	docs, old, web := repo("docs-site", "linear", "notion"), repo("mobile-app", "linear"), repo("web-app", "notion")
@@ -74,13 +74,12 @@ func TestText(t *testing.T) {
     mcpscope resume sentry
 
 api-server  ~/api-server  all agents
-  on      figma           key saved        1 tool
+  on      figma           key saved    1 tool
   on      github          failing
   on      linear          signed out
   off     notion          signed in
   on      postgres-local  local
   paused  sentry          remote
-  on      slack           agent signs in
 
 docs-site  ~/docs-site  read only
   on      linear          remote
@@ -89,7 +88,7 @@ docs-site  ~/docs-site  read only
 mobile-app  ~/mobile-app  folder not found
 
 web-app  ~/web-app  Claude Code, Codex  2 worktrees
-  on      notion          signed in       66 tools
+  on      notion          signed in   66 tools
 
 Not used in any repository: playwright
 `
@@ -151,6 +150,24 @@ func TestHeadline(t *testing.T) {
 	}
 }
 
+func TestAccess(t *testing.T) {
+	for _, tc := range []struct{ signIn, tier, transport, want string }{
+		{"authenticated", "broker", "http", "signed in"},
+		{"sign_in_required", "broker", "http", "signed out"},
+		{"vaulted_header", "vaulted_header", "http", "key saved"},
+		{"header_missing", "vaulted_header", "http", "key missing"},
+		{"daemon_offline", "broker", "http", "remote"},
+		{"", "vendor_managed", "http", "agent signs in"},
+		{"", "none", "http", "remote"},
+		{"", "none", "stdio", "local"},
+	} {
+		sv := RepoServer{ServerInfo: ServerInfo{OAuthStatus: tc.signIn, AuthTier: tc.tier, Transport: tc.transport}}
+		if got := access(sv, false); got != tc.want {
+			t.Errorf("%+v: got %q", tc, got)
+		}
+	}
+}
+
 // People see these texts in the terminal, the panel and the window.
 func TestWordsForPeople(t *testing.T) {
 	internal := regexp.MustCompile(`(?i)daemon|broker|tier|stdio|kill|oauth|vendor|vault|manifest|track`)
@@ -160,10 +177,8 @@ func TestWordsForPeople(t *testing.T) {
 		}
 	}
 	s := mixed()
-	many := make([]string, 0, 12)
 	for i := range 12 {
-		many = append(many, fmt.Sprintf("client-%d-storefront", i))
-		s.Repos = append(s.Repos, repo(many[i], "linear"))
+		s.Repos = append(s.Repos, repo(fmt.Sprintf("web-app-%d", i), "linear"))
 	}
 	s.Attention = attention(s)
 	for _, line := range strings.Split(text(s, "", false), "\n") {
