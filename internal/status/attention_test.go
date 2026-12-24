@@ -53,6 +53,16 @@ func TestAttention(t *testing.T) {
 				"server_paused/info/sentry//resume/mcpscope resume sentry",
 			},
 		},
+		"settings that MCPScope cannot use": {
+			&Snapshot{damaged: "The file is damaged", oldData: true}, []string{"settings_damaged/critical////mcpscope doctor"},
+		},
+		"settings of an older version replace the missing service": {
+			&Snapshot{oldData: true, Catalog: []Server{paused}, Repos: []Repo{repo("web-app", "sentry")}},
+			[]string{"old_data/critical///move_data/mcpscope migrate-home", "server_paused/info/sentry//resume/mcpscope resume sentry"},
+		},
+		"a computer that cannot start the service by itself": {
+			&Snapshot{byHand: true}, []string{"service_offline/critical///start_service/mcpscope serve"},
+		},
 		"a service that hangs needs a restart": {
 			&Snapshot{stuck: true}, []string{"service_offline/critical///restart_service/mcpscope service restart"},
 		},

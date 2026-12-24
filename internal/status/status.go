@@ -48,8 +48,11 @@ type Snapshot struct {
 	Catalog         []Server     `json:"catalog"`
 	Repos           []Repo       `json:"repos"`
 
-	stuck   bool // the daemon runs but does not answer
-	blocked bool // the system does not let this process connect to the daemon
+	damaged string // why the manifest cannot be used, or empty
+	oldData bool   // the folders of an older version wait for migrate-home
+	stuck   bool   // the daemon runs but does not answer
+	blocked bool   // the system does not let this process connect to the daemon
+	byHand  bool   // the daemon does not run, and nothing on this computer can keep it running
 }
 
 // ServerInfo is what a catalog row and a repo row both say about a server.
@@ -107,7 +110,8 @@ type Repo struct {
 }
 
 // Collect reads the manifest, the repo folders and the daemon. When no daemon answers
-// before ctx ends, the snapshot says what the files alone tell.
+// before ctx ends, the snapshot says what the files alone tell. A manifest that cannot be used
+// gives an error and also a snapshot, which has empty lists and says what is wrong.
 func Collect(ctx context.Context, manifestPath string) (*Snapshot, error) {
 	notLoaded := func(row Server) bool { return row.OAuthStatus == "unregistered" }
 	s, err := snapshot(ctx, manifestPath)
@@ -121,33 +125,44 @@ func Collect(ctx context.Context, manifestPath string) (*Snapshot, error) {
 
 func snapshot(ctx context.Context, manifestPath string) (*Snapshot, error) {
 	m, err := migrate.LoadForStatus(manifestPath)
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil, err
+	}
+	daemon := manifest.DefaultBroker() // where it usually is, if the manifest does not tell
+	if err == nil {
+		daemon = m.Broker
 	}
 	s := &Snapshot{
 		Version:      version.Version,
 		CLIVersion:   version.Version,
 		ManifestPath: manifestPath,
 		HomeDir:      manifest.DefaultHomeDir(),
+		oldData:      manifest.LegacyHomePending(manifestPath),
 	}
 	var live map[string]broker.ServerStatus
 	// Without an address there is no daemon to ask, but the files still tell their part.
-	if client, err := broker.NewClient(m.Broker); err == nil {
+	if client, err := broker.NewClient(daemon); err == nil {
 		defer client.HTTPClient.CloseIdleConnections()
 		s.BrokerTransport, s.SocketPath = client.Transport, client.SocketPath
 		live = s.askDaemon(ctx, client)
 	}
 	// The first read only told where the daemon is. A client that gets revision N expects
 	// every change up to N in the same snapshot, so the manifest is read after the revision.
-	if m, err = migrate.LoadForStatus(manifestPath); err != nil {
+	if m, err = migrate.LoadForStatus(manifestPath); errors.Is(err, fs.ErrNotExist) {
 		return nil, err
+	}
+	if err != nil {
+		m = &manifest.Manifest{Broker: daemon}
+		s.damaged = damage(manifestPath, err)
+		err = errors.New(s.damaged + ". Find out more with: mcpscope doctor")
 	}
 	s.BrokerURL = m.Broker.BaseURL
 	s.HasLegacyHome = migrate.HasLegacyHome(manifestPath, m)
+	s.byHand = !s.BrokerReachable && !s.stuck && !s.blocked && !CanInstallService(ctx)
 	s.addServers(m, live)
 	s.addRepos(m)
 	s.Attention = attention(s)
-	return s, nil
+	return s, err
 }
 
 // askDaemon returns the live state of each server by broker ID.

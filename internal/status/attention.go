@@ -46,6 +46,20 @@ var rules = []struct {
 	title, detail, command string
 }{
 	{
+		applies: func(s subject) bool { return s.service != nil && s.service.damaged != "" },
+		code:    "settings_damaged", severity: Critical,
+		title:   "MCPScope cannot use its settings file",
+		detail:  "{damage}. Until it is repaired, nothing can be changed, and the service cannot start again.",
+		command: "mcpscope doctor",
+	},
+	{
+		applies: func(s subject) bool { return s.service != nil && s.service.oldData },
+		code:    "old_data", severity: Critical, action: "move_data",
+		title:   "Your settings are still in the folders of an older version",
+		detail:  "The service does not start until you move them. Your sign-ins move with them.",
+		command: "mcpscope migrate-home",
+	},
+	{
 		applies: func(s subject) bool { return s.service != nil && s.service.blocked },
 		code:    "service_offline", severity: Warning, // it may well run
 		title:   "The MCPScope service cannot be asked from here",
@@ -64,7 +78,7 @@ var rules = []struct {
 		code:    "service_offline", severity: Critical, action: "start_service",
 		title:   "The MCPScope service is not running",
 		detail:  "Agents cannot use the servers that go through MCPScope until it runs.",
-		command: "mcpscope service install", // also starts a service that is installed
+		command: "{start}",
 	},
 	{
 		applies: func(s subject) bool { return s.service != nil && s.service.DaemonOutdated },
@@ -199,7 +213,11 @@ func (s subject) words() *strings.Replacer {
 		if running == installed {
 			running, installed = running+" ("+s.service.DaemonCommit+")", installed+" ("+version.Commit()+")"
 		}
-		return strings.NewReplacer("{running}", running, "{installed}", installed)
+		start := "mcpscope service install" // also starts a service that is installed
+		if s.service.byHand {
+			start = "mcpscope serve"
+		}
+		return strings.NewReplacer("{running}", running, "{installed}", installed, "{start}", start, "{damage}", s.service.damaged)
 	case s.server != nil:
 		header, headers := "<header>", "its key"
 		if names := s.server.toSave; len(names) > 0 {

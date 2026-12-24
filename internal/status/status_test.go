@@ -36,6 +36,7 @@ func fixture(t *testing.T, m *manifest.Manifest) (home, path string) {
 	t.Setenv("HOME", home)
 	t.Setenv("MCPSCOPE_HOME", home)
 	t.Setenv("MCPSCOPE_STATE_DIR", home)
+	withoutSystemd(t)
 	m.SchemaVersion = manifest.SchemaVersion
 	m.Broker = manifest.BrokerConfig{BaseURL: "http://127.0.0.1:0", SocketPath: manifest.DefaultBroker().SocketPath}
 	path = filepath.Join(home, "manifest.json")

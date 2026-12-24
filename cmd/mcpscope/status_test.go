@@ -4,12 +4,16 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/status"
 )
+
+// No test of this package asks the systemd of the computer that it runs on.
+func init() { status.SystemdFolder = "/no-systemd-in-tests" }
 
 func emptyHome(t *testing.T) string {
 	t.Helper()
@@ -32,6 +36,34 @@ func TestStatusBeforeSetup(t *testing.T) {
 	// init creates only the default manifest, so it does not help after a typing mistake.
 	if _, err := captureRun(t, "status", "--manifest", filepath.Join(home, "manifst.json")); err == nil || err.Error() != "there is no manifest at ~/manifst.json" {
 		t.Errorf("another manifest: got %v", err)
+	}
+}
+
+func TestStatusWithDamagedSettings(t *testing.T) {
+	home := emptyHome(t)
+	path := filepath.Join(home, "state", "manifest.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{\n  \"servers\": oops\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const want = "MCPScope's settings file ~/state/manifest.json is damaged in line 2: invalid character 'o' looking for beginning of value. Find out more with: mcpscope doctor"
+	for _, args := range [][]string{{"status"}, {"status", "--repo", "web-app"}} {
+		if out, err := captureRun(t, args...); err == nil || err.Error() != want || exitCode(err) != 1 || out != "" {
+			t.Errorf("%v: got %v\n%s", args, err, out)
+		}
+	}
+	for _, args := range [][]string{{"status", "--json"}, {"status", "--json", "--repo", "web-app"}} {
+		out, err := captureRun(t, args...)
+		var doc struct {
+			Attention      []status.Attention
+			Catalog, Repos []any
+		}
+		if err == nil || exitCode(err) != 1 || json.Unmarshal([]byte(out), &doc) != nil || doc.Catalog == nil || doc.Repos == nil ||
+			len(doc.Attention) != 1 || doc.Attention[0].Code != "settings_damaged" || doc.Attention[0].Command != "mcpscope doctor" {
+			t.Errorf("%v: got %v\n%s", args, err, out)
+		}
 	}
 }
 
@@ -84,8 +116,12 @@ func TestStatusOfOneRepo(t *testing.T) {
 		t.Errorf("an unknown repo must name the known ones: %v", err)
 	}
 
+	start := "mcpscope service install"
+	if runtime.GOOS != "darwin" {
+		start = "mcpscope serve"
+	}
 	out, err := captureRun(t, "status", "--repo", "web-app")
-	if err != nil || !strings.HasPrefix(out, "MCPScope is not working.\n") || !strings.Contains(out, "mcpscope service install") ||
+	if err != nil || !strings.HasPrefix(out, "MCPScope is not working.\n") || !strings.Contains(out, start) ||
 		!strings.Contains(out, "\nweb-app  ~/web-app  Claude Code\n  on  linear  remote\n") || strings.Contains(out, "api-server") {
 		t.Errorf("text of one repo without a service (%v):\n%s", err, out)
 	}

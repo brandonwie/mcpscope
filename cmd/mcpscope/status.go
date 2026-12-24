@@ -34,11 +34,8 @@ func cmdStatus(args []string) error {
 		}
 		return fmt.Errorf("there is no manifest at %s%s", status.ShortPath(*mPath), hint)
 	}
-	if err != nil {
-		return err
-	}
 	slug := ""
-	if *repo != "" {
+	if *repo != "" && err == nil {
 		dir, err := os.Getwd()
 		if err != nil {
 			return err
@@ -52,6 +49,11 @@ func cmdStatus(args []string) error {
 	defer cancel()
 	snap, err := status.Collect(ctx, *mPath)
 	if err != nil {
+		if snap != nil && *asJSON { // the settings are damaged, and the app shows what helps
+			if err := printJSON(snap); err != nil {
+				return err
+			}
+		}
 		return err
 	}
 	if slug != "" {
