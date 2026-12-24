@@ -64,13 +64,9 @@ func ownPath() string {
 	return path
 }
 
-// askService returns who answers on the control socket. It needs no manifest.
+// askService returns who answers on the control socket.
 func askService(manifestPath string) (*broker.DaemonInfo, error) {
-	cfg := manifest.DefaultBroker()
-	if m, err := manifest.Load(manifestPath); err == nil {
-		cfg = m.Broker
-	}
-	bc, err := broker.NewClient(cfg)
+	bc, err := serviceClient(manifestPath)
 	if err != nil {
 		return nil, err
 	}

@@ -73,6 +73,15 @@ func tellService(path, stateDir string) {
 	onboard.Reload(cfg, stateDir)
 }
 
+// serviceClient also works without a manifest, because the control socket has a usual place.
+func serviceClient(path string) (*broker.Client, error) {
+	cfg := manifest.DefaultBroker()
+	if m, err := manifest.Load(path); err == nil {
+		cfg = m.Broker
+	}
+	return broker.NewClient(cfg)
+}
+
 // callService runs call against the running service.
 func callService(manifestPath string, timeout time.Duration, call func(ctx context.Context, bc *broker.Client, m *manifest.Manifest) error) error {
 	m, err := loadManifest(manifestPath)
@@ -93,11 +102,8 @@ func serviceError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if notRunning(err) {
-		return fmt.Errorf("%s. Start it with: %s", serviceNotRunning, startCommand())
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return errors.New("the MCPScope service does not answer. Restart it with: mcpscope service restart")
+	if reason, fix := outage(err); reason != "" {
+		return errors.New(reason + fix)
 	}
 	// The client ends the error of a refused request with the JSON body of the reply.
 	if _, body, ok := strings.Cut(err.Error(), ": {"); ok {
@@ -109,7 +115,19 @@ func serviceError(err error) error {
 	return err
 }
 
-const serviceNotRunning = "the MCPScope service is not running"
+const restartHint = ". Restart it with: mcpscope service restart"
+
+// outage says why the service cannot be reached, and how to change that. It returns nothing
+// for an error that means something else.
+func outage(err error) (reason, fix string) {
+	switch {
+	case notRunning(err):
+		return "the MCPScope service is not running", ". Start it with: " + startCommand()
+	case errors.Is(err, context.DeadlineExceeded):
+		return "the MCPScope service does not answer", restartHint
+	}
+	return "", ""
+}
 
 // notRunning reports that nothing listens on the socket.
 func notRunning(err error) bool {

@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/term"
 	"github.com/brandonwie/mcpscope/internal/version"
@@ -192,11 +191,7 @@ func getServiceStatus() (serviceStatus, error) {
 	case runtime.GOOS == "darwin":
 		s.Loaded = launchctl("print", serviceDomain()+"/"+serviceLabel) == nil
 	}
-	cfg := manifest.DefaultBroker()
-	if m, e := manifest.Load(manifest.DefaultManifestPath()); e == nil {
-		cfg = m.Broker
-	}
-	if client, e := broker.NewClient(cfg); e == nil {
+	if client, e := serviceClient(manifest.DefaultManifestPath()); e == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		s.SocketAlive = client.Health(ctx) == nil

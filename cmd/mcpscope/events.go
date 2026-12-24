@@ -64,9 +64,10 @@ func followEvents(ctx context.Context, path string, emit func(broker.Event), los
 	const first, longest = 250 * time.Millisecond, 5 * time.Second
 	pause, away := first, false
 	for {
-		socket, err := controlSocket(path)
+		// Read the manifest again each time: it can move the socket, or be new.
+		bc, err := serviceClient(path)
 		if err == nil {
-			err = watchEvents(ctx, socket, func(ev broker.Event) {
+			err = watchEvents(ctx, bc.SocketPath, func(ev broker.Event) {
 				pause, away = first, false
 				emit(ev)
 			})
@@ -76,7 +77,7 @@ func followEvents(ctx context.Context, path string, emit func(broker.Event), los
 		}
 		if !away {
 			away = true
-			lost(outage(err))
+			lost(streamEnd(err))
 		}
 		wait(ctx, pause)
 		if ctx.Err() != nil {
@@ -86,30 +87,15 @@ func followEvents(ctx context.Context, path string, emit func(broker.Event), los
 	}
 }
 
-// controlSocket reads the manifest each time, because it can move the socket, and because
-// this command may start before there is a manifest.
-func controlSocket(path string) (string, error) {
-	cfg := manifest.DefaultBroker()
-	if m, err := manifest.Load(path); err == nil {
-		cfg = m.Broker
+// streamEnd says why there is no stream, and what a person can do when it needs that.
+func streamEnd(err error) (reason, fix string) {
+	if reason, fix = outage(err); reason != "" {
+		return reason, fix
 	}
-	bc, err := broker.NewClient(cfg)
-	if err != nil {
-		return "", err
-	}
-	return bc.SocketPath, nil
-}
-
-// outage says why there is no stream. The fix is a sentence to add for a person.
-func outage(err error) (reason, fix string) {
-	switch {
-	case err == nil, errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, syscall.ECONNRESET):
+	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) {
 		return "the service closed the connection", ""
-	case notRunning(err):
-		return serviceNotRunning, ". Start it with: " + startCommand()
-	default:
-		return err.Error(), ". Restart it with: mcpscope service restart"
 	}
+	return err.Error(), restartHint // such as a service that is too old to have a stream
 }
 
 // untilStopped runs work until somebody ends the command: with a signal, by closing its

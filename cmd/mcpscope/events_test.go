@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -244,6 +245,23 @@ func TestFollowEventsWaitsLongerEachTime(t *testing.T) {
 	const ms = time.Millisecond
 	if want := []time.Duration{250 * ms, 500 * ms, 1000 * ms, 2000 * ms, 4000 * ms, 5000 * ms, 5000 * ms, 250 * ms, 500 * ms}; !slices.Equal(pauses, want) {
 		t.Errorf("waited %v, want %v", pauses, want)
+	}
+}
+
+func TestStreamEnd(t *testing.T) {
+	testHome(t)
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{&net.OpError{Op: "dial", Err: syscall.ENOENT}, "the MCPScope service is not running. Start it with: mcpscope service install"},
+		{fmt.Errorf("read event stream: %w", io.ErrUnexpectedEOF), "the service closed the connection"}, // it was killed
+		{fmt.Errorf("dial: %w", context.DeadlineExceeded), "the MCPScope service does not answer. Restart it with: mcpscope service restart"},
+		{errors.New("the service is too old"), "the service is too old. Restart it with: mcpscope service restart"},
+	} {
+		if reason, fix := streamEnd(tc.err); reason+fix != tc.want {
+			t.Errorf("%v: got %q, want %q", tc.err, reason+fix, tc.want)
+		}
 	}
 }
 
