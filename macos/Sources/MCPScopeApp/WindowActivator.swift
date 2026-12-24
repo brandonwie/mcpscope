@@ -31,15 +31,6 @@ final class WindowActivator: NSObject {
         }
     }
 
-    /// Asks a question in front of all apps. The app needs no Dock icon for it.
-    func ask(_ question: NSAlert) -> NSApplication.ModalResponse {
-        // A log out must not wait for the answer.
-        question.window.preventsApplicationTerminationWhenModal = false
-        takeFocus(for: question.window)
-        defer { giveFocusBack() }
-        return question.runModal()
-    }
-
     /// True right after this object has opened the app again. Then no person has asked for a window.
     var hasReopenedApp: Bool { -lastReopen.timeIntervalSinceNow < 2 }
 
@@ -62,6 +53,20 @@ final class WindowActivator: NSObject {
         }
     }
 
+    /// Shows a question that needs no window of the app, for example before quitting from the panel.
+    func ask(_ alert: NSAlert) -> NSApplication.ModalResponse {
+        // A log out must not wait for the answer.
+        alert.window.preventsApplicationTerminationWhenModal = false
+        takeFocus(for: alert.window)
+        let answer = alert.runModal()
+        if !hasWindow { giveFocusBack() }
+        return answer
+    }
+
+    var hasWindow: Bool {
+        windows.allObjects.contains { $0.isVisible || $0.isMiniaturized }
+    }
+
     @objc private func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, windows.contains(window) else { return }
         windows.remove(window)
@@ -70,13 +75,9 @@ final class WindowActivator: NSObject {
         NSApp.setActivationPolicy(.accessory)
     }
 
-    var hasWindow: Bool {
-        windows.allObjects.contains { $0.isVisible || $0.isMiniaturized }
-    }
-
-    /// Left alone, macOS sometimes picks another app than the one the user came from.
+    /// Left alone, macOS sometimes picks another app than the one the user came from, or none.
     private func giveFocusBack() {
-        guard !hasWindow, NSWorkspace.shared.frontmostApplication == .current, let next = lastOtherApp, !next.isTerminated else { return }
+        guard NSWorkspace.shared.frontmostApplication == .current, let next = lastOtherApp, !next.isTerminated else { return }
         next.activate(from: .current, options: [])
     }
 

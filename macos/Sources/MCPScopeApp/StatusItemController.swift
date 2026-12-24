@@ -1,7 +1,7 @@
 import AppKit
 import MCPScopeUI
 
-/// The menu bar icon with its panel, and with a small menu for a click with the right button.
+/// The menu bar icon with its panel, and with a small menu for a right click or Control-click.
 @MainActor
 final class StatusItemController: NSObject {
     private let store: AppStore
@@ -17,7 +17,7 @@ final class StatusItemController: NSObject {
         super.init()
         panel.onOpen = { store.surfaceAppeared(.panel) }
         panel.onClose = { store.surfaceDisappeared(.panel) }
-        panel.onSecondaryClick = { [weak self] in self?.showMenu() }
+        panel.secondaryMenu = { [unowned self] in smallMenu() }
         follow { [weak self] in self?.showState() }
     }
 
@@ -35,17 +35,14 @@ final class StatusItemController: NSObject {
 
     // MARK: - The small menu
 
-    private func showMenu() {
+    private func smallMenu() -> NSMenu {
         let menu = NSMenu()
         for (title, action, key) in [("Open MCPScope", #selector(openWindow), "0"), ("Settings…", #selector(openSettings), ","),
                                      ("Quit MCPScope", #selector(quit), "q")] {
             if action == #selector(quit) { menu.addItem(.separator()) }
             menu.addItem(withTitle: title, action: action, keyEquivalent: key).target = self
         }
-        // With a menu the status item opens it like every other icon, and returns when the menu has closed.
-        panel.statusItem.menu = menu
-        panel.statusItem.button?.performClick(nil)
-        panel.statusItem.menu = nil
+        return menu
     }
 
     @objc private func openWindow() { host.openWindow() }
