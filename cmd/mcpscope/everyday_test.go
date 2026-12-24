@@ -120,6 +120,27 @@ func TestAuditAndRenderTakeANameOrAPath(t *testing.T) {
 	}
 }
 
+// The text for people says a thing once, and does not ask for what is already done.
+func TestTextDoesNotRepeatItself(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	for _, tc := range []struct {
+		line, want string
+		times      int
+		never      string
+	}{
+		{"render --check", "out of date", 3, "up to date"},
+		{"verify web-app linear", "missing or unreadable config", 2, "config check failed"}, // Claude Code and Codex
+		{"adopt web-app --shadow --dry-run", "--confirm untrack", 1, "Connected"},
+		{"adopt web-app --shadow --confirm untrack", "Connected web-app read only", 1, "--confirm"},
+	} {
+		if out, _ := captureRun(t, strings.Fields(tc.line)...); strings.Count(out, tc.want) != tc.times || strings.Contains(out, tc.never) {
+			t.Errorf("%s printed:\n%s", tc.line, out)
+		}
+	}
+}
+
 // serviceState is a service that knows linear under another ID than its name.
 type serviceState struct {
 	paused, signedOut bool

@@ -79,9 +79,10 @@ func printRender(p *term.Printer, rep *renderer.Report) {
 		rows = append(rows, []string{word, a.Repo, agentName(a.Vendor), tilde(a.Path), a.Detail})
 	}
 	p.Table("", rows)
-	if len(rep.Actions) == 0 {
+	switch {
+	case len(rep.Actions) == 0:
 		p.Printf("No connected repository has config files to write. Connect one with: mcpscope adopt <folder>\n")
-		return
+	case same > 0:
+		p.Printf("%s up to date.\n", count(same, "config file is", "config files are"))
 	}
-	p.Printf("%s up to date.\n", count(same, "config file is", "config files are"))
 }

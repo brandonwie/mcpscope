@@ -144,8 +144,10 @@ func printAdoption(p *term.Printer, rep *migrate.AdoptReport) {
 			p.Printf("  %s: %s\n", row.label, join(row.names))
 		}
 	}
-	for _, r := range rep.Risks {
-		p.Printf("  %s %s Accept it with: --confirm %s\n", p.Yellow("careful:"), r.Message, r.Code)
+	if rep.Mode == "dry_run" { // a real run needs every risk accepted before it starts
+		for _, r := range rep.Risks {
+			p.Printf("  %s %s Accept it with: --confirm %s\n", p.Yellow("careful:"), r.Message, r.Code)
+		}
 	}
 	if rep.Mode != "adopted" {
 		return

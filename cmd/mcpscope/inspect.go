@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -151,10 +152,12 @@ func printVerdict(p *term.Printer, rep *migrate.VerifyReport) {
 		p.Printf("%s reaches %s.\n", rep.RepoSlug, rep.Server)
 	}
 	var rows [][]string
+	var failed []string // the details in the rows, which rep.Failures repeats
 	add := func(ok bool, what, detail string) {
 		status := "ok"
 		if !ok {
 			status = "fail"
+			failed = append(failed, detail)
 		}
 		rows = append(rows, []string{mark(p, status), what, detail})
 	}
@@ -176,7 +179,9 @@ func printVerdict(p *term.Printer, rep *migrate.VerifyReport) {
 		p.Printf("  %s  %s\n", mark(p, "warn"), w)
 	}
 	for _, f := range rep.Failures {
-		p.Printf("  %s  %s\n", mark(p, "fail"), f)
+		if !slices.ContainsFunc(failed, func(detail string) bool { return strings.Contains(f, detail) }) {
+			p.Printf("  %s  %s\n", mark(p, "fail"), f)
+		}
 	}
 }
 
