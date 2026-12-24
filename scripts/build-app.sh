@@ -138,7 +138,8 @@ same_app() {
 }
 
 # Prints the pids of the apps that run from $INSTALL_DST. With "quit" it also asks them to quit.
-# It compares folders, not identifiers, so a copy in another folder keeps running.
+# It compares folders, not identifiers, so a copy in another folder keeps running. It fails when
+# this shell cannot see the running apps.
 installed_app() {
   osascript -l JavaScript - "$INSTALL_DST" "${1:-}" <<'JXA'
 ObjC.import('AppKit');
@@ -146,6 +147,8 @@ const real = (path) => $.NSURL.fileURLWithPath(path).URLByResolvingSymlinksInPat
 function run([bundle, action]) {
   const pids = [];
   const apps = $.NSWorkspace.sharedWorkspace.runningApplications;
+  // In a sandbox the list is empty. Anywhere else it holds at least the Finder or the Dock.
+  if (Number(apps.count) === 0) throw new Error('macOS does not tell this shell which apps run');
   for (let i = 0; i < apps.count; i++) {
     const app = apps.objectAtIndex(i);
     if (app.bundleURL.isNil() || real(app.bundleURL.path) !== real(bundle)) continue;
@@ -253,6 +256,35 @@ choose_sdk() {
   return 1
 }
 
+# Links the CLI, but never touches a file or a link that belongs to something else. The app works
+# without the link, so a failure here does not undo the install.
+link_cli() { # <link> <target>
+  local current
+  if [ -z "${HOME:-}" ]; then
+    echo "HOME is not set, so there is no folder for the CLI link." >&2
+    return 1
+  fi
+  mkdir -p "${1%/*}" || return 1
+  if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+    ln -s "$2" "$1" || return 1
+    echo "linked CLI -> $1"
+  elif [ -L "$1" ]; then
+    current="$(readlink "$1" || true)"
+    case "$current" in
+      *mcpscope*)
+        # -n: replace a link to a folder too, instead of writing into that folder.
+        ln -sfn "$2" "$1" || return 1
+        echo "updated CLI link -> $1"
+        ;;
+      *)
+        echo "skipped CLI link: $1 points to unrelated target ($current)"
+        ;;
+    esac
+  else
+    echo "skipped CLI link: $1 already exists as a regular file"
+  fi
+}
+
 echo "[1/5] preflight checks"
 for bin in go swift codesign ditto; do
   if ! command -v "$bin" >/dev/null 2>&1; then
@@ -344,8 +376,10 @@ if [ "$INSTALL" -eq 1 ]; then
 
   STEP="replace the installed app"
   ROLLBACK_ARMED=1
-  OLD_APP="$(installed_app)" || OLD_APP=""
-  if [ -n "$OLD_APP" ]; then
+  NEXT="start it with: $(open_command)"
+  if ! OLD_APP="$(installed_app)"; then
+    NEXT="note: this shell cannot see whether MCPScope runs. If it does, it is still the old version. Quit it, then run: $(open_command)"
+  elif [ -n "$OLD_APP" ]; then
     echo "MCPScope runs from there, so ask it to quit"
     quit_app || echo "MCPScope did not quit. The install continues, and the old version runs until you quit it."
   fi
@@ -359,45 +393,29 @@ if [ "$INSTALL" -eq 1 ]; then
   # starts its service even later, so a rollback in between would miss one of them. What is left
   # takes a few seconds and has its own time limits.
   trap '' HUP INT QUIT TERM PIPE
-  if [ -z "$OLD_APP" ]; then
-    NEXT="start it with: $(open_command)"
-  elif [ -n "$(installed_app)" ]; then
-    NEXT="note: the old version still runs. Quit MCPScope, then run: $(open_command)"
-  elif start_app; then
-    NEXT="MCPScope runs again, now version $VERSION"
-  else
-    echo "MCPScope $VERSION did not start" >&2
-    exit 1
+  if [ -n "$OLD_APP" ]; then
+    if [ -n "$(installed_app)" ]; then
+      NEXT="note: the old version still runs. Quit MCPScope, then run: $(open_command)"
+    elif start_app; then
+      NEXT="MCPScope runs again, now version $VERSION"
+    else
+      echo "MCPScope $VERSION did not start" >&2
+      exit 1
+    fi
   fi
   ROLLBACK_ARMED=0
 
   STEP="link the CLI"
-  CLI_DIR="$HOME/.local/bin"
-  CLI_LINK="$CLI_DIR/mcpscope"
+  CLI_DIR="${HOME:-}/.local/bin"
   CLI_TARGET="$INSTALL_DST/Contents/Helpers/mcpscope"
-  mkdir -p "$CLI_DIR"
-  if [ ! -e "$CLI_LINK" ] && [ ! -L "$CLI_LINK" ]; then
-    ln -s "$CLI_TARGET" "$CLI_LINK"
-    echo "linked CLI -> $CLI_LINK"
-  elif [ -L "$CLI_LINK" ]; then
-    CUR_TARGET="$(readlink "$CLI_LINK" || true)"
-    case "$CUR_TARGET" in
-      *mcpscope*)
-        # -n: replace a link to a folder too, instead of writing into that folder.
-        ln -sfn "$CLI_TARGET" "$CLI_LINK"
-        echo "updated CLI link -> $CLI_LINK"
-        ;;
-      *)
-        echo "skipped CLI link: $CLI_LINK points to unrelated target ($CUR_TARGET)"
-        ;;
+  if link_cli "$CLI_DIR/mcpscope" "$CLI_TARGET"; then
+    case ":${PATH:-}:" in
+      *":$CLI_DIR:"*) ;;
+      *) echo "note: add '$CLI_DIR' to your PATH to run 'mcpscope' from any shell" ;;
     esac
   else
-    echo "skipped CLI link: $CLI_LINK already exists as a regular file"
+    echo "note: the CLI is not linked. MCPScope $VERSION is installed and works without the link."
   fi
-  case ":${PATH:-}:" in
-    *":$CLI_DIR:"*) ;;
-    *) echo "note: add '$CLI_DIR' to your PATH to run 'mcpscope' from any shell" ;;
-  esac
   echo "[5/5] ok (installed $INSTALL_DST)"
   echo "$NEXT"
   case "$("$CLI_TARGET" service status --json 2>/dev/null || true)" in
