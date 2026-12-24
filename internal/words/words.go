@@ -1,0 +1,47 @@
+// Package words holds the words that people see, so that every text calls a thing by the same
+// name. The JSON output keeps the internal names.
+package words
+
+import (
+	"regexp"
+	"strings"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+)
+
+var agents = map[string]string{
+	"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity", "opencode": "OpenCode",
+	"cursor": "Cursor", "vscode": "VS Code", "claude_desktop": "Claude Desktop",
+}
+
+// Agent returns the name of an agent, or id itself when it is unknown.
+func Agent(id string) string {
+	if name := agents[id]; name != "" {
+		return name
+	}
+	return id
+}
+
+// List joins names for a sentence: "notion", "notion and linear", "notion, linear and sentry".
+func List(names []string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	last := len(names) - 1
+	return strings.Join(names[:last], ", ") + " and " + names[last]
+}
+
+// Path writes a path in the home folder as ~/…
+func Path(p string) string {
+	return strings.Replace(manifest.ContractHome(p), "$HOME", "~", 1)
+}
+
+var plainPath = regexp.MustCompile(`^[\w~/.,:@%+-]+$`)
+
+// ShellPath is Path for a command that people copy into a shell.
+func ShellPath(p string) string {
+	if short := Path(p); plainPath.MatchString(short) {
+		return short
+	}
+	return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
+}
