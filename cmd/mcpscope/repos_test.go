@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -128,6 +129,28 @@ func TestConnectAgainKeepsTheChoices(t *testing.T) {
 		if got := readManifest(t, path).Repos["web-app"]; !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: %+v, want %+v", line, got, want)
 		}
+	}
+}
+
+// A folder that somebody moved starts with the agents and the servers of its old entry.
+func TestAdoptAMovedFolder(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	succeeds(t, "render")
+	moved := filepath.Join(home, "work", "web-app")
+	if err := os.Mkdir(filepath.Dir(moved), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(home, "web-app"), moved); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"adopt --dry-run --json " + moved, "adopt --json " + moved} {
+		if rep := decode[migrate.AdoptReport](t, succeeds(t, line)); !slices.Equal(rep.Agents, []string{"claude", "codex"}) || !slices.Contains(rep.ServersOn, "linear") {
+			t.Errorf("%s: agents %v, servers %v", line, rep.Agents, rep.ServersOn)
+		}
+	}
+	if got := readManifest(t, path).Repos["web-app-2"]; !slices.Equal(got.Vendors, []string{"claude", "codex"}) || !got.Servers["linear"].Enabled {
+		t.Errorf("%+v", got)
 	}
 }
 

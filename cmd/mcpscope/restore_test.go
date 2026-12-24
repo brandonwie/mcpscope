@@ -2,11 +2,9 @@ package main
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
 )
 
@@ -28,10 +26,12 @@ func TestRestoreAndUndo(t *testing.T) {
 	connected(false)
 	out = succeeds(t, "restore "+restoreID(t, out), "Put api-server back")
 	connected(true)
+	before, _ := migrate.ListBackups(home)
 	undo := decode[migrate.RestoreReport](t, succeeds(t, "restore "+restoreID(t, out)+" --json")).UndoBackupID
 	connected(false)
-	if _, err := os.Stat(filepath.Join(manifest.BackupsDir(home), undo, "receipt.json")); err != nil || undo == "" {
-		t.Errorf("the JSON names no backup: %q", undo)
+	after, _ := migrate.ListBackups(home)
+	if len(after) != len(before)+1 || after[0].ID != undo || after[0].Kind != "restore" {
+		t.Errorf("a restore makes one backup, and the JSON names it: %q in %+v", undo, after)
 	}
 	refuses(t, "restore nonsense", `there is no backup "nonsense"`, "mcpscope backups")
 }
