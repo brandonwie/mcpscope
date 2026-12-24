@@ -120,6 +120,8 @@ func (c *change) complete(stateDir string) error {
 			err = c.completeVault(item, stateDir)
 		case "global_config":
 			err = c.completeGlobal(item)
+		case "repo_stub":
+			err = item.completeNewFile()
 		}
 		if err != nil {
 			return err
@@ -170,6 +172,17 @@ func (c *change) completeVault(item *BackedUpItem, stateDir string) error {
 	return nil
 }
 
+// completeNewFile notes the text of a file that the change made. As long as it stays like that,
+// nobody else uses the file.
+func (item *BackedUpItem) completeNewFile() error {
+	if item.EntryType != "absent" {
+		return nil
+	}
+	now, _, err := describe(item.OriginalPath)
+	item.AfterSHA256 = now.SHA256
+	return err
+}
+
 func (c *change) completeGlobal(item *BackedUpItem) error {
 	saved, err := item.content(c.bundle)
 	if err != nil {
@@ -180,18 +193,15 @@ func (c *change) completeGlobal(item *BackedUpItem) error {
 		return err
 	}
 	removed, added := compareGlobals(item.OriginalPath, saved, now)
-	item.Removed, item.Added = ownersRefs(removed), ownersRefs(added)
-	return nil
-}
-
-// ownersRefs names the servers that belong to the owner of the file.
-func ownersRefs(entries []globalEntry) (refs []EntryRef) {
-	for _, e := range entries {
-		if !e.leadsToMCPScope() {
-			refs = append(refs, e.EntryRef)
+	for _, e := range removed {
+		item.Removed = append(item.Removed, e.EntryRef)
+	}
+	for _, e := range added {
+		if !e.leadsToMCPScope() { // MCPScope finds its own entries again without a list
+			item.Added = append(item.Added, e.EntryRef)
 		}
 	}
-	return refs
+	return nil
 }
 
 // manifests returns the settings of MCPScope before and after the change. Settings that did not

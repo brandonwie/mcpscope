@@ -89,9 +89,11 @@ type restoration struct {
 	kept          bool // a server that the change added stays
 
 	globals map[string]takenEntries // by path
+	cleaned map[string][]string     // keys of the entries that this restore took out of them at first
 	repos   []restoredRepo
 	folders []string          // of these repositories and their worktrees
 	files   []*BackedUpItem   // of these folders: they go back
+	asMade  []string          // paths of files that the change made and nobody changed since then
 	inPlace []string          // paths that are as the backup has them
 	notes   map[string]string // sentences for the report, by path
 }
@@ -105,6 +107,7 @@ func (t takenEntries) any() bool { return len(t.removed)+len(t.added) > 0 }
 type restoredRepo struct {
 	settings *manifest.Manifest // to clean it with: these have an entry for it
 	slug     string             // its name there
+	keeper   string             // the repository that keeps this worktree up to date now, or ""
 	clean    []string           // agents that lose the entries of MCPScope first
 	entry    string             // its name after the restore when its entry is written again
 }
@@ -124,7 +127,7 @@ func Restore(stateDir, backupID string) (*RestoreReport, error) {
 		rep:   &RestoreReport{BackupID: backupID, RestoredItems: []string{}, RemovedPaths: []string{}, Skipped: []string{}},
 		gone:  map[string]manifest.ServerConfig{},
 		back:  map[string]manifest.ServerConfig{},
-		notes: map[string]string{}, globals: map[string]takenEntries{},
+		notes: map[string]string{}, globals: map[string]takenEntries{}, cleaned: map[string][]string{},
 	}
 	run := r.run
 	if vault := rec.item("vault"); vault != nil {
@@ -271,6 +274,7 @@ func (r *restoration) planRepos() {
 	dir := realPath(r.rec.RepoPath)
 	repo := restoredRepo{settings: r.now, slug: connectedAt(r.now, dir), entry: connectedAt(r.next, dir)}
 	if repo.slug == "" { // MCPScope can still have entries there
+		repo.keeper = keeperOf(r.now, dir)
 		repo.settings, repo.slug = cloneManifest(r.now), freeName(r.now, r.rec.RepoSlug)
 		old := r.after.Repos[connectedAt(r.after, dir)]
 		repo.settings.Repos[repo.slug] = manifest.RepoConfig{Path: manifest.ContractHome(dir), Worktrees: old.Worktrees, Vendors: renderer.Agents}
@@ -330,8 +334,12 @@ func (r *restoration) goesBack(item *BackedUpItem) bool {
 	if r.now == nil { // a backup without settings is only about its files
 		return true
 	}
-	if now, _, err := describe(item.OriginalPath); err == nil && item.sameAs(now) {
+	now, _, err := describe(item.OriginalPath)
+	if err == nil && item.sameAs(now) {
 		return true
+	}
+	if err == nil && item.EntryType == "absent" && now.SHA256 != "" && now.SHA256 == item.AfterSHA256 {
+		r.asMade = append(r.asMade, item.OriginalPath)
 	}
 	about, reason := r.obstacle(item)
 	if reason != "" {
@@ -394,7 +402,25 @@ func (r *restoration) linkGoesAway(path string) bool {
 
 // cleanRepos takes out what MCPScope has in the files now.
 func (r *restoration) cleanRepos() error {
+	before := map[string][]byte{}
+	for path := range r.globals {
+		before[path], _ = os.ReadFile(path) // without it nothing can go out of it
+	}
+	defer func() {
+		for path, text := range before {
+			now, _ := os.ReadFile(path)
+			gone, _ := compareGlobals(path, text, now)
+			for _, e := range gone {
+				r.cleaned[path] = append(r.cleaned[path], e.key())
+			}
+		}
+	}()
 	for _, repo := range r.repos {
+		if repo.keeper != "" {
+			if err := renderer.TakeReceipts(repo.settings, repo.keeper, repo.slug, renderer.Options{StateDir: r.state}); err != nil {
+				return err
+			}
+		}
 		if len(repo.clean) == 0 {
 			continue
 		}
@@ -445,9 +471,12 @@ func (r *restoration) putFileBack(item *BackedUpItem) error {
 		return err
 	}
 	if !item.sameAs(now) {
-		if item.EntryType == "absent" && item.Kind == "repo_stub" {
+		if item.EntryType == "absent" && item.Kind == "repo_stub" && !slices.Contains(r.asMade, path) {
 			if _, said := r.notes[path]; !said {
-				r.notes[path] = fmt.Sprintf("%s stays, because it has other content now. The entries of MCPScope are out of it.", renderer.Tilde(path))
+				r.notes[path] = renderer.Tilde(path) + " stays, because it has other content now."
+				if r.next == nil || r.writer(item.folder(), item.Vendor) == "" {
+					r.notes[path] += " The entries of MCPScope are out of it."
+				}
 			}
 			return nil
 		}
@@ -478,6 +507,9 @@ func (r *restoration) putReceiptsBack() error {
 		}
 	}
 	back := func(path string) bool {
+		if _, dir, settings := strings.Cut(path, "#"); settings { // Claude Code's own settings for a folder
+			return r.next != nil && !r.usesClaudeSettings(dir)
+		}
 		return slices.ContainsFunc(r.inPlace, func(p string) bool { return path == p || strings.HasPrefix(path, p+"/") })
 	}
 	for _, repo := range r.repos {
@@ -492,16 +524,57 @@ func (r *restoration) putReceiptsBack() error {
 	return nil
 }
 
+// writer returns the repository that writes the config of an agent in a folder after the restore,
+// or "".
+func (r *restoration) writer(dir, agent string) string {
+	for slug, repo := range r.next.Repos {
+		if slices.Contains(repo.Vendors, agent) && slices.Contains(renderer.Folders(r.next, slug), dir) {
+			return slug
+		}
+	}
+	return ""
+}
+
+// usesClaudeSettings reports whether a repository writes its entries for a folder into Claude
+// Code's own settings after the restore.
+func (r *restoration) usesClaudeSettings(dir string) bool {
+	return r.next.Repos[r.writer(dir, "claude")].ClaudeLocalFallback && renderer.SharedInGit(dir, "claude") != ""
+}
+
+// missing returns the servers of a saved global config that have to come back: those that the
+// change took out, and those that this restore cleaned away. A repository that writes its entries
+// there does so by itself. But without one, such as after a disconnect that left the files alone,
+// also the entries of MCPScope come back.
+func (r *restoration) missing(path string, saved []byte) (refs []EntryRef) {
+	g, err := parseGlobal(path, saved)
+	if err != nil {
+		return nil
+	}
+	for _, e := range g.entries() {
+		cleaned := slices.Contains(r.cleaned[path], e.key())
+		if own := cleaned || e.leadsToMCPScope(); own && len(e.Object) > 1 && r.usesClaudeSettings(e.Object[1]) {
+			continue
+		}
+		if cleaned || slices.ContainsFunc(r.globals[path].removed, func(ref EntryRef) bool { return ref.key() == e.key() }) {
+			refs = append(refs, e.EntryRef)
+		}
+	}
+	return refs
+}
+
 func (r *restoration) putGlobalsBack() error {
 	for i := range r.rec.Items {
 		item := &r.rec.Items[i]
-		entries := r.globals[item.OriginalPath]
-		if !entries.any() {
+		if _, ok := r.globals[item.OriginalPath]; !ok {
 			continue
 		}
 		saved, err := item.content(r.bundle)
 		if err != nil {
 			return err
+		}
+		entries := takenEntries{r.missing(item.OriginalPath, saved), r.globals[item.OriginalPath].added}
+		if !entries.any() {
+			continue
 		}
 		path, changed := item.OriginalPath, false
 		var notes []string

@@ -2,6 +2,7 @@ package migrate
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 func (s *sandbox) backup(id string) BackupRecord {
@@ -143,6 +145,132 @@ func TestARestoreCanBeTakenBack(t *testing.T) {
 				}
 			}
 			s.restore(id) // and once more
+		})
+	}
+}
+
+// After a disconnect the entries of MCPScope can stay in Claude Code's own settings. No repository
+// writes them again, so a restore that takes them out has to remember them.
+func TestARestoreRemembersEntriesWithoutARepository(t *testing.T) {
+	s := newSandbox(t)
+	m := catalog("notion")
+	m.Servers["postgres-local"] = manifest.ServerConfig{Transport: "stdio", Command: "postgres-mcp", StdioMode: "direct"}
+	s.save(m)
+	web := s.newRepo("web-app")
+	s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {}}`)
+	s.git(web, "add", ".mcp.json")
+	claude := filepath.Join(s.home, ".claude.json")
+	s.write(claude, `{"numStartups": 1}`)
+	id := s.connect(web, with("notion", "postgres-local"), func(o *AdoptOptions) { o.ClaudeLocalFallback = true }).BackupID
+	s.disconnect("web-app", false)
+	before := s.tree(s.home)
+
+	undo := s.restore(id).UndoBackupID
+	if text := s.read(claude); strings.Contains(text, "127.0.0.1") {
+		t.Errorf("the restore left entries of MCPScope: %s", text)
+	}
+	s.write(claude, strings.Replace(s.read(claude), `"numStartups": 1`, `"numStartups": 2`, 1))
+	s.restore(undo)
+	before[claude] = strings.Replace(before[claude], `"numStartups": 1`, `"numStartups": 2`, 1)
+	s.same("after the undo", s.tree(s.home), before)
+
+	// This restore leaves the entries in the file, and taking it back must do so too.
+	list, err := ListBackups(s.state)
+	s.must(err)
+	last := slices.IndexFunc(list, func(rec BackupRecord) bool { return rec.Kind == "disconnect" })
+	undo = s.restore(list[last].ID).UndoBackupID
+	s.restore(undo)
+	s.same("after the second undo", s.tree(s.home), before)
+}
+
+// A restore can bring a file back that its owner deleted since then. Taking the restore back left it.
+func TestTheUndoTakesAwayWhatTheRestoreBrought(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	file := filepath.Join(web, ".mcp.json")
+	s.write(file, `{"mcpServers": {`+postgresEntry+`}}`)
+	s.connect(web, with("notion"))
+	id := s.disconnect("web-app", true).BackupID
+	s.must(os.Remove(file))
+	before := s.tree(s.home)
+
+	undo := s.restore(id).UndoBackupID
+	if text := s.read(file); !strings.Contains(text, "postgres-mcp") {
+		t.Fatalf("the file of the user did not come back: %s", text)
+	}
+	if rep := s.restore(undo); len(rep.Skipped) != 0 {
+		t.Errorf("%q", rep.Skipped)
+	}
+	s.same("after the undo", s.tree(s.home), before)
+
+	undo = s.restore(id).UndoBackupID
+	s.write(file, `{"mcpServers": {`+linearEntry+`}}`) // now it has work that came later
+	s.says(s.restore(undo), "~/web-app/.mcp.json stays", "other content")
+	if text := s.read(file); !strings.Contains(text, "linear") {
+		t.Errorf("later work is gone: %s", text)
+	}
+}
+
+// A linked worktree goes back and forth between its own entry and that of its main folder. Taking a
+// restore back left files behind, or MCPScope took its own entries for changes of the user.
+func TestARestoreAroundAWorktreeCanBeTakenBack(t *testing.T) {
+	alone := func(agents ...string) func(*AdoptOptions) {
+		return func(o *AdoptOptions) { o.Vendors, o.Confirm = agents, []string{"worktree"} }
+	}
+	agents := func(agents ...string) func(*AdoptOptions) {
+		return func(o *AdoptOptions) { o.Vendors = agents }
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(s *sandbox, web, login string) (id string)
+	}{
+		{"the main folder has more agents", func(s *sandbox, web, login string) string {
+			id := s.connect(login, with("notion"), alone("codex")).BackupID
+			s.connect(web, with("notion"), agents("codex", "opencode"))
+			return id
+		}},
+		{"an older file comes back and goes to the main folder", func(s *sandbox, web, login string) string {
+			s.connect(login, with("notion"), alone("opencode"))
+			s.disconnect("web-app-login", false)
+			id := s.connect(login, alone("claude")).BackupID
+			s.connect(web, with("notion"), agents("opencode"))
+			return id
+		}},
+		{"the main folder is newer than the backup", func(s *sandbox, web, login string) string {
+			s.connect(login, with("notion"), alone("claude", "codex", "opencode"))
+			id := s.disconnect("web-app-login", false).BackupID
+			s.connect(web, with("notion"), agents("claude", "codex"))
+			return id
+		}},
+		{"a line for a worktree that is gone", func(s *sandbox, web, login string) string {
+			id := s.connect(web, with("notion")).BackupID
+			s.connect(login, alone())
+			s.disconnect("web-app", true)
+			s.must(os.Rename(login, login+"-old"))
+			return id
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			login := s.worktree(web, "web-app-login")
+			files := func() map[string]string { // the records can differ, as long as they fit
+				all := s.tree(s.home)
+				maps.DeleteFunc(all, func(path, _ string) bool { return strings.Contains(path, "/receipts") })
+				return all
+			}
+			id := tc.change(s, web, login)
+			before := files()
+			if rep := s.restore(s.restore(id).UndoBackupID); len(rep.Skipped) != 0 {
+				t.Errorf("%q", rep.Skipped)
+			}
+			s.same("after the undo", files(), before)
+			check, err := renderer.Render(s.settings(), renderer.Options{StateDir: s.state, CheckOnly: true})
+			if err != nil || check.Drifted || check.Refused {
+				t.Errorf("MCPScope does not know its own entries any more: %+v %v", check, err)
+			}
 		})
 	}
 }
@@ -343,6 +471,21 @@ func TestRestoreSaysWhatItLeavesAlone(t *testing.T) {
 		s.says(rep, "~/web-app/.opencode/opencode.json", "other content")
 		if got := s.read(opencode); !strings.Contains(got, `"theme": "mine"`) || strings.Contains(got, "127.0.0.1") {
 			t.Errorf("wrong file: %s", got)
+		}
+	})
+	t.Run("a file that MCPScope writes again", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web := s.newRepo("web-app")
+		file := filepath.Join(web, ".mcp.json")
+		s.connect(web, with("notion"))
+		s.must(os.Remove(file))
+		id := s.connect(web).BackupID
+		s.write(file, strings.Replace(s.read(file), `"mcpServers": {`, `"mcpServers": { `+postgresEntry+`,`, 1))
+		rep := s.restore(id)
+		s.says(rep, "~/web-app/.mcp.json stays", "other content")
+		if text := s.read(file); !strings.Contains(text, "/s/notion") || !strings.Contains(text, "postgres-mcp") || strings.Contains(strings.Join(rep.Skipped, " "), "are out of it") {
+			t.Errorf("the entries of MCPScope are in the file: %q\n%s", rep.Skipped, text)
 		}
 	})
 	t.Run("a worktree with an entry of its own", func(t *testing.T) {

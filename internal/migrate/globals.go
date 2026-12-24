@@ -170,9 +170,8 @@ func (e globalEntry) server() (s scanner.DiscoveredServer) {
 	return s
 }
 
-// leadsToMCPScope reports whether MCPScope wrote an entry. Such an entry comes and goes with its
-// repository, and no backup has to remember it. MCPScope writes only into Claude Code's own entry
-// for a folder.
+// leadsToMCPScope reports whether MCPScope wrote an entry. It writes only into Claude Code's own
+// entry for a folder.
 func (e globalEntry) leadsToMCPScope() bool { return len(e.Object) > 1 && e.server().AlreadyBrokered }
 
 // takeBack returns the text of a global config without a change that MCPScope made: servers that
