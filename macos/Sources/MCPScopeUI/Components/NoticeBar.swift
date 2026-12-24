@@ -63,8 +63,8 @@ private struct NoticeBar: View {
                     }
                 }
                 // The window asks for the least height too. Without a least width the text would answer with one
-                // letter in each line, and the whole window would slide up.
-                .frame(minWidth: 240, alignment: .leading)
+                // letter in each line, and the whole window would slide up. Beside an inspector there is not much more.
+                .frame(minWidth: 160, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 12)
                 buttons()
