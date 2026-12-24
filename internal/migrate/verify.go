@@ -64,6 +64,9 @@ type VerifyReport struct {
 	KillTest         *KillTestResult        `json:"kill_test,omitempty"`
 	Failures         []string               `json:"failures"`
 	Warnings         []string               `json:"warnings"`
+	// Conflicts holds what is behind those failures and warnings that the audit has found. The app
+	// chooses its words by the code, because a message can change.
+	Conflicts []audit.ShadowConflict `json:"conflicts"`
 }
 
 // Verify proves that a repository's server is routed cleanly through MCPScope's local daemon:
@@ -126,6 +129,7 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 		VendorChecks:     []VendorConfigCheck{},
 		Failures:         []string{},
 		Warnings:         []string{},
+		Conflicts:        []audit.ShadowConflict{},
 	}
 	fail := func(msg string) {
 		rep.OK = false
@@ -209,12 +213,14 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 			}
 			switch c.Code {
 			case "direct_url_bypassing_broker", "wrong_broker_endpoint", "global_direct_shadows_or_duplicates":
+				rep.Conflicts = append(rep.Conflicts, c)
 				if !slices.Contains(repoCfg.Vendors, c.Vendor) {
 					rep.Warnings = append(rep.Warnings, c.Message)
 					continue
 				}
 				fail(c.Message)
 			case "claude_project_entry_shadows", "codex_missing_trust_row":
+				rep.Conflicts = append(rep.Conflicts, c)
 				rep.Warnings = append(rep.Warnings, c.Message)
 			}
 		}
