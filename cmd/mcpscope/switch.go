@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ type serverSwitch struct {
 	enabled                    bool
 	exposure                   string // "" keeps the current one
 	approveStdio, noRender     bool
+	useless                    bool // allow a switch that no agent sees: `toggle` did that in version 0.3
 }
 
 // switchResult is what `toggle --json` prints.
@@ -32,8 +34,9 @@ type switchResult struct {
 	Exposure string           `json:"exposure"`
 	Render   *renderer.Report `json:"render"`
 
-	readOnly string // the folder, when the repository is connected read only
-	offline  bool
+	unseen  error  // why no agent gets the server from MCPScope
+	problem string // why the service does not have the switch yet, and what to do
+	stale   error  // the config files that still say something else
 }
 
 func setupToggle(fs *flag.FlagSet) action {
@@ -56,7 +59,7 @@ func setupToggle(fs *flag.FlagSet) action {
 		}
 		return serverSwitch{
 			manifestPath: *path, repo: args[0], server: args[1], enabled: enabled,
-			exposure: *exposure, approveStdio: *approveStdio, noRender: *noRender,
+			exposure: *exposure, approveStdio: *approveStdio, noRender: *noRender, useless: true,
 		}.run(*asJSON)
 	}
 }
@@ -101,10 +104,13 @@ func (s serverSwitch) run(asJSON bool) error {
 		return err
 	}
 	blocked := ""
-	if s.enabled && !res.offline && res.readOnly == "" {
+	if s.enabled && res.unseen == nil && res.problem == "" {
 		blocked = blocker(s.manifestPath, s.server)
 	}
 	res.print(term.New(os.Stdout), blocked)
+	if res.stale != nil {
+		fmt.Fprintln(os.Stderr, cleanLines(res.stale.Error()))
+	}
 	return nil
 }
 
@@ -137,14 +143,14 @@ func (r *switchResult) print(p *term.Printer, blocked string) {
 	}
 	p.Printf("Turned %s %s in %s. ", r.Server, state, r.Repo)
 	switch {
+	case r.unseen != nil:
+		p.Printf("No agent sees that: %s\n", r.unseen)
 	case blocked != "":
 		p.Printf("%s\n", blocked)
-	case r.readOnly != "":
-		p.Printf("It is connected read only, so agents do not see this. To change that: mcpscope adopt %s\n", shellPath(r.readOnly))
 	case r.Applies == "live":
 		p.Printf("Running agents see it now.\n")
-	case r.offline:
-		p.Printf("It applies when the service runs again. Start it with: %s\n", startCommand())
+	case r.problem != "":
+		p.Printf("Agents do not see it yet, because %s\n", r.problem)
 	default:
 		p.Printf("It applies to new agent sessions.\n")
 	}
@@ -158,6 +164,7 @@ func (s serverSwitch) apply() (*switchResult, error) {
 		m         *manifest.Manifest
 		wasNative bool
 		rewrite   bool // the config files change, and only a new session reads them
+		blocked   []renderer.Action
 	)
 	err := manifest.WithLock(s.manifestPath, func() (err error) {
 		if m, err = loadManifest(s.manifestPath); err != nil {
@@ -167,11 +174,16 @@ func (s serverSwitch) apply() (*switchResult, error) {
 		if !ok {
 			return unknownRepo(m, s.repo)
 		}
+		if _, ok := m.Servers[s.server]; !ok {
+			return unknownServer(m, s.server)
+		}
+		if res.unseen = notServed(m, s.repo, s.server); res.unseen != nil && !s.useless {
+			return res.unseen
+		}
 		previous, had := repo.Servers[s.server]
 		wasNative = had && previous.EffectiveExposure() == "native"
-		if len(repo.Vendors) == 0 {
-			res.readOnly = repo.Path
-		}
+		lists := func(agent string) bool { return inFile(m, s.repo, s.server, agent) }
+		before := slices.DeleteFunc(slices.Clone(repo.Vendors), func(agent string) bool { return !lists(agent) })
 		if err := s.change(m); err != nil {
 			return err
 		}
@@ -182,12 +194,17 @@ func (s serverSwitch) apply() (*switchResult, error) {
 			if err != nil {
 				return err
 			}
-			if pre.Refused {
-				res.Render = pre
-				return errors.New("Git tracks a config file of this repository, or another tool wrote it, so MCPScope changed nothing. See: mcpscope audit")
-			}
 			for _, a := range pre.Actions {
 				rewrite = rewrite || a.Status == "would_update"
+				// A file that has the right servers already must not stop the switch.
+				if refused(a) && slices.Contains(before, a.Vendor) != lists(a.Vendor) {
+					blocked = append(blocked, a)
+				}
+			}
+			// The service can always stop a server that goes through it.
+			if len(blocked) > 0 && (s.enabled || startedByAgent(m.Servers[s.server])) {
+				res.Render = pre
+				return refusal(nothingChanged, m, blocked)
 			}
 		}
 		if err := manifest.Save(s.manifestPath, m); err != nil {
@@ -207,20 +224,62 @@ func (s serverSwitch) apply() (*switchResult, error) {
 	srv := m.Servers[s.server]
 	nativeLive := !rewrite && (!s.noRender || wasNative) && srv.EffectiveStdioMode() != "direct"
 	res.Applies = "new_sessions"
-	if err := s.tell(m, res.Exposure); err == nil && (res.Exposure == "gateway" || nativeLive) {
+	served, err := s.tell(m, res.Exposure)
+	if served && res.unseen == nil && (res.Exposure == "gateway" || nativeLive) {
 		res.Applies = "live"
-	} else {
-		res.offline = err != nil && notRunning(err)
+	}
+	if reason, fix := outage(err); needsService(srv, res.Exposure) || !notRunning(err) {
+		res.problem = reason + fix
+	}
+	if len(blocked) > 0 {
+		res.stale = refusal("The service blocks it, but MCPScope may not write these config files:", m, blocked)
 	}
 	return res, nil
 }
 
-func (s serverSwitch) change(m *manifest.Manifest) error {
-	repo := m.Repos[s.repo]
-	srv, ok := m.Servers[s.server]
-	if !ok {
-		return unknownServer(m, s.server)
+// needsService reports whether agents reach a server only while the service runs. The other local
+// servers read the switch from the manifest.
+func needsService(srv manifest.ServerConfig, exposure string) bool {
+	return exposure == "gateway" || srv.UsesDaemonProxy() || srv.UsesDaemonStdio()
+}
+
+// startedByAgent reports whether the agents start a local server themselves, without the service.
+func startedByAgent(srv manifest.ServerConfig) bool {
+	return srv.Transport == "stdio" && srv.EffectiveStdioMode() == "direct"
+}
+
+// inFile reports whether the config file of an agent lists a server, as the renderer decides it.
+// A server that goes through the service stays there when it is off.
+func inFile(m *manifest.Manifest, slug, server, agent string) bool {
+	toggle, listed := m.Repos[slug].Servers[server]
+	srv := m.Servers[server]
+	if !listed || !srv.AllowsVendor(agent) || toggle.EffectiveExposure() == "gateway" {
+		return false
 	}
+	return throughService(srv) && (toggle.Enabled || !startedByAgent(srv))
+}
+
+// notServed says why the agents of a repository do not get a server from MCPScope. It returns nil
+// when they do, or would do as soon as it is on.
+func notServed(m *manifest.Manifest, slug, server string) error {
+	repo, srv := m.Repos[slug], m.Servers[server]
+	if !throughService(srv) {
+		return fmt.Errorf("each agent connects to %s by itself, so MCPScope has no part in it. Turn it on or off in the settings of the agents", server)
+	}
+	if len(repo.Vendors) == 0 {
+		return fmt.Errorf("%s is connected read only, so its agents get nothing from MCPScope. To change that: mcpscope adopt %s", slug, shellPath(repo.Path))
+	}
+	if !slices.ContainsFunc(repo.Vendors, srv.AllowsVendor) {
+		return fmt.Errorf("%s is only for %s, but %s uses %s", server, agentNamesOf(srv.Vendors), slug, agentNamesOf(repo.Vendors))
+	}
+	if _, err := repoFolder(repo.Path); err != nil {
+		return fmt.Errorf("the folder of %s is gone: %s. If it moved, connect the new place with mcpscope adopt <folder>. To forget it: mcpscope remove-repo %s", slug, tilde(repo.Path), slug)
+	}
+	return nil
+}
+
+func (s serverSwitch) change(m *manifest.Manifest) error {
+	repo, srv := m.Repos[s.repo], m.Servers[s.server]
 	toggle := repo.Servers[s.server]
 	toggle.Enabled = s.enabled
 	switch s.exposure {
@@ -259,20 +318,26 @@ func throughService(srv manifest.ServerConfig) bool {
 	return srv.UsesDaemonProxy() || srv.Transport == "stdio"
 }
 
-// tell applies the switch in the running service. That call also reads the manifest again.
-func (s serverSwitch) tell(m *manifest.Manifest, exposure string) error {
-	srv := m.Servers[s.server]
-	if throughService(srv) {
-		bc, err := broker.NewClient(m.Broker)
-		if err != nil {
-			return err
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		if err = bc.SetRepoServerState(ctx, s.repo, srv.EffectiveBrokerID(s.server), s.enabled, exposure); err == nil || notRunning(err) {
-			return err
-		}
+// switchTimeout is how long a switch waits for the service. It is a variable for the test.
+var switchTimeout = 3 * time.Second
+
+// tell applies the switch in the running service. That call also reads the manifest again. An
+// error means that the service is out of reach.
+func (s serverSwitch) tell(m *manifest.Manifest, exposure string) (served bool, err error) {
+	if !throughService(m.Servers[s.server]) {
+		tellService(s.manifestPath, manifest.DefaultStateDir())
+		return false, nil
 	}
-	tellService(s.manifestPath, manifest.DefaultStateDir())
-	return errors.New("the service does not serve this server")
+	bc, err := broker.NewClient(m.Broker)
+	if err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), switchTimeout)
+	defer cancel()
+	err = bc.SetRepoServerState(ctx, s.repo, m.Servers[s.server].EffectiveBrokerID(s.server), s.enabled, exposure)
+	if reason, _ := outage(err); err == nil || reason != "" {
+		return err == nil, err
+	}
+	tellService(s.manifestPath, manifest.DefaultStateDir()) // it does not know this server yet
+	return false, nil
 }

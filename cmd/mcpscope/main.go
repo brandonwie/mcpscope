@@ -20,16 +20,22 @@ func exitCode(err error) int {
 	if err == nil {
 		return 0
 	}
-	lines := strings.Split(err.Error(), "\n")
-	for i, line := range lines { // an error can repeat what a server or a file said
-		lines[i] = term.Clean(line)
-	}
-	fmt.Fprintf(os.Stderr, "mcpscope: %s\n", strings.Join(lines, "\n"))
+	fmt.Fprintf(os.Stderr, "mcpscope: %s\n", cleanLines(err.Error()))
 	var wrong *usageError
 	if errors.As(err, &wrong) {
 		return 2
 	}
 	return 1
+}
+
+// cleanLines is term.Clean for the text of an error, which can have several lines. It can also
+// repeat what a server or a file said.
+func cleanLines(text string) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		lines[i] = term.Clean(line)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func run(args []string) error {

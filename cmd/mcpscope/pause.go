@@ -74,7 +74,7 @@ func setPaused(path, name string, paused, asJSON bool) error {
 func checkPause(m *manifest.Manifest, name string, srv manifest.ServerConfig, paused bool) error {
 	switch {
 	case !throughService(srv):
-		return fmt.Errorf("each agent connects to %s by itself, so MCPScope cannot pause it. Turn it off in a repository with: mcpscope off %s", name, name)
+		return fmt.Errorf("each agent connects to %s by itself, so MCPScope cannot pause it. Turn it off in the settings of the agents", name)
 	case paused && !reachesService(m, name, srv):
 		return fmt.Errorf("each agent starts %s by itself (stdio_mode=direct), so MCPScope cannot pause it. Set stdio_mode to shim in the manifest, or use the gateway", name)
 	}
