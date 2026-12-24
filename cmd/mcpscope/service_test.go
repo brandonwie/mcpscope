@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -19,6 +20,7 @@ type fakeServiceManager struct {
 	home   string
 	calls  []string
 	loaded bool
+	starts int
 	stop   func()
 }
 
@@ -43,7 +45,9 @@ func (f *fakeServiceManager) call(args ...string) error {
 
 func (f *fakeServiceManager) start() {
 	f.loaded = true
-	f.stop = fakeService(f.t, f.home, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{}`) })
+	f.starts++
+	info := fmt.Sprintf(`{"instance_id":"start-%d"}`, f.starts)
+	f.stop = fakeService(f.t, f.home, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, info) })
 }
 
 func TestServiceRestart(t *testing.T) {
@@ -87,5 +91,17 @@ func TestServiceRestart(t *testing.T) {
 	}
 	if text, err := captureRun(t, "service", "restart"); err != nil || !strings.Contains(text, "Restarted the service") {
 		t.Errorf("%q, %v", text, err)
+	}
+
+	// The app started the service that runs, so the service manager cannot restart it.
+	launchctl = func(args ...string) error {
+		if args[0] == "print" {
+			return errors.New("not loaded")
+		}
+		return nil
+	}
+	systemctl = launchctl
+	if _, err := captureRun(t, "service", "restart"); err == nil || !strings.Contains(err.Error(), "did not restart") {
+		t.Errorf("the old service still runs, but restart reported %v", err)
 	}
 }

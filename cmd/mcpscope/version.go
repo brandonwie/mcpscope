@@ -37,7 +37,13 @@ func setupVersion(fs *flag.FlagSet) action {
 	asJSON := jsonFlag(fs)
 	return func([]string) error {
 		v := versions{CLIVersion: version.Version, CLICommit: version.Commit(), CLIPath: ownPath()}
-		serviceErr := v.askService(*path)
+		info, serviceErr := askService(*path)
+		if serviceErr == nil {
+			v.DaemonRunning, v.DaemonVersion, v.DaemonCommit = true, info.Version, info.Commit
+			if v.DaemonOutdated = otherBuild(info.Version, info.Commit); v.DaemonOutdated {
+				v.Command = "mcpscope service restart"
+			}
+		}
 		v.findApp()
 		if *asJSON {
 			return printJSON(v)
@@ -58,26 +64,20 @@ func ownPath() string {
 	return path
 }
 
-func (v *versions) askService(manifestPath string) error {
+// askService returns who answers on the control socket. It needs no manifest.
+func askService(manifestPath string) (*broker.DaemonInfo, error) {
 	cfg := manifest.DefaultBroker()
 	if m, err := manifest.Load(manifestPath); err == nil {
 		cfg = m.Broker
 	}
 	bc, err := broker.NewClient(cfg)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	info, err := bc.Info(ctx)
-	if err != nil {
-		return serviceError(err)
-	}
-	v.DaemonRunning, v.DaemonVersion, v.DaemonCommit = true, info.Version, info.Commit
-	if v.DaemonOutdated = otherBuild(info.Version, info.Commit); v.DaemonOutdated {
-		v.Command = "mcpscope service restart"
-	}
-	return nil
+	return info, serviceError(err)
 }
 
 // otherBuild compares a build with this one. The commits count only when both are known.

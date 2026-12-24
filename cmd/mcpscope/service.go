@@ -322,8 +322,12 @@ func setupService(fs *flag.FlagSet) action {
 			return errors.New("the service is not installed. Install and start it with: mcpscope service install")
 		}
 		if verb != "status" {
+			before := runningInstance()
 			if s, err = changeService(s, verb != "uninstall"); err != nil {
 				return err
+			}
+			if verb == "restart" && before != "" && runningInstance() == before {
+				return errors.New("the service that runs now is not the installed one, so it did not restart. Stop it in the app or in the terminal that started it, then try again")
 			}
 		}
 		if *asJSON {
@@ -336,6 +340,15 @@ func setupService(fs *flag.FlagSet) action {
 		s.print(p)
 		return nil
 	}
+}
+
+// runningInstance identifies the service that answers now, or returns "".
+func runningInstance() string {
+	info, err := askService(manifest.DefaultManifestPath())
+	if err != nil {
+		return ""
+	}
+	return info.InstanceID
 }
 
 func changeService(s serviceStatus, install bool) (serviceStatus, error) {
