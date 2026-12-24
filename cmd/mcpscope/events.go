@@ -35,7 +35,16 @@ func setupEvents(fs *flag.FlagSet) action {
 	asJSON := jsonFlag(fs)
 	return func([]string) error {
 		return untilStopped(*untilStdin, func(ctx context.Context, p *term.Printer) {
-			show, lost := func(ev broker.Event) { printEvent(p, ev) }, func(reason, fix string) {
+			names := newManifest()
+			show := func(ev broker.Event) {
+				if ev.Type != "activity" { // the names can be new after every other event
+					if m, err := manifest.Load(*path); err == nil {
+						names = m
+					}
+				}
+				printEvent(p, names, ev)
+			}
+			lost := func(reason, fix string) {
 				p.Printf("%s  %s  %s\n", p.Dim(clock(time.Now())), p.Yellow("offline  "), reason+fix)
 			}
 			if *asJSON {
@@ -164,7 +173,7 @@ func printLine(w io.Writer, v any) {
 // The parts of the state, in the words that people see.
 var topicNames = map[string]string{"config": "settings", "auth": "sign-in"}
 
-func printEvent(p *term.Printer, ev broker.Event) {
+func printEvent(p *term.Printer, m *manifest.Manifest, ev broker.Event) {
 	word, detail := ev.Type, ""
 	switch ev.Type {
 	case "hello":
@@ -182,7 +191,8 @@ func printEvent(p *term.Printer, ev broker.Event) {
 	case "activity":
 		word = "request  "
 		if ev.Activity != nil {
-			detail = strings.Join(activityRow(p, *ev.Activity, ev.Activity.Server)[1:], "  ")
+			row := activityRow(p, *ev.Activity, catalogName(m, ev.Activity.Server))
+			detail = strings.TrimSpace(strings.Join(row[1:], "  "))
 		}
 	}
 	p.Printf("%s  %s  %s\n", p.Dim(clock(ev.Time)), word, detail)

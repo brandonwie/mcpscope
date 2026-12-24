@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -190,6 +191,17 @@ func TestOnSaysWhatIsStillMissing(t *testing.T) {
 		if out, err := captureRun(t, "on", "linear", "--repo", "web-app"); err != nil || !strings.Contains(out, tc.want) {
 			t.Errorf("%+v: %q, %v", tc, out, err)
 		}
+	}
+}
+
+var realOpenApp = openApp // TestMain replaces it
+
+func TestOpenWithoutTheApp(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("here it would open the app")
+	}
+	if err := realOpenApp("mcpscope://show/overview"); err == nil || !strings.Contains(err.Error(), "macOS") || !strings.Contains(err.Error(), "mcpscope status") {
+		t.Error(err)
 	}
 }
 

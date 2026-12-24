@@ -21,7 +21,7 @@ import (
 
 var plainServerName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
-// loginOverSSH signs in the daemon on another host with this computer's browser.
+// loginOverSSH signs in the service on another host with this computer's browser.
 // The OAuth callback listens only on that host's loopback, so the callback port
 // is forwarded until the host reports that it is signed in.
 func loginOverSSH(host, server string, poll time.Duration) error {
@@ -46,14 +46,16 @@ func loginOverSSH(host, server string, poll time.Duration) error {
 			return false, err
 		}
 		if !st.Reachable {
-			return false, fmt.Errorf("the MCPScope daemon on %s is not running", host)
+			return false, fmt.Errorf("the MCPScope service on %s is not running", host)
 		}
+		var known []string
 		for _, s := range st.Servers {
 			if s.ID == server {
 				return s.EffectiveOAuthStatus() == "authenticated", nil
 			}
+			known = append(known, s.ID)
 		}
-		return false, fmt.Errorf("%s has no server %q that needs a sign-in", host, server)
+		return false, fmt.Errorf("the service on %s has no server %q. It has: %s", host, server, join(known))
 	}
 	if done, err := signedIn(); err != nil {
 		return err
