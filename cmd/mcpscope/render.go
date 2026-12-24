@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/term"
 )
@@ -18,16 +19,26 @@ func setupRender(fs *flag.FlagSet) action {
 	noExclude := fs.Bool("no-exclude", false, "do not hide the files from Git in .git/info/exclude")
 	asJSON := jsonFlag(fs)
 	return func([]string) error {
-		m, err := loadManifest(*path)
-		if err != nil {
-			return err
-		}
-		if *repo != "" {
-			if *repo, err = findRepo(m, *repo); err != nil {
+		var rep *renderer.Report
+		work := func() error {
+			m, err := loadManifest(*path)
+			if err != nil {
 				return err
 			}
+			if *repo != "" {
+				if *repo, err = findRepo(m, *repo); err != nil {
+					return err
+				}
+			}
+			rep, err = renderer.Render(m, renderer.Options{DryRun: *dryRun, CheckOnly: *check, RepoFilter: *repo, EnsureExclude: !*noExclude})
+			return err
 		}
-		rep, err := renderer.Render(m, renderer.Options{DryRun: *dryRun, CheckOnly: *check, RepoFilter: *repo, EnsureExclude: !*noExclude})
+		var err error
+		if *dryRun || *check {
+			err = work()
+		} else { // so that the files never go back to a manifest that is no longer the newest
+			err = manifest.WithLock(*path, work)
+		}
 		if err != nil {
 			return err
 		}
@@ -68,5 +79,9 @@ func printRender(p *term.Printer, rep *renderer.Report) {
 		rows = append(rows, []string{word, a.Repo, agentName(a.Vendor), tilde(a.Path), a.Detail})
 	}
 	p.Table("", rows)
+	if len(rep.Actions) == 0 {
+		p.Printf("No connected repository has config files to write. Connect one with: mcpscope adopt <folder>\n")
+		return
+	}
 	p.Printf("%s up to date.\n", count(same, "config file is", "config files are"))
 }
