@@ -38,7 +38,8 @@ extension AppStore {
 // MARK: - Backups
 
 extension AppStore {
-    /// Reads the list of backups. Every change to config files makes one. The result is in `backups`.
+    /// Reads the list of backups. A connected repo, an import and the move from version 0.2 each made one.
+    /// The result is in `backups`.
     @discardableResult
     public func loadBackups() -> Task<Void, Never> {
         load(\.backups) { [backend] in try await backend.backups() }

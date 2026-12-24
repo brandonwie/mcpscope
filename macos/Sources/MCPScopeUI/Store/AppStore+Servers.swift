@@ -147,7 +147,11 @@ extension AppStore {
     public func signIn(to server: String) -> Task<Void, Never> {
         change(.server(server), failure: "Could not start the sign-in to \(server)") { [self] in
             let start = try await backend.loginBroker(server: self.server(server)?.brokerKey ?? server)
-            if start.browserOpened == false, let page = start.authURL.flatMap(URL.init(string:)) { host?.open(page) }
+            // The address comes from the remote server, so it must open nothing but the browser.
+            if start.browserOpened == false, let page = start.authURL.flatMap(URL.init(string:)),
+               ["https", "http"].contains(page.scheme?.lowercased()) {
+                host?.open(page)
+            }
             waitForSignIn(to: server)
             post(.info, "Finish the sign-in to \(server) in your browser.", about: .server(server))
         }
