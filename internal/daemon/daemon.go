@@ -661,7 +661,9 @@ func (d *Daemon) secureProxy(w http.ResponseWriter, r *http.Request) {
 
 func (d *Daemon) routes(admin bool) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", d.handleHealthz)
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		writeAPIJSON(w, http.StatusOK, d.health(admin))
+	})
 	if admin {
 		mux.HandleFunc("GET /api/v1/events", d.streams(d.handleEvents))
 		mux.HandleFunc("GET /api/v1/events/stdio", d.streams(d.handleStdioEvents))
@@ -683,14 +685,20 @@ func (d *Daemon) routes(admin bool) http.Handler {
 	})
 }
 
-func (d *Daemon) handleHealthz(w http.ResponseWriter, r *http.Request) {
-	writeAPIJSON(w, http.StatusOK, map[string]any{
+// health tells which daemon answers. A person needs the process number to end a daemon that
+// no service manager started. Only the private socket tells it.
+func (d *Daemon) health(admin bool) map[string]any {
+	reply := map[string]any{
 		"status":      "ok",
 		"version":     version.Version,
 		"commit":      version.Commit(),
 		"instance_id": d.instanceID,
 		"revision":    d.events.current(),
-	})
+	}
+	if admin {
+		reply["pid"] = os.Getpid()
+	}
+	return reply
 }
 
 func (d *Daemon) handleServersCollection(w http.ResponseWriter, r *http.Request) {

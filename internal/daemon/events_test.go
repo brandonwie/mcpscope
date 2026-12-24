@@ -228,7 +228,7 @@ func TestEventStreamReportsEachChangeOnce(t *testing.T) {
 		info, err := client.Info(ctx)
 		noErr(t, err)
 		if hello.Type != "hello" || hello.Revision != 1 || hello.Time.IsZero() || hello.InstanceID != d.InstanceID() || hello.Version != version.Version || hello.Commit != version.Commit() ||
-			*info != (broker.DaemonInfo{Version: hello.Version, Commit: hello.Commit, InstanceID: hello.InstanceID, Revision: 1}) {
+			info.Version != hello.Version || info.Commit != hello.Commit || info.InstanceID != hello.InstanceID || info.Revision != 1 {
 			t.Fatalf("hello %+v does not match healthz %+v", hello, info)
 		}
 	}
@@ -530,6 +530,26 @@ func TestLateSwitchDoesNotWin(t *testing.T) {
 	} {
 		if err := client.SetRepoServerState(ctx, step.repo, step.server, true, step.exposure); err == nil || !strings.Contains(err.Error(), step.want) {
 			t.Fatalf("%+v: %v", step, err)
+		}
+	}
+}
+
+// `mcpscope service restart` names the process when it cannot restart it. Agents and web
+// pages can reach the TCP port, and they have no use for the number.
+func TestOnlyTheSocketTellsTheProcess(t *testing.T) {
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{})
+	for url, get := range map[string]*http.Client{"http://localhost": client.HTTPClient, d.ListenURL(): http.DefaultClient} {
+		resp, err := get.Get(url + "/healthz")
+		noErr(t, err)
+		defer resp.Body.Close()
+		var reply map[string]any
+		noErr(t, json.NewDecoder(resp.Body).Decode(&reply))
+		want := any(nil)
+		if get == client.HTTPClient {
+			want = float64(os.Getpid())
+		}
+		if reply["pid"] != want || reply["instance_id"] != d.InstanceID() {
+			t.Errorf("%s: %v", url, reply)
 		}
 	}
 }
