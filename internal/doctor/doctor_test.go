@@ -13,6 +13,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/doctor"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 	_ "github.com/brandonwie/mcpscope/internal/testenv"
 )
@@ -99,11 +100,11 @@ func TestDamagedSettingsFileIsAFinding(t *testing.T) {
 	const head = "{\n  \"schema_version\": 1,\n"
 	for _, tc := range []struct{ name, body, says, fix string }{
 		{"no file", "", "no settings file yet at ~/.mcpscope/manifest.json", "mcpscope init"},
-		{"broken JSON", head + "  \"servers\": {\n    \"notion\": }\n}\n", "is damaged in line 4: invalid character '}'", "mcpscope restore"},
-		{"cut off", head, "is damaged in line 2: unexpected end", "mcpscope restore"},
-		{"wrong kind", head + "  \"servers\": \"notion\"\n}\n", "is damaged in line 3: servers has a value of the wrong kind (string)", "mcpscope restore"},
-		{"wrong value", head + "  \"servers\": {\"notion\": {\"transport\": \"http\", \"url\": \"http://mcp.notion.com/mcp\"}}\n}\n", "is damaged: servers.notion.url", "mcpscope restore"},
-		{"a key in it", head + "  \"servers\": {\"notion\": {\"transport\": \"http\", \"url\": \"https://mcp.notion.com/mcp\", \"headers\": {\"password\": \"hunter2horse\"}}}\n}\n", "looks like a secret", "mcpscope restore"},
+		{"broken JSON", head + "  \"servers\": {\n    \"notion\": }\n}\n", "is damaged in line 4: invalid character '}'", "Correct the file"},
+		{"cut off", head, "is damaged in line 2: unexpected end", "Correct the file"},
+		{"wrong kind", head + "  \"servers\": \"notion\"\n}\n", "is damaged in line 3: servers has a value of the wrong kind (string)", "Correct the file"},
+		{"wrong value", head + "  \"servers\": {\"notion\": {\"transport\": \"http\", \"url\": \"http://mcp.notion.com/mcp\"}}\n}\n", "is damaged: servers.notion.url", "Correct the file"},
+		{"a key in it", head + "  \"servers\": {\"notion\": {\"transport\": \"http\", \"url\": \"https://mcp.notion.com/mcp\", \"headers\": {\"password\": \"hunter2horse\"}}}\n}\n", "looks like a secret", "Correct the file"},
 	} {
 		if tc.body != "" {
 			write(t, path, tc.body)
@@ -126,6 +127,47 @@ func TestDamagedSettingsFileIsAFinding(t *testing.T) {
 		}
 		if !strings.Contains(c["message"], tc.says) || !strings.Contains(c["remediation"], tc.fix) || strings.Contains(c["message"], home) || strings.Contains(string(raw), "hunter2horse") {
 			t.Errorf("%s: %s %s", tc.name, c["message"], c["remediation"])
+		}
+	}
+}
+
+// People copy the advice into a shell, so it has to work there. It names the newest copy that is not
+// damaged too.
+func TestTheAdviceBringsTheSettingsBack(t *testing.T) {
+	home := isolatedHome(t)
+	path, state := manifest.DefaultManifestPath(), manifest.DefaultStateDir()
+	check := func() doctor.CheckResult {
+		t.Helper()
+		return find(t, doctor.RunFile(context.Background(), path), "manifest.validate")
+	}
+	write(t, path, "{")
+	if c := check(); !strings.Contains(c.Remediation, "no backup") {
+		t.Errorf("%+v", c)
+	}
+	if err := manifest.Save(path, newManifest()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migrate.Adopt(migrate.AdoptOptions{ManifestPath: path, StateDir: state, RepoPath: newRepo(t, filepath.Join(home, "web-app"))}); err != nil {
+		t.Fatal(err)
+	}
+	newer := filepath.Join(state, "backups", "newer")
+	write(t, filepath.Join(newer, "receipt.json"), `{"id":"newer","created_at":"2999-01-01T00:00:00Z","items":[{"kind":"manifest","entry_type":"file","snapshot_rel":"objects/1","original_path":"`+path+`"}]}`)
+	write(t, filepath.Join(newer, "objects", "1"), "{")
+	for says, lose := range map[string]func(){
+		"is damaged in line 1": func() { write(t, path, "{") },
+		"is gone":              func() { _ = os.Remove(path) },
+	} {
+		lose()
+		c := check()
+		_, advice, found := strings.Cut(c.Remediation, ": ")
+		if !strings.Contains(c.Message, says) || !found || !strings.HasPrefix(advice, "cp ~/.mcpscope/backups/") {
+			t.Fatalf("%s: %+v", says, c)
+		}
+		if out, err := exec.Command("sh", "-c", advice).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", advice, err, out)
+		}
+		if c := check(); c.Status != "ok" {
+			t.Errorf("%s: %+v", says, c)
 		}
 	}
 }

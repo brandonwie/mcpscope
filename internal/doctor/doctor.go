@@ -12,10 +12,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/words"
 )
@@ -58,7 +60,7 @@ func RunFile(ctx context.Context, path string) *Report {
 func Run(ctx context.Context, m *manifest.Manifest) *Report {
 	rep := &Report{OK: true, Checks: []CheckResult{}}
 	if err := m.Validate(); err != nil {
-		rep.add(CheckResult{"manifest.validate", "fail", err.Error(), "MCPScope's settings file is damaged: " + err.Error() + ".", repairSettings})
+		rep.add(CheckResult{"manifest.validate", "fail", err.Error(), "MCPScope's settings file is damaged: " + err.Error() + ".", "Correct the file."})
 		return rep
 	}
 	counts := fmt.Sprintf("%d servers, %d repos", len(m.Servers), len(m.Repos))
@@ -70,23 +72,50 @@ func Run(ctx context.Context, m *manifest.Manifest) *Report {
 	return rep
 }
 
-const repairSettings = "Correct the file, or go back to an earlier state of it: `mcpscope backups` shows them, and `mcpscope restore <backup-id>` puts one back."
-
-// badSettings says why MCPScope cannot use its settings file.
+// badSettings says why MCPScope cannot use its settings file, and the way back.
 func badSettings(path string, err error) CheckResult {
 	file := words.Path(path)
 	c := CheckResult{Name: "manifest.validate", Status: "fail", Detail: err.Error()}
+	saved, when := savedSettings(path)
+	putBack := fmt.Sprintf("put back the copy from %s (later changes are lost): cp %s %s", when, words.ShellPath(saved), words.ShellPath(path))
+	damaged := "MCPScope's settings file " + file + " is damaged"
 	switch {
 	case manifest.LegacyHomePending(path):
 		c.Message, c.Remediation = "The settings are still in the folders of an older version.", "Move them with: mcpscope migrate-home"
-	case errors.Is(err, os.ErrNotExist):
-		c.Message, c.Remediation = "There is no settings file yet at "+file+".", "Make one with: mcpscope init"
 	case errors.Is(err, os.ErrPermission):
 		c.Message, c.Remediation = "MCPScope is not allowed to read its settings file "+file+".", "Give your user the right to read and write it."
+	case errors.Is(err, os.ErrNotExist) && saved == "":
+		c.Message, c.Remediation = "There is no settings file yet at "+file+".", "Make one with: mcpscope init"
+	case errors.Is(err, os.ErrNotExist):
+		c.Message, c.Remediation = "MCPScope's settings file "+file+" is gone.", "Make a new one with `mcpscope init`, or "+putBack
+	case saved == "":
+		c.Message, c.Remediation = damaged+mistake(path, err)+".", "Correct the file. MCPScope has no backup of it."
 	default:
-		c.Message, c.Remediation = "MCPScope's settings file "+file+" is damaged"+mistake(path, err)+".", repairSettings
+		c.Message, c.Remediation = damaged+mistake(path, err)+".", "Correct the file, or "+putBack
 	}
 	return c
+}
+
+// savedSettings returns the newest copy of the settings file in the backups that MCPScope can read,
+// and when it was made. Restoring the backup itself would also take back a connect or an import.
+func savedSettings(path string) (saved, when string) {
+	state := manifest.DefaultStateDir()
+	backups, _ := migrate.ListBackups(state)
+	path, _ = filepath.Abs(path)
+	for _, b := range backups {
+		i := slices.IndexFunc(b.Items, func(item migrate.BackedUpItem) bool {
+			return item.Kind == "manifest" && item.OriginalPath == path && item.SnapshotRel != ""
+		})
+		if i < 0 {
+			continue
+		}
+		saved = filepath.Join(manifest.BackupsDir(state), b.ID, b.Items[i].SnapshotRel)
+		if _, err := manifest.Load(saved); err == nil {
+			at, _ := time.Parse(time.RFC3339, b.CreatedAt)
+			return saved, at.Local().Format("2006-01-02 15:04")
+		}
+	}
+	return "", ""
 }
 
 // mistake returns the reason without the path, and the line if the file is not even JSON.
