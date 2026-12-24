@@ -18,12 +18,12 @@ struct ReviewRows: View {
             if let choiceNote { Text(choiceNote).fixedSize(horizontal: false, vertical: true) }
             state(review, isOpen: isOpen)
             if isOpen, repo.audit != nil, repo.isInGit {
-                if !repo.options.readOnly, repo.canConnect { servers(review) }
+                if !repo.options.readOnly, review.canConnect { servers(review) }
                 if !repo.options.readOnly { agents(review) }
                 options(review)
             }
             if !review.notes.isEmpty { notes(review.notes) }
-            if isOpen, repo.canConnect { buttons(review) }
+            if isOpen, review.canConnect { buttons(review) }
         }
         .padding(.leading, isListed ? 14 + Theme.gap : 0)
     }
@@ -48,7 +48,7 @@ struct ReviewRows: View {
             } else if !isOpen, let title = review.reviewButton {
                 Button(title) { openReview() }.disabled(store.isPending(item))
             }
-            if !isOpen || !repo.canConnect { openButton(review).buttonStyle(.borderedProminent) }
+            if !isOpen || !review.canConnect { openButton(review).buttonStyle(.borderedProminent) }
         }
     }
 

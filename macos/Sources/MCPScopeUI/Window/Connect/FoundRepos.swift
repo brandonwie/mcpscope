@@ -75,9 +75,7 @@ struct FoundRepos: View {
         (repo.root as NSString).deletingLastPathComponent == scan.folder.path ? nil : repo.shortPath
     }
 
-    private func choiceNote(for repo: FoundRepo) -> String? {
-        repo.root == scan.repos.first?.root ? scan.choiceNote(isConnected: repo.connectedSlug != nil) : nil
-    }
+    private func choiceNote(for repo: FoundRepo) -> String? { scan.choiceNote(for: ConnectReview(repo, connected: store.repos)) }
 }
 
 private struct RepoMenu: View {

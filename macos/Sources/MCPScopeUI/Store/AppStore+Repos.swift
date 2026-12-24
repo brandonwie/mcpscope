@@ -86,18 +86,25 @@ public struct FoundRepo: Equatable, Identifiable, Sendable {
         state == .managedByOtherTool || audit?.conflicts.contains { $0.code == "foreign_managed_stub" } == true
     }
 
+    /// The files that MCPScope writes, by agent and seen from the folder. It never changes any other file.
+    private static let ownFiles = ["claude": ".mcp.json", "codex": ".codex/config.toml", "opencode": ".opencode/opencode.json",
+                                   "agy": ".agents/plugins/mcpscope-repo/mcp_config.json"]
+
+    private func ownFile(of agent: String) -> AuditSource? {
+        Self.ownFiles[agent].flatMap { own in files.first { $0.configPath == root + "/" + own } }
+    }
+
     /// The config file of this agent that is in Git, seen from the folder. MCPScope never changes such a file,
     /// so it leaves the agent out.
     public func trackedFile(of agent: String) -> String? {
-        let own: String
-        switch agent {
-        case "claude": own = ".mcp.json"
-        case "codex": own = ".codex/config.toml"
-        case "agy": own = ".agents/plugins/mcpscope-repo/mcp_config.json"
-        case "opencode": own = ".opencode/opencode.json"
-        default: return nil
+        ownFile(of: agent)?.gitTracked == true ? Self.ownFiles[agent] : nil
+    }
+
+    /// Whether a chosen agent goes to this server directly in a file that MCPScope writes. Connecting repairs that.
+    func canRedirect(_ server: String) -> Bool {
+        agents.compactMap(ownFile).contains { file in
+            !file.gitTracked && file.servers.contains { $0.name == server && !$0.routesThroughProxy && $0.disabled != true }
         }
-        return files.contains { $0.gitTracked && $0.configPath == root + "/" + own } ? own : nil
     }
     /// Whether to show the option `keepsTrackedClaudeConfig`.
     public var hasTrackedClaudeConfig: Bool { trackedFile(of: "claude") != nil }
@@ -170,28 +177,41 @@ extension AppStore {
         scan.error = nil
         return load(\.scan) { [self] in
             guard folder.standardizedFileURL.path != NSHomeDirectory() else { throw HomeFolder() }
-            // The scan names only folders with config files. The chosen folder can be a repo without any, and
-            // that is the easiest one to connect. It can also be a part of a repo.
-            async let chosen = backend.audit(repoPath: folder.path).repos.first
-            let report = try await backend.scan(rootPath: folder.path, depth: 4)
-            var found = Self.repos(with: report.configs), chosenPart: FoundRepo.Part?
             do {
-                if let place = try await chosen, let gitRoot = place.gitRoot, !gitRoot.isEmpty {
-                    // A worktree that is connected by itself is a repo of its own for MCPScope.
-                    let isOwnRepo = place.inManifest && place.repoPath == gitRoot
-                    let main = isOwnRepo ? gitRoot : Self.mainFolder(place.mainWorktree, gitRoot) ?? gitRoot
-                    let known = found.firstIndex { $0.root == main }.map { found.remove(at: $0) }
-                    found.insert(known ?? FoundRepo(root: main), at: 0)
-                    if main != place.repoPath { chosenPart = .init(path: place.repoPath, isWorktree: place.repoPath == gitRoot) }
-                }
-            } catch where !found.isEmpty {
-                // Every repo gets its own check below, and shows when that fails. Without a repo this error is the result.
+                return try await look(into: folder)
+            } catch where describe(error).hasSuffix("no such file or directory") {
+                // The settings of an agent can name a folder that is gone.
+                throw MissingFolder()
             }
-            let repos = await checkAll(found)
-            try Task.checkCancellation()
-            return FolderScan(folder: folder, repos: repos, chosenPart: chosenPart, skippedFolders: report.skippedDirs,
-                              warnings: report.warnings ?? [])
         }
+    }
+
+    private func look(into folder: URL) async throws -> FolderScan {
+        // The scan names only folders with config files. The chosen folder can be a repo without any, and
+        // that is the easiest one to connect. It can also be a part of a repo.
+        async let chosen = backend.audit(repoPath: folder.path).repos.first
+        let report = try await backend.scan(rootPath: folder.path, depth: 4)
+        var found = Self.repos(with: report.configs), chosenPart: FoundRepo.Part?
+        do {
+            if let place = try await chosen, let gitRoot = place.gitRoot, !gitRoot.isEmpty {
+                var main = Self.mainFolder(place.mainWorktree, gitRoot) ?? gitRoot
+                if place.inManifest, place.repoPath == gitRoot, main != gitRoot {
+                    // A worktree that is connected by itself is a repo of its own for MCPScope. Its files are the
+                    // only reason why the scan names the main folder.
+                    found.removeAll { $0.root == main }
+                    main = gitRoot
+                }
+                let known = found.firstIndex { $0.root == main }.map { found.remove(at: $0) }
+                found.insert(known ?? FoundRepo(root: main), at: 0)
+                if main != place.repoPath { chosenPart = .init(path: place.repoPath, isWorktree: place.repoPath == gitRoot) }
+            }
+        } catch where !found.isEmpty {
+            // Every repo gets its own check below, and shows when that fails. Without a repo this error is the result.
+        }
+        let repos = await checkAll(found)
+        try Task.checkCancellation()
+        return FolderScan(folder: folder, repos: repos, chosenPart: chosenPart, skippedFolders: report.skippedDirs,
+                          warnings: report.warnings ?? [])
     }
 
     /// Stops a scan that takes too long. The last result stays.
@@ -204,6 +224,10 @@ extension AppStore {
             "This is your home folder. MCPScope does not search all of it, because macOS would ask you for access to "
                 + "many places. Choose the folder of a repository, or one that holds your repositories."
         }
+    }
+
+    private struct MissingFolder: LocalizedError {
+        var errorDescription: String? { "This folder is not there any more." }
     }
 
     private struct NoAudit: LocalizedError {
@@ -352,11 +376,11 @@ extension AppStore {
                     return
                 }
                 let result = try await adopt(repo, confirm: accepted ?? [], dryRun: false)
-                postConnected(result, item)
-                self[found: repo.root]?.options.removesGlobalEntries = false
                 // The list of connected repos comes first. The other way round, the found repo would say for a
                 // moment that it is connected, and nobody would know how.
                 await reload().value
+                postConnected(result, item)
+                self[found: repo.root]?.options.removesGlobalEntries = false
                 await checkAgain(repo.root)
             } catch where describe(error).contains("--plan-sha mismatch") {
                 // This plan can never succeed again.
@@ -382,8 +406,11 @@ extension AppStore {
             post(.success, "\(result.slug) is connected read only.", detail: "MCPScope changed no file in it.", about: item)
             return
         }
-        let count = result.adoptedServers.count, direct = result.preservedDirect?.count ?? 0
-        post(.success, "\(result.slug) is connected. \(count) \(count == 1 ? "server goes" : "servers go") through MCPScope.",
+        // The result names only the servers that are new in this repo.
+        let count = repo(result.slug).map { row in row.servers.filter { $0.enabled && hasSwitch($0, in: row) }.count } ?? result.adoptedServers.count
+        let direct = result.preservedDirect?.count ?? 0
+        post(.success, "\(result.slug) is connected. " + (count == 0 ? "None of its servers is on yet."
+                 : "\(count) \(count == 1 ? "server goes" : "servers go") through MCPScope."),
              detail: direct == 0 ? nil : "\(direct) \(direct == 1 ? "server stays" : "servers stay") as before.",
              about: item, backupID: result.backupID)
     }

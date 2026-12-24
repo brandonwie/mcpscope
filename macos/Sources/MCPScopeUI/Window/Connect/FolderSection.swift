@@ -112,16 +112,16 @@ struct FolderSection: View {
         }
     }
 
+    @ViewBuilder
     private func nothing(in scan: FolderScan) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("No repository with MCP settings in \((scan.folder.path as NSString).abbreviatingWithTildeInPath)")
-            Text("This folder is not a Git repository itself. If it holds repositories, choose one of them: it does not need any MCP settings. "
-                + "In a new project, run \u{201C}git init\u{201D} first.")
-                .font(.detail).foregroundStyle(.detail)
-            ForEach(scan.warnings, id: \.self) { Text($0).font(.detail).foregroundStyle(.detail) }
+        let title = "No repository with MCP settings in \((scan.folder.path as NSString).abbreviatingWithTildeInPath)"
+        if scan.warnings.isEmpty {
+            FactRow(title, "This folder is not a Git repository itself. If it holds repositories, choose one of them: it does not need any MCP "
+                + "settings. In a new project, run \u{201C}git init\u{201D} first.") {}
+        } else {
+            // There can be one in a folder that MCPScope could not read.
+            FactRow(title, scan.warnings.joined(separator: "\n"), glyph: .problem) { Button("Try Again") { store.scan(folder: scan.folder) } }
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityElement(children: .combine)
     }
 }
 
