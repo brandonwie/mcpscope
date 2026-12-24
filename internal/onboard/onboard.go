@@ -19,6 +19,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/scanner"
+	"github.com/brandonwie/mcpscope/internal/words"
 )
 
 type Options struct{ HomeDir, ClaudeConfigDir, CodexHome, AppSupportDir, ManifestPath, StateDir string }
@@ -31,7 +32,9 @@ type Plan struct {
 }
 type Candidate struct {
 	ID                string   `json:"id"`
-	Name              string   `json:"name"`
+	Name              string   `json:"name"`       // in the settings of the agent
+	FinalName         string   `json:"final_name"` // in MCPScope, the same as ID
+	Reason            string   `json:"reason"`     // what an import does with it, or why it cannot, for people
 	Transport         string   `json:"transport"`
 	URL               string   `json:"url,omitempty"`
 	Command           string   `json:"command,omitempty"`
@@ -45,6 +48,8 @@ type Candidate struct {
 	AlreadyInCatalog  bool     `json:"already_in_catalog"`
 	SkipReason        string   `json:"skip_reason,omitempty"`
 	Sources           []Source `json:"sources"`
+
+	keyElsewhere bool // a header takes its key from the environment or from another key store
 }
 type Source struct {
 	Vendor     string `json:"vendor"`
@@ -131,6 +136,7 @@ func (o Options) locations() ([]location, error) {
 type inventory struct {
 	plan          Plan
 	catalog       *manifest.Manifest
+	manifestRaw   []byte
 	configs       map[string]manifest.ServerConfig
 	files         map[string][]byte
 	targets       map[string]string
@@ -149,10 +155,10 @@ func readRegularFileLimited(path string) ([]byte, string, os.FileMode, error) {
 		return nil, "", 0, err
 	}
 	if !fi.Mode().IsRegular() {
-		return nil, "", 0, fmt.Errorf("not a regular file: %s", path)
+		return nil, "", 0, errors.New("it is not a normal file")
 	}
 	if fi.Size() > maxGlobalConfigBytes {
-		return nil, "", 0, fmt.Errorf("config exceeds %d bytes: %s", maxGlobalConfigBytes, path)
+		return nil, "", 0, fmt.Errorf("it is larger than %d MB", maxGlobalConfigBytes>>20)
 	}
 	target, err := filepath.EvalSymlinks(path)
 	if err != nil {
@@ -194,7 +200,7 @@ func inspect(o Options) (*inventory, error) {
 		}
 		fmt.Fprintf(h, "%s\x00%s\x00%x\n", path, target, sha256.Sum256(raw))
 	}
-	raw, err := os.ReadFile(o.ManifestPath)
+	i.manifestRaw, err = os.ReadFile(o.ManifestPath)
 	if errors.Is(err, os.ErrNotExist) {
 		i.catalog = &manifest.Manifest{SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker(), Servers: map[string]manifest.ServerConfig{}, Repos: map[string]manifest.RepoConfig{}}
 	} else if err != nil {
@@ -205,7 +211,9 @@ func inspect(o Options) (*inventory, error) {
 			return nil, err
 		}
 	}
-	fingerprint(o.ManifestPath, "", raw)
+	// Of the settings file, only the servers that a candidate meets belong to the plan, and the
+	// candidates below show them. A switch in between changes nothing that the user agreed to.
+	fmt.Fprintln(h, o.ManifestPath)
 	for _, name := range slices.Sorted(maps.Keys(i.catalog.Servers)) {
 		s := i.catalog.Servers[name]
 		if s.Transport == "http" && s.EffectiveAuthTier() == "vaulted_header" {
@@ -224,7 +232,7 @@ func inspect(o Options) (*inventory, error) {
 			continue
 		}
 		if err != nil {
-			i.plan.Warnings = append(i.plan.Warnings, "Skipped unreadable config "+loc.path+": "+err.Error())
+			i.warn("MCPScope skipped %s, because it cannot read the file: %v.", words.Path(loc.path), err)
 			continue
 		}
 		i.files[loc.path] = raw
@@ -258,7 +266,7 @@ func inspect(o Options) (*inventory, error) {
 					names := []string{}
 					for _, s := range scanner.ExtractJSONServerMap(srvs) {
 						if s.Name == manifest.GatewayServerName && !s.AlreadyBrokered {
-							i.plan.Warnings = append(i.plan.Warnings, "Reserved mcpscope project server in "+loc.path)
+							i.warn("%s has its own server named mcpscope for %s. Rename it, because MCPScope needs that name.", words.Path(loc.path), words.Path(path))
 						}
 						if !s.Disabled && !s.AlreadyBrokered && manifest.CheckNoSecrets(s.Name) == nil {
 							names = append(names, s.Name)
@@ -272,7 +280,7 @@ func inspect(o Options) (*inventory, error) {
 		}
 		if err != nil {
 			fingerprint(loc.path, target, raw)
-			i.plan.Warnings = append(i.plan.Warnings, "Cannot parse "+loc.path)
+			i.warn("MCPScope skipped %s, because the file has an error: %v.", words.Path(loc.path), err)
 			continue
 		}
 		// Agents rewrite these files during normal use, so only the MCP entries may
@@ -293,10 +301,50 @@ func inspect(o Options) (*inventory, error) {
 			i.add(o.HomeDir, Source{loc.vendor, loc.path, name}, obj)
 		}
 	}
-	data, _ := json.Marshal(i.plan)
+	data, err := json.Marshal(i.plan.Candidates)
+	if err != nil {
+		return nil, err
+	}
 	h.Write(data)
 	i.plan.PlanSHA256 = fmt.Sprintf("%x", h.Sum(nil))
+	for n := range i.plan.Candidates {
+		c := &i.plan.Candidates[n]
+		c.FinalName, c.Reason = c.ID, c.reason()
+	}
 	return i, nil
+}
+
+func (i *inventory) warn(format string, args ...any) {
+	i.plan.Warnings = append(i.plan.Warnings, fmt.Sprintf(format, args...))
+}
+
+// reason explains every candidate, also one that can be imported: a line without a word looks broken.
+func (c Candidate) reason() string {
+	called := ""
+	if c.ID != c.Name {
+		called = " In MCPScope it is called " + c.ID + "."
+	}
+	switch {
+	case c.SkipReason == "already_in_catalog" && called != "":
+		return "Already in MCPScope, as " + c.ID + "."
+	case c.SkipReason == "already_in_catalog":
+		return "Already in MCPScope."
+	case c.SkipReason == "vendor_managed" && c.keyElsewhere:
+		return "The agent takes the key for this server from somewhere else, so MCPScope leaves it alone."
+	case c.SkipReason == "vendor_managed":
+		return "Each agent signs in to this server itself. MCPScope leaves it alone."
+	case c.SkipReason == "inline_secrets":
+		return "The entry contains a key or password. MCPScope does not copy it."
+	case c.SkipReason == "missing_command":
+		return "The entry has no command."
+	case c.SkipReason == "invalid_or_nonportable_paths":
+		return "The entry has a name or path that MCPScope cannot store."
+	case c.SkipReason == "conflicting_credentials":
+		return "Your agents use different keys or settings for this server. Make them the same first."
+	case c.VaultImportable:
+		return "This server needs its key. To import it, also store the keys (--vault-headers)." + called
+	}
+	return "Ready to import." + called
 }
 
 func mapFingerprint(m map[string]string, foldKeys bool) string {
@@ -383,18 +431,43 @@ func contract(home, s string) string {
 
 var credentialFlag = regexp.MustCompile(`(?i)(?:^|[[:space:]])(?:--?(?:[a-z0-9_-]+[-_])?(?:token|api[-_]?key|secret|password|authorization|header|bearer)(?:[=[:space:]]|$)|(?:token|secret|password|api[-_]?key)=|bearer[[:space:]])`)
 
+// hasKey reports that an address holds a credential. It is stricter than the display, which only
+// hides what looks like one, because the settings file must never get a key.
+func hasKey(address string) bool {
+	if _, found := manifest.RedactText(address); found || manifest.CheckNoSecrets(address) != nil {
+		return true
+	}
+	u, err := url.Parse(address)
+	if err != nil {
+		return false
+	}
+	for k, values := range u.Query() {
+		if strings.EqualFold(k, "key") || strings.EqualFold(k, "sig") || strings.EqualFold(k, "signature") ||
+			manifest.CheckNoSecretsKeyValue(k, "value") != nil || manifest.CheckNoSecrets(strings.Join(values, " ")) != nil {
+			return true
+		}
+	}
+	return u.User != nil
+}
+
 func (i *inventory) add(home string, src Source, obj map[string]any) {
 	ds := scanner.ExtractJSONServerMap(map[string]any{src.ServerName: obj})[0]
 	if ds.AlreadyBrokered {
 		return
 	}
+	file := words.Path(src.ConfigPath)
 	if src.ServerName == manifest.GatewayServerName {
-		i.plan.Warnings = append(i.plan.Warnings, "Reserved mcpscope server in "+src.ConfigPath)
+		i.warn("%s has its own server named mcpscope. Rename it, because MCPScope needs that name.", file)
 		return
 	}
-	if ds.Disabled || manifest.CheckNoSecrets(src.ServerName) != nil {
+	if ds.Disabled {
 		return
 	}
+	if manifest.CheckNoSecrets(src.ServerName) != nil {
+		i.warn("MCPScope skipped a server in %s, because its name looks like a key.", file)
+		return
+	}
+	skip := func(why string) { i.warn("MCPScope skipped %s in %s, because %s.", src.ServerName, file, why) }
 	var raw struct {
 		URL, ServerURL, Command string
 		Args                    []string
@@ -402,7 +475,7 @@ func (i *inventory) add(home string, src Source, obj map[string]any) {
 	}
 	data, _ := json.Marshal(obj)
 	if json.Unmarshal(data, &raw) != nil {
-		i.plan.Warnings = append(i.plan.Warnings, "Unsupported server in "+src.ConfigPath)
+		skip("it does not understand the entry")
 		return
 	}
 	c := Candidate{
@@ -412,6 +485,7 @@ func (i *inventory) add(home string, src Source, obj map[string]any) {
 	s := manifest.ServerConfig{Transport: ds.Transport, AuthTier: ds.SuggestedAuthTier}
 	for k := range raw.Env {
 		if manifest.CheckNoSecrets(k) != nil {
+			skip("the name of a variable looks like a key")
 			return
 		}
 	}
@@ -420,30 +494,28 @@ func (i *inventory) add(home string, src Source, obj map[string]any) {
 		if s.URL == "" {
 			s.URL = raw.ServerURL
 		}
-		u, err := url.Parse(s.URL)
-		if err != nil || manifest.ValidateURL(s.URL, false) != nil || manifest.CheckNoSecrets(s.URL) != nil || u.Fragment != "" {
-			i.plan.Warnings = append(i.plan.Warnings, "Skipped unsafe URL in "+src.ConfigPath)
+		if hasKey(s.URL) {
+			skip("its address contains a key")
 			return
 		}
-		for k, values := range u.Query() {
-			if strings.EqualFold(k, "key") || strings.EqualFold(k, "sig") || strings.EqualFold(k, "signature") || manifest.CheckNoSecretsKeyValue(k, "value") != nil || manifest.CheckNoSecrets(strings.Join(values, " ")) != nil {
-				i.plan.Warnings = append(i.plan.Warnings, "Skipped credential URL in "+src.ConfigPath)
-				return
-			}
+		if u, err := url.Parse(s.URL); err != nil || manifest.ValidateURL(s.URL, false) != nil || u.Fragment != "" {
+			skip("MCPScope cannot use its address")
+			return
 		}
 		c.URL = s.URL
 		s.Headers = raw.Headers
 		hasUnsupportedRef := false
 		for k, v := range s.Headers {
 			if manifest.CheckNoSecrets(k) != nil || manifest.IsForbiddenUpstreamHeader(k) {
-				i.plan.Warnings = append(i.plan.Warnings, "Skipped server with forbidden/unsafe header in "+src.ConfigPath)
+				skip("it has a header that MCPScope may not send")
 				return
 			}
 			if manifest.IsSafeSecretRef(v) {
 				if !(strings.HasPrefix(v, "${") && strings.HasSuffix(v, "}")) {
-					hasUnsupportedRef = true
+					hasUnsupportedRef, c.keyElsewhere = true, true
 					s.AuthTier = "vendor_managed"
 				} else if strings.EqualFold(k, "Authorization") {
+					c.keyElsewhere = true
 					s.AuthTier = "vendor_managed"
 				}
 				continue

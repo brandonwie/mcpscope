@@ -1,0 +1,177 @@
+package onboard
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+)
+
+// newOptions makes a home folder with the given agent settings and a settings file with servers.
+func newOptions(t *testing.T, files map[string]string, servers map[string]manifest.ServerConfig) Options {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	state := filepath.Join(home, ".mcpscope")
+	o := Options{HomeDir: home, AppSupportDir: filepath.Join(home, "apps"), ManifestPath: filepath.Join(state, "manifest.json"), StateDir: state}
+	for rel, body := range files {
+		path := filepath.Join(home, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(t, o, &manifest.Manifest{SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker(), Servers: servers})
+	return o
+}
+
+func save(t *testing.T, o Options, m *manifest.Manifest) {
+	t.Helper()
+	if err := manifest.Save(o.ManifestPath, m); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func remote(url string) manifest.ServerConfig {
+	return manifest.ServerConfig{Transport: "http", URL: url, AuthTier: "broker"}
+}
+
+// Between a review and its import, people use switches, and agents open folders. Only a change of
+// something that the import touches may ask them to review again.
+func TestPlanSurvivesUnrelatedChanges(t *testing.T) {
+	const notion = `"notion":{"type":"http","url":"https://mcp.notion.com/mcp"}`
+	for name, tc := range map[string]struct {
+		change func(t *testing.T, o Options, m *manifest.Manifest)
+		stale  bool
+	}{
+		"nothing": {func(*testing.T, Options, *manifest.Manifest) {}, false},
+		"a switch": {func(t *testing.T, o Options, m *manifest.Manifest) {
+			m.Repos["web-app"].Servers["linear"] = manifest.ServerToggle{Enabled: false}
+			save(t, o, m)
+		}, false},
+		"another server": {func(t *testing.T, o Options, m *manifest.Manifest) {
+			m.Servers["sentry"] = remote("https://mcp.sentry.dev/mcp")
+			save(t, o, m)
+		}, false},
+		"a folder that Claude Code opened": {func(t *testing.T, o Options, m *manifest.Manifest) {
+			write(t, filepath.Join(o.HomeDir, ".claude.json"), `{"mcpServers":{`+notion+`},"projects":{"/srv/api-server":{"mcpServers":{"figma":{"command":"figma-mcp"}}}}}`)
+		}, false},
+		"the same server": {func(t *testing.T, o Options, m *manifest.Manifest) {
+			m.Servers["notion-work"] = remote("https://mcp.notion.com/mcp")
+			save(t, o, m)
+		}, true},
+		"the same name": {func(t *testing.T, o Options, m *manifest.Manifest) {
+			m.Servers["notion"] = remote("https://notion.example.com/mcp")
+			save(t, o, m)
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := newOptions(t, map[string]string{".claude.json": `{"mcpServers":{` + notion + `}}`}, map[string]manifest.ServerConfig{"linear": remote("https://mcp.linear.app/mcp")})
+			m, err := manifest.Load(o.ManifestPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.Repos["web-app"] = manifest.RepoConfig{Path: "/srv/web-app", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"linear": {Enabled: true}}}
+			save(t, o, m)
+			plan, err := Scan(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.change(t, o, m)
+			r, err := Apply(ApplyOptions{Options: o, PlanSHA: plan.PlanSHA256})
+			if tc.stale {
+				if err == nil || !strings.Contains(err.Error(), "plan SHA mismatch") {
+					t.Fatalf("the plan is stale, but the import ended with %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, err := manifest.Load(o.ManifestPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Servers["notion"].URL == "" || len(after.Servers) != len(m.Servers)+1 || after.Repos["web-app"].Servers["linear"] != m.Repos["web-app"].Servers["linear"] {
+				t.Errorf("the import lost a change: %+v", after)
+			}
+			// The Mac app cannot read null where it expects a list.
+			if raw, _ := json.Marshal(r); strings.Contains(string(raw), "null") {
+				t.Errorf("the report has a list that is null: %s", raw)
+			}
+		})
+	}
+}
+
+func write(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A line without a reason looks broken, and a new name surprises people later.
+func TestEveryCandidateHasAReasonAndAFinalName(t *testing.T) {
+	o := newOptions(t, map[string]string{
+		".claude.json": `{"mcpServers":{
+			"linear":{"type":"http","url":"https://mcp.linear.app/mcp"},
+			"notion":{"type":"http","url":"https://mcp.notion.com/mcp"},
+			"Notion Work":{"type":"http","url":"https://work.example.com/mcp"},
+			"figma":{"type":"http","url":"https://mcp.figma.com/mcp","headers":{"X-Figma-Token":"hunter2horse"}},
+			"github":{"type":"http","url":"https://api.githubcopilot.com/mcp/"},
+			"github-work":{"type":"http","url":"https://github.example.com/mcp","headers":{"Authorization":"op://work/github/key"}},
+			"sentry":{"command":"sentry-mcp","args":["--token","hunter2horse"]},
+			"figma-local":{"args":["x"]},
+			"postgres-local":{"command":"/Users/alice/bin/postgres-mcp"},
+			"playwright":{"type":"http","url":"https://playwright.example.com/mcp","headers":{"X-Region":"eu"}},
+			"figma-key":{"type":"http","url":"https://figma.example.com/mcp?exaApiKey=hunter2horse"},
+			"figma-plain":{"type":"http","url":"http://figma.example.com/mcp"}
+		}}`,
+		".cursor/mcp.json": `{"mcpServers":{"playwright":{"type":"http","url":"https://playwright.example.com/mcp","headers":{"X-Region":"us"}}}}`,
+	}, map[string]manifest.ServerConfig{"linear-work": remote("https://mcp.linear.app/mcp"), "notion": remote("https://notion.example.com/mcp")})
+	plan, err := Scan(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "hunter2horse") || strings.Contains(string(raw), "null") {
+		t.Errorf("the plan shows a secret or null: %s", raw)
+	}
+	var doc struct{ Candidates []map[string]any }
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][2]string{ // name in the agent: name in MCPScope, reason
+		"linear":         {"linear-work", "Already in MCPScope, as linear-work."},
+		"notion":         {"notion-2", "Ready to import. In MCPScope it is called notion-2."},
+		"Notion Work":    {"notion-work", "Ready to import. In MCPScope it is called notion-work."},
+		"figma":          {"figma", "This server needs its key. To import it, also store the keys (--vault-headers)."},
+		"github":         {"github", "Each agent signs in to this server itself. MCPScope leaves it alone."},
+		"github-work":    {"github-work", "The agent takes the key for this server from somewhere else, so MCPScope leaves it alone."},
+		"sentry":         {"sentry", "The entry contains a key or password. MCPScope does not copy it."},
+		"figma-local":    {"figma-local", "The entry has no command."},
+		"postgres-local": {"postgres-local", "The entry has a name or path that MCPScope cannot store."},
+		"playwright":     {"playwright", "Your agents use different keys or settings for this server. Make them the same first."},
+	}
+	for _, c := range doc.Candidates {
+		name, _ := c["name"].(string)
+		if got := [2]any{c["final_name"], c["reason"]}; got != [2]any{want[name][0], want[name][1]} || c["id"] != c["final_name"] {
+			t.Errorf("%s: got %q, want %q", name, got, want[name])
+		}
+		delete(want, name)
+	}
+	if len(want) > 0 {
+		t.Errorf("not in the plan: %v", want)
+	}
+	if all := strings.Join(plan.Warnings, "\n"); len(plan.Warnings) != 2 || !strings.Contains(all, "skipped figma-key in ~/.claude.json, because its address contains a key") || !strings.Contains(all, "skipped figma-plain in ~/.claude.json, because MCPScope cannot use its address") {
+		t.Errorf("the warnings do not name what is missing: %s", all)
+	}
+}
