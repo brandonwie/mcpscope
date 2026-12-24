@@ -318,9 +318,9 @@ func TestReviewRepairsAChangedEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, config, strings.Replace(string(raw), "/r/web-app/", "/r/api-server/", 1))
+	write(t, config, strings.ReplaceAll(string(raw), "/r/web-app/", "/r/api-server/"))
 	text, conflicts := reviewed()
-	if len(conflicts) != 1 || !strings.Contains(text, "But these entries belong to another repository or server: mcpscope (.mcp.json).") {
+	if len(conflicts) != 2 || !strings.Contains(text, "But these entries belong to another repository or server: mcpscope (.mcp.json), notion (.mcp.json).") {
 		t.Fatalf("%s %v", text, conflicts)
 	}
 	if c := conflicts[0].(map[string]any); c["code"] != "wrong_broker_endpoint" || !strings.HasSuffix(c["remediation"].(string), "mcpscope adopt ~/web-app --takeover-foreign") {
