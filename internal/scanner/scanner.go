@@ -12,10 +12,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
 
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
@@ -44,7 +46,12 @@ type DiscoveredServer struct {
 
 // DiscoveredConfig represents one MCP config file found inside a workspace.
 type DiscoveredConfig struct {
-	RepoRoot        string             `json:"repo_root"`
+	// The folder that holds the file. It can be a subfolder of a repository.
+	RepoRoot string `json:"repo_root"`
+	// The working tree that holds the folder, and the main one of its repository: that is the
+	// folder to connect. Both are empty for a folder outside Git and for a global config.
+	GitRoot         string             `json:"git_root"`
+	MainWorktree    string             `json:"main_worktree"`
 	ConfigPath      string             `json:"config_path"`
 	Format          string             `json:"format"` // "claude" | "codex" | "cursor" | "vscode" | "agy" | "opencode"
 	SHA256          string             `json:"sha256"`
@@ -106,7 +113,7 @@ type devIno struct {
 // discovered MCP configs for Review-Before-Trust onboarding.
 func ScanRoots(roots []string, opts Options) (*ScanReport, error) {
 	if len(roots) == 0 {
-		return nil, errors.New("at least one workspace root directory is required")
+		return nil, errors.New("name at least one folder to scan, such as ~/dev")
 	}
 	if opts.MaxDepth <= 0 {
 		opts.MaxDepth = 4
@@ -132,14 +139,14 @@ func ScanRoots(roots []string, opts Options) (*ScanReport, error) {
 		}
 		realRoot, err := filepath.EvalSymlinks(absRoot)
 		if err != nil {
-			return nil, fmt.Errorf("resolve root %s: %w", rawRoot, err)
+			return nil, fmt.Errorf("find the folder %s: %w", rawRoot, err)
 		}
 		if !opts.AllowHome && cleanHome != "" && filepath.Clean(realRoot) == cleanHome {
-			return nil, errors.New("refusing to scan $HOME directly (triggers macOS TCC privacy prompts); pass explicit workspace folders such as ~/dev or --allow-home")
+			return nil, errors.New("MCPScope does not scan the whole home folder, because macOS would ask for access to Documents, Downloads and more: choose a folder with code, such as ~/dev (--allow-home scans it anyway)")
 		}
 		info, err := os.Stat(realRoot)
 		if err != nil || !info.IsDir() {
-			return nil, fmt.Errorf("root %s is not a readable directory", realRoot)
+			return nil, fmt.Errorf("%s is not a folder that can be read", realRoot)
 		}
 		report.RootsScanned = append(report.RootsScanned, realRoot)
 		walkRoot(realRoot, cleanHome, opts.MaxDepth, visitedDirs, seenFiles, report)
@@ -189,14 +196,17 @@ func InspectConfigFile(repoRoot, cfgPath, format string) (*DiscoveredConfig, err
 	}
 
 	if repoRoot != "" {
-		if rel, err := filepath.Rel(repoRoot, cfgPath); err == nil && !strings.HasPrefix(rel, "..") {
+		place, err := gitrepo.Locate(repoRoot)
+		cfg.GitRoot, cfg.MainWorktree = place.Top, place.Main
+		// Git also fails for a folder outside every repository, but nobody shares that file.
+		if rel, rerr := filepath.Rel(repoRoot, cfgPath); rerr == nil && !strings.HasPrefix(rel, "..") && !errors.Is(err, gitrepo.ErrNotGit) {
 			cfg.GitTracked = isPathGitTracked(repoRoot, rel)
 		}
 	}
 
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {
-		cfg.ParseError = fmt.Sprintf("read error: %v", err)
+		cfg.ParseError = fmt.Sprintf("the file cannot be read: %v", err)
 		return &cfg, err
 	}
 	sum := sha256.Sum256(raw)
@@ -219,7 +229,7 @@ func InspectConfigFile(repoRoot, cfgPath, format string) (*DiscoveredConfig, err
 		servers, parseErr = parseStandardJSONServers(raw)
 	}
 	if parseErr != nil {
-		cfg.ParseError = parseErr.Error()
+		cfg.ParseError = fmt.Sprintf("the file is not valid JSON: %v", parseErr)
 		if _, hasSec := manifest.RedactText(text); hasSec {
 			cfg.ContainsSecrets = true
 		}
@@ -325,7 +335,7 @@ func walkRoot(root, cleanHome string, maxDepth int, visited map[devIno]bool, see
 
 		entries, err := os.ReadDir(dir)
 		if err != nil {
-			report.Warnings = append(report.Warnings, fmt.Sprintf("unreadable directory %s: %v", dir, err))
+			report.Warnings = append(report.Warnings, fmt.Sprintf("Skipped the folder %s, because it cannot be read: %v", dir, err))
 			return
 		}
 		for _, e := range entries {
@@ -405,7 +415,8 @@ func recordConfig(repoRoot, cfgPath, format string, seenFiles map[string]bool, r
 }
 
 func isPathGitTracked(repoRoot, rel string) bool {
-	cmd := exec.Command("git", "-C", repoRoot, "--literal-pathspecs", "ls-files", "-z", "--", rel)
+	// Git would start the file monitor that the repository names, and a scan starts nothing.
+	cmd := exec.Command("git", "-c", "core.fsmonitor=false", "-C", repoRoot, "--literal-pathspecs", "ls-files", "-z", "--", rel)
 	out, err := cmd.Output()
 	return err != nil || len(out) > 0
 }
@@ -572,37 +583,13 @@ func extractJSONServerMap(m map[string]any) []DiscoveredServer {
 		} else {
 			ds.Transport = "stdio"
 			ds.SuggestedAuthTier = "none"
-			if cmd, ok := obj["command"].(string); ok {
-				r, hasSec := manifest.RedactText(cmd)
-				ds.Command = r
-				ds.HasInlineSecrets = ds.HasInlineSecrets || hasSec
-				ds.HasSecretRefs = ds.HasSecretRefs || manifest.HasSecretRefs(cmd)
-			} else if cmdArr, ok := obj["command"].([]any); ok && len(cmdArr) > 0 {
-				if first, ok := cmdArr[0].(string); ok {
-					r, hasSec := manifest.RedactText(first)
-					ds.Command = r
-					ds.HasInlineSecrets = ds.HasInlineSecrets || hasSec
-					ds.HasSecretRefs = ds.HasSecretRefs || manifest.HasSecretRefs(first)
-				}
-				for _, item := range cmdArr[1:] {
-					if s, ok := item.(string); ok {
-						r, hasSec := manifest.RedactText(s)
-						ds.Args = append(ds.Args, r)
-						ds.HasInlineSecrets = ds.HasInlineSecrets || hasSec
-						ds.HasSecretRefs = ds.HasSecretRefs || manifest.HasSecretRefs(s)
-					}
-				}
+			command, _ := obj["command"].(string)
+			args := stringItems(obj["args"])
+			// OpenCode keeps the command and its arguments in one list.
+			if words := stringItems(obj["command"]); len(words) > 0 {
+				command, args = words[0], append(words[1:], args...)
 			}
-			if args, ok := obj["args"].([]any); ok {
-				for _, item := range args {
-					if s, ok := item.(string); ok {
-						r, hasSec := manifest.RedactText(s)
-						ds.Args = append(ds.Args, r)
-						ds.HasInlineSecrets = ds.HasInlineSecrets || hasSec
-						ds.HasSecretRefs = ds.HasSecretRefs || manifest.HasSecretRefs(s)
-					}
-				}
-			}
+			ds.setCommand(command, args)
 			markStdioShim(&ds)
 		}
 
@@ -646,6 +633,28 @@ func extractJSONServerMap(m map[string]any) []DiscoveredServer {
 	return out
 }
 
+func stringItems(list any) []string {
+	items, _ := list.([]any)
+	var out []string
+	for _, item := range items {
+		if s, ok := item.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// setCommand masks keys and passwords: people read the command before they trust it, and they
+// share what they see.
+func (ds *DiscoveredServer) setCommand(command string, args []string) {
+	var found bool
+	ds.Command, ds.Args, found = manifest.RedactCommand(command, args)
+	// The settings file also refuses a few harmless words, such as "Authorization: Bearer ${KEY}".
+	refused := func(word string) bool { return manifest.CheckNoSecrets(word) != nil }
+	ds.HasInlineSecrets = ds.HasInlineSecrets || found || refused(command) || slices.ContainsFunc(args, refused)
+	ds.HasSecretRefs = ds.HasSecretRefs || manifest.HasSecretRefs(command) || slices.ContainsFunc(args, manifest.HasSecretRefs)
+}
+
 func populateHTTPServer(ds *DiscoveredServer, rawURL string, hasStaticOAuth bool) {
 	ds.Transport = "http"
 	redacted, hasSec := manifest.RedactText(rawURL)
@@ -683,9 +692,13 @@ func ParseCodexTOMLServers(content string) ([]DiscoveredServer, error) {
 func parseCodexTOMLServers(content string) ([]DiscoveredServer, error) {
 	var out []DiscoveredServer
 	var current *DiscoveredServer
-	var pendingHTTPHeaders []string
+	var pendingHTTPHeaders, args []string
+	var command string
 	flush := func() {
 		if current != nil {
+			if command != "" || args != nil {
+				current.setCommand(command, args)
+			}
 			if current.Transport == "" {
 				if current.URL != "" {
 					current.Transport = "http"
@@ -718,13 +731,14 @@ func parseCodexTOMLServers(content string) ([]DiscoveredServer, error) {
 			sort.Strings(current.EnvKeys)
 			out = append(out, *current)
 			current = nil
-			pendingHTTPHeaders = nil
+			pendingHTTPHeaders, args, command = nil, nil, ""
 		}
 	}
 
 	inEnvSubtable := false
-	for _, line := range strings.Split(content, "\n") {
-		trimmed := strings.TrimSpace(line)
+	lines := strings.Split(content, "\n")
+	for n := 0; n < len(lines); n++ {
+		trimmed := strings.TrimSpace(lines[n])
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
@@ -780,20 +794,20 @@ func parseCodexTOMLServers(content string) ([]DiscoveredServer, error) {
 				populateHTTPServer(current, unquoted, false)
 			case "command":
 				current.Transport = "stdio"
-				redacted, hasSec := manifest.RedactText(unquoted)
-				current.Command = redacted
-				current.HasInlineSecrets = current.HasInlineSecrets || hasSec
-				current.HasSecretRefs = current.HasSecretRefs || manifest.HasSecretRefs(unquoted)
+				command = unquoted
 			case "args":
+				// A list can span several lines. A bracket inside a string does not end it.
+				val = cutTOMLComment(val)
+				for !strings.Contains(tomlStringRe.ReplaceAllString(val, ""), "]") && n+1 < len(lines) {
+					n++
+					val += " " + cutTOMLComment(lines[n])
+				}
 				for _, sm := range tomlStringRe.FindAllStringSubmatch(val, -1) {
-					arg := sm[1]
-					if arg == "" {
-						arg = sm[2]
+					arg := sm[2]
+					if sm[1] != "" {
+						arg = unescapeTOML(sm[1])
 					}
-					redacted, hasSec := manifest.RedactText(arg)
-					current.Args = append(current.Args, redacted)
-					current.HasInlineSecrets = current.HasInlineSecrets || hasSec
-					current.HasSecretRefs = current.HasSecretRefs || manifest.HasSecretRefs(arg)
+					args = append(args, arg)
 				}
 			case "env":
 				if manifest.HasSecretRefs(val) {
@@ -813,6 +827,26 @@ func parseCodexTOMLServers(content string) ([]DiscoveredServer, error) {
 	flush()
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+// cutTOMLComment drops the comment of a line. A # inside a string starts none.
+func cutTOMLComment(line string) string {
+	quoted := tomlStringRe.FindAllStringIndex(line, -1)
+	for i := range line {
+		if line[i] == '#' && !slices.ContainsFunc(quoted, func(s []int) bool { return s[0] < i && i < s[1] }) {
+			return line[:i]
+		}
+	}
+	return line
+}
+
+// unescapeTOML reads the escapes of a string in double quotes, which are the ones of JSON.
+func unescapeTOML(s string) string {
+	var out string
+	if json.Unmarshal([]byte(`"`+s+`"`), &out) != nil {
+		return s
+	}
+	return out
 }
 
 var (
