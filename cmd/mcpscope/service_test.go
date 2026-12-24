@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeServiceManager stands in for launchd and systemd. The service that it starts is the
@@ -46,29 +47,93 @@ func (f *fakeServiceManager) call(args ...string) error {
 func (f *fakeServiceManager) start() {
 	f.loaded = true
 	f.starts++
-	info := fmt.Sprintf(`{"instance_id":"start-%d"}`, f.starts)
+	info := fmt.Sprintf(`{"version":"9.9.9","instance_id":"start-%d"}`, f.starts)
 	f.stop = fakeService(f.t, f.home, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, info) })
+}
+
+// manageWith makes call the service manager of this test.
+func manageWith(t *testing.T, call func(args ...string) error) {
+	t.Helper()
+	oldLaunchctl, oldSystemctl := launchctl, systemctl
+	launchctl, systemctl = call, call
+	t.Cleanup(func() { launchctl, systemctl = oldLaunchctl, oldSystemctl })
+}
+
+func TestServiceInstall(t *testing.T) {
+	home := testHome(t)
+	manager := &fakeServiceManager{t: t, home: home}
+	manageWith(t, manager.call)
+	file := servicePath(home)
+
+	// The app gets only the short PATH of launchd, which has no npx and no uvx.
+	shell := filepath.Join(home, "shell")
+	if err := os.WriteFile(shell, []byte("#!/bin/sh\necho Hello\n[ \"$1\" = -ilc ] && PATH=/opt/tools/bin:/usr/bin exec /usr/bin/env\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", shell)
+	for _, tc := range []struct{ what, path, want string }{
+		{"the PATH of a terminal", "/opt/homebrew/bin:/usr/bin:/bin", "/opt/homebrew/bin:/usr/bin:/bin"},
+		{"the PATH of the app", "/usr/bin:/bin:/usr/sbin:/sbin", "/opt/tools/bin:/usr/bin"},
+	} {
+		t.Setenv("PATH", tc.path)
+		out, err := captureRun(t, "service", "install")
+		if err != nil || !strings.Contains(out, "Installed the service. It runs version 9.9.9.") {
+			t.Fatalf("%s: %v\n%s", tc.what, err, out)
+		}
+		if data, err := os.ReadFile(file); err != nil || !strings.Contains(string(data), tc.want) {
+			t.Errorf("%s: %v, want %s in\n%s", tc.what, err, tc.want, data)
+		}
+	}
+	t.Setenv("SHELL", filepath.Join(home, "no-shell"))
+	if got := pathForService(); got != "/usr/bin:/bin:/usr/sbin:/sbin" {
+		t.Errorf("without a login shell: %s", got)
+	}
+}
+
+// The service manager is content as soon as the process started.
+func TestServiceThatDoesNotStart(t *testing.T) {
+	home := testHome(t)
+	limit := startLimit
+	startLimit = 100 * time.Millisecond
+	defer func() { startLimit = limit }()
+	manageWith(t, func(args ...string) error {
+		if args[0] == "print" || args[0] == "is-active" {
+			return errors.New("not loaded")
+		}
+		return nil
+	})
+	out, err := captureRun(t, "service", "install", "--json")
+	if err == nil || !strings.Contains(err.Error(), "does not answer") || !strings.Contains(err.Error(), "~/logs/daemon.log") {
+		t.Errorf("nobody answers, but install says %v", err)
+	}
+	if s := decode[serviceStatus](t, out); !s.Installed || s.SocketAlive {
+		t.Errorf("%+v", s)
+	}
+	if err := os.Remove(servicePath(home)); err != nil {
+		t.Fatal(err)
+	}
+
+	// The one of the app has the address, so an installed one could not start.
+	fakeService(t, home, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{"instance_id":"app"}`) })
+	if _, err := captureRun(t, "service", "install"); err == nil || !strings.Contains(err.Error(), "Stop it there") {
+		t.Errorf("next to the service of the app: %v", err)
+	}
+	if _, err := os.Stat(servicePath(home)); err == nil {
+		t.Error("the refused install left its file")
+	}
 }
 
 func TestServiceRestart(t *testing.T) {
 	home := testHome(t)
 	manager := &fakeServiceManager{t: t, home: home}
-	oldLaunchctl, oldSystemctl := launchctl, systemctl
-	launchctl, systemctl = manager.call, manager.call
-	defer func() { launchctl, systemctl = oldLaunchctl, oldSystemctl }()
+	manageWith(t, manager.call)
 
 	_, err := captureRun(t, "service", "restart")
 	if err == nil || !strings.Contains(err.Error(), "not installed") || !strings.Contains(err.Error(), "mcpscope service install") {
 		t.Errorf("restart without a service: %v", err)
 	}
 
-	file := servicePath(home)
-	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(file, []byte("/opt/old/mcpscope serve"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	file := installServiceFile(t)
 	manager.start()
 	manager.calls = nil
 	out, err := captureRun(t, "service", "restart", "--json")

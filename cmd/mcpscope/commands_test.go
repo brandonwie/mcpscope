@@ -171,7 +171,8 @@ func TestExitCodes(t *testing.T) {
 		{[]string{"--version"}, 0, ""},
 		{[]string{"doctor", "--bogus"}, 2, "Usage: mcpscope doctor [flags]"},
 		{[]string{"nonsense"}, 2, "unknown command"},
-		{[]string{"doctor", "--manifest", "/nonexistent/manifest.json"}, 1, "mcpscope init"},
+		{[]string{"doctor"}, 1, "mcpscope init"},
+		{[]string{"doctor", "--manifest", "/nonexistent/manifest.json"}, 1, "there is no manifest at /nonexistent/manifest.json\n"},
 	} {
 		cmd := commandProcess(tc.args...)
 		var stdout, stderr strings.Builder

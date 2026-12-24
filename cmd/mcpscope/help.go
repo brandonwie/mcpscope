@@ -59,7 +59,7 @@ func (c command) printHelp() error {
 	p := term.New(os.Stdout)
 	p.Printf("%s.\n", c.summary)
 	if c.about != "" {
-		p.Printf("\n%s\n", c.about)
+		fmt.Fprintln(p.W, "\n"+c.about) // Printf would show its line breaks as signs
 	}
 	p.Printf("\n%s\n  %s\n", p.Bold("Usage"), c.usage())
 	var rows [][]string
@@ -90,6 +90,13 @@ func flagHelp(f *flag.Flag) []string {
 // tilde shortens a path in the home folder for display.
 func tilde(path string) string {
 	return strings.Replace(manifest.ContractHome(path), "$HOME", "~", 1)
+}
+
+func tildes(paths []string) (short []string) {
+	for _, path := range paths {
+		short = append(short, tilde(path))
+	}
+	return short
 }
 
 var plainPath = regexp.MustCompile(`^[\w~/.,:@%+-]+$`)

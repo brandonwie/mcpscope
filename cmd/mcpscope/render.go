@@ -4,7 +4,6 @@ import (
 	"errors"
 	"flag"
 	"os"
-	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
@@ -20,9 +19,9 @@ func setupRender(fs *flag.FlagSet) action {
 	asJSON := jsonFlag(fs)
 	return func([]string) error {
 		var rep *renderer.Report
-		work := func() error {
-			m, err := loadManifest(*path)
-			if err != nil {
+		var m *manifest.Manifest
+		work := func() (err error) {
+			if m, err = loadManifest(*path); err != nil {
 				return err
 			}
 			if *repo != "" {
@@ -53,7 +52,7 @@ func setupRender(fs *flag.FlagSet) action {
 		case *check && rep.Drifted:
 			return errors.New("some config files are out of date. Rewrite them with: mcpscope render")
 		case rep.Refused:
-			return errors.New("some config files were not written, because Git tracks them or another tool wrote them")
+			return refusal("MCPScope did not write these config files:", m, rep.Actions)
 		}
 		return nil
 	}
@@ -72,11 +71,10 @@ func printRender(p *term.Printer, rep *renderer.Report) {
 			same++
 			continue
 		}
-		word := renderWords[a.Status]
-		if strings.HasPrefix(a.Status, "refused") {
-			word = p.Red("not written")
+		if refused(a) { // the error names it, with the reason
+			continue
 		}
-		rows = append(rows, []string{word, a.Repo, agentName(a.Vendor), tilde(a.Path), a.Detail})
+		rows = append(rows, []string{renderWords[a.Status], a.Repo, agentName(a.Vendor), tilde(a.Path), a.Detail})
 	}
 	p.Table("", rows)
 	switch {

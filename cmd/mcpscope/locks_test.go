@@ -104,7 +104,7 @@ func TestOnlyOneCommandCreatesTheManifest(t *testing.T) {
 		}
 	}, []string{"init"}, []string{"import-b3", b3})
 	for _, r := range running {
-		if code := r.exitCode(t); code != 1 || !strings.Contains(r.stderr.String(), "--force") {
+		if code := r.exitCode(t); code != 1 || !strings.Contains(r.stderr.String(), "with 0 repositories and 1 server") {
 			t.Errorf("%v: exit %d, stderr %q", r.cmd.Args[1:], code, r.stderr.String())
 		}
 	}

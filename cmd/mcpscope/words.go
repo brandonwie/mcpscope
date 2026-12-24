@@ -20,6 +20,14 @@ func agentName(id string) string {
 	return id
 }
 
+func agentNamesOf(ids []string) string {
+	names := make([]string, len(ids))
+	for i, id := range ids {
+		names[i] = agentName(id)
+	}
+	return join(names)
+}
+
 func count(n int, one, many string) string {
 	if n == 1 {
 		return "1 " + one

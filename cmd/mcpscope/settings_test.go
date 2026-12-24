@@ -1,0 +1,141 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+)
+
+var restoreCommand = regexp.MustCompile(`mcpscope restore (\S+)`)
+
+// restoreID returns the backup that a text offers to restore.
+func restoreID(t *testing.T, text string) string {
+	t.Helper()
+	found := restoreCommand.FindStringSubmatch(text)
+	if found == nil {
+		t.Fatalf("the text names no backup:\n%s", text)
+	}
+	return found[1]
+}
+
+func TestOldSettingsMoveFirst(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Setenv("CLAUDE_CONFIG_DIR", home)
+	t.Chdir(home)
+	old := manifest.LegacyManifestPath()
+	if err := os.MkdirAll(filepath.Dir(old), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, old); err != nil {
+		t.Fatal(err)
+	}
+	b3 := filepath.Join(home, "b3.json")
+	if err := os.WriteFile(b3, []byte(`{"servers":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{
+		"init", "init --empty --force", "import-b3 " + b3, "onboard", "adopt web-app", "add-repo web-app --no-render",
+		"on notion --repo web-app", "doctor", "service install",
+	} {
+		if _, err := captureRun(t, strings.Fields(line)...); err == nil || !strings.Contains(err.Error(), "mcpscope migrate-home") {
+			t.Errorf("%s: %v", line, err)
+		}
+		if _, err := os.Stat(path); err == nil {
+			t.Fatalf("%s made new settings, and the move does not touch the old ones after that", line)
+		}
+	}
+	if out, err := captureRun(t, "status"); err != nil || !strings.HasPrefix(out, "Your settings are still in the folders of MCPScope 0.2.") || !strings.Contains(out, "web-app") {
+		t.Errorf("status: %v\n%s", err, out)
+	}
+
+	if out, err := captureRun(t, "migrate-home"); err != nil || !strings.HasPrefix(out, "Moved") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if out, err := captureRun(t, "migrate-home"); err != nil || !strings.HasPrefix(out, "There is nothing to move.") || strings.Contains(out, "old settings") {
+		t.Errorf("after the move: %v\n%s", err, out)
+	}
+	// Without the backup of a move, somebody made the new settings from nothing.
+	if err := os.RemoveAll(manifest.BackupsDir(home)); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := captureRun(t, "migrate-home"); err != nil || !strings.HasPrefix(out, "Nothing moved") || !strings.Contains(out, "left alone: ~/.config/mcpscope/manifest.json") {
+		t.Errorf("next to new settings: %v\n%s", err, out)
+	}
+	out, err := captureRun(t, "migrate-home", "--dry-run", "--json")
+	if err != nil || !slices.Contains(decode[struct{ Skipped []string }](t, out).Skipped, old) {
+		t.Errorf("next to new settings: %v\n%s", err, out)
+	}
+}
+
+func TestForceKeepsTheOldManifest(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	_, err := captureRun(t, "init")
+	if err == nil || !strings.Contains(err.Error(), "with 2 repositories and 6 servers") || !strings.Contains(err.Error(), "mcpscope onboard") || strings.Contains(err.Error(), "--force") {
+		t.Errorf("a second init: %v", err)
+	}
+	out, err := captureRun(t, "init", "--empty", "--force")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := readManifest(t, path); len(m.Repos)+len(m.Servers) != 0 {
+		t.Fatalf("not a new manifest: %+v", m)
+	}
+	if out, err := captureRun(t, "restore", restoreID(t, out)); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if m := readManifest(t, path); len(m.Repos) != 2 || len(m.Servers) != 6 {
+		t.Errorf("the restore brought back %d repositories and %d servers", len(m.Repos), len(m.Servers))
+	}
+
+	b3 := filepath.Join(home, "b3.json")
+	if err := os.WriteFile(b3, []byte(`{"servers":{"linear":{"transport":"http","url":"https://linear.example.com/mcp"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = captureRun(t, "import-b3", b3, "--force", "--json"); err != nil {
+		t.Fatal(err)
+	}
+	imported := decode[map[string]any](t, out)
+	id, _ := imported["backup_id"].(string)
+	if _, err := os.Stat(filepath.Join(manifest.BackupsDir(home), id, "receipt.json")); err != nil || id == "" {
+		t.Errorf("import-b3 --force names no backup: %s", out)
+	}
+	if list, ok := imported["skipped"].([]any); !ok || len(list) != 0 {
+		t.Errorf("a list is never null: %s", out)
+	}
+}
+
+func TestInitWithADamagedManifest(t *testing.T) {
+	home := testHome(t)
+	path := filepath.Join(home, "manifest.json")
+	const damaged = `{"servers": {`
+	if err := os.WriteFile(path, []byte(damaged), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := captureRun(t, "init"); err == nil || !strings.Contains(err.Error(), "cannot read it") || !strings.Contains(err.Error(), "--force") {
+		t.Errorf("init: %v", err)
+	}
+	wrong := newManifest()
+	wrong.Servers["linear"] = manifest.ServerConfig{Transport: "http"} // without an address it cannot be saved
+	if _, err := createManifest(path, true, wrong); err == nil || readFile(t, path) != damaged {
+		t.Errorf("after a failure, the old file is not in its place: %v", err)
+	}
+	out, err := captureRun(t, "init", "--force")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, _ := filepath.Glob(path + ".2*")
+	if len(kept) != 1 || !strings.Contains(out, tilde(kept[0])) {
+		t.Fatalf("kept %v:\n%s", kept, out)
+	}
+	if raw, err := os.ReadFile(kept[0]); err != nil || string(raw) != damaged || json.Valid(raw) {
+		t.Errorf("the old file: %q, %v", raw, err)
+	}
+}

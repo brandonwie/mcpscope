@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -21,12 +23,15 @@ func setupServe(fs *flag.FlagSet) action {
 	listen := fs.String("listen", "", "`address` for the agents, on this computer only (default: base_url in the manifest)")
 	socket := fs.String("socket", "", "`file` of the control socket (default: socket_path in the manifest)")
 	return func([]string) error {
+		if err := checkOldHome(*path); err != nil {
+			return err
+		}
 		d, err := daemon.New(daemon.Options{ManifestPath: *path, StateDir: *stateDir, ListenAddr: *listen, SocketPath: *socket})
 		if err != nil {
 			return err
 		}
 		if err := d.Start(); err != nil {
-			return err
+			return startError(*path, err)
 		}
 		fmt.Fprintf(os.Stderr, "mcpscope service %s listens on %s and unix://%s (instance %s)\n",
 			version.Version, d.ListenURL(), d.SocketPath(), d.InstanceID())
@@ -38,6 +43,18 @@ func setupServe(fs *flag.FlagSet) action {
 		defer cancel()
 		return d.Shutdown(ctx)
 	}
+}
+
+// startError says who has the place of the service. The error itself names only an address.
+func startError(path string, err error) error {
+	taken := errors.Is(err, syscall.EADDRINUSE)
+	if !taken && !strings.Contains(err.Error(), "already listening") {
+		return err
+	}
+	if _, noService := askService(path); noService == nil || !taken {
+		return errors.New("the MCPScope service already runs. See it with: mcpscope service status")
+	}
+	return fmt.Errorf("another program has the address of the service. Quit it, or change base_url in the manifest: %w", err)
 }
 
 func setupStdioShim(fs *flag.FlagSet) action {

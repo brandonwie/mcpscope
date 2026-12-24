@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 )
 
 const VaultedHeaderPrefix = "secret:/mcpscope/headers/"
@@ -129,6 +130,14 @@ type OAuthConfig struct {
 	Scopes       []string `json:"scopes,omitempty"`
 }
 
+// AuthSettings say how a server knows its user. ServerConfig.BeforeKey keeps the ones that a stored
+// key replaced, so that the server can go back to them without that key.
+type AuthSettings struct {
+	AuthTier string            `json:"auth_tier,omitempty"`
+	OAuth    *OAuthConfig      `json:"oauth,omitempty"`
+	Headers  map[string]string `json:"headers,omitempty"`
+}
+
 // ServerConfig describes one logical MCP server.
 // Remote HTTP servers route through MCPScope's built-in daemon (/mcp/s/<broker_id>)
 // so OAuth sign-in happens ONCE per account across all vendors. Local stdio servers
@@ -146,6 +155,7 @@ type ServerConfig struct {
 	Command          string            `json:"command,omitempty"`
 	Args             []string          `json:"args,omitempty"`
 	Headers          map[string]string `json:"headers,omitempty"`
+	BeforeKey        *AuthSettings     `json:"before_key,omitempty"` // set and removed by `mcpscope vault`
 	Env              map[string]string `json:"env,omitempty"`
 	StartupTimeout   int               `json:"startup_timeout_sec,omitempty"`
 	AccessContract   string            `json:"access_contract,omitempty"` // "read_only" | "read_write" | "browser_control"
@@ -344,7 +354,14 @@ func Load(path string) (*Manifest, error) {
 	return &m, nil
 }
 
+// The patience of a writer that finds the manifest locked. They are variables for the test.
+var (
+	lockNotice = 2 * time.Second
+	lockLimit  = 20 * time.Second
+)
+
 // WithLock serializes cross-process read-modify-write manifest mutations via an advisory flock.
+// It waits for another writer, but not for good.
 func WithLock(path string, fn func() error) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -355,11 +372,35 @@ func WithLock(path string, fn func() error) error {
 		return fmt.Errorf("open manifest lock: %w", err)
 	}
 	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		return fmt.Errorf("lock manifest: %w", err)
+	if err := waitForLock(int(f.Fd())); err != nil {
+		return err
 	}
 	defer func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }()
 	return fn()
+}
+
+// waitForLock says when it takes long. A command that stands still without a word looks broken,
+// and one writer that hangs must not block all others with it.
+func waitForLock(fd int) error {
+	start, told := time.Now(), false
+	for {
+		err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			return fmt.Errorf("lock manifest: %w", err)
+		}
+		waited := time.Since(start)
+		if waited > lockLimit {
+			return fmt.Errorf("another mcpscope command still changes the settings after %s, so nothing was changed here. Try again when it is done, or stop it when it hangs", lockLimit)
+		}
+		if waited > lockNotice && !told {
+			told = true
+			fmt.Fprintln(os.Stderr, "Another mcpscope command changes the settings. Waiting for it.")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 }
 
 // Save atomically writes a validated manifest file (0600 temp -> sync -> rename).

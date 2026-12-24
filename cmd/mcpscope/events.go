@@ -95,7 +95,7 @@ func streamEnd(err error) (reason, fix string) {
 	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) {
 		return "the service closed the connection", ""
 	}
-	return err.Error(), restartHint // such as a service that is too old to have a stream
+	return err.Error(), restartHint() // such as a service that is too old to have a stream
 }
 
 // untilStopped runs work until somebody ends the command: with a signal, by closing its
@@ -110,6 +110,11 @@ func untilStopped(untilStdin bool, work func(ctx context.Context, p *term.Printe
 			stop()
 		}()
 	}
+	go func() {
+		if readerGone(os.Stdout) {
+			stop()
+		}
+	}()
 	p := term.New(os.Stdout)
 	out := &watchedOutput{w: p.W, stop: stop}
 	p.W = out
@@ -129,6 +134,13 @@ func untilStopped(untilStdin bool, work func(ctx context.Context, p *term.Printe
 	case <-time.After(time.Second): // a write waits for a reader that hangs
 		return nil
 	}
+}
+
+// readerGone waits until nobody can read what this command writes to f. The next write would find
+// that out too, but it can be hours away. It returns false when f has no reader that can go.
+func readerGone(f *os.File) bool {
+	fi, err := f.Stat()
+	return err == nil && fi.Mode()&(os.ModeNamedPipe|os.ModeSocket) != 0 && waitForHangup(int(f.Fd())) == nil
 }
 
 // watchedOutput ends the command after the first write that fails.

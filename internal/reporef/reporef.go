@@ -38,32 +38,63 @@ func Resolve(m *manifest.Manifest, ref, dir string) (string, error) {
 		return "", fmt.Errorf("no connected repository is named %q (connected: %s)", ref, strings.Join(slugs(m), ", "))
 	}
 	// The deepest root wins, because a worktree or a second repo may sit inside another repo.
-	best, slug := "", ""
-	consider := func(root, owner string) {
-		if inside(root, real(abs)) && len(root) > len(best) {
-			best, slug = root, owner
+	roots := knownRoots(m)
+	for folder := real(abs); ; folder = filepath.Dir(folder) {
+		if slug := ownerOf(roots, folder); slug != "" {
+			return slug, nil
+		}
+		if folder == filepath.Dir(folder) {
+			return "", fmt.Errorf("%s is %w", manifest.ContractHome(abs), ErrNotManaged)
 		}
 	}
-	roots := map[string]string{}
-	for _, name := range slugs(m) {
-		if root, err := manifest.ExpandHome(m.Repos[name].Path); err == nil && root != "" {
-			roots[name] = real(root)
-			consider(roots[name], name)
+}
+
+// root is a folder of a repo: its own one, or that of a linked worktree.
+type root struct {
+	slug string
+	info os.FileInfo
+}
+
+// knownRoots returns the folders that are there. The repos stand before the worktrees, so each
+// repo keeps its own folder.
+func knownRoots(m *manifest.Manifest) (roots []root) {
+	add := func(slug, folder string) {
+		if info, err := os.Stat(folder); err == nil {
+			roots = append(roots, root{slug, info})
 		}
 	}
-	for _, name := range slugs(m) {
+	folders := map[string]string{}
+	for _, slug := range slugs(m) {
+		if folder, err := manifest.ExpandHome(m.Repos[slug].Path); err == nil && folder != "" {
+			folders[slug] = folder
+			add(slug, folder)
+		}
+	}
+	for _, slug := range slugs(m) {
 		// In a folder that is not a Git root, git would list the outer repo's worktrees.
-		if _, err := os.Stat(filepath.Join(roots[name], ".git")); roots[name] == "" || err != nil {
+		if _, err := os.Stat(filepath.Join(folders[slug], ".git")); folders[slug] == "" || err != nil {
 			continue
 		}
-		for _, wt := range renderer.LinkedWorktrees(roots[name]) {
-			consider(real(wt), name)
+		for _, wt := range renderer.LinkedWorktrees(folders[slug]) {
+			add(slug, wt)
 		}
 	}
-	if slug == "" {
-		return "", fmt.Errorf("%s is %w", manifest.ContractHome(abs), ErrNotManaged)
+	return roots
+}
+
+// ownerOf compares the folders and not their names, because ~/Dev/web-app and ~/dev/web-app are
+// the same folder on a Mac.
+func ownerOf(roots []root, folder string) string {
+	info, err := os.Stat(folder)
+	if err != nil {
+		return ""
 	}
-	return slug, nil
+	for _, r := range roots {
+		if os.SameFile(r.info, info) {
+			return r.slug
+		}
+	}
+	return ""
 }
 
 func slugs(m *manifest.Manifest) []string {
@@ -80,8 +111,4 @@ func real(p string) string {
 		p = r
 	}
 	return filepath.Clean(p)
-}
-
-func inside(root, p string) bool {
-	return p == root || strings.HasPrefix(p, strings.TrimSuffix(root, string(filepath.Separator))+string(filepath.Separator))
 }

@@ -14,7 +14,7 @@ import (
 
 func TestVersionComparesTheParts(t *testing.T) {
 	home := testHome(t)
-	running := broker.DaemonInfo{Version: version.Version, Commit: version.Commit()}
+	running := broker.DaemonInfo{Version: version.Version, Commit: version.Commit(), Revision: 1}
 	fakeService(t, home, func(w http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(w).Encode(running) })
 	read := func() versions {
 		t.Helper()
@@ -46,6 +46,13 @@ func TestVersionComparesTheParts(t *testing.T) {
 		t.Fatal(err)
 	}
 	running.Version = "0.1.0"
+	if v := read(); !v.DaemonOutdated || v.Command != "" {
+		t.Errorf("no command restarts a service that the app runs: %+v", v)
+	}
+	if out, err := captureRun(t, "version"); err != nil || !strings.Contains(out, "Quit the MCPScope app") || strings.Contains(out, "service restart") {
+		t.Errorf("an old service of the app: %v\n%s", err, out)
+	}
+	installServiceFile(t)
 	v := read()
 	if !v.DaemonOutdated || v.DaemonVersion != "0.1.0" || v.Command != "mcpscope service restart" {
 		t.Errorf("an old service: %+v", v)
@@ -65,6 +72,27 @@ func TestVersionComparesTheParts(t *testing.T) {
 	// Scripts read this line.
 	if out, err := captureRun(t, "--version"); err != nil || out != "mcpscope "+version.Version+"\n" {
 		t.Errorf("--version printed %q, %v", out, err)
+	}
+}
+
+func TestOtherBuild(t *testing.T) {
+	const commit = "0123456789ab"
+	for _, tc := range []struct {
+		what    string
+		service broker.DaemonInfo
+		commit  string // of this command
+		want    bool
+	}{
+		{"the same commit", broker.DaemonInfo{Version: version.Version, Commit: commit, Revision: 1}, commit, false},
+		{"another commit", broker.DaemonInfo{Version: version.Version, Commit: "ba9876543210", Revision: 1}, commit, true},
+		{"a service that knows no commit", broker.DaemonInfo{Version: version.Version, Revision: 1}, commit, true},
+		{"a service from before the revisions", broker.DaemonInfo{Version: version.Version, Commit: commit}, commit, true},
+		{"another version", broker.DaemonInfo{Version: "0.1.0", Commit: commit, Revision: 1}, commit, true},
+		{"a command that knows no commit", broker.DaemonInfo{Version: version.Version, Commit: commit, Revision: 1}, "", false},
+	} {
+		if got := otherBuild(&tc.service, tc.commit); got != tc.want {
+			t.Errorf("%s: another build %v, want %v", tc.what, got, tc.want)
+		}
 	}
 }
 

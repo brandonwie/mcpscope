@@ -25,7 +25,7 @@ func setupLogin(fs *flag.FlagSet) action {
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
 		if *sshHost != "" { // the other computer has its own list of servers
-			return loginOverSSH(*sshHost, args[0], 3*time.Second)
+			return loginOverSSH(*sshHost, args[0], *noBrowser, *asJSON, 3*time.Second)
 		}
 		id, err := accountID(*path, args[0])
 		if err != nil {
@@ -67,20 +67,20 @@ func accountID(path, name string) (string, error) {
 
 // login starts a sign-in. The service finishes it when the browser comes back to it.
 func login(path, id string, noBrowser, asJSON bool) error {
-	return callService(path, serviceTimeout, func(ctx context.Context, bc *broker.Client, m *manifest.Manifest) error {
+	return callService(path, remoteTimeout, func(ctx context.Context, bc *broker.Client, m *manifest.Manifest) error {
+		name := catalogName(m, id)
 		res, err := bc.LoginServer(ctx, id, noBrowser)
 		if err != nil {
-			return err
+			return tooSlow(bc, name, err) // the service asks the server where to sign in
 		}
 		if asJSON {
 			return printJSON(res)
 		}
-		name := catalogName(m, id)
 		if opened, _ := res["browser_opened"].(bool); !opened {
-			fmt.Printf("Open this link to sign in to %s:\n%v\n", name, res["auth_url"])
+			say("Open this link to sign in to %s:\n%s\n", name, fmt.Sprint(res["auth_url"]))
 			return nil
 		}
-		fmt.Printf("Finish the sign-in to %s in your browser. After that, every agent can use it.\n", name)
+		say("Finish the sign-in to %s in your browser. After that, every agent can use it.\n", name)
 		return nil
 	})
 }
@@ -94,7 +94,7 @@ func logout(path, id string, asJSON bool) error {
 			return printJSON(map[string]any{"server": id, "logged_out": true})
 		}
 		name := catalogName(m, id)
-		fmt.Printf("Signed out of %s. No agent can use it until you sign in again with: mcpscope login %s\n", name, name)
+		say("Signed out of %s. No agent can use it until you sign in again with: mcpscope login %s\n", name, name)
 		return nil
 	})
 }

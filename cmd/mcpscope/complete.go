@@ -26,6 +26,11 @@ func setupCompletion(*flag.FlagSet) action {
 	}
 }
 
+// effects are what --confirm takes, by command.
+var effects = map[string][]string{
+	"adopt": {"worktree", "untrack", "prune"}, "add-repo": {"worktree"}, "restore": {"overwrite"}, "vault": {"sign-in"},
+}
+
 // candidate is a word that can stand at the cursor, with a short text about it.
 type candidate struct{ word, about string }
 
@@ -158,12 +163,16 @@ func (l *commandLine) values(kind string, choices []string, word string) []candi
 		return l.repos()
 	case "agents":
 		var out []candidate
-		for _, id := range strings.Split(allAgents, ",") {
+		for _, id := range allAgents {
 			out = append(out, candidate{id, agentName(id)})
 		}
 		return listed(word, out)
 	case "effect", "effects":
-		return listed(word, []candidate{{"worktree", ""}, {"untrack", ""}, {"prune", ""}})
+		var out []candidate
+		for _, effect := range effects[l.command.name] {
+			out = append(out, candidate{word: effect})
+		}
+		return listed(word, out)
 	case "file", "folder", "repo-folder", "b3-manifest":
 		return []candidate{files}
 	}

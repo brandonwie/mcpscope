@@ -60,6 +60,75 @@ func saveFixture(t *testing.T, home string) string {
 	return path
 }
 
+// git runs Git in a folder, with a name for its commits.
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	if out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...).CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+// addWorktree makes a linked worktree of a repository.
+func addWorktree(t *testing.T, repo, dir string) {
+	t.Helper()
+	git(t, repo, "commit", "-q", "--allow-empty", "-m", "init")
+	git(t, repo, "worktree", "add", "-q", "-b", filepath.Base(dir), dir)
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func writeFile(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// succeeds runs a command line and returns its output, which has all these texts.
+func succeeds(t *testing.T, line string, wants ...string) string {
+	t.Helper()
+	out, err := captureRun(t, strings.Fields(line)...)
+	if err != nil {
+		t.Fatalf("%s: %v\n%s", line, err, out)
+	}
+	for _, want := range wants {
+		if !strings.Contains(out, want) {
+			t.Errorf("%s does not say %q:\n%s", line, want, out)
+		}
+	}
+	return out
+}
+
+// refuses runs a command line that must fail with all these texts and change no setting.
+func refuses(t *testing.T, line string, wants ...string) {
+	t.Helper()
+	path := manifest.DefaultManifestPath()
+	before := readFile(t, path)
+	out, err := captureRun(t, strings.Fields(line)...)
+	if err == nil {
+		t.Errorf("%s does not fail:\n%s", line, out)
+		return
+	}
+	for _, want := range wants {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%s does not say %q:\n%v", line, want, err)
+		}
+	}
+	if readFile(t, path) != before {
+		t.Errorf("%s failed, but it changed the settings", line)
+	}
+}
+
 func readManifest(t *testing.T, path string) *manifest.Manifest {
 	t.Helper()
 	m, err := manifest.Load(path)
@@ -87,6 +156,19 @@ func fakeService(t *testing.T, home string, handle http.HandlerFunc) (stop func(
 	return stop
 }
 
+// installServiceFile makes the service look installed. It starts nothing.
+func installServiceFile(t *testing.T) (path string) {
+	t.Helper()
+	path = servicePath(os.Getenv("HOME"))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("/opt/old/mcpscope serve"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 // runningCommand is the real command in its own process.
 type runningCommand struct {
 	cmd    *exec.Cmd
@@ -97,7 +179,9 @@ type runningCommand struct {
 func launch(t *testing.T, cmd *exec.Cmd) *runningCommand {
 	t.Helper()
 	r := &runningCommand{cmd: cmd, ended: make(chan struct{})}
-	cmd.Stderr = &r.stderr
+	if cmd.Stderr == nil {
+		cmd.Stderr = &r.stderr
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

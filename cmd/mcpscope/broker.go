@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"flag"
-	"fmt"
 	"os"
 	"time"
 
@@ -38,16 +37,24 @@ func setupBroker(fs *flag.FlagSet) action {
 			return brokerStatus(*path, *asJSON)
 		case "sync":
 			return brokerSync(*path, *asJSON)
-		case "login":
-			if *sshHost != "" {
-				return loginOverSSH(*sshHost, server, 3*time.Second)
-			}
-			return login(*path, server, *noBrowser, *asJSON)
-		case "logout":
-			return logout(*path, server, *asJSON)
-		default:
+		case "activity":
 			return showActivity(*path, *asJSON)
 		}
+		if *sshHost != "" {
+			return loginOverSSH(*sshHost, server, *noBrowser, *asJSON, 3*time.Second)
+		}
+		m, err := loadManifest(*path)
+		if err != nil {
+			return err
+		}
+		id, err := serviceID(m, server)
+		if err != nil {
+			return err
+		}
+		if verb == "login" {
+			return login(*path, id, *noBrowser, *asJSON)
+		}
+		return logout(*path, id, *asJSON)
 	}
 }
 
@@ -110,9 +117,9 @@ func brokerSync(path string, asJSON bool) error {
 		if asJSON {
 			return printJSON(res)
 		}
-		fmt.Printf("The service read the manifest again. New: %d. Known before: %d.\n", len(res.Created), len(res.Skipped))
+		say("The service read the manifest again. New: %d. Known before: %d.\n", len(res.Created), len(res.Skipped))
 		for _, e := range res.Errors {
-			fmt.Fprintf(os.Stderr, "  could not add %s\n", e)
+			warn("  could not add %s\n", e)
 		}
 		return nil
 	})
