@@ -22,7 +22,7 @@ extension MCPScopeSmoke {
             throw Failure(description: "expected one repo in the scan: \(store.scan)")
         }
         try expect(found.name == "web-app" && found.canConnect && found.state == .hasOwnConfig, "a repo with its own config")
-        await store.connect(found, options: found.suggestedOptions).value
+        await store.connect(found).value
         try expect(store.repo("web-app")?.servers.map(\.name) == ["linear"], "a connected repo, not: \(store.notices)")
         try expect(try isConnectedInFile() && store.scan.value?.repos.first?.connectedSlug == "web-app", "a config file that points at MCPScope")
         guard let notice = store.notices.first(where: { $0.backupID != nil }) else { throw Failure(description: "expected an undo") }
@@ -38,7 +38,7 @@ extension MCPScopeSmoke {
         await store.loadBackups().value
         try expect(store.backups.value?.first { $0.id == backup.id }?.restoredDate != nil, "a restored backup")
         guard let again = store.scan.value?.repos.first else { throw Failure(description: "expected a repo") }
-        await store.connect(again, options: again.suggestedOptions).value
+        await store.connect(again).value
         try expect(store.repo("web-app") != nil, "a repo that is connected again")
 
         // Import a server that an agent has in its global config.

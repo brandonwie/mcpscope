@@ -330,6 +330,7 @@ public struct CLIRunner: Sendable {
 
     public func adopt(
         repoPath: String,
+        agents: [String] = [],
         fromConfig: String? = nil,
         planSHA: String? = nil,
         claudeLocalFallback: Bool = false,
@@ -340,6 +341,9 @@ public struct CLIRunner: Sendable {
         dryRun: Bool = false
     ) async throws -> AdoptResult {
         var args = ["adopt", repoPath, "--json"] + manifestArgs()
+        if !agents.isEmpty {
+            args += ["--vendors", agents.joined(separator: ",")]
+        }
         if let cfg = fromConfig, !cfg.isEmpty {
             args += ["--from-config", cfg]
         }

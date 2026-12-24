@@ -4,8 +4,7 @@ import MCPScopeCore
 /// The servers that the agents on this Mac already use, and which of them the user wants to import.
 ///
 /// Read it from `AppStore.imports`, and change it with `setImport(_:selected:)` and the methods next
-/// to it. All choices start again when the global configs have changed, because the user made them for
-/// the old list.
+/// to it.
 public struct ImportDraft: Equatable, Sendable {
     /// What MCPScope found. Show its `candidates` and `warnings`. `projectHints` names repos whose
     /// servers are in the config of an agent. Scan those folders to connect them.
@@ -19,9 +18,16 @@ public struct ImportDraft: Equatable, Sendable {
     public internal(set) var removesGlobalEntries = false
     var chosen: Set<String>
 
-    init(plan: OnboardPlan) {
+    /// The choices of `old` stay for the servers that are still there. The two options count only for the
+    /// list that the user has seen, so they start again when it is another one.
+    init(plan: OnboardPlan, after old: ImportDraft? = nil) {
         self.plan = plan
         chosen = Set(plan.candidates.filter { $0.importable && !$0.alreadyInCatalog }.map(\.id))
+        guard let old else { return }
+        chosen = chosen.subtracting(old.plan.candidates.map(\.id)).union(old.chosen)
+        if old.plan.candidates == plan.candidates {
+            (storesSecrets, removesGlobalEntries) = (old.storesSecrets, old.removesGlobalEntries)
+        }
     }
 
     private var secretIDs: [String] {
@@ -58,9 +64,7 @@ extension AppStore {
     @discardableResult
     public func loadImports() -> Task<Void, Never> {
         load(\.imports) { [self] in
-            let plan = try await backend.onboardPlan()
-            // The choices stay as long as the list is the one that they were made for.
-            return imports.value.flatMap { $0.plan == plan ? $0 : nil } ?? ImportDraft(plan: plan)
+            ImportDraft(plan: try await backend.onboardPlan(), after: imports.value)
         }
     }
 
@@ -101,9 +105,10 @@ extension AppStore {
             runImport(draft, removing: false)
             return
         }
-        ask("Import and remove from the global configs?",
-            "The selected servers leave the global configs of your agents, after a backup. Every repository that "
-                + "MCPScope does not manage loses them.",
+        ask("Add these servers and remove them from your global settings?",
+            "MCPScope makes a backup first. Then it removes the chosen remote servers from the global settings of Claude Code, "
+                + "Codex and Antigravity. Every repository that MCPScope does not manage loses them.\n\n"
+                + "Local servers stay. The settings of Cursor, VS Code and Claude Desktop do not change.",
             button: "Import and Remove", isDestructive: true, about: .global(.importing)) { [self] in
             runImport(draft, removing: true)
         }
@@ -121,14 +126,14 @@ extension AppStore {
                      detail: "Turn \(count == 1 ? "it" : "them") on in a repository to use \(count == 1 ? "it" : "them")."
                          + (secrets == 0 ? "" : " \(secrets) \(secrets == 1 ? "key is" : "keys are") in the vault now."),
                      about: .global(.importing), backupID: result.backupID)
-                imports.value = nil
             } catch where isStaleImport(error) {
                 // This plan can never succeed again.
                 guard let plan = try? await backend.onboardPlan() else { throw error }
-                imports.value = ImportDraft(plan: plan)
-                post(.warning, "The global configs changed after the check.",
-                     detail: "You now see how they are at this moment. Review the list, then import again.",
-                     about: .global(.importing))
+                var draft = ImportDraft(plan: plan, after: imports.value)
+                (draft.storesSecrets, draft.removesGlobalEntries) = (false, false)
+                imports.value = draft
+                post(.warning, "The MCP settings changed since you looked.",
+                     detail: "Here is the current state. Please check it and import again.", about: .global(.importing))
                 return
             }
             loadImports()

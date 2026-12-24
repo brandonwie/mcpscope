@@ -365,7 +365,7 @@ extension MCPScopeSmoke {
         await store.chooseFolder().value
         guard let scan = store.scan.value, let repo = scan.repos.last else { throw Failure(description: "expected a scan") }
         try expect(host.opened == ["window"] && store.route == .connect && scan.repos.map(\.name) == ["api-server", "mobile-app"]
-            && repo.state == .hasOwnConfig && repo.canConnect && repo.needsReview && repo.connectedSlug == nil, "two repos that can be connected")
+            && repo.state == .hasOwnConfig && repo.canConnect && repo.connectedSlug == nil, "two repos that can be connected")
 
         // A second folder ends the scan of the first one.
         cli.held = ["scan"]
@@ -382,16 +382,23 @@ extension MCPScopeSmoke {
         cli.risks = ["prune"]
         let item = PendingItem.repo(repo.root)
         store.surfaceAppeared(.window)
-        let connect = store.connect(repo, options: ConnectOptions(removesGlobalEntries: true))
+        await store.setOptions(ConnectOptions(removesGlobalEntries: true, agents: ["claude", "codex"]), of: repo).value
+        guard let chosen = store.scan.value?.repos.last else { throw Failure(description: "expected a repo") }
+        cli.calls = []
+        let connect = store.connect(chosen)
         try expect(store.isPending(item), "progress on the repo")
         await connect.value
         guard let question = store.confirmation else { throw Failure(description: "expected a question") }
-        try expect(question.message == "This affects prune." && question.item == item && store.repo("mobile-app") == nil, "the effect, before it happens")
+        try expect(question.title == "Also remove the global copies?" && question.button == "Connect and Remove" && question.item == item
+            && question.message == "This removes linear from /tmp/.claude.json. Every repository that MCPScope does not manage loses it too."
+            && store.repo("mobile-app") == nil, "the effect, before it happens")
         store.accept(question)
         try await eventually("a connected repo") { store.repo("mobile-app") != nil && !store.isPending(item) }
         try expect(cli.calls.filter { $0.hasPrefix("adopt") } == [
-            "adopt mobile-app plan-1 dry-run takeover prune", "adopt mobile-app plan-1 takeover prune confirm=prune",
-        ], "a dry run, then the accepted change")
+            "adopt mobile-app plan-1 dry-run takeover prune agents=claude,codex",
+            "adopt mobile-app plan-1 takeover prune confirm=prune agents=claude,codex",
+            "adopt mobile-app plan-1 dry-run takeover agents=claude,codex",
+        ], "a dry run, the accepted change, then a look at the new state")
         try expect(store.notices.first?.backupID == "backup-1" && store.scan.value?.repos.last?.connectedSlug == "mobile-app", "a backup to undo it")
 
         // Undo.
@@ -404,12 +411,13 @@ extension MCPScopeSmoke {
         // The files changed after the scan.
         guard let other = store.scan.value?.repos.first else { throw Failure(description: "expected a repo") }
         (cli.risks, cli.planSHA) = ([], "plan-2")
-        await store.connect(other, options: other.suggestedOptions).value
+        await store.connect(other).value
         try expect(store.repo("api-server") == nil && store.notices.last?.kind == .warning
             && store.scan.value?.repos.first?.audit?.planSHA256 == "plan-2", "a new review instead of a change")
+        await store.setOptions(ConnectOptions(readOnly: true), of: other).value
         guard let fresh = store.scan.value?.repos.first else { throw Failure(description: "expected a repo") }
-        await store.connect(fresh, options: ConnectOptions(readOnly: true)).value
-        try expect(cli.calls.last { $0.hasPrefix("adopt") } == "adopt api-server plan-2 shadow" && store.repo("api-server") != nil, "a read-only repo")
+        await store.connect(fresh).value
+        try expect(cli.count("adopt api-server plan-2 shadow") == 1 && store.repo("api-server") != nil, "a read-only repo")
 
         store.askToDisconnect("api-server", removingFiles: true)
         guard let goodbye = store.confirmation else { throw Failure(description: "expected a question before the end") }
@@ -449,9 +457,10 @@ extension MCPScopeSmoke {
         (cli.planSHA, cli.candidates) = ("plan-2", ["sentry"])
         store.accept(question)
         try await eventually("a new list to review") { store.imports.value?.plan.planSHA256 == "plan-2" }
-        try expect(names() == ["sentry"] && store.imports.value?.removesGlobalEntries == false, "new choices for a new list")
+        try expect(names() == [] && store.imports.value?.removesGlobalEntries == false, "the same choices, but the user must agree again")
         try await eventually("the reason") { store.notices.last?.kind == .warning }
 
+        store.setImport(try candidate("sentry"), selected: true)
         store.importSelected()
         try await eventually("an import") { store.notices.last?.backupID == "backup-2" }
         try expect(cli.calls.filter { $0.hasPrefix("import") } == ["import plan-1 notion prune", "import plan-2 sentry"], "the exact choices")

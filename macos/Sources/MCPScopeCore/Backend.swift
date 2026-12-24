@@ -36,8 +36,10 @@ public protocol Backend: Sendable {
 
     func scan(rootPath: String, depth: Int) async throws -> ScanReport
     func audit(repoPath: String?) async throws -> AuditReport
-    func adopt(repoPath: String, fromConfig: String?, planSHA: String?, claudeLocalFallback: Bool, takeoverForeign: Bool,
-               pruneGlobal: Bool, shadowOnly: Bool, confirm: [String], dryRun: Bool) async throws -> AdoptResult
+    /// `agents` are IDs from `Agent.connectable`. An empty list leaves the choice to the CLI.
+    func adopt(repoPath: String, agents: [String], fromConfig: String?, planSHA: String?, claudeLocalFallback: Bool,
+               takeoverForeign: Bool, pruneGlobal: Bool, shadowOnly: Bool, confirm: [String],
+               dryRun: Bool) async throws -> AdoptResult
     func removeRepo(slug: String, clean: Bool) async throws
     func renderAll() async throws
     func restore(backupID: String) async throws -> RestoreResult
@@ -113,7 +115,7 @@ extension PartialBackend {
 
     public func scan(rootPath: String, depth: Int) async throws -> ScanReport { throw unavailable }
     public func audit(repoPath: String?) async throws -> AuditReport { throw unavailable }
-    public func adopt(repoPath: String, fromConfig: String?, planSHA: String?, claudeLocalFallback: Bool,
+    public func adopt(repoPath: String, agents: [String], fromConfig: String?, planSHA: String?, claudeLocalFallback: Bool,
                       takeoverForeign: Bool, pruneGlobal: Bool, shadowOnly: Bool, confirm: [String],
                       dryRun: Bool) async throws -> AdoptResult { throw unavailable }
     public func removeRepo(slug: String, clean: Bool) async throws { throw unavailable }
