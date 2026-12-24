@@ -254,6 +254,31 @@ func TestAWorktreeLeavesItsMainRepository(t *testing.T) {
 	})
 }
 
+// Most Mac disks ignore upper and lower case in names. A folder that somebody typed in another way
+// got a second entry, and both wrote the same files.
+func TestAFolderInAnotherSpellingIsTheSame(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	login := s.worktree(web, "web-app-login")
+	typed := func(dir string) string { return filepath.Join(filepath.Dir(dir), strings.ToUpper(filepath.Base(dir))) }
+	if _, err := os.Stat(typed(web)); err != nil {
+		t.Skip("this disk tells upper and lower case apart")
+	}
+	s.connect(web, with("notion"))
+	before := s.tree(s.home)
+	rep := s.connect(typed(web))
+	if rep.Slug != "web-app" || rep.RepoPath != web || len(s.settings().Repos) != 1 {
+		t.Errorf("connected again: %+v", rep)
+	}
+	s.restore(rep.BackupID)
+	s.same("after the restore", s.tree(s.home), before)
+	rep = s.connect(typed(login), dryRun)
+	if len(rep.Risks) != 1 || !strings.Contains(rep.Risks[0].Message, "a worktree of web-app") {
+		t.Errorf("the worktree: %+v", rep.Risks)
+	}
+}
+
 // Read only, the files of the agents stay as they are. If the repository is connected for others
 // later, the old ones must not keep entries that nobody updates.
 func TestAgentsLeaveAlsoAfterReadOnly(t *testing.T) {

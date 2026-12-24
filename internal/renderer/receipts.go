@@ -180,11 +180,11 @@ func TakeReceipts(m *manifest.Manifest, from, slug string, opts Options) error {
 	if raw == nil || err != nil {
 		return err
 	}
-	wrote := func(key string) bool { // both can know the file, and the receipt of the last one fits
+	theyWrote := func(key string) bool { // when both know a file, the receipt of the last one fits better
 		rec, known := theirs.files[key]
 		return known && rec.fit(key) >= ours.files[key].fit(key)
 	}
-	return PutReceiptsBack(m, slug, slug, [][]byte{raw}, wrote, opts)
+	return PutReceiptsBack(m, slug, slug, [][]byte{raw}, theyWrote, opts)
 }
 
 // fit counts the entries that are in the file as the receipt says.
@@ -255,18 +255,22 @@ func (r *reconciler) ownEntry(dir string) string {
 		if slug == r.slug {
 			continue
 		}
-		path, err := manifest.ExpandHome(repo.Path)
-		if err != nil {
-			continue
-		}
-		if real, err := filepath.EvalSymlinks(path); err == nil {
-			path = real
-		}
-		if filepath.Clean(path) == dir {
+		if path, err := manifest.ExpandHome(repo.Path); err == nil && SameFolder(path, dir) {
 			return slug
 		}
 	}
 	return ""
+}
+
+// SameFolder reports whether two paths lead to the same folder. Their text can differ, because of
+// links and because most Mac disks ignore upper and lower case in names.
+func SameFolder(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	x, errA := os.Stat(a)
+	y, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(x, y)
 }
 
 // cleanRest takes MCPScope's entries out of the places that only the receipts still know,

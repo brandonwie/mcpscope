@@ -35,8 +35,9 @@ func CheckFolder(m *manifest.Manifest, path, name string, readOnly bool) (Folder
 	if fi, err := os.Stat(f.Path); err != nil || !fi.IsDir() {
 		return f, fmt.Errorf("repo path %s is not a readable directory", f.Path)
 	}
-	f.Name = connectedAt(m, f.Path)
-	f.Known = f.Name != ""
+	if f.Name = connectedAt(m, f.Path); f.Name != "" {
+		f.Known, f.Path = true, repoFolder(m.Repos[f.Name]) // as MCPScope spells it
+	}
 	place, err := gitrepo.Locate(f.Path)
 	switch {
 	case errors.Is(err, gitrepo.ErrNotGit) && !readOnly:
@@ -77,7 +78,8 @@ func keeperOf(m *manifest.Manifest, folder string) string {
 		return ""
 	}
 	slug := connectedAt(m, place.Main)
-	if len(m.Repos[slug].Vendors) == 0 || !slices.Contains(renderer.Folders(m, slug), folder) {
+	kept := func(dir string) bool { return renderer.SameFolder(dir, folder) }
+	if len(m.Repos[slug].Vendors) == 0 || !slices.ContainsFunc(renderer.Folders(m, slug), kept) {
 		return ""
 	}
 	return slug
@@ -138,7 +140,7 @@ func sanitizeSlug(s string) string {
 // connectedAt returns the name under which a folder is connected, or "".
 func connectedAt(m *manifest.Manifest, folder string) string {
 	for _, slug := range sortedKeys(m.Repos) {
-		if repoFolder(m.Repos[slug]) == folder {
+		if renderer.SameFolder(repoFolder(m.Repos[slug]), folder) {
 			return slug
 		}
 	}
