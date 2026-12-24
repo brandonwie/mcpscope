@@ -28,9 +28,8 @@ import (
 	"github.com/brandonwie/mcpscope/internal/cache"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/version"
 )
-
-const DaemonVersion = "0.3.0-dev"
 
 // ActivityEvent is one sanitized runtime request trace (never contains tokens or raw secrets).
 type ActivityEvent struct {
@@ -98,13 +97,13 @@ type Options struct {
 // Daemon is MCPScope's standalone local loopback HTTP + Unix Domain Socket MCP proxy,
 // OAuth 2.1 token coordinator, and two-tier RAM-only cache engine.
 type Daemon struct {
-	root         context.Context
-	stop         context.CancelFunc
-	hub          *sessionHub
-	rpcSeq       atomic.Int64
-	localToken   string
-	kills        map[string]bool
-	grants       map[scope]grant
+	root          context.Context
+	stop          context.CancelFunc
+	hub           *sessionHub
+	rpcSeq        atomic.Int64
+	localToken    string
+	kills         map[string]bool
+	grants        map[scope]grant
 	stdioGrants   map[scope]stdioGrant
 	stdioStreams  map[scope]map[chan stdioGrant]bool
 	bridges       map[stdioBridgeKey]*stdioBridge
@@ -113,10 +112,10 @@ type Daemon struct {
 	logMu         sync.Mutex
 	stdioLogs     map[string]*stdioLogWriter
 	gateways      map[string]bool
-	generation   uint64
-	reloadMu     sync.Mutex
-	opts         Options
-	instanceID   string
+	generation    uint64
+	reloadMu      sync.Mutex
+	opts          Options
+	instanceID    string
 
 	mu           sync.RWMutex
 	manifest     *manifest.Manifest
@@ -674,7 +673,7 @@ func (d *Daemon) routes(admin bool) http.Handler {
 func (d *Daemon) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	writeAPIJSON(w, http.StatusOK, map[string]any{
 		"status":      "ok",
-		"version":     DaemonVersion,
+		"version":     version.Version,
 		"instance_id": d.instanceID,
 	})
 }

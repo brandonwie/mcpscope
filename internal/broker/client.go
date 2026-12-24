@@ -19,6 +19,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/cache"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/version"
 )
 
 // Client speaks to MCPScope's built-in `mcpscope serve` daemon over its 0600 Unix
@@ -544,7 +545,7 @@ func probeEndpoint(ctx context.Context, endpointURL, localToken, server, worktre
 		"params": map[string]any{
 			"protocolVersion": "2025-11-25",
 			"capabilities":    map[string]any{},
-			"clientInfo":      map[string]any{"name": "mcpscope-verify", "version": "0.3.0-dev"},
+			"clientInfo":      map[string]any{"name": "mcpscope-verify", "version": version.Version},
 		},
 	})
 	if err != nil {

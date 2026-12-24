@@ -20,6 +20,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/stdio"
+	"github.com/brandonwie/mcpscope/internal/version"
 )
 
 type rpcRequest struct {
@@ -241,7 +242,7 @@ func (d *Daemon) initializeMCP(w http.ResponseWriter, key scope, req rpcRequest,
 		"capabilities":    caps,
 		"serverInfo": map[string]any{
 			"name":    manifest.GatewayServerName,
-			"version": DaemonVersion,
+			"version": version.Version,
 		},
 	}
 	if instructions != "" {

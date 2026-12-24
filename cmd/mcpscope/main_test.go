@@ -22,6 +22,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 	_ "github.com/brandonwie/mcpscope/internal/testenv"
+	"github.com/brandonwie/mcpscope/internal/version"
 )
 
 func captureRun(t *testing.T, args ...string) (string, error) {
@@ -314,7 +315,7 @@ func TestCLIStatusAndMigrateHome(t *testing.T) {
 					t.Fatalf("missing %s", key)
 				}
 			}
-			if len(payload) != 10 || payload["version"] != "0.3.0-dev" || payload["has_legacy_home"] != false || strings.Contains(out, "mount") {
+			if len(payload) != 10 || payload["version"] != version.Version || payload["has_legacy_home"] != false || strings.Contains(out, "mount") {
 				t.Fatal(out)
 			}
 		} else {

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/brandonwie/mcpscope/internal/version"
 	"io"
 	"net"
 	"net/http"
@@ -170,7 +171,7 @@ func (m *Manager) Discover(ctx context.Context, upstreamURL string) (*ASMetadata
 }
 
 func (m *Manager) probeResourceMetadataHint(ctx context.Context, upstreamURL string) string {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, upstreamURL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"mcpscope","version":"0.3.0-dev"}}}`))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, upstreamURL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"mcpscope","version":"`+version.Version+`"}}}`))
 	if err != nil {
 		return ""
 	}

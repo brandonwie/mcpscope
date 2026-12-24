@@ -21,6 +21,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/scanner"
 	"github.com/brandonwie/mcpscope/internal/stdio"
+	"github.com/brandonwie/mcpscope/internal/version"
 )
 
 type stdioGrant = broker.StdioGrant
@@ -253,7 +254,7 @@ func (d *Daemon) attachStdio(u *upstream, header string) (func(), error) {
 		cmd.Stderr = d.stdioLogFor(key.server)
 		ctx, cancel := context.WithCancel(u.g.ctx)
 		st := &serverState{ctx: ctx, cancel: cancel, accountGen: gen, readOnlyTools: map[string]bool{}}
-		init, _ := json.Marshal(map[string]any{"protocolVersion": "2025-11-25", "capabilities": struct{}{}, "clientInfo": map[string]string{"name": "mcpscope", "version": DaemonVersion}})
+		init, _ := json.Marshal(map[string]any{"protocolVersion": "2025-11-25", "capabilities": struct{}{}, "clientInfo": map[string]string{"name": "mcpscope", "version": version.Version}})
 		scopeKey := u.key
 		var clientPtr atomic.Pointer[stdio.Client]
 		clientReady := make(chan struct{})
