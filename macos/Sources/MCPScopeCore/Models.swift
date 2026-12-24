@@ -584,12 +584,25 @@ public struct AdoptResult: Codable, Equatable, Sendable {
     public let skippedSecretServers: [String]?
     public let prunedGlobal: [String]?
     public let risks: [AdoptRisk]?
+    /// The agents that get no servers, because their file is shared in Git.
+    public let skippedAgents: [FileNote]?
+    /// The files that still have entries for an agent that the user has taken out.
+    public let leftFiles: [FileNote]?
+
+    /// A config file that MCPScope does not change, and why.
+    public struct FileNote: Codable, Equatable, Sendable {
+        public let agent: String
+        public let path: String
+        public let reason: String
+    }
 
     enum CodingKeys: String, CodingKey {
         case mode, slug, risks
         case repoPath = "repo_path"
         case planSHA256 = "plan_sha256"
         case backupID = "backup_id"
+        case skippedAgents = "skipped_agents"
+        case leftFiles = "left_files"
         case adoptedServers = "adopted_servers"
         case preservedDirect = "preserved_direct"
         case skippedSecretServers = "skipped_secret_servers"

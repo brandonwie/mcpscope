@@ -58,6 +58,8 @@ public struct FoundRepo: Equatable, Identifiable, Sendable {
     /// then `refusal` says why.
     public internal(set) var plan: AdoptResult?
     public internal(set) var refusal: String?
+    /// The repo in the list of connected ones, as it was at the last check.
+    var row: RepoRow?
     /// Counts the checks after the scan. Only the newest one may change this repo.
     var checks = 0
 
@@ -97,7 +99,9 @@ public struct FoundRepo: Equatable, Identifiable, Sendable {
     /// The config file of this agent that is in Git, seen from the folder. MCPScope never changes such a file,
     /// so it leaves the agent out.
     public func trackedFile(of agent: String) -> String? {
-        ownFile(of: agent)?.gitTracked == true ? Self.ownFiles[agent] : nil
+        if ownFile(of: agent)?.gitTracked == true { return Self.ownFiles[agent] }
+        // Only the dry run knows a folder that is a link in Git, and a file in Git that is missing now.
+        return plan?.skippedAgents?.first { $0.agent == agent }.map { $0.path.replacingOccurrences(of: root + "/", with: "") }
     }
 
     /// Whether a chosen agent goes to this server directly in a file that MCPScope writes. Connecting repairs that.
@@ -112,14 +116,13 @@ public struct FoundRepo: Equatable, Identifiable, Sendable {
     public var agents: [String] {
         options.agents.filter { trackedFile(of: $0) == nil || $0 == "claude" && options.keepsTrackedClaudeConfig }
     }
-    /// The global entries of the servers that MCPScope takes over here. Only these can be removed.
+    /// The entries in the global settings that MCPScope can remove: those of a chosen agent, for a server that this
+    /// agent gets from MCPScope here.
     public var removableEntries: [ShadowConflict] {
-        let servers = plan?.adoptedServers ?? []
+        let handled = (row?.servers.map(\.name) ?? []) + (plan?.adoptedServers ?? []), chosen = agents
         return audit?.conflicts.filter { conflict in
-            // MCPScope never changes the settings of VS Code.
-            (conflict.code == "global_direct_shadows_or_duplicates" && conflict.vendor != "vscode"
-                || conflict.code == "claude_project_entry_shadows")
-                && servers.contains(conflict.matchedServer ?? conflict.server ?? "")
+            ["global_direct_shadows_or_duplicates", "claude_project_entry_shadows"].contains(conflict.code)
+                && chosen.contains(conflict.vendor) && handled.contains(conflict.matchedServer ?? conflict.server ?? "")
         } ?? []
     }
 }
@@ -142,12 +145,16 @@ public struct ConnectOptions: Equatable, Sendable {
         self.readOnly = readOnly
         self.removesGlobalEntries = removesGlobalEntries
         self.keepsTrackedClaudeConfig = keepsTrackedClaudeConfig
-        self.agents = agents
+        self.agents = Self.inOrder(agents)
     }
 
     public mutating func setAgent(_ id: String, on: Bool) {
-        // Always in the same order. An agent that only a newer version knows stays.
-        agents = (Agent.connectable + agents.filter { !Agent.connectable.contains($0) }).filter { $0 == id ? on : agents.contains($0) }
+        agents = Self.inOrder(agents.filter { $0 != id } + (on ? [id] : []))
+    }
+
+    /// The usual order of the agents. One that only a newer version knows stays, at the end.
+    private static func inOrder(_ agents: [String]) -> [String] {
+        Agent.connectable.filter(agents.contains) + agents.filter { !Agent.connectable.contains($0) }
     }
 }
 
@@ -282,12 +289,19 @@ extension AppStore {
             guard let audit = try await backend.audit(repoPath: repo.root).repos.first else { throw NoAudit() }
             repo.audit = audit
             repo.isInGit = audit.gitRoot.map { !$0.isEmpty } ?? repo.isInGit
+            repo.row = repo.connectedSlug.flatMap(self.repo)
         } catch {
             repo.checkError = describe(error)
             return repo
         }
-        // Nobody can have chosen anything before the first answer, or while there was no choice.
-        if old.audit == nil || old.isInGit != repo.isInGit { repo.options = firstOptions(for: repo) }
+        if old.audit == nil || old.isInGit != repo.isInGit {
+            // Nobody can have chosen anything before the first answer, or while there was no choice.
+            repo.options = firstOptions(for: repo)
+        } else if let row = repo.row, row.vendors != old.row?.vendors {
+            // It is connected in another way now, for example after Undo. The older choices were made for the way before.
+            repo.options = ConnectOptions(readOnly: row.isReadOnly, keepsTrackedClaudeConfig: old.options.keepsTrackedClaudeConfig,
+                                          agents: row.isReadOnly ? old.options.agents : row.vendors)
+        }
         // Outside Git there may be something to look at, but nothing to change.
         guard repo.isInGit || !repo.files.isEmpty else { return repo }
         do {
@@ -301,10 +315,9 @@ extension AppStore {
     /// Connecting again keeps the choices. For a new repo read only is the safe start when another tool writes
     /// the files, and the only way outside Git. One that is connected read only can only be connected fully.
     private func firstOptions(for repo: FoundRepo) -> ConnectOptions {
-        let row = repo.connectedSlug.flatMap(self.repo)
-        return ConnectOptions(readOnly: !repo.isInGit || repo.isManagedByOtherTool && row == nil,
-                              keepsTrackedClaudeConfig: repo.hasTrackedClaudeConfig,
-                              agents: row.flatMap { $0.isReadOnly ? nil : $0.vendors } ?? Agent.connectable)
+        ConnectOptions(readOnly: !repo.isInGit || repo.isManagedByOtherTool && repo.row == nil,
+                       keepsTrackedClaudeConfig: repo.hasTrackedClaudeConfig,
+                       agents: repo.row.flatMap { $0.isReadOnly ? nil : $0.vendors } ?? Agent.connectable)
     }
 
     subscript(found root: String) -> FoundRepo? {
@@ -328,6 +341,15 @@ extension AppStore {
     @discardableResult
     public func checkAgain(_ repo: FoundRepo) -> Task<Void, Never> {
         change(.repo(repo.root), failure: "Could not check \(repo.name)") { [self] in await checkAgain(repo.root) }
+    }
+
+    /// Reads the found repos again that are connected in another way than before. That happens on the page of a repo and
+    /// in the Terminal, while Connect is closed.
+    func checkChangedRepos() async {
+        for found in scan.value?.repos ?? [] {
+            let now = repos.first { $0.fullPath == found.root } ?? found.connectedSlug.flatMap(repo)
+            if now?.vendors != found.row?.vendors { await checkAgain(found.root) }
+        }
     }
 
     /// False when the repo could not be read.
@@ -403,16 +425,20 @@ extension AppStore {
     }
     private func postConnected(_ result: AdoptResult, _ item: PendingItem) {
         guard result.mode != "track_only" else {
-            post(.success, "\(result.slug) is connected read only.", detail: "MCPScope changed no file in it.", about: item)
+            post(.success, "\(result.slug) is connected read only.", detail: "MCPScope changed no file in it.", about: item,
+                 backupID: result.backupID)
             return
         }
         // The result names only the servers that are new in this repo.
         let count = repo(result.slug).map { row in row.servers.filter { $0.enabled && hasSwitch($0, in: row) }.count } ?? result.adoptedServers.count
         let direct = result.preservedDirect?.count ?? 0
+        let details = (direct == 0 ? [] : ["\(direct) \(direct == 1 ? "server stays" : "servers stay") as before."])
+            + (result.leftFiles ?? []).map { file in
+                "\((file.path as NSString).abbreviatingWithTildeInPath) still has entries for \(Agent.name(of: file.agent)): \(file.reason)."
+            }
         post(.success, "\(result.slug) is connected. " + (count == 0 ? "None of its servers is on yet."
                  : "\(count) \(count == 1 ? "server goes" : "servers go") through MCPScope."),
-             detail: direct == 0 ? nil : "\(direct) \(direct == 1 ? "server stays" : "servers stay") as before.",
-             about: item, backupID: result.backupID)
+             detail: details.isEmpty ? nil : details.joined(separator: " "), about: item, backupID: result.backupID)
     }
 
     /// Asks if MCPScope should forget this repo.
