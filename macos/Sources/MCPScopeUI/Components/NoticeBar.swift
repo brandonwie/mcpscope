@@ -62,6 +62,9 @@ private struct NoticeBar: View {
                         Text(detail).font(.detail).foregroundStyle(.detail).textSelection(.enabled).lineLimit(6)
                     }
                 }
+                // The window asks for the least height too. Without a least width the text would answer with one
+                // letter in each line, and the whole window would slide up.
+                .frame(minWidth: 240, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 12)
                 buttons()
