@@ -14,6 +14,7 @@ struct ServersView: View {
             .overlay {
                 if rows.isEmpty { NoServers(query: $query, isAdding: $isAdding) }
             }
+            .showsNotices(of: store)
             .searchable(text: $query.search, placement: .toolbar, prompt: "Search Servers")
             .toolbar { tools }
             .inspector(isPresented: showsInspector) {
