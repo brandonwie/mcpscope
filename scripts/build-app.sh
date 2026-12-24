@@ -93,6 +93,18 @@ trap 'leave 131' QUIT
 trap 'leave 141' PIPE
 trap 'leave 143' TERM
 
+# Puts a path in quotes, so that a printed command can be pasted into a shell. Not printf %q:
+# bash 3.2 breaks letters such as Hangul into bytes that a terminal cannot show.
+quoted() {
+  local q=\'
+  echo "$q${1//$q/$q\\$q$q}$q"
+}
+
+# env -i: see start_app.
+open_command() {
+  echo "env -i open $(quoted "$INSTALL_DST")"
+}
+
 roll_back() {
   # The new version can be up already, or the old one can still be on its way out.
   [ -z "$OLD_APP" ] || quit_app
@@ -116,7 +128,7 @@ roll_back() {
     if start_app; then
       echo "Reopened the old version." >&2
     else
-      echo "The old version did not start again. Open it yourself: open '$INSTALL_DST'" >&2
+      echo "The old version did not start again. Open it yourself: $(open_command)" >&2
     fi
   fi
 }
@@ -169,10 +181,12 @@ quit_app() {
   wait_until_gone "$deadline" "$SERVICES" || true
 }
 
-# Opens the installed app without taking the focus, and checks that it stays up.
+# Opens the installed app as a menu bar icon only, and checks that it stays up. open hands its own
+# environment on. With CLAUDE_CONFIG_DIR or MCPSCOPE_STATE_DIR of this shell, the app would work on
+# another profile until somebody quits it.
 start_app() {
   local pids="" deadline=$((SECONDS + 20))
-  open -g "$INSTALL_DST" || return 1
+  env -i /usr/bin/open -g "$INSTALL_DST" --args --background || return 1
   while [ -z "$pids" ]; do
     [ "$SECONDS" -lt "$deadline" ] || return 1
     sleep 0.5
@@ -346,9 +360,9 @@ if [ "$INSTALL" -eq 1 ]; then
   # takes a few seconds and has its own time limits.
   trap '' HUP INT QUIT TERM PIPE
   if [ -z "$OLD_APP" ]; then
-    NEXT="start it with: open '$INSTALL_DST'"
+    NEXT="start it with: $(open_command)"
   elif [ -n "$(installed_app)" ]; then
-    NEXT="note: the old version still runs. Quit MCPScope, then run: open '$INSTALL_DST'"
+    NEXT="note: the old version still runs. Quit MCPScope, then run: $(open_command)"
   elif start_app; then
     NEXT="MCPScope runs again, now version $VERSION"
   else
@@ -392,7 +406,7 @@ if [ "$INSTALL" -eq 1 ]; then
       ;;
   esac
   if [ -n "$BACKUP_PATH" ]; then
-    echo "rollback command: rm -rf '$INSTALL_DST' && ditto '$BACKUP_PATH' '$INSTALL_DST'"
+    echo "rollback command: rm -rf $(quoted "$INSTALL_DST") && ditto $(quoted "$BACKUP_PATH") $(quoted "$INSTALL_DST")"
   fi
 else
   echo "[5/5] ok (built at $APP; pass --install to copy to $INSTALL_DST)"
