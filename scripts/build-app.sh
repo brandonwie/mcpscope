@@ -158,10 +158,10 @@ quit_app() {
   wait_until_gone "$deadline" "$children" || true
 }
 
-# Opens the installed app without its window and without taking the focus, and checks that it stays up.
+# Opens the installed app without taking the focus, and checks that it stays up.
 start_app() {
   local pids="" deadline=$((SECONDS + 20))
-  open -g "$INSTALL_DST" --args --background || return 1
+  open -g "$INSTALL_DST" || return 1
   while [ -z "$pids" ]; do
     [ "$SECONDS" -lt "$deadline" ] || return 1
     sleep 0.5
