@@ -1,6 +1,6 @@
 import Foundation
 
-public struct CacheStats: Codable, Sendable {
+public struct CacheStats: Codable, Equatable, Sendable {
     public let entries: Int
     public let maxEntries: Int
     public let hits: Int64
@@ -9,7 +9,7 @@ public struct CacheStats: Codable, Sendable {
     public let shadowHits: Int64
     public let invalidations: Int64
     public let bytesSaved: Int64
-    public let tier2Enabled: Bool
+    public var tier2Enabled: Bool
 
     enum CodingKeys: String, CodingKey {
         case entries, hits, misses, coalesced, invalidations
@@ -20,12 +20,12 @@ public struct CacheStats: Codable, Sendable {
     }
 }
 
-public struct ServiceStatus: Codable, Sendable {
+public struct ServiceStatus: Codable, Equatable, Sendable {
     public let platform: String
     public let label: String
     public let plistPath: String
     public let binaryPath: String
-    public let installed: Bool
+    public var installed: Bool
     public let loaded: Bool
     public let socketAlive: Bool
 
@@ -37,7 +37,7 @@ public struct ServiceStatus: Codable, Sendable {
     }
 }
 
-public struct StatusSnapshot: Codable, Sendable {
+public struct StatusSnapshot: Codable, Equatable, Sendable {
     public let version: String
     public let manifestPath: String
     public let homeDir: String?
@@ -45,46 +45,125 @@ public struct StatusSnapshot: Codable, Sendable {
     public let brokerReachable: Bool
     public let brokerTransport: String
     public let brokerURL: String
-    public let cache: CacheStats?
-    public let catalog: [CatalogServerRow]
-    public let repos: [RepoRow]
+    public var cache: CacheStats?
+    public var catalog: [CatalogServerRow]
+    public var repos: [RepoRow]
+
+    // Since 0.4. An older CLI leaves these out.
+    public let cliVersion: String?
+    public let daemonVersion: String?
+    public let daemonCommit: String?
+    public let daemonOutdated: Bool?
+    /// Changes when the daemon restarts. `revision` only compares within one instance.
+    public let instanceID: String?
+    /// The snapshot is at least this new. 0 when the daemon does not answer.
+    public let revision: UInt64?
+    public let socketPath: String?
+    /// What needs the user, most severe first.
+    public var attention: [AttentionItem]
 
     enum CodingKeys: String, CodingKey {
-        case version, cache, catalog, repos
+        case version, cache, catalog, repos, revision, attention
         case manifestPath = "manifest_path"
         case homeDir = "home_dir"
         case hasLegacyHome = "has_legacy_home"
         case brokerReachable = "broker_reachable"
         case brokerTransport = "broker_transport"
         case brokerURL = "broker_url"
+        case cliVersion = "cli_version"
+        case daemonVersion = "daemon_version"
+        case daemonCommit = "daemon_commit"
+        case daemonOutdated = "daemon_outdated"
+        case instanceID = "instance_id"
+        case socketPath = "socket_path"
     }
 }
 
-public struct CatalogServerRow: Codable, Identifiable, Sendable {
-    public var id: String { name }
+/// What a server row says no matter if it comes from the catalog or from a repo.
+public protocol ServerFacts {
+    var name: String { get }
+    var transport: String { get }
+    var stdioMode: String? { get }
+    var allowDaemonStdio: Bool? { get }
+    var command: String? { get }
+    var args: [String]? { get }
+    var authTier: String { get }
+    var brokerID: String? { get }
+    var killed: Bool { get }
+    var oauthStatus: String? { get }
+}
+
+extension ServerFacts {
+    /// True for a server on the network, false for a command on this Mac.
+    public var isRemote: Bool { transport != "stdio" }
+    /// The user stopped this server in every repo at once.
+    public var isPaused: Bool { killed }
     public var isDaemonProxied: Bool { authTier == "broker" || authTier == "vaulted_header" }
+    public var effectiveStdioMode: String { stdioMode ?? (transport == "stdio" ? "shim" : "") }
+    public var commandPreview: String {
+        ([command].compactMap { $0 } + (args ?? [])).joined(separator: " ")
+    }
+    /// The name that the daemon, `broker login` and activity events use for this server.
+    public var brokerKey: String { brokerID ?? name }
+
+    /// Read this instead of `oauthStatus`, which hides the sign-in of a paused server behind "disabled".
+    public var signIn: SignInState {
+        guard isRemote, isDaemonProxied else { return authTier == "vendor_managed" ? .byAgent : .notNeeded }
+        switch oauthStatus {
+        case "authenticated": return .signedIn
+        case "sign_in_required": return .required
+        case "vaulted_header": return .secretStored
+        case "header_missing": return .secretMissing
+        // The daemon is offline, still connecting, or hides the state because the server is paused.
+        default: return .unknown
+        }
+    }
+}
+
+/// Whether a server can use an account, in the words the app needs.
+public enum SignInState: Equatable, Sendable {
+    /// The server needs no account that MCPScope knows of.
+    case notNeeded
+    /// Each agent signs in to this server on its own. MCPScope is not involved.
+    case byAgent
+    case signedIn
+    case required
+    /// An API key or another secret header is in the vault.
+    case secretStored
+    case secretMissing
+    /// Nobody can tell now: the service is stopped, or the server is paused.
+    case unknown
+}
+
+public struct CatalogServerRow: Codable, Equatable, Identifiable, Sendable, ServerFacts {
+    public var id: String { name }
     public let name: String
     public let transport: String
     public let stdioMode: String?
     public let allowDaemonStdio: Bool?
     public let command: String?
     public let args: [String]?
-    public var effectiveStdioMode: String { stdioMode ?? (transport == "stdio" ? "shim" : "") }
-    public var commandPreview: String {
-        ([command].compactMap { $0 } + (args ?? [])).joined(separator: " ")
-    }
     public let url: String?
     public let authTier: String
     public let account: String?
     public let brokerID: String?
     public let brokerAlive: Bool
-    public let killed: Bool
+    public var killed: Bool
     public let oauthStatus: String?
     public let toolCount: Int?
     public let readOnlyToolCount: Int?
 
+    // Since 0.4.
+    public let lastError: String?
+    public let tokenExpiresAt: String?
+    public let connected: Bool?
+    /// Slugs of the repos where this server is on.
+    public var usedBy: [String]
+    public var isConnected: Bool { connected ?? brokerAlive }
+    public var tokenExpiryDate: Date? { tokenExpiresAt.flatMap(Date.init(goTimestamp:)) }
+
     enum CodingKeys: String, CodingKey {
-        case name, transport, command, args, url, account, killed
+        case name, transport, command, args, url, account, killed, connected
         case stdioMode = "stdio_mode"
         case allowDaemonStdio = "allow_daemon_stdio"
         case authTier = "auth_tier"
@@ -93,47 +172,64 @@ public struct CatalogServerRow: Codable, Identifiable, Sendable {
         case oauthStatus = "oauth_status"
         case toolCount = "tool_count"
         case readOnlyToolCount = "readonly_tool_count"
+        case lastError = "last_error"
+        case tokenExpiresAt = "token_expires_at"
+        case usedBy = "used_by"
     }
 }
 
-public struct RepoRow: Codable, Identifiable, Sendable {
+public struct RepoRow: Codable, Equatable, Identifiable, Sendable {
     public var id: String { slug }
     public let slug: String
     public let path: String
     public let trackOnly: Bool?
     public let gatewayEnabled: Bool?
     public var isGatewayEnabled: Bool { gatewayEnabled ?? false }
+    /// MCPScope only watches this repo. It changes no file there, so its servers have no switch.
+    public var isReadOnly: Bool { trackOnly ?? vendors.isEmpty }
     public let vendors: [String]
-    public let servers: [RepoServerRow]
+    public var servers: [RepoServerRow]
+
+    // Since 0.4.
+    public let pathExists: Bool?
+    public let absPath: String?
+    public let worktrees: [Worktree]
+    /// The folder is gone. An older CLI does not say, and then this is false.
+    public var isMissing: Bool { pathExists == false }
 
     enum CodingKeys: String, CodingKey {
-        case slug, path, vendors, servers
+        case slug, path, vendors, servers, worktrees
         case trackOnly = "track_only"
         case gatewayEnabled = "gateway_enabled"
+        case pathExists = "path_exists"
+        case absPath = "abs_path"
     }
 }
 
-public struct RepoServerRow: Codable, Identifiable, Sendable {
+/// A linked Git worktree of a connected repo. MCPScope keeps its config files up to date too.
+public struct Worktree: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { path }
+    public let path: String
+    /// `detached` without a branch, nil or empty when Git does not say.
+    public let branch: String?
+}
+
+public struct RepoServerRow: Codable, Equatable, Identifiable, Sendable, ServerFacts {
     public var id: String { name }
-    public var isDaemonProxied: Bool { authTier == "broker" || authTier == "vaulted_header" }
     public let name: String
     public let transport: String
     public let stdioMode: String?
     public let allowDaemonStdio: Bool?
     public let command: String?
     public let args: [String]?
-    public var effectiveStdioMode: String { stdioMode ?? (transport == "stdio" ? "shim" : "") }
-    public var commandPreview: String {
-        ([command].compactMap { $0 } + (args ?? [])).joined(separator: " ")
-    }
     public let authTier: String
     public let account: String?
-    public let enabled: Bool
-    public let exposure: String?
+    public var enabled: Bool
+    public var exposure: String?
     public var isGateway: Bool { exposure == "gateway" }
     public let brokerID: String?
     public let brokerAlive: Bool
-    public let killed: Bool
+    public var killed: Bool
     public let oauthStatus: String?
 
     enum CodingKeys: String, CodingKey {
@@ -147,7 +243,20 @@ public struct RepoServerRow: Codable, Identifiable, Sendable {
     }
 }
 
-public struct OnboardPlan: Codable, Sendable {
+extension RepoServerRow {
+    /// The row that a catalog server gets when a repo starts to use it.
+    public init(_ server: CatalogServerRow, enabled: Bool, exposure: String?) {
+        self.init(
+            name: server.name, transport: server.transport, stdioMode: server.stdioMode,
+            allowDaemonStdio: server.allowDaemonStdio, command: server.command, args: server.args,
+            authTier: server.authTier, account: server.account, enabled: enabled, exposure: exposure,
+            brokerID: server.brokerID, brokerAlive: server.brokerAlive, killed: server.killed,
+            oauthStatus: server.oauthStatus
+        )
+    }
+}
+
+public struct OnboardPlan: Codable, Equatable, Sendable {
     public let planSHA256: String
     public let sourcesScanned: [String]
     public let candidates: [OnboardCandidate]
@@ -162,7 +271,7 @@ public struct OnboardPlan: Codable, Sendable {
     }
 }
 
-public struct OnboardCandidate: Codable, Identifiable, Sendable {
+public struct OnboardCandidate: Codable, Equatable, Identifiable, Sendable {
     public let id: String
     public let name: String
     public let transport: String
@@ -191,7 +300,23 @@ public struct OnboardCandidate: Codable, Identifiable, Sendable {
     }
 }
 
-public struct OnboardSource: Codable, Sendable {
+extension OnboardCandidate {
+    /// Why MCPScope cannot import this server, in words for people. Nil when it can.
+    public var skipExplanation: String? {
+        switch skipReason {
+        case nil, "": return nil
+        case "already_in_catalog": return "MCPScope has this server already."
+        case "vendor_managed": return "Each agent signs in to this server on its own."
+        case "inline_secrets": return "Its config holds a key in plain text."
+        case "missing_command": return "Its config names no command."
+        case "invalid_or_nonportable_paths": return "Its command or a path in it does not work here."
+        case "conflicting_credentials": return "Your agents use different keys or settings for it."
+        default: return skipReason
+        }
+    }
+}
+
+public struct OnboardSource: Codable, Equatable, Sendable {
     public let vendor: String
     public let configPath: String
     public let serverName: String
@@ -203,7 +328,7 @@ public struct OnboardSource: Codable, Sendable {
     }
 }
 
-public struct OnboardProjectHint: Codable, Identifiable, Sendable {
+public struct OnboardProjectHint: Codable, Equatable, Identifiable, Sendable {
     public var id: String { vendor + ":" + repoPath }
     public let repoPath: String
     public let vendor: String
@@ -215,7 +340,7 @@ public struct OnboardProjectHint: Codable, Identifiable, Sendable {
     }
 }
 
-public struct OnboardApplyResult: Codable, Sendable {
+public struct OnboardApplyResult: Codable, Equatable, Sendable {
     public let dryRun: Bool
     public let planSHA256: String
     public let backupID: String?
@@ -237,7 +362,7 @@ public struct OnboardApplyResult: Codable, Sendable {
     }
 }
 
-public struct ScanReport: Codable, Sendable {
+public struct ScanReport: Codable, Equatable, Sendable {
     public let rootsScanned: [String]
     public let skippedDirs: Int
     public let configs: [DiscoveredConfig]
@@ -252,7 +377,7 @@ public struct ScanReport: Codable, Sendable {
     }
 }
 
-public struct DiscoveredConfig: Codable, Identifiable, Sendable {
+public struct DiscoveredConfig: Codable, Equatable, Identifiable, Sendable {
     public var id: String { configPath }
     public let repoRoot: String
     public let configPath: String
@@ -281,7 +406,7 @@ public struct DiscoveredConfig: Codable, Identifiable, Sendable {
     }
 }
 
-public struct DiscoveredServer: Codable, Identifiable, Sendable {
+public struct DiscoveredServer: Codable, Equatable, Identifiable, Sendable {
     public var id: String { name }
     public let name: String
     public let transport: String
@@ -307,14 +432,14 @@ public struct DiscoveredServer: Codable, Identifiable, Sendable {
     }
 }
 
-public struct AuditReport: Codable, Sendable {
+public struct AuditReport: Codable, Equatable, Sendable {
     public let timestamp: String
     public let repos: [RepoAudit]
     public let conflicts: [ShadowConflict]
     public let summary: AuditSummary
 }
 
-public struct AuditSummary: Codable, Sendable {
+public struct AuditSummary: Codable, Equatable, Sendable {
     public let globalSources: Int
     public let reposAudited: Int
     public let criticalCount: Int
@@ -330,7 +455,7 @@ public struct AuditSummary: Codable, Sendable {
     }
 }
 
-public struct RepoAudit: Codable, Identifiable, Sendable {
+public struct RepoAudit: Codable, Equatable, Identifiable, Sendable {
     public var id: String { repoPath }
     public let repoPath: String
     public let slug: String
@@ -357,7 +482,7 @@ public struct RepoAudit: Codable, Identifiable, Sendable {
     }
 }
 
-public struct ShadowConflict: Codable, Identifiable, Sendable {
+public struct ShadowConflict: Codable, Equatable, Identifiable, Sendable {
     public var id: String { code + ":" + (server ?? "") + ":" + message }
     public let severity: String
     public let code: String
@@ -368,12 +493,12 @@ public struct ShadowConflict: Codable, Identifiable, Sendable {
 }
 
 /// An effect beyond the adopted repo that the user must accept by name.
-public struct AdoptRisk: Codable, Sendable {
+public struct AdoptRisk: Codable, Equatable, Sendable {
     public let code: String
     public let message: String
 }
 
-public struct AdoptResult: Codable, Sendable {
+public struct AdoptResult: Codable, Equatable, Sendable {
     public let mode: String
     public let slug: String
     public let repoPath: String
@@ -397,7 +522,7 @@ public struct AdoptResult: Codable, Sendable {
     }
 }
 
-public struct RestoreResult: Codable, Sendable {
+public struct RestoreResult: Codable, Equatable, Sendable {
     public let backupID: String
     public let restoredItems: [String]
     public let removedPaths: [String]
@@ -409,7 +534,7 @@ public struct RestoreResult: Codable, Sendable {
     }
 }
 
-public struct VerifyReport: Codable, Sendable {
+public struct VerifyReport: Codable, Equatable, Sendable {
     public let ok: Bool
     public let verdict: String
     public let repoSlug: String
@@ -429,7 +554,7 @@ public struct VerifyReport: Codable, Sendable {
     }
 }
 
-public struct MCPProbeResult: Codable, Sendable {
+public struct MCPProbeResult: Codable, Equatable, Sendable {
     public let endpoint: String
     public let httpStatus: Int
     public let instanceHeader: String?
@@ -452,7 +577,7 @@ public struct MCPProbeResult: Codable, Sendable {
     }
 }
 
-public struct KillTestResult: Codable, Sendable {
+public struct KillTestResult: Codable, Equatable, Sendable {
     public let attempted: Bool
     public let passed: Bool
     public let toolsBeforeKill: Int
@@ -470,19 +595,50 @@ public struct KillTestResult: Codable, Sendable {
     }
 }
 
-public struct DoctorReport: Codable, Sendable {
+public struct DoctorReport: Codable, Equatable, Sendable {
     public let ok: Bool
     public let checks: [DoctorCheck]
 }
 
-public struct DoctorCheck: Codable, Identifiable, Sendable {
+public struct DoctorCheck: Codable, Equatable, Identifiable, Sendable {
+    public enum Result: Sendable {
+        case ok, warning, failure
+    }
+
     public var id: String { name + ":" + detail }
     public let name: String
     public let status: String
+    /// What the check found, and often the command that repairs it.
     public let detail: String
+
+    public var result: Result {
+        switch status {
+        case "ok": return .ok
+        case "fail": return .failure
+        default: return .warning
+        }
+    }
+    /// What was checked, in words for people.
+    public var title: String {
+        switch name {
+        case "manifest.validate": return "List of servers and repositories"
+        case "broker.config": return "Address of the service"
+        case "broker.health": return "Service"
+        case "broker.servers": return "Servers in the service"
+        case "render.drift": return "Config files of the repositories"
+        case "codex.trust": return "Codex trusts the repositories"
+        case "claude.needs_auth_cache": return "Sign-in state that Claude Code remembers"
+        default: return server ?? name
+        }
+    }
+    /// The catalog server that the check is about.
+    public var server: String? {
+        let prefix = "broker.server."
+        return name.hasPrefix(prefix) ? String(name.dropFirst(prefix.count)) : nil
+    }
 }
 
-public struct ToggleResult: Codable, Sendable {
+public struct ToggleResult: Codable, Equatable, Sendable {
     public let repo: String
     public let server: String
     public let enabled: Bool
@@ -495,23 +651,23 @@ public struct ToggleResult: Codable, Sendable {
     }
 }
 
-public struct KillResult: Codable, Sendable {
+public struct KillResult: Codable, Equatable, Sendable {
     public let server: String
     public let killed: Bool
     public let transport: String
 }
 
-public struct SyncResult: Codable, Sendable {
+public struct SyncResult: Codable, Equatable, Sendable {
     public let created: [String]
     public let skipped: [String]
     public let errors: [String]?
 }
 
-public struct ClearCacheResult: Codable, Sendable {
+public struct ClearCacheResult: Codable, Equatable, Sendable {
     public let cleared: Int
 }
 
-public struct MigrateHomeResult: Codable, Sendable {
+public struct MigrateHomeResult: Codable, Equatable, Sendable {
     public let dryRun: Bool
     public let homeDir: String
     public let backupID: String?
@@ -528,5 +684,66 @@ public struct MigrateHomeResult: Codable, Sendable {
         case migratedFiles = "migrated_files"
         case cleanedLegacyStubs = "cleaned_legacy_stubs"
         case alreadyMigrated = "already_migrated"
+    }
+}
+
+/// The start of a browser sign-in. The daemon finishes it when the browser comes back.
+public struct LoginStart: Codable, Equatable, Sendable {
+    public let authURL: String?
+    /// False when the daemon could not open the browser. Then somebody must open `authURL`.
+    public let browserOpened: Bool?
+
+    public init(authURL: String? = nil, browserOpened: Bool? = nil) {
+        self.authURL = authURL
+        self.browserOpened = browserOpened
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case authURL = "auth_url"
+        case browserOpened = "browser_opened"
+    }
+}
+
+/// The versions of the parts of MCPScope on this Mac. A part that is not there has no version.
+public struct VersionInfo: Codable, Equatable, Sendable {
+    public let cliVersion: String?
+    public let cliCommit: String?
+    public let cliPath: String?
+    /// Nil when the service does not answer.
+    public let daemonVersion: String?
+    public let daemonCommit: String?
+    /// The running service is not from the same build as the CLI.
+    public let isDaemonOutdated: Bool
+    /// The app in the Applications folder. It can be another copy than the one that runs.
+    public let appVersion: String?
+    public let appPath: String?
+    public let isAppOutdated: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case cliVersion = "cli_version"
+        case cliCommit = "cli_commit"
+        case cliPath = "cli_path"
+        case daemonVersion = "daemon_version"
+        case daemonCommit = "daemon_commit"
+        case isDaemonOutdated = "daemon_outdated"
+        case appVersion = "app_version"
+        case appPath = "app_path"
+        case isAppOutdated = "app_outdated"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func text(_ key: CodingKeys) throws -> String? {
+            try c.decodeIfPresent(String.self, forKey: key).flatMap { $0.isEmpty ? nil : $0 }
+        }
+        cliVersion = try text(.cliVersion)
+        cliCommit = try text(.cliCommit)
+        cliPath = try text(.cliPath)
+        daemonVersion = try text(.daemonVersion)
+        daemonCommit = try text(.daemonCommit)
+        isDaemonOutdated = try c.decodeIfPresent(Bool.self, forKey: .isDaemonOutdated) ?? false
+        appVersion = try text(.appVersion)
+        appPath = try text(.appPath)
+        isAppOutdated = try c.decodeIfPresent(Bool.self, forKey: .isAppOutdated) ?? false
     }
 }
