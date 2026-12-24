@@ -31,6 +31,7 @@ func TestMain(m *testing.M) {
 	launchctl, systemctl = refuse, refuse
 	openApp = refuse
 	appFolders = []string{"$HOME/Applications"} // HOME is a temporary folder
+	useStream()
 	if os.Getenv("MCPSCOPE_TEST_MAIN") != "" {
 		main()
 	}

@@ -4,7 +4,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -14,38 +13,6 @@ import (
 	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
-type runningCommand struct {
-	cmd    *exec.Cmd
-	stderr strings.Builder
-	ended  chan struct{}
-}
-
-func startCommandProcess(t *testing.T, args ...string) *runningCommand {
-	t.Helper()
-	r := &runningCommand{cmd: commandProcess(args...), ended: make(chan struct{})}
-	r.cmd.Stderr = &r.stderr
-	if err := r.cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	go func() {
-		_ = r.cmd.Wait()
-		close(r.ended)
-	}()
-	return r
-}
-
-// wait returns the exit code.
-func (r *runningCommand) wait(t *testing.T) int {
-	t.Helper()
-	select {
-	case <-r.ended:
-	case <-time.After(20 * time.Second):
-		_ = r.cmd.Process.Kill()
-		t.Fatalf("%v did not end", r.cmd.Args[1:])
-	}
-	return r.cmd.ProcessState.ExitCode()
-}
-
 // whileLocked starts the commands while another writer holds the manifest lock. That writer
 // read the manifest before they started, and it saves its change after them.
 func whileLocked(t *testing.T, path string, change func(), lines ...[]string) []*runningCommand {
@@ -53,7 +20,7 @@ func whileLocked(t *testing.T, path string, change func(), lines ...[]string) []
 	var running []*runningCommand
 	if err := manifest.WithLock(path, func() error {
 		for _, args := range lines {
-			running = append(running, startCommandProcess(t, args...))
+			running = append(running, launch(t, commandProcess(args...)))
 		}
 		time.Sleep(500 * time.Millisecond)
 		for _, r := range running {
@@ -97,7 +64,7 @@ func TestWritersKeepEachOthersChanges(t *testing.T) {
 	)
 	for _, r := range running {
 		// No service runs in this test, and that is not a problem to report.
-		if code := r.wait(t); code != 0 || r.stderr.Len() > 0 {
+		if code := r.exitCode(t); code != 0 || r.stderr.Len() > 0 {
 			t.Errorf("%v: exit %d, stderr %q", r.cmd.Args[1:], code, r.stderr.String())
 		}
 	}
@@ -136,7 +103,7 @@ func TestOnlyOneCommandCreatesTheManifest(t *testing.T) {
 		}
 	}, []string{"init"}, []string{"import-b3", b3})
 	for _, r := range running {
-		if code := r.wait(t); code != 1 || !strings.Contains(r.stderr.String(), "--force") {
+		if code := r.exitCode(t); code != 1 || !strings.Contains(r.stderr.String(), "--force") {
 			t.Errorf("%v: exit %d, stderr %q", r.cmd.Args[1:], code, r.stderr.String())
 		}
 	}

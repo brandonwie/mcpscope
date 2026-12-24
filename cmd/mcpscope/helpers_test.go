@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/onboard"
@@ -83,4 +85,63 @@ func fakeService(t *testing.T, home string, handle http.HandlerFunc) (stop func(
 	stop = func() { srv.Close() }
 	t.Cleanup(stop)
 	return stop
+}
+
+// runningCommand is the real command in its own process.
+type runningCommand struct {
+	cmd    *exec.Cmd
+	stderr strings.Builder // read it only after the end
+	ended  chan struct{}
+}
+
+func launch(t *testing.T, cmd *exec.Cmd) *runningCommand {
+	t.Helper()
+	r := &runningCommand{cmd: cmd, ended: make(chan struct{})}
+	cmd.Stderr = &r.stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		_ = cmd.Wait()
+		close(r.ended)
+	}()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		<-r.ended
+	})
+	return r
+}
+
+// exitCode waits for the end.
+func (r *runningCommand) exitCode(t *testing.T) int {
+	t.Helper()
+	select {
+	case <-r.ended:
+	case <-time.After(20 * time.Second):
+		t.Fatalf("%v did not end", r.cmd.Args[1:])
+	}
+	return r.cmd.ProcessState.ExitCode()
+}
+
+// launchWithPipes also returns the other ends of its input and output.
+func launchWithPipes(t *testing.T, args ...string) (r *runningCommand, stdin, stdout *os.File) {
+	t.Helper()
+	in, stdin, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, out, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := commandProcess(args...)
+	cmd.Stdin, cmd.Stdout = in, out
+	r = launch(t, cmd)
+	in.Close()
+	out.Close()
+	t.Cleanup(func() {
+		stdin.Close()
+		stdout.Close()
+	})
+	return r, stdin, stdout
 }

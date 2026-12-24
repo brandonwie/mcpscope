@@ -110,6 +110,11 @@ func everydayCommands() []command {
 			example: "mcpscope open servers notion",
 		},
 		{
+			name: "activity", aka: "log", setup: setupActivity,
+			summary: "Show recent requests of your agents, or follow them live",
+			example: "mcpscope activity --follow",
+		},
+		{
 			name: "help", args: "[command]", setup: setupHelp,
 			summary: "Show the flags and an example of a command",
 			example: "mcpscope help status",
@@ -227,6 +232,13 @@ agents reach it live, through the gateway.`,
 			name: "kill", args: "<server> <on|off>", setup: setupKill,
 			summary: "Pause (on) or resume (off) a server everywhere",
 			example: "mcpscope kill notion on",
+		},
+		{
+			name: "events", setup: setupEvents,
+			summary: "Print each change of the state, for programs that show it",
+			about: `It connects again by itself after the service was away. With --json it prints one object per
+line: hello, change, activity or offline.`,
+			example: "mcpscope events --json",
 		},
 		{
 			name: "broker", args: "<status|sync|login|logout|activity> [server]", setup: setupBroker,

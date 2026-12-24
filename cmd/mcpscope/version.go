@@ -127,12 +127,6 @@ func bundleVersion(path string) string {
 }
 
 func (v *versions) print(p *term.Printer, serviceErr error) {
-	build := func(ver, commit string) string {
-		if commit != "" {
-			ver += " (" + commit + ")"
-		}
-		return ver
-	}
 	compare := func(other bool) string {
 		if other {
 			return p.Yellow("another version than this command")
