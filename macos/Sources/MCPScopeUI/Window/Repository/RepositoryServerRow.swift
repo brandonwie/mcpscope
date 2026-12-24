@@ -1,19 +1,20 @@
 import MCPScopeCore
 import SwiftUI
 
-/// One server of a repository: what it offers, when a change to it arrives, its state and its switch.
+/// One server of a repository.
 struct RepositoryServerRow: View {
     @Environment(AppStore.self) private var store
     let server: RepoServerRow
     let repo: RepoRow
+    /// What the tests of other servers have found too. It stands above the list.
+    let shared: SharedFindings
+    /// The problem whose button is the prominent one of the page.
+    let first: TestProblem?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        Group {
             if store.hasSwitch(server, in: repo) {
-                ViewThatFits(in: .horizontal) {
-                    line(isNarrow: false)
-                    line(isNarrow: true)
-                }
+                ServerWithSwitch(server: server, repo: repo, shared: shared, first: first)
             } else {
                 let word = store.state(of: server, in: repo)?.word ?? ""
                 HStack(spacing: 12) {
@@ -24,28 +25,48 @@ struct RepositoryServerRow: View {
                 .frame(minHeight: 20)
                 .readsAs("\(server.name), \(word)")
             }
-            if let result = store.testResult(of: server.name, in: repo.slug) {
-                RepositoryTestDetails(result: result, server: server.name, repo: repo)
-            }
         }
         // A form gives each row as much room as a page of settings with three switches needs.
         .padding(.vertical, -2)
         .contentShape(Rectangle())
         .contextMenu { RepositoryServerMenu(server: server, repo: repo) }
     }
+}
 
-    private func line(isNarrow: Bool) -> some View {
-        HStack(spacing: 12) {
-            NameAndFact(name: server.name, fact: store.fact(about: server, in: repo),
-                        isRunning: store.connectionTest(of: server.name, in: repo.slug).isLoading, isNarrow: isNarrow)
-            RepositoryModeMenu(server: server, repo: repo).frame(width: 118, alignment: .leading)
-            stateAndSwitch.frame(width: 222, alignment: .trailing)
+/// What the server offers, when a change to it arrives, its state and its switch. Below that, what its test has found.
+private struct ServerWithSwitch: View {
+    @Environment(AppStore.self) private var store
+    let server: RepoServerRow
+    let repo: RepoRow
+    let shared: SharedFindings
+    let first: TestProblem?
+
+    var body: some View {
+        let state = store.state(of: server, in: repo), fact = store.fact(about: server, in: repo)
+        let result = store.testResult(of: server.name, in: repo.slug), own = result?.without(shared)
+        // A word with a symbol, such as "Signed out", says already why there is no test.
+        let reason = state?.glyph == nil ? fact?.reason : nil
+        VStack(alignment: .leading, spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                ForEach([false, true], id: \.self) { isNarrow in
+                    HStack(spacing: 12) {
+                        NameAndFact(name: server.name, fact: fact, hint: reason == nil ? fact?.reason : nil,
+                                    isRunning: result?.isRunning == true, isNarrow: isNarrow)
+                        RepositoryModeMenu(server: server, repo: repo).frame(width: 118, alignment: .leading)
+                        stateAndSwitch(state).frame(width: 222, alignment: .trailing)
+                    }
+                }
+            }
+            if let result, let own, !(own.problems.isEmpty && own.notes.isEmpty) {
+                TestFindings(problems: own.problems, notes: own.notes, repo: repo,
+                             above: shared.problems.filter(result.problems.contains), first: first)
+            }
+            if let reason { Text(reason).detailText() }
         }
     }
 
-    private var stateAndSwitch: some View {
-        let state = store.state(of: server, in: repo)
-        return HStack(spacing: 4) {
+    private func stateAndSwitch(_ state: ServerState?) -> some View {
+        HStack(spacing: 4) {
             HStack(spacing: 5) {
                 if let glyph = state?.glyph { GlyphView(glyph: glyph, size: 12) }
                 // In a window behind another one all switches are grey, so a word also says that this one is off.
@@ -70,6 +91,8 @@ private struct ServerName: View {
 private struct NameAndFact: View {
     let name: String
     let fact: ServerFact?
+    /// An explanation that the row does not show.
+    let hint: String?
     /// The next test runs. Until it ends, the row shows the last result.
     let isRunning: Bool
     let isNarrow: Bool
@@ -81,14 +104,14 @@ private struct NameAndFact: View {
             HStack(spacing: 5) {
                 if let fact {
                     if let glyph = fact.glyph { GlyphView(glyph: glyph, size: 12).frame(width: 14) }
-                    Text(fact.text).help(fact.reason ?? "")
+                    Text(fact.text).help(hint ?? "")
                     if isRunning, fact.glyph != .working { LateProgress(isActive: true) }
                 }
             }
             .font(.detail).foregroundStyle(.detail).lineLimit(1)
             .frame(width: isNarrow ? nil : 128, alignment: .leading)
         }
-        .readsAs([name, fact?.spoken].compactMap { $0 }.joined(separator: ", "), hint: fact?.reason)
+        .readsAs([name, fact?.spoken].compactMap { $0 }.joined(separator: ", "), hint: hint)
     }
 }
 
@@ -126,36 +149,6 @@ private struct RepositoryModeMenu: View {
     }
 }
 
-/// Why the last test failed, each reason with the button that helps.
-private struct RepositoryTestDetails: View {
-    @Environment(AppStore.self) private var store
-    let result: TestResult
-    let server: String
-    let repo: RepoRow
-
-    var body: some View {
-        ForEach(result.problems) { problem in
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                line(problem.text)
-                // One button is enough when it repairs two problems.
-                if result.problems.first(where: { $0.repair == problem.repair }) == problem {
-                    Button(problem.repair.title) { store.repair(problem.repair, for: server, in: repo.slug) }
-                        .controlSize(.small)
-                        .disabled(store.isRepairing(problem.repair, for: server, in: repo.slug))
-                }
-            }
-        }
-        ForEach(result.notes, id: \.self) { line($0) }
-    }
-
-    private func line(_ text: String) -> some View {
-        Text(text)
-            .font(.detail).foregroundStyle(.detail).textSelection(.enabled)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
 private struct RepositoryServerMenu: View {
     @Environment(AppStore.self) private var store
     let server: RepoServerRow
@@ -165,10 +158,11 @@ private struct RepositoryServerMenu: View {
         Button("Show in Servers") { store.show(.servers(server.name)) }
         if store.hasSwitch(server, in: repo) {
             let reason = store.whyNotTested(server)
-            Button("Test Connection") { store.testConnection(of: server.name, in: repo.slug) }
+            Button("Test Connection") { store.testConnections(in: repo.slug, of: [server.name]) }
                 .disabled(reason != nil).help(reason ?? "")
             if store.canPause(server.name) {
                 Button(server.isPaused ? "Resume" : "Pause Everywhere") { store.setPaused(!server.isPaused, server: server.name) }
+                    .disabled(store.serviceObstacle != nil).help(store.serviceObstacle ?? "")
             }
             CopyCommandButton(store.command(for: .serverInRepo(server: server.name, repo: repo.slug)))
         }

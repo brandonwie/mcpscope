@@ -4,7 +4,7 @@ import MCPScopeCore
 public struct ServerFact: Equatable, Sendable {
     public let text: String
     public let glyph: StateGlyph?
-    /// Why the test left the server out.
+    /// Why the server has no test. Nil when nobody has asked for one.
     public let reason: String?
     /// For VoiceOver, which does not see the green check mark.
     public var spoken: String { glyph == .fine && text != "Works" ? "Works, \(text)" : text }
@@ -24,9 +24,8 @@ extension AppStore {
             return result.success.map { ServerFact($0, .fine) } ?? ServerFact("Test failed", .problem)
         }
         guard server.enabled else { return nil }
-        if let reason = whyNotTested(server), isTesting(repo) || testedText(of: repo) != nil {
-            return ServerFact("Not tested", because: reason)
-        }
+        // Beside the results of other servers a number of tools would look like one.
+        if isTesting(repo) || testedText(of: repo) != nil { return ServerFact("Not tested", because: whyNotTested(server)) }
         // The service learns the number when it connects. Until then it is 0.
         guard let tools = self.server(server.name)?.toolCount, tools > 0 else { return nil }
         return ServerFact("\(tools) \(tools == 1 ? "tool" : "tools")")

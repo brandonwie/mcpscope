@@ -26,8 +26,8 @@ struct RepositoryAgents: View {
             Text("Agents")
         } footer: {
             VStack(spacing: 4) {
-                Text(repo.agentFiles).formFooter()
-                if let last = agents.first(where: { !$0.canChange }) { Text(last.explanation(in: repo.slug)).formFooter() }
+                Text(repo.agentFiles).detailText()
+                if let last = agents.first(where: { !$0.canChange }) { Text(last.explanation(in: repo.slug)).detailText() }
             }
         }
     }
@@ -68,7 +68,7 @@ struct RepositoryWorktrees: View {
             } header: {
                 Text("Worktrees")
             } footer: {
-                Text("Worktrees use the same servers.").formFooter()
+                Text("Worktrees use the same servers.").detailText()
             }
         }
     }

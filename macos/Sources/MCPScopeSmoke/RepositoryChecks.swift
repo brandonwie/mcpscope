@@ -9,15 +9,19 @@ extension MCPScopeSmoke {
         try checkRepositoryTestWords()
         try checkRepositoryAgents()
         try await checkRepositoryPages()
+        try await checkRepositoryAnswers()
+        try await checkRepositoryUnreadable()
         try await checkRepositoryModes()
         try await checkRepositoryTestReasons()
         try await checkRepositoryTestResults()
+        try await checkRepositorySharedFindings()
         try await checkRepositoryRepairs()
+        try await checkRepositoryRefusedFiles()
         try await checkSidebar()
     }
 
-    private static func makeStore(_ cli: any Backend, host: FakeHost? = nil) -> AppStore {
-        AppStore(backend: cli, host: host, preferences: AppPreferences(defaults: MemoryDefaults()))
+    private static func makeStore(_ cli: any Backend, host: FakeHost? = nil, timing: AppStore.Timing = .init()) -> AppStore {
+        AppStore(backend: cli, host: host, preferences: AppPreferences(defaults: MemoryDefaults()), timing: timing)
     }
 
     private static func row(_ store: AppStore, _ server: String, _ repo: String) throws -> RepoServerRow {
@@ -30,13 +34,13 @@ extension MCPScopeSmoke {
     // MARK: Words
 
     static func checkRepositoryTestWords() throws {
-        func report(_ failures: [String] = [], _ warnings: [String] = [], tools: Int = 14, time: Int = 212) throws -> VerifyReport {
+        func report(_ failures: [String] = [], _ warnings: [String] = [], tools: Int = 14, time: Int = 212, more: [String: Any] = [:]) throws -> VerifyReport {
             let json: [String: Any] = [
                 "ok": failures.isEmpty, "verdict": "", "repo_slug": "web-app", "server": "notion", "expected_endpoint": "",
                 "failures": failures, "warnings": warnings,
                 "live_probe": ["endpoint": "", "http_status": 200, "upstream_tool_count": tools, "latency_ms": time] as [String: Any],
             ]
-            return try JSONDecoder().decode(VerifyReport.self, from: JSONSerialization.data(withJSONObject: json))
+            return try JSONDecoder().decode(VerifyReport.self, from: JSONSerialization.data(withJSONObject: json.merging(more) { $1 }))
         }
         try expect(try report().success == "14 tools, 212 ms" && report().problems.isEmpty, "a result in a few words")
         try expect(try report(tools: 1, time: 2310).success == "1 tool, \(2.3.formatted(.number.precision(.fractionLength(1)))) s", "one tool, seconds")
@@ -55,24 +59,56 @@ extension MCPScopeSmoke {
             (#"mcpscope_list does not include "notion""#, "The gateway does not offer notion here.", .tryAgain),
             ("loopback endpoint missing X-MCPScope-Instance header (another service may be on this port)",
              "Another program answers on MCPScope's port.", .tryAgain),
-            (#"Global codex server "notion" (https://mcp.notion.com/mcp) shadows or duplicates "notion" across all repos"#,
-             "notion is also set up outside MCPScope, in the global settings of Codex.", .review),
-            ("notion (claude) still points directly to https://mcp.notion.com/mcp instead of MCPScope",
-             "notion is also set up outside MCPScope, in the Claude Code settings here.", .review),
-            ("notion (agy) uses the wrong repo or broker ID", "A config file here points to another repository.", .rewriteFiles),
-            ("CRITICAL: failed to re-enable notion-id (run `mcpscope kill notion off`): timeout", "notion is still paused after the test.", .resume),
             ("something new", "something new", .tryAgain),
         ]
         for (failure, text, repair) in words {
             let problems = try report([failure]).problems
             try expect(problems.map(\.text) == [text] && problems.map(\.repair) == [repair], "\(text), not \(problems)")
         }
+        let two = ["Claude Code", "Codex"].formatted()
         let old = try report(["claude config check failed: no", "loopback MCP probe failed: x", "codex config check failed: no"])
-        try expect(old.problems.map(\.text) == ["The \(["Claude Code", "Codex"].formatted()) settings here do not point to MCPScope.",
-                                                "notion did not answer: x"], "one line for two agents, and every reason")
+        try expect(old.problems.map(\.text) == ["The \(two) settings here do not point to MCPScope.", "notion did not answer: x"],
+                   "one line for two agents, and every reason")
         try expect(old.success == nil, "no success")
-        let notes = try report([], [#"Codex global config lacks trust_level = "trusted" for /tmp/web-app"#, "something else"]).notes
-        try expect(notes.first?.hasPrefix("Codex does not trust this folder yet") == true && notes.last == "something else", "notes: \(notes)")
+
+        // The words of a conflict change with every version of the CLI. Its code does not.
+        func found(_ conflicts: [(code: String, agent: String)], _ others: [String] = []) throws -> VerifyReport {
+            let texts = conflicts.indices.map { "text \($0)" }
+            return try report(others + texts, more: ["conflicts": zip(conflicts, texts).map { conflict, text in
+                ["severity": "critical", "code": conflict.code, "vendor": conflict.agent, "server": "notion", "message": text]
+            }])
+        }
+        let codes: [(String, String, TestProblem.Repair)] = [
+            ("direct_url_bypassing_broker", "Codex reaches notion directly here, not through MCPScope.", .review),
+            ("wrong_broker_endpoint", "The entry for notion in the Codex settings here belongs to another repository or server.", .rewriteFiles),
+            ("global_direct_shadows_or_duplicates", "notion is also set up outside MCPScope, in the global settings of Codex.", .review),
+            ("a_new_code", "text 0", .tryAgain),
+        ]
+        for (code, text, repair) in codes {
+            let problems = try found([(code, "codex")]).problems
+            try expect(problems.map(\.text) == [text] && problems.map(\.repair) == [repair], "\(code): \(problems)")
+        }
+        let direct = "direct_url_bypassing_broker", both = [(direct, "claude"), (direct, "codex")]
+        try expect(try found(both, ["claude config check failed: x", "codex config check failed: x"]).problems.map(\.text)
+            == ["\(two) reach notion directly here, not through MCPScope."], "one line for one cause")
+        try expect(try found([(direct, "claude")], ["claude config check failed: x", "codex config check failed: x"]).problems.map(\.repair)
+            == [.rewriteFiles, .review], "the other agent has a problem of its own")
+
+        // The trust of Codex is missing for the folder and for each worktree.
+        let trust = (0..<3).map { ["severity": "warning", "code": "codex_missing_trust_row", "vendor": "codex", "message": "trust \($0)"] }
+        let entry = ["severity": "warning", "code": "claude_project_entry_shadows", "vendor": "claude", "server": "notion", "message": "entry"]
+        let notes = try report([], trust.map { $0["message"]! } + ["entry", "something else"], more: ["conflicts": trust + [entry]]).notes
+        try expect(notes.count == 3 && notes[0].hasPrefix("Codex does not trust this folder yet") && notes[0].hasSuffix("once and accept.")
+            && notes[1] == "Claude Code has its own entry for notion in this folder, and it can win over this one."
+            && notes[2] == "something else", "each note once: \(notes)")
+
+        func pauseTest(_ text: String, isBack: Bool) throws -> VerifyReport {
+            try report([text], more: ["kill_test": ["attempted": true, "passed": false, "tools_before_kill": 5, "tools_while_killed": 5,
+                                                    "tools_after_restore": 5, "restored_enabled": isBack, "detail": text] as [String: Any]])
+        }
+        try expect(try pauseTest("failed to re-enable notion: timeout", isBack: false).problems.map(\.repair) == [.resume], "a server that is still paused")
+        try expect(try pauseTest("5 tools were left", isBack: true).problems.map(\.text) == ["The pause test of notion failed: 5 tools were left"],
+                   "a pause that did not work")
     }
 
     static func checkRepositoryAgents() throws {
@@ -93,6 +129,9 @@ extension MCPScopeSmoke {
         for file in [".mcp.json", ".codex/config.toml", ".agents/plugins/mcpscope-repo", ".opencode/opencode.json"] {
             try expect(new.agentFiles.contains(file), file)
         }
+        // MCPScope writes no file for an agent that is off, and ~/.claude.json only when the user has chosen that in Connect.
+        try expect(one.agentFiles == two.agentFiles && !one.agentFiles.contains("MCPScope writes .mcp.json"), "a rule, on or off")
+        try expect(!two.agentChoices[0].explanation(in: "web-app").contains("~/.claude.json"), "no promise that a click does not keep")
     }
 
     // MARK: Pages
@@ -124,6 +163,111 @@ extension MCPScopeSmoke {
         cli.attention = [["code": "home_legacy", "severity": "critical", "title": "Your data must move once"]]
         await store.refresh().value
         try expect(store.repositoryPage(for: nil) == .noState, "a problem that hides the repositories")
+    }
+
+    // MARK: Answers
+
+    /// The first line must not say that everything works while a row below it says something else.
+    static func checkRepositoryAnswers() async throws {
+        let cli = RepositoryBackend(), store = makeStore(cli)
+        func lines(_ servers: [[String: Any]], _ more: [String: Any] = [:]) async -> [Answer.Line] {
+            cli.repos = [cli.repo("web-app", servers: servers, more)]
+            await store.refresh().value
+            return store.answer(for: .repo("web-app")).lines
+        }
+        func text(_ line: Answer.Line?) -> String { "\(line?.title ?? "")|\(line?.detail ?? "")" }
+
+        var answer = await lines([cli.remote("notion"), cli.remote("sentry", ["enabled": false])])
+        try expect(answer.count == 1 && text(answer.first) == "Everything works|1 server ready for your agents", "one server: \(answer)")
+        answer = await lines([cli.remote("sentry", ["enabled": false])])
+        try expect(text(answer.first) == "Everything works|No server is on here.", "no server is on: \(answer)")
+
+        let slack = cli.remote("slack", ["auth_tier": "vendor_managed"]), sentry = cli.remote("sentry", ["killed": true])
+        answer = await lines([slack, cli.remote("sentry", ["enabled": false])])
+        try expect(text(answer.first) == "Everything works|Each agent signs in to slack on its own.", "own sign-in: \(answer)")
+        answer = await lines([sentry])
+        try expect(text(answer.first) == "Everything works|sentry is paused.", "a pause before the status has its line: \(answer)")
+        cli.attention = [["code": "server_paused", "severity": "info", "title": "sentry is paused everywhere", "server": "sentry", "action": "resume"]]
+        answer = await lines([sentry, slack])
+        try expect(answer.map(\.title) == ["sentry is paused everywhere"] && answer[0].button == "Resume", "only the pause: \(answer)")
+        answer = await lines([sentry, cli.remote("notion")])
+        try expect(answer.map(\.title) == ["Everything works", "sentry is paused everywhere"], "the rest works: \(answer)")
+
+        // Nothing but the gateway brings a live server to the agents.
+        cli.attention = []
+        let linear = cli.remote("linear", ["exposure": "gateway"]), withoutGateway = ["gateway_enabled": false]
+        answer = await lines([linear, cli.remote("notion")], withoutGateway)
+        try expect(answer.map(\.title) == ["No agent gets linear here"] && answer[0].glyph == .problem, "a live server without the gateway: \(answer)")
+        let repo = store.repo("web-app")!, row = try row(store, "linear", "web-app")
+        try expect(store.state(of: row, in: repo)?.word == "Not working" && store.mode(of: row, in: repo)?.explanation.contains("No agent gets linear") == true,
+                   "the same in its row")
+        try expect(store.answer().headline.detail == "1 server ready in 1 repository", "linear is not ready")
+        answer = await lines([linear, cli.remote("notion", ["exposure": "gateway"])], withoutGateway)
+        try expect(answer.map(\.title) == ["No agent gets the 2 live servers here"], "two live servers: \(answer)")
+
+        // The status does not know what a connection test has found.
+        cli.reports = ["figma": ["ok": false, "failures": ["no"]], "notion": ["ok": false, "failures": ["no"]]]
+        _ = await lines([cli.remote("figma"), cli.remote("linear"), cli.remote("notion"), cli.remote("sentry", ["enabled": false])])
+        await store.testConnection(of: "figma", in: "web-app").value
+        try expect(store.answer(for: .repo("web-app")).lines.map(\.title) == ["The connection test of figma failed"], "one failed test")
+        await store.testConnections(in: "web-app").value
+        try expect(store.answer(for: .repo("web-app")).lines.map(\.title) == ["2 connection tests failed"], "two failed tests")
+        try expect(store.glyph(of: store.repo("web-app")!) == .problem, "the sidebar agrees")
+        cli.attention = [["code": "server_error", "severity": "warning", "title": "The last request to figma failed", "server": "figma"]]
+        await store.refresh().value
+        try expect(store.answer(for: .repo("web-app")).lines.map(\.title) == ["The last request to figma failed", "The connection test of notion failed"],
+                   "one line for one server")
+    }
+
+    static func checkRepositoryUnreadable() async throws {
+        let cli = RepositoryBackend()
+        cli.repos = [cli.repo("web-app", servers: [cli.remote("notion")])]
+        cli.statusError = "parse manifest: unexpected end of JSON input"
+        let store = makeStore(cli)
+        await store.refresh().value
+        try expect(store.serviceLine.text == "State unknown" && store.serviceLine.glyph == .problem && store.serviceLine.help == cli.statusError,
+                   "nobody knows if the service runs: \(store.serviceLine)")
+        try expect(store.answer().lines.map(\.detail) == [cli.statusError], "why, and no older state")
+        try expect(store.repositoryPage(for: nil) == .noState && store.repositoryPage(for: "web-app") == .noState, "no word about the repositories")
+        cli.statusError = nil
+        await store.refresh().value
+        try expect(store.serviceLine.text == "Service running" && store.answer(for: .repo("web-app")).headline.glyph == .fine, "a state that can be read")
+
+        // The older state stays on the page, and the first line says that it is old.
+        cli.statusError = "parse manifest: unexpected end of JSON input"
+        await store.refresh().value
+        let line = store.answer(for: .repo("web-app")).headline
+        try expect(line.title == "MCPScope cannot read its state" && line.glyph == .critical && line.detail?.hasPrefix("You see the state from ") == true
+            && line.detail?.hasSuffix("\n" + cli.statusError!) == true, "the first line: \(line)")
+        try expect(store.serviceLine.text == "State unknown" && store.overall == .needsAttention(1) && store.problemCount == 1 && store.repos.count == 1,
+                   "the foot of the sidebar and the badge")
+        try expect(store.repositoryPage(for: "docs-site") == .noState, "nobody knows if it is connected now")
+        (cli.statusError, cli.repos) = (nil, [])
+        await store.refresh().value
+        try expect(store.repositoryPage(for: nil) == .noRepository, "no repository")
+        cli.statusError = "parse manifest: unexpected end of JSON input"
+        await store.refresh().value
+        try expect(store.repositoryPage(for: nil) == .noState, "no invitation while the state cannot be read")
+
+        // The event stream is quiet when somebody repairs the settings file.
+        let fake = FakeBackend()
+        fake.signedOut = []
+        var timing = AppStore.Timing()
+        (timing.debounce, timing.poll, timing.hiddenPoll) = (.milliseconds(5), .milliseconds(20), .milliseconds(20))
+        let live = makeStore(fake, timing: timing)
+        await live.start().value
+        fake.send(.hello(DaemonInfo(instanceID: "first", revision: 1)))
+        try await eventually("a live connection") { live.connection == .live }
+        fake.failures["status"] = "broken"
+        await live.refresh().value
+        try expect(live.loadError == "broken" && live.connection == .live, "a state that nobody can read")
+        fake.failures = [:]
+        try await eventually("the state again, without an event") { live.loadError == nil }
+        await live.refresh().value
+        let before = fake.count("status")
+        try await Task.sleep(for: .milliseconds(150))
+        try expect(fake.count("status") - before <= 1, "no timer after that, not \(fake.count("status") - before) more")
+        live.stop()
     }
 
     // MARK: Modes
@@ -200,9 +344,23 @@ extension MCPScopeSmoke {
         try expect(facts[1]?.reason?.contains("key") == true && facts[3]?.glyph == .fine && facts[3]?.reason == nil, "why a row has no result")
         try expect(facts[3]?.spoken == "Works" && facts[1]?.spoken == "Not tested", "what VoiceOver says")
 
+        // A test of one server says nothing about the others, and a number of tools beside it would look like a result.
+        cli.catalog = [cli.remote("figma", ["tool_count": 8]), cli.remote("notion", ["tool_count": 14])]
+        for servers in [[], [cli.remote("figma"), cli.remote("notion")]] {
+            cli.repos = [cli.repo("web-app", servers: servers)]
+            await store.refresh().value
+        }
+        func words() -> [String?] { store.repo("web-app")!.servers.map { store.fact(about: $0, in: store.repo("web-app")!)?.text } }
+        try expect(words() == ["8 tools", "14 tools"], "no test: \(words())")
+        await store.testConnection(of: "figma", in: "web-app").value
+        try expect(words() == ["Works", "Not tested"], "one test: \(words())")
+        try expect(try store.fact(about: row(store, "notion", "web-app"), in: store.repo("web-app")!)?.reason == nil, "no reason against a test")
+
+        try expect(store.serviceObstacle == nil, "a service that answers")
         cli.isRunning = false
         await store.refresh().value
-        try expect(store.whyNothingToTest(in: store.repo("web-app")!) == "The service is not running.", "why there is no test")
+        try expect(store.whyNothingToTest(in: store.repo("web-app")!) == "The service is not running." && store.serviceObstacle == "The service is not running.",
+                   "why there is no test and no pause")
     }
 
     static func checkRepositoryTestResults() async throws {
@@ -247,6 +405,7 @@ extension MCPScopeSmoke {
         await store.setServer("notion", in: "web-app", on: false).value
         try expect(result("notion") == nil && result("linear") != nil, "no result after a switch")
         try expect(try fact("notion") == nil, "no facts about a server that is off")
+        try expect(store.state(of: try row(store, "notion", "web-app"), in: repo)?.word == "Off from the next session", "sessions that run keep it")
         store.undoLastSwitch()
         try await eventually("the old switch") { store.repo("web-app")?.servers.first { $0.name == "notion" }?.enabled == true }
         try expect(result("notion") == nil, "no old result, although the switch is back")
@@ -258,6 +417,16 @@ extension MCPScopeSmoke {
         await store.rewriteConfigFiles().value
         try expect(result("notion") == nil && result("linear") == nil && result("notion", "docs-site") == nil, "no result about old files")
         await testAll()
+
+        // Connecting a repository again writes its files, and the status shows no difference. Connect names it by its folder.
+        cli.on["api-server"] = ["linear": true]
+        await store.refresh().value
+        await store.testConnections(in: "api-server").value
+        try expect(result("linear", "api-server") != nil, "a result in a second repository")
+        store.forgetTests(after: .repo("/tmp/api-server"))
+        try expect(result("linear", "api-server") == nil && result("notion") != nil, "no result after connecting again")
+        cli.on["api-server"] = nil
+        await store.refresh().value
         cli.instance = "second"
         await store.refresh().value
         try expect(result("notion") == nil, "no result about a service that has started again")
@@ -285,18 +454,127 @@ extension MCPScopeSmoke {
         try expect(result("notion")?.problems.map(\.text) == ["broken"], "why a test could not run")
     }
 
+    /// One cause stands once above the list, with one button.
+    static func checkRepositorySharedFindings() async throws {
+        let cli = RepositoryBackend()
+        cli.repos = [cli.repo("web-app", servers: ["figma", "github", "linear", "notion"].map { cli.remote($0) })]
+        let files = "claude config check failed: no"
+        cli.reports = [
+            "figma": ["ok": false, "failures": [files, "loopback MCP probe failed: timeout"], "warnings": ["trust"]],
+            "github": ["ok": false, "failures": [files]], "linear": ["warnings": ["trust", "only here"]],
+        ]
+        let store = makeStore(cli)
+        await store.refresh().value
+        let repo = store.repo("web-app")!
+        await store.testConnection(of: "figma", in: "web-app").value
+        try expect(store.sharedFindings(in: repo).isEmpty && store.firstTestProblem(in: repo)?.repair == .rewriteFiles, "one result shares nothing")
+        await store.testConnections(in: "web-app").value
+        let shared = store.sharedFindings(in: repo)
+        try expect(shared.problems.map(\.text) == ["The Claude Code settings here do not point to MCPScope."] && shared.notes == ["trust"], "\(shared)")
+        let rows = repo.servers.compactMap { store.testResult(of: $0.name, in: "web-app")?.without(shared) }
+        try expect(rows.map { $0.problems.map(\.text) } == [["figma did not answer: timeout"], [], [], []] && rows.map(\.notes) == [[], [], ["only here"], []],
+                   "what is left for the rows: \(rows)")
+        try expect(store.firstTestProblem(in: repo) == shared.problems[0], "the button to press")
+
+        // Try Again is for every server with this problem.
+        cli.reports = ["figma": ["ok": false, "failures": ["busy"]], "notion": ["ok": false, "failures": ["busy"]]]
+        await store.testConnections(in: "web-app").value
+        cli.calls = []
+        store.repair(store.sharedFindings(in: repo).problems[0], in: "web-app")
+        try expect(store.isRepairing(store.sharedFindings(in: repo).problems[0], in: "web-app"), "the tests run")
+        try await eventually("two tests") { cli.calls.sorted() == ["verify web-app figma", "verify web-app notion"] }
+
+        // Another problem comes first. It has the prominent button.
+        cli.attention = [["code": "server_error", "severity": "warning", "title": "linear fails", "server": "linear"]]
+        await store.refresh().value
+        try expect(store.firstTestProblem(in: repo) == nil, "one prominent button")
+    }
+
     static func checkRepositoryRepairs() async throws {
         let cli = RepositoryBackend(), host = FakeHost()
         cli.repos = [cli.repo("web-app", servers: [cli.remote("figma"), cli.remote("notion")])]
+        cli.reports = ["notion": ["ok": false, "failures": ["codex config check failed: no", #"server "notion" is missing a vaulted header secret"#]]]
         let store = makeStore(cli, host: host)
         await store.refresh().value
         await store.testConnection(of: "notion", in: "web-app").value
+        let problems = store.testResult(of: "notion", in: "web-app")?.problems ?? []
+        try expect(problems.map(\.repair) == [.rewriteFiles, .enterKey], "two problems: \(problems)")
         cli.calls = []
-        store.repair(.rewriteFiles, for: "notion", in: "web-app")
-        try expect(store.isRepairing(.rewriteFiles, for: "notion", in: "web-app"), "one click is enough")
-        try await eventually("new files, then the same test") { cli.calls == ["render web-app", "verify web-app notion"] }
-        store.repair(.enterKey, for: "notion", in: "web-app")
+        store.repair(problems[0], in: "web-app")
+        try expect(store.isRepairing(problems[0], in: "web-app"), "one click is enough")
+        try await eventually("new files, then the same test") { cli.calls == ["render web-app", "verify web-app notion"] && !store.isTesting(store.repo("web-app")!) }
+        store.repair(problems[1], in: "web-app")
         try expect(store.keyRequest == "notion" && store.route == .servers("notion") && host.opened == ["window"], "the form for the key")
+
+        // The click on Resume makes the result old at once. The test still runs again.
+        cli.catalog = [cli.remote("figma"), cli.remote("notion")]
+        cli.reports["notion"] = ["ok": false, "failures": ["stuck"], "kill_test": [
+            "attempted": true, "passed": false, "tools_before_kill": 5, "tools_while_killed": 0, "tools_after_restore": 0, "restored_enabled": false, "detail": "stuck",
+        ] as [String: Any]]
+        await store.testConnection(of: "notion", in: "web-app", includingPause: true).value
+        guard let stuck = store.testResult(of: "notion", in: "web-app")?.problems.first, stuck.repair == .resume else {
+            throw Failure(description: "expected a server that is still paused")
+        }
+        cli.calls = []
+        store.repair(stuck, in: "web-app")
+        try await eventually("no pause, then the same test") { cli.calls == ["kill notion off", "verify web-app notion"] }
+    }
+
+    /// MCPScope does not write over the work of somebody else. The same button again would lead nowhere.
+    static func checkRepositoryRefusedFiles() async throws {
+        let cli = RepositoryBackend(), host = FakeHost()
+        cli.repos = [cli.repo("web-app", servers: [cli.remote("figma"), cli.remote("notion")]), cli.repo("docs-site", servers: [cli.remote("notion")])]
+        let failure = ["ok": false, "failures": ["claude config check failed: points to https://mcp.figma.example/mcp"]] as [String: Any]
+        cli.reports = ["figma": failure, "notion": failure]
+        cli.renderError = "mcpscope: could not write 1 file"
+        func file(_ repo: String, _ agent: String, _ status: String, _ detail: String = "") -> [String: Any] {
+            ["repo": repo, "vendor": agent, "path": "/tmp/\(repo)/\(agent)", "status": status, "detail": detail]
+        }
+        cli.files = [file("web-app", "claude", "refused_drift"), file("web-app", "codex", "unchanged"), file("docs-site", "agy", "refused_foreign")]
+        let store = makeStore(cli, host: host)
+        await store.refresh().value
+        let repo = store.repo("web-app")!
+        await store.testConnections(in: "web-app").value
+        cli.calls = []
+        store.repair(store.sharedFindings(in: repo).problems[0], in: "web-app")
+        try await eventually("the same tests after the refusal") { cli.calls.count == 4 && !store.isTesting(repo) }
+        let words = "Somebody changed the Claude Code settings of web-app after MCPScope wrote them."
+        let problems = store.sharedFindings(in: repo).problems
+        try expect(problems.map(\.text) == [words] && problems.map(\.repair) == [.review], "why, and the step that works: \(problems)")
+        try expect(store.notices.map(\.detail) == [words] && store.notices.map(\.review) == ["web-app"], "the same in the notice")
+        store.repair(problems[0], in: "web-app")
+        try expect(store.route == .connect && host.opened == ["window"], "Review opens Connect")
+
+        cli.files = [file("web-app", "claude", "refused_foreign", "unmanaged file"), file("web-app", "codex", "refused_tracked"),
+                     file("web-app", "agy", "refused_tracked")]
+        await store.rewriteConfigFiles(of: "web-app").value
+        let two = ["Codex", "Antigravity"].formatted()
+        try expect(store.notices.last?.detail == "MCPScope does not write over the Claude Code settings of web-app: unmanaged file. "
+            + "MCPScope does not change the \(two) settings of web-app, because Git tracks them.",
+                   "a sentence for each reason: \(store.notices.last?.detail ?? "")")
+
+        // Another error is no refusal, and new files end one.
+        cli.files = []
+        await store.rewriteConfigFiles(of: "web-app").value
+        try expect(store.notices.last?.detail == "could not write 1 file" && store.notices.last?.review == nil, "another error")
+        cli.renderError = nil
+        await store.rewriteConfigFiles(of: "web-app").value
+        try expect(store.notices.last?.text == "The config files of web-app are up to date.", "new files")
+        await store.testConnections(in: "web-app").value
+        try expect(store.sharedFindings(in: repo).problems.map(\.repair) == [.rewriteFiles], "no old refusal")
+
+        // The user has repaired the file by hand. When the same problem comes back, it has another cause.
+        func repairs() -> [TestProblem.Repair] { ["figma", "notion"].flatMap { store.testResult(of: $0, in: "web-app")?.problems.map(\.repair) ?? [] } }
+        (cli.renderError, cli.files) = ("mcpscope: could not write 1 file", [file("web-app", "claude", "refused_drift")])
+        await store.rewriteConfigFiles(of: "web-app").value
+        cli.reports["notion"] = nil
+        await store.testConnections(in: "web-app", of: ["notion"]).value
+        try expect(repairs() == [.review], "figma still has the problem: \(repairs())")
+        cli.reports["figma"] = nil
+        await store.testConnections(in: "web-app").value
+        cli.reports["figma"] = failure
+        await store.testConnections(in: "web-app").value
+        try expect(repairs() == [.rewriteFiles], "a new problem: \(repairs())")
     }
 
     // MARK: Sidebar
@@ -329,6 +607,7 @@ extension MCPScopeSmoke {
         try expect(store.serviceLine.glyph == .fine && store.serviceLine.text == "Service running", "a quiet line")
         _ = await glyphs([item("warning", ["code": "service_outdated"])])
         try expect(store.serviceLine.glyph == .problem, "an old service")
+        try expect(store.serviceLine.help == "Show Health", "what a click does")
         cli.isRunning = false
         await store.refresh().value
         try expect(store.serviceLine.glyph == .critical && store.serviceLine.text == "Service stopped", "a stopped service")
@@ -342,6 +621,14 @@ private final class RepositoryBackend: PartialBackend {
     var catalog: [[String: Any]] = []
     var attention: [[String: Any]] = []
     var isRunning = true
+    var statusError: String?
+    /// What the test of a server reports. Without an entry the server works.
+    var reports: [String: [String: Any]] = [:]
+    /// A pause test can leave a server behind like this.
+    private var paused: Set<String> = []
+    /// What `render --check` says about the config files.
+    var files: [[String: Any]] = []
+    var renderError: String?
     var calls: [String] = []
 
     func remote(_ name: String, _ more: [String: Any] = [:]) -> [String: Any] {
@@ -360,19 +647,42 @@ private final class RepositoryBackend: PartialBackend {
     }
 
     func status() async throws -> StatusSnapshot {
+        if let statusError { throw CLIRunnerError.executionFailed(code: 1, stderr: statusError) }
+        let rows = repos.map { repo in
+            repo.merging(["servers": (repo["servers"] as? [[String: Any]] ?? []).map { server in
+                paused.contains(server["name"] as? String ?? "") ? server.merging(["killed": true]) { $1 } : server
+            }]) { $1 }
+        }
         let json: [String: Any] = [
             "version": "0.4.0", "manifest_path": "", "broker_reachable": isRunning, "broker_transport": "unix", "broker_url": "", "instance_id": "a",
-            "revision": 1, "catalog": catalog, "repos": repos, "attention": attention,
+            "revision": 1, "catalog": catalog, "repos": rows, "attention": attention,
         ]
         return try JSONDecoder().decode(StatusSnapshot.self, from: JSONSerialization.data(withJSONObject: json))
     }
 
-    func verify(repo: String, server: String, killTest: Bool) async throws -> VerifyReport {
-        calls.append("verify \(repo) \(server)")
-        let json: [String: Any] = ["ok": true, "verdict": "READY", "repo_slug": repo, "server": server, "expected_endpoint": "",
-                                   "failures": [], "warnings": []]
-        return try JSONDecoder().decode(VerifyReport.self, from: JSONSerialization.data(withJSONObject: json))
+    func setKill(server: String, killed: Bool) async throws -> KillResult {
+        calls.append("kill \(server) \(killed ? "on" : "off")")
+        if killed { paused.insert(server) } else { paused.remove(server) }
+        return try JSONDecoder().decode(KillResult.self, from: JSONSerialization.data(withJSONObject: ["server": server, "killed": killed, "transport": "unix"]))
     }
 
-    func render(repo: String) async throws { calls.append("render \(repo)") }
+    func verify(repo: String, server: String, killTest: Bool) async throws -> VerifyReport {
+        calls.append("verify \(repo) \(server)")
+        if killTest { paused.insert(server) }
+        let json: [String: Any] = ["ok": true, "verdict": "READY", "repo_slug": repo, "server": server, "expected_endpoint": "",
+                                   "failures": [], "warnings": []]
+        return try JSONDecoder().decode(VerifyReport.self, from: JSONSerialization.data(withJSONObject: json.merging(reports[server] ?? [:]) { $1 }))
+    }
+
+    func ensureInitialized() async throws {}
+
+    func render(repo: String) async throws {
+        calls.append("render \(repo)")
+        if let renderError { throw CLIRunnerError.executionFailed(code: 1, stderr: renderError) }
+    }
+
+    func checkConfigFiles() async throws -> ConfigFilesReport {
+        calls.append("render --check")
+        return try JSONDecoder().decode(ConfigFilesReport.self, from: JSONSerialization.data(withJSONObject: ["actions": files]))
+    }
 }

@@ -17,13 +17,14 @@ extension AppStore {
         load(\.audit) { [backend] in try await backend.audit(repoPath: nil) }
     }
 
-    /// Writes the config files of all connected repos and their worktrees again, or only those of one repo.
-    /// Use it when a check says that they are out of date.
+    /// Writes the config files of all connected repos and their worktrees again. Use it when a check
+    /// says that they are out of date.
     @discardableResult
-    public func rewriteConfigFiles(of repo: String? = nil) -> Task<Void, Never> {
-        change(.global(.configFiles), failure: "Could not rewrite the config files\(repo.map { " of \($0)" } ?? "")") { [self] in
-            if let repo { try await backend.render(repo: repo) } else { try await backend.renderAll() }
-            post(.success, "The config files of \(repo ?? "all repositories") are up to date.", about: .global(.configFiles))
+    public func rewriteConfigFiles() -> Task<Void, Never> {
+        change(.global(.configFiles), failure: "Could not rewrite the config files") { [self] in
+            try await backend.renderAll()
+            refusedFiles = [:]
+            post(.success, "The config files of all repositories are up to date.", about: .global(.configFiles))
             if health.value != nil { loadHealth() }
         }
     }

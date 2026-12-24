@@ -7,9 +7,11 @@ struct RepositoryServers: View {
     let repo: RepoRow
 
     var body: some View {
+        let shared = store.sharedFindings(in: repo), first = store.firstTestProblem(in: repo)
         Section {
+            if !shared.isEmpty { TestFindings(problems: shared.problems, notes: shared.notes, repo: repo, hasGlyphs: true, first: first) }
             ForEach(repo.servers) { server in
-                RepositoryServerRow(server: server, repo: repo)
+                RepositoryServerRow(server: server, repo: repo, shared: shared, first: first)
             }
             AddServerMenu(repo: repo) { RowMenuLabel(title: "Add Server…", symbol: "chevron.down") }
                 .rowMenu()
@@ -23,7 +25,7 @@ struct RepositoryServers: View {
                 }
             }
         } footer: {
-            Text("A live change reaches running agents at once.").formFooter()
+            Text("A live change reaches running agents at once.").detailText()
         }
     }
 }
@@ -90,8 +92,8 @@ extension View {
             .accessibilityLabel(sentence).accessibilityHint(hint ?? "")
     }
 
-    /// The explanation below a section of a form.
-    func formFooter() -> some View {
+    /// Text of the second level that can need several lines, such as the footer of a section.
+    func detailText() -> some View {
         font(.detail).foregroundStyle(.detail)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)

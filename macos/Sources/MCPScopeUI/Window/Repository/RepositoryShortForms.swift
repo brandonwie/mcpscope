@@ -37,7 +37,7 @@ struct MissingRepository: View {
         Section {
             AnswerBlock(scope: .repo(repo.slug))
         } footer: {
-            Text("When you have moved the folder, connect it again at its new place.").formFooter()
+            Text("When you have moved the folder, connect it again at its new place.").detailText()
         }
     }
 }

@@ -4,7 +4,19 @@ import MCPScopeCore
 extension AppStore {
     /// The result of the last test. Nil before the first one, and as soon as something has changed since.
     public func testResult(of server: String, in repo: String) -> TestResult? {
-        TestResult(connectionTest(of: server, in: repo))
+        TestResult(connectionTest(of: server, in: repo), refused: refusedFiles[repo] ?? [])
+    }
+
+    /// The servers whose last test has found this problem.
+    private func servers(with problem: TestProblem, in slug: String) -> [String] {
+        (repo(slug)?.servers ?? []).map(\.name).filter { testResult(of: $0, in: slug)?.problems.contains(problem) == true }
+    }
+
+    /// The problem whose button is the prominent one of the page. Nil while the first line has another problem.
+    public func firstTestProblem(in repo: RepoRow) -> TestProblem? {
+        guard answer(for: .repo(repo.slug)).headline.id == Answer.Line.failedTests else { return nil }
+        let results = repo.servers.compactMap { testResult(of: $0.name, in: repo.slug) }
+        return SharedFindings(results).problems.first ?? results.compactMap(\.problems.first).first
     }
 
     public func isTesting(_ repo: RepoRow) -> Bool {
@@ -23,7 +35,7 @@ extension AppStore {
 
     /// Why a test of this server cannot pass now. Nil when a test makes sense.
     public func whyNotTested(_ server: RepoServerRow) -> String? {
-        if let reason = whyServiceCannotTest { return reason }
+        if let serviceObstacle { return serviceObstacle }
         if server.signIn == .byAgent { return "Each agent signs in to \(server.name) on its own, so MCPScope cannot test it." }
         if !server.enabled { return "\(server.name) is off here." }
         if server.isPaused { return "\(server.name) is paused everywhere." }
@@ -34,14 +46,9 @@ extension AppStore {
 
     /// Why nothing in this repository can be tested now.
     public func whyNothingToTest(in repo: RepoRow) -> String? {
-        if let reason = whyServiceCannotTest { return reason }
+        if let serviceObstacle { return serviceObstacle }
         if repo.servers.contains(where: { whyNotTested($0) == nil }) { return nil }
         return repo.servers.contains(where: \.enabled) ? "None of the servers that are on here can be tested." : "No server is on here."
-    }
-
-    private var whyServiceCannotTest: String? {
-        if isServiceStarting { return "The service is starting." }
-        return snapshot?.brokerReachable == true ? nil : "The service is not running."
     }
 
     /// Tests the servers of a repository that can be tested, or only those with these names.
@@ -61,6 +68,8 @@ extension AppStore {
                     if let server = waiting.next() { group.addTask { await self.testInTurn(server, slug) } }
                 }
             }
+            // The user has repaired the refused files. When the problem comes back, it has another cause.
+            if !servers.isEmpty, let files = refusedFiles[slug], self.servers(with: .refused(files), in: slug).isEmpty { refusedFiles[slug] = nil }
         }
     }
 
@@ -73,42 +82,43 @@ extension AppStore {
         }
     }
 
-    /// Repairs what a test has found. A repair makes the old results worthless, so the tests run again after it.
-    public func repair(_ repair: TestProblem.Repair, for server: String, in slug: String) {
+    /// Work that makes the results of a repository worthless. The same tests run again after it.
+    @discardableResult
+    func repeatTests(in slug: String, after work: @autoclosure () -> Task<Void, Never>) -> Task<Void, Never> {
+        // First, because the results can go away as soon as the work begins.
         let tested = (repo(slug)?.servers ?? []).map(\.name).filter { testResult(of: $0, in: slug) != nil }
-        let work: Task<Void, Never>
-        switch repair {
-        case .rewriteFiles: work = rewriteConfigFiles(of: slug)
-        case .startService: work = startService()
-        case .restartService: work = restartService()
-        case .resume: work = setPaused(false, server: server)
-        case .tryAgain:
-            testConnection(of: server, in: slug)
-            return
-        case .signIn:
-            signIn(to: server)
-            return
+        let work = work()
+        return Task {
+            await work.value
+            await testConnections(in: slug, of: tested).value
+        }
+    }
+
+    /// Repairs what a test has found, for every server with this problem.
+    public func repair(_ problem: TestProblem, in slug: String) {
+        let servers = servers(with: problem, in: slug)
+        guard let server = servers.first else { return }
+        switch problem.repair {
+        case .rewriteFiles: rewriteConfigFiles(of: slug)
+        case .startService: repeatTests(in: slug, after: startService())
+        case .restartService: repeatTests(in: slug, after: restartService())
+        case .resume: repeatTests(in: slug, after: setPaused(false, server: server))
+        case .signIn: signIn(to: server)
         case .enterKey:
             keyRequest = server
             show(.servers(server))
-            return
-        case .review:
-            if let repo = repo(slug) { review(repo) }
-            return
-        }
-        Task {
-            await work.value
-            testConnections(in: slug, of: tested)
+        case .review: if let repo = repo(slug) { review(repo) }
+        case .tryAgain: testConnections(in: slug, of: servers)
         }
     }
 
     /// The repair has begun, so a second click makes no sense.
-    public func isRepairing(_ repair: TestProblem.Repair, for server: String, in slug: String) -> Bool {
-        switch repair {
+    public func isRepairing(_ problem: TestProblem, in slug: String) -> Bool {
+        switch problem.repair {
         case .rewriteFiles: return isPending(.global(.configFiles))
         case .startService, .restartService: return isPending(.global(.service))
-        case .resume, .signIn: return isPending(.server(server)) || isSigningIn(to: server)
-        case .tryAgain: return connectionTest(of: server, in: slug).isLoading
+        case .resume, .signIn: return servers(with: problem, in: slug).contains { isPending(.server($0)) || isSigningIn(to: $0) }
+        case .tryAgain: return servers(with: problem, in: slug).contains { connectionTest(of: $0, in: slug).isLoading }
         case .enterKey, .review: return false
         }
     }
