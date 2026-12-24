@@ -156,17 +156,40 @@ func fakeService(t *testing.T, home string, handle http.HandlerFunc) (stop func(
 	return stop
 }
 
-// installServiceFile makes the service look installed. It starts nothing.
+// installServiceFile makes the service of these settings look installed, by an older program. It starts
+// nothing.
 func installServiceFile(t *testing.T) (path string) {
 	t.Helper()
+	return installEntry(t, ownEntry("/opt/old/mcpscope"))
+}
+
+func installEntry(t *testing.T, e serviceEntry) (path string) {
+	t.Helper()
 	path = servicePath(os.Getenv("HOME"))
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
+	data := renderPlist(e, "/usr/bin")
+	if goos == "linux" {
+		data = renderUnit(e, "/usr/bin")
 	}
-	if err := os.WriteFile(path, []byte("/opt/old/mcpscope serve"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, path, string(data))
 	return path
+}
+
+// on plays another system until the test ends.
+func on(t *testing.T, system string) {
+	t.Helper()
+	was := goos
+	t.Cleanup(func() { goos = was })
+	goos = system
+}
+
+// onBoth runs a test on a Mac and on Linux.
+func onBoth(t *testing.T, test func(t *testing.T)) {
+	for _, system := range []string{"darwin", "linux"} {
+		t.Run(system, func(t *testing.T) {
+			on(t, system)
+			test(t)
+		})
+	}
 }
 
 // runningCommand is the real command in its own process.

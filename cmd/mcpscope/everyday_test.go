@@ -2,11 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -232,27 +232,51 @@ func TestOnSaysWhatIsStillMissing(t *testing.T) {
 	}
 }
 
-var realOpenApp = openApp // TestMain replaces it
-
 func TestOpenWithoutTheApp(t *testing.T) {
-	if runtime.GOOS == "darwin" {
-		t.Skip("here it would open the app")
+	on(t, "linux")
+	for _, line := range []string{"open", "open health", "open --help", "help open"} {
+		if out, err := captureRun(t, strings.Fields(line)...); err != errNoApp || out != "" {
+			t.Errorf("%s: %v\n%s", line, err, out)
+		}
 	}
-	if err := realOpenApp("mcpscope://show/overview"); err == nil || !strings.Contains(err.Error(), "macOS") || !strings.Contains(err.Error(), "mcpscope status") {
-		t.Error(err)
+	for _, line := range []string{"help", "__complete "} {
+		if out, err := captureRun(t, strings.Split(line, " ")...); err != nil || strings.Contains(out, "open") || !strings.Contains(out, "status") {
+			t.Errorf("%s names a command that is only for a Mac: %v\n%s", line, err, out)
+		}
+	}
+}
+
+// fakeOpen stands in for the tool that starts the app. It keeps its arguments and its variables.
+func fakeOpen(t *testing.T, home string) (args, variables string) {
+	t.Helper()
+	args, variables = filepath.Join(home, "args"), filepath.Join(home, "variables")
+	was := openTool
+	t.Cleanup(func() { openTool = was })
+	openTool = filepath.Join(home, "open")
+	script := fmt.Sprintf("#!/bin/sh\necho \"$*\" > %s\n/usr/bin/env > %s\n", args, variables)
+	if err := os.WriteFile(openTool, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return args, variables
+}
+
+// The tool hands its variables on to the app. With those of an agent the app would work on the
+// settings of that agent until somebody quits it.
+func TestOpenKeepsTheVariablesFromTheApp(t *testing.T) {
+	home := testHome(t)
+	_, variables := fakeOpen(t, home)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, "of-an-agent"))
+	t.Setenv("CODEX_HOME", filepath.Join(home, "of-an-agent"))
+	succeeds(t, "open")
+	if got := readFile(t, variables); strings.Contains(got, "of-an-agent") || strings.Contains(got, "MCPSCOPE") {
+		t.Errorf("the app would get\n%s", got)
 	}
 }
 
 func TestOpenNamesAPlaceInTheApp(t *testing.T) {
 	home := testHome(t)
 	saveFixture(t, home)
-	var opened []string
-	real := openApp
-	openApp = func(args ...string) error {
-		opened = args
-		return nil
-	}
-	defer func() { openApp = real }()
+	opened, _ := fakeOpen(t, home)
 	t.Chdir(filepath.Join(home, "web-app"))
 	for _, tc := range []struct{ line, want string }{
 		{"open", ""},
@@ -262,8 +286,8 @@ func TestOpenNamesAPlaceInTheApp(t *testing.T) {
 		{"open repos docs-site", "mcpscope://show/repos/docs-site"},
 		{"open repos .", "mcpscope://show/repos/web-app"},
 	} {
-		if _, err := captureRun(t, strings.Fields(tc.line)...); err != nil || strings.Join(opened, " ") != tc.want {
-			t.Errorf("%s: opened %q, %v", tc.line, opened, err)
+		if _, err := captureRun(t, strings.Fields(tc.line)...); err != nil || strings.TrimSpace(readFile(t, opened)) != strings.TrimSpace("-b dev.brandonwie.mcpscope "+tc.want) {
+			t.Errorf("%s: opened %q, %v", tc.line, readFile(t, opened), err)
 		}
 	}
 	for _, tc := range []struct{ line, want string }{
@@ -271,9 +295,9 @@ func TestOpenNamesAPlaceInTheApp(t *testing.T) {
 		{"open servers notio", `Did you mean "notion"?`},
 		{"open health notion", "takes no name"},
 	} {
-		opened = []string{"not called"}
-		if _, err := captureRun(t, strings.Fields(tc.line)...); err == nil || !strings.Contains(err.Error(), tc.want) || opened[0] != "not called" {
-			t.Errorf("%s: opened %q, %v", tc.line, opened, err)
+		writeFile(t, opened, "not called")
+		if _, err := captureRun(t, strings.Fields(tc.line)...); err == nil || !strings.Contains(err.Error(), tc.want) || readFile(t, opened) != "not called" {
+			t.Errorf("%s: opened %q, %v", tc.line, readFile(t, opened), err)
 		}
 	}
 }

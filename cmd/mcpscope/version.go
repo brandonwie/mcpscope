@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/xml"
 	"flag"
 	"os"
 	"path/filepath"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/status"
 	"github.com/brandonwie/mcpscope/internal/term"
 	"github.com/brandonwie/mcpscope/internal/version"
 )
@@ -40,7 +40,7 @@ func setupVersion(fs *flag.FlagSet) action {
 		info, serviceErr := askService(*path)
 		if serviceErr == nil {
 			v.DaemonRunning, v.DaemonVersion, v.DaemonCommit = true, info.Version, info.Commit
-			if v.DaemonOutdated = otherBuild(info, version.Commit()); v.DaemonOutdated && serviceInstalled() {
+			if v.DaemonOutdated = status.OtherBuild(info, version.Commit()); v.DaemonOutdated && installedHere() {
 				v.Command = "mcpscope service restart"
 			}
 		}
@@ -76,13 +76,6 @@ func askService(manifestPath string) (*broker.DaemonInfo, error) {
 	return info, serviceError(err)
 }
 
-// otherBuild compares the service with this command, which was built from commit. A build that
-// knows its commit is a release or a local build, and the same build of the service knows it too.
-// Every service since 0.4 also counts its revisions, so one without them is older.
-func otherBuild(service *broker.DaemonInfo, commit string) bool {
-	return service.Version != version.Version || commit != "" && (service.Commit != commit || service.Revision == 0)
-}
-
 func (v *versions) findApp() {
 	for _, folder := range appFolders {
 		folder, err := manifest.ExpandHome(folder)
@@ -99,29 +92,8 @@ func (v *versions) findApp() {
 
 // bundleVersion reads the version from the Info.plist of an app, without starting a tool.
 func bundleVersion(path string) string {
-	f, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	var plist struct {
-		Dict struct {
-			Items []struct {
-				XMLName xml.Name
-				Text    string `xml:",chardata"`
-			} `xml:",any"`
-		} `xml:"dict"`
-	}
-	if err := xml.NewDecoder(f).Decode(&plist); err != nil {
-		return ""
-	}
-	items := plist.Dict.Items
-	for i := range items {
-		if items[i].Text == "CFBundleShortVersionString" && i+1 < len(items) {
-			return items[i+1].Text
-		}
-	}
-	return ""
+	data, _ := os.ReadFile(path)
+	return plistValue(data, "CFBundleShortVersionString").Text
 }
 
 func (v *versions) print(p *term.Printer, serviceErr error) {

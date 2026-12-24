@@ -250,8 +250,10 @@ func (l *commandLine) backups() []candidate {
 
 func commandNames() []candidate {
 	var out []candidate
-	for _, c := range allCommands() {
-		out = append(out, candidate{c.name, c.summary})
+	for _, g := range commandTable() {
+		for _, c := range g.listed() {
+			out = append(out, candidate{c.name, c.summary})
+		}
 	}
 	return out
 }

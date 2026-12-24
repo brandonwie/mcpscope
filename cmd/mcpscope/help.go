@@ -37,9 +37,9 @@ func printHelp() error {
 	}
 	for _, g := range groups {
 		p.Printf("\n%s\n", p.Bold(g.title))
-		rows := make([][]string, len(g.commands))
-		for i, c := range g.commands {
-			rows[i] = []string{fmt.Sprintf("%-*s", width, c.label()), c.summary}
+		var rows [][]string
+		for _, c := range g.listed() {
+			rows = append(rows, []string{fmt.Sprintf("%-*s", width, c.label()), c.summary})
 		}
 		p.Table("  ", rows)
 	}
@@ -56,6 +56,9 @@ func (c command) label() string {
 }
 
 func (c command) printHelp() error {
+	if c.app && goos != "darwin" {
+		return errNoApp
+	}
 	p := term.New(os.Stdout)
 	p.Printf("%s.\n", c.summary)
 	if c.about != "" {

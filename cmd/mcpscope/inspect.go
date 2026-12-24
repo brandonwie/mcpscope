@@ -24,7 +24,11 @@ import (
 
 func setupScan(fs *flag.FlagSet) action {
 	depth := fs.Int("depth", 4, "how many `levels` of folders to look into")
-	allowHome := fs.Bool("allow-home", false, "allow a scan of the whole home folder; macOS then asks for permissions")
+	allow := "allow a scan of the whole home folder"
+	if goos == "darwin" {
+		allow += "; macOS then asks for permissions"
+	}
+	allowHome := fs.Bool("allow-home", false, allow)
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
 		rep, err := scanner.ScanRoots(args, scanner.Options{MaxDepth: *depth, AllowHome: *allowHome})

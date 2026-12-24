@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"net/url"
-	"runtime"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -16,12 +15,19 @@ const appBundleID = "dev.brandonwie.mcpscope"
 // appSections are the places in the desktop app that a link can show.
 var appSections = []string{"overview", "repos", "servers", "activity", "connect", "health", "backups", "settings"}
 
-// openApp is a variable, because a test must not start the app of the computer it runs on.
-var openApp = func(args ...string) error {
-	if runtime.GOOS != "darwin" {
-		return errors.New("the desktop app is only for macOS. Here, see the state of everything with: mcpscope status")
+// errNoApp is the answer on every other system than macOS.
+var errNoApp = errors.New("the desktop app is only for macOS. Here, see the state of everything with: mcpscope status")
+
+// openTool is a variable, because a test must not start the app of the computer it runs on.
+var openTool = "/usr/bin/open"
+
+func openApp(args ...string) error {
+	if goos != "darwin" {
+		return errNoApp
 	}
-	if err := runTool(10*time.Second, "/usr/bin/open", append([]string{"-b", appBundleID}, args...)...); err != nil {
+	// The tool hands its variables on to an app that it starts. An agent would start the app on its own
+	// settings that way, such as CLAUDE_CONFIG_DIR, so the tool gets none.
+	if err := runTool(10*time.Second, []string{}, openTool, append([]string{"-b", appBundleID}, args...)...); err != nil {
 		return fmt.Errorf("macOS could not open MCPScope.app. Is it in the Applications folder? Without the app, use: mcpscope status\n%w", err)
 	}
 	return nil

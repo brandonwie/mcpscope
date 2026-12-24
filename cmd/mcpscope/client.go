@@ -7,12 +7,13 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
-	"strings"
 	"syscall"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/onboard"
 )
@@ -166,23 +167,36 @@ func serviceError(err error) error {
 	if reason, fix := outage(err); reason != "" {
 		return errors.New(reason + fix)
 	}
-	// The client ends the error of a refused request with the JSON body of the reply.
-	if _, body, ok := strings.Cut(err.Error(), ": {"); ok {
-		var reply struct{ Error string }
-		if json.Unmarshal([]byte("{"+body), &reply) == nil && reply.Error != "" {
-			return errors.New(reply.Error)
-		}
+	if reason := answered(err); reason != "" {
+		return errors.New(reason)
 	}
 	return err
 }
 
-// restartHint says how to start the service again. There is a command only for an installed one:
-// every other service belongs to the program that started it.
+// The client ends the error of a refused request with the JSON body of the reply. It cuts a long body,
+// so this also finds a text without its end.
+var replyError = regexp.MustCompile(`daemon \S+ \S+ returned HTTP \d+: \{.*?"error":("(?:[^"\\]|\\[^u]|\\u[0-9a-fA-F]{4})*)("?)`)
+
+// answered returns the reason that the service gave for a refused request, or nothing.
+func answered(err error) (reason string) {
+	m := replyError.FindStringSubmatch(err.Error())
+	if m == nil || json.Unmarshal([]byte(m[1]+`"`), &reason) != nil {
+		return ""
+	}
+	if reason = failure.Clean(reason); m[2] == "" {
+		reason += "..."
+	}
+	return reason
+}
+
+// restartHint says how to start the service again. A command does it only for an installed one: every
+// other service belongs to the program that started it. Where none can be installed, the command says
+// how to do it by hand.
 func restartHint() string {
-	if serviceInstalled() {
+	if installedHere() || !canInstall() {
 		return ". Restart it with: mcpscope service restart"
 	}
-	return ". Quit the MCPScope app or the terminal that runs it, then start it again"
+	return ". " + sentence(howToStop()) + ", then start it again"
 }
 
 // outage says why the service cannot be reached, and how to change that. It returns nothing
@@ -202,10 +216,13 @@ func notRunning(err error) bool {
 	return errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED)
 }
 
-// startCommand names what starts the service. A restart also starts one that is installed.
+// startCommand names what starts the service on this computer.
 func startCommand() string {
-	if serviceInstalled() {
-		return "mcpscope service restart"
+	switch {
+	case !canInstall():
+		return "mcpscope serve"
+	case installedHere():
+		return "mcpscope service restart" // it also starts one
 	}
 	return "mcpscope service install"
 }
