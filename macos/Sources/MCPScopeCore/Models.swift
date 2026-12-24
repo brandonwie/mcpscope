@@ -553,9 +553,12 @@ public struct VerifyReport: Codable, Equatable, Sendable {
     public let killTest: KillTestResult?
     public let failures: [String]
     public let warnings: [String]
+    /// What is behind those failures and warnings that come from the config files. The `message` of each one
+    /// also stands in `failures` or `warnings`. Nil from an older CLI.
+    public let conflicts: [ShadowConflict]?
 
     enum CodingKeys: String, CodingKey {
-        case ok, verdict, server, failures, warnings
+        case ok, verdict, server, failures, warnings, conflicts
         case repoSlug = "repo_slug"
         case expectedEndpoint = "expected_endpoint"
         case liveProbe = "live_probe"

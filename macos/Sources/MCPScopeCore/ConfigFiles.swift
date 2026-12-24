@@ -1,0 +1,58 @@
+import Foundation
+
+/// The config files of all connected repos and their worktrees, as `mcpscope render --check --json` finds
+/// them. The check changes nothing.
+public struct ConfigFilesReport: Codable, Equatable, Sendable {
+    public let files: [ConfigFile]
+
+    enum CodingKeys: String, CodingKey {
+        case files = "actions"
+    }
+}
+
+/// One config file that MCPScope keeps for an agent.
+public struct ConfigFile: Codable, Equatable, Identifiable, Sendable {
+    public enum State: Equatable, Sendable {
+        case upToDate
+        /// MCPScope would write something else now.
+        case outOfDate
+        /// Somebody changed it after MCPScope had written it. MCPScope does not write over that.
+        case changedByHand
+        /// The user or another tool made it.
+        case foreign
+        /// It is in Git, so a team shares it.
+        case sharedInGit
+        /// The folder of the repo is gone.
+        case missingFolder
+    }
+
+    public var id: String { [repo, vendor, path].joined(separator: ":") }
+    /// The slug of the repo.
+    public let repo: String
+    /// The ID of the agent. `Agent.name(of:)` has the name.
+    public let vendor: String
+    public let path: String
+    public let status: String
+    /// Why MCPScope leaves the file alone.
+    public let detail: String?
+    /// The command that lets MCPScope write the file.
+    public let repair: String?
+
+    public var state: State {
+        switch status {
+        case "drift", "would_update": return .outOfDate
+        case "refused_drift": return .changedByHand
+        case "refused_tracked": return .sharedInGit
+        case "skipped_missing": return .missingFolder
+        // A newer CLI can refuse a file for a reason that this app does not know.
+        default: return status.hasPrefix("refused") ? .foreign : .upToDate
+        }
+    }
+}
+
+extension CLIRunner {
+    /// Ends with 1 when a file is out of date, and still prints the report.
+    public func checkConfigFiles() async throws -> ConfigFilesReport {
+        try await runJSON(["render", "--check", "--json"] + manifestArgs(), timeout: Self.longLimit, allowNonZeroWithStdout: true)
+    }
+}

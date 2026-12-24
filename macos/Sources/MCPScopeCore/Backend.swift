@@ -18,6 +18,10 @@ public protocol Backend: Sendable {
     func activity() async throws -> [ActivityEvent]
     func version() async throws -> VersionInfo
     func doctor() async throws -> DoctorReport
+    /// Which config files are out of date, and which ones MCPScope may not write.
+    func checkConfigFiles() async throws -> ConfigFilesReport
+    /// Makes the service read its list of servers again.
+    func syncBroker() async throws -> SyncResult
     /// The saved backups, newest first.
     func backups() async throws -> [BackupRecord]
 
@@ -102,6 +106,8 @@ extension PartialBackend {
     public func activity() async throws -> [ActivityEvent] { throw unavailable }
     public func version() async throws -> VersionInfo { throw unavailable }
     public func doctor() async throws -> DoctorReport { throw unavailable }
+    public func checkConfigFiles() async throws -> ConfigFilesReport { throw unavailable }
+    public func syncBroker() async throws -> SyncResult { throw unavailable }
     public func backups() async throws -> [BackupRecord] { throw unavailable }
 
     public func toggle(repo: String, server: String, enabled: Bool, exposure: String?,
