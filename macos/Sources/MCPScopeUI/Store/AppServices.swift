@@ -34,3 +34,12 @@ public protocol AppHost: AnyObject {
     /// Lets the user pick one folder. Nil when the user cancels. The main window is already open.
     func chooseFolder(title: String, message: String) async -> URL?
 }
+
+/// "Open at login". The app target implements it, because macOS can only register the app itself.
+@MainActor
+public protocol LoginItemManaging: AnyObject {
+    /// The user can also change this in System Settings, so read it again when the settings appear.
+    var isEnabled: Bool { get }
+    /// Throws when macOS refuses. The text of the error says what the user can do.
+    func setEnabled(_ on: Bool) throws
+}
