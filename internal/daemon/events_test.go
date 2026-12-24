@@ -213,12 +213,17 @@ func TestEventStreamReportsEachChangeOnce(t *testing.T) {
 		{"sign out without an account", func() error { return client.LogoutServer(ctx, "notion") }, nil, nil},
 		{"sign in from another process", func() error { return errors.Join(signInElsewhere(), client.Reload(ctx)) }, []string{"auth"}, func() bool { return notion().Authenticated }},
 		{"sign out", func() error { return client.LogoutServer(ctx, "notion") }, []string{"auth"}, func() bool { return !notion().Authenticated }},
+		{"sign in that a status request notices first", func() error { return errors.Join(signInElsewhere(), readStatus()) }, []string{"auth"}, func() bool { return notion().Authenticated }},
+		{"sign out again", func() error { return client.LogoutServer(ctx, "notion") }, []string{"auth"}, func() bool { return !notion().Authenticated }},
 		{"sign out of an account that the daemon did not notice", func() error { return errors.Join(signInElsewhere(), client.LogoutServer(ctx, "notion")) }, []string{"auth"}, func() bool { return !notion().Authenticated }},
 		{"set a vaulted header", setHeader, []string{"auth"}, func() bool { return sentry().Authenticated }},
 		{"replace the vaulted header", setHeader, []string{"auth"}, nil},
 		{"clear the vaulted header", func() error { return client.LogoutServer(ctx, "sentry") }, []string{"auth"}, func() bool { return sentry().OAuthStatus == "header_missing" }},
 		{"cache mode", cacheMode(true), []string{"cache"}, func() bool { return d.cache.Stats().Tier2Enabled }},
 		{"same cache mode", cacheMode(true), nil, nil},
+		{"cache size", func() error {
+			return errors.Join(edit(func(m *manifest.Manifest) { m.Cache.MaxEntries = 100 }), client.Reload(ctx))
+		}, []string{"cache"}, func() bool { return d.cache.Stats().MaxEntries == 100 }},
 		{"clear an empty cache", clearCache, nil, nil},
 		{"clear the cache", func() error {
 			_, _, err := d.cache.GetOrLoad(ctx, "notion", "", "key", true, false, func(context.Context) ([]byte, bool, time.Duration, error) { return []byte("{}"), true, 0, nil })
@@ -353,50 +358,102 @@ func TestEventStreamIsAdminOnly(t *testing.T) {
 	}
 }
 
-// fakeUpstream is a remote MCP server whose tool count and health a test can change.
-func fakeUpstream(t *testing.T) (url string, tools *atomic.Int32, down *atomic.Bool) {
-	tools, down = new(atomic.Int32), new(atomic.Bool)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req rpcRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		switch {
-		case down.Load():
-			http.Error(w, "down", http.StatusBadGateway)
-		case req.Method == "initialize":
-			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}`, req.ID)
-		case len(req.ID) == 0:
-			w.WriteHeader(http.StatusAccepted)
-		default:
-			list := make([]string, tools.Load())
-			for i := range list {
-				list[i] = fmt.Sprintf(`{"name":"tool-%d"}`, i)
-			}
-			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"tools":[%s]}}`, req.ID, strings.Join(list, ","))
-		}
-	}))
-	t.Cleanup(srv.Close)
-	return srv.URL, tools, down
+// fakeUpstream is a remote MCP server whose behaviour a test can change.
+type fakeUpstream struct {
+	url     string
+	tools   atomic.Int32
+	down    atomic.Bool
+	expired atomic.Bool   // the session is gone
+	renew   chan struct{} // an agent gets a new session when the test closes this
 }
 
-func callUncached(t *testing.T, d *Daemon, path, rpc string) {
-	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, d.ListenURL()+path, strings.NewReader(fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q}`, rpc)))
-	noErr(t, err)
-	req.Header.Set("Authorization", "Bearer "+d.localToken)
-	req.Header.Set("X-MCPScope-Cache", "bypass")
-	resp, err := http.DefaultClient.Do(req)
-	noErr(t, err)
-	defer resp.Body.Close()
-	if _, err := io.Copy(io.Discard, resp.Body); err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("%s: HTTP %d %v", rpc, resp.StatusCode, err)
+func startUpstream(t *testing.T) *fakeUpstream {
+	u := &fakeUpstream{renew: make(chan struct{})}
+	srv := httptest.NewServer(u)
+	t.Cleanup(srv.Close)
+	u.url = srv.URL
+	return u
+}
+
+func (u *fakeUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var req rpcRequest
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	reply := func(kind, value string) { fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,%q:%s}`, req.ID, kind, value) }
+	switch {
+	case u.down.Load():
+		http.Error(w, "down", http.StatusBadGateway)
+	case len(req.ID) == 0:
+		w.WriteHeader(http.StatusAccepted)
+	case req.Method == "initialize":
+		if u.expired.Load() {
+			select {
+			case <-u.renew:
+				u.expired.Store(false)
+			case <-r.Context().Done():
+			}
+		}
+		w.Header().Set("Mcp-Session-Id", "session")
+		reply("result", `{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}`)
+	case u.expired.Load():
+		http.NotFound(w, r)
+	case strings.Contains(string(req.Params), "refuse"):
+		reply("error", fmt.Sprintf(`{"code":-32000,"message":"no such page %s"}`, strings.Repeat("x", 5000)))
+	default:
+		list := make([]string, u.tools.Load())
+		for i := range list {
+			list[i] = fmt.Sprintf(`{"name":"tool-%d"}`, i)
+		}
+		reply("result", fmt.Sprintf(`{"tools":[%s]}`, strings.Join(list, ",")))
 	}
 }
 
+// send makes one request as an agent does. The answer never comes from the cache.
+func send(d *Daemon, path, worktree, rpc, params string) (string, error) {
+	token, err := manifest.ReadLocalToken(d.opts.StateDir, "")
+	if err != nil {
+		return "", err
+	}
+	body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q,"params":%s}`, rpc, params)
+	req, err := http.NewRequest(http.MethodPost, d.ListenURL()+path, strings.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-MCPScope-Cache", "bypass")
+	if worktree != "" {
+		req.Header.Set(worktreeHeader, worktree)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	reply, err := io.ReadAll(resp.Body)
+	if err == nil && resp.StatusCode != http.StatusOK {
+		err = fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return string(reply), err
+}
+
+func call(t *testing.T, d *Daemon, path, worktree, rpc, params string) string {
+	t.Helper()
+	reply, err := send(d, path, worktree, rpc, params)
+	if err != nil {
+		t.Fatalf("%s: %v %s", rpc, err, reply)
+	}
+	return reply
+}
+
+func signIn(t *testing.T, d *Daemon, id, url string) {
+	t.Helper()
+	noErr(t, d.oauth.Store.Put(oauth.TokenRecord{ServerID: id, UpstreamURL: url, AccessToken: "token", ExpiresAt: time.Now().Add(time.Hour)}))
+}
+
 func TestEventStreamFollowsTheConnection(t *testing.T) {
-	url, tools, down := fakeUpstream(t)
-	tools.Store(2)
+	up := startUpstream(t)
+	up.tools.Store(2)
 	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{
-		Servers: map[string]manifest.ServerConfig{"notion": remoteServer(url)},
+		Servers: map[string]manifest.ServerConfig{"notion": remoteServer(up.url)},
 		Repos: map[string]manifest.RepoConfig{
 			"web-app": {Path: "/tmp/web-app", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}}},
 		},
@@ -404,27 +461,28 @@ func TestEventStreamFollowsTheConnection(t *testing.T) {
 	log := readEvents(t, d)
 	log.next("hello")
 	notion := func() broker.ServerStatus { return serverStatus(t, client, "notion") }
-	list := func() { t.Helper(); callUncached(t, d, "/mcp/r/web-app/s/notion", "tools/list") }
+	const path = "/mcp/r/web-app/s/notion"
+	list := func() { t.Helper(); call(t, d, path, "", "tools/list", "{}") }
 
 	// The OAuth callback stores the token and then calls OnAuthReady.
-	noErr(t, d.oauth.Store.Put(oauth.TokenRecord{ServerID: "notion", UpstreamURL: url, AccessToken: "token", ExpiresAt: time.Now().Add(time.Hour)}))
+	signIn(t, d, "notion", up.url)
 	d.oauth.OnAuthReady("notion")
 	if got, s := log.catchUp(client), notion(); got != "auth,servers" || !s.Authenticated || !s.Connected || s.ToolCount != 2 {
 		t.Fatalf("sign in: %q %+v", got, s)
 	}
 	list()
-	if act := log.next("activity"); act.Revision != 0 || act.Activity == nil || act.Activity.Repo != "web-app" || act.Activity.Server != "notion" || act.Activity.Method != "tools/list" || act.Time != act.Activity.Timestamp {
+	if act := log.next("activity"); act.Revision != 0 || act.Activity == nil || act.Time != act.Activity.Timestamp {
 		t.Fatalf("activity %+v", act)
 	}
 	if got := log.catchUp(client); got != "" {
 		t.Fatalf("the same tool count published %q", got)
 	}
-	tools.Store(3)
+	up.tools.Store(3)
 	list()
 	if got, s := log.catchUp(client), notion(); got != "servers" || s.ToolCount != 3 {
 		t.Fatalf("new tool: %q %+v", got, s)
 	}
-	down.Store(true)
+	up.down.Store(true)
 	list()
 	if got, s := log.catchUp(client), notion(); got != "servers" || !strings.Contains(s.LastError, "502") {
 		t.Fatalf("failure: %q %+v", got, s)
@@ -433,29 +491,96 @@ func TestEventStreamFollowsTheConnection(t *testing.T) {
 	if got := log.catchUp(client); got != "" {
 		t.Fatalf("the same error published %q", got)
 	}
-	down.Store(false)
+	up.down.Store(false)
 	list()
 	if got, s := log.catchUp(client), notion(); got != "servers" || s.LastError != "" {
 		t.Fatalf("recovery: %q %+v", got, s)
+	}
+	call(t, d, path, "", "tools/call", `{"name":"refuse"}`)
+	if got, s := log.catchUp(client), notion(); got != "servers" || !strings.Contains(s.LastError, "no such page") || len(s.LastError) > 2<<10 {
+		t.Fatalf("a long error: %q, %d bytes: %.100s", got, len(s.LastError), s.LastError)
+	}
+}
+
+// The remote server forgot the session and takes its time for a new one. Until then the
+// server is not connected, and status says so.
+func TestEventStreamShowsALostSession(t *testing.T) {
+	up := startUpstream(t)
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{
+		Servers: map[string]manifest.ServerConfig{"notion": remoteServer(up.url)},
+		Repos: map[string]manifest.RepoConfig{
+			"web-app": {Path: "/tmp/web-app", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}}},
+		},
+	})
+	signIn(t, d, "notion", up.url)
+	const path = "/mcp/r/web-app/s/notion"
+	call(t, d, path, "", "tools/list", "{}")
+	if !serverStatus(t, client, "notion").Connected {
+		t.Fatal("not connected")
+	}
+	log := readEvents(t, d)
+	log.next("hello")
+	up.expired.Store(true)
+	done := make(chan error, 1)
+	go func() { _, err := send(d, path, "", "tools/list", "{}"); done <- err }()
+	if ev := log.next("change"); !slices.Equal(ev.Topics, []string{"servers"}) || serverStatus(t, client, "notion").Connected {
+		t.Fatalf("lost session: %v, still connected", ev.Topics)
+	}
+	close(up.renew)
+	noErr(t, <-done)
+	if got := log.catchUp(client); got != "servers" || !serverStatus(t, client, "notion").Connected {
+		t.Fatalf("new session: %q", got)
+	}
+}
+
+// The app shows the requests of one repository, so every way to record one must name it.
+// The sync of worktrees has its own test.
+func TestActivityNamesItsRepository(t *testing.T) {
+	up := startUpstream(t)
+	d, _ := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{
+		Servers: map[string]manifest.ServerConfig{"notion": remoteServer(up.url), "linear": remoteServer("https://linear.invalid/mcp"), "figma": remoteServer(up.url)},
+		Repos: map[string]manifest.RepoConfig{
+			"web-app": {Path: t.TempDir(), Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{
+				"notion": {Enabled: true}, "linear": {Enabled: true}, "figma": {Enabled: true, Exposure: "gateway"},
+			}},
+		},
+	})
+	signIn(t, d, "notion", up.url)
+	signIn(t, d, "figma", up.url)
+	log := readEvents(t, d)
+	log.next("hello")
+	const native, gateway = "/mcp/r/web-app/s/", "/mcp/r/web-app/gateway"
+	for _, step := range []struct{ name, path, rpc, params, server, method string }{
+		{"new session", native + "notion", "initialize", `{}`, "notion", "initialize"},
+		{"tool list", native + "notion", "tools/list", `{}`, "notion", "tools/list"},
+		{"tool call", native + "notion", "tools/call", `{"name":"tool-0"}`, "notion", "tools/call"},
+		{"server without a sign-in", native + "linear", "tools/list", `{}`, "linear", "tools/list"},
+		{"question to the gateway", gateway, "tools/call", `{"name":"mcpscope_list"}`, "gateway:web-app", "gateway/mcpscope_list"},
+		{"tool call through the gateway", gateway, "tools/call", `{"name":"mcpscope_call_tool","arguments":{"server":"figma","tool":"tool-0"}}`, "figma", "gateway/tools/call"},
+	} {
+		call(t, d, step.path, "", step.rpc, step.params)
+		if act := log.next("activity").Activity; act.Repo != "web-app" || act.Server != step.server || act.Method != step.method {
+			t.Fatalf("%s: %+v", step.name, act)
+		}
 	}
 }
 
 // Every command that writes the manifest asks for a reload, so a reload must not cut the
 // connections of servers that nobody touched.
 func TestReloadKeepsConnectionsUntilTheVaultedHeaderChanges(t *testing.T) {
-	url, tools, _ := fakeUpstream(t)
-	tools.Store(1)
+	up := startUpstream(t)
+	up.tools.Store(1)
 	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{
-		Servers: map[string]manifest.ServerConfig{"sentry": {Transport: "http", URL: url, AuthTier: "vaulted_header", Headers: map[string]string{"X-Api-Key": sentryRef}}},
+		Servers: map[string]manifest.ServerConfig{"sentry": {Transport: "http", URL: up.url, AuthTier: "vaulted_header", Headers: map[string]string{"X-Api-Key": sentryRef}}},
 		Repos: map[string]manifest.RepoConfig{
 			"web-app": {Path: "/tmp/web-app", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"sentry": {Enabled: true}}},
 		},
 	})
 	ctx := context.Background()
 	sentry := func() broker.ServerStatus { return serverStatus(t, client, "sentry") }
-	noErr(t, d.oauth.Store.PutHeader(sentryRef, url, "old"))
+	noErr(t, d.oauth.Store.PutHeader(sentryRef, up.url, "old"))
 	noErr(t, client.Reload(ctx))
-	callUncached(t, d, "/mcp/r/web-app/s/sentry", "tools/list")
+	call(t, d, "/mcp/r/web-app/s/sentry", "", "tools/list", "{}")
 	before := revision(t, client)
 	noErr(t, client.Reload(ctx))
 	if s := sentry(); !s.Connected || s.ToolCount != 1 || revision(t, client) != before {
@@ -463,30 +588,68 @@ func TestReloadKeepsConnectionsUntilTheVaultedHeaderChanges(t *testing.T) {
 	}
 	log := readEvents(t, d)
 	log.next("hello")
-	noErr(t, d.oauth.Store.PutHeader(sentryRef, url, "new"))
+	noErr(t, d.oauth.Store.PutHeader(sentryRef, up.url, "new"))
 	noErr(t, client.Reload(ctx))
 	if ev := log.next("change"); !slices.Equal(ev.Topics, []string{"auth", "servers"}) || sentry().Connected {
 		t.Fatalf("rotated header: %v, connected=%v", ev.Topics, sentry().Connected)
 	}
 }
 
-// Two worktrees run one process each of a stdio server, and status shows one server.
-func TestEventStreamShowsStdioProcessesAsOneServer(t *testing.T) {
-	const script = `
+// localServer is a server that the daemon runs itself. The name of a tool says what a call does.
+var localServer = manifest.ServerConfig{Transport: "stdio", Command: "sh", StdioMode: "daemon_managed", AllowDaemonStdio: true, Args: []string{"-c", `
 echo $$ > pid
 i=0
 while [ "$i" -lt 20 ] && read -r line; do
   i=$((i+1))
   id=${line#*\"id\":}
   id=${id%%,*}
+  reply='"result":{"content":[]}'
   case "$line" in
     *notifications/initialized*) continue;;
-    *initialize*) result='{}';;
-    *) result='{"tools":[{"name":"query"}]}';;
+    *tools/list*) reply='"result":{"tools":[{"name":"query","annotations":{"readOnlyHint":true}}]}';;
+    *refuse*) reply='"error":{"code":-32000,"message":"no such table"}';;
+    *migrate*) echo '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}';;
   esac
-  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+  printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$id" "$reply"
 done
-`
+`}}
+
+func TestEventStreamFollowsAServerThatTheDaemonRuns(t *testing.T) {
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{
+		Servers: map[string]manifest.ServerConfig{"postgres-local": localServer},
+		Repos: map[string]manifest.RepoConfig{
+			"api-server": {Path: t.TempDir(), Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"postgres-local": {Enabled: true}}},
+		},
+	})
+	log := readEvents(t, d)
+	log.next("hello")
+	postgres := func() broker.ServerStatus { return serverStatus(t, client, "postgres-local") }
+	const path = "/mcp/r/api-server/s/postgres-local"
+	for _, step := range []struct {
+		rpc, tool string
+		shown     func(broker.ServerStatus) bool
+	}{
+		{"tools/list", "", func(s broker.ServerStatus) bool { return s.Connected && s.ToolCount == 1 && s.ReadOnlyToolCount == 1 }},
+		{"tools/call", "refuse", func(s broker.ServerStatus) bool { return strings.Contains(s.LastError, "no such table") }},
+		{"tools/call", "query", func(s broker.ServerStatus) bool { return s.LastError == "" }},
+		{"tools/call", "migrate", func(s broker.ServerStatus) bool { return s.ReadOnlyToolCount == 0 }}, // until the next list
+	} {
+		call(t, d, path, "", step.rpc, fmt.Sprintf(`{"name":%q}`, step.tool))
+		if got, s := log.catchUp(client), postgres(); got != "servers" || !step.shown(s) {
+			t.Fatalf("%s %s: %q %+v", step.rpc, step.tool, got, s)
+		}
+	}
+	d.mu.Lock()
+	d.opts.StdioIdleTimeout = time.Millisecond
+	d.mu.Unlock()
+	call(t, d, path, "", "tools/call", `{"name":"query"}`)
+	if ev, s := log.next("change"), postgres(); !slices.Equal(ev.Topics, []string{"servers"}) || s.Connected || s.ToolCount != 0 {
+		t.Fatalf("idle process: %v %+v", ev.Topics, s)
+	}
+}
+
+// Two worktrees run one process each of a stdio server, and status shows one server.
+func TestEventStreamShowsStdioProcessesAsOneServer(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "main")
 	initTestRepo(t, root)
 	root, err := filepath.EvalSymlinks(root)
@@ -494,7 +657,7 @@ done
 	linked := filepath.Join(filepath.Dir(root), "linked")
 	runGitCmd(t, root, "worktree", "add", "--detach", linked)
 	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{
-		Servers: map[string]manifest.ServerConfig{"postgres-local": {Transport: "stdio", Command: "sh", Args: []string{"-c", script}, StdioMode: "daemon_managed", AllowDaemonStdio: true}},
+		Servers: map[string]manifest.ServerConfig{"postgres-local": localServer},
 		Repos: map[string]manifest.RepoConfig{
 			"api-server": {Path: root, Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"postgres-local": {Enabled: true}}},
 		},
@@ -503,16 +666,8 @@ done
 	log.next("hello")
 	list := func(worktree string) {
 		t.Helper()
-		req, err := http.NewRequest(http.MethodPost, d.ListenURL()+"/mcp/r/api-server/s/postgres-local", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
-		noErr(t, err)
-		req.Header.Set("Authorization", "Bearer "+d.localToken)
-		req.Header.Set("X-MCPScope-Cache", "bypass")
-		req.Header.Set(worktreeHeader, worktree)
-		resp, err := http.DefaultClient.Do(req)
-		noErr(t, err)
-		defer resp.Body.Close()
-		if body, err := io.ReadAll(resp.Body); err != nil || !strings.Contains(string(body), "query") {
-			t.Fatalf("%s %v", body, err)
+		if reply := call(t, d, "/mcp/r/api-server/s/postgres-local", worktree, "tools/list", "{}"); !strings.Contains(reply, "query") {
+			t.Fatal(reply)
 		}
 	}
 	end := func(worktree string, left int) {
