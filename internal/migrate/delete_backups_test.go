@@ -1,0 +1,103 @@
+package migrate
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+)
+
+func (s *sandbox) backupIDs() (ids []string) {
+	s.Helper()
+	list, err := ListBackups(s.state)
+	s.must(err)
+	for _, b := range list {
+		ids = append(ids, b.ID)
+	}
+	return ids
+}
+
+func TestDeleteBackups(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.connect(s.newRepo("web-app"), with("notion")).BackupID
+	api := s.connect(s.newRepo("api-server"), with("notion")).BackupID
+	docs := s.connect(s.newRepo("docs-site"), with("notion")).BackupID
+	s.write(filepath.Join(s.state, "backups", "strange", "receipt.json"), "{")
+	s.write(filepath.Join(s.state, "backups", "receipt.json"), `{"id": "all"}`)
+	s.write(filepath.Join(s.state, "keep", "receipt.json"), `{"id": "keep"}`)
+
+	before, all := s.tree(s.home), s.backupIDs()
+	for _, wrong := range []string{"nonsense", "strange", "", ".", "..", "../keep", web + "/objects", filepath.Join(s.state, "keep")} {
+		if gone, err := DeleteBackups(s.state, []string{web, wrong}); err == nil || gone == nil || len(gone) != 0 {
+			t.Errorf("%q: %v, %v", wrong, gone, err)
+		}
+	}
+	s.same("after a wrong ID", s.tree(s.home), before)
+	if got := s.backupIDs(); len(got) != 3 || !slices.Equal(got, all) {
+		t.Errorf("after a wrong ID there are %v", got)
+	}
+
+	undo := s.undo(web).UndoBackupID
+	settings := s.read(s.path)
+	gone, err := DeleteBackups(s.state, []string{web, docs, web})
+	s.must(err)
+	if !slices.Equal(gone, []string{web, docs}) || !slices.Equal(s.backupIDs(), []string{undo, api}) {
+		t.Errorf("deleted %v, left %v", gone, s.backupIDs())
+	}
+	if _, err := os.Stat(filepath.Join(s.state, "backups", web)); !os.IsNotExist(err) || s.read(s.path) != settings {
+		t.Errorf("the files of the backup: %v", err)
+	}
+	s.undo(undo) // it does not need the backup that it was made for
+	if len(s.settings().Repos) != 3 {
+		t.Errorf("%+v", s.settings().Repos)
+	}
+}
+
+// The settings of a backup can be on a disk or in a project that is gone.
+func TestDeleteABackupOfSettingsThatAreGone(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	id := s.startOver(catalog())
+	gone := filepath.Join(s.home, "old", "manifest.json")
+	s.editBackup(id, func(_ map[string]any, items []map[string]any) { items[0]["original_path"] = gone })
+	_, err := DeleteBackups(s.state, []string{id})
+	s.must(err)
+	if _, err := os.Stat(filepath.Dir(gone)); !os.IsNotExist(err) || len(s.backupIDs()) != 0 {
+		t.Errorf("the folder is back: %v, backups: %v", err, s.backupIDs())
+	}
+}
+
+func TestBackupSize(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	id := s.startOver(catalog())
+	size := BackupSize(s.state, id)
+	s.write(filepath.Join(s.state, "backups", id, "objects", "more"), strings.Repeat("x", 1000))
+	if got := BackupSize(s.state, id); size < int64(len(s.read(filepath.Join(s.state, "backups", id, "receipt.json")))) || got != size+1000 {
+		t.Errorf("%d bytes, and with 1000 more %d", size, got)
+	}
+	if BackupSize(s.state, "nonsense") != 0 {
+		t.Error("a backup that is not there has a size")
+	}
+}
+
+// A change that went back completely changed nothing, so it leaves no backup in the list.
+func TestAFailedChangeLeavesNoBackup(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	before := s.read(s.path)
+	err := manifest.WithLock(s.path, func() error {
+		_, err := StartOver(s.state, s.path, &manifest.Manifest{SchemaVersion: 99})
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "nothing was changed") || !strings.Contains(err.Error(), "rolled back") {
+		t.Errorf("%v", err)
+	}
+	if ids := s.backupIDs(); len(ids) != 0 || s.read(s.path) != before {
+		t.Errorf("backups %v", ids)
+	}
+}

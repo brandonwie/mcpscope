@@ -243,7 +243,7 @@ func rollbackError(stateDir, id string, cause error) error {
 	if err != nil {
 		return errors.Join(cause, fmt.Errorf("rollback failed (backup %s): %w", id, err))
 	}
-	return fmt.Errorf("rolled back (backup %s): %w", id, cause)
+	return dropRolledBack(stateDir, id, cause)
 }
 
 // rollback puts everything back that the backup holds. Unlike a restore it is exact, because the
