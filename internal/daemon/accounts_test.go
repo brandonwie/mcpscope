@@ -3,9 +3,11 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,5 +53,20 @@ func TestRefusedSignInIsRemembered(t *testing.T) {
 	delete(want, "notion")
 	if got := kept(); !maps.Equal(got, want) {
 		t.Fatalf("after a good request: got %v, want %v", got, want)
+	}
+}
+
+// The answer to an old request can come after somebody signed in again.
+func TestOldRefusalSaysNothingAboutANewSignIn(t *testing.T) {
+	url, _, _ := scriptedServer(t, answers{})
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"notion": remoteServer(url)}))
+	signInto(t, d, client, "notion", url)
+	d.mu.RLock()
+	old := d.states["notion"]
+	d.mu.RUnlock()
+	d.refreshAuth("notion")
+	d.failed("notion", old, errors.New("oauth sign-in required"), nil)
+	if raw, _ := os.ReadFile(refusedPath(d.opts.StateDir)); strings.Contains(string(raw), "notion") {
+		t.Errorf("the new sign-in counts as refused: %s", raw)
 	}
 }

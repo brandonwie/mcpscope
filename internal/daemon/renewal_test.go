@@ -122,9 +122,10 @@ func TestRenewalEndsWithTheService(t *testing.T) {
 		ended.Store(true)
 		done()
 	}()
+	started := time.Now()
 	noErr(t, d.Shutdown(context.Background()))
-	if !ended.Load() {
-		t.Error("the service did not wait for the renewal")
+	if waited := time.Since(started); !ended.Load() || waited > 10*time.Second {
+		t.Errorf("the renewal is over: %v, after %s", ended.Load(), waited)
 	}
 	if _, _, err := d.renewal(time.Second); err == nil {
 		t.Error("a renewal starts after the end of the service")

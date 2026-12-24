@@ -265,7 +265,11 @@ func TestSilentLocalServerIsNoticed(t *testing.T) {
 // A check only asks for the list of tools, so it says nothing about a request of another kind that
 // the server refused.
 func TestCheckClearsOnlyWhatItTests(t *testing.T) {
-	url, now, _ := scriptedServer(t, answers{})
+	session := func(w http.ResponseWriter, id json.RawMessage) {
+		w.Header().Set("Mcp-Session-Id", "one")
+		rpcAnswer(`"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}`)(w, id)
+	}
+	url, now, _ := scriptedServer(t, answers{"initialize": session})
 	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"notion": remoteServer(url)}))
 	setPauses(d, time.Hour, time.Hour)
 	signInto(t, d, client, "notion", url)
@@ -277,21 +281,28 @@ func TestCheckClearsOnlyWhatItTests(t *testing.T) {
 		clears bool
 	}{
 		{"tools/call", httpAnswer(http.StatusBadGateway), false},
+		{"tools/call", httpAnswer(http.StatusNotFound), false}, // the service first takes it for the end of the session
 		{"tools/call", rpcAnswer(refuses), false},
 		{"resources/read", httpAnswer(http.StatusInternalServerError), false},
 		{"tools/call", dropped, true}, // the way to the server is the same for every request
 		{"tools/list", httpAnswer(http.StatusBadGateway), true},
 		{"tools/list", rpcAnswer(refuses), true},
 	} {
-		now.Store(&answers{tc.method: tc.answer})
+		now.Store(&answers{"initialize": session, tc.method: tc.answer})
 		asAgent(t, d, "notion", tc.method, `{"name":"write"}`)
 		failed := lastError()
 		if failed == "" {
 			t.Fatalf("%s: no failure", tc.method)
 		}
 		if tc.clears {
-			now.Store(&answers{})
+			now.Store(&answers{"initialize": session})
 		}
+		d.mu.RLock()
+		st := d.states["notion"]
+		d.mu.RUnlock()
+		st.mu.Lock()
+		st.connected = false // so the check begins with a new session
+		st.mu.Unlock()
 		d.warm("notion")
 		if cleared := lastError() == ""; cleared != tc.clears {
 			t.Errorf("%s: a check turned %q into %q", tc.method, failed, lastError())
@@ -299,7 +310,7 @@ func TestCheckClearsOnlyWhatItTests(t *testing.T) {
 		if len(planned(d)) != 0 {
 			t.Errorf("%s: the service goes on with its checks after %q", tc.method, failed)
 		}
-		now.Store(&answers{})
+		now.Store(&answers{"initialize": session})
 		asAgent(t, d, "notion", tc.method, `{"name":"write"}`)
 		if s := serverStatus(t, client, "notion"); s.LastError != "" || !s.Connected {
 			t.Errorf("%s: after a good request: %+v", tc.method, s)
