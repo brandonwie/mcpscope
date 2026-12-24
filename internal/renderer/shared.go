@@ -373,6 +373,9 @@ func (r *reconciler) entry(wt, v, name string, srv manifest.ServerConfig) map[st
 		if len(env) > 0 {
 			entry["env"] = env
 		}
+		if v == "agy" { // else Antigravity starts the command in the folder of the plugin
+			entry["cwd"] = wt
+		}
 	}
 	if v == "opencode" {
 		return openCodeEntry(entry)

@@ -667,8 +667,14 @@ func TestStdioPlanes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		text := string(b)
-		if strings.Count(text, "X-MCPScope-Worktree") != 2 || strings.Count(text, real) != 2 || strings.Contains(text, "hidden") || strings.Contains(text, "dynamic") || !strings.Contains(text, "/mcp/r/r/s/managed") || !strings.Contains(text, "raw") {
+		text, folders := string(b), 2
+		if v == "agy" { // its two commands start in the folder of the repository, not of the plugin
+			folders = 4
+			if strings.Count(text, `"cwd": "`+real+`"`) != 2 {
+				t.Errorf("agy starts a command in another folder:\n%s", text)
+			}
+		}
+		if strings.Count(text, "X-MCPScope-Worktree") != 2 || strings.Count(text, real) != folders || strings.Contains(text, "hidden") || strings.Contains(text, "dynamic") || !strings.Contains(text, "/mcp/r/r/s/managed") || !strings.Contains(text, "raw") {
 			t.Fatalf("%s wrong routing", v)
 		}
 		cfg, err := scanner.InspectConfigFile(dir, file, v)
