@@ -227,8 +227,9 @@ public struct CLIRunner: Sendable {
         }.value
     }
 
+    /// With damaged settings the command fails, but it still prints a state that says so.
     public func status() async throws -> StatusSnapshot {
-        try await runJSON(["status", "--json"] + manifestArgs())
+        try await runJSON(["status", "--json"] + manifestArgs(), allowNonZeroWithStdout: true)
     }
 
     public func onboardPlan() async throws -> OnboardPlan {
