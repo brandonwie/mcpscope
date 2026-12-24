@@ -1,0 +1,349 @@
+package status
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/daemon"
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/oauth"
+)
+
+// fixture writes a manifest into an isolated home. The home is in /tmp because the path of
+// a Unix socket has at most 104 characters.
+func fixture(t *testing.T, m *manifest.Manifest) (home, path string) {
+	t.Helper()
+	home, err := os.MkdirTemp("/tmp", "mcps-status-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	t.Setenv("HOME", home)
+	t.Setenv("MCPSCOPE_HOME", home)
+	t.Setenv("MCPSCOPE_STATE_DIR", home)
+	m.SchemaVersion = manifest.SchemaVersion
+	m.Broker = manifest.BrokerConfig{BaseURL: "http://127.0.0.1:0", SocketPath: manifest.DefaultBroker().SocketPath}
+	path = filepath.Join(home, "manifest.json")
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	return home, path
+}
+
+// stub plays the daemon on the socket of an isolated home.
+func stub(t *testing.T, home string, routes map[string]http.HandlerFunc) {
+	t.Helper()
+	if err := os.MkdirAll(manifest.RunDir(home), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", manifest.SocketPath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	for route, handle := range routes {
+		mux.HandleFunc(route, handle)
+	}
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+}
+
+func reply(body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, body) }
+}
+
+func collect(t *testing.T, path string) *Snapshot {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	s, err := Collect(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func (s *Snapshot) server(name string) Server {
+	i := slices.IndexFunc(s.Catalog, func(row Server) bool { return row.Name == name })
+	return s.Catalog[i]
+}
+
+func codes(items []Attention) string {
+	var out []string
+	for _, a := range items {
+		out = append(out, a.Code+" "+a.Server+a.Repo)
+	}
+	return strings.Join(out, ", ")
+}
+
+const health = `{"status":"ok","version":"0.3.2","commit":"abc","instance_id":"mcpscope-1","revision":7}`
+
+func TestSnapshotJSON(t *testing.T) {
+	home, path := fixture(t, &manifest.Manifest{
+		Servers: map[string]manifest.ServerConfig{
+			"linear":         {Transport: "http", URL: "https://mcp.example.com/linear", AuthTier: "broker", BrokerID: "linear-eu"},
+			"notion":         {Transport: "http", URL: "https://mcp.example.com/notion", AuthTier: "vendor_managed"},
+			"postgres-local": {Transport: "stdio", Command: "npx", Args: []string{"-y", "postgres-mcp"}},
+		},
+		Repos: map[string]manifest.RepoConfig{
+			"web-app":    {Path: "$HOME/web-app", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"linear": {Enabled: true}, "postgres-local": {}}},
+			"api-server": {Path: "$HOME/api-server", Servers: map[string]manifest.ServerToggle{"linear": {Enabled: true}}},
+		},
+	})
+	if err := os.Mkdir(filepath.Join(home, "web-app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stub(t, home, map[string]http.HandlerFunc{
+		"/healthz": reply(health),
+		"/api/v1/servers": reply(`{"success":true,"data":{"servers":[{"id":"linear-eu","name":"linear-eu","enabled":true,"connected":true,
+			"oauth_status":"authenticated","tool_count":23,"last_error":"api_key=abcdefghijklmnop refused","token_expires_at":"2030-01-02T03:04:05Z"}]}}`),
+		"/api/v1/cache/stats": reply(`{"success":true,"data":{"hits":5}}`),
+	})
+	s := collect(t, path)
+
+	if !s.BrokerReachable || s.DaemonVersion != "0.3.2" || s.DaemonCommit != "abc" || !s.DaemonOutdated || s.InstanceID != "mcpscope-1" ||
+		s.Revision != 7 || s.SocketPath != manifest.SocketPath(home) || s.Cache == nil || s.Cache.Hits != 5 {
+		t.Errorf("daemon fields: %+v", s)
+	}
+	linear := s.server("linear")
+	if !linear.Connected || linear.TokenExpiresAt == nil || linear.ToolCount != 23 || !slices.Equal(linear.UsedBy, []string{"api-server", "web-app"}) {
+		t.Errorf("catalog row: %+v", linear)
+	}
+	if linear.LastError != "api_key=[REDACTED] refused" {
+		t.Errorf("last_error shows a credential: %q", linear.LastError)
+	}
+	if web := s.Repos[1]; !web.PathExists || web.AbsPath != filepath.Join(home, "web-app") || s.Repos[0].PathExists {
+		t.Errorf("repo rows: %+v", s.Repos)
+	}
+
+	// Installed apps decode this document. A renamed, missing or null field breaks them.
+	raw, err := json.Marshal(s)
+	if err != nil || strings.Contains(string(raw), "null") {
+		t.Errorf("a list or the cache is null (%v): %s", err, raw)
+	}
+	var doc struct {
+		Catalog []map[string]any
+		Repos   []struct{ Servers []map[string]any }
+	}
+	var top struct{ Repos []map[string]any }
+	all := map[string]any{}
+	for _, into := range []any{&doc, &top, &all} {
+		if err := json.Unmarshal(raw, into); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		row  string
+		got  map[string]any
+		want string
+	}{
+		{"document", all, "attention broker_reachable broker_transport broker_url cache catalog cli_version daemon_commit daemon_outdated daemon_version has_legacy_home home_dir instance_id manifest_path repos revision socket_path version"},
+		{"remote server", doc.Catalog[0], "auth_tier broker_alive broker_id connected killed last_error name oauth_status readonly_tool_count token_expires_at tool_count transport url used_by"},
+		{"server without the daemon", doc.Catalog[1], "auth_tier broker_alive connected killed name readonly_tool_count tool_count transport url used_by"},
+		{"local server", doc.Catalog[2], "allow_daemon_stdio args auth_tier broker_alive command connected killed name readonly_tool_count stdio_mode tool_count transport used_by"},
+		{"repo", top.Repos[1], "abs_path gateway_enabled path path_exists servers slug track_only vendors worktrees"},
+		{"remote server of a repo", doc.Repos[1].Servers[0], "auth_tier broker_alive broker_id enabled exposure killed name oauth_status transport"},
+		{"local server of a repo", doc.Repos[1].Servers[1], "allow_daemon_stdio args auth_tier broker_alive command enabled exposure killed name stdio_mode transport"},
+	} {
+		if got := strings.Join(slices.Sorted(maps.Keys(tc.got)), " "); got != tc.want {
+			t.Errorf("%s has the fields\n  %s\nwant\n  %s", tc.row, got, tc.want)
+		}
+	}
+}
+
+// A client that got the event of revision 7 reads the status and expects that change in it.
+func TestSnapshotIsAsNewAsItsRevision(t *testing.T) {
+	m := &manifest.Manifest{Repos: map[string]manifest.RepoConfig{}}
+	home, path := fixture(t, m)
+	stub(t, home, map[string]http.HandlerFunc{
+		"/healthz": func(w http.ResponseWriter, r *http.Request) {
+			m.Repos["web-app"] = manifest.RepoConfig{Path: "$HOME/web-app"}
+			if err := manifest.Save(path, m); err != nil {
+				t.Error(err)
+			}
+			reply(health)(w, r)
+		},
+		"/api/v1/servers": reply(`{"success":true,"data":{"servers":[]}}`),
+	})
+	if s := collect(t, path); s.Revision != 7 || len(s.Repos) != 1 {
+		t.Errorf("revision %d without the change that made it: %+v", s.Revision, s.Repos)
+	}
+}
+
+func TestServiceThatDoesNotAnswer(t *testing.T) {
+	hang := func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+	for name, tc := range map[string]struct {
+		routes map[string]http.HandlerFunc
+		action string
+	}{
+		"not running":           {nil, "start_service"},
+		"hangs at once":         {map[string]http.HandlerFunc{"/": hang}, "restart_service"},
+		"hangs after the hello": {map[string]http.HandlerFunc{"/": hang, "/healthz": reply(health)}, "restart_service"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, path := fixture(t, &manifest.Manifest{
+				Servers: map[string]manifest.ServerConfig{
+					"linear": {Transport: "http", URL: "https://mcp.example.com/linear"},
+					"sentry": {Transport: "http", URL: "https://mcp.example.com/sentry"},
+				},
+				Repos: map[string]manifest.RepoConfig{"web-app": {
+					Path: "$HOME", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"linear": {Enabled: true}, "sentry": {Enabled: true}},
+				}},
+			})
+			if err := os.Mkdir(filepath.Join(home, "state"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(home, "state", "kills.json"), []byte(`{"sentry":true}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.routes != nil {
+				stub(t, home, tc.routes)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			defer cancel()
+			started := time.Now()
+			s, err := Collect(ctx, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if took := time.Since(started); took > 3*time.Second {
+				t.Errorf("the status took %s", took)
+			}
+			if s.BrokerReachable || s.Revision != 0 || s.server("linear").OAuthStatus != "daemon_offline" || !s.server("sentry").Killed {
+				t.Errorf("not the offline view: %+v", s)
+			}
+			if got := codes(s.Attention); got != "service_offline , server_paused sentry" || s.Attention[0].Action != tc.action {
+				t.Errorf("attention %q with %+v, want the action %s", got, s.Attention[0], tc.action)
+			}
+		})
+	}
+}
+
+func TestOtherBuild(t *testing.T) {
+	for _, tc := range []struct {
+		daemonVersion, daemonCommit, commit string
+		want                                bool
+	}{
+		{"0.4.0", "aaa", "aaa", false},
+		{"0.4.0", "aaa", "bbb", true},
+		{"0.3.2", "", "bbb", true},
+		{"0.4.0", "", "bbb", false}, // a build without a commit proves nothing
+		{"0.4.0", "aaa", "", false},
+	} {
+		if got := otherBuild(tc.daemonVersion, tc.daemonCommit, "0.4.0", tc.commit); got != tc.want {
+			t.Errorf("%+v: got %v", tc, got)
+		}
+	}
+}
+
+// The rules read the error texts of the daemon, so this test uses the real one.
+func TestAttentionWithTheRealDaemon(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch {
+		case r.URL.Path == "/no-token":
+			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
+		case r.URL.Path == "/new-token":
+			fmt.Fprint(w, `{"access_token":"new"}`)
+		case r.URL.Path == "/broken":
+			http.Error(w, "down", http.StatusServiceUnavailable)
+		case r.Header.Get("Authorization") != "Bearer good" && r.Header.Get("X-Figma-Token") != "good":
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		case req.Method == "initialize":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}`, req.ID)
+		case req.Method == "tools/list":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"search"}]}}`, req.ID)
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	defer upstream.Close()
+
+	const figmaKey = manifest.VaultedHeaderPrefix + "figma"
+	m := &manifest.Manifest{Servers: map[string]manifest.ServerConfig{
+		"figma": {Transport: "http", URL: upstream.URL + "/figma", AuthTier: "vaulted_header", Headers: map[string]string{"X-Figma-Token": figmaKey}},
+	}}
+	on := map[string]manifest.ServerToggle{"figma": {Enabled: true}}
+	for _, name := range []string{"broken", "expired", "github", "linear", "refused", "revoked", "sentry"} {
+		m.Servers[name] = manifest.ServerConfig{Transport: "http", URL: upstream.URL + "/" + name}
+		on[name] = manifest.ServerToggle{Enabled: true}
+	}
+	home, path := fixture(t, m)
+	m.Repos = map[string]manifest.RepoConfig{"web-app": {Path: "$HOME", Vendors: []string{"claude"}, Servers: on}}
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	store, err := oauth.NewStore(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, token := range map[string]oauth.TokenRecord{
+		"broken": {AccessToken: "good"},
+		"github": {AccessToken: "good"},
+		"sentry": {AccessToken: "good"},
+		// The account ended the session, but the vault still holds its tokens.
+		"refused": {AccessToken: "old"},
+		"expired": {AccessToken: "old", RefreshToken: "old", ClientID: "id", TokenEndpoint: upstream.URL + "/no-token", ExpiresAt: time.Now().Add(-time.Hour)},
+		"revoked": {AccessToken: "old", RefreshToken: "old", ClientID: "id", TokenEndpoint: upstream.URL + "/new-token"},
+	} {
+		token.ServerID, token.UpstreamURL = name, m.Servers[name].URL
+		if err := store.Put(token); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.PutHeader(figmaKey, m.Servers["figma"].URL, "revoked"); err != nil {
+		t.Fatal(err)
+	}
+	d, err := daemon.New(daemon.Options{ManifestPath: path, StateDir: home, ListenAddr: "127.0.0.1:0", WorktreeWatchInterval: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Shutdown(context.Background()) }()
+	client, err := broker.NewClient(m.Broker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.DisableServer(context.Background(), "sentry"); err != nil {
+		t.Fatal(err)
+	}
+
+	// The daemon connects to its servers one by one after the start.
+	const want = "server_error broken, sign_in_required expired, server_error figma, sign_in_required linear, sign_in_required refused, sign_in_required revoked, server_paused sentry"
+	var s *Snapshot
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if s = collect(t, path); codes(s.Attention) == want && s.server("github").ToolCount == 1 {
+			break
+		}
+	}
+	if got := codes(s.Attention); got != want {
+		t.Fatalf("got  %s\nwant %s\n%+v", got, want, s.Catalog)
+	}
+	for _, a := range s.Attention {
+		if a.Server == "figma" && (a.Action != "set_header" || a.Command != "mcpscope vault set-header figma X-Figma-Token --value-stdin") {
+			t.Errorf("a refused key needs a new key: %+v", a)
+		}
+	}
+	if github := s.server("github"); !github.Connected || github.OAuthStatus != "authenticated" || github.ToolCount != 1 {
+		t.Errorf("a healthy server: %+v", github)
+	}
+}
