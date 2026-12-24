@@ -663,8 +663,8 @@ func (d *Daemon) routes(admin bool) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", d.handleHealthz)
 	if admin {
-		mux.HandleFunc("GET /api/v1/events", d.handleEvents)
-		mux.HandleFunc("GET /api/v1/events/stdio", d.handleStdioEvents)
+		mux.HandleFunc("GET /api/v1/events", d.streams(d.handleEvents))
+		mux.HandleFunc("GET /api/v1/events/stdio", d.streams(d.handleStdioEvents))
 		mux.HandleFunc("/api/v1/repos/", d.handleRepoAction)
 		mux.HandleFunc("/api/v1/servers", d.handleServersCollection)
 		mux.HandleFunc("/api/v1/servers/", d.handleServerAction)

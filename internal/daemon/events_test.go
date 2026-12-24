@@ -439,7 +439,10 @@ func TestEventsWaitForReadersOfTheOldState(t *testing.T) {
 }
 
 func TestEventStreamIsAdminOnly(t *testing.T) {
-	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{})
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{
+		Servers: map[string]manifest.ServerConfig{"playwright": {Transport: "stdio", Command: "playwright-mcp"}},
+		Repos:   map[string]manifest.RepoConfig{"web-app": {Path: "/tmp/web-app", Servers: map[string]manifest.ServerToggle{"playwright": {Enabled: true}}}},
+	})
 	req, err := http.NewRequest(http.MethodGet, d.ListenURL()+"/api/v1/events", nil)
 	noErr(t, err)
 	req.Header.Set("Authorization", "Bearer "+d.localToken)
@@ -449,11 +452,40 @@ func TestEventStreamIsAdminOnly(t *testing.T) {
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("TCP answered HTTP %d", resp.StatusCode)
 	}
-	resp, err = client.HTTPClient.Post("http://localhost/api/v1/events", "", nil)
-	noErr(t, err)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusMethodNotAllowed {
-		t.Fatalf("POST answered HTTP %d", resp.StatusCode)
+	for _, path := range []string{"/api/v1/events", "/api/v1/events/stdio?repo=web-app&server=playwright"} {
+		// A stream has no end, so the answer to HEAD would hold up the next request.
+		for _, method := range []string{http.MethodPost, http.MethodHead} {
+			req, err := http.NewRequest(method, "http://localhost"+path, nil)
+			noErr(t, err)
+			resp, err := client.HTTPClient.Do(req)
+			noErr(t, err)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusMethodNotAllowed {
+				t.Fatalf("%s %s answered HTTP %d", method, path, resp.StatusCode)
+			}
+		}
+	}
+}
+
+// A daemon that stops still accepts connections until its last request is done. A stream
+// that says hello then tells the app that the service is back.
+func TestStoppingDaemonOpensNoStream(t *testing.T) {
+	d, _ := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{
+		Servers: map[string]manifest.ServerConfig{"playwright": {Transport: "stdio", Command: "playwright-mcp"}},
+		Repos:   map[string]manifest.RepoConfig{"web-app": {Path: "/tmp/web-app", Servers: map[string]manifest.ServerToggle{"playwright": {Enabled: true}}}},
+	})
+	d.mu.Lock()
+	d.stop()
+	d.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := broker.WatchEvents(ctx, d.SocketPath(), func(ev broker.Event) { t.Errorf("event %+v", ev) })
+	if err == nil || !strings.Contains(err.Error(), "503") {
+		t.Errorf("events: %v", err)
+	}
+	err = broker.WatchStdio(ctx, d.SocketPath(), "web-app", "playwright", func(g broker.StdioGrant) { t.Errorf("grant %+v", g) })
+	if err == nil || errors.Is(err, broker.ErrStdioGrantRemoved) || !strings.Contains(err.Error(), "503") {
+		t.Errorf("stdio events: %v", err)
 	}
 }
 
