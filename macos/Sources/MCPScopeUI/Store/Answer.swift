@@ -40,14 +40,16 @@ extension AppStore {
         return Answer(lines: (problems.isEmpty ? [fine(scope)] : problems) + choices)
     }
 
-    /// A stopped service concerns every place. A server concerns each repo where it is on.
-    private func concerns(_ item: AttentionItem, _ scope: Answer.Scope) -> Bool {
+    /// A stopped service concerns every place. A server concerns each repo where agents get it from MCPScope.
+    func concerns(_ item: AttentionItem, _ scope: Answer.Scope) -> Bool {
         switch scope {
         case .everything:
             return true
         case let .repo(slug):
             guard let name = item.server else { return item.repo == nil || item.repo == slug }
-            return repo(slug)?.servers.contains { $0.name == name && $0.enabled } ?? false
+            // In a read-only repo agents keep their own configs, and in a missing folder there are none.
+            guard let repo = repo(slug), !repo.isReadOnly, !repo.isMissing else { return false }
+            return repo.servers.contains { $0.name == name && $0.enabled }
         case let .server(name):
             return item.server == name || (item.server == nil && item.repo == nil)
         }
@@ -73,7 +75,7 @@ extension AppStore {
         switch scope {
         case .everything:
             let used = repos.filter { !$0.isReadOnly && $0.servers.contains(where: \.enabled) }
-            let ready = Set(used.flatMap(\.servers).filter { $0.enabled && !$0.isPaused }.map(\.name)).count
+            let ready = Set(used.flatMap(\.servers).filter(isReady).map(\.name)).count
             guard !repos.isEmpty else {
                 return .init(id: "empty", glyph: .fine, title: "MCPScope is ready", detail: "Connect a repository to choose its servers.")
             }
@@ -82,7 +84,7 @@ extension AppStore {
                 ? "No server is on yet."
                 : "\(count(ready, "server")) ready in \(count(used.count, "repository", "repositories"))"
         case let .repo(slug):
-            let ready = repo(slug)?.servers.filter { $0.enabled && !$0.isPaused }.count ?? 0
+            let ready = repo(slug)?.servers.filter(isReady).count ?? 0
             title = "Everything works"
             detail = ready == 0 ? "No server is on here." : "\(count(ready, "server")) ready for your agents"
         case let .server(name):
@@ -91,6 +93,11 @@ extension AppStore {
             detail = usedBy.isEmpty ? "It is off in every repository." : "On in \(usedBy.formatted())"
         }
         return .init(id: "fine", glyph: .fine, title: title, detail: detail)
+    }
+
+    /// MCPScope cannot promise anything about a server that each agent signs in to on its own.
+    private func isReady(_ server: RepoServerRow) -> Bool {
+        server.enabled && !server.isPaused && server.signIn != .byAgent
     }
 
     private func count(_ n: Int, _ one: String, _ many: String? = nil) -> String {
