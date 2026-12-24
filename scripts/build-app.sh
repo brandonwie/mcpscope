@@ -226,6 +226,10 @@ installed_sdks() {
 choose_sdk() {
   local default error sdk tried
   if [ -n "${SDKROOT:-}" ]; then
+    if ! xcrun --show-sdk-version >/dev/null; then
+      echo "SDKROOT=$SDKROOT names no SDK on this Mac. Unset it, and the script chooses one." >&2
+      return 1
+    fi
     echo "SDK: $SDKROOT (you set SDKROOT)"
     return
   fi
@@ -285,6 +289,18 @@ link_cli() { # <link> <target>
   fi
 }
 
+# An app inside another app breaks the signature of the outer one, and the outer one stays old.
+refuse_app_as_folder() { # <install folder>
+  local path="$1/"
+  case "$path" in
+    *.app/*)
+      echo "$1 is an app or lies inside one. Give the folder that holds the app:" >&2
+      echo "  scripts/build-app.sh --install-dir $(quoted "$(dirname "${path%%.app/*}")")" >&2
+      exit 1
+      ;;
+  esac
+}
+
 echo "[1/5] preflight checks"
 for bin in go swift codesign ditto; do
   if ! command -v "$bin" >/dev/null 2>&1; then
@@ -293,6 +309,7 @@ for bin in go swift codesign ditto; do
   fi
 done
 if [ "$INSTALL" -eq 1 ]; then
+  refuse_app_as_folder "$INSTALL_DIR" # before mkdir, which would make a folder with an app's name
   mkdir -p "$INSTALL_DIR" || true
   if [ ! -w "$INSTALL_DIR" ] || { [ -e "$INSTALL_DST" ] && [ ! -w "$INSTALL_DST" ]; }; then
     echo "You cannot write to $INSTALL_DST. Without admin rights, use a folder of your own:" >&2
@@ -304,6 +321,7 @@ if [ "$INSTALL" -eq 1 ]; then
     exit 1
   fi
   INSTALL_DST="$(cd "$INSTALL_DIR" && pwd)/MCPScope.app"
+  refuse_app_as_folder "$(cd "$INSTALL_DIR" && pwd -P)" # a link or a relative path can lead there too
 fi
 choose_sdk
 echo "[1/5] ok"
@@ -312,7 +330,15 @@ STEP="go build"
 echo "[2/5] build Go mcpscope helper"
 cd "$ROOT"
 mkdir -p "$ROOT/build"
-nice -n 10 go build -p 2 -o "$ROOT/build/mcpscope" ./cmd/mcpscope
+# A source download has no Git history. It keeps the build number 0 of the tracked Info.plist, and
+# Go must not record the commit of another repository around it.
+BUILD=0
+VCS=false
+if [ "$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null)" -ef "$ROOT" ]; then
+  BUILD="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null)" || BUILD=0
+  VCS=auto
+fi
+nice -n 10 go build -p 2 -o "$ROOT/build/mcpscope" -buildvcs="$VCS" ./cmd/mcpscope
 echo "[2/5] ok"
 
 STEP="swift build"
@@ -346,11 +372,6 @@ COMMIT="$(go version -m "$ROOT/build/mcpscope" | awk -F= '
   /vcs\.revision=/ { commit = substr($2, 1, 12) }
   /vcs\.modified=true/ { dirty = "-dirty" }
   END { if (commit) print commit dirty }')"
-# A source download has no Git history. It keeps the build number 0 of the tracked file.
-BUILD=0
-if [ "$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null)" -ef "$ROOT" ]; then
-  BUILD="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null)" || BUILD=0
-fi
 PLIST="$APP/Contents/Info.plist"
 cp "$ROOT/macos/Resources/Info.plist" "$PLIST"
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$PLIST"
