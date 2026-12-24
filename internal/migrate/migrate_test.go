@@ -687,7 +687,7 @@ func TestAdoptAddsOpenCodeToManagedRepo(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "opencode.json"), []byte(userFile), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := Adopt(AdoptOptions{ManifestPath: mPath, StateDir: state, RepoPath: repo, HomeDir: base, TakeoverForeign: true})
+	rep, err := Adopt(AdoptOptions{ManifestPath: mPath, StateDir: state, RepoPath: repo, HomeDir: base, Vendors: renderer.Agents, TakeoverForeign: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -858,25 +858,28 @@ func TestManifestWritersWaitForEachOther(t *testing.T) {
 }
 
 func TestAdoptRollsBackWhileItHoldsTheLock(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write everywhere")
+	}
 	base, _ := filepath.EvalSymlinks(t.TempDir())
 	repo, path := filepath.Join(base, "web-app"), filepath.Join(base, "manifest.json")
-	if err := os.MkdirAll(filepath.Join(base, "elsewhere"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.MkdirAll(repo, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	initGitRepo(t, repo)
-	// The renderer refuses a linked folder, and that is after the manifest was saved.
-	if err := os.Symlink(filepath.Join(base, "elsewhere"), filepath.Join(repo, ".agents")); err != nil {
+	// MCPScope finds out only while it writes that it cannot write here, after other files.
+	if err := os.Mkdir(filepath.Join(repo, ".codex"), 0o500); err != nil {
 		t.Fatal(err)
 	}
-	if err := manifest.Save(path, &manifest.Manifest{SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker()}); err != nil {
+	if err := manifest.Save(path, &manifest.Manifest{
+		SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker(),
+		Servers: map[string]manifest.ServerConfig{"notion": {Transport: "http", URL: "https://mcp.notion.com/mcp", BrokerID: "notion", AuthTier: "broker"}},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := Adopt(AdoptOptions{ManifestPath: path, StateDir: filepath.Join(base, "state"), RepoPath: repo, HomeDir: base})
+		_, err := Adopt(AdoptOptions{ManifestPath: path, StateDir: filepath.Join(base, "state"), RepoPath: repo, HomeDir: base, Servers: []string{"notion"}})
 		done <- err
 	}()
 	select {
@@ -889,5 +892,8 @@ func TestAdoptRollsBackWhileItHoldsTheLock(t *testing.T) {
 	}
 	if m, err := manifest.Load(path); err != nil || len(m.Repos) != 0 {
 		t.Fatalf("the rollback left the repo in the manifest: %+v %v", m, err)
+	}
+	if _, err := os.Lstat(filepath.Join(repo, ".mcp.json")); !os.IsNotExist(err) {
+		t.Fatalf("the rollback left a config file: %v", err)
 	}
 }

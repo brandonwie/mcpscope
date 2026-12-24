@@ -1,0 +1,410 @@
+package migrate
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/oauth"
+)
+
+func (s *sandbox) backup(id string) BackupRecord {
+	s.Helper()
+	list, err := ListBackups(s.state)
+	s.must(err)
+	for _, rec := range list {
+		if rec.ID == id {
+			return rec
+		}
+	}
+	s.Fatalf("there is no backup %q", id)
+	return BackupRecord{}
+}
+
+// editBackup changes the record of a backup as JSON.
+func (s *sandbox) editBackup(id string, edit func(rec map[string]any, items []map[string]any)) {
+	s.Helper()
+	path := filepath.Join(s.state, "backups", id, "receipt.json")
+	var rec map[string]any
+	s.must(json.Unmarshal([]byte(s.read(path)), &rec))
+	var items []map[string]any
+	for _, item := range rec["items"].([]any) {
+		items = append(items, item.(map[string]any))
+	}
+	edit(rec, items)
+	raw, err := json.MarshalIndent(rec, "", "  ")
+	s.must(err)
+	s.write(path, string(raw))
+}
+
+// asVersion03 removes from a backup what version 0.3 did not write down.
+func (s *sandbox) asVersion03(id string) {
+	s.Helper()
+	s.editBackup(id, func(rec map[string]any, items []map[string]any) {
+		delete(rec, "kind")
+		for _, item := range items {
+			for _, key := range []string{"new_folders", "after_rel", "after_sha256", "removed_entries", "added_entries", "stored_keys"} {
+				delete(item, key)
+			}
+		}
+	})
+}
+
+// says fails when the report of a restore has no sentence with all words.
+func (s *sandbox) says(rep *RestoreReport, words ...string) {
+	s.Helper()
+	if !slices.ContainsFunc(rep.Skipped, func(line string) bool {
+		return !slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(line, w) })
+	}) {
+		s.Errorf("the report does not say %q: %q", words, rep.Skipped)
+	}
+}
+
+// Every restore makes a backup of its own, and that one brings everything back again.
+func TestARestoreCanBeTakenBack(t *testing.T) {
+	prune := func(o *AdoptOptions) { o.PruneGlobal, o.Confirm = true, []string{"prune"} }
+	for _, tc := range []struct {
+		name   string
+		change func(s *sandbox) (id string)
+	}{
+		{"connect", func(s *sandbox) string {
+			web := s.newRepo("web-app")
+			s.worktree(web, "web-app-login")
+			s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`, `+linearEntry+`}}`)
+			s.write(filepath.Join(s.home, ".claude.json"), `{"mcpServers": {`+notionEntry+`}, "numStartups": 1}`)
+			return s.connect(web, with("notion"), takeover, prune).BackupID
+		}},
+		{"connect again", func(s *sandbox) string {
+			web := s.newRepo("web-app")
+			s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"claude", "codex"} })
+			return s.connect(web, with("sentry"), func(o *AdoptOptions) { o.Vendors = []string{"codex", "agy"} }).BackupID
+		}},
+		{"connect with a shared Claude file", func(s *sandbox) string {
+			web := s.newRepo("web-app")
+			s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+notionEntry+`}}`)
+			s.git(web, "add", ".mcp.json")
+			s.write(filepath.Join(s.home, ".claude.json"), `{"numStartups": 1}`)
+			return s.connect(web, takeover, func(o *AdoptOptions) { o.ClaudeLocalFallback = true }).BackupID
+		}},
+		{"read only", func(s *sandbox) string {
+			web := s.newRepo("web-app")
+			s.connect(web, with("notion"))
+			return s.connect(web, func(o *AdoptOptions) { o.ShadowOnly, o.Confirm = true, []string{"untrack"} }).BackupID
+		}},
+		{"import", func(s *sandbox) string {
+			claude := filepath.Join(s.home, ".claude.json")
+			s.write(claude, `{"mcpServers": {"sentry": {"type": "http", "url": "https://mcp.sentry.dev/mcp", "headers": {"X-Api-Key": "key-1"}}}}`)
+			m := s.settings()
+			delete(m.Servers, "sentry")
+			s.save(m)
+			return s.importSentry(claude)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion", "sentry"))
+			id := tc.change(s)
+			if rec := s.backup(id); rec.Kind == "" || rec.CompletedAt == "" {
+				t.Errorf("incomplete backup: %+v", rec)
+			}
+			changed := s.tree(s.home)
+			first := s.restore(id)
+			if reflect.DeepEqual(s.tree(s.home), changed) {
+				t.Fatal("the restore changed nothing")
+			}
+			if first.UndoBackupID == "" || len(first.Skipped) != 0 {
+				t.Errorf("%+v", first)
+			}
+			if undo := s.backup(first.UndoBackupID); undo.Kind != "restore" || undo.RestoreOf != id || s.backup(id).RestoredAt == "" {
+				t.Errorf("wrong records: %+v", undo)
+			}
+
+			second := s.restore(first.UndoBackupID)
+			s.same("after the undo", s.tree(s.home), changed)
+			if len(second.Skipped) != 0 || s.backup(id).RestoredAt != "" {
+				t.Errorf("%+v", second)
+			}
+			if tc.name == "import" {
+				store, err := oauth.NewStore(s.state)
+				s.must(err)
+				if key, ok := store.GetHeader(sentryRef, "https://mcp.sentry.dev/mcp"); !ok || key != "key-1" {
+					t.Error("the key did not come back")
+				}
+			}
+			s.restore(id) // and once more
+		})
+	}
+}
+
+// Backups up to version 0.3 say only how things were before.
+func TestBackupsOfVersion03FollowTheSameRules(t *testing.T) {
+	t.Run("connect", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web, api := s.newRepo("web-app"), s.newRepo("api-server")
+		mine := `{"mcpServers": {` + postgresEntry + `, ` + linearEntry + `}}`
+		s.write(filepath.Join(web, ".mcp.json"), mine)
+		claude := filepath.Join(s.home, ".claude.json")
+		s.write(claude, `{"mcpServers": {`+notionEntry+`, "figma": {"command": "figma-mcp"}}}`)
+		id := s.connect(web, with("notion"), takeover, func(o *AdoptOptions) { o.PruneGlobal, o.Confirm = true, []string{"prune"} }).BackupID
+		s.asVersion03(id)
+		s.connect(api, with("notion"))
+		m := s.settings()
+		m.Servers["sentry"] = catalog("sentry").Servers["sentry"] // added by hand, and nothing says that the connect did it
+		s.save(m)
+		s.write(claude, `{"numStartups": 3, "mcpServers": {`+postgresEntry+`}}`) // the owner took figma out
+
+		s.restore(id)
+		m = s.settings()
+		if got := sortedKeys(m.Repos); !slices.Equal(got, []string{"api-server"}) {
+			t.Errorf("connected: %v", got)
+		}
+		if got := sortedKeys(m.Servers); !slices.Equal(got, []string{"notion", "sentry"}) {
+			t.Errorf("servers: %v", got)
+		}
+		if got := s.read(filepath.Join(web, ".mcp.json")); got != mine {
+			t.Errorf("the file of the user did not come back: %s", got)
+		}
+		if got := s.read(claude); !strings.Contains(got, "mcp.notion.com") || strings.Contains(got, "figma") || !strings.Contains(got, `"numStartups": 3`) || !strings.Contains(got, "postgres-mcp") {
+			t.Errorf("wrong global config: %s", got)
+		}
+	})
+	t.Run("connect over another folder with the same name", func(t *testing.T) {
+		s := newSandbox(t)
+		first, second := s.newRepo("one/web-app"), s.newRepo("two/web-app")
+		m := catalog("notion")
+		s.save(m)
+		s.connect(first, with("notion"))
+		was := s.settings().Repos["web-app"]
+		id := s.connect(second, with("notion")).BackupID
+		s.asVersion03(id)
+		m = s.settings() // version 0.3 gave the second folder the name of the first one
+		m.Repos["web-app"] = m.Repos["web-app-2"]
+		delete(m.Repos, "web-app-2")
+		s.save(m)
+		s.editBackup(id, func(rec map[string]any, _ []map[string]any) { rec["repo_slug"] = "web-app" })
+
+		s.restore(id)
+		if got := s.settings().Repos; len(got) != 1 || !reflect.DeepEqual(got["web-app"], was) {
+			t.Errorf("the first folder did not come back: %+v", got)
+		}
+		if text := s.read(filepath.Join(second, ".mcp.json")); text != "" {
+			t.Errorf("the second folder still has a file: %s", text)
+		}
+	})
+	t.Run("import", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		claude := filepath.Join(s.home, ".claude.json")
+		s.write(claude, `{"mcpServers": {"sentry": {"type": "http", "url": "https://mcp.sentry.dev/mcp", "headers": {"X-Api-Key": "key-1"}}}}`)
+		id := s.importSentry(claude)
+		s.asVersion03(id)
+		store, err := oauth.NewStore(s.state)
+		s.must(err)
+		s.must(store.Put(oauth.TokenRecord{ServerID: "notion", UpstreamURL: "https://mcp.notion.com/mcp", AccessToken: "later"}))
+
+		s.restore(id)
+		if got := sortedKeys(s.settings().Servers); !slices.Equal(got, []string{"notion"}) {
+			t.Errorf("servers: %v", got)
+		}
+		if _, ok := store.Get("notion", "https://mcp.notion.com/mcp"); !ok {
+			t.Error("the later sign-in is lost")
+		}
+		if _, ok := store.GetHeader(sentryRef, "https://mcp.sentry.dev/mcp"); ok {
+			t.Error("the key of the import is still there")
+		}
+		if got := s.read(claude); !strings.Contains(got, "key-1") {
+			t.Errorf("the global config did not get its entry back: %s", got)
+		}
+	})
+}
+
+// A change that was stopped in the middle, such as by a power cut, leaves a backup that says only
+// how things were before.
+func TestRestoreOfAChangeThatWasStopped(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	mine := `{"mcpServers": {` + postgresEntry + `, ` + linearEntry + `}}`
+	s.write(filepath.Join(web, ".mcp.json"), mine)
+	s.write(filepath.Join(s.home, ".claude.json"), `{"mcpServers": {`+notionEntry+`}}`)
+	before := s.read(s.path)
+	id := s.connect(web, with("notion"), takeover, func(o *AdoptOptions) { o.PruneGlobal, o.Confirm = true, []string{"prune"} }).BackupID
+	s.write(s.path, before) // the settings are the last step
+	s.asVersion03(id)
+	s.editBackup(id, func(rec map[string]any, _ []map[string]any) {
+		rec["kind"] = "connect"
+		delete(rec, "completed_at")
+	})
+
+	s.restore(id)
+	if got := s.read(filepath.Join(web, ".mcp.json")); got != mine {
+		t.Errorf("the file of the user did not come back: %s", got)
+	}
+	if got := s.read(filepath.Join(web, ".codex", "config.toml")); got != "" {
+		t.Errorf("a new file stays: %s", got)
+	}
+	if got := s.read(s.path); got != before {
+		t.Errorf("the settings changed: %s", got)
+	}
+}
+
+// A restore names everything that it leaves alone, and says why.
+func TestRestoreSaysWhatItLeavesAlone(t *testing.T) {
+	t.Run("servers and keys", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web, api := s.newRepo("web-app"), s.newRepo("api-server")
+		s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+linearEntry+`, "figma": {"type": "http", "url": "https://mcp.figma.com/mcp"}}}`)
+		id := s.connect(web, takeover).BackupID
+		s.connect(api, with("linear"))
+		m := s.settings()
+		figma := m.Servers["figma"]
+		figma.CacheMode = "off"
+		m.Servers["figma"] = figma
+		s.save(m)
+		rep := s.restore(id)
+		s.says(rep, "linear", "api-server uses it")
+		s.says(rep, "figma", "its settings changed since then")
+	})
+	t.Run("an import whose server is in use", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		claude := filepath.Join(s.home, ".claude.json")
+		s.write(claude, `{"mcpServers": {"sentry": {"type": "http", "url": "https://mcp.sentry.dev/mcp", "headers": {"X-Api-Key": "key-1"}}}}`)
+		id := s.importSentry(claude)
+		s.connect(s.newRepo("web-app"), with("sentry"))
+		s.says(s.restore(id), "sentry", "web-app uses it")
+		store, err := oauth.NewStore(s.state)
+		s.must(err)
+		if _, ok := store.GetHeader(sentryRef, "https://mcp.sentry.dev/mcp"); !ok {
+			t.Error("a repository uses the server, but its key is gone")
+		}
+		if got := s.settings().Servers["sentry"].URL; got == "" {
+			t.Error("a repository uses the server, but it is gone")
+		}
+	})
+	t.Run("a key that was stored later", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		claude := filepath.Join(s.home, ".claude.json")
+		s.write(claude, `{"mcpServers": {"sentry": {"type": "http", "url": "https://mcp.sentry.dev/mcp", "headers": {"X-Api-Key": "key-1"}}}}`)
+		id := s.importSentry(claude)
+		store, err := oauth.NewStore(s.state)
+		s.must(err)
+		s.must(store.PutHeader(sentryRef, "https://mcp.sentry.dev/mcp", "key-2"))
+		s.says(s.restore(id), "sentry", "its key changed since then")
+		if key, _ := store.GetHeader(sentryRef, "https://mcp.sentry.dev/mcp"); key != "key-2" {
+			t.Errorf("the later key is lost: %q", key)
+		}
+	})
+	t.Run("a global entry that is there again", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		claude := filepath.Join(s.home, ".claude.json")
+		s.write(claude, `{"mcpServers": {`+notionEntry+`}}`)
+		id := s.connect(s.newRepo("web-app"), with("notion"), func(o *AdoptOptions) { o.PruneGlobal, o.Confirm = true, []string{"prune"} }).BackupID
+		again := `{"mcpServers": {"notion": {"command": "my-notion"}}}`
+		s.write(claude, again)
+		s.says(s.restore(id), "notion", "~/.claude.json", "stays as it is now")
+		if got := s.read(claude); got != again {
+			t.Errorf("the newer entry changed: %s", got)
+		}
+	})
+	t.Run("files", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web := s.newRepo("web-app")
+		s.write(filepath.Join(web, ".codex", "config.toml"), "model = \"o3\"\n")
+		s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}}`)
+		id := s.connect(web, with("notion")).BackupID
+		// Now the owner shares one file, and uses another one that MCPScope made.
+		s.git(web, "add", "-f", ".codex/config.toml")
+		shared := s.read(filepath.Join(web, ".codex", "config.toml"))
+		opencode := filepath.Join(web, ".opencode", "opencode.json")
+		s.write(opencode, strings.Replace(s.read(opencode), "{", "{\n  \"theme\": \"mine\",", 1))
+
+		rep := s.restore(id)
+		s.says(rep, "~/web-app/.codex/config.toml", "Git")
+		if got := s.read(filepath.Join(web, ".codex", "config.toml")); got != shared {
+			t.Errorf("a file that Git shares changed: %s", got)
+		}
+		s.says(rep, "~/web-app/.opencode/opencode.json", "other content")
+		if got := s.read(opencode); !strings.Contains(got, `"theme": "mine"`) || strings.Contains(got, "127.0.0.1") {
+			t.Errorf("wrong file: %s", got)
+		}
+	})
+	t.Run("a worktree with an entry of its own", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web := s.newRepo("web-app")
+		login := s.worktree(web, "web-app-login")
+		s.write(filepath.Join(login, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}}`)
+		id := s.connect(web, with("notion")).BackupID
+		s.connect(login, with("notion"), func(o *AdoptOptions) { o.Confirm = []string{"worktree"} })
+		files := s.tree(login)
+		s.says(s.restore(id), "~/web-app-login", "an entry of its own now")
+		s.same("the worktree", s.tree(login), files)
+		if _, there := s.settings().Repos["web-app-login"]; !there {
+			t.Error("the worktree is not connected any more")
+		}
+	})
+	t.Run("a folder that is gone", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web := s.newRepo("web-app")
+		s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}}`)
+		id := s.connect(web, with("notion")).BackupID
+		s.must(os.Rename(web, web+"-old"))
+		s.says(s.restore(id), "~/web-app", "is gone")
+		if len(s.settings().Repos) != 0 {
+			t.Error("the folder is still connected")
+		}
+	})
+}
+
+// A worktree that came after the connect also has files of MCPScope.
+func TestRestoreCleansNewWorktrees(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	id := s.connect(web, with("notion")).BackupID
+	login := s.worktree(web, "web-app-login")
+	s.connect(web) // writes the files there, as the service does
+	if s.read(filepath.Join(login, ".mcp.json")) == "" {
+		t.Fatal("the new worktree has no file")
+	}
+	s.restore(id)
+	for path := range s.tree(login) {
+		if strings.Contains(path, "mcp") || strings.Contains(path, ".codex") || strings.Contains(path, ".opencode") {
+			t.Errorf("a file of MCPScope is left: %s", path)
+		}
+	}
+	if len(s.settings().Repos) != 0 {
+		t.Error("the repository is still connected")
+	}
+}
+
+// The list of settings was unreadable after a restore, or a restore of damaged settings lost all of
+// them. Now nothing changes, and the error says what to do.
+func TestRestoreWithDamagedSettings(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	id := s.connect(s.newRepo("web-app"), with("notion")).BackupID
+	s.write(s.path, `{"servers": {`)
+	before := s.tree(s.home)
+	if _, err := Restore(s.state, id); err == nil || !strings.Contains(err.Error(), "nothing was restored") || !strings.Contains(err.Error(), "mcpscope doctor") {
+		t.Fatal(err)
+	}
+	s.same("after the refusal", s.tree(s.home), before)
+	s.must(os.Remove(s.path)) // gone is not damaged: the entry comes from the backup
+	s.restore(id)
+	if _, err := manifest.Load(s.path); err != nil {
+		t.Error(err)
+	}
+}

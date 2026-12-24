@@ -1,54 +1,62 @@
 package migrate
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
-	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
-	"github.com/brandonwie/mcpscope/internal/scanner"
 )
 
-// ErrTakeoverRequired signals that untracked foreign/existing stubs exist and explicit opt-in is required.
-var ErrTakeoverRequired = errors.New("existing untracked or foreign-managed stubs require --takeover-foreign (or use --shadow for read-only tracking)")
+// ErrTakeoverRequired reports config files with entries that connecting would replace.
+var ErrTakeoverRequired = errors.New("look at the config files first, then connect with --takeover-foreign, which makes a backup, or read only with --shadow")
 
 // ErrPlanChanged signals that a config file changed between review and adoption.
 var ErrPlanChanged = errors.New("repository configs changed since plan review (--plan-sha mismatch); re-audit before adopting")
 
-// AdoptOptions controls transactional repo adoption into MCPScope.
+// ErrNeedsConfirmation reports risks that --confirm did not name.
+var ErrNeedsConfirmation = errors.New("needs confirmation")
+
+// AdoptOptions controls how a folder is connected. A repository that is connected already keeps
+// its agents, its switches and its Claude fallback, unless an option changes them.
 type AdoptOptions struct {
-	ManifestPath        string
-	StateDir            string
-	RepoPath            string
-	Slug                string
-	Vendors             []string
-	Servers             []string
-	ClaudeLocalFallback bool
-	FromConfig          string
-	PlanSHA256          string
-	TakeoverForeign     bool
-	PruneGlobal         bool
-	ShadowOnly          bool     // registers repo with vendors=[] (Track Only — zero repo writes)
-	Confirm             []string // risk codes that the user accepted
-	DryRun              bool
-	HomeDir             string
-	ClaudeConfigDir     string
-	CodexHome           string
+	ManifestPath          string
+	StateDir              string
+	RepoPath              string
+	Slug                  string
+	Vendors               []string // the agents; empty keeps those of the repository, and a new one gets all
+	Servers               []string // servers of MCPScope to turn on too
+	ClaudeLocalFallback   bool     // when Git shares .mcp.json, use Claude Code's own settings
+	NoClaudeLocalFallback bool     // take this choice back
+	FromConfig            string
+	PlanSHA256            string
+	TakeoverForeign       bool
+	PruneGlobal           bool
+	ShadowOnly            bool     // read only: MCPScope writes no config files
+	Confirm               []string // risk codes that the user accepted
+	DryRun                bool
+	HomeDir               string
+	ClaudeConfigDir       string
+	CodexHome             string
 }
 
-// AdoptReport summarizes a planned or executed adoption transaction.
+// AdoptReport says what connecting a folder did, or would do.
 type AdoptReport struct {
 	Mode                 string           `json:"mode"` // "dry_run" | "track_only" | "adopted"
 	Slug                 string           `json:"slug"`
 	RepoPath             string           `json:"repo_path"`
+	UsePath              string           `json:"use_path"` // the folder to connect instead, for a linked worktree or a part of a repository
 	PlanSHA256           string           `json:"plan_sha256"`
 	BackupID             string           `json:"backup_id"`
+	Agents               []string         `json:"agents"`         // MCPScope writes config files for them
+	SkippedAgents        []FileNote       `json:"skipped_agents"` // left out, because Git shares their file
+	BlockedFiles         []FileNote       `json:"blocked_files"`  // files that stop the change
+	LeftFiles            []FileNote       `json:"left_files"`     // of agents that left, but entries stay in them
 	AdoptedServers       []string         `json:"adopted_servers"`
 	PreservedDirect      []string         `json:"preserved_direct"`
 	SkippedSecretServers []string         `json:"skipped_secret_servers"`
@@ -59,35 +67,18 @@ type AdoptReport struct {
 	Audit                *audit.RepoAudit `json:"-"`
 }
 
+// FileNote is a config file that MCPScope did not write or clean, with the reason.
+type FileNote struct {
+	Agent  string `json:"agent"`
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+	Repair string `json:"repair"` // the command that lets MCPScope write the file, or ""
+}
+
 // Risk is an effect beyond the adopted repo that the user must accept by name.
 type Risk struct {
 	Code    string `json:"code"` // "worktree" | "untrack" | "prune"
 	Message string `json:"message"`
-}
-
-// ErrNeedsConfirmation reports risks that --confirm did not name.
-var ErrNeedsConfirmation = errors.New("needs confirmation")
-
-func adoptRisks(ra audit.RepoAudit, m *manifest.Manifest, slug string, opts AdoptOptions) []Risk {
-	var risks []Risk
-	if ra.WorktreeOf != "" {
-		risks = append(risks, Risk{"worktree", fmt.Sprintf("%s is a worktree of %q, and MCPScope already keeps its configs up to date. This registers it as a second, separate repo.", filepath.Base(ra.RepoPath), ra.WorktreeOf)})
-	}
-	if opts.ShadowOnly && len(m.Repos[slug].Vendors) > 0 {
-		risks = append(risks, Risk{"untrack", fmt.Sprintf("MCPScope stops updating the config files of %q. The current files stay and can go stale.", slug)})
-	}
-	if opts.PruneGlobal && !opts.ShadowOnly {
-		var entries []string
-		for _, c := range ra.Conflicts {
-			if c.Code == "global_direct_shadows_or_duplicates" {
-				entries = append(entries, fmt.Sprintf("%s from %s", c.Server, manifest.ContractHome(c.GlobalConfigPath)))
-			}
-		}
-		if len(entries) > 0 {
-			risks = append(risks, Risk{"prune", "This removes " + strings.Join(entries, ", ") + ". Every repo that MCPScope does not manage loses it too."})
-		}
-	}
-	return risks
 }
 
 func unconfirmed(risks []Risk, confirm []string) error {
@@ -104,10 +95,12 @@ func unconfirmed(risks []Risk, confirm []string) error {
 	return fmt.Errorf("%w: %s To proceed, add --confirm %s", ErrNeedsConfirmation, strings.Join(lines, " "), strings.Join(codes, ","))
 }
 
-// Adopt executes a safe, backed-up migration from existing direct MCP configs to MCPScope.
-// Git-tracked files are NEVER mutated; unadopted servers (Slack, stdio with env, inline secrets)
-// are preserved intact via Claude passthrough JSON and Codex TOML table preservation; any render
-// refusal or error triggers automatic rollback from the backup bundle.
+// Adopt connects a folder. From then on MCPScope answers for its remote servers and keeps its own
+// entries in the config files of the agents. Files that Git shares are never changed. Local
+// servers, and servers with a key in the file, stay as they are.
+//
+// Everything is checked before the first write, and a dry run makes the same checks. Then there
+// is a backup, and an error in the middle puts everything back.
 func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 	if opts.ManifestPath == "" {
 		opts.ManifestPath = manifest.DefaultManifestPath()
@@ -126,480 +119,263 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 	return rep, err
 }
 
-// adopt does the work of Adopt. Unless it is a dry run, the caller holds the manifest lock.
-func adopt(opts AdoptOptions) (*AdoptReport, error) {
-	expRepo, err := manifest.ExpandHome(opts.RepoPath)
-	if err != nil {
-		return nil, err
-	}
-	absRepo, err := filepath.Abs(expRepo)
-	if err != nil {
-		return nil, err
-	}
-	if realP, err := filepath.EvalSymlinks(absRepo); err == nil {
-		absRepo = realP
-	}
-	if fi, err := os.Stat(absRepo); err != nil || !fi.IsDir() {
-		return nil, fmt.Errorf("repo path %s is not a readable directory", absRepo)
-	}
+// connection is one run of Adopt.
+type connection struct {
+	AdoptOptions
+	rep    *AdoptReport
+	folder Folder
+	found  *audit.Report
+	m      *manifest.Manifest  // as it will be; saved at the end
+	was    manifest.RepoConfig // the entry of the repository before, empty for a new one
+	repo   manifest.RepoConfig // the entry after
+	prune  []pruning
+}
 
-	m, err := manifest.Load(opts.ManifestPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			m = &manifest.Manifest{
-				SchemaVersion: manifest.SchemaVersion,
-				Broker:        manifest.DefaultBroker(),
-				Servers:       map[string]manifest.ServerConfig{},
-				Repos:         map[string]manifest.RepoConfig{},
-			}
-		} else {
+// adopt does the work of Adopt. Unless it is a dry run, the caller holds the manifest lock. The
+// report comes with an error too when it says what is in the way.
+func adopt(opts AdoptOptions) (*AdoptReport, error) {
+	c := &connection{AdoptOptions: opts, rep: &AdoptReport{
+		Agents: []string{}, SkippedAgents: []FileNote{}, BlockedFiles: []FileNote{}, LeftFiles: []FileNote{},
+		AdoptedServers: []string{}, PreservedDirect: []string{}, SkippedSecretServers: []string{},
+		TrackedSkipped: []string{}, PrunedGlobal: []string{},
+	}}
+	for _, step := range []func() error{c.review, c.pickAgents, c.pickServers, c.planPrune} {
+		if err := step(); errors.Is(err, ErrWrongFolder) && c.rep.UsePath != "" {
+			return c.rep, err
+		} else if err != nil {
 			return nil, err
 		}
 	}
+	c.listRisks()
+	if err := c.checkFiles(); err != nil {
+		return c.rep, err
+	}
+	if opts.DryRun {
+		c.rep.Mode = "dry_run"
+		return c.rep, nil
+	}
+	if err := unconfirmed(c.rep.Risks, opts.Confirm); err != nil {
+		return c.rep, err
+	}
+	if opts.ShadowOnly {
+		return c.rep, c.saveReadOnly()
+	}
+	return c.rep, c.save()
+}
 
-	auditRep, err := audit.Run(audit.Options{
-		RepoPath:        absRepo,
-		HomeDir:         opts.HomeDir,
-		ClaudeConfigDir: opts.ClaudeConfigDir,
-		CodexHome:       opts.CodexHome,
-		Manifest:        m,
+// review looks at the folder and at what MCPScope knows about it.
+func (c *connection) review() error {
+	m, err := manifest.Load(c.ManifestPath)
+	if errors.Is(err, os.ErrNotExist) {
+		m, err = emptyManifest(manifest.DefaultBroker()), nil
+	}
+	if err != nil {
+		return err
+	}
+	c.m = m
+	c.folder, err = CheckFolder(m, c.RepoPath, c.Slug, c.ShadowOnly)
+	c.rep.Slug, c.rep.RepoPath, c.rep.UsePath = c.folder.Name, c.folder.Path, c.folder.Use
+	if err != nil {
+		return err
+	}
+	c.found, err = audit.Run(audit.Options{
+		RepoPath: c.folder.Path, HomeDir: c.HomeDir, ClaudeConfigDir: c.ClaudeConfigDir, CodexHome: c.CodexHome, Manifest: m,
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if len(auditRep.Repos) == 0 {
-		return nil, errors.New("audit returned no repository record")
+	if len(c.found.Repos) == 0 {
+		return errors.New("audit returned no repository record")
 	}
-	ra := auditRep.Repos[0]
+	ra := &c.found.Repos[0]
+	if c.PlanSHA256 != "" && c.PlanSHA256 != ra.PlanSHA256 {
+		return fmt.Errorf("%w (expected %s, current %s)", ErrPlanChanged, c.PlanSHA256, ra.PlanSHA256)
+	}
+	c.rep.PlanSHA256, c.rep.Audit = ra.PlanSHA256, ra
 
-	// Enforce Review-Before-Trust plan hash if supplied.
-	if opts.PlanSHA256 != "" && opts.PlanSHA256 != ra.PlanSHA256 {
-		return nil, fmt.Errorf("%w (expected %s, current %s)", ErrPlanChanged, opts.PlanSHA256, ra.PlanSHA256)
+	c.was = m.Repos[c.folder.Name]
+	c.repo = c.was
+	c.repo.Servers = maps.Clone(c.was.Servers)
+	if c.repo.Servers == nil {
+		c.repo.Servers = map[string]manifest.ServerToggle{}
 	}
-
-	slug := strings.TrimSpace(opts.Slug)
-	if slug == "" {
-		slug = ra.Slug
+	if !c.folder.Known {
+		c.repo.Path = manifest.ContractHome(c.folder.Path)
 	}
-	slug = sanitizeSlug(slug)
-
-	rep := &AdoptReport{
-		Slug:                 slug,
-		RepoPath:             absRepo,
-		PlanSHA256:           ra.PlanSHA256,
-		AdoptedServers:       []string{},
-		PreservedDirect:      []string{},
-		SkippedSecretServers: []string{},
-		TrackedSkipped:       []string{},
-		PrunedGlobal:         []string{},
-		Audit:                &ra,
+	if c.folder.Risk != nil { // a linked worktree on its own changes nothing outside itself
+		c.repo.Worktrees = "none"
+	} else if c.repo.Worktrees == "" {
+		c.repo.Worktrees = "auto"
 	}
+	c.repo.ClaudeLocalFallback = c.ClaudeLocalFallback || c.was.ClaudeLocalFallback && !c.NoClaudeLocalFallback
+	return nil
+}
 
-	rep.Risks = adoptRisks(ra, m, slug, opts)
-	if !opts.DryRun {
-		if err := unconfirmed(rep.Risks, opts.Confirm); err != nil {
-			return rep, err
+// pickAgents decides which agents get config files. It leaves out those whose file Git shares.
+// For Claude Code that is not enough: it is the agent that most people use, and there is
+// another way for it, so checkFiles asks.
+func (c *connection) pickAgents() error {
+	c.repo.Vendors = []string{}
+	if c.ShadowOnly {
+		return nil
+	}
+	agents := slices.Clone(c.Vendors)
+	if len(agents) == 0 {
+		agents = slices.Clone(c.was.Vendors)
+	}
+	if len(agents) == 0 {
+		agents = slices.Clone(renderer.Agents)
+	}
+	slices.Sort(agents)
+	for _, agent := range slices.Compact(agents) {
+		if !slices.Contains(renderer.Agents, agent) {
+			return fmt.Errorf("unsupported vendor %q. MCPScope writes config files for %s", agent, strings.Join(renderer.Agents, ", "))
 		}
-	}
-
-	// Collect candidate servers from --from-config (or all discovered repo sources) + --servers.
-	selectedSources := []audit.ScopeSource{}
-	fromAbs := ""
-	if strings.TrimSpace(opts.FromConfig) != "" {
-		fe, err := manifest.ExpandHome(opts.FromConfig)
-		if err != nil {
-			return nil, err
-		}
-		fromAbs, _ = filepath.Abs(fe)
-		if realF, err := filepath.EvalSymlinks(fromAbs); err == nil {
-			fromAbs = realF
-		}
-	}
-
-	for _, src := range ra.Sources {
-		if src.Scope != "repo" {
+		if path := renderer.SharedInGit(c.folder.Path, agent); path != "" && agent != "claude" {
+			c.rep.SkippedAgents = append(c.rep.SkippedAgents, FileNote{Agent: agent, Path: path, Reason: "Git shares this file, so MCPScope does not change it"})
+			c.rep.TrackedSkipped = append(c.rep.TrackedSkipped, path)
 			continue
 		}
-		if fromAbs != "" {
-			srcReal := src.ConfigPath
-			if r, err := filepath.EvalSymlinks(srcReal); err == nil {
-				srcReal = r
-			}
-			if filepath.Clean(srcReal) != filepath.Clean(fromAbs) && filepath.Clean(src.ConfigPath) != filepath.Clean(opts.FromConfig) {
-				continue
-			}
-		}
-		selectedSources = append(selectedSources, src)
+		c.repo.Vendors = append(c.repo.Vendors, agent)
 	}
-	if fromAbs != "" && len(selectedSources) == 0 {
-		return nil, fmt.Errorf("config %s not found in audited repo %s", opts.FromConfig, absRepo)
+	if len(c.repo.Vendors) == 0 {
+		return errors.New("Git shares the config files of all these agents, and MCPScope does not change shared files. Connect read only with --shadow")
 	}
+	c.rep.Agents = c.repo.Vendors
+	return nil
+}
 
-	// Track-Only (--shadow) mode: register repo with empty vendors -> zero repo file mutations!
-	if opts.ShadowOnly {
-		repoCfg := m.Repos[slug]
-		repoCfg.Path = manifest.ContractHome(absRepo)
-		if repoCfg.Worktrees == "" {
-			repoCfg.Worktrees = "auto"
-		}
-		repoCfg.Vendors = []string{} // empty => renderer writes nothing!
-		if repoCfg.Servers == nil {
-			repoCfg.Servers = map[string]manifest.ServerToggle{}
-		}
-		for _, src := range selectedSources {
-			for _, s := range src.Servers {
-				if s.Disabled || s.Overridden || s.HasInlineSecrets || s.RoutesThroughSelf {
-					if s.HasInlineSecrets {
-						rep.SkippedSecretServers = append(rep.SkippedSecretServers, s.Name)
-					}
-					continue
-				}
-				if s.Transport == "http" && s.SuggestedAuthTier == "broker" {
-					if existing, ok := m.Servers[s.Name]; ok {
-						if !urlsEquivalent(existing.URL, s.URL) {
-							rep.PreservedDirect = append(rep.PreservedDirect, s.Name+" (catalog URL mismatch)")
-							continue
-						}
-					} else {
-						m.Servers[s.Name] = manifest.ServerConfig{
-							Transport: "http",
-							URL:       s.URL,
-							BrokerID:  s.Name,
-							AuthTier:  "broker",
-						}
-					}
-					repoCfg.Servers[s.Name] = manifest.ServerToggle{Enabled: true}
-					rep.AdoptedServers = append(rep.AdoptedServers, s.Name)
-				}
-			}
-		}
-		m.Repos[slug] = repoCfg
-		rep.Mode = "track_only"
-		if !opts.DryRun {
-			if err := manifest.Save(opts.ManifestPath, m); err != nil {
-				return nil, err
-			}
-		} else {
-			rep.Mode = "dry_run"
-		}
-		return rep, nil
+// listRisks names what else the change does.
+func (c *connection) listRisks() {
+	if c.folder.Risk != nil {
+		c.rep.Risks = append(c.rep.Risks, *c.folder.Risk)
 	}
+	if c.ShadowOnly && len(c.was.Vendors) > 0 {
+		c.rep.Risks = append(c.rep.Risks, Risk{"untrack", fmt.Sprintf("MCPScope stops updating the config files of %q. The current files stay and can go stale.", c.folder.Name)})
+	}
+	if len(c.prune) > 0 {
+		c.rep.Risks = append(c.rep.Risks, c.pruneRisk())
+	}
+}
 
-	// Active adoption preflight: check takeover requirement on existing untracked/foreign stubs.
-	if ra.RequiresTakeover && !opts.TakeoverForeign {
-		return rep, ErrTakeoverRequired
-	}
-
-	vendors := opts.Vendors
-	if len(vendors) == 0 {
-		vendors = []string{"claude", "codex", "agy", "opencode"}
-	}
-	// Filter out any vendor whose target stub is git-tracked (NEVER mutate shared team files!).
-	writableVendors := make([]string, 0, len(vendors))
-	for _, v := range vendors {
-		stubRel := stubRelForVendor(v)
-		if stubRel != "" && renderer.IsGitTracked(absRepo, stubRel) && !(v == "claude" && opts.ClaudeLocalFallback) {
-			if v == "claude" {
-				return rep, errors.New("refused_tracked: .mcp.json is tracked, use --claude-local-fallback to opt in")
-			}
-			rep.TrackedSkipped = append(rep.TrackedSkipped, filepath.Join(absRepo, stubRel))
-			continue
-		}
-		writableVendors = append(writableVendors, v)
-	}
-	sort.Strings(writableVendors)
-
-	// Decide which brokered remote servers to adopt into manifest (all other servers stay preserved verbatim!).
-	adoptedSet := map[string]bool{}
-	foundIn := map[string][]string{} // vendors whose own config had the server
-	for _, sn := range opts.Servers {
-		sn = strings.TrimSpace(sn)
-		if sn == "" {
-			continue
-		}
-		if _, ok := m.Servers[sn]; !ok {
-			return nil, fmt.Errorf("unknown server %q in manifest catalog", sn)
-		}
-		adoptedSet[sn] = true
-	}
-	for _, src := range selectedSources {
-		for _, s := range src.Servers {
-			if s.Disabled || s.Overridden || s.RoutesThroughSelf {
-				continue
-			}
-			if s.Name == manifest.GatewayServerName && !opts.ShadowOnly {
-				return nil, fmt.Errorf("repository already defines a non-brokered server named %q (reserved for MCPScope Plane B gateway); rename it before adopting or use --shadow", manifest.GatewayServerName)
-			}
-			if s.HasInlineSecrets {
-				rep.SkippedSecretServers = append(rep.SkippedSecretServers, s.Name)
-				rep.PreservedDirect = append(rep.PreservedDirect, s.Name)
-				continue
-			}
-			if s.Transport == "http" && s.SuggestedAuthTier == "broker" {
-				if existing, ok := m.Servers[s.Name]; ok {
-					if !urlsEquivalent(existing.URL, s.URL) {
-						rep.PreservedDirect = append(rep.PreservedDirect, s.Name+" (catalog URL mismatch)")
-						continue
-					}
-				} else {
-					m.Servers[s.Name] = manifest.ServerConfig{
-						Transport: "http",
-						URL:       s.URL,
-						BrokerID:  s.Name,
-						AuthTier:  "broker",
-					}
-				}
-				adoptedSet[s.Name] = true
-				foundIn[s.Name] = append(foundIn[s.Name], src.Vendor)
-			} else {
-				// Local stdio and vendor_managed (e.g. Slack) stay direct/preserved untouched!
-				rep.PreservedDirect = append(rep.PreservedDirect, s.Name)
-			}
-		}
-	}
-	for name := range adoptedSet {
-		rep.AdoptedServers = append(rep.AdoptedServers, name)
-	}
-	sort.Strings(rep.AdoptedServers)
-	sort.Strings(rep.PreservedDirect)
-	sort.Strings(rep.SkippedSecretServers)
-
-	if opts.DryRun {
-		rep.Mode = "dry_run"
-		return rep, nil
-	}
-
-	claudeDir := opts.ClaudeConfigDir
+func (c *connection) renderOptions() renderer.Options {
+	claudeDir := c.ClaudeConfigDir
 	if claudeDir == "" && os.Getenv("CLAUDE_CONFIG_DIR") == "" {
-		claudeDir = opts.HomeDir
+		claudeDir = c.HomeDir
 	}
-	render := renderer.Options{RepoFilter: slug, EnsureExclude: true, StateDir: opts.StateDir, ClaudeConfigDir: claudeDir, Takeover: opts.TakeoverForeign}
+	return renderer.Options{RepoFilter: c.folder.Name, StateDir: c.StateDir, ClaudeConfigDir: claudeDir, Takeover: c.TakeoverForeign, EnsureExclude: true}
+}
 
-	repoCfg := m.Repos[slug]
-	repoCfg.Path = manifest.ContractHome(absRepo)
-	repoCfg.ClaudeLocalFallback = opts.ClaudeLocalFallback
-	if repoCfg.Worktrees == "" {
-		repoCfg.Worktrees = "auto"
+// checkFiles finds the files that MCPScope may not write, before anything is written.
+func (c *connection) checkFiles() error {
+	c.m.Repos[c.folder.Name] = c.repo
+	if c.ShadowOnly {
+		return c.m.Validate()
 	}
-	hadVendors := repoCfg.Vendors
-	repoCfg.Vendors = writableVendors
-	if repoCfg.Servers == nil {
-		repoCfg.Servers = map[string]manifest.ServerToggle{}
+	opts := c.renderOptions()
+	opts.DryRun = true
+	rendered, err := renderer.Render(c.m, opts)
+	if err != nil {
+		return err
 	}
-	for name := range adoptedSet {
-		repoCfg.Servers[name] = manifest.ServerToggle{Enabled: true}
+	review := false
+	for _, a := range rendered.Actions {
+		if strings.HasPrefix(a.Status, "refused") {
+			c.rep.BlockedFiles = append(c.rep.BlockedFiles, fileNote(a))
+			review = review || strings.HasSuffix(a.Repair, "--takeover-foreign")
+		}
 	}
-	openServersToVendors(m, repoCfg, hadVendors, foundIn)
-	m.Repos[slug] = repoCfg
+	err = rendered.RefusedError()
+	if review {
+		return fmt.Errorf("%w. %w", ErrTakeoverRequired, err)
+	}
+	return err
+}
 
-	var globalPrunePaths []string
-	rec := BackupRecord{Kind: "connect", RepoSlug: slug, RepoPath: absRepo, ManifestPath: opts.ManifestPath, PlanSHA256: ra.PlanSHA256}
-	id, err := withBackup(opts.StateDir, rec, func(b *change) error {
-		if err := b.save("manifest", "", opts.ManifestPath); err != nil {
+func fileNote(a renderer.Action) FileNote {
+	return FileNote{Agent: a.Vendor, Path: a.Path, Reason: a.Detail, Repair: a.Repair}
+}
+
+// saveReadOnly stores the entry of a repository that MCPScope only shows. It makes a backup when
+// that ends the work for some agents, because connecting again could choose others.
+func (c *connection) saveReadOnly() (err error) {
+	save := func() error { return manifest.Save(c.ManifestPath, c.m) }
+	if len(c.was.Vendors) == 0 {
+		err = save()
+	} else {
+		c.rep.BackupID, err = withBackup(c.StateDir, c.record("read_only"), func(b *change) error {
+			return b.save("manifest", "", c.ManifestPath)
+		}, save)
+	}
+	if err == nil {
+		c.rep.Mode = "track_only"
+	}
+	return err
+}
+
+func (c *connection) record(kind string) BackupRecord {
+	return BackupRecord{Kind: kind, RepoSlug: c.folder.Name, RepoPath: c.folder.Path, ManifestPath: c.ManifestPath, PlanSHA256: c.rep.PlanSHA256}
+}
+
+// save connects the repository.
+func (c *connection) save() error {
+	var left []string // agents that the repository had
+	for _, agent := range c.was.Vendors {
+		if !slices.Contains(c.repo.Vendors, agent) {
+			left = append(left, agent)
+		}
+	}
+	id, err := withBackup(c.StateDir, c.record("connect"), func(b *change) error {
+		if err := b.save("manifest", "", c.ManifestPath); err != nil {
 			return err
 		}
-		if err := b.savePlaces(m, slug, writableVendors, render); err != nil {
+		if err := b.savePlaces(c.m, c.folder.Name, append(slices.Clone(c.repo.Vendors), left...), c.renderOptions()); err != nil {
 			return err
 		}
-		// Snapshot global configs if --prune-global is requested.
-		if !opts.PruneGlobal || len(adoptedSet) == 0 {
-			return nil
-		}
-		for _, c := range ra.Conflicts {
-			if (c.Code == "global_direct_shadows_or_duplicates" || c.Code == "claude_project_entry_shadows") && c.GlobalConfigPath != "" {
-				if !containsStr(globalPrunePaths, c.GlobalConfigPath) {
-					globalPrunePaths = append(globalPrunePaths, c.GlobalConfigPath)
-					if err := b.save("global_config", c.Vendor, c.GlobalConfigPath); err != nil {
-						return err
-					}
-				}
+		for _, p := range c.prune {
+			if err := b.save("global_config", p.agent, p.path); err != nil {
+				return err
 			}
 		}
 		return nil
-	}, func() (err error) {
-		for _, gp := range globalPrunePaths {
-			pruned, err := pruneGlobalFile(gp, absRepo, adoptedSet, m)
-			if err != nil {
-				return err
-			}
-			rep.PrunedGlobal = append(rep.PrunedGlobal, pruned...)
-		}
-		if rep.Render, err = renderer.Render(m, render); err != nil {
+	}, func() error { return c.write(left) })
+	if err != nil {
+		return err
+	}
+	c.rep.Mode, c.rep.BackupID = "adopted", id
+	return nil
+}
+
+// write changes the config files, and at last the settings: the service reads them at once.
+func (c *connection) write(left []string) (err error) {
+	if err := c.pruneGlobals(); err != nil {
+		return err
+	}
+	if c.rep.Render, err = renderer.Render(c.m, c.renderOptions()); err != nil {
+		return err
+	}
+	if err := c.rep.Render.RefusedError(); err != nil {
+		return err
+	}
+	if len(left) > 0 {
+		cleaned, err := renderer.CleanAgents(c.m, c.folder.Name, left, c.renderOptions())
+		if err != nil {
 			return err
 		}
-		if err := rep.Render.RefusedError(); err != nil {
-			return err
-		}
-		return manifest.Save(opts.ManifestPath, m)
-	})
-	if err != nil {
-		return rep, err
+		c.rep.LeftFiles = leftFiles(cleaned)
 	}
-	rep.Mode, rep.BackupID = "adopted", id
-	return rep, nil
+	return manifest.Save(c.ManifestPath, c.m)
 }
 
-// openServersToVendors extends a server's vendor list when this adoption adds a
-// vendor that clearly should get it: the vendor's own config already had the
-// server, or the server was open to every vendor the repo had before. A server
-// kept to fewer vendors on purpose stays that way.
-func openServersToVendors(m *manifest.Manifest, repo manifest.RepoConfig, had []string, foundIn map[string][]string) {
-	for name := range repo.Servers {
-		srv, ok := m.Servers[name]
-		if !ok || len(srv.Vendors) == 0 {
-			continue
-		}
-		openToAll := len(had) > 0
-		for _, v := range had {
-			openToAll = openToAll && srv.AllowsVendor(v)
-		}
-		list := append([]string(nil), srv.Vendors...)
-		for _, v := range repo.Vendors {
-			if !srv.AllowsVendor(v) && (containsStr(foundIn[name], v) || (openToAll && !containsStr(had, v))) {
-				list = append(list, v)
-			}
-		}
-		if len(list) != len(srv.Vendors) {
-			sort.Strings(list)
-			srv.Vendors = list
-			m.Servers[name] = srv
+// leftFiles lists the files that cleaning could not free of MCPScope.
+func leftFiles(rep *renderer.Report) []FileNote {
+	left := []FileNote{}
+	for _, a := range rep.Actions {
+		if a.Status == "kept" || strings.HasPrefix(a.Status, "refused") {
+			left = append(left, fileNote(a))
 		}
 	}
+	return left
 }
 
-func pruneGlobalFile(path, repoAbs string, adoptedSet map[string]bool, m *manifest.Manifest) ([]string, error) {
-	adoptedURLs := map[string]bool{}
-	for name := range adoptedSet {
-		if sc, ok := m.Servers[name]; ok && sc.Transport == "http" {
-			if canon, err := manifest.CanonicalUpstreamURL(sc.URL); err == nil {
-				adoptedURLs[canon] = true
-			}
-		}
-	}
-
-	if strings.HasSuffix(path, ".toml") {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		servers, _ := scanner.ParseCodexTOMLServers(string(raw))
-		dropNames := map[string]bool{}
-		for _, s := range servers {
-			if adoptedSet[s.Name] {
-				dropNames[s.Name] = true
-				continue
-			}
-			if s.Transport == "http" {
-				if canon, err := manifest.CanonicalUpstreamURL(s.URL); err == nil && adoptedURLs[canon] {
-					dropNames[s.Name] = true
-				}
-			}
-		}
-		if len(dropNames) == 0 {
-			return nil, nil
-		}
-		updated, err := renderer.RemoveCodexServers(string(raw), dropNames)
-		if err != nil {
-			return nil, err
-		}
-		if err := writePrivateFile(path, []byte(updated), 0600); err != nil {
-			return nil, err
-		}
-		var pruned []string
-		for k := range dropNames {
-			pruned = append(pruned, fmt.Sprintf("%s:%s", path, k))
-		}
-		sort.Strings(pruned)
-		return pruned, nil
-	}
-
-	// JSON global config (~/.claude.json or ~/.gemini/antigravity/mcp_config.json)
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var doc map[string]any
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.UseNumber()
-	if err := dec.Decode(&doc); err != nil {
-		return nil, err
-	}
-	pruned := []string{}
-	pruneMap := func(ms map[string]any, label string) {
-		for k, v := range ms {
-			if adoptedSet[k] {
-				delete(ms, k)
-				pruned = append(pruned, label+":"+k)
-				continue
-			}
-			if obj, ok := v.(map[string]any); ok {
-				for _, field := range []string{"url", "serverUrl"} {
-					if u, ok := obj[field].(string); ok {
-						if canon, err := manifest.CanonicalUpstreamURL(u); err == nil && adoptedURLs[canon] {
-							delete(ms, k)
-							pruned = append(pruned, label+":"+k)
-							break
-						}
-					}
-				}
-			}
-		}
-	}
-	if ms, ok := doc["mcpServers"].(map[string]any); ok {
-		pruneMap(ms, path)
-	}
-	if projects, ok := doc["projects"].(map[string]any); ok {
-		if proj, ok := projects[repoAbs].(map[string]any); ok {
-			if pms, ok := proj["mcpServers"].(map[string]any); ok {
-				pruneMap(pms, path+"#project")
-			}
-		}
-	}
-	if len(pruned) > 0 {
-		var buf strings.Builder
-		enc := json.NewEncoder(&buf)
-		enc.SetEscapeHTML(false)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(doc); err != nil {
-			return nil, err
-		}
-		if err := writePrivateFile(path, []byte(buf.String()), 0o600); err != nil {
-			return nil, err
-		}
-	}
-	sort.Strings(pruned)
-	return pruned, nil
-}
-
-func stubRelForVendor(v string) string {
-	switch v {
-	case "claude":
-		return ".mcp.json"
-	case "codex":
-		return ".codex/config.toml"
-	case "agy":
-		return filepath.Join(".agents", "plugins", "mcpscope-repo")
-	case "opencode":
-		return renderer.OpenCodeConfigRel
-	default:
-		return ""
-	}
-}
-
-func urlsEquivalent(a, b string) bool {
-	ca, err1 := manifest.CanonicalUpstreamURL(a)
-	cb, err2 := manifest.CanonicalUpstreamURL(b)
-	if err1 != nil || err2 != nil {
-		return strings.TrimRight(a, "/") == strings.TrimRight(b, "/")
-	}
-	return ca == cb
-}
-
-func containsStr(slice []string, s string) bool {
-	for _, x := range slice {
-		if x == s {
-			return true
-		}
-	}
-	return false
-}
+func containsStr(slice []string, s string) bool { return slices.Contains(slice, s) }
