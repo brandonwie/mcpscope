@@ -19,7 +19,7 @@ type overrideKey struct{ root, name string }
 
 func newFindings() findings {
 	return findings{
-		shared: map[string]string{}, handled: map[string]bool{}, kept: map[string]string{}, around: map[string]bool{},
+		shared: map[string]string{}, handled: map[string]bool{}, kept: map[string]string{}, around: map[string]bool{}, wrong: map[string]bool{},
 		global: map[string]bool{}, project: map[string]bool{}, directNames: map[string]bool{}, directURLs: map[string]string{},
 	}
 }
@@ -48,8 +48,8 @@ func localFallback(ra RepoAudit, repo manifest.RepoConfig, m *manifest.Manifest)
 	return overrides
 }
 
-// wrongEndpoints finds entries that point to MCPScope, but to another repository or server.
-func wrongEndpoints(s ScopeSource, ra RepoAudit, m *manifest.Manifest) []ShadowConflict {
+// addWrongEndpoints finds entries that point to MCPScope, but to another repository or server.
+func (f *findings) addWrongEndpoints(s ScopeSource, ra RepoAudit, m *manifest.Manifest) []ShadowConflict {
 	var out []ShadowConflict
 	for _, srv := range s.Servers {
 		sc, known := m.Servers[srv.Name]
@@ -67,11 +67,14 @@ func wrongEndpoints(s ScopeSource, ra RepoAudit, m *manifest.Manifest) []ShadowC
 		c := ShadowConflict{
 			Severity: "critical", Code: "wrong_broker_endpoint", Vendor: s.Vendor, Server: srv.Name, RepoPath: ra.RepoPath, RepoConfigPath: s.ConfigPath,
 			Message:     fmt.Sprintf("The entry %s of %s in %s belongs to another repository or server.", srv.Name, words.Agent(s.Vendor), words.Path(s.ConfigPath)),
-			Remediation: "Write the files again: mcpscope render --repo " + ra.Slug,
+			Remediation: "Let MCPScope write it again after a backup: " + adoptCommand(ra),
 		}
 		if known && srv.Transport != "stdio" && srv.URL == m.BrokerEndpointURL(srv.Name, sc) {
 			c.Severity, c.Code = "warning", "legacy_broker_endpoint"
 			c.Message = fmt.Sprintf("The entry %s of %s in %s has the address of an older version, so it does not follow the switches of this repository.", srv.Name, words.Agent(s.Vendor), words.Path(s.ConfigPath))
+			c.Remediation = "Write the files again: mcpscope render --repo " + ra.Slug
+		} else {
+			f.wrong[srv.Name+" ("+inFolder(ra.RepoPath, s.ConfigPath)+")"] = true
 		}
 		out = append(out, c)
 	}

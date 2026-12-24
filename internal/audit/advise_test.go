@@ -283,6 +283,55 @@ func TestReviewTellsWhatConnectDoes(t *testing.T) {
 	}
 }
 
+// MCPScope does not write over an entry that somebody changed, so only connecting again repairs it. The
+// advice has to be the one that works.
+func TestReviewRepairsAChangedEntry(t *testing.T) {
+	home := isolatedHome(t)
+	state := manifest.DefaultStateDir()
+	path := filepath.Join(state, "manifest.json")
+	if err := manifest.Save(path, newManifest(nil)); err != nil {
+		t.Fatal(err)
+	}
+	webApp := newRepo(t, filepath.Join(home, "web-app"))
+	config := filepath.Join(webApp, ".mcp.json")
+	write(t, config, mcpJSON(notionEntry))
+	connect := func() {
+		t.Helper()
+		if _, err := migrate.Adopt(migrate.AdoptOptions{ManifestPath: path, StateDir: state, RepoPath: webApp, TakeoverForeign: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reviewed := func() (text string, conflicts []any) {
+		t.Helper()
+		m, err := manifest.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := review(t, webApp, m)
+		return got["explanation"].(string), got["conflicts"].([]any)
+	}
+	connect()
+	if text, conflicts := reviewed(); len(conflicts) != 0 || !strings.Contains(text, "Its config files point to MCPScope.") {
+		t.Fatalf("%s %v", text, conflicts)
+	}
+	raw, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, config, strings.Replace(string(raw), "/r/web-app/", "/r/api-server/", 1))
+	text, conflicts := reviewed()
+	if len(conflicts) != 1 || !strings.Contains(text, "But these entries belong to another repository or server: mcpscope (.mcp.json).") {
+		t.Fatalf("%s %v", text, conflicts)
+	}
+	if c := conflicts[0].(map[string]any); c["code"] != "wrong_broker_endpoint" || !strings.HasSuffix(c["remediation"].(string), "mcpscope adopt ~/web-app --takeover-foreign") {
+		t.Errorf("%v", c)
+	}
+	connect()
+	if text, conflicts := reviewed(); len(conflicts) != 0 {
+		t.Errorf("the advice did not help: %s %v", text, conflicts)
+	}
+}
+
 // B3 writes its files again after a connect. The review has to say so in every state.
 func TestReviewWarnsAboutB3NextToGlobalEntries(t *testing.T) {
 	home := isolatedHome(t)

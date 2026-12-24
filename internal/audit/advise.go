@@ -27,6 +27,7 @@ type findings struct {
 	handled map[string]bool   // servers that connecting takes over
 	kept    map[string]string // servers that stay as they are, and why
 	around  map[string]bool   // servers that still go around MCPScope, and where
+	wrong   map[string]bool   // entries for another repository or server, and where
 	global  map[string]bool   // servers that agents also get from their global settings
 	project map[string]bool   // servers that Claude Code also gets from its own entry for the folder
 
@@ -113,7 +114,9 @@ func (f findings) connected(ra *RepoAudit, repo manifest.RepoConfig) (action, te
 	case f.blocked != "":
 		text += "But MCPScope cannot update its files. " + f.blocked
 	case len(f.around) > 0:
-		text += "Still goes around MCPScope: " + names(f.around) + "."
+		text += "But agents still go around MCPScope with " + names(f.around) + "."
+	case len(f.wrong) > 0:
+		text += "But these entries belong to another repository or server: " + names(f.wrong) + "."
 	case len(f.global)+len(f.project) > 0:
 		text += f.twice()
 	case f.proxied:

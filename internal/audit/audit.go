@@ -314,7 +314,7 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 	}
 	for _, s := range ra.Sources {
 		if inManifest {
-			ra.Conflicts = append(ra.Conflicts, wrongEndpoints(s, ra, m)...)
+			ra.Conflicts = append(ra.Conflicts, f.addWrongEndpoints(s, ra, m)...)
 		}
 		if s.Scope == "claude_project" {
 			ra.Conflicts = append(ra.Conflicts, f.addProjectEntries(s, ra, overrides)...)
