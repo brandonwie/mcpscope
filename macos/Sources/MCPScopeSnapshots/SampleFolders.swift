@@ -1,0 +1,93 @@
+import Foundation
+
+/// A folder in ~/dev that a picture of the Connect page chooses or finds.
+struct SampleFolder {
+    struct File {
+        let path: String
+        let vendor: String
+        /// A sign at the end tells more: "!" a key in the file, "~" its own sign-in.
+        let servers: [String]
+        var isTracked = false
+        /// The folder of the repository that holds the file.
+        var part = ""
+    }
+
+    var files: [File] = []
+    var state = "clean"
+    var isInGit = true
+    /// The repository of a linked worktree or of a subfolder.
+    var main: String?
+    var isWorktree = false
+    var conflicts: [[String: Any]] = []
+    var adopted: [String] = []
+    var kept: [String] = []
+    /// The name in MCPScope, when it is not the name of the folder.
+    var slug: String?
+    /// The check fails, or connecting is refused.
+    var error: String?
+    var refusal: String?
+
+    static func global(_ server: String, _ vendor: String, _ file: String) -> [String: Any] {
+        ["severity": "critical", "code": "global_direct_shadows_or_duplicates", "vendor": vendor, "server": server, "matched_server": server,
+         "global_config_path": NSHomeDirectory() + "/" + file, "message": "\(server) is also in the global settings."]
+    }
+    static func conflict(_ code: String, _ vendor: String, server: String = "", file: String) -> [String: Any] {
+        ["severity": "warning", "code": code, "vendor": vendor, "server": server, "repo_config_path": file, "message": code]
+    }
+
+    static let all: [String: SampleFolder] = [
+        "admin-panel": SampleFolder(
+            files: [File(path: ".mcp.json", vendor: "claude", servers: ["notion", "linear", "github!", "postgres-local"]),
+                    File(path: ".codex/config.toml", vendor: "codex", servers: ["notion"]),
+                    File(path: ".mcp.json", vendor: "claude", servers: ["notion"], part: "../admin-panel-login")],
+            state: "shadowed",
+            conflicts: [global("notion", "claude", ".claude.json"), global("notion", "codex", ".codex/config.toml"),
+                        global("linear", "claude", ".claude.json")],
+            adopted: ["linear", "notion"], kept: ["github", "postgres-local"]),
+        "admin-panel-login": SampleFolder(state: "unmanaged_direct", main: "admin-panel", isWorktree: true),
+        "api-gateway": SampleFolder(),
+        "design-tokens": SampleFolder(
+            files: [File(path: ".mcp.json", vendor: "claude", servers: ["figma"]), File(path: ".codex/config.toml", vendor: "codex", servers: ["figma"])],
+            state: "foreign_managed",
+            conflicts: [conflict("foreign_managed_stub", "claude", file: ".mcp.json"), conflict("foreign_managed_stub", "codex", file: ".codex/config.toml")],
+            adopted: ["figma"]),
+        "marketing-site": SampleFolder(
+            files: [File(path: ".mcp.json", vendor: "claude", servers: ["figma", "sentry"], isTracked: true),
+                    File(path: ".codex/config.toml", vendor: "codex", servers: ["figma"], isTracked: true),
+                    File(path: ".cursor/mcp.json", vendor: "cursor", servers: ["figma"], isTracked: true)],
+            state: "tracked_only",
+            conflicts: [conflict("git_tracked_team_config", "claude", file: ".mcp.json"),
+                        conflict("git_tracked_team_config", "codex", file: ".codex/config.toml"),
+                        conflict("git_tracked_team_config", "cursor", file: ".cursor/mcp.json")],
+            adopted: ["figma", "sentry"]),
+        "meeting-notes": SampleFolder(files: [File(path: ".mcp.json", vendor: "claude", servers: ["notion"])], state: "unmanaged_direct", isInGit: false),
+        "old-prototype": SampleFolder(
+            files: [File(path: ".mcp.json", vendor: "claude", servers: ["notion"])],
+            error: "~/dev/old-prototype/.mcp.json cannot be read: invalid character '}' looking for beginning of object key string (line 14, column 3). "
+                + "The same file is also open in another program, which may have saved only a part of it. MCPScope looks at a repository only when it can "
+                + "read all of its settings, so that nothing gets lost."),
+        "search-service": SampleFolder(
+            files: [File(path: ".mcp.json", vendor: "claude", servers: ["sentry"])], state: "unmanaged_direct",
+            refusal: "Remove the comments and trailing commas from .mcp.json, because MCPScope would lose them."),
+        "web-app": SampleFolder(
+            files: [File(path: ".mcp.json", vendor: "claude", servers: ["figma", "linear", "notion", "sentry"])], state: "proxied",
+            conflicts: [conflict("codex_missing_trust_row", "codex", file: ".codex/config.toml")]),
+        "web-app-checkout": SampleFolder(state: "proxied", main: "web-app", isWorktree: true),
+        "admin-panel/packages/api": SampleFolder(
+            files: [File(path: ".mcp.json", vendor: "claude", servers: ["playwright-local"])], main: "admin-panel"),
+    ]
+
+    /// The folders that a scan of ~/dev finds.
+    static let found = ["admin-panel", "design-tokens", "marketing-site", "meeting-notes", "old-prototype", "search-service", "web-app"]
+}
+
+extension SampleFolder.File {
+    /// The servers as the scan and the check describe them.
+    var facts: [[String: Any]] {
+        servers.map { entry in
+            let name = entry.filter { !"!~".contains($0) }
+            return ["name": name, "transport": name.hasSuffix("local") ? "stdio" : "http", "has_inline_secrets": entry.hasSuffix("!"),
+                    "routes_through_proxy": false, "suggested_auth_tier": entry.hasSuffix("~") ? "vendor_managed" : "broker"]
+        }
+    }
+}

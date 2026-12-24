@@ -55,7 +55,7 @@ private func window(for scene: Scene, store: AppStore, _ options: Options) -> NS
     switch scene.surface {
     case .panel: (content, size, isPanel) = (AnyView(PanelRootView(store: store)), NSSize(width: 360, height: 640), true)
     case .window: (content, size, isPanel) = (AnyView(MainWindowView(store: store)), options.size, false)
-    case .settings: (content, size, isPanel) = (AnyView(SettingsView(store: store)), NSSize(width: 540, height: 620), false)
+    case .settings: (content, size, isPanel) = (AnyView(SettingsView(store: store, loginItem: SampleLoginItem())), NSSize(width: 540, height: 0), false)
     }
     let style: NSWindow.StyleMask = isPanel ? [.borderless, .nonactivatingPanel]
         : [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
@@ -64,6 +64,7 @@ private func window(for scene: Scene, store: AppStore, _ options: Options) -> NS
     window.hidesOnDeactivate = false
     window.isFloatingPanel = false
     window.title = "MCPScope"
+    if case .settings = scene.surface { window.title = "MCPScope Settings" }
     let hosting = NSHostingController(rootView: content.environment(\.controlActiveState, options.isInactive ? .inactive : .key))
     if isPanel {
         // The app draws the panel on the material of a menu.
@@ -85,8 +86,10 @@ private func window(for scene: Scene, store: AppStore, _ options: Options) -> NS
     } else {
         hosting.sceneBridgingOptions = [.toolbars, .title]
         window.toolbarStyle = .unified
+        // As in the app: a page does not change the size of the window, but the settings window is as high as its content.
+        if case .window = scene.surface { hosting.sizingOptions = [] }
         window.contentViewController = hosting
-        window.setContentSize(size)
+        window.setContentSize(size.height > 0 ? size : hosting.sizeThatFits(in: NSSize(width: size.width, height: 2000)))
     }
     return window
 }
@@ -97,7 +100,10 @@ private func render(to folder: String, _ options: Options) async {
     var ready: [(NSWindow, String, AppStore)] = []
     for scene in scenes {
         for (mode, appearance) in options.looks {
-            let store = AppStore(backend: Sample(scene.mood), preferences: AppPreferences(defaults: UserDefaults(suiteName: "mcpscope-snapshots")!))
+            let sample = Sample(scene.mood)
+            scene.setUp(sample)
+            let store = AppStore(backend: sample, daemon: SampleDaemon(),
+                                 preferences: AppPreferences(defaults: UserDefaults(suiteName: "mcpscope-snapshots")!))
             if case let .window(route) = scene.surface { store.route = route }
             await store.refresh().value
             await store.loadActivity().value

@@ -19,6 +19,18 @@ final class Sample: PartialBackend {
     private let mood: Mood
     init(_ mood: Mood) { self.mood = mood }
 
+    /// Repositories that a picture has connected.
+    private var connected: [(slug: String, servers: [String])] = []
+    private var readOnly: Set<String> = []
+    /// The command line tool, when a picture is about it.
+    var link: CLILinkStatus?
+    var hasLegacyHome = false
+    /// The settings of the agents never arrive.
+    var importsHang = false
+    /// They can be read once, and never again.
+    var importsFailLater = false
+    private var importsRead = 0
+
     // MARK: Servers
 
     private struct Server {
@@ -47,7 +59,8 @@ final class Sample: PartialBackend {
             + [Server(name: "slack", url: "https://mcp.slack.com/mcp", tier: "vendor_managed")]).sorted { $0.name < $1.name }
     }
 
-    private var isRunning: Bool { mood != .stopped }
+    /// The service does not start before the old data has moved.
+    private var isRunning: Bool { mood != .stopped && !hasLegacyHome }
 
     private func facts(_ server: Server) -> [String: Any] {
         let isPaused = mood == .attention && server.name == "sentry"
@@ -90,7 +103,7 @@ final class Sample: PartialBackend {
                 ("infrastructure", ["aws-knowledge", "cloudflare-docs", "datadog", "grafana", "pagerduty"]),
                 ("playground", []),
             ]).sorted { $0.0 < $1.0 }
-        default: return some
+        default: return (some + connected).sorted { $0.0 < $1.0 }
         }
     }
 
@@ -123,8 +136,8 @@ final class Sample: PartialBackend {
         }
         let rows = repos.map { repo -> [String: Any] in
             ["slug": repo.slug, "path": "$HOME/dev/\(repo.slug)", "abs_path": NSHomeDirectory() + "/dev/\(repo.slug)", "path_exists": true,
-             "vendors": repo.slug == "docs-site" ? ["claude", "codex"] : ["claude", "codex", "agy", "opencode"],
-             "gateway_enabled": true, "track_only": false,
+             "vendors": readOnly.contains(repo.slug) ? [] : repo.slug == "docs-site" ? ["claude", "codex"] : ["claude", "codex", "agy", "opencode"],
+             "gateway_enabled": true, "track_only": readOnly.contains(repo.slug),
              "worktrees": repo.slug == "web-app"
                  ? [["path": NSHomeDirectory() + "/dev/web-app-checkout", "branch": "feat/checkout"],
                     ["path": NSHomeDirectory() + "/dev/web-app-hotfix", "branch": "fix/login"]] : [],
@@ -136,12 +149,13 @@ final class Sample: PartialBackend {
         return try answer([
             "version": "0.4.0", "cli_version": "0.4.0", "daemon_version": isRunning ? "0.4.0" : "", "daemon_outdated": false,
             "manifest_path": NSHomeDirectory() + "/.mcpscope/manifest.json", "home_dir": NSHomeDirectory() + "/.mcpscope",
-            "has_legacy_home": false, "broker_reachable": isRunning, "broker_transport": "unix", "broker_url": "http://127.0.0.1:8787",
+            "has_legacy_home": hasLegacyHome, "broker_reachable": isRunning, "broker_transport": "unix", "broker_url": "http://127.0.0.1:8787",
             "socket_path": NSHomeDirectory() + "/.mcpscope/run/mcpscope.sock", "instance_id": "sample", "revision": 1,
             "catalog": catalog, "repos": rows, "attention": attention,
-            "cache": ["entries": 38, "max_entries": 512, "hits": 1204, "misses": 391, "coalesced": 57, "shadow_hits": 0,
-                      "invalidations": 12, "bytes_saved": 4_812_331, "tier2_enabled": true] as [String: Any],
-        ] as [String: Any])
+        ].merging(isRunning ? ["cache": [
+            "entries": 38, "max_entries": 512, "hits": 1204, "misses": 391, "coalesced": 57, "shadow_hits": 0,
+            "invalidations": 12, "bytes_saved": 4_812_331, "tier2_enabled": true,
+        ] as [String: Any]] : [:]) { $1 })
     }
 
     private var attention: [[String: Any]] {
@@ -236,48 +250,74 @@ final class Sample: PartialBackend {
     }
 
     func cliLinkStatus() async -> CLILinkStatus {
-        CLILinkStatus(linkPath: NSHomeDirectory() + "/.local/bin/mcpscope", targetPath: "/Applications/MCPScope.app/Contents/Helpers/mcpscope",
+        link ?? CLILinkStatus(linkPath: NSHomeDirectory() + "/.local/bin/mcpscope", targetPath: "/Applications/MCPScope.app/Contents/Helpers/mcpscope",
                       installed: mood != .empty, conflict: false, inShellPath: true)
     }
 
     // MARK: Connect
 
+    /// The path below ~/dev, which is also the key of a `SampleFolder`.
+    private func key(_ path: String) -> String { path.replacingOccurrences(of: NSHomeDirectory() + "/dev/", with: "") }
+
     func scan(rootPath: String, depth: Int) async throws -> ScanReport {
-        func server(_ name: String, hasSecret: Bool = false) -> [String: Any] {
-            ["name": name, "transport": name.hasSuffix("local") ? "stdio" : "http", "has_inline_secrets": hasSecret, "suggested_auth_tier": "broker"]
+        if rootPath.hasSuffix("/huge") { try await Task.sleep(for: .seconds(60)) }
+        if rootPath.hasSuffix("/locked") { throw CLIRunnerError.executionFailed(code: 1, stderr: "~/dev/locked cannot be read: permission denied.") }
+        let names = rootPath.hasSuffix("/dev") ? SampleFolder.found : [key(rootPath)]
+        let configs = names.flatMap { name -> [[String: Any]] in
+            let folder = SampleFolder.all[name] ?? SampleFolder(), root = NSHomeDirectory() + "/dev/" + name
+            return folder.files.map { file in
+                let place = URL(fileURLWithPath: root + "/" + file.part).standardizedFileURL.path
+                let main = NSHomeDirectory() + "/dev/" + (folder.main ?? name)
+                return ["repo_root": place, "config_path": place + "/" + file.path, "format": file.vendor, "sha256": "x", "is_symlink": false,
+                        "git_tracked": file.isTracked, "contains_secrets": false, "servers": file.facts,
+                        "git_root": !folder.isInGit ? "" : folder.main == nil || folder.isWorktree ? place : main,
+                        "main_worktree": folder.isInGit ? main : ""]
+            }
         }
-        func config(_ repo: String, _ file: String, _ servers: [[String: Any]], tracked: Bool = false) -> [String: Any] {
-            ["repo_root": "\(rootPath)/\(repo)", "config_path": "\(rootPath)/\(repo)/\(file)", "format": "claude", "sha256": "x", "is_symlink": false,
-             "git_tracked": tracked, "contains_secrets": servers.contains { $0["has_inline_secrets"] as? Bool == true }, "servers": servers]
-        }
-        return try answer(["roots_scanned": [rootPath], "skipped_dirs": 3, "configs": [
-            config("admin-panel", ".mcp.json", [server("notion"), server("linear"), server("postgres-local")]),
-            config("admin-panel", ".codex/config.toml", [server("notion")]),
-            config("marketing-site", ".mcp.json", [server("figma"), server("github", hasSecret: true)], tracked: true),
-            config("web-app", ".mcp.json", [server("notion")]),
-        ]] as [String: Any])
+        return try answer(["roots_scanned": [rootPath], "skipped_dirs": 3, "configs": configs,
+                           "warnings": rootPath.hasSuffix("/dev") ? ["MCPScope skipped the folder ~/dev/archive, because it cannot be read: permission denied."] : []] as [String: Any])
     }
 
     func audit(repoPath: String?) async throws -> AuditReport {
-        let path = repoPath ?? "", slug = (path as NSString).lastPathComponent
-        let state = ["web-app": "proxied", "marketing-site": "tracked_only"][slug] ?? "shadowed"
-        let explanation = [
-            "proxied": "This repository uses MCPScope already.",
-            "tracked_only": "Git tracks its config files, and MCPScope does not change files that a team shares.",
-            "shadowed": "It has its own config files, and your global settings name the same servers.",
-        ][state]!
+        let path = repoPath ?? "", name = key(path)
+        let folder = SampleFolder.all[name] ?? SampleFolder(isInGit: !path.hasSuffix("/dev") && !path.hasSuffix("/Downloads"))
+        if let error = folder.error { throw CLIRunnerError.executionFailed(code: 1, stderr: error) }
+        let isConnected = repos.contains { $0.slug == name }, main = NSHomeDirectory() + "/dev/" + (folder.main ?? name)
         return try answer([
             "timestamp": time(0), "conflicts": [],
             "summary": ["global_sources": 3, "repos_audited": 1, "critical_count": 0, "warning_count": 1, "direct_remote_hits": 0],
-            "repos": [["repo_path": path, "slug": slug, "in_manifest": slug == "web-app", "migration_state": state, "can_adopt_safe": true,
-                       "requires_takeover": state == "shadowed", "recommended_action": "adopt", "explanation": explanation, "plan_sha256": "plan",
-                       "conflicts": state == "shadowed" ? [["severity": "warning", "code": "claude_global_shadows", "vendor": "claude", "server": "notion",
-                                                            "message": "Claude Code also reads notion from your global settings.",
-                                                            "remediation": "Remove the global copy."]] : []] as [String: Any]],
+            "repos": [["repo_path": path, "slug": name, "in_manifest": isConnected, "migration_state": isConnected ? "proxied" : folder.state,
+                       "can_adopt_safe": true, "requires_takeover": false, "recommended_action": "adopt", "explanation": "", "plan_sha256": "plan",
+                       "git_root": !folder.isInGit ? "" : folder.main == nil || folder.isWorktree ? path : main,
+                       "main_worktree": folder.isInGit ? main : "",
+                       "sources": folder.files.filter(\.part.isEmpty).map { file in
+                           ["scope": "repo", "vendor": file.vendor, "config_path": path + "/" + file.path, "git_tracked": file.isTracked, "servers": file.facts]
+                       },
+                       "conflicts": folder.conflicts.filter { !isConnected || $0["code"] as? String == "codex_missing_trust_row" }.map { conflict in
+                           conflict.merging((conflict["repo_config_path"] as? String).map { ["repo_config_path": path + "/" + $0] } ?? [:]) { $1 }
+                       }] as [String: Any]],
+        ] as [String: Any])
+    }
+
+    func adopt(repoPath: String, agents: [String], fromConfig: String?, planSHA: String?, claudeLocalFallback: Bool, takeoverForeign: Bool,
+               pruneGlobal: Bool, shadowOnly: Bool, confirm: [String], dryRun: Bool) async throws -> AdoptResult {
+        let name = key(repoPath), folder = SampleFolder.all[name] ?? SampleFolder(), isConnected = repos.contains { $0.slug == name }
+        if let refusal = folder.refusal { throw CLIRunnerError.executionFailed(code: 1, stderr: refusal) }
+        if !dryRun {
+            connected.append((name, folder.adopted))
+            if shadowOnly { readOnly.insert(name) }
+        }
+        return try answer([
+            "mode": shadowOnly ? "track_only" : "adopted", "slug": folder.slug ?? name, "repo_path": repoPath, "plan_sha256": "plan",
+            "backup_id": dryRun ? "" : "backup-0", "adopted_servers": isConnected ? [] : folder.adopted, "preserved_direct": folder.kept,
+            "risks": pruneGlobal && confirm.isEmpty ? [["code": "prune", "message": ""]] : [],
         ] as [String: Any])
     }
 
     func onboardPlan() async throws -> OnboardPlan {
+        if importsHang { try await Task.sleep(for: .seconds(60)) }
+        importsRead += 1
+        if importsFailLater, importsRead > 1 { throw CLIRunnerError.executionFailed(code: 1, stderr: "~/.claude.json cannot be read: permission denied.") }
         func candidate(_ name: String, _ agents: [String], _ more: [String: Any] = [:]) -> [String: Any] {
             let row: [String: Any] = [
                 "id": name, "name": name, "transport": "http", "url": "https://mcp.\(name).example/mcp", "suggested_auth_tier": "broker",
@@ -286,7 +326,21 @@ final class Sample: PartialBackend {
             ]
             return row.merging(more) { $1 }
         }
-        return try answer(["plan_sha256": "plan", "sources_scanned": ["~/.claude.json", "~/.codex/config.toml", "~/.cursor/mcp.json"], "candidates": [
+        let hints = [("claude", "admin-panel"), ("codex", "admin-panel"), ("claude", "api-gateway"), ("claude", "web-app")].map { vendor, repo in
+            ["vendor": vendor, "repo_path": NSHomeDirectory() + "/dev/" + repo, "servers": ["notion"]] as [String: Any]
+        }
+        if mood == .many {
+            let more = servers.enumerated().map { index, server in
+                candidate(server.name, index % 3 == 0 ? ["claude", "codex", "cursor", "vscode"] : ["claude"],
+                          server.tier == "vendor_managed" ? ["importable": false, "skip_reason": "vendor_managed"] : [:])
+            }
+            return try answer(["plan_sha256": "plan", "sources_scanned": [], "candidates": more, "project_hints": hints, "warnings": [
+                "MCPScope skipped ~/.cursor/mcp.json, because the file has an error: invalid character '}' looking for beginning of value (line 14).",
+                "~/.claude.json has its own server named mcpscope. Rename it, because MCPScope needs that name.",
+            ]] as [String: Any])
+        }
+        return try answer(["plan_sha256": "plan", "sources_scanned": ["~/.claude.json", "~/.codex/config.toml", "~/.cursor/mcp.json"],
+                           "project_hints": hints, "candidates": [
             candidate("figma", ["claude"]), candidate("linear", ["claude", "codex"]), candidate("notion", ["claude", "codex", "cursor"]),
             candidate("github", ["claude"], ["importable": false, "vault_importable": true, "has_inline_secrets": true,
                                              "suggested_auth_tier": "vaulted_header", "header_keys": ["Authorization"]]),
