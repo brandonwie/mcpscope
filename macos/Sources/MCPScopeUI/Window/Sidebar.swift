@@ -35,10 +35,9 @@ struct Sidebar: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { ServiceLine() }
-        .dropDestination(for: URL.self) { folders, _ in
-            guard let folder = folders.first(where: \.hasDirectoryPath) else { return false }
+        .dropDestination(for: URL.self) { items, _ in
+            guard store.scan(dropped: items) else { return false }
             store.show(.connect)
-            store.scan(folder: folder)
             return true
         }
     }
