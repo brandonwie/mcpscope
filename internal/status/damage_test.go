@@ -27,7 +27,7 @@ func TestDamagedSettings(t *testing.T) {
 		"empty":         {"", 0o600, "MCPScope's settings file ~/manifest.json is damaged: unexpected end of JSON input"},
 		"a list":        {"[]", 0o600, "MCPScope's settings file ~/manifest.json is damaged in line 1: the file has a value of the wrong kind (array)"},
 		"a wrong kind":  {"{\n  \"schema_version\": \"one\"\n}\n", 0o600, "MCPScope's settings file ~/manifest.json is damaged in line 2: schema_version has a value of the wrong kind (string)"},
-		"a wrong value": {`{"schema_version": 99}`, 0o600, "MCPScope's settings file ~/manifest.json is damaged: schema_version must be 1, got 99"},
+		"a wrong value": {`{"schema_version": 0}`, 0o600, "MCPScope's settings file ~/manifest.json is damaged: schema_version must be 1, got 0"},
 		"not for us":    {"{}", 0, "MCPScope is not allowed to read its settings file ~/manifest.json"},
 		"the key of a header": {`{"schema_version": 1, "servers": {"figma": {"transport": "http", "url": "https://mcp.example.com/figma"},
 			"linear": {"transport": "http", "url": "https://mcp.example.com/linear", "headers": {"X-Api-Key": "hunter2hunter2"}}}}`, 0o600,
@@ -74,6 +74,22 @@ func TestDamagedSettings(t *testing.T) {
 				t.Errorf("a list is null, or a key is there (%v): %s", err, raw)
 			}
 		})
+	}
+}
+
+// Somebody went back from a newer version. Nothing is wrong in the file, so no text may lead to a
+// repair or a new start, which would lose the settings.
+func TestSettingsOfANewerVersion(t *testing.T) {
+	_, path := fixture(t, &manifest.Manifest{})
+	if err := os.WriteFile(path, []byte(`{"schema_version": 99, "servers": ["another", "form"], "global": {}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Collect(context.Background(), path)
+	if err == nil || err.Error() != "MCPScope's settings file ~/manifest.json is from a newer MCPScope. Open the newer one again, or update this one" {
+		t.Fatal(err)
+	}
+	if codes(s.Attention) != "settings_newer " || s.Attention[0].Command != "" || s.Attention[0].Action != "" {
+		t.Errorf("attention %+v", s.Attention)
 	}
 }
 

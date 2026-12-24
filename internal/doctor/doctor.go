@@ -81,6 +81,8 @@ func badSettings(path string, err error) CheckResult {
 	switch {
 	case manifest.LegacyHomePending(path):
 		c.Message, c.Remediation = "The settings are still in the folders of an older version.", "Move them with: mcpscope migrate-home"
+	case errors.Is(err, manifest.ErrNewer):
+		c.Message, c.Remediation = "MCPScope's settings file "+file+" is from a newer MCPScope.", "Open the newer one again, or update this one. Nothing is lost."
 	case errors.Is(err, os.ErrPermission):
 		c.Message, c.Remediation = "MCPScope is not allowed to read its settings file "+file+".", "Give your user the right to read and write it."
 	case errors.Is(err, os.ErrNotExist) && saved != "":

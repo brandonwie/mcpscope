@@ -22,6 +22,10 @@ const VaultedHeaderPrefix = "secret:/mcpscope/headers/"
 
 const SchemaVersion = 1
 
+// ErrNewer says that a newer MCPScope wrote the settings. They are not damaged, so nobody has to
+// repair them or start over: this version only does not know everything that is in them.
+var ErrNewer = errors.New("these settings are from a newer MCPScope. Open the newer one again, or update this one")
+
 var (
 	sensitiveKey    = regexp.MustCompile(`(?i)(?:^|[-_])(?:authorization|cookie|token|password|passwd|secret|key|auth|credential|session|sig|signature)$`)
 	validHeaderName = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
@@ -334,6 +338,12 @@ func Load(path string) (*Manifest, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read manifest %s: %w", path, err)
+	}
+	var file struct {
+		SchemaVersion int `json:"schema_version"`
+	}
+	if json.Unmarshal(raw, &file) == nil && file.SchemaVersion > SchemaVersion {
+		return nil, fmt.Errorf("manifest %s: %w", path, ErrNewer)
 	}
 	if err := CheckNoSecrets(string(raw)); err != nil {
 		return nil, fmt.Errorf("manifest %s rejected: %w", path, err)

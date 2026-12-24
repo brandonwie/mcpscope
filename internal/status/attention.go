@@ -47,6 +47,12 @@ var rules = []struct {
 	title, detail, command string
 }{
 	{
+		applies: func(s subject) bool { return s.service != nil && s.service.newer },
+		code:    "settings_newer", severity: Critical,
+		title:  "These settings are from a newer MCPScope",
+		detail: "Open the newer one again, or update this one. Until then nothing can be changed, and the service cannot start again. Nothing is lost.",
+	},
+	{
 		applies: func(s subject) bool { return s.service != nil && s.service.damaged != "" },
 		code:    "settings_damaged", severity: Critical,
 		title:   "MCPScope cannot use its settings file",

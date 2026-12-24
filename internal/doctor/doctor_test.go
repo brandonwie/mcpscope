@@ -105,6 +105,7 @@ func TestDamagedSettingsFileIsAFinding(t *testing.T) {
 		{"broken JSON", head + "  \"servers\": {\n    \"notion\": }\n}\n", "is damaged in line 4: a value is missing or needs double quotes.", "Correct the file"},
 		{"cut off", head, "is damaged in line 2: the file ends too early, so a } or ] is missing.", "Correct the file"},
 		{"wrong kind", head + "  \"servers\": \"notion\"\n}\n", "is damaged in line 3: servers must not be a text.", "Correct the file"},
+		{"a newer version", "{\n  \"schema_version\": 99, \"servers\": []\n}\n", "is from a newer MCPScope.", "update this one. Nothing is lost."},
 		{"wrong value", head + "  \"servers\": {\"notion\": {\"transport\": \"http\", \"url\": \"http://mcp.notion.com/mcp\"}}\n}\n", "is damaged: servers.notion.url", "Correct the file"},
 		{"a key in it", head + "  \"servers\": {\"notion\": {\"transport\": \"http\", \"url\": \"https://mcp.notion.com/mcp\", \"headers\": {\"password\": \"hunter2horse\"}}}\n}\n", "looks like a secret", "Correct the file"},
 	} {

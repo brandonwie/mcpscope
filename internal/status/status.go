@@ -48,6 +48,7 @@ type Snapshot struct {
 	Repos           []Repo       `json:"repos"`
 
 	damaged   string // why the manifest cannot be used, or empty
+	newer     bool   // a newer MCPScope wrote the manifest, so nothing in it is wrong
 	oldData   bool   // the folders of an older version wait for migrate-home
 	stuck     bool   // the daemon runs but does not answer
 	blocked   bool   // the system does not let this process connect to the daemon
@@ -154,8 +155,11 @@ func snapshot(ctx context.Context, manifestPath string) (*Snapshot, error) {
 	}
 	if err != nil {
 		m = &manifest.Manifest{Broker: daemon}
-		s.damaged = damage(manifestPath, err)
+		s.damaged, s.newer = damage(manifestPath, err), errors.Is(err, manifest.ErrNewer)
 		err = errors.New(s.damaged + ". Find out more with: mcpscope doctor")
+		if s.newer {
+			err = errors.New(s.damaged + ". Open the newer one again, or update this one")
+		}
 	}
 	s.BrokerURL = m.Broker.BaseURL
 	s.HasLegacyHome = migrate.HasLegacyHome(manifestPath, m)

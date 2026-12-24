@@ -23,6 +23,9 @@ func damage(path string, err error) string {
 	if errors.Is(err, fs.ErrPermission) {
 		return "MCPScope is not allowed to read its settings file " + ShortPath(path)
 	}
+	if errors.Is(err, manifest.ErrNewer) {
+		return "MCPScope's settings file " + ShortPath(path) + " is from a newer MCPScope"
+	}
 	raw, _ := os.ReadFile(path)
 	if where := plainKey(raw); where != "" {
 		return "MCPScope's settings file " + ShortPath(path) + " holds a key or a password in plain text" + where
