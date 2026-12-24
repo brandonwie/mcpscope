@@ -1,0 +1,489 @@
+import Foundation
+import MCPScopeCore
+import MCPScopeUI
+
+// The Connect page and the settings window: what a folder is, what a button does, and what the user reads about it.
+// Every folder here is made up, so nothing depends on the computer.
+@MainActor
+extension MCPScopeSmoke {
+    static func checkConnectPage() async throws {
+        try await checkFoundFolders()
+        try await checkBlockedFolders()
+        try await checkFirstChoices()
+        try await checkNewRepos()
+        try await checkConnecting()
+        try await checkConnectedRepos()
+        try await checkRiskQuestions()
+        try await checkImportList()
+        try checkOtherCopy()
+        try checkSettingsTexts()
+    }
+
+    private static func makeStore(_ cli: FolderBackend) -> AppStore {
+        AppStore(backend: cli, preferences: AppPreferences(defaults: MemoryDefaults()))
+    }
+
+    private static func scan(_ folder: String, _ store: AppStore) async throws -> FolderScan {
+        await store.refresh().value
+        await store.scan(folder: URL(fileURLWithPath: FolderBackend.path(folder))).value
+        guard let scan = store.scan.value, store.scan.error == nil else { throw Failure(description: store.scan.error ?? "expected a scan") }
+        return scan
+    }
+
+    private static func review(_ folder: String, _ store: AppStore) async throws -> ConnectReview {
+        _ = try await scan(folder, store)
+        return try currentReview(store)
+    }
+
+    private static func currentReview(_ store: AppStore) throws -> ConnectReview {
+        guard let repo = store.scan.value?.repos.first else { throw Failure(description: "expected a repo") }
+        return ConnectReview(repo, connected: store.repos)
+    }
+
+    private static func choose(_ store: AppStore, _ edit: (inout ConnectOptions) -> Void) async throws -> ConnectReview {
+        let repo = try currentReview(store).repo
+        var options = repo.options
+        edit(&options)
+        await store.setOptions(options, of: repo).value
+        return try currentReview(store)
+    }
+
+    // MARK: Finding
+
+    static func checkFoundFolders() async throws {
+        let cli = FolderBackend(), store = makeStore(cli)
+        cli.configs = [("web-app/packages/api", "web-app", "web-app"), ("web-app", "web-app", "web-app"),
+                       ("web-app-fix", "web-app-fix", "web-app"), ("notes", "", "")]
+        cli.outsideGit = ["notes"]
+        let all = try await scan("", store)
+        try expect(all.repos.map(\.name) == ["notes", "web-app"] && all.chosenPart == nil && all.repos[1].parts.map(\.isWorktree) == [true, false]
+            && !all.repos[0].isInGit, "whole repositories with their worktrees and subfolders")
+
+        // The easiest repository to connect has no config file, so the scan does not know it.
+        cli.configs = []
+        let bare = try await review("api-server", store)
+        try expect(bare.title == "Ready" && bare.button == "Connect" && bare.glyph == nil, "a repository without any config file")
+        try expect(try await scan("", store).repos.isEmpty, "nothing in a folder without repositories")
+
+        // A part of a repository leads to the whole one.
+        cli.facts["web-app/packages/api"] = ["git_root": FolderBackend.path("web-app"), "main_worktree": FolderBackend.path("web-app")]
+        cli.facts["web-app-fix"] = ["main_worktree": FolderBackend.path("web-app")]
+        let subfolder = try await scan("web-app/packages/api", store)
+        try expect(subfolder.repos.map(\.name) == ["web-app"] && subfolder.choiceNote(isConnected: false)
+            == "You chose packages/api, which is a folder in web-app. MCPScope connects the whole repository.", "the repository of a subfolder")
+        let worktree = try await scan("web-app-fix", store)
+        try expect(worktree.repos.map(\.name) == ["web-app"] && worktree.choiceNote(isConnected: true)
+            == "You chose web-app-fix, a worktree of web-app. MCPScope already keeps it up to date, so you do not need to connect it.",
+            "the repository of a worktree")
+        cli.facts["web-app-fix"]?["in_manifest"] = true
+        let own = try await scan("web-app-fix", store)
+        try expect(own.repos.map(\.name) == ["web-app-fix"] && own.chosenPart == nil, "a worktree that is connected by itself")
+
+        cli.calls = []
+        await store.scan(folder: URL(fileURLWithPath: NSHomeDirectory())).value
+        try expect(store.scan.error?.hasPrefix("This is your home folder.") == true && cli.calls.isEmpty, "no look into the home folder")
+    }
+
+    static func checkBlockedFolders() async throws {
+        let cli = FolderBackend(), store = makeStore(cli)
+        // A check that fails must show, and nobody may connect what nobody could look at.
+        cli.errors["audit web-app"] = "mcpscope: permission denied"
+        await store.scan(folder: URL(fileURLWithPath: FolderBackend.path("web-app"))).value
+        try expect(store.scan.value == nil && store.scan.error == "permission denied", "the reason why a chosen folder cannot be checked")
+        cli.configs = [("web-app", "web-app", "web-app")]
+        var review = try await self.review("web-app", store)
+        try expect(review.isBlocked && review.title == "Could not be checked" && review.text == "permission denied" && review.button == nil
+            && cli.adopts.isEmpty, "a failed check")
+        cli.errors = [:]
+        cli.facts["web-app"] = ["migration_state": "foreign_managed"]
+        await store.checkAgain(review.repo).value
+        review = try currentReview(store)
+        try expect(!review.isBlocked && review.button == "Connect Read Only", "the first choices after the user has repaired it")
+
+        // Outside Git there is nothing to connect. MCPScope can only show what is there.
+        cli.outsideGit = ["notes"]
+        cli.configs = [("notes", "", "")]
+        cli.facts["notes"] = ["sources": [FolderBackend.file("notes/.mcp.json", "claude", ["notion"])], "migration_state": "unmanaged_direct"]
+        cli.calls = []
+        review = try await self.review("notes", store)
+        try expect(review.isBlocked && review.title == "Not a Git repository" && review.button == "Connect Read Only" && !review.isWorthwhile
+            && cli.adopts == ["adopt notes dry-run shadow"], "a folder outside Git")
+        cli.outsideGit = []
+        await store.checkAgain(review.repo).value
+        review = try currentReview(store)
+        try expect(!review.isBlocked && review.title == "Has its own servers" && review.button == "Connect", "the same folder after git init")
+
+        // The CLI refuses.
+        cli.errors["adopt web-app"] = "Rename the server mcpscope in .mcp.json, because MCPScope needs that name for itself."
+        cli.facts["web-app"] = nil
+        review = try await self.review("web-app", store)
+        try expect(review.isBlocked && review.title == "Cannot be connected yet" && review.text.hasPrefix("Rename the server mcpscope")
+            && review.button == nil, "a refusal")
+
+        // The dry run does not see a file that a real change could not write. The check does.
+        cli.errors = [:]
+        cli.facts["web-app"] = ["recommended_action": "none", "explanation": "MCPScope cannot connect this folder yet. Repair .mcp.json."]
+        review = try await self.review("web-app", store)
+        try expect(review.isBlocked && review.title == "Something is in the way" && review.text == "Repair .mcp.json." && !review.isWorthwhile,
+                   "a file in the way")
+    }
+
+    // MARK: Choices
+
+    static func checkFirstChoices() async throws {
+        let cli = FolderBackend(), store = makeStore(cli)
+        // Another tool writes the files, so looking is the safe start. A repository that is connected can only go further.
+        cli.facts["web-app"] = ["migration_state": "shadowed", "conflicts": [FolderBackend.conflict("foreign_managed_stub", "claude")]]
+        try expect(try await review("web-app", store).button == "Connect Read Only", "read only for a new repository with files of B3")
+        cli.connect("web-app", agents: [])
+        try expect(try await review("web-app", store).button == "Connect Fully", "the way out of read only")
+
+        // Connecting again keeps the agents, and one of them always stays.
+        cli.connect("web-app", agents: ["codex"])
+        var review = try await review("web-app", store)
+        try expect(review.agents.map(\.isOn) == [false, true, false, false] && review.agents.map(\.canChange) == [true, false, true, true],
+                   "the agents of a connected repository")
+        review = try await choose(store) { $0.setAgent("claude", on: true) }
+        try expect(review.repo.options.agents == ["claude", "codex"] && review.agents.allSatisfy(\.canChange), "one more agent, in the usual order")
+
+        // MCPScope never changes a file that is shared in Git.
+        cli.facts["docs-site"] = ["migration_state": "tracked_only", "sources": [
+            FolderBackend.file("docs-site/.mcp.json", "claude", ["notion"], isTracked: true),
+            FolderBackend.file("docs-site/.codex/config.toml", "codex", ["notion"], isTracked: true),
+            FolderBackend.file("docs-site/.cursor/mcp.json", "cursor", ["notion"], isTracked: true),
+        ]]
+        cli.calls = []
+        review = try await self.review("docs-site", store)
+        try expect(review.repo.hasTrackedClaudeConfig && review.repo.options.keepsTrackedClaudeConfig && !review.repo.options.readOnly
+            && review.leftOut == ["Codex is left out, because .codex/config.toml is shared in Git."]
+            && cli.adopts == ["adopt docs-site dry-run takeover fallback agents=claude,agy,opencode"], "a shared .mcp.json stays, and Codex is left out")
+        cli.calls = []
+        review = try await choose(store) { $0.keepsTrackedClaudeConfig = false }
+        try expect(review.leftOut.count == 2 && review.agents.map(\.isOn) == [false, false, true, true]
+            && cli.adopts == ["adopt docs-site dry-run takeover agents=agy,opencode"], "no Claude Code without its own settings")
+    }
+
+    // MARK: Texts
+
+    static func checkNewRepos() async throws {
+        let cli = FolderBackend(), store = makeStore(cli)
+        let states = [
+            "clean": "Ready", "unmanaged_direct": "Has its own servers", "shadowed": "Also set up globally", "foreign_managed": "Managed by B3",
+            "tracked_only": "Shared in Git", "proxied": "Already uses MCPScope",
+        ]
+        for (state, title) in states {
+            cli.facts["web-app"] = ["migration_state": state]
+            let review = try await review("web-app", store)
+            try expect(review.title == title && !review.text.isEmpty && review.glyph == nil && review.isWorthwhile, "a title and a text for \(state)")
+        }
+
+        // Every server appears once: handled, or kept with the reason.
+        let global = "global_direct_shadows_or_duplicates"
+        cli.facts["web-app"] = ["migration_state": "shadowed", "sources": [
+            FolderBackend.file("web-app/.mcp.json", "claude", ["notion", "linear", "github!", "postgres-local", "slack~"]),
+        ], "conflicts": [
+            FolderBackend.conflict(global, "claude", server: "notion"), FolderBackend.conflict(global, "codex", server: "notion"),
+            FolderBackend.conflict(global, "vscode", server: "linear"), FolderBackend.conflict(global, "cursor", server: "sentry"),
+            FolderBackend.conflict("codex_missing_trust_row", "codex"), FolderBackend.conflict("something_new", "codex", message: "A new kind of conflict."),
+        ]]
+        cli.plans["web-app"] = ["slug": "web-app-2", "adopted_servers": ["notion", "linear"],
+                                "preserved_direct": ["github", "postgres-local", "slack", "figma (catalog URL mismatch)"], "skipped_secret_servers": ["github"]]
+        cli.connect("web-app", agents: ["claude"], at: "other/web-app")
+        var review = try await review("web-app", store)
+        try expect(review.row == nil && review.handled == ["linear", "notion"] && review.kept.map(\.name) == ["figma", "github", "postgres-local", "slack"]
+            && review.kept.map(\.reason) == ["MCPScope knows this name with another address.", "Has a key in the file.",
+                                             "Each agent starts it on this Mac.", "Each agent signs in to it itself."], "each server once, with a reason")
+        try expect(review.text == "linear, notion and sentry are also in the global settings of Claude Code, Codex, Cursor and VS Code. "
+            + "Agents could load them twice or go around MCPScope.", "the servers that agents also get from somewhere else")
+        try expect(review.removal == "Also remove notion from my global settings", "only what MCPScope takes over, and nothing from VS Code")
+        try expect(review.notes == [
+            "MCPScope calls it web-app-2, because another repository has the name web-app.",
+            "Codex does not trust this folder yet, so it ignores its settings. Open the folder once in Codex and accept.",
+            "A new kind of conflict.",
+        ], "what else the user should know")
+        try expect(review.effect(dataFolder: "~/.mcpscope").contains("Claude Code, Codex, Antigravity and OpenCode"), "the agents that get files")
+        review = try await choose(store) { $0.removesGlobalEntries = true }
+        try expect(review.button == "Connect…", "a question before the global settings change")
+        review = try await choose(store) { $0.readOnly = true }
+        try expect(review.button == "Connect Read Only", "no question without a change")
+    }
+
+    static func checkConnecting() async throws {
+        let cli = FolderBackend(), store = makeStore(cli)
+        cli.plans["web-app"] = ["adopted_servers": ["notion"]]
+        _ = try await review("web-app", store)
+        let chosen = try await choose(store) { $0.setAgent("codex", on: false) }
+        cli.calls = []
+        cli.plans["web-app"] = nil
+        await store.connect(chosen.repo).value
+        // The list of connected repositories comes before the second look at the folder. Otherwise the page would say for
+        // a moment that this one is not connected.
+        try expect(Array(cli.calls.prefix(4)) == ["adopt web-app dry-run takeover agents=claude,agy,opencode", "adopt web-app takeover agents=claude,agy,opencode",
+                                                  "status", "audit web-app"], "the order of the commands")
+        let review = try currentReview(store)
+        try expect(review.title == "Connected" && review.row?.vendors == ["claude", "agy", "opencode"] && !review.isOpen
+            && !store.isPending(.repo(review.repo.root)), "a review that closes when its work is done")
+    }
+
+    static func checkConnectedRepos() async throws {
+        let cli = FolderBackend(), store = makeStore(cli)
+        cli.connect("web-app", agents: Agent.connectable)
+        var review = try await review("web-app", store)
+        try expect(review.glyph == .fine && review.title == "Connected" && !review.isOpen && review.reviewButton == "Connect Again…"
+            && review.openButton == "Open web-app", "no review without any news")
+        review = try await choose(store) { $0.readOnly = true }
+        try expect(review.button == "Make Read Only…" && review.isWorthwhile, "a change that asks first")
+
+        cli.plans["web-app"] = ["adopted_servers": ["sentry"]]
+        review = try await self.review("web-app", store)
+        try expect(review.glyph == .problem && !review.isBlocked && review.isOpen && review.button == "Connect Again"
+            && review.text == "sentry still goes around MCPScope. Connect it again to change that.", "a new server in the files")
+        cli.plans = [:]
+        cli.facts["web-app"] = ["migration_state": "proxied", "conflicts": [FolderBackend.conflict("wrong_broker_endpoint", "codex", server: "linear")]]
+        review = try await self.review("web-app", store)
+        try expect(review.isWorthwhile && review.notes == ["The entry for linear points to another repository (Codex)."], "an entry of another repository")
+
+        cli.facts["web-app"] = ["migration_state": "clean"]
+        review = try await self.review("web-app", store)
+        try expect(review.isWorthwhile && review.text == "Its config files are missing. Connect it again to write them.", "missing files")
+        cli.connect("web-app", agents: Agent.connectable, isOn: false)
+        review = try await self.review("web-app", store)
+        try expect(!review.isOpen && review.text == "None of its servers is on. Open it to turn some on.", "a repository that needs no files")
+
+        cli.connect("notes", agents: [])
+        cli.outsideGit = ["notes"]
+        cli.configs = [("notes", "", "")]
+        cli.facts["notes"] = ["sources": [FolderBackend.file("notes/.mcp.json", "claude", ["notion"])], "migration_state": "unmanaged_direct"]
+        review = try await self.review("notes", store)
+        try expect(review.glyph == .fine && review.title == "Connected read only" && !review.isOpen && review.reviewButton == nil,
+                   "read only is all that MCPScope can do outside Git")
+    }
+
+    static func checkRiskQuestions() async throws {
+        let cli = FolderBackend(), store = makeStore(cli)
+        cli.facts["web-app"] = ["migration_state": "shadowed", "conflicts": [
+            FolderBackend.conflict("global_direct_shadows_or_duplicates", "codex", server: "notion"),
+            FolderBackend.conflict("claude_project_entry_shadows", "claude", server: "linear"),
+        ]]
+        cli.plans["web-app"] = ["adopted_servers": ["linear", "notion"]]
+        let repo = try await review("web-app", store).repo
+        func question(_ codes: String...) throws -> ConnectQuestion {
+            ConnectQuestion(about: try codes.map { try FolderBackend.answer(["code": $0, "message": "This affects \($0)."]) }, in: repo)
+        }
+        let prune = try question("prune"), untrack = try question("untrack"), both = try question("untrack", "prune"), new = try question("something_new")
+        try expect(prune.title == "Also remove the global copies?" && prune.button == "Connect and Remove" && prune.isDestructive
+            && prune.message == "This removes linear and notion from /tmp/dev/global.json and Claude Code's own entry for this folder. "
+                + "Every repository that MCPScope does not manage loses them too.", "what goes away, and where")
+        try expect(untrack.title == "Make web-app read only?" && untrack.button == "Make Read Only" && !untrack.isDestructive, "no danger in reading")
+        try expect(both.title == "Continue with web-app?" && both.message == untrack.message + "\n\n" + prune.message, "one question about two effects")
+        try expect(new.message == "This affects something_new.", "the text of the CLI about an effect that the app does not know")
+    }
+
+    static func checkImportList() async throws {
+        let cli = FolderBackend(), store = makeStore(cli)
+        cli.connect("web-app", agents: ["claude"])
+        cli.candidates = [
+            FolderBackend.candidate("sentry", ["codex"]),
+            FolderBackend.candidate("broken", ["claude"], ["importable": false, "skip_reason": "missing_command"]),
+            FolderBackend.candidate("github", ["claude"], ["importable": false, "vault_importable": true, "suggested_auth_tier": "vaulted_header"]),
+            FolderBackend.candidate("My Notes", ["claude", "cursor"], ["id": "my-notes"]),
+            FolderBackend.candidate("notion", ["claude"], ["already_in_catalog": true]),
+            FolderBackend.candidate("slack", ["cursor"], ["importable": false, "skip_reason": "vendor_managed", "reason": "The CLI knows why."]),
+        ]
+        cli.hints = ["api-server", "web-app", "api-server"]
+        await store.refresh().value
+        await store.loadImports().value
+        func listNow() throws -> ImportList {
+            guard let draft = store.imports.value else { throw Failure(description: "expected servers") }
+            return ImportList(draft)
+        }
+        var list = try listNow()
+        let order = ["My Notes", "sentry", "github", "broken", "slack"]
+        try expect(list.rows.map(\.candidate.name) == order && list.known == ["notion"], "the servers that can be chosen first")
+        try expect(list.rows.map(\.note) == ["MCPScope calls it my-notes.", nil, "This server needs its key. Turn on \u{201C}Also store the keys\u{201D}.",
+                                             "The entry has no command.", "The CLI knows why."], "a word about each server that needs one")
+        try expect(list.summary == "6 servers found in Claude Code, Codex and Cursor." && list.rows[0].agents == "Claude Code and Cursor"
+            && list.button == "Import 2 Servers" && list.withKeys == "github", "what the page says about all of them")
+        try expect(store.folderHints == [FolderBackend.path("api-server")], "folders to connect, each once, without the connected ones")
+
+        store.setImportStoresSecrets(true)
+        store.setImportRemovesGlobalEntries(true)
+        list = try listNow()
+        try expect(list.rows.map(\.candidate.name) == order && list.button == "Import 3 Servers…" && list.rows[2].isSelected, "no row moves after a choice")
+        store.setAllImports(selected: false)
+        list = try listNow()
+        try expect(!list.canImport && list.button == "Import", "nothing to import")
+    }
+
+    // MARK: Settings
+
+    /// The link that the Terminal uses can lead to another copy of MCPScope. The settings ask before they replace it.
+    static func checkOtherCopy() throws {
+        let fm = FileManager.default, folder = fm.temporaryDirectory.appendingPathComponent("mcpscope-other-copy-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: folder) }
+        let home = folder.appendingPathComponent("home").path, link = "\(home)/.local/bin/mcpscope"
+        func binary(_ name: String) throws -> URL {
+            let file = folder.appendingPathComponent(name).appendingPathComponent("mcpscope")
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("#!/bin/sh\n".utf8).write(to: file)
+            return file
+        }
+        let mine = try binary("mine"), other = try binary("other")
+        try CLIRunner.installCLILink(binaryURL: other, at: link)
+        let status = CLIRunner.cliLinkStatus(for: mine, homeDir: home, pathEnv: "")
+        try expect(status.otherCopy == other.path && !status.installed && !status.conflict, "a link to another copy")
+        try CLIRunner.installCLILink(binaryURL: mine, at: link)
+        try expect(CLIRunner.cliLinkStatus(for: mine, homeDir: home, pathEnv: "").otherCopy == nil, "the link to this copy")
+        // The other copy is gone, so there is nothing to ask about.
+        try fm.removeItem(at: other)
+        try CLIRunner.installCLILink(binaryURL: other, at: link)
+        try expect(CLIRunner.cliLinkStatus(for: mine, homeDir: home, pathEnv: "").otherCopy == nil, "a link that leads nowhere")
+    }
+
+    static func checkSettingsTexts() throws {
+        func service(installed: Bool, loaded: Bool) throws -> ServiceStatus {
+            try FolderBackend.answer(["platform": "darwin", "label": "", "plist_path": "", "binary_path": "", "installed": installed, "loaded": loaded,
+                                      "socket_alive": true])
+        }
+        let background = try service(installed: true, loaded: true)
+        try expect(ServiceNote(background, overall: .needsAttention(1)).text.hasPrefix("The service runs in the background."), "a background service")
+        try expect(ServiceNote(nil, overall: .fine).text.hasPrefix("The service stops when you quit"), "a service of the app")
+        try expect(ServiceNote(background, overall: .stopped).repair == .start && ServiceNote(background, overall: .starting).repair == nil,
+                   "a button only for a service that does not start by itself")
+        try expect(ServiceNote(try service(installed: true, loaded: false), overall: .fine).repair == .register, "a service that macOS did not load")
+
+        func link(installed: Bool = false, conflict: Bool = false, inPath: Bool = true, other: String? = nil) -> CommandLineToolNote {
+            CommandLineToolNote(CLILinkStatus(linkPath: NSHomeDirectory() + "/.local/bin/mcpscope", targetPath: "", installed: installed,
+                                              conflict: conflict, inShellPath: inPath, otherCopy: other))
+        }
+        try expect(link().action == .install && !link().isProblem, "no tool")
+        try expect(link(installed: true).text == "~/.local/bin/mcpscope" && link(installed: true).action == .remove, "where the tool is")
+        let unknown = link(installed: true, inPath: false)
+        try expect(unknown.isProblem && unknown.text.contains("Add ~/.local/bin to the PATH"), "a tool that the shell does not find")
+        try expect(link(conflict: true).action == .showFile && link(conflict: true).isProblem, "a file of somebody else")
+        try expect(link(other: "/opt/mcpscope").action == .replace && link(other: "/opt/mcpscope").text.contains("/opt/mcpscope"), "another copy")
+
+        func versions(service: String) throws -> VersionNote {
+            VersionNote(try FolderBackend.answer(["cli_version": "0.4.0", "cli_commit": "abc", "cli_path": "/opt/mcpscope", "daemon_version": service,
+                                                  "daemon_commit": "abc", "daemon_outdated": false, "app_version": "0.3.0", "app_outdated": false]),
+                        app: "0.4.0", system: "27.2")
+        }
+        let running = try versions(service: "0.3.2"), stopped = try versions(service: "")
+        try expect(running.line == "App 0.4.0, command line tool 0.4.0, service 0.3.2", "the version of each part, and of the app that runs")
+        try expect(running.report == "MCPScope 0.4.0\nCommand line tool 0.4.0 (abc)\nService 0.3.2 (abc)\nmacOS 27.2", "a report without any path")
+        try expect(stopped.line == "App 0.4.0, command line tool 0.4.0. The service is stopped." && stopped.report.contains("Service: stopped"),
+                   "no version of a service that is stopped")
+    }
+}
+
+/// Knows only made-up folders in /tmp/dev. Each is a Git repository without config files, if a check says nothing else.
+@MainActor
+private final class FolderBackend: PartialBackend {
+    /// The config files that a scan finds: their folder, its repository and the main folder of that one.
+    var configs: [(folder: String, gitRoot: String, main: String)] = []
+    var outsideGit: Set<String> = []
+    /// What the check of a folder says besides the usual, and what connecting it does.
+    var facts: [String: [String: Any]] = [:]
+    var plans: [String: [String: Any]] = [:]
+    /// "audit web-app" fails with this text.
+    var errors: [String: String] = [:]
+    var candidates: [[String: Any]] = []
+    var hints: [String] = []
+    private var rows: [String: [String: Any]] = [:]
+    private var connected: Set<String> = []
+
+    var calls: [String] = []
+    var adopts: [String] { calls.filter { $0.hasPrefix("adopt") } }
+
+    static func path(_ folder: String) -> String { folder.isEmpty ? "/tmp/dev" : "/tmp/dev/" + folder }
+    private static func name(_ path: String) -> String { String(path.dropFirst("/tmp/dev/".count)) }
+
+    static func answer<T: Decodable>(_ json: Any) throws -> T {
+        try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+
+    // MARK: Facts
+
+    /// A name with "!" at its end has a key in the file, and one with "~" its own sign-in.
+    static func file(_ file: String, _ agent: String, _ servers: [String], isTracked: Bool = false) -> [String: Any] {
+        let rows = servers.map { entry -> [String: Any] in
+            let name = entry.filter { !"!~".contains($0) }
+            return ["name": name, "transport": name.hasSuffix("local") ? "stdio" : "http", "routes_through_proxy": false,
+                    "has_inline_secrets": entry.hasSuffix("!"), "suggested_auth_tier": entry.hasSuffix("~") ? "vendor_managed" : "broker"]
+        }
+        return ["scope": "repo", "vendor": agent, "config_path": path(file), "git_tracked": isTracked, "servers": rows]
+    }
+
+    static func conflict(_ code: String, _ agent: String, server: String = "", message: String = "") -> [String: Any] {
+        ["severity": "warning", "code": code, "vendor": agent, "server": server, "global_config_path": path("global.json"), "message": message]
+    }
+
+    static func candidate(_ name: String, _ agents: [String], _ more: [String: Any] = [:]) -> [String: Any] {
+        let usual: [String: Any] = [
+            "id": name, "name": name, "transport": "http", "suggested_auth_tier": "broker", "has_inline_secrets": false, "vault_importable": false,
+            "importable": true, "already_in_catalog": false,
+            "sources": agents.map { ["vendor": $0, "config_path": path("global.json"), "server_name": name] },
+        ]
+        return usual.merging(more) { $1 }
+    }
+
+    /// Without agents it is connected read only.
+    func connect(_ slug: String, agents: [String], at folder: String? = nil, isOn: Bool = true) {
+        rows[slug] = ["slug": slug, "path": Self.path(folder ?? slug), "vendors": agents, "gateway_enabled": true, "servers": [
+            ["name": "notion", "broker_alive": true, "killed": false, "transport": "http", "auth_tier": "broker", "enabled": isOn, "exposure": "native"],
+        ]]
+        connected.insert(folder ?? slug)
+    }
+
+    // MARK: Answers
+
+    func status() async throws -> StatusSnapshot {
+        calls.append("status")
+        return try Self.answer(["version": "0.4.0", "manifest_path": "", "broker_reachable": true, "broker_transport": "unix", "broker_url": "",
+                                "catalog": [], "attention": [], "repos": rows.keys.sorted().map { rows[$0]! }] as [String: Any])
+    }
+
+    func scan(rootPath: String, depth: Int) async throws -> ScanReport {
+        calls.append("scan")
+        let found = configs.filter { Self.path($0.folder).hasPrefix(rootPath) }.map { config -> [String: Any] in
+            ["repo_root": Self.path(config.folder), "config_path": Self.path(config.folder) + "/.mcp.json", "format": "claude", "sha256": "",
+             "is_symlink": false, "contains_secrets": false, "servers": [], "git_root": config.gitRoot.isEmpty ? "" : Self.path(config.gitRoot),
+             "main_worktree": config.main.isEmpty ? "" : Self.path(config.main)]
+        }
+        return try Self.answer(["roots_scanned": [rootPath], "skipped_dirs": 0, "configs": found] as [String: Any])
+    }
+
+    func audit(repoPath: String?) async throws -> AuditReport {
+        let path = repoPath ?? "", name = Self.name(path)
+        calls.append("audit \(name)")
+        if let error = errors["audit \(name)"] { throw CLIRunnerError.executionFailed(code: 1, stderr: error) }
+        let gitRoot = name.isEmpty || outsideGit.contains(name) ? "" : path, isConnected = connected.contains(name)
+        let usual: [String: Any] = [
+            "repo_path": path, "slug": name, "in_manifest": isConnected, "migration_state": isConnected ? "proxied" : "clean", "can_adopt_safe": true,
+            "requires_takeover": false, "recommended_action": "adopt", "explanation": "", "plan_sha256": "plan", "sources": [], "conflicts": [],
+            "git_root": gitRoot, "main_worktree": gitRoot,
+        ]
+        return try Self.answer([
+            "timestamp": "", "conflicts": [], "repos": [usual.merging(facts[name] ?? [:]) { $1 }],
+            "summary": ["global_sources": 0, "repos_audited": 1, "critical_count": 0, "warning_count": 0, "direct_remote_hits": 0],
+        ] as [String: Any])
+    }
+
+    func adopt(repoPath: String, agents: [String], fromConfig: String?, planSHA: String?, claudeLocalFallback: Bool, takeoverForeign: Bool,
+               pruneGlobal: Bool, shadowOnly: Bool, confirm: [String], dryRun: Bool) async throws -> AdoptResult {
+        let name = Self.name(repoPath)
+        let flags = [dryRun ? "dry-run" : nil, takeoverForeign ? "takeover" : nil, claudeLocalFallback ? "fallback" : nil, pruneGlobal ? "prune" : nil,
+                     shadowOnly ? "shadow" : nil, agents == Agent.connectable || agents.isEmpty ? nil : "agents=" + agents.joined(separator: ",")]
+        calls.append((["adopt", name] + flags.compactMap { $0 }).joined(separator: " "))
+        if let error = errors["adopt \(name)"] { throw CLIRunnerError.executionFailed(code: 1, stderr: error) }
+        if !dryRun { connect(name, agents: agents) }
+        let usual: [String: Any] = ["mode": shadowOnly ? "track_only" : "adopted", "slug": name, "repo_path": repoPath, "plan_sha256": "plan", "adopted_servers": []]
+        return try Self.answer(usual.merging(plans[name] ?? [:]) { $1 })
+    }
+
+    func onboardPlan() async throws -> OnboardPlan {
+        try Self.answer(["plan_sha256": "plan", "sources_scanned": [], "candidates": candidates, "project_hints": hints.map {
+            ["vendor": "claude", "repo_path": Self.path($0), "servers": ["notion"]] as [String: Any]
+        }] as [String: Any])
+    }
+}
