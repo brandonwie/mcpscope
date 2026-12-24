@@ -125,7 +125,7 @@ func TestSnapshotJSON(t *testing.T) {
 		Servers: map[string]manifest.ServerConfig{
 			"linear":         {Transport: "http", URL: "https://mcp.example.com/linear?token=FAKE&team=web", AuthTier: "broker", BrokerID: "linear-eu"},
 			"notion":         {Transport: "http", URL: "https://mcp.example.com/notion", AuthTier: "vendor_managed"},
-			"postgres-local": {Transport: "stdio", Command: "npx", Args: []string{"-y", "postgres-mcp", "--password", "hunter2hunter2"}, Env: map[string]string{"PGUSER": "app", "PGPASSWORD": "${PGPASSWORD}"}},
+			"postgres-local": {Transport: "stdio", Command: "docker", Args: []string{"run", "-e", "PGPASSWORD=hunter2hunter2", "postgres-mcp", "--password", "hunter2hunter2"}, Env: map[string]string{"PGUSER": "app", "PGPASSWORD": "${PGPASSWORD}"}},
 		},
 		Repos: map[string]manifest.RepoConfig{
 			"web-app":    {Path: "$HOME/web-app", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"linear": {Enabled: true}, "postgres-local": {}}},
@@ -155,7 +155,8 @@ func TestSnapshotJSON(t *testing.T) {
 	if linear.LastError != "no answer" || linear.URL != "https://mcp.example.com/linear?token=[REDACTED]&team=[REDACTED]" {
 		t.Errorf("a row shows a key or can control a terminal: %q %q", linear.LastError, linear.URL)
 	}
-	if postgres := s.server("postgres-local"); !slices.Equal(postgres.Args, []string{"-y", "postgres-mcp", "--password", "[REDACTED]"}) || !slices.Equal(postgres.EnvNames, []string{"PGPASSWORD", "PGUSER"}) {
+	if postgres := s.server("postgres-local"); !slices.Equal(postgres.Args, []string{"run", "-e", "PGPASSWORD=[REDACTED]", "postgres-mcp", "--password", "[REDACTED]"}) ||
+		!slices.Equal(postgres.EnvNames, []string{"PGPASSWORD", "PGUSER"}) {
 		t.Errorf("a local command: %q %q", postgres.Args, postgres.EnvNames)
 	}
 	if web := s.Repos[1]; !web.PathExists || web.AbsPath != filepath.Join(home, "web-app") || s.Repos[0].PathExists {
