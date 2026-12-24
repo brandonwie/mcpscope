@@ -195,19 +195,31 @@ func Restore(stateDir, backupID string) (*RestoreReport, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, it := range rec.Items {
-		if it.Kind == "vault" {
-			var rep *RestoreReport
-			err = manifest.WithLock(rec.ManifestPath, func() error {
-				return oauth.WithVaultLock(filepath.Dir(it.OriginalPath), func() error {
-					rep, err = restoreLocked(stateDir, backupID, rec)
-					return err
-				})
-			})
-			return rep, err
+	var rep *RestoreReport
+	restore := func() (err error) {
+		rep, err = restoreLocked(stateDir, backupID, rec)
+		return err
+	}
+	// The manifest lock comes first, as in onboarding, so that the two cannot wait for each other.
+	if vault := rec.item("vault"); vault != nil {
+		inner := restore
+		restore = func() error { return oauth.WithVaultLock(filepath.Dir(vault.OriginalPath), inner) }
+	}
+	if m := rec.item("manifest"); m != nil {
+		inner := restore
+		restore = func() error { return manifest.WithLock(m.OriginalPath, inner) }
+	}
+	err = restore()
+	return rep, err
+}
+
+func (rec *BackupRecord) item(kind string) *BackedUpItem {
+	for i := range rec.Items {
+		if rec.Items[i].Kind == kind {
+			return &rec.Items[i]
 		}
 	}
-	return restoreLocked(stateDir, backupID, rec)
+	return nil
 }
 
 func readReceipt(stateDir, backupID string) (*BackupRecord, error) {

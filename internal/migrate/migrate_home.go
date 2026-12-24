@@ -152,6 +152,18 @@ func snapshotRepo(bundle string, rec *BackupRecord, state, slug, root string, ve
 }
 
 func MigrateHome(path string, dry bool) (*HomeReport, error) {
+	if dry { // taking the lock would create the new home
+		return migrateHome(path, true)
+	}
+	var rep *HomeReport
+	err := manifest.WithLock(path, func() (err error) {
+		rep, err = migrateHome(path, false)
+		return err
+	})
+	return rep, err
+}
+
+func migrateHome(path string, dry bool) (*HomeReport, error) {
 	state := manifest.DefaultStateDir()
 	old := manifest.LegacyStateDir()
 	r := &HomeReport{DryRun: dry, HomeDir: manifest.DefaultHomeDir(), MigratedFiles: []string{}, CleanedLegacyStubs: []string{}, Skipped: []string{}}

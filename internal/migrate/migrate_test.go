@@ -768,3 +768,126 @@ func TestAdoptAsksBeforeRiskyEffects(t *testing.T) {
 		t.Fatalf("confirmed adoption failed: %+v %v", rep, err)
 	}
 }
+
+// duringAnotherWrite runs write while another writer holds the manifest lock and adds a
+// server. Only a writer that waits, and reads the manifest after that, keeps the server.
+func duringAnotherWrite(t *testing.T, path string, write func() error) *manifest.Manifest {
+	t.Helper()
+	done := make(chan error, 1)
+	err := manifest.WithLock(path, func() error {
+		m, err := manifest.Load(path)
+		if err != nil {
+			return err
+		}
+		go func() { done <- write() }()
+		select {
+		case err := <-done:
+			t.Error("did not wait for the manifest lock")
+			done <- err
+		case <-time.After(150 * time.Millisecond):
+		}
+		m.Servers["github"] = manifest.ServerConfig{Transport: "http", URL: "https://github.example.com/mcp", BrokerID: "github", AuthTier: "broker"}
+		return manifest.Save(path, m)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("still waiting for the manifest lock")
+	}
+	m, err := manifest.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestManifestWritersWaitForEachOther(t *testing.T) {
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	t.Setenv("HOME", home)
+	for _, v := range []string{"MCPSCOPE_HOME", "MCPSCOPE_STATE_DIR", "MCPSCOPE_MANIFEST", "CLAUDE_CONFIG_DIR"} {
+		t.Setenv(v, "")
+	}
+	repo := filepath.Join(home, "web-app")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, repo)
+	path, state := manifest.DefaultManifestPath(), manifest.DefaultStateDir()
+	old := manifest.BrokerConfig{BaseURL: manifest.DefaultBroker().BaseURL, SocketPath: "$HOME/.local/state/mcpscope/mcpscope.sock"}
+	if err := manifest.Save(path, &manifest.Manifest{SchemaVersion: manifest.SchemaVersion, Broker: old}); err != nil {
+		t.Fatal(err)
+	}
+
+	m := duringAnotherWrite(t, path, func() error {
+		_, err := MigrateHome(path, false)
+		return err
+	})
+	if _, kept := m.Servers["github"]; !kept || m.Broker.SocketPath != manifest.DefaultBroker().SocketPath {
+		t.Fatalf("migrate-home lost a change: %+v", m)
+	}
+
+	delete(m.Servers, "github")
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	var backup string
+	m = duringAnotherWrite(t, path, func() error {
+		rep, err := Adopt(AdoptOptions{ManifestPath: path, StateDir: state, RepoPath: repo, HomeDir: home})
+		if err == nil {
+			backup = rep.BackupID
+		}
+		return err
+	})
+	if _, kept := m.Servers["github"]; !kept || m.Repos["web-app"].Path == "" {
+		t.Fatalf("adopt lost a change: %+v", m)
+	}
+
+	m = duringAnotherWrite(t, path, func() error {
+		_, err := Restore(state, backup)
+		return err
+	})
+	if len(m.Repos) != 0 {
+		t.Fatalf("restore did not put the manifest back: %+v", m)
+	}
+}
+
+func TestAdoptRollsBackWhileItHoldsTheLock(t *testing.T) {
+	base, _ := filepath.EvalSymlinks(t.TempDir())
+	repo, path := filepath.Join(base, "web-app"), filepath.Join(base, "manifest.json")
+	if err := os.MkdirAll(filepath.Join(base, "elsewhere"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, repo)
+	// The renderer refuses a linked folder, and that is after the manifest was saved.
+	if err := os.Symlink(filepath.Join(base, "elsewhere"), filepath.Join(repo, ".agents")); err != nil {
+		t.Fatal(err)
+	}
+	if err := manifest.Save(path, &manifest.Manifest{SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker()}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := Adopt(AdoptOptions{ManifestPath: path, StateDir: filepath.Join(base, "state"), RepoPath: repo, HomeDir: base})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "rolled back") {
+			t.Fatalf("adoption was not rolled back: %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the rollback waits for a lock that its own transaction holds")
+	}
+	if m, err := manifest.Load(path); err != nil || len(m.Repos) != 0 {
+		t.Fatalf("the rollback left the repo in the manifest: %+v %v", m, err)
+	}
+}

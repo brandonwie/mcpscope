@@ -116,6 +116,19 @@ func Adopt(opts AdoptOptions) (*AdoptReport, error) {
 	if opts.StateDir == "" {
 		opts.StateDir = manifest.DefaultStateDir()
 	}
+	if opts.DryRun { // taking the lock would create a file
+		return adopt(opts)
+	}
+	var rep *AdoptReport
+	err := manifest.WithLock(opts.ManifestPath, func() (err error) {
+		rep, err = adopt(opts)
+		return err
+	})
+	return rep, err
+}
+
+// adopt does the work of Adopt. Unless it is a dry run, the caller holds the manifest lock.
+func adopt(opts AdoptOptions) (*AdoptReport, error) {
 	expRepo, err := manifest.ExpandHome(opts.RepoPath)
 	if err != nil {
 		return nil, err
@@ -489,8 +502,14 @@ func openServersToVendors(m *manifest.Manifest, repo manifest.RepoConfig, had []
 	}
 }
 
+// rollbackError undoes a transaction that failed with cause. Its caller holds the manifest
+// lock, which Restore would wait for, so it restores directly.
 func rollbackError(stateDir, id string, cause error) error {
-	if _, err := Restore(stateDir, id); err != nil {
+	rec, err := readReceipt(stateDir, id)
+	if err == nil {
+		_, err = restoreLocked(stateDir, id, rec)
+	}
+	if err != nil {
 		return errors.Join(cause, fmt.Errorf("rollback failed (backup %s): %w", id, err))
 	}
 	return fmt.Errorf("rolled back (backup %s): %w", id, cause)
