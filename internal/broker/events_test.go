@@ -87,6 +87,31 @@ func TestWatchEventsGivesUpOnAnEndlessLine(t *testing.T) {
 	}
 }
 
+// A daemon that hangs keeps its connections open, so only the missing pings show it.
+func TestWatchEventsNoticesAServiceThatHangs(t *testing.T) {
+	defer func(d time.Duration) { maxSilence = d }(maxSilence)
+	maxSilence = 600 * time.Millisecond
+	const ping = ": ping\n\n"
+	socket := serveEvents(t, func(w http.ResponseWriter, r *http.Request) {
+		for _, line := range []string{ping, ping, ping, ping, helloLine} { // longer than the limit in total
+			_, _ = io.WriteString(w, line)
+			_ = http.NewResponseController(w).Flush()
+			time.Sleep(200 * time.Millisecond)
+		}
+		<-r.Context().Done()
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	events := 0
+	err := WatchEvents(ctx, socket, func(Event) {
+		events++
+		time.Sleep(maxSilence + 100*time.Millisecond) // a slow reader is not a daemon that hangs
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil || events != 1 {
+		t.Fatalf("got %d events and %v (after %v)", events, err, ctx.Err())
+	}
+}
+
 func TestWatchEventsSaysThatTheServiceIsTooOld(t *testing.T) {
 	socket := serveEvents(t, http.NotFound)
 	err := WatchEvents(context.Background(), socket, func(Event) {})

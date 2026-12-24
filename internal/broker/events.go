@@ -17,6 +17,10 @@ import (
 // puts in an event, so a longer line does not come from a healthy daemon.
 const maxEventLine = 1 << 20
 
+// maxSilence is how long the stream can stay without a line. The daemon sends a ping every 15
+// seconds, so one that says nothing for longer than two of them hangs. A test makes it shorter.
+var maxSilence = 35 * time.Second
+
 // Event is one message of the daemon's change stream (GET /api/v1/events).
 type Event struct {
 	Type       string         `json:"type"` // "hello", "change", "activity", or "offline" from `mcpscope events`
@@ -48,16 +52,23 @@ func (c *Client) Info(ctx context.Context) (*DaemonInfo, error) {
 }
 
 // WatchEvents reads one change stream from the daemon's Unix socket and calls emit
-// for each event. It returns when the stream ends or ctx is cancelled, and the error
-// says why; the caller decides on a retry. While emit runs, the daemon merges changes.
+// for each event. It returns when the stream ends, when the daemon hangs or when ctx is
+// cancelled, and the error says why; the caller decides on a retry. While emit runs, the
+// daemon merges changes.
 func WatchEvents(ctx context.Context, socket string, emit func(Event)) (err error) {
+	stream, stop := context.WithCancel(ctx)
+	defer stop()
+	silence := time.AfterFunc(maxSilence, stop)
+	defer silence.Stop()
 	defer func() {
 		// A cancelled read can also fail with the error of the closed connection.
 		if ctx.Err() != nil {
 			err = ctx.Err()
+		} else if stream.Err() != nil {
+			err = fmt.Errorf("the service sent nothing for %s: %w", maxSilence, context.DeadlineExceeded)
 		}
 	}()
-	resp, err := openStream(ctx, socket, "/api/v1/events", 5*time.Second)
+	resp, err := openStream(stream, socket, "/api/v1/events", 5*time.Second)
 	if err != nil {
 		return err
 	}
@@ -70,7 +81,8 @@ func WatchEvents(ctx context.Context, socket string, emit func(Event)) (err erro
 	}
 	scan := bufio.NewScanner(resp.Body)
 	scan.Buffer(make([]byte, 0, 4096), maxEventLine)
-	for scan.Scan() {
+	for ; scan.Scan(); silence.Reset(maxSilence) {
+		silence.Stop() // emit can take long, and that is not the fault of the daemon
 		data, ok := bytes.CutPrefix(scan.Bytes(), []byte("data:"))
 		if !ok {
 			continue // a comment, or the blank line after an event
