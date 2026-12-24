@@ -18,6 +18,8 @@ struct ServerSwitch: View {
             ))
             .toggleStyle(.switch)
             .labelsHidden()
+            // In a form of macOS 27, a switch without a visible label has no action for VoiceOver.
+            .accessibilityAction { store.setServer(server.name, in: repo.slug, on: !server.enabled) }
         }
     }
 }
