@@ -20,6 +20,7 @@ func TestWords(t *testing.T) {
 		{Path("/srv/web-app"), "/srv/web-app"},
 		{ShellPath(filepath.Join(home, "web-app")), "~/web-app"},
 		{ShellPath("/srv/my web-app's copy"), `'/srv/my web-app'\''s copy'`},
+		{ShellPath("$HOME/my web-app"), "'" + home + "/my web-app'"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("got %q, want %q", tc.got, tc.want)

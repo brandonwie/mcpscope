@@ -43,5 +43,8 @@ func ShellPath(p string) string {
 	if short := Path(p); plainPath.MatchString(short) {
 		return short
 	}
+	if full, err := manifest.ExpandHome(p); err == nil {
+		p = full // a shell replaces neither ~ nor $HOME between quotes
+	}
 	return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
 }

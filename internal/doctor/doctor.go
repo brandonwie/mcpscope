@@ -1,26 +1,33 @@
+// Package doctor checks whether everything is in place that agents need to reach their servers.
 package doctor
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/audit"
-	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
+	"github.com/brandonwie/mcpscope/internal/words"
 )
 
-// CheckResult is one diagnostic item emitted by mcpscope doctor.
+// CheckResult is one finding of the health check. Message and Remediation are for people. Name and
+// Status are fixed words for programs, and Detail has the technical words for a bug report.
 type CheckResult struct {
-	Name   string `json:"name"`
-	Status string `json:"status"` // "ok" | "warn" | "fail"
-	Detail string `json:"detail"`
+	Name        string `json:"name"`
+	Status      string `json:"status"` // "ok" | "warn" | "fail"
+	Detail      string `json:"detail"`
+	Message     string `json:"message"`
+	Remediation string `json:"remediation,omitempty"` // what a person can do about it
 }
 
 // Report aggregates all doctor checks.
@@ -29,205 +36,225 @@ type Report struct {
 	Checks []CheckResult `json:"checks"`
 }
 
-// Run executes manifest, broker OAuth, render-drift, Codex realpath trust,
-// and Claude stale needs-auth cache diagnostics.
-func Run(ctx context.Context, m *manifest.Manifest) *Report {
+func (r *Report) add(c CheckResult) {
+	r.OK = r.OK && c.Status != "fail"
+	r.Checks = append(r.Checks, c)
+}
+
+// RunFile reads the settings file and runs all checks. A file that MCPScope cannot use is a finding
+// like any other, so callers always have a report to show.
+func RunFile(ctx context.Context, path string) *Report {
+	m, err := manifest.Load(path)
+	if err == nil {
+		return Run(ctx, m)
+	}
 	rep := &Report{OK: true, Checks: []CheckResult{}}
-	add := func(name, status, detail string) {
-		if status == "fail" {
-			rep.OK = false
-		}
-		rep.Checks = append(rep.Checks, CheckResult{Name: name, Status: status, Detail: detail})
-	}
-
-	// 1. Manifest invariants
-	if err := m.Validate(); err != nil {
-		add("manifest.validate", "fail", err.Error())
-		return rep
-	}
-	add("manifest.validate", "ok", fmt.Sprintf("%d servers, %d repos", len(m.Servers), len(m.Repos)))
-
-	// 2. Broker health & OAuth status per brokered remote server
-	bc, err := broker.NewClient(m.Broker)
-	if err != nil {
-		add("broker.config", "fail", err.Error())
-	} else if err := bc.Health(ctx); err != nil {
-		add("broker.health", "warn", fmt.Sprintf("mcpscope daemon not reachable (%s): %v", bc.Transport, err))
-	} else {
-		add("broker.health", "ok", fmt.Sprintf("connected via %s", bc.Transport))
-		servers, lerr := bc.ListServers(ctx)
-		if lerr != nil {
-			add("broker.servers", "warn", lerr.Error())
-		} else {
-			byName := map[string]broker.ServerStatus{}
-			for _, s := range servers {
-				byName[s.Name] = s
-			}
-			names := make([]string, 0, len(m.Servers))
-			for k := range m.Servers {
-				names = append(names, k)
-			}
-			sort.Strings(names)
-			for _, name := range names {
-				srv := m.Servers[name]
-				if !srv.UsesDaemonProxy() && srv.Transport != "stdio" {
-					continue
-				}
-				bid := srv.EffectiveBrokerID(name)
-				st, exists := byName[bid]
-				if !exists {
-					if srv.Transport == "stdio" && !srv.UsesDaemonStdio() {
-						continue
-					}
-					add("broker.server."+name, "warn", "not registered in mcpscope daemon; run `mcpscope broker sync`")
-					continue
-				}
-				if !st.Enabled {
-					add("broker.server."+name, "warn", "kill-switched (disabled in mcpscope daemon)")
-					continue
-				}
-				if srv.Transport == "stdio" {
-					add("broker.server."+name, "ok", fmt.Sprintf("enabled=%v connected=%v tools=%d stdio_mode=%s", st.Enabled, st.Connected, st.ToolCount, srv.EffectiveStdioMode()))
-					continue
-				}
-				oauthSt := st.EffectiveOAuthStatus()
-				if oauthSt == "header_missing" {
-					add("broker.server."+name, "warn", "missing vaulted header secret; run mcpscope vault set-header")
-					continue
-				}
-				if oauthSt == "vaulted_header" && strings.Contains(st.LastError, "HTTP 401") {
-					add("broker.server."+name, "warn", fmt.Sprintf("upstream rejected vaulted header (HTTP 401); rotate via `mcpscope vault set-header %s <HeaderName> --value-stdin`", name))
-					continue
-				}
-				if oauthSt == "sign_in_required" || oauthSt == "expired" || oauthSt == "error" || (!st.Authenticated && strings.Contains(strings.ToLower(st.LastError), "auth")) {
-					add("broker.server."+name, "warn", fmt.Sprintf("needs login (oauth=%s); run `mcpscope broker login %s`", oauthSt, bid))
-					continue
-				}
-				add("broker.server."+name, "ok", fmt.Sprintf("enabled=%v connected=%v tools=%d oauth=%s", st.Enabled, st.Connected, st.ToolCount, oauthSt))
-			}
-		}
-	}
-
-	// 3. Rendered file drift check
-	rrep, rerr := renderer.Render(m, renderer.Options{CheckOnly: true})
-	if rerr != nil {
-		add("render.drift", "fail", rerr.Error())
-	} else if rrep.Refused && rrep.Drifted {
-		add("render.drift", "fail", "managed attachment changed outside MCPScope, inspect before rendering")
-	} else if rrep.Refused {
-		add("render.drift", "warn", "one or more target paths are foreign-managed or git-tracked")
-	} else if rrep.Drifted {
-		add("render.drift", "fail", "rendered per-repo configs drifted from manifest; run `mcpscope render`")
-	} else {
-		add("render.drift", "ok", "all managed repo/worktree attachments match manifest")
-	}
-
-	// 4. Codex realpath trust rows (including linked worktrees!)
-	checkCodexTrustRows(m, add)
-
-	// 5. Stale Claude needs-auth cache check
-	checkClaudeNeedsAuthCache(add)
-
+	rep.add(badSettings(path, err))
 	return rep
 }
 
-func checkCodexTrustRows(m *manifest.Manifest, add func(string, string, string)) {
-	codexHome := os.Getenv("CODEX_HOME")
-	if codexHome == "" {
-		home, _ := os.UserHomeDir()
-		codexHome = filepath.Join(home, ".codex")
+// Run checks the settings, the service and its servers, the config files in the repositories, and
+// what Codex and Claude Code remember about them.
+func Run(ctx context.Context, m *manifest.Manifest) *Report {
+	rep := &Report{OK: true, Checks: []CheckResult{}}
+	if err := m.Validate(); err != nil {
+		rep.add(CheckResult{"manifest.validate", "fail", err.Error(), "MCPScope's settings file is damaged: " + err.Error() + ".", repairSettings})
+		return rep
 	}
-	cfgPath := filepath.Join(codexHome, "config.toml")
-	raw, err := os.ReadFile(cfgPath)
+	counts := fmt.Sprintf("%d servers, %d repos", len(m.Servers), len(m.Repos))
+	rep.add(CheckResult{"manifest.validate", "ok", counts, fmt.Sprintf("The settings file is fine. Servers: %d, repositories: %d.", len(m.Servers), len(m.Repos)), ""})
+	rep.checkService(ctx, m)
+	rep.checkFiles(m)
+	rep.checkCodexTrust(m)
+	rep.checkClaudeCache()
+	return rep
+}
+
+const repairSettings = "Correct the file, or go back to an earlier state of it: `mcpscope backups` shows them, and `mcpscope restore <backup-id>` puts one back."
+
+// badSettings says why MCPScope cannot use its settings file.
+func badSettings(path string, err error) CheckResult {
+	file := words.Path(path)
+	c := CheckResult{Name: "manifest.validate", Status: "fail", Detail: err.Error()}
+	switch {
+	case manifest.LegacyHomePending(path):
+		c.Message, c.Remediation = "The settings are still in the folders of an older version.", "Move them with: mcpscope migrate-home"
+	case errors.Is(err, os.ErrNotExist):
+		c.Message, c.Remediation = "There is no settings file yet at "+file+".", "Make one with: mcpscope init"
+	case errors.Is(err, os.ErrPermission):
+		c.Message, c.Remediation = "MCPScope is not allowed to read its settings file "+file+".", "Give your user the right to read and write it."
+	default:
+		c.Message, c.Remediation = "MCPScope's settings file "+file+" is damaged"+mistake(path, err)+".", repairSettings
+	}
+	return c
+}
+
+// mistake returns the reason without the path, and the line if the file is not even JSON.
+func mistake(path string, err error) string {
+	if inner := errors.Unwrap(err); inner != nil {
+		err = inner
+	}
+	var syntax *json.SyntaxError
+	var kind *json.UnmarshalTypeError
+	text, at := err.Error(), int64(0)
+	if errors.As(err, &syntax) {
+		at = syntax.Offset
+	} else if errors.As(err, &kind) {
+		text, at = fmt.Sprintf("%s has a value of the wrong kind (%s)", kind.Field, kind.Value), kind.Offset
+	}
+	if raw, err := os.ReadFile(path); err == nil && 0 < at && at <= int64(len(raw)) {
+		return fmt.Sprintf(" in line %d: %s", 1+bytes.Count(raw[:at-1], []byte("\n")), text)
+	}
+	return ": " + text
+}
+
+// checkFiles compares the config files with the settings. The message names everything that is wrong,
+// the worst first, and the remediation is the first step.
+func (r *Report) checkFiles(m *manifest.Manifest) {
+	rep, err := renderer.Render(m, renderer.Options{CheckOnly: true})
 	if err != nil {
-		add("codex.trust", "warn", fmt.Sprintf("could not read %s (skipping Codex trust audit)", cfgPath))
+		r.add(CheckResult{"render.drift", "fail", err.Error(), "MCPScope could not check the config files: " + err.Error() + ".", ""})
 		return
 	}
-	text := string(raw)
-	missing := []string{}
-
-	slugs := make([]string, 0, len(m.Repos))
-	for k := range m.Repos {
-		slugs = append(slugs, k)
+	var changed, outdated, refused, gone found
+	for _, a := range rep.Actions {
+		file, folder := words.Path(a.Path), words.ShellPath(m.Repos[a.Repo].Path)
+		switch {
+		case a.Status == "refused_drift":
+			changed.add(file, "mcpscope adopt "+folder+" --takeover-foreign")
+		case a.Status == "drift":
+			outdated.add(file, "mcpscope render")
+		case strings.HasPrefix(a.Status, "refused"):
+			refused.add(file+" ("+a.Detail+")", "mcpscope audit "+folder)
+		case a.Status == "skipped_missing":
+			gone.add(a.Repo, "mcpscope remove-repo "+a.Repo)
+		}
 	}
-	sort.Strings(slugs)
-	for _, slug := range slugs {
+	c := CheckResult{"render.drift", "ok", "all managed repo/worktree attachments match manifest", "All config files are up to date.", ""}
+	for _, g := range []struct {
+		found
+		status, detail, message, remediation string
+	}{
+		{changed, "fail", "managed attachment changed outside MCPScope, inspect before rendering",
+			"Somebody changed files that MCPScope wrote, so it leaves them alone: %s.", "Look at them, then let MCPScope write them again after a backup: "},
+		{outdated, "fail", "rendered per-repo configs drifted from manifest; run `mcpscope render`",
+			"Some config files are out of date: %s.", "Write them again with: "},
+		{refused, "warn", "one or more target paths are foreign-managed or git-tracked",
+			"MCPScope does not write some files: %s.", "See what you can do with: "},
+		{gone, "warn", "repository directory not found on this host",
+			"The folder of a connected repository is gone: %s.", "If you moved it, connect it in its new place. Take the old one off the list with: "},
+	} {
+		if len(g.names) == 0 {
+			continue
+		}
+		message := fmt.Sprintf(g.message, some(g.names))
+		if c.Status != "ok" {
+			c.Message += " " + message
+			continue
+		}
+		c = CheckResult{"render.drift", g.status, g.detail, message, g.remediation + some(g.commands)}
+	}
+	r.add(c)
+}
+
+// found collects what has the same problem, and the commands that help, each only once.
+type found struct{ names, commands []string }
+
+func (f *found) add(name, command string) {
+	if !slices.Contains(f.names, name) {
+		f.names = append(f.names, name)
+	}
+	if !slices.Contains(f.commands, command) {
+		f.commands = append(f.commands, command)
+	}
+}
+
+// some names the first three. A repository can have a hundred worktrees.
+func some(names []string) string {
+	if more := len(names) - 3; more > 0 {
+		names = append(slices.Clone(names[:3]), fmt.Sprintf("%d more", more))
+	}
+	return words.List(names)
+}
+
+// checkCodexTrust finds the connected folders whose settings Codex ignores.
+func (r *Report) checkCodexTrust(m *manifest.Manifest) {
+	config := filepath.Join(agentDir("CODEX_HOME", ".codex"), "config.toml")
+	raw, err := os.ReadFile(config)
+	var used bool
+	var untrusted, open []string
+	for _, slug := range slices.Sorted(maps.Keys(m.Repos)) {
 		repo := m.Repos[slug]
-		hasCodex := false
-		for _, v := range repo.Vendors {
-			if v == "codex" {
-				hasCodex = true
-				break
+		if !slices.Contains(repo.Vendors, "codex") {
+			continue
+		}
+		used = true
+		root, ok := folder(repo)
+		if !ok {
+			continue
+		}
+		main := root
+		if place, err := gitrepo.Locate(root); err == nil {
+			main = place.Main
+		}
+		for _, dir := range append([]string{root}, audit.CoveredWorktrees(m, root, repo)...) {
+			if audit.CodexTrusted(string(raw), main, dir) {
+				continue
 			}
-		}
-		if !hasCodex {
-			continue
-		}
-		repoAbs, err := manifest.ExpandHome(repo.Path)
-		if err != nil {
-			continue
-		}
-		if _, err := os.Stat(repoAbs); err != nil {
-			continue
-		}
-		if realP, err := filepath.EvalSymlinks(repoAbs); err == nil {
-			repoAbs = realP
-		}
-		paths := []string{repoAbs}
-		if repo.Worktrees != "none" {
-			paths = append(paths, listLinkedWorktrees(repoAbs)...)
-		}
-		for _, p := range paths {
-			if !audit.CodexTrusted(text, repoAbs, p) {
-				missing = append(missing, p)
+			untrusted = append(untrusted, dir)
+			// A worktree follows its main folder, so accepting that one is enough.
+			if dir == root || audit.CodexTrusted(string(raw), main, root) {
+				open = append(open, words.Path(dir))
 			}
 		}
 	}
-
-	if len(missing) > 0 {
-		add("codex.trust", "warn", fmt.Sprintf("missing realpath trust_level = \"trusted\" in %s for: %s", cfgPath, strings.Join(missing, ", ")))
-	} else {
-		add("codex.trust", "ok", "Codex trusts every managed repo and linked worktree")
+	c := CheckResult{"codex.trust", "warn", "", "", "Open Codex once in each of these folders and accept its question."}
+	switch {
+	case !used:
+		c = CheckResult{c.Name, "ok", "no managed repo uses Codex", "No connected repository uses Codex.", ""}
+	case len(untrusted) == 0:
+		c = CheckResult{c.Name, "ok", "Codex trusts every managed repo and linked worktree", "Codex trusts all your repositories.", ""}
+	case err != nil:
+		c.Detail = fmt.Sprintf("could not read %s (skipping Codex trust audit)", config)
+		c.Message = "MCPScope cannot read " + words.Path(config) + ", so it does not know whether Codex trusts these folders: " + some(open) + "."
+	default:
+		c.Detail = fmt.Sprintf("missing realpath trust_level = \"trusted\" in %s for: %s", config, strings.Join(untrusted, ", "))
+		c.Message = "Codex does not trust these folders yet, so it ignores their settings: " + some(open) + "."
 	}
+	r.add(c)
 }
 
-func listLinkedWorktrees(repoAbs string) []string {
-	out, err := exec.Command("git", "-C", repoAbs, "worktree", "list", "--porcelain").Output()
+// folder returns the real path of a connected folder that exists.
+func folder(repo manifest.RepoConfig) (string, bool) {
+	path, err := manifest.ExpandHome(repo.Path)
 	if err != nil {
-		return nil
+		return "", false
 	}
-	var res []string
-	for _, line := range strings.Split(string(out), "\n") {
-		if !strings.HasPrefix(line, "worktree ") {
-			continue
-		}
-		wt := strings.TrimSpace(strings.TrimPrefix(line, "worktree "))
-		if realWT, err := filepath.EvalSymlinks(wt); err == nil {
-			wt = realWT
-		}
-		if wt != "" && wt != repoAbs {
-			res = append(res, wt)
-		}
-	}
-	return res
+	path, err = filepath.EvalSymlinks(path)
+	return path, err == nil
 }
 
-func checkClaudeNeedsAuthCache(add func(string, string, string)) {
-	claudeDir := os.Getenv("CLAUDE_CONFIG_DIR")
-	if claudeDir == "" {
-		home, _ := os.UserHomeDir()
-		claudeDir = filepath.Join(home, ".claude")
+// agentDir returns the folder where an agent keeps its own data.
+func agentDir(env, name string) string {
+	if dir := os.Getenv(env); dir != "" {
+		return dir
 	}
-	cachePath := filepath.Join(claudeDir, "mcp-needs-auth-cache.json")
-	raw, err := os.ReadFile(cachePath)
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, name)
+}
+
+// checkClaudeCache finds servers that Claude Code skips because a sign-in was missing once.
+func (r *Report) checkClaudeCache() {
+	path := filepath.Join(agentDir("CLAUDE_CONFIG_DIR", ".claude"), "mcp-needs-auth-cache.json")
+	c := CheckResult{"claude.needs_auth_cache", "ok", "clean", "Claude Code remembers no old sign-in problems.", ""}
+	raw, err := os.ReadFile(path)
 	if err != nil {
-		add("claude.needs_auth_cache", "ok", "no stale mcp-needs-auth-cache.json")
-		return
+		c.Detail = "no stale mcp-needs-auth-cache.json"
 	}
 	var entries map[string]any
-	if err := json.Unmarshal(raw, &entries); err == nil && len(entries) > 0 {
-		add("claude.needs_auth_cache", "warn", fmt.Sprintf("%d entries in %s may block headless runs even after broker login", len(entries), cachePath))
-		return
+	if json.Unmarshal(raw, &entries) == nil && len(entries) > 0 {
+		c = CheckResult{c.Name, "warn", fmt.Sprintf("%d entries in %s may block headless runs even after broker login", len(entries), path),
+			"Claude Code remembers old sign-in problems and may skip servers.", "Delete " + words.Path(path) + "."}
 	}
-	add("claude.needs_auth_cache", "ok", "clean")
+	r.add(c)
 }

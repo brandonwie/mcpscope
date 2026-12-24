@@ -1,0 +1,298 @@
+package doctor_test
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/doctor"
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/renderer"
+	_ "github.com/brandonwie/mcpscope/internal/testenv"
+)
+
+// isolatedHome keeps the test away from the settings and the service of the developer. The path is
+// short, because the address of a Unix socket has at most 104 characters on macOS.
+func isolatedHome(t *testing.T) string {
+	t.Helper()
+	home, err := os.MkdirTemp("/tmp", "mcpscope-h-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	if home, err = filepath.EvalSymlinks(home); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	for name, dir := range map[string]string{
+		"MCPSCOPE_HOME": ".mcpscope", "MCPSCOPE_STATE_DIR": ".mcpscope", "CODEX_HOME": ".codex", "CLAUDE_CONFIG_DIR": ".claude",
+	} {
+		t.Setenv(name, filepath.Join(home, dir))
+	}
+	t.Setenv("MCPSCOPE_MANIFEST", "")
+	return home
+}
+
+func write(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func git(t *testing.T, args ...string) {
+	t.Helper()
+	if out, err := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...).CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func newRepo(t *testing.T, path string) string {
+	t.Helper()
+	git(t, "init", "-q", "-b", "main", path)
+	git(t, "-C", path, "commit", "-q", "--allow-empty", "-m", "start")
+	return path
+}
+
+func newManifest() *manifest.Manifest {
+	return &manifest.Manifest{
+		SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker(), Repos: map[string]manifest.RepoConfig{},
+		Servers: map[string]manifest.ServerConfig{"notion": {Transport: "http", URL: "https://mcp.notion.com/mcp", AuthTier: "broker"}},
+	}
+}
+
+func connect(m *manifest.Manifest, slug, path string, agents ...string) {
+	m.Repos[slug] = manifest.RepoConfig{
+		Path: manifest.ContractHome(path), Vendors: agents, Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}},
+	}
+}
+
+// find returns the only check with a name.
+func find(t *testing.T, rep *doctor.Report, name string) doctor.CheckResult {
+	t.Helper()
+	var got []doctor.CheckResult
+	for _, c := range rep.Checks {
+		if c.Name == name {
+			got = append(got, c)
+		}
+	}
+	if len(got) != 1 {
+		t.Fatalf("there are %d checks with the name %s in %+v", len(got), name, rep.Checks)
+	}
+	return got[0]
+}
+
+// With a damaged settings file the health check printed no report at all, so nobody could show what is
+// wrong. Now it is a finding with the place of the mistake and the way back.
+func TestDamagedSettingsFileIsAFinding(t *testing.T) {
+	home := isolatedHome(t)
+	path := manifest.DefaultManifestPath()
+	const head = "{\n  \"schema_version\": 1,\n"
+	for _, tc := range []struct{ name, body, says, fix string }{
+		{"no file", "", "no settings file yet at ~/.mcpscope/manifest.json", "mcpscope init"},
+		{"broken JSON", head + "  \"servers\": {\n    \"notion\": }\n}\n", "is damaged in line 4: invalid character '}'", "mcpscope restore"},
+		{"cut off", head, "is damaged in line 2: unexpected end", "mcpscope restore"},
+		{"wrong kind", head + "  \"servers\": \"notion\"\n}\n", "is damaged in line 3: servers has a value of the wrong kind (string)", "mcpscope restore"},
+		{"wrong value", head + "  \"servers\": {\"notion\": {\"transport\": \"http\", \"url\": \"http://mcp.notion.com/mcp\"}}\n}\n", "is damaged: servers.notion.url", "mcpscope restore"},
+		{"a key in it", head + "  \"servers\": {\"notion\": {\"transport\": \"http\", \"url\": \"https://mcp.notion.com/mcp\", \"headers\": {\"password\": \"hunter2horse\"}}}\n}\n", "looks like a secret", "mcpscope restore"},
+	} {
+		if tc.body != "" {
+			write(t, path, tc.body)
+		}
+		raw, err := json.Marshal(doctor.RunFile(context.Background(), path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			OK     bool
+			Checks []map[string]string
+		}
+		if err := json.Unmarshal(raw, &got); err != nil || got.OK || len(got.Checks) != 1 {
+			t.Errorf("%s: %s (%v)", tc.name, raw, err)
+			continue
+		}
+		c := got.Checks[0]
+		if c["name"] != "manifest.validate" || c["status"] != "fail" || c["detail"] == "" {
+			t.Errorf("%s: %v", tc.name, c)
+		}
+		if !strings.Contains(c["message"], tc.says) || !strings.Contains(c["remediation"], tc.fix) || strings.Contains(c["message"], home) || strings.Contains(string(raw), "hunter2horse") {
+			t.Errorf("%s: %s %s", tc.name, c["message"], c["remediation"])
+		}
+	}
+}
+
+func TestOldFoldersAreNotAMissingFile(t *testing.T) {
+	isolatedHome(t)
+	write(t, manifest.LegacyManifestPath(), "{}")
+	c := find(t, doctor.RunFile(context.Background(), manifest.DefaultManifestPath()), "manifest.validate")
+	if c.Status != "fail" || !strings.Contains(c.Remediation, "mcpscope migrate-home") {
+		t.Errorf("%+v", c)
+	}
+}
+
+// Each problem with the config files has its own words. A file that was never MCPScope's was called
+// "changed outside MCPScope" as soon as another file was out of date.
+func TestHealthSaysWhatIsWrongWithTheConfigFiles(t *testing.T) {
+	home := isolatedHome(t)
+	m := newManifest()
+	check := func(status, detail string, message ...string) {
+		t.Helper()
+		c := find(t, doctor.Run(context.Background(), m), "render.drift")
+		if c.Status != status || !strings.Contains(c.Detail, detail) || (c.Remediation == "") != (status == "ok") {
+			t.Errorf("%+v", c)
+		}
+		for _, text := range message {
+			if !strings.Contains(c.Message, text) {
+				t.Errorf("%q is missing in: %s", text, c.Message)
+			}
+		}
+	}
+
+	webApp := newRepo(t, filepath.Join(home, "web-app"))
+	connect(m, "web-app", webApp, "claude")
+	check("fail", "drifted from manifest", "out of date: ~/web-app/.mcp.json.")
+	connect(m, "web-app", webApp, "claude", "codex", "agy", "opencode")
+	check("fail", "drifted from manifest", "out of date: ~/web-app/.mcp.json, ~/web-app/.codex/config.toml, ", " more.")
+	if _, err := renderer.Render(m, renderer.Options{EnsureExclude: true}); err != nil {
+		t.Fatal(err)
+	}
+	check("ok", "match manifest", "All config files are up to date.")
+
+	connect(m, "api-server", filepath.Join(home, "api-server"), "claude")
+	check("warn", "not found", "gone: api-server.")
+
+	docsSite := newRepo(t, filepath.Join(home, "docs-site"))
+	write(t, filepath.Join(docsSite, ".mcp.json"), `{"mcpServers":{}}`)
+	git(t, "-C", docsSite, "add", ".mcp.json")
+	connect(m, "docs-site", docsSite, "claude", "codex")
+	check("fail", "drifted from manifest", "out of date: ~/docs-site/.codex/config.toml.", "does not write some files: ~/docs-site/.mcp.json (", "gone: api-server.")
+
+	raw, err := os.ReadFile(filepath.Join(webApp, ".mcp.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(webApp, ".mcp.json"), strings.Replace(string(raw), "/s/notion", "/s/linear", 1))
+	check("fail", "changed outside MCPScope", "Somebody changed files that MCPScope wrote, so it leaves them alone: ~/web-app/.mcp.json.", "out of date")
+}
+
+// Codex asks once for a repository, and its worktrees follow. So people get one folder to open, and no
+// warning at all without Codex.
+func TestHealthNamesTheFoldersToOpenInCodex(t *testing.T) {
+	home := isolatedHome(t)
+	m := newManifest()
+	webApp, worktree := newRepo(t, filepath.Join(home, "web-app")), filepath.Join(home, "web-app-login")
+	git(t, "-C", webApp, "worktree", "add", "-q", "-b", "login", worktree)
+	check := func(status, detail, message string) {
+		t.Helper()
+		c := find(t, doctor.Run(context.Background(), m), "codex.trust")
+		if c.Status != status || !strings.Contains(c.Detail, detail) || !strings.HasSuffix(c.Message, message) {
+			t.Errorf("%+v", c)
+		}
+	}
+	connect(m, "web-app", webApp, "claude")
+	check("ok", "uses Codex", "No connected repository uses Codex.")
+
+	connect(m, "web-app", webApp, "claude", "codex")
+	check("warn", "could not read", "these folders: ~/web-app.")
+	config := filepath.Join(home, ".codex", "config.toml")
+	write(t, config, "")
+	check("warn", webApp+", "+worktree, "their settings: ~/web-app.")
+	write(t, config, "[projects.\""+webApp+"\"]\ntrust_level = \"trusted\"\n")
+	check("ok", "trusts every", "Codex trusts all your repositories.")
+
+	// A worktree that is connected by itself follows its main folder too, and covers no other one.
+	delete(m.Repos, "web-app")
+	connect(m, "web-app-login", worktree, "codex")
+	check("ok", "trusts every", "Codex trusts all your repositories.")
+}
+
+// startService answers like the service of MCPScope.
+func startService(t *testing.T, servers string) {
+	t.Helper()
+	socket := manifest.SocketPath(manifest.DefaultStateDir())
+	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("{}")) })
+	mux.HandleFunc("GET /api/v1/servers", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(servers)) })
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { srv.Close() })
+}
+
+func TestHealthTellsWhatEachServerNeeds(t *testing.T) {
+	home := isolatedHome(t)
+	m := newManifest()
+	key := manifest.VaultedHeaderPrefix + "account"
+	remote := func(tier string, headers map[string]string) manifest.ServerConfig {
+		return manifest.ServerConfig{Transport: "http", URL: "https://mcp.example.com/mcp", AuthTier: tier, Headers: headers}
+	}
+	m.Servers = map[string]manifest.ServerConfig{
+		"notion": remote("broker", nil), "linear": remote("broker", nil), "sentry": remote("broker", nil),
+		"playwright": remote("broker", nil), "notion-work": remote("broker", nil),
+		"github": remote("vaulted_header", map[string]string{"X-Key": key}),
+		"figma":  remote("vaulted_header", map[string]string{"X-Key": key, "X-Team": key}),
+
+		"postgres-local": {Transport: "stdio", Command: "postgres-mcp", StdioMode: "daemon_managed", AllowDaemonStdio: true},
+	}
+	down := find(t, doctor.Run(context.Background(), m), "broker.health")
+	if down.Status != "warn" || down.Message != "The service is not running." || down.Remediation == "" {
+		t.Errorf("%+v", down)
+	}
+
+	startService(t, `{"servers":[
+		{"name":"notion","enabled":true,"connected":true,"authenticated":true,"oauth_status":"authenticated"},
+		{"name":"linear","enabled":false},
+		{"name":"sentry","enabled":true,"oauth_status":"sign_in_required"},
+		{"name":"playwright","enabled":true,"authenticated":true,"oauth_status":"authenticated","last_error":"upstream rejected OAuth token"},
+		{"name":"github","enabled":true,"oauth_status":"vaulted_header","last_error":"upstream github rejected vaulted header (HTTP 401)"},
+		{"name":"figma","enabled":true,"oauth_status":"header_missing"},
+		{"name":"postgres-local","enabled":true,"last_error":"exec: \"postgres-mcp\": executable file not found in $PATH"}]}`)
+	rep := doctor.Run(context.Background(), m)
+	if !rep.OK {
+		t.Error("a server that needs a person is a warning, not a failure")
+	}
+	for name, want := range map[string][3]string{
+		"notion":         {"ok", "notion is fine.", ""},
+		"linear":         {"warn", "linear is paused everywhere.", "mcpscope resume linear"},
+		"sentry":         {"warn", "sentry needs a sign-in.", "mcpscope login sentry"},
+		"playwright":     {"warn", "playwright needs a sign-in.", "mcpscope login playwright"},
+		"notion-work":    {"warn", "The service does not know notion-work yet.", "mcpscope broker sync"},
+		"github":         {"warn", "The key for github was rejected.", "mcpscope vault set-header github X-Key --value-stdin"},
+		"figma":          {"warn", "figma needs a key.", "figma X-Key --value-stdin and mcpscope vault set-header figma X-Team --value-stdin"},
+		"postgres-local": {"warn", "The last request to postgres-local failed: exec:", "mcpscope verify"},
+	} {
+		c := find(t, rep, "broker.server."+name)
+		if c.Status != want[0] || !strings.HasPrefix(c.Message, want[1]) || !strings.Contains(c.Remediation, want[2]) {
+			t.Errorf("%+v", c)
+		}
+	}
+
+	// Every other text is also for people.
+	write(t, filepath.Join(home, ".claude", "mcp-needs-auth-cache.json"), `{"notion":{}}`)
+	rep = doctor.Run(context.Background(), m)
+	if c := find(t, rep, "claude.needs_auth_cache"); c.Status != "warn" || !strings.Contains(c.Remediation, "~/.claude/mcp-needs-auth-cache.json") {
+		t.Errorf("%+v", c)
+	}
+	for _, c := range rep.Checks {
+		for _, word := range []string{"daemon", "broker", "oauth", "vendor", "kill", "vault"} {
+			if c.Message == "" || strings.Contains(strings.ToLower(c.Message), word) {
+				t.Errorf("%q is no word for people: %+v", word, c)
+			}
+		}
+	}
+}

@@ -1,0 +1,124 @@
+package doctor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+
+	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/words"
+)
+
+const restartService = "Restart it with: mcpscope service restart"
+
+// checkService asks the service how it is, and how each server is that goes through it.
+func (r *Report) checkService(ctx context.Context, m *manifest.Manifest) {
+	client, err := broker.NewClient(m.Broker)
+	if err != nil {
+		r.add(CheckResult{"broker.config", "fail", err.Error(), "The address of the service in the settings file is wrong.", "Correct the part \"broker\" of the settings file."})
+		return
+	}
+	if err := client.Health(ctx); err != nil {
+		c := CheckResult{"broker.health", "warn", fmt.Sprintf("mcpscope daemon not reachable (%s): %v", client.Transport, err), "The service does not answer.", restartService}
+		if dial := (*net.OpError)(nil); errors.As(err, &dial) && dial.Op == "dial" {
+			c.Message, c.Remediation = "The service is not running.", startService()
+		}
+		r.add(c)
+		return
+	}
+	r.add(CheckResult{"broker.health", "ok", "connected via " + client.Transport, "The service is running.", ""})
+	list, err := client.ListServers(ctx)
+	if err != nil {
+		r.add(CheckResult{"broker.servers", "warn", err.Error(), "The service did not list its servers.", restartService})
+		return
+	}
+	live := map[string]broker.ServerStatus{}
+	for _, st := range list {
+		live[st.Name] = st
+	}
+	for _, name := range slices.Sorted(maps.Keys(m.Servers)) {
+		srv := m.Servers[name]
+		st, known := live[srv.EffectiveBrokerID(name)]
+		if srv.UsesDaemonProxy() || srv.UsesDaemonStdio() || srv.Transport == "stdio" && known {
+			r.add(checkServer(name, srv, st, known))
+		}
+	}
+}
+
+func startService() string {
+	if runtime.GOOS == "darwin" {
+		return "Open the MCPScope app, or run: mcpscope service install"
+	}
+	return "Start it with: mcpscope service install. On a computer without systemd: mcpscope serve"
+}
+
+// signInRefused finds errors after which only a new sign-in helps. The service keeps the old one and
+// still calls the server signed in.
+var signInRefused = regexp.MustCompile(`token endpoint (HTTP 40[013]|error)|rejected OAuth token|HTTP 401$`)
+
+// checkServer says what stands between the agents and a server.
+func checkServer(name string, srv manifest.ServerConfig, st broker.ServerStatus, known bool) CheckResult {
+	check := func(status, detail, message, remediation string) CheckResult {
+		return CheckResult{"broker.server." + name, status, detail, message, remediation}
+	}
+	id, signIn := srv.EffectiveBrokerID(name), st.EffectiveOAuthStatus()
+	remote := srv.Transport != "stdio"
+	unsigned := slices.Contains([]string{"sign_in_required", "expired", "error"}, signIn) ||
+		!st.Authenticated && strings.Contains(strings.ToLower(st.LastError), "auth") ||
+		signIn == "authenticated" && signInRefused.MatchString(st.LastError)
+	switch {
+	case !known:
+		return check("warn", "not registered in mcpscope daemon; run `mcpscope broker sync`",
+			"The service does not know "+name+" yet.", "Tell it with: mcpscope broker sync")
+	case !st.Enabled:
+		return check("warn", "kill-switched (disabled in mcpscope daemon)",
+			name+" is paused everywhere.", "Let agents use it again with: mcpscope resume "+name)
+	case remote && signIn == "header_missing":
+		return check("warn", "missing vaulted header secret; run mcpscope vault set-header",
+			name+" needs a key.", "Save it with: "+saveKey(name, srv))
+	case remote && signIn == "vaulted_header" && strings.Contains(st.LastError, "HTTP 401"):
+		return check("warn", fmt.Sprintf("upstream rejected vaulted header (HTTP 401); rotate via `mcpscope vault set-header %s <HeaderName> --value-stdin`", name),
+			"The key for "+name+" was rejected.", "Save a new one with: "+saveKey(name, srv))
+	case remote && unsigned:
+		return check("warn", fmt.Sprintf("needs login (oauth=%s); run `mcpscope broker login %s`", signIn, id),
+			name+" needs a sign-in.", "Sign in with: mcpscope login "+name)
+	case failing(st):
+		text, _ := manifest.RedactText(st.LastError)
+		return check("warn", "last request failed: "+text,
+			"The last request to "+name+" failed: "+text+".", "Test it with: mcpscope verify <repository> "+name)
+	}
+	detail := fmt.Sprintf("enabled=%v connected=%v tools=%d ", st.Enabled, st.Connected, st.ToolCount)
+	if remote {
+		detail += "oauth=" + signIn
+	} else {
+		detail += "stdio_mode=" + srv.EffectiveStdioMode()
+	}
+	return check("ok", detail, name+" is fine.", "")
+}
+
+// failing reports a last error that can keep agents from using the server. An agent that hung up, or
+// one request that a working server refused, does not.
+func failing(st broker.ServerStatus) bool {
+	if st.LastError == "" || strings.HasSuffix(st.LastError, context.Canceled.Error()) {
+		return false
+	}
+	return !st.Connected || !strings.HasPrefix(st.LastError, "upstream RPC error")
+}
+
+// saveKey returns the command for each key of a server.
+func saveKey(name string, srv manifest.ServerConfig) string {
+	var commands []string
+	for _, header := range slices.Sorted(maps.Keys(srv.Headers)) {
+		if strings.HasPrefix(srv.Headers[header], manifest.VaultedHeaderPrefix) {
+			commands = append(commands, fmt.Sprintf("mcpscope vault set-header %s %s --value-stdin", name, header))
+		}
+	}
+	return words.List(commands)
+}
