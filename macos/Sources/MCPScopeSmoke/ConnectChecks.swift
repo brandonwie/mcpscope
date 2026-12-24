@@ -69,15 +69,26 @@ extension MCPScopeSmoke {
         cli.facts["web-app/packages/api"] = ["git_root": FolderBackend.path("web-app"), "main_worktree": FolderBackend.path("web-app")]
         cli.facts["web-app-fix"] = ["main_worktree": FolderBackend.path("web-app")]
         let subfolder = try await scan("web-app/packages/api", store)
-        try expect(subfolder.repos.map(\.name) == ["web-app"] && subfolder.choiceNote(isConnected: false)
+        try expect(subfolder.repos.map(\.name) == ["web-app"] && subfolder.choiceNote(for: try currentReview(store))
             == "You chose packages/api, which is a folder in web-app. MCPScope connects the whole repository.", "the repository of a subfolder")
-        let worktree = try await scan("web-app-fix", store)
-        try expect(worktree.repos.map(\.name) == ["web-app"] && worktree.choiceNote(isConnected: true)
+        cli.connect("web-app", agents: [])
+        let worktree = try await scan("web-app-fix", store), whole = "MCPScope connects the whole repository with all its worktrees."
+        try expect(worktree.repos.map(\.name) == ["web-app"] && worktree.choiceNote(for: try currentReview(store))
+            == "You chose web-app-fix, a worktree of web-app. " + whole, "the repository of a worktree, which is connected read only")
+        cli.connect("web-app", agents: ["claude"])
+        try expect(try await scan("web-app-fix", store).choiceNote(for: try currentReview(store))
             == "You chose web-app-fix, a worktree of web-app. MCPScope already keeps it up to date, so you do not need to connect it.",
-            "the repository of a worktree")
+            "a worktree that needs nothing")
         cli.facts["web-app-fix"]?["in_manifest"] = true
+        cli.configs = [("web-app-fix", "web-app-fix", "web-app")]
         let own = try await scan("web-app-fix", store)
         try expect(own.repos.map(\.name) == ["web-app-fix"] && own.chosenPart == nil, "a worktree that is connected by itself")
+
+        // The settings of an agent can name a folder that is gone.
+        cli.configs = []
+        cli.errors["audit old"] = "mcpscope: find the folder /tmp/dev/old: lstat /tmp/dev/old: no such file or directory"
+        await store.scan(folder: URL(fileURLWithPath: FolderBackend.path("old"))).value
+        try expect(store.scan.error == "This folder is not there any more.", "plain words about a missing folder, not \(store.scan.error ?? "none")")
 
         cli.calls = []
         await store.scan(folder: URL(fileURLWithPath: NSHomeDirectory())).value
@@ -120,12 +131,29 @@ extension MCPScopeSmoke {
         try expect(review.isBlocked && review.title == "Cannot be connected yet" && review.text.hasPrefix("Rename the server mcpscope")
             && review.button == nil, "a refusal")
 
-        // The dry run does not see a file that a real change could not write. The check does.
-        cli.errors = [:]
+        // The check has better words than the dry run. It also sees a file that only a real change could not write.
         cli.facts["web-app"] = ["recommended_action": "none", "explanation": "MCPScope cannot connect this folder yet. Repair .mcp.json."]
+        for error in ["reserved for MCPScope Plane B gateway", nil] {
+            cli.errors["adopt web-app"] = error
+            review = try await self.review("web-app", store)
+            try expect(review.isBlocked && review.title == "Cannot be connected yet" && review.text == "Repair .mcp.json." && review.button == nil,
+                       "a file in the way")
+            review = try await choose(store) { $0.setAgent("claude", on: false) }
+            try expect(review.button == (error == nil ? "Connect" : nil) && review.isBlocked == (error != nil), "a way out: leave out the agent of that file")
+            try expect(try await choose(store) { $0.readOnly = true }.button == (error == nil ? "Connect Read Only" : nil), "read only needs no file")
+        }
+        cli.connect("web-app", agents: ["claude"])
+        cli.facts["web-app"] = ["recommended_action": "verify", "explanation":
+            "web-app is already connected. But MCPScope cannot update its files. Repair .mcp.json."]
         review = try await self.review("web-app", store)
-        try expect(review.isBlocked && review.title == "Something is in the way" && review.text == "Repair .mcp.json." && !review.isWorthwhile,
-                   "a file in the way")
+        try expect(review.isBlocked && review.glyph == .problem && review.title == "Connected, with a problem" && review.text == "Repair .mcp.json.",
+                   "a file in the way of a connected repository")
+        cli.connect("web-app", agents: [])
+        cli.errors["adopt web-app"] = "Repair .mcp.json."
+        review = try await self.review("web-app", store)
+        try expect(review.glyph == .fine && review.title == "Connected read only" && review.button == nil
+            && review.text == "MCPScope shows its servers and changes no file there. To connect it fully: Repair .mcp.json.",
+            "a file that only matters for more than read only")
     }
 
     // MARK: Choices
@@ -238,14 +266,19 @@ extension MCPScopeSmoke {
         review = try await self.review("web-app", store)
         try expect(review.glyph == .problem && !review.isBlocked && review.isOpen && review.button == "Connect Again"
             && review.text == "sentry still goes around MCPScope. Connect it again to change that.", "a new server in the files")
+        try await checkFilesOfOthers(cli, store)
         cli.plans = [:]
         cli.facts["web-app"] = ["migration_state": "proxied", "conflicts": [FolderBackend.conflict("wrong_broker_endpoint", "codex", server: "linear")]]
         review = try await self.review("web-app", store)
         try expect(review.isWorthwhile && review.notes == ["The entry for linear points to another repository (Codex)."], "an entry of another repository")
 
-        cli.facts["web-app"] = ["migration_state": "clean"]
+        // The check says "shadowed" then, because it finds a global copy before it misses the files.
+        cli.facts["web-app"] = ["migration_state": "shadowed", "sources": [], "conflicts": [
+            FolderBackend.conflict("global_direct_shadows_or_duplicates", "claude", server: "notion"),
+        ]]
         review = try await self.review("web-app", store)
         try expect(review.isWorthwhile && review.text == "Its config files are missing. Connect it again to write them.", "missing files")
+        cli.facts["web-app"] = ["migration_state": "clean", "sources": []]
         cli.connect("web-app", agents: Agent.connectable, isOn: false)
         review = try await self.review("web-app", store)
         try expect(!review.isOpen && review.text == "None of its servers is on. Open it to turn some on.", "a repository that needs no files")
@@ -257,6 +290,40 @@ extension MCPScopeSmoke {
         review = try await self.review("notes", store)
         try expect(review.glyph == .fine && review.title == "Connected read only" && !review.isOpen && review.reviewButton == nil,
                    "read only is all that MCPScope can do outside Git")
+    }
+
+    /// The dry run names every server in every file. The page offers only a repair that works.
+    private static func checkFilesOfOthers(_ cli: FolderBackend, _ store: AppStore) async throws {
+        cli.connect("web-app", agents: ["claude", "agy", "opencode"])
+        cli.plans["web-app"] = ["adopted_servers": ["notion"]]
+        cli.facts["web-app"] = ["migration_state": "proxied", "sources": [
+            FolderBackend.file("web-app/.mcp.json", "claude", ["notion="]), FolderBackend.file("web-app/.cursor/mcp.json", "cursor", ["notion"]),
+            FolderBackend.file("web-app/.codex/config.toml", "codex", ["notion"], isTracked: true),
+        ], "conflicts": [FolderBackend.conflict("direct_url_bypassing_broker", "cursor", server: "notion")]]
+        var review = try await review("web-app", store)
+        try expect(review.glyph == .fine && !review.isOpen && review.handled.isEmpty
+            && review.notes == ["notion goes to its server directly here, not through MCPScope (Cursor)."], "files that MCPScope never changes")
+        cli.connect("web-app", agents: [])
+        try expect(try await self.review("web-app", store).notes.isEmpty, "nothing about it for read only, because every server is like that")
+        cli.connect("web-app", agents: ["claude", "agy", "opencode"])
+
+        cli.facts["web-app"] = ["migration_state": "shadowed", "sources": [FolderBackend.file("web-app/.mcp.json", "claude", ["notion"])], "conflicts": [
+            FolderBackend.conflict("direct_url_bypassing_broker", "claude", server: "notion"),
+        ]]
+        review = try await self.review("web-app", store)
+        try expect(review.isWorthwhile && review.text == "notion still goes around MCPScope. Connect it again to change that." && review.notes.isEmpty,
+                   "an entry that the user has put back, told once")
+        cli.facts["web-app"] = nil
+        await store.connect(review.repo).value
+        try expect(store.notices.last?.text == "web-app is connected. 1 server goes through MCPScope.", "every server that goes through MCPScope, not only new ones")
+
+        // A global server that this repository does not use.
+        cli.facts["web-app"] = ["migration_state": "shadowed", "conflicts": [
+            FolderBackend.conflict("global_direct_shadows_or_duplicates", "claude", server: "sentry"),
+        ]]
+        review = try await self.review("web-app", store)
+        try expect(review.glyph == .fine && review.text == "sentry is in the global settings of Claude Code. Agents reach it here without MCPScope. "
+            + "Remove it there if no other repository needs it.", "no second copy of a server that is not here")
     }
 
     static func checkRiskQuestions() async throws {
@@ -404,11 +471,11 @@ private final class FolderBackend: PartialBackend {
 
     // MARK: Facts
 
-    /// A name with "!" at its end has a key in the file, and one with "~" its own sign-in.
+    /// A name with "!" at its end has a key in the file, one with "~" its own sign-in, and one with "=" goes through MCPScope.
     static func file(_ file: String, _ agent: String, _ servers: [String], isTracked: Bool = false) -> [String: Any] {
         let rows = servers.map { entry -> [String: Any] in
-            let name = entry.filter { !"!~".contains($0) }
-            return ["name": name, "transport": name.hasSuffix("local") ? "stdio" : "http", "routes_through_proxy": false,
+            let name = entry.filter { !"!~=".contains($0) }
+            return ["name": name, "transport": name.hasSuffix("local") ? "stdio" : "http", "routes_through_proxy": entry.hasSuffix("="),
                     "has_inline_secrets": entry.hasSuffix("!"), "suggested_auth_tier": entry.hasSuffix("~") ? "vendor_managed" : "broker"]
         }
         return ["scope": "repo", "vendor": agent, "config_path": path(file), "git_tracked": isTracked, "servers": rows]
@@ -460,8 +527,8 @@ private final class FolderBackend: PartialBackend {
         let gitRoot = name.isEmpty || outsideGit.contains(name) ? "" : path, isConnected = connected.contains(name)
         let usual: [String: Any] = [
             "repo_path": path, "slug": name, "in_manifest": isConnected, "migration_state": isConnected ? "proxied" : "clean", "can_adopt_safe": true,
-            "requires_takeover": false, "recommended_action": "adopt", "explanation": "", "plan_sha256": "plan", "sources": [], "conflicts": [],
-            "git_root": gitRoot, "main_worktree": gitRoot,
+            "requires_takeover": false, "recommended_action": "adopt", "explanation": "", "plan_sha256": "plan", "conflicts": [],
+            "sources": isConnected ? [Self.file("\(name)/.mcp.json", "claude", ["notion="])] : [], "git_root": gitRoot, "main_worktree": gitRoot,
         ]
         return try Self.answer([
             "timestamp": "", "conflicts": [], "repos": [usual.merging(facts[name] ?? [:]) { $1 }],

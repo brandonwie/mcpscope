@@ -261,7 +261,7 @@ final class Sample: PartialBackend {
 
     func scan(rootPath: String, depth: Int) async throws -> ScanReport {
         if rootPath.hasSuffix("/huge") { try await Task.sleep(for: .seconds(60)) }
-        if rootPath.hasSuffix("/locked") { throw CLIRunnerError.executionFailed(code: 1, stderr: "~/dev/locked cannot be read: permission denied.") }
+        if rootPath.hasSuffix("/gone") { throw CLIRunnerError.executionFailed(code: 1, stderr: "find the folder ~/dev/gone: no such file or directory") }
         let names = rootPath.hasSuffix("/dev") ? SampleFolder.found : [key(rootPath)]
         let configs = names.flatMap { name -> [[String: Any]] in
             let folder = SampleFolder.all[name] ?? SampleFolder(), root = NSHomeDirectory() + "/dev/" + name
@@ -274,15 +274,18 @@ final class Sample: PartialBackend {
                         "main_worktree": folder.isInGit ? main : ""]
             }
         }
-        return try answer(["roots_scanned": [rootPath], "skipped_dirs": 3, "configs": configs,
-                           "warnings": rootPath.hasSuffix("/dev") ? ["MCPScope skipped the folder ~/dev/archive, because it cannot be read: permission denied."] : []] as [String: Any])
+        let unreadable = rootPath.hasSuffix("/dev") ? "~/dev/archive" : rootPath.hasSuffix("/locked") ? "~/dev/locked" : nil
+        return try answer(["roots_scanned": [rootPath], "skipped_dirs": 3, "configs": configs, "warnings": unreadable.map {
+            ["Skipped the folder \($0), because it cannot be read: open \($0): permission denied"]
+        } ?? []] as [String: Any])
     }
 
     func audit(repoPath: String?) async throws -> AuditReport {
         let path = repoPath ?? "", name = key(path)
-        let folder = SampleFolder.all[name] ?? SampleFolder(isInGit: !path.hasSuffix("/dev") && !path.hasSuffix("/Downloads"))
+        let folder = SampleFolder.all[name] ?? SampleFolder(isInGit: !["dev", "Downloads", "locked", "gone"].contains((path as NSString).lastPathComponent))
         if let error = folder.error { throw CLIRunnerError.executionFailed(code: 1, stderr: error) }
         let isConnected = repos.contains { $0.slug == name }, main = NSHomeDirectory() + "/dev/" + (folder.main ?? name)
+        let files = isConnected && folder.files.isEmpty ? [SampleFolder.File(path: ".mcp.json", vendor: "claude", servers: ["notion"])] : folder.files
         return try answer([
             "timestamp": time(0), "conflicts": [],
             "summary": ["global_sources": 3, "repos_audited": 1, "critical_count": 0, "warning_count": 1, "direct_remote_hits": 0],
@@ -290,8 +293,9 @@ final class Sample: PartialBackend {
                        "can_adopt_safe": true, "requires_takeover": false, "recommended_action": "adopt", "explanation": "", "plan_sha256": "plan",
                        "git_root": !folder.isInGit ? "" : folder.main == nil || folder.isWorktree ? path : main,
                        "main_worktree": folder.isInGit ? main : "",
-                       "sources": folder.files.filter(\.part.isEmpty).map { file in
-                           ["scope": "repo", "vendor": file.vendor, "config_path": path + "/" + file.path, "git_tracked": file.isTracked, "servers": file.facts]
+                       "sources": files.filter(\.part.isEmpty).map { file in
+                           ["scope": "repo", "vendor": file.vendor, "config_path": path + "/" + file.path, "git_tracked": file.isTracked,
+                            "servers": file.facts.map { $0.merging(["routes_through_proxy": isConnected]) { $1 } }]
                        },
                        "conflicts": folder.conflicts.filter { !isConnected || $0["code"] as? String == "codex_missing_trust_row" }.map { conflict in
                            conflict.merging((conflict["repo_config_path"] as? String).map { ["repo_config_path": path + "/" + $0] } ?? [:]) { $1 }

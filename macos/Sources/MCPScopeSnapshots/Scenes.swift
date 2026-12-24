@@ -46,6 +46,7 @@ struct Scene {
         .connect("worktree", "web-app-checkout"),
         .connect("nothing", "../Downloads"),
         .connect("unreadable", "locked"),
+        .connect("gone", "gone"),
         Scene(name: "window-connect-searching", surface: .window(.connect), mood: .fine) {
             $0.scan(folder: dev("huge"))
             await $0.loadImports().value
