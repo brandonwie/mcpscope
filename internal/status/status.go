@@ -19,6 +19,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/cache"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
+	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/version"
 )
 
@@ -74,7 +75,7 @@ type Server struct {
 	TokenExpiresAt    *time.Time `json:"token_expires_at,omitempty"`
 	UsedBy            []string   `json:"used_by"`
 
-	vaulted []string // names of the headers whose values are in the vault
+	keyHeaders []string // the headers whose values a person has to save
 }
 
 // RepoServer is one server of a repo.
@@ -194,6 +195,10 @@ func (s *Snapshot) addServers(m *manifest.Manifest, live map[string]broker.Serve
 			}
 			if srv.UsesDaemonProxy() {
 				row.BrokerID, row.OAuthStatus = id, signIn
+				row.keyHeaders = headersFrom(srv, manifest.VaultedHeaderPrefix)
+				if signIn == "header_missing" {
+					row.keyHeaders = headersWithoutValue(srv)
+				}
 			}
 		}
 		s.Catalog = append(s.Catalog, row)
@@ -217,12 +222,33 @@ func describe(name string, srv manifest.ServerConfig) Server {
 			row.Args = append(row.Args, arg)
 		}
 	}
-	for _, header := range slices.Sorted(maps.Keys(srv.Headers)) {
-		if strings.HasPrefix(srv.Headers[header], manifest.VaultedHeaderPrefix) {
-			row.vaulted = append(row.vaulted, header)
+	return row
+}
+
+// headersFrom names the headers whose values start with prefix, in order.
+func headersFrom(srv manifest.ServerConfig, prefix string) []string {
+	var names []string
+	for _, name := range slices.Sorted(maps.Keys(srv.Headers)) {
+		if strings.HasPrefix(srv.Headers[name], prefix) {
+			names = append(names, name)
 		}
 	}
-	return row
+	return names
+}
+
+// headersWithoutValue looks into the vault, because the daemon only says that a value is missing.
+func headersWithoutValue(srv manifest.ServerConfig) []string {
+	names := headersFrom(srv, manifest.VaultedHeaderPrefix)
+	if vault, err := oauth.NewStore(manifest.DefaultStateDir()); err == nil {
+		names = slices.DeleteFunc(names, func(name string) bool {
+			_, saved := vault.GetHeader(srv.Headers[name], srv.URL)
+			return saved
+		})
+	}
+	if len(names) == 0 {
+		return headersFrom(srv, "${") // the daemon does not have the variable of one of these
+	}
+	return names
 }
 
 func (row *Server) addLive(st broker.ServerStatus) {

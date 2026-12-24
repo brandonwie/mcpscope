@@ -20,6 +20,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/version"
 )
 
 // fixture writes a manifest into an isolated home. The home is in /tmp because the path of
@@ -104,6 +105,8 @@ func codes(items []Attention) string {
 }
 
 const health = `{"status":"ok","version":"0.3.2","commit":"abc","instance_id":"mcpscope-1","revision":7}`
+
+var upToDate = fmt.Sprintf(`{"status":"ok","version":%q}`, version.Version)
 
 func TestSnapshotJSON(t *testing.T) {
 	home, path := fixture(t, &manifest.Manifest{
@@ -194,6 +197,47 @@ func TestSnapshotIsAsNewAsItsRevision(t *testing.T) {
 	})
 	if s := collect(t, path); s.Revision != 7 || len(s.Repos) != 1 {
 		t.Errorf("revision %d without the change that made it: %+v", s.Revision, s.Repos)
+	}
+}
+
+// The daemon only says that some value is missing. The advice must name one that is.
+func TestHeaderToSave(t *testing.T) {
+	const ref = manifest.VaultedHeaderPrefix
+	two := map[string]string{"X-Api-Key": ref + "api", "X-App-Key": ref + "app"}
+	for name, tc := range map[string]struct {
+		headers              map[string]string
+		saved, detail, first string
+	}{
+		"no value is saved":        {two, "", "save a value for X-Api-Key and X-App-Key.", "X-Api-Key"},
+		"one is saved":             {two, ref + "api", "save a value for X-App-Key.", "X-App-Key"},
+		"only a variable is unset": {map[string]string{"X-Api-Key": ref + "api", "X-Team": "${FIGMA_TEAM}", "X-Version": "2"}, ref + "api", "save a value for X-Team.", "X-Team"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			figma := manifest.ServerConfig{Transport: "http", URL: "https://mcp.example.com/figma", AuthTier: "vaulted_header", Headers: tc.headers}
+			home, path := fixture(t, &manifest.Manifest{
+				Servers: map[string]manifest.ServerConfig{"figma": figma},
+				Repos: map[string]manifest.RepoConfig{"web-app": {
+					Path: "$HOME", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"figma": {Enabled: true}},
+				}},
+			})
+			if tc.saved != "" {
+				store, err := oauth.NewStore(home)
+				if err == nil {
+					err = store.PutHeader(tc.saved, figma.URL, "good")
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			stub(t, home, map[string]http.HandlerFunc{
+				"/healthz":        reply(upToDate),
+				"/api/v1/servers": reply(`{"success":true,"data":{"servers":[{"id":"figma","name":"figma","enabled":true,"oauth_status":"header_missing"}]}}`),
+			})
+			command := "mcpscope vault set-header figma " + tc.first + " --value-stdin"
+			if got := collect(t, path).Attention; len(got) != 1 || !strings.HasSuffix(got[0].Detail, tc.detail) || got[0].Command != command {
+				t.Errorf("got %+v, want %q and %q", got, tc.detail, command)
+			}
+		})
 	}
 }
 

@@ -188,12 +188,12 @@ func (s subject) words() *strings.Replacer {
 		}
 		return strings.NewReplacer("{running}", running, "{installed}", installed)
 	case s.server != nil:
-		header := "<header>"
-		if len(s.server.vaulted) > 0 {
-			header = s.server.vaulted[0]
+		header, headers := "<header>", "its key"
+		if names := s.server.keyHeaders; len(names) > 0 {
+			header, headers = names[0], list(names)
 		}
 		return strings.NewReplacer("{server}", s.server.Name, "{repos}", list(s.usedBy), "{repo}", s.usedBy[0],
-			"{header}", header, "{headers}", list(s.server.vaulted), "{reason}", reason(s.server.LastError))
+			"{header}", header, "{headers}", headers, "{reason}", reason(s.server.LastError))
 	default:
 		return strings.NewReplacer("{repo}", s.repo.Slug, "{path}", ShortPath(s.repo.AbsPath))
 	}

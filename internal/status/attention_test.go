@@ -32,7 +32,7 @@ func TestAttention(t *testing.T) {
 	paused := remote("sentry", "disabled")
 	paused.Killed = true
 	figma := remote("figma", "header_missing")
-	figma.vaulted = []string{"X-Figma-Token"}
+	figma.keyHeaders = []string{"X-Api-Key", "X-App-Key"}
 	readOnly, off, moved := repo("docs-site", "linear"), repo("web-app", "linear"), repo("mobile-app", "linear")
 	readOnly.TrackOnly, off.Servers[0].Enabled, moved.PathExists = true, false, false
 
@@ -66,7 +66,7 @@ func TestAttention(t *testing.T) {
 		"the most severe first, then by repo, then by server": {
 			online([]Server{figma, remote("linear", "sign_in_required"), paused}, repo("api-server", "sentry", "linear"), moved, repo("web-app", "figma")),
 			[]string{
-				"header_missing/warning/figma//set_header/mcpscope vault set-header figma X-Figma-Token --value-stdin",
+				"header_missing/warning/figma//set_header/mcpscope vault set-header figma X-Api-Key --value-stdin",
 				"sign_in_required/warning/linear//sign_in/mcpscope login linear",
 				"repo_missing/warning//mobile-app/remove_repo/mcpscope remove-repo mobile-app",
 				"server_paused/info/sentry//resume/mcpscope resume sentry",
