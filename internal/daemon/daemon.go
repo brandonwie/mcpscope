@@ -145,21 +145,9 @@ func New(opts Options) (*Daemon, error) {
 	if opts.StateDir == "" {
 		opts.StateDir = manifest.DefaultStateDir()
 	}
-	// The version of the file comes before its content. So an edit in between counts as new.
-	fi, _ := os.Stat(opts.ManifestPath)
-	m, err := manifest.Load(opts.ManifestPath)
+	m, fi, err := firstManifest(opts.ManifestPath)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			if manifest.LegacyHomePending(opts.ManifestPath) {
-				return nil, errors.New("legacy MCPScope home detected, run mcpscope migrate-home before starting the daemon")
-			}
-			m = emptyManifest()
-			if serr := manifest.Save(opts.ManifestPath, m); serr != nil {
-				return nil, fmt.Errorf("initialize manifest: %w", serr)
-			}
-		} else {
-			return nil, err
-		}
+		return nil, err
 	}
 
 	store, err := oauth.NewStore(opts.StateDir)
@@ -221,6 +209,32 @@ func New(opts Options) (*Daemon, error) {
 	}
 
 	return d, nil
+}
+
+// firstManifest loads the manifest of a daemon that starts, and writes an empty one where
+// there is none. The version of a new file stays unknown, so the first look reads it again.
+func firstManifest(path string) (*manifest.Manifest, os.FileInfo, error) {
+	// The version of the file comes before its content. So an edit in between counts as new.
+	fi, _ := os.Stat(path)
+	m, err := manifest.Load(path)
+	if !errors.Is(err, os.ErrNotExist) {
+		return m, fi, err
+	}
+	if manifest.LegacyHomePending(path) {
+		return nil, nil, errors.New("legacy MCPScope home detected, run mcpscope migrate-home before starting the daemon")
+	}
+	// A command can write the first manifest at this moment, so look again with the lock.
+	err = manifest.WithLock(path, func() error {
+		if m, err = manifest.Load(path); !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		m = emptyManifest()
+		if err := manifest.Save(path, m); err != nil {
+			return fmt.Errorf("initialize manifest: %w", err)
+		}
+		return nil
+	})
+	return m, nil, err
 }
 
 func emptyManifest() *manifest.Manifest {

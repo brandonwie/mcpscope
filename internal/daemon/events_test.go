@@ -957,6 +957,39 @@ func TestLostFolderHoldsUpNothing(t *testing.T) {
 	noErr(t, d.Shutdown(ctx))
 }
 
+// The service can start while the first command writes the manifest. An empty manifest from
+// the service would take the place of everything that the command imported.
+func TestStartKeepsTheFirstManifest(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir) // An old MCPScope home of this computer must not count.
+	t.Setenv("MCPSCOPE_HOME", dir)
+	path := filepath.Join(dir, "manifest.json")
+	started := make(chan *Daemon, 1)
+	noErr(t, manifest.WithLock(path, func() error { // as `mcpscope init` does
+		go func() {
+			d, err := New(Options{StateDir: dir, ManifestPath: path})
+			if err != nil {
+				t.Error(err)
+			}
+			started <- d
+		}()
+		select {
+		case <-started:
+			return errors.New("the service did not wait for the command")
+		case <-time.After(100 * time.Millisecond):
+		}
+		m := emptyManifest()
+		m.Servers["linear"] = remoteServer("https://linear.invalid/mcp")
+		return manifest.Save(path, m)
+	}))
+	d := <-started
+	m, err := manifest.Load(path)
+	noErr(t, err)
+	if _, _, _, served := d.lookupServer("linear"); !served || len(m.Servers) != 1 {
+		t.Fatalf("the first manifest got lost: served=%v, on disk: %v", served, m.Servers)
+	}
+}
+
 // An edit during the start can come right after the daemon read the file.
 func TestEditDuringTheStartIsSeen(t *testing.T) {
 	dir := t.TempDir()
