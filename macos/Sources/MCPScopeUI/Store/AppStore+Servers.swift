@@ -251,6 +251,15 @@ extension StatusSnapshot {
                 repos[r].servers[s].killed = paused
             }
         }
-        if !paused { attention.removeAll { $0.code == "server_paused" && $0.server == name } }
+        guard paused else { return attention.removeAll { $0.code == "server_paused" && $0.server == name } }
+        // The CLI says the same in a moment, when somebody uses the server. The item stands at its place already.
+        guard let users = catalog.first(where: { $0.name == name })?.usedBy, !users.isEmpty else { return }
+        attention.removeAll { $0.server == name }
+        attention.insert(
+            AttentionItem(code: "server_paused", severity: .info, title: "\(name) is paused everywhere",
+                          detail: "Agents in \(users.joined(separator: ", ")) cannot use it until you resume it.", server: name,
+                          action: .resume, command: "mcpscope resume \(name)"),
+            at: attention.firstIndex { $0.severity == .info && ($0.server ?? "") > name } ?? attention.endIndex
+        )
     }
 }

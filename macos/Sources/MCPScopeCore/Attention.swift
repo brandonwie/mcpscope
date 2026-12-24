@@ -34,6 +34,18 @@ public struct AttentionItem: Codable, Equatable, Identifiable, Sendable {
         case code, severity, title, detail, server, repo, action, command
     }
 
+    public init(code: String, severity: Severity, title: String, detail: String, server: String? = nil, repo: String? = nil,
+                action: Action? = nil, command: String) {
+        self.code = code
+        self.severity = severity
+        self.title = title
+        self.detail = detail
+        self.server = server
+        self.repo = repo
+        self.action = action
+        self.command = command
+    }
+
     // A value from a newer CLI must not hide the rest of the status.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
