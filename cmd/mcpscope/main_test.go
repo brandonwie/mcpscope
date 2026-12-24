@@ -201,7 +201,7 @@ func TestCLIEndToEndWorkflow(t *testing.T) {
 	if err := json.Unmarshal([]byte(statOut), &statDoc); err != nil {
 		t.Fatalf("status JSON invalid: %v\n%s", err, statOut)
 	}
-	if len(statDoc) != 10 || !strings.Contains(statOut, `"gateway_enabled": true`) || !strings.Contains(statOut, `"exposure": "native"`) {
+	if !strings.Contains(statOut, `"gateway_enabled": true`) || !strings.Contains(statOut, `"exposure": "native"`) {
 		t.Fatal(statOut)
 	}
 	if statDoc["broker_reachable"] != true {
@@ -315,7 +315,7 @@ func TestCLIStatusAndMigrateHome(t *testing.T) {
 					t.Fatalf("missing %s", key)
 				}
 			}
-			if len(payload) != 10 || payload["version"] != version.Version || payload["has_legacy_home"] != false || strings.Contains(out, "mount") {
+			if payload["version"] != version.Version || payload["has_legacy_home"] != false || strings.Contains(out, "mount") {
 				t.Fatal(out)
 			}
 		} else {

@@ -1,0 +1,192 @@
+package status
+
+import (
+	"bytes"
+	"fmt"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/term"
+)
+
+func text(s *Snapshot, repo string, colour bool) string {
+	var out bytes.Buffer
+	WriteText(&term.Printer{W: &out, Colour: colour}, s, repo)
+	return out.String()
+}
+
+// mixed has one of everything that a person can see.
+func mixed() *Snapshot {
+	row := func(s Server, tools int) Server { s.ToolCount = tools; return s }
+	paused, local := remote("sentry", "disabled"), remote("postgres-local", "")
+	paused.Killed, local.Transport = true, "stdio"
+	failing := remote("github", "authenticated")
+	failing.LastError, failing.Connected = "upstream github HTTP 500", false
+	catalog := []Server{
+		row(remote("figma", "vaulted_header"), 1), failing, remote("linear", "sign_in_required"),
+		row(remote("notion", "authenticated"), 66), local, paused,
+	}
+	info := map[string]ServerInfo{}
+	for i := range catalog {
+		info[catalog[i].Name] = catalog[i].ServerInfo
+		catalog[i].UsedBy = []string{"web-app"}
+	}
+	unused := remote("playwright", "")
+	unused.UsedBy = []string{}
+	api := repo("api-server", "figma", "github", "linear", "notion", "postgres-local", "sentry")
+	api.Vendors = []string{"agy", "claude", "codex", "opencode"}
+	api.Servers[3].Enabled = false
+	docs, old, web := repo("docs-site", "linear", "notion"), repo("mobile-app", "linear"), repo("web-app", "notion")
+	docs.TrackOnly, docs.Vendors, old.PathExists = true, nil, false
+	web.Vendors = []string{"codex", "claude"}
+	web.Worktrees = []Worktree{{"/code/login", "feature/login"}, {"/code/review", "detached"}}
+	repos := []Repo{api, docs, old, web}
+	for _, r := range repos {
+		for i := range r.Servers {
+			r.Servers[i].ServerInfo = info[r.Servers[i].Name]
+		}
+	}
+	s := online(append(catalog, unused), repos...)
+	s.Attention = attention(s)
+	return s
+}
+
+func TestText(t *testing.T) {
+	t.Setenv("HOME", "/code")
+	want := `4 things need your attention.
+
+  ! The last request to github failed
+    It answered with HTTP 500, so agents in api-server may not be able to use
+    it.
+    mcpscope verify api-server github
+
+  ! linear is signed out
+    Agents in api-server cannot use it until you sign in.
+    mcpscope login linear
+
+  ! The folder of mobile-app is missing
+    ~/mobile-app was moved or deleted, so MCPScope cannot update it.
+    mcpscope remove-repo mobile-app
+
+  - sentry is paused everywhere
+    Agents in api-server cannot use it until you resume it.
+    mcpscope resume sentry
+
+api-server  ~/api-server  all agents
+  on      figma           key saved    1 tool
+  on      github          failing
+  on      linear          signed out
+  off     notion          signed in
+  on      postgres-local  local
+  paused  sentry          remote
+
+docs-site  ~/docs-site  read only
+  on      linear          remote
+  on      notion          remote
+
+mobile-app  ~/mobile-app  folder not found
+
+web-app  ~/web-app  Claude Code, Codex  2 worktrees
+  on      notion          signed in   66 tools
+
+Not used in any repository: playwright
+`
+	plain := text(mixed(), "", false)
+	if plain != want {
+		t.Errorf("got\n%s\nwant\n%s", plain, want)
+	}
+	if got := regexp.MustCompile(`\x1b\[\d+m`).ReplaceAllString(text(mixed(), "", true), ""); got != plain {
+		t.Errorf("colour moves the columns:\n%s", got)
+	}
+}
+
+func TestTextOfOneRepo(t *testing.T) {
+	t.Setenv("HOME", "/code")
+	only := func(slug string) string {
+		s := mixed()
+		for _, r := range s.Repos {
+			if r.Slug == slug {
+				s.Repos = []Repo{r}
+			}
+		}
+		return text(s, slug, false)
+	}
+	want := `Everything works in web-app.
+
+web-app  ~/web-app  Claude Code, Codex  2 worktrees
+  on  notion  signed in  66 tools
+
+Worktrees
+  feature/login  ~/login
+  detached       ~/review
+`
+	if got := only("web-app"); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+	// linear is signed out and on here, but agents of a read-only repo do not use MCPScope.
+	if got := only("docs-site"); !strings.HasPrefix(got, "Everything works in docs-site.\n") {
+		t.Errorf("read-only repo: %s", got)
+	}
+	if got := only("mobile-app"); !strings.HasPrefix(got, "1 thing needs your attention in mobile-app.\n") || strings.Contains(got, "linear") {
+		t.Errorf("missing repo: %s", got)
+	}
+}
+
+func TestHeadline(t *testing.T) {
+	paused := remote("sentry", "disabled")
+	paused.Killed = true
+	for want, s := range map[string]*Snapshot{
+		"Everything works.":                           online(nil, repo("web-app")),
+		"Everything works except what you paused.":    online([]Server{paused}, repo("web-app", "sentry")),
+		"MCPScope is not working.":                    {Catalog: []Server{paused}, Repos: []Repo{repo("web-app", "sentry")}},
+		"1 thing needs your attention.":               online([]Server{remote("linear", "sign_in_required")}, repo("web-app", "linear")),
+		"No repository is connected yet. Connect one": online(nil),
+	} {
+		s.Attention = attention(s)
+		if got := text(s, "", false); !strings.Contains(got, want) {
+			t.Errorf("want %q in\n%s", want, got)
+		}
+	}
+}
+
+func TestAccess(t *testing.T) {
+	for _, tc := range []struct{ signIn, tier, transport, want string }{
+		{"authenticated", "broker", "http", "signed in"},
+		{"sign_in_required", "broker", "http", "signed out"},
+		{"vaulted_header", "vaulted_header", "http", "key saved"},
+		{"header_missing", "vaulted_header", "http", "key missing"},
+		{"daemon_offline", "broker", "http", "remote"},
+		{"", "vendor_managed", "http", "agent signs in"},
+		{"", "none", "http", "remote"},
+		{"", "none", "stdio", "local"},
+	} {
+		sv := RepoServer{ServerInfo: ServerInfo{OAuthStatus: tc.signIn, AuthTier: tc.tier, Transport: tc.transport}}
+		if got := access(sv, false); got != tc.want {
+			t.Errorf("%+v: got %q", tc, got)
+		}
+	}
+}
+
+// People see these texts in the terminal, the panel and the window.
+func TestWordsForPeople(t *testing.T) {
+	internal := regexp.MustCompile(`(?i)daemon|broker|tier|stdio|kill|oauth|vendor|vault|manifest|track`)
+	for _, r := range rules {
+		if word := internal.FindString(r.title + " " + r.detail); word != "" {
+			t.Errorf("%s says %q", r.code, word)
+		}
+	}
+	s := mixed()
+	for i := range 12 {
+		s.Repos = append(s.Repos, repo(fmt.Sprintf("web-app-%d", i), "linear"))
+	}
+	s.Attention = attention(s)
+	for _, line := range strings.Split(text(s, "", false), "\n") {
+		if term.Width(line) > lineWidth {
+			t.Errorf("longer than %d: %s", lineWidth, line)
+		}
+		if word := internal.FindString(line); word != "" {
+			t.Errorf("%q in: %s", word, line)
+		}
+	}
+}
