@@ -18,7 +18,10 @@ var agents = []struct{ id, name string }{
 // WriteText prints the snapshot for a person: does everything work, what needs them, and
 // what each repo has. A repo slug means that s.Repos holds only that repo.
 func WriteText(p *term.Printer, s *Snapshot, repo string) {
-	items := slices.DeleteFunc(slices.Clone(s.Attention), func(a Attention) bool { return !s.shows(a) })
+	items := s.Attention
+	if repo != "" {
+		items = attention(s) // the full list also has the problems and the names of other repos
+	}
 	p.Printf("%s\n", p.Bold(headline(p, items, repo)))
 	for _, a := range items {
 		mark := map[string]string{Critical: p.Red("!"), Warning: p.Yellow("!"), Info: "-"}[a.Severity]
@@ -28,7 +31,7 @@ func WriteText(p *term.Printer, s *Snapshot, repo string) {
 		}
 		p.Printf("    %s\n", p.Cyan(a.Command))
 	}
-	tables := s.tables(p)
+	tables := s.tables(p, items)
 	for i, r := range s.Repos {
 		r.writeTitle(p)
 		p.Table("  ", tables[i])
@@ -47,33 +50,37 @@ func WriteText(p *term.Printer, s *Snapshot, repo string) {
 	}
 }
 
-// shows reports whether an item is about the service or about a repo of the snapshot.
-func (s *Snapshot) shows(a Attention) bool {
-	switch {
-	case a.Server != "":
-		return len(s.missedIn(a.Server)) > 0
-	case a.Repo != "":
-		return slices.ContainsFunc(s.Repos, func(r Repo) bool { return r.Slug == a.Repo })
-	}
-	return true
-}
-
 func headline(p *term.Printer, items []Attention, repo string) string {
 	where := ""
 	if repo != "" {
 		where = " in " + repo
+	}
+	paused := 0
+	for _, a := range items {
+		if a.Severity == Info {
+			paused++
+		}
 	}
 	switch {
 	case len(items) == 0:
 		return p.Green("Everything works" + where + ".")
 	case items[0].Severity == Critical:
 		return p.Red("MCPScope is not working.")
-	case items[0].Severity == Info:
+	case len(items) == paused:
 		return p.Green("Everything works" + where + " except what you paused.")
-	case len(items) == 1:
-		return p.Yellow("1 thing needs your attention" + where + ".")
 	}
-	return p.Yellow(fmt.Sprintf("%d things need your attention%s.", len(items), where))
+	line := count(len(items)-paused, "thing needs", "things need") + " your attention" + where
+	if paused > 0 {
+		line += ", and " + count(paused, "server is", "servers are") + " paused"
+	}
+	return p.Yellow(line + ".")
+}
+
+func count(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return strconv.Itoa(n) + " " + many
 }
 
 func (r Repo) writeTitle(p *term.Printer) {
@@ -103,25 +110,21 @@ func (r Repo) note() string {
 	case len(agents):
 		note = "all agents"
 	}
-	switch n := len(r.Worktrees); n {
-	case 0:
-		return note
-	case 1:
-		return note + "  1 worktree"
-	default:
-		return note + fmt.Sprintf("  %d worktrees", n)
+	if n := len(r.Worktrees); n > 0 {
+		note += "  " + count(n, "worktree", "worktrees")
 	}
+	return note
 }
 
 // tables returns the server rows of each repo. The columns line up across all repos.
-func (s *Snapshot) tables(p *term.Printer) [][][]string {
+func (s *Snapshot) tables(p *term.Printer, items []Attention) [][][]string {
 	tools, problems := map[string]int{}, map[string]string{}
 	digits := 1
 	for _, row := range s.Catalog {
 		tools[row.Name] = row.ToolCount
 		digits = max(digits, len(strconv.Itoa(row.ToolCount)))
 	}
-	for _, a := range s.Attention {
+	for _, a := range items {
 		problems[a.Server] = a.Code
 	}
 	tables := make([][][]string, len(s.Repos))
@@ -131,11 +134,15 @@ func (s *Snapshot) tables(p *term.Printer) [][][]string {
 		}
 		for _, sv := range r.Servers {
 			row := []string{p.Green("on"), sv.Name, access(sv, r.TrackOnly), ""}
-			switch n, problem := tools[sv.Name], problems[sv.Name]; {
+			n, problem := tools[sv.Name], problems[sv.Name]
+			if !sv.throughMCPScope() {
+				problem = ""
+			}
+			switch {
 			case !sv.Enabled:
 				row = []string{p.Dim("off"), p.Dim(row[1]), p.Dim(row[2]), ""}
 			case r.TrackOnly:
-			case sv.Killed:
+			case problem == "server_paused":
 				row[0] = p.Yellow("paused")
 			case problem == "server_error":
 				row[2] = p.Yellow("failing")
@@ -193,7 +200,7 @@ func access(sv RepoServer, readOnly bool) string {
 func (r Repo) writeWorktrees(p *term.Printer) {
 	var rows [][]string
 	for _, wt := range r.Worktrees {
-		rows = append(rows, []string{wt.Branch, p.Dim(ShortPath(wt.Path))})
+		rows = append(rows, []string{printable(wt.Branch), p.Dim(ShortPath(wt.Path))})
 	}
 	if len(rows) > 0 {
 		p.Printf("\n%s\n", p.Bold("Worktrees"))

@@ -1,7 +1,6 @@
 package status
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -24,15 +23,16 @@ func online(servers []Server, repos ...Repo) *Snapshot {
 }
 
 func TestAttention(t *testing.T) {
-	failing := func(lastError string, connected bool) []Server {
+	last := func(lastError string, connected bool, tools int) []Server {
 		s := remote("linear", "authenticated")
-		s.LastError, s.Connected = lastError, connected
+		s.LastError, s.Connected, s.ToolCount = clean(lastError), connected, tools
 		return []Server{s}
 	}
+	const givenUp = `Post "https://mcp.example.com": context canceled`
 	paused := remote("sentry", "disabled")
 	paused.Killed = true
 	figma := remote("figma", "header_missing")
-	figma.vaulted = []string{"X-Figma-Token"}
+	figma.keyHeaders = []string{"X-Api-Key", "X-App-Key"}
 	readOnly, off, moved := repo("docs-site", "linear"), repo("web-app", "linear"), repo("mobile-app", "linear")
 	readOnly.TrackOnly, off.Servers[0].Enabled, moved.PathExists = true, false, false
 
@@ -54,6 +54,9 @@ func TestAttention(t *testing.T) {
 		"a service that hangs needs a restart": {
 			&Snapshot{stuck: true}, []string{"service_offline/critical///restart_service/mcpscope service restart"},
 		},
+		"this process may not ask the service": {
+			&Snapshot{blocked: true}, []string{"service_offline/warning////mcpscope status"},
+		},
 		"another build of the service": {
 			&Snapshot{BrokerReachable: true, DaemonOutdated: true, DaemonVersion: "0.3.2", CLIVersion: "0.4.0"},
 			[]string{"service_outdated/warning///restart_service/mcpscope service restart"},
@@ -66,7 +69,7 @@ func TestAttention(t *testing.T) {
 		"the most severe first, then by repo, then by server": {
 			online([]Server{figma, remote("linear", "sign_in_required"), paused}, repo("api-server", "sentry", "linear"), moved, repo("web-app", "figma")),
 			[]string{
-				"header_missing/warning/figma//set_header/mcpscope vault set-header figma X-Figma-Token --value-stdin",
+				"header_missing/warning/figma//set_header/mcpscope vault set-header figma X-Api-Key --value-stdin",
 				"sign_in_required/warning/linear//sign_in/mcpscope login linear",
 				"repo_missing/warning//mobile-app/remove_repo/mcpscope remove-repo mobile-app",
 				"server_paused/info/sentry//resume/mcpscope resume sentry",
@@ -77,22 +80,36 @@ func TestAttention(t *testing.T) {
 			[]string{"server_error/warning/linear//restart_service/mcpscope service restart"},
 		},
 		"no connection": {
-			online(failing(`Post "https://mcp.example.com": dial tcp: no such host`, false), repo("web-app", "linear")),
-			[]string{"server_error/warning/linear///mcpscope verify web-app linear"},
+			online(last(`Post "https://mcp.example.com": dial tcp: no such host`, false, 0), repo("api-server", "linear"), repo("web-app", "linear")),
+			[]string{"server_error/warning/linear///mcpscope verify api-server linear"},
 		},
 		"a failure after a good start": {
-			online(failing("upstream linear HTTP 502", true), repo("web-app", "linear")),
+			online(last("upstream linear HTTP 502", true, 5), repo("web-app", "linear")),
 			[]string{"server_error/warning/linear///mcpscope verify web-app linear"},
 		},
 		"a server that refuses to start a session": {
-			online(failing("upstream RPC error -32000: not ready", false), repo("web-app", "linear")),
+			online(last("upstream RPC error -32000: not ready", false, 0), repo("web-app", "linear")),
 			[]string{"server_error/warning/linear///mcpscope verify web-app linear"},
 		},
-		"one request that a working server refused": {
-			online(failing("upstream RPC error -32602: unknown tool", true), repo("web-app", "linear")), nil,
+		"a server that refuses to list its tools": {
+			online(last("upstream RPC error -32603: not in this plan", true, 0), repo("web-app", "linear")),
+			[]string{"server_error/warning/linear///mcpscope verify web-app linear"},
 		},
-		"an agent that hung up": {
-			online(failing(`Post "https://mcp.example.com": context canceled`, false), repo("web-app", "linear")), nil,
+		"a server that has no tools": {
+			online(last("upstream RPC error -32601: Method not found", true, 0), repo("web-app", "linear")), nil,
+		},
+		"one request that a working server refused": {
+			online(last("upstream RPC error -32602: unknown tool", true, 5), repo("web-app", "linear")), nil,
+		},
+		"a refusal in the words of the service": {
+			online(last("upstream RPC error -32602: upstream linear rejected vaulted header (HTTP 401)", true, 5), repo("web-app", "linear")), nil,
+		},
+		"an agent that gave up on one request": {
+			online(last(givenUp, true, 5), repo("web-app", "linear")), nil,
+		},
+		"an agent that gave up on a server that does not answer": {
+			online(last(givenUp, false, 0), repo("web-app", "linear")),
+			[]string{"server_error/warning/linear///mcpscope verify web-app linear"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -130,16 +147,34 @@ func TestOneItemPerProblem(t *testing.T) {
 	}
 }
 
-func TestReason(t *testing.T) {
-	long := strings.Repeat("x", 300)
-	for in, want := range map[string]string{
-		"upstream linear HTTP 502":                                  "It answered with HTTP 502",
-		`Post "https://mcp.example.com": context deadline exceeded`: "It did not respond",
-		"tls: bad\n certificate":                                    `It failed with "tls: bad certificate"`,
-		long:                                                        fmt.Sprintf(`It failed with "%s..."`, long[:97]),
+// The agents of api-server start this local server themselves. Those of web-app reach it
+// through the service, so only they notice what is wrong with it there.
+func localServer(mode string, paused bool) *Snapshot {
+	server := remote("postgres-local", "")
+	server.Transport, server.StdioMode, server.Killed, server.LastError = "stdio", mode, paused, "upstream RPC error -32000: no database"
+	api, web := repo("api-server", "postgres-local"), repo("web-app", "postgres-local")
+	api.Servers[0].ServerInfo, web.Servers[0].ServerInfo = server.ServerInfo, server.ServerInfo
+	api.Servers[0].Exposure, web.Servers[0].Exposure = "native", "gateway"
+	s := online([]Server{server}, api, web)
+	s.Attention = attention(s)
+	return s
+}
+
+func TestAttentionForALocalServer(t *testing.T) {
+	for _, tc := range []struct {
+		mode    string
+		paused  bool
+		command string
+		agents  string
+	}{
+		{"shim", false, "mcpscope verify web-app postgres-local", "agents in web-app may not"},
+		{"daemon_managed", false, "mcpscope verify api-server postgres-local", "agents in api-server and web-app may not"},
+		{"shim", true, "mcpscope resume postgres-local", "Agents in api-server and web-app cannot"}, // api-server starts it through MCPScope
+		{"direct", true, "mcpscope resume postgres-local", "Agents in web-app cannot"},
 	} {
-		if got := reason(in); got != want {
-			t.Errorf("reason(%.60q) = %q, want %q", in, got, want)
+		got := localServer(tc.mode, tc.paused).Attention
+		if len(got) != 1 || got[0].Command != tc.command || !strings.Contains(got[0].Detail, tc.agents) {
+			t.Errorf("%s, paused %v: want %q and %q, got %+v", tc.mode, tc.paused, tc.command, tc.agents, got)
 		}
 	}
 }

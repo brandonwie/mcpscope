@@ -127,16 +127,24 @@ func TestStandaloneDaemonProxyCacheKillSwitchAndWriteBarrier(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	p1 := broker.ProbeEndpointMCP(context.Background(), endpoint, d.localToken)
-	p2 := broker.ProbeEndpointMCP(context.Background(), endpoint, d.localToken)
-	if p1.UpstreamToolCount != 2 || p2.UpstreamToolCount != 2 {
-		t.Fatalf("expected 2 tools on authenticated probes, got p1=%+v p2=%+v", p1, p2)
+	listTools := func() string {
+		resp, err := postMCP(endpoint, d.localToken, strings.NewReader(`{"jsonrpc":"2.0","id":9,"method":"tools/list"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		return resp.Header.Get("X-MCPScope-Cache")
 	}
-	if p2.CacheHeader != "HIT" {
-		t.Errorf("expected 2nd tools/list to be Tier 1 HIT, got %q", p2.CacheHeader)
+	if first, second := listTools(), listTools(); first != "MISS" || second != "HIT" {
+		t.Errorf("expected tools/list to be a Tier 1 MISS and then a HIT, got %q and %q", first, second)
 	}
 	if listCalls.Load() != 1 {
 		t.Errorf("expected 1 upstream tools/list call (2nd cached), got %d", listCalls.Load())
+	}
+	// A probe must reach the server although the cache could answer.
+	probe := broker.ProbeEndpointMCP(context.Background(), endpoint, d.localToken)
+	if probe.UpstreamToolCount != 2 || probe.CacheHeader != "BYPASS" || listCalls.Load() != 2 {
+		t.Errorf("expected a probe to get 2 tools from the server, got %+v after %d upstream calls", probe, listCalls.Load())
 	}
 
 	// 3. Tier 2 read-only tools/call: 1st MISS, 2nd HIT -> write tools/call triggers Write-Invalidation Barrier -> 3rd MISS!

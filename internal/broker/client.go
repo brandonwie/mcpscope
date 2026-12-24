@@ -512,6 +512,7 @@ func probeEndpoint(ctx context.Context, endpointURL, localToken, server, worktre
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("X-MCPScope-Cache", "bypass") // an answer from the cache proves nothing about the server
 		if localToken != "" {
 			req.Header.Set("Authorization", "Bearer "+localToken)
 		}

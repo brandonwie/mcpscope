@@ -2,8 +2,6 @@ package status
 
 import (
 	"cmp"
-	"context"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -36,7 +34,7 @@ type subject struct {
 	service *Snapshot
 	server  *Server
 	repo    *Repo
-	usedBy  []string // the repos in which agents miss the server
+	usedBy  []string // the repos in which agents notice the problem
 }
 
 // rules say what needs a person. The first rule that applies to a subject wins, so one
@@ -46,6 +44,13 @@ var rules = []struct {
 	code, severity, action string
 	title, detail, command string
 }{
+	{
+		applies: func(s subject) bool { return s.service != nil && s.service.blocked },
+		code:    "service_offline", severity: Warning, // it may well run
+		title:   "The MCPScope service cannot be asked from here",
+		detail:  "The system blocks the connection, as it does in a sandbox, so only a normal terminal can show the state of the servers.",
+		command: "mcpscope status",
+	},
 	{
 		applies: func(s subject) bool { return s.service != nil && s.service.stuck },
 		code:    "service_offline", severity: Critical, action: "restart_service",
@@ -89,10 +94,8 @@ var rules = []struct {
 		command: "mcpscope vault set-header {server} {header} --value-stdin",
 	},
 	{
-		applies: func(s subject) bool {
-			return s.server != nil && strings.Contains(s.server.LastError, "rejected vaulted header")
-		},
-		code: "server_error", severity: Warning, action: "set_header",
+		applies: func(s subject) bool { return s.server != nil && keyRefused.MatchString(s.server.LastError) },
+		code:    "server_error", severity: Warning, action: "set_header",
 		title:   "{server} does not accept the saved API key",
 		detail:  "Agents in {repos} cannot use it until you save a new value for {headers}.",
 		command: "mcpscope vault set-header {server} {header} --value-stdin",
@@ -161,18 +164,26 @@ func attention(s *Snapshot) []Attention {
 	return items
 }
 
-// missedIn names the repos whose agents notice when the server fails. In a read-only
+// missedIn names the repos whose agents notice a problem of the server. In a read-only
 // repo agents keep their own configs, and in a missing folder there are none.
 func (s *Snapshot) missedIn(server string) []string {
 	var slugs []string
 	for _, r := range s.Repos {
 		if r.PathExists && !r.TrackOnly && slices.ContainsFunc(r.Servers, func(sv RepoServer) bool {
-			return sv.Name == server && sv.Enabled
+			return sv.Name == server && sv.Enabled && sv.throughMCPScope()
 		}) {
 			slugs = append(slugs, r.Slug)
 		}
 	}
 	return slugs
+}
+
+// throughMCPScope reports whether what the service says about a server matters in this repo.
+// Agents start a local server themselves, unless it is behind the gateway or the service runs
+// it. A pause also stops one that they start through MCPScope.
+func (sv RepoServer) throughMCPScope() bool {
+	return sv.Transport != "stdio" || sv.Exposure == "gateway" || sv.StdioMode == "daemon_managed" ||
+		sv.StdioMode == "shim" && sv.Killed
 }
 
 func (s subject) words() *strings.Replacer {
@@ -184,44 +195,15 @@ func (s subject) words() *strings.Replacer {
 		}
 		return strings.NewReplacer("{running}", running, "{installed}", installed)
 	case s.server != nil:
-		header := "<header>"
-		if len(s.server.vaulted) > 0 {
-			header = s.server.vaulted[0]
+		header, headers := "<header>", "its key"
+		if names := s.server.keyHeaders; len(names) > 0 {
+			header, headers = names[0], list(names)
 		}
 		return strings.NewReplacer("{server}", s.server.Name, "{repos}", list(s.usedBy), "{repo}", s.usedBy[0],
-			"{header}", header, "{headers}", list(s.server.vaulted), "{reason}", reason(s.server.LastError))
+			"{header}", header, "{headers}", headers, "{reason}", reason(s.server.LastError))
 	default:
 		return strings.NewReplacer("{repo}", s.repo.Slug, "{path}", ShortPath(s.repo.AbsPath))
 	}
-}
-
-// failing reports a last error that can keep agents from using the server. An agent that
-// hung up, or one request that a working server refused, does not.
-func (row *Server) failing() bool {
-	if row.LastError == "" || strings.HasSuffix(row.LastError, context.Canceled.Error()) {
-		return false
-	}
-	return !row.Connected || !strings.HasPrefix(row.LastError, "upstream RPC error")
-}
-
-var (
-	httpStatus  = regexp.MustCompile(`HTTP [1-5]\d\d`)
-	unreachable = regexp.MustCompile(`no such host|connection re(fused|set)|no route to host|network is (unreachable|down)|time(d )?out|deadline exceeded|EOF`)
-)
-
-// reason starts a sentence that says why the last request failed.
-func reason(lastError string) string {
-	if code := httpStatus.FindString(lastError); code != "" {
-		return "It answered with " + code
-	}
-	if unreachable.MatchString(lastError) {
-		return "It did not respond"
-	}
-	text := []rune(strings.Join(strings.Fields(lastError), " "))
-	if len(text) > 100 {
-		text = append(text[:97], []rune("...")...)
-	}
-	return `It failed with "` + string(text) + `"`
 }
 
 // list joins names for a sentence: "a", "a and b", "a, b and c".

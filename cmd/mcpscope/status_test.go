@@ -22,12 +22,16 @@ func emptyHome(t *testing.T) string {
 }
 
 func TestStatusBeforeSetup(t *testing.T) {
-	emptyHome(t)
+	home := emptyHome(t)
 	const want = "there is no manifest at ~/state/manifest.json. Create one with: mcpscope init"
 	for _, args := range [][]string{{"status"}, {"status", "--json"}, {"status", "--repo", "web-app"}} {
 		if out, err := captureRun(t, args...); err == nil || err.Error() != want || out != "" {
 			t.Errorf("%v: got %v\n%s", args, err, out)
 		}
+	}
+	// init creates only the default manifest, so it does not help after a typing mistake.
+	if _, err := captureRun(t, "status", "--manifest", filepath.Join(home, "manifst.json")); err == nil || err.Error() != "there is no manifest at ~/manifst.json" {
+		t.Errorf("another manifest: got %v", err)
 	}
 }
 

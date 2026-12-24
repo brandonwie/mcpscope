@@ -28,7 +28,11 @@ func cmdStatus(args []string) error {
 	// does the repo exist?
 	m, err := migrate.LoadForStatus(*mPath)
 	if errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("there is no manifest at %s. Create one with: mcpscope init", status.ShortPath(*mPath))
+		hint := ""
+		if *mPath == manifest.DefaultManifestPath() { // init would not create any other one
+			hint = ". Create one with: mcpscope init"
+		}
+		return fmt.Errorf("there is no manifest at %s%s", status.ShortPath(*mPath), hint)
 	}
 	if err != nil {
 		return err

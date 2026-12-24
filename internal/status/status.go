@@ -11,7 +11,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -20,6 +19,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/cache"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
+	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/version"
 )
 
@@ -45,7 +45,8 @@ type Snapshot struct {
 	Catalog         []Server     `json:"catalog"`
 	Repos           []Repo       `json:"repos"`
 
-	stuck bool // the daemon runs but does not answer
+	stuck   bool // the daemon runs but does not answer
+	blocked bool // the system does not let this process connect to the daemon
 }
 
 // ServerInfo is what a catalog row and a repo row both say about a server.
@@ -75,7 +76,7 @@ type Server struct {
 	TokenExpiresAt    *time.Time `json:"token_expires_at,omitempty"`
 	UsedBy            []string   `json:"used_by"`
 
-	vaulted []string // names of the headers whose values are in the vault
+	keyHeaders []string // the headers whose values a person has to save
 }
 
 // RepoServer is one server of a repo.
@@ -101,23 +102,34 @@ type Repo struct {
 // Collect reads the manifest, the repo folders and the daemon. When no daemon answers
 // before ctx ends, the snapshot says what the files alone tell.
 func Collect(ctx context.Context, manifestPath string) (*Snapshot, error) {
+	notLoaded := func(row Server) bool { return row.OAuthStatus == "unregistered" }
+	s, err := snapshot(ctx, manifestPath)
+	// A server that was added after the daemon answered is missing in that answer, but it is no
+	// problem. One that the daemon really did not load is missing every time.
+	for try := 1; try < 3 && err == nil && slices.ContainsFunc(s.Catalog, notLoaded); try++ {
+		s, err = snapshot(ctx, manifestPath)
+	}
+	return s, err
+}
+
+func snapshot(ctx context.Context, manifestPath string) (*Snapshot, error) {
 	m, err := migrate.LoadForStatus(manifestPath)
 	if err != nil {
 		return nil, err
 	}
-	client, err := broker.NewClient(m.Broker)
-	if err != nil {
-		return nil, err
-	}
 	s := &Snapshot{
-		Version:         version.Version,
-		CLIVersion:      version.Version,
-		ManifestPath:    manifestPath,
-		HomeDir:         manifest.DefaultHomeDir(),
-		BrokerTransport: client.Transport,
-		SocketPath:      client.SocketPath,
+		Version:      version.Version,
+		CLIVersion:   version.Version,
+		ManifestPath: manifestPath,
+		HomeDir:      manifest.DefaultHomeDir(),
 	}
-	live := s.askDaemon(ctx, client)
+	var live map[string]broker.ServerStatus
+	// Without an address there is no daemon to ask, but the files still tell their part.
+	if client, err := broker.NewClient(m.Broker); err == nil {
+		defer client.HTTPClient.CloseIdleConnections()
+		s.BrokerTransport, s.SocketPath = client.Transport, client.SocketPath
+		live = s.askDaemon(ctx, client)
+	}
 	// The first read only told where the daemon is. A client that gets revision N expects
 	// every change up to N in the same snapshot, so the manifest is read after the revision.
 	if m, err = migrate.LoadForStatus(manifestPath); err != nil {
@@ -139,8 +151,12 @@ func (s *Snapshot) askDaemon(ctx context.Context, client *broker.Client) map[str
 		list, err = client.ListServers(ctx)
 	}
 	if err != nil {
+		// Without a connection nobody listens, unless the system forbids it or the daemon is
+		// too busy to accept one.
 		var dial *net.OpError
-		s.stuck = !errors.As(err, &dial) || dial.Op != "dial"
+		connected := !errors.As(err, &dial) || dial.Op != "dial"
+		s.blocked = errors.Is(err, fs.ErrPermission)
+		s.stuck = !s.blocked && (connected || dial.Timeout())
 		return nil
 	}
 	s.BrokerReachable = true
@@ -195,6 +211,10 @@ func (s *Snapshot) addServers(m *manifest.Manifest, live map[string]broker.Serve
 			}
 			if srv.UsesDaemonProxy() {
 				row.BrokerID, row.OAuthStatus = id, signIn
+				row.keyHeaders = headersFrom(srv, manifest.VaultedHeaderPrefix)
+				if signIn == "header_missing" {
+					row.keyHeaders = headersWithoutValue(srv)
+				}
 			}
 		}
 		s.Catalog = append(s.Catalog, row)
@@ -218,34 +238,41 @@ func describe(name string, srv manifest.ServerConfig) Server {
 			row.Args = append(row.Args, arg)
 		}
 	}
-	for _, header := range slices.Sorted(maps.Keys(srv.Headers)) {
-		if strings.HasPrefix(srv.Headers[header], manifest.VaultedHeaderPrefix) {
-			row.vaulted = append(row.vaulted, header)
+	return row
+}
+
+// headersFrom names the headers whose values start with prefix, in order.
+func headersFrom(srv manifest.ServerConfig, prefix string) []string {
+	var names []string
+	for _, name := range slices.Sorted(maps.Keys(srv.Headers)) {
+		if strings.HasPrefix(srv.Headers[name], prefix) {
+			names = append(names, name)
 		}
 	}
-	return row
+	return names
+}
+
+// headersWithoutValue looks into the vault, because the daemon only says that a value is missing.
+func headersWithoutValue(srv manifest.ServerConfig) []string {
+	names := headersFrom(srv, manifest.VaultedHeaderPrefix)
+	if vault, err := oauth.NewStore(manifest.DefaultStateDir()); err == nil {
+		names = slices.DeleteFunc(names, func(name string) bool {
+			_, saved := vault.GetHeader(srv.Headers[name], srv.URL)
+			return saved
+		})
+	}
+	if len(names) == 0 {
+		return headersFrom(srv, "${") // the daemon does not have the variable of one of these
+	}
+	return names
 }
 
 func (row *Server) addLive(st broker.ServerStatus) {
 	row.BrokerAlive, row.Connected = st.Connected, st.Connected
 	row.Killed = !st.Enabled
 	row.ToolCount, row.ReadOnlyToolCount = st.ToolCount, st.ReadOnlyToolCount
-	row.LastError, _ = manifest.RedactText(st.LastError)
+	row.LastError = clean(st.LastError)
 	row.TokenExpiresAt = st.TokenExpiresAt
-}
-
-// signInRefused matches the daemon's errors after which only a new sign-in helps. A token
-// server that cannot be reached is not one of them.
-var signInRefused = regexp.MustCompile(`^oauth sign-in required$|token endpoint (HTTP 40[013]|error)|rejected OAuth token|HTTP 401$`)
-
-// signInState corrects the daemon in one case: it keeps the old tokens after the account
-// refused them, and still calls the server signed in.
-func signInState(st broker.ServerStatus) string {
-	state := st.EffectiveOAuthStatus()
-	if state == "authenticated" && signInRefused.MatchString(st.LastError) {
-		return "sign_in_required"
-	}
-	return state
 }
 
 func (s *Snapshot) addRepos(m *manifest.Manifest) {
@@ -260,12 +287,11 @@ func (s *Snapshot) addRepos(m *manifest.Manifest) {
 			GatewayEnabled: r.GatewayEnabled(),
 			Slug:           slug,
 			Path:           r.Path,
-			AbsPath:        absPath(r.Path),
 			TrackOnly:      len(r.Vendors) == 0,
 			Vendors:        append([]string{}, r.Vendors...),
 			Servers:        make([]RepoServer, 0, len(r.Servers)),
 		}
-		row.PathExists = folderExists(row.AbsPath)
+		row.AbsPath, row.PathExists = locate(r.Path)
 		row.Worktrees = worktrees(row.AbsPath)
 		for _, name := range slices.Sorted(maps.Keys(r.Servers)) {
 			row.Servers = append(row.Servers, RepoServer{
@@ -278,27 +304,26 @@ func (s *Snapshot) addRepos(m *manifest.Manifest) {
 	}
 }
 
-func absPath(path string) string {
-	if expanded, err := manifest.ExpandHome(path); err == nil {
-		path = expanded
-	}
-	if abs, err := filepath.Abs(path); err == nil {
-		path = abs
-	}
-	return path
-}
-
-func folderExists(path string) bool {
-	fi, err := os.Stat(path)
+// locate returns the absolute path of a repo and whether its folder is there. Status tells
+// people to remove a missing one, so a folder that this process cannot look at counts as there.
+func locate(path string) (abs string, exists bool) {
+	abs, err := manifest.ExpandHome(path)
 	if err != nil {
-		// A folder that this process may not look at is not a missing one.
-		return errors.Is(err, fs.ErrPermission)
+		return path, true // $HOME is not set
 	}
-	return fi.IsDir()
+	if full, err := filepath.Abs(abs); err == nil {
+		abs = full
+	}
+	fi, err := os.Stat(abs)
+	if err != nil {
+		return abs, errors.Is(err, fs.ErrPermission)
+	}
+	return abs, fi.IsDir()
 }
 
-// ShortPath writes the home folder as ~.
+// ShortPath writes a path for people, with the home folder as ~.
 func ShortPath(path string) string {
+	path = printable(path)
 	if rest, ok := strings.CutPrefix(manifest.ContractHome(path), "$HOME"); ok {
 		return "~" + rest
 	}

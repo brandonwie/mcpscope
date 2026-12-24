@@ -12,13 +12,16 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/daemon"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/version"
 )
 
 // fixture writes a manifest into an isolated home. The home is in /tmp because the path of
@@ -42,8 +45,8 @@ func fixture(t *testing.T, m *manifest.Manifest) (home, path string) {
 	return home, path
 }
 
-// stub plays the daemon on the socket of an isolated home.
-func stub(t *testing.T, home string, routes map[string]http.HandlerFunc) {
+// stub plays the daemon on the socket of an isolated home, and counts its open connections.
+func stub(t *testing.T, home string, routes map[string]http.HandlerFunc) *atomic.Int32 {
 	t.Helper()
 	if err := os.MkdirAll(manifest.RunDir(home), 0o700); err != nil {
 		t.Fatal(err)
@@ -56,13 +59,35 @@ func stub(t *testing.T, home string, routes map[string]http.HandlerFunc) {
 	for route, handle := range routes {
 		mux.HandleFunc(route, handle)
 	}
-	srv := &http.Server{Handler: mux}
+	var open atomic.Int32
+	srv := &http.Server{Handler: mux, ConnState: func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			open.Add(1)
+		case http.StateClosed:
+			open.Add(-1)
+		}
+	}}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
+	return &open
 }
 
 func reply(body string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, body) }
+}
+
+func startDaemon(t *testing.T, home, path string) *daemon.Daemon {
+	t.Helper()
+	d, err := daemon.New(daemon.Options{ManifestPath: path, StateDir: home, ListenAddr: "127.0.0.1:0", WorktreeWatchInterval: -1})
+	if err == nil {
+		err = d.Start()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Shutdown(context.Background()) })
+	return d
 }
 
 func collect(t *testing.T, path string) *Snapshot {
@@ -91,6 +116,8 @@ func codes(items []Attention) string {
 
 const health = `{"status":"ok","version":"0.3.2","commit":"abc","instance_id":"mcpscope-1","revision":7}`
 
+var upToDate = fmt.Sprintf(`{"status":"ok","version":%q}`, version.Version)
+
 func TestSnapshotJSON(t *testing.T) {
 	home, path := fixture(t, &manifest.Manifest{
 		Servers: map[string]manifest.ServerConfig{
@@ -109,7 +136,7 @@ func TestSnapshotJSON(t *testing.T) {
 	stub(t, home, map[string]http.HandlerFunc{
 		"/healthz": reply(health),
 		"/api/v1/servers": reply(`{"success":true,"data":{"servers":[{"id":"linear-eu","name":"linear-eu","enabled":true,"connected":true,
-			"oauth_status":"authenticated","tool_count":23,"last_error":"api_key=abcdefghijklmnop refused","token_expires_at":"2030-01-02T03:04:05Z"}]}}`),
+			"oauth_status":"authenticated","tool_count":23,"last_error":"Post \"https://mcp.example.com/linear?token=FAKE\": \u001b[2Jno answer","token_expires_at":"2030-01-02T03:04:05Z"}]}}`),
 		"/api/v1/cache/stats": reply(`{"success":true,"data":{"hits":5}}`),
 	})
 	s := collect(t, path)
@@ -122,8 +149,8 @@ func TestSnapshotJSON(t *testing.T) {
 	if !linear.Connected || linear.TokenExpiresAt == nil || linear.ToolCount != 23 || !slices.Equal(linear.UsedBy, []string{"api-server", "web-app"}) {
 		t.Errorf("catalog row: %+v", linear)
 	}
-	if linear.LastError != "api_key=[REDACTED] refused" {
-		t.Errorf("last_error shows a credential: %q", linear.LastError)
+	if linear.LastError != "[2Jno answer" {
+		t.Errorf("last_error shows a key or can control a terminal: %q", linear.LastError)
 	}
 	if web := s.Repos[1]; !web.PathExists || web.AbsPath != filepath.Join(home, "web-app") || s.Repos[0].PathExists {
 		t.Errorf("repo rows: %+v", s.Repos)
@@ -183,17 +210,116 @@ func TestSnapshotIsAsNewAsItsRevision(t *testing.T) {
 	}
 }
 
+// The manifest is read after the daemon answered, so it can have a server that the answer lacks.
+func TestServerThatTheServiceDidNotName(t *testing.T) {
+	const none, linear = `{"success":true,"data":{"servers":[]}}`, `{"success":true,"data":{"servers":[{"id":"linear","name":"linear","enabled":true,"connected":true,"oauth_status":"authenticated"}]}}`
+	for name, tc := range map[string]struct{ later, want string }{
+		"it was added in between":   {linear, ""},
+		"the service never read it": {none, "server_error linear"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := &manifest.Manifest{Repos: map[string]manifest.RepoConfig{}}
+			home, path := fixture(t, m)
+			answer := none
+			stub(t, home, map[string]http.HandlerFunc{
+				"/healthz": reply(upToDate),
+				"/api/v1/servers": func(w http.ResponseWriter, r *http.Request) {
+					reply(answer)(w, r)
+					m.Servers = map[string]manifest.ServerConfig{"linear": {Transport: "http", URL: "https://mcp.example.com/linear"}}
+					m.Repos["web-app"] = manifest.RepoConfig{Path: "$HOME", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"linear": {Enabled: true}}}
+					if err := manifest.Save(path, m); err != nil {
+						t.Error(err)
+					}
+					answer = tc.later
+				},
+			})
+			if got := codes(collect(t, path).Attention); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The daemon only says that some value is missing. The advice must name one that is.
+func TestHeaderToSave(t *testing.T) {
+	const ref = manifest.VaultedHeaderPrefix
+	two := map[string]string{"X-Api-Key": ref + "api", "X-App-Key": ref + "app"}
+	for name, tc := range map[string]struct {
+		headers              map[string]string
+		saved, detail, first string
+	}{
+		"no value is saved":        {two, "", "save a value for X-Api-Key and X-App-Key.", "X-Api-Key"},
+		"one is saved":             {two, ref + "api", "save a value for X-App-Key.", "X-App-Key"},
+		"only a variable is unset": {map[string]string{"X-Api-Key": ref + "api", "X-Team": "${FIGMA_TEAM}", "X-Version": "2"}, ref + "api", "save a value for X-Team.", "X-Team"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			figma := manifest.ServerConfig{Transport: "http", URL: "https://mcp.example.com/figma", AuthTier: "vaulted_header", Headers: tc.headers}
+			home, path := fixture(t, &manifest.Manifest{
+				Servers: map[string]manifest.ServerConfig{"figma": figma},
+				Repos: map[string]manifest.RepoConfig{"web-app": {
+					Path: "$HOME", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"figma": {Enabled: true}},
+				}},
+			})
+			if tc.saved != "" {
+				store, err := oauth.NewStore(home)
+				if err == nil {
+					err = store.PutHeader(tc.saved, figma.URL, "good")
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			stub(t, home, map[string]http.HandlerFunc{
+				"/healthz":        reply(upToDate),
+				"/api/v1/servers": reply(`{"success":true,"data":{"servers":[{"id":"figma","name":"figma","enabled":true,"oauth_status":"header_missing"}]}}`),
+			})
+			command := "mcpscope vault set-header figma " + tc.first + " --value-stdin"
+			if got := collect(t, path).Attention; len(got) != 1 || !strings.HasSuffix(got[0].Detail, tc.detail) || got[0].Command != command {
+				t.Errorf("got %+v, want %q and %q", got, tc.detail, command)
+			}
+		})
+	}
+}
+
+func TestCollectClosesItsConnections(t *testing.T) {
+	home, path := fixture(t, &manifest.Manifest{})
+	open := stub(t, home, map[string]http.HandlerFunc{"/healthz": reply(upToDate), "/api/v1/servers": reply(`{"success":true,"data":{"servers":[]}}`)})
+	if s := collect(t, path); !s.BrokerReachable {
+		t.Fatal("the stub was not asked")
+	}
+	for deadline := time.Now().Add(5 * time.Second); open.Load() > 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d connections are still open", open.Load())
+		}
+	}
+}
+
+// An agent can start the command without HOME. The files still tell their part.
+func TestWithoutHome(t *testing.T) {
+	_, path := fixture(t, &manifest.Manifest{Repos: map[string]manifest.RepoConfig{"web-app": {Path: "$HOME/web-app"}}})
+	t.Setenv("HOME", "")
+	s := collect(t, path)
+	if got := codes(s.Attention); got != "service_offline " {
+		t.Errorf("a repo that cannot be found without HOME is not missing: %q", got)
+	}
+}
+
 func TestServiceThatDoesNotAnswer(t *testing.T) {
 	hang := func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
 	for name, tc := range map[string]struct {
 		routes map[string]http.HandlerFunc
+		locked bool // this process may not use the socket
 		action string
 	}{
-		"not running":           {nil, "start_service"},
-		"hangs at once":         {map[string]http.HandlerFunc{"/": hang}, "restart_service"},
-		"hangs after the hello": {map[string]http.HandlerFunc{"/": hang, "/healthz": reply(health)}, "restart_service"},
+		"not running":           {nil, false, "start_service"},
+		"hangs at once":         {map[string]http.HandlerFunc{"/": hang}, false, "restart_service"},
+		"hangs after the hello": {map[string]http.HandlerFunc{"/": hang, "/healthz": reply(health)}, false, "restart_service"},
+		"runs out of reach":     {map[string]http.HandlerFunc{"/healthz": reply(health)}, true, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if tc.locked && os.Getuid() == 0 {
+				t.Skip("root may use every socket")
+			}
 			home, path := fixture(t, &manifest.Manifest{
 				Servers: map[string]manifest.ServerConfig{
 					"linear": {Transport: "http", URL: "https://mcp.example.com/linear"},
@@ -211,6 +337,11 @@ func TestServiceThatDoesNotAnswer(t *testing.T) {
 			}
 			if tc.routes != nil {
 				stub(t, home, tc.routes)
+			}
+			if tc.locked {
+				if err := os.Chmod(manifest.SocketPath(home), 0); err != nil {
+					t.Fatal(err)
+				}
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 			defer cancel()
@@ -268,6 +399,10 @@ func TestAttentionWithTheRealDaemon(t *testing.T) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 		case req.Method == "initialize":
 			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}`, req.ID)
+		case req.Method == "tools/list" && r.URL.Path == "/locked":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"not in this plan"}}`, req.ID)
+		case req.Method == "tools/list" && r.URL.Path == "/toolless":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"Method not found"}}`, req.ID)
 		case req.Method == "tools/list":
 			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"search"}]}}`, req.ID)
 		default:
@@ -281,7 +416,7 @@ func TestAttentionWithTheRealDaemon(t *testing.T) {
 		"figma": {Transport: "http", URL: upstream.URL + "/figma", AuthTier: "vaulted_header", Headers: map[string]string{"X-Figma-Token": figmaKey}},
 	}}
 	on := map[string]manifest.ServerToggle{"figma": {Enabled: true}}
-	for _, name := range []string{"broken", "expired", "github", "linear", "refused", "revoked", "sentry"} {
+	for _, name := range []string{"broken", "expired", "github", "linear", "locked", "refused", "revoked", "sentry", "toolless"} {
 		m.Servers[name] = manifest.ServerConfig{Transport: "http", URL: upstream.URL + "/" + name}
 		on[name] = manifest.ServerToggle{Enabled: true}
 	}
@@ -295,9 +430,11 @@ func TestAttentionWithTheRealDaemon(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, token := range map[string]oauth.TokenRecord{
-		"broken": {AccessToken: "good"},
-		"github": {AccessToken: "good"},
-		"sentry": {AccessToken: "good"},
+		"broken":   {AccessToken: "good"},
+		"github":   {AccessToken: "good"},
+		"locked":   {AccessToken: "good"},
+		"sentry":   {AccessToken: "good"},
+		"toolless": {AccessToken: "good"},
 		// The account ended the session, but the vault still holds its tokens.
 		"refused": {AccessToken: "old"},
 		"expired": {AccessToken: "old", RefreshToken: "old", ClientID: "id", TokenEndpoint: upstream.URL + "/no-token", ExpiresAt: time.Now().Add(-time.Hour)},
@@ -311,14 +448,7 @@ func TestAttentionWithTheRealDaemon(t *testing.T) {
 	if err := store.PutHeader(figmaKey, m.Servers["figma"].URL, "revoked"); err != nil {
 		t.Fatal(err)
 	}
-	d, err := daemon.New(daemon.Options{ManifestPath: path, StateDir: home, ListenAddr: "127.0.0.1:0", WorktreeWatchInterval: -1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := d.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = d.Shutdown(context.Background()) }()
+	startDaemon(t, home, path)
 	client, err := broker.NewClient(m.Broker)
 	if err != nil {
 		t.Fatal(err)
@@ -328,10 +458,11 @@ func TestAttentionWithTheRealDaemon(t *testing.T) {
 	}
 
 	// The daemon connects to its servers one by one after the start.
-	const want = "server_error broken, sign_in_required expired, server_error figma, sign_in_required linear, sign_in_required refused, sign_in_required revoked, server_paused sentry"
+	const want = "server_error broken, sign_in_required expired, server_error figma, sign_in_required linear, server_error locked, " +
+		"sign_in_required refused, sign_in_required revoked, server_paused sentry"
 	var s *Snapshot
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		if s = collect(t, path); codes(s.Attention) == want && s.server("github").ToolCount == 1 {
+		if s = collect(t, path); codes(s.Attention) == want && s.server("github").ToolCount == 1 && s.server("toolless").LastError != "" {
 			break
 		}
 	}
@@ -345,5 +476,114 @@ func TestAttentionWithTheRealDaemon(t *testing.T) {
 	}
 	if github := s.server("github"); !github.Connected || github.OAuthStatus != "authenticated" || github.ToolCount != 1 {
 		t.Errorf("a healthy server: %+v", github)
+	}
+}
+
+// One request says little about a server that works, but a failure stays until a request works
+// again. The command of the item must send one.
+func TestLastRequestToTheRealDaemon(t *testing.T) {
+	var giveUp context.CancelFunc
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params struct {
+				Name string `json:"name"`
+			} `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch strings.TrimSpace(req.Method + " " + req.Params.Name) {
+		case "initialize":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}`, req.ID)
+		case "tools/list":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"search"}]}}`, req.ID)
+		case "tools/call unknown":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"Unknown tool"}}`, req.ID)
+		case "tools/call slow":
+			giveUp()
+			<-r.Context().Done()
+		case "tools/call broken":
+			http.Error(w, "down", http.StatusBadGateway)
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	defer upstream.Close()
+
+	m := &manifest.Manifest{
+		Servers: map[string]manifest.ServerConfig{"github": {Transport: "http", URL: upstream.URL}},
+		Repos: map[string]manifest.RepoConfig{"web-app": {
+			Path: "$HOME", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"github": {Enabled: true}},
+		}},
+	}
+	home, path := fixture(t, m)
+	store, err := oauth.NewStore(home)
+	if err == nil {
+		err = store.Put(oauth.TokenRecord{ServerID: "github", UpstreamURL: upstream.URL, AccessToken: "good"})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := startDaemon(t, home, path)
+	m.Broker.BaseURL = d.ListenURL() // verify looks up the address there
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	until := func(what string, done func(Server) bool) *Snapshot {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			s := collect(t, path)
+			if done(s.server("github")) {
+				return s
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("no %s: %+v", what, s.server("github"))
+			}
+		}
+	}
+	until("tools", func(github Server) bool { return github.ToolCount == 1 })
+
+	token, err := manifest.ReadLocalToken(home, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := func(method, params string) {
+		t.Helper()
+		var ctx context.Context
+		ctx, giveUp = context.WithTimeout(context.Background(), 10*time.Second)
+		defer giveUp()
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q,"params":%s}`, method, params)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.BrokerRepoEndpointURL("web-app", "github", m.Servers["github"]), strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Authorization", "Bearer "+token)
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}
+	agent("tools/list", "{}") // from now on the daemon has the answer in its cache
+	for _, call := range []struct{ params, lastError, want string }{
+		{`{"name":"unknown"}`, "upstream RPC error -32602: Unknown tool", ""},
+		{`{"name":"slow"}`, "context canceled", ""},
+		{`{"name":"broken"}`, "upstream github HTTP 502", "server_error github"},
+	} {
+		agent("tools/call", call.params)
+		s := until(call.lastError, func(github Server) bool { return github.LastError == call.lastError })
+		if got := codes(s.Attention); got != call.want {
+			t.Errorf("after %q: got %q, want %q", call.lastError, got, call.want)
+		}
+	}
+
+	report, err := migrate.Verify(context.Background(), migrate.VerifyOptions{
+		StateDir: home, ManifestPath: path, RepoRef: "web-app", Server: "github", HomeDir: home, ClaudeConfigDir: home, CodexHome: home,
+	})
+	if err != nil || report.LiveProbe == nil || report.LiveProbe.UpstreamToolCount != 1 {
+		t.Fatalf("verify: %+v, %v", report, err)
+	}
+	if s := collect(t, path); len(s.Attention) > 0 {
+		t.Errorf("verify reached the server, but the item is still there: %+v", s.Attention)
 	}
 }
