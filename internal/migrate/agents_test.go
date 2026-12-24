@@ -76,6 +76,7 @@ func TestAnAgentThatComesGetsTheServers(t *testing.T) {
 	}
 	m.Repos["web-app"] = manifest.RepoConfig{Path: s.newRepo("web-app"), Vendors: []string{"claude", "codex"}, Servers: on("notion", "linear", "sentry")}
 	m.Repos["api-server"] = manifest.RepoConfig{Path: s.newRepo("api-server"), Vendors: []string{"claude", "opencode"}, Servers: on("linear")}
+	m.Repos["docs-site"] = manifest.RepoConfig{Path: "$HOME/docs-site", Vendors: []string{"opencode"}, Servers: on("linear")} // its folder is gone
 	s.save(m)
 	s.update()
 

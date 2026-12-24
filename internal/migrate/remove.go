@@ -112,16 +112,24 @@ func (r *removal) plan() (err error) {
 		if err != nil {
 			return err
 		}
-		for _, a := range dry.Actions {
-			if a.Status != "skipped_missing" && !slices.Contains(r.agents[slug], a.Vendor) {
-				r.agents[slug] = append(r.agents[slug], a.Vendor)
-			}
+		if agents := changedAgents(dry); len(agents) > 0 {
+			r.agents[slug] = agents
 		}
 		if r.DryRun {
 			r.addLeft(dry)
 		}
 	}
 	return r.planAccount()
+}
+
+// changedAgents returns the agents whose config files a plan of the renderer is about.
+func changedAgents(plan *renderer.Report) (agents []string) {
+	for _, a := range plan.Actions {
+		if a.Status != "skipped_missing" && !slices.Contains(agents, a.Vendor) {
+			agents = append(agents, a.Vendor)
+		}
+	}
+	return agents
 }
 
 func (r *removal) renderOptions() renderer.Options {

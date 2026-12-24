@@ -46,10 +46,7 @@ func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents
 			return err
 		}
 		for _, name := range sortedKeys(plan) {
-			var changed []string
-			for _, a := range plan[name].Actions {
-				changed = append(changed, a.Vendor)
-			}
+			changed := changedAgents(plan[name])
 			if len(changed) == 0 {
 				continue
 			}
