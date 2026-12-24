@@ -6,13 +6,13 @@ import MCPScopeUI
 @MainActor
 extension MCPScopeSmoke {
     static func checkRepository() async throws {
-        try checkTestWords()
-        try checkAgentChoices()
+        try checkRepositoryTestWords()
+        try checkRepositoryAgents()
         try await checkRepositoryPages()
-        try await checkModes()
-        try await checkTestReasons()
-        try await checkTestResults()
-        try await checkRepairs()
+        try await checkRepositoryModes()
+        try await checkRepositoryTestReasons()
+        try await checkRepositoryTestResults()
+        try await checkRepositoryRepairs()
         try await checkSidebar()
     }
 
@@ -29,7 +29,7 @@ extension MCPScopeSmoke {
 
     // MARK: Words
 
-    static func checkTestWords() throws {
+    static func checkRepositoryTestWords() throws {
         func report(_ failures: [String] = [], _ warnings: [String] = [], tools: Int = 14, time: Int = 212) throws -> VerifyReport {
             let json: [String: Any] = [
                 "ok": failures.isEmpty, "verdict": "", "repo_slug": "web-app", "server": "notion", "expected_endpoint": "",
@@ -75,7 +75,7 @@ extension MCPScopeSmoke {
         try expect(notes.first?.hasPrefix("Codex does not trust this folder yet") == true && notes.last == "something else", "notes: \(notes)")
     }
 
-    static func checkAgentChoices() throws {
+    static func checkRepositoryAgents() throws {
         func repo(_ vendors: [String]) throws -> RepoRow {
             let list = vendors.map { "\"\($0)\"" }.joined(separator: ",")
             return try decode(#"{"slug":"web-app","path":"/tmp/web-app","vendors":[\#(list)],"servers":[],"worktrees":[]}"#)
@@ -128,7 +128,7 @@ extension MCPScopeSmoke {
 
     // MARK: Modes
 
-    static func checkModes() async throws {
+    static func checkRepositoryModes() async throws {
         let cli = RepositoryBackend()
         let own = cli.remote("slack", ["auth_tier": "vendor_managed"]), command = cli.local("playwright", isAllowed: false)
         cli.catalog = [cli.remote("figma"), cli.remote("notion"), command, own, cli.remote("other", ["auth_tier": "none"])]
@@ -176,7 +176,7 @@ extension MCPScopeSmoke {
 
     // MARK: Tests
 
-    static func checkTestReasons() async throws {
+    static func checkRepositoryTestReasons() async throws {
         let cli = RepositoryBackend()
         cli.repos = [cli.repo("web-app", servers: [
             cli.remote("figma", ["enabled": false]), cli.remote("github", ["auth_tier": "vaulted_header", "oauth_status": "header_missing"]),
@@ -204,7 +204,7 @@ extension MCPScopeSmoke {
         try expect(store.whyNothingToTest(in: store.repo("web-app")!) == "The service is not running.", "why there is no test")
     }
 
-    static func checkTestResults() async throws {
+    static func checkRepositoryTestResults() async throws {
         let cli = FakeBackend()
         cli.signedOut = []
         let store = makeStore(cli)
@@ -284,7 +284,7 @@ extension MCPScopeSmoke {
         try expect(result("notion")?.problems.map(\.text) == ["broken"], "why a test could not run")
     }
 
-    static func checkRepairs() async throws {
+    static func checkRepositoryRepairs() async throws {
         let cli = RepositoryBackend(), host = FakeHost()
         cli.repos = [cli.repo("web-app", servers: [cli.remote("figma"), cli.remote("notion")])]
         let store = makeStore(cli, host: host)
