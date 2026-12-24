@@ -133,6 +133,7 @@ func manifestEdits() []manifestEdit {
 		{"CacheConfig.Tier2ReadOnly", func(m *manifest.Manifest) { m.Cache.Tier2ReadOnly = true }},
 		{"CacheConfig.Tier2TTLSec", func(m *manifest.Manifest) { m.Cache.Tier2TTLSec = 100 }},
 		{"CacheConfig.MaxEntries", func(m *manifest.Manifest) { m.Cache.MaxEntries = 100 }},
+		{"ServerConfig.BeforeKey", server("sentry", func(s *manifest.ServerConfig) { s.BeforeKey = &manifest.AuthSettings{AuthTier: "broker"} })},
 		{"ServerConfig.StdioMode", server("playwright", func(s *manifest.ServerConfig) { s.StdioMode = "direct" })},
 		{"ServerConfig.StdioMode", server("playwright", func(s *manifest.ServerConfig) { s.StdioMode = "shim" })}, // the default
 		{"ServerConfig.AllowDaemonStdio", server("playwright", func(s *manifest.ServerConfig) { s.AllowDaemonStdio = true })},
