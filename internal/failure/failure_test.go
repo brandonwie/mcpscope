@@ -12,12 +12,12 @@ func TestClean(t *testing.T) {
 	for in, want := range map[string]string{
 		"upstream linear HTTP 502": "upstream linear HTTP 502",
 		// The address of a server can hold a key that RedactText does not know.
-		`Post "https://mcp.example.com/notion?token=FAKE": EOF`:                          "EOF",
-		`reading: parse "https://mcp.example.com/notion?key=\"FAKE": no data`:            "reading: no data",
-		"see https://mcp.example.com/help?token=FAKE for help":                           "see https://mcp.example.com/help for help",
-		"api_key=abcdefghijklmnop refused":                                               "api_key=[REDACTED] refused",
-		"the key " + fakeKey + " has no access":                                          "the key [REDACTED] has no access",
-		`use a secret reference like secret:/... or ${ENV_VAR}, password=hunter2hunter2`: "use a secret reference like secret:/... or ${ENV_VAR}, password=[REDACTED]",
+		`Post "https://mcp.example.com/notion?token=FAKE": EOF`:               "EOF",
+		`reading: parse "https://mcp.example.com/notion?key=\"FAKE": no data`: "reading: no data",
+		"see https://mcp.example.com/help?token=FAKE for help":                "see https://mcp.example.com/help for help",
+		"api_key=abcdefghijklmnop refused":                                    "api_key=[REDACTED] refused",
+		"the key " + fakeKey + " has no access":                               "the key [REDACTED] has no access",
+		"Authorization: Bearer [REDACTED], password=hunter2hunter2":           "Authorization: Bearer [REDACTED], password=[REDACTED]",
 		// These would clear the screen, set the window title, hide text and turn it around.
 		"bad\x1b[2J \x1b]0;owned\a\u009b8m\u202e\r\n answer":  "bad answer",
 		"no end \x1b]0;owned":                                 "no end 0;owned",

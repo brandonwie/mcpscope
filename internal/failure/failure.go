@@ -115,22 +115,13 @@ func Hide(text string, keys ...string) string {
 	return text
 }
 
-// noSecret finds what RedactText takes for a secret by mistake: its own mark, because the service
-// and the status both clean a text, and the example in the advice about a secret in the settings.
-var noSecret = regexp.MustCompile(`\[REDACTED\]|secret:/\.\.\.`)
-
+// redact leaves its own mark alone, because the service and the status both clean a text.
 func redact(text string) string {
-	var out strings.Builder
-	for {
-		loc := noSecret.FindStringIndex(text)
-		if loc == nil {
-			rest, _ := manifest.RedactText(text)
-			return out.String() + rest
-		}
-		part, _ := manifest.RedactText(text[:loc[0]])
-		out.WriteString(part + text[loc[0]:loc[1]])
-		text = text[loc[1]:]
+	parts := strings.Split(text, redacted)
+	for i, part := range parts {
+		parts[i], _ = manifest.RedactText(part)
 	}
+	return strings.Join(parts, redacted)
 }
 
 // Printable puts a space where a terminal would act on a character instead of showing it.
