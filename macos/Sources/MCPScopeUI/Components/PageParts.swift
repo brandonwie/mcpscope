@@ -29,10 +29,12 @@ struct PageForm<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        Form { content }
-            .formStyle(.grouped)
-            .frame(maxWidth: Theme.formWidth)
-            .frame(maxWidth: .infinity)
+        GeometryReader { page in
+            Form { content }
+                .formStyle(.grouped)
+                // The empty sides scroll too, and the scroll bar stands at the edge of the window.
+                .contentMargins(.horizontal, max(0, (page.size.width - Theme.formWidth) / 2), for: .scrollContent)
+        }
     }
 }
 
