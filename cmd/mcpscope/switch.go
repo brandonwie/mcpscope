@@ -164,7 +164,6 @@ func (s serverSwitch) apply() (*switchResult, error) {
 		m         *manifest.Manifest
 		wasNative bool
 		rewrite   bool // the config files change, and only a new session reads them
-		blocked   []renderer.Action
 	)
 	err := manifest.WithLock(s.manifestPath, func() (err error) {
 		if m, err = loadManifest(s.manifestPath); err != nil {
@@ -182,30 +181,32 @@ func (s serverSwitch) apply() (*switchResult, error) {
 		}
 		previous, had := repo.Servers[s.server]
 		wasNative = had && previous.EffectiveExposure() == "native"
-		lists := func(agent string) bool { return inFile(m, s.repo, s.server, agent) }
-		before := slices.DeleteFunc(slices.Clone(repo.Vendors), func(agent string) bool { return !lists(agent) })
+		old, err := loadManifest(s.manifestPath) // change works on the maps of m
+		if err != nil {
+			return err
+		}
 		if err := s.change(m); err != nil {
 			return err
 		}
 		res.Exposure = m.Repos[s.repo].Servers[s.server].EffectiveExposure()
 		if !s.noRender {
-			// Look first, so that a refusal leaves the manifest as it was.
-			pre, err := renderer.Render(m, renderer.Options{RepoFilter: s.repo, DryRun: true})
+			// Look first, so that a refusal leaves the manifest as it was. Only a file that this
+			// switch has to change can stop it.
+			needed, err := renderer.RenderChange(old, m, s.repo, renderer.Options{DryRun: true})
 			if err != nil {
 				return err
 			}
-			for _, a := range pre.Actions {
-				rewrite = rewrite || a.Status == "would_update"
-				// A file that has the right servers already must not stop the switch.
-				if refused(a) && slices.Contains(before, a.Vendor) != lists(a.Vendor) {
-					blocked = append(blocked, a)
-				}
-			}
 			// The service can always stop a server that goes through it.
-			if len(blocked) > 0 && (s.enabled || startedByAgent(m.Servers[s.server])) {
-				res.Render = pre
-				return refusal(nothingChanged, m, blocked)
+			if needed.Refused && (s.enabled || startedByAgent(m.Servers[s.server])) {
+				res.Render = needed
+				return needed.RefusedError()
 			}
+			res.stale = needed.RefusedError()
+			all, err := renderer.Render(m, renderer.Options{RepoFilter: s.repo, DryRun: true})
+			if err != nil {
+				return err
+			}
+			rewrite = slices.ContainsFunc(all.Actions, func(a renderer.Action) bool { return a.Status == "would_update" })
 		}
 		if err := manifest.Save(s.manifestPath, m); err != nil {
 			return err
@@ -231,8 +232,8 @@ func (s serverSwitch) apply() (*switchResult, error) {
 	if reason, fix := outage(err); needsService(srv, res.Exposure) || !notRunning(err) {
 		res.problem = reason + fix
 	}
-	if len(blocked) > 0 {
-		res.stale = refusal("The service blocks it, but MCPScope may not write these config files:", m, blocked)
+	if res.stale != nil {
+		res.stale = fmt.Errorf("The service blocks it, but %w", res.stale)
 	}
 	return res, nil
 }
@@ -246,17 +247,6 @@ func needsService(srv manifest.ServerConfig, exposure string) bool {
 // startedByAgent reports whether the agents start a local server themselves, without the service.
 func startedByAgent(srv manifest.ServerConfig) bool {
 	return srv.Transport == "stdio" && srv.EffectiveStdioMode() == "direct"
-}
-
-// inFile reports whether the config file of an agent lists a server, as the renderer decides it.
-// A server that goes through the service stays there when it is off.
-func inFile(m *manifest.Manifest, slug, server, agent string) bool {
-	toggle, listed := m.Repos[slug].Servers[server]
-	srv := m.Servers[server]
-	if !listed || !srv.AllowsVendor(agent) || toggle.EffectiveExposure() == "gateway" {
-		return false
-	}
-	return throughService(srv) && (toggle.Enabled || !startedByAgent(srv))
 }
 
 // notServed says why the agents of a repository do not get a server from MCPScope. It returns nil
