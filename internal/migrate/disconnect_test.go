@@ -166,12 +166,38 @@ func TestDisconnectWithoutTheFolder(t *testing.T) {
 	}
 	s.must(os.Rename(web, web+"-old"))
 	rep := s.disconnect("web-app", true)
-	if text := s.read(claude); !rep.Cleaned || strings.Contains(text, "127.0.0.1") || !strings.Contains(text, `"numStartups": 1`) {
+	if text := s.read(claude); strings.Contains(text, "127.0.0.1") || !strings.Contains(text, `"numStartups": 1`) {
 		t.Errorf("%+v\n%s", rep, text)
 	}
 	if !slices.Equal(sortedKeys(s.settings().Repos), nil) {
 		t.Error("the repository is still connected")
 	}
+	// The other files moved along, and they still have the entries.
+	if rep.Cleaned || len(rep.Left) != 1 || rep.Left[0].Path != web || rep.Left[0].Agent != "" || !strings.Contains(rep.Left[0].Reason, "is gone") {
+		t.Errorf("%+v", rep)
+	}
+}
+
+// The lines that hide the files of a worktree from Git are in its main folder. They have to stay
+// when nobody can take the access token out of these files.
+func TestDisconnectKeepsTheFilesOfAGoneWorktreeHidden(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	login := s.worktree(web, "web-app-login")
+	s.connect(login, with("notion"), func(o *AdoptOptions) { o.Confirm = []string{"worktree"} })
+	exclude := s.read(filepath.Join(web, ".git", "info", "exclude"))
+	s.must(os.Rename(login, login+"-old"))
+	before := s.tree(s.home)
+	rep := s.disconnect("web-app-login", true)
+	if got := s.read(filepath.Join(web, ".git", "info", "exclude")); got != exclude || !strings.Contains(got, "/.mcp.json") {
+		t.Errorf("Git sees the files again when the folder comes back: %s", got)
+	}
+	if rep.Cleaned || len(rep.Left) != 1 {
+		t.Errorf("%+v", rep)
+	}
+	s.restore(rep.BackupID)
+	s.same("after the undo", s.tree(s.home), before)
 }
 
 func TestDisconnectOfAnUnknownRepository(t *testing.T) {

@@ -128,6 +128,9 @@ func TestCleanKeepsAnEntryThatNoLongerLeadsToMCPScope(t *testing.T) {
 		if text := r.read(rel); !strings.Contains(text, "mcp.notion.com") || strings.Contains(text, "127.0.0.1") {
 			t.Errorf("%s: %s", rel, text)
 		}
+		if !strings.Contains(r.read(".git/info/exclude"), strings.TrimSuffix(rel, "/mcp_config.json")+"\n") {
+			t.Errorf("Git sees %s, and the access token is still in that entry", rel)
+		}
 	}
 	if note := rep.Actions[0].Detail; !strings.Contains(note, "kept the entry notion") {
 		t.Errorf("the report does not say so: %+v", rep.Actions)
@@ -152,8 +155,10 @@ func TestCleanSaysWhatItMustLeave(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(r.dir, ".codex")); !os.IsNotExist(err) {
 		t.Error("one file in the way kept the others from being cleaned")
 	}
-	if !strings.Contains(r.read(".git/info/exclude"), "/.opencode/opencode.json\n") {
+	if exclude := r.read(".git/info/exclude"); !strings.Contains(exclude, "/.opencode/opencode.json\n") {
 		t.Error("Git sees the file that still has the access token")
+	} else if strings.Contains(exclude, "/.codex/config.toml") {
+		t.Error("the line for a clean file is still there")
 	}
 }
 

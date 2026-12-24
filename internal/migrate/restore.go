@@ -38,10 +38,14 @@ import (
 //	                      written again, so that
 //	                      new worktrees get it too.
 //	.git/info/exclude     Loses the lines that the    Not touched.              As in the first column.
-//	                      change added.
+//	                      change added, and gets
+//	                      back those that it had. A
+//	                      line stays while a file
+//	                      behind it needs it.
 //	global agent configs  A server that the change took out comes back into     Not touched.
 //	                      the file as it is now. A server with its name that
-//	                      is there again stays.
+//	                      is there again stays. The entries of MCPScope come
+//	                      and go with their repository.
 //	key store             Not touched.                A key that the import     Stays.
 //	                                                  stored goes away with
 //	                                                  its server. Sign-ins and
@@ -562,49 +566,51 @@ func (r *restoration) writeEntries() error {
 	return nil
 }
 
-// putExcludesBack removes the lines that hid MCPScope's files from Git, unless a connected
-// repository needs them. Versions up to 0.3 kept no list of their lines.
+// putExcludesBack removes the lines that the change added to hide MCPScope's files from Git, unless
+// something still needs them, and brings back those that went away since then.
 func (r *restoration) putExcludesBack() error {
+	settings := r.next
+	if settings == nil {
+		settings = r.now
+	}
 	for i := range r.rec.Items {
 		item := &r.rec.Items[i]
-		now, err := os.ReadFile(item.OriginalPath)
-		if item.Kind != "exclude" || os.IsNotExist(err) {
+		if _, err := os.Stat(item.OriginalPath); item.Kind != "exclude" || os.IsNotExist(err) {
 			continue
-		}
-		if err != nil {
-			return err
 		}
 		saved, err := item.content(r.bundle)
 		if err != nil {
 			return err
 		}
-		had := lineSet(saved)
-		var added []string
+		had, root := lineSet(saved), ""
+		var added, lost []string
 		for _, repo := range r.repos {
 			for _, dir := range renderer.Folders(repo.settings, repo.slug) {
 				for _, agent := range renderer.Agents {
-					if path, line, err := renderer.ExcludeFile(dir, agent); err == nil && path == item.OriginalPath && !slices.Contains(had, line) {
+					path, line, err := renderer.ExcludeFile(dir, agent)
+					if err != nil || path != item.OriginalPath {
+						continue
+					}
+					if root = dir; slices.Contains(had, line) {
+						lost = append(lost, line)
+					} else {
 						added = append(added, line)
 					}
 				}
 			}
 		}
-		settings := r.next
-		if settings == nil {
-			settings = r.now
-		}
-		if err := renderer.DropExcludeLines(settings, item.OriginalPath, added); err != nil {
+		if _, err := renderer.DropExcludeLines(settings, item.OriginalPath, root, added, r.state); err != nil {
 			return err
 		}
-		if now, err = os.ReadFile(item.OriginalPath); err != nil {
+		if _, err := renderer.AddExcludeLines(item.OriginalPath, lost...); err != nil {
 			return err
 		}
-		if slices.Equal(lineSet(now), had) { // at most the layout differs
-			current, _, err := describe(item.OriginalPath)
-			if err == nil {
-				err = item.putBack(r.bundle, current)
-			}
-			if err != nil {
+		now, raw, err := describe(item.OriginalPath)
+		if err != nil {
+			return err
+		}
+		if slices.Equal(lineSet(raw), had) && !item.sameAs(now) { // only the order or the layout differs
+			if err := item.putBack(r.bundle, now); err != nil {
 				return err
 			}
 		}

@@ -198,3 +198,19 @@ func (s *sandbox) same(when string, got, want map[string]string) {
 		}
 	}
 }
+
+// hidden fails when Git sees a file with the access token: the next commit could publish it.
+func (s *sandbox) hidden(when string, dirs ...string) {
+	s.Helper()
+	token, err := manifest.ReadLocalToken(s.state, s.settings().Broker.LocalTokenFile)
+	s.must(err)
+	for _, dir := range dirs {
+		out, err := exec.Command("git", "-C", dir, "ls-files", "-z", "--others", "--exclude-standard").Output()
+		s.must(err)
+		for _, rel := range strings.Split(string(out), "\x00") {
+			if rel != "" && strings.Contains(s.read(filepath.Join(dir, rel)), token) {
+				s.Errorf("%s: Git sees %s with the access token", when, filepath.Join(dir, rel))
+			}
+		}
+	}
+}

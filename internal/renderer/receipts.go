@@ -92,10 +92,10 @@ func (r *reconciler) run() (retErr error) {
 	if !r.clean {
 		return nil
 	}
-	if err := r.cleanRest(folders); err != nil || r.CheckOnly || r.DryRun || r.report.Refused {
-		return err
+	if err := r.cleanRest(folders); err != nil || r.CheckOnly || r.DryRun || r.root == "" {
+		return err // files that are not here now stay hidden from Git
 	}
-	if legacy != nil {
+	if legacy != nil && !r.report.Refused { // a link that has to stay can lead to them
 		if _, err := RemoveLegacy(r.root, legacy); err != nil {
 			return err
 		}
@@ -126,8 +126,11 @@ func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved [][]byte, ba
 	if err != nil {
 		return err
 	}
-	maps.DeleteFunc(r.files, func(key string, _ receipt) bool { return back(key) })
+	maps.DeleteFunc(r.files, func(key string, rec receipt) bool { return rec.Vendor != "git" && back(key) })
 	folders := Folders(m, slug)
+	if dir, err := manifest.ExpandHome(r.repo.Path); err == nil && len(folders) == 0 {
+		folders = []string{dir} // it is gone, and its files come back together with it
+	}
 	for _, text := range saved {
 		var was map[string]receipt
 		if err := json.Unmarshal(text, &was); err != nil {
@@ -144,7 +147,7 @@ func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved [][]byte, ba
 			if !slices.ContainsFunc(folders, func(dir string) bool { p, _, _ := ExcludeFile(dir, "claude"); return p == key }) {
 				continue
 			}
-			if _, err := addExcludeLines(key, rec.Lines...); err != nil {
+			if _, err := AddExcludeLines(key, rec.Lines...); err != nil {
 				return err
 			}
 			for _, line := range r.files[key].Lines {

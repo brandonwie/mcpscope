@@ -69,9 +69,10 @@ type AdoptReport struct {
 	Audit                *audit.RepoAudit `json:"-"`
 }
 
-// FileNote is a config file that MCPScope did not write or clean, with the reason.
+// FileNote is a config file that MCPScope did not write or clean, with the reason. It can also be
+// a whole folder that is gone.
 type FileNote struct {
-	Agent  string `json:"agent"`
+	Agent  string `json:"agent"` // "" for a folder
 	Path   string `json:"path"`
 	Reason string `json:"reason"`
 	Repair string `json:"repair"` // the command that lets MCPScope write the file, or ""
@@ -300,6 +301,9 @@ func (c *connection) checkFiles() error {
 }
 
 func fileNote(a renderer.Action) FileNote {
+	if a.Status == "skipped_missing" {
+		a.Vendor = ""
+	}
 	return FileNote{Agent: a.Vendor, Path: a.Path, Reason: a.Detail, Repair: a.Repair}
 }
 
@@ -399,7 +403,7 @@ func (c *connection) write(left []string) (err error) {
 func leftFiles(rep *renderer.Report) []FileNote {
 	left := []FileNote{}
 	for _, a := range rep.Actions {
-		if a.Status == "kept" || strings.HasPrefix(a.Status, "refused") {
+		if a.Status == "kept" || a.Status == "skipped_missing" || strings.HasPrefix(a.Status, "refused") {
 			left = append(left, fileNote(a))
 		}
 	}
