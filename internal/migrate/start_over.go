@@ -34,7 +34,8 @@ func Undo(stateDir, backupID string) (*RestoreReport, error) {
 	if err != nil {
 		return nil, err
 	}
-	if rec.RepoSlug != startOver || rec.RepoPath != "" {
+	item := rec.item("manifest")
+	if rec.RepoSlug != startOver || rec.RepoPath != "" || item == nil {
 		return Restore(stateDir, backupID)
 	}
 	r := &restoration{
@@ -42,7 +43,6 @@ func Undo(stateDir, backupID string) (*RestoreReport, error) {
 		rep:  &RestoreReport{BackupID: backupID, RestoredItems: []string{}, RemovedPaths: []string{}, Skipped: []string{}},
 		gone: map[string]manifest.ServerConfig{}, back: map[string]manifest.ServerConfig{},
 	}
-	item := rec.item("manifest")
 	if err := manifest.WithLock(item.OriginalPath, func() error { return r.undoStartOver(item) }); err != nil {
 		return nil, err
 	}
