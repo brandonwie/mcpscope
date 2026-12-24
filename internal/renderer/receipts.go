@@ -119,7 +119,7 @@ func (r *reconciler) saveReceipts(path string, old []byte) error {
 // PutReceiptsBack restores what MCPScope knows about the files of a repository after a backup put
 // them back. saved are the receipts of that time, back tells which files are in that state, and name
 // is what the repository is called from now on. The lines that hid the files from Git come back too,
-// because the files can hold the access token.
+// because the files can hold the access token. Receipts for other folders are left out.
 func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved [][]byte, back func(path string) bool, opts Options) error {
 	r := &reconciler{Options: opts, m: m, slug: slug, repo: m.Repos[slug]}
 	path, old, err := r.loadReceipts()
@@ -162,6 +162,17 @@ func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved [][]byte, ba
 		path, old = filepath.Join(manifest.ReceiptsDir(opts.StateDir), name+".json"), nil
 	}
 	return r.saveReceipts(path, old)
+}
+
+// TakeReceipts tells a repository what MCPScope wrote into its files while they belonged to another
+// one, such as those of a worktree that gets its own entry. A plain command does not show that it
+// is MCPScope's, so turning its server off would leave it in the file.
+func TakeReceipts(m *manifest.Manifest, from, slug string, opts Options) error {
+	raw, err := readFile(filepath.Join(manifest.ReceiptsDir(opts.StateDir), from+".json"))
+	if raw == nil || err != nil {
+		return err
+	}
+	return PutReceiptsBack(m, slug, slug, [][]byte{raw}, func(string) bool { return true }, opts)
 }
 
 // Folders returns the folders whose config files MCPScope keeps for a connected repository: its
