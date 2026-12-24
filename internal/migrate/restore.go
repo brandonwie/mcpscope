@@ -184,8 +184,8 @@ func (r *restoration) run() error {
 		return fmt.Errorf("the restore failed: %w", err)
 	}
 	r.rep.UndoBackupID = id
-	if r.rec.RepoPath != "" && r.next != nil && connectedAt(r.next, realPath(r.rec.RepoPath)) == "" {
-		handBack(r.next, realPath(r.rec.RepoPath), renderer.Options{StateDir: r.state})
+	if r.rec.RepoPath != "" && r.next != nil {
+		handBack(r.next, realPath(r.rec.RepoPath), r.repos[0].slug, renderer.Options{StateDir: r.state})
 	}
 	r.rep.RemovedPaths = slices.DeleteFunc(r.rep.RemovedPaths, func(path string) bool {
 		_, err := os.Lstat(path)

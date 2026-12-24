@@ -51,7 +51,7 @@ func CheckFolder(m *manifest.Manifest, path, name string, readOnly bool) (Folder
 		}
 		return f, fmt.Errorf("%w: %s", ErrWrongFolder, text)
 	case err == nil && place.Linked() && !f.Known:
-		f.Use, f.Keeper = place.Main, keeperOf(m, f.Path, place.Main)
+		f.Use, f.Keeper = place.Main, keeperOf(m, f.Path)
 		f.Risk = f.worktreeRisk()
 	}
 	if f.Name, err = chooseName(m, f, name); err != nil {
@@ -68,11 +68,16 @@ func (f Folder) worktreeRisk() *Risk {
 	return &Risk{"worktree", fmt.Sprintf("%s is a linked worktree. If you connect %s instead, MCPScope keeps all its worktrees up to date. This connects the worktree on its own, with its own switches. %s", name, renderer.Tilde(f.Use), others)}
 }
 
-// keeperOf returns the connected repository that keeps the config files of a linked worktree up to
-// date together with its own, or "".
-func keeperOf(m *manifest.Manifest, worktree, main string) string {
-	slug := connectedAt(m, main)
-	if len(m.Repos[slug].Vendors) == 0 || !slices.Contains(renderer.Folders(m, slug), worktree) {
+// keeperOf returns the connected repository that keeps the config files of a folder up to date
+// together with its own, because the folder is one of its linked worktrees. It returns "" when there
+// is none, and when the folder has an entry of its own.
+func keeperOf(m *manifest.Manifest, folder string) string {
+	place, err := gitrepo.Locate(folder)
+	if err != nil || place.Top != folder || !place.Linked() {
+		return ""
+	}
+	slug := connectedAt(m, place.Main)
+	if len(m.Repos[slug].Vendors) == 0 || !slices.Contains(renderer.Folders(m, slug), folder) {
 		return ""
 	}
 	return slug

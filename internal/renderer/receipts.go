@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -168,14 +169,51 @@ func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved [][]byte, ba
 }
 
 // TakeReceipts tells a repository what MCPScope wrote into its files while they belonged to another
-// one, such as those of a worktree that gets its own entry. A plain command does not show that it
-// is MCPScope's, so turning its server off would leave it in the file.
+// one, such as those of a worktree that gets its own entry or loses it. A plain command does not
+// show that it is MCPScope's, so turning its server off would leave it in the file.
 func TakeReceipts(m *manifest.Manifest, from, slug string, opts Options) error {
-	raw, err := readFile(filepath.Join(manifest.ReceiptsDir(opts.StateDir), from+".json"))
+	ours, theirs := &reconciler{Options: opts, slug: slug}, &reconciler{Options: opts, slug: from}
+	if _, _, err := ours.loadReceipts(); err != nil {
+		return err
+	}
+	_, raw, err := theirs.loadReceipts()
 	if raw == nil || err != nil {
 		return err
 	}
-	return PutReceiptsBack(m, slug, slug, [][]byte{raw}, func(string) bool { return true }, opts)
+	wrote := func(key string) bool { // both can know the file, and the receipt of the last one fits
+		rec, known := theirs.files[key]
+		return known && rec.fit(key) >= ours.files[key].fit(key)
+	}
+	return PutReceiptsBack(m, slug, slug, [][]byte{raw}, wrote, opts)
+}
+
+// fit counts the entries that are in the file as the receipt says.
+func (rec receipt) fit(key string) (n int) {
+	path, dir, settings := strings.Cut(key, "#")
+	text, _ := os.ReadFile(path) // without the file nothing fits
+	now := map[string]string{}
+	if rec.Vendor == "codex" {
+		if doc, err := parseCodex(string(text)); err == nil {
+			now = doc.serverHashes(nil)
+		}
+	} else if doc, err := ParseJSON(text); err == nil {
+		object := []string{"mcpServers"}
+		if settings {
+			object = []string{"projects", dir, "mcpServers"}
+		} else if rec.Vendor == "opencode" {
+			object = []string{"mcp", "servers"}
+		}
+		_, entries, _ := doc.Entries(object...)
+		for name, raw := range entries {
+			now[name] = entryHash(decodeEntry(raw))
+		}
+	}
+	for name, hash := range rec.Servers {
+		if now[name] == hash {
+			n++
+		}
+	}
+	return n
 }
 
 // Folders returns the folders whose config files MCPScope keeps for a connected repository: its
@@ -204,14 +242,15 @@ func (r *reconciler) folders() []string {
 	}
 	for _, wt := range LinkedWorktrees(r.root) {
 		// Git also lists the folder of a bare repository, which has no files to work with.
-		if _, linked := gitrepo.CommonDir(wt); linked && !r.connectedElsewhere(wt) {
+		if _, linked := gitrepo.CommonDir(wt); linked && r.ownEntry(wt) == "" {
 			folders = append(folders, wt)
 		}
 	}
 	return folders
 }
 
-func (r *reconciler) connectedElsewhere(dir string) bool {
+// ownEntry returns the name of the other entry in the manifest that a folder has, or "".
+func (r *reconciler) ownEntry(dir string) string {
 	for slug, repo := range r.m.Repos {
 		if slug == r.slug {
 			continue
@@ -224,10 +263,10 @@ func (r *reconciler) connectedElsewhere(dir string) bool {
 			path = real
 		}
 		if filepath.Clean(path) == dir {
-			return true
+			return slug
 		}
 	}
-	return false
+	return ""
 }
 
 // cleanRest takes MCPScope's entries out of the places that only the receipts still know,
@@ -239,8 +278,15 @@ func (r *reconciler) cleanRest(done []string) error {
 		if !open || dir == "" || !slices.Contains(r.agents, rec.Vendor) || slices.Contains(done, dir) {
 			continue
 		}
-		if r.connectedElsewhere(dir) {
-			delete(r.files, key)
+		if other := r.ownEntry(dir); other != "" {
+			if !r.leadsHere(key) { // that entry wrote the file since then
+				delete(r.files, key)
+				continue
+			}
+			r.report.Actions = append(r.report.Actions, Action{
+				Repo: r.slug, Vendor: rec.Vendor, Path: rec.Path, Status: "kept",
+				Detail: "its folder is connected as " + other + ", so the entries of MCPScope stay in it", Repair: "mcpscope remove-repo " + other + " --clean",
+			})
 			continue
 		}
 		if err := r.attach(dir, rec.Vendor); err != nil {
@@ -248,6 +294,22 @@ func (r *reconciler) cleanRest(done []string) error {
 		}
 	}
 	return nil
+}
+
+// leadsHere reports whether a file sends its agent to MCPScope for this repository.
+func (r *reconciler) leadsHere(key string) bool {
+	path, dir, settings := strings.Cut(key, "#")
+	text, _ := os.ReadFile(path)
+	if settings { // only the entries for one folder count
+		doc, err := ParseJSON(text)
+		if err != nil {
+			return false
+		}
+		_, entries, _ := doc.Entries("projects", dir, "mcpServers")
+		text = encode(entries)
+	}
+	slug := regexp.QuoteMeta(r.slug)
+	return regexp.MustCompile(`/mcp/r/` + slug + `/|"--repo",\s*"` + slug + `"`).Match(text)
 }
 
 // folder returns the folder of the repository or worktree that a receipt belongs to.
