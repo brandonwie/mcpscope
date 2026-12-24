@@ -106,10 +106,11 @@ type SyncResult struct {
 	Errors  []string `json:"errors,omitempty"`
 }
 
-// ActivityEvent mirrors sanitized daemon proxy request telemetry.
+// ActivityEvent is one sanitized runtime request trace (never contains tokens or raw secrets).
 type ActivityEvent struct {
 	Timestamp   time.Time `json:"timestamp"`
 	Server      string    `json:"server"`
+	Repo        string    `json:"repo,omitempty"` // slug; empty on the legacy global route
 	Method      string    `json:"method"`
 	Tool        string    `json:"tool,omitempty"`
 	CacheStatus string    `json:"cache_status,omitempty"`
@@ -160,16 +161,8 @@ type StdioGrant struct {
 // daemon restart EOF) return a non-removal error so callers can preserve offline
 // policy, while HTTP 404 or an explicit removed event returns ErrStdioGrantRemoved.
 func WatchStdio(ctx context.Context, socket, repo, server string, emit func(StdioGrant)) error {
-	transport := &http.Transport{ResponseHeaderTimeout: time.Second, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", socket)
-	}}
-	defer transport.CloseIdleConnections()
-	endpoint := "http://localhost/api/v1/events/stdio?" + url.Values{"repo": {repo}, "server": {server}}.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := transport.RoundTrip(req)
+	query := url.Values{"repo": {repo}, "server": {server}}.Encode()
+	resp, err := openStream(ctx, socket, "/api/v1/events/stdio?"+query, time.Second)
 	if err != nil {
 		return err
 	}

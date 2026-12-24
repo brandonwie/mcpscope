@@ -1,10 +1,21 @@
 package broker
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"time"
 )
+
+// maxEventLine bounds one line of the event stream. The daemon cuts every text that it
+// puts in an event, so a longer line does not come from a healthy daemon.
+const maxEventLine = 1 << 20
 
 // Event is one message of the daemon's change stream (GET /api/v1/events).
 type Event struct {
@@ -37,7 +48,59 @@ func (c *Client) Info(ctx context.Context) (*DaemonInfo, error) {
 }
 
 // WatchEvents reads one change stream from the daemon's Unix socket and calls emit
-// for each event. It returns when the stream ends; the caller decides on a retry.
-func WatchEvents(ctx context.Context, socket string, emit func(Event)) error {
-	return errors.New("not implemented")
+// for each event. It returns when the stream ends or ctx is cancelled, and the error
+// says why; the caller decides on a retry. While emit runs, the daemon merges changes.
+func WatchEvents(ctx context.Context, socket string, emit func(Event)) (err error) {
+	defer func() {
+		// A cancelled read can also fail with the error of the closed connection.
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+	}()
+	resp, err := openStream(ctx, socket, "/api/v1/events", 5*time.Second)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return errors.New("the running service has no event stream, because it is older than this command")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("event stream returned HTTP %d", resp.StatusCode)
+	}
+	scan := bufio.NewScanner(resp.Body)
+	scan.Buffer(make([]byte, 0, 4096), maxEventLine)
+	for scan.Scan() {
+		data, ok := bytes.CutPrefix(scan.Bytes(), []byte("data:"))
+		if !ok {
+			continue // a comment, or the blank line after an event
+		}
+		var ev Event
+		if err := json.Unmarshal(data, &ev); err != nil {
+			return fmt.Errorf("decode event: %w", err)
+		}
+		emit(ev)
+	}
+	if err := scan.Err(); err != nil {
+		return fmt.Errorf("read event stream: %w", err)
+	}
+	return fmt.Errorf("event stream ended: %w", io.EOF)
+}
+
+// openStream starts one server-sent event stream over the daemon's Unix socket. The
+// connection belongs to this stream and closes with the response body, so a caller that
+// reconnects for days leaves nothing behind.
+func openStream(ctx context.Context, socket, path string, headerTimeout time.Duration) (*http.Response, error) {
+	transport := &http.Transport{
+		DisableKeepAlives:     true,
+		ResponseHeaderTimeout: headerTimeout,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", socket)
+		},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost"+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	return transport.RoundTrip(req)
 }
