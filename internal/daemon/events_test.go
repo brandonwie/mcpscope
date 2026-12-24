@@ -261,6 +261,7 @@ func TestEventStreamReportsEachChangeOnce(t *testing.T) {
 		{"put the last good manifest back with its old time", func() error {
 			return errors.Join(os.WriteFile(path, good, 0o600), os.Chtimes(path, goodTime, goodTime), readStatus())
 		}, []string{"config"}, nil},
+		{"delete the manifest", func() error { return errors.Join(os.Remove(path), readStatus()) }, []string{"config"}, nil},
 	} {
 		if err := step.act(); err != nil {
 			t.Fatalf("%s: %v", step.name, err)
@@ -764,6 +765,90 @@ func TestLostFolderHoldsUpNothing(t *testing.T) {
 		t.Fatalf("%d looks wait for the folder", n)
 	}
 	noErr(t, d.Shutdown(ctx))
+}
+
+// An edit during the start can come right after the daemon read the file.
+func TestEditDuringTheStartIsSeen(t *testing.T) {
+	dir := t.TempDir()
+	path, pauses := filepath.Join(dir, "manifest.json"), killsPath(dir)
+	noErr(t, manifest.Save(path, emptyManifest()))
+	noErr(t, errors.Join(os.MkdirAll(filepath.Dir(pauses), 0o700), syscall.Mkfifo(pauses, 0o600)))
+	var d *Daemon
+	started := make(chan error, 1)
+	go func() {
+		var err error
+		d, err = New(Options{StateDir: dir, ManifestPath: path})
+		started <- err
+	}()
+	start := holdReader(t, pauses) // New reads this file after the manifest.
+	m := emptyManifest()
+	m.Servers["linear"] = remoteServer("https://linear.invalid/mcp")
+	noErr(t, manifest.Save(path, m))
+	_, err := start.WriteString("{}")
+	noErr(t, errors.Join(err, start.Close()))
+	noErr(t, <-started)
+	if _, _, _, ok := d.lookupServer("linear"); !ok {
+		t.Fatal("the edit got lost")
+	}
+}
+
+// The token file is one setting of many. An edit that turns a server off must count, whatever
+// is wrong with that file.
+func TestEditCountsWithoutItsTokenFile(t *testing.T) {
+	ctx := context.Background()
+	m := &manifest.Manifest{
+		Servers: map[string]manifest.ServerConfig{"notion": remoteServer("https://notion.invalid/mcp")},
+		Repos: map[string]manifest.RepoConfig{
+			"web-app": {Path: "/tmp/web-app", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}}},
+		},
+	}
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, m)
+	old := d.localToken
+	accepts := func(token string) bool {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, d.ListenURL()+"/mcp/r/web-app/s/notion", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		noErr(t, err)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		noErr(t, err)
+		defer resp.Body.Close()
+		return resp.StatusCode == http.StatusOK
+	}
+	log := readEvents(t, d)
+	log.next("hello")
+
+	m.Broker.LocalTokenFile = filepath.Join(d.opts.StateDir, "agents.token")
+	noErr(t, os.Mkdir(m.Broker.LocalTokenFile, 0o700))
+	m.Repos["web-app"].Servers["notion"] = manifest.ServerToggle{Enabled: false}
+	noErr(t, manifest.Save(d.opts.ManifestPath, m))
+	if err := client.Reload(ctx); err == nil || !strings.Contains(err.Error(), "token") {
+		t.Fatalf("the reload must name the problem: %v", err)
+	}
+	if got := log.catchUp(client); got != "config" {
+		t.Fatalf("edit: %q", got)
+	}
+	if _, _, g, _ := d.lookup(scope{"web-app", "notion"}); g.enabled {
+		t.Fatal("a server that was turned off still answers")
+	}
+	m.Servers["figma"] = remoteServer("https://figma.invalid/mcp")
+	noErr(t, manifest.Save(d.opts.ManifestPath, m))
+	serverStatus(t, client, "figma")
+	if got := log.catchUp(client); got != "config" {
+		t.Fatalf("next edit: %q", got)
+	}
+	if !accepts(old) {
+		t.Fatal("agents lost their access")
+	}
+	noErr(t, os.Remove(m.Broker.LocalTokenFile))
+	serverStatus(t, client, "figma") // This look finds no file and writes one.
+	token, err := manifest.ReadLocalToken(d.opts.StateDir, m.Broker.LocalTokenFile)
+	noErr(t, err)
+	if accepts(old) || !accepts(token) {
+		t.Fatal("the repaired token file does not count")
+	}
+	if got := log.catchUp(client); got != "" {
+		t.Fatalf("the repair changed nothing that status shows, but published %q", got)
+	}
 }
 
 // stalledReader opens a stream and does not read it until the test asks for the events.
