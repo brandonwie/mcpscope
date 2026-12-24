@@ -3,6 +3,7 @@ package daemon
 import (
 	"maps"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -104,10 +105,55 @@ func (before statusView) changed(now statusView) topics {
 	return t
 }
 
-// The cache section has its own topic. A loaded manifest is never written to, so the same
-// pointer means the same content.
+// sameConfig reports whether status says the same about both manifests. A loaded manifest is
+// never written to, so the same pointer means the same content.
 func sameConfig(a, b *manifest.Manifest) bool {
-	return a == b || a.Broker == b.Broker && reflect.DeepEqual(a.Servers, b.Servers) && reflect.DeepEqual(a.Repos, b.Repos)
+	return a == b || reflect.DeepEqual(shownConfig(a), shownConfig(b))
+}
+
+// shownConfig returns m as status shows it: with the defaults filled in, and without the
+// fields that status leaves out. A new field of the manifest counts until somebody names it
+// here. That is the safe side: one event too many costs a read, and a missing one leaves an
+// old state on the screen. The cache section has its own topic.
+func shownConfig(m *manifest.Manifest) manifest.Manifest {
+	shown := manifest.Manifest{
+		Broker:  m.Broker,
+		Servers: make(map[string]manifest.ServerConfig, len(m.Servers)),
+		Repos:   make(map[string]manifest.RepoConfig, len(m.Repos)),
+	}
+	shown.Broker.APIKeyEnv, shown.Broker.LocalTokenFile, shown.Broker.AllowLegacyGlobalRoute = "", "", false
+	for name, srv := range m.Servers {
+		srv.AuthTier, srv.StdioMode, srv.BrokerID = srv.EffectiveAuthTier(), srv.EffectiveStdioMode(), srv.EffectiveBrokerID(name)
+		srv.Headers, srv.Env = withoutValues(srv.Headers), withoutValues(srv.Env)
+		srv.OAuth, srv.CacheMode, srv.StartupTimeout, srv.AccessContract, srv.Vendors, srv.Notes = nil, "", 0, "", nil, ""
+		shown.Servers[name] = srv
+	}
+	for slug, repo := range m.Repos {
+		gateway := repo.GatewayEnabled()
+		repo.Gateway, repo.ClaudeLocalFallback, repo.Worktrees = &gateway, false, ""
+		toggles := make(map[string]manifest.ServerToggle, len(repo.Servers))
+		for name, t := range repo.Servers {
+			t.Exposure = t.EffectiveExposure()
+			toggles[name] = t
+		}
+		repo.Servers = toggles
+		shown.Repos[slug] = repo
+	}
+	return shown
+}
+
+// withoutValues keeps the names, and whether a value comes from the vault or the environment.
+// Status names the headers that need a value, but it never shows one.
+func withoutValues(values map[string]string) map[string]string {
+	kinds := make(map[string]string, len(values))
+	for name, value := range values {
+		for _, kind := range []string{"", "${", manifest.VaultedHeaderPrefix} {
+			if strings.HasPrefix(value, kind) {
+				kinds[name] = kind
+			}
+		}
+	}
+	return kinds
 }
 
 func (d *Daemon) viewLocked() statusView {
