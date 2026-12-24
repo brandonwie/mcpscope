@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -370,72 +369,12 @@ func adopt(opts AdoptOptions) (*AdoptReport, error) {
 		return rep, nil
 	}
 
-	// 1. Create verified backup bundle BEFORE touching a single file!
-	backupID := newBackupID(slug)
-	bundleDir := filepath.Join(backupsRoot(opts.StateDir), backupID)
-	if err := os.MkdirAll(bundleDir, 0o700); err != nil {
-		return nil, fmt.Errorf("create backup bundle: %w", err)
-	}
-	rec := &BackupRecord{
-		SchemaVersion: 1,
-		ID:            backupID,
-		CreatedAt:     time.Now().UTC().Format(time.RFC3339),
-		RepoSlug:      slug,
-		RepoPath:      absRepo,
-		ManifestPath:  opts.ManifestPath,
-		PlanSHA256:    ra.PlanSHA256,
-		Items:         []BackedUpItem{},
-		CreatedPaths:  []string{},
-	}
-
-	// Snapshot manifest first.
-	if err := rec.capture(bundleDir, "manifest", "", opts.ManifestPath); err != nil {
-		return nil, err
-	}
-
 	claudeDir := opts.ClaudeConfigDir
 	if claudeDir == "" && os.Getenv("CLAUDE_CONFIG_DIR") == "" {
 		claudeDir = opts.HomeDir
 	}
-	if err := snapshotRepo(bundleDir, rec, opts.StateDir, slug, absRepo, writableVendors, opts.ClaudeLocalFallback, claudeDir); err != nil {
-		return nil, err
-	}
+	render := renderer.Options{RepoFilter: slug, EnsureExclude: true, StateDir: opts.StateDir, ClaudeConfigDir: claudeDir, Takeover: opts.TakeoverForeign}
 
-	// Snapshot global configs if --prune-global is requested.
-	var globalPrunePaths []string
-	if opts.PruneGlobal && len(adoptedSet) > 0 {
-		for _, c := range ra.Conflicts {
-			if (c.Code == "global_direct_shadows_or_duplicates" || c.Code == "claude_project_entry_shadows") && c.GlobalConfigPath != "" {
-				if !containsStr(globalPrunePaths, c.GlobalConfigPath) {
-					globalPrunePaths = append(globalPrunePaths, c.GlobalConfigPath)
-					if err := rec.capture(bundleDir, "global_config", c.Vendor, c.GlobalConfigPath); err != nil {
-						return nil, err
-					}
-				}
-			}
-		}
-	}
-
-	if err := rec.prepare(bundleDir); err != nil {
-		return nil, err
-	}
-
-	rollback := func(cause error) (*AdoptReport, error) {
-		return rep, rollbackError(opts.StateDir, backupID, cause)
-	}
-
-	// 4. Prune global conflicting entries if explicitly requested (--prune-global).
-	if opts.PruneGlobal && len(adoptedSet) > 0 {
-		for _, gp := range globalPrunePaths {
-			pruned, err := pruneGlobalFile(gp, absRepo, adoptedSet, m)
-			if err != nil {
-				return rollback(err)
-			}
-			rep.PrunedGlobal = append(rep.PrunedGlobal, pruned...)
-		}
-	}
-
-	// 5. Update manifest & render repo + linked worktrees.
 	repoCfg := m.Repos[slug]
 	repoCfg.Path = manifest.ContractHome(absRepo)
 	repoCfg.ClaudeLocalFallback = opts.ClaudeLocalFallback
@@ -453,24 +392,50 @@ func adopt(opts AdoptOptions) (*AdoptReport, error) {
 	openServersToVendors(m, repoCfg, hadVendors, foundIn)
 	m.Repos[slug] = repoCfg
 
-	if err := manifest.Save(opts.ManifestPath, m); err != nil {
-		return rollback(err)
-	}
-	renderRep, err := renderer.Render(m, renderer.Options{RepoFilter: slug, EnsureExclude: true, StateDir: opts.StateDir, ClaudeConfigDir: claudeDir, Takeover: opts.TakeoverForeign})
+	var globalPrunePaths []string
+	rec := BackupRecord{Kind: "connect", RepoSlug: slug, RepoPath: absRepo, ManifestPath: opts.ManifestPath, PlanSHA256: ra.PlanSHA256}
+	id, err := withBackup(opts.StateDir, rec, func(b *change) error {
+		if err := b.save("manifest", "", opts.ManifestPath); err != nil {
+			return err
+		}
+		if err := b.savePlaces(m, slug, writableVendors, render); err != nil {
+			return err
+		}
+		// Snapshot global configs if --prune-global is requested.
+		if !opts.PruneGlobal || len(adoptedSet) == 0 {
+			return nil
+		}
+		for _, c := range ra.Conflicts {
+			if (c.Code == "global_direct_shadows_or_duplicates" || c.Code == "claude_project_entry_shadows") && c.GlobalConfigPath != "" {
+				if !containsStr(globalPrunePaths, c.GlobalConfigPath) {
+					globalPrunePaths = append(globalPrunePaths, c.GlobalConfigPath)
+					if err := b.save("global_config", c.Vendor, c.GlobalConfigPath); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return nil
+	}, func() (err error) {
+		for _, gp := range globalPrunePaths {
+			pruned, err := pruneGlobalFile(gp, absRepo, adoptedSet, m)
+			if err != nil {
+				return err
+			}
+			rep.PrunedGlobal = append(rep.PrunedGlobal, pruned...)
+		}
+		if rep.Render, err = renderer.Render(m, render); err != nil {
+			return err
+		}
+		if err := rep.Render.RefusedError(); err != nil {
+			return err
+		}
+		return manifest.Save(opts.ManifestPath, m)
+	})
 	if err != nil {
-		return rollback(err)
+		return rep, err
 	}
-	if renderRep.Refused {
-		rep.Render = renderRep
-		return rollback(errors.New("renderer refused one or more target paths"))
-	}
-
-	if err := rec.complete(bundleDir); err != nil {
-		return rollback(err)
-	}
-	rep.Mode = "adopted"
-	rep.BackupID = backupID
-	rep.Render = renderRep
+	rep.Mode, rep.BackupID = "adopted", id
 	return rep, nil
 }
 
@@ -500,19 +465,6 @@ func openServersToVendors(m *manifest.Manifest, repo manifest.RepoConfig, had []
 			m.Servers[name] = srv
 		}
 	}
-}
-
-// rollbackError undoes a transaction that failed with cause. Its caller holds the manifest
-// lock, which Restore would wait for, so it restores directly.
-func rollbackError(stateDir, id string, cause error) error {
-	rec, err := readReceipt(stateDir, id)
-	if err == nil {
-		_, err = restoreLocked(stateDir, id, rec)
-	}
-	if err != nil {
-		return errors.Join(cause, fmt.Errorf("rollback failed (backup %s): %w", id, err))
-	}
-	return fmt.Errorf("rolled back (backup %s): %w", id, cause)
 }
 
 func pruneGlobalFile(path, repoAbs string, adoptedSet map[string]bool, m *manifest.Manifest) ([]string, error) {
@@ -650,21 +602,4 @@ func containsStr(slice []string, s string) bool {
 		}
 	}
 	return false
-}
-
-func sanitizeSlug(s string) string {
-	out := strings.Map(func(r rune) rune {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
-			return r
-		}
-		return '-'
-	}, strings.ToLower(strings.TrimSpace(s)))
-	out = strings.Trim(out, "-._")
-	if out == "" {
-		return "repo"
-	}
-	if len(out) > 64 {
-		out = out[:64]
-	}
-	return out
 }
