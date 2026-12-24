@@ -62,7 +62,7 @@ func scanRow(p *term.Printer, c scanner.DiscoveredConfig) []string {
 
 func setupAudit(fs *flag.FlagSet) action {
 	path := manifestFlag(fs)
-	repo := fs.String("repo", "", "repository `folder`, the same as the argument")
+	repo := fs.String("repo", "", "the `repo`, by name or path; the same as the argument")
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
 		target := *repo
@@ -70,6 +70,11 @@ func setupAudit(fs *flag.FlagSet) action {
 			target = args[0]
 		}
 		m, _ := manifest.Load(*path) // an audit also works before there is a manifest
+		if m != nil {
+			if r, ok := m.Repos[target]; ok {
+				target = r.Path
+			}
+		}
 		rep, err := audit.Run(audit.Options{RepoPath: target, Manifest: m})
 		if err != nil {
 			return err

@@ -184,7 +184,7 @@ func inspectCommands() []command {
 		{
 			name: "audit", args: "[repo-folder]", setup: setupAudit,
 			summary: "Check which servers a repository gets, and from where",
-			about:   "Without a folder it checks every connected repository. It only reads files.",
+			about:   "Name a folder or a connected repository, or nothing for all of them. It only reads files.",
 			example: "mcpscope audit ~/dev/web-app",
 		},
 		{

@@ -52,6 +52,9 @@ func repoFlag(fs *flag.FlagSet, usage string) *string {
 // findRepo returns the name of the repository that ref names, by name or path. An empty ref
 // means the repository around the current folder.
 func findRepo(m *manifest.Manifest, ref string) (string, error) {
+	if _, ok := m.Repos[ref]; ok {
+		return ref, nil
+	}
 	here, err := os.Getwd()
 	if err != nil {
 		return "", err
