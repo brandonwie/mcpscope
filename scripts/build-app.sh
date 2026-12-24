@@ -269,7 +269,12 @@ STEP="assemble app bundle"
 echo "[4/5] assemble $APP"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"
-cp "$SWIFT_BIN" "$APP/Contents/MacOS/MCPScopeApp"
+# Swift 6.4 does not tell the linker which SDK it used, so the binary names its minimum system
+# instead (14.0), and macOS gives the app the look of that old version. Write the real SDK.
+SDK_VERSION="$(xcrun --show-sdk-version)"
+MIN_SYSTEM="$(vtool -show-build "$SWIFT_BIN" | awk '$1 == "minos" && !seen++ { print $2 }')"
+vtool -set-build-version macos "$MIN_SYSTEM" "$SDK_VERSION" -replace \
+  -output "$APP/Contents/MacOS/MCPScopeApp" "$SWIFT_BIN"
 cp "$ROOT/build/mcpscope" "$APP/Contents/Helpers/mcpscope"
 chmod 0755 "$APP/Contents/MacOS/MCPScopeApp" "$APP/Contents/Helpers/mcpscope"
 cp "$ROOT/macos/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
