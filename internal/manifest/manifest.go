@@ -927,6 +927,23 @@ func RedactText(raw string) (string, bool) {
 		found = true
 		return "[REDACTED]"
 	})
+	// The key of an API often stands in the address: https://mcp.example.com/mcp?token=…
+	out = queryRe.ReplaceAllStringFunc(out, func(match string) string {
+		m := queryRe.FindStringSubmatch(match)
+		if !secretName(m[2]) || plainValue(m[2], m[3]) {
+			return match
+		}
+		found = true
+		return m[1] + m[2] + "=" + redacted
+	})
+	out = authRe.ReplaceAllStringFunc(out, func(match string) string {
+		m := authRe.FindStringSubmatch(match)
+		if !secretName(m[1]) || plainValue(m[1], m[3]) {
+			return match
+		}
+		found = true
+		return m[1] + m[2] + redacted
+	})
 	out = kvSecretRe.ReplaceAllStringFunc(out, func(match string) string {
 		subs := kvSecretRe.FindStringSubmatch(match)
 		if len(subs) < 4 {
@@ -935,7 +952,9 @@ func RedactText(raw string) (string, bool) {
 		key := strings.ToLower(subs[1])
 		sep := subs[2]
 		val := strings.Trim(subs[3], `"'`)
-		if safePlaceholderValues[strings.ToLower(val)] {
+		// The expression stops in front of the bracket of a value that is masked already, and
+		// behind a word such as "Bearer", which is judged above together with its credential.
+		if safePlaceholderValues[strings.ToLower(val)] || val+"]" == redacted || schemeRe.ReplaceAllString(val, "") == "" {
 			return match
 		}
 		if key == "secret" && sep == ":" && IsSafeSecretRef(match) {
