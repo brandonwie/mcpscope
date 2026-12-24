@@ -1,0 +1,117 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"time"
+
+	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/migrate"
+)
+
+func setupRemove(fs *flag.FlagSet) action {
+	path := manifestFlag(fs)
+	state := stateDirFlag(fs)
+	dryRun := fs.Bool("dry-run", false, "show what would happen, and change nothing")
+	asJSON := jsonFlag(fs)
+	return func(args []string) error {
+		name := args[0]
+		m, err := loadManifest(*path)
+		if err != nil {
+			return err
+		}
+		srv, known := m.Servers[name]
+		if _, repo := m.Repos[name]; !known && repo {
+			return fmt.Errorf("%s is a repository and not a server. Disconnect it with: mcpscope remove-repo %s", name, name)
+		} else if !known {
+			return unknownServer(m, name)
+		}
+		rep, err := migrate.RemoveServer(migrate.RemoveOptions{ManifestPath: *path, StateDir: *state, Server: name, DryRun: *dryRun})
+		if err != nil {
+			return err
+		}
+		var late error
+		if !*dryRun {
+			late = reloadService(m.Broker, *state, switchTimeout)
+		}
+		if *asJSON {
+			err = printJSON(rep)
+		} else {
+			printRemoval(rep, srv)
+		}
+		if late != nil {
+			warn("Agents that run now can still reach %s, because %s\n", name, late)
+		}
+		return err
+	}
+}
+
+func printRemoval(r *migrate.RemoveReport, srv manifest.ServerConfig) {
+	where, off := "in no repository", except(r.Repos, r.On)
+	switch {
+	case len(r.On) > 0 && len(off) > 0:
+		where = "on in " + inWords(r.On) + ", and off in " + inWords(off)
+	case len(r.On) > 0:
+		where = "on in " + inWords(r.On)
+	case len(off) > 0:
+		where = "off in " + inWords(off)
+	}
+	gone := "is deleted"
+	if r.DryRun {
+		say("Without --dry-run, this takes %s out of MCPScope. It is %s.\n", r.Server, where)
+		gone = "goes away"
+	} else {
+		say("Removed %s. It was %s.\n", r.Server, where)
+	}
+	switch {
+	case r.Key:
+		say("  Its key %s. The backup keeps it, encrypted.\n", gone)
+	case r.SignedOut:
+		say("  Its sign-in %s.\n", gone)
+	}
+	if len(r.SharedWith) > 0 {
+		say("  Its key stays, because %s %s it too.\n", inWords(r.SharedWith), oneOrMany(r.SharedWith, "uses", "use"))
+	}
+	if !throughService(srv) {
+		say("  Each agent connects to %s by itself, and MCPScope does not change that.\n", r.Server)
+	} else if startedByAgent(srv) && len(r.On) > 0 {
+		say("  Agents that run now keep it until their session ends.\n")
+	}
+	for _, file := range r.Left {
+		say("  %s: %s. ", tilde(file.Path), file.Reason)
+		if file.Repair != "" {
+			say("To take %s out of it too: %s\n", r.Server, file.Repair)
+		} else {
+			say("Take %s out of it by hand.\n", r.Server)
+		}
+	}
+	if r.DryRun {
+		return
+	}
+	say("Undo with: mcpscope restore %s\n", r.BackupID)
+	if r.SignedOut && !r.Key {
+		say("That does not bring the sign-in back. After it, sign in again with: mcpscope login %s\n", r.Server)
+	}
+}
+
+// reloadService makes a running service read the settings now, and its error says why the service does
+// not have them. tellService is the one for a change that can wait a moment. Without a service there
+// is nobody to tell, and that is no error.
+func reloadService(cfg manifest.BrokerConfig, stateDir string, limit time.Duration) error {
+	if cfg.SocketPath == "" || cfg.SocketPath == manifest.DefaultBroker().SocketPath {
+		cfg.SocketPath = manifest.SocketPath(stateDir)
+	}
+	bc, err := broker.NewClient(cfg)
+	if err != nil {
+		return err
+	}
+	bc.HTTPClient.Timeout = 0 // the limit counts, which can be longer
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	if err = bc.Reload(ctx); notRunning(err) {
+		return nil
+	}
+	return serviceError(tooSlow(bc, "the MCPScope service", err))
+}

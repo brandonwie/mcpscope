@@ -153,6 +153,7 @@ func TestWrongCommandLines(t *testing.T) {
 		{"agents claude,cursor", `no config files for "cursor". It knows claude, codex, agy and opencode`},
 		{"agents Antigravity", `Did you mean "agy"?`},
 		{"agents ,", "name at least one agent"},
+		{"remove", "missing <server>"},
 	} {
 		out, err := captureRun(t, strings.Fields(tc.line)...)
 		var wrong *usageError

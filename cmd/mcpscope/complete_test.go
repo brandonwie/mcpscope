@@ -62,6 +62,8 @@ func TestCompletion(t *testing.T) {
 		{"mcpscope agents claude ", "codex agy opencode"},
 		{"mcpscope agents claude,", "claude,codex claude,agy claude,opencode"},
 		{"mcpscope agents claude --repo ", "docs-site web-app"},
+		{"mcpscope add ", ""}, // the name is new
+		{"mcpscope remove ", servers},
 		{"mcpscope off linear --remove --repo ", "docs-site web-app"},
 		{"mcpscope adopt ", ":files"},
 		{"mcpscope scan ~/a ", ":files"}, // it takes many folders

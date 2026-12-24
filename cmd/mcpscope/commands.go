@@ -166,6 +166,22 @@ about the repository around the current folder.`,
 			example: "mcpscope agents claude codex --repo web-app",
 		},
 		{
+			name: "add", args: "<name> [address] -- [command]...", setup: setupAdd, wraps: true,
+			summary: "Add a remote or a local server",
+			about: `A remote server has an address. It uses your sign-in, or a key with --key-header. A local server
+has a command, which stands behind two dashes:
+  mcpscope add playwright -- npx -y @playwright/mcp
+The new server is off in every repository.`,
+			example: "mcpscope add notion https://mcp.notion.com/mcp",
+		},
+		{
+			name: "remove", args: "<server>", setup: setupRemove,
+			summary: "Take a server out of MCPScope and out of every repository",
+			about: `It also deletes the sign-in or the key of the server. There is a backup first, and mcpscope
+restore brings back everything but the sign-in. Look first with --dry-run.`,
+			example: "mcpscope remove notion",
+		},
+		{
 			name: "vault", args: "<set-header|clear-headers> <server> [header]", setup: setupVault,
 			summary: "Store or clear the key of a server that has no sign-in page",
 			about: `The key goes into the encrypted vault and never into the manifest. clear-headers also brings

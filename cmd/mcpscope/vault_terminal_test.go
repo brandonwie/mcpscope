@@ -101,3 +101,23 @@ func TestVaultAsksInATerminal(t *testing.T) {
 	}
 	w.waitFor(t, `Did you mean "sentry"?`)
 }
+
+// add takes no key from its arguments, so in a terminal it asks for one.
+func TestAddAsksInATerminal(t *testing.T) {
+	home := testHome(t)
+	w := runInTerminal(t, "add", "notion", "https://notion.example.com/mcp", "--key-header", "X-Api-Key")
+	w.waitFor(t, "Key for the header X-Api-Key of notion (it stays hidden): ")
+	if _, err := w.keyboard.WriteString("private-value\n"); err != nil {
+		t.Fatal(err)
+	}
+	if code := w.command.exitCode(t); code != 0 {
+		t.Errorf("exit %d", code)
+	}
+	w.waitFor(t, "Added notion. Its key is in the encrypted vault.")
+	if strings.Contains(w.screen(), "private") {
+		t.Errorf("the terminal shows the key:\n%s", w.screen())
+	}
+	if key, _ := keyStore(t, home).GetHeader(onboard.HeaderRef("notion", "X-Api-Key"), "https://notion.example.com/mcp"); key != "private-value" {
+		t.Errorf("the stored key is %q", key)
+	}
+}

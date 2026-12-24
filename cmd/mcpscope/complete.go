@@ -83,6 +83,9 @@ func complete(before []string, word string) []candidate {
 	case strings.HasPrefix(word, "-"):
 		return flagCandidates(fs)
 	}
+	if c.wraps { // only the person knows what stands in front of the other command
+		return nil
+	}
 	want := placeholders(c.args)
 	i := len(line.args)
 	if i >= len(want) {

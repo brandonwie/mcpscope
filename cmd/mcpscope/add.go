@@ -1,0 +1,270 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/onboard"
+)
+
+// addition is a server that comes into MCPScope.
+type addition struct {
+	path, state string
+	name        string
+	header      string // a remote server uses a key in this header
+	srv         manifest.ServerConfig
+}
+
+const addForm = "add takes a name and an address, or a name, two dashes and a command"
+
+func setupAdd(fs *flag.FlagSet) action {
+	path := manifestFlag(fs)
+	state := stateDirFlag(fs)
+	header := fs.String("key-header", "", "remote server: use a key in this `header` in place of a sign-in, and ask for the key")
+	stdin := fs.Bool("value-stdin", false, "remote server: read the key from standard input")
+	var env repeated
+	fs.Var(&env, "env", "local server: set an environment `variable`, as NAME=VALUE; use the flag again for more of them")
+	asJSON := jsonFlag(fs)
+	return func(args []string) error {
+		if err := checkNewName(args[0]); err != nil {
+			return err
+		}
+		var command []string
+		local := slices.Contains(args, "--")
+		if i := slices.Index(args, "--"); local {
+			args, command = args[:i], args[i+1:]
+		} else if len(args) > 1 && !strings.HasPrefix(args[1], "-") && !strings.Contains(args[1], "://") {
+			return usagef("the address of a remote server starts with https://. A local server has a command in its place, behind two dashes: mcpscope add <name> -- <command>")
+		}
+		// The flags of this command can also stand behind the name.
+		err := fs.Parse(reorderFlags(args, valueFlags(fs)))
+		if errors.Is(err, flag.ErrHelp) {
+			c, _ := findCommand("add")
+			return c.printHelp()
+		} else if err != nil {
+			return flagError(fs, err)
+		}
+		a := addition{path: *path, state: *state, name: fs.Arg(0), header: *header}
+		switch {
+		case local && fs.NArg() > 1, !local && fs.NArg() > 2: // it can be a key, so the error does not repeat it
+			return usagef("there is a word too much. " + addForm)
+		case !local && fs.NArg() < 2:
+			return usagef(addForm)
+		case local && (*header != "" || *stdin):
+			return usagef("--key-header is for a remote server. A local one gets a key from its environment")
+		case !local && len(env) > 0:
+			return usagef("--env is for a local server, whose command stands behind two dashes")
+		case isEmpty(fs, "key-header"):
+			return usagef("--key-header is empty. It takes the name of the header, such as X-Api-Key")
+		case *stdin && *header == "":
+			return usagef("--value-stdin gives the key for --key-header")
+		case local:
+			a.srv, err = localServer(command, env)
+		default:
+			a.srv, err = remoteServer(a.name, fs.Arg(1), *header)
+		}
+		if err != nil {
+			return err
+		}
+		return a.run(*stdin, *asJSON)
+	}
+}
+
+// repeated collects the values of a flag that can come more than once. It refuses none, because the
+// flag package would repeat a wrong one in its error, and it can hold a key.
+type repeated []string
+
+func (r *repeated) String() string     { return "" }
+func (r *repeated) Set(s string) error { *r = append(*r, s); return nil }
+
+var (
+	serverName   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	headerName   = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
+	variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+)
+
+func checkNewName(name string) error {
+	switch {
+	case strings.Contains(name, "://"):
+		return usagef("the name of the server comes first, and then its address")
+	case !serverName.MatchString(name):
+		return usagef("a name has letters, digits, dots, dashes and underscores, and it starts with a letter or a digit")
+	case name == manifest.GatewayServerName:
+		return usagef("MCPScope needs the name %s for itself. Choose another one", name)
+	case holdsKey(name):
+		return usagef("the name looks like a key. Choose another one")
+	}
+	return nil
+}
+
+// holdsKey reports text that looks like a key. An error about it never repeats the text.
+func holdsKey(text string) bool {
+	_, found := manifest.RedactText(text)
+	return found || manifest.CheckNoSecrets(text) != nil
+}
+
+func remoteServer(name, address, header string) (manifest.ServerConfig, error) {
+	srv := manifest.ServerConfig{Transport: "http", URL: address, BrokerID: name, AuthTier: "broker"}
+	u, err := url.Parse(address)
+	switch {
+	case holdsKey(address), err == nil && u.User != nil:
+		return srv, usagef("the address has something that looks like a key, and the settings never hold one. Leave it out and name the header for it: mcpscope add %s <address> --key-header <header>. MCPScope then asks for the key and encrypts it", name)
+	case err != nil, u.Fragment != "", manifest.ValidateURL(address, false) != nil:
+		return srv, usagef("MCPScope cannot use this address. It has to start with https://, and only a server on this computer can have http://, such as http://127.0.0.1:3000/mcp")
+	case header == "":
+		return srv, nil
+	case !headerName.MatchString(header), holdsKey(header):
+		return srv, usagef("--key-header takes only the name of the header, such as X-Api-Key. MCPScope asks for the key itself")
+	case manifest.IsForbiddenUpstreamHeader(header):
+		return srv, usagef("the header %q belongs to the protocol, so MCPScope cannot set it", header)
+	}
+	srv.AuthTier, srv.Headers = "vaulted_header", map[string]string{header: onboard.HeaderRef(name, header)}
+	return srv, nil
+}
+
+func localServer(command []string, env repeated) (manifest.ServerConfig, error) {
+	srv := manifest.ServerConfig{Transport: "stdio"}
+	if len(command) == 0 || strings.TrimSpace(command[0]) == "" {
+		return srv, usagef("the command of the server is missing behind the two dashes")
+	}
+	const instead = "looks like a key, and the settings never hold one. Write ${NAME} in its place, and set that variable where your agents start"
+	if _, _, found := manifest.RedactCommand(command[0], command[1:]); found || slices.ContainsFunc(command, holdsKey) {
+		return srv, usagef("something in the command %s", instead)
+	}
+	srv.Command = manifest.ContractHome(command[0])
+	for _, arg := range command[1:] {
+		srv.Args = append(srv.Args, manifest.ContractHome(arg))
+	}
+	for _, pair := range env {
+		name, value, ok := strings.Cut(pair, "=")
+		if !ok || !variableName.MatchString(name) || holdsKey(name) {
+			return srv, usagef("--env takes a name and a value, such as --env LOG_LEVEL=debug")
+		}
+		if holdsKey(pair) || manifest.CheckNoSecretsKeyValue(name, value) != nil {
+			return srv, usagef("the value of %s %s", name, instead)
+		}
+		if srv.Env == nil {
+			srv.Env = map[string]string{}
+		}
+		srv.Env[name] = manifest.ContractHome(value)
+	}
+	return srv, nil
+}
+
+// putInto puts the new server into the settings, or says what is in its way.
+func (a addition) putInto(m *manifest.Manifest) error {
+	if old, taken := m.Servers[a.name]; taken {
+		what := old.URL
+		if old.Transport == "stdio" {
+			what = "a local server"
+		}
+		return fmt.Errorf("%s is already in MCPScope (%s). Choose another name, or take that one out first with: mcpscope remove %s", a.name, what, a.name)
+	}
+	if other := catalogName(m, a.name); other != a.name {
+		return fmt.Errorf("the name %s is taken, because MCPScope uses it in the address of %s. Choose another one", a.name, other)
+	}
+	if _, own := m.IsBrokerEndpoint(a.srv.URL); own {
+		return usagef("this is an address of MCPScope. Take the address of the server itself")
+	}
+	m.Servers[a.name] = a.srv
+	if err := m.Validate(); err != nil {
+		if strings.Contains(err.Error(), "home path") {
+			return errors.New("a word of the command has the path of a home folder behind other text. The settings can hold such a path only as a word of its own, such as --dir ~/notes in place of --dir=~/notes")
+		}
+		return err
+	}
+	return nil
+}
+
+// settings returns the settings with the new server in them. There can be none before it.
+func (a addition) settings() (*manifest.Manifest, error) {
+	if err := checkOldHome(a.path); err != nil {
+		return nil, err
+	}
+	m, err := loadOrNew(a.path)
+	if err != nil {
+		return nil, err
+	}
+	return m, a.putInto(m)
+}
+
+func (a addition) run(stdin, asJSON bool) error {
+	// Look first, so that nobody types a key for a server that cannot come.
+	if _, err := a.settings(); err != nil {
+		return err
+	}
+	key := ""
+	if a.header != "" {
+		var err error
+		if key, err = readKey(stdin, "", fmt.Sprintf("Key for the header %s of %s (it stays hidden): ", a.header, a.name)); err != nil {
+			return err
+		}
+	}
+	if err := manifest.WithLock(a.path, func() error { return a.save(key) }); err != nil {
+		return err
+	}
+	tellService(a.path, a.state)
+	paused := a.pausedStill()
+	if asJSON {
+		return printJSON(map[string]string{"server": a.name, "transport": a.srv.Transport, "auth_tier": a.srv.EffectiveAuthTier()})
+	}
+	a.print(key, paused)
+	return nil
+}
+
+func (a addition) save(key string) error {
+	m, err := a.settings()
+	if err != nil {
+		return err
+	}
+	if a.header == "" {
+		return manifest.Save(a.path, m)
+	}
+	store, err := oauth.NewStore(a.state)
+	if err != nil {
+		return err
+	}
+	return store.WithWriteLock(func(w *oauth.Writer) error {
+		return w.SetHeaderAndSave(a.srv.Headers[a.header], a.srv.URL, key, func() error { return manifest.Save(a.path, m) })
+	})
+}
+
+// pausedStill allows a new server that has the name of one that was paused and removed: the service
+// remembers a pause by the name. It reports whether the new one is paused all the same.
+func (a addition) pausedStill() bool {
+	if !pausedOnDisk(a.name) {
+		return false
+	}
+	return callService(a.path, 5*time.Second, func(ctx context.Context, bc *broker.Client, _ *manifest.Manifest) error {
+		return bc.EnableServer(ctx, a.name)
+	}) != nil
+}
+
+func (a addition) print(key string, paused bool) {
+	with := ""
+	if key != "" {
+		with = ". Its key is in the encrypted vault"
+	}
+	say("Added %s%s. It is off in every repository.\n", a.name, with)
+	if strings.EqualFold(a.header, "Authorization") && !strings.Contains(key, " ") {
+		say("  The header goes out exactly as you typed it. Most servers want the word Bearer and a space in front of the key.\n  To store it again: mcpscope vault set-header %s %s --value-stdin\n", a.name, a.header)
+	}
+	if paused {
+		say("  It is paused, as an earlier server with this name was. Allow it with: mcpscope resume %s\n", a.name)
+	}
+	if a.srv.EffectiveAuthTier() == "broker" {
+		say("Sign in with: mcpscope login %s\nThen turn it on in a repository with: mcpscope on %s\n", a.name, a.name)
+		return
+	}
+	say("Turn it on in a repository with: mcpscope on %s\n", a.name)
+}
