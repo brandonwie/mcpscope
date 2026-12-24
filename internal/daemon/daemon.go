@@ -84,7 +84,7 @@ type Options struct {
 	StateDir              string
 	ListenAddr            string        // overrides manifest.Broker.BaseURL host:port if set
 	SocketPath            string        // overrides manifest.Broker.SocketPath if set
-	WorktreeWatchInterval time.Duration // 0 => 2s default, <0 disables the loop of startWatcher
+	WorktreeWatchInterval time.Duration // 0 => 2s default, <0 disables the loops of startWatcher
 }
 
 // Daemon is MCPScope's standalone local loopback HTTP + Unix Domain Socket MCP proxy,

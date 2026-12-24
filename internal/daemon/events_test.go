@@ -675,6 +675,39 @@ func addWorktree(t *testing.T, root, folder string) {
 	noErr(t, errors.Join(os.MkdirAll(meta, 0o755), os.Mkdir(folder, 0o755), os.WriteFile(filepath.Join(meta, "gitdir"), []byte(folder+"/.git\n"), 0o644)))
 }
 
+// Writing the config files of many worktrees takes seconds. Here a pipe in the place of the
+// receipt makes it take as long as the test wants. Only the end of the daemon may wait for it.
+func TestEditIsSeenWhileWorktreesGetTheirFiles(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "web-app")
+	addWorktree(t, root, filepath.Join(dir, "docs"))
+	d, _ := startEventDaemon(t, Options{WorktreeWatchInterval: 20 * time.Millisecond}, &manifest.Manifest{})
+	receipt := filepath.Join(manifest.ReceiptsDir(d.opts.StateDir), "web-app.json")
+	noErr(t, errors.Join(os.MkdirAll(filepath.Dir(receipt), 0o700), syscall.Mkfifo(receipt, 0o600)))
+	log := readEvents(t, d)
+	log.next("hello")
+
+	m := emptyManifest()
+	m.Repos["web-app"] = manifest.RepoConfig{Path: root, Vendors: []string{"claude"}}
+	noErr(t, manifest.Save(d.opts.ManifestPath, m))
+	log.next("change")
+	held := holdReader(t, receipt)
+	m.Servers["linear"] = remoteServer("https://linear.invalid/mcp")
+	noErr(t, manifest.Save(d.opts.ManifestPath, m))
+	if ev := log.next("change"); !slices.Equal(ev.Topics, []string{"config"}) {
+		t.Fatalf("topics %v", ev.Topics)
+	}
+
+	ended := make(chan error, 1)
+	go func() { ended <- d.Shutdown(context.Background()) }()
+	select {
+	case <-ended:
+		t.Fatal("the daemon ended with a repository half written")
+	case <-time.After(50 * time.Millisecond):
+	}
+	noErr(t, errors.Join(os.Remove(receipt), held.Close(), <-ended))
+}
+
 func TestSyncRunsOncePerChange(t *testing.T) {
 	dir := t.TempDir()
 	folder := func(name string) string { return filepath.Join(dir, name) }

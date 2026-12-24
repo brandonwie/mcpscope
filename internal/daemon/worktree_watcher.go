@@ -17,7 +17,9 @@ import (
 
 const defaultWorktreeWatchInterval = 2 * time.Second
 
-// startWatcher starts a loop that runs until the daemon stops.
+// startWatcher starts two loops that run until the daemon stops. They are apart, because
+// writing the config files of many worktrees takes seconds, and an edit of manifest.json
+// must not wait for that.
 func (d *Daemon) startWatcher() {
 	interval := d.opts.WorktreeWatchInterval
 	if interval < 0 {
@@ -26,21 +28,24 @@ func (d *Daemon) startWatcher() {
 	if interval == 0 {
 		interval = defaultWorktreeWatchInterval
 	}
-	d.watchWG.Add(1)
-	go func() {
-		defer d.watchWG.Done()
-		synced := map[string]string{}
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for d.root.Err() == nil {
-			d.refresh()
-			d.syncWorktrees(synced)
-			select {
-			case <-d.root.Done():
-			case <-ticker.C:
+	loop := func(pass func()) {
+		d.watchWG.Add(1)
+		go func() {
+			defer d.watchWG.Done()
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			for d.root.Err() == nil {
+				pass()
+				select {
+				case <-d.root.Done():
+				case <-ticker.C:
+				}
 			}
-		}
-	}()
+		}()
+	}
+	loop(d.refresh)
+	synced := map[string]string{}
+	loop(func() { d.syncWorktrees(synced) })
 }
 
 // syncWorktrees writes the config files of each repository whose worktrees changed since the
