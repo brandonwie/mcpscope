@@ -492,3 +492,17 @@ func TestImportB3LazyPostgresLauncher(t *testing.T) {
 		t.Fatalf("unknown launcher was not reported: %v", skipped)
 	}
 }
+
+// The daemon compares the texts of two reads to see if a broken manifest changed.
+func TestValidateSaysTheSameEachTime(t *testing.T) {
+	m := &Manifest{SchemaVersion: SchemaVersion, Broker: DefaultBroker(), Servers: map[string]ServerConfig{}}
+	for _, name := range []string{"notion", "linear", "sentry"} {
+		m.Servers[name] = ServerConfig{Transport: "http", URL: "https://mcp.example.com", BrokerID: "shared", Headers: map[string]string{"X-Team": "a\nb", "x-team": "a"}}
+	}
+	want := m.Validate().Error()
+	for range 50 {
+		if got := m.Validate().Error(); got != want {
+			t.Fatalf("got  %s\nwant %s", got, want)
+		}
+	}
+}

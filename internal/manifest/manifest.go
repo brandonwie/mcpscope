@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -409,7 +411,9 @@ func Save(path string, m *Manifest) error {
 	return nil
 }
 
-// Validate enforces all fail-closed manifest invariants.
+// Validate enforces all fail-closed manifest invariants. The same manifest always gives the
+// same text, because the daemon compares it to see if anything changed. So the checks that
+// look for a second server or header go in sorted order.
 func (m *Manifest) Validate() error {
 	var errs []string
 	if m.SchemaVersion != SchemaVersion {
@@ -426,7 +430,8 @@ func (m *Manifest) Validate() error {
 	}
 
 	brokerIDs := map[string]string{}
-	for name, srv := range m.Servers {
+	for _, name := range slices.Sorted(maps.Keys(m.Servers)) {
+		srv := m.Servers[name]
 		if name == GatewayServerName || srv.EffectiveBrokerID(name) == GatewayServerName {
 			errs = append(errs, fmt.Sprintf("servers.%s: %q is reserved for the gateway (name and broker ID)", name, GatewayServerName))
 		}
@@ -451,7 +456,8 @@ func (m *Manifest) Validate() error {
 		}
 		seenHeaders := map[string]bool{}
 		vaulted := false
-		for k, v := range srv.Headers {
+		for _, k := range slices.Sorted(maps.Keys(srv.Headers)) {
+			v := srv.Headers[k]
 			key := strings.ToLower(k)
 			if !validHeaderName.MatchString(k) || IsForbiddenUpstreamHeader(k) || seenHeaders[key] || strings.ContainsAny(v, "\r\n") ||
 				absHomePathRe.MatchString(v) || CheckNoSecrets(k) != nil || CheckNoSecretsKeyValue(k, v) != nil {

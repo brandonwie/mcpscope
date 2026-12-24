@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -169,6 +170,7 @@ func TestEventStreamReportsEachChangeOnce(t *testing.T) {
 	signInElsewhere := func() error {
 		return otherProcess.Put(oauth.TokenRecord{ServerID: "notion", UpstreamURL: "https://notion.invalid/mcp", AccessToken: "token", ExpiresAt: time.Now().Add(time.Hour)})
 	}
+	readStatus := func() error { _, err := client.ListServers(ctx); return err }
 	setHeader := func() error {
 		if err := otherProcess.PutHeader(sentryRef, "https://sentry.invalid/mcp", "value"); err != nil {
 			return err
@@ -243,13 +245,20 @@ func TestEventStreamReportsEachChangeOnce(t *testing.T) {
 			}
 			return nil
 		}, []string{"config"}, nil},
-		{"read the broken manifest again", func() error { _, err := client.ListServers(ctx); return err }, nil, nil},
-		{"put the last good manifest back with its old time", func() error {
-			if err := errors.Join(os.WriteFile(path, good, 0o600), os.Chtimes(path, goodTime, goodTime)); err != nil {
-				return err
+		{"read the broken manifest again", readStatus, nil, nil},
+		{"break it in another way", func() error {
+			shared := bytes.ReplaceAll(good, []byte(`"transport": "http"`), []byte(`"transport": "http", "broker_id": "shared"`))
+			return errors.Join(os.WriteFile(path, shared, 0o600), readStatus())
+		}, []string{"config"}, nil},
+		{"read it again and again", func() error {
+			var err error
+			for range 20 { // The text of the error must not depend on the order of a map.
+				err = errors.Join(err, readStatus())
 			}
-			_, err := client.ListServers(ctx)
 			return err
+		}, nil, nil},
+		{"put the last good manifest back with its old time", func() error {
+			return errors.Join(os.WriteFile(path, good, 0o600), os.Chtimes(path, goodTime, goodTime), readStatus())
 		}, []string{"config"}, nil},
 	} {
 		if err := step.act(); err != nil {
