@@ -37,6 +37,7 @@ extension AppStore {
         let items = attention.filter { concerns($0, scope) }
         let problems = items.filter { $0.severity != .info }.map(line)
         let choices = items.filter { $0.severity == .info }.map(line)
+        if case .server = scope, problems.isEmpty, !choices.isEmpty { return Answer(lines: choices) }
         return Answer(lines: (problems.isEmpty ? [fine(scope)] : problems) + choices)
     }
 
@@ -87,6 +88,10 @@ extension AppStore {
             detail = ready == 0 ? "No server is on here." : "\(count(ready, "server")) ready for your agents"
         case let .server(name):
             let usedBy = server(name)?.usedBy ?? []
+            if usedBy.isEmpty, let state = server(name).flatMap(state(of:)), let glyph = state.glyph {
+                // `attention` is only about servers that somebody uses.
+                return .init(id: "unused", glyph: glyph, title: state.word, detail: "It is off in every repository, so no agent misses it.")
+            }
             title = usedBy.isEmpty ? "Not in use" : "Works"
             detail = usedBy.isEmpty ? "It is off in every repository." : "On in \(usedBy.formatted())"
         }
