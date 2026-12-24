@@ -14,6 +14,7 @@ public struct AttentionItem: Codable, Equatable, Identifiable, Sendable {
         case resume
         case setHeader = "set_header"
         case removeRepo = "remove_repo"
+        case moveData = "move_data"
     }
 
     public var id: String { [code, server ?? "", repo ?? ""].joined(separator: ":") }

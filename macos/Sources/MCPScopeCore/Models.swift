@@ -159,6 +159,10 @@ public struct CatalogServerRow: Codable, Equatable, Identifiable, Sendable, Serv
     public let connected: Bool?
     /// Slugs of the repos where this server is on.
     public var usedBy: [String]
+    /// The headers for which the vault holds a key or needs one.
+    public let keyHeaders: [String]
+    /// The names of the environment values of a local server. The values never leave the CLI.
+    public let envNames: [String]
     public var isConnected: Bool { connected ?? brokerAlive }
     public var tokenExpiryDate: Date? { tokenExpiresAt.flatMap(Date.init(goTimestamp:)) }
 
@@ -175,6 +179,8 @@ public struct CatalogServerRow: Codable, Equatable, Identifiable, Sendable, Serv
         case lastError = "last_error"
         case tokenExpiresAt = "token_expires_at"
         case usedBy = "used_by"
+        case keyHeaders = "key_headers"
+        case envNames = "env_names"
     }
 }
 
@@ -187,7 +193,8 @@ public struct RepoRow: Codable, Equatable, Identifiable, Sendable {
     public var isGatewayEnabled: Bool { gatewayEnabled ?? false }
     /// MCPScope only watches this repo. It changes no file there, so its servers have no switch.
     public var isReadOnly: Bool { trackOnly ?? vendors.isEmpty }
-    public let vendors: [String]
+    /// The agents that get the servers: `claude`, `codex`, `agy` (Antigravity) and `opencode`.
+    public var vendors: [String]
     public var servers: [RepoServerRow]
 
     // Since 0.4.

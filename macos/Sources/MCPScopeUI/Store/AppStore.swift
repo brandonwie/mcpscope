@@ -92,6 +92,12 @@ public final class AppStore {
 
     // MARK: - Messages and navigation
 
+    /// The last switch or pause, for Undo. Nil after a minute and after `undoLastSwitch()`.
+    public internal(set) var lastSwitch: SwitchUndo?
+    var newSessionSwitches: Set<ServerInRepo> = []
+    /// The server whose key the user wants to enter. The Servers page shows the form and sets it to nil.
+    public var keyRequest: String?
+
     /// Messages about finished work, oldest first. They leave by themselves, except errors, which stay
     /// until the user dismisses them or tries the same thing again.
     public internal(set) var notices: [Notice] = []
@@ -220,6 +226,7 @@ public final class AppStore {
     /// Call it when the panel or a window becomes visible. The store then refreshes at once.
     public func surfaceAppeared(_ surface: Surface) {
         visible.insert(surface)
+        newSessionSwitches = []
         reload(includingSetup: true)
     }
 

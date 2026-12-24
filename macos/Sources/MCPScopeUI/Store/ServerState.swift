@@ -1,0 +1,45 @@
+import MCPScopeCore
+
+/// What stands beside the switch of a server when the switch alone would mislead.
+public struct ServerState: Hashable, Sendable {
+    public let word: String
+    public let glyph: StateGlyph?
+
+    init(_ word: String, _ glyph: StateGlyph? = nil) {
+        self.word = word
+        self.glyph = glyph
+    }
+}
+
+extension AppStore {
+    /// The state of a server in one repo. Nil while there is nothing to say: the server works, or it is off.
+    public func state(of server: RepoServerRow, in repo: RepoRow) -> ServerState? {
+        if server.signIn == .byAgent { return ServerState("Signs in inside each agent") }
+        guard server.enabled else { return nil }
+        if let state = trouble(with: server) { return state }
+        return waitsForNewSession(server.name, in: repo.slug) ? ServerState("From the next session") : nil
+    }
+
+    /// The state of a server for all repos. Nil while nothing is wrong with it.
+    public func state(of server: CatalogServerRow) -> ServerState? {
+        trouble(with: server)
+    }
+
+    /// Whether the server has a switch at all. Agents sign in to some servers on their own, and then
+    /// MCPScope cannot turn the server on or off.
+    public func hasSwitch(_ server: some ServerFacts, in repo: RepoRow) -> Bool {
+        !repo.isReadOnly && server.signIn != .byAgent
+    }
+
+    private func trouble(with server: some ServerFacts) -> ServerState? {
+        if isSigningIn(to: server.name) { return ServerState("Waiting for the browser…", .working) }
+        if server.isPaused { return ServerState("Paused", .paused) }
+        switch server.signIn {
+        case .required: return ServerState("Signed out", .problem)
+        case .secretMissing: return ServerState("Key missing", .problem)
+        default: break
+        }
+        let fails = attention.contains { $0.server == server.name && $0.severity != .info }
+        return fails ? ServerState("Not working", .problem) : nil
+    }
+}

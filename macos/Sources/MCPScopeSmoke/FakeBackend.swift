@@ -322,6 +322,8 @@ final class FakeHost: AppHost {
     var folder: URL?
     func openWindow() { opened.append("window") }
     func openSettings() { opened.append("settings") }
+    func closePanel() { opened.append("no panel") }
+    func quit() { opened.append("quit") }
     func open(_ page: URL) { opened.append(page.absoluteString) }
     func chooseFolder(title: String, message: String) async -> URL? { folder }
 }

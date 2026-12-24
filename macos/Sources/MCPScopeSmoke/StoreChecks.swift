@@ -142,7 +142,11 @@ extension MCPScopeSmoke {
         await off.value
         try expect(!store.isPending(item) && isOn(store, "notion", "web-app") == false && cli.on["web-app"]?["notion"] == false,
                    "a finished switch")
-        try expect(store.notices.first?.kind == .info, "a note that running sessions do not see it")
+        try expect(store.lastSwitch?.text == "notion is off in web-app from the next session"
+            && store.waitsForNewSession("notion", in: "web-app"), "a note that running sessions do not see it")
+        store.undoLastSwitch()
+        try expect(isOn(store, "notion", "web-app") == true && store.lastSwitch == nil, "the old position after Undo, and no second Undo")
+        await store.setServer("notion", in: "web-app", on: false).value
 
         // An answer from before a change can arrive after it. It must not move the switch back.
         cli.held = ["status"]
@@ -150,7 +154,7 @@ extension MCPScopeSmoke {
         let slow = store.refresh()
         try await eventually("a slow status") { cli.count("status") == asked + 1 }
         let again = store.setServer("notion", in: "web-app", on: true)
-        try await eventually("a change during the status") { cli.on["web-app"]?["notion"] == true && !store.notices.isEmpty }
+        try await eventually("a change during the status") { cli.on["web-app"]?["notion"] == true && store.waitsForNewSession("notion", in: "web-app") }
         let isMoved = Flag()
         withObservationTracking { _ = store.repos } onChange: { isMoved.set() }
         cli.release()
@@ -165,7 +169,7 @@ extension MCPScopeSmoke {
         try expect(isOn(store, "notion", "web-app") == true && store.notices.isEmpty, "the new position, without the old notice")
         await on.value
         try expect(isOn(store, "notion", "web-app") == false && store.notices.map(\.detail) == ["the file is in Git"]
-            && store.notices.first?.kind == .error, "the old position and the reason")
+            && store.notices.first?.kind == .error && store.lastSwitch == nil, "the old position and the reason")
         try await Task.sleep(for: .milliseconds(800))
         try expect(store.notices.count == 1, "an error that stays")
         store.dismiss(store.notices[0])

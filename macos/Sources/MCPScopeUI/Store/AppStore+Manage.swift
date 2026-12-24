@@ -1,0 +1,151 @@
+import Foundation
+import MCPScopeCore
+
+// MARK: - The catalog
+
+extension AppStore {
+    /// Adds a server to the catalog. It is off in every repo until the user turns it on. The result is true
+    /// when it worked, so that a form can close. The reason for a failure is an error notice about
+    /// `.server(name)`, which a form shows itself, because it covers the notices of the window.
+    @discardableResult
+    public func addServer(_ draft: ServerDraft) -> Task<Bool, Never> {
+        let server = draft.server
+        return attempt(.server(server.name), failure: "Could not add \(server.name)") { [self] in
+            try await backend.addServer(server)
+            route = .servers(server.name)
+            post(.success, "Added \(server.name).", detail: "Turn it on in a repository to use it.", about: .server(server.name))
+        }
+    }
+
+    /// Asks if a server should leave the catalog and every repo.
+    public func askToRemoveServer(_ name: String) {
+        let usedBy = server(name)?.usedBy ?? []
+        var lines = [usedBy.isEmpty ? "No repository uses it." : "It is on in \(usedBy.formatted()). Agents there lose it."]
+        let isKey = server(name)?.signIn == .secretStored
+        if canSignOut(of: name) { lines.append("MCPScope deletes its \(isKey ? "key" : "sign-in") from this Mac.") }
+        lines.append("MCPScope makes a backup first, so you can take this back."
+            + (canSignOut(of: name) ? " You then \(isKey ? "enter the key" : "sign in") again." : ""))
+        ask("Remove \(name) from MCPScope?", lines.joined(separator: " "), button: "Remove", isDestructive: true, about: .server(name)) { [self] in
+            change(.server(name), failure: "Could not remove \(name)") { [self] in
+                let result = try await backend.removeServer(name: name)
+                if preferences.lastOpenedServer == name { preferences.lastOpenedServer = nil }
+                if route == .servers(name) { route = .servers() }
+                connectionTests = connectionTests.filter { $0.key.server != name }
+                post(.success, "Removed \(name).", about: .server(name), backupID: result.backupID)
+            }
+        }
+    }
+
+    /// Saves the key that a server wants in a header. The result is true when it worked.
+    @discardableResult
+    public func storeKey(_ key: String, header: String, for server: String) -> Task<Bool, Never> {
+        attempt(.server(server), failure: "Could not save the key of \(server)") { [self] in
+            try await backend.storeKey(server: server, header: header, key: key)
+            post(.success, "Saved the key of \(server).", about: .server(server))
+        }
+    }
+
+    /// Takes back the permission to run the command of a local server. Where the server was live, agents
+    /// get it in new sessions again.
+    @discardableResult
+    public func disallowCommand(of server: String) -> Task<Void, Never> {
+        change(.server(server), failure: "Could not take back the permission of \(server)") { [self] in
+            let repos = try await backend.disallow(server: server).changedRepos
+            post(.success, "MCPScope no longer runs the command of \(server).",
+                 detail: repos.isEmpty ? nil : "Agents in \(repos.formatted()) start it themselves, in new sessions.", about: .server(server))
+        }
+    }
+
+    /// Runs a change and says whether it worked.
+    private func attempt(_ item: PendingItem, failure: String, _ work: @escaping @MainActor () async throws -> Void) -> Task<Bool, Never> {
+        final class Result { var worked = false }
+        let result = Result()
+        let task = change(item, failure: failure) {
+            try await work()
+            result.worked = true
+        }
+        return Task {
+            await task.value
+            return result.worked
+        }
+    }
+}
+
+// MARK: - A repo
+
+extension AppStore {
+    /// Takes a server off the list of a repo. Off alone keeps it in the list.
+    @discardableResult
+    public func takeOff(_ server: String, from slug: String) -> Task<Void, Never> {
+        let item = PendingItem.serverInRepo(server: server, repo: slug)
+        let row = repo(slug)?.servers.first { $0.name == server }
+        let undo = SwitchUndo(text: "\(server) is no longer in \(slug)", item: item,
+                              before: .server(server, repo: slug, wasOn: row?.enabled, exposure: row?.exposure.flatMap(Exposure.init)))
+        remember(undo)
+        return change(item, failure: "Could not take \(server) off \(slug)", edit: { $0.snapshot?.takeOff(server, from: slug) }) { [self] in
+            do {
+                try await backend.takeOff(server: server, repo: slug)
+            } catch {
+                forget(undo)
+                throw error
+            }
+        }
+    }
+
+    /// Chooses which agents get the servers of this repo. Pass the IDs that `RepoRow.vendors` uses.
+    @discardableResult
+    public func setAgents(_ agents: [String], of slug: String) -> Task<Void, Never> {
+        change(.repo(slug), failure: "Could not change the agents of \(slug)", edit: { $0.snapshot?.setAgents(agents, of: slug) }) { [self] in
+            _ = try await backend.setAgents(repo: slug, agents: agents)
+        }
+    }
+}
+
+extension StatusSnapshot {
+    mutating func takeOff(_ server: String, from slug: String) {
+        guard let r = repos.firstIndex(where: { $0.slug == slug }) else { return }
+        repos[r].servers.removeAll { $0.name == server }
+        if let c = catalog.firstIndex(where: { $0.name == server }) { catalog[c].usedBy.removeAll { $0 == slug } }
+    }
+
+    mutating func setAgents(_ agents: [String], of slug: String) {
+        guard let r = repos.firstIndex(where: { $0.slug == slug }) else { return }
+        repos[r].vendors = agents
+    }
+}
+
+// MARK: - Backups and old data
+
+extension AppStore {
+    /// Asks if these backups should be deleted.
+    public func askToDelete(_ records: [BackupRecord]) {
+        guard let first = records.first else { return }
+        let isOne = records.count == 1
+        ask(isOne ? "Delete this backup?" : "Delete \(records.count) backups?",
+            "You cannot go back to \(isOne ? "this state" : "these states") any more.",
+            button: "Delete", isDestructive: true, about: .backup(first.id)) { [self] in
+            change(.backup(first.id), failure: isOne ? "Could not delete the backup" : "Could not delete the backups") { [self] in
+                let deleted = Set(try await backend.deleteBackups(ids: records.map(\.id)).deleted)
+                backups.value?.removeAll { deleted.contains($0.id) }
+                notices.removeAll { $0.backupID.map(deleted.contains) == true }
+                loadBackups()
+            }
+        }
+    }
+
+    /// Says what the move of an old installation changes, and asks before it starts.
+    @discardableResult
+    public func askToMoveData() -> Task<Void, Never> {
+        let item = PendingItem.global(.migration)
+        return change(item, failure: "Could not look at the old data") { [self] in
+            let plan = try await backend.migrateHome(dryRun: true)
+            let files = plan.migratedFiles.count, old = plan.cleanedLegacyStubs.count
+            ask("Move your MCPScope data to \((plan.homeDir as NSString).abbreviatingWithTildeInPath)?",
+                "MCPScope makes a backup, copies its settings, sign-ins and keys (\(files) \(files == 1 ? "file" : "files")), and updates the "
+                    + "config files of your repositories."
+                    + (old == 0 ? "" : " It removes \(old) old MCPScope \(old == 1 ? "file" : "files") from them.")
+                    + " The service restarts. The old folders stay.",
+                button: "Move", about: item) { [self] in migrateLegacyHome() }
+        }
+    }
+}

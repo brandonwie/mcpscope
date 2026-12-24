@@ -17,15 +17,20 @@ final class ChildProcess: @unchecked Sendable {
     private let running = DispatchGroup()
     private let process = Process()
     private let input: Pipe?
+    private let text: Data?
     private var channels: [DispatchIO] = []
     private var stdout = Data()
     private var stderr = Data()
     private var timedOut = false
 
-    /// - Parameter holdsInputOpen: keeps the child's stdin open until `closeInput()`
-    ///   or until this app ends, also by a crash. Otherwise the child reads nothing.
-    init(_ executable: URL, _ arguments: [String], environment: [String: String]? = nil, holdsInputOpen: Bool = false) {
-        input = holdsInputOpen ? Pipe() : nil
+    /// - Parameters:
+    ///   - text: what the child reads from its stdin, at most a few kilobytes.
+    ///   - holdsInputOpen: keeps the child's stdin open until `closeInput()`
+    ///     or until this app ends, also by a crash. Without both the child reads nothing.
+    init(_ executable: URL, _ arguments: [String], environment: [String: String]? = nil, text: Data? = nil,
+         holdsInputOpen: Bool = false) {
+        self.text = text
+        input = holdsInputOpen || text != nil ? Pipe() : nil
         process.executableURL = executable
         process.arguments = arguments
         // An explicit nil starts the child with an empty environment, not with the one of this process.
@@ -46,6 +51,12 @@ final class ChildProcess: @unchecked Sendable {
             } catch {
                 process.terminationHandler = nil
                 throw error
+            }
+            if let text, let writer = input?.fileHandleForWriting {
+                // A child that ended early must not end this app with SIGPIPE.
+                _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+                try? writer.write(contentsOf: text)
+                try? writer.close()
             }
             running.enter()
             drain(out.fileHandleForReading) { [self] chunk in

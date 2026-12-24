@@ -104,7 +104,11 @@ extension AppStore {
         case (.restartService, _, _): restartService()
         case let (.signIn, server?, _): signIn(to: server)
         case let (.resume, server?, _): setPaused(false, server: server)
+        case let (.setHeader, server?, _):
+            keyRequest = server
+            show(.servers(server))
         case let (.removeRepo, _, repo?): askToDisconnect(repo, removingFiles: false)
+        case (.moveData, _, _): askToMoveData()
         case let (_, server?, _): show(.servers(server))
         case let (_, _, repo?): show(.repos(repo))
         default: show(.health)
@@ -174,8 +178,10 @@ extension AttentionItem {
         case .restartService: return "Restart"
         case .signIn: return "Sign In"
         case .resume: return "Resume"
-        case .removeRepo: return "Remove…"
-        case .setHeader, nil: return "Show"
+        case .setHeader: return "Enter Key…"
+        case .removeRepo: return "Disconnect…"
+        case .moveData: return "Move Data…"
+        case nil: return "Show Details"
         }
     }
 }

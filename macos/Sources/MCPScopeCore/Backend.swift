@@ -42,6 +42,19 @@ public protocol Backend: Sendable {
     func renderAll() async throws
     func restore(backupID: String) async throws -> RestoreResult
 
+    // MARK: Managing
+
+    func addServer(_ server: NewServer) async throws
+    func removeServer(name: String) async throws -> RemoveServerResult
+    /// Turns the server off in the repo and takes it off the repo's list.
+    func takeOff(server: String, repo: String) async throws
+    func setAgents(repo: String, agents: [String]) async throws -> AgentsResult
+    /// Takes back the permission to run the command of a local server.
+    func disallow(server: String) async throws -> DisallowResult
+    /// Saves a key for this header in the vault.
+    func storeKey(server: String, header: String, key: String) async throws
+    func deleteBackups(ids: [String]) async throws -> DeleteBackupsResult
+
     // MARK: Import and setup
 
     func onboardPlan() async throws -> OnboardPlan
@@ -106,6 +119,14 @@ extension PartialBackend {
     public func removeRepo(slug: String, clean: Bool) async throws { throw unavailable }
     public func renderAll() async throws { throw unavailable }
     public func restore(backupID: String) async throws -> RestoreResult { throw unavailable }
+
+    public func addServer(_ server: NewServer) async throws { throw unavailable }
+    public func removeServer(name: String) async throws -> RemoveServerResult { throw unavailable }
+    public func takeOff(server: String, repo: String) async throws { throw unavailable }
+    public func setAgents(repo: String, agents: [String]) async throws -> AgentsResult { throw unavailable }
+    public func disallow(server: String) async throws -> DisallowResult { throw unavailable }
+    public func storeKey(server: String, header: String, key: String) async throws { throw unavailable }
+    public func deleteBackups(ids: [String]) async throws -> DeleteBackupsResult { throw unavailable }
 
     public func onboardPlan() async throws -> OnboardPlan { throw unavailable }
     public func onboardApply(planSHA: String, servers: [String], vaultHeaders: Bool,

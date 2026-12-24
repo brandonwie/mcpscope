@@ -25,6 +25,10 @@ public protocol AppHost: AnyObject {
     func openWindow()
     /// Opens the settings window or brings it to the front.
     func openSettings()
+    /// Closes the menu bar panel, for example after it has opened the window.
+    func closePanel()
+    /// Quits the app. The app first asks what happens to a service that it runs itself.
+    func quit()
     /// Opens a web page in the browser.
     func open(_ page: URL)
     /// Lets the user pick one folder. Nil when the user cancels. The main window is already open.

@@ -15,7 +15,8 @@ extension AppStore {
     ///   approval first. Nothing changes until the user accepts.
     /// - `.native` writes it to the agents' config files, for new sessions.
     ///
-    /// A notice says when running sessions do not see the change.
+    /// `lastSwitch` offers Undo, and `waitsForNewSession(_:in:)` says when running sessions do not see the
+    /// change.
     @discardableResult
     public func setServer(_ server: String, in repo: String, on: Bool, exposure: Exposure? = nil) -> Task<Void, Never> {
         let row = repoServer(server, in: repo)
@@ -35,15 +36,30 @@ extension AppStore {
     @discardableResult
     private func setServer(_ server: String, in repo: String, on: Bool, exposure: Exposure?,
                            approvesCommand: Bool) -> Task<Void, Never> {
-        let item = PendingItem.serverInRepo(server: server, repo: repo)
+        let item = PendingItem.serverInRepo(server: server, repo: repo), key = ServerInRepo(server: server, repo: repo)
+        let before = self.repo(repo)?.servers.first { $0.name == server }
+        let isOnlyMode = before?.enabled == on && exposure != nil
+        let undo = SwitchUndo(
+            text: isOnlyMode
+                ? "\(server) is \(exposure == .gateway ? "live" : "in new sessions") in \(repo)"
+                : "\(server) is \(on ? "on" : "off") in \(repo)",
+            item: item,
+            before: .server(server, repo: repo, wasOn: before?.enabled, exposure: before?.exposure.flatMap(Exposure.init))
+        )
+        remember(undo)
+        newSessionSwitches.remove(key)
         return change(item, failure: "Could not turn \(server) \(on ? "on" : "off") in \(repo)", edit: {
             $0.snapshot?.setServer(server, in: repo, on: on, exposure: exposure)
         }) { [self] in
-            let result = try await backend.toggle(repo: repo, server: server, enabled: on, exposure: exposure?.rawValue,
-                                                  approveStdio: approvesCommand)
-            if result.appliesTo != "live" {
-                post(.info, "\(server) is \(result.enabled ? "on" : "off") in \(repo) for new sessions.",
-                     detail: "Agent sessions that already run do not see this change.", about: item)
+            do {
+                let result = try await backend.toggle(repo: repo, server: server, enabled: on, exposure: exposure?.rawValue,
+                                                      approveStdio: approvesCommand)
+                guard result.appliesTo != "live" else { return }
+                newSessionSwitches.insert(key)
+                if lastSwitch?.id == undo.id, !isOnlyMode { lastSwitch?.text += " from the next session" }
+            } catch {
+                forget(undo)
+                throw error
             }
         }
     }
@@ -121,13 +137,17 @@ extension AppStore {
     /// Pauses a server in every repo at once, or resumes it. The repos keep their own switches.
     @discardableResult
     public func setPaused(_ paused: Bool, server: String) -> Task<Void, Never> {
-        change(.server(server), failure: "Could not \(paused ? "pause" : "resume") \(server)", edit: {
+        let undo = SwitchUndo(text: paused ? "\(server) is paused everywhere" : "\(server) is no longer paused",
+                              item: .server(server), before: .pause(server, wasPaused: !paused))
+        remember(undo)
+        return change(.server(server), failure: "Could not \(paused ? "pause" : "resume") \(server)", edit: {
             $0.snapshot?.setPaused(paused, server: server)
         }) { [self] in
-            _ = try await backend.setKill(server: server, killed: paused)
-            if paused {
-                post(.info, "\(server) is paused everywhere.", detail: "Agents get no tools from it until you resume it.",
-                     about: .server(server))
+            do {
+                _ = try await backend.setKill(server: server, killed: paused)
+            } catch {
+                forget(undo)
+                throw error
             }
         }
     }

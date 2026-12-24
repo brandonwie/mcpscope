@@ -7,6 +7,8 @@ public struct ActivityEvent: Decodable, Equatable, Identifiable, Sendable {
     public let time: Date
     /// The broker ID of the server (`ServerFacts.brokerKey`). Most often this is also its name.
     public let server: String
+    /// The slug of the repo that the agent works in. Nil when the service cannot tell.
+    public let repo: String?
     /// The MCP method, for example `tools/call`.
     public let method: String
     public let tool: String?
@@ -15,12 +17,15 @@ public struct ActivityEvent: Decodable, Equatable, Identifiable, Sendable {
     public let statusCode: Int
     public let latencyMS: Int64
     public let error: String?
+    /// Why MCPScope itself refused the request: `paused`, `off`, `signed_out` or `key_missing`. Nil when it
+    /// went on to the server.
+    public let blocked: String?
 
     public var isCacheHit: Bool { cacheStatus?.uppercased().hasPrefix("HIT") ?? false }
     public var failed: Bool { statusCode >= 400 || !(error ?? "").isEmpty }
 
     enum CodingKeys: String, CodingKey {
-        case server, method, tool, error
+        case server, repo, method, tool, error, blocked
         case time = "timestamp"
         case cacheStatus = "cache_status"
         case statusCode = "status_code"
@@ -35,12 +40,14 @@ public struct ActivityEvent: Decodable, Equatable, Identifiable, Sendable {
         }
         self.time = time
         server = try c.decode(String.self, forKey: .server)
+        repo = try c.decodeIfPresent(String.self, forKey: .repo).flatMap { $0.isEmpty ? nil : $0 }
         method = try c.decode(String.self, forKey: .method)
         tool = try c.decodeIfPresent(String.self, forKey: .tool)
         cacheStatus = try c.decodeIfPresent(String.self, forKey: .cacheStatus)
         statusCode = try c.decodeIfPresent(Int.self, forKey: .statusCode) ?? 0
         latencyMS = try c.decodeIfPresent(Int64.self, forKey: .latencyMS) ?? 0
         error = try c.decodeIfPresent(String.self, forKey: .error)
+        blocked = try c.decodeIfPresent(String.self, forKey: .blocked).flatMap { $0.isEmpty ? nil : $0 }
         id = [timestamp, server, method, tool ?? "", String(latencyMS)].joined(separator: "|")
     }
 }

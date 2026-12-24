@@ -172,7 +172,7 @@ public struct CLIRunner: Sendable {
         return false
     }
 
-    private func manifestArgs() -> [String] {
+    func manifestArgs() -> [String] {
         guard let mp = manifestPath, !mp.isEmpty else { return [] }
         return ["--manifest", mp]
     }
@@ -183,10 +183,10 @@ public struct CLIRunner: Sendable {
 
     /// Runs a command to its end and returns its stdout. The command is stopped when `timeout`
     /// is over or when the calling task is cancelled.
-    public func runRaw(_ args: [String], timeout: Duration = .seconds(30),
+    public func runRaw(_ args: [String], input: String? = nil, timeout: Duration = .seconds(30),
                        allowNonZeroWithStdout: Bool = false) async throws -> Data {
         try Task.checkCancellation()
-        let child = ChildProcess(binaryURL, args)
+        let child = ChildProcess(binaryURL, args, text: input.map { Data($0.utf8) })
         try child.start()
         child.stop(after: timeout, isTimeout: true)
         let exit = await withTaskCancellationHandler {
@@ -210,7 +210,7 @@ public struct CLIRunner: Sendable {
         try decode(await runRaw(args, timeout: timeout, allowNonZeroWithStdout: allowNonZeroWithStdout))
     }
 
-    private func decode<T: Decodable>(_ data: Data) throws -> T {
+    func decode<T: Decodable>(_ data: Data) throws -> T {
         do {
             return try JSONDecoder().decode(T.self, from: data)
         } catch {
@@ -221,9 +221,9 @@ public struct CLIRunner: Sendable {
     /// Runs a command that changes something. A cancelled caller does not stop it, because a command
     /// that ends halfway can leave some files changed and others not. Only the time limit does.
     @discardableResult
-    private func change(_ args: [String], allowNonZeroWithStdout: Bool = false) async throws -> Data {
+    func change(_ args: [String], input: String? = nil, allowNonZeroWithStdout: Bool = false) async throws -> Data {
         try await Task {
-            try await runRaw(args, timeout: Self.longLimit, allowNonZeroWithStdout: allowNonZeroWithStdout)
+            try await runRaw(args, input: input, timeout: Self.longLimit, allowNonZeroWithStdout: allowNonZeroWithStdout)
         }.value
     }
 
