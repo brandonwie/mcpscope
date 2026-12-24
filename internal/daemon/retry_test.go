@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -115,17 +114,8 @@ func TestOneAnswerWakesTheOthers(t *testing.T) {
 // Only a request that can help, and that somebody wants, is worth a try.
 func TestWhoIsTriedAgain(t *testing.T) {
 	ctx := context.Background()
-	setRepo := func(change func(*manifest.RepoConfig)) func(*Daemon, *broker.Client) error {
-		return func(d *Daemon, client *broker.Client) error {
-			m, err := manifest.Load(d.opts.ManifestPath)
-			if err != nil {
-				return err
-			}
-			repo := m.Repos["web-app"]
-			change(&repo)
-			m.Repos["web-app"] = repo
-			return errors.Join(manifest.Save(d.opts.ManifestPath, m), client.Reload(ctx))
-		}
+	readOnly := func(d *Daemon, client *broker.Client) error {
+		return changeWebApp(d, client, func(repo *manifest.RepoConfig) { repo.Vendors = nil })
 	}
 	for name, tc := range map[string]struct {
 		answers        answers
@@ -139,8 +129,8 @@ func TestWhoIsTriedAgain(t *testing.T) {
 		"one bad request":   {answers{"tools/call": rpcAnswer(refuses)}, false, nil, false, true},
 		"refused tool list": {answers{"tools/list": rpcAnswer(refuses), "tools/call": rpcAnswer(refuses)}, false, nil, true, true},
 		"paused":            {answers{"": httpAnswer(503)}, false, func(_ *Daemon, c *broker.Client) error { return c.DisableServer(ctx, "notion") }, false, false},
-		"off":               {answers{"": httpAnswer(503)}, false, setRepo(func(r *manifest.RepoConfig) { r.Servers["notion"] = manifest.ServerToggle{} }), true, false},
-		"read only":         {answers{"": httpAnswer(503)}, false, setRepo(func(r *manifest.RepoConfig) { r.Vendors = nil }), true, false},
+		"off":               {answers{"": httpAnswer(503)}, false, turnOffNotion, true, false},
+		"read only":         {answers{"": httpAnswer(503)}, false, readOnly, true, false},
 		"signed out":        {answers{"": httpAnswer(503)}, false, func(_ *Daemon, c *broker.Client) error { return c.LogoutServer(ctx, "notion") }, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {

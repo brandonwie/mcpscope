@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -108,6 +109,22 @@ func asAgent(t *testing.T, d *Daemon, server, method, params string) string {
 	body, err := io.ReadAll(resp.Body)
 	noErr(t, err)
 	return string(body)
+}
+
+// changeWebApp changes the repository in the manifest and tells the daemon, as a command does.
+func changeWebApp(d *Daemon, client *broker.Client, change func(*manifest.RepoConfig)) error {
+	m, err := manifest.Load(d.opts.ManifestPath)
+	if err != nil {
+		return err
+	}
+	repo := m.Repos["web-app"]
+	change(&repo)
+	m.Repos["web-app"] = repo
+	return errors.Join(manifest.Save(d.opts.ManifestPath, m), client.Reload(context.Background()))
+}
+
+func turnOffNotion(d *Daemon, client *broker.Client) error {
+	return changeWebApp(d, client, func(repo *manifest.RepoConfig) { repo.Servers["notion"] = manifest.ServerToggle{} })
 }
 
 func lastActivity(t *testing.T, client *broker.Client) broker.ActivityEvent {

@@ -148,10 +148,8 @@ func TestBlockedDuringARequest(t *testing.T) {
 		blocked string
 		want    failure.Words
 	}{
-		"paused": {func(_ *Daemon, c *broker.Client) error { return c.DisableServer(ctx, "notion") }, "paused", failure.Server{Name: "notion"}.Blocked(failure.Paused, "web-app")},
-		"off": {func(_ *Daemon, c *broker.Client) error {
-			return c.SetRepoServerEnabled(ctx, "web-app", "notion", false)
-		}, "off", failure.Server{Name: "notion"}.Blocked(failure.Off, "web-app")},
+		"paused":          {func(_ *Daemon, c *broker.Client) error { return c.DisableServer(ctx, "notion") }, "paused", failure.Server{Name: "notion"}.Blocked(failure.Paused, "web-app")},
+		"off":             {turnOffNotion, "off", failure.Server{Name: "notion"}.Blocked(failure.Off, "web-app")},
 		"another account": {func(d *Daemon, _ *broker.Client) error { d.refreshAuth("notion"); return nil }, "", failure.Words{Cause: "The settings of notion changed during the request", Fix: "Try again"}},
 	} {
 		t.Run(name, func(t *testing.T) {
