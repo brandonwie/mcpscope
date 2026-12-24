@@ -269,23 +269,3 @@ func localTime(stamp string) string {
 	}
 	return t.Local().Format("2006-01-02 15:04")
 }
-
-func setupRestore(fs *flag.FlagSet) action {
-	stateDir := stateDirFlag(fs)
-	asJSON := jsonFlag(fs)
-	return func(args []string) error {
-		rep, err := migrate.Restore(*stateDir, args[0])
-		if err == nil {
-			tellService(manifest.DefaultManifestPath(), *stateDir)
-		}
-		if *asJSON && rep != nil {
-			_ = printJSON(rep)
-		}
-		if err != nil || *asJSON {
-			return err
-		}
-		fmt.Printf("Put back %s and removed %s that did not exist before.\n",
-			count(len(rep.RestoredItems), "file", "files"), count(len(rep.RemovedPaths), "file", "files"))
-		return nil
-	}
-}
