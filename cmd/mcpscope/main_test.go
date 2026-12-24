@@ -402,7 +402,7 @@ func TestServiceStatusAndPlist(t *testing.T) {
 	if err := xml.Unmarshal(data, &doc); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(doc.Dict.Keys, ",") != "Label,ProgramArguments,EnvironmentVariables,KeepAlive,RunAtLoad,StandardOutPath,StandardErrorPath" || len(doc.Dict.Flags) != 2 || strings.Join(doc.Dict.Env, ",") != "/opt/A&B/bin:/usr/bin" || strings.Join(doc.Dict.Values, ",") != serviceLabel+",/state/logs/daemon.log,/state/logs/daemon.log" || strings.Join(doc.Dict.Args, ",") != "/Applications/A&B/mcpscope,serve,--state-dir,/state,--manifest,/config/manifest.json" {
+	if strings.Join(doc.Dict.Keys, ",") != "Label,ProgramArguments,EnvironmentVariables,KeepAlive,RunAtLoad,ProcessType,StandardOutPath,StandardErrorPath" || len(doc.Dict.Flags) != 2 || strings.Join(doc.Dict.Env, ",") != "/opt/A&B/bin:/usr/bin" || strings.Join(doc.Dict.Values, ",") != serviceLabel+",Interactive,/state/logs/daemon.log,/state/logs/daemon.log" || strings.Join(doc.Dict.Args, ",") != "/Applications/A&B/mcpscope,serve,--state-dir,/state,--manifest,/config/manifest.json" {
 		t.Fatal(string(data))
 	}
 }

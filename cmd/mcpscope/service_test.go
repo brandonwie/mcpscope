@@ -88,7 +88,7 @@ func testServiceInstall(t *testing.T) {
 	if s := decode[serviceStatus](t, succeeds(t, "service status --json")); s.ServiceBinary != ownPath() || !s.RunsThisBinary || !s.CanInstall {
 		t.Errorf("after the install: %+v", s)
 	}
-	succeeds(t, "service uninstall", "not installed")
+	succeeds(t, "service uninstall", "Removed the service.\nThe service is not installed.")
 	if _, err := os.Stat(file); err == nil || manager.loaded {
 		t.Error("the service is still there")
 	}

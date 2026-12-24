@@ -92,7 +92,7 @@ func testOnlyTheOwnServiceChanges(t *testing.T) {
 			"another state folder": {func(t *testing.T, home string) string {
 				return installEntry(t, serviceEntry{"/opt/old/mcpscope", "/real/state", "/real/manifest.json"})
 			}, "other_setup", []string{"uses the folder /real/state, and this command uses ~, so nothing was changed.",
-				"MCPSCOPE_STATE_DIR=/real/state MCPSCOPE_MANIFEST=/real/manifest.json mcpscope service ", "mcpscope serve"}},
+				"MCPSCOPE_STATE_DIR=/real/state MCPSCOPE_MANIFEST=/real/manifest.json mcpscope service "}},
 			"another settings file": {func(t *testing.T, home string) string {
 				return installEntry(t, serviceEntry{"/opt/old/mcpscope", home, "/real/manifest.json"})
 			}, "other_setup", []string{"uses the settings file /real/manifest.json, and this command uses ~/manifest.json, so nothing was changed.",
@@ -140,6 +140,17 @@ func testOnlyTheOwnServiceChanges(t *testing.T) {
 						t.Errorf("the refused command did %v", manager.calls)
 					}
 				})
+			}
+		}
+	})
+
+	t.Run("refused, and nothing runs", func(t *testing.T) {
+		setUp(t)
+		installEntry(t, serviceEntry{"/opt/old/mcpscope", "/real/state", "/real/manifest.json"})
+		for verb, wantsOne := range map[string]bool{"install": true, "restart": true, "uninstall": false} {
+			_, err := captureRun(t, "service", verb)
+			if err == nil || strings.HasSuffix(err.Error(), "\nStart a service for the files of this command with: mcpscope serve") != wantsOne {
+				t.Errorf("%s: %v", verb, err)
 			}
 		}
 	})

@@ -54,6 +54,8 @@ const (
 )
 
 // renderPlist returns the LaunchAgent. It keeps a PATH like renderUnit does.
+// Every request of an agent goes through the service, and without Interactive macOS holds back its
+// processor time and its disk.
 func renderPlist(e serviceEntry, pathEnv string) []byte {
 	escape := func(s string) string {
 		var b bytes.Buffer
@@ -76,6 +78,7 @@ func renderPlist(e serviceEntry, pathEnv string) []byte {
  </dict>
  <key>KeepAlive</key><true/>
  <key>RunAtLoad</key><true/>
+ <key>ProcessType</key><string>Interactive</string>
  <key>StandardOutPath</key><string>%s</string>
  <key>StandardErrorPath</key><string>%s</string>
 </dict>
@@ -394,7 +397,7 @@ func setupService(fs *flag.FlagSet) action {
 			return err
 		}
 		var now *broker.DaemonInfo
-		verb := args[0]
+		verb, wasInstalled := args[0], s.Installed
 		if verb != "status" {
 			s, now, err = changeService(s, verb)
 		}
@@ -405,8 +408,11 @@ func setupService(fs *flag.FlagSet) action {
 			return err
 		}
 		p := term.New(os.Stdout)
-		if now != nil {
+		switch {
+		case now != nil:
 			p.Printf("%s the service. It runs version %s.\n", map[string]string{"install": "Installed", "restart": "Restarted"}[verb], build(now.Version, now.Commit))
+		case verb == "uninstall" && wasInstalled:
+			p.Printf("Removed the service.\n")
 		}
 		s.print(p)
 		return nil
@@ -468,11 +474,15 @@ func (s serviceStatus) mayChange(verb string) error {
 func (s serviceStatus) keptAway(verb string) error {
 	if s.Reason == otherSetup {
 		advice := map[string]string{"install": "To replace it, first remove it", "restart": "Restart it", "uninstall": "Remove it"}[verb]
+		own := "\nStart a service for the files of this command with: mcpscope serve"
+		if s.SocketAlive || verb == "uninstall" { // it runs, or nobody asked for one
+			own = ""
+		}
 		if verb == "install" {
 			verb = "uninstall"
 		}
-		return fmt.Errorf("%s, so nothing was changed.\n%s with: MCPSCOPE_STATE_DIR=%s MCPSCOPE_MANIFEST=%s mcpscope service %s\nStart one with the files of this command with: mcpscope serve",
-			s.difference(), advice, shellPath(s.installed.stateDir), shellPath(s.installed.settings), verb)
+		return fmt.Errorf("%s, so nothing was changed.\n%s with: MCPSCOPE_STATE_DIR=%s MCPSCOPE_MANIFEST=%s mcpscope service %s%s",
+			s.difference(), advice, shellPath(s.installed.stateDir), shellPath(s.installed.settings), verb, own)
 	}
 	text := "this program is in a temporary folder, " + filepath.Dir(s.BinaryPath) + ", so it does not change the installed service. "
 	if _, err := os.Stat(s.installed.program); err != nil {
