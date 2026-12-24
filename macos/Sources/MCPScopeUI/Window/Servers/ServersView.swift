@@ -112,6 +112,8 @@ private struct NoServers: View {
             } else {
                 ProgressView()
             }
+        } else if let problem = store.problemHidingServers {
+            ServiceProblem(problem: problem)
         } else if store.servers.isEmpty {
             ContentUnavailableView {
                 Label("No Servers Yet", systemImage: "server.rack")

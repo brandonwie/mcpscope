@@ -12,14 +12,8 @@ struct NoRequests: View {
         if !search.isEmpty {
             ContentUnavailableView.search(text: search)
         } else if store.activity.events.isEmpty {
-            if store.snapshot != nil, store.overall == .stopped {
-                ContentUnavailableView {
-                    Label("The Service Is Stopped", systemImage: "exclamationmark.octagon")
-                } description: {
-                    Text("The requests of your agents appear here while it runs.")
-                } actions: {
-                    Button("Start") { store.startService() }.buttonStyle(.borderedProminent)
-                }
+            if let problem = store.serviceProblem {
+                ServiceProblem(problem: problem)
             } else if let error {
                 ContentUnavailableView {
                     Label("Could Not Read the Requests", systemImage: "exclamationmark.triangle")
