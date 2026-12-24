@@ -80,7 +80,7 @@ func AddExcludeLines(path string, lines ...string) (added []string, err error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
-	return added, atomicWriteFile(path, []byte(text), 0o644)
+	return added, atomicWriteFile(path, []byte(text), modeOf(path, 0o644))
 }
 
 // unhide takes back the lines that hide added for the agents that were cleaned.
@@ -150,7 +150,7 @@ func DropExcludeLines(m *manifest.Manifest, path, root string, lines []string, s
 	if kept.Len() == len(old) {
 		return left, nil
 	}
-	return left, atomicWriteFile(path, []byte(kept.String()), 0o644)
+	return left, atomicWriteFile(path, []byte(kept.String()), modeOf(path, 0o644))
 }
 
 // hides reports whether there is a file behind an exclude line that has entries of MCPScope or its

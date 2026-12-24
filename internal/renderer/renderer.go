@@ -243,6 +243,15 @@ func removeOldTemps(dir string) {
 	}
 }
 
+// modeOf returns the permissions of a file, because a rewrite must not change them. A new file gets
+// the other ones.
+func modeOf(path string, otherwise os.FileMode) os.FileMode {
+	if fi, err := os.Stat(path); err == nil {
+		return fi.Mode().Perm()
+	}
+	return otherwise
+}
+
 // IsGitTracked reports whether rel is tracked by git inside repoAbs. Without an answer from Git
 // it says yes, because MCPScope must not change a file that other people share.
 func IsGitTracked(repoAbs, rel string) bool {
