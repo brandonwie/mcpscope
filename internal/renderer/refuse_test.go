@@ -108,6 +108,66 @@ func TestAnotherCommandReachesTheTableThatIsOff(t *testing.T) {
 	}
 }
 
+// Codex puts its own settings and the file of a repository together. With a command for a server in
+// one of them and an address in the other, it does not start there. Nobody was told.
+func TestAChangeThatWouldStopCodexIsRefused(t *testing.T) {
+	r := newSharedRepo(t)
+	r.render(Options{})
+	command := manifest.ServerConfig{Transport: "stdio", Command: "linear-mcp"}
+	plain := manifest.ServerConfig{Transport: "stdio", StdioMode: "direct", Command: "linear-mcp"}
+	address := manifest.ServerConfig{Transport: "http", URL: "https://mcp.linear.app/mcp", BrokerID: "linear", AuthTier: "broker"}
+	forClaude := address
+	forClaude.Vendors = []string{"claude"}
+	add := func(srv manifest.ServerConfig, on bool) *manifest.Manifest {
+		return r.changed(func(m *manifest.Manifest, repo *manifest.RepoConfig) {
+			m.Servers["linear"], repo.Servers["linear"] = srv, manifest.ServerToggle{Enabled: on}
+		})
+	}
+	theirCommand, theirAddress := "command = \"linear-mcp\"\n", "url = \"https://mcp.linear.app/mcp\"\n"
+	was := r.read(".mcp.json") + r.read(".codex/config.toml")
+	for _, c := range []struct {
+		name, table string
+		next        *manifest.Manifest
+		reason      string
+	}{
+		{"an address", theirCommand, add(address, true), "it has a command for linear, and MCPScope has an address for it"},
+		{"a command that is off in Codex", "enabled = false\n" + theirCommand, add(address, true), "it has a command for linear, and MCPScope has an address for it"},
+		{"a command", theirAddress, add(command, true), "it has an address for linear, and MCPScope has a command for it"},
+		{"a command that is off", theirAddress, add(plain, false), "it has an address for linear, and MCPScope has a command for it"},
+		{"the same address", theirAddress, add(address, true), ""},
+		{"another command", theirCommand, add(command, true), ""},
+		{"a server that is not for Codex", theirCommand, add(forClaude, true), ""},
+		{"settings that nobody can read", "command = ", add(address, true), ""},
+	} {
+		r.write("../.codex/config.toml", "[mcp_servers.linear]\n"+c.table)
+		rep, err := RenderChange(r.m, c.next, "web-app", Options{EnsureExclude: true})
+		if err != nil || rep.Refused != (c.reason != "") {
+			t.Errorf("%s: %+v %v", c.name, rep, err)
+			continue
+		}
+		if c.reason == "" {
+			r.render(Options{}) // as it was before
+			continue
+		}
+		want := "this file:\n  ~/.codex/config.toml: " + c.reason + ". Codex does not start in a folder with both. Repair it with: codex mcp remove linear"
+		if err := rep.RefusedError(); !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		if r.read(".mcp.json")+r.read(".codex/config.toml") != was {
+			t.Errorf("%s: a file changed", c.name)
+		}
+	}
+
+	// The user can add the command later. That does not keep MCPScope from doing other changes.
+	r.m = add(address, true)
+	r.write("../.codex/config.toml", "[mcp_servers.linear]\n"+theirCommand)
+	r.render(Options{})
+	rep, err := RenderChange(r.m, r.turn("notion", manifest.ServerToggle{Enabled: true, Exposure: "gateway"}), "web-app", Options{EnsureExclude: true})
+	if err != nil || rep.Refused || strings.Contains(r.read(".codex/config.toml"), "/s/notion") {
+		t.Errorf("%+v %v", rep, err)
+	}
+}
+
 func TestAnAgentThatLeavesLosesOnlyMCPScopesEntries(t *testing.T) {
 	r := newSharedRepo(t)
 	files := r.ownFiles()

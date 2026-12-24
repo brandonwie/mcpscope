@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -128,6 +129,7 @@ type connection struct {
 	rep    *AdoptReport
 	folder Folder
 	found  *audit.Report
+	before *manifest.Manifest  // as it is
 	m      *manifest.Manifest  // as it will be; saved at the end
 	behind string              // the name of the entry that a new folder has belonged to so far, or ""
 	was    manifest.RepoConfig // the entry of the folder so far, empty when it has none
@@ -176,7 +178,7 @@ func (c *connection) review() error {
 	if err != nil {
 		return err
 	}
-	c.m = m
+	c.before, c.m = cloneManifest(m), m
 	c.folder, err = CheckFolder(m, c.RepoPath, c.Slug, c.ShadowOnly)
 	c.rep.Slug, c.rep.RepoPath, c.rep.UsePath = c.folder.Name, c.folder.Path, c.folder.Use
 	if err != nil {
@@ -271,7 +273,14 @@ func (c *connection) renderOptions() renderer.Options {
 	if claudeDir == "" && os.Getenv("CLAUDE_CONFIG_DIR") == "" {
 		claudeDir = c.HomeDir
 	}
-	return renderer.Options{RepoFilter: c.folder.Name, StateDir: c.StateDir, ClaudeConfigDir: claudeDir, Takeover: c.TakeoverForeign, EnsureExclude: true}
+	codexDir := c.CodexHome
+	if codexDir == "" && os.Getenv("CODEX_HOME") == "" && c.HomeDir != "" {
+		codexDir = filepath.Join(c.HomeDir, ".codex")
+	}
+	return renderer.Options{
+		RepoFilter: c.folder.Name, StateDir: c.StateDir, ClaudeConfigDir: claudeDir, CodexHome: codexDir,
+		Takeover: c.TakeoverForeign, EnsureExclude: true,
+	}
 }
 
 // checkFiles finds the files that MCPScope may not write, before anything is written.
@@ -287,6 +296,7 @@ func (c *connection) checkFiles() error {
 		return err
 	}
 	review := false
+	rendered.Actions = append(rendered.Actions, renderer.CodexClashes(c.before, c.m, c.folder.Name, opts)...)
 	for _, a := range rendered.Actions {
 		if strings.HasPrefix(a.Status, "refused") {
 			c.rep.BlockedFiles = append(c.rep.BlockedFiles, fileNote(a))

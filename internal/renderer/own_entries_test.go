@@ -35,6 +35,7 @@ func newSharedRepo(t *testing.T) *sharedRepo {
 		t.Setenv(v, home)
 	}
 	t.Setenv("MCPSCOPE_STATE_DIR", filepath.Join(home, "state"))
+	t.Setenv("CODEX_HOME", "")
 	r := &sharedRepo{t: t, home: home, dir: filepath.Join(home, "web-app"), opts: Options{EnsureExclude: true},
 		configs:  []string{".mcp.json", ".codex/config.toml", agyConfig, ".opencode/opencode.json"},
 		postgres: `{ "command": "postgres-local", "args": ["--port", "5432"] }`,

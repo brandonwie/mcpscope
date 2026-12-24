@@ -28,6 +28,7 @@ type Options struct {
 	EnsureExclude   bool
 	StateDir        string
 	ClaudeConfigDir string
+	CodexHome       string // the folder with Codex's own settings; empty means the usual one
 	// Takeover is set only by adoption after a verified backup. It replaces entries under the
 	// names that MCPScope answers for, and keeps every other entry.
 	Takeover bool

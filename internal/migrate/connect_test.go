@@ -496,6 +496,39 @@ func TestConnectNamesTheFilesInTheWay(t *testing.T) {
 	s.connect(web, with("notion"), takeover)
 }
 
+// A server that Codex's own settings have in another form stops Codex in the whole repository, so
+// connecting names it. Before, it wrote the file, and Codex did not start there any more.
+func TestConnectNamesTheServerThatWouldStopCodex(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion", "linear"))
+	web := s.newRepo("web-app")
+	codex := filepath.Join(s.home, ".codex", "config.toml")
+	linear := "[mcp_servers.linear]\nurl = \"https://mcp.linear.app/mcp\"\n"
+	s.write(codex, linear+"[mcp_servers.notion]\ncommand = \"my-notion\"\n")
+	before := s.tree(s.home)
+	agents := func(names ...string) func(*AdoptOptions) { return func(o *AdoptOptions) { o.Vendors = names } }
+	refused := func(change ...func(*AdoptOptions)) {
+		t.Helper()
+		rep, err := Adopt(s.options(web, change...))
+		s.mentions(err, "~/.codex/config.toml: it has a command for notion, and MCPScope has an address for it", "codex mcp remove notion")
+		if errors.Is(err, ErrTakeoverRequired) || len(rep.BlockedFiles) != 1 || rep.BlockedFiles[0].Path != codex || rep.BlockedFiles[0].Repair != "codex mcp remove notion" {
+			t.Errorf("%v %+v", err, rep.BlockedFiles)
+		}
+	}
+	refused(with("notion", "linear"), dryRun)
+	refused(with("notion", "linear"), takeover)
+	s.same("after the refusals", s.tree(s.home), before)
+
+	s.connect(web, with("notion", "linear"), agents("claude"))
+	refused(agents("claude", "codex"))
+	s.write(codex, linear)
+	s.connect(web, agents("claude", "codex"))
+
+	// The user can add the command later. That does not keep MCPScope from doing other changes.
+	s.write(codex, "[mcp_servers.notion]\ncommand = \"my-notion\"\n")
+	s.connect(web, agents("codex"))
+}
+
 // The move of the old data stops at the same files.
 func TestMoveNamesTheFilesInTheWay(t *testing.T) {
 	s := newSandbox(t)
