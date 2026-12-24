@@ -1024,11 +1024,17 @@ func holdReader(t *testing.T, path string) *os.File {
 	return pipe
 }
 
-// addWorktree makes a linked worktree without a branch: its folder and what Git notes about it.
-func addWorktree(t *testing.T, root, folder string) {
+// addWorktree makes a linked worktree without a branch: its folder and what Git notes about
+// it. It returns the file that names the folder.
+func addWorktree(t *testing.T, root, folder string) string {
 	t.Helper()
 	meta := filepath.Join(root, ".git", "worktrees", filepath.Base(folder))
-	noErr(t, errors.Join(os.MkdirAll(meta, 0o755), os.Mkdir(folder, 0o755), os.WriteFile(filepath.Join(meta, "gitdir"), []byte(folder+"/.git\n"), 0o644)))
+	gitdir, head := filepath.Join(meta, "gitdir"), filepath.Join(root, ".git", "HEAD")
+	noErr(t, errors.Join(os.MkdirAll(meta, 0o755), os.Mkdir(folder, 0o755), os.WriteFile(gitdir, []byte(folder+"/.git\n"), 0o644)))
+	if _, err := os.Stat(head); err != nil {
+		noErr(t, os.WriteFile(head, []byte("ref: refs/heads/main\n"), 0o644))
+	}
+	return gitdir
 }
 
 // Writing the config files of many worktrees takes seconds. Here a pipe in the place of the
@@ -1098,7 +1104,8 @@ func TestSyncRunsOncePerChange(t *testing.T) {
 func TestLostFolderHoldsUpNothing(t *testing.T) {
 	root := t.TempDir()
 	gitdir := filepath.Join(root, ".git", "worktrees", "docs", "gitdir")
-	noErr(t, errors.Join(os.MkdirAll(filepath.Dir(gitdir), 0o755), syscall.Mkfifo(gitdir, 0o600)))
+	noErr(t, errors.Join(os.MkdirAll(filepath.Dir(gitdir), 0o755), syscall.Mkfifo(gitdir, 0o600),
+		os.WriteFile(filepath.Join(root, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644)))
 	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: 20 * time.Millisecond}, &manifest.Manifest{
 		Repos: map[string]manifest.RepoConfig{"web-app": {Path: root}},
 	})

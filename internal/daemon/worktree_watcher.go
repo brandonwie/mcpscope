@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 )
@@ -133,7 +134,7 @@ type checkout struct{ folder, branch string }
 // otherCheckouts lists the checkouts of the repository at repoAbs that exist, without
 // repoAbs. It reads Git's files, because an idle tick must not spawn a `git` subprocess.
 func otherCheckouts(repoAbs string) []checkout {
-	gitDir, linked := commonGitDir(repoAbs)
+	gitDir, linked := gitrepo.CommonDir(repoAbs)
 	if gitDir == "" {
 		return nil
 	}
@@ -145,7 +146,7 @@ func otherCheckouts(repoAbs string) []checkout {
 	entries, _ := os.ReadDir(worktrees) // sorted by name
 	for _, e := range entries {
 		meta := filepath.Join(worktrees, e.Name())
-		dotGit := readGitPath(filepath.Join(meta, "gitdir"), "")
+		dotGit := gitrepo.ReadPath(filepath.Join(meta, "gitdir"), "")
 		if dotGit == "" {
 			continue
 		}
@@ -155,37 +156,6 @@ func otherCheckouts(repoAbs string) []checkout {
 		}
 	}
 	return list
-}
-
-// commonGitDir returns the Git folder that all checkouts of a repository share, and whether
-// repoAbs is a linked worktree. It returns "" when repoAbs is not a checkout.
-func commonGitDir(repoAbs string) (dir string, linked bool) {
-	dotGit := filepath.Join(repoAbs, ".git")
-	if fi, err := os.Stat(dotGit); err == nil && fi.IsDir() {
-		return dotGit, false
-	}
-	gitDir := readGitPath(dotGit, "gitdir:")
-	if gitDir == "" {
-		return "", false
-	}
-	if common := readGitPath(filepath.Join(gitDir, "commondir"), ""); common != "" {
-		return common, true
-	}
-	return gitDir, false // a submodule
-}
-
-// readGitPath reads one of Git's files that hold a path, absolute or relative to the folder
-// of the file. It returns "" when there is no path after prefix.
-func readGitPath(file, prefix string) string {
-	raw, _ := os.ReadFile(file)
-	path, ok := strings.CutPrefix(string(raw), prefix)
-	if path = strings.TrimSpace(path); !ok || path == "" {
-		return ""
-	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(filepath.Dir(file), path)
-	}
-	return filepath.Clean(path)
 }
 
 // branchOf reads the branch of one checkout. Status shows every commit without a branch as
