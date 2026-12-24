@@ -91,6 +91,9 @@ extension RequestRow {
         func has(_ pattern: some RegexComponent) -> Bool { error.firstMatch(of: pattern) != nil }
         if has(#/context canceled$/#) { return "Cancelled by the agent" }
         if has(#/disabled or revoked while calling/#) { return "Turned off meanwhile" }
+        // An older service gives no reason code for a request that it stops itself, only these words.
+        if has(#/is currently disabled/#) { return "Blocked: off or paused" }
+        if has(#/is routed through the Plane B gateway/#) { return "Blocked: live through the gateway" }
         if has(#/sign-in required|requires sign-in|rejected OAuth token/#) { return "Signed out" }
         if has(#/missing (a )?vaulted header/#) { return "Key missing" }
         if has(#/rejected vaulted header/#) { return "Key not accepted" }
