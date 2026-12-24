@@ -17,10 +17,17 @@ type refusedAccounts struct {
 
 func refusedPath(stateDir string) string { return filepath.Join(stateDir, "state", "refused.json") }
 
-// set keeps the stamp of a refused sign-in, or forgets the refusal with zero. A new sign-in has
-// another stamp, so a refusal ends with it. Without the file, status only learns the refusal again
-// from the next request, so an error here is no failure of the request.
-func (r *refusedAccounts) set(stateDir, id string, stamp int64) {
+// setRefused keeps the stamp of a refused sign-in, or forgets the refusal with zero. A new sign-in
+// has another stamp, so a refusal ends with it.
+func (d *Daemon) setRefused(id string, stamp int64) {
+	if d.proxy.refused.set(d.opts.StateDir, id, stamp) {
+		d.events.publish(topicAuth) // after the write, because its readers look at the file
+	}
+}
+
+// set reports whether it changed anything. Without the file, status learns a refusal from the next
+// request, so an error of the disk is no failure of this one.
+func (r *refusedAccounts) set(stateDir, id string, stamp int64) (changed bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	path := refusedPath(stateDir)
@@ -33,7 +40,7 @@ func (r *refusedAccounts) set(stateDir, id string, stamp int64) {
 		}
 	}
 	if r.stamps[id] == stamp {
-		return
+		return false
 	}
 	r.stamps[id] = stamp
 	if stamp == 0 {
@@ -44,4 +51,5 @@ func (r *refusedAccounts) set(stateDir, id string, stamp int64) {
 	if err := os.WriteFile(path+".new", raw, 0o600); err == nil {
 		_ = os.Rename(path+".new", path)
 	}
+	return true
 }

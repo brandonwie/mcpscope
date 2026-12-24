@@ -40,9 +40,14 @@ func TestRefusedSignInIsRemembered(t *testing.T) {
 	if got := kept(); !maps.Equal(got, want) {
 		t.Fatalf("after a pause and a restart: got %v, want %v", got, want)
 	}
-	now.Store(&answers{})
+	now.Store(&answers{"": rpcAnswer(`"result":{"tools":[]}`)})
 	noErr(t, client.EnableServer(ctx, "notion"))
+	log := readEvents(t, d)
+	log.next("hello")
 	call(t, d, "notion", "tools/list", "{}")
+	if got := log.catchUp(client); got != "auth,servers" { // nothing else tells that the account works
+		t.Errorf("after a good request: topics %q", got)
+	}
 	delete(want, "notion")
 	if got := kept(); !maps.Equal(got, want) {
 		t.Fatalf("after a good request: got %v, want %v", got, want)

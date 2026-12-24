@@ -324,7 +324,7 @@ func (d *Daemon) failed(id string, st *serverState, err error, also func()) {
 		d.mu.RLock()
 		srv := st.srv
 		d.mu.RUnlock()
-		d.proxy.refused.set(d.opts.StateDir, id, d.credentialStamp(id, srv))
+		d.setRefused(id, d.credentialStamp(id, srv))
 	}
 	d.changeServer(id, st, func() {
 		st.lastError = text
@@ -538,7 +538,7 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, serverID string, srv ma
 		d.failed(serverID, st, err, nil)
 		return nil, err
 	}
-	d.proxy.refused.set(d.opts.StateDir, serverID, 0)
+	d.setRefused(serverID, 0)
 	d.changeServer(serverID, st, func() {
 		if newSess != "" {
 			st.upstreamSession = newSess

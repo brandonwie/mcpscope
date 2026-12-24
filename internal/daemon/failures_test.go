@@ -225,12 +225,13 @@ func TestFailureAfterInitializeIsKept(t *testing.T) {
 		answer  func(http.ResponseWriter, json.RawMessage)
 		key     bool
 		refresh string
+		topics  string
 		want    string
 	}{
-		"dropped connection":                {dropped, false, "", "EOF"},
-		"refused sign-in":                   {httpAnswer(http.StatusUnauthorized), false, "", "oauth sign-in required"},
-		"refused sign-in, also the new one": {httpAnswer(http.StatusUnauthorized), false, newSignIn.URL, "upstream rejected OAuth token"},
-		"refused key":                       {httpAnswer(http.StatusUnauthorized), true, "", "upstream notion rejected vaulted header (HTTP 401)"},
+		"dropped connection":                {dropped, false, "", "servers", "EOF"},
+		"refused sign-in":                   {httpAnswer(http.StatusUnauthorized), false, "", "auth,servers", "oauth sign-in required"},
+		"refused sign-in, also the new one": {httpAnswer(http.StatusUnauthorized), false, newSignIn.URL, "auth,servers", "upstream rejected OAuth token"},
+		"refused key":                       {httpAnswer(http.StatusUnauthorized), true, "", "servers", "upstream notion rejected vaulted header (HTTP 401)"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			url, now, _ := scriptedServer(t, answers{"notifications/initialized": tc.answer})
@@ -248,7 +249,7 @@ func TestFailureAfterInitializeIsKept(t *testing.T) {
 			log := readEvents(t, d)
 			log.next("hello")
 			call(t, d, "notion", "tools/list", "{}")
-			if got, s := log.catchUp(client), serverStatus(t, client, "notion"); got != "servers" || s.LastError != tc.want || s.Connected {
+			if got, s := log.catchUp(client), serverStatus(t, client, "notion"); got != tc.topics || s.LastError != tc.want || s.Connected {
 				t.Fatalf("%q %+v", got, s)
 			}
 			now.Store(&answers{})
