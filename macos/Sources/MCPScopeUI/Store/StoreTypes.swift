@@ -11,6 +11,8 @@ public struct Loadable<Value> {
     public internal(set) var isLoading = false
     /// Why the last load failed. Nil after a load that worked.
     public internal(set) var error: String?
+    /// When the last load ended, with a result or with an error.
+    public internal(set) var loadedAt: Date?
 
     public init(value: Value? = nil, isLoading: Bool = false, error: String? = nil) {
         self.value = value

@@ -101,7 +101,7 @@ extension AppStore {
         }
         self[test: key].isLoading = true
         return change(.serverInRepo(server: server, repo: repo), failure: "Could not test \(server) in \(repo)") { [self] in
-            defer { self[test: key].isLoading = false }
+            defer { (self[test: key].isLoading, self[test: key].loadedAt) = (false, Date()) }
             do {
                 self[test: key].value = try await backend.verify(repo: repo, server: server, killTest: true)
                 self[test: key].error = nil

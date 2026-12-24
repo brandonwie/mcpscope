@@ -426,6 +426,7 @@ extension AppStore {
             } catch {
                 self[keyPath: target].error = describe(error)
             }
+            if !Task.isCancelled { self[keyPath: target].loadedAt = Date() }
             if loads[target]?.id == id { self[keyPath: target].isLoading = false }
         }
         loads[target] = (id, task)
