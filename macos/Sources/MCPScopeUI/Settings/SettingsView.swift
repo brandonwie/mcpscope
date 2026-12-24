@@ -14,19 +14,33 @@ public struct SettingsView: View {
     }
 
     public var body: some View {
-        Form {
-            GeneralSettings(loginItem: loginItem)
-            CommandLineToolSettings()
-            CacheSettings()
-            StorageSettings()
+        ContentHeight(limit: (NSScreen.screens.map(\.visibleFrame.height).min() ?? 800) - 40) {
+            Form {
+                GeneralSettings(loginItem: loginItem)
+                CommandLineToolSettings()
+                CacheSettings()
+                StorageSettings()
+            }
+            .formStyle(.grouped)
         }
-        .formStyle(.grouped)
-        .frame(width: 540)
-        // The window is as high as its content. It never scrolls.
-        .fixedSize(horizontal: false, vertical: true)
         .environment(store)
         // The user may have changed something in the Finder, in System Settings or in the Terminal.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in store.refresh() }
+    }
+}
+
+/// The user cannot change the size of the window, so it is as high as its content. The content scrolls only when the
+/// smallest screen has no room for all of it and for a title bar.
+private struct ContentHeight: Layout {
+    let limit: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let content = subviews[0].sizeThatFits(ProposedViewSize(width: 540, height: nil))
+        return CGSize(width: 540, height: min(content.height, limit))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 
