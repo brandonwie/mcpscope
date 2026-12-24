@@ -251,6 +251,10 @@ func TestEventStreamReportsEachChangeOnce(t *testing.T) {
 		{"sign in that a status request notices first", func() error { return errors.Join(signInElsewhere(), readStatus()) }, []string{"auth"}, func() bool { return notion().Authenticated }},
 		{"sign out again", func() error { return client.LogoutServer(ctx, "notion") }, []string{"auth"}, func() bool { return !notion().Authenticated }},
 		{"sign out of an account that the daemon did not notice", func() error { return errors.Join(signInElsewhere(), client.LogoutServer(ctx, "notion")) }, []string{"auth"}, func() bool { return !notion().Authenticated }},
+		{"sign in once more", func() error { return errors.Join(signInElsewhere(), readStatus()) }, []string{"auth"}, nil},
+		{"sign out when another process was faster", func() error {
+			return errors.Join(otherProcess.Delete("notion", "https://notion.invalid/mcp"), client.LogoutServer(ctx, "notion"))
+		}, []string{"auth"}, func() bool { return !notion().Authenticated }},
 		{"set a vaulted header", setHeader, []string{"auth"}, func() bool { return sentry().Authenticated }},
 		{"replace the vaulted header", setHeader, []string{"auth"}, nil},
 		{"clear the vaulted header", func() error { return client.LogoutServer(ctx, "sentry") }, []string{"auth"}, func() bool { return sentry().OAuthStatus == "header_missing" }},

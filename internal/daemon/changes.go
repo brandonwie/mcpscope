@@ -244,12 +244,15 @@ func (d *Daemon) signOut(id string, srv manifest.ServerConfig) error {
 	if err != nil {
 		return err
 	}
-	// Compare with the state right before the sign-out. The last look can be older than a
-	// sign-in that status has already shown.
-	d.mu.Lock()
-	d.auth = maps.Clone(d.auth)
-	d.auth[id] = before
-	d.mu.Unlock()
+	// The last look can be older than a sign-in that status has already shown. Then compare
+	// with the state right before the sign-out. When that was signed out already, the last look
+	// is the older one, and what happened in between still has to be told.
+	if before != d.authOf(id, srv) {
+		d.mu.Lock()
+		d.auth = maps.Clone(d.auth)
+		d.auth[id] = before
+		d.mu.Unlock()
+	}
 	d.refreshAuthLocked(id)
 	return nil
 }
