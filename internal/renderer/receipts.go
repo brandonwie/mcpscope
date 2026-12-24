@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -46,6 +47,7 @@ type reconciler struct {
 	report            *Report
 	files             map[string]receipt
 	settings          *JSONDoc // Claude Code's own, as they were at first
+	lock              string   // of a Git command that still changes the folder
 }
 
 const pluginDir = ".agents/plugins/" + agyPluginName
@@ -84,6 +86,9 @@ func (r *reconciler) run() (retErr error) {
 	}
 	folders := r.folders()
 	for _, dir := range folders {
+		if !r.CheckOnly && !r.DryRun {
+			r.lock = gitrepo.Settled(dir, time.Second)
+		}
 		for _, v := range agents {
 			if err := r.attach(dir, v); err != nil {
 				return err

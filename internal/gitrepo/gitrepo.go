@@ -1,6 +1,6 @@
-// Package gitrepo tells where a folder lies in Git. It reads Git's own files and runs no
-// program: that is fast, and looking at a folder can never start something that the
-// folder's Git configuration names.
+// Package gitrepo tells where a folder lies in Git and what Git shares there. Looking at a
+// folder never starts something that the folder's Git configuration names: Locate and
+// CommonDir only read Git's own files, and Command switches such programs off.
 package gitrepo
 
 import (
@@ -52,25 +52,33 @@ func Locate(dir string) (Place, error) {
 // and whether root is a linked worktree. It returns "" when root is not the root of a
 // working tree.
 func CommonDir(root string) (dir string, linked bool) {
-	dotGit := filepath.Join(root, ".git")
-	gitDir := dotGit
-	if fi, err := os.Stat(dotGit); err != nil {
-		return "", false
-	} else if !fi.IsDir() {
-		if gitDir = ReadPath(dotGit, "gitdir:"); gitDir == "" {
-			return "", false
-		}
-	}
-	if _, err := os.Stat(filepath.Join(gitDir, "HEAD")); err != nil {
+	own := gitDir(root)
+	if own == "" {
 		return "", false
 	}
-	if common := ReadPath(filepath.Join(gitDir, "commondir"), ""); common != "" {
+	if _, err := os.Stat(filepath.Join(own, "HEAD")); err != nil {
+		return "", false
+	}
+	if common := ReadPath(filepath.Join(own, "commondir"), ""); common != "" {
 		if real, err := filepath.EvalSymlinks(common); err == nil {
 			common = real
 		}
 		return common, true
 	}
-	return gitDir, false
+	return own, false
+}
+
+// gitDir returns the Git folder of the working tree at root alone, or "".
+func gitDir(root string) string {
+	dotGit := filepath.Join(root, ".git")
+	fi, err := os.Stat(dotGit)
+	if err != nil {
+		return ""
+	}
+	if fi.IsDir() {
+		return dotGit
+	}
+	return ReadPath(dotGit, "gitdir:")
 }
 
 // ReadPath reads a one-line Git file that holds a path after prefix, absolute or relative

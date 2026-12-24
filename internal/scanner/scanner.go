@@ -440,19 +440,14 @@ func askGit(dir string, rels ...string) GitAnswer {
 	if errors.Is(err, gitrepo.ErrNotGit) {
 		return git // Git also fails there, but nobody shares the files
 	}
-	// Git would start the file monitor that the repository names, and a scan starts nothing.
-	args := append([]string{"-c", "core.fsmonitor=false", "-C", dir, "--literal-pathspecs", "ls-files", "-z", "--"}, rels...)
-	out, err := exec.Command("git", args...).Output()
-	var failed *exec.ExitError
+	shared, err := gitrepo.Shared(dir, rels...)
 	switch {
 	case errors.Is(err, exec.ErrNotFound):
 		git.Err = ErrNoGit
-	case errors.As(err, &failed):
-		git.Err = errors.New(strings.TrimPrefix(strings.Join(strings.Fields(string(failed.Stderr)), " "), "fatal: "))
 	case err != nil:
-		git.Err = err
+		git.Err = errors.New(strings.TrimPrefix(err.Error(), "fatal: "))
 	}
-	for _, rel := range strings.Split(string(out), "\x00") {
+	for _, rel := range shared {
 		git.shared[rel] = true
 	}
 	return git
@@ -561,8 +556,7 @@ func ParseCodexMCPTableServerID(section string) (string, bool) {
 
 // LinkedWorktrees returns realpaths of all linked git worktrees OTHER than repoAbs.
 func LinkedWorktrees(repoAbs string) []string {
-	cmd := exec.Command("git", "-C", repoAbs, "worktree", "list", "--porcelain", "-z")
-	out, err := cmd.Output()
+	out, err := gitrepo.Command(repoAbs, "worktree", "list", "--porcelain", "-z").Output()
 	if err != nil {
 		return nil
 	}
