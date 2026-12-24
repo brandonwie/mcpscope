@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 	"flag"
-	"fmt"
 	"os"
 	"slices"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
-	"github.com/brandonwie/mcpscope/internal/reporef"
 	"github.com/brandonwie/mcpscope/internal/status"
 	"github.com/brandonwie/mcpscope/internal/term"
 )
@@ -28,18 +26,14 @@ func cmdStatus(args []string) error {
 	// does the repo exist?
 	m, err := migrate.LoadForStatus(*mPath)
 	if errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("there is no manifest at %s. Create one with: mcpscope init", status.ShortPath(*mPath))
+		return noManifest(*mPath)
 	}
 	if err != nil {
 		return err
 	}
 	slug := ""
 	if *repo != "" {
-		dir, err := os.Getwd()
-		if err != nil {
-			return err
-		}
-		if slug, err = reporef.Resolve(m, *repo, dir); err != nil {
+		if slug, err = findRepo(m, *repo); err != nil {
 			return err
 		}
 	}
@@ -55,6 +49,9 @@ func cmdStatus(args []string) error {
 	}
 	if *asJSON {
 		return printJSON(snap)
+	}
+	if err := checkOldHome(*mPath); err != nil {
+		say("%s\n", sentence(err.Error()))
 	}
 	status.WriteText(term.New(os.Stdout), snap, slug)
 	return nil
