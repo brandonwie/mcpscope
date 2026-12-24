@@ -25,9 +25,22 @@ func TestDamagedSettings(t *testing.T) {
 		"no JSON":       {"{\n  \"servers\": {\n    \"linear\": }\n}\n", 0o600, "MCPScope's settings file ~/manifest.json is damaged in line 3: invalid character '}' looking for beginning of value"},
 		"half a file":   {"{\n  \"servers\": {\n", 0o600, "MCPScope's settings file ~/manifest.json is damaged in line 2: unexpected end of JSON input"},
 		"empty":         {"", 0o600, "MCPScope's settings file ~/manifest.json is damaged: unexpected end of JSON input"},
+		"a list":        {"[]", 0o600, "MCPScope's settings file ~/manifest.json is damaged in line 1: the file has a value of the wrong kind (array)"},
 		"a wrong kind":  {"{\n  \"schema_version\": \"one\"\n}\n", 0o600, "MCPScope's settings file ~/manifest.json is damaged in line 2: schema_version has a value of the wrong kind (string)"},
 		"a wrong value": {`{"schema_version": 99}`, 0o600, "MCPScope's settings file ~/manifest.json is damaged: schema_version must be 1, got 99"},
 		"not for us":    {"{}", 0, "MCPScope is not allowed to read its settings file ~/manifest.json"},
+		"the key of a header": {`{"schema_version": 1, "servers": {"figma": {"transport": "http", "url": "https://mcp.example.com/figma"},
+			"linear": {"transport": "http", "url": "https://mcp.example.com/linear", "headers": {"X-Api-Key": "hunter2hunter2"}}}}`, 0o600,
+			"MCPScope's settings file ~/manifest.json holds a key or a password in plain text (server linear). Take the header out of the file (and auth_tier, if it is there), " +
+				"and then save the key with: mcpscope vault set-header linear X-Api-Key --value-stdin"},
+		"a key in a command": {`{"schema_version": 1, "servers": {"notion": {"transport": "stdio", "command": "npx", "args": ["mcp-remote", "--header", "Authorization: Bearer hunter2hunter2"]}}}`, 0o600,
+			"MCPScope's settings file ~/manifest.json holds a key or a password in plain text (server notion). Write ${NAME} in its place, and set that variable where your agents start"},
+		"a key that only its name shows": {`{"schema_version": 1, "servers": {"github": {"transport": "stdio", "command": "npx", "env": {"GITHUB_TOKEN": "hunter2hunter2"}}}}`, 0o600,
+			"MCPScope's settings file ~/manifest.json holds a key or a password in plain text (server github). Write ${NAME} in its place, and set that variable where your agents start"},
+		"a password in an address": {`{"schema_version": 1, "servers": {"sentry": {"transport": "http", "url": "https://app:hunter2hunter2@mcp.example.com/sentry"}}}`, 0o600,
+			"MCPScope's settings file ~/manifest.json holds a key or a password in plain text (server sentry)"},
+		"a key of no server": {"{\n  \"schema_version\": 1,\n  \"password\": \"hunter2hunter2\"\n}\n", 0o600,
+			"MCPScope's settings file ~/manifest.json holds a key or a password in plain text in line 3"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if tc.mode == 0 && os.Getuid() == 0 {
@@ -57,8 +70,8 @@ func TestDamagedSettings(t *testing.T) {
 				t.Errorf("the snapshot is not whole: %+v", s)
 			}
 			raw, err := json.Marshal(s)
-			if err != nil || !strings.Contains(string(raw), `"catalog":[]`) || !strings.Contains(string(raw), `"repos":[]`) || strings.Contains(string(raw), "null") {
-				t.Errorf("a list is null (%v): %s", err, raw)
+			if err != nil || !strings.Contains(string(raw), `"catalog":[]`) || !strings.Contains(string(raw), `"repos":[]`) || strings.Contains(string(raw), "null") || strings.Contains(string(raw), "hunter2") {
+				t.Errorf("a list is null, or a key is there (%v): %s", err, raw)
 			}
 		})
 	}
