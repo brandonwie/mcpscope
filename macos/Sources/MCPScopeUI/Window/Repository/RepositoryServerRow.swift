@@ -88,7 +88,7 @@ private struct NameAndFact: View {
             .font(.detail).foregroundStyle(.detail).lineLimit(1)
             .frame(width: isNarrow ? nil : 128, alignment: .leading)
         }
-        .readsAs([name, fact?.glyph == .fine ? "Works" : nil, fact?.text].compactMap { $0 }.joined(separator: ", "), hint: fact?.reason)
+        .readsAs([name, fact?.spoken].compactMap { $0 }.joined(separator: ", "), hint: fact?.reason)
     }
 }
 

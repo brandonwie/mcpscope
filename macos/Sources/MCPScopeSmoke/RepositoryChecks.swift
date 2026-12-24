@@ -198,6 +198,7 @@ extension MCPScopeSmoke {
         let facts = repo.servers.map { store.fact(about: $0, in: repo) }
         try expect(facts.map { $0?.text } == [nil] + ["Not tested", "Not tested", "Works", "Not tested", "Not tested", "Not tested"], "what the rows say: \(facts)")
         try expect(facts[1]?.reason?.contains("key") == true && facts[3]?.glyph == .fine && facts[3]?.reason == nil, "why a row has no result")
+        try expect(facts[3]?.spoken == "Works" && facts[1]?.spoken == "Not tested", "what VoiceOver says")
 
         cli.isRunning = false
         await store.refresh().value

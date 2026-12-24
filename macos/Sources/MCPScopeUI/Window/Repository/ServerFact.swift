@@ -6,6 +6,8 @@ public struct ServerFact: Equatable, Sendable {
     public let glyph: StateGlyph?
     /// Why the test left the server out.
     public let reason: String?
+    /// For VoiceOver, which does not see the green check mark.
+    public var spoken: String { glyph == .fine && text != "Works" ? "Works, \(text)" : text }
 
     init(_ text: String, _ glyph: StateGlyph? = nil, because reason: String? = nil) {
         self.text = text
