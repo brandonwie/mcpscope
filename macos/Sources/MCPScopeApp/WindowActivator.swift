@@ -5,7 +5,8 @@ import AppKit
 @MainActor
 final class WindowActivator: NSObject {
     private let windows = NSHashTable<NSWindow>.weakObjects()
-    private var lastOtherApp: NSRunningApplication?
+    /// Most recent first.
+    private var otherApps: [NSRunningApplication] = []
     private var lastReopen = Date.distantPast
 
     /// Create it when the app starts: it remembers which app was in front, to give the focus back later.
@@ -77,8 +78,10 @@ final class WindowActivator: NSObject {
 
     /// Left alone, macOS sometimes picks another app than the one the user came from, or none.
     private func giveFocusBack() {
-        guard NSWorkspace.shared.frontmostApplication == .current, let next = lastOtherApp, !next.isTerminated else { return }
-        next.activate(from: .current, options: [])
+        guard NSWorkspace.shared.frontmostApplication == .current else { return }
+        // Asked again here: some menu bar tools are regular apps only while they are in use.
+        let next = otherApps.first { !$0.isTerminated && $0.activationPolicy == .regular }
+        next?.activate(from: .current, options: [])
     }
 
     @objc private func appActivated(_ notification: Notification) {
@@ -88,6 +91,7 @@ final class WindowActivator: NSObject {
     private func remember(_ app: NSRunningApplication?) {
         // Background helpers come to the front for a moment too. Only apps with a Dock icon count.
         guard let app, app != .current, app.activationPolicy == .regular else { return }
-        lastOtherApp = app
+        otherApps.removeAll { $0 == app || $0.isTerminated }
+        otherApps.insert(app, at: 0)
     }
 }
