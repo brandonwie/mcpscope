@@ -78,6 +78,9 @@ public final class AppStore {
     public internal(set) var imports = Loadable<ImportDraft>()
     /// The checks of `mcpscope doctor`. See `loadHealth()`.
     public internal(set) var health = Loadable<DoctorReport>()
+    /// The config files that MCPScope keeps for the agents, and what is wrong with them. See
+    /// `loadConfigFiles()`.
+    public internal(set) var configFiles = Loadable<ConfigFilesReport>()
     /// Servers that agents get in the connected repos without MCPScope. See `loadAudit()`.
     public internal(set) var audit = Loadable<AuditReport>()
     /// The saved config files, newest first. See `loadBackups()`.

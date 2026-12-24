@@ -4,10 +4,22 @@ import MCPScopeCore
 // MARK: - Health
 
 extension AppStore {
-    /// Runs all health checks. The result is in `health`.
+    /// Runs all health checks. The result is in `health`. The checks do not name the config files that are
+    /// out of date, so this also loads `configFiles`.
     @discardableResult
     public func loadHealth() -> Task<Void, Never> {
-        load(\.health) { [backend] in try await backend.doctor() }
+        let files = loadConfigFiles(), checks = load(\.health) { [backend] in try await backend.doctor() }
+        return Task {
+            await files.value
+            await checks.value
+        }
+    }
+
+    /// Looks if the config files of all connected repos are up to date. It changes none. The result is in
+    /// `configFiles`.
+    @discardableResult
+    public func loadConfigFiles() -> Task<Void, Never> {
+        load(\.configFiles) { [backend] in try await backend.checkConfigFiles() }
     }
 
     /// Checks all connected repos for servers that agents also get from somewhere else, such as a global
@@ -44,24 +56,21 @@ extension AppStore {
         load(\.backups) { [backend] in try await backend.backups() }
     }
 
-    /// Asks if this backup should be put back.
+    /// Asks if the change that this backup is from should be taken back. Later work stays, and the restore can
+    /// be undone, because MCPScope makes a backup of it too.
     public func askToRestore(_ backup: BackupRecord) {
-        let date = backup.date?.formatted(date: .abbreviated, time: .shortened)
-        askToRestore(backup.id, "Restore the backup\(date.map { " of \($0)" } ?? "")?", button: "Restore", done: "Restored the backup.")
+        askToRestore(backup.id, RestoreQuestion(backup))
     }
 
-    func askToRestore(_ id: String, _ title: String, button: String, done: String) {
-        // A backup also holds the manifest, so it takes back later switches too.
-        ask(title,
-            "The config files go back to how they were before that change. So do the servers, repositories and switches "
-                + "in MCPScope. Everything that changed since then is lost.",
-            button: button, isDestructive: true, about: .backup(id)) { [self] in
+    func askToRestore(_ id: String, _ question: RestoreQuestion) {
+        ask(question.title, question.message, button: question.button, about: .backup(id)) { [self] in
             change(.backup(id), failure: "Could not restore the backup") { [self] in
                 let result = try await backend.restore(backupID: id)
-                let back = result.restoredItems.count, gone = result.removedPaths.count
                 notices.removeAll { $0.backupID == id }
-                post(.success, done, detail: "\(back) \(back == 1 ? "file is" : "files are") back"
-                    + (gone == 0 ? "." : ", and \(gone) that MCPScope had made \(gone == 1 ? "is" : "are") gone."), about: .backup(id))
+                // The notice has room for six lines.
+                let all = result.skipped, left = all.count > 6 ? all.prefix(5) + ["And \(all.count - 5) more."] : all[...]
+                post(.success, question.done, detail: left.isEmpty ? nil : left.joined(separator: "\n"), about: .backup(id),
+                     backupID: result.undoBackupID)
                 if backups.value != nil { loadBackups() }
                 if imports.value != nil { loadImports() }
                 if health.value != nil { loadHealth() }

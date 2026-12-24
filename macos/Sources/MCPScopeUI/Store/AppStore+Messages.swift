@@ -14,7 +14,7 @@ extension AppStore {
     /// are in the Backups section.
     public func askToUndo(_ notice: Notice) {
         guard let id = notice.backupID else { return }
-        askToRestore(id, "Undo this change?", button: "Undo", done: "The change is undone.")
+        askToRestore(id, .undo)
     }
 
     func post(_ kind: Notice.Kind, _ text: String, detail: String? = nil, about item: PendingItem? = nil,
