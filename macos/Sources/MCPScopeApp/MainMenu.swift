@@ -126,8 +126,12 @@ final class MainMenu: NSObject, NSMenuItemValidation {
     @objc private func quit() { host.quit() }
     @objc private func refresh() { store.refresh() }
     @objc private func connectRepository() { store.chooseFolder() }
-    @objc private func openHelp() { host.open(URL(string: "https://github.com/brandonwie/mcpscope#readme")!) }
-    @objc private func reportIssue() { host.open(URL(string: "https://github.com/brandonwie/mcpscope/issues/new")!) }
+    @objc private func openHelp() { open("https://github.com/brandonwie/mcpscope#readme") }
+    @objc private func reportIssue() { open("https://github.com/brandonwie/mcpscope/issues/new") }
+
+    private func open(_ page: String) {
+        if let page = URL(string: page) { host.open(page) }
+    }
 
     @objc private func showSection(_ item: NSMenuItem) {
         guard let section = item.representedObject as? Route.Section else { return }
@@ -187,21 +191,6 @@ final class MainMenu: NSObject, NSMenuItemValidation {
             return !isBlocked
         default:
             return true
-        }
-    }
-}
-
-private extension Route.Section {
-    var title: String {
-        switch self {
-        case .overview: return "Overview"
-        case .servers: return "Servers"
-        case .activity: return "Activity"
-        case .repos: return "Repositories"
-        case .connect: return "Connect"
-        case .health: return "Health"
-        case .backups: return "Backups"
-        case .settings: return "Settings"
         }
     }
 }
