@@ -1,0 +1,656 @@
+package migrate
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/oauth"
+)
+
+func (s *sandbox) remove(server string) *RemoveReport {
+	s.Helper()
+	rep, err := RemoveServer(RemoveOptions{ManifestPath: s.path, StateDir: s.state, Server: server})
+	s.must(err)
+	return rep
+}
+
+// takeBack restores a backup of any kind, as the command does.
+func (s *sandbox) takeBack(id string) *RestoreReport {
+	s.Helper()
+	rep, err := RestoreBackup(s.state, id)
+	s.must(err)
+	return rep
+}
+
+// change edits the settings and writes the config files again.
+func (s *sandbox) change(edit func(m *manifest.Manifest)) {
+	s.Helper()
+	m := s.settings()
+	edit(m)
+	s.save(m)
+	s.update()
+}
+
+func on(names ...string) map[string]manifest.ServerToggle {
+	list := map[string]manifest.ServerToggle{}
+	for _, name := range names {
+		list[name] = manifest.ServerToggle{Enabled: true}
+	}
+	return list
+}
+
+// spread connects four repositories that have one server in every way that there is: for all
+// agents and with a worktree, live, read only, and off. Two files have work of the user in them.
+func (s *sandbox) spread(name string, srv manifest.ServerConfig) {
+	s.Helper()
+	m := catalog("notion", "linear")
+	m.Servers[name] = srv
+	for slug, repo := range map[string]manifest.RepoConfig{
+		"web-app":    {Vendors: []string{"agy", "claude", "codex", "opencode"}, Servers: on("notion", name)},
+		"api-server": {Vendors: []string{"claude", "codex"}, Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}, name: {Enabled: true, Exposure: "gateway"}}},
+		"docs-site":  {Vendors: []string{}, Servers: on(name)},
+		"mobile-app": {Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"linear": {Enabled: true}, name: {}}},
+	} {
+		repo.Path = manifest.ContractHome(s.newRepo(slug))
+		m.Repos[slug] = repo
+	}
+	s.worktree(s.at("web-app"), "web-app-login")
+	s.write(s.at("web-app/.mcp.json"), `{"mcpServers": {"figma": {"command": "figma-mcp"}}, "note": "mine"}`)
+	s.write(s.at("api-server/.codex/config.toml"), "model = \"o3\"\n")
+	s.save(m)
+	s.update()
+}
+
+func (s *sandbox) at(rel string) string { return filepath.Join(s.home, rel) }
+
+// entryOf finds a server in a config file, as an entry or in a command of MCPScope.
+func entryOf(name string) *regexp.Regexp {
+	name = regexp.QuoteMeta(name)
+	return regexp.MustCompile(`"` + name + `"|/s/` + name + `\b|mcp_servers\.` + name + `\b`)
+}
+
+var sentry = catalog("sentry").Servers["sentry"]
+
+// A removal changes the settings and the files of many repositories at once, so its backup has to
+// bring all of them back, and the backup of that restore takes them away again.
+func TestARemovalCanBeTakenBack(t *testing.T) {
+	for name, srv := range map[string]manifest.ServerConfig{
+		"sentry":         sentry,
+		"playwright":     {Transport: "stdio", Command: "npx", Args: []string{"-y", "@playwright/mcp"}, AllowDaemonStdio: true},
+		"postgres-local": {Transport: "stdio", Command: "postgres-mcp", StdioMode: "direct", AllowDaemonStdio: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.spread(name, srv)
+			before := s.tree(s.home)
+
+			rep := s.remove(name)
+			if want := []string{"api-server", "docs-site", "mobile-app", "web-app"}; !slices.Equal(rep.Repos, want) {
+				t.Errorf("repositories: %v", rep.Repos)
+			}
+			if want := []string{"api-server", "docs-site", "web-app"}; !slices.Equal(rep.On, want) {
+				t.Errorf("it was on in %v", rep.On)
+			}
+			if rep.Server != name || rep.DryRun || rep.SignedOut || rep.BackupID == "" || rep.Left == nil || len(rep.Left) > 0 {
+				t.Errorf("%+v", rep)
+			}
+			removed := s.tree(s.home)
+			for path, text := range removed {
+				if entryOf(name).MatchString(text) {
+					t.Errorf("the server is still in %s:\n%s", path, text)
+				}
+			}
+			if text := s.read(s.at("web-app/.mcp.json")); !strings.Contains(text, "figma-mcp") || !strings.Contains(text, `"note": "mine"`) || !strings.Contains(text, "notion") {
+				t.Errorf("something else is gone: %s", text)
+			}
+			if rec := s.backup(rep.BackupID); rec.Kind != "remove" || rec.Server != name || rec.RepoSlug != "" || rec.CompletedAt == "" || !strings.Contains(rec.ID, "-remove-"+name+"-") {
+				t.Errorf("wrong record: %+v", rec)
+			}
+
+			first := s.takeBack(rep.BackupID)
+			s.same("after the restore", s.tree(s.home), before)
+			if len(first.Skipped) > 0 || first.UndoBackupID == "" {
+				t.Errorf("%+v", first)
+			}
+			second := s.takeBack(first.UndoBackupID)
+			s.same("after the undo", s.tree(s.home), removed)
+			if len(second.Skipped) > 0 || s.backup(rep.BackupID).RestoredAt != "" {
+				t.Errorf("%+v", second)
+			}
+			s.takeBack(rep.BackupID)
+			s.same("after one more restore", s.tree(s.home), before)
+		})
+	}
+}
+
+// The backup of a removal holds only what the removal changes.
+func TestTheBackupOfARemovalNamesOnlyFilesThatChange(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion", "sentry"))
+	s.connect(s.newRepo("web-app"), with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"claude"} })
+	s.connect(s.newRepo("api-server"), with("sentry"), func(o *AdoptOptions) { o.Vendors = []string{"codex"} })
+	var files []string
+	for _, item := range s.backup(s.remove("sentry").BackupID).Items {
+		if item.Kind == "repo_stub" {
+			files = append(files, item.OriginalPath)
+		}
+	}
+	if want := []string{s.at("api-server/.codex/config.toml")}; !slices.Equal(files, want) {
+		t.Errorf("got %v, want %v", files, want)
+	}
+}
+
+func TestADryRunOfARemovalChangesNothing(t *testing.T) {
+	s := newSandbox(t)
+	s.spread("sentry", sentry)
+	store := s.keys()
+	s.must(store.Put(oauth.TokenRecord{ServerID: "sentry", UpstreamURL: sentry.URL, AccessToken: "signed-in"}))
+	before := s.tree(s.home)
+	rep, err := RemoveServer(RemoveOptions{ManifestPath: s.path, StateDir: s.state, Server: "sentry", DryRun: true})
+	s.must(err)
+	if !rep.DryRun || !rep.SignedOut || rep.BackupID != "" || len(rep.Repos) != 4 {
+		t.Errorf("%+v", rep)
+	}
+	s.same("after the dry run", s.tree(s.home), before)
+	if list, _ := ListBackups(s.state); len(list) != 0 {
+		t.Errorf("backups: %+v", list)
+	}
+	if _, err := RemoveServer(RemoveOptions{ManifestPath: s.path, StateDir: s.state, Server: "figma"}); err == nil {
+		t.Error("a server that MCPScope does not have")
+	}
+}
+
+func (s *sandbox) keys() *oauth.Store {
+	s.Helper()
+	store, err := oauth.NewStore(s.state)
+	s.must(err)
+	return store
+}
+
+// The sign-in goes away for good, and no copy of it stays in a backup. The sign-ins of other
+// servers stay, also those that came later.
+func TestARemovalForgetsTheSignIn(t *testing.T) {
+	s := newSandbox(t)
+	s.spread("sentry", sentry)
+	store := s.keys()
+	s.must(store.Put(oauth.TokenRecord{ServerID: "sentry", UpstreamURL: "https://old.sentry.dev/mcp", AccessToken: "older"}))
+	s.must(store.Put(oauth.TokenRecord{ServerID: "sentry", UpstreamURL: sentry.URL, AccessToken: "signed-in"}))
+	notion := s.settings().Servers["notion"].URL
+	s.must(store.Put(oauth.TokenRecord{ServerID: "notion", UpstreamURL: notion, AccessToken: "first"}))
+
+	rep := s.remove("sentry")
+	if !rep.SignedOut || rep.Key {
+		t.Errorf("%+v", rep)
+	}
+	for _, url := range []string{sentry.URL, "https://old.sentry.dev/mcp"} {
+		if _, ok := store.Get("sentry", url); ok {
+			t.Errorf("the sign-in for %s is still there", url)
+		}
+	}
+	rec := s.backup(rep.BackupID)
+	if rec.item("vault") != nil || !rec.SignedOut {
+		t.Errorf("the backup has the key store, or does not say that a sign-in is gone: %+v", rec)
+	}
+	s.must(store.Put(oauth.TokenRecord{ServerID: "notion", UpstreamURL: notion, AccessToken: "later"}))
+
+	s.says(s.takeBack(rep.BackupID), "sign-in of sentry did not come back", "mcpscope login sentry")
+	if _, ok := store.Get("sentry", sentry.URL); ok {
+		t.Error("the sign-in came back")
+	}
+	if token, _ := store.Get("notion", notion); token.AccessToken != "later" {
+		t.Errorf("the sign-in of another server changed: %q", token.AccessToken)
+	}
+	// Nothing to say when the owner has signed in again by then.
+	s.remove("sentry")
+	list, err := ListBackups(s.state)
+	s.must(err)
+	s.must(store.Put(oauth.TokenRecord{ServerID: "sentry", UpstreamURL: sentry.URL, AccessToken: "again"}))
+	if rep := s.takeBack(list[0].ID); len(rep.Skipped) > 0 {
+		t.Errorf("%q", rep.Skipped)
+	}
+}
+
+// Somebody typed the key, and many services show a key only once. So the backup has it.
+func TestARemovalKeepsTheKeyInTheBackup(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	global := s.at(".claude.json")
+	s.write(global, `{"mcpServers": {}}`)
+	s.importSentry(global)
+	s.connect(s.newRepo("web-app"), with("notion", "sentry"))
+	store := s.keys()
+	url := s.settings().Servers["sentry"].URL
+	notion := s.settings().Servers["notion"].URL
+	s.must(store.Put(oauth.TokenRecord{ServerID: "notion", UpstreamURL: notion, AccessToken: "first"}))
+	before := s.read(s.path)
+
+	rep := s.remove("sentry")
+	if !rep.SignedOut || !rep.Key {
+		t.Errorf("%+v", rep)
+	}
+	if _, ok := store.GetHeader(sentryRef, url); ok {
+		t.Error("the key is still there")
+	}
+	s.must(store.Put(oauth.TokenRecord{ServerID: "notion", UpstreamURL: notion, AccessToken: "later"}))
+	back := s.takeBack(rep.BackupID)
+	if key, _ := store.GetHeader(sentryRef, url); key != "key-1" || len(back.Skipped) > 0 {
+		t.Errorf("the key did not come back: %q, %q", key, back.Skipped)
+	}
+	if token, _ := store.Get("notion", notion); token.AccessToken != "later" {
+		t.Errorf("the sign-in of another server changed: %q", token.AccessToken)
+	}
+	if got := s.read(s.path); got != before {
+		t.Errorf("the settings differ:\n%s", got)
+	}
+	s.takeBack(back.UndoBackupID)
+	if _, ok := store.GetHeader(sentryRef, url); ok {
+		t.Error("the undo left the key")
+	}
+	if _, there := s.settings().Servers["sentry"]; there {
+		t.Error("the undo left the server")
+	}
+}
+
+// Two servers can use one key, and a server without a sign-in of MCPScope can have the ID of one.
+func TestARemovalLeavesTheAccountOfAnotherServer(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	global := s.at(".claude.json")
+	s.write(global, `{}`)
+	s.importSentry(global)
+	s.change(func(m *manifest.Manifest) {
+		second := m.Servers["sentry"]
+		second.BrokerID = "sentry-eu"
+		m.Servers["sentry-eu"] = second
+		m.Servers["github"] = manifest.ServerConfig{Transport: "http", URL: "https://api.github.com/mcp", AuthTier: "vendor_managed"}
+		m.Servers["github-work"] = manifest.ServerConfig{Transport: "http", URL: "https://api.github.com/mcp", BrokerID: "github"}
+	})
+	store := s.keys()
+	s.must(store.Put(oauth.TokenRecord{ServerID: "github", UpstreamURL: "https://api.github.com/mcp", AccessToken: "signed-in"}))
+
+	if rep := s.remove("sentry"); rep.SignedOut || !slices.Equal(rep.SharedWith, []string{"sentry-eu"}) {
+		t.Errorf("%+v", rep)
+	}
+	if _, ok := store.GetHeader(sentryRef, sentry.URL); !ok {
+		t.Error("the other server lost its key")
+	}
+	if rep := s.remove("github"); rep.SignedOut {
+		t.Errorf("%+v", rep)
+	}
+	if _, ok := store.Get("github", "https://api.github.com/mcp"); !ok {
+		t.Error("the other server lost its sign-in")
+	}
+	if rep := s.remove("sentry-eu"); !rep.SignedOut || len(rep.SharedWith) > 0 {
+		t.Errorf("%+v", rep)
+	}
+}
+
+// A removal that fails in the middle leaves everything as it was, also in the repositories that it
+// was done with.
+func TestARemovalIsAllOrNothing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write everywhere")
+	}
+	for name, closed := range map[string]string{
+		"a config file": "web-app/.codex", // the last of four repositories
+		"the settings":  ".mcpscope",
+		"the key store": ".mcpscope/vault",
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.spread("sentry", sentry)
+			s.must(s.keys().Put(oauth.TokenRecord{ServerID: "sentry", UpstreamURL: sentry.URL, AccessToken: "signed-in"}))
+			s.must(os.MkdirAll(filepath.Join(s.state, "backups"), 0o700))
+			s.must(manifest.WithLock(s.path, func() error { return nil })) // makes the file of the lock
+			before := s.tree(s.home)
+			mode := before[s.at(closed)]
+			s.must(os.Chmod(s.at(closed), 0o500))
+			_, err := RemoveServer(RemoveOptions{ManifestPath: s.path, StateDir: s.state, Server: "sentry"})
+			s.must(os.Chmod(s.at(closed), 0o755))
+			if strings.HasPrefix(mode, "drwx------") {
+				s.must(os.Chmod(s.at(closed), 0o700))
+			}
+			if err == nil {
+				t.Fatal("it could not write, and said nothing")
+			}
+			if !strings.Contains(err.Error(), "rolled back") {
+				t.Errorf("the error does not say what happened: %v", err)
+			}
+			s.same("after the failure", s.tree(s.home), before)
+			if token, ok := s.keys().Get("sentry", sentry.URL); !ok || token.AccessToken != "signed-in" {
+				t.Error("the sign-in is lost")
+			}
+		})
+	}
+}
+
+// Everything that happens between a removal and its restore stays.
+func TestRestoreOfARemovalKeepsLaterWork(t *testing.T) {
+	s := newSandbox(t)
+	s.spread("sentry", sentry)
+	id := s.remove("sentry").BackupID
+
+	s.connect(s.newRepo("later"), with("notion"))
+	s.change(func(m *manifest.Manifest) {
+		m.Repos["web-app"].Servers["linear"] = manifest.ServerToggle{Enabled: true}
+		m.Repos["web-app"].Servers["notion"] = manifest.ServerToggle{Enabled: false}
+		m.Servers["figma"] = catalog("figma").Servers["figma"]
+	})
+	mine := s.at("web-app/.mcp.json")
+	s.write(mine, strings.Replace(s.read(mine), `"note": "mine"`, `"note": "changed"`, 1))
+	s.write(s.at("api-server/.codex/config.toml"), "model = \"o4\"\n"+s.read(s.at("api-server/.codex/config.toml")))
+	later := s.settings()
+
+	s.takeBack(id)
+	m := s.settings()
+	if !m.Repos["web-app"].Servers["linear"].Enabled || m.Repos["web-app"].Servers["notion"].Enabled || m.Servers["figma"].URL == "" || !reflect.DeepEqual(m.Repos["later"], later.Repos["later"]) {
+		t.Errorf("a later change is gone: %+v", m)
+	}
+	if !m.Repos["web-app"].Servers["sentry"].Enabled || m.Repos["api-server"].Servers["sentry"].Exposure != "gateway" || !m.Repos["docs-site"].Servers["sentry"].Enabled || m.Repos["mobile-app"].Servers["sentry"].Enabled {
+		t.Errorf("the switches did not come back: %+v", m.Repos)
+	}
+	text := s.read(mine)
+	for _, want := range []string{`"note": "changed"`, "figma-mcp", "/s/linear", "/s/sentry"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("no %s in %s", want, text)
+		}
+	}
+	if text := s.read(s.at("api-server/.codex/config.toml")); !strings.Contains(text, `model = "o4"`) {
+		t.Errorf("a later edit is gone: %s", text)
+	}
+	if text := s.read(s.at("web-app-login/.mcp.json")); !strings.Contains(text, "/s/sentry") {
+		t.Errorf("the worktree did not get the server: %s", text)
+	}
+	// MCPScope still knows its entry, so it can take it out again.
+	s.remove("sentry")
+	if text := s.read(mine); entryOf("sentry").MatchString(text) || !strings.Contains(text, "figma-mcp") {
+		t.Errorf("wrong file after one more removal: %s", text)
+	}
+}
+
+func TestRestoreOfARemovalSaysWhatItLeavesAlone(t *testing.T) {
+	t.Run("a repository that is not connected any more", func(t *testing.T) {
+		s := newSandbox(t)
+		s.spread("sentry", sentry)
+		id := s.remove("sentry").BackupID
+		s.disconnect("web-app", true)
+		files := s.tree(s.at("web-app"))
+		s.says(s.takeBack(id), "web-app is not connected any more", "sentry")
+		s.same("the repository that left", s.tree(s.at("web-app")), files)
+		if m := s.settings(); len(m.Repos) != 3 || !m.Repos["api-server"].Servers["sentry"].Enabled {
+			t.Errorf("%+v", m.Repos)
+		}
+	})
+	t.Run("a repository with another name", func(t *testing.T) {
+		s := newSandbox(t)
+		s.spread("sentry", sentry)
+		id := s.remove("sentry").BackupID
+		s.disconnect("web-app", true)
+		s.connect(s.at("web-app"), with("notion"), func(o *AdoptOptions) { o.Slug = "shop" })
+		if rep := s.takeBack(id); len(rep.Skipped) > 0 {
+			t.Errorf("%q", rep.Skipped)
+		}
+		if text := s.read(s.at("web-app/.mcp.json")); !strings.Contains(text, "/mcp/r/shop/s/sentry") {
+			t.Errorf("wrong file: %s", text)
+		}
+	})
+	t.Run("agents that the server is closed for", func(t *testing.T) {
+		s := newSandbox(t)
+		only := sentry
+		only.Vendors = []string{"claude", "codex"}
+		s.save(catalog("notion"))
+		s.change(func(m *manifest.Manifest) {
+			m.Servers["sentry"] = only
+			m.Repos["web-app"] = manifest.RepoConfig{Path: manifest.ContractHome(s.newRepo("web-app")), Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"sentry": {Enabled: true, Exposure: "gateway"}}}
+		})
+		id := s.remove("sentry").BackupID
+		s.change(func(m *manifest.Manifest) {
+			web := m.Repos["web-app"]
+			web.Vendors = []string{"claude", "opencode"}
+			m.Repos["web-app"] = web
+		})
+		s.says(s.takeBack(id), "sentry", "web-app", "new sessions")
+		if toggle := s.settings().Repos["web-app"].Servers["sentry"]; !toggle.Enabled || toggle.EffectiveExposure() != "native" {
+			t.Errorf("%+v", toggle)
+		}
+	})
+	t.Run("a file that Git shares now", func(t *testing.T) {
+		s := newSandbox(t)
+		s.spread("sentry", sentry)
+		id := s.remove("sentry").BackupID
+		s.git(s.at("mobile-app"), "add", "-f", ".mcp.json")
+		shared := s.read(s.at("mobile-app/.mcp.json"))
+		s.says(s.takeBack(id), "~/mobile-app/.mcp.json", "Git")
+		if got := s.read(s.at("mobile-app/.mcp.json")); got != shared {
+			t.Errorf("a file that Git shares changed: %s", got)
+		}
+	})
+	t.Run("the undo of a restore when the server is used elsewhere", func(t *testing.T) {
+		s := newSandbox(t)
+		s.spread("sentry", sentry)
+		undo := s.takeBack(s.remove("sentry").BackupID).UndoBackupID
+		s.connect(s.newRepo("later"), with("sentry"))
+		s.says(s.takeBack(undo), "sentry", "later uses it")
+		if m := s.settings(); !slices.Equal(usersOf(m, "sentry"), []string{"later"}) {
+			t.Errorf("it is in %v", usersOf(m, "sentry"))
+		}
+		if text := s.read(s.at("web-app/.mcp.json")); entryOf("sentry").MatchString(text) {
+			t.Errorf("the entry is still there: %s", text)
+		}
+	})
+	t.Run("the undo of a restore when the server changed", func(t *testing.T) {
+		s := newSandbox(t)
+		s.spread("sentry", sentry)
+		undo := s.takeBack(s.remove("sentry").BackupID).UndoBackupID
+		s.change(func(m *manifest.Manifest) {
+			srv := m.Servers["sentry"]
+			srv.CacheMode = "off"
+			m.Servers["sentry"] = srv
+		})
+		s.says(s.takeBack(undo), "sentry", "its settings changed since then")
+		if m := s.settings(); m.Servers["sentry"].CacheMode != "off" || len(usersOf(m, "sentry")) > 0 {
+			t.Errorf("%+v", m)
+		}
+	})
+	t.Run("the undo of a restore when the server is gone", func(t *testing.T) {
+		s := newSandbox(t)
+		s.spread("sentry", sentry)
+		undo := s.takeBack(s.remove("sentry").BackupID).UndoBackupID
+		s.remove("sentry")
+		before := s.read(s.path)
+		s.takeBack(undo)
+		if got := s.read(s.path); got != before {
+			t.Errorf("the settings changed: %s", got)
+		}
+	})
+}
+
+// Two servers cannot have one name or one address in MCPScope. Then nothing comes back, and the
+// error says what to do.
+func TestRestoreOfARemovalWhenTheNameIsTaken(t *testing.T) {
+	for name, tc := range map[string]struct {
+		add  manifest.ServerConfig
+		as   string
+		says string
+	}{
+		"name":    {manifest.ServerConfig{Transport: "http", URL: "https://sentry.example.com/mcp"}, "sentry", "another server called sentry now"},
+		"address": {manifest.ServerConfig{Transport: "http", URL: "https://sentry.example.com/mcp", BrokerID: "sentry"}, "sentry-eu", "sentry-eu has the address of sentry"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.spread("sentry", sentry)
+			id := s.remove("sentry").BackupID
+			s.change(func(m *manifest.Manifest) { m.Servers[tc.as] = tc.add })
+			before := s.tree(s.home)
+			_, err := RestoreBackup(s.state, id)
+			if err == nil || !strings.Contains(err.Error(), tc.says) || !strings.Contains(err.Error(), "nothing was restored") || !strings.Contains(err.Error(), "mcpscope remove "+tc.as) {
+				t.Errorf("%v", err)
+			}
+			s.same("after the refusal", s.tree(s.home), before)
+		})
+	}
+}
+
+// A file that MCPScope may not edit does not keep the server in MCPScope. The report names it with
+// the way to repair it.
+func TestARemovalSaysWhichFilesStay(t *testing.T) {
+	s := newSandbox(t)
+	s.spread("sentry", sentry)
+	edited, tracked := s.at("web-app/.mcp.json"), s.at("mobile-app/.mcp.json")
+	s.write(edited, strings.Replace(s.read(edited), "{", "{ // my note", 1)) // MCPScope would lose the comment
+	s.git(s.at("mobile-app"), "add", "-f", ".mcp.json")
+	files := map[string]string{edited: s.read(edited), tracked: s.read(tracked)}
+
+	dry, err := RemoveServer(RemoveOptions{ManifestPath: s.path, StateDir: s.state, Server: "sentry", DryRun: true})
+	s.must(err)
+	rep := s.remove("sentry")
+	if !reflect.DeepEqual(dry.Left, rep.Left) {
+		t.Errorf("the dry run says %+v, the removal %+v", dry.Left, rep.Left)
+	}
+	if len(rep.Left) != 2 || rep.Left[0].Path != tracked || rep.Left[1].Path != edited || !strings.Contains(rep.Left[0].Reason, "Git") {
+		t.Errorf("%+v", rep.Left)
+	}
+	for path, text := range files {
+		if got := s.read(path); got != text {
+			t.Errorf("%s changed: %s", path, got)
+		}
+	}
+	if m := s.settings(); m.Servers["sentry"].URL != "" || len(usersOf(m, "sentry")) > 0 {
+		t.Error("one file in the way kept the server")
+	}
+	for _, rel := range []string{"web-app/.codex/config.toml", "web-app-login/.mcp.json"} {
+		if text := s.read(s.at(rel)); entryOf("sentry").MatchString(text) {
+			t.Errorf("one file in the way kept others from being changed: %s", text)
+		}
+	}
+	s.takeBack(rep.BackupID) // the files still have the entry, and MCPScope still knows them
+	for path, text := range files {
+		if got := s.read(path); got != text {
+			t.Errorf("%s changed: %s", path, got)
+		}
+	}
+}
+
+// An entry that the user changed so far that it is not MCPScope's any more stays.
+func TestARemovalLeavesAnEntryThatTheUserMadeTheirOwn(t *testing.T) {
+	s := newSandbox(t)
+	s.spread("postgres-local", manifest.ServerConfig{Transport: "stdio", Command: "postgres-mcp", StdioMode: "direct", AllowDaemonStdio: true})
+	path := s.at("web-app/.mcp.json")
+	text := s.read(path)
+	i := strings.Index(text, "postgres-mcp")
+	s.write(path, text[:i]+"my-postgres"+text[i+len("postgres-mcp"):])
+	dry, err := RemoveServer(RemoveOptions{ManifestPath: s.path, StateDir: s.state, Server: "postgres-local", DryRun: true})
+	s.must(err)
+	rep := s.remove("postgres-local")
+	if len(rep.Left) != 1 || rep.Left[0].Path != path || !strings.Contains(rep.Left[0].Reason, "kept the entry postgres-local") || !reflect.DeepEqual(dry.Left, rep.Left) {
+		t.Errorf("the dry run says %+v, the removal %+v", dry.Left, rep.Left)
+	}
+	if got := s.read(path); !strings.Contains(got, "my-postgres") {
+		t.Errorf("the entry of the user is gone: %s", got)
+	}
+}
+
+// The entries of a repository that shares its .mcp.json are in Claude Code's own settings, which
+// Claude Code writes all day.
+func TestARemovalInClaudeCodesOwnSettings(t *testing.T) {
+	s := newSandbox(t)
+	web := s.newRepo("web-app")
+	s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {"figma": {"command": "figma-mcp"}}}`)
+	s.git(web, "add", ".mcp.json")
+	claude := s.at(".claude.json")
+	s.write(claude, `{"numStartups": 1}`)
+	s.save(catalog("notion", "sentry"))
+	s.connect(web, with("notion", "sentry"), func(o *AdoptOptions) { o.ClaudeLocalFallback, o.Vendors = true, []string{"claude"} })
+	if text := s.read(claude); !strings.Contains(text, "/s/sentry") {
+		t.Fatalf("no entry: %s", text)
+	}
+	id := s.remove("sentry").BackupID
+	if text := s.read(claude); strings.Contains(text, "/s/sentry") || !strings.Contains(text, "/s/notion") {
+		t.Errorf("wrong entries: %s", text)
+	}
+	s.write(claude, strings.Replace(s.read(claude), `"numStartups": 1`, `"numStartups": 2`, 1))
+	s.takeBack(id)
+	if text := s.read(claude); !strings.Contains(text, "/s/sentry") || !strings.Contains(text, `"numStartups": 2`) {
+		t.Errorf("wrong entries: %s", text)
+	}
+}
+
+// A folder can be gone, or lie on a disk that is not there.
+func TestARemovalWithoutTheFolder(t *testing.T) {
+	s := newSandbox(t)
+	s.spread("sentry", sentry)
+	s.must(os.Rename(s.at("api-server"), s.at("moved")))
+	rep := s.remove("sentry")
+	if len(rep.Repos) != 4 || len(rep.Left) > 0 || len(usersOf(s.settings(), "sentry")) > 0 {
+		t.Errorf("%+v", rep)
+	}
+	s.takeBack(rep.BackupID)
+	if !s.settings().Repos["api-server"].Servers["sentry"].Enabled {
+		t.Error("the switch did not come back")
+	}
+}
+
+// A removal that was stopped in the middle, such as by a power cut, leaves a backup that does not
+// say how it ended. The settings are among its last steps.
+func TestRestoreOfARemovalThatWasStopped(t *testing.T) {
+	for name, saved := range map[string]bool{"before the settings were saved": false, "after that": true} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			s.write(s.at(".claude.json"), `{}`)
+			s.importSentry(s.at(".claude.json"))
+			s.connect(s.newRepo("web-app"), with("notion", "sentry"))
+			before := s.tree(s.home)
+			settings := s.read(s.path)
+			id := s.remove("sentry").BackupID
+			if !saved {
+				s.write(s.path, settings)
+			}
+			s.editBackup(id, func(rec map[string]any, items []map[string]any) {
+				delete(rec, "completed_at")
+				for _, item := range items {
+					delete(item, "after_rel")
+					delete(item, "after_sha256")
+				}
+			})
+			s.change(func(m *manifest.Manifest) { m.Servers["figma"] = catalog("figma").Servers["figma"] }) // later
+			s.takeBack(id)
+			m := s.settings()
+			if m.Servers["figma"].URL == "" {
+				t.Error("a server that came later is gone")
+			}
+			if !m.Repos["web-app"].Servers["sentry"].Enabled || m.Servers["sentry"].URL == "" {
+				t.Errorf("the server did not come back: %+v", m)
+			}
+			if key, _ := s.keys().GetHeader(sentryRef, sentry.URL); key != "key-1" {
+				t.Errorf("the key did not come back: %q", key)
+			}
+			after := s.tree(s.at("web-app"))
+			for path, text := range after {
+				if !strings.HasPrefix(path, s.at("web-app")) || before[path] != text && !entryOf("sentry").MatchString(text) {
+					t.Errorf("wrong file %s: %s", path, text)
+				}
+			}
+		})
+	}
+}
+
+// The other kinds of backups take the way that they had before.
+func TestRestoreBackupTakesEveryKind(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	before := s.read(s.path)
+	id := s.connect(s.newRepo("web-app"), with("notion")).BackupID
+	if rep := s.takeBack(id); rep.BackupID != id || s.read(s.path) != before {
+		t.Errorf("%+v", rep)
+	}
+	if _, err := RestoreBackup(s.state, "../x"); err == nil {
+		t.Error("a path is no backup")
+	}
+}
