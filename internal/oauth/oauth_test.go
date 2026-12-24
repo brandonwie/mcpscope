@@ -3,6 +3,7 @@ package oauth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -333,5 +334,43 @@ func TestRefreshTokenIsSentOnce(t *testing.T) {
 	}
 	if n := asked.Load(); n != 1 {
 		t.Errorf("the token server got the refresh token %d times", n)
+	}
+}
+
+// The token server can refuse the old tokens after somebody signed out or in again. That says
+// nothing about the sign-in that the vault holds by then.
+func TestRefusalOfOldTokens(t *testing.T) {
+	old := TokenRecord{ServerID: "notion", UpstreamURL: "https://notion.invalid/mcp", AccessToken: "access-1", RefreshToken: "refresh-1", ClientID: "client"}
+	another := old
+	another.AccessToken, another.RefreshToken = "another", "another-refresh"
+	for name, tc := range map[string]struct {
+		act  func(*Store) error
+		want error
+	}{
+		"the same sign-in": {func(*Store) error { return nil }, ErrAuthRequired},
+		"sign-out":         {func(st *Store) error { return st.Delete(old.ServerID, old.UpstreamURL) }, ErrAccountChanged},
+		"new sign-in":      {func(st *Store) error { return st.Put(another) }, ErrAccountChanged},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, err := NewStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := tc.act(st); err != nil {
+					t.Error(err)
+				}
+				http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
+			}))
+			defer tokens.Close()
+			rec := old
+			rec.TokenEndpoint = tokens.URL
+			if err := st.Put(rec); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := NewManager(st).refresh(context.Background(), rec); !errors.Is(err, tc.want) {
+				t.Errorf("got %v, want %v", err, tc.want)
+			}
+		})
 	}
 }

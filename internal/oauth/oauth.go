@@ -571,11 +571,7 @@ func (m *Manager) GetValidToken(ctx context.Context, serverID, upstreamURL strin
 // this sign-in only: when the vault holds another one or none by then, that stays as it is.
 func (m *Manager) refresh(ctx context.Context, rec TokenRecord) (string, error) {
 	sent := rec.RefreshToken
-	now, ok := m.Store.Get(rec.ServerID, rec.UpstreamURL)
-	switch {
-	case !ok:
-		return "", ErrAccountChanged
-	case now.AccessToken != rec.AccessToken:
+	if now, ok := m.Store.Get(rec.ServerID, rec.UpstreamURL); ok && now.AccessToken != rec.AccessToken {
 		// It changed since the caller looked, and many servers accept a refresh token only once.
 		return now.AccessToken, nil
 	}
