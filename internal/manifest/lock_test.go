@@ -30,8 +30,12 @@ func TestWithLockDoesNotWaitForGood(t *testing.T) {
 	}
 
 	lockLimit = 10 * time.Second
-	time.AfterFunc(50*time.Millisecond, func() { _ = syscall.Flock(int(other.Fd()), syscall.LOCK_UN) })
+	released := make(chan error, 1)
+	time.AfterFunc(50*time.Millisecond, func() { released <- syscall.Flock(int(other.Fd()), syscall.LOCK_UN) })
 	if err := WithLock(path, work); err != nil || !ran {
 		t.Fatalf("a writer that is done after a moment: %v, ran %v", err, ran)
+	}
+	if err := <-released; err != nil {
+		t.Fatal(err)
 	}
 }
