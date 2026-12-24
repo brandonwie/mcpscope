@@ -1,6 +1,69 @@
-<!-- Placeholder. Apple's grid: a 1024 canvas with an 824 body, 100 of margin and a corner radius of 185. -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <rect x="100" y="100" width="824" height="824" rx="185" fill="#1f3a5f"/>
-  <circle cx="512" cy="512" r="220" fill="none" stroke="#ffffff" stroke-width="64"/>
-  <circle cx="512" cy="512" r="72" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
+ <title>MCPScope</title>
+ <!-- Apple macOS grid: 824 tile at 100,100, continuous corner 185.4, template shadow (black 30%, 10 down, blur 10).
+      No outline on the tile: macOS 27 re-masks it to a rounder corner and adds its own rim light. -->
+ <defs>
+  <linearGradient id="tile" gradientUnits="userSpaceOnUse" x1="0" y1="100" x2="0" y2="924"><stop offset="0" stop-color="#3EDDAD"/><stop offset="0.5" stop-color="#14AC92"/><stop offset="1" stop-color="#037580"/></linearGradient>
+  <linearGradient id="floor" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="507.08"><stop offset="0" stop-color="#01231F"/><stop offset="1" stop-color="#085B55"/></linearGradient>
+  <linearGradient id="lip" gradientUnits="userSpaceOnUse" x1="0" y1="436.09" x2="0" y2="507.08"><stop offset="0" stop-color="#D4FFF3" stop-opacity="0"/><stop offset="1" stop-color="#D4FFF3" stop-opacity="0.5"/></linearGradient>
+  <linearGradient id="on-shoulder" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="237.69"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#D3E2DD"/></linearGradient>
+  <linearGradient id="on-top" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="237.69"><stop offset="0" stop-color="#FCFEFD"/><stop offset="1" stop-color="#FFFFFF"/></linearGradient>
+  <linearGradient id="off-shoulder" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="237.69"><stop offset="0" stop-color="#9AD3C8"/><stop offset="1" stop-color="#6FB1A5"/></linearGradient>
+  <linearGradient id="off-top" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="237.69"><stop offset="0" stop-color="#7FC0B4"/><stop offset="1" stop-color="#8CCBBF"/></linearGradient>
+  <filter id="blur2" filterUnits="userSpaceOnUse" x="-300" y="-300" width="1624" height="1624" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="2"/></filter>
+  <filter id="blur5" filterUnits="userSpaceOnUse" x="-300" y="-300" width="1624" height="1624" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="5"/></filter>
+  <filter id="blur8" filterUnits="userSpaceOnUse" x="-300" y="-300" width="1624" height="1624" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="8"/></filter>
+  <filter id="blur10" filterUnits="userSpaceOnUse" x="-300" y="-300" width="1624" height="1624" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="10"/></filter>
+  <filter id="blur18" filterUnits="userSpaceOnUse" x="-300" y="-300" width="1624" height="1624" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="18"/></filter>
+  <path id="cap" d="M68.15 0H122c9.49 0 20.04 0 29.3 4.01a36.48 36.48 0 0 1 19 19c4.01 9.26 4.01 19.81 4.01 29.3V185.38c0 9.49 0 20.04 -4.01 29.3a36.48 36.48 0 0 1 -19 19c-9.26 4.01 -19.81 4.01 -29.3 4.01H68.15c-9.49 0 -20.04 0 -29.3 -4.01a36.48 36.48 0 0 1 -19 -19c-4.01 -9.26 -4.01 -19.81 -4.01 -29.3V52.31c0 -9.49 0 -20.04 4.01 -29.3a36.48 36.48 0 0 1 19 -19c9.26 -4.01 19.81 -4.01 29.3 -4.01Z"/>
+  <path id="cap-top" d="M66.51 11H123.65c6.83 0 14.43 0 21.09 2.88a26.27 26.27 0 0 1 13.68 13.68c2.88 6.67 2.88 14.26 2.88 21.09V185.03c0 6.83 0 14.43 -2.88 21.09a26.27 26.27 0 0 1 -13.68 13.68c-6.67 2.88 -14.26 2.88 -21.09 2.88H66.51c-6.83 0 -14.43 0 -21.09 -2.88a26.27 26.27 0 0 1 -13.68 -13.68c-2.88 -6.67 -2.88 -14.26 -2.88 -21.09V48.66c0 -6.83 0 -14.43 2.88 -21.09a26.27 26.27 0 0 1 13.68 -13.68c6.67 -2.88 14.26 -2.88 21.09 -2.88Z"/>
+  <clipPath id="cap-clip"><path d="M68.15 0H122c9.49 0 20.04 0 29.3 4.01a36.48 36.48 0 0 1 19 19c4.01 9.26 4.01 19.81 4.01 29.3V185.38c0 9.49 0 20.04 -4.01 29.3a36.48 36.48 0 0 1 -19 19c-9.26 4.01 -19.81 4.01 -29.3 4.01H68.15c-9.49 0 -20.04 0 -29.3 -4.01a36.48 36.48 0 0 1 -19 -19c-4.01 -9.26 -4.01 -19.81 -4.01 -29.3V52.31c0 -9.49 0 -20.04 4.01 -29.3a36.48 36.48 0 0 1 19 -19c9.26 -4.01 19.81 -4.01 29.3 -4.01Z"/></clipPath>
+  <clipPath id="slot-clip"><path d="M67.69 0H122.46c12.28 0 25.93 0 37.91 5.18a47.21 47.21 0 0 1 24.59 24.59c5.18 11.99 5.18 25.63 5.18 37.91V439.38c0 12.28 0 25.93 -5.18 37.91a47.21 47.21 0 0 1 -24.59 24.59c-11.99 5.18 -25.63 5.18 -37.91 5.18H67.69c-12.28 0 -25.93 0 -37.91 -5.18a47.21 47.21 0 0 1 -24.59 -24.59c-5.18 -11.99 -5.18 -25.63 -5.18 -37.91V67.69c0 -12.28 0 -25.93 5.18 -37.91a47.21 47.21 0 0 1 24.59 -24.59c11.99 -5.18 25.63 -5.18 37.91 -5.18Z"/></clipPath>
+  <!-- the recess: dark floor, shade under the upper edge, catch-light on the lower edge -->
+  <g id="slot">
+   <path d="M67.69 0H122.46c12.28 0 25.93 0 37.91 5.18a47.21 47.21 0 0 1 24.59 24.59c5.18 11.99 5.18 25.63 5.18 37.91V439.38c0 12.28 0 25.93 -5.18 37.91a47.21 47.21 0 0 1 -24.59 24.59c-11.99 5.18 -25.63 5.18 -37.91 5.18H67.69c-12.28 0 -25.93 0 -37.91 -5.18a47.21 47.21 0 0 1 -24.59 -24.59c-5.18 -11.99 -5.18 -25.63 -5.18 -37.91V67.69c0 -12.28 0 -25.93 5.18 -37.91a47.21 47.21 0 0 1 24.59 -24.59c11.99 -5.18 25.63 -5.18 37.91 -5.18Z" transform="translate(0 4)" fill="url(#lip)"/>
+   <path d="M67.69 0H122.46c12.28 0 25.93 0 37.91 5.18a47.21 47.21 0 0 1 24.59 24.59c5.18 11.99 5.18 25.63 5.18 37.91V439.38c0 12.28 0 25.93 -5.18 37.91a47.21 47.21 0 0 1 -24.59 24.59c-11.99 5.18 -25.63 5.18 -37.91 5.18H67.69c-12.28 0 -25.93 0 -37.91 -5.18a47.21 47.21 0 0 1 -24.59 -24.59c-5.18 -11.99 -5.18 -25.63 -5.18 -37.91V67.69c0 -12.28 0 -25.93 5.18 -37.91a47.21 47.21 0 0 1 24.59 -24.59c11.99 -5.18 25.63 -5.18 37.91 -5.18Z" fill="url(#floor)"/>
+   <g clip-path="url(#slot-clip)">
+    <path d="M-300-300H490.15V807.08H-300ZM67.69 0H122.46c12.28 0 25.93 0 37.91 5.18a47.21 47.21 0 0 1 24.59 24.59c5.18 11.99 5.18 25.63 5.18 37.91V439.38c0 12.28 0 25.93 -5.18 37.91a47.21 47.21 0 0 1 -24.59 24.59c-11.99 5.18 -25.63 5.18 -37.91 5.18H67.69c-12.28 0 -25.93 0 -37.91 -5.18a47.21 47.21 0 0 1 -24.59 -24.59c-5.18 -11.99 -5.18 -25.63 -5.18 -37.91V67.69c0 -12.28 0 -25.93 5.18 -37.91a47.21 47.21 0 0 1 24.59 -24.59c11.99 -5.18 25.63 -5.18 37.91 -5.18Z" fill-rule="evenodd" transform="translate(0 20)" opacity=".5" filter="url(#blur18)"/>
+    <path d="M-300-300H490.15V807.08H-300ZM67.69 0H122.46c12.28 0 25.93 0 37.91 5.18a47.21 47.21 0 0 1 24.59 24.59c5.18 11.99 5.18 25.63 5.18 37.91V439.38c0 12.28 0 25.93 -5.18 37.91a47.21 47.21 0 0 1 -24.59 24.59c-11.99 5.18 -25.63 5.18 -37.91 5.18H67.69c-12.28 0 -25.93 0 -37.91 -5.18a47.21 47.21 0 0 1 -24.59 -24.59c-5.18 -11.99 -5.18 -25.63 -5.18 -37.91V67.69c0 -12.28 0 -25.93 5.18 -37.91a47.21 47.21 0 0 1 24.59 -24.59c11.99 -5.18 25.63 -5.18 37.91 -5.18Z" fill-rule="evenodd" opacity=".35" filter="url(#blur5)"/>
+   </g>
+  </g>
+  <!-- cap up, bright: this server is on -->
+  <g id="on">
+   <use xlink:href="#slot"/>
+   <use xlink:href="#cap" y="31.85" opacity=".28" filter="url(#blur18)"/>
+   <g clip-path="url(#slot-clip)">
+    <use xlink:href="#cap" y="51.85" opacity=".55" filter="url(#blur18)"/>
+    <use xlink:href="#cap" y="28.85" opacity=".5" filter="url(#blur8)"/>
+   </g>
+   <g transform="translate(0 15.85)">
+    <use xlink:href="#cap" y="10" fill="#8FAEA6"/>
+    <use xlink:href="#cap" fill="url(#on-shoulder)"/>
+    <use xlink:href="#cap-top" y="4" fill="#A6BFB8" opacity=".5" filter="url(#blur5)"/>
+    <use xlink:href="#cap-top" fill="url(#on-top)"/>
+    <path d="M-300-300H490.15V807.08H-300ZM68.15 0H122c9.49 0 20.04 0 29.3 4.01a36.48 36.48 0 0 1 19 19c4.01 9.26 4.01 19.81 4.01 29.3V185.38c0 9.49 0 20.04 -4.01 29.3a36.48 36.48 0 0 1 -19 19c-9.26 4.01 -19.81 4.01 -29.3 4.01H68.15c-9.49 0 -20.04 0 -29.3 -4.01a36.48 36.48 0 0 1 -19 -19c-4.01 -9.26 -4.01 -19.81 -4.01 -29.3V52.31c0 -9.49 0 -20.04 4.01 -29.3a36.48 36.48 0 0 1 19 -19c9.26 -4.01 19.81 -4.01 29.3 -4.01Z" clip-path="url(#cap-clip)" fill-rule="evenodd" fill="#fff" opacity=".95" filter="url(#blur2)"/>
+   </g>
+  </g>
+  <!-- cap down, dimmed: this server is off -->
+  <g id="off">
+   <use xlink:href="#slot"/>
+   <use xlink:href="#cap" y="269.54" opacity=".28" filter="url(#blur18)"/>
+   <g clip-path="url(#slot-clip)">
+    <use xlink:href="#cap" y="289.54" opacity=".55" filter="url(#blur18)"/>
+    <use xlink:href="#cap" y="266.54" opacity=".5" filter="url(#blur8)"/>
+   </g>
+   <g transform="translate(0 253.54)">
+    <use xlink:href="#cap" y="10" fill="#245E55"/>
+    <use xlink:href="#cap" fill="url(#off-shoulder)"/>
+    <use xlink:href="#cap-top" y="4" fill="#2C6C63" opacity=".5" filter="url(#blur5)"/>
+    <use xlink:href="#cap-top" fill="url(#off-top)"/>
+    <path d="M-300-300H490.15V807.08H-300ZM68.15 0H122c9.49 0 20.04 0 29.3 4.01a36.48 36.48 0 0 1 19 19c4.01 9.26 4.01 19.81 4.01 29.3V185.38c0 9.49 0 20.04 -4.01 29.3a36.48 36.48 0 0 1 -19 19c-9.26 4.01 -19.81 4.01 -29.3 4.01H68.15c-9.49 0 -20.04 0 -29.3 -4.01a36.48 36.48 0 0 1 -19 -19c-4.01 -9.26 -4.01 -19.81 -4.01 -29.3V52.31c0 -9.49 0 -20.04 4.01 -29.3a36.48 36.48 0 0 1 19 -19c9.26 -4.01 19.81 -4.01 29.3 -4.01Z" clip-path="url(#cap-clip)" fill-rule="evenodd" fill="#fff" opacity=".45" filter="url(#blur2)"/>
+   </g>
+  </g>
+ </defs>
+ <path d="M340 100H684c43.54 0 91.93 0 134.42 18.38a167.39 167.39 0 0 1 87.2 87.2c18.38 42.49 18.38 90.89 18.38 134.42V684c0 43.54 0 91.93 -18.38 134.42a167.39 167.39 0 0 1 -87.2 87.2c-42.49 18.38 -90.89 18.38 -134.42 18.38H340c-43.54 0 -91.93 0 -134.42 -18.38a167.39 167.39 0 0 1 -87.2 -87.2c-18.38 -42.49 -18.38 -90.89 -18.38 -134.42V340c0 -43.54 0 -91.93 18.38 -134.42a167.39 167.39 0 0 1 87.2 -87.2c42.49 -18.38 90.89 -18.38 134.42 -18.38Z" transform="translate(0 10)" opacity=".3" filter="url(#blur10)"/>
+ <path d="M340 100H684c43.54 0 91.93 0 134.42 18.38a167.39 167.39 0 0 1 87.2 87.2c18.38 42.49 18.38 90.89 18.38 134.42V684c0 43.54 0 91.93 -18.38 134.42a167.39 167.39 0 0 1 -87.2 87.2c-42.49 18.38 -90.89 18.38 -134.42 18.38H340c-43.54 0 -91.93 0 -134.42 -18.38a167.39 167.39 0 0 1 -87.2 -87.2c-18.38 -42.49 -18.38 -90.89 -18.38 -134.42V340c0 -43.54 0 -91.93 18.38 -134.42a167.39 167.39 0 0 1 87.2 -87.2c42.49 -18.38 90.89 -18.38 134.42 -18.38Z" fill="url(#tile)"/>
+ <use xlink:href="#on" x="195.08" y="258.46"/>
+ <use xlink:href="#on" x="416.92" y="258.46"/>
+ <use xlink:href="#off" x="638.77" y="258.46"/>
 </svg>
