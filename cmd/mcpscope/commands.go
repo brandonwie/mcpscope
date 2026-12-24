@@ -153,13 +153,15 @@ it is. Files that Git tracks are never changed. Look first with --dry-run.`,
 		{
 			name: "remove-repo", args: "<repo>", aka: "disconnect", setup: setupRemoveRepo,
 			summary: "Disconnect a repository",
-			about:   "With --clean it also removes what MCPScope wrote into the repository.",
-			example: "mcpscope remove-repo web-app --clean",
+			about: `With --clean it also removes what MCPScope wrote into the repository. There is a backup first,
+and mcpscope restore brings the repository back.`,
+			example: "mcpscope remove-repo web-app",
 		},
 		{
 			name: "vault", args: "<set-header|clear-headers> <server> [header]", setup: setupVault,
 			summary: "Store or clear the key of a server that has no sign-in page",
-			about:   "The key goes into the encrypted vault and never into the manifest.",
+			about: `The key goes into the encrypted vault and never into the manifest. clear-headers also brings
+back the sign-in that a key replaced.`,
 			example: "mcpscope vault set-header sentry X-Api-Key --from-env SENTRY_KEY",
 		},
 		{
@@ -201,6 +203,7 @@ func inspectCommands() []command {
 		{
 			name: "restore", args: "<backup-id>", setup: setupRestore,
 			summary: "Put the files of a backup back",
+			about:   "It makes a backup of its own first, so you can undo it. See all backups with: mcpscope backups",
 			example: "mcpscope restore 20260102-030405-web-app-1a2b3c4d",
 		},
 		{
