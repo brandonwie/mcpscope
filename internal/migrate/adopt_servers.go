@@ -14,7 +14,7 @@ import (
 type keptServer struct {
 	name, agent string
 	secret      bool
-	note        string // for people, when the name alone would look like a mistake
+	note        string // stands behind the name in the report, and the app looks for it
 }
 
 // pickServers decides which servers go through MCPScope. A switch that the repository has already
@@ -89,7 +89,7 @@ func (c *connection) keepServer(s audit.AuditedServer) *keptServer {
 	}
 	if known, ok := c.m.Servers[s.Name]; ok {
 		if !known.UsesDaemonProxy() || !urlsEquivalent(known.URL, s.URL) {
-			return &keptServer{note: "MCPScope has another address for it"}
+			return &keptServer{note: "catalog URL mismatch"}
 		}
 		return nil
 	}

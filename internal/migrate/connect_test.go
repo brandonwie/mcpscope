@@ -257,6 +257,42 @@ func treeBelow(files map[string]string, dir string) map[string]string {
 	return below
 }
 
+// The connect screen of the app shows these lists. It also looks for the note behind a name that
+// MCPScope knows with another address.
+func TestConnectSaysWhatHappensToEachServer(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion", "figma"))
+	web := s.newRepo("web-app")
+	stay := []string{
+		`"notion": {"type": "http", "url": "https://notion.example.com/mcp"}`, postgresEntry,
+		`"github": {"type": "http", "url": "https://api.githubcopilot.com/mcp"}`,
+		`"sentry": {"type": "http", "url": "https://mcp.sentry.dev/mcp", "headers": {"X-Api-Key": "key-1"}}`,
+	}
+	file := filepath.Join(web, ".mcp.json")
+	s.write(file, `{"mcpServers": {`+strings.Join(append([]string{linearEntry}, stay...), ", ")+`}}`)
+	for _, change := range []func(*AdoptOptions){dryRun, func(*AdoptOptions) {}} {
+		rep := s.connect(web, with("figma"), takeover, change)
+		if want := []string{"figma", "linear"}; !slices.Equal(rep.AdoptedServers, want) {
+			t.Errorf("through MCPScope: %q", rep.AdoptedServers)
+		}
+		if want := []string{"github", "notion (catalog URL mismatch)", "postgres-local", "sentry"}; !slices.Equal(rep.PreservedDirect, want) {
+			t.Errorf("as before: %q", rep.PreservedDirect)
+		}
+		if !slices.Equal(rep.SkippedSecretServers, []string{"sentry"}) {
+			t.Errorf("with a key: %q", rep.SkippedSecretServers)
+		}
+	}
+	text := s.read(file)
+	for _, entry := range stay {
+		if !strings.Contains(text, entry) {
+			t.Errorf("%s changed: %s", entry, text)
+		}
+	}
+	if strings.Contains(text, "mcp.linear.app") || !strings.Contains(text, "/web-app/s/linear") || !strings.Contains(text, "/web-app/s/figma") {
+		t.Errorf("not through MCPScope: %s", text)
+	}
+}
+
 // The answer did not say which agents MCPScope left out because Git shares their file.
 func TestConnectSaysWhichAgentsItLeavesOut(t *testing.T) {
 	s := newSandbox(t)
