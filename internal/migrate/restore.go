@@ -49,7 +49,8 @@ import (
 //	copied backups        -                           -                         Stay.
 //
 // Files that Git shares now, files behind a link, and files of a worktree that has its own entry
-// now are never changed. The report has a sentence for everything that did not go back.
+// now are never changed. The report has a sentence for everything that did not go back. A worktree
+// that loses its own entry gets the config of its main repository, when that one is connected.
 //
 // A restore makes a backup of its own first. That one follows the same table: it takes the
 // restore back, so the entry, the files, the servers and the keys come again.
@@ -179,6 +180,9 @@ func (r *restoration) run() error {
 		return fmt.Errorf("the restore failed: %w", err)
 	}
 	r.rep.UndoBackupID = id
+	if r.rec.RepoPath != "" && r.next != nil && connectedAt(r.next, realPath(r.rec.RepoPath)) == "" {
+		handBack(r.next, realPath(r.rec.RepoPath), renderer.Options{StateDir: r.state})
+	}
 	r.rep.RemovedPaths = slices.DeleteFunc(r.rep.RemovedPaths, func(path string) bool {
 		_, err := os.Lstat(path)
 		return err == nil // the saved file took its place

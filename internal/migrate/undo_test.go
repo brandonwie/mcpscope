@@ -96,6 +96,12 @@ func TestARestoreCanBeTakenBack(t *testing.T) {
 			s.connect(web, with("notion"))
 			return s.connect(web, func(o *AdoptOptions) { o.ShadowOnly, o.Confirm = true, []string{"untrack"} }).BackupID
 		}},
+		{"disconnect", func(s *sandbox) string {
+			web := s.newRepo("web-app")
+			s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}}`)
+			s.connect(web, with("notion"))
+			return s.disconnect("web-app", true).BackupID
+		}},
 		{"import", func(s *sandbox) string {
 			claude := filepath.Join(s.home, ".claude.json")
 			s.write(claude, `{"mcpServers": {"sentry": {"type": "http", "url": "https://mcp.sentry.dev/mcp", "headers": {"X-Api-Key": "key-1"}}}}`)
