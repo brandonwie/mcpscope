@@ -290,6 +290,8 @@ func TestEventStreamReportsEachChangeOnce(t *testing.T) {
 			return nil
 		}, []string{"config"}, nil},
 		{"read the broken manifest again", readStatus, nil, nil},
+		// The error is the same, but status can name the line of the damage.
+		{"break it in another line", func() error { return errors.Join(os.WriteFile(path, []byte("\n{"), 0o600), readStatus()) }, []string{"config"}, nil},
 		{"break it in another way", func() error {
 			shared := bytes.ReplaceAll(good, []byte(`"transport": "http"`), []byte(`"transport": "http", "broker_id": "shared"`))
 			return errors.Join(os.WriteFile(path, shared, 0o600), readStatus())
@@ -306,8 +308,9 @@ func TestEventStreamReportsEachChangeOnce(t *testing.T) {
 		}, []string{"config"}, nil},
 		{"break it without a change of its size", func() error {
 			damaged := append(good[:len(good)-1:len(good)-1], 'x')
-			return errors.Join(os.WriteFile(path, damaged, 0o600), readStatus(), os.Chtimes(path, goodTime, goodTime), readStatus())
+			return errors.Join(os.WriteFile(path, damaged, 0o600), readStatus())
 		}, []string{"config"}, nil},
+		{"give it the time of the good one", func() error { return errors.Join(os.Chtimes(path, goodTime, goodTime), readStatus()) }, []string{"config"}, nil},
 		// Nobody can see that repair without reading the file, and a look does not read a file
 		// that it refused before.
 		{"repair it with the same size and time", func() error {

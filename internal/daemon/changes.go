@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"maps"
+	"os"
 	"reflect"
 	"strings"
 	"time"
@@ -27,6 +28,7 @@ import (
 type statusView struct {
 	manifest    *manifest.Manifest
 	manifestErr string
+	refused     os.FileInfo // the version of a manifest that cannot be used
 	cache       cacheView
 	servers     map[string]runtimeView
 	auth        map[string]authView
@@ -89,7 +91,9 @@ func (d *Daemon) changeServerLocked(id string, fn func()) {
 // change, so the other topics compare only the servers that both views have.
 func (before statusView) changed(now statusView) topics {
 	var t topics
-	if before.manifestErr != now.manifestErr || !sameConfig(before.manifest, now.manifest) {
+	// Status can name another line of a damaged manifest while the error stays the same. So each
+	// new version of such a file counts.
+	if before.manifestErr != now.manifestErr || !sameVersion(before.refused, now.refused) || !sameConfig(before.manifest, now.manifest) {
 		t |= topicConfig
 	}
 	if before.cache != now.cache {
@@ -165,6 +169,9 @@ func (d *Daemon) viewLocked() statusView {
 		manifest: d.manifest, manifestErr: d.manifestErr, auth: d.auth,
 		cache:   cacheView{tier2: stats.Tier2Enabled, maxEntries: stats.MaxEntries},
 		servers: make(map[string]runtimeView, len(d.states)),
+	}
+	if d.manifestErr != "" {
+		v.refused = d.manifestFile
 	}
 	for id := range d.states {
 		v.servers[id] = d.runtimeLocked(id)
