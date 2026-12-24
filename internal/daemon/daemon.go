@@ -27,6 +27,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/cache"
+	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/version"
@@ -122,6 +123,8 @@ type Daemon struct {
 	oauth      *oauth.Manager
 	cache      *cache.Cache
 	httpClient *http.Client
+
+	proxy proxyMemory // see proxy.go
 
 	actMu    sync.Mutex
 	activity []ActivityEvent
@@ -1035,7 +1038,8 @@ func (d *Daemon) handleReload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) recordActivity(ev ActivityEvent) {
-	for _, text := range []*string{&ev.Server, &ev.Method, &ev.Tool, &ev.Error} {
+	ev.Error = failure.Clean(ev.Error)
+	for _, text := range []*string{&ev.Server, &ev.Method, &ev.Tool, &ev.Error, &ev.Reason} {
 		*text = clip(*text)
 	}
 	d.actMu.Lock()

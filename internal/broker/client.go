@@ -117,6 +117,8 @@ type ActivityEvent struct {
 	StatusCode  int       `json:"status_code"`
 	LatencyMS   int64     `json:"latency_ms"`
 	Error       string    `json:"error,omitempty"`
+	Reason      string    `json:"reason,omitempty"`  // the error in words for a person
+	Blocked     string    `json:"blocked,omitempty"` // why MCPScope itself refused: paused, off, signed_out or key_missing
 }
 
 // MCPProbeResult captures a direct Streamable HTTP loopback probe against a local MCP endpoint.
