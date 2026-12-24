@@ -17,8 +17,16 @@ struct AnswerBlock: View {
             ForEach(answer.lines.dropFirst()) { line in
                 HStack(spacing: Theme.gap) {
                     GlyphView(glyph: line.glyph, size: 14).frame(width: gutter)
-                    link(to: line) { Text(line.title).font(style == .panel ? .system(size: 13) : .body) }
-                        .help(line.detail ?? "")
+                    link(to: line) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(line.title).font(style == .panel ? .system(size: 13) : .body)
+                            // A page has room for the reason. A pause needs none, because the user chose it.
+                            if style == .page, line.glyph != .paused, let detail = line.detail {
+                                Text(detail).font(.detail).foregroundStyle(.detail).lineLimit(2)
+                            }
+                        }
+                    }
+                    .help(line.detail ?? "")
                     Spacer(minLength: Theme.gap)
                     if let title = line.button { button(title, line) }
                 }
