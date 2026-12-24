@@ -229,6 +229,7 @@ struct MCPScopeSmoke {
         try await checkCancellation()
         try await checkEventStream()
         try await checkStore()
+        try await checkOverviewPages()
         let fm = FileManager.default
         // The path is short, because the socket of the service below it may have at most 104 characters.
         let tmpDir = fm.temporaryDirectory.appendingPathComponent("ms-\(UUID().uuidString.prefix(8))")
@@ -335,6 +336,7 @@ struct MCPScopeSmoke {
             throw NSError(domain: "MCPScopeSmoke", code: 22, userInfo: [NSLocalizedDescriptionKey: "unconfirmed Track Only was not refused"])
         }
 
+        try await checkOverviewPages(with: runner)
         let restored = try await runner.restore(backupID: backupID)
         guard !restored.restoredItems.isEmpty else {
             throw NSError(domain: "MCPScopeSmoke", code: 6, userInfo: [NSLocalizedDescriptionKey: "restore returned no restored items"])

@@ -10,10 +10,14 @@ final class Sample: PartialBackend {
         case attention
         /// The service does not run.
         case stopped
+        /// `docs-site` is read only, the folder of `mobile-app` is gone, and `sentry` does not answer.
+        case unusual
         /// No repository and no server yet.
         case empty
         /// 10 repositories and 25 servers, some with long names.
         case many
+        /// The settings file cannot be read.
+        case damagedSettings
     }
 
     private let mood: Mood
@@ -40,7 +44,7 @@ final class Sample: PartialBackend {
             Server(name: "postgres-local", tools: 0, command: ["pg-mcp", "--read-only"], isAllowed: true, tier: "none"),
             Server(name: "sentry", tools: 19, url: "https://mcp.sentry.dev/mcp"),
         ]
-        guard mood == .many else { return mood == .empty ? [] : some }
+        guard mood == .many else { return isEmpty ? [] : some }
         let more = ["airtable", "asana", "aws-knowledge", "cloudflare-docs", "confluence", "datadog", "google-analytics-reporting",
                     "grafana", "hubspot", "intercom", "jira", "mongodb-atlas", "pagerduty", "stripe", "supabase", "vercel", "zapier"]
         return (some + more.map { Server(name: $0, url: "https://mcp.\($0).example/mcp") }
@@ -48,6 +52,7 @@ final class Sample: PartialBackend {
     }
 
     private var isRunning: Bool { mood != .stopped }
+    private var isEmpty: Bool { mood == .empty || mood == .damagedSettings }
 
     private func facts(_ server: Server) -> [String: Any] {
         let isPaused = mood == .attention && server.name == "sentry"
@@ -80,7 +85,7 @@ final class Sample: PartialBackend {
             ("web-app", ["figma", "github-", "linear", "notion", "playwright", "sentry"]),
         ]
         switch mood {
-        case .empty: return []
+        case .empty, .damagedSettings: return []
         case .many:
             return (some + [
                 ("billing-service", ["datadog", "github", "pagerduty", "stripe"]),
@@ -91,6 +96,15 @@ final class Sample: PartialBackend {
                 ("playground", []),
             ]).sorted { $0.0 < $1.0 }
         default: return some
+        }
+    }
+
+    /// What is special about a repository in this mood.
+    private func special(_ slug: String) -> [String: Any] {
+        switch (mood, slug) {
+        case (.unusual, "docs-site"): return ["track_only": true, "vendors": [String]()]
+        case (.unusual, "mobile-app"): return ["path_exists": false]
+        default: return [:]
         }
     }
 
@@ -138,7 +152,7 @@ final class Sample: PartialBackend {
             "manifest_path": NSHomeDirectory() + "/.mcpscope/manifest.json", "home_dir": NSHomeDirectory() + "/.mcpscope",
             "has_legacy_home": false, "broker_reachable": isRunning, "broker_transport": "unix", "broker_url": "http://127.0.0.1:8787",
             "socket_path": NSHomeDirectory() + "/.mcpscope/run/mcpscope.sock", "instance_id": "sample", "revision": 1,
-            "catalog": catalog, "repos": rows, "attention": attention,
+            "catalog": catalog, "repos": rows.map { row in row.merging(special(row["slug"] as? String ?? "")) { $1 } }, "attention": attention,
             "cache": ["entries": 38, "max_entries": 512, "hits": 1204, "misses": 391, "coalesced": 57, "shadow_hits": 0,
                       "invalidations": 12, "bytes_saved": 4_812_331, "tier2_enabled": true] as [String: Any],
         ] as [String: Any])
@@ -150,12 +164,22 @@ final class Sample: PartialBackend {
             return [["code": "service_offline", "severity": "critical", "title": "The MCPScope service is not running",
                      "detail": "Agents cannot use the servers that go through MCPScope until it runs.", "action": "start_service",
                      "command": "mcpscope service install"]]
+        case .unusual:
+            return [["code": "server_error", "severity": "warning", "title": "The last request to sentry failed", "server": "sentry",
+                     "detail": "It answered with HTTP 502, so agents in api-server and web-app may not be able to use it.", "action": "",
+                     "command": "mcpscope verify api-server sentry"],
+                    ["code": "repo_missing", "severity": "warning", "title": "The folder of mobile-app is missing", "repo": "mobile-app",
+                     "detail": "~/dev/mobile-app was moved or deleted, so MCPScope cannot update it.", "action": "remove_repo",
+                     "command": "mcpscope remove-repo mobile-app"]]
         case .attention:
             return [["code": "sign_in_required", "severity": "warning", "title": "linear is signed out", "server": "linear",
                      "detail": "Agents in web-app cannot use it until you sign in.", "action": "sign_in", "command": "mcpscope login linear"],
                     ["code": "server_paused", "severity": "info", "title": "sentry is paused everywhere", "server": "sentry",
                      "detail": "Agents in api-server, mobile-app and web-app cannot use it until you resume it.", "action": "resume",
                      "command": "mcpscope resume sentry"]]
+        case .damagedSettings:
+            return [["code": "settings_damaged", "severity": "critical", "title": "MCPScope cannot read its settings",
+                     "detail": "~/.mcpscope/manifest.json has an error in line 41: a comma is missing.", "command": "mcpscope doctor"]]
         default:
             return []
         }
@@ -200,33 +224,164 @@ final class Sample: PartialBackend {
     }
 
     func doctor() async throws -> DoctorReport {
-        let checks: [(String, String, String)] = [
-            ("manifest.validate", "ok", "~/.mcpscope/manifest.json"), ("broker.reachable", isRunning ? "ok" : "fail", "unix socket"),
-            ("render.drift", mood == .attention ? "warn" : "ok", mood == .attention ? "web-app: .codex/config.toml is out of date" : "18 files"),
-            ("vault.permissions", "ok", "0600"), ("service.installed", "ok", "dev.brandonwie.mcpscope.daemon"),
-            ("claude.needs_auth_cache", "ok", "no stale entries"), ("codex.trust", "ok", "4 repositories"),
-            ("git.exclude", "ok", "4 repositories"), ("cli.link", "ok", "~/.local/bin/mcpscope"), ("backups.count", "ok", "6 backups"),
+        typealias Check = (name: String, status: String, detail: String, message: String, remediation: String)
+        guard mood != .damagedSettings else {
+            let copy = "~/.mcpscope/backups/20260612-071204-web-app-3f2a91c0/objects/" + String(repeating: "0a1b2c3d", count: 8)
+            return try answer(["ok": false, "checks": [[
+                "name": "manifest.validate", "status": "fail", "detail": "invalid character '\"' after object key:value pair",
+                "message": "MCPScope's settings file ~/.mcpscope/manifest.json is damaged in line 41: invalid character '\"' after object key:value pair.",
+                "remediation": "Correct the file, or put back the copy from 2026-06-12 09:12 (later changes are lost): cp \(copy) ~/.mcpscope/manifest.json",
+            ]]] as [String: Any])
+        }
+        var checks: [Check] = [
+            ("manifest.validate", "ok", "\(servers.count) servers, \(repos.count) repos",
+             "The settings file is fine. Servers: \(servers.count), repositories: \(repos.count).", ""),
+            isRunning ? ("broker.health", "ok", "connected via unix", "The service is running.", "")
+                : ("broker.health", "warn", "mcpscope daemon not reachable (offline): dial unix mcpscope.sock: connect: no such file or directory",
+                   "The service is not running.", "Open the MCPScope app, or run: mcpscope service install"),
         ]
-        return try answer(["ok": mood != .attention && isRunning,
-                           "checks": checks.map { ["name": $0.0, "status": $0.1, "detail": $0.2] }] as [String: Any])
+        for server in servers where isRunning && server.url != nil && server.tier != "vendor_managed" {
+            let name = "broker.server.\(server.name)"
+            if mood == .unusual, server.name == "sentry" {
+                checks.append((name, "warn", "last request failed: upstream sentry HTTP 502", "The last request to sentry failed: upstream sentry HTTP 502.",
+                               "Test it with: mcpscope verify <repository> sentry"))
+                continue
+            }
+            switch facts(server)["oauth_status"] as? String {
+            case "sign_in_required"?:
+                checks.append((name, "warn", "needs login (oauth=sign_in_required); run `mcpscope broker login \(server.name)`",
+                               "\(server.name) needs a sign-in.", "Sign in with: mcpscope login \(server.name)"))
+            case "disabled"?:
+                checks.append((name, "warn", "kill-switched (disabled in mcpscope daemon)", "\(server.name) is paused everywhere.",
+                               "Let agents use it again with: mcpscope resume \(server.name)"))
+            default:
+                checks.append((name, "ok", "enabled=true connected=true tools=\(server.tools) oauth=authenticated", "\(server.name) is fine.", ""))
+            }
+        }
+        checks += mood == .attention ? [
+            ("render.drift", "fail", "rendered per-repo configs drifted from manifest; run `mcpscope render`",
+             "Some config files are out of date: ~/dev/web-app/.mcp.json, ~/dev/web-app/.codex/config.toml and 13 more.",
+             "Write them again with: mcpscope render"),
+            ("codex.trust", "warn", "missing realpath trust_level = \"trusted\" in ~/.codex/config.toml for: ~/dev/api-server, ~/dev/web-app",
+             "Codex does not trust these folders yet, so it ignores their settings: ~/dev/api-server and ~/dev/web-app.",
+             "Open Codex once in each of these folders and accept its question."),
+            ("claude.needs_auth_cache", "warn", "2 entries in ~/.claude/mcp-needs-auth-cache.json may block headless runs even after broker login",
+             "Claude Code remembers old sign-in problems and may skip servers.", "Delete ~/.claude/mcp-needs-auth-cache.json."),
+        ] : [
+            mood == .unusual ? ("render.drift", "warn", "repository directory not found on this host", "The folder of a connected repository is gone: mobile-app.",
+                                "If you moved it, connect it in its new place. Take the old one off the list with: mcpscope remove-repo mobile-app")
+                : ("render.drift", "ok", "all managed repo/worktree attachments match manifest", "All config files are up to date.", ""),
+            ("codex.trust", "ok", "Codex trusts every managed repo and linked worktree", "Codex trusts all your repositories.", ""),
+            ("claude.needs_auth_cache", "ok", "clean", "Claude Code remembers no old sign-in problems.", ""),
+        ]
+        return try answer(["ok": mood != .attention, "checks": checks.map {
+            ["name": $0.name, "status": $0.status, "detail": $0.detail, "message": $0.message, "remediation": $0.remediation]
+        }] as [String: Any])
+    }
+
+    /// The files that MCPScope keeps in a repository and in each of its worktrees.
+    private static let agentFiles = [
+        ("claude", ".mcp.json"), ("codex", ".codex/config.toml"), ("agy", ".agents/plugins/mcpscope-repo/plugin.json"),
+        ("agy", ".agents/plugins/mcpscope-repo/mcp_config.json"), ("opencode", ".opencode/opencode.json"),
+    ]
+
+    /// No command works without settings.
+    private func readSettings() throws {
+        if mood == .damagedSettings { throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: the settings file is damaged") }
+    }
+
+    func checkConfigFiles() async throws -> ConfigFilesReport {
+        try readSettings()
+        let folders = repos.flatMap { repo in
+            [(repo.slug, repo.slug)] + (repo.slug == "web-app" ? [("web-app", "web-app-checkout"), ("web-app", "web-app-hotfix")] : [])
+        }
+        var actions: [[String: Any]] = folders.flatMap { slug, folder in
+            Sample.agentFiles.map { agent, file in
+                ["repo": slug, "vendor": agent, "path": "\(NSHomeDirectory())/dev/\(folder)/\(file)",
+                 "status": mood == .attention && slug == "web-app" ? "drift" : "unchanged"]
+            }
+        }
+        if mood == .unusual {
+            // MCPScope keeps no files in a repository that it only watches, and there are none in a missing folder.
+            actions.removeAll { ["docs-site", "mobile-app"].contains($0["repo"] as? String) }
+            actions.append(["repo": "mobile-app", "vendor": "all", "path": "\(NSHomeDirectory())/dev/mobile-app", "status": "skipped_missing"])
+        }
+        if mood == .many {
+            func set(_ repo: String, _ agent: String, _ status: String, _ detail: String) {
+                for index in actions.indices where actions[index]["repo"] as? String == repo && actions[index]["vendor"] as? String == agent {
+                    (actions[index]["status"], actions[index]["detail"]) = (status, detail)
+                    actions[index]["repair"] = "mcpscope adopt ~/dev/\(repo) --takeover-foreign"
+                }
+            }
+            set("design-system", "claude", "refused_tracked", "Git tracks this file, so MCPScope does not change it")
+            set("design-system", "codex", "refused_foreign", "it already has the entry github, and MCPScope did not write it")
+            set("customer-support-dashboard-next", "codex", "refused_drift", "somebody changed the entry linear after MCPScope wrote it")
+        }
+        return try answer(["actions": actions, "drifted": mood == .attention, "refused": mood == .many])
+    }
+
+    /// The review of all connected repositories: two servers are also in the global settings of an agent.
+    private func auditOfAll() throws -> AuditReport {
+        try readSettings()
+        let conflicts: [[String: Any]] = mood == .many ? ["figma", "notion"].map {
+            ["severity": "critical", "code": "global_direct_shadows_or_duplicates", "vendor": "claude", "server": $0,
+             "message": "\($0) is also in the global settings of Claude Code."]
+        } : []
+        return try answer([
+            "timestamp": time(0), "conflicts": conflicts,
+            "summary": ["global_sources": 3, "repos_audited": repos.count, "critical_count": 0, "warning_count": 0, "direct_remote_hits": 0],
+            "repos": repos.map { repo in
+                ["repo_path": "\(NSHomeDirectory())/dev/\(repo.slug)", "slug": repo.slug, "in_manifest": true, "migration_state": "proxied",
+                 "can_adopt_safe": true, "requires_takeover": false, "recommended_action": "verify", "explanation": "", "plan_sha256": "plan",
+                 "conflicts": conflicts] as [String: Any]
+            },
+        ] as [String: Any])
     }
 
     func backups() async throws -> [BackupRecord] {
         guard mood != .empty else { return [] }
-        let rows: [(String, Double, String, Int)] = [
-            ("web-app", 2_600, "/dev/web-app", 5), ("mobile-app", 90_000, "/dev/mobile-app", 4), ("docs-site", 91_000, "/dev/docs-site", 3),
-            ("", 95_000, "", 2), ("api-server", 700_000, "/dev/api-server", 4), ("home", 2_400_000, "", 3),
-        ]
-        let files = [".mcp.json", ".codex/config.toml", ".agents/mcp.json", "opencode.json", ".gemini/settings.json"]
+        struct Row {
+            var kind = "connect"
+            let slug: String
+            let secondsAgo: Double
+            var folders: [String] = []
+            var size = 0
+            var isFinished = true
+            var restoredAfter: Double?
+        }
+        let rows = [
+            Row(slug: "web-app", secondsAgo: 2_600, folders: ["web-app", "web-app-checkout", "web-app-hotfix"], size: 61_400),
+            Row(slug: "mobile-app", secondsAgo: 90_000, folders: ["mobile-app"], size: 24_100),
+            Row(slug: "docs-site", secondsAgo: 91_000, folders: ["docs-site"], size: 18_900, restoredAfter: 600),
+            Row(kind: "import", slug: "", secondsAgo: 95_000, size: 204_800),
+            Row(kind: "import", slug: "", secondsAgo: 95_400, size: 204_800, isFinished: false, restoredAfter: 1),
+            Row(slug: "api-server", secondsAgo: 700_000, folders: ["api-server"], size: 32_700),
+            Row(kind: "move", slug: "home", secondsAgo: 2_400_000, folders: ["web-app", "api-server"], size: 1_310_000),
+            Row(kind: "restore", slug: "docs-site", secondsAgo: 90_400, folders: ["docs-site"], size: 19_200),
+            Row(kind: "disconnect", slug: "docs-site", secondsAgo: 704_000, folders: ["docs-site"], size: 18_700),
+        ].sorted { $0.secondsAgo < $1.secondsAgo }
+        let home = NSHomeDirectory()
         return try rows.enumerated().map { index, row in
-            try answer([
-                "id": "backup-\(index + 1)", "created_at": time(row.1), "completed_at": time(row.1 - 1), "repo_slug": row.0,
-                "repo_path": row.2.isEmpty ? "" : NSHomeDirectory() + row.2, "created_paths": [],
-                "items": files.prefix(row.3).map { file in
-                    ["kind": row.2.isEmpty ? "global_config" : "repo_stub", "vendor": "claude", "entry_type": "file",
-                     "original_path": NSHomeDirectory() + (row.2.isEmpty ? "/" + file : row.2 + "/" + file)]
-                },
-            ] as [String: Any])
+            var items: [[String: Any]] = [["kind": "manifest", "entry_type": "file", "original_path": "\(home)/.mcpscope/manifest.json"]]
+            if row.slug.isEmpty {
+                items.append(["kind": "vault", "entry_type": "file", "original_path": "\(home)/.mcpscope/vault/tokens.enc"])
+                items += [".claude.json", ".codex/config.toml"].map { ["kind": "global_config", "entry_type": "file", "original_path": "\(home)/\($0)"] }
+            }
+            for folder in row.folders {
+                items.append(["kind": "receipt", "entry_type": "absent", "original_path": "\(home)/.mcpscope/state/receipts/\(folder).json"])
+                items += Sample.agentFiles.map { agent, file in
+                    let wasThere = row.kind != "connect" || ["claude", "codex"].contains(agent)
+                    return ["kind": "repo_stub", "vendor": agent, "entry_type": wasThere ? "file" : "absent",
+                            "original_path": "\(home)/dev/\(folder)/\(file)"]
+                }
+            }
+            var record: [String: Any] = [
+                "id": "backup-\(index + 1)", "kind": row.kind, "created_at": time(row.secondsAgo), "repo_slug": row.slug,
+                "repo_path": row.folders.count == 0 || row.slug == "home" ? "" : "\(home)/dev/\(row.slug)", "items": items, "size_bytes": row.size,
+            ]
+            if row.isFinished { record["completed_at"] = time(row.secondsAgo - 1) }
+            if let later = row.restoredAfter { record["restored_at"] = time(row.secondsAgo - later) }
+            return try answer(record)
         }
     }
 
@@ -259,7 +414,8 @@ final class Sample: PartialBackend {
     }
 
     func audit(repoPath: String?) async throws -> AuditReport {
-        let path = repoPath ?? "", slug = (path as NSString).lastPathComponent
+        guard let path = repoPath else { return try auditOfAll() }
+        let slug = (path as NSString).lastPathComponent
         let state = ["web-app": "proxied", "marketing-site": "tracked_only"][slug] ?? "shadowed"
         let explanation = [
             "proxied": "This repository uses MCPScope already.",
