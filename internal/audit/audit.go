@@ -11,9 +11,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/scanner"
+	"github.com/brandonwie/mcpscope/internal/words"
 )
 
 // Options controls a read-only cross-scope audit across global profiles and repositories.
@@ -80,9 +82,11 @@ type ShadowConflict struct {
 // RepoAudit aggregates the full read-only migration posture of one repository.
 type RepoAudit struct {
 	RepoPath          string           `json:"repo_path"`
+	GitRoot           string           `json:"git_root"`      // working tree that holds the folder, "" outside Git
+	MainWorktree      string           `json:"main_worktree"` // main one of its repository: the folder to connect
 	Slug              string           `json:"slug"`
 	InManifest        bool             `json:"in_manifest"`
-	WorktreeOf        string           `json:"worktree_of,omitempty"` // managed repo that already covers this worktree
+	WorktreeOf        string           `json:"worktree_of,omitempty"` // connected repo that already covers this worktree
 	MigrationState    string           `json:"migration_state"`       // "clean" | "proxied" | "shadowed" | "foreign_managed" | "tracked_only" | "unmanaged_direct"
 	CanAdoptSafe      bool             `json:"can_adopt_safe"`
 	RequiresTakeover  bool             `json:"requires_takeover"`
@@ -199,22 +203,14 @@ func Run(opts Options) (*Report, error) {
 		if realP, err := filepath.EvalSymlinks(abs); err == nil {
 			abs = realP
 		}
-		slug := filepath.Base(abs)
-		inMan := false
-		if opts.Manifest != nil {
-			for k, r := range opts.Manifest.Repos {
-				rp, _ := manifest.ExpandHome(r.Path)
-				if realR, err := filepath.EvalSymlinks(rp); err == nil {
-					rp = realR
-				}
-				if filepath.Clean(rp) == filepath.Clean(abs) {
-					slug = k
-					inMan = true
-					break
-				}
-			}
+		if fi, err := os.Stat(abs); err != nil || !fi.IsDir() {
+			return nil, fmt.Errorf("%s is not a folder that can be read", words.Path(abs))
 		}
-		targets = append(targets, targetRepo{slug: slug, path: abs, inManifest: inMan})
+		if slug, _ := connectedAt(opts.Manifest, abs); slug != "" {
+			targets = append(targets, targetRepo{slug: slug, path: abs, inManifest: true})
+		} else {
+			targets = append(targets, targetRepo{slug: filepath.Base(abs), path: abs})
+		}
 	} else if opts.Manifest != nil {
 		slugs := make([]string, 0, len(opts.Manifest.Repos))
 		for k := range opts.Manifest.Repos {
@@ -268,66 +264,34 @@ func Run(opts Options) (*Report, error) {
 }
 
 func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexHome, codexGlobalText string, globalSources []ScopeSource, m *manifest.Manifest) RepoAudit {
+	place, _ := gitrepo.Locate(repoAbs) // empty outside Git
 	ra := RepoAudit{
-		RepoPath:   repoAbs,
-		Slug:       slug,
-		InManifest: inManifest,
-		Sources:    []ScopeSource{},
-		Conflicts:  []ShadowConflict{},
+		RepoPath:     repoAbs,
+		GitRoot:      place.Top,
+		MainWorktree: place.Main,
+		Slug:         slug,
+		InManifest:   inManifest,
+		Sources:      []ScopeSource{},
+		Conflicts:    []ShadowConflict{},
+	}
+	var repo manifest.RepoConfig
+	if inManifest {
+		repo = m.Repos[slug]
+	} else {
+		ra.WorktreeOf = WorktreeOwner(m, repoAbs)
 	}
 
-	// Inspect repo root + linked worktrees.
-	roots := []struct {
-		scope string
-		dir   string
-	}{{scope: "repo", dir: repoAbs}}
-	for _, wt := range renderer.LinkedWorktrees(repoAbs) {
-		roots = append(roots, struct {
-			scope string
-			dir   string
-		}{scope: "worktree", dir: wt})
+	// Connecting the main folder also writes into its linked worktrees. Any other folder is on its own.
+	roots := []auditRoot{{"repo", repoAbs}}
+	if place.Main == repoAbs && repo.Worktrees != "none" {
+		for _, wt := range renderer.LinkedWorktrees(repoAbs) {
+			roots = append(roots, auditRoot{"worktree", wt})
+		}
 	}
-
 	for _, rt := range roots {
-		candidates := []struct {
-			rel    string
-			vendor string
-			format string
-		}{
-			{".mcp.json", "claude", "claude"}, {".agents/mcp_config.json", "agy", "agy"},
-			{filepath.Join(".codex", "config.toml"), "codex", "codex"},
-			{filepath.Join(".cursor", "mcp.json"), "cursor", "cursor"},
-			{filepath.Join(".vscode", "mcp.json"), "vscode", "vscode"},
-		}
-		for _, rel := range scanner.OpenCodeConfigFiles {
-			candidates = append(candidates, struct {
-				rel    string
-				vendor string
-				format string
-			}{rel, "opencode", "opencode"})
-		}
-		for _, c := range candidates {
-			p := filepath.Join(rt.dir, c.rel)
-			if _, err := os.Lstat(p); err == nil {
-				if cfg, _ := scanner.InspectConfigFile(rt.dir, p, c.format); cfg != nil {
-					ra.Sources = append(ra.Sources, toScopeSource(rt.scope, c.vendor, cfg, m))
-				}
-			}
-		}
-		pluginsDir := filepath.Join(rt.dir, ".agents", "plugins")
-		if entries, err := os.ReadDir(pluginsDir); err == nil {
-			for _, e := range entries {
-				p := filepath.Join(pluginsDir, e.Name(), "mcp_config.json")
-				if _, err := os.Lstat(p); err == nil {
-					if cfg, _ := scanner.InspectConfigFile(rt.dir, p, "agy"); cfg != nil {
-						ra.Sources = append(ra.Sources, toScopeSource(rt.scope, "agy", cfg, m))
-					}
-				}
-			}
-		}
+		ra.Sources = append(ra.Sources, fileSources(rt, m)...)
 	}
-
-	// Check Claude per-project entries inside ~/.claude.json (projects[<repoAbs|extWT>].mcpServers).
+	// Claude Code also keeps entries for each folder in ~/.claude.json (projects[<folder>].mcpServers).
 	claudePaths := []string{filepath.Join(home, ".claude.json")}
 	if alt := filepath.Join(claudeDir, ".claude.json"); alt != claudePaths[0] {
 		claudePaths = append(claudePaths, alt)
@@ -339,298 +303,70 @@ func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexH
 			}
 		}
 	}
-
 	markOverriddenOpenCode(ra.Sources)
-	if !inManifest {
-		ra.WorktreeOf = WorktreeOwner(m, repoAbs)
-	}
 
-	// Build catalog upstream URL lookup so we catch renamed duplicates (e.g. `notion-work` vs `notion`).
-	upstreamByCanon := map[string]string{}
-	if m != nil {
-		for name, sc := range m.Servers {
-			if sc.UsesDaemonProxy() {
-				if canon, err := manifest.CanonicalUpstreamURL(sc.URL); err == nil {
-					upstreamByCanon[canon] = name
-				}
-			}
-		}
+	f := newFindings()
+	overrides := localFallback(ra, repo, m)
+	if len(overrides) > 0 {
+		f.ours, f.proxied = true, true
 	}
-
-	hasB3 := false
-	hasTracked := false
-	hasUserDirect := false
-	hasProxied := false
-	hasShadow := false
-	hasAnyMCPScope := false
-
-	// A verified project entry overrides the same server in a tracked
-	// Claude file (for both repo root and linked worktrees). Other project
-	// entries still warrant a shadow warning.
-	type overrideKey struct{ root, name string }
-	overrides := map[overrideKey]bool{}
-	if m != nil && m.Repos[slug].ClaudeLocalFallback {
-		for _, src := range ra.Sources {
-			if src.Scope != "claude_project" {
-				continue
-			}
-			for _, srv := range src.Servers {
-				sc, known := m.Servers[srv.Name]
-				nativeHTTP := known && srv.Transport == "http" && (srv.URL == m.BrokerRepoEndpointURL(slug, srv.Name, sc) || srv.URL == m.BrokerEndpointURL(srv.Name, sc))
-				nativeShim := known && srv.Transport == "stdio" && srv.RoutesThroughSelf && srv.ShimRepo == slug && srv.ShimServer == srv.Name
-				gateway := srv.Name == manifest.GatewayServerName && srv.URL == m.BrokerGatewayEndpointURL(slug)
-				if !srv.Disabled && (nativeHTTP || nativeShim || gateway) {
-					overrides[overrideKey{src.ProjectRoot, srv.Name}] = true
-					hasAnyMCPScope = true
-					hasProxied = true
-				}
-			}
-		}
-	}
-	// Inspect repo sources for ownership & direct bypasses.
-	repoDirectNames := map[string]string{} // name -> configPath
-	repoDirectURLs := map[string]string{}  // canonURL -> serverName
 	for _, s := range ra.Sources {
-		if m != nil && inManifest {
-			for _, srv := range s.Servers {
-				sc, known := m.Servers[srv.Name]
-				if srv.Disabled || !srv.RoutesThroughSelf {
-					continue
-				}
-				if srv.Transport == "stdio" {
-					if !known {
-						continue
-					}
-					if srv.ShimRepo == slug && srv.ShimServer == srv.Name {
-						continue
-					}
-					ra.Conflicts = append(ra.Conflicts, ShadowConflict{
-						Severity:       "critical",
-						Code:           "wrong_broker_endpoint",
-						Vendor:         s.Vendor,
-						Server:         srv.Name,
-						RepoPath:       repoAbs,
-						RepoConfigPath: s.ConfigPath,
-						Message:        fmt.Sprintf("%s (%s) stdio-shim targets wrong repo or server", srv.Name, s.Vendor),
-					})
-					continue
-				}
-				expected := m.BrokerRepoEndpointURL(slug, srv.Name, sc)
-				if srv.Name == manifest.GatewayServerName {
-					expected = m.BrokerGatewayEndpointURL(slug)
-				} else if !known {
-					continue
-				}
-				if srv.URL == expected {
-					continue
-				}
-				conflict := ShadowConflict{Severity: "critical", Code: "wrong_broker_endpoint", Vendor: s.Vendor, Server: srv.Name, RepoPath: repoAbs, RepoConfigPath: s.ConfigPath, Message: fmt.Sprintf("%s (%s) uses the wrong repo or broker ID", srv.Name, s.Vendor)}
-				if known && srv.URL == m.BrokerEndpointURL(srv.Name, sc) {
-					conflict.Severity = "warning"
-					conflict.Code = "legacy_broker_endpoint"
-					conflict.Message = fmt.Sprintf("%s (%s) uses a legacy unscoped endpoint. Re-render this repository.", srv.Name, s.Vendor)
-				}
-				ra.Conflicts = append(ra.Conflicts, conflict)
-			}
+		// A worktree can be connected by itself. That says nothing about the main folder.
+		f.ours = f.ours || s.Owner == "mcpscope" && (s.Scope == "repo" || inManifest)
+	}
+	for _, s := range ra.Sources {
+		if inManifest {
+			ra.Conflicts = append(ra.Conflicts, wrongEndpoints(s, ra, m)...)
 		}
 		if s.Scope == "claude_project" {
-			for _, srv := range s.Servers {
-				if srv.Disabled || overrides[overrideKey{s.ProjectRoot, srv.Name}] {
-					continue
-				}
-				hasShadow = true
-				ra.Conflicts = append(ra.Conflicts, ShadowConflict{
-					Severity:         "warning",
-					Code:             "claude_project_entry_shadows",
-					Vendor:           "claude",
-					Server:           srv.Name,
-					RepoPath:         repoAbs,
-					GlobalConfigPath: s.ConfigPath,
-					Message:          fmt.Sprintf("Claude project override for %q in %s may shadow .mcp.json", srv.Name, s.ConfigPath),
-					Remediation:      "Back up and remove the per-project mcpServers entry in ~/.claude.json (or adopt with --prune-global)",
-				})
-			}
+			ra.Conflicts = append(ra.Conflicts, f.addProjectEntries(s, ra, overrides)...)
 			continue
 		}
-		if s.Owner == "mcpscope" {
-			hasAnyMCPScope = true
-		}
-		// MCPScope overrides opencode.json from its own file and never edits it, so
-		// its owner does not block adoption.
-		readOnly := s.Vendor == "opencode" && !strings.HasSuffix(s.ConfigPath, renderer.OpenCodeConfigRel)
-		if s.Owner == "b3" && !readOnly {
-			hasB3 = true
-			ra.Conflicts = append(ra.Conflicts, ShadowConflict{
-				Severity:       "warning",
-				Code:           "foreign_managed_stub",
-				Vendor:         s.Vendor,
-				RepoPath:       repoAbs,
-				RepoConfigPath: s.ConfigPath,
-				Message:        fmt.Sprintf("%s config is managed by B3 (%s)", s.Vendor, filepath.Base(s.ConfigPath)),
-				Remediation:    "Track read-only, change the URL in B3, or adopt explicitly with backup (--takeover-foreign)",
-			})
-		}
-		if s.GitTracked && !readOnly {
-			hasTracked = true
-			ra.Conflicts = append(ra.Conflicts, ShadowConflict{
-				Severity:       "warning",
-				Code:           "git_tracked_team_config",
-				Vendor:         s.Vendor,
-				RepoPath:       repoAbs,
-				RepoConfigPath: s.ConfigPath,
-				Message:        fmt.Sprintf("%s is tracked in git; MCPScope will never edit shared team files", s.ConfigPath),
-			})
-		}
-		for _, srv := range s.Servers {
-			if srv.Disabled || srv.Overridden {
-				continue
-			}
-			if (s.Scope == "repo" || s.Scope == "worktree") && s.Vendor == "claude" && s.GitTracked {
-				cfgDir := filepath.Dir(s.ConfigPath)
-				if overrides[overrideKey{cfgDir, srv.Name}] || overrides[overrideKey{repoAbs, srv.Name}] {
-					hasProxied = true
-					continue
-				}
-			}
-			if srv.RoutesThroughSelf {
-				hasProxied = true
-			} else if srv.Transport == "http" && srv.SuggestedAuthTier == "broker" {
-				if s.Owner == "user" && !s.GitTracked {
-					hasUserDirect = true
-				}
-				repoDirectNames[srv.Name] = s.ConfigPath
-				if srv.CanonicalURL != "" {
-					repoDirectURLs[srv.CanonicalURL] = srv.Name
-				}
-				if hasAnyMCPScope || (m != nil && inManifest) {
-					remediation := "Run `mcpscope adopt` (with automatic backup) to route through MCPScope"
-					if strings.HasSuffix(s.ConfigPath, filepath.Join(".opencode", "opencode.jsonc")) {
-						remediation = "Remove this entry by hand. OpenCode prefers this file over the .opencode/opencode.json that MCPScope writes"
-					}
-					ra.Conflicts = append(ra.Conflicts, ShadowConflict{
-						Severity:       "critical",
-						Code:           "direct_url_bypassing_broker",
-						Vendor:         s.Vendor,
-						Server:         srv.Name,
-						RepoPath:       repoAbs,
-						RepoConfigPath: s.ConfigPath,
-						Message:        fmt.Sprintf("%s (%s) still points directly to %s instead of MCPScope", srv.Name, s.Vendor, srv.URL),
-						Remediation:    remediation,
-					})
-				}
-			}
-		}
+		ra.Conflicts = append(ra.Conflicts, f.addFile(s, ra, repo, overrides, m)...)
 	}
-
-	// Cross-check global vendor configs for shadowing or duplicate upstream URLs!
-	for _, gs := range globalSources {
-		for _, gsrv := range gs.Servers {
-			if gsrv.Disabled || gsrv.RoutesThroughSelf {
-				continue
-			}
-			// Match by EITHER canonical upstream URL OR name in repo/manifest!
-			matchedName := ""
-			if gsrv.CanonicalURL != "" {
-				if catName, ok := upstreamByCanon[gsrv.CanonicalURL]; ok {
-					matchedName = catName
-				} else if rName, ok := repoDirectURLs[gsrv.CanonicalURL]; ok {
-					matchedName = rName
-				}
-			}
-			if matchedName == "" {
-				if _, ok := repoDirectNames[gsrv.Name]; ok {
-					matchedName = gsrv.Name
-				} else if m != nil && inManifest {
-					if _, ok := m.Repos[slug].Servers[gsrv.Name]; ok {
-						matchedName = gsrv.Name
-					}
-				}
-			}
-			if matchedName != "" && gsrv.Transport == "http" {
-				hasShadow = true
-				ra.Conflicts = append(ra.Conflicts, ShadowConflict{
-					Severity:         "critical",
-					Code:             "global_direct_shadows_or_duplicates",
-					Vendor:           gs.Vendor,
-					Server:           gsrv.Name,
-					MatchedServer:    matchedName,
-					RepoPath:         repoAbs,
-					GlobalConfigPath: gs.ConfigPath,
-					Message:          fmt.Sprintf("Global %s server %q (%s) shadows or duplicates %q across all repos", gs.Vendor, gsrv.Name, gsrv.URL, matchedName),
-					Remediation:      fmt.Sprintf("Back up and remove %q from %s (or run `mcpscope adopt --prune-global`)", gsrv.Name, gs.ConfigPath),
-				})
-			}
-		}
+	for _, rt := range roots {
+		f.block(blockedFolder(rt.dir, ra, repo))
 	}
+	ra.Conflicts = append(ra.Conflicts, f.addGlobalEntries(globalSources, ra, m)...)
 
-	// Codex realpath trust check across repo + linked worktrees.
 	if codexGlobalText != "" {
 		for _, rt := range roots {
-			codexCfg := filepath.Join(rt.dir, ".codex", "config.toml")
-			if _, err := os.Lstat(codexCfg); err == nil {
-				if !CodexTrusted(codexGlobalText, repoAbs, rt.dir) {
-					ra.Conflicts = append(ra.Conflicts, ShadowConflict{
-						Severity:         "warning",
-						Code:             "codex_missing_trust_row",
-						Vendor:           "codex",
-						RepoPath:         rt.dir,
-						GlobalConfigPath: filepath.Join(codexHome, "config.toml"),
-						RepoConfigPath:   codexCfg,
-						Message:          fmt.Sprintf("Codex global config lacks trust_level = \"trusted\" for %s", rt.dir),
-						Remediation:      fmt.Sprintf("Add [projects.%q] trust_level = \"trusted\" to %s", rt.dir, filepath.Join(codexHome, "config.toml")),
-					})
-				}
-			}
+			ra.Conflicts = append(ra.Conflicts, untrustedByCodex(codexGlobalText, rt.dir, codexHome, ra)...)
 		}
 	}
-
-	// Classify overall RepoAudit posture & honest UX recommendation.
-	switch {
-	case hasShadow:
-		ra.MigrationState = "shadowed"
-		ra.CanAdoptSafe = !hasB3 && !hasTracked
-		ra.RequiresTakeover = hasB3
-		ra.RecommendedAction = "adopt_with_backup"
-		ra.Explanation = "Global or project-level direct MCP entries overlap this repo and can bypass or double-load tokens. Adopt with backup. Prune the global entries only if no other repo needs them."
-	case hasB3:
-		ra.MigrationState = "foreign_managed"
-		ra.CanAdoptSafe = false
-		ra.RequiresTakeover = true
-		ra.RecommendedAction = "track_only"
-		ra.Explanation = "Managed by B3 (B3 regenerates these stubs). Track read-only to inspect safely, or choose Adopt with Backup if moving this repo off B3."
-	case hasTracked && !hasUserDirect && !hasProxied:
-		ra.MigrationState = "tracked_only"
-		ra.CanAdoptSafe = false
-		ra.RequiresTakeover = false
-		ra.RecommendedAction = "track_only"
-		ra.Explanation = "Existing MCP config is tracked in git. MCPScope will not modify shared team files; track read-only instead."
-	case hasUserDirect:
-		ra.MigrationState = "unmanaged_direct"
-		ra.CanAdoptSafe = true
-		ra.RequiresTakeover = true
-		ra.RecommendedAction = "adopt_with_backup"
-		ra.Explanation = "Untracked direct MCP config found. Adopt with Backup will snapshot your original files, keep local/vendor-managed entries intact, and route remote servers through MCPScope."
-	case hasProxied && hasAnyMCPScope:
-		ra.MigrationState = "proxied"
-		ra.CanAdoptSafe = true
-		ra.RequiresTakeover = false
-		ra.RecommendedAction = "verify"
-		ra.Explanation = "Managed by MCPScope and pointing at the local proxy. Click Verify to confirm live routing."
-	default:
-		ra.MigrationState = "clean"
-		ra.CanAdoptSafe = true
-		ra.RequiresTakeover = false
-		ra.RecommendedAction = "adopt"
-		ra.Explanation = "Clean repository with no conflicting stubs. Ready to add to MCPScope."
-	}
-
-	if ra.WorktreeOf != "" {
-		ra.RecommendedAction = "none"
-		ra.Explanation = fmt.Sprintf("Worktree of %q. MCPScope already keeps its configs up to date, so you do not need to add it.", ra.WorktreeOf)
-	}
-
+	advise(&ra, f, m)
 	ra.PlanSHA256 = computePlanSHA(repoAbs, append(append([]ScopeSource{}, ra.Sources...), globalSources...))
 	return ra
+}
+
+// auditRoot is a folder whose config files count: the reviewed one or one of its worktrees.
+type auditRoot struct{ scope, dir string }
+
+// fileSources reads every MCP config file that an agent looks for in a folder.
+func fileSources(root auditRoot, m *manifest.Manifest) []ScopeSource {
+	type file struct{ rel, vendor string }
+	files := []file{
+		{".mcp.json", "claude"}, {".agents/mcp_config.json", "agy"}, {".codex/config.toml", "codex"},
+		{".cursor/mcp.json", "cursor"}, {".vscode/mcp.json", "vscode"},
+	}
+	for _, rel := range scanner.OpenCodeConfigFiles {
+		files = append(files, file{rel, "opencode"})
+	}
+	plugins, _ := os.ReadDir(filepath.Join(root.dir, ".agents", "plugins"))
+	for _, e := range plugins {
+		files = append(files, file{filepath.Join(".agents", "plugins", e.Name(), "mcp_config.json"), "agy"})
+	}
+	var out []ScopeSource
+	for _, f := range files {
+		path := filepath.Join(root.dir, f.rel)
+		if _, err := os.Lstat(path); err != nil {
+			continue
+		}
+		if cfg, _ := scanner.InspectConfigFile(root.dir, path, f.vendor); cfg != nil {
+			out = append(out, toScopeSource(root.scope, f.vendor, cfg, m))
+		}
+	}
+	return out
 }
 
 // markOverriddenOpenCode flags entries that a stronger OpenCode file in the same
@@ -658,32 +394,6 @@ func markOverriddenOpenCode(sources []ScopeSource) {
 			}
 		}
 	}
-}
-
-// WorktreeOwner returns the managed repo that already attaches configs to the
-// given linked worktree, or "" when there is none.
-func WorktreeOwner(m *manifest.Manifest, repoAbs string) string {
-	if m == nil {
-		return ""
-	}
-	for slug, repo := range m.Repos {
-		root, err := manifest.ExpandHome(repo.Path)
-		if err != nil || len(repo.Vendors) == 0 || repo.Worktrees == "none" {
-			continue
-		}
-		if real, err := filepath.EvalSymlinks(root); err == nil {
-			root = real
-		}
-		if filepath.Clean(root) == filepath.Clean(repoAbs) {
-			continue
-		}
-		for _, wt := range renderer.LinkedWorktrees(root) {
-			if filepath.Clean(wt) == filepath.Clean(repoAbs) {
-				return slug
-			}
-		}
-	}
-	return ""
 }
 
 func toScopeSource(scope, vendor string, cfg *scanner.DiscoveredConfig, m *manifest.Manifest) ScopeSource {
