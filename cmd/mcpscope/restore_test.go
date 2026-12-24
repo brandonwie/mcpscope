@@ -67,4 +67,12 @@ func TestBackupsSayWhatHappened(t *testing.T) {
 	succeeds(t, "remove-repo web-app")
 	succeeds(t, "restore "+id)
 	succeeds(t, "backups", "  connected web-app", "  connected read only: web-app", "  disconnected web-app", "  restored web-app", "restored 20")
+
+	id = restoreID(t, succeeds(t, "init --force"))
+	undo := restoreID(t, succeeds(t, "restore "+id, "started over."))
+	succeeds(t, "backups", "  started over ", "  took back: started over")
+	succeeds(t, "restore "+undo, "took back: started over.")
+	succeeds(t, "backups", "  took a restore back")
+	succeeds(t, "backups delete "+undo+" "+id)
+	succeeds(t, "backups", "  restored a backup") // which one it was, nobody knows any more
 }

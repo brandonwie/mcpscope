@@ -196,15 +196,18 @@ func inspectCommands() []command {
 			example: "mcpscope verify web-app notion",
 		},
 		{
-			name: "backups", setup: setupBackups,
-			summary: "List the backups of changed config files",
-			example: "mcpscope backups",
+			name: "backups", args: "[list|delete] [backup-id]...", setup: setupBackups,
+			summary: "List the backups of changed config files, or delete old ones",
+			about: `MCPScope makes a backup before it changes a config file. delete takes backups away for good:
+those that you name, or all that are older than --older-than.`,
+			example: "mcpscope backups delete --older-than 30d",
 		},
 		{
-			name: "restore", args: "<backup-id>", setup: setupRestore,
-			summary: "Put the files of a backup back",
-			about:   "It makes a backup of its own first, so you can undo it. See all backups with: mcpscope backups",
-			example: "mcpscope restore 20260102-030405-web-app-1a2b3c4d",
+			name: "restore", args: "[backup-id]", setup: setupRestore,
+			summary: "Take a change back",
+			about: `It takes back only what that change did, and keeps your later work. It makes a backup of its
+own first, so you can undo it. See all backups with: mcpscope backups`,
+			example: "mcpscope restore --last",
 		},
 		{
 			name: "version", setup: setupVersion,
