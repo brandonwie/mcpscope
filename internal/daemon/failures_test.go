@@ -89,14 +89,14 @@ func keyServer(url string) manifest.ServerConfig {
 	return manifest.ServerConfig{Transport: "http", URL: url, AuthTier: "vaulted_header", Headers: map[string]string{"X-Api-Key": sentryRef}}
 }
 
-func signIn(t *testing.T, d *Daemon, client *broker.Client, id, url string) {
+func signInto(t *testing.T, d *Daemon, client *broker.Client, id, url string) {
 	t.Helper()
 	noErr(t, d.oauth.Store.Put(oauth.TokenRecord{ServerID: id, UpstreamURL: url, AccessToken: "fake", ExpiresAt: time.Now().Add(time.Hour)}))
 	noErr(t, client.Reload(context.Background()))
 }
 
-// call sends one request past the cache, as an agent in web-app, and returns the answer.
-func call(t *testing.T, d *Daemon, server, method, params string) string {
+// asAgent sends one request past the cache, as an agent in web-app, and returns the answer.
+func asAgent(t *testing.T, d *Daemon, server, method, params string) string {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, d.ListenURL()+"/mcp/r/web-app/s/"+server, strings.NewReader(fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q,"params":%s}`, method, params)))
 	noErr(t, err)
@@ -124,20 +124,20 @@ func lastActivity(t *testing.T, client *broker.Client) broker.ActivityEvent {
 func TestRefusedToolListLeavesNoTools(t *testing.T) {
 	url, now, _ := scriptedServer(t, answers{})
 	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"notion": remoteServer(url)}))
-	signIn(t, d, client, "notion", url)
-	call(t, d, "notion", "tools/list", "{}")
+	signInto(t, d, client, "notion", url)
+	asAgent(t, d, "notion", "tools/list", "{}")
 	if s := serverStatus(t, client, "notion"); s.ToolCount != 2 || s.ReadOnlyToolCount != 1 {
 		t.Fatalf("a server that works: %+v", s)
 	}
 	log := readEvents(t, d)
 	log.next("hello")
 	now.Store(&answers{"tools/list": rpcAnswer(refuses)})
-	call(t, d, "notion", "tools/list", "{}")
+	asAgent(t, d, "notion", "tools/list", "{}")
 	if got, s := log.catchUp(client), serverStatus(t, client, "notion"); got != "servers" || s.ToolCount != 0 || s.ReadOnlyToolCount != 0 || !strings.Contains(s.LastError, "not ready") {
 		t.Fatalf("a refused list: %q %+v", got, s)
 	}
 	now.Store(&answers{})
-	call(t, d, "notion", "tools/list", "{}")
+	asAgent(t, d, "notion", "tools/list", "{}")
 	if s := serverStatus(t, client, "notion"); s.ToolCount != 2 || s.LastError != "" {
 		t.Fatalf("a server that works again: %+v", s)
 	}
@@ -147,8 +147,8 @@ func TestRefusedToolListLeavesNoTools(t *testing.T) {
 func TestCancelledRequestKeepsTheLastError(t *testing.T) {
 	url, now, _ := scriptedServer(t, answers{"tools/call": httpAnswer(http.StatusBadGateway)})
 	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"notion": remoteServer(url)}))
-	signIn(t, d, client, "notion", url)
-	call(t, d, "notion", "tools/list", "{}")
+	signInto(t, d, client, "notion", url)
+	asAgent(t, d, "notion", "tools/list", "{}")
 	const search = `{"name":"search","arguments":{}}`
 	giveUp := func() {
 		t.Helper()
@@ -175,7 +175,7 @@ func TestCancelledRequestKeepsTheLastError(t *testing.T) {
 		t.Fatalf("a cancelled request counts as a failure: %+v", s)
 	}
 	now.Store(&answers{"tools/call": httpAnswer(http.StatusBadGateway)})
-	call(t, d, "notion", "tools/call", search)
+	asAgent(t, d, "notion", "tools/call", search)
 	giveUp()
 	if s := serverStatus(t, client, "notion"); !strings.Contains(s.LastError, "HTTP 502") {
 		t.Fatalf("a cancelled request hides the real failure: %+v", s)
@@ -249,12 +249,12 @@ func TestFailureAfterInitializeIsKept(t *testing.T) {
 			noErr(t, client.Reload(context.Background()))
 			log := readEvents(t, d)
 			log.next("hello")
-			call(t, d, "notion", "tools/list", "{}")
+			asAgent(t, d, "notion", "tools/list", "{}")
 			if got, s := log.catchUp(client), serverStatus(t, client, "notion"); got != tc.topics || s.LastError != tc.want || s.Connected {
 				t.Fatalf("%q %+v", got, s)
 			}
 			now.Store(&answers{})
-			call(t, d, "notion", "tools/list", "{}")
+			asAgent(t, d, "notion", "tools/list", "{}")
 			if s := serverStatus(t, client, "notion"); s.LastError != "" || !s.Connected {
 				t.Fatalf("after a good request: %+v", s)
 			}
@@ -303,7 +303,7 @@ done
 		"github":         {"the command ended at once (exit status 4)", "Read its messages in " + stdio.LogFile(d.opts.StateDir, "github")},
 	} {
 		want := tc.want
-		if answer := call(t, d, server, "tools/list", "{}"); !strings.Contains(answer, ". "+tc.help+`"`) {
+		if answer := asAgent(t, d, server, "tools/list", "{}"); !strings.Contains(answer, ". "+tc.help+`"`) {
 			t.Errorf("%s: the answer does not say %q: %s", server, tc.help, answer)
 		}
 		if a := lastActivity(t, client); a.Server != server || a.Method != "tools/list" || a.Error != want {
@@ -319,7 +319,7 @@ done
 		}
 	}
 	noErr(t, os.WriteFile(filepath.Join(root, "works"), nil, 0o600))
-	call(t, d, "postgres-local", "tools/list", "{}")
+	asAgent(t, d, "postgres-local", "tools/list", "{}")
 	if s := serverStatus(t, client, "postgres-local"); s.LastError != "" || !s.Connected || s.ToolCount != 1 {
 		t.Fatalf("after a good request: %+v", s)
 	}
@@ -331,9 +331,9 @@ func TestErrorsDoNotShowTheAddress(t *testing.T) {
 	closed.Close()
 	url := closed.URL + "/FAKE-PATH?k=FAKE-KEY&" + strings.Repeat("x", 1500)
 	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"notion": remoteServer(url)}))
-	signIn(t, d, client, "notion", url)
+	signInto(t, d, client, "notion", url)
 	for _, method := range []string{"tools/list", "tools/call", "resources/read"} {
-		answer := call(t, d, "notion", method, `{"name":"search"}`)
+		answer := asAgent(t, d, "notion", method, `{"name":"search"}`)
 		act, last := lastActivity(t, client).Error, serverStatus(t, client, "notion").LastError
 		for where, text := range map[string]string{"answer": answer, "activity": act, "status": last} {
 			if strings.Contains(text, "FAKE") || !strings.Contains(text, "refused") {
@@ -348,10 +348,10 @@ func TestActivityDoesNotShowKeys(t *testing.T) {
 	const key = "ghp_0123456789abcdefghijABCDEFGHIJ012345"
 	url, _, _ := scriptedServer(t, answers{"tools/list": rpcAnswer(`"error":{"code":-32000,"message":"the key \u001b[31m%s has no access"}`, key)})
 	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"notion": remoteServer(url)}))
-	signIn(t, d, client, "notion", url)
+	signInto(t, d, client, "notion", url)
 	log := readEvents(t, d)
 	log.next("hello")
-	call(t, d, "notion", "tools/list", "{}")
+	asAgent(t, d, "notion", "tools/list", "{}")
 	const want = "upstream RPC error -32000: the key [REDACTED] has no access"
 	for where, got := range map[string]string{
 		"event":    log.next("activity").Activity.Error,

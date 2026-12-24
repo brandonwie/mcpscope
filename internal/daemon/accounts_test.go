@@ -18,8 +18,8 @@ func TestRefusedSignInIsRemembered(t *testing.T) {
 	ctx := context.Background()
 	url, now, _ := scriptedServer(t, answers{"tools/list": httpAnswer(http.StatusUnauthorized)})
 	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"notion": remoteServer(url), "linear": remoteServer(url)}))
-	signIn(t, d, client, "notion", url)
-	signIn(t, d, client, "linear", url)
+	signInto(t, d, client, "notion", url)
+	signInto(t, d, client, "linear", url)
 	kept := func() map[string]int64 {
 		t.Helper()
 		var stamps map[string]int64
@@ -28,8 +28,8 @@ func TestRefusedSignInIsRemembered(t *testing.T) {
 		noErr(t, json.Unmarshal(raw, &stamps))
 		return stamps
 	}
-	call(t, d, "notion", "tools/list", "{}")
-	call(t, d, "linear", "tools/list", "{}")
+	asAgent(t, d, "notion", "tools/list", "{}")
+	asAgent(t, d, "linear", "tools/list", "{}")
 	want := map[string]int64{"notion": d.credentialStamp("notion", remoteServer(url)), "linear": d.credentialStamp("linear", remoteServer(url))}
 	if got := kept(); want["notion"] == 0 || !maps.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
@@ -44,7 +44,7 @@ func TestRefusedSignInIsRemembered(t *testing.T) {
 	noErr(t, client.EnableServer(ctx, "notion"))
 	log := readEvents(t, d)
 	log.next("hello")
-	call(t, d, "notion", "tools/list", "{}")
+	asAgent(t, d, "notion", "tools/list", "{}")
 	if got := log.catchUp(client); got != "auth,servers" { // nothing else tells that the account works
 		t.Errorf("after a good request: topics %q", got)
 	}

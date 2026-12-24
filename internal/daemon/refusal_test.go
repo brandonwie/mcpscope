@@ -122,7 +122,7 @@ func TestBlockedRequests(t *testing.T) {
 func TestActivityExplainsFailures(t *testing.T) {
 	url, now, _ := scriptedServer(t, answers{})
 	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"notion": {Transport: "http", URL: url, BrokerID: "notion-id"}}))
-	signIn(t, d, client, "notion-id", url)
+	signInto(t, d, client, "notion-id", url)
 	const path = "/mcp/r/web-app/s/notion-id"
 	if text, act := post(t, d, path, "tools/call", `{"name":"search"}`), lastActivity(t, client); text != "" || act.Error != "" || act.Reason != "" || act.Blocked != "" {
 		t.Fatalf("a good request: %q %+v", text, act)
@@ -160,7 +160,7 @@ func TestBlockedDuringARequest(t *testing.T) {
 			url, _, _ := scriptedServer(t, answers{"tools/call": func(http.ResponseWriter, json.RawMessage) { once.Do(func() { close(working) }); <-end }})
 			defer close(end)
 			d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"notion": remoteServer(url)}))
-			signIn(t, d, client, "notion", url)
+			signInto(t, d, client, "notion", url)
 			done := make(chan error, 1)
 			go func() { <-working; done <- tc.act(d, client) }()
 			got := post(t, d, "/mcp/r/web-app/s/notion", "tools/call", `{"name":"write"}`)

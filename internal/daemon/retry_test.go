@@ -46,7 +46,7 @@ func planned(d *Daemon) map[string]plan {
 func TestFailedServerIsTriedAgain(t *testing.T) {
 	url, now, requests := scriptedServer(t, answers{"": dropped, "initialize": dropped})
 	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"notion": remoteServer(url)}))
-	signIn(t, d, client, "notion", url)
+	signInto(t, d, client, "notion", url)
 	d, client = restart(t, d, 10*time.Millisecond, 40*time.Millisecond)
 	waitFor(t, "the third try", func() bool { return requests.Load() >= 3 })
 	if s := serverStatus(t, client, "notion"); s.Connected || s.LastError == "" {
@@ -76,8 +76,8 @@ func TestFailedServerIsTriedAgain(t *testing.T) {
 func TestPausesGrow(t *testing.T) {
 	url, _, requests := scriptedServer(t, answers{"initialize": dropped})
 	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"notion": remoteServer(url)}))
-	signIn(t, d, client, "notion", url)
-	call(t, d, "notion", "tools/list", "{}")
+	signInto(t, d, client, "notion", url)
+	asAgent(t, d, "notion", "tools/list", "{}")
 	p := planned(d)["notion"]
 	for _, seconds := range []int{5, 10, 20, 40, 80, 160, 320, 600, 600} {
 		want := time.Duration(seconds) * time.Second
@@ -98,17 +98,17 @@ func TestOneAnswerWakesTheOthers(t *testing.T) {
 	urlB, nowB, _ := scriptedServer(t, answers{"initialize": dropped})
 	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"notion": remoteServer(urlA), "linear": remoteServer(urlB)}))
 	setPauses(d, time.Hour, time.Hour)
-	signIn(t, d, client, "notion", urlA)
-	signIn(t, d, client, "linear", urlB)
-	call(t, d, "notion", "tools/list", "{}")
-	call(t, d, "linear", "tools/list", "{}")
+	signInto(t, d, client, "notion", urlA)
+	signInto(t, d, client, "linear", urlB)
+	asAgent(t, d, "notion", "tools/list", "{}")
+	asAgent(t, d, "linear", "tools/list", "{}")
 	if plans := planned(d); len(plans) != 2 {
 		t.Fatalf("%d plans", len(plans))
 	}
 	nowA.Store(&answers{})
 	nowB.Store(&answers{})
 	setPauses(d, 50*time.Millisecond, time.Hour)
-	call(t, d, "notion", "tools/list", "{}")
+	asAgent(t, d, "notion", "tools/list", "{}")
 	waitFor(t, "the other server", func() bool { return serverStatus(t, client, "linear").ToolCount == 2 })
 }
 
@@ -154,10 +154,10 @@ func TestWhoIsTriedAgain(t *testing.T) {
 				noErr(t, d.oauth.Store.PutHeader(sentryRef, url, "fake"))
 				noErr(t, client.Reload(ctx))
 			} else {
-				signIn(t, d, client, "notion", url)
+				signInto(t, d, client, "notion", url)
 			}
-			call(t, d, "notion", "tools/list", "{}")
-			call(t, d, "notion", "tools/call", `{"name":"write"}`)
+			asAgent(t, d, "notion", "tools/list", "{}")
+			asAgent(t, d, "notion", "tools/call", `{"name":"write"}`)
 			if tc.act != nil {
 				noErr(t, tc.act(d, client))
 			}
@@ -192,7 +192,7 @@ func TestLocalServerIsNotTriedAgain(t *testing.T) {
 	d, _ := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{
 		"figma": {Transport: "stdio", Command: "/opt/no-such-program", StdioMode: "daemon_managed", AllowDaemonStdio: true},
 	}))
-	call(t, d, "figma", "tools/list", "{}")
+	asAgent(t, d, "figma", "tools/list", "{}")
 	if useful, _ := d.mayTry("figma"); useful {
 		t.Error("the service starts a local server without an agent")
 	}

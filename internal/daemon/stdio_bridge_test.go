@@ -50,12 +50,12 @@ done
 		t.Fatalf("the service asked the shell %d times before it needs a command", n)
 	}
 	for _, server := range []string{"playwright", "figma"} {
-		if answer := call(t, d, server, "tools/list", "{}"); !strings.Contains(answer, `"query"`) {
+		if answer := asAgent(t, d, server, "tools/list", "{}"); !strings.Contains(answer, `"query"`) {
 			t.Errorf("%s: %s %+v", server, answer, lastActivity(t, client))
 		}
 	}
 	// The settings of a server come first.
-	if answer := call(t, d, "github", "tools/list", "{}"); !strings.Contains(answer, "The command fake-mcp is not installed") {
+	if answer := asAgent(t, d, "github", "tools/list", "{}"); !strings.Contains(answer, "The command fake-mcp is not installed") {
 		t.Errorf("a server with its own PATH: %s", answer)
 	}
 	if n := starts(); n != 1 {
