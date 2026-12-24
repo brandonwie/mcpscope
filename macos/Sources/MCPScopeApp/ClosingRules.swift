@@ -26,8 +26,8 @@ final class ClosingRules: NSObject {
         let clicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
             MainActor.assumeIsolated { self?.mouseDownElsewhere() }
         }
-        // The content comes first: Escape may clear a search, close a popover or cancel a word in an input method.
-        // macOS 27 would end its session before the content sees the key, so the window gets it directly.
+        // The content comes first: Escape may clear a search or close a popover. macOS 27 would end its session
+        // before the content sees the key, so the window gets it directly.
         let escape = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard event.keyCode == 53, let window = event.window else { return event }
             window.sendEvent(event)

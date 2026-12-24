@@ -107,8 +107,8 @@ final class PanelController: NSObject {
         button.setAccessibilityLabel(name)
         button.target = self
         button.action = #selector(iconPressed)
-        // With a system session macOS 27 reports clicks through the session, and the action only fires for
-        // VoiceOver. Older systems open on mouse-down, like every menu.
+        // macOS 27 reports a left click through the session, see MenuBarSession. There the action fires only for a
+        // right click and for VoiceOver. Older systems open on mouse-down, like every menu.
         button.sendAction(on: [.leftMouseDown, .rightMouseDown])
         MenuBarSession.setDelegate(self, on: statusItem)
     }
@@ -209,7 +209,7 @@ private final class KeyPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
-    /// Escape arrives here only when nothing inside wants it: not while a menu is open or an input method is composing.
+    /// Escape arrives here only when the content has no use for it.
     override func cancelOperation(_ sender: Any?) {
         onCancel()
     }

@@ -1,7 +1,7 @@
 import AppKit
 
 /// macOS 27 runs a "session" for status items that show their own window (`NSStatusItemExpandedInterfaceDelegate`):
-/// it draws the highlight behind the icon, ends on Escape, and makes the icon work with keyboard navigation.
+/// it draws the highlight behind the icon, keeps the menu bar on screen over a full-screen app, and ends on Escape.
 /// `NSStatusBarButton.highlight` draws nothing there. The calls go by name because older SDKs do not declare the API.
 @MainActor
 enum MenuBarSession {
