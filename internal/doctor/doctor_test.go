@@ -3,6 +3,7 @@ package doctor_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/doctor"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
+	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 	_ "github.com/brandonwie/mcpscope/internal/testenv"
 )
@@ -286,10 +288,18 @@ func TestHealthTellsWhatEachServerNeeds(t *testing.T) {
 	m.Servers = map[string]manifest.ServerConfig{
 		"notion": remote("broker", nil), "linear": remote("broker", nil), "sentry": remote("broker", nil),
 		"playwright": remote("broker", nil), "notion-work": remote("broker", nil),
-		"github": remote("vaulted_header", map[string]string{"X-Key": key}),
-		"figma":  remote("vaulted_header", map[string]string{"X-Key": key, "X-Team": key}),
+		"github":      remote("vaulted_header", map[string]string{"X-Key": key}),
+		"figma":       remote("vaulted_header", map[string]string{"X-Key": key, "X-Team": key + "-team", "X-User": key + "-user"}),
+		"github-work": remote("vaulted_header", map[string]string{"X-Key": key, "X-Org": "${GITHUB_ORG}"}),
 
 		"postgres-local": {Transport: "stdio", Command: "postgres-mcp", StdioMode: "daemon_managed", AllowDaemonStdio: true},
+	}
+	store, err := oauth.NewStore(manifest.DefaultStateDir())
+	if err == nil {
+		err = store.PutHeader(key, "https://mcp.example.com/mcp", "FAKE")
+	}
+	if err != nil {
+		t.Fatal(err)
 	}
 	down := find(t, doctor.Run(context.Background(), m), "broker.health")
 	if down.Status != "warn" || down.Message != "The service is not running." || down.Remediation == "" {
@@ -303,6 +313,7 @@ func TestHealthTellsWhatEachServerNeeds(t *testing.T) {
 		{"name":"playwright","enabled":true,"authenticated":true,"oauth_status":"authenticated","last_error":"upstream rejected OAuth token"},
 		{"name":"github","enabled":true,"oauth_status":"vaulted_header","last_error":"upstream github rejected vaulted header (HTTP 401)"},
 		{"name":"figma","enabled":true,"oauth_status":"header_missing"},
+		{"name":"github-work","enabled":true,"oauth_status":"header_missing"},
 		{"name":"postgres-local","enabled":true,"last_error":"exec: \"postgres-mcp\": executable file not found in $PATH"}]}`)
 	rep := doctor.Run(context.Background(), m)
 	if !rep.OK {
@@ -315,7 +326,8 @@ func TestHealthTellsWhatEachServerNeeds(t *testing.T) {
 		"playwright":     {"warn", "playwright needs a sign-in.", "mcpscope login playwright"},
 		"notion-work":    {"warn", "The service does not know notion-work yet.", "mcpscope broker sync"},
 		"github":         {"warn", "The key for github was rejected.", "mcpscope vault set-header github X-Key --value-stdin"},
-		"figma":          {"warn", "figma needs a key.", "figma X-Key --value-stdin and mcpscope vault set-header figma X-Team --value-stdin"},
+		"figma":          {"warn", "figma needs a key.", "with: mcpscope vault set-header figma X-Team --value-stdin and mcpscope vault set-header figma X-User --value-stdin"},
+		"github-work":    {"warn", "github-work needs a key.", "with: mcpscope vault set-header github-work X-Org --value-stdin"},
 		"postgres-local": {"warn", "The last request to postgres-local failed: exec:", "mcpscope verify"},
 	} {
 		c := find(t, rep, "broker.server."+name)
@@ -336,5 +348,57 @@ func TestHealthTellsWhatEachServerNeeds(t *testing.T) {
 				t.Errorf("%q is no word for people: %+v", word, c)
 			}
 		}
+	}
+}
+
+// A remote server writes a part of the error that the service keeps. Its words are no lost sign-in and
+// no refused key. They must not act on a terminal, and the address in front of them can hold a key.
+func TestHealthReadsTheLastErrorWithCare(t *testing.T) {
+	isolatedHome(t)
+	m := newManifest()
+	cases := map[string]struct{ state, lastError, says string }{
+		"linear": {`"oauth_status":"authenticated","connected":true,"tool_count":3`, "upstream RPC error -32000: upstream billing HTTP 401", "linear is fine."},
+		"github": {`"oauth_status":"vaulted_header","connected":true,"tool_count":3`, "upstream RPC error -32000: HTTP 401", "github is fine."},
+		"figma":  {`"oauth_status":"authenticated","connected":true,"tool_count":3`, "context canceled", "figma is fine."},
+		// This one has no tools at all, but agents get nothing from the next one.
+		"playwright": {`"oauth_status":"authenticated","connected":true`, "upstream RPC error -32601: Method not found", "playwright is fine."},
+		"sentry":     {`"oauth_status":"authenticated","connected":true`, "upstream RPC error -32001: not allowed", "The last request to sentry failed: upstream RPC error -32001: not allowed."},
+		// An agent gave up, because the server never answered.
+		"notion":      {`"oauth_status":"authenticated"`, `Post "https://mcp.example.com/mcp?key=FAKE": context canceled`, "The last request to notion failed: context canceled."},
+		"notion-work": {`"oauth_status":"authenticated"`, "see https://mcp.example.com/help?id=FAKE\x1b[2J\r\nfor help", "The last request to notion-work failed: see https://mcp.example.com/help [2J for help."},
+	}
+	var live []string
+	for name, tc := range cases {
+		srv := manifest.ServerConfig{Transport: "http", URL: "https://mcp.example.com/mcp", AuthTier: "broker"}
+		if name == "github" {
+			srv.AuthTier, srv.Headers = "vaulted_header", map[string]string{"X-Key": manifest.VaultedHeaderPrefix + "account"}
+		}
+		m.Servers[name] = srv
+		text, _ := json.Marshal(tc.lastError)
+		live = append(live, fmt.Sprintf(`{"name":%q,"enabled":true,"authenticated":true,%s,"last_error":%s}`, name, tc.state, text))
+	}
+	startService(t, `{"servers":[`+strings.Join(live, ",")+`]}`)
+	rep := doctor.Run(context.Background(), m)
+	for name, tc := range cases {
+		c := find(t, rep, "broker.server."+name)
+		if c.Message != tc.says || strings.Contains(c.Detail, "FAKE") || strings.Contains(c.Detail, "\x1b") {
+			t.Errorf("%+v", c)
+		}
+	}
+}
+
+// In a sandbox nobody may connect to the service, although it runs. The advice was to install it.
+func TestABlockedServiceIsNotAStoppedOne(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may connect to every socket")
+	}
+	isolatedHome(t)
+	startService(t, `{"servers":[]}`)
+	if err := os.Chmod(manifest.SocketPath(manifest.DefaultStateDir()), 0); err != nil {
+		t.Fatal(err)
+	}
+	c := find(t, doctor.Run(context.Background(), newManifest()), "broker.health")
+	if c.Status != "warn" || !strings.Contains(c.Message, "blocks the connection") || !strings.Contains(c.Remediation, "normal terminal") {
+		t.Errorf("%+v", c)
 	}
 }

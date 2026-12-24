@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net"
 	"regexp"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/words"
 )
 
@@ -27,7 +29,11 @@ func (r *Report) checkService(ctx context.Context, m *manifest.Manifest) {
 	}
 	if err := client.Health(ctx); err != nil {
 		c := CheckResult{"broker.health", "warn", fmt.Sprintf("mcpscope daemon not reachable (%s): %v", client.Transport, err), "The service does not answer.", restartService}
-		if dial := (*net.OpError)(nil); errors.As(err, &dial) && dial.Op == "dial" {
+		var dial *net.OpError
+		switch {
+		case errors.Is(err, fs.ErrPermission): // it can still run
+			c.Message, c.Remediation = "The system blocks the connection to the service, as it does in a sandbox.", "Run `mcpscope doctor` in a normal terminal."
+		case errors.As(err, &dial) && dial.Op == "dial" && !dial.Timeout():
 			c.Message, c.Remediation = "The service is not running.", startService()
 		}
 		r.add(c)
@@ -59,9 +65,20 @@ func startService() string {
 	return "Start it with: mcpscope service install. On a computer without systemd: mcpscope serve"
 }
 
-// signInRefused finds errors after which only a new sign-in helps. The service keeps the old one and
-// still calls the server signed in.
-var signInRefused = regexp.MustCompile(`token endpoint (HTTP 40[013]|error)|rejected OAuth token|HTTP 401$`)
+// The service keeps the error of the last request to each server. A remote server writes a part of that
+// text, so a pattern for the words of the service starts at the beginning. `mcpscope status` reads it by
+// the same rules.
+const refusal = "upstream RPC error " // the server itself refused a request
+
+var (
+	// After these only a new sign-in helps. The service keeps the old one and still calls the server
+	// signed in.
+	signInRefused = regexp.MustCompile(`^(oauth sign-in required|upstream rejected OAuth token|upstream \S+ HTTP 401)$|` +
+		`^refresh token failed \(oauth sign-in required\): token endpoint (HTTP 40[013]|error)`)
+	keyRefused = regexp.MustCompile(`^upstream \S+ rejected vaulted header`)
+	requestURL = regexp.MustCompile(`\b\w+ "https?://(?:[^"\\]|\\.)*": `)
+	urlQuery   = regexp.MustCompile(`(?i)(https?://[^\s"'?#]+)[?#][^\s"']*`)
+)
 
 // checkServer says what stands between the agents and a server.
 func checkServer(name string, srv manifest.ServerConfig, st broker.ServerStatus, known bool) CheckResult {
@@ -82,15 +99,15 @@ func checkServer(name string, srv manifest.ServerConfig, st broker.ServerStatus,
 			name+" is paused everywhere.", "Let agents use it again with: mcpscope resume "+name)
 	case remote && signIn == "header_missing":
 		return check("warn", "missing vaulted header secret; run mcpscope vault set-header",
-			name+" needs a key.", "Save it with: "+saveKey(name, srv))
-	case remote && signIn == "vaulted_header" && strings.Contains(st.LastError, "HTTP 401"):
+			name+" needs a key.", "Save it with: "+saveKeys(name, missingKeys(srv)))
+	case remote && signIn == "vaulted_header" && keyRefused.MatchString(st.LastError):
 		return check("warn", fmt.Sprintf("upstream rejected vaulted header (HTTP 401); rotate via `mcpscope vault set-header %s <HeaderName> --value-stdin`", name),
-			"The key for "+name+" was rejected.", "Save a new one with: "+saveKey(name, srv))
+			"The key for "+name+" was rejected.", "Save a new one with: "+saveKeys(name, headersWith(srv, manifest.VaultedHeaderPrefix)))
 	case remote && unsigned:
 		return check("warn", fmt.Sprintf("needs login (oauth=%s); run `mcpscope broker login %s`", signIn, id),
 			name+" needs a sign-in.", "Sign in with: mcpscope login "+name)
 	case failing(st):
-		text, _ := manifest.RedactText(st.LastError)
+		text := readable(st.LastError)
 		return check("warn", "last request failed: "+text,
 			"The last request to "+name+" failed: "+text+".", "Test it with: mcpscope verify <repository> "+name)
 	}
@@ -103,22 +120,56 @@ func checkServer(name string, srv manifest.ServerConfig, st broker.ServerStatus,
 	return check("ok", detail, name+" is fine.", "")
 }
 
-// failing reports a last error that can keep agents from using the server. An agent that hung up, or
-// one request that a working server refused, does not.
+// failing reports a last error that can keep agents from using the server. While the server is connected
+// and has tools, one request that it refused or that an agent gave up is harmless.
 func failing(st broker.ServerStatus) bool {
-	if st.LastError == "" || strings.HasSuffix(st.LastError, context.Canceled.Error()) {
+	switch {
+	case st.LastError == "":
 		return false
+	case !st.Connected:
+		return true
+	case st.ToolCount == 0: // agents get nothing from it, unless it has no tools at all
+		return !strings.HasPrefix(st.LastError, refusal+"-32601")
 	}
-	return !st.Connected || !strings.HasPrefix(st.LastError, "upstream RPC error")
+	return !strings.HasPrefix(st.LastError, refusal) && !strings.HasSuffix(st.LastError, context.Canceled.Error())
 }
 
-// saveKey returns the command for each key of a server.
-func saveKey(name string, srv manifest.ServerConfig) string {
-	var commands []string
-	for _, header := range slices.Sorted(maps.Keys(srv.Headers)) {
-		if strings.HasPrefix(srv.Headers[header], manifest.VaultedHeaderPrefix) {
-			commands = append(commands, fmt.Sprintf("mcpscope vault set-header %s %s --value-stdin", name, header))
-		}
+// readable leaves out what must not get on a screen: the address of a request, which can hold a key,
+// and the characters on which a terminal acts.
+func readable(lastError string) string {
+	text := strings.Join(strings.Fields(words.Printable(lastError)), " ")
+	text = urlQuery.ReplaceAllString(requestURL.ReplaceAllString(text, ""), "$1")
+	text, _ = manifest.RedactText(text)
+	return text
+}
+
+// headersWith names the headers of a server whose values start with prefix.
+func headersWith(srv manifest.ServerConfig, prefix string) []string {
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(srv.Headers)), func(header string) bool {
+		return !strings.HasPrefix(srv.Headers[header], prefix)
+	})
+}
+
+// missingKeys names the headers without a value. The service only says that there is one.
+func missingKeys(srv manifest.ServerConfig) []string {
+	headers := headersWith(srv, manifest.VaultedHeaderPrefix)
+	if store, err := oauth.NewStore(manifest.DefaultStateDir()); err == nil {
+		headers = slices.DeleteFunc(headers, func(header string) bool {
+			_, saved := store.GetHeader(srv.Headers[header], srv.URL)
+			return saved
+		})
+	}
+	if len(headers) == 0 { // the service does not have the environment variable for one of these
+		return headersWith(srv, "${")
+	}
+	return headers
+}
+
+// saveKeys returns the command for each header.
+func saveKeys(name string, headers []string) string {
+	commands := make([]string, len(headers))
+	for i, header := range headers {
+		commands[i] = fmt.Sprintf("mcpscope vault set-header %s %s --value-stdin", name, header)
 	}
 	return words.List(commands)
 }
