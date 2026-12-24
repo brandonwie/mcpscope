@@ -1,6 +1,7 @@
 package renderer
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,6 +71,8 @@ func (r *reconciler) hide(wt, v string) error {
 
 // unhide takes back the lines that hide added for the agents that were cleaned.
 func (r *reconciler) unhide() error {
+	others := &manifest.Manifest{Repos: maps.Clone(r.m.Repos)}
+	delete(others.Repos, r.slug)
 	for _, path := range sortedKeys(r.files) {
 		rec := r.files[path]
 		if rec.Vendor != "git" {
@@ -78,52 +81,48 @@ func (r *reconciler) unhide() error {
 		cleaned := func(line string) bool {
 			return slices.ContainsFunc(r.agents, func(v string) bool { return strings.HasSuffix(line, "/"+hiddenFiles[v]) })
 		}
-		var gone []string
+		var gone, left []string
 		for _, line := range rec.Lines {
-			if cleaned(line) && !hiddenForOthers(r.m, r.slug, path, line) {
+			if cleaned(line) {
 				gone = append(gone, line)
+			} else {
+				left = append(left, line)
 			}
 		}
-		if err := DropExcludeLines(path, gone); err != nil {
+		if err := DropExcludeLines(others, path, gone); err != nil {
 			return err
 		}
-		rec.Lines = slices.DeleteFunc(rec.Lines, cleaned)
-		if r.files[path] = rec; len(rec.Lines) == 0 {
+		rec.Lines = left
+		if r.files[path] = rec; len(left) == 0 {
 			delete(r.files, path)
 		}
 	}
 	return nil
 }
 
-// hiddenForOthers reports whether another connected repository still needs an exclude line. A
-// worktree that is connected on its own shares the exclude file with its main folder.
-func hiddenForOthers(m *manifest.Manifest, slug, path, line string) bool {
-	for other, repo := range m.Repos {
-		if other == slug {
-			continue
-		}
+// DropExcludeLines removes whole lines from an exclude file, except those that a repository in
+// the manifest needs: a worktree that is connected on its own shares the file with its main
+// folder. The rest stays as it is.
+func DropExcludeLines(m *manifest.Manifest, path string, lines []string) error {
+	old, err := readFile(path)
+	if old == nil || err != nil || len(lines) == 0 {
+		return err
+	}
+	needed := map[string]bool{}
+	for _, repo := range m.Repos {
 		dir, err := manifest.ExpandHome(repo.Path)
 		if err != nil {
 			continue
 		}
 		for _, v := range repo.Vendors {
-			if p, l, err := ExcludeFile(dir, v); err == nil && p == path && l == line {
-				return true
+			if p, line, err := ExcludeFile(dir, v); err == nil && p == path {
+				needed[line] = true
 			}
 		}
 	}
-	return false
-}
-
-// DropExcludeLines removes whole lines from an exclude file and leaves the rest as it is.
-func DropExcludeLines(path string, lines []string) error {
-	old, err := readFile(path)
-	if old == nil || err != nil || len(lines) == 0 {
-		return err
-	}
 	kept := strings.Builder{}
 	for _, line := range strings.SplitAfter(string(old), "\n") {
-		if !slices.Contains(lines, strings.TrimSpace(line)) {
+		if text := strings.TrimSpace(line); needed[text] || !slices.Contains(lines, text) {
 			kept.WriteString(line)
 		}
 	}

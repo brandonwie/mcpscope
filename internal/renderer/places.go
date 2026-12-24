@@ -1,0 +1,144 @@
+package renderer
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+)
+
+// Place is a file, a folder or a link that MCPScope may change for a repository.
+type Place struct {
+	Kind  string // "receipt" | "exclude" | "repo_stub" | "global_config" | "legacy", as in a backup
+	Agent string
+	Path  string
+}
+
+// Places lists all that writing or cleaning the config of some agents may change for a
+// repository, so that a backup can hold it. Files that Git shares are never changed.
+func Places(m *manifest.Manifest, slug string, agents []string, opts Options) ([]Place, error) {
+	if opts.StateDir == "" {
+		opts.StateDir = manifest.DefaultStateDir()
+	}
+	root, err := manifest.ExpandHome(m.Repos[slug].Path)
+	if err != nil {
+		return nil, err
+	}
+	if root, err = filepath.EvalSymlinks(root); err != nil {
+		root = "" // the folder is gone
+	}
+	r := &reconciler{Options: opts, m: m, slug: slug, repo: m.Repos[slug], root: root}
+	receipts, _, err := r.loadReceipts()
+	if err != nil {
+		return nil, err
+	}
+	list := []Place{{"receipt", "", receipts}}
+	add := func(kind, agent, path string) {
+		if p := (Place{kind, agent, path}); !slices.Contains(list, p) {
+			list = append(list, p)
+		}
+	}
+	folders := r.folders()
+	for _, dir := range folders {
+		if path, _, err := ExcludeFile(dir, "claude"); err == nil {
+			add("exclude", "", path)
+		}
+		shared := sharedFiles(dir)
+		for _, v := range agents {
+			for _, path := range touched(dir, v) {
+				if !slices.ContainsFunc(shared, func(p string) bool { return p == path || strings.HasPrefix(p, path+"/") }) {
+					add("repo_stub", v, path)
+				}
+			}
+		}
+		if slices.Contains(agents, "claude") && (r.repo.ClaudeLocalFallback || r.inClaudeSettings(dir)) {
+			add("global_config", "claude", ClaudeConfigPath(opts.ClaudeConfigDir))
+		}
+	}
+	for _, key := range sortedKeys(r.files) { // also of worktrees that are gone
+		rec := r.files[key]
+		if path, _, settings := strings.Cut(key, "#"); settings && slices.Contains(agents, "claude") {
+			add("global_config", "claude", path)
+		} else if dir := rec.folder(key); dir != "" && !settings && slices.Contains(agents, rec.Vendor) && !slices.Contains(folders, dir) {
+			add("repo_stub", rec.Vendor, key)
+		}
+	}
+	if root != "" {
+		legacy, err := LegacyFiles(root)
+		if err != nil {
+			return nil, err
+		}
+		for _, path := range sortedKeys(legacy) {
+			add("legacy", "", path)
+		}
+	}
+	return list, nil
+}
+
+// touched returns the files that MCPScope may change for an agent in a folder, and the links
+// and the B3 plugin that it may replace.
+func touched(dir, agent string) []string {
+	var paths []string
+	top := map[string]string{"codex": ".codex", "agy": pluginDir}[agent]
+	if agent == "agy" {
+		if _, err := os.Lstat(filepath.Join(dir, b3PluginDir)); err == nil {
+			paths = append(paths, filepath.Join(dir, b3PluginDir))
+		}
+	}
+	if fi, err := os.Lstat(filepath.Join(dir, top)); top != "" && err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return append(paths, filepath.Join(dir, top))
+	}
+	for _, rel := range agentFiles[agent] {
+		paths = append(paths, filepath.Join(dir, filepath.FromSlash(rel)))
+	}
+	return paths
+}
+
+// sharedFiles returns the config files of all agents that Git shares in a folder.
+func sharedFiles(dir string) []string {
+	args := []string{"-C", dir, "--literal-pathspecs", "ls-files", "-z", "--"}
+	for _, v := range allAgents {
+		args = append(args, agentFiles[v]...)
+	}
+	out, _ := exec.Command("git", args...).Output() // nothing is shared without Git
+	var paths []string
+	for _, rel := range strings.Split(string(out), "\x00") {
+		if rel != "" {
+			paths = append(paths, filepath.Join(dir, filepath.FromSlash(rel)))
+		}
+	}
+	return paths
+}
+
+// inClaudeSettings reports whether Claude Code's own settings have servers for a folder.
+func (r *reconciler) inClaudeSettings(dir string) bool {
+	if r.settings == nil { // read it once, because it can be big and a repository can have many worktrees
+		raw, _ := os.ReadFile(ClaudeConfigPath(r.ClaudeConfigDir))
+		doc, err := ParseJSON(raw)
+		if err != nil {
+			doc, _ = ParseJSON(nil)
+		}
+		r.settings = doc
+	}
+	names, _, _ := r.settings.Entries("projects", dir, "mcpServers")
+	return len(names) > 0
+}
+
+// loadReceipts reads what MCPScope wrote for the repository. It returns the path and the text of
+// the file too.
+func (r *reconciler) loadReceipts() (path string, raw []byte, err error) {
+	path = filepath.Join(manifest.ReceiptsDir(r.StateDir), r.slug+".json")
+	r.files = map[string]receipt{}
+	if raw, err = readFile(path); raw == nil || err != nil {
+		return path, nil, err
+	}
+	if err := json.Unmarshal(raw, &r.files); err != nil || r.files == nil {
+		return path, nil, fmt.Errorf("invalid receipt %s", path)
+	}
+	return path, raw, nil
+}

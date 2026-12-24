@@ -19,7 +19,10 @@ import (
 // 2 lets it override opencode.json, so the user's own file is never edited.
 var OpenCodeConfigRel = filepath.Join(".opencode", "opencode.json")
 
-const pluginNote = "MCPScope managed per-repo MCP plugin"
+const (
+	pluginNote  = "MCPScope managed per-repo MCP plugin"
+	b3PluginDir = ".agents/plugins/b3-repo-mcp"
+)
 
 var (
 	allAgents = []string{"claude", "codex", "agy", "opencode"}
@@ -74,7 +77,7 @@ func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
 	if v == "codex" && !at.link {
 		ask = file // the owner may share other files in .codex
 	}
-	at.tracked, err = gitTracked(wt, ask)
+	at.tracked, err = GitTracked(wt, ask)
 	if err == nil {
 		return at, nil
 	}
@@ -115,12 +118,12 @@ func (r *reconciler) attachClaude(wt string) error {
 		return nil
 	}
 	settings := at.tracked && r.repo.ClaudeLocalFallback && !r.clean
-	if _, had := r.files[r.fallbackKey(wt)]; settings || had {
+	for _, path := range r.fallbackPaths(wt, settings) {
 		desired := map[string]any{}
 		if settings {
 			desired = r.servers(wt, "claude")
 		}
-		if err := r.fallback(wt, desired); err != nil {
+		if err := r.fallback(path, wt, desired); err != nil {
 			return err
 		}
 	}
@@ -152,15 +155,28 @@ func (r *reconciler) desired(wt, v string) map[string]any {
 	return r.servers(wt, v)
 }
 
-func (r *reconciler) fallbackKey(wt string) string {
-	return ClaudeConfigPath(r.ClaudeConfigDir) + "#" + wt
+// fallbackPaths returns the files with Claude Code's own settings that need a look: the one of
+// today when the repository uses it or did so before, and while cleaning also an earlier one,
+// because CLAUDE_CONFIG_DIR can change.
+func (r *reconciler) fallbackPaths(wt string, wanted bool) []string {
+	today := ClaudeConfigPath(r.ClaudeConfigDir)
+	var paths []string
+	for _, key := range sortedKeys(r.files) {
+		if path, dir, ok := strings.Cut(key, "#"); ok && dir == wt && (r.clean || path == today) {
+			paths = append(paths, path)
+		}
+	}
+	if !slices.Contains(paths, today) && (wanted || r.clean && r.inClaudeSettings(wt)) {
+		paths = append(paths, today)
+	}
+	return paths
 }
 
 // fallback keeps the entries for one folder in Claude Code's own settings, for a repository
 // that shares its .mcp.json in Git.
-func (r *reconciler) fallback(wt string, desired map[string]any) error {
+func (r *reconciler) fallback(path, wt string, desired map[string]any) error {
 	return r.reconcileShared(sharedJSON{
-		vendor: "claude", wt: wt, path: ClaudeConfigPath(r.ClaudeConfigDir), key: r.fallbackKey(wt),
+		vendor: "claude", wt: wt, path: path, key: path + "#" + wt,
 		object: []string{"projects", wt, "mcpServers"}, marker: "projects.mcpServers",
 	}, desired)
 }
@@ -209,7 +225,7 @@ func (r *reconciler) attachAGY(wt string) error {
 		}
 	}
 	dir := filepath.Join(wt, pluginDir)
-	b3Plugin := filepath.Join(wt, ".agents/plugins/b3-repo-mcp")
+	b3Plugin := filepath.Join(wt, b3PluginDir)
 	_, err := os.Lstat(b3Plugin)
 	if err != nil && !os.IsNotExist(err) {
 		return err

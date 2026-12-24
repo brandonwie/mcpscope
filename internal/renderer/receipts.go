@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
@@ -43,6 +44,7 @@ type reconciler struct {
 	repo              manifest.RepoConfig
 	report            *Report
 	files             map[string]receipt
+	settings          *JSONDoc // Claude Code's own, as they were at first
 }
 
 const pluginDir = ".agents/plugins/" + agyPluginName
@@ -60,14 +62,8 @@ func encodeNoEscape(v any) []byte {
 }
 
 func (r *reconciler) run() (retErr error) {
-	path := filepath.Join(manifest.ReceiptsDir(r.StateDir), r.slug+".json")
-	r.files = map[string]receipt{}
-	old, err := os.ReadFile(path)
-	if err == nil {
-		if err = json.Unmarshal(old, &r.files); err != nil || r.files == nil {
-			return fmt.Errorf("invalid receipt %s", path)
-		}
-	} else if !os.IsNotExist(err) {
+	path, old, err := r.loadReceipts()
+	if err != nil {
 		return err
 	}
 	if !r.CheckOnly && !r.DryRun {
@@ -120,19 +116,33 @@ func (r *reconciler) saveReceipts(path string, old []byte) error {
 	return nil
 }
 
-// folders returns the folders that hold the config files of the repository: its own folder
-// and, unless it is connected without them, its linked worktrees. A worktree that is
-// connected as a repository of its own belongs to that one.
+// Folders returns the folders whose config files MCPScope keeps for a connected repository: its
+// own folder and the linked worktrees that have no entry of their own.
+func Folders(m *manifest.Manifest, slug string) []string {
+	root, err := manifest.ExpandHome(m.Repos[slug].Path)
+	if err != nil {
+		return nil
+	}
+	if root, err = filepath.EvalSymlinks(root); err != nil {
+		return nil // the folder is gone
+	}
+	return (&reconciler{m: m, slug: slug, repo: m.Repos[slug], root: root}).folders()
+}
+
+// folders returns the folders that hold the config files of the repository. Only its main
+// folder answers for the linked worktrees: a worktree that is connected on its own changes
+// nothing outside itself. Such a worktree belongs to its own entry alone.
 func (r *reconciler) folders() []string {
 	if r.root == "" { // the folder is gone
 		return nil
 	}
 	folders := []string{r.root}
-	if r.repo.Worktrees == "none" {
+	if place, err := gitrepo.Locate(r.root); err != nil || place.Main != r.root || r.repo.Worktrees == "none" {
 		return folders
 	}
 	for _, wt := range LinkedWorktrees(r.root) {
-		if !r.connectedElsewhere(wt) {
+		// Git also lists the folder of a bare repository, which has no files to work with.
+		if _, linked := gitrepo.CommonDir(wt); linked && !r.connectedElsewhere(wt) {
 			folders = append(folders, wt)
 		}
 	}

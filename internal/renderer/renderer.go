@@ -226,18 +226,21 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
 	return nil
 }
 
-// IsGitTracked reports whether rel is tracked by git inside repoAbs.
+// IsGitTracked reports whether rel is tracked by git inside repoAbs. Without an answer from Git
+// it says yes, because MCPScope must not change a file that other people share.
 func IsGitTracked(repoAbs, rel string) bool {
-	return isGitTracked(repoAbs, rel)
-}
-
-func isGitTracked(repoAbs, rel string) bool {
-	tracked, err := gitTracked(repoAbs, rel)
+	tracked, err := GitTracked(repoAbs, rel)
 	return err != nil || tracked
 }
-func gitTracked(repoAbs, rel string) (bool, error) {
-	cmd := exec.Command("git", "-C", repoAbs, "--literal-pathspecs", "ls-files", "-z", "--", rel)
-	out, err := cmd.Output()
+
+// GitTracked asks Git whether it shares a file, or a file below a folder.
+func GitTracked(repoAbs, rel string) (bool, error) {
+	out, err := exec.Command("git", "-C", repoAbs, "--literal-pathspecs", "ls-files", "-z", "--", rel).Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && len(exit.Stderr) > 0 {
+		reason, _, _ := strings.Cut(string(exit.Stderr), "\n")
+		err = errors.New(reason)
+	}
 	return len(out) > 0, err
 }
 

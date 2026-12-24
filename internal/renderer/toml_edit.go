@@ -217,6 +217,34 @@ func RemoveCodexServers(src string, ids map[string]bool) (string, error) {
 	return d.without(ids), nil
 }
 
+// CodexServerEntries returns the text of each server in a Codex config.
+func CodexServerEntries(src string) (map[string]string, error) {
+	d, err := parseCodex(src)
+	if err != nil {
+		return nil, err
+	}
+	entries := map[string]string{}
+	for id := range d.serverHashes(nil) {
+		entries[id] = d.tables(id)
+	}
+	return entries, nil
+}
+
+// AddCodexServers puts servers behind everything else in a Codex config, each with the text
+// that CodexServerEntries returned for it. The caller knows that the names are free.
+func AddCodexServers(src string, entries map[string]string) (string, error) {
+	var b strings.Builder
+	b.WriteString(src)
+	for _, id := range sortedKeys(entries) {
+		if text := b.String(); text != "" && !strings.HasSuffix(text, "\n") {
+			b.WriteByte('\n')
+		}
+		b.WriteString(entries[id])
+	}
+	_, err := parseCodex(b.String())
+	return b.String(), err
+}
+
 // tables returns the text of one server.
 func (d tomlDoc) tables(id string) string {
 	var b strings.Builder
