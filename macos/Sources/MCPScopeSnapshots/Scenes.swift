@@ -38,6 +38,11 @@ struct Scene {
         .connect("several", ""),
         .connect("new", "api-gateway"),
         .connect("tracked", "marketing-site"),
+        .connect("no-agent", "marketing-site") { store in
+            await choose(in: store) { ($0.agents, $0.keepsTrackedClaudeConfig) = (["claude"], false) }
+        },
+        .connect("one-found", "clients"),
+        .connect("only-reading", "clients/storefront") { await choose(in: $0) { $0.readOnly = true } },
         .connect("b3", "design-tokens"),
         .connect("not-git", "meeting-notes"),
         .connect("failed", "old-prototype"),
@@ -69,6 +74,15 @@ struct Scene {
         Scene(name: "window-connect-old-list", surface: .window(.connect), mood: .fine, prepare: { await $0.loadImports().value },
               setUp: { $0.importsFailLater = true }),
         Scene(name: "window-connect-old-data", surface: .window(.connect), mood: .empty, setUp: { $0.hasLegacyHome = true }),
+        Scene(name: "window-connect-removal", surface: .window(.connect), mood: .fine) {
+            await $0.loadImports().value
+            $0.setImportRemovesGlobalEntries(true)
+        },
+        Scene(name: "window-connect-broken-settings", surface: .window(.connect), mood: .empty, setUp: { $0.importsAreBroken = true }),
+        Scene(name: "window-connect-two-folders", surface: .window(.connect), mood: .fine) {
+            await $0.loadImports().value
+            _ = $0.scan(dropped: [URL(fileURLWithPath: "/usr"), URL(fileURLWithPath: "/bin")])
+        },
         Scene(name: "window-health", surface: .window(.health), mood: .attention) { await $0.loadHealth().value },
         Scene(name: "window-backups", surface: .window(.backups("backup-1")), mood: .fine) { await $0.loadBackups().value },
         Scene(name: "settings", surface: .settings, mood: .fine) { await $0.loadVersions().value },
@@ -76,6 +90,8 @@ struct Scene {
               setUp: { $0.link = link(installed: false) }),
         Scene(name: "settings-other-copy", surface: .settings, mood: .empty, prepare: { await $0.loadVersions().value },
               setUp: { $0.link = link(installed: false, otherCopy: "/opt/homebrew/bin/mcpscope") }),
+        Scene(name: "settings-old-data", surface: .settings, mood: .empty, prepare: { await $0.loadVersions().value },
+              setUp: { $0.hasLegacyHome = true }),
         // Clearing the cache fails, because the sample has no such command.
         Scene(name: "settings-in-the-way", surface: .settings, mood: .fine, prepare: { store in
             await store.loadVersions().value
@@ -101,10 +117,13 @@ struct Scene {
 
     /// The user wants to remove the copies in the global settings too.
     @MainActor
-    private static func removeCopies(in store: AppStore) async {
+    private static func removeCopies(in store: AppStore) async { await choose(in: store) { $0.removesGlobalEntries = true } }
+
+    @MainActor
+    private static func choose(in store: AppStore, _ edit: (inout ConnectOptions) -> Void) async {
         guard let repo = store.scan.value?.repos.first else { return }
         var options = repo.options
-        options.removesGlobalEntries = true
+        edit(&options)
         await store.setOptions(options, of: repo).value
     }
 

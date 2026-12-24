@@ -8,7 +8,9 @@ struct SampleFolder {
         /// A sign at the end tells more: "!" a key in the file, "~" its own sign-in.
         let servers: [String]
         var isTracked = false
-        /// The folder of the repository that holds the file.
+        /// Nobody can read the file.
+        var isBroken = false
+        /// The worktree or subfolder that holds the file.
         var part = ""
     }
 
@@ -46,6 +48,11 @@ struct SampleFolder {
             adopted: ["linear", "notion"], kept: ["github", "postgres-local"]),
         "admin-panel-login": SampleFolder(state: "unmanaged_direct", main: "admin-panel", isWorktree: true),
         "api-gateway": SampleFolder(),
+        "clients/storefront": SampleFolder(
+            files: [File(path: ".mcp.json", vendor: "claude", servers: ["linear", "notion", "slack~"]),
+                    File(path: ".cursor/mcp.json", vendor: "cursor", servers: [], isBroken: true),
+                    File(path: ".codex/config.toml", vendor: "codex", servers: ["sentry"], part: "../storefront-login")],
+            state: "unmanaged_direct", adopted: ["linear", "notion"], kept: ["slack"], slug: "storefront"),
         "design-tokens": SampleFolder(
             files: [File(path: ".mcp.json", vendor: "claude", servers: ["figma"]), File(path: ".codex/config.toml", vendor: "codex", servers: ["figma"])],
             state: "foreign_managed",
@@ -81,8 +88,13 @@ struct SampleFolder {
             files: [File(path: ".mcp.json", vendor: "claude", servers: ["playwright-local"])], main: "admin-panel"),
     ]
 
-    /// The folders that a scan of ~/dev finds.
-    static let found = ["admin-panel", "design-tokens", "marketing-site", "meeting-notes", "old-prototype", "search-service", "web-app"]
+    /// What a scan finds in a folder that is no repository.
+    static let found = [
+        "dev": ["admin-panel", "design-tokens", "marketing-site", "meeting-notes", "old-prototype", "search-service", "web-app"],
+        "clients": ["clients/storefront"],
+    ]
+    /// What the scan cannot read there.
+    static let unreadable = ["dev": "~/dev/archive", "clients": "~/dev/clients/archive", "locked": "~/dev/locked"]
 }
 
 extension SampleFolder.File {

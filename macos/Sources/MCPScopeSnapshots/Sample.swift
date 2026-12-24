@@ -31,6 +31,8 @@ final class Sample: PartialBackend {
     var importsHang = false
     /// They can be read once, and never again.
     var importsFailLater = false
+    /// Each of them has an error.
+    var importsAreBroken = false
     private var importsRead = 0
 
     // MARK: Servers
@@ -109,6 +111,11 @@ final class Sample: PartialBackend {
         }
     }
 
+    private let worktrees = [
+        "admin-panel": [(folder: "admin-panel-login", branch: "feat/login")],
+        "web-app": [(folder: "web-app-checkout", branch: "feat/checkout"), (folder: "web-app-hotfix", branch: "fix/login")],
+    ]
+
     private func isOn(_ entry: String) -> Bool { !entry.hasSuffix("-") }
     private func name(_ entry: String) -> String { isOn(entry) ? entry : String(entry.dropLast()) }
     private func usedBy(_ server: String) -> [String] { repos.filter { $0.servers.contains(server) }.map(\.slug) }
@@ -140,9 +147,7 @@ final class Sample: PartialBackend {
             ["slug": repo.slug, "path": "$HOME/dev/\(repo.slug)", "abs_path": NSHomeDirectory() + "/dev/\(repo.slug)", "path_exists": true,
              "vendors": readOnly.contains(repo.slug) ? [] : repo.slug == "docs-site" ? ["claude", "codex"] : ["claude", "codex", "agy", "opencode"],
              "gateway_enabled": true, "track_only": readOnly.contains(repo.slug),
-             "worktrees": repo.slug == "web-app"
-                 ? [["path": NSHomeDirectory() + "/dev/web-app-checkout", "branch": "feat/checkout"],
-                    ["path": NSHomeDirectory() + "/dev/web-app-hotfix", "branch": "fix/login"]] : [],
+             "worktrees": (worktrees[repo.slug] ?? []).map { ["path": NSHomeDirectory() + "/dev/" + $0.folder, "branch": $0.branch] },
              "servers": repo.servers.map { entry in
                  facts(servers.first { $0.name == name(entry) }!)
                      .merging(["enabled": isOn(entry), "exposure": ["notion", "postgres-local"].contains(name(entry)) ? "gateway" : "native"]) { $1 }
@@ -152,7 +157,7 @@ final class Sample: PartialBackend {
             "version": "0.4.0", "cli_version": "0.4.0", "daemon_version": isRunning ? "0.4.0" : "", "daemon_outdated": false,
             "manifest_path": NSHomeDirectory() + "/.mcpscope/manifest.json", "home_dir": NSHomeDirectory() + "/.mcpscope",
             "has_legacy_home": hasLegacyHome, "broker_reachable": isRunning, "broker_transport": "unix", "broker_url": "http://127.0.0.1:8787",
-            "socket_path": NSHomeDirectory() + "/.mcpscope/run/mcpscope.sock", "instance_id": "sample", "revision": 1,
+            "socket_path": NSHomeDirectory() + "/.mcpscope/run/mcpscope.sock", "instance_id": isRunning ? "sample" : "", "revision": isRunning ? 1 : 0,
             "catalog": catalog, "repos": rows, "attention": attention,
         ].merging(isRunning ? ["cache": [
             "entries": 38, "max_entries": 512, "hits": 1204, "misses": 391, "coalesced": 57, "shadow_hits": 0,
@@ -264,7 +269,7 @@ final class Sample: PartialBackend {
     func scan(rootPath: String, depth: Int) async throws -> ScanReport {
         if rootPath.hasSuffix("/huge") { try await Task.sleep(for: .seconds(60)) }
         if rootPath.hasSuffix("/gone") { throw CLIRunnerError.executionFailed(code: 1, stderr: "find the folder ~/dev/gone: no such file or directory") }
-        let names = rootPath.hasSuffix("/dev") ? SampleFolder.found : [key(rootPath)]
+        let top = (rootPath as NSString).lastPathComponent, names = SampleFolder.found[top] ?? [key(rootPath)]
         let configs = names.flatMap { name -> [[String: Any]] in
             let folder = SampleFolder.all[name] ?? SampleFolder(), root = NSHomeDirectory() + "/dev/" + name
             return folder.files.map { file in
@@ -276,15 +281,15 @@ final class Sample: PartialBackend {
                         "main_worktree": folder.isInGit ? main : ""]
             }
         }
-        let unreadable = rootPath.hasSuffix("/dev") ? "~/dev/archive" : rootPath.hasSuffix("/locked") ? "~/dev/locked" : nil
-        return try answer(["roots_scanned": [rootPath], "skipped_dirs": 3, "configs": configs, "warnings": unreadable.map {
+        return try answer(["roots_scanned": [rootPath], "skipped_dirs": 3, "configs": configs, "warnings": SampleFolder.unreadable[top].map {
             ["Skipped the folder \($0), because it cannot be read: open \($0): permission denied"]
         } ?? []] as [String: Any])
     }
 
     func audit(repoPath: String?) async throws -> AuditReport {
         let path = repoPath ?? "", name = key(path)
-        let folder = SampleFolder.all[name] ?? SampleFolder(isInGit: !["dev", "Downloads", "locked", "gone"].contains((path as NSString).lastPathComponent))
+        let folder = SampleFolder.all[name]
+            ?? SampleFolder(isInGit: !["dev", "clients", "Downloads", "locked", "gone"].contains((path as NSString).lastPathComponent))
         if let error = folder.error { throw CLIRunnerError.executionFailed(code: 1, stderr: error) }
         let isConnected = repos.contains { $0.slug == name }, main = NSHomeDirectory() + "/dev/" + (folder.main ?? name)
         let files = isConnected && folder.files.isEmpty ? [SampleFolder.File(path: ".mcp.json", vendor: "claude", servers: ["notion"])] : folder.files
@@ -299,8 +304,10 @@ final class Sample: PartialBackend {
                        "can_adopt_safe": true, "requires_takeover": false, "recommended_action": "adopt", "explanation": "", "plan_sha256": "plan",
                        "git_root": !folder.isInGit ? "" : folder.main == nil || folder.isWorktree ? path : main,
                        "main_worktree": folder.isInGit ? main : "",
-                       "sources": files.filter(\.part.isEmpty).map { file in
-                           ["scope": "repo", "vendor": file.vendor, "config_path": path + "/" + file.path, "git_tracked": file.isTracked,
+                       "sources": files.map { file in
+                           ["scope": file.part.isEmpty ? "repo" : "worktree", "vendor": file.vendor, "git_tracked": file.isTracked,
+                            "config_path": URL(fileURLWithPath: path + "/" + file.part).standardizedFileURL.path + "/" + file.path,
+                            "parse_error": file.isBroken ? "the file is not valid JSON" : "",
                             "servers": file.facts.map { $0.merging(["routes_through_proxy": isConnected]) { $1 } }]
                        },
                        "conflicts": conflicts.map { conflict in
@@ -342,6 +349,11 @@ final class Sample: PartialBackend {
         }
         let hints = [("claude", "admin-panel"), ("codex", "admin-panel"), ("claude", "api-gateway"), ("claude", "web-app")].map { vendor, repo in
             ["vendor": vendor, "repo_path": NSHomeDirectory() + "/dev/" + repo, "servers": ["notion"]] as [String: Any]
+        }
+        if importsAreBroken {
+            return try answer(["plan_sha256": "plan", "sources_scanned": [], "candidates": [], "warnings": [
+                "MCPScope skipped ~/.claude.json, because the file has an error: invalid character 'b' looking for beginning of object key string.",
+            ]] as [String: Any])
         }
         if mood == .many {
             let more = servers.enumerated().map { index, server in
