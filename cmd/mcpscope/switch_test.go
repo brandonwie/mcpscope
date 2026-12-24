@@ -101,6 +101,11 @@ func TestASwitchThatCannotWorkSaysWhy(t *testing.T) {
 	if err := manifest.Save(path, m); err != nil {
 		t.Fatal(err)
 	}
+	git(t, home, "init", "-q", "my app")
+	if _, err := captureRun(t, "adopt", "my app", "--shadow"); err != nil {
+		t.Fatal(err)
+	}
+	refuses(t, "on linear --repo my-app", "To change that: mcpscope adopt '"+home+"/my app'") // a shell takes it as it is
 	succeeds(t, "adopt mobile-app --shadow")
 	refuses(t, "on github --repo web-app", "each agent connects to github by itself")
 	refuses(t, "on linear --repo mobile-app", "mobile-app is connected read only", "mcpscope adopt ~/mobile-app")

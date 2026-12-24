@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"os"
+	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
@@ -57,6 +58,8 @@ func setupRender(fs *flag.FlagSet) action {
 		return nil
 	}
 }
+
+func refused(a renderer.Action) bool { return strings.HasPrefix(a.Status, "refused") }
 
 var renderWords = map[string]string{
 	"updated": "updated", "would_update": "would change", "drift": "out of date", "removed": "removed",

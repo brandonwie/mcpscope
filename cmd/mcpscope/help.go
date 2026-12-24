@@ -4,11 +4,11 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"regexp"
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/term"
+	"github.com/brandonwie/mcpscope/internal/words"
 )
 
 func setupHelp(*flag.FlagSet) action {
@@ -99,12 +99,5 @@ func tildes(paths []string) (short []string) {
 	return short
 }
 
-var plainPath = regexp.MustCompile(`^[\w~/.,:@%+-]+$`)
-
 // shellPath is a path for a command that people copy into a shell.
-func shellPath(path string) string {
-	if short := tilde(path); plainPath.MatchString(short) {
-		return short
-	}
-	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
-}
+func shellPath(path string) string { return words.ShellPath(path) }
