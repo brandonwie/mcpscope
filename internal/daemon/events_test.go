@@ -38,9 +38,9 @@ func noErr(t *testing.T, err error) {
 	}
 }
 
-// startEventDaemon runs a daemon with its own state folder. The folder is in /tmp, because
+// newEventDaemon makes a daemon with its own state folder. The folder is in /tmp, because
 // macOS allows only 104 bytes for the path of a socket.
-func startEventDaemon(t *testing.T, opts Options, m *manifest.Manifest) (*Daemon, *broker.Client) {
+func newEventDaemon(t *testing.T, opts Options, m *manifest.Manifest) *Daemon {
 	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "mcpscope-ev-")
 	noErr(t, err)
@@ -51,15 +51,65 @@ func startEventDaemon(t *testing.T, opts Options, m *manifest.Manifest) (*Daemon
 	noErr(t, manifest.Save(opts.ManifestPath, m))
 	d, err := New(opts)
 	noErr(t, err)
+	return d
+}
+
+func startEventDaemon(t *testing.T, opts Options, m *manifest.Manifest) (*Daemon, *broker.Client) {
+	t.Helper()
+	d := newEventDaemon(t, opts, m)
+	return d, start(t, d)
+}
+
+// start runs d until the end of the test.
+func start(t *testing.T, d *Daemon) *broker.Client {
+	t.Helper()
 	noErr(t, d.Start())
 	t.Cleanup(func() {
+		// A connection that no request used yet would hold up the end for 5 s.
+		http.DefaultClient.CloseIdleConnections()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = d.Shutdown(ctx)
 	})
 	client, err := broker.NewClient(manifest.BrokerConfig{SocketPath: d.SocketPath()})
 	noErr(t, err)
-	return d, client
+	return client
+}
+
+// edit changes the manifest on disk. The daemon hears of it later, or never.
+func edit(d *Daemon, change func(*manifest.Manifest)) error {
+	return tryEdit(d, func(m *manifest.Manifest) error { change(m); return nil })
+}
+
+func tryEdit(d *Daemon, change func(*manifest.Manifest) error) error {
+	return manifest.WithLock(d.opts.ManifestPath, func() error {
+		m, err := manifest.Load(d.opts.ManifestPath)
+		if err != nil {
+			return err
+		}
+		if err := change(m); err != nil {
+			return err
+		}
+		return manifest.Save(d.opts.ManifestPath, m)
+	})
+}
+
+// flip turns a server of a repository on or off, as `mcpscope on` and `mcpscope off` do.
+func flip(d *Daemon, client *broker.Client, repo, server string, enabled bool) error {
+	id := server
+	if err := tryEdit(d, func(m *manifest.Manifest) error {
+		toggle, ok := m.Repos[repo].Servers[server]
+		if !ok {
+			return fmt.Errorf("%s does not have %s", repo, server)
+		}
+		id = m.Servers[server].EffectiveBrokerID(server)
+		toggle.Enabled = enabled
+		m.Repos[repo].Servers[server] = toggle
+		return nil
+	}); err != nil {
+		return err
+	}
+	return client.SetRepoServerEnabled(context.Background(), repo, id, enabled)
 }
 
 func remoteServer(url string) manifest.ServerConfig {
@@ -150,22 +200,7 @@ func TestEventStreamReportsEachChangeOnce(t *testing.T) {
 		},
 	})
 	path := d.opts.ManifestPath
-	edit := func(change func(*manifest.Manifest)) error {
-		m, err := manifest.Load(path)
-		if err != nil {
-			return err
-		}
-		change(m)
-		return manifest.Save(path, m)
-	}
-	toggle := func(enabled bool) error {
-		if err := edit(func(m *manifest.Manifest) {
-			m.Repos["web-app"].Servers["notion"] = manifest.ServerToggle{Enabled: enabled}
-		}); err != nil {
-			return err
-		}
-		return client.SetRepoServerState(ctx, "web-app", "notion", enabled, "native")
-	}
+	toggle := func(enabled bool) error { return flip(d, client, "web-app", "notion", enabled) }
 	otherProcess, err := oauth.NewStore(d.opts.StateDir)
 	noErr(t, err)
 	signInElsewhere := func() error {
@@ -222,7 +257,7 @@ func TestEventStreamReportsEachChangeOnce(t *testing.T) {
 		{"cache mode", cacheMode(true), []string{"cache"}, func() bool { return d.cache.Stats().Tier2Enabled }},
 		{"same cache mode", cacheMode(true), nil, nil},
 		{"cache size", func() error {
-			return errors.Join(edit(func(m *manifest.Manifest) { m.Cache.MaxEntries = 100 }), client.Reload(ctx))
+			return errors.Join(edit(d, func(m *manifest.Manifest) { m.Cache.MaxEntries = 100 }), client.Reload(ctx))
 		}, []string{"cache"}, func() bool { return d.cache.Stats().MaxEntries == 100 }},
 		{"clear an empty cache", clearCache, nil, nil},
 		{"clear the cache", func() error {
@@ -230,12 +265,12 @@ func TestEventStreamReportsEachChangeOnce(t *testing.T) {
 			return errors.Join(err, clearCache())
 		}, []string{"cache"}, func() bool { return d.cache.Stats().Entries == 0 }},
 		{"edit the manifest", func() error {
-			return errors.Join(edit(func(m *manifest.Manifest) {
+			return errors.Join(edit(d, func(m *manifest.Manifest) {
 				m.Repos["docs-site"] = manifest.RepoConfig{Path: "/tmp/docs-site"}
 				m.Cache.Tier2ReadOnly = false
 			}), client.Reload(ctx))
 		}, []string{"cache", "config"}, func() bool { return !d.cache.Stats().Tier2Enabled }},
-		{"write the same manifest again", func() error { return errors.Join(edit(func(*manifest.Manifest) {}), client.Reload(ctx)) }, nil, nil},
+		{"write the same manifest again", func() error { return errors.Join(edit(d, func(*manifest.Manifest) {}), client.Reload(ctx)) }, nil, nil},
 		{"break the manifest", func() error {
 			good, _ = os.ReadFile(path)
 			fi, err := os.Stat(path)
@@ -318,7 +353,7 @@ func TestEventsWaitForReadersOfTheOldState(t *testing.T) {
 		act  func() error
 	}{
 		{"pause", func() error { return client.DisableServer(ctx, "notion") }},
-		{"toggle", func() error { return client.SetRepoServerEnabled(ctx, "web-app", "notion", false) }},
+		{"toggle", func() error { return flip(d, client, "web-app", "notion", false) }},
 		{"connection", func() error {
 			st := d.states["notion"]
 			d.changeServer("notion", st, func() { st.lastError = "down" })
@@ -1074,7 +1109,7 @@ func TestSlowReaderGetsMergedEvents(t *testing.T) {
 	for i, act := range []func() error{
 		func() error { return client.DisableServer(ctx, "notion") },
 		func() error { _, err := client.SetCacheMode(ctx, true); return err },
-		func() error { return client.SetRepoServerEnabled(ctx, "web-app", "notion", false) },
+		func() error { return flip(d, client, "web-app", "notion", false) },
 	} {
 		noErr(t, act())
 		if ev := healthy.next("change"); ev.Revision != uint64(i+2) {
