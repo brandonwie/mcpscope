@@ -925,8 +925,6 @@ func (d *Daemon) handleRepoAction(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	key := scope{p[0], p[2]}
-	enabled := p[3] == "enable"
 	var body struct{ Exposure string }
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil && err != io.EOF {
 		http.Error(w, "invalid JSON", 400)
@@ -936,43 +934,21 @@ func (d *Daemon) handleRepoAction(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid exposure", 400)
 		return
 	}
-	if err := d.reloadManifest(); err != nil && !errors.Is(err, os.ErrNotExist) {
+	// The caller saved its switch and gave back the lock of the manifest before this call, so a
+	// later switch can be here first. The manifest knows which one was the last. The words of
+	// the caller only say what to look at.
+	if err := d.reloadManifest(); err != nil {
 		writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("reload manifest: %v", err))
 		return
 	}
-	switch err := d.changeState(func() error { return d.setGrantLocked(key, enabled, body.Exposure) }); err {
-	case nil:
-		writeAPIJSON(w, 200, map[string]any{"success": true, "data": map[string]any{"enabled": enabled}})
-	case errStdioApproval:
-		http.Error(w, err.Error(), 400)
-	default:
-		http.NotFound(w, r)
-	}
-}
-
-var (
-	errStdioApproval = errors.New("stdio execution approval required")
-	errNoGrant       = errors.New("server is not assigned to this repository")
-)
-
-func (d *Daemon) setGrantLocked(key scope, enabled bool, exposure string) error {
-	g, ok := d.grants[key]
-	if exposure == "" {
-		exposure = g.exposure
-	}
-	if st := d.states[key.server]; st != nil && st.srv.Transport == "stdio" && exposure == "gateway" && !st.srv.AllowDaemonStdio {
-		return errStdioApproval
-	}
+	d.mu.RLock()
+	g, ok := d.grants[scope{p[0], p[2]}]
+	d.mu.RUnlock()
 	if !ok {
-		return errNoGrant
+		http.NotFound(w, r)
+		return
 	}
-	if g.enabled != enabled || g.exposure != exposure {
-		g.cancel()
-		d.grants[key] = d.newGrantLocked(enabled, exposure)
-		d.hub.broadcast(key)
-		d.publishStdioLocked()
-	}
-	return nil
+	writeAPIJSON(w, 200, map[string]any{"success": true, "data": map[string]any{"enabled": g.enabled, "exposure": g.exposure}})
 }
 
 func (d *Daemon) handleCacheStats(w http.ResponseWriter, r *http.Request) {

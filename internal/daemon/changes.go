@@ -23,15 +23,9 @@ import (
 type statusView struct {
 	manifest    *manifest.Manifest
 	manifestErr string
-	grants      map[scope]grantView
 	cache       cacheView
 	servers     map[string]runtimeView
 	auth        map[string]authView
-}
-
-type grantView struct {
-	enabled  bool
-	exposure string
 }
 
 type cacheView struct {
@@ -91,7 +85,7 @@ func (d *Daemon) changeServerLocked(id string, fn func()) {
 // change, so the other topics compare only the servers that both views have.
 func (before statusView) changed(now statusView) topics {
 	var t topics
-	if before.manifestErr != now.manifestErr || !maps.Equal(before.grants, now.grants) || !sameConfig(before.manifest, now.manifest) {
+	if before.manifestErr != now.manifestErr || !sameConfig(before.manifest, now.manifest) {
 		t |= topicConfig
 	}
 	if before.cache != now.cache {
@@ -121,11 +115,7 @@ func (d *Daemon) viewLocked() statusView {
 	v := statusView{
 		manifest: d.manifest, manifestErr: d.manifestErr, auth: d.auth,
 		cache:   cacheView{tier2: stats.Tier2Enabled, maxEntries: stats.MaxEntries},
-		grants:  make(map[scope]grantView, len(d.grants)),
 		servers: make(map[string]runtimeView, len(d.states)),
-	}
-	for key, g := range d.grants {
-		v.grants[key] = grantView{enabled: g.enabled, exposure: g.exposure}
 	}
 	for id := range d.states {
 		v.servers[id] = d.runtimeLocked(id)

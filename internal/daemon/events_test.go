@@ -489,6 +489,51 @@ func TestStoppingDaemonOpensNoStream(t *testing.T) {
 	}
 }
 
+// `on` and `off` run at the same time. Each saves the manifest and tells the daemon after
+// that. When the call of the older one comes last, the newer switch must stay.
+func TestLateSwitchDoesNotWin(t *testing.T) {
+	ctx := context.Background()
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{
+		Servers: map[string]manifest.ServerConfig{"notion": remoteServer("https://notion.invalid/mcp"), "linear": remoteServer("https://linear.invalid/mcp")},
+		Repos: map[string]manifest.RepoConfig{
+			"web-app": {Path: "/tmp/web-app", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}}},
+		},
+	})
+	noErr(t, flip(d, client, "web-app", "notion", false))
+	before := revision(t, client)
+	noErr(t, client.SetRepoServerState(ctx, "web-app", "notion", true, "gateway"))
+	if _, _, g, ok := d.lookup(scope{"web-app", "notion"}); !ok || g.enabled || g.exposure != "native" {
+		t.Fatalf("an old call replaced what the manifest says: %+v", g)
+	}
+	if now := revision(t, client); now != before {
+		t.Fatalf("revision went from %d to %d", before, now)
+	}
+	resp, err := client.HTTPClient.Post("http://localhost/api/v1/repos/web-app/servers/notion/enable", "application/json", nil)
+	noErr(t, err)
+	defer resp.Body.Close()
+	var reply struct {
+		Data struct {
+			Enabled  bool   `json:"enabled"`
+			Exposure string `json:"exposure"`
+		} `json:"data"`
+	}
+	noErr(t, json.NewDecoder(resp.Body).Decode(&reply))
+	if reply.Data.Enabled || reply.Data.Exposure != "native" {
+		t.Fatalf("the reply does not say what counts: %+v", reply)
+	}
+	for _, step := range []struct {
+		repo, server, exposure, want string
+	}{
+		{"web-app", "linear", "", "404"},
+		{"docs-site", "notion", "", "404"},
+		{"web-app", "notion", "both", "400"},
+	} {
+		if err := client.SetRepoServerState(ctx, step.repo, step.server, true, step.exposure); err == nil || !strings.Contains(err.Error(), step.want) {
+			t.Fatalf("%+v: %v", step, err)
+		}
+	}
+}
+
 // fakeUpstream is a remote MCP server whose behaviour a test can change.
 type fakeUpstream struct {
 	url     string
