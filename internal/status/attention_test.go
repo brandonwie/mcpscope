@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/failure"
 )
 
 func remote(name, signIn string) Server {
@@ -25,14 +27,14 @@ func online(servers []Server, repos ...Repo) *Snapshot {
 func TestAttention(t *testing.T) {
 	last := func(lastError string, connected bool, tools int) []Server {
 		s := remote("linear", "authenticated")
-		s.LastError, s.Connected, s.ToolCount = clean(lastError), connected, tools
+		s.LastError, s.Connected, s.ToolCount = failure.Clean(lastError), connected, tools
 		return []Server{s}
 	}
 	const givenUp = `Post "https://mcp.example.com": context canceled`
 	paused := remote("sentry", "disabled")
 	paused.Killed = true
 	figma := remote("figma", "header_missing")
-	figma.keyHeaders = []string{"X-Api-Key", "X-App-Key"}
+	figma.toSave = []string{"X-Api-Key", "X-App-Key"}
 	readOnly, off, moved := repo("docs-site", "linear"), repo("web-app", "linear"), repo("mobile-app", "linear")
 	readOnly.TrackOnly, off.Servers[0].Enabled, moved.PathExists = true, false, false
 
@@ -86,6 +88,10 @@ func TestAttention(t *testing.T) {
 		"a failure after a good start": {
 			online(last("upstream linear HTTP 502", true, 5), repo("web-app", "linear")),
 			[]string{"server_error/warning/linear///mcpscope verify web-app linear"},
+		},
+		"a sign-in that the server refuses in another way": {
+			online(last("oauth discovery failed for https://mcp.example.com: HTTP 403", false, 0), repo("web-app", "linear")),
+			[]string{"server_error/warning/linear///mcpscope vault set-header linear <header> --value-stdin"},
 		},
 		"a server that refuses to start a session": {
 			online(last("upstream RPC error -32000: not ready", false, 0), repo("web-app", "linear")),

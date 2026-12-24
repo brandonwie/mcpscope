@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/term"
 )
 
@@ -200,7 +201,7 @@ func access(sv RepoServer, readOnly bool) string {
 func (r Repo) writeWorktrees(p *term.Printer) {
 	var rows [][]string
 	for _, wt := range r.Worktrees {
-		rows = append(rows, []string{printable(wt.Branch), p.Dim(ShortPath(wt.Path))})
+		rows = append(rows, []string{failure.Printable(wt.Branch), p.Dim(ShortPath(wt.Path))})
 	}
 	if len(rows) > 0 {
 		p.Printf("\n%s\n", p.Bold("Worktrees"))
@@ -208,10 +209,18 @@ func (r Repo) writeWorktrees(p *term.Printer) {
 	}
 }
 
+// writeUnused names the servers that are on nowhere. A read-only repo counts here, although
+// used_by leaves it out: its agents do have the server.
 func (s *Snapshot) writeUnused(p *term.Printer) {
+	used := map[string]bool{}
+	for _, r := range s.Repos {
+		for _, sv := range r.Servers {
+			used[sv.Name] = used[sv.Name] || sv.Enabled
+		}
+	}
 	var names []string
 	for _, row := range s.Catalog {
-		if len(row.UsedBy) == 0 {
+		if !used[row.Name] {
 			names = append(names, row.Name)
 		}
 	}

@@ -121,9 +121,9 @@ var upToDate = fmt.Sprintf(`{"status":"ok","version":%q}`, version.Version)
 func TestSnapshotJSON(t *testing.T) {
 	home, path := fixture(t, &manifest.Manifest{
 		Servers: map[string]manifest.ServerConfig{
-			"linear":         {Transport: "http", URL: "https://mcp.example.com/linear", AuthTier: "broker", BrokerID: "linear-eu"},
+			"linear":         {Transport: "http", URL: "https://mcp.example.com/linear?token=FAKE&team=web", AuthTier: "broker", BrokerID: "linear-eu"},
 			"notion":         {Transport: "http", URL: "https://mcp.example.com/notion", AuthTier: "vendor_managed"},
-			"postgres-local": {Transport: "stdio", Command: "npx", Args: []string{"-y", "postgres-mcp"}},
+			"postgres-local": {Transport: "stdio", Command: "npx", Args: []string{"-y", "postgres-mcp", "--password", "hunter2hunter2"}, Env: map[string]string{"PGUSER": "app", "PGPASSWORD": "${PGPASSWORD}"}},
 		},
 		Repos: map[string]manifest.RepoConfig{
 			"web-app":    {Path: "$HOME/web-app", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"linear": {Enabled: true}, "postgres-local": {}}},
@@ -146,11 +146,15 @@ func TestSnapshotJSON(t *testing.T) {
 		t.Errorf("daemon fields: %+v", s)
 	}
 	linear := s.server("linear")
-	if !linear.Connected || linear.TokenExpiresAt == nil || linear.ToolCount != 23 || !slices.Equal(linear.UsedBy, []string{"api-server", "web-app"}) {
+	// The agents of api-server, a read-only repository, do not get it from here.
+	if !linear.Connected || linear.TokenExpiresAt == nil || linear.ToolCount != 23 || !slices.Equal(linear.UsedBy, []string{"web-app"}) {
 		t.Errorf("catalog row: %+v", linear)
 	}
-	if linear.LastError != "[2Jno answer" {
-		t.Errorf("last_error shows a key or can control a terminal: %q", linear.LastError)
+	if linear.LastError != "no answer" || linear.URL != "https://mcp.example.com/linear?token=[REDACTED]&team=[REDACTED]" {
+		t.Errorf("a row shows a key or can control a terminal: %q %q", linear.LastError, linear.URL)
+	}
+	if postgres := s.server("postgres-local"); !slices.Equal(postgres.Args, []string{"-y", "postgres-mcp", "--password", "[REDACTED]"}) || !slices.Equal(postgres.EnvNames, []string{"PGPASSWORD", "PGUSER"}) {
+		t.Errorf("a local command: %q %q", postgres.Args, postgres.EnvNames)
 	}
 	if web := s.Repos[1]; !web.PathExists || web.AbsPath != filepath.Join(home, "web-app") || s.Repos[0].PathExists {
 		t.Errorf("repo rows: %+v", s.Repos)
@@ -158,8 +162,8 @@ func TestSnapshotJSON(t *testing.T) {
 
 	// Installed apps decode this document. A renamed, missing or null field breaks them.
 	raw, err := json.Marshal(s)
-	if err != nil || strings.Contains(string(raw), "null") {
-		t.Errorf("a list or the cache is null (%v): %s", err, raw)
+	if err != nil || strings.Contains(string(raw), "null") || strings.Contains(string(raw), "FAKE") || strings.Contains(string(raw), "hunter2") {
+		t.Errorf("a list or the cache is null, or a key is there (%v): %s", err, raw)
 	}
 	var doc struct {
 		Catalog []map[string]any
@@ -178,9 +182,9 @@ func TestSnapshotJSON(t *testing.T) {
 		want string
 	}{
 		{"document", all, "attention broker_reachable broker_transport broker_url cache catalog cli_version daemon_commit daemon_outdated daemon_version has_legacy_home home_dir instance_id manifest_path repos revision socket_path version"},
-		{"remote server", doc.Catalog[0], "auth_tier broker_alive broker_id connected killed last_error name oauth_status readonly_tool_count token_expires_at tool_count transport url used_by"},
-		{"server without the daemon", doc.Catalog[1], "auth_tier broker_alive connected killed name readonly_tool_count tool_count transport url used_by"},
-		{"local server", doc.Catalog[2], "allow_daemon_stdio args auth_tier broker_alive command connected killed name readonly_tool_count stdio_mode tool_count transport used_by"},
+		{"remote server", doc.Catalog[0], "account_status auth_tier broker_alive broker_id connected env_names key_headers killed last_error name oauth_status readonly_tool_count token_expires_at tool_count transport url used_by"},
+		{"server without the daemon", doc.Catalog[1], "auth_tier broker_alive connected env_names key_headers killed name readonly_tool_count tool_count transport url used_by"},
+		{"local server", doc.Catalog[2], "allow_daemon_stdio args auth_tier broker_alive command connected env_names key_headers killed name readonly_tool_count stdio_mode tool_count transport used_by"},
 		{"repo", top.Repos[1], "abs_path gateway_enabled path path_exists servers slug track_only vendors worktrees"},
 		{"remote server of a repo", doc.Repos[1].Servers[0], "auth_tier broker_alive broker_id enabled exposure killed name oauth_status transport"},
 		{"local server of a repo", doc.Repos[1].Servers[1], "allow_daemon_stdio args auth_tier broker_alive command enabled exposure killed name stdio_mode transport"},
@@ -247,10 +251,11 @@ func TestHeaderToSave(t *testing.T) {
 	for name, tc := range map[string]struct {
 		headers              map[string]string
 		saved, detail, first string
+		all                  []string // the ones that a person can save a value for
 	}{
-		"no value is saved":        {two, "", "save a value for X-Api-Key and X-App-Key.", "X-Api-Key"},
-		"one is saved":             {two, ref + "api", "save a value for X-App-Key.", "X-App-Key"},
-		"only a variable is unset": {map[string]string{"X-Api-Key": ref + "api", "X-Team": "${FIGMA_TEAM}", "X-Version": "2"}, ref + "api", "save a value for X-Team.", "X-Team"},
+		"no value is saved":        {two, "", "save a value for X-Api-Key and X-App-Key.", "X-Api-Key", []string{"X-Api-Key", "X-App-Key"}},
+		"one is saved":             {two, ref + "api", "save a value for X-App-Key.", "X-App-Key", []string{"X-Api-Key", "X-App-Key"}},
+		"only a variable is unset": {map[string]string{"X-Team-Key": ref + "api", "X-Team": "${FIGMA_TEAM}", "X-Version": "2"}, ref + "api", "save a value for X-Team.", "X-Team", []string{"X-Team", "X-Team-Key"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			figma := manifest.ServerConfig{Transport: "http", URL: "https://mcp.example.com/figma", AuthTier: "vaulted_header", Headers: tc.headers}
@@ -274,8 +279,12 @@ func TestHeaderToSave(t *testing.T) {
 				"/api/v1/servers": reply(`{"success":true,"data":{"servers":[{"id":"figma","name":"figma","enabled":true,"oauth_status":"header_missing"}]}}`),
 			})
 			command := "mcpscope vault set-header figma " + tc.first + " --value-stdin"
-			if got := collect(t, path).Attention; len(got) != 1 || !strings.HasSuffix(got[0].Detail, tc.detail) || got[0].Command != command {
+			s := collect(t, path)
+			if got := s.Attention; len(got) != 1 || !strings.HasSuffix(got[0].Detail, tc.detail) || got[0].Command != command {
 				t.Errorf("got %+v, want %q and %q", got, tc.detail, command)
+			}
+			if got := s.server("figma").KeyHeaders; !slices.Equal(got, tc.all) {
+				t.Errorf("key_headers %q, want %q", got, tc.all)
 			}
 		})
 	}
@@ -567,8 +576,9 @@ func TestLastRequestToTheRealDaemon(t *testing.T) {
 	agent("tools/list", "{}") // from now on the daemon has the answer in its cache
 	for _, call := range []struct{ params, lastError, want string }{
 		{`{"name":"unknown"}`, "upstream RPC error -32602: Unknown tool", ""},
-		{`{"name":"slow"}`, "context canceled", ""},
+		{`{"name":"slow"}`, "upstream RPC error -32602: Unknown tool", ""}, // the agent gave up, so nothing is new
 		{`{"name":"broken"}`, "upstream github HTTP 502", "server_error github"},
+		{`{"name":"slow"}`, "upstream github HTTP 502", "server_error github"},
 	} {
 		agent("tools/call", call.params)
 		s := until(call.lastError, func(github Server) bool { return github.LastError == call.lastError })

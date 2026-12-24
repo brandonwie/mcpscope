@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/version"
 )
 
@@ -94,7 +95,7 @@ var rules = []struct {
 		command: "mcpscope vault set-header {server} {header} --value-stdin",
 	},
 	{
-		applies: func(s subject) bool { return s.server != nil && keyRefused.MatchString(s.server.LastError) },
+		applies: func(s subject) bool { return s.server != nil && failure.KeyRefused(s.server.LastError) },
 		code:    "server_error", severity: Warning, action: "set_header",
 		title:   "{server} does not accept the saved API key",
 		detail:  "Agents in {repos} cannot use it until you save a new value for {headers}.",
@@ -111,8 +112,8 @@ var rules = []struct {
 		applies: func(s subject) bool { return s.server != nil && s.server.failing() },
 		code:    "server_error", severity: Warning,
 		title:   "The last request to {server} failed",
-		detail:  "{reason}, so agents in {repos} may not be able to use it.",
-		command: "mcpscope verify {repo} {server}", // a request that works clears the error
+		detail:  "{cause}, so agents in {repos} may not be able to use it.{fix}",
+		command: "{help}",
 	},
 	{
 		applies: func(s subject) bool { return s.repo != nil && !s.repo.PathExists },
@@ -186,6 +187,11 @@ func (sv RepoServer) throughMCPScope() bool {
 		sv.StdioMode == "shim" && sv.Killed
 }
 
+// failing reports a last error that can keep agents from using the server.
+func (row *Server) failing() bool {
+	return failure.Matters(row.LastError, row.Connected, row.ToolCount)
+}
+
 func (s subject) words() *strings.Replacer {
 	switch {
 	case s.service != nil:
@@ -196,11 +202,17 @@ func (s subject) words() *strings.Replacer {
 		return strings.NewReplacer("{running}", running, "{installed}", installed)
 	case s.server != nil:
 		header, headers := "<header>", "its key"
-		if names := s.server.keyHeaders; len(names) > 0 {
+		if names := s.server.toSave; len(names) > 0 {
 			header, headers = names[0], list(names)
 		}
-		return strings.NewReplacer("{server}", s.server.Name, "{repos}", list(s.usedBy), "{repo}", s.usedBy[0],
-			"{header}", header, "{headers}", headers, "{reason}", reason(s.server.LastError))
+		why := failure.Server{Name: s.server.Name, Address: s.server.URL, Header: header, Log: s.server.log}.Explain(s.server.LastError)
+		// A request that works clears the error.
+		help := cmp.Or(why.Command, "mcpscope verify "+s.usedBy[0]+" "+s.server.Name)
+		if why.Fix != "" {
+			why.Fix = " " + why.Fix + "."
+		}
+		return strings.NewReplacer("{server}", s.server.Name, "{repos}", list(s.usedBy),
+			"{header}", header, "{headers}", headers, "{cause}", why.Cause, "{fix}", why.Fix, "{help}", help)
 	default:
 		return strings.NewReplacer("{repo}", s.repo.Slug, "{path}", ShortPath(s.repo.AbsPath))
 	}

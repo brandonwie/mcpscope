@@ -57,8 +57,8 @@ func TestText(t *testing.T) {
 	want := `3 things need your attention, and 1 server is paused.
 
   ! The last request to github failed
-    It answered with HTTP 500, so agents in api-server may not be able to use
-    it.
+    github has a problem of its own (HTTP 500), so agents in api-server may not
+    be able to use it. Try again later.
     mcpscope verify api-server github
 
   ! linear is signed out
@@ -136,6 +136,16 @@ Worktrees
 	}
 }
 
+// The agents of a read-only repo do have the server, although MCPScope does not give it to them.
+func TestUnusedServers(t *testing.T) {
+	readOnly, off := repo("docs-site", "linear"), repo("web-app", "notion")
+	readOnly.TrackOnly, off.Servers[0].Enabled = true, false
+	s := online([]Server{remote("linear", "authenticated"), remote("notion", "authenticated"), remote("sentry", "authenticated")}, readOnly, off)
+	if got := text(s, "", false); !strings.HasSuffix(got, "\nNot used in any repository: notion, sentry\n") {
+		t.Errorf("got\n%s", got)
+	}
+}
+
 func TestTextOfALocalServer(t *testing.T) {
 	s := localServer("shim", false)
 	if got := text(s, "", false); !strings.Contains(got, "\n  on  postgres-local  local\n") || !strings.Contains(got, "\n  on  postgres-local  failing\n") {
@@ -196,11 +206,6 @@ func TestWordsForPeople(t *testing.T) {
 	for _, r := range rules {
 		if word := internal.FindString(r.title + " " + r.detail); word != "" {
 			t.Errorf("%s says %q", r.code, word)
-		}
-	}
-	for _, r := range reasons {
-		if word := internal.FindString(r.words); word != "" {
-			t.Errorf("a reason says %q", word)
 		}
 	}
 	s := mixed()
