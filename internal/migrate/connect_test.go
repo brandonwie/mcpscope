@@ -3,6 +3,8 @@ package migrate
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -10,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 func dryRun(o *AdoptOptions) { o.DryRun = true }
@@ -72,6 +75,10 @@ func TestASecondFolderWithTheSameName(t *testing.T) {
 	if text := s.read(filepath.Join(second, ".mcp.json")); !strings.Contains(text, "/web-app-2/") {
 		t.Errorf("the second folder uses another entry: %s", text)
 	}
+
+	s.must(os.Rename(first, filepath.Join(s.home, "web-app")))
+	_, err = Adopt(s.options(filepath.Join(s.home, "web-app"), func(o *AdoptOptions) { o.Slug = "web-app" }))
+	s.mentions(err, "~/one/web-app, which is gone", "mcpscope remove-repo web-app")
 }
 
 // Connecting a repository again gave it all agents, turned its servers on and forgot the way that
@@ -102,6 +109,211 @@ func TestConnectingAgainKeepsTheChoices(t *testing.T) {
 	}
 	if text := s.read(filepath.Join(web, ".mcp.json")); text != "" {
 		t.Errorf("Claude Code left, but its file stays: %s", text)
+	}
+}
+
+// The config files of a folder can lead to MCPScope before it has an entry of its own. Connecting it
+// took all these servers away from its agents, and the report did not say so.
+func TestConnectKeepsTheServersThatAgentsHave(t *testing.T) {
+	for name, prepare := range map[string]func(s *sandbox, web string) (folder string){
+		"a worktree gets its own entry": func(s *sandbox, web string) string { return s.worktree(web, "web-app-login") },
+		"somebody moved the folder": func(s *sandbox, web string) string {
+			moved := filepath.Join(s.home, "work", "web-app")
+			s.must(os.MkdirAll(filepath.Dir(moved), 0o755))
+			s.must(os.Rename(web, moved))
+			return moved
+		},
+		"somebody copied the folder": func(s *sandbox, web string) string {
+			copied := filepath.Join(s.home, "web-app-copy")
+			s.must(exec.Command("cp", "-Rp", web, copied).Run())
+			return copied
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion", "linear", "sentry"))
+			web := s.newRepo("web-app")
+			s.connect(web, with("notion", "linear", "sentry"), func(o *AdoptOptions) { o.Vendors = []string{"claude", "codex"} })
+			m := s.settings()
+			old := m.Repos["web-app"]
+			old.Servers["linear"] = manifest.ServerToggle{Enabled: false}
+			old.Servers["sentry"] = manifest.ServerToggle{Enabled: true, Exposure: "gateway"}
+			s.save(m)
+			s.update()
+			folder := prepare(s, web)
+			s.update()
+			others := s.tree(s.home)
+
+			var rep *AdoptReport
+			for _, change := range []func(*AdoptOptions){dryRun, func(o *AdoptOptions) { o.Confirm = []string{"worktree"} }} {
+				rep = s.connect(folder, change)
+				if !slices.Equal(rep.AdoptedServers, []string{"notion", "sentry"}) || !slices.Equal(rep.ServersOn, rep.AdoptedServers) || !slices.Equal(rep.Agents, []string{"claude", "codex"}) {
+					t.Errorf("%s: %q for %q", rep.Mode, rep.AdoptedServers, rep.Agents)
+				}
+			}
+			slug := connectedAt(s.settings(), folder)
+			got := s.settings().Repos[slug]
+			if name == "a worktree gets its own entry" {
+				old.Worktrees = "none"
+			}
+			if old.Path = manifest.ContractHome(folder); !reflect.DeepEqual(got, old) {
+				t.Errorf("the entry\n got  %+v\n want %+v", got, old)
+			}
+			for _, file := range []string{".mcp.json", ".codex/config.toml"} {
+				text := s.read(filepath.Join(folder, file))
+				for _, address := range []string{"/s/notion", "/s/linear", "/gateway"} {
+					if !strings.Contains(text, "/mcp/r/"+slug+address) {
+						t.Errorf("%s does not lead to %s of %s: %s", file, address, slug, text)
+					}
+				}
+			}
+			if name != "somebody moved the folder" {
+				s.same("the first folder", s.tree(web), treeBelow(others, web))
+			}
+			s.restore(rep.BackupID)
+			s.same("after the undo", s.tree(s.home), others)
+		})
+	}
+}
+
+// A worktree that leaves its main repository is on its own for all agents. The ones that it does not
+// want lose their entries, which nobody would bring up to date any more, and MCPScope still knows
+// which plain commands it wrote.
+func TestAWorktreeLeavesItsMainRepository(t *testing.T) {
+	alone := func(o *AdoptOptions) { o.Confirm = []string{"worktree", "untrack"} }
+	prepare := func(t *testing.T) (s *sandbox, web, login string) {
+		s = newSandbox(t)
+		m := catalog("notion")
+		m.Servers["postgres-local"] = manifest.ServerConfig{Transport: "stdio", Command: "postgres-mcp", StdioMode: "direct"}
+		s.save(m)
+		web = s.newRepo("web-app")
+		login = s.worktree(web, "web-app-login")
+		s.connect(web, with("notion", "postgres-local"))
+		return s, web, login
+	}
+	t.Run("without some agents", func(t *testing.T) {
+		s, web, login := prepare(t)
+		before, main := s.tree(login), s.tree(web)
+		rep := s.connect(login, alone, func(o *AdoptOptions) { o.Vendors = []string{"claude", "opencode"} })
+		for _, file := range []string{".codex/config.toml", ".agents"} {
+			if _, err := os.Lstat(filepath.Join(login, file)); !os.IsNotExist(err) {
+				t.Errorf("%s stays: %v", file, err)
+			}
+		}
+		was, off := s.settings(), s.settings()
+		off.Repos["web-app-login"].Servers["postgres-local"] = manifest.ServerToggle{}
+		if _, err := renderer.RenderChange(was, off, "web-app-login", renderer.Options{StateDir: s.state}); err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range []string{".mcp.json", ".opencode/opencode.json"} {
+			if text := s.read(filepath.Join(login, file)); strings.Contains(text, "postgres") || !strings.Contains(text, "/web-app-login/s/notion") {
+				t.Errorf("%s with postgres-local off: %s", file, text)
+			}
+		}
+		s.restore(rep.BackupID)
+		s.same("after the undo", s.tree(login), before)
+		s.same("the main folder", s.tree(web), main)
+	})
+	t.Run("with more agents", func(t *testing.T) {
+		s, web, login := prepare(t)
+		s.connect(web, func(o *AdoptOptions) { o.Vendors = []string{"claude", "codex"} })
+		m := s.settings()
+		notion := m.Servers["notion"]
+		notion.Vendors = []string{"claude", "codex"}
+		m.Servers["notion"] = notion
+		s.save(m)
+		s.update()
+		s.connect(login, alone, func(o *AdoptOptions) { o.Vendors = renderer.Agents })
+		if got := s.settings().Servers["notion"].Vendors; !slices.Equal(got, notion.Vendors) {
+			t.Errorf("notion is open for %q in every repository now", got)
+		}
+		if text := s.read(filepath.Join(login, ".opencode", "opencode.json")); strings.Contains(text, "notion") || !strings.Contains(text, "postgres") {
+			t.Errorf("OpenCode: %s", text)
+		}
+	})
+	t.Run("read only", func(t *testing.T) {
+		s, _, login := prepare(t)
+		before := s.tree(login)
+		readOnly := func(o *AdoptOptions) { o.ShadowOnly = true }
+		plan, err := Adopt(s.options(login, readOnly, dryRun))
+		s.must(err)
+		if len(plan.Risks) != 2 || plan.Risks[1].Code != "untrack" {
+			t.Errorf("the main repository stops updating the files, but the question does not say so: %+v", plan.Risks)
+		}
+		rep := s.connect(login, readOnly, alone)
+		if got := s.settings().Repos["web-app-login"]; len(got.Vendors) != 0 || !slices.Equal(rep.ServersOn, []string{"notion", "postgres-local"}) {
+			t.Errorf("%+v, on: %q", got, rep.ServersOn)
+		}
+		s.same("the files", s.tree(login), before)
+		gone, err := Disconnect(DisconnectOptions{ManifestPath: s.path, StateDir: s.state, Slug: "web-app-login"})
+		s.must(err)
+		if gone.WorktreeOf != "web-app" {
+			t.Errorf("%+v", gone)
+		}
+		s.same("after the disconnect", s.tree(login), before)
+	})
+}
+
+// A file that Git shares can come from other people. Its entries must not give the folder the
+// servers of another repository.
+func TestASharedFileBringsNoServersAlong(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion", "linear"))
+	s.connect(s.newRepo("web-app"), with("notion", "linear"))
+	docs := s.newRepo("docs-site")
+	file := filepath.Join(docs, ".mcp.json")
+	s.write(file, `{"mcpServers": {"notion": {"type": "http", "url": "http://127.0.0.1:8787/mcp/r/web-app/s/notion"}}}`)
+	s.git(docs, "add", ".mcp.json")
+	before := s.read(file)
+	rep := s.connect(docs, func(o *AdoptOptions) { o.ClaudeLocalFallback = true })
+	if got := s.settings().Repos["docs-site"].Servers; len(got) != 0 || len(rep.ServersOn) != 0 {
+		t.Errorf("%+v, on: %q", got, rep.ServersOn)
+	}
+	if s.read(file) != before {
+		t.Error("the shared file changed")
+	}
+}
+
+// MCPScope forgets a repository that somebody disconnects, but the files can stay. The app says that
+// their servers work again after the next connect. In fact that one removed them.
+func TestConnectAfterADisconnectBringsTheServersBack(t *testing.T) {
+	for _, flags := range [][]func(*AdoptOptions){nil, {func(o *AdoptOptions) { o.ClaudeLocalFallback = true }}} {
+		s := newSandbox(t)
+		s.save(catalog("notion", "linear"))
+		web := s.newRepo("web-app")
+		if flags != nil { // Claude Code has its servers in its own settings
+			s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {}}`)
+			s.git(web, "add", ".mcp.json")
+			s.write(filepath.Join(s.home, ".claude.json"), `{"numStartups": 1}`)
+		}
+		only := func(o *AdoptOptions) { o.Vendors = []string{"claude"} }
+		s.connect(web, append(flags, with("notion", "linear"), only)...)
+		entry, files := s.settings().Repos["web-app"], s.tree(s.home)
+		if _, err := Disconnect(DisconnectOptions{ManifestPath: s.path, StateDir: s.state, Slug: "web-app"}); err != nil {
+			t.Fatal(err)
+		}
+		rep := s.connect(web, append(flags, only)...)
+		if want := []string{"linear", "notion"}; !slices.Equal(rep.AdoptedServers, want) {
+			t.Errorf("the report names %q", rep.AdoptedServers)
+		}
+		if got := s.settings().Repos["web-app"]; !reflect.DeepEqual(got, entry) {
+			t.Errorf("the entry\n got  %+v\n want %+v", got, entry)
+		}
+		s.same("the files", s.tree(s.home), files)
+	}
+}
+
+// Connecting again takes over nothing new. That does not mean that the repository has no servers.
+func TestConnectingAgainNamesTheServersThatAreOn(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion", "linear"))
+	web := s.newRepo("web-app")
+	s.connect(web, with("notion", "linear"))
+	m := s.settings()
+	m.Repos["web-app"].Servers["linear"] = manifest.ServerToggle{}
+	s.save(m)
+	if rep := s.connect(web); len(rep.AdoptedServers) != 0 || !slices.Equal(rep.ServersOn, []string{"notion"}) {
+		t.Errorf("new: %q, on: %q", rep.AdoptedServers, rep.ServersOn)
 	}
 }
 

@@ -15,11 +15,12 @@ import (
 
 // Folder is a folder that MCPScope is asked to connect.
 type Folder struct {
-	Path  string // absolute and without links
-	Name  string // the name in MCPScope: its own one, or the one that it would get
-	Known bool   // it is connected
-	Risk  *Risk  // what the user has to accept first, for a linked worktree
-	Use   string // the folder to connect instead, for a linked worktree and for a part of a repository
+	Path   string // absolute and without links
+	Name   string // the name in MCPScope: its own one, or the one that it would get
+	Known  bool   // it is connected
+	Risk   *Risk  // what the user has to accept first, for a linked worktree
+	Use    string // the folder to connect instead, for a linked worktree and for a part of a repository
+	Keeper string // the connected repository that has kept a linked worktree up to date so far, or ""
 }
 
 // ErrWrongFolder reports a folder that is only a part of a repository, or not in Git at all.
@@ -50,8 +51,8 @@ func CheckFolder(m *manifest.Manifest, path, name string, readOnly bool) (Folder
 		}
 		return f, fmt.Errorf("%w: %s", ErrWrongFolder, text)
 	case err == nil && place.Linked() && !f.Known:
-		f.Use = place.Main
-		f.Risk = worktreeRisk(m, f.Path, place.Main)
+		f.Use, f.Keeper = place.Main, keeperOf(m, f.Path, place.Main)
+		f.Risk = f.worktreeRisk()
 	}
 	if f.Name, err = chooseName(m, f, name); err != nil {
 		return f, err
@@ -59,12 +60,12 @@ func CheckFolder(m *manifest.Manifest, path, name string, readOnly bool) (Folder
 	return f, nil
 }
 
-func worktreeRisk(m *manifest.Manifest, path, main string) *Risk {
-	text := fmt.Sprintf("%s is a linked worktree. If you connect %s instead, MCPScope keeps all its worktrees up to date.", filepath.Base(path), renderer.Tilde(main))
-	if keeper := keeperOf(m, path, main); keeper != "" {
-		text = fmt.Sprintf("%s is a worktree of %s, and MCPScope already keeps its config files up to date.", filepath.Base(path), keeper)
+func (f Folder) worktreeRisk() *Risk {
+	name, others := filepath.Base(f.Path), "The files in the other folders stay as they are."
+	if f.Keeper != "" {
+		return &Risk{"worktree", fmt.Sprintf("%s is a worktree of %s, and MCPScope already keeps its config files up to date. This connects the worktree on its own: it starts with the switches of %s and has its own from then on. %s", name, f.Keeper, f.Keeper, others)}
 	}
-	return &Risk{"worktree", text + " This connects the worktree on its own, with its own switches. The files in the other folders stay as they are."}
+	return &Risk{"worktree", fmt.Sprintf("%s is a linked worktree. If you connect %s instead, MCPScope keeps all its worktrees up to date. This connects the worktree on its own, with its own switches. %s", name, renderer.Tilde(f.Use), others)}
 }
 
 // keeperOf returns the connected repository that keeps the config files of a linked worktree up to
@@ -92,7 +93,11 @@ func chooseName(m *manifest.Manifest, f Folder, wanted string) (string, error) {
 	}
 	name := sanitizeSlug(wanted)
 	if other, taken := m.Repos[name]; taken {
-		return name, fmt.Errorf("the name %s belongs to %s. Choose another one with --slug", name, renderer.Tilde(repoFolder(other)))
+		dir := repoFolder(other)
+		if _, err := os.Stat(dir); os.IsNotExist(err) {
+			return name, fmt.Errorf("the name %s belongs to %s, which is gone. If you moved it here, disconnect the old place first with: mcpscope remove-repo %s", name, renderer.Tilde(dir), name)
+		}
+		return name, fmt.Errorf("the name %s belongs to %s. Choose another one with --slug", name, renderer.Tilde(dir))
 	}
 	return name, nil
 }

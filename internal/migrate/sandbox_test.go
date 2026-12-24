@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 const (
@@ -104,6 +105,13 @@ func catalog(names ...string) *manifest.Manifest {
 func (s *sandbox) save(m *manifest.Manifest) {
 	s.Helper()
 	s.must(manifest.Save(s.path, m))
+}
+
+// update writes the config files of all repositories again, as the service does.
+func (s *sandbox) update() {
+	s.Helper()
+	_, err := renderer.Render(s.settings(), renderer.Options{StateDir: s.state, EnsureExclude: true})
+	s.must(err)
 }
 
 func (s *sandbox) settings() *manifest.Manifest {

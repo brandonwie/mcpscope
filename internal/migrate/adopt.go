@@ -23,7 +23,8 @@ var ErrPlanChanged = errors.New("repository configs changed since plan review (-
 var ErrNeedsConfirmation = errors.New("needs confirmation")
 
 // AdoptOptions controls how a folder is connected. A repository that is connected already keeps
-// its agents, its switches and its Claude fallback, unless an option changes them.
+// its agents, its switches and its Claude fallback, unless an option changes them. So does a
+// folder that has belonged to another entry so far: see entryBehind.
 type AdoptOptions struct {
 	ManifestPath          string
 	StateDir              string
@@ -58,6 +59,7 @@ type AdoptReport struct {
 	BlockedFiles         []FileNote       `json:"blocked_files"`  // files that stop the change
 	LeftFiles            []FileNote       `json:"left_files"`     // of agents that left, but entries stay in them
 	AdoptedServers       []string         `json:"adopted_servers"`
+	ServersOn            []string         `json:"servers_on"` // all that are on in the repository now, not only new ones
 	PreservedDirect      []string         `json:"preserved_direct"`
 	SkippedSecretServers []string         `json:"skipped_secret_servers"`
 	TrackedSkipped       []string         `json:"-"`
@@ -126,7 +128,8 @@ type connection struct {
 	folder Folder
 	found  *audit.Report
 	m      *manifest.Manifest  // as it will be; saved at the end
-	was    manifest.RepoConfig // the entry of the repository before, empty for a new one
+	behind string              // the name of the entry that a new folder has belonged to so far, or ""
+	was    manifest.RepoConfig // the entry of the folder so far, empty when it has none
 	repo   manifest.RepoConfig // the entry after
 	prune  []pruning
 }
@@ -136,7 +139,7 @@ type connection struct {
 func adopt(opts AdoptOptions) (*AdoptReport, error) {
 	c := &connection{AdoptOptions: opts, rep: &AdoptReport{
 		Agents: []string{}, SkippedAgents: []FileNote{}, BlockedFiles: []FileNote{}, LeftFiles: []FileNote{},
-		AdoptedServers: []string{}, PreservedDirect: []string{}, SkippedSecretServers: []string{},
+		AdoptedServers: []string{}, ServersOn: []string{}, PreservedDirect: []string{}, SkippedSecretServers: []string{},
 		TrackedSkipped: []string{}, PrunedGlobal: []string{},
 	}}
 	for _, step := range []func() error{c.review, c.pickAgents, c.pickServers, c.planPrune} {
@@ -194,6 +197,10 @@ func (c *connection) review() error {
 	c.rep.PlanSHA256, c.rep.Audit = ra.PlanSHA256, ra
 
 	c.was = m.Repos[c.folder.Name]
+	if !c.folder.Known {
+		c.behind = c.entryBehind()
+		c.was = m.Repos[c.behind]
+	}
 	c.repo = c.was
 	c.repo.Servers = maps.Clone(c.was.Servers)
 	if c.repo.Servers == nil {
@@ -250,7 +257,7 @@ func (c *connection) listRisks() {
 	if c.folder.Risk != nil {
 		c.rep.Risks = append(c.rep.Risks, *c.folder.Risk)
 	}
-	if c.ShadowOnly && len(c.was.Vendors) > 0 {
+	if c.ShadowOnly && len(c.was.Vendors) > 0 && (c.folder.Known || c.folder.Keeper != "") {
 		c.rep.Risks = append(c.rep.Risks, Risk{"untrack", fmt.Sprintf("MCPScope stops updating the config files of %q. The current files stay and can go stale.", c.folder.Name)})
 	}
 	if len(c.prune) > 0 {
@@ -297,10 +304,11 @@ func fileNote(a renderer.Action) FileNote {
 }
 
 // saveReadOnly stores the entry of a repository that MCPScope only shows. It makes a backup when
-// that ends the work for some agents, because connecting again could choose others.
+// that ends the work for some agents of its old entry, because connecting again could choose
+// others. A new entry goes away again with a disconnect.
 func (c *connection) saveReadOnly() (err error) {
 	save := func() error { return manifest.Save(c.ManifestPath, c.m) }
-	if len(c.was.Vendors) == 0 {
+	if !c.folder.Known || len(c.was.Vendors) == 0 {
 		err = save()
 	} else {
 		c.rep.BackupID, err = withBackup(c.StateDir, c.record("read_only"), func(b *change) error {
@@ -350,6 +358,11 @@ func (c *connection) save() error {
 func (c *connection) write(left []string) (err error) {
 	if err := c.pruneGlobals(); err != nil {
 		return err
+	}
+	if c.behind != "" {
+		if err := renderer.TakeReceipts(c.m, c.behind, c.folder.Name, c.renderOptions()); err != nil {
+			return err
+		}
 	}
 	if c.rep.Render, err = renderer.Render(c.m, c.renderOptions()); err != nil {
 		return err
