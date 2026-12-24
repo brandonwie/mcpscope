@@ -53,6 +53,7 @@ private struct Options {
 private func window(for scene: Scene, store: AppStore, _ options: Options) -> NSWindow {
     let content: AnyView, size: NSSize, isPanel: Bool
     switch scene.surface {
+    case let .search(text): (content, size, isPanel) = (AnyView(PanelRootView(store: store, query: text)), NSSize(width: 360, height: 640), true)
     case .panel: (content, size, isPanel) = (AnyView(PanelRootView(store: store)), NSSize(width: 360, height: 640), true)
     case .window: (content, size, isPanel) = (AnyView(MainWindowView(store: store)), options.size, false)
     case .settings: (content, size, isPanel) = (AnyView(SettingsView(store: store)), NSSize(width: 540, height: 620), false)

@@ -6,6 +6,8 @@ import SwiftUI
 struct Scene {
     enum Surface {
         case panel
+        /// The panel after somebody has typed this.
+        case search(String)
         case window(Route)
         case settings
     }
@@ -16,13 +18,7 @@ struct Scene {
     /// Loads or opens what the picture shows, as a user would.
     var prepare: @MainActor (AppStore) async -> Void = { _ in }
 
-    @MainActor static let all: [Scene] = [
-        Scene(name: "panel-ok", surface: .panel, mood: .fine),
-        Scene(name: "panel-attention", surface: .panel, mood: .attention),
-        Scene(name: "panel-stopped", surface: .panel, mood: .stopped),
-        Scene(name: "panel-first-start", surface: .panel, mood: .empty),
-        Scene(name: "panel-many", surface: .panel, mood: .many),
-
+    @MainActor static let all: [Scene] = panels + [
         Scene(name: "window-overview", surface: .window(.overview), mood: .fine),
         Scene(name: "window-overview-attention", surface: .window(.overview), mood: .attention),
         Scene(name: "window-servers", surface: .window(.servers("linear")), mood: .attention),

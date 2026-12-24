@@ -14,6 +14,20 @@ final class Sample: PartialBackend {
         case empty
         /// 10 repositories and 25 servers, some with long names.
         case many
+        /// Every change fails with a long reason.
+        case refusing
+        /// MCPScope only watches `docs-site`.
+        case readOnly
+        /// The folder of `mobile-app` is gone, and MCPScope only watches `docs-site`.
+        case missingFolder
+        /// `many` without a network, so that a lot is wrong at once.
+        case outage
+        /// The files of version 0.2 wait for their move.
+        case oldData
+        /// The settings file cannot be read.
+        case damagedSettings
+        /// The command that reads the state fails with a long reason.
+        case unreadable
     }
 
     private let mood: Mood
@@ -40,14 +54,16 @@ final class Sample: PartialBackend {
             Server(name: "postgres-local", tools: 0, command: ["pg-mcp", "--read-only"], isAllowed: true, tier: "none"),
             Server(name: "sentry", tools: 19, url: "https://mcp.sentry.dev/mcp"),
         ]
-        guard mood == .many else { return mood == .empty ? [] : some }
+        guard isLarge else { return isEmpty ? [] : some }
         let more = ["airtable", "asana", "aws-knowledge", "cloudflare-docs", "confluence", "datadog", "google-analytics-reporting",
                     "grafana", "hubspot", "intercom", "jira", "mongodb-atlas", "pagerduty", "stripe", "supabase", "vercel", "zapier"]
         return (some + more.map { Server(name: $0, url: "https://mcp.\($0).example/mcp") }
             + [Server(name: "slack", url: "https://mcp.slack.com/mcp", tier: "vendor_managed")]).sorted { $0.name < $1.name }
     }
 
-    private var isRunning: Bool { mood != .stopped }
+    private var isRunning: Bool { mood != .stopped && mood != .oldData }
+    private var isLarge: Bool { mood == .many || mood == .outage }
+    private var isEmpty: Bool { mood == .empty || mood == .damagedSettings }
 
     private func facts(_ server: Server) -> [String: Any] {
         let isPaused = mood == .attention && server.name == "sentry"
@@ -80,8 +96,8 @@ final class Sample: PartialBackend {
             ("web-app", ["figma", "github-", "linear", "notion", "playwright", "sentry"]),
         ]
         switch mood {
-        case .empty: return []
-        case .many:
+        case .empty, .damagedSettings: return []
+        case .many, .outage:
             return (some + [
                 ("billing-service", ["datadog", "github", "pagerduty", "stripe"]),
                 ("customer-support-dashboard-next", ["google-analytics-reporting", "hubspot", "intercom", "jira", "slack", "vercel"]),
@@ -94,9 +110,55 @@ final class Sample: PartialBackend {
         }
     }
 
+    /// The switches that somebody has flipped, with names like `web-app/github`.
+    private var flipped: [String: Bool] = [:]
+
+    private var currentRepos: [(slug: String, servers: [String])] {
+        repos.map { repo in
+            var servers = repo.servers.map { entry in
+                flipped["\(repo.slug)/\(name(entry))"].map { name(entry) + ($0 ? "" : "-") } ?? entry
+            }
+            for change in flipped.keys.sorted() where change.hasPrefix(repo.slug + "/") {
+                let server = String(change.dropFirst(repo.slug.count + 1))
+                if !servers.contains(where: { name($0) == server }) { servers.append(server + (flipped[change] == true ? "" : "-")) }
+            }
+            return (repo.slug, servers.sorted { name($0) < name($1) })
+        }
+    }
+
+    /// What is special about a repository in this mood.
+    private func special(_ slug: String) -> [String: Any] {
+        switch (mood, slug) {
+        case (.readOnly, "docs-site"), (.missingFolder, "docs-site"): return ["track_only": true, "vendors": [String]()]
+        case (.missingFolder, "mobile-app"): return ["path_exists": false]
+        default: return [:]
+        }
+    }
+
+    func toggle(repo: String, server: String, enabled: Bool, exposure: String?, approveStdio: Bool) async throws -> ToggleResult {
+        guard mood != .refusing else { throw Refusal.write }
+        flipped["\(repo)/\(server)"] = enabled
+        return try answer(["repo": repo, "server": server, "enabled": enabled, "exposure": exposure ?? "native",
+                           "applies_to": exposure == "gateway" ? "live" : "new_sessions"] as [String: Any])
+    }
+
+    /// A reason with about 300 characters.
+    private struct Refusal: LocalizedError {
+        let errorDescription: String?
+
+        static let write = Refusal(errorDescription: "~/dev/web-app/.codex/config.toml could not be written, because the file belongs to "
+            + "another user of this Mac or the disk is read only. MCPScope put every other file of web-app back as it was, so your agents still "
+            + "have the servers that they had before. Change the permissions of the file in Finder, and then turn the server on again.")
+        static let read = Refusal(errorDescription: "~/.mcpscope/manifest.json could not be opened, because the file belongs to another user of "
+            + "this Mac. Your agents still use the servers that they had before, but MCPScope cannot show or change anything until it can read "
+            + "the file again. Change the permissions of the file in Finder, or restore an older copy of it with the command line tool.")
+    }
+
+    func loginBroker(server: String) async throws -> LoginStart { LoginStart(browserOpened: true) }
+
     private func isOn(_ entry: String) -> Bool { !entry.hasSuffix("-") }
     private func name(_ entry: String) -> String { isOn(entry) ? entry : String(entry.dropLast()) }
-    private func usedBy(_ server: String) -> [String] { repos.filter { $0.servers.contains(server) }.map(\.slug) }
+    private func usedBy(_ server: String) -> [String] { currentRepos.filter { $0.servers.contains(server) }.map(\.slug) }
 
     // MARK: Answers
 
@@ -109,6 +171,7 @@ final class Sample: PartialBackend {
     }
 
     func status() async throws -> StatusSnapshot {
+        guard mood != .unreadable else { throw Refusal.read }
         let catalog = servers.map { server -> [String: Any] in
             var row = facts(server)
             row["url"] = server.url
@@ -121,7 +184,7 @@ final class Sample: PartialBackend {
             if server.tier == "broker", server.url != nil { row["token_expires_at"] = time(-26 * 24 * 3600) }
             return row
         }
-        let rows = repos.map { repo -> [String: Any] in
+        let rows = currentRepos.map { repo -> [String: Any] in
             ["slug": repo.slug, "path": "$HOME/dev/\(repo.slug)", "abs_path": NSHomeDirectory() + "/dev/\(repo.slug)", "path_exists": true,
              "vendors": repo.slug == "docs-site" ? ["claude", "codex"] : ["claude", "codex", "agy", "opencode"],
              "gateway_enabled": true, "track_only": false,
@@ -138,7 +201,7 @@ final class Sample: PartialBackend {
             "manifest_path": NSHomeDirectory() + "/.mcpscope/manifest.json", "home_dir": NSHomeDirectory() + "/.mcpscope",
             "has_legacy_home": false, "broker_reachable": isRunning, "broker_transport": "unix", "broker_url": "http://127.0.0.1:8787",
             "socket_path": NSHomeDirectory() + "/.mcpscope/run/mcpscope.sock", "instance_id": "sample", "revision": 1,
-            "catalog": catalog, "repos": rows, "attention": attention,
+            "catalog": catalog, "repos": rows.map { row in row.merging(special(row["slug"] as? String ?? "")) { $1 } }, "attention": attention,
             "cache": ["entries": 38, "max_entries": 512, "hits": 1204, "misses": 391, "coalesced": 57, "shadow_hits": 0,
                       "invalidations": 12, "bytes_saved": 4_812_331, "tier2_enabled": true] as [String: Any],
         ] as [String: Any])
@@ -156,6 +219,22 @@ final class Sample: PartialBackend {
                     ["code": "server_paused", "severity": "info", "title": "sentry is paused everywhere", "server": "sentry",
                      "detail": "Agents in api-server, mobile-app and web-app cannot use it until you resume it.", "action": "resume",
                      "command": "mcpscope resume sentry"]]
+        case .missingFolder:
+            return [["code": "repo_missing", "severity": "warning", "title": "The folder of mobile-app is missing", "repo": "mobile-app",
+                     "detail": "~/dev/mobile-app was moved or deleted, so MCPScope cannot update it.", "action": "remove_repo",
+                     "command": "mcpscope remove-repo mobile-app"]]
+        case .outage:
+            return servers.filter { $0.url != nil && !usedBy($0.name).isEmpty }.map { server in
+                ["code": "server_error", "severity": "warning", "title": "The last request to \(server.name) failed", "server": server.name,
+                 "detail": "It did not respond, so agents in \(usedBy(server.name).joined(separator: ", ")) may not be able to use it.",
+                 "command": "mcpscope verify \(usedBy(server.name)[0]) \(server.name)"]
+            }
+        case .oldData:
+            return [["code": "old_data", "severity": "critical", "title": "The files of version 0.2 must move once",
+                     "detail": "The service starts after the move.", "action": "move_data", "command": "mcpscope migrate-home"]]
+        case .damagedSettings:
+            return [["code": "settings_damaged", "severity": "critical", "title": "MCPScope cannot read its settings",
+                     "detail": "~/.mcpscope/manifest.json has an error in line 41: a comma is missing.", "command": "mcpscope doctor"]]
         default:
             return []
         }
