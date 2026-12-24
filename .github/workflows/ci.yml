@@ -2,12 +2,17 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/**"]
   pull_request:
     branches: [main]
 
 permissions:
   contents: read
+
+# A new push cancels the older run of the same branch or pull request.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   go-test:
@@ -16,8 +21,8 @@ jobs:
         os: [ubuntu-latest, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: "1.24"
       - name: Vet
@@ -26,10 +31,17 @@ jobs:
         run: go test -race -count=1 ./...
 
   macos-app:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Newer API sits behind #if compiler(>=6.2). The default Xcode of macos-15 (16.4) compiles
+        # one side, and the default Xcode of macos-26 (26.x) compiles the other.
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: "1.24"
       - name: Build MCPScope.app bundle
@@ -43,3 +55,20 @@ jobs:
           trap 'rm -rf "$ISO"' EXIT
           CLAUDE_CONFIG_DIR="$ISO/claude" CODEX_HOME="$ISO/codex" MCPSCOPE_STATE_DIR="$ISO/state" \
             MCPSCOPE_BIN="$PWD/../build/MCPScope.app/Contents/Helpers/mcpscope" "$BIN"
+      - name: Draw every screen
+        id: screens
+        run: |
+          cd macos
+          if ! grep -q '"mcpscope-snapshots"' Package.swift; then
+            echo "Package.swift has no mcpscope-snapshots product, so there is nothing to draw"
+            exit 0
+          fi
+          swift run mcpscope-snapshots "$RUNNER_TEMP/screens"
+          echo "dir=$RUNNER_TEMP/screens" >> "$GITHUB_OUTPUT"
+      - name: Upload the screens
+        if: steps.screens.outputs.dir != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: screens-${{ matrix.os }}
+          path: ${{ steps.screens.outputs.dir }}
+          if-no-files-found: error
