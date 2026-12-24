@@ -18,6 +18,7 @@ final class FakeBackend: PartialBackend {
     var gateway: Set<String> = []
     var paused: Set<String> = []
     var signedOut: Set<String> = ["linear"]
+    var signInPage = "https://example.com/authorize"
     var hasLegacyHome = false
     var candidates = ["notion", "sentry"]
     var planSHA = "plan-1"
@@ -154,7 +155,7 @@ final class FakeBackend: PartialBackend {
 
     func loginBroker(server: String) async throws -> LoginStart {
         try await run("login \(server)")
-        return LoginStart(authURL: "https://example.com/authorize", browserOpened: false)
+        return LoginStart(authURL: signInPage, browserOpened: false)
     }
 
     func logoutBroker(server: String) async throws { try await run("logout \(server)") }

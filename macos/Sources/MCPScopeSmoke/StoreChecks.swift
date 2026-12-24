@@ -10,7 +10,7 @@ extension MCPScopeSmoke {
         let checks: [@MainActor () async throws -> Void] = [
             checkRefresh, checkOldAnswers, checkLaunch, checkFirstRun, checkSwitch, checkQuickSwitches, checkCommandApproval,
             checkSignIn, checkEvents, checkActivityLog, checkConnect, checkImport, checkService, checkMigration, checkResults,
-            checkPlaces,
+            checkNotices, checkPlaces,
         ]
         for check in checks { try await check() }
     }
@@ -266,10 +266,11 @@ extension MCPScopeSmoke {
         try expect(!store.isSigningIn(to: "linear") && store.notices.last?.text == "Signed in to linear." && store.overall == .fine, "a finished sign-in")
         try await eventually("no notice after its time") { store.notices.isEmpty }
 
-        cli.signedOut = ["linear"]
-        let impatient = makeStore(cli, signIn: .milliseconds(100))
+        (cli.signedOut, cli.signInPage, host.opened) = (["linear"], "file:///tmp/app", [])
+        let impatient = makeStore(cli, host: host, signIn: .milliseconds(100))
         await impatient.refresh().value
         await impatient.signIn(to: "linear").value
+        try expect(host.opened.isEmpty, "no file from a remote server")
         try await eventually("no endless wait for the browser") { !impatient.isSigningIn(to: "linear") }
     }
 
@@ -532,6 +533,18 @@ extension MCPScopeSmoke {
                    "the test of one server in one repo")
         await store.loadVersions().value
         try expect(store.versions.error != nil && store.versions.value == nil, "an error without a result")
+    }
+
+    static func checkNotices() async throws {
+        let cli = FakeBackend()
+        let store = makeStore(cli)
+        await store.refresh().value
+        cli.failures["toggle"] = "broken"
+        await store.setServer("notion", in: "web-app", on: false).value
+        for name in ["linear", "notion", "playwright", "sentry"] { await store.signIn(to: name).value }
+        try expect(store.notices.count == 4 && store.notices.first?.kind == .error
+            && store.notices.last?.item == .server("sentry"), "the error and the newest messages")
+        try await eventually("only the error in the end") { store.notices.map(\.kind) == [.error] }
     }
 
     static func checkPlaces() async throws {

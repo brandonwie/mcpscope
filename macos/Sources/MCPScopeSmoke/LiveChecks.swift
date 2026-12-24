@@ -8,7 +8,8 @@ extension MCPScopeSmoke {
     static func checkLiveStore(_ cli: CLIRunner, in home: URL) async throws {
         let root = home.appendingPathComponent("web-app"), config = root.appendingPathComponent(".mcp.json")
         _ = try await CLIRunner(binaryURL: URL(fileURLWithPath: "/usr/bin/git")).runRaw(["init", "--quiet", root.path])
-        let original = #"{"mcpServers": {"linear": {"type": "http", "url": "https://mcp.linear.app/mcp"}}}"#
+        // No computer has a name that ends with ".example", so the service below calls nobody.
+        let original = #"{"mcpServers": {"linear": {"type": "http", "url": "https://linear.example/mcp"}}}"#
         try original.write(to: config, atomically: true, encoding: .utf8)
         func isConnectedInFile() throws -> Bool { try String(contentsOf: config, encoding: .utf8).contains("/r/web-app/") }
 
@@ -44,7 +45,7 @@ extension MCPScopeSmoke {
         // Import a server that an agent has in its global config.
         let claude = home.appendingPathComponent(".claude")
         try FileManager.default.createDirectory(at: claude, withIntermediateDirectories: true)
-        try #"{"mcpServers": {"sentry": {"type": "http", "url": "https://mcp.sentry.dev/mcp"}}}"#
+        try #"{"mcpServers": {"sentry": {"type": "http", "url": "https://sentry.example/mcp"}}}"#
             .write(to: claude.appendingPathComponent(".claude.json"), atomically: true, encoding: .utf8)
         await store.loadImports().value
         try expect(store.imports.value?.selected.map(\.name) == ["sentry"], "a server to import, not: \(store.imports)")
@@ -83,7 +84,6 @@ extension MCPScopeSmoke {
         let service = try startService(cli)
         defer { service.stop() }
         try await eventually("a running service") { FileManager.default.fileExists(atPath: service.socket) }
-        let others = try await listeners(of: cli)
         store.surfaceAppeared(.window)
         await store.start().value
         defer { store.stop() }
@@ -122,21 +122,22 @@ extension MCPScopeSmoke {
         try expect(store.snapshot?.instanceID != status.instanceID, "a new instance of the service")
         print("MCPScopeSmoke: the store found the new service after \(ContinuousClock.now - begin)")
 
-        let running = try await listeners(of: cli)
-        try expect(running == others + 1, "one listener, not \(running - others)")
+        let running = try await listeners()
+        try expect(running == 1, "one listener, not \(running)")
         store.stop()
         for _ in 0..<100 {
-            if try await listeners(of: cli) == others { return }
+            if try await listeners() == 0 { return }
             try await Task.sleep(for: .milliseconds(50))
         }
         try expect(false, "no listener after the store stopped")
     }
 
-    /// The number of `mcpscope events` processes on this Mac. The app of a developer can have one too.
-    private static func listeners(of cli: CLIRunner) async throws -> Int {
-        let list = try await CLIRunner(binaryURL: URL(fileURLWithPath: "/bin/ps")).runRaw(["-axo", "args="])
-        let command = "/\(cli.binaryURL.lastPathComponent) events --json"
-        return String(decoding: list, as: UTF8.self).split(separator: "\n").filter { $0.contains(command) }.count
+    /// The number of `mcpscope events` processes that this test has started and that still run.
+    private static func listeners() async throws -> Int {
+        let list = try await CLIRunner(binaryURL: URL(fileURLWithPath: "/bin/ps")).runRaw(["-axo", "ppid=,args="])
+        return String(decoding: list, as: UTF8.self).split(separator: "\n").filter {
+            $0.contains(" events --json ") && $0.split(separator: " ").first == "\(getpid())"
+        }.count
     }
 
     private struct Service {

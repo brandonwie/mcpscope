@@ -25,6 +25,8 @@ public enum Route: Hashable, Sendable {
         public var id: String { rawValue }
         /// The sections of the main window in the order of its sidebar. The settings have their own window.
         public static let sidebar = allCases.filter { $0 != .settings }
+        /// The name in the sidebar and in the View menu.
+        public var title: String { self == .repos ? "Repositories" : rawValue.capitalized }
     }
 
     /// Sections without items ignore `name`.
