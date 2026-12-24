@@ -8,7 +8,7 @@ extension MCPScopeSmoke {
     static func checkServersAndActivity() async throws {
         let checks: [@MainActor () async throws -> Void] = [
             checkServerRows, checkServerListing, checkServerControls, checkServerKinds, checkPauseQuestion, checkServerAnswers, checkKeyRemoval,
-            checkTestWords, checkKeyHint, checkRequestWords, checkRequestErrors, checkRequestSearch, checkRequestFeed,
+            checkServiceProblem, checkTestWords, checkKeyHint, checkRequestWords, checkRequestErrors, checkRequestSearch, checkRequestFeed,
         ]
         for check in checks { try await check() }
     }
@@ -192,6 +192,28 @@ extension MCPScopeSmoke {
         try expect(store.confirmation?.title == "Sign out of notion?" && store.confirmation?.button == "Sign Out", "the question before a sign-out")
     }
 
+    static func checkServiceProblem() async throws {
+        let shelf = Shelf()
+        let store = await open(shelf)
+        try expect(store.serviceProblem == nil && store.problemHidingServers == nil, "a pause is no problem of the service")
+        func show(_ code: String, _ action: String) async {
+            shelf.attention = [["code": "server_error", "severity": "critical", "title": "t", "server": "linear", "action": "", "command": ""],
+                               ["code": code, "severity": "critical", "title": "t", "action": action, "command": ""]]
+            await store.refresh().value
+        }
+        await show("settings_damaged", "")
+        try expect(store.serviceProblem?.code == "settings_damaged" && store.problemHidingServers == nil, "servers that are there are not hidden")
+        shelf.catalog = []
+        await show("settings_damaged", "")
+        try expect(store.problemHidingServers?.code == "settings_damaged", "why there seems to be no server")
+        await show("old_data", "move_data")
+        try expect(store.problemHidingServers?.buttonTitle == "Move Data…", "the servers wait in the old folder")
+        for action in ["start_service", "restart_service"] {
+            await show("service_offline", action)
+            try expect(store.serviceProblem?.code == "service_offline" && store.problemHidingServers == nil, "a stopped service hides no servers")
+        }
+    }
+
     static func checkTestWords() throws {
         func summary(_ failures: [String], ok: Bool = false, more: String = "") throws -> TestSummary {
             let list = String(decoding: try JSONEncoder().encode(failures), as: UTF8.self)
@@ -264,6 +286,9 @@ extension MCPScopeSmoke {
         let texts = [
             "Post \"https://mcp.notion.example\": context canceled": "Cancelled by the agent",
             "server \"notion\" was disabled or revoked while calling search": "Turned off meanwhile",
+            "MCPScope: server \"notion\" is currently disabled. Re-enable it in MCPScope.": "Blocked: off or paused",
+            "MCPScope: server \"notion\" is routed through the Plane B gateway (mcpscope)": "Blocked: live through the gateway",
+            "MCPScope: server \"notion\" requires sign-in. Open MCPScope in your menu bar -> Accounts -> Sign In.": "Signed out",
             "oauth sign-in required": "Signed out",
             "server \"notion\" is missing a vaulted header secret": "Key missing",
             "upstream rejected vaulted header": "Key not accepted",
@@ -312,6 +337,8 @@ extension MCPScopeSmoke {
 @MainActor
 private final class Shelf: PartialBackend {
     var isRunning = true
+    var attention: [[String: Any]] = [["code": "server_paused", "severity": "info", "title": "sentry is paused everywhere", "server": "sentry",
+                                       "action": "resume", "command": "mcpscope resume sentry"]]
     var calls: [String] = []
     private var revision = 0
 
@@ -364,8 +391,7 @@ private final class Shelf: PartialBackend {
         return try JSONDecoder().decode(StatusSnapshot.self, from: JSONSerialization.data(withJSONObject: [
             "version": "0.4.0", "manifest_path": "/tmp/manifest.json", "broker_reachable": isRunning, "broker_transport": "unix",
             "broker_url": "http://127.0.0.1:1", "instance_id": "shelf", "revision": revision, "catalog": servers, "repos": rows,
-            "attention": [["code": "server_paused", "severity": "info", "title": "sentry is paused everywhere", "server": "sentry",
-                           "action": "resume", "command": "mcpscope resume sentry"]],
+            "attention": attention,
         ] as [String: Any]))
     }
 

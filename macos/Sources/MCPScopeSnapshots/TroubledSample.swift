@@ -7,6 +7,8 @@ import MCPScopeCore
 final class TroubledSample: PartialBackend {
     /// The one repository that is left, when a picture is about a small setup.
     var onlyRepo: String?
+    /// Nobody can read the settings, so every list is empty.
+    var hasDamagedSettings = false
     private let sample = Sample(.fine)
     private var requests: [ActivityEvent] = []
 
@@ -16,6 +18,12 @@ final class TroubledSample: PartialBackend {
 
     func status() async throws -> StatusSnapshot {
         try change(await sample.status()) { json in
+            if hasDamagedSettings {
+                (json["catalog"], json["repos"]) = ([], [])
+                json["attention"] = [["code": "settings_damaged", "severity": "critical", "title": "The settings file is damaged",
+                                      "detail": "manifest.json, line 12: a comma is missing after \"linear\".", "action": "", "command": "mcpscope doctor"]]
+                return
+            }
             json["catalog"] = Self.rows(json["catalog"]).map(trouble)
             json["repos"] = Self.rows(json["repos"]).filter { onlyRepo == nil || $0["slug"] as? String == onlyRepo }.map { repo in
                 var repo = repo
@@ -52,6 +60,7 @@ final class TroubledSample: PartialBackend {
 
     /// Every further call has five requests more.
     func activity() async throws -> [ActivityEvent] {
+        if hasDamagedSettings { return [] }
         if requests.isEmpty { requests = try await sample.activity() }
         requests += try (1 ... 5).map { index in
             let fails = index == 4

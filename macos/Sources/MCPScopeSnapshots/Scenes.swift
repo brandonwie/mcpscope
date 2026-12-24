@@ -52,6 +52,7 @@ struct Scene {
         Scene(name: "window-servers-stopped", surface: .window(.servers("github")), mood: .stopped),
         Scene(name: "window-servers-empty", surface: .window(.servers()), mood: .empty),
         Scene(name: "window-servers-unreadable", surface: .window(.servers("linear")), mood: .fine, sample: { _ in Unreadable() }),
+        Scene(name: "window-servers-damaged", surface: .window(.servers("linear")), mood: .fine, sample: { _ in damaged() }),
         Scene(name: "window-servers-notice", surface: .window(.servers("notion")), mood: .fine) { await $0.setPaused(true, server: "notion").value },
         Scene(name: "window-servers-without-details", surface: .window(.servers("linear")), mood: .attention) { $0.preferences.showsInspector = false },
         Scene(name: "form-key", surface: .form(AnyView(EnterKeySheet(server: "github"))), mood: .fine),
@@ -72,6 +73,7 @@ struct Scene {
             try? await Task.sleep(for: .seconds(0.3))
         }),
         Scene(name: "window-activity-empty", surface: .window(.activity()), mood: .empty),
+        Scene(name: "window-activity-damaged", surface: .window(.activity()), mood: .fine, sample: { _ in damaged() }),
         Scene(name: "window-repository", surface: .window(.repos("web-app")), mood: .fine),
         Scene(name: "window-repository-attention", surface: .window(.repos("web-app")), mood: .attention),
         Scene(name: "window-connect-first-start", surface: .window(.connect), mood: .empty) { await $0.loadImports().value },
@@ -82,6 +84,12 @@ struct Scene {
         Scene(name: "window-backups", surface: .window(.backups("backup-1")), mood: .fine) { await $0.loadBackups().value },
         Scene(name: "settings", surface: .settings, mood: .fine) { await $0.loadVersions().value },
     ]
+
+    @MainActor private static func damaged() -> TroubledSample {
+        let sample = TroubledSample()
+        sample.hasDamagedSettings = true
+        return sample
+    }
 
     /// A server that the made-up backend refuses to add.
     @MainActor private static let failing: ServerDraft = {
