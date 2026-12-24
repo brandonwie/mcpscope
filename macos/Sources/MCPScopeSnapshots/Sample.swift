@@ -10,6 +10,8 @@ final class Sample: PartialBackend {
         case attention
         /// The service does not run.
         case stopped
+        /// `docs-site` is read only, the folder of `mobile-app` is gone, and `sentry` does not answer.
+        case unusual
         /// No repository and no server yet.
         case empty
         /// 10 repositories and 25 servers, some with long names.
@@ -94,6 +96,20 @@ final class Sample: PartialBackend {
         }
     }
 
+    /// What is special about a repository in this mood.
+    private func special(_ slug: String) -> [String: Any] {
+        switch (mood, slug) {
+        case (.unusual, "docs-site"): return ["track_only": true, "vendors": [String]()]
+        case (.unusual, "mobile-app"): return ["path_exists": false]
+        default: return [:]
+        }
+    }
+
+    /// Agents see the change in new sessions.
+    func toggle(repo: String, server: String, enabled: Bool, exposure: String?, approveStdio: Bool) async throws -> ToggleResult {
+        try answer(["repo": repo, "server": server, "enabled": enabled, "applies_to": "new_sessions"] as [String: Any])
+    }
+
     private func isOn(_ entry: String) -> Bool { !entry.hasSuffix("-") }
     private func name(_ entry: String) -> String { isOn(entry) ? entry : String(entry.dropLast()) }
     private func usedBy(_ server: String) -> [String] { repos.filter { $0.servers.contains(server) }.map(\.slug) }
@@ -138,7 +154,7 @@ final class Sample: PartialBackend {
             "manifest_path": NSHomeDirectory() + "/.mcpscope/manifest.json", "home_dir": NSHomeDirectory() + "/.mcpscope",
             "has_legacy_home": false, "broker_reachable": isRunning, "broker_transport": "unix", "broker_url": "http://127.0.0.1:8787",
             "socket_path": NSHomeDirectory() + "/.mcpscope/run/mcpscope.sock", "instance_id": "sample", "revision": 1,
-            "catalog": catalog, "repos": rows, "attention": attention,
+            "catalog": catalog, "repos": rows.map { row in row.merging(special(row["slug"] as? String ?? "")) { $1 } }, "attention": attention,
             "cache": ["entries": 38, "max_entries": 512, "hits": 1204, "misses": 391, "coalesced": 57, "shadow_hits": 0,
                       "invalidations": 12, "bytes_saved": 4_812_331, "tier2_enabled": true] as [String: Any],
         ] as [String: Any])
@@ -150,6 +166,13 @@ final class Sample: PartialBackend {
             return [["code": "service_offline", "severity": "critical", "title": "The MCPScope service is not running",
                      "detail": "Agents cannot use the servers that go through MCPScope until it runs.", "action": "start_service",
                      "command": "mcpscope service install"]]
+        case .unusual:
+            return [["code": "server_error", "severity": "warning", "title": "The last request to sentry failed", "server": "sentry",
+                     "detail": "It answered with HTTP 502, so agents in api-server and web-app may not be able to use it.", "action": "",
+                     "command": "mcpscope verify api-server sentry"],
+                    ["code": "repo_missing", "severity": "warning", "title": "The folder of mobile-app is missing", "repo": "mobile-app",
+                     "detail": "~/dev/mobile-app was moved or deleted, so MCPScope cannot update it.", "action": "remove_repo",
+                     "command": "mcpscope remove-repo mobile-app"]]
         case .attention:
             return [["code": "sign_in_required", "severity": "warning", "title": "linear is signed out", "server": "linear",
                      "detail": "Agents in web-app cannot use it until you sign in.", "action": "sign_in", "command": "mcpscope login linear"],
@@ -238,6 +261,27 @@ final class Sample: PartialBackend {
     func cliLinkStatus() async -> CLILinkStatus {
         CLILinkStatus(linkPath: NSHomeDirectory() + "/.local/bin/mcpscope", targetPath: "/Applications/MCPScope.app/Contents/Helpers/mcpscope",
                       installed: mood != .empty, conflict: false, inShellPath: true)
+    }
+
+    // MARK: Connection tests
+
+    func verify(repo: String, server: String, killTest: Bool) async throws -> VerifyReport {
+        var failures: [String] = []
+        if mood == .unusual, server == "figma" {
+            failures = ["claude", "codex"].map { "\($0) config check failed: missing or stale Authorization Bearer header" }
+        }
+        if mood == .unusual, server == "sentry" {
+            failures = ["loopback MCP probe failed: upstream HTTP 502: {\"error\":\"bad_gateway\",\"message\":\"The upstream server closed the "
+                + "connection before it sent a complete answer. The request was tried three times within thirty seconds. If this goes on, look at "
+                + "the status page of the provider, or send the request ID to its support.\",\"request_id\":\"req-0001-example\"}"]
+        }
+        let isOK = failures.isEmpty, tools = servers.first { $0.name == server }?.tools ?? 0
+        return try answer([
+            "ok": isOK, "verdict": isOK ? "READY" : "FAILED", "repo_slug": repo, "server": server, "expected_endpoint": "", "failures": failures,
+            "warnings": server == "notion" ? ["Codex global config lacks trust_level = \"trusted\" for \(NSHomeDirectory())/dev/\(repo)"] : [],
+            "live_probe": ["endpoint": "", "http_status": isOK ? 200 : 502, "upstream_tool_count": tools == 0 ? 6 : tools,
+                           "latency_ms": server == "linear" ? 2310 : 88 + 31 * tools] as [String: Any],
+        ] as [String: Any])
     }
 
     // MARK: Connect

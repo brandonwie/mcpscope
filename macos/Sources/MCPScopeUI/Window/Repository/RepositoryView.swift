@@ -1,13 +1,43 @@
 import MCPScopeCore
 import SwiftUI
 
-/// The page of one connected repo. Without a slug it shows the first one.
+/// The page of one connected repository. Without a slug it shows the one that the user looked at last.
 struct RepositoryView: View {
     @Environment(AppStore.self) private var store
     let slug: String?
 
     var body: some View {
-        ContentUnavailableView(slug ?? "Repositories", systemImage: "hammer")
-            .navigationTitle(slug ?? "Repositories")
+        switch store.repositoryPage(for: slug) {
+        case .noState:
+            PageForm { Section { AnswerBlock() } }.navigationTitle("Repositories")
+        case .noRepository:
+            RepositoryInvitation(title: "No Repository Yet", text: "Connect one to choose its servers.")
+        case let .notConnected(name):
+            RepositoryInvitation(title: "\(name) Is Not Connected", text: "Connect it to choose its servers.")
+        case let .missing(repo):
+            PageForm { MissingRepository(repo: repo) }.isPage(of: repo, store)
+        case let .readOnly(repo):
+            PageForm { ReadOnlyRepository(repo: repo) }.isPage(of: repo, store)
+        case let .withoutServers(repo):
+            RepositoryWithoutServers(repo: repo).isPage(of: repo, store)
+        case let .normal(repo):
+            PageForm {
+                Section { AnswerBlock(scope: .repo(repo.slug)) }
+                RepositoryServers(repo: repo)
+                RepositoryAgents(repo: repo)
+                RepositoryWorktrees(repo: repo)
+            }
+            .isPage(of: repo, store)
+        }
+    }
+}
+
+private extension View {
+    func isPage(of repo: RepoRow, _ store: AppStore) -> some View {
+        // Each repository starts at the top of its page. The toolbar stays.
+        id(repo.slug)
+            .navigationTitle(repo.slug)
+            .navigationSubtitle(repo.shortPath)
+            .toolbar { RepositoryToolbar(store: store, repo: repo) }
     }
 }
