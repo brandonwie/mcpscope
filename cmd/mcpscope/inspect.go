@@ -101,7 +101,7 @@ func auditState(r audit.RepoAudit) string {
 	if r.WorktreeOf != "" {
 		return fmt.Sprintf("This is a worktree of %s. MCPScope already keeps its config files up to date.", r.WorktreeOf)
 	}
-	connect := "mcpscope adopt " + tilde(r.RepoPath)
+	connect := "mcpscope adopt " + shellPath(r.RepoPath)
 	switch r.MigrationState {
 	case "proxied":
 		return "Connected. Its servers go through MCPScope."

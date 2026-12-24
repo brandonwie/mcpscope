@@ -12,7 +12,7 @@ import (
 
 func setupRender(fs *flag.FlagSet) action {
 	path := manifestFlag(fs)
-	repo := fs.String("repo", "", "rewrite only this `repo`, by name")
+	repo := fs.String("repo", "", "rewrite only this `repo`, by name or path")
 	dryRun := fs.Bool("dry-run", false, "show what would change, and change nothing")
 	check := fs.Bool("check", false, "change nothing, and exit with 1 when a file is out of date")
 	noExclude := fs.Bool("no-exclude", false, "do not hide the files from Git in .git/info/exclude")
@@ -22,8 +22,10 @@ func setupRender(fs *flag.FlagSet) action {
 		if err != nil {
 			return err
 		}
-		if _, ok := m.Repos[*repo]; !ok && *repo != "" {
-			return unknownRepo(m, *repo)
+		if *repo != "" {
+			if *repo, err = findRepo(m, *repo); err != nil {
+				return err
+			}
 		}
 		rep, err := renderer.Render(m, renderer.Options{DryRun: *dryRun, CheckOnly: *check, RepoFilter: *repo, EnsureExclude: !*noExclude})
 		if err != nil {

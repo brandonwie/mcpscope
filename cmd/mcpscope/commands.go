@@ -70,6 +70,46 @@ func everydayCommands() []command {
 			example: "mcpscope status --repo web-app",
 		},
 		{
+			name: "on", args: "<server>", aka: "enable", setup: setupSwitch(true),
+			summary: "Turn a server on in a repository",
+			about:   "Without --repo it changes the repository around the current folder, worktrees included.",
+			example: "mcpscope on notion --repo web-app",
+		},
+		{
+			name: "off", args: "<server>", aka: "disable", setup: setupSwitch(false),
+			summary: "Turn a server off in a repository",
+			about:   "Without --repo it changes the repository around the current folder, worktrees included.",
+			example: "mcpscope off notion --repo web-app",
+		},
+		{
+			name: "pause", args: "<server>", setup: setupPause(true),
+			summary: "Stop a server in every repository at once",
+			about:   "Running agents lose its tools now. No config file changes.",
+			example: "mcpscope pause notion",
+		},
+		{
+			name: "resume", args: "<server>", setup: setupPause(false),
+			summary: "Allow a paused server again",
+			example: "mcpscope resume notion",
+		},
+		{
+			name: "login", args: "<server>", setup: setupLogin,
+			summary: "Sign in to a remote server, once for all agents",
+			about:   "It opens the browser. With --ssh it signs in the service on another computer.",
+			example: "mcpscope login notion",
+		},
+		{
+			name: "logout", args: "<server>", setup: setupLogout,
+			summary: "Sign out of a remote server",
+			example: "mcpscope logout notion",
+		},
+		{
+			name: "open", args: "[section] [name]", aka: "app", setup: setupOpen,
+			summary: "Open the desktop app, also at one server or repository",
+			about:   "The sections are overview, repos, servers, activity, connect, health, backups and settings.",
+			example: "mcpscope open servers notion",
+		},
+		{
 			name: "help", args: "[command]", setup: setupHelp,
 			summary: "Show the flags and an example of a command",
 			example: "mcpscope help status",
@@ -149,16 +189,22 @@ func inspectCommands() []command {
 			summary: "Put the files of a backup back",
 			example: "mcpscope restore 20260102-030405-web-app-1a2b3c4d",
 		},
+		{
+			name: "version", setup: setupVersion,
+			summary: "Show the versions of this command, the service and the app",
+			example: "mcpscope version --json",
+		},
 	}
 }
 
 func serviceCommands() []command {
 	return []command{
 		{
-			name: "service", args: "<status|install|uninstall>", setup: setupService,
-			summary: "Check, install or remove the background service",
-			about:   "The service is a LaunchAgent on macOS and a systemd user unit on Linux.",
-			example: "mcpscope service install",
+			name: "service", args: "<status|install|uninstall|restart>", setup: setupService,
+			summary: "Check, install, restart or remove the background service",
+			about: `The service is a LaunchAgent on macOS and a systemd user unit on Linux. After an update of
+MCPScope, a restart makes it run the new version.`,
+			example: "mcpscope service restart",
 		},
 		{
 			name: "serve", setup: setupServe,

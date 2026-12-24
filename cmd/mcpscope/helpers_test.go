@@ -67,8 +67,8 @@ func readManifest(t *testing.T, path string) *manifest.Manifest {
 	return m
 }
 
-// fakeService answers on the control socket of home.
-func fakeService(t *testing.T, home string, handle http.HandlerFunc) {
+// fakeService answers on the control socket of home until the test ends or stops it.
+func fakeService(t *testing.T, home string, handle http.HandlerFunc) (stop func()) {
 	t.Helper()
 	socket := manifest.SocketPath(home)
 	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
@@ -80,5 +80,7 @@ func fakeService(t *testing.T, home string, handle http.HandlerFunc) {
 	}
 	srv := &http.Server{Handler: handle}
 	go srv.Serve(ln)
-	t.Cleanup(func() { srv.Close() })
+	stop = func() { srv.Close() }
+	t.Cleanup(stop)
+	return stop
 }

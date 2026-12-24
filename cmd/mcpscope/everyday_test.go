@@ -1,0 +1,229 @@
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/broker"
+)
+
+func decode[T any](t *testing.T, out string) T {
+	t.Helper()
+	var v T
+	if err := json.Unmarshal([]byte(out), &v); err != nil {
+		t.Fatalf("%v in %s", err, out)
+	}
+	return v
+}
+
+func TestOnAndOffFindTheRepository(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	web := filepath.Join(home, "web-app")
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", web, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("commit", "-q", "--allow-empty", "-m", "init")
+	worktree := filepath.Join(home, "elsewhere", "feature")
+	git("worktree", "add", "-q", "-b", "feature", worktree)
+	if err := os.MkdirAll(filepath.Join(web, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		dir  string
+		args []string
+		repo string
+		want bool
+	}{
+		// notion is new in this repository, so `on` also attaches it.
+		{filepath.Join(web, "src"), []string{"on", "notion"}, "web-app", true},
+		{worktree, []string{"off", "notion"}, "web-app", false},
+		{home, []string{"on", "notion", "--repo", "docs-site"}, "docs-site", true},
+		{home, []string{"off", "notion", "--repo", filepath.Join(home, "docs-site")}, "docs-site", false},
+	} {
+		t.Chdir(tc.dir)
+		out, err := captureRun(t, append(tc.args, "--json")...)
+		if err != nil {
+			t.Fatalf("%v in %s: %v", tc.args, tc.dir, err)
+		}
+		// The same document as `toggle --json`.
+		res := decode[struct {
+			Repo, Server, Exposure string
+			Enabled                bool
+			AppliesTo              string          `json:"applies_to"`
+			Render                 json.RawMessage `json:"render"`
+		}](t, out)
+		if res.Repo != tc.repo || res.Server != "notion" || res.Enabled != tc.want || res.AppliesTo != "new_sessions" || res.Exposure != "native" || len(res.Render) == 0 {
+			t.Errorf("%v in %s printed %s", tc.args, tc.dir, out)
+		}
+		if got, ok := readManifest(t, path).Repos[tc.repo].Servers["notion"]; !ok || got.Enabled != tc.want {
+			t.Errorf("%v in %s saved %+v", tc.args, tc.dir, got)
+		}
+	}
+}
+
+func TestOutsideOfAConnectedRepository(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	folder := filepath.Join(home, "api-server", "cmd")
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(folder)
+	// The hint names the root of the repository, because adopt takes the folder as it is.
+	for _, tc := range []struct{ line, want string }{
+		{"on notion", "~/api-server/cmd is not inside a connected repository. Connect it with: mcpscope adopt ~/api-server, or name one with --repo (connected: docs-site, web-app)"},
+		{"on notion --repo ../../mobile-app", "Connect it with: mcpscope adopt ~/mobile-app"},
+		{"on notion --repo web-ap", `Did you mean "web-app"?`},
+		{"on notio --repo web-app", `Did you mean "notion"?`},
+		{"pause notio", `Did you mean "notion"?`},
+		{"login notio", `Did you mean "notion"?`},
+	} {
+		if _, err := captureRun(t, strings.Fields(tc.line)...); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want %q", tc.line, err, tc.want)
+		}
+	}
+}
+
+// serviceState is a service that knows linear under another ID than its name.
+type serviceState struct {
+	paused, signedOut bool
+	calls             []string
+}
+
+func (s *serviceState) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	reply := func(data any) { _ = json.NewEncoder(w).Encode(map[string]any{"success": true, "data": data}) }
+	if r.Method == http.MethodPost {
+		body, _ := io.ReadAll(r.Body)
+		s.calls = append(s.calls, r.URL.Path+" "+strings.TrimSpace(string(body)))
+	}
+	switch r.URL.Path {
+	case "/healthz":
+		reply(broker.DaemonInfo{})
+	case "/api/v1/servers":
+		status := "authenticated"
+		if s.signedOut {
+			status = "sign_in_required"
+		}
+		reply(map[string]any{"servers": []broker.ServerStatus{{ID: "linear-team", Name: "linear-team", Enabled: !s.paused, OAuthStatus: status}}})
+	case "/api/v1/servers/linear-team/login":
+		reply(map[string]any{"auth_url": "https://login.example.com/x", "browser_opened": false})
+	default:
+		reply(map[string]any{})
+	}
+}
+
+func TestPauseAndAccountCommands(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	service := &serviceState{}
+	fakeService(t, home, service.ServeHTTP)
+	for _, tc := range []struct{ line, call, old string }{
+		{"pause linear", "/api/v1/servers/linear-team/disable ", "kill linear on"},
+		{"resume linear", "/api/v1/servers/linear-team/enable ", "kill linear off"},
+		{"login linear --no-browser", `/api/v1/servers/linear-team/login {"no_browser":true}`, "broker login linear-team --no-browser"},
+		{"logout linear", "/api/v1/servers/linear-team/logout ", "broker logout linear-team"},
+	} {
+		service.calls = nil
+		out, err := captureRun(t, append(strings.Fields(tc.line), "--json")...)
+		if err != nil || len(service.calls) != 1 || service.calls[0] != tc.call {
+			t.Errorf("%s: %v, called %q, want %q", tc.line, err, service.calls, tc.call)
+		}
+		if old, err := captureRun(t, append(strings.Fields(tc.old), "--json")...); err != nil || old != out || !json.Valid([]byte(out)) {
+			t.Errorf("%s printed %s, but %s printed %s (%v)", tc.line, out, tc.old, old, err)
+		}
+		// The text names the server as the person did, and the next command works as it stands.
+		if text, err := captureRun(t, strings.Fields(tc.line)...); err != nil || !strings.Contains(text, "linear") || strings.Contains(text, "linear-team") {
+			t.Errorf("%s: %q, %v", tc.line, text, err)
+		}
+	}
+}
+
+func TestServersThatCannotBePausedOrSignedIn(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	service := &serviceState{}
+	fakeService(t, home, service.ServeHTTP)
+	for _, tc := range []struct{ line, want string }{
+		{"pause github", "each agent connects to github by itself"},
+		{"pause postgres-local", "stdio_mode=direct"},
+		{"login playwright", "runs on this computer"},
+		{"login sentry", "mcpscope vault set-header sentry"},
+		{"logout sentry", "mcpscope vault set-header sentry"},
+		{"login github", "each agent connects to github by itself"},
+	} {
+		if _, err := captureRun(t, strings.Fields(tc.line)...); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want %q", tc.line, err, tc.want)
+		}
+	}
+	if len(service.calls) > 0 {
+		t.Errorf("the service got %q", service.calls)
+	}
+}
+
+func TestOnSaysWhatIsStillMissing(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	service := &serviceState{}
+	fakeService(t, home, service.ServeHTTP)
+	if out, err := captureRun(t, "render"); err != nil { // the agents have it already
+		t.Fatal(out, err)
+	}
+	for _, tc := range []struct {
+		paused, signedOut bool
+		want              string
+	}{
+		{false, false, "Turned linear on in web-app. Running agents see it now."},
+		{true, true, "mcpscope resume linear"},
+		{false, true, "mcpscope login linear"},
+	} {
+		service.paused, service.signedOut = tc.paused, tc.signedOut
+		if out, err := captureRun(t, "on", "linear", "--repo", "web-app"); err != nil || !strings.Contains(out, tc.want) {
+			t.Errorf("%+v: %q, %v", tc, out, err)
+		}
+	}
+}
+
+func TestOpenNamesAPlaceInTheApp(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	var opened []string
+	real := openApp
+	openApp = func(args ...string) error {
+		opened = args
+		return nil
+	}
+	defer func() { openApp = real }()
+	t.Chdir(filepath.Join(home, "web-app"))
+	for _, tc := range []struct{ line, want string }{
+		{"open", ""},
+		{"open health", "mcpscope://show/health"},
+		{"open servers notion", "mcpscope://show/servers/notion"},
+		{"open activity notion", "mcpscope://show/activity/notion"},
+		{"open repos docs-site", "mcpscope://show/repos/docs-site"},
+		{"open repos .", "mcpscope://show/repos/web-app"},
+	} {
+		if _, err := captureRun(t, strings.Fields(tc.line)...); err != nil || strings.Join(opened, " ") != tc.want {
+			t.Errorf("%s: opened %q, %v", tc.line, opened, err)
+		}
+	}
+	for _, tc := range []struct{ line, want string }{
+		{"open server", `Did you mean "servers"?`},
+		{"open servers notio", `Did you mean "notion"?`},
+		{"open health notion", "takes no name"},
+	} {
+		opened = []string{"not called"}
+		if _, err := captureRun(t, strings.Fields(tc.line)...); err == nil || !strings.Contains(err.Error(), tc.want) || opened[0] != "not called" {
+			t.Errorf("%s: opened %q, %v", tc.line, opened, err)
+		}
+	}
+}

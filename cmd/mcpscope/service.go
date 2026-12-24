@@ -17,6 +17,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/term"
+	"github.com/brandonwie/mcpscope/internal/version"
 )
 
 const serviceLabel = "dev.brandonwie.mcpscope.daemon"
@@ -309,19 +310,30 @@ func serviceInstalled() bool {
 func setupService(fs *flag.FlagSet) action {
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
+		verb := args[0]
 		s, err := getServiceStatus()
 		if err != nil {
 			return err
 		}
-		if args[0] != "status" {
-			if s, err = changeService(s, args[0] == "install"); err != nil {
+		if verb == "restart" && !s.Installed {
+			if s.SocketAlive {
+				return errors.New("the service is not installed: the app or a terminal started the one that runs now. Stop it there, then install it with: mcpscope service install")
+			}
+			return errors.New("the service is not installed. Install and start it with: mcpscope service install")
+		}
+		if verb != "status" {
+			if s, err = changeService(s, verb != "uninstall"); err != nil {
 				return err
 			}
 		}
 		if *asJSON {
 			return printJSON(s)
 		}
-		s.print(term.New(os.Stdout))
+		p := term.New(os.Stdout)
+		if verb == "restart" && s.SocketAlive {
+			p.Printf("Restarted the service with version %s.\n", version.Version)
+		}
+		s.print(p)
 		return nil
 	}
 }
@@ -347,7 +359,7 @@ func (s serviceStatus) print(p *term.Printer) {
 	case s.Installed && s.SocketAlive:
 		p.Printf("The service is %s. It starts by itself when you log in.\n", p.Green("running"))
 	case s.Installed:
-		p.Printf("The service is installed, but it %s. Read %s, then run: mcpscope service install\n", p.Red("does not answer"), log)
+		p.Printf("The service is installed, but it %s. Read %s, then run: mcpscope service restart\n", p.Red("does not answer"), log)
 	case s.SocketAlive:
 		p.Printf("The service is %s, but it is not installed. It stops with the app or the terminal that started it.\nTo keep it running: mcpscope service install\n", p.Green("running"))
 	default:

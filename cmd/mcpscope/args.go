@@ -144,7 +144,9 @@ func placeholders(usage string) []placeholder {
 		}
 		word, many := strings.CutSuffix(word, "...")
 		p := placeholder{name: strings.Trim(word, "<>[]"), optional: strings.HasPrefix(word, "["), many: many}
-		if strings.Contains(p.name, "|") {
+		if p.name == "section" {
+			p.choices = appSections
+		} else if strings.Contains(p.name, "|") {
 			p.choices = strings.Split(p.name, "|")
 		}
 		out = append(out, p)

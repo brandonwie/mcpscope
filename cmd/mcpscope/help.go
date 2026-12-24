@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -89,4 +90,14 @@ func flagHelp(f *flag.Flag) []string {
 // tilde shortens a path in the home folder for display.
 func tilde(path string) string {
 	return strings.Replace(manifest.ContractHome(path), "$HOME", "~", 1)
+}
+
+var plainPath = regexp.MustCompile(`^[\w~/.,:@%+-]+$`)
+
+// shellPath is a path for a command that people copy into a shell.
+func shellPath(path string) string {
+	if short := tilde(path); plainPath.MatchString(short) {
+		return short
+	}
+	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
 }

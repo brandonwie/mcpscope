@@ -27,8 +27,10 @@ import (
 // TestMain keeps every test away from the settings and the service of this computer. With
 // MCPSCOPE_TEST_MAIN set it is the command itself, for tests that need a real process.
 func TestMain(m *testing.M) {
-	refuse := func(args ...string) error { return fmt.Errorf("a test called the service manager: %v", args) }
+	refuse := func(args ...string) error { return fmt.Errorf("a test called a tool of this computer: %v", args) }
 	launchctl, systemctl = refuse, refuse
+	openApp = refuse
+	appFolders = []string{"$HOME/Applications"} // HOME is a temporary folder
 	if os.Getenv("MCPSCOPE_TEST_MAIN") != "" {
 		main()
 	}

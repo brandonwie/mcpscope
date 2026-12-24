@@ -60,6 +60,25 @@ func setupToggle(fs *flag.FlagSet) action {
 	}
 }
 
+func setupSwitch(enabled bool) func(*flag.FlagSet) action {
+	return func(fs *flag.FlagSet) action {
+		path := manifestFlag(fs)
+		repo := repoFlag(fs, "change this")
+		asJSON := jsonFlag(fs)
+		return func(args []string) error {
+			m, err := loadServer(*path, args[0])
+			if err != nil {
+				return err
+			}
+			slug, err := findRepo(m, *repo)
+			if err != nil {
+				return err
+			}
+			return serverSwitch{manifestPath: *path, repo: slug, server: args[0], enabled: enabled}.run(*asJSON)
+		}
+	}
+}
+
 func parseSwitch(word string) (bool, error) {
 	switch strings.ToLower(word) {
 	case "on", "true", "1":
@@ -80,17 +99,45 @@ func (s serverSwitch) run(asJSON bool) error {
 	if err != nil || asJSON {
 		return err
 	}
-	res.print(term.New(os.Stdout))
+	blocked := ""
+	if s.enabled && !res.offline && !res.readOnly {
+		blocked = blocker(s.manifestPath, s.server)
+	}
+	res.print(term.New(os.Stdout), blocked)
 	return nil
 }
 
-func (r *switchResult) print(p *term.Printer) {
+// blocker says what still keeps agents from a server that is on, and how to change that.
+func blocker(path, name string) (words string) {
+	_ = callService(path, 3*time.Second, func(ctx context.Context, bc *broker.Client, m *manifest.Manifest) error {
+		list, err := bc.ListServers(ctx)
+		for _, st := range list {
+			if st.ID != m.Servers[name].EffectiveBrokerID(name) {
+				continue
+			}
+			switch state := st.EffectiveOAuthStatus(); {
+			case !st.Enabled:
+				words = "It is paused everywhere. Allow it again with: mcpscope resume " + name
+			case state == "sign_in_required":
+				words = "Agents cannot use it until you sign in: mcpscope login " + name
+			case state == "header_missing":
+				words = "Agents cannot use it until you store its key: mcpscope vault set-header " + name + " <header> --value-stdin"
+			}
+		}
+		return err
+	})
+	return words
+}
+
+func (r *switchResult) print(p *term.Printer, blocked string) {
 	state := p.Green("on")
 	if !r.Enabled {
 		state = p.Yellow("off")
 	}
 	p.Printf("Turned %s %s in %s. ", r.Server, state, r.Repo)
 	switch {
+	case blocked != "":
+		p.Printf("%s\n", blocked)
 	case r.readOnly:
 		p.Printf("It is connected read only, so agents do not see this. To change that: mcpscope adopt <folder>\n")
 	case r.Applies == "live":

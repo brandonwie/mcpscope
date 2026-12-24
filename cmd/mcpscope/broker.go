@@ -42,9 +42,9 @@ func setupBroker(fs *flag.FlagSet) action {
 			if *sshHost != "" {
 				return loginOverSSH(*sshHost, server, 3*time.Second)
 			}
-			return login(*path, server, server, *noBrowser, *asJSON)
+			return login(*path, server, *noBrowser, *asJSON)
 		case "logout":
-			return logout(*path, server, server, *asJSON)
+			return logout(*path, server, *asJSON)
 		default:
 			return showActivity(*path, *asJSON)
 		}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/renderer"
+	"github.com/brandonwie/mcpscope/internal/reporef"
 	"github.com/brandonwie/mcpscope/internal/scanner"
 	"github.com/brandonwie/mcpscope/internal/term"
 )
@@ -34,10 +36,53 @@ func unknownServer(m *manifest.Manifest, name string) error {
 
 func unknownRepo(m *manifest.Manifest, slug string) error {
 	slugs := slices.Sorted(maps.Keys(m.Repos))
+	if len(slugs) == 0 {
+		return errors.New("no repository is connected yet. Connect one with: mcpscope adopt <folder>")
+	}
 	if near := didYouMean(slug, slugs); near != "" {
 		return fmt.Errorf("no connected repository is named %q%s", slug, near)
 	}
 	return fmt.Errorf("no connected repository is named %q (connected: %s)", slug, join(slugs))
+}
+
+func repoFlag(fs *flag.FlagSet, usage string) *string {
+	return fs.String("repo", "", usage+" `repo`, by name or path (default: the one around the current folder)")
+}
+
+// findRepo returns the name of the repository that ref names, by name or path. An empty ref
+// means the repository around the current folder.
+func findRepo(m *manifest.Manifest, ref string) (string, error) {
+	here, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	slug, err := reporef.Resolve(m, ref, here)
+	switch {
+	case err == nil:
+		return slug, nil
+	case !errors.Is(err, reporef.ErrNotManaged):
+		return "", unknownRepo(m, ref)
+	}
+	folder, orName := here, ""
+	if ref != "" {
+		if folder, err = repoFolder(ref); err != nil {
+			return "", err
+		}
+	} else if len(m.Repos) > 0 {
+		orName = fmt.Sprintf(", or name one with --repo (connected: %s)", join(slices.Sorted(maps.Keys(m.Repos))))
+	}
+	return "", fmt.Errorf("%s is %w. Connect it with: mcpscope adopt %s%s", tilde(folder), reporef.ErrNotManaged, shellPath(mainCheckout(folder)), orName)
+}
+
+// mainCheckout returns the folder to connect for a folder in a Git repository. MCPScope finds
+// the linked worktrees by itself, so that is the main checkout, which git lists first.
+func mainCheckout(dir string) string {
+	out, err := exec.Command("git", "-C", dir, "worktree", "list", "--porcelain").Output()
+	first, _, ok := strings.Cut(string(out), "\n")
+	if err != nil || !ok {
+		return dir
+	}
+	return strings.TrimPrefix(first, "worktree ")
 }
 
 func setupAdopt(fs *flag.FlagSet) action {
@@ -103,7 +148,7 @@ func printAdoption(p *term.Printer, rep *migrate.AdoptReport) {
 		return
 	}
 	if len(rep.AdoptedServers) == 0 {
-		p.Printf("No server goes through MCPScope yet. Turn one on with: mcpscope toggle %s <server> on\n", rep.Slug)
+		p.Printf("No server goes through MCPScope yet. Turn one on with: mcpscope on <server> --repo %s\n", rep.Slug)
 	}
 	p.Printf("New agent sessions use it. Undo with: mcpscope restore %s\n", rep.BackupID)
 }

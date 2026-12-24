@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -21,6 +23,28 @@ func loadManifest(path string) (*manifest.Manifest, error) {
 		return nil, fmt.Errorf("there is no manifest at %s. Create one with: mcpscope init", tilde(path))
 	}
 	return m, err
+}
+
+// loadServer also checks that MCPScope has the server that a person named.
+func loadServer(path, name string) (*manifest.Manifest, error) {
+	m, err := loadManifest(path)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := m.Servers[name]; !ok {
+		return nil, unknownServer(m, name)
+	}
+	return m, nil
+}
+
+// catalogName returns the name that people see for an ID of the service.
+func catalogName(m *manifest.Manifest, id string) string {
+	for _, name := range slices.Sorted(maps.Keys(m.Servers)) {
+		if m.Servers[name].EffectiveBrokerID(name) == id {
+			return name
+		}
+	}
+	return id
 }
 
 // updateManifest runs one read-modify-write under the manifest lock, so that two writers
@@ -72,6 +96,9 @@ func serviceError(err error) error {
 	if notRunning(err) {
 		return fmt.Errorf("%s. Start it with: %s", serviceNotRunning, startCommand())
 	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errors.New("the MCPScope service does not answer. Restart it with: mcpscope service restart")
+	}
 	// The client ends the error of a refused request with the JSON body of the reply.
 	if _, body, ok := strings.Cut(err.Error(), ": {"); ok {
 		var reply struct{ Error string }
@@ -89,4 +116,10 @@ func notRunning(err error) bool {
 	return errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED)
 }
 
-func startCommand() string { return "mcpscope service install" }
+// startCommand names what starts the service. A restart also starts one that is installed.
+func startCommand() string {
+	if serviceInstalled() {
+		return "mcpscope service restart"
+	}
+	return "mcpscope service install"
+}

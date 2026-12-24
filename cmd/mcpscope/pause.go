@@ -24,16 +24,31 @@ func setupKill(fs *flag.FlagSet) action {
 	}
 }
 
+func setupPause(paused bool) func(*flag.FlagSet) action {
+	return func(fs *flag.FlagSet) action {
+		path := manifestFlag(fs)
+		asJSON := jsonFlag(fs)
+		return func(args []string) error {
+			if _, err := loadServer(*path, args[0]); err != nil {
+				return err
+			}
+			return setPaused(*path, args[0], paused, *asJSON)
+		}
+	}
+}
+
 // setPaused stops or allows a server in every repository at once. The service remembers it
 // outside of the manifest, so that no config file changes.
 func setPaused(path, name string, paused, asJSON bool) error {
 	return callService(path, 10*time.Second, func(ctx context.Context, bc *broker.Client, m *manifest.Manifest) error {
-		id := name // kill also takes the ID that the service uses
+		id := name
 		if srv, ok := m.Servers[name]; ok {
-			if paused && !reachesService(m, name, srv) {
-				return fmt.Errorf("each agent starts %s by itself (stdio_mode=direct), so MCPScope cannot pause it. Set stdio_mode to shim in the manifest, or use the gateway", name)
+			if err := checkPause(m, name, srv, paused); err != nil {
+				return err
 			}
 			id = srv.EffectiveBrokerID(name)
+		} else { // kill also takes the ID that the service uses
+			name = catalogName(m, id)
 		}
 		change := bc.EnableServer
 		if paused {
@@ -47,12 +62,23 @@ func setPaused(path, name string, paused, asJSON bool) error {
 		}
 		p := term.New(os.Stdout)
 		if paused {
-			p.Printf("%s %s everywhere. Agents get no tools from it until: mcpscope kill %s off\n", p.Yellow("Paused"), name, name)
+			p.Printf("%s %s everywhere. Agents get no tools from it until: mcpscope resume %s\n", p.Yellow("Paused"), name, name)
 		} else {
 			p.Printf("%s %s. The repositories that have it on can use it again.\n", p.Green("Resumed"), name)
 		}
 		return nil
 	})
+}
+
+// checkPause refuses a server that MCPScope does not stand in front of.
+func checkPause(m *manifest.Manifest, name string, srv manifest.ServerConfig, paused bool) error {
+	switch {
+	case !throughService(srv):
+		return fmt.Errorf("each agent connects to %s by itself, so MCPScope cannot pause it. Turn it off in a repository with: mcpscope off %s", name, name)
+	case paused && !reachesService(m, name, srv):
+		return fmt.Errorf("each agent starts %s by itself (stdio_mode=direct), so MCPScope cannot pause it. Set stdio_mode to shim in the manifest, or use the gateway", name)
+	}
+	return nil
 }
 
 // reachesService reports if MCPScope sits between the agents and this server anywhere.
