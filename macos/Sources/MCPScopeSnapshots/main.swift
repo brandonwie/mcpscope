@@ -56,6 +56,7 @@ private func window(for scene: Scene, store: AppStore, _ options: Options) -> NS
     case .panel: (content, size, isPanel) = (AnyView(PanelRootView(store: store)), NSSize(width: 360, height: 640), true)
     case .window: (content, size, isPanel) = (AnyView(MainWindowView(store: store)), options.size, false)
     case .settings: (content, size, isPanel) = (AnyView(SettingsView(store: store)), NSSize(width: 540, height: 620), false)
+    case let .form(form): (content, size, isPanel) = (AnyView(form.environment(store).fixedSize()), .zero, false)
     }
     let style: NSWindow.StyleMask = isPanel ? [.borderless, .nonactivatingPanel]
         : [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
@@ -86,7 +87,7 @@ private func window(for scene: Scene, store: AppStore, _ options: Options) -> NS
         hosting.sceneBridgingOptions = [.toolbars, .title]
         window.toolbarStyle = .unified
         window.contentViewController = hosting
-        window.setContentSize(size)
+        window.setContentSize(size == .zero ? hosting.view.fittingSize : size)
     }
     return window
 }
@@ -95,9 +96,12 @@ private func window(for scene: Scene, store: AppStore, _ options: Options) -> NS
 private func render(to folder: String, _ options: Options) async {
     let scenes = Scene.all.filter { scene in options.names.isEmpty || options.names.contains { scene.name.hasPrefix($0) } }
     var ready: [(NSWindow, String, AppStore)] = []
+    var acts: [@MainActor () async -> Void] = []
     for scene in scenes {
         for (mode, appearance) in options.looks {
-            let store = AppStore(backend: Sample(scene.mood), preferences: AppPreferences(defaults: UserDefaults(suiteName: "mcpscope-snapshots")!))
+            // No scene sees what the one before it has chosen.
+            UserDefaults.standard.removePersistentDomain(forName: "mcpscope-snapshots")
+            let store = AppStore(backend: scene.sample(scene.mood), preferences: AppPreferences(defaults: UserDefaults(suiteName: "mcpscope-snapshots")!))
             if case let .window(route) = scene.surface { store.route = route }
             await store.refresh().value
             await store.loadActivity().value
@@ -109,19 +113,24 @@ private func render(to folder: String, _ options: Options) async {
             }
             window.orderBack(nil)
             ready.append((window, "\(scene.name)-\(mode)", store))
+            acts.append { await scene.act(store, window) }
         }
     }
     // One wait for all windows: lists and materials need a moment to draw.
     try? await Task.sleep(for: .seconds(1.2))
-    let shots = ready.map { window, name, _ -> Process in
-        let shot = Process()
-        shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        shot.arguments = ["-x", "-o", "-l\(window.windowNumber)", "\(folder)/\(name).png"]
-        try? shot.run()
-        print("\(name).png \(Int(window.frame.width))x\(Int(window.frame.height))")
-        return shot
+    for act in acts { await act() }
+    // The system refuses some of the pictures when it has to take all of them at once.
+    for start in stride(from: 0, to: ready.count, by: 8) {
+        let shots = ready[start ..< min(start + 8, ready.count)].map { window, name, _ -> Process in
+            let shot = Process()
+            shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            shot.arguments = ["-x", "-o", "-l\(window.windowNumber)", "\(folder)/\(name).png"]
+            try? shot.run()
+            print("\(name).png \(Int(window.frame.width))x\(Int(window.frame.height))")
+            return shot
+        }
+        shots.forEach { $0.waitUntilExit() }
     }
-    shots.forEach { $0.waitUntilExit() }
 }
 
 guard CommandLine.arguments.count > 1 else {
