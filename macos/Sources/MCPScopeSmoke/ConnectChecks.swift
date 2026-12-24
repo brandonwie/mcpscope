@@ -197,6 +197,16 @@ extension MCPScopeSmoke {
         review = try await self.review("web-app", store)
         try expect(review.isWorthwhile && review.leftOut == ["Codex is left out, because .codex is shared in Git."] && !review.agents[1].isOn
             && !review.agents[1].canChange && review.handled.isEmpty, "an agent that the dry run leaves out")
+
+        // The files of a folder that somebody has moved still lead to its old entry. Only the command line tool knows the agents there.
+        cli.facts["moved"] = ["migration_state": "proxied", "sources": [FolderBackend.file("moved/.mcp.json", "claude", ["notion="])]]
+        cli.plans["moved"] = ["adopted_servers": ["notion"], "agents": ["agy", "claude"]]
+        cli.calls = []
+        review = try await self.review("moved", store)
+        try expect(review.title == "Already uses MCPScope" && review.handled == ["notion"] && review.agents.map(\.isOn) == [true, false, true, false]
+            && cli.adopts == ["adopt moved dry-run takeover agents="], "the agents of the old entry")
+        _ = try await choose(store) { $0.setAgent("codex", on: true) }
+        try expect(cli.adopts.last == "adopt moved dry-run takeover agents=claude,codex,agy", "the choice of the user after that")
     }
 
     // MARK: Texts
@@ -311,6 +321,7 @@ extension MCPScopeSmoke {
         cli.facts["web-app"] = ["migration_state": "proxied", "conflicts": [FolderBackend.conflict("wrong_broker_endpoint", "codex", server: "linear")]]
         review = try await self.review("web-app", store)
         try expect(review.isWorthwhile && review.notes == ["The entry for linear points to another repository (Codex)."], "an entry of another repository")
+        try await checkChangedFiles(cli, store)
 
         // The check says "shadowed" then, because it finds a global copy before it misses the files.
         cli.facts["web-app"] = ["migration_state": "shadowed", "sources": [], "conflicts": [
@@ -331,6 +342,24 @@ extension MCPScopeSmoke {
         review = try await self.review("notes", store)
         try expect(review.glyph == .fine && review.title == "Connected read only" && !review.isOpen && review.reviewButton == nil,
                    "read only is all that MCPScope can do outside Git")
+    }
+
+    /// Somebody has changed what MCPScope wrote, so a switch cannot change that file any more.
+    private static func checkChangedFiles(_ cli: FolderBackend, _ store: AppStore) async throws {
+        func changed(_ agent: String, _ file: String, _ reason: String) -> [String: Any] {
+            let path = FolderBackend.path("web-app/" + file)
+            return FolderBackend.conflict("blocked_file", agent, message: "\(path): \(reason).").merging(["repo_config_path": path]) { $1 }
+        }
+        cli.facts["web-app"] = ["migration_state": "proxied", "conflicts": [changed("codex", ".codex/config.toml", "somebody changed the entry linear")]]
+        var review = try await review("web-app", store)
+        try expect(review.glyph == .problem && review.isWorthwhile && review.button == "Connect Again"
+            && review.text == "MCPScope can no longer change .codex/config.toml. Connect it again to repair that."
+            && review.notes == [".codex/config.toml: somebody changed the entry linear."], "a file that somebody has changed")
+        cli.facts["web-app"]?["explanation"] = "web-app is already connected. But MCPScope cannot update its files. Repair .codex/config.toml."
+        cli.errors["adopt web-app"] = "MCPScope may not write these config files, so it changed nothing."
+        review = try await self.review("web-app", store)
+        try expect(review.isBlocked && review.text == "Repair .codex/config.toml." && review.notes.isEmpty, "a file that the user has to repair, told once")
+        cli.errors = [:]
     }
 
     /// The servers of a connected repository can still be in the global settings.
@@ -596,7 +625,7 @@ private final class FolderBackend: PartialBackend {
                pruneGlobal: Bool, shadowOnly: Bool, confirm: [String], dryRun: Bool) async throws -> AdoptResult {
         let name = Self.name(repoPath)
         let flags = [dryRun ? "dry-run" : nil, takeoverForeign ? "takeover" : nil, claudeLocalFallback ? "fallback" : nil, pruneGlobal ? "prune" : nil,
-                     shadowOnly ? "shadow" : nil, agents == Agent.connectable || agents.isEmpty ? nil : "agents=" + agents.joined(separator: ",")]
+                     shadowOnly ? "shadow" : nil, agents == Agent.connectable || shadowOnly ? nil : "agents=" + agents.joined(separator: ",")]
         calls.append((["adopt", name] + flags.compactMap { $0 }).joined(separator: " "))
         if let error = errors["adopt \(name)"] { throw CLIRunnerError.executionFailed(code: 1, stderr: error) }
         if !dryRun { connect(name, agents: agents) }

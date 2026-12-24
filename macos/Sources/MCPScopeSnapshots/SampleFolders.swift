@@ -31,8 +31,8 @@ struct SampleFolder {
         ["severity": "critical", "code": "global_direct_shadows_or_duplicates", "vendor": vendor, "server": server, "matched_server": server,
          "global_config_path": NSHomeDirectory() + "/" + file, "message": "\(server) is also in the global settings."]
     }
-    static func conflict(_ code: String, _ vendor: String, server: String = "", file: String) -> [String: Any] {
-        ["severity": "warning", "code": code, "vendor": vendor, "server": server, "repo_config_path": file, "message": code]
+    static func conflict(_ code: String, _ vendor: String, server: String = "", file: String, message: String? = nil) -> [String: Any] {
+        ["severity": "warning", "code": code, "vendor": vendor, "server": server, "repo_config_path": file, "message": message ?? code]
     }
 
     static let all: [String: SampleFolder] = [
@@ -51,6 +51,10 @@ struct SampleFolder {
             state: "foreign_managed",
             conflicts: [conflict("foreign_managed_stub", "claude", file: ".mcp.json"), conflict("foreign_managed_stub", "codex", file: ".codex/config.toml")],
             adopted: ["figma"]),
+        "docs-site": SampleFolder(
+            files: [File(path: ".mcp.json", vendor: "claude", servers: ["figma", "github", "notion"])], state: "proxied",
+            conflicts: [conflict("blocked_file", "claude", file: ".mcp.json",
+                                 message: "~/dev/docs-site/.mcp.json: somebody changed the entry notion after MCPScope wrote it.")]),
         "marketing-site": SampleFolder(
             files: [File(path: ".mcp.json", vendor: "claude", servers: ["figma", "sentry"], isTracked: true),
                     File(path: ".codex/config.toml", vendor: "codex", servers: ["figma"], isTracked: true),

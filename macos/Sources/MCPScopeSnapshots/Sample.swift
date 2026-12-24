@@ -289,7 +289,7 @@ final class Sample: PartialBackend {
         let isConnected = repos.contains { $0.slug == name }, main = NSHomeDirectory() + "/dev/" + (folder.main ?? name)
         let files = isConnected && folder.files.isEmpty ? [SampleFolder.File(path: ".mcp.json", vendor: "claude", servers: ["notion"])] : folder.files
         // Connecting repairs everything in the repository. The global settings change only when the user wants it.
-        let stays = ["codex_missing_trust_row"] + (withoutCopies.contains(name) ? [] : ["global_direct_shadows_or_duplicates"])
+        let stays = ["codex_missing_trust_row", "blocked_file"] + (withoutCopies.contains(name) ? [] : ["global_direct_shadows_or_duplicates"])
         let conflicts = folder.conflicts.filter { !isConnected || stays.contains($0["code"] as? String ?? "") }
         let state = !isConnected ? folder.state : conflicts.contains { $0["global_config_path"] != nil } ? "shadowed" : "proxied"
         return try answer([
@@ -320,7 +320,9 @@ final class Sample: PartialBackend {
         }
         return try answer([
             "mode": shadowOnly ? "track_only" : "adopted", "slug": folder.slug ?? name, "repo_path": repoPath, "plan_sha256": "plan",
-            "backup_id": dryRun ? "" : "backup-0", "adopted_servers": isConnected ? [] : folder.adopted, "preserved_direct": folder.kept,
+            // To look at a new repository changes nothing, so there is no backup.
+            "backup_id": dryRun || shadowOnly && !isConnected ? "" : "backup-0",
+            "adopted_servers": isConnected ? [] : folder.adopted, "preserved_direct": folder.kept,
             "risks": pruneGlobal && confirm.isEmpty ? [["code": "prune", "message": "This removes linear and notion from ~/.claude.json and "
                 + "notion from ~/.codex/config.toml. Repositories that are not connected lose them too."]] : [],
         ] as [String: Any])

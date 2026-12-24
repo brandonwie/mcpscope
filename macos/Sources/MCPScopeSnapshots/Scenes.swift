@@ -56,6 +56,7 @@ struct Scene {
             await connectFirst(in: $0)
             await removeCopies(in: $0)
         },
+        .connect("repair", "docs-site"),
         .connect("read-only", "design-tokens", then: connectFirst),
         Scene(name: "window-connect-loading", surface: .window(.connect), mood: .fine, setUp: { $0.importsHang = true }),
         .connect("question", "admin-panel", then: removeCopies),
