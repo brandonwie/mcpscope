@@ -1,0 +1,75 @@
+import MCPScopeCore
+
+/// What a person can do with one server.
+///
+/// A control that can never work for this kind of server is missing. A control that only cannot work now is there,
+/// and an obstacle says why.
+public struct ServerControls: Equatable, Sendable {
+    public enum Key: Equatable, Sendable { case enter, replace }
+
+    /// Why the service cannot do anything now. It stops a pause, a test and the clearing of the cache.
+    public let serviceObstacle: String?
+    /// True where MCPScope stands between the agents and the server. It also resumes.
+    public let canPause: Bool
+    public let canClearCache: Bool
+
+    /// True when MCPScope can test this server. A test goes the way of an agent, so it needs a repository.
+    public let canTest: Bool
+    /// The repositories where the server is on, for a test.
+    public let testRepos: [String]
+    /// Why no test can pass now.
+    public let testObstacle: String?
+
+    /// The form for the key of a server that uses one. It works without the service too.
+    public let key: Key?
+    /// MCPScope may run the command of this local server, and the user can take that back.
+    public let canWithdrawPermission: Bool
+    /// The repositories where the server could run live, after the user has allowed its command.
+    public let permissionRepos: [String]
+}
+
+extension AppStore {
+    public func controls(of server: CatalogServerRow) -> ServerControls {
+        let rows = repos.compactMap { repo in repo.servers.first { $0.name == server.name }.map { (repo: repo.slug, server: $0) } }
+        let writable = Set(repos.filter { !$0.isReadOnly && !$0.isMissing }.map(\.slug))
+        let testable = rows.filter { $0.server.canTestConnection && writable.contains($0.repo) }
+        let isAllowed = server.allowDaemonStdio == true
+        let isProxied = server.isRemote
+            ? server.isDaemonProxied
+            : isAllowed && (server.effectiveStdioMode == "daemon_managed" || rows.contains { $0.server.isGateway })
+        let testRepos = testable.filter(\.server.enabled).map(\.repo)
+        let serviceObstacle = snapshot?.brokerReachable == true ? nil : "The service is not running"
+
+        return ServerControls(
+            serviceObstacle: serviceObstacle,
+            canPause: canPause(server.name),
+            canClearCache: isProxied,
+            canTest: isProxied,
+            testRepos: testRepos,
+            testObstacle: serviceObstacle ?? accountObstacle(of: server) ?? (testRepos.isEmpty ? "It is off in every repository" : nil),
+            key: server.isRemote && server.authTier == "vaulted_header" ? (server.signIn == .secretStored ? .replace : .enter) : nil,
+            canWithdrawPermission: !server.isRemote && isAllowed,
+            permissionRepos: server.isRemote || isAllowed
+                ? [] : repos.map(\.slug).filter { writable.contains($0) && canRunLive(server.name, in: $0) }
+        )
+    }
+
+    private func accountObstacle(of server: CatalogServerRow) -> String? {
+        if server.isPaused { return "It is paused" }
+        switch server.signIn {
+        case .required: return "It is signed out"
+        case .secretMissing: return "Its key is missing"
+        default: return nil
+        }
+    }
+
+    /// Asks before the pause test, because every repository notices it.
+    public func askToTestPause(of server: String, in repo: String) {
+        ask("Test the pause of \(server)?",
+            "MCPScope pauses \(server) in every repository for a few seconds and then turns it on again. Agents that use it "
+                + "at that moment get an error.",
+            button: "Run Test", about: .server(server)) { [self] in
+            testConnection(of: server, in: repo, includingPause: true)
+        }
+    }
+}
