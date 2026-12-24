@@ -210,6 +210,36 @@ func TestSnapshotIsAsNewAsItsRevision(t *testing.T) {
 	}
 }
 
+// The manifest is read after the daemon answered, so it can have a server that the answer lacks.
+func TestServerThatTheServiceDidNotName(t *testing.T) {
+	const none, linear = `{"success":true,"data":{"servers":[]}}`, `{"success":true,"data":{"servers":[{"id":"linear","name":"linear","enabled":true,"connected":true,"oauth_status":"authenticated"}]}}`
+	for name, tc := range map[string]struct{ later, want string }{
+		"it was added in between":   {linear, ""},
+		"the service never read it": {none, "server_error linear"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := &manifest.Manifest{Repos: map[string]manifest.RepoConfig{}}
+			home, path := fixture(t, m)
+			answer := none
+			stub(t, home, map[string]http.HandlerFunc{
+				"/healthz": reply(upToDate),
+				"/api/v1/servers": func(w http.ResponseWriter, r *http.Request) {
+					reply(answer)(w, r)
+					m.Servers = map[string]manifest.ServerConfig{"linear": {Transport: "http", URL: "https://mcp.example.com/linear"}}
+					m.Repos["web-app"] = manifest.RepoConfig{Path: "$HOME", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"linear": {Enabled: true}}}
+					if err := manifest.Save(path, m); err != nil {
+						t.Error(err)
+					}
+					answer = tc.later
+				},
+			})
+			if got := codes(collect(t, path).Attention); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // The daemon only says that some value is missing. The advice must name one that is.
 func TestHeaderToSave(t *testing.T) {
 	const ref = manifest.VaultedHeaderPrefix

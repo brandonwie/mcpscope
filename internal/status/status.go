@@ -102,6 +102,17 @@ type Repo struct {
 // Collect reads the manifest, the repo folders and the daemon. When no daemon answers
 // before ctx ends, the snapshot says what the files alone tell.
 func Collect(ctx context.Context, manifestPath string) (*Snapshot, error) {
+	notLoaded := func(row Server) bool { return row.OAuthStatus == "unregistered" }
+	s, err := snapshot(ctx, manifestPath)
+	// A server that was added after the daemon answered is missing in that answer, but it is no
+	// problem. One that the daemon really did not load is missing every time.
+	for try := 1; try < 3 && err == nil && slices.ContainsFunc(s.Catalog, notLoaded); try++ {
+		s, err = snapshot(ctx, manifestPath)
+	}
+	return s, err
+}
+
+func snapshot(ctx context.Context, manifestPath string) (*Snapshot, error) {
 	m, err := migrate.LoadForStatus(manifestPath)
 	if err != nil {
 		return nil, err
