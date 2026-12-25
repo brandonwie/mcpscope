@@ -247,6 +247,70 @@ func TestCopiedFiles(t *testing.T) {
 	r.same("after the clean", r.files(), before)
 }
 
+// An entry that MCPScope wrote for another repository is its own too, so that one goes away. But a change that somebody
+// made in it went away without a word, as if it had not been there.
+func TestAChangedEntryForAnotherRepository(t *testing.T) {
+	for name, move := range map[string]func(r *sharedRepo, edit func()) (slug string){
+		"a worktree that belongs to the main folder again": func(r *sharedRepo, edit func()) string {
+			main, repo := r.dir, r.m.Repos["web-app"]
+			r.dir += "-login"
+			runGit(r.t, main, "worktree", "add", "-q", "-b", "login", r.dir)
+			repo.Path, repo.Worktrees = r.dir, "none"
+			r.m.Repos["login"] = repo
+			r.render(r.opts)
+			edit()
+			delete(r.m.Repos, "login")
+			r.must(TakeReceipts(r.m, "login", "web-app", Options{}))
+			return "web-app"
+		},
+		"a repository that moved": func(r *sharedRepo, edit func()) string {
+			r.render(r.opts)
+			edit()
+			r.moveTo("work/shop")
+			r.m.Repos["shop"] = r.m.Repos["web-app"]
+			delete(r.m.Repos, "web-app")
+			return "shop"
+		},
+		"a copy of a repository": func(r *sharedRepo, edit func()) string {
+			r.render(r.opts)
+			r.must(os.CopyFS(r.dir+"-2", os.DirFS(r.dir)))
+			repo := r.m.Repos["web-app"]
+			r.dir += "-2"
+			repo.Path = r.dir
+			r.m.Repos["web-app-2"] = repo
+			edit()
+			return "web-app-2"
+		},
+	} {
+		for _, what := range []string{"nothing", "a timeout", "a variable for the token", "an argument"} {
+			t.Run(name+" with "+what, func(t *testing.T) {
+				r, change, edited := newSharedRepo(t), byHand[what], map[string]string{}
+				r.commands()
+				slug := move(r, func() {
+					for _, rel := range r.configs {
+						text := r.read(rel)
+						if edited[rel] = change.edit(text); edited[rel] != text {
+							r.write(rel, edited[rel])
+						} else if what != "nothing" {
+							t.Fatalf("no change in %s", rel)
+						}
+					}
+				})
+				rep, err := Render(r.m, Options{EnsureExclude: true, RepoFilter: slug})
+				r.must(err)
+				for rel, text := range edited {
+					switch a := r.about(rep, rel); {
+					case what == "nothing" && (a.refused() || !strings.Contains(r.read(rel), "/mcp/r/"+slug+"/gateway")):
+						t.Errorf("not taken over: %+v\n%s", a, r.read(rel))
+					case what != "nothing" && (a.Status != "refused_drift" || a.Detail != changedReason(change.names) || r.read(rel) != text):
+						t.Errorf("%+v\n%s", a, r.read(rel))
+					}
+				}
+			})
+		}
+	}
+}
+
 // The owner can change a file before the move. A file with plain commands only shows nothing of MCPScope. And
 // the receipts of version 0.3 do not name the servers in every file.
 func TestSignsOfAMove(t *testing.T) {

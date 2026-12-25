@@ -134,6 +134,6 @@ func (r *reconciler) cleanMovedCodex(wt, v, key, path string) error {
 		return fmt.Errorf("MCPScope cannot edit it safely (%w)", err)
 	}
 	names, servers := enabledServersForVendor(r.m, r.repo, v)
-	_, kept := r.claimTables(&doc, r.files[key], wt, names, servers)
+	_, kept := r.claimTables(&doc, r.files[key], sharedJSON{vendor: v, wt: wt}, names, servers)
 	return r.apply(v, key, path, old, []byte(doc.without(doc.owned)), r.files[key], false, keptNote(kept))
 }

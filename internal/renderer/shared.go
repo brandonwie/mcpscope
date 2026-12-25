@@ -201,9 +201,10 @@ func (r *reconciler) planEntries(t sharedJSON, rec receipt, old []byte, names []
 	plan := entryPlan{others: map[string]json.RawMessage{}}
 	served := r.served(t.vendor)
 	for _, name := range names {
-		value := decodeEntry(entries[name])
+		now := jsonEntry(entries[name])
+		value := now.value
 		want, wanted := desired[name]
-		author := r.author(t, rec, old, name, value)
+		author := r.author(t, rec, old, name, now)
 		mine := author == ours
 		switch {
 		case wanted && entryHash(value) == entryHash(want):
@@ -219,7 +220,7 @@ func (r *reconciler) planEntries(t sharedJSON, rec receipt, old []byte, names []
 		case author == theirs:
 			if wanted {
 				plan.foreign = append(plan.foreign, name)
-			} else if rec.SHA == "" && r.forgot(t.vendor) && r.writes(t, name, value) {
+			} else if rec.SHA == "" && r.forgot(t.vendor) && r.asWritten(t.vendor, t.wt, name, value) {
 				plan.unsure = append(plan.unsure, name)
 			}
 		case r.Takeover && pointsHere(r.m, name, value):
@@ -249,6 +250,10 @@ func (d *JSONDoc) writtenByB3(comment string) bool {
 	return there && scanner.DetectForeignManager("", "", string(d.src[at.value:at.end])) == "b3"
 }
 
+// author says whose an entry is. MCPScope knows what it wrote, and it never guesses that from a look at the disk
+// afterwards. So an entry is its own in two cases: a receipt has the hash of just this entry, or it is to the last value
+// what MCPScope writes for the server, the repository and the folder that the entry names. Everything else in it is a
+// change that somebody made. Then the entry stays, and the report names it. This counts for the files of all agents.
 type author int
 
 const (
@@ -257,10 +262,10 @@ const (
 	changed        // MCPScope wrote it, and somebody changed it since
 )
 
-// author tells who wrote an entry of a shared file.
-func (r *reconciler) author(t sharedJSON, rec receipt, old []byte, name string, value any) author {
-	if hash, ok := rec.Servers[name]; ok {
-		if hash == entryHash(value) || hash == digest(encode(value)) || r.forAnother(name, value) {
+// author tells who wrote an entry. old is the text of the file.
+func (r *reconciler) author(t sharedJSON, rec receipt, old []byte, name string, now fileEntry) author {
+	if hash, known := rec.Servers[name]; known {
+		if slices.Contains(now.hashes, hash) || r.forAnother(name, now.value) && r.asWritten(t.vendor, t.wt, name, now.value) {
 			return ours
 		}
 		return changed
@@ -276,66 +281,16 @@ func (r *reconciler) author(t sharedJSON, rec receipt, old []byte, name string, 
 	if t.whole || whole && rec.SHA == digest(old) {
 		return ours
 	}
-	own := r.ownPart(t, rec, name, value) // somebody changed the file since, so compare
+	here, wrote := pointsHere(r.m, name, now.value), whole || t.unknown // MCPScope wrote into the file
 	switch {
-	case !pointsHere(r.m, name, value) && !((whole || t.unknown) && r.writes(t, name, own)):
+	case !here && !wrote:
 		return theirs
-	case entryHash(own) != entryHash(value):
+	case r.asWritten(t.vendor, t.wt, name, now.value):
+		return ours
+	case here || r.served(t.vendor)[name]:
 		return changed
 	}
-	return ours
-}
-
-// writes reports whether an entry is just as MCPScope writes it for a server that it knows.
-func (r *reconciler) writes(t sharedJSON, name string, value any) bool {
-	srv, known := r.m.Servers[name]
-	want := r.entry(t.wt, t.vendor, name, srv)
-	if entry, _ := value.(map[string]any); t.vendor == "agy" && want["command"] != nil {
-		if want["cwd"] = entry["cwd"]; entry["cwd"] == nil { // version 0.3 wrote no folder, and all variables
-			delete(want, "cwd")
-			if _, _, env := r.stdio(name, srv); len(env) > 0 {
-				want["env"] = env
-			}
-		}
-	}
-	return known && entryHash(value) == entryHash(want)
-}
-
-// ownNames are the names that MCPScope writes into an entry, and into the headers in it. What Codex saves about
-// tools stays with every change, so it counts here too.
-var ownNames = map[string][]string{
-	"claude":   {"type", "url", "headers", "command", "args", "env"},
-	"codex":    {"enabled", "url", "http_headers", "command", "args", "env", "env_vars", "startup_timeout_sec", "tools"},
-	"agy":      {"url", "headers", "command", "args", "env", "cwd"},
-	"opencode": {"type", "url", "headers", "oauth", "command", "environment"},
-	"headers":  {"Authorization", "X-MCPScope-Worktree"},
-}
-
-// ownPart returns an entry without what somebody added to it, such as a timeout.
-func (r *reconciler) ownPart(t sharedJSON, rec receipt, name string, value any) any {
-	own := only(value, ownNames[t.vendor])
-	own["headers"], own["http_headers"] = only(own["headers"], ownNames["headers"]), only(own["http_headers"], ownNames["headers"])
-	if srv, known := r.m.Servers[name]; known {
-		variables := sortedKeys(srv.Env)
-		own["env"], own["environment"] = only(own["env"], variables), only(own["environment"], variables)
-	}
-	if rec.whole(t.key) && own["cwd"] != any(t.wt) { // version 0.3 wrote no folder
-		delete(own, "cwd")
-	}
-	maps.DeleteFunc(own, func(_ string, value any) bool { group, ok := value.(map[string]any); return ok && len(group) == 0 })
-	return own
-}
-
-// only returns a group of settings without other names than these.
-func only(value any, names []string) map[string]any {
-	all, _ := value.(map[string]any)
-	group := map[string]any{}
-	for _, name := range names {
-		if all[name] != nil {
-			group[name] = all[name]
-		}
-	}
-	return group
+	return theirs
 }
 
 func decodeEntry(raw []byte) (value any) {
@@ -428,23 +383,22 @@ func sortedKeys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys
 func (r *reconciler) servers(wt, v string) map[string]any {
 	names, configs := enabledServersForVendor(r.m, r.repo, v)
 	result := map[string]any{}
-	if r.repo.GatewayEnabled() {
-		entry := r.httpEntry(v, r.m.BrokerGatewayEndpointURL(r.slug), wt)
-		if v == "opencode" {
-			entry = openCodeEntry(entry)
-		}
-		result[manifest.GatewayServerName] = entry
-	}
-	for _, name := range names {
+	for _, name := range append(names, r.gatewayName()...) {
 		result[name] = r.entry(wt, v, name, configs[name])
 	}
 	return result
 }
 
-// entry returns the entry of one server for an agent that reads JSON.
+// entry returns the entry of one server. For Codex it is the table in the form of the others.
 func (r *reconciler) entry(wt, v, name string, srv manifest.ServerConfig) map[string]any {
 	entry := map[string]any{}
-	if srv.UsesDaemonStdio() {
+	if v == "codex" {
+		text := tomlDoc{owned: map[string]bool{}}.render(r, wt, []string{name}, map[string]manifest.ServerConfig{name: srv})
+		doc, _ := parseCodex(text)
+		return doc.table(name)
+	} else if name == manifest.GatewayServerName {
+		entry = r.httpEntry(v, r.m.BrokerGatewayEndpointURL(r.slug), wt)
+	} else if srv.UsesDaemonStdio() {
 		entry = r.httpEntry(v, r.m.BrokerRepoEndpointURL(r.slug, name, srv), wt)
 	} else if srv.Transport == "http" {
 		entry = r.httpEntry(v, r.m.BrokerRepoEndpointURL(r.slug, name, srv), "")

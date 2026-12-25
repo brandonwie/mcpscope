@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/scanner"
 	"github.com/brandonwie/mcpscope/internal/stdio"
 )
 
@@ -263,15 +264,17 @@ func AddCodexServers(src string, entries map[string]string) (string, error) {
 	return b.String(), err
 }
 
-// tables returns the text of one server.
-func (d tomlDoc) tables(id string) string {
+// table returns the entry of one server, without what Codex saved about its tools. It is nil when nobody can read it.
+func (d tomlDoc) table(id string) map[string]any {
 	var b strings.Builder
 	for _, p := range d.parts {
-		if p.id == id {
+		if p.id == id && !p.answer {
 			b.WriteString(p.raw)
 		}
 	}
-	return b.String()
+	servers, _ := scanner.Entries("codex", []byte(b.String()))
+	entry, _ := servers[id].(map[string]any)
+	return entry
 }
 
 // answers returns what Codex saved about the tools of a server.

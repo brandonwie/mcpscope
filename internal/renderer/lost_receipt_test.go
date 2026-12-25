@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -57,28 +58,87 @@ func TestRenderAfterItsReceiptWasLost(t *testing.T) {
 	}
 }
 
-// What somebody added to an entry of MCPScope has to stay, also when no record tells that MCPScope wrote the entry. In
-// the file of Codex the next render wrote over it without a word.
-func TestAnAdditionWithoutARecord(t *testing.T) {
-	for what, edit := range map[string]*strings.Replacer{
-		"a timeout": strings.NewReplacer(`"headers": {`, `"timeout": 60000, "headers": {`, `http_headers =`, "tool_timeout_sec = 60\nhttp_headers ="),
-		"a header":  strings.NewReplacer(`"Authorization": `, `"X-Team": "web", "Authorization": `, `"Authorization" = `, `"X-Team" = "web", "Authorization" = `),
-	} {
+// The servers can be gone too, and then only the entries tell how they were. One that is off has a table for Codex, and
+// that is no change of somebody.
+func TestServersThatAreGoneWithTheReceipt(t *testing.T) {
+	r := newSharedRepo(t)
+	before := r.files()
+	r.commands()
+	r.m.Servers["linear"] = manifest.ServerConfig{Transport: "stdio", Command: "linear-mcp", StdioMode: "daemon_managed", AllowDaemonStdio: true}
+	servers := r.m.Repos["web-app"].Servers
+	servers["linear"] = manifest.ServerToggle{Enabled: true}
+	r.render(r.opts)
+	servers["figma"] = manifest.ServerToggle{}
+	r.render(r.opts)
+	r.must(os.Remove(filepath.Join(manifest.ReceiptsDir(manifest.DefaultStateDir()), "web-app.json")))
+	for _, name := range []string{"notion", "playwright", "linear"} {
+		delete(r.m.Servers, name)
+		delete(servers, name)
+	}
+	r.render(r.opts)
+	for _, rel := range r.configs {
+		text := r.read(rel)
+		for _, name := range []string{"notion", "playwright", "linear", "figma"} {
+			if strings.Contains(text, name) != (name == "figma" && rel == ".codex/config.toml") {
+				t.Errorf("%s in %s:\n%s", name, rel, text)
+			}
+		}
+	}
+	r.clean()
+	r.same("after the clean", r.files(), before)
+}
+
+// byHand are changes that somebody makes in the entries of MCPScope, and the names of these entries. Each one works on the
+// text of all config files, and a file that has nothing of the kind stays as it is.
+var byHand = map[string]struct {
+	edit  func(text string) string
+	names []string
+}{
+	"nothing":                      {strings.NewReplacer().Replace, nil},
+	"a timeout":                    {strings.NewReplacer(`"headers": {`, `"timeout": 60000, "headers": {`, `http_headers =`, "tool_timeout_sec = 60\nhttp_headers =").Replace, []string{"mcpscope", "notion"}},
+	"a header":                     {strings.NewReplacer(`"Authorization": `, `"X-Team": "web", "Authorization": `, `"Authorization" = `, `"X-Team" = "web", "Authorization" = `).Replace, []string{"mcpscope", "notion"}},
+	"a command beside the address": {strings.NewReplacer(`"headers": {`, `"command": "notion", "headers": {`, `http_headers =`, "command = \"notion\"\nhttp_headers =").Replace, []string{"mcpscope", "notion"}},
+	"another type":                 {strings.NewReplacer(`"type": "http"`, `"type": "sse"`, `"type": "remote"`, `"type": "sse"`).Replace, []string{"mcpscope", "notion"}},
+	"another sign-in":              {strings.NewReplacer(`"oauth": false`, `"oauth": {"clientId": "web"}`, "http_headers =", "bearer_token_env_var = \"TEAM_KEY\"\nhttp_headers =").Replace, []string{"mcpscope", "notion"}},
+	"a variable for the token": {func(text string) string {
+		return regexp.MustCompile(`Bearer \w+`).ReplaceAllLiteralString(text, "Bearer ${TEAM_KEY}")
+	}, []string{"mcpscope", "notion"}},
+	"another port":                   {strings.NewReplacer(":8787/", ":9787/").Replace, []string{"mcpscope", "notion"}},
+	"an argument":                    {strings.NewReplacer(`"@playwright/mcp"`, `"@playwright/mcp", "--headless"`).Replace, []string{"playwright"}},
+	"another value of a variable":    {strings.NewReplacer(`"DEBUG": "off"`, `"DEBUG": "on"`, `"DEBUG" = "off"`, `"DEBUG" = "on"`).Replace, []string{"playwright"}},
+	"more time":                      {strings.NewReplacer("startup_timeout_sec = 20", "startup_timeout_sec = 90").Replace, []string{"playwright"}},
+	"an argument of a plain command": {strings.NewReplacer(`"--read-only"`, `"--read-write"`).Replace, []string{"figma"}},
+}
+
+// commands gives the repository a command behind MCPScope, and one that each agent starts itself.
+func (r *sharedRepo) commands() {
+	r.m.Servers["playwright"] = manifest.ServerConfig{Transport: "stdio", Command: "npx", Args: []string{"-y", "@playwright/mcp"}, Env: map[string]string{"DEBUG": "off"}, StartupTimeout: 20}
+	r.m.Servers["figma"] = manifest.ServerConfig{Transport: "stdio", Command: "figma-mcp", Args: []string{"--read-only"}, StdioMode: "direct"}
+	for _, name := range []string{"playwright", "figma"} {
+		r.m.Repos["web-app"].Servers[name] = manifest.ServerToggle{Enabled: true}
+	}
+}
+
+// What somebody changed in an entry of MCPScope has to stay, also when no record tells that MCPScope wrote the entry. In
+// the file of Codex the next render wrote over an addition without a word, and in every file over another value.
+func TestAChangeWithoutARecord(t *testing.T) {
+	for what, change := range byHand {
 		t.Run(what, func(t *testing.T) {
 			r := newSharedRepo(t)
+			r.commands()
 			r.render(Options{})
 			r.must(os.Remove(filepath.Join(manifest.ReceiptsDir(manifest.DefaultStateDir()), "web-app.json")))
 			written := map[string]string{}
 			for _, rel := range r.configs {
 				written[rel] = r.read(rel)
-				r.write(rel, edit.Replace(written[rel]))
+				r.write(rel, change.edit(written[rel]))
 			}
 
 			rep, err := Render(r.m, r.opts)
 			r.must(err)
 			for rel, text := range written {
-				a := r.about(rep, rel)
-				if a.Status != "refused_drift" || a.Detail != changedReason([]string{"mcpscope", "notion"}) || r.read(rel) != edit.Replace(text) {
+				a, want := r.about(rep, rel), change.edit(text)
+				if a.refused() != (want != text) || want != text && a.Detail != changedReason(change.names) || r.read(rel) != want {
 					t.Errorf("%+v\n%s", a, r.read(rel))
 				}
 			}
