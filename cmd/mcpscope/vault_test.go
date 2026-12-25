@@ -222,91 +222,85 @@ func TestTheSettingsAndTheKeysChangeTogether(t *testing.T) {
 	}
 }
 
-// clear-headers changes the settings first. A run that ends there leaves a key that only the key store knows, and the
-// next run takes it away.
-func TestClearAKeyThatNoSettingsName(t *testing.T) {
+// One key store can serve two settings files. Where a server has no key, clear-headers leaves the one of the other file
+// alone.
+func TestClearLeavesTheKeyOfOtherSettingsAlone(t *testing.T) {
 	home := testHome(t)
 	saveFixture(t, home)
-	url := func(name string) string { return "https://" + name + ".example.com/mcp" }
-	type stored struct{ server, header, url string }
-	others := []stored{{"notion-eu", "X-Api-Key", url("notion")}, {"notion", "X-Api-Key", "https://notion.example.org/mcp"}}
-	for _, key := range append(others, stored{"notion", "X-Api-Key", url("notion")}, stored{"sentry", "X-Api-Key", url("sentry")}, stored{"sentry", "X-Org-Key", url("sentry")}) {
-		if err := keyStore(t, home).PutHeader(onboard.HeaderRef(key.server, key.header), key.url, "private-value"); err != nil {
-			t.Fatal(err)
-		}
+	const url = "https://figma.example.com/mcp"
+	second := " --manifest " + filepath.Join(home, "second", "manifest.json")
+	input(t, "private-value\n")
+	succeeds(t, "add figma "+url+" --key-header X-Api-Key --value-stdin")
+	succeeds(t, "add figma "+url+second)
+	succeeds(t, "vault clear-headers figma"+second, "figma has no stored key.")
+	if key, _ := keyStore(t, home).GetHeader(onboard.HeaderRef("figma", "X-Api-Key"), url); key != "private-value" {
+		t.Errorf("the key is now %q", key)
 	}
-	succeeds(t, "vault clear-headers notion", "Removed the stored keys of notion. If it needs a sign-in: mcpscope login notion")
-	succeeds(t, "vault clear-headers notion", "notion has no stored key.")
-	succeeds(t, "vault clear-headers sentry", "Removed the stored keys of sentry. It needs a new one: mcpscope vault set-header sentry X-Api-Key")
-	keys := 0
-	keyStore(t, home).Has(func(oauth.TokenRecord) bool { keys++; return false })
-	for _, key := range others {
-		if _, there := keyStore(t, home).GetHeader(onboard.HeaderRef(key.server, key.header), key.url); !there {
-			t.Errorf("the key of %s for %s is gone", key.server, key.url)
-		}
-	}
-	if keys != len(others) {
-		t.Errorf("the key store still has %d keys, want %d", keys, len(others))
-	}
+	succeeds(t, "vault clear-headers figma", "Removed the stored keys of figma.")
 }
 
-// When the key cannot go and the settings cannot go back, the command says so. The next run does the rest.
+// A run of clear-headers can end between the two files. The next one does the rest, so no key stays behind that the
+// settings do not name.
 func TestClearTheKeysHalfway(t *testing.T) {
-	home := testHome(t)
-	path, vault, ref := saveFixture(t, home), filepath.Join(home, "vault"), onboard.HeaderRef("sentry", "X-Api-Key")
-	if err := keyStore(t, home).PutHeader(ref, "https://sentry.example.com/mcp", "private-value"); err != nil {
-		t.Fatal(err)
-	}
-	folder, before := linkSettings(t, path), readFile(t, path)
-	keyFile := filepath.Join(vault, "vault.key")
-	key := readFile(t, keyFile)
-	// The command reads this file before each look into the key store and before each change of it. At a pipe, it waits
-	// there for the test.
-	pipe := func() {
-		if err := errors.Join(syscall.Mkfifo(keyFile+".next", 0o600), os.Rename(keyFile+".next", keyFile)); err != nil {
+	const line, url = "vault clear-headers sentry --sign-in", "https://sentry.example.com/mcp"
+	for _, stuck := range []bool{false, true} {
+		home := testHome(t)
+		path, ref := saveFixture(t, home), onboard.HeaderRef("sentry", "X-Api-Key")
+		if err := keyStore(t, home).PutHeader(ref, url, "private-value"); err != nil {
 			t.Fatal(err)
 		}
-	}
-	pipe()
-	const line = "vault clear-headers sentry --sign-in"
-	command := launch(t, commandProcess(strings.Fields(line)...))
-	for changed := false; !changed; {
-		in, err := os.OpenFile(keyFile, os.O_WRONLY|syscall.O_NONBLOCK, 0)
-		if errors.Is(err, syscall.ENXIO) { // it does not read now
-			select {
-			case <-command.ended:
-				t.Fatalf("it did not change the settings:\n%s", command.stderr.String())
-			case <-time.After(time.Millisecond):
+		folder, vault := linkSettings(t, path), filepath.Join(home, "vault")
+		if stuck { // the settings cannot change, so the key has to come back
+			readOnly(t, folder)
+		}
+		records, keyFile := filepath.Join(vault, "tokens.enc"), filepath.Join(vault, "vault.key")
+		settings, full, key := readFile(t, path), readFile(t, records), readFile(t, keyFile)
+		// The command reads the key file before each look into the key store and before each change of it. At a pipe, it
+		// waits there for the test.
+		pipe := func() {
+			if err := errors.Join(syscall.Mkfifo(keyFile+".next", 0o600), os.Rename(keyFile+".next", keyFile)); err != nil {
+				t.Fatal(err)
 			}
-			continue
-		} else if err != nil {
+		}
+		pipe()
+		command := launch(t, commandProcess(strings.Fields(line)...))
+		for running, halfway := true, false; running && !halfway; {
+			in, err := os.OpenFile(keyFile, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+			if errors.Is(err, syscall.ENXIO) { // it does not read now
+				select {
+				case <-command.ended:
+					running = false
+				case <-time.After(time.Millisecond):
+				}
+				continue
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if halfway = (readFile(t, records) == full) != (readFile(t, path) == settings); !halfway {
+				pipe() // for the next look
+			} else if stuck {
+				readOnly(t, vault) // and the key cannot come back
+			} else {
+				_ = command.cmd.Process.Kill()
+				<-command.ended
+			}
+			_, _ = in.WriteString(key)
+			_ = in.Close()
+		}
+		code, said := command.exitCode(t), command.stderr.String()
+		for _, want := range []string{"The stored keys of sentry are gone already, and they could not come back: ", "Run the command again"} {
+			if stuck && (code != 1 || !strings.Contains(said, want)) {
+				t.Errorf("exit %d, and it does not say %q:\n%s", code, want, said)
+			}
+		}
+		if err := errors.Join(os.Chmod(folder, 0o700), os.Chmod(vault, 0o700), os.Remove(keyFile), os.WriteFile(keyFile, []byte(key), 0o600)); err != nil {
 			t.Fatal(err)
 		}
-		if changed = readFile(t, path) != before; changed { // so the key comes next, and from here on nothing can change
-			defer readOnly(t, folder)()
-			defer readOnly(t, vault)()
-		} else {
-			pipe() // for the next look
+		out := succeeds(t, line)
+		_, stored := keyStore(t, home).GetHeader(ref, url)
+		if srv := readManifest(t, path).Servers["sentry"]; stored || srv.EffectiveAuthTier() != "broker" {
+			t.Errorf("the next run said %q. The key is there: %v, and the settings have %+v", out, stored, srv)
 		}
-		if _, err := in.WriteString(key); errors.Join(err, in.Close()) != nil {
-			t.Fatal(err)
-		}
-	}
-	code, said := command.exitCode(t), command.stderr.String()
-	for _, want := range []string{"the settings of sentry changed, but its key is still in the key store", "run the command again"} {
-		if code != 1 || !strings.Contains(said, want) {
-			t.Errorf("exit %d, and it does not say %q:\n%s", code, want, said)
-		}
-	}
-	if srv := readManifest(t, path).Servers["sentry"]; srv.EffectiveAuthTier() != "broker" {
-		t.Fatalf("the settings did not change: %+v", srv)
-	}
-	if err := errors.Join(os.Chmod(folder, 0o700), os.Chmod(vault, 0o700), os.Remove(keyFile), os.WriteFile(keyFile, []byte(key), 0o600)); err != nil {
-		t.Fatal(err)
-	}
-	succeeds(t, line, "Removed the stored keys of sentry.")
-	if _, stored := keyStore(t, home).GetHeader(ref, "https://sentry.example.com/mcp"); stored {
-		t.Error("the key is still there")
 	}
 }
 

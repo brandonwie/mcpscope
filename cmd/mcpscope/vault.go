@@ -287,10 +287,6 @@ func (c keyChange) clear(m *manifest.Manifest, store *oauth.Store) (string, erro
 	default:
 		return c.server + " has no stored key.", nil
 	}
-	before, err := loadManifest(c.path) // what follows changes the maps of m
-	if err != nil {
-		return "", err
-	}
 	m.Servers[c.server] = srv
 	for _, repo := range m.Repos {
 		if t := repo.Servers[c.server]; t.EffectiveExposure() == "gateway" && !srv.UsesDaemonProxy() {
@@ -298,23 +294,23 @@ func (c keyChange) clear(m *manifest.Manifest, store *oauth.Store) (string, erro
 			repo.Servers[c.server] = t
 		}
 	}
-	save := func(m *manifest.Manifest) error {
-		if !changed {
-			return nil
-		}
-		return manifest.Save(c.path, m)
-	}
-	// A key is gone for good, so it goes last. When it cannot go, the settings go back.
+	// The keys go first. So a run that ends between the two files leaves no key behind that the settings do not name.
 	err = store.WithWriteLock(func(w *oauth.Writer) error {
-		if err := save(m); err != nil {
+		var gone []oauth.TokenRecord
+		err := w.Swap(func(rec oauth.TokenRecord) bool {
+			if own(rec) {
+				gone = append(gone, rec)
+			}
+			return own(rec)
+		}, nil)
+		if err != nil || !changed {
 			return err
 		}
-		err := w.Swap(own, nil)
-		if err == nil {
+		if err = manifest.Save(c.path, m); err == nil {
 			return nil
 		}
-		if back := save(before); back != nil {
-			return fmt.Errorf("the settings of %s changed, but its key is still in the key store: %w. The settings could not go back either: %w. To take the key away, run the command again", c.server, err, back)
+		if back := w.Swap(func(oauth.TokenRecord) bool { return false }, gone); back != nil {
+			return fmt.Errorf("%w. The stored keys of %s are gone already, and they could not come back: %w. Run the command again", err, c.server, back)
 		}
 		return err
 	})
@@ -324,16 +320,13 @@ func (c keyChange) clear(m *manifest.Manifest, store *oauth.Store) (string, erro
 	return done + ". " + c.withoutKey(srv, store), nil
 }
 
-// ownKeys finds the stored keys that no other server uses. The settings do not have to name them, because a run that
-// ended between the two files leaves some. So the name of a key counts as well.
+// ownKeys finds the stored keys of the server that no other one uses.
 func (c keyChange) ownKeys(m *manifest.Manifest) func(oauth.TokenRecord) bool {
-	srv := m.Servers[c.server]
-	refs := slices.Collect(maps.Values(srv.Headers))
-	return func(rec oauth.TokenRecord) bool {
-		ref, isKey := strings.CutPrefix(rec.ServerID, oauth.HeaderServerID(""))
-		return isKey && (slices.Contains(refs, ref) || strings.HasPrefix(ref, manifest.VaultedHeaderPrefix+c.server+"/")) &&
-			sameServer(srv, manifest.ServerConfig{Transport: "http", URL: rec.UpstreamURL}) && len(c.keyUsers(m, ref)) == 0
+	srv, own := m.Servers[c.server], map[string]bool{}
+	for _, ref := range srv.Headers {
+		own[oauth.BindingKey(oauth.HeaderServerID(ref), srv.URL)] = len(c.keyUsers(m, ref)) == 0
 	}
+	return func(rec oauth.TokenRecord) bool { return own[oauth.BindingKey(rec.ServerID, rec.UpstreamURL)] }
 }
 
 // sharedKeys returns the other servers that use a stored key of this one. It fails when next, the server after the
