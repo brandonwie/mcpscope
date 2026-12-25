@@ -12,7 +12,6 @@ extension AppStore {
         let server = draft.server
         return attempt(.server(server.name), failure: "Could not add \(server.name)") { [self] in
             try await backend.addServer(server)
-            route = .servers(server.name)
             post(.success, "Added \(server.name).", detail: "Turn it on in a repository to use it.", about: .server(server.name))
         }
     }

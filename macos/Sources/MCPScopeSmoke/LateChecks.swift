@@ -9,7 +9,7 @@ extension MCPScopeSmoke {
     static func checkLateAnswers() async throws {
         let checks: [@MainActor () async throws -> Void] = [
             checkUnknownService, checkSeveralQuestions, checkOldPlan, checkListAfterImport, checkDeletedSelection,
-            checkBrokenSettings, checkMoveOfOldData, checkLastPause,
+            checkBrokenSettings, checkMoveOfOldData, checkLastPause, checkLateAdd,
         ]
         for check in checks { try await check() }
     }
@@ -197,5 +197,18 @@ extension MCPScopeSmoke {
         panel.remember(panel.lines)
         panel.isPointerInside = false
         try expect(titles() == ["Everything works"], "the header after the pointer has left: \(titles())")
+    }
+
+    /// Only the form leads to the server that it has added. When somebody has closed it before the answer came, the page stays.
+    private static func checkLateAdd() async throws {
+        let shelf = Shelf()
+        shelf.catalog.removeAll { $0["name"] as? String == "figma" }
+        let store = await shelf.open()
+        store.route = .repos("web-app")
+        var draft = ServerDraft()
+        (draft.name, draft.address) = ("figma", "https://mcp.figma.com/mcp")
+        let works = await store.addServer(draft).value
+        try expect(works && store.server("figma") != nil && store.notices.last?.text == "Added figma.", "a new server: \(shelf.calls), \(store.notices)")
+        try expect(store.route == .repos("web-app"), "the page where the user is by now: \(store.route)")
     }
 }

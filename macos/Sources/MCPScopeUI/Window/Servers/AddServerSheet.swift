@@ -12,7 +12,7 @@ public struct AddServerSheet: View {
         FormSheet(title: "Add a server", explanation: "It is off everywhere until you turn it on in a repository.",
                   button: "Add", item: .server(draft.server.name),
                   missing: (draft.kind == .remote && draft.usesKey ? store.keyObstacle : nil) ?? draft.problem(names: store.servers.map(\.name)),
-                  submit: { await store.addServer(draft).value }) {
+                  submit: add) {
             Section {
                 Picker("Kind", selection: $draft.kind) {
                     Text("Remote").tag(ServerDraft.Kind.remote)
@@ -44,5 +44,13 @@ public struct AddServerSheet: View {
                 }
             }
         }
+    }
+
+    private func add() async -> Bool {
+        let name = draft.server.name
+        guard await store.addServer(draft).value else { return false }
+        // The form leads to the new server. A user who has closed it meanwhile can be on any page.
+        if !Task.isCancelled { store.route = .servers(name) }
+        return true
     }
 }
