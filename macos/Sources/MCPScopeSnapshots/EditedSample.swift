@@ -75,6 +75,9 @@ final class EditedSample: PartialBackend {
 
     func loginBroker(server: String) async throws -> LoginStart { LoginStart(authURL: nil, browserOpened: true) }
 
+    /// Without this the store would look for a service of the app, and not for the one in the background.
+    func serviceStatus() async throws -> ServiceStatus { try await sample.serviceStatus() }
+
     func restartService() async throws -> ServiceStatus {
         while hangsAtStart, !Task.isCancelled { try? await Task.sleep(for: .seconds(1)) }
         throw CommandUnavailable()
