@@ -103,7 +103,9 @@ var restorable = map[string]func(s *sandbox, web string) (id string){
 	"connect over the plugin of B3": func(s *sandbox, web string) string {
 		s.write(filepath.Join(web, b3Plugin, "mcp_config.json"), `{"mcpServers": {"figma": {"serverUrl": "https://mcp.figma.com/mcp"}}}`)
 		s.write(filepath.Join(web, b3Plugin, "skills", "deploy", "SKILL.md"), "# Deploy\n")
-		return s.connect(web, with("notion"), takeover).BackupID
+		s.write(filepath.Join(s.home, ".claude.json"), `{"mcpServers": {`+notionEntry+`}}`)
+		s.write(filepath.Join(s.home, ".codex", "config.toml"), "[mcp_servers.notion]\nurl = \"https://mcp.notion.com/mcp\"\n")
+		return s.connect(web, with("notion"), takeover, func(o *AdoptOptions) { o.PruneGlobal, o.Confirm = true, []string{"prune"} }).BackupID
 	},
 	"disconnect": func(s *sandbox, web string) string {
 		s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}}`)

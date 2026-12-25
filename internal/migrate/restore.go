@@ -236,6 +236,9 @@ func (r *restoration) capture(c *change) error {
 			}
 		}
 	}
+	if err := r.planGlobals(c); err != nil {
+		return err
+	}
 	for _, item := range r.files {
 		kind := item.Kind
 		if kind == "referent" {
@@ -254,6 +257,31 @@ func (r *restoration) capture(c *change) error {
 			if err := c.savePlaces(r.next, repo.entry, renderer.Agents, renderer.Options{StateDir: r.state}); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// planGlobals notes in the backup what the restore is going to do in the global configs. After a stop,
+// nothing else would tell which servers came back into them.
+func (r *restoration) planGlobals(c *change) error {
+	for i := range r.rec.Items {
+		item := &r.rec.Items[i]
+		entries := r.globals[item.OriginalPath]
+		if !entries.any() {
+			continue
+		}
+		saved, err := item.content(r.bundle)
+		if err != nil {
+			return err
+		}
+		undo := c.at(item.OriginalPath)
+		now, err := undo.content(c.bundle)
+		if err != nil {
+			return err
+		}
+		if text, _, err := takeBack(item.OriginalPath, saved, now, entries.removed, entries.added); err == nil {
+			undo.noteGlobal(now, text) // else putGlobalsBack says why the file stays
 		}
 	}
 	return nil

@@ -234,8 +234,14 @@ func (c *change) completeGlobal(item *BackedUpItem) error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	removed, added := compareGlobals(item.OriginalPath, saved, now)
-	item.Removed = nil // so far it had the plan
+	item.noteGlobal(saved, now) // so far it had the plan
+	return nil
+}
+
+// noteGlobal notes which servers a change takes out of a global config, and which ones it puts there.
+func (item *BackedUpItem) noteGlobal(before, after []byte) {
+	removed, added := compareGlobals(item.OriginalPath, before, after)
+	item.Removed, item.Added = nil, nil
 	for _, e := range removed {
 		item.Removed = append(item.Removed, e.EntryRef)
 	}
@@ -244,7 +250,6 @@ func (c *change) completeGlobal(item *BackedUpItem) error {
 			item.Added = append(item.Added, e.EntryRef)
 		}
 	}
-	return nil
 }
 
 // manifests returns the settings of MCPScope before and after the change. Settings that did not
