@@ -2,9 +2,11 @@ package renderer
 
 import (
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -176,5 +178,32 @@ func TestASharedLinkIsNotInTheWayOfTheSettings(t *testing.T) {
 	r.render(Options{})
 	if text := r.read("config/mcp.json"); text != `{"mcpServers": {}}` || !strings.Contains(r.read("../.claude.json"), "/mcp/r/web-app/s/notion") {
 		t.Errorf("the shared file: %s", text)
+	}
+}
+
+// MCPScope asks Git with the help of a file in the temporary folder, and that can be full. Then the answer was a rule
+// in .gitignore that nobody wrote, and a restore learned that Git sees nothing.
+func TestAFullDiskIsNoRule(t *testing.T) {
+	r := newSharedRepo(t)
+	var was syscall.Rlimit
+	r.must(syscall.Getrlimit(syscall.RLIMIT_FSIZE, &was))
+	signal.Ignore(syscall.SIGXFSZ)
+	defer signal.Reset(syscall.SIGXFSZ)
+	r.must(syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Max: was.Max})) // no file gets a single byte
+	rep, err := Render(r.m, Options{DryRun: true})
+	exposes := Exposes(r.dir, "claude", []byte(`"url": "http://127.0.0.1:8787/mcp/r/web-app/s/notion"`))
+	path, why := SharedInGit(r.dir, "claude")
+	r.must(syscall.Setrlimit(syscall.RLIMIT_FSIZE, &was))
+	r.must(err)
+	for _, rel := range r.configs {
+		if a := r.about(rep, rel); !a.refused() || !strings.HasPrefix(a.Detail, "Git did not say whether it shares this file (write ") {
+			t.Errorf("%s: %+v", rel, a)
+		}
+	}
+	if !strings.HasPrefix(exposes, "Git gives no answer (write ") {
+		t.Errorf("a restore would write the access token: %q", exposes)
+	}
+	if path != "" || why != "" {
+		t.Errorf("Git shares nothing: %q %q", path, why)
 	}
 }

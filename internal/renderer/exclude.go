@@ -65,10 +65,10 @@ func seenByGit(dir string) (map[string]string, error) {
 	}
 	defer os.Remove(lines.Name())
 	why := map[string]string{}
-	var files strings.Builder
-	fmt.Fprintln(lines, TempLine)
+	var files, rules strings.Builder
+	fmt.Fprintln(&rules, TempLine)
 	for _, v := range Agents {
-		fmt.Fprintf(lines, "**/%s\n", hiddenFiles[v])
+		fmt.Fprintf(&rules, "**/%s\n", hiddenFiles[v])
 		switch link, repo := above(dir, agentFiles[v][0]); {
 		case link: // Git gives no answer there
 		case repo != "":
@@ -77,7 +77,8 @@ func seenByGit(dir string) (map[string]string, error) {
 			fmt.Fprintf(&files, "%s\x00%s\x00%s\x00", agentFiles[v][0], hiddenFiles[v], tempBeside(v))
 		}
 	}
-	if err := lines.Close(); err != nil {
+	_, err = lines.WriteString(rules.String())
+	if err := errors.Join(err, lines.Close()); err != nil { // the disk is full, for example
 		return nil, err
 	}
 	cmd := gitrepo.Command(dir, "-c", "core.excludesFile="+lines.Name(), "check-ignore", "--no-index", "--verbose", "--non-matching", "-z", "--stdin")
@@ -129,12 +130,15 @@ func above(dir, file string) (link bool, repo string) {
 }
 
 // Exposes says why Git would see the access token when a file with this text is the config of an agent
-// in a folder. It is "" without the token, or when Git would not see it.
+// in a folder, or why nobody knows that. It is "" without the token, or when Git would not see it.
 func Exposes(dir, agent string, text []byte) string {
 	if !ownText.Match(text) {
 		return ""
 	}
-	why, _ := seenByGit(dir)
+	why, err := seenByGit(dir)
+	if err != nil {
+		return "Git gives no answer (" + err.Error() + ")"
+	}
 	return why[agent]
 }
 
