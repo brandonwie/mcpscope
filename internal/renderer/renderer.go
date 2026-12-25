@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -242,8 +240,13 @@ func writeFile(path string, data []byte, mode os.FileMode, ready func() error) (
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	removeOldTemps(dir)
-	tmp, err := os.CreateTemp(dir, ".mcpscope-*.tmp")
+	for _, left := range tempsIn(dir) {
+		if err := ready(); err != nil {
+			return err
+		}
+		_ = os.RemoveAll(left)
+	}
+	tmp, err := os.CreateTemp(dir, TempLine)
 	if err != nil {
 		return err
 	}
@@ -276,23 +279,6 @@ func writeFile(path string, data []byte, mode os.FileMode, ready func() error) (
 	}
 	tmpName = ""
 	return nil
-}
-
-// ownTemp matches the names that os.CreateTemp gives in atomicWriteFile. Others are not ours.
-var ownTemp = regexp.MustCompile(`^\.mcpscope-[0-9]+\.tmp$`)
-
-// removeOldTemps removes what a write left behind when the computer stopped in the middle of it. Such
-// a file can hold the access token, and Git does not hide it.
-func removeOldTemps(dir string) {
-	entries, _ := os.ReadDir(dir)
-	for _, e := range entries {
-		if !ownTemp.MatchString(e.Name()) {
-			continue
-		}
-		if fi, err := e.Info(); err == nil && fi.Mode().IsRegular() && time.Since(fi.ModTime()) > time.Hour {
-			_ = os.Remove(filepath.Join(dir, e.Name()))
-		}
-	}
 }
 
 // modeOf returns the permissions of a file, because a rewrite must not change them. A new file gets

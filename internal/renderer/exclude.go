@@ -66,6 +66,7 @@ func seenByGit(dir string) (map[string]string, error) {
 	defer os.Remove(lines.Name())
 	why := map[string]string{}
 	var files strings.Builder
+	fmt.Fprintln(lines, TempLine)
 	for _, v := range Agents {
 		fmt.Fprintf(lines, "**/%s\n", hiddenFiles[v])
 		switch link, repo := above(dir, agentFiles[v][0]); {
@@ -73,7 +74,7 @@ func seenByGit(dir string) (map[string]string, error) {
 		case repo != "":
 			why[v] = repo + " is a Git repository of its own"
 		default:
-			fmt.Fprintf(&files, "%s\x00%s\x00", agentFiles[v][0], hiddenFiles[v])
+			fmt.Fprintf(&files, "%s\x00%s\x00%s\x00", agentFiles[v][0], hiddenFiles[v], tempBeside(v))
 		}
 	}
 	if err := lines.Close(); err != nil {
@@ -101,11 +102,16 @@ func seenByGit(dir string) (map[string]string, error) {
 		}
 	}
 	for _, v := range Agents {
-		if shows[agentFiles[v][0]] != "" { // a rule for the folder of the plugin shows the files in it
-			why[v] = cmp.Or(shows[hiddenFiles[v]], shows[agentFiles[v][0]])
+		if shown := cmp.Or(shows[agentFiles[v][0]], shows[tempBeside(v)]); shown != "" {
+			why[v] = cmp.Or(shows[hiddenFiles[v]], shown) // a rule for the folder of the plugin shows the files in it
 		}
 	}
 	return why, nil
+}
+
+// tempBeside returns a name that a file of an agent can have before its own one.
+func tempBeside(v string) string {
+	return filepath.ToSlash(filepath.Join(filepath.Dir(agentFiles[v][0]), ".mcpscope-1.tmp"))
 }
 
 // above looks at the folders between dir and a file: whether one of them is a link, and which one is a
@@ -222,7 +228,8 @@ func realFile(path string) string {
 	return path
 }
 
-// AddExcludeLines appends the lines that an exclude file does not have yet, and returns them.
+// AddExcludeLines appends the lines that an exclude file does not have yet, and returns them. TempLine comes
+// before the first of them.
 func AddExcludeLines(path string, lines ...string) (added []string, err error) {
 	path = realFile(path)
 	old, err := readFile(path)
@@ -233,13 +240,17 @@ func AddExcludeLines(path string, lines ...string) (added []string, err error) {
 	if text != "" && !strings.HasSuffix(text, "\n") {
 		text += "\n"
 	}
+	was := text
+	if len(lines) > 0 && !hasLine(text, TempLine) {
+		text += TempLine + "\n"
+	}
 	for _, line := range lines {
 		if !hasLine(text, line) {
 			text += line + "\n"
 			added = append(added, line)
 		}
 	}
-	if len(added) == 0 {
+	if text == was {
 		return nil, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -250,21 +261,25 @@ func AddExcludeLines(path string, lines ...string) (added []string, err error) {
 
 // unhide takes back the lines that hide added for the agents that were cleaned.
 func (r *reconciler) unhide() error {
-	others := *r.m
-	others.Repos = maps.Clone(r.m.Repos)
-	delete(others.Repos, r.slug)
+	if path, _, err := ExcludeFile(r.root, "claude"); err == nil {
+		r.note(path) // the lines of the agents can all be the owner's, but TempLine is not
+	}
+	rest, repo := *r.m, r.repo
+	repo.Vendors = slices.DeleteFunc(slices.Clone(repo.Vendors), func(v string) bool { return slices.Contains(r.agents, v) })
+	rest.Repos = maps.Clone(r.m.Repos)
+	rest.Repos[r.slug] = repo
 	for _, path := range sortedKeys(r.files) {
 		rec := r.files[path]
 		if rec.Vendor != "git" || r.foreign(path, rec) {
 			continue
 		}
-		var gone []string
+		gone := []string{TempLine}
 		for _, line := range rec.Lines {
 			if slices.ContainsFunc(r.agents, func(v string) bool { return strings.HasSuffix(line, "/"+hiddenFiles[v]) }) {
 				gone = append(gone, line)
 			}
 		}
-		left, err := DropExcludeLines(&others, path, r.root, gone, r.StateDir)
+		left, err := DropExcludeLines(&rest, path, r.root, gone, r.StateDir)
 		if err != nil {
 			return err
 		}
@@ -332,7 +347,7 @@ func everyReceipt(stateDir string) iter.Seq2[string, receipt] {
 // repository shares with all its worktrees. A line stays when one of these folders is connected and
 // needs it. It also stays when it hides a file with entries of MCPScope: a disconnect can leave such
 // a file, and the access token is in it. left are the lines that stay only for that. root is one of
-// the folders, because Git does not list the one of a submodule.
+// the folders, because Git does not list the one of a submodule. TempLine stays as long as another line does.
 func DropExcludeLines(m *manifest.Manifest, path, root string, lines []string, stateDir string) (left []string, err error) {
 	old, err := readFile(path)
 	if old == nil || err != nil || len(lines) == 0 {
@@ -357,6 +372,7 @@ func DropExcludeLines(m *manifest.Manifest, path, root string, lines []string, s
 			left = append(left, line)
 		}
 	}
+	needed[TempLine] = len(needed)+len(left) > 0 || slices.ContainsFunc(folders, func(dir string) bool { return len(tempsIn(writtenIn(dir)...)) > 0 })
 	path = realFile(path)
 	kept := strings.Builder{}
 	for _, line := range strings.SplitAfter(string(old), "\n") {

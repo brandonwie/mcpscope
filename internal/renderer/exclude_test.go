@@ -19,21 +19,21 @@ func TestExcludeFileKeepsItsPermissions(t *testing.T) {
 	if err := os.Chmod(path, 0o664); err != nil { // the umask of this computer must not matter
 		t.Fatal(err)
 	}
-	mode := func(when string) {
+	check := func(when, text string) {
 		t.Helper()
 		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o664 {
 			t.Errorf("%s: %v %v", when, fi.Mode(), err)
+		}
+		if raw, err := os.ReadFile(path); err != nil || string(raw) != text {
+			t.Errorf("%s: %q %v", when, raw, err)
 		}
 	}
 	if added, err := AddExcludeLines(path, "/.mcp.json"); err != nil || len(added) != 1 {
 		t.Fatal(added, err)
 	}
-	mode("after a line came")
-	if _, err := DropExcludeLines(&manifest.Manifest{}, path, repo, []string{"/.mcp.json"}, t.TempDir()); err != nil {
+	check("after a line came", "*.log\n.mcpscope-*.tmp\n/.mcp.json\n")
+	if _, err := DropExcludeLines(&manifest.Manifest{}, path, repo, []string{"/.mcp.json", TempLine}, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
-	mode("after the line went")
-	if raw, err := os.ReadFile(path); err != nil || string(raw) != "*.log\n" {
-		t.Errorf("%q %v", raw, err)
-	}
+	check("after the line went", "*.log\n")
 }

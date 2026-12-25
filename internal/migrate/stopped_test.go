@@ -2,6 +2,7 @@ package migrate
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -204,4 +205,22 @@ func TestAChangeThatFailsLeavesNothing(t *testing.T) {
 			t.Errorf("%+v %v", list, err)
 		}
 	})
+}
+
+// A command that is killed in the middle of a write leaves a file or a folder with the access token in it. The next
+// restore took it for a file of the owner, so a link did not come back.
+func TestARestoreRemovesWhatAStoppedOneLeft(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.write(s.at("shared/codex/config.toml"), "model = \"o3\"\n")
+	s.must(os.Symlink(s.at("shared/codex"), filepath.Join(web, ".codex")))
+	before := s.work()
+	id := s.connect(web, with("notion"), takeover).BackupID
+	s.write(filepath.Join(web, ".codex", ".mcpscope-17.tmp"), "Bearer 1")
+	s.write(filepath.Join(web, ".agents", "plugins", ".mcpscope-bk-4.tmp", "mcpscope-repo", "mcp_config.json"), "Bearer 1")
+	if rep := s.restore(id); len(rep.Skipped) != 0 {
+		t.Errorf("%q", rep.Skipped)
+	}
+	s.same("after the restore", s.work(), before)
 }

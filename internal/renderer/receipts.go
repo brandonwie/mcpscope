@@ -121,6 +121,9 @@ func (r *reconciler) run() (retErr error) {
 	// Also after an error, because some files are written by then.
 	defer func() { retErr = errors.Join(retErr, save()) }()
 	r.noReceipts = old == nil
+	if err := r.removeTemps(filepath.Dir(path), filepath.Dir(realFile(ClaudeConfigPath(r.ClaudeConfigDir)))); err != nil {
+		return err
+	}
 	agents := r.agents
 	if agents == nil {
 		agents = r.repo.Vendors
@@ -169,6 +172,9 @@ func (r *reconciler) attachAll(dir string, agents []string, save func() error) (
 	before := len(r.report.Actions)
 	if !r.CheckOnly && !r.DryRun {
 		r.lock = gitrepo.Settled(dir, time.Second)
+	}
+	if err := r.removeTemps(writtenIn(dir)...); err != nil {
+		return r.report.Actions[before:], err
 	}
 	for _, v := range agents {
 		r.unlinked = false
@@ -501,7 +507,11 @@ func (r *reconciler) cleanRest(done []string) error {
 			})
 			continue
 		}
-		if err := r.attach(dir, rec.Vendor); err != nil {
+		err := r.removeTemps(writtenIn(dir)...)
+		if err == nil {
+			err = r.attach(dir, rec.Vendor)
+		}
+		if err != nil {
 			return err
 		}
 	}

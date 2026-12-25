@@ -189,6 +189,9 @@ func (r *restoration) run() error {
 		return err
 	}
 	r.planRepos()
+	for _, dir := range r.folders {
+		renderer.RemoveTemps(dir) // else they look like files of the owner
+	}
 	r.planFiles()
 	undo := BackupRecord{Kind: "restore", RestoreOf: r.rec.ID, RepoSlug: r.rec.RepoSlug, RepoPath: r.rec.RepoPath, ManifestPath: r.rec.ManifestPath}
 	id, err := withBackup(r.state, undo, r.capture, r.apply)
@@ -883,7 +886,7 @@ func (r *restoration) eachExclude(do func(item *BackedUpItem, had, ours []string
 			for _, dir := range renderer.Folders(repo.settings, repo.slug) {
 				for _, agent := range renderer.Agents {
 					if path, line, err := renderer.ExcludeFile(dir, agent); err == nil && path == item.OriginalPath {
-						ours, root = append(ours, line), dir
+						ours, root = append(ours, line, renderer.TempLine), dir
 					}
 				}
 			}

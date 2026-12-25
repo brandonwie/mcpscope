@@ -47,6 +47,7 @@ func TestARuleThatShowsAFileKeepsTheTokenOutOfIt(t *testing.T) {
 		{"one file", ".gitignore", "!/.codex/config.toml\n", ".codex/config.toml", ".gitignore has the rule !/.codex/config.toml in line 1"},
 		{"rules in a folder", ".opencode/.gitignore", "# mine\n!*.json\n", ".opencode/opencode.json", ".opencode/.gitignore has the rule !*.json in line 2"},
 		{"a folder", ".gitignore", "!.agents/plugins/*/\n", agyConfig, "a rule in .gitignore shows its folder"},
+		{"a file that is not complete yet", ".opencode/.gitignore", "!*.tmp\n", ".opencode/opencode.json", ".opencode/.gitignore has the rule !*.tmp in line 1"},
 		{"a folder that stays hidden", ".gitignore", ".codex/\n!.codex/config.toml\n", "", ""},
 		{"a file in a hidden folder", ".gitignore", "!mcp_config.json\n", "", ""},
 	} {
