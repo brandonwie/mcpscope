@@ -11,10 +11,12 @@ final class BundledDaemonManager: DaemonManaging {
     private let env = ProcessInfo.processInfo.environment
     private var stateOverride: String? { env["MCPSCOPE_STATE_DIR"].flatMap { $0.isEmpty ? nil : $0 } }
     private var stateDir: String {
-        stateOverride ?? env["MCPSCOPE_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? "\(home)/.mcpscope"
+        stateOverride ?? env["MCPSCOPE_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? usualDir
     }
+    private var usualDir: String { "\(home)/.mcpscope" }
     private var sockPath: String { "\(stateDir)/run/mcpscope.sock" }
-    var supportsLaunchAgent: Bool { stateOverride == nil }
+    /// There is one LaunchAgent for each user, and it serves the usual folder.
+    var supportsLaunchAgent: Bool { stateDir == usualDir }
     private var hasLaunchAgent: Bool {
         supportsLaunchAgent && FileManager.default.fileExists(
             atPath: "\(home)/Library/LaunchAgents/dev.brandonwie.mcpscope.daemon.plist"

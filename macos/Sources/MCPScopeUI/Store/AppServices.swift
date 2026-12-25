@@ -5,7 +5,7 @@ import MCPScopeCore
 /// the service is a child process of the app unless it runs as a LaunchAgent.
 @MainActor
 public protocol DaemonManaging: AnyObject {
-    /// False when the app works on a private state folder (`MCPSCOPE_STATE_DIR`). A LaunchAgent
+    /// False when the app works on a folder of its own (`MCPSCOPE_STATE_DIR` or `MCPSCOPE_HOME`). A LaunchAgent
     /// always serves the normal one.
     var supportsLaunchAgent: Bool { get }
     /// Starts the service unless one already answers. After an uninstall it first waits until the
