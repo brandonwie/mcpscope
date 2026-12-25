@@ -40,12 +40,20 @@ extension AppStore {
     private func letCodexUse(_ slug: String, in folder: String) -> Task<Void, Never> {
         change(.codexTrust(slug), failure: "Could not let Codex use the settings of \(slug)") { [self] in
             postCodexTrust(try await backend.trustCodex(repoPath: folder), of: slug)
-            // The service reports no change of the settings of Codex, so nobody else reads these again. Until the new checks are
-            // there, the page shows the old ones, and this one is not true any more.
-            health.value?.checks.removeAll { $0.name == "codex.trust" }
-            if health.value != nil { loadHealth() }
             if backups.value != nil { loadBackups() }
-            for found in scan.value?.repos ?? [] where found.connectedSlug == slug { await checkAgain(found.root) }
+            await readAgainAboutCodex(in: [slug]).value
+        }
+    }
+
+    /// Codex trusts these repositories now. The service reports no change of the settings of Codex, so nobody else reads these
+    /// again. Until the new checks are there, the page shows the old ones, and this one is not true any more.
+    @discardableResult
+    func readAgainAboutCodex(in slugs: [String]) -> Task<Void, Never> {
+        guard !slugs.isEmpty else { return Task {} }
+        health.value?.checks.removeAll { $0.name == "codex.trust" }
+        if health.value != nil { loadHealth() }
+        return Task {
+            for found in scan.value?.repos ?? [] where found.connectedSlug.map(slugs.contains) == true { await checkAgain(found.root) }
         }
     }
 
@@ -81,5 +89,10 @@ extension AppStore {
     private func rowAboutCodex(_ slug: String) -> AttentionItem? {
         attention.first { $0.ignoredByCodex == slug }
             ?? scan.value?.repos.first { $0.connectedSlug == slug }.flatMap { rowAboutCodex(in: $0) }
+    }
+
+    /// The status says nothing about this found repository, only its last check does. Codex can have heard a yes since then.
+    func hasOldRowAboutCodex(_ found: FoundRepo) -> Bool {
+        rowAboutCodex(in: found).map { !attention.contains($0) } ?? false
     }
 }

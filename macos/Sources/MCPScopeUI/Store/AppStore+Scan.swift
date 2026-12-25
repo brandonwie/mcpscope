@@ -225,15 +225,15 @@ extension AppStore {
         change(.repo(repo.root), failure: "Could not check \(repo.name)") { [self] in await checkAgain(repo.root) }
     }
 
-    /// Reads the found repos again that are connected in another way than before. That happens on the page of a repo and
-    /// in the Terminal.
-    func checkChangedRepos() async {
+    /// Reads the found repos again that are connected in another way than before, or that Codex can trust by now. That
+    /// happens on the page of a repo, in the Terminal and in Codex.
+    package func checkChangedRepos() async {
         // The page that asks for this can go away. A check that ends halfway would look like one that has failed.
         await Task {
             // A change of the app itself looks at the repo when it is done.
             for found in scan.value?.repos ?? [] where !isPending(.repo(found.root)) {
                 let now = repos.first { $0.fullPath == found.root } ?? found.connectedSlug.flatMap(repo)
-                if now?.vendors != found.row?.vendors { await checkAgain(found.root) }
+                if now?.vendors != found.row?.vendors || hasOldRowAboutCodex(found) { await checkAgain(found.root) }
             }
         }.value
     }

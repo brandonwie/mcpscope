@@ -529,7 +529,10 @@ extension AppStore {
         noticeStart(of: fresh)
         confirmed.snapshot = fresh
         publish()
-        removeErrors(aboutSolved: before.filter { old in !fresh.attention.contains { $0.id == old.id } })
+        let solved = before.filter { old in !fresh.attention.contains { $0.id == old.id } }
+        removeErrors(aboutSolved: solved)
+        // The user can also say yes in Codex itself. A click in this app reads the rest again by itself.
+        readAgainAboutCodex(in: solved.compactMap(\.ignoredByCodex).filter { !isPending(.codexTrust($0)) })
         finishSignIns()
         lookForImportsOnFirstRun()
     }

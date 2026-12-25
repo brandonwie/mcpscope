@@ -21,6 +21,10 @@ struct ConnectView: View {
         // Somebody can also import servers and connect repositories in the Terminal while the page is open.
         .task(id: store.servers.map(\.name)) { store.loadImports() }
         .task(id: store.repos.map { [$0.slug] + $0.vendors }) { await store.checkChangedRepos() }
+        // The user comes back, perhaps from Codex and with a yes there.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await store.checkChangedRepos() }
+        }
     }
 }
 

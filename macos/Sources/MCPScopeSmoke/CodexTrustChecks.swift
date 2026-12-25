@@ -12,6 +12,7 @@ extension MCPScopeSmoke {
         try await checkCodexAnswersWithoutChange()
         try await checkCodexError()
         try await checkCodexAfterConnect()
+        try await checkYesInCodex()
     }
 
     private static let explanation = "Codex then uses all settings in the .codex folder of this repository, not only the ones of MCPScope."
@@ -27,6 +28,8 @@ extension MCPScopeSmoke {
     private static func row(_ store: AppStore) throws -> AttentionItem {
         try value(of: store.attention.first { $0.code == "codex_not_trusted" })
     }
+
+    private static func namesCodex(_ store: AppStore) -> Bool { store.healthSummary.findings.contains { $0.title.contains("Codex") } }
 
     /// Clicks the button of the row and the button of the question.
     private static func letCodexUse(_ item: AttentionItem, _ store: AppStore) throws {
@@ -178,21 +181,34 @@ extension MCPScopeSmoke {
         for name in ["api-server", "mobile-app"] { await store.connect(try found(name)).value }
         let row = try value(of: store.rowAboutCodex(in: found("api-server")))
         try expect(store.attention.contains(row) && row.repo == "api-server", "the row of the status: \(row)")
-        // The user says yes in Codex itself. The status knows it first.
+        /// The notes of the page that say the same as the row.
+        func notes(_ name: String) throws -> [String] {
+            ConnectReview(try found(name), connected: store.repos).notes.filter { $0.contains("Codex does not trust") }
+        }
+        try expect(try notes("api-server").isEmpty, "nothing twice")
+        try expect(try store.rowAboutCodex(in: found("mobile-app")) == nil && notes("mobile-app").count == 1, "Codex is not one of its agents, so a note is enough")
+        // The user says yes in Codex itself. The status knows it first, and the page must not go back to its older check.
+        cli.held = ["audit"]
         cli.codexTrust["api-server"] = "trusted"
         await store.refresh().value
-        try expect(try store.rowAboutCodex(in: found("api-server")) == nil, "no old answer")
+        try expect(try store.rowAboutCodex(in: found("api-server")) == nil && notes("api-server").isEmpty, "no old answer")
+        cli.release()
+        try await eventually("a new check") { (try? found("api-server").plan?.codexTrust) == .trusted }
 
+        // While no server is on, the status has no such row, and only a new check knows what Codex has heard.
         cli.codexTrust["api-server"] = "not_trusted"
         cli.on["api-server"] = ["linear": false]
-        cli.on["mobile-app"] = ["linear": false]
         await store.refresh().value
+        await store.checkAgain(try found("api-server")).value
         let own = try value(of: store.rowAboutCodex(in: found("api-server")))
         try expect(!store.attention.contains(own) && own == row, "the same words without the status: \(own)")
-        let review = ConnectReview(try found("api-server"), connected: store.repos)
-        try expect(review.notes.count == review.notes(below: own).count + 1 && review.notes(below: own).allSatisfy { !$0.contains("Codex does not trust") }
-            && review.notes(below: nil) == review.notes, "nothing twice: \(review.notes)")
-        try expect(try store.rowAboutCodex(in: found("mobile-app")) == nil, "Codex is not one of its agents")
+        try expect(try notes("api-server").isEmpty, "nothing twice")
+        cli.codexTrust["api-server"] = "trusted"
+        await store.checkChangedRepos()
+        try expect(try store.rowAboutCodex(in: found("api-server")) == nil, "the user has said yes in Codex and comes back")
+        let checks = cli.count("audit /tmp/dev/api-server")
+        await store.checkChangedRepos()
+        try expect(cli.count("audit /tmp/dev/api-server") == checks, "no check without a reason")
         cli.codexTrust["api-server"] = "refused"
         await store.checkAgain(try found("api-server")).value
         let refused = try value(of: store.rowAboutCodex(in: found("api-server")))
@@ -201,6 +217,24 @@ extension MCPScopeSmoke {
         store.accept(try value(of: store.confirmation))
         try await eventually("the change") { !store.isFixing(refused) }
         try expect(try store.rowAboutCodex(in: found("api-server")) == nil, "Codex uses the settings now")
+    }
+
+    /// The user says yes in Codex itself, and the status knows it first. The checks of Health are from before.
+    private static func checkYesInCodex() async throws {
+        let cli = FakeBackend()
+        cli.codexTrust = ["web-app": "not_trusted"]
+        let store = await makeStore(cli)
+        await store.loadHealth().value
+        await store.loadAudit().value
+        try expect(namesCodex(store), "a line in Health")
+        cli.held = ["doctor"]
+        cli.codexTrust["web-app"] = "trusted"
+        await store.refresh().value
+        try expect(store.attention.isEmpty && !namesCodex(store) && store.health.isLoading, "no old check: \(store.healthSummary.findings)")
+        cli.release()
+        try await eventually("the new checks") { !store.health.isLoading }
+        await store.refresh().value
+        try expect(!namesCodex(store) && cli.count("doctor") == 2, "the checks run once more, and not at every look: \(cli.calls)")
     }
 
     /// With the real tool, and with the settings of a Codex that nobody has. `store` has connected web-app.
@@ -248,6 +282,19 @@ extension MCPScopeSmoke {
         try await eventually("the settings as they were") { !store.isPending(.backup(backup.id)) }
         await store.loadBackups().value
         try expect(try content() == original && store.backups.value?.first?.changeTitle == "Took back Codex’s trust in web-app", "the restore: \(store.notices)")
+
+        // The user says yes in Codex itself. The older checks of Health and of the Connect page must not come back.
+        await store.loadHealth().value
+        await store.loadAudit().value
+        func oldAnswers() throws -> [String] {
+            let found = try value(of: store.scan.value?.repos.first)
+            return (store.healthSummary.findings.map(\.title) + ConnectReview(found, connected: store.repos).notes).filter { $0.contains("Codex") }
+        }
+        try expect(try oldAnswers() == [item.title], "only the row of the status: \(try oldAnswers())")
+        try await write(trusted)
+        try expect(try oldAnswers().isEmpty, "nothing about Codex: \(try oldAnswers())")
+        try await eventually("a new check") { store.health.value?.checks.contains { $0.name == "codex.trust" } == true }
+        try expect(try oldAnswers().isEmpty, "nothing about Codex after the new check: \(try oldAnswers())")
 
         // The user says no in Codex while the question is open.
         try await write(original)
