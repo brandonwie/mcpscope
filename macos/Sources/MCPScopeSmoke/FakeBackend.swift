@@ -213,7 +213,10 @@ final class FakeBackend: PartialBackend {
         on[slug] = nil
     }
 
-    func renderAll() async throws { try await run("render") }
+    func renderAll() async throws -> ConfigFilesReport {
+        try await run("render")
+        return try answer(["actions": []])
+    }
 
     func restore(backupID: String) async throws -> RestoreResult {
         try await run("restore \(backupID)")

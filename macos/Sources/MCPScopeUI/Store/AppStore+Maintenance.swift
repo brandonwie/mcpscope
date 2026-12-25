@@ -30,13 +30,14 @@ extension AppStore {
     }
 
     /// Writes the config files of all connected repos and their worktrees again. Use it when a check
-    /// says that they are out of date.
+    /// says that they are out of date. MCPScope leaves alone what somebody else has written, and the notice says so.
     @discardableResult
     public func rewriteConfigFiles() -> Task<Void, Never> {
         change(.global(.configFiles), failure: "Could not rewrite the config files") { [self] in
-            try await backend.renderAll()
-            post(.success, "The config files of all repositories are up to date.", about: .global(.configFiles))
-            if health.value != nil { loadHealth() }
+            // Some files can be new also when the command ends with an error.
+            defer { if health.hasEnded { loadHealth() } else if configFiles.hasEnded { loadConfigFiles() } }
+            let rewrite = Rewrite(try await backend.renderAll())
+            post(rewrite.left.isEmpty ? .success : .warning, rewrite.title, detail: rewrite.detail, about: .global(.configFiles))
         }
     }
 
@@ -67,10 +68,7 @@ extension AppStore {
             change(.backup(id), failure: "Could not restore the backup") { [self] in
                 let result = try await backend.restore(backupID: id)
                 notices.removeAll { $0.backupID == id }
-                // The notice has room for six lines.
-                let all = result.skipped, left = all.count > 6 ? all.prefix(5) + ["And \(all.count - 5) more."] : all[...]
-                post(.success, question.done, detail: left.isEmpty ? nil : left.joined(separator: "\n"), about: .backup(id),
-                     backupID: result.undoBackupID)
+                post(.success, question.done, detail: noticeDetail(result.skipped), about: .backup(id), backupID: result.undoBackupID)
                 if backups.value != nil { loadBackups() }
                 if imports.value != nil { loadImports() }
                 if health.value != nil { loadHealth() }
