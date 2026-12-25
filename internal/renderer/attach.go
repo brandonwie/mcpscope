@@ -1,6 +1,7 @@
 package renderer
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -69,6 +70,19 @@ type place struct {
 	blocked bool   // MCPScope must leave it alone, and the report says why if that matters
 }
 
+// forAllWork returns the config file that an agent uses in every folder, when it can also be the one of a repository.
+func (o Options) forAllWork(v string) string {
+	home, err := os.UserHomeDir()
+	switch {
+	case err != nil:
+	case v == "codex":
+		return filepath.Join(cmp.Or(o.CodexHome, os.Getenv("CODEX_HOME"), filepath.Join(home, ".codex")), "config.toml")
+	case v == "opencode":
+		return filepath.Join(cmp.Or(os.Getenv("XDG_CONFIG_HOME"), filepath.Join(home, ".config")), "opencode", "opencode.json")
+	}
+	return ""
+}
+
 // look checks a place before anything is written. top is what a link can replace, below wt. part is
 // what a link of an old version leads to.
 func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
@@ -84,6 +98,12 @@ func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
 	}
 	if at.link = target != ""; at.link {
 		at.legacy = part != "" && r.legacyTarget(path, target, part)
+	}
+	file, own := filepath.Join(wt, agentFiles[v][0]), r.forAllWork(v)
+	if !at.link && !r.clean && own != "" && (SameFolder(file, own) || SameFolder(filepath.Dir(file), filepath.Dir(own))) {
+		// Some people keep it in a repository, and have a link to it in their home folder.
+		at.blocked = true
+		return at, r.refuse(v, file, "refused_foreign", "the agent uses this file for all your work, so it cannot have the servers of one repository", r.withoutCommand(v))
 	}
 	ask := top
 	if v == "codex" && !at.link {

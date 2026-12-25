@@ -259,6 +259,51 @@ func TestCleanSaysWhatItMustLeave(t *testing.T) {
 	}
 }
 
+// Some people keep the settings of an agent in a repository, and have a link to them in their home folder. What
+// MCPScope wrote there for this repository counted for all their work, and it had the access token.
+func TestSettingsForAllWork(t *testing.T) {
+	const codex, openCode = ".codex/config.toml", ".opencode/opencode.json"
+	link := func(r *sharedRepo, rel, from string) {
+		r.must(os.MkdirAll(filepath.Dir(filepath.Join(r.home, from)), 0o755))
+		r.must(os.Symlink(filepath.Join(r.dir, rel), filepath.Join(r.home, from)))
+	}
+	for name, c := range map[string]struct {
+		file, others string
+		share        func(r *sharedRepo)
+	}{
+		"a link to the folder of Codex":    {codex, "claude,agy,opencode", func(r *sharedRepo) { link(r, ".codex", ".codex") }},
+		"a link to the file of Codex":      {codex, "claude,agy,opencode", func(r *sharedRepo) { link(r, codex, codex) }},
+		"CODEX_HOME":                       {codex, "claude,agy,opencode", func(r *sharedRepo) { t.Setenv("CODEX_HOME", filepath.Join(r.dir, ".codex")) }},
+		"a link to the folder of OpenCode": {openCode, "claude,codex,agy", func(r *sharedRepo) { link(r, ".opencode", ".config/opencode") }},
+	} {
+		for _, connected := range []bool{false, true} {
+			t.Run(name, func(t *testing.T) {
+				r := newSharedRepo(t)
+				t.Setenv("XDG_CONFIG_HOME", "")
+				own := r.ownFiles()[c.file]
+				if connected { // the owner did it later
+					r.render(Options{})
+				}
+				c.share(r)
+				before := r.read(c.file)
+				rep, err := Render(r.m, r.opts)
+				a := r.about(rep, c.file)
+				if err != nil || a.Status != "refused_foreign" || a.Repair != "mcpscope adopt ~/web-app --vendors "+c.others || r.read(c.file) != before ||
+					a.Detail != "the agent uses this file for all your work, so it cannot have the servers of one repository" {
+					t.Errorf("%+v %v: %s", a, err, r.read(c.file))
+				}
+				if text := r.read(".mcp.json"); !strings.Contains(text, "/mcp/r/web-app/") {
+					t.Errorf("the other agents: %s", text)
+				}
+				r.clean()
+				if text := r.read(c.file); text != own {
+					t.Errorf("after the clean: %s", text)
+				}
+			})
+		}
+	}
+}
+
 func TestAFolderWithoutGitIsRefusedInWords(t *testing.T) {
 	r := newSharedRepo(t)
 	if err := os.Rename(filepath.Join(r.dir, ".git"), filepath.Join(r.home, "gone")); err != nil {

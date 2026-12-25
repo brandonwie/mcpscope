@@ -2,7 +2,6 @@ package renderer
 
 import (
 	"os"
-	"path/filepath"
 	"slices"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -16,18 +15,7 @@ import (
 // A clash that was there before the change does not stop it, and settings that MCPScope cannot read
 // do not either.
 func CodexClashes(before, after *manifest.Manifest, slug string, opts Options) []Action {
-	dir := opts.CodexHome
-	if dir == "" {
-		dir = os.Getenv("CODEX_HOME")
-	}
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil
-		}
-		dir = filepath.Join(home, ".codex")
-	}
-	path := filepath.Join(dir, "config.toml")
+	path := opts.forAllWork("codex")
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil
