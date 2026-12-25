@@ -49,7 +49,7 @@ type removal struct {
 	before, after *manifest.Manifest
 	unlisted      *manifest.Manifest           // after, but the catalog still has the server
 	agents        map[string][]string          // whose config files change, by repository
-	store         *oauth.Store                 // nil when it has nothing of the server
+	store         *oauth.Store                 // nil when it cannot have anything of the server
 	ownKey        func(oauth.TokenRecord) bool // finds the keys that go away
 	ownSignIn     func(oauth.TokenRecord) bool // and the sign-ins
 }
@@ -173,9 +173,7 @@ func (r *removal) planAccount(srv manifest.ServerConfig) {
 	_, signedIn := store.Get(id, srv.URL)
 	r.rep.Key, r.rep.SignIn = store.Has(r.ownKey), !shared && signedIn
 	r.rep.SignedOut = r.rep.Key || r.rep.SignIn
-	if r.rep.Key || store.Has(r.ownSignIn) {
-		r.store = store
-	}
+	r.store = store // also with nothing in it, because the service can save a sign-in at this moment
 }
 
 // keysOf finds the keys of a server that no other server in these settings uses, also those for an
@@ -199,16 +197,16 @@ func keyUsers(m *manifest.Manifest, ref, address string) (names []string) {
 	return names
 }
 
-// hasKeyStore tells whether there is a key store. To open one that is not there creates it.
+// hasKeyStore tells whether there is a key store. To open one that is not there creates it. The service makes the
+// folder at its start, and the file with the first account.
 func hasKeyStore(stateDir string) bool {
-	return slices.ContainsFunc([]string{manifest.VaultDir(stateDir), stateDir}, func(dir string) bool {
-		_, err := os.Stat(filepath.Join(dir, "tokens.enc"))
+	return slices.ContainsFunc([]string{manifest.VaultDir(stateDir), filepath.Join(stateDir, "tokens.enc")}, func(path string) bool {
+		_, err := os.Stat(path)
 		return !os.IsNotExist(err) // without the right to look, it is there
 	})
 }
 
-// save makes the change. The caller holds the locks. keys is nil when nothing of the server is in
-// the key store.
+// save makes the change. The caller holds the locks. keys is nil without a key store.
 func (r *removal) save(keys *oauth.Writer) error {
 	id, err := withBackup(r.StateDir, BackupRecord{
 		Kind: "remove", Server: r.Server, SignedOut: r.rep.SignIn, ManifestPath: r.ManifestPath,

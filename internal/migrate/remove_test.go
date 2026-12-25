@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
@@ -214,6 +215,33 @@ func TestARemovalForgetsTheSignIn(t *testing.T) {
 	s.must(store.Put(oauth.TokenRecord{ServerID: "sentry", UpstreamURL: sentry.URL, AccessToken: "again"}))
 	if rep := s.takeBack(list[0].ID); len(rep.Skipped) > 0 {
 		t.Errorf("%q", rep.Skipped)
+	}
+}
+
+// The service can save a sign-in while the command takes the server out of the settings. Nobody would know of that account
+// afterwards, so it goes too.
+func TestARemovalDuringTheEndOfASignIn(t *testing.T) {
+	s := newSandbox(t)
+	s.spread("sentry", sentry)
+	store := s.keys()
+	locked, removed, saved := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		saved <- store.WithWriteLock(func(w *oauth.Writer) error {
+			close(locked)
+			select {
+			case <-removed:
+			case <-time.After(200 * time.Millisecond): // the removal waits for this
+			}
+			none := func(oauth.TokenRecord) bool { return false }
+			return w.Swap(none, []oauth.TokenRecord{{ServerID: "sentry", UpstreamURL: sentry.URL, AccessToken: "signed-in"}})
+		})
+	}()
+	<-locked
+	s.remove("sentry")
+	close(removed)
+	s.must(<-saved)
+	if _, there := s.keys().Get("sentry", sentry.URL); there {
+		t.Error("the server is gone, and its sign-in is still there")
 	}
 }
 
