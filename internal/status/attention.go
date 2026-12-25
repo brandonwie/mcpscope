@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/failure"
 )
 
@@ -27,17 +28,21 @@ type Attention struct {
 const (
 	Critical = "critical" // nothing works
 	Warning  = "warning"  // something does not work
-	Info     = "info"     // a person chose this
+	Info     = "info"     // nothing is broken: a person chose this, or can still choose
 )
 
 var severities = []string{Critical, Warning, Info}
 
-// A subject is one thing that can have a problem: the service, a server, or a repo.
+// A subject is one thing that can have a problem: the service, a server, or a repo. Two more are about
+// what other apps do with them.
 type subject struct {
 	service *Snapshot
 	server  *Server
 	repo    *Repo
-	usedBy  []string // the repos in which agents notice the problem
+	usedBy  []string  // the repos in which agents notice the problem
+	t3      *t3Server // a server in T3 Code
+	codex   *Repo     // a repo whose servers Codex ignores
+	such    string    // names T3 Code as an example, where it is on this computer
 }
 
 // rules say what needs a person. The first rule that applies to a subject wins, so one
@@ -167,6 +172,32 @@ var rules = []struct {
 		detail:  "{problem}. Agents in {folders} may miss servers.",
 		command: "{repair}",
 	},
+	{
+		applies: func(s subject) bool { return s.t3 != nil && s.t3.off },
+		code:    "off_in_t3code", severity: Info,
+		title:  "{server} is turned off in T3 Code",
+		detail: "Agents in T3 Code do not load it, in any repository. Turn it on there: Settings > Tools > Found in your agents.{alias}",
+	},
+	{
+		applies: func(s subject) bool { return s.t3 != nil },
+		code:    "also_in_t3code", severity: Warning,
+		title:  "T3 Code has its own {server}",
+		detail: "{users} that one{where}, so the switches of MCPScope do not count there. Take it out or rename it in T3 Code: Settings > Tools.",
+	},
+	{
+		applies: func(s subject) bool { return s.codex != nil && s.codex.trust == audit.Refused },
+		code:    "codex_not_trusted", severity: Info,
+		title:   "Codex does not use the servers of {repo}",
+		detail:  "You told Codex not to trust the folder, so it ignores the settings in it.",
+		command: "mcpscope trust {repo}",
+	},
+	{
+		applies: func(s subject) bool { return s.codex != nil },
+		code:    "codex_not_trusted", severity: Info,
+		title:   "Codex does not use the servers of {repo}",
+		detail:  "It ignores the settings of a folder that it does not trust. Codex asks for that in a terminal, and other apps{such} do not.",
+		command: "mcpscope trust {repo}",
+	},
 }
 
 // attention lists what needs a person now, most severe first. Without a daemon the rows
@@ -178,8 +209,16 @@ func attention(s *Snapshot) []Attention {
 			subjects = append(subjects, subject{server: &s.Catalog[i], usedBy: repos})
 		}
 	}
+	subjects = append(subjects, s.inT3Code()...)
+	such := ""
+	if s.hasT3 {
+		such = " such as T3 Code"
+	}
 	for i := range s.Repos {
 		subjects = append(subjects, subject{repo: &s.Repos[i]})
+		if s.Repos[i].ignoredByCodex() {
+			subjects = append(subjects, subject{codex: &s.Repos[i], such: such})
+		}
 	}
 	items := []Attention{}
 	for _, sub := range subjects {
@@ -193,8 +232,11 @@ func attention(s *Snapshot) []Attention {
 			if sub.server != nil {
 				item.Server = sub.server.Name
 			}
-			if sub.repo != nil {
-				item.Repo = sub.repo.Slug
+			if sub.t3 != nil {
+				item.Server = sub.t3.name
+			}
+			if repo := cmp.Or(sub.repo, sub.codex); repo != nil {
+				item.Repo = repo.Slug
 			}
 			// A command can only restart an installed service. Every other one belongs to the program
 			// that started it. Where none can be installed, `service restart` says what to do by hand.
@@ -271,6 +313,10 @@ func (s subject) words() *strings.Replacer {
 		}
 		return strings.NewReplacer("{server}", s.server.Name, "{repos}", list(s.usedBy),
 			"{header}", header, "{headers}", headers, "{cause}", why.Cause, "{fix}", why.Fix, "{help}", help)
+	case s.t3 != nil:
+		return strings.NewReplacer("{server}", s.t3.name, "{alias}", s.t3.alias, "{users}", s.t3.users, "{where}", s.t3.where)
+	case s.codex != nil:
+		return strings.NewReplacer("{repo}", s.codex.Slug, "{such}", s.such)
 	default:
 		files, folders := s.repo.unwritten, "that folder"
 		if files.Folders > 1 {

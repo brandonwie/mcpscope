@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/term"
 )
 
@@ -166,7 +167,18 @@ func TestTextOfALocalServer(t *testing.T) {
 func TestHeadline(t *testing.T) {
 	paused, alsoPaused := remote("sentry", "disabled"), remote("figma", "disabled")
 	paused.Killed, alsoPaused.Killed = true, true
+	ignored := func(slug string, servers ...string) Repo { // Codex does not trust its folder
+		r := repo(slug, servers...)
+		r.trust = audit.NotTrusted
+		for i := range r.Servers {
+			r.Servers[i].agents = []string{"codex"}
+		}
+		return r
+	}
 	for want, s := range map[string]*Snapshot{
+		"Everything works except for 1 thing.":     online([]Server{remote("linear", "authenticated")}, ignored("web-app", "linear")),
+		"Everything works except for 2 things.":    online([]Server{paused}, ignored("web-app", "sentry")),
+		"1 thing needs your attention.\n":          online([]Server{remote("linear", "sign_in_required")}, ignored("web-app", "linear")),
 		"Everything works.":                        online(nil, repo("web-app")),
 		"Everything works except what you paused.": online([]Server{paused}, repo("web-app", "sentry")),
 		"1 thing needs your attention, and 2 servers are paused.": online(

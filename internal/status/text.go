@@ -30,7 +30,9 @@ func WriteText(p *term.Printer, s *Snapshot, repo string) {
 		for _, line := range wrap(a.Detail+" "+a.first, lineWidth-4) {
 			p.Printf("    %s\n", line)
 		}
-		p.Printf("    %s\n", p.Cyan(a.Command))
+		if a.Command != "" {
+			p.Printf("    %s\n", p.Cyan(a.Command))
+		}
 	}
 	tables := s.tables(p, items)
 	for i, r := range s.Repos {
@@ -56,9 +58,12 @@ func headline(p *term.Printer, items []Attention, repo string) string {
 	if repo != "" {
 		where = " in " + repo
 	}
-	paused := 0
+	info, paused := 0, 0
 	for _, a := range items {
 		if a.Severity == Info {
+			info++
+		}
+		if a.Code == "server_paused" {
 			paused++
 		}
 	}
@@ -69,8 +74,10 @@ func headline(p *term.Printer, items []Attention, repo string) string {
 		return p.Red("MCPScope is not working.")
 	case len(items) == paused:
 		return p.Green("Everything works" + where + " except what you paused.")
+	case len(items) == info:
+		return p.Green("Everything works" + where + " except for " + count(info, "thing", "things") + ".")
 	}
-	line := count(len(items)-paused, "thing needs", "things need") + " your attention" + where
+	line := count(len(items)-info, "thing needs", "things need") + " your attention" + where
 	if paused > 0 {
 		line += ", and " + count(paused, "server is", "servers are") + " paused"
 	}
@@ -126,7 +133,9 @@ func (s *Snapshot) tables(p *term.Printer, items []Attention) [][][]string {
 		digits = max(digits, len(strconv.Itoa(row.ToolCount)))
 	}
 	for _, a := range items {
-		problems[a.Server] = a.Code
+		if !a.aboutT3Code() {
+			problems[a.Server] = a.Code
+		}
 	}
 	tables := make([][][]string, len(s.Repos))
 	for i, r := range s.Repos {

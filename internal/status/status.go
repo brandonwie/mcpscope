@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/cache"
 	"github.com/brandonwie/mcpscope/internal/failure"
@@ -23,6 +24,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/stdio"
+	"github.com/brandonwie/mcpscope/internal/t3code"
 	"github.com/brandonwie/mcpscope/internal/version"
 )
 
@@ -58,6 +60,8 @@ type Snapshot struct {
 	installed bool   // launchd or systemd runs the daemon
 	byHand    bool   // nothing on this computer can keep the daemon running
 	unwritten []broker.Unwritten
+	t3        *t3code.Settings // nil when T3 Code has nothing to say
+	hasT3     bool             // T3 Code is on this computer
 }
 
 // ServerInfo is what a catalog row and a repo row both say about a server.
@@ -99,6 +103,8 @@ type RepoServer struct {
 	ServerInfo
 	Exposure string `json:"exposure"`
 	Enabled  bool   `json:"enabled"`
+
+	agents []string // that get it from MCPScope here
 }
 
 // Repo is one connected repo.
@@ -114,6 +120,7 @@ type Repo struct {
 	Servers        []RepoServer `json:"servers"`
 
 	unwritten broker.Unwritten // the config files that the daemon cannot write
+	trust     string           // whether Codex uses its config files, in the words of audit.CodexTrust.Of
 }
 
 // Collect reads the manifest, the repo folders and the daemon. When no daemon answers
@@ -369,6 +376,8 @@ func (s *Snapshot) addRepos(m *manifest.Manifest) {
 	for _, row := range s.Catalog {
 		servers[row.Name] = row.ServerInfo
 	}
+	s.t3, s.hasT3 = t3code.Read(), t3code.Home() != ""
+	trust := audit.LoadCodexTrust()
 	s.Repos = make([]Repo, 0, len(m.Repos))
 	for _, slug := range slices.Sorted(maps.Keys(m.Repos)) {
 		r := m.Repos[slug]
@@ -382,6 +391,9 @@ func (s *Snapshot) addRepos(m *manifest.Manifest) {
 		}
 		row.AbsPath, row.PathExists = locate(r.Path)
 		row.Worktrees = worktrees(row.AbsPath)
+		if row.PathExists {
+			row.trust = trust.Of(r)
+		}
 		if i := slices.IndexFunc(s.unwritten, func(u broker.Unwritten) bool { return u.Repo == slug }); i >= 0 {
 			row.unwritten = s.unwritten[i]
 		}
@@ -390,6 +402,7 @@ func (s *Snapshot) addRepos(m *manifest.Manifest) {
 				ServerInfo: servers[name],
 				Exposure:   r.Servers[name].EffectiveExposure(),
 				Enabled:    r.Servers[name].Enabled,
+				agents:     agentsWith(r, m.Servers[name]),
 			})
 		}
 		s.Repos = append(s.Repos, row)
