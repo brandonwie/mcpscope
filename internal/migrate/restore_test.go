@@ -177,7 +177,7 @@ func (s *sandbox) importSentry(global string) (backupID string) {
 				if err := manifest.Save(s.path, m); err != nil {
 					return err
 				}
-				return WriteGlobalConfig(global, []byte(`{"mcpServers": {}}`))
+				return os.WriteFile(global, []byte(`{"mcpServers": {}}`), 0o600)
 			})
 			return err
 		})

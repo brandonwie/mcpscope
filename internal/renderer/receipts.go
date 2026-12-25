@@ -388,9 +388,6 @@ func marked(v, p string, raw []byte) bool {
 	return strings.HasPrefix(doc.Comment, marker+":")
 }
 
-// errFileChanged reports that another program wrote a file while MCPScope was editing it.
-var errFileChanged = errors.New("another program changed the file at the same time")
-
 // apply brings one file from old to next and records it under key. next is nil to remove the
 // file, and old is nil when there is none. force also writes the same text again, to replace
 // a link by a file. note says what the reader should know about the result.
@@ -427,19 +424,16 @@ func (r *reconciler) write(p string, old, next []byte) (status string, err error
 		return "drift", nil
 	case r.DryRun:
 		return "would_update", nil
+	case next != nil:
+		return "updated", ReplaceFile(p, old, next, 0o600)
 	}
-	if now, err := os.ReadFile(p); err != nil && !os.IsNotExist(err) {
-		return "", err
-	} else if !bytes.Equal(now, old) {
-		return "", errFileChanged
+	if err = unchanged(p, old); err == nil {
+		err = os.Remove(p)
 	}
-	if next == nil {
-		if err := os.Remove(p); err != nil {
-			return "", FileError(p, err)
-		}
-		return "removed", nil
+	if err != nil {
+		return "", FileError(p, err)
 	}
-	return "updated", atomicWriteFile(p, next, 0600)
+	return "removed", nil
 }
 
 // removeEmpty removes folders, the innermost first, as long as they are empty.

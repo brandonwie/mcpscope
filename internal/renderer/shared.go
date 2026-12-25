@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/scanner"
@@ -38,9 +39,10 @@ type sharedJSON struct {
 func (r *reconciler) reconcileShared(t sharedJSON, desired map[string]any) error {
 	for try := 1; ; try++ {
 		// Claude Code rewrites its settings all day. Then the edit starts again from the new text.
-		if err := r.editShared(t, desired); !errors.Is(err, errFileChanged) || try == 4 {
+		if err := r.editShared(t, desired); !errors.Is(err, ErrFileChanged) || try == FileTries {
 			return err
 		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

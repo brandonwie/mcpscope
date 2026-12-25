@@ -102,6 +102,9 @@ func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
 // ownText finds entries of MCPScope in a file that MCPScope cannot or must not edit.
 var ownText = regexp.MustCompile(`//(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?/mcp/[rs]/|"stdio-shim"`)
 
+// HasToken reports whether a config file has entries of MCPScope, and with them its access token.
+func HasToken(text []byte) bool { return ownText.Match(text) }
+
 // leave refuses a place. While cleaning it does so only when entries of MCPScope stay there:
 // a file without them is none of its business.
 func (r *reconciler) leave(v, wt, path, status, reason, repair string) error {

@@ -309,9 +309,9 @@ func (rec *BackupRecord) rollback(bundle string) error {
 	var failed error
 	for i := len(items) - 1; i >= 0; i-- {
 		item := &items[i]
-		now, raw, err := describe(item.OriginalPath)
+		now, _, err := describe(item.OriginalPath)
 		if err == nil && !item.sameAs(now) {
-			if err = item.putGlobalBack(bundle, raw); err != nil {
+			if err = item.putGlobalBack(bundle); errors.Is(err, errNoGlobal) {
 				err = item.putBack(bundle, now)
 			}
 		}
@@ -323,28 +323,27 @@ func (rec *BackupRecord) rollback(bundle string) error {
 }
 
 // putGlobalBack takes back what a change did to a global agent config, which the agent can have
-// written in the same moment. It is an error when it is not such a file.
-func (item *BackedUpItem) putGlobalBack(bundle string, now []byte) error {
+// written in the same moment. It is errNoGlobal when it is not such a file.
+func (item *BackedUpItem) putGlobalBack(bundle string) error {
 	if item.Kind != "global_config" || item.EntryType != "file" {
-		return errors.New("not a file with servers")
+		return errNoGlobal
 	}
 	saved, err := item.content(bundle)
 	if err != nil {
 		return err
 	}
-	var removed, added []EntryRef
-	out, in := compareGlobals(item.OriginalPath, saved, now)
-	for _, e := range out {
-		removed = append(removed, e.EntryRef)
-	}
-	for _, e := range in {
-		added = append(added, e.EntryRef)
-	}
-	text, _, err := takeBack(item.OriginalPath, saved, now, removed, added)
-	if err != nil {
-		return err
-	}
-	return WriteGlobalConfig(item.OriginalPath, text)
+	return editGlobal(item.OriginalPath, func(now []byte) ([]byte, error) {
+		var removed, added []EntryRef
+		out, in := compareGlobals(item.OriginalPath, saved, now)
+		for _, e := range out {
+			removed = append(removed, e.EntryRef)
+		}
+		for _, e := range in {
+			added = append(added, e.EntryRef)
+		}
+		text, _, err := takeBack(item.OriginalPath, saved, now, removed, added)
+		return text, err
+	})
 }
 
 // putBack makes a path what it was. now says what is there.
