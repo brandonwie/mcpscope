@@ -1394,6 +1394,22 @@ func TestSlowReaderGetsMergedEvents(t *testing.T) {
 	}
 }
 
+// Something that the daemon started can hang, such as a local command.
+func TestShutdownKeepsToItsLimit(t *testing.T) {
+	d, _ := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{})
+	d.bridgeWG.Add(1)
+	t.Cleanup(d.bridgeWG.Done)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	ended := make(chan error, 1)
+	go func() { ended <- d.Shutdown(ctx) }()
+	select {
+	case <-ended:
+	case <-time.After(3 * time.Second):
+		t.Error("the daemon does not end")
+	}
+}
+
 func TestShutdownEndsEventStreams(t *testing.T) {
 	d, _ := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{})
 	stalledReader(t, d)
