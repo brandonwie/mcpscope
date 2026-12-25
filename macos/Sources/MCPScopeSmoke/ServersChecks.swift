@@ -50,7 +50,7 @@ extension MCPScopeSmoke {
         shelf.repos[1]["servers"] = [[String: Any]]()
         shelf.repos[2]["servers"] = [Shelf.use("notion", on: true)]
         await store.refresh().value
-        try expect(try store.users(of: row(store, "notion")) == "All repositories", "all that can have it")
+        try expect(try store.users(of: row(store, "notion")) == "api-server, mobile-app, web-app", "off where MCPScope only reads")
 
         // No agent misses a server that is on only where MCPScope reads.
         shelf.repos = [["slug": "docs-site", "track_only": true, "servers": [Shelf.use("linear", on: true)]]]

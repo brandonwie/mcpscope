@@ -60,11 +60,10 @@ extension AppStore {
         }
     }
 
-    /// The repositories that use a server, in one line. MCPScope can turn no server on in a repository that it only
-    /// reads, so "all" does not mean that one.
+    /// The repositories that use a server, in one line. A repository that MCPScope only reads counts like the others,
+    /// because the server can be off there.
     public func users(of row: ServerRow) -> String {
-        let possible = repos.filter { !$0.isReadOnly }.map(\.slug)
-        return possible.count > 1 && possible.allSatisfy(row.usedBy.contains) ? "All repositories" : row.usedBy.joined(separator: ", ")
+        repos.count > 1 && repos.map(\.slug).allSatisfy(row.usedBy.contains) ? "All repositories" : row.usedBy.joined(separator: ", ")
     }
 
     /// Where a server runs, and who starts it.
