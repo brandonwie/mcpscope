@@ -32,7 +32,7 @@ const (
 
 	cannotStart = "MCPScope cannot open its key store, so a new service could not start. "
 	goesOn      = "The one that runs now still works with the sign-ins and keys in its memory, so it stays. "
-	wouldMiss   = "The service that runs now can have sign-ins that a new one would miss, so it stays. "
+	wouldMiss   = "the service that runs now can have sign-ins that a new one would miss, so it stays. "
 )
 
 // takeDiskAway puts the key store on a disk that is not connected, and leaves a link in its place.
@@ -229,7 +229,7 @@ func TestWhoNamesTheKeyStore(t *testing.T) {
 	unsaved := both{off: words{check: "vault.save: warn: {why}, so nobody can sign in or save a key.: " + help}}
 	unsaved.on = words{
 		"warning: MCPScope cannot save into its key store: {why}. The service works, but it saves no new sign-in and no key, and a sign-in that it renews is lost when it ends. {way}.: {command}",
-		unsaved.off.check, "", wouldMiss + "{why}. " + help,
+		unsaved.off.check, "", sentence(wouldMiss) + "{why}. " + help,
 	}
 	hidden := words{check: "vault.open: warn: {why}.: " + help}
 	for name, tc := range map[string]struct {

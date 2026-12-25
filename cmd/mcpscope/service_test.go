@@ -291,7 +291,7 @@ func testServiceWithADamagedKeyStore(t *testing.T) {
 				t.Errorf("%s was refused, but it changed the service: %v", verb, calls)
 			}
 		}
-		succeeds(t, "service status", want+"\n")
+		succeeds(t, "service status", sentence(want)+"\n")
 		command := want[strings.LastIndex(want, ": ")+2:]
 		if out, err := exec.Command("sh", "-c", command).CombinedOutput(); err != nil {
 			t.Fatalf("%s: %v %s", command, err, out)
