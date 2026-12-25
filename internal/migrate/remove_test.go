@@ -395,11 +395,8 @@ func TestARemovalIsAllOrNothing(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newSandbox(t)
-			keyed := sentry
-			keyed.AuthTier, keyed.Headers = "vaulted_header", map[string]string{"X-Api-Key": sentryRef}
-			s.spread("sentry", keyed)
+			s.keyed()
 			s.must(s.keys().Put(oauth.TokenRecord{ServerID: "sentry", UpstreamURL: sentry.URL, AccessToken: "signed-in"}))
-			s.must(s.keys().PutHeader(sentryRef, sentry.URL, "key-1"))
 			s.must(os.MkdirAll(filepath.Join(s.state, "backups"), 0o700))
 			s.must(manifest.WithLock(s.path, func() error { return nil })) // makes the file of the lock
 			before := s.tree(s.home)
@@ -706,49 +703,85 @@ func TestARemovalWithoutTheFolder(t *testing.T) {
 	}
 }
 
-// A removal that was stopped in the middle, such as by a power cut, leaves a backup that does not
-// say how it ended. The settings are among its last steps.
-func TestRestoreOfARemovalThatWasStopped(t *testing.T) {
-	for name, saved := range map[string]bool{"before the settings were saved": false, "after that": true} {
+// serverChanges are the changes that are about one server or its agents, each in repositories that it needs.
+var serverChanges = map[string]func(s *sandbox) (change func() error){
+	"a removal": func(s *sandbox) func() error {
+		s.keyed()
+		return func() error {
+			_, err := RemoveServer(RemoveOptions{ManifestPath: s.path, StateDir: s.state, Server: "sentry"})
+			return err
+		}
+	},
+	"the restore of a removal": func(s *sandbox) func() error {
+		s.keyed()
+		id := s.remove("sentry").BackupID
+		return func() error { _, err := RestoreBackup(s.state, id); return err }
+	},
+	"other agents": func(s *sandbox) func() error {
+		s.restricted()
+		return func() error { _, _, err := s.setAgents("web-app", "agy"); return err }
+	},
+}
+
+// Such a change can stop between any two steps, such as by a power cut, and then its backup takes back what
+// was done. When a step fails, everything goes back at once.
+func TestAChangeOfAServerThatStopsOrFails(t *testing.T) {
+	for name, prepare := range serverChanges {
 		t.Run(name, func(t *testing.T) {
-			s := newSandbox(t)
-			s.save(catalog("notion"))
-			s.write(s.at(".claude.json"), `{}`)
-			s.importSentry(s.at(".claude.json"))
-			s.connect(s.newRepo("web-app"), with("notion", "sentry"))
-			before := s.tree(s.home)
-			settings := s.read(s.path)
-			id := s.remove("sentry").BackupID
-			if !saved {
-				s.write(s.path, settings)
-			}
-			s.editBackup(id, func(rec map[string]any, items []map[string]any) {
-				delete(rec, "completed_at")
-				for _, item := range items {
-					delete(item, "after_rel")
-					delete(item, "after_sha256")
+			step, stopped := 0, true
+			for ; stopped; step++ {
+				s := newSandbox(t)
+				change := prepare(s)
+				look := func() map[string]string {
+					files := s.work()
+					delete(files, filepath.Join(manifest.VaultDir(s.state), "tokens.enc")) // it differs after each write
+					return files
 				}
-			})
-			s.change(func(m *manifest.Manifest) { m.Servers["figma"] = catalog("figma").Servers["figma"] }) // later
-			s.takeBack(id)
-			m := s.settings()
-			if m.Servers["figma"].URL == "" {
-				t.Error("a server that came later is gone")
-			}
-			if !m.Repos["web-app"].Servers["sentry"].Enabled || m.Servers["sentry"].URL == "" {
-				t.Errorf("the server did not come back: %+v", m)
-			}
-			if key, _ := s.keys().GetHeader(sentryRef, sentry.URL); key != "key-1" {
-				t.Errorf("the key did not come back: %q", key)
-			}
-			after := s.tree(s.at("web-app"))
-			for path, text := range after {
-				if !strings.HasPrefix(path, s.at("web-app")) || before[path] != text && !entryOf("sentry").MatchString(text) {
-					t.Errorf("wrong file %s: %s", path, text)
+				key := func() string { value, _ := s.keys().GetHeader(sentryRef, sentry.URL); return value }
+				had := key() // to open the key store creates it
+				before := look()
+
+				stopped = s.stopAt(step, func() { s.must(change()) })
+				s.hidden("after the stop", s.at("web-app"), s.at("api-server"))
+				last := s.last()
+				if (last.CompletedAt == "") != stopped {
+					t.Errorf("%+v", last)
 				}
+				if rep := s.takeBack(last.ID); len(rep.Skipped) > 0 {
+					t.Errorf("%q", rep.Skipped)
+				}
+				s.same("after the stop and a restore", look(), before)
+
+				backups, err := ListBackups(s.state)
+				s.must(err)
+				if err := s.failAt(step, change); stopped {
+					s.mentions(err, "nothing was changed", "the disk is full")
+					s.same("after the error", look(), before)
+					if now, err := ListBackups(s.state); err != nil || len(now) != len(backups) {
+						t.Errorf("the change failed, but its backup stays: %+v, %v", now, err)
+					}
+				}
+				if stopped && key() != had {
+					t.Errorf("the key is %q and was %q", key(), had)
+				}
+				if t.Failed() {
+					t.Fatalf("stopped before step %d", step)
+				}
+			}
+			if step < 3 {
+				t.Errorf("the change has %d steps, so this test saw no stop in the middle", step-1)
 			}
 		})
 	}
+}
+
+// keyed connects repositories that have a server with a stored key.
+func (s *sandbox) keyed() {
+	s.Helper()
+	srv := sentry
+	srv.AuthTier, srv.Headers = "vaulted_header", map[string]string{"X-Api-Key": sentryRef}
+	s.spread("sentry", srv)
+	s.must(s.keys().PutHeader(sentryRef, sentry.URL, "key-1"))
 }
 
 // Some people keep manifest.json with their dotfiles and link it into the folder of MCPScope. A backup

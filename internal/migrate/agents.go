@@ -1,7 +1,6 @@
 package migrate
 
 import (
-	"os"
 	"path/filepath"
 	"slices"
 
@@ -53,6 +52,9 @@ func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents
 		if err := c.save("manifest", "", manifestPath); err != nil {
 			return err
 		}
+		if err := c.plan(next); err != nil {
+			return err
+		}
 		for _, name := range sortedKeys(plan) {
 			agents := changedAgents(plan[name])
 			if len(agents) == 0 {
@@ -63,11 +65,11 @@ func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents
 			}
 		}
 		return nil
-	}, func() (err error) {
-		if done, err = render(false); err != nil {
-			return err
-		}
-		return manifest.Save(manifestPath, next)
+	}, func() error {
+		return inOrder(
+			func() (err error) { done, err = render(false); return err },
+			func() error { return manifest.Save(manifestPath, next) },
+		)
 	})
 	if err != nil {
 		return nil, "", err
@@ -75,7 +77,7 @@ func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents
 	if lost := nameLostChanges(done[slug], changed); lost || !sameJSON(next.Servers, m.Servers) {
 		backupID = id
 	} else {
-		_ = os.RemoveAll(filepath.Join(backupsRoot(stateDir), id))
+		_ = deleteBundle(filepath.Join(backupsRoot(stateDir), id)) // one that stays does no harm
 	}
 
 	rep = &renderer.Report{Actions: []renderer.Action{}}

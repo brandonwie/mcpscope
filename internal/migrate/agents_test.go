@@ -204,7 +204,7 @@ func TestAServerThatOpenedForAnAgentClosesAgain(t *testing.T) {
 	// A repository that came later and uses it for that agent keeps it open.
 	s.connect(s.newRepo("later"), with("figma"), func(o *AdoptOptions) { o.Vendors = []string{"agy"} })
 	s.takeBack(id)
-	if got := s.settings().Servers["figma"].Vendors; !slices.Equal(got, []string{"agy", "claude", "codex"}) {
+	if got := slices.Sorted(slices.Values(s.settings().Servers["figma"].Vendors)); !slices.Equal(got, []string{"agy", "claude", "codex"}) {
 		t.Errorf("figma is only for %v, and later lost it", got)
 	}
 }
@@ -234,31 +234,6 @@ func TestARestoreOfAgentsLeavesOtherRepositoriesAlone(t *testing.T) {
 		t.Error("a later switch is gone")
 	}
 	s.same("the repository that left", s.tree(s.at("docs-site")), left)
-}
-
-// The settings are the last step of the change.
-func TestRestoreOfAgentsThatWereStopped(t *testing.T) {
-	for name, saved := range map[string]bool{"before the settings were saved": false, "after that": true} {
-		t.Run(name, func(t *testing.T) {
-			s := newSandbox(t)
-			s.restricted()
-			before, settings := s.tree(s.home), s.read(s.path)
-			_, id, err := s.setAgents("web-app", "agy")
-			s.must(err)
-			if !saved {
-				s.write(s.path, settings)
-			}
-			s.editBackup(id, func(rec map[string]any, items []map[string]any) {
-				delete(rec, "completed_at")
-				for _, item := range items {
-					delete(item, "after_rel")
-					delete(item, "after_sha256")
-				}
-			})
-			s.takeBack(id)
-			s.same("after the restore", s.tree(s.home), before)
-		})
-	}
 }
 
 func TestSetAgentsIsAllOrNothing(t *testing.T) {

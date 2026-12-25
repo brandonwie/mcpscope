@@ -83,12 +83,7 @@ func (r serverRestore) run() error {
 	}
 	rec := BackupRecord{Kind: "restore", RestoreOf: r.rec.ID, Server: r.name, ManifestPath: r.rec.ManifestPath}
 	id, err := withBackup(r.state, rec, r.capture, func() error {
-		for _, step := range []func() error{r.putFilesBack, r.putReceiptsBack, r.saveSettings, r.writeEntries} {
-			if err := step(); err != nil {
-				return err
-			}
-		}
-		return nil
+		return inOrder(r.hideFiles, r.putFilesBack, r.putReceiptsBack, r.saveSettings, r.writeEntries, r.showFiles)
 	})
 	if err == nil {
 		err = r.changeKeys(id)
@@ -116,9 +111,7 @@ func (r serverRestore) plan() (err error) {
 		return fmt.Errorf("nothing was restored, because MCPScope cannot read its settings now. `mcpscope doctor` says how to repair them: %w", err)
 	}
 	if r.after == nil {
-		if err := r.guessAfter(); err != nil {
-			return err
-		}
+		return fmt.Errorf("nothing was restored, because the backup %s does not say what the change did", r.rec.ID)
 	}
 	_, had := r.before.Servers[r.name]
 	if _, came := r.after.Servers[r.name]; !had && (!came || r.rec.Kind == "remove") {
@@ -132,24 +125,6 @@ func (r serverRestore) plan() (err error) {
 		return fmt.Errorf("nothing was restored, because %s does not fit into the settings of today: %w", r.name, err)
 	}
 	r.planFiles()
-	return nil
-}
-
-// guessAfter finds out how far a change came that was stopped in the middle. Only what the later
-// settings say about this server can be from it.
-func (r serverRestore) guessAfter() error {
-	later, err := r.laterSettings()
-	if err != nil {
-		return err
-	}
-	r.after = cloneManifest(r.before)
-	if delete(r.after.Servers, r.name); later.Servers[r.name].Transport != "" {
-		r.after.Servers[r.name] = later.Servers[r.name]
-	}
-	for _, slug := range sortedKeys(r.after.Repos) {
-		toggle, listed := later.Repos[slug].Servers[r.name]
-		setSwitch(r.after, slug, r.name, toggle, listed)
-	}
 	return nil
 }
 
@@ -278,6 +253,9 @@ func (r serverRestore) planFiles() {
 // capture saves everything that the restore can touch.
 func (r serverRestore) capture(c *change) error {
 	if err := c.save("manifest", "", r.rec.item("manifest").OriginalPath); err != nil {
+		return err
+	}
+	if err := c.plan(r.next); err != nil {
 		return err
 	}
 	if srv, goes := r.gone[r.name]; goes && r.keys != nil {

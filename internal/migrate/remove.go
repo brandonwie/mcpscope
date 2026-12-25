@@ -217,14 +217,15 @@ func (r *removal) save(keys *oauth.Writer) error {
 		c.RepoSlug = ""
 		return r.capture(c, keys)
 	}, func() error {
+		var steps []func() error
 		for _, slug := range sortedKeys(r.agents) {
-			_, left, err := renderer.RenderWithout(r.before, r.unlisted, slug, r.Server, r.renderOptions())
-			if err != nil {
+			steps = append(steps, func() error {
+				_, left, err := renderer.RenderWithout(r.before, r.unlisted, slug, r.Server, r.renderOptions())
+				r.addLeft(left)
 				return err
-			}
-			r.addLeft(left)
+			})
 		}
-		return manifest.Save(r.ManifestPath, r.after)
+		return inOrder(append(steps, func() error { return manifest.Save(r.ManifestPath, r.after) })...)
 	})
 	if err != nil {
 		return err
@@ -245,6 +246,9 @@ func (r *removal) save(keys *oauth.Writer) error {
 // moment, and one that somebody ends must not stay in a copy.
 func (r *removal) capture(c *change, keys *oauth.Writer) error {
 	if err := c.save("manifest", "", r.ManifestPath); err != nil {
+		return err
+	}
+	if err := c.plan(r.after); err != nil {
 		return err
 	}
 	if keys != nil {
