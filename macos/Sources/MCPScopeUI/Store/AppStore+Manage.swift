@@ -20,7 +20,7 @@ extension AppStore {
     /// Asks if a server should leave the catalog and every repo.
     public func askToRemoveServer(_ name: String) {
         let usedBy = server(name)?.usedBy ?? []
-        var lines = [usedBy.isEmpty ? "No repository uses it." : "It is on in \(usedBy.formatted()). Agents there lose it."]
+        var lines = [usedBy.isEmpty ? "No repository uses it." : "It is on in \(usedBy.inWords). Agents there lose it."]
         let isKey = server(name)?.signIn == .secretStored
         if canSignOut(of: name) { lines.append("MCPScope deletes its \(isKey ? "key" : "sign-in") from this Mac.") }
         lines.append("MCPScope makes a backup first, so you can take this back."
@@ -52,7 +52,7 @@ extension AppStore {
         change(.server(server), failure: "Could not take back the permission of \(server)") { [self] in
             let repos = try await backend.disallow(server: server).changedRepos
             post(.success, "MCPScope no longer runs the command of \(server).",
-                 detail: repos.isEmpty ? nil : "Agents in \(repos.formatted()) start it themselves, in new sessions.", about: .server(server))
+                 detail: repos.isEmpty ? nil : "Agents in \(repos.inWords) start it themselves, in new sessions.", about: .server(server))
         }
     }
 

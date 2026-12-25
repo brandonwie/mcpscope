@@ -13,7 +13,7 @@ extension AppStore {
         let old = files.filter { $0.state == .outOfDate }
         var found: [HealthFinding] = []
         if !old.isEmpty {
-            let repos = Set(old.map(\.repo)).sorted().formatted(.list(type: .and))
+            let repos = Set(old.map(\.repo)).sorted().inWords
             found.append(HealthFinding(id: "files.old", glyph: .problem, title: "Some config files are out of date",
                                        detail: "Agents in \(repos) still get the old settings.", places: old.map(place),
                                        repair: .rewriteConfigFiles, command: command(for: .global(.configFiles))))
@@ -83,7 +83,7 @@ extension AppStore {
     /// Nil for a conflict that this app does not know.
     private static func detour(_ code: String, _ servers: [String], agent: String,
                                repo: String) -> (title: String, detail: String, isRewritable: Bool)? {
-        let names = servers.formatted(.list(type: .and)), isOne = servers.count == 1
+        let names = servers.inWords, isOne = servers.count == 1
         let reach = "\(agent) reaches \(isOne ? "it" : "them") there without MCPScope, so a switch or a pause does not stop \(isOne ? "it" : "them")."
         switch code {
         case "global_direct_shadows_or_duplicates":

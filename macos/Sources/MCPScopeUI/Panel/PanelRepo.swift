@@ -58,7 +58,7 @@ private struct OpenRepo: View {
     let repo: RepoRow
 
     var body: some View {
-        let others = store.otherServers(for: repo), current = panel.current
+        let others = store.addableServers(for: repo), current = panel.current
         VStack(alignment: .leading, spacing: 0) {
             if let note = store.note(on: repo) {
                 Text(note)

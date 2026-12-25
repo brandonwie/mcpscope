@@ -82,7 +82,7 @@ extension AppStore {
         if let name = problem.server {
             if server(name) == nil {
                 words.title = "\(name) was removed"
-            } else if repos(using: name).isEmpty {
+            } else if use(of: name).active.isEmpty {
                 words.title = "\(name) is off everywhere"
             } else {
                 (words.title, words.detail) = ("\(name) works again", "Agents can use it now.")
@@ -95,29 +95,14 @@ extension AppStore {
         return words
     }
 
-    /// The repositories where agents miss the server when it does not work.
-    private func repos(using server: String) -> [RepoRow] {
-        repos.filter { $0.hasSwitches && $0.servers.contains { $0.name == server && $0.enabled } }
-    }
-
     private func names(ofReposUsing server: String) -> String {
-        let slugs = repos(using: server).map(\.slug)
-        switch slugs.count {
-        case 0: return "Agents"
-        case 1: return slugs[0]
-        case 2: return "\(slugs[0]) and \(slugs[1])"
-        default: return "\(slugs.count) repositories"
-        }
+        let slugs = use(of: server).active
+        return slugs.isEmpty ? "Agents" : slugs.count > 2 ? "\(slugs.count) repositories" : slugs.inWords
     }
 
     /// The servers that somebody uses or that are paused already. Only these are worth a pause everywhere.
     package var serversToPause: [CatalogServerRow] {
-        servers.filter { ($0.isPaused || !repos(using: $0.name).isEmpty) && canPause($0.name) }
-    }
-
-    /// The servers for the menu "Turn On Another Server".
-    package func otherServers(for repo: RepoRow) -> [CatalogServerRow] {
-        availableServers(for: repo.slug).filter { hasSwitch($0, in: repo) }
+        servers.filter { ($0.isPaused || !use(of: $0.name).active.isEmpty) && canPause($0.name) }
     }
 
     /// Whether the user can have the last switch in sessions that already run, instead of in the next one.

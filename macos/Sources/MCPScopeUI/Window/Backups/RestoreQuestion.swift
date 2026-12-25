@@ -41,7 +41,7 @@ private struct Words {
     var done: String?
 
     init(_ backup: BackupRecord) {
-        let agents = Set(backup.files.filter(\.isGlobal).compactMap(\.agent)).sorted().formatted(.list(type: .and))
+        let agents = Set(backup.files.filter(\.isGlobal).compactMap(\.agent)).sorted().inWords
         let global = agents.isEmpty ? nil : "the global settings of \(agents)"
         var parts = [Words.sentence(about: backup.files.filter { !$0.isGlobal }), global.map { "In \($0), only the changes of MCPScope go back." }]
         let before = "gets back the agents and switches that it had before, or leaves MCPScope if it was not connected then."

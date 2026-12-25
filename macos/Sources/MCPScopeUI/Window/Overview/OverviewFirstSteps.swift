@@ -29,7 +29,7 @@ struct OverviewFirstSteps: View {
     /// The store looks into the settings of the agents on the first start.
     private var importText: String {
         let found = store.imports.value?.plan.candidates.filter { !$0.alreadyInCatalog } ?? []
-        let agents = Set(found.flatMap(\.agents)).sorted().formatted(.list(type: .and))
+        let agents = Set(found.flatMap(\.agents)).sorted().inWords
         switch found.count {
         case 0: return "MCPScope reads the settings of Claude Code, Codex, Cursor and others."
         case 1: return "MCPScope found one server in the settings of \(agents)."

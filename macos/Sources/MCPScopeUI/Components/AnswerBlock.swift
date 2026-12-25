@@ -4,26 +4,23 @@ import SwiftUI
 /// Shows an `Answer`: a headline with the one prominent button of the view, then a quiet line for
 /// everything else that needs the user or that the user has paused.
 struct AnswerBlock: View {
-    enum Style { case panel, page }
-
     @Environment(AppStore.self) private var store
     var scope: Answer.Scope = .everything
-    var style: Style = .page
     /// For a page that knows more than the status.
     var answer: Answer?
 
     var body: some View {
         let answer = self.answer ?? store.answer(for: scope)
-        VStack(alignment: .leading, spacing: style == .panel ? 8 : 12) {
+        VStack(alignment: .leading, spacing: 12) {
             headline(answer.headline)
             ForEach(answer.lines.dropFirst()) { line in
                 HStack(spacing: Theme.gap) {
                     GlyphView(glyph: line.glyph, size: 14).frame(width: gutter)
                     link(to: line) {
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(line.title).font(style == .panel ? .system(size: 13) : .body)
-                            // A page has room for the reason. A pause needs none, because the user chose it.
-                            if style == .page, line.glyph != .paused, let detail = line.detail {
+                            Text(line.title)
+                            // A pause needs no reason, because the user chose it.
+                            if line.glyph != .paused, let detail = line.detail {
                                 Text(detail).font(.detail).foregroundStyle(.detail).lineLimit(2)
                             }
                         }
@@ -37,28 +34,28 @@ struct AnswerBlock: View {
     }
 
     /// All lines start at the same edge.
-    private var gutter: CGFloat { style == .panel ? Theme.gutter : 32 }
+    private let gutter: CGFloat = 32
 
     private func headline(_ line: Answer.Line) -> some View {
         HStack(spacing: Theme.gap) {
-            GlyphView(glyph: line.glyph, size: style == .panel ? 20 : 26).frame(width: gutter)
+            GlyphView(glyph: line.glyph, size: 26).frame(width: gutter)
             link(to: line) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(line.title)
-                        .font(style == .panel ? .panelHeadline : .pageHeadline)
+                        .font(.pageHeadline)
                         .accessibilityAddTraits(.isHeader)
                     if let detail = line.detail {
-                        Text(detail).font(style == .panel ? .detail : .callout).foregroundStyle(.detail)
+                        Text(detail).font(.callout).foregroundStyle(.detail)
                     }
                 }
-                .lineLimit(style == .panel ? 2 : 6)
+                .lineLimit(6)
                 .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: Theme.gap)
             if let title = line.button { button(title, line).buttonStyle(.borderedProminent) }
         }
         // The same height with and without a problem, so that the list below does not jump.
-        .frame(minHeight: style == .panel ? 38 : 44)
+        .frame(minHeight: 44)
     }
 
     private func button(_ title: String, _ line: Answer.Line) -> some View {

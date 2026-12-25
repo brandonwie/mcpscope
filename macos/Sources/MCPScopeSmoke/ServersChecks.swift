@@ -117,8 +117,8 @@ extension MCPScopeSmoke {
         let notion = try controls("notion")
         try expect(notion.canPause && notion.canTest && notion.testObstacle == nil && notion.key == nil, "a remote server: \(notion)")
         try expect(notion.testRepos == ["api-server", "web-app"], "no test in a read-only repository or without a folder: \(notion.testRepos)")
-        try expect(try controls("linear").testObstacle == "It is signed out" && controls("sentry").testObstacle == "It is paused"
-                   && controls("figma").testObstacle == "Its key is missing" && controls("github").testRepos == ["web-app"], "why a test cannot pass")
+        try expect(try controls("linear").testObstacle == "It is signed out." && controls("sentry").testObstacle == "It is paused."
+                   && controls("figma").testObstacle == "Its key is missing." && controls("github").testRepos == ["web-app"], "why a test cannot pass")
         try expect(try controls("github").key == .replace && controls("figma").key == .enter, "the form for a key")
 
         for name in ["slack", "zapier", "vercel"] {
@@ -140,14 +140,14 @@ extension MCPScopeSmoke {
         shelf.isRunning = false
         await store.refresh().value
         let stopped = try controls("notion")
-        try expect(stopped.serviceObstacle == "The service is not running" && stopped.testObstacle == stopped.serviceObstacle && stopped.canPause,
+        try expect(stopped.serviceObstacle == "The service is not running." && stopped.testObstacle == stopped.serviceObstacle && stopped.canPause,
                    "the reason of a stopped service, and still the control")
         try expect(try controls("github").key == .enter, "a key can be entered without the service")
 
         shelf.isRunning = true
         shelf.repos = shelf.repos.filter { $0["slug"] as? String == "docs-site" }
         await store.refresh().value
-        try expect(try controls("notion").testObstacle == "No agent gets it from MCPScope" && controls("github").testObstacle == "It is off in every repository",
+        try expect(try controls("notion").testObstacle == "No agent gets it from MCPScope." && controls("github").testObstacle == "It is off in every repository.",
                    "on only where MCPScope reads, and off")
     }
 
@@ -220,13 +220,13 @@ extension MCPScopeSmoke {
 
         shelf.isSlow = true
         let restart = store.restartService()
-        try expect(try why("notion") == "The service is starting." && store.controls(of: server(store, "notion")).testObstacle == "The service is starting"
+        try expect(try why("notion") == "The service is starting." && store.controls(of: server(store, "notion")).testObstacle == "The service is starting."
                    && store.whyNoRequests(to: server(store, "notion")) == "The service is starting.", "a start is not a stopped service")
         shelf.isSlow = false
         await restart.value
         shelf.isRunning = false
         await store.refresh().value
-        try expect(try why("notion") == "Start the service to see more.", "a stopped service")
+        try expect(try why("notion") == "The service is not running.", "a stopped service")
     }
 
     private static func checkKeyRemoval() async throws {

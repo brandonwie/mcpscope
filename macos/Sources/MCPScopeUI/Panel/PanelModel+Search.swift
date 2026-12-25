@@ -22,7 +22,7 @@ extension PanelModel {
         let search = ServerSearch(query), places = places
         var found: [(result: SearchResult, rank: [Int])] = []
         for (place, repo) in repos.enumerated() where repo.hasSwitches {
-            let others = store.otherServers(for: repo).map { RepoServerRow($0, enabled: false, exposure: nil) }
+            let others = store.addableServers(for: repo).map { RepoServerRow($0, enabled: false, exposure: nil) }
             for server in repo.servers.filter({ store.hasSwitch($0, in: repo) }) + others {
                 guard let score = search.score(server: server.name, repo: repo.slug) else { continue }
                 // Of equal results the ones in the first repository come first, because that is where the user is.

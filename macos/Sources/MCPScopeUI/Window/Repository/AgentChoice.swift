@@ -43,7 +43,7 @@ extension RepoRow {
     /// Which file belongs to which agent, on or off.
     public var agentFiles: String {
         let files = agentChoices.compactMap { agent in agent.file.map { "\($0) for \(agent.name)" } }
-        return "Each agent has its own file: \(files.formatted(.list(type: .and))). Git ignores the files that MCPScope writes."
+        return "Each agent has its own file: \(files.inWords). Git ignores the files that MCPScope writes."
     }
 
     /// The agents of the repository after one of them has changed.

@@ -243,7 +243,8 @@ extension AppStore {
     /// controls for that, and give this as their help.
     public var serviceObstacle: String? {
         if isServiceStarting { return "The service is starting." }
-        return snapshot?.brokerReachable == true ? nil : "The service is not running."
+        guard let snapshot else { return loadError == nil ? "MCPScope still reads its state." : "MCPScope cannot read its state." }
+        return snapshot.brokerReachable ? nil : "The service is not running."
     }
 
     /// Opens the browser to sign in to a remote server. One sign-in serves every repo and every agent.

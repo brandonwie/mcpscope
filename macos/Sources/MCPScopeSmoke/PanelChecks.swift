@@ -245,7 +245,7 @@ extension MCPScopeSmoke {
         try expect(readOnly.note == "Read only" && readOnly.names.map(\.name) == ["linear"] && readOnly.names[0].glyph == nil,
                    "a read-only repository has no states")
         try expect(store.summary(of: try repo("old", ["linear"], #","path_exists":false"#)).names.isEmpty, "a missing folder has no servers")
-        try expect(store.otherServers(for: web).map(\.name) == ["sentry"], "the servers that the repository does not have")
+        try expect(store.addableServers(for: web).map(\.name) == ["sentry"], "the servers that the repository does not have")
     }
 
     static func checkPanelContent() async throws {

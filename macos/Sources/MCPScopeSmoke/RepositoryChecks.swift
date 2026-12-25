@@ -69,7 +69,7 @@ extension MCPScopeSmoke {
             let problems = try report([failure]).problems
             try expect(problems.map(\.text) == [text] && problems.map(\.repair) == [repair], "\(text), not \(problems)")
         }
-        let two = ["Claude Code", "Codex"].formatted()
+        let two = "Claude Code and Codex"
         let old = try report(["claude config check failed: no", "loopback MCP probe failed: x", "codex config check failed: no"])
         try expect(old.problems.map(\.text) == ["The \(two) settings here do not point to MCPScope.", "notion did not answer: x"],
                    "one line for two agents, and every reason")
@@ -556,7 +556,7 @@ extension MCPScopeSmoke {
         cli.files = [file("web-app", "claude", "refused_foreign", "unmanaged file"), file("web-app", "codex", "refused_tracked"),
                      file("web-app", "agy", "refused_tracked")]
         await store.rewriteConfigFiles(of: "web-app").value
-        let two = ["Codex", "Antigravity"].formatted()
+        let two = "Codex and Antigravity"
         try expect(store.notices.last?.detail == "MCPScope does not write over the Claude Code settings of web-app: unmanaged file. "
             + "MCPScope does not change the \(two) settings of web-app, because Git tracks them.",
                    "a sentence for each reason: \(store.notices.last?.detail ?? "")")

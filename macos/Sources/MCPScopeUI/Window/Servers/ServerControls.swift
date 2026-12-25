@@ -38,9 +38,7 @@ extension AppStore {
             ? server.isDaemonProxied
             : isAllowed && (server.effectiveStdioMode == "daemon_managed" || rows.contains { $0.server.isGateway })
         let testRepos = testable.filter(\.server.enabled).map(\.repo)
-        let whyNoRepo = use(of: server.name).all.isEmpty ? "It is off in every repository" : "No agent gets it from MCPScope"
-        let serviceObstacle = isServiceStarting ? "The service is starting"
-            : snapshot?.brokerReachable == true ? nil : "The service is not running"
+        let whyNoRepo = use(of: server.name).all.isEmpty ? "It is off in every repository." : "No agent gets it from MCPScope."
 
         return ServerControls(
             serviceObstacle: serviceObstacle,
@@ -56,10 +54,10 @@ extension AppStore {
     }
 
     private func accountObstacle(of server: CatalogServerRow) -> String? {
-        if server.isPaused { return "It is paused" }
+        if server.isPaused { return "It is paused." }
         switch server.signIn {
-        case .required: return "It is signed out"
-        case .secretMissing: return "Its key is missing"
+        case .required: return "It is signed out."
+        case .secretMissing: return "Its key is missing."
         default: return nil
         }
     }

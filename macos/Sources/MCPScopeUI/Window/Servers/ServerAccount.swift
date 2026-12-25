@@ -36,7 +36,7 @@ struct ServerAccount: View {
             // A sign-in that is still there after its date can only be one that MCPScope renews.
             return date < .now ? "Renews automatically" : "Valid until \(date.formatted(date: .long, time: .omitted)), then MCPScope tries to renew it."
         case .secretStored, .secretMissing:
-            return server.keyHeaders.isEmpty ? nil : "Sent in \(server.keyHeaders.formatted())"
+            return server.keyHeaders.isEmpty ? nil : "Sent in \(server.keyHeaders.inWords)"
         case .unknown:
             return store.whyNoAccount(of: server)
         case .required:
@@ -81,8 +81,7 @@ struct ServerAccount: View {
 extension AppStore {
     /// Why nobody can say now if a server has its account or its key.
     public func whyNoAccount(of server: CatalogServerRow) -> String {
-        if isServiceStarting { return "The service is starting." }
-        guard snapshot?.brokerReachable == true else { return "Start the service to see more." }
+        if let serviceObstacle { return serviceObstacle }
         if server.isPaused { return "Resume the server to see more." }
         return server.isUnknownToService ? "The service does not know this server yet." : "Unknown state: \(server.oauthStatus ?? "none")"
     }

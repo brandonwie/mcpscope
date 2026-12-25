@@ -59,7 +59,7 @@ extension VerifyReport {
         (conflicts ?? []).filter { codes.contains($0.code) && texts.contains($0.message) }
     }
 
-    private func names(_ agents: [String]) -> String { agents.map(Agent.name).unique.formatted() }
+    private func names(_ agents: [String]) -> String { agents.map(Agent.name).unique.inWords }
 
     /// The test itself speaks to people who know how MCPScope works inside.
     private func words(for text: String) -> TestProblem {

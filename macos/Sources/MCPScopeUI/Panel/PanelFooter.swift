@@ -47,8 +47,8 @@ private struct PauseMenu: View {
         .buttonStyle(PanelRowStyle())
         .menuIndicator(.hidden)
         // Only the service can pause a server.
-        .disabled(store.snapshot?.brokerReachable != true)
-        .help(store.snapshot?.brokerReachable == false ? "The service must run to pause a server" : "")
+        .disabled(store.serviceObstacle != nil)
+        .help(store.serviceObstacle ?? "")
     }
 }
 

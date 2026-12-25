@@ -14,8 +14,8 @@ public struct ServerUse: Equatable, Sendable {
     /// Such as "On in web-app", or "On only in docs-site (read only)" when no agent gets it from MCPScope.
     var sentence: String {
         if all.isEmpty { return "Off in every repository" }
-        guard active.isEmpty else { return "On in \(active.count > 4 ? "\(active.count) repositories" : active.formatted())" }
-        return "On only in \((readOnly.map { "\($0) (read only)" } + missing.map { "\($0) (folder missing)" }).formatted())"
+        guard active.isEmpty else { return "On in \(active.count > 4 ? "\(active.count) repositories" : active.inWords)" }
+        return "On only in \((readOnly.map { "\($0) (read only)" } + missing.map { "\($0) (folder missing)" }).inWords)"
     }
 }
 

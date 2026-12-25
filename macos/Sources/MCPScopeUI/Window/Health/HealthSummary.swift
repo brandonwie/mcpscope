@@ -122,7 +122,7 @@ extension AppStore {
 
     /// The status has a problem only for a server that somebody uses. The checks look at all servers.
     private func finding(about server: CatalogServerRow, _ check: DoctorCheck) -> HealthFinding? {
-        let name = server.name, isUsed = isInUse(server)
+        let name = server.name, isUsed = !use(of: server.name).active.isEmpty
         if isSigningIn(to: name) {
             return HealthFinding(id: check.name, glyph: .working, title: "Signing in to \(name)",
                                  detail: "Finish the sign-in in your browser.", repair: .signIn(name))

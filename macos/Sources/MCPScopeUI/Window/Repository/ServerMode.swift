@@ -67,8 +67,8 @@ extension AppStore {
         setServer(server.name, in: repo.slug, on: mode == .gateway || server.enabled, exposure: mode)
     }
 
-    /// The servers for the Add menu. Those that sign in inside each agent are not in it, because a switch
-    /// would do nothing.
+    /// The servers for the Add menu of a repository, also in the panel. Those that sign in inside each agent are not in
+    /// it, because a switch would do nothing.
     public func addableServers(for repo: RepoRow) -> [CatalogServerRow] {
         availableServers(for: repo.slug).filter { hasSwitch($0, in: repo) }
     }

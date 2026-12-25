@@ -23,7 +23,7 @@ struct ReadOnlyRepository: View {
         }
         if !repo.servers.isEmpty {
             Section("Servers in Its Config Files") {
-                Text(repo.servers.map(\.name).formatted(.list(type: .and))).fixedSize(horizontal: false, vertical: true)
+                Text(repo.servers.map(\.name).inWords).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -49,7 +49,7 @@ struct RepositoryWithoutServers: View {
 
     var body: some View {
         if store.answer(for: .repo(repo.slug)).headline.glyph == .fine {
-            EmptyPage("No Servers Yet", symbol: "server.rack", text: "Add the first one for \(repo.agents.formatted(.list(type: .and))).") {
+            EmptyPage("No Servers Yet", symbol: "server.rack", text: "Add the first one for \(repo.agents.inWords).") {
                 AddServerMenu(repo: repo) { Text("Add Server…") }.menuStyle(.button).buttonStyle(.borderedProminent)
             }
             .asPage()

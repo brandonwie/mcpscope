@@ -14,7 +14,7 @@ extension AppStore {
             do {
                 try await backend.render(repo: slug)
             } catch {
-                let files = try? await backend.checkConfigFiles().files.filter { $0.repo == slug && $0.isRefused }
+                let files = try? await backend.checkConfigFiles().files.filter { $0.repo == slug && $0.isLeftAlone }
                 guard let files, !files.isEmpty else { throw error }
                 refusedFiles[slug] = files
                 return post(.error, failure + ".", detail: files.whyRefused, about: item, review: slug)
@@ -26,9 +26,6 @@ extension AppStore {
 }
 
 extension ConfigFile {
-    /// MCPScope does not write this file until the user has decided about it.
-    var isRefused: Bool { [.changedByHand, .foreign, .sharedInGit].contains(state) }
-
     /// The sentence about it. The name of the settings goes to the place of %@.
     fileprivate var refusal: String {
         switch state {
@@ -44,7 +41,7 @@ extension [ConfigFile] {
     var whyRefused: String {
         map(\.refusal).unique.map { refusal in
             let agents = filter { $0.refusal == refusal }.map { Agent.name(of: $0.vendor) }.unique
-            return refusal.replacing("%@", with: "the \(agents.formatted()) settings of \(self[0].repo)")
+            return refusal.replacing("%@", with: "the \(agents.inWords) settings of \(self[0].repo)")
         }.joined(separator: " ")
     }
 }

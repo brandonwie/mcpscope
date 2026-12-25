@@ -48,6 +48,9 @@ public struct ConfigFile: Codable, Equatable, Identifiable, Sendable {
         default: return status.hasPrefix("refused") ? .foreign : .upToDate
         }
     }
+
+    /// MCPScope does not write this file until the user has decided about it.
+    public var isLeftAlone: Bool { [.changedByHand, .foreign, .sharedInGit].contains(state) }
 }
 
 extension CLIRunner {

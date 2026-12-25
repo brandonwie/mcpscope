@@ -21,7 +21,7 @@ extension AppStore {
         let old = files.filter { $0.state == .outOfDate }, left = files.filter(\.isLeftAlone)
         var problems: [AttentionItem] = []
         if !old.isEmpty {
-            let repos = Set(old.map(\.repo)).sorted().formatted(.list(type: .and))
+            let repos = Set(old.map(\.repo)).sorted().inWords
             problems.append(AttentionItem(code: "files_old", severity: .warning,
                                           title: old.count == 1 ? "1 config file is out of date" : "\(old.count) config files are out of date",
                                           detail: "Agents in \(repos) still get the old settings.", command: "mcpscope render"))

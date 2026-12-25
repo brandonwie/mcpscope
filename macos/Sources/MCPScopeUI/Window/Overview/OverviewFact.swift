@@ -54,7 +54,7 @@ extension AppStore {
         guard loadError == nil else {
             return OverviewFact(kind: .signIns, value: "Not known", place: .servers(), help: "Open Servers")
         }
-        let needed = servers.filter { isInUse($0) && !$0.isPaused && $0.isRemote && $0.isDaemonProxied }
+        let needed = servers.filter { !use(of: $0.name).active.isEmpty && !$0.isPaused && $0.isRemote && $0.isDaemonProxied }
         // A key can be there although the server does not accept it. Only the answer above knows that.
         let refused = attention.filter { [.signIn, .setHeader].contains($0.action) }.compactMap(\.server)
         let broken = needed.filter { [.required, .secretMissing].contains($0.signIn) || refused.contains($0.name) }
@@ -65,12 +65,6 @@ extension AppStore {
         return OverviewFact(kind: .signIns, value: value, glyph: broken.isEmpty ? nil : .problem,
                             place: .servers(broken.count == 1 ? broken[0].name : nil),
                             help: broken.count == 1 ? "Open \(broken[0].name)" : "Open Servers")
-    }
-
-    /// True when agents get the server from MCPScope. In a read-only repository they have their own settings, and in a
-    /// missing folder there are none. The status counts in the same way, so the facts never contradict the answer.
-    func isInUse(_ server: CatalogServerRow) -> Bool {
-        server.usedBy.compactMap(repo).contains { !$0.isReadOnly && !$0.isMissing }
     }
 
     private var configFilesFact: OverviewFact {

@@ -81,7 +81,7 @@ extension AppStore {
     public func whyNoRequests(to server: CatalogServerRow) -> String {
         let can = controls(of: server)
         guard server.isRemote || can.canTest else { return "Each agent starts this server itself, so its requests do not appear here." }
-        if let obstacle = can.serviceObstacle { return obstacle + "." }
+        if let obstacle = can.serviceObstacle { return obstacle }
         if let error = activity.error { return "MCPScope could not read the last requests: \(error)" }
         return activity.hasLoaded ? "None of the last requests went to it." : "Reading the last requests…"
     }

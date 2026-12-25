@@ -22,7 +22,7 @@ struct ServerConnection: View {
                             .font(.system(size: 12, design: .monospaced))
                             .lineLimit(6)
                     }
-                    if !server.envNames.isEmpty { Fact("Environment") { Text(server.envNames.formatted()) } }
+                    if !server.envNames.isEmpty { Fact("Environment") { Text(server.envNames.inWords) } }
                     if server.allowDaemonStdio == true { Fact("Permission") { Text("MCPScope may run the command") } }
                 }
                 if let tools { Fact("Tools") { Text(tools) } }

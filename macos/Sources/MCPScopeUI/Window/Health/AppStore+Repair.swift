@@ -52,7 +52,7 @@ extension AppStore {
                 // Each line starts with the ID that the service has for the server.
                 let ids = refused.map { String($0.prefix { $0 != ":" }) }
                 let names = ids.map { id in servers.first { $0.brokerKey == id }?.name ?? id }.sorted()
-                post(.warning, "The service did not accept \(names.formatted(.list(type: .and))).", detail: noticeDetail(refused),
+                post(.warning, "The service did not accept \(names.inWords).", detail: noticeDetail(refused),
                      about: .global(.service))
             }
             loadHealth()
