@@ -258,6 +258,10 @@ func (c keyChange) clear(m *manifest.Manifest, store *oauth.Store) (string, erro
 		}
 		done = c.server + " had no stored key"
 	}
+	before, err := loadManifest(c.path) // what follows changes the maps of m
+	if err != nil {
+		return "", err
+	}
 	m.Servers[c.server] = srv
 	for _, repo := range m.Repos {
 		if t := repo.Servers[c.server]; t.EffectiveExposure() == "gateway" && !srv.UsesDaemonProxy() {
@@ -265,16 +269,24 @@ func (c keyChange) clear(m *manifest.Manifest, store *oauth.Store) (string, erro
 			repo.Servers[c.server] = t
 		}
 	}
-	if err := m.Validate(); err != nil { // a key is gone for good, so look first
-		return "", err
-	}
-	if err := store.ClearHeaders(old); err != nil {
-		return "", err
-	}
-	if changed {
-		if err := manifest.Save(c.path, m); err != nil {
-			return "", err
+	save := func(m *manifest.Manifest) error {
+		if !changed {
+			return nil
 		}
+		return manifest.Save(c.path, m)
+	}
+	// A key is gone for good, so it goes last. When it cannot go, the settings go back.
+	err = store.WithWriteLock(func(w *oauth.Writer) error {
+		if err := save(m); err != nil {
+			return err
+		}
+		if err := w.ClearHeaders(old); err != nil {
+			return errors.Join(err, save(before))
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
 	}
 	return done + ". " + c.withoutKey(srv, store), nil
 }
