@@ -50,7 +50,7 @@ struct FoundRepos: View {
                 ForEach(scan.warnings, id: \.self) { Text($0) }
                 if let way = FolderScan.wayToAllow(scan.warnings) { Text(way) }
             }
-            .font(.detail).foregroundStyle(.detail)
+            .detailText()
         }
     }
 

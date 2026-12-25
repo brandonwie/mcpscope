@@ -94,9 +94,11 @@ extension View {
             .accessibilityLabel(sentence).accessibilityHint(hint ?? "")
     }
 
-    /// Text of the second level that can need several lines, such as the footer of a section.
+    /// Text of the second level that can need several lines. Every note below a section uses it, because macOS 15 would put
+    /// one at the right edge.
     func detailText() -> some View {
         font(.detail).foregroundStyle(.detail)
+            .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
     }

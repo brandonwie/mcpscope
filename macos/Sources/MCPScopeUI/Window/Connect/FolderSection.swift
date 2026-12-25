@@ -27,8 +27,7 @@ struct FolderSection: View {
             header
         } footer: {
             if !hasNews {
-                Text("MCPScope only reads MCP settings files there. It never searches your whole home folder.")
-                    .font(.detail).foregroundStyle(.detail)
+                Text("MCPScope only reads MCP settings files there. It never searches your whole home folder.").detailText()
             }
         }
         // What is open belongs to one folder.
