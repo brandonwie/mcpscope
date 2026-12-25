@@ -255,6 +255,9 @@ extension AppStore {
     public func signIn(to server: String) -> Task<Void, Never> {
         change(.server(server), failure: "Could not start the sign-in to \(server)") { [self] in
             let start = try await backend.loginBroker(server: self.server(server)?.brokerKey ?? server)
+            guard !start.isNotNeeded else {
+                return post(.info, "\(server) needs no sign-in. Agents can use it already.", about: .server(server))
+            }
             if start.browserOpened == false { host?.open(try signInPage(start.authURL)) }
             waitForSignIn(to: server)
             post(.info, "Finish the sign-in to \(server) in your browser.", about: .server(server))
@@ -282,7 +285,7 @@ extension AppStore {
     /// Whether to offer Sign In: the service runs and knows the server, which uses an account that is not signed in.
     public func canSignIn(to server: String) -> Bool {
         guard let row = self.server(server), row.isRemote, row.authTier == "broker", !row.isPaused, !row.isUnknownToService else { return false }
-        return row.signIn != .signedIn && snapshot?.brokerReachable == true
+        return ![.signedIn, .notNeeded].contains(row.signIn) && snapshot?.brokerReachable == true
     }
 
     /// Whether to offer Sign Out, or Remove Key when `signIn` is `.secretStored`.

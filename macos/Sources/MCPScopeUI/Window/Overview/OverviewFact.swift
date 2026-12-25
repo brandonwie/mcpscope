@@ -54,7 +54,9 @@ extension AppStore {
         guard loadError == nil else {
             return OverviewFact(kind: .signIns, value: "Not known", place: .servers(), help: "Open Servers")
         }
-        let needed = servers.filter { !use(of: $0.name).active.isEmpty && !$0.isPaused && $0.isRemote && $0.isDaemonProxied }
+        let needed = servers.filter {
+            !use(of: $0.name).active.isEmpty && !$0.isPaused && $0.isRemote && $0.isDaemonProxied && $0.signIn != .notNeeded
+        }
         // A key can be there although the server does not accept it. Only the answer above knows that.
         let refused = attention.filter { [.signIn, .setHeader].contains($0.action) }.compactMap(\.server)
         let broken = needed.filter { [.required, .secretMissing].contains($0.signIn) || refused.contains($0.name) }

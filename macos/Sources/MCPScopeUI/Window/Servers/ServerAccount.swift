@@ -25,7 +25,8 @@ struct ServerAccount: View {
         case .required: return "Signed out"
         case .secretStored: return "Key saved"
         case .secretMissing: return "Key missing"
-        case .unknown, .notNeeded, .byAgent: return usesKey ? "Uses a key" : "Uses an account"
+        case .notNeeded: return "No sign-in needed"
+        case .unknown, .byAgent: return usesKey ? "Uses a key" : "Uses an account"
         }
     }
 
@@ -40,7 +41,7 @@ struct ServerAccount: View {
         case .unknown:
             return store.whyNoAccount(of: server)
         case .required:
-            return "One sign-in for every agent"
+            return server.isPaused ? "Resume the server to sign in." : "One sign-in for every agent"
         case .notNeeded, .byAgent:
             return nil
         }

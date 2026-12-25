@@ -91,9 +91,12 @@ public protocol ServerFacts {
     var brokerID: String? { get }
     var killed: Bool { get }
     var oauthStatus: String? { get }
+    /// As `oauthStatus`, but also right for a paused server. Only the catalog of a newer tool has it.
+    var accountStatus: String? { get }
 }
 
 extension ServerFacts {
+    public var accountStatus: String? { nil }
     /// True for a server on the network, false for a command on this Mac.
     public var isRemote: Bool { transport != "stdio" }
     /// The user stopped this server in every repo at once.
@@ -113,12 +116,13 @@ extension ServerFacts {
         guard isRemote else { return .notNeeded }
         // MCPScope never writes any other remote server into a config file, so it controls nothing there.
         guard isDaemonProxied else { return .byAgent }
-        switch oauthStatus {
+        switch isPaused ? accountStatus ?? oauthStatus : oauthStatus {
         case "authenticated": return .signedIn
         case "sign_in_required": return .required
         case "vaulted_header": return .secretStored
         case "header_missing": return .secretMissing
-        // The daemon is offline, still connecting, or hides the state because the server is paused.
+        case "none": return .notNeeded
+        // The daemon is offline, still connecting, or an old one that hides the state of a paused server.
         default: return .unknown
         }
     }
@@ -126,7 +130,7 @@ extension ServerFacts {
 
 /// Whether a server can use an account, in the words the app needs.
 public enum SignInState: Equatable, Sendable {
-    /// A command on this Mac has no account.
+    /// A command on this Mac has no account, and some remote servers let everybody in.
     case notNeeded
     /// Each agent signs in to this server on its own. MCPScope is not involved.
     case byAgent
@@ -135,7 +139,7 @@ public enum SignInState: Equatable, Sendable {
     /// An API key or another secret header is in the vault.
     case secretStored
     case secretMissing
-    /// Nobody can tell now: the service is stopped, or the server is paused.
+    /// Nobody can tell now, for example because the service is stopped.
     case unknown
 }
 
@@ -154,6 +158,7 @@ public struct CatalogServerRow: Codable, Equatable, Identifiable, Sendable, Serv
     public let brokerAlive: Bool
     public var killed: Bool
     public let oauthStatus: String?
+    public let accountStatus: String?
     public let toolCount: Int?
     public let readOnlyToolCount: Int?
 
@@ -178,6 +183,7 @@ public struct CatalogServerRow: Codable, Equatable, Identifiable, Sendable, Serv
         case brokerID = "broker_id"
         case brokerAlive = "broker_alive"
         case oauthStatus = "oauth_status"
+        case accountStatus = "account_status"
         case toolCount = "tool_count"
         case readOnlyToolCount = "readonly_tool_count"
         case lastError = "last_error"
@@ -800,15 +806,20 @@ public struct LoginStart: Codable, Equatable, Sendable {
     public let authURL: String?
     /// False when the daemon could not open the browser. Then somebody must open `authURL`.
     public let browserOpened: Bool?
+    /// The server lets everybody in, so there is no page to open.
+    public var isNotNeeded: Bool { signIn == "not_needed" }
+    private let signIn: String?
 
-    public init(authURL: String? = nil, browserOpened: Bool? = nil) {
+    public init(authURL: String? = nil, browserOpened: Bool? = nil, isNotNeeded: Bool = false) {
         self.authURL = authURL
         self.browserOpened = browserOpened
+        signIn = isNotNeeded ? "not_needed" : nil
     }
 
     enum CodingKeys: String, CodingKey {
         case authURL = "auth_url"
         case browserOpened = "browser_opened"
+        case signIn = "sign_in"
     }
 }
 

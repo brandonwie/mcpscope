@@ -53,7 +53,17 @@ extension MCPScopeSmoke {
         try expect(fact(.signIns).value == "1 of 1 valid" && fact(.signIns).glyph == nil && store.answer().headline.glyph == .fine,
                    "agents in a read-only repo have their own sign-ins: \(fact(.signIns))")
 
-        cli.readOnly = []
+        // Nobody signs in to a server that lets everybody in.
+        (cli.readOnly, cli.state.open) = ([], ["linear"])
+        cli.state.revision += 1
+        await store.refresh().value
+        try expect(fact(.signIns).value == "1 of 1 valid" && fact(.signIns).glyph == nil, "no sign-in to count: \(fact(.signIns))")
+        (cli.state.on, cli.state.open) = (["web-app": ["linear": true]], ["linear"])
+        cli.state.revision += 1
+        await store.refresh().value
+        try expect(fact(.signIns).value == "None needed", "only servers without an account: \(fact(.signIns))")
+
+        (cli.state.on, cli.state.open) = (PageBackend().state.on, [])
         cli.state.signedOut = []
         cli.state.paused = ["linear"]
         cli.state.revision += 1

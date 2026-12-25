@@ -18,6 +18,8 @@ final class FakeBackend: PartialBackend {
     var gateway: Set<String> = []
     var paused: Set<String> = []
     var signedOut: Set<String> = ["linear"]
+    /// Remote servers that let everybody in.
+    var open: Set<String> = []
     var signInPage = "https://example.com/authorize"
     var hasLegacyHome = false
     var candidates = ["notion", "sentry"]
@@ -85,11 +87,12 @@ final class FakeBackend: PartialBackend {
         func server(_ name: String) -> [String: Any] {
             let isPaused = paused.contains(name)
             let row: [String: Any] = ["name": name, "broker_alive": isRunning && !isPaused, "killed": isPaused]
+            let account = open.contains(name) ? "none" : signedOut.contains(name) ? "sign_in_required" : "authenticated"
             let kind: [String: Any] = ownSignIn.contains(name) ? ["transport": "http", "auth_tier": "vendor_managed"]
                 : name == "playwright" ? ["transport": "stdio", "auth_tier": "none", "command": "npx", "args": ["@playwright/mcp"]]
                 : ["transport": "http", "auth_tier": "broker", "broker_id": "\(name)-id",
-                   "oauth_status": !isRunning ? "unknown" : isPaused ? "disabled"
-                       : signedOut.contains(name) ? "sign_in_required" : "authenticated"]
+                   "oauth_status": !isRunning ? "daemon_offline" : isPaused ? "disabled" : account,
+                   "account_status": isRunning ? account : "daemon_offline"]
             return row.merging(kind) { $1 }
         }
         let names = Set(on.values.flatMap(\.keys)).union(on.isEmpty ? [] : ["sentry"]).sorted()
@@ -169,6 +172,7 @@ final class FakeBackend: PartialBackend {
 
     func loginBroker(server: String) async throws -> LoginStart {
         try await run("login \(server)")
+        if open.contains(where: { "\($0)-id" == server }) { return try answer(["sign_in": "not_needed"]) }
         return LoginStart(authURL: signInPage, browserOpened: false)
     }
 

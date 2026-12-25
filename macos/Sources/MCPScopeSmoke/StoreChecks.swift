@@ -284,6 +284,25 @@ extension MCPScopeSmoke {
         await impatient.signIn(to: "linear").value
         try expect(host.opened == ["HTTPS://example.com/"], "a web page: \(host.opened)")
         try await eventually("no endless wait for the browser") { !impatient.isSigningIn(to: "linear") }
+
+        // Some servers let everybody in. The service can learn that only when somebody wants to sign in.
+        host.opened = []
+        let early = makeStore(cli, host: host)
+        await early.refresh().value
+        (cli.signedOut, cli.open) = ([], ["linear"])
+        await early.signIn(to: "linear").value
+        try expect(host.opened.isEmpty && !early.isSigningIn(to: "linear")
+            && early.notices.map(\.text) == ["linear needs no sign-in. Agents can use it already."], "nothing to open: \(early.notices)")
+        try expect(!early.canSignIn(to: "linear") && !early.canSignOut(of: "linear") && early.overall == .fine
+            && early.server("linear").flatMap(early.state) == nil && early.panelLines.allSatisfy { $0.button == nil },
+                   "a server without an account is just ready: \(early.panelLines)")
+
+        // The account of a paused server is known too.
+        cli.paused = ["linear", "notion"]
+        cli.revision += 1
+        await early.refresh().value
+        try expect(early.server("linear")?.signIn == .notNeeded && early.server("notion")?.signIn == .signedIn && early.canSignOut(of: "notion"),
+                   "what a pause hides")
     }
 
     // MARK: The event stream

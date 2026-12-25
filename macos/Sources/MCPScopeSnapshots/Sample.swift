@@ -83,6 +83,9 @@ final class Sample: PartialBackend {
             + [Server(name: "slack", url: "https://mcp.slack.com/mcp", tier: "vendor_managed")]).sorted { $0.name < $1.name }
     }
 
+    /// These servers let everybody in.
+    private let open: Set<String> = ["aws-knowledge", "cloudflare-docs"]
+
     /// The service does not start before the old data has moved.
     private var isRunning: Bool { mood != .stopped && mood != .oldData && !hasLegacyHome }
     private var isLarge: Bool { mood == .many || mood == .outage || !troubles.isEmpty }
@@ -105,10 +108,13 @@ final class Sample: PartialBackend {
             row["stdio_mode"] = "shim"
             row["allow_daemon_stdio"] = server.isAllowed
         } else if server.tier != "vendor_managed" {
-            row["broker_id"] = server.name
-            row["oauth_status"] = !isRunning ? "daemon_offline" : isPaused ? "disabled"
+            let account = !isRunning ? "daemon_offline"
                 : server.tier == "vaulted_header" ? "vaulted_header"
+                : open.contains(server.name) ? "none"
                 : mood == .attention && server.name == "linear" ? "sign_in_required" : "authenticated"
+            row["broker_id"] = server.name
+            row["account_status"] = account
+            row["oauth_status"] = isPaused && isRunning ? "disabled" : account
         }
         if let signIn = troubles.first(where: { $0.name == server.name })?.signIn { row["oauth_status"] = signIn }
         return row
@@ -218,7 +224,7 @@ final class Sample: PartialBackend {
             row["used_by"] = usedBy(server.name)
             row["key_headers"] = server.tier == "vaulted_header" ? ["Authorization"] : []
             row["env_names"] = server.name == "postgres-local" ? ["PGPASSWORD"] : []
-            if server.tier == "broker", server.url != nil { row["token_expires_at"] = time(-26 * 24 * 3600) }
+            if server.tier == "broker", server.url != nil, !open.contains(server.name) { row["token_expires_at"] = time(-26 * 24 * 3600) }
             return row
         }
         let rows = currentRepos.map { repo -> [String: Any] in

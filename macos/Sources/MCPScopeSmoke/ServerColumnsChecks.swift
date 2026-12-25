@@ -127,7 +127,7 @@ extension MCPScopeSmoke {
         shelf.failures["web-app"] = ["server \"vercel\" is not registered in daemon"]
         await store.testConnection(of: "vercel", in: "web-app").value
         try expect(buttons("vercel", "web-app") == [.restartService], "a server that the service does not know")
-        shelf.set("vercel", ["oauth_status": "not_needed"])
+        shelf.set("vercel", ["oauth_status": "none"])
         await store.refresh().value
         try expect(test("vercel", "web-app") == nil, "no old reason after that")
 
