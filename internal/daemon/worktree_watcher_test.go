@@ -354,7 +354,9 @@ func TestEditIsSeenWhileWorktreesGetTheirFiles(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Error("the daemon ignores the limit for its end")
 	}
-	noErr(t, errors.Join(os.Remove(receipt), held.Close(), <-ended))
+	noErr(t, os.Remove(receipt))
+	release(t, held, "{}")
+	noErr(t, <-ended)
 }
 
 func TestSyncRunsOncePerChange(t *testing.T) {
@@ -467,11 +469,12 @@ func TestLostFolderHoldsUpNothing(t *testing.T) {
 	if ev := log.next("change"); !slices.Equal(ev.Topics, []string{"config"}) {
 		t.Fatalf("an edit: topics %v", ev.Topics)
 	}
-	// Each look that waits costs a thread, and Go ends a process that has too many.
-	stacks := make([]byte, 1<<20)
-	if n := bytes.Count(stacks[:runtime.Stack(stacks, true)], []byte("daemon.readFolder(")); n != 1 {
-		t.Fatalf("%d looks wait for the folder", n)
-	}
+	// Each look that waits costs a thread, and Go ends a process that has too many. A look at the
+	// other repository can run at this moment, but that one ends.
+	waitFor(t, "the end of all looks but one", func() bool {
+		stacks := make([]byte, 1<<20)
+		return bytes.Count(stacks[:runtime.Stack(stacks, true)], []byte("daemon.readFolder(")) == 1
+	})
 	before := time.Now()
 	noErr(t, d.Shutdown(ctx))
 	if took := time.Since(before); took > time.Second {

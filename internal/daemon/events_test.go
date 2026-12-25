@@ -1076,14 +1076,25 @@ func addWorktree(t *testing.T, root, folder string) string {
 	return gitdir
 }
 
-// makePipe puts a named pipe in the place of a file. Whoever opens it to read waits there.
+// makePipe puts a named pipe in the place of a file. Whoever opens it to read waits there, at
+// the latest until the end of the test.
 func makePipe(t *testing.T, path string) string {
 	t.Helper()
 	noErr(t, errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), syscall.Mkfifo(path+".pipe", 0o600), os.Rename(path+".pipe", path)))
+	t.Cleanup(func() {
+		if fi, err := os.Lstat(path); err != nil || fi.Mode()&os.ModeNamedPipe == 0 {
+			return
+		}
+		if pipe, err := os.OpenFile(path, os.O_RDWR, 0); err == nil { // This never waits.
+			noErr(t, os.Remove(path))
+			release(t, pipe, "\n")
+		}
+	})
 	return path
 }
 
-// release ends the wait at a named pipe. The reader gets this text.
+// release ends the wait at a named pipe. The reader gets this text. There has to be one: a Mac
+// sometimes does not tell the reader about the end of a pipe that nobody wrote to.
 func release(t *testing.T, pipe *os.File, text string) {
 	t.Helper()
 	_, err := pipe.WriteString(text)
