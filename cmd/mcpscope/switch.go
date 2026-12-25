@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
@@ -37,6 +38,7 @@ type switchResult struct {
 	Removed  bool             `json:"removed,omitempty"` // the server is off the list, with `off --remove`
 
 	agents   []string // that can use the server in this repository
+	trust    string   // whether Codex uses its config files there, in the words of audit.CodexTrust.Of
 	unlisted bool     // it was not on the list before
 	unseen   error    // why no agent gets the server from MCPScope
 	problem  string   // why the service does not have the switch yet, and what to do
@@ -188,6 +190,9 @@ func (r *switchResult) print(p *term.Printer, blocked string) {
 	default:
 		p.Printf("It applies to new agent sessions.\n")
 	}
+	if r.Enabled && r.unseen == nil && slices.Contains(r.agents, "codex") {
+		sayTrust(r.Repo, r.trust)
+	}
 }
 
 // noticed says when the agents notice a switch that works at once. Codex asks for the tools of a server
@@ -204,8 +209,8 @@ func (r *switchResult) noticed() string {
 	if soon := except(r.agents, []string{"codex"}); len(soon) > 0 {
 		words = append(words, fmt.Sprintf("%s %s it with the next message.", agentsInWords(soon), oneOrMany(soon, "has", "have")))
 	}
-	if slices.Contains(r.agents, "codex") {
-		words = append(words, "Codex has it in the next chat.")
+	if slices.Contains(r.agents, "codex") && noTrust[r.trust] == "" {
+		words = append(words, "Codex has it in the next chat."+inT3Code("it"))
 	}
 	return strings.Join(words, " ")
 }
@@ -231,6 +236,7 @@ func (s serverSwitch) apply() (*switchResult, error) {
 			return unknownServer(m, s.server)
 		}
 		res.agents = slices.DeleteFunc(slices.Clone(repo.Vendors), func(agent string) bool { return !m.Servers[s.server].AllowsVendor(agent) })
+		res.trust = audit.LoadCodexTrust().Of(repo)
 		// The list itself can change everywhere but in a repository that is connected read only.
 		tolerant := s.useless || s.remove && len(repo.Vendors) > 0
 		if res.unseen = notServed(m, s.repo, s.server); res.unseen != nil && !tolerant {

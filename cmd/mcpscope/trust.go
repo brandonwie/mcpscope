@@ -118,6 +118,19 @@ func (r trustReport) print(folder string) {
 	}
 }
 
+// noTrust says why Codex does not use the servers of a repository. Any other answer of audit.CodexTrust.Of
+// is no reason to say something.
+var noTrust = map[string]string{
+	audit.NotTrusted: " yet, because it does not trust the folder",
+	audit.Refused:    ", because you told it not to trust the folder",
+}
+
+func sayTrust(slug, state string) {
+	if why := noTrust[state]; why != "" {
+		say("Codex does not use the servers of %s%s. To change that: mcpscope trust %s\n", slug, why, slug)
+	}
+}
+
 // inT3Code adds when a chat in T3 Code has something that Codex reads only at the start of a chat: T3 Code
 // starts a chat again that rested. Without T3 Code nobody reads about it.
 func inT3Code(what string) string {

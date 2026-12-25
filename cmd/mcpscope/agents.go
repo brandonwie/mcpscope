@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/renderer"
@@ -186,8 +187,15 @@ func (r *agentsReport) print(m *manifest.Manifest, asked bool) {
 		say("To choose, name all that should get them: mcpscope agents %s --repo %s\n", strings.Join(allAgents, " "), r.Repo)
 		return
 	}
-	if len(r.Added) > 0 {
-		say("  %s can use them in new sessions.\n", agentsInWords(r.Added))
+	trust, ready := "", r.Added
+	if slices.Contains(r.Added, "codex") {
+		trust = audit.LoadCodexTrust().Of(m.Repos[r.Repo])
+	}
+	if noTrust[trust] != "" {
+		ready = except(ready, []string{"codex"})
+	}
+	if len(ready) > 0 {
+		say("  %s can use them in new sessions.\n", agentsInWords(ready))
 	}
 	if len(r.Removed) > 0 {
 		say("  %s %s them in new sessions. %s own servers stay.\n", agentsInWords(r.Removed), oneOrMany(r.Removed, "loses", "lose"), oneOrMany(r.Removed, "Its", "Their"))
@@ -213,6 +221,7 @@ func (r *agentsReport) print(m *manifest.Manifest, asked bool) {
 			say("  %s changed too, because %s can use one more server.\n", tilde(a.Path), agentName(a.Vendor))
 		}
 	}
+	sayTrust(r.Repo, trust)
 	if r.BackupID != "" {
 		say("Undo with: mcpscope restore %s\n", r.BackupID)
 	}

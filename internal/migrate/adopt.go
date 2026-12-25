@@ -61,7 +61,8 @@ type AdoptReport struct {
 	LeftFiles            []FileNote       `json:"left_files"`     // of agents that left: what cannot go away there
 	Notes                []string         `json:"notes"`          // sentences about effects that the other fields do not show
 	AdoptedServers       []string         `json:"adopted_servers"`
-	ServersOn            []string         `json:"servers_on"` // all that are on in the repository now, not only new ones
+	ServersOn            []string         `json:"servers_on"`  // all that are on in the repository now, not only new ones
+	CodexTrust           string           `json:"codex_trust"` // whether Codex uses its config files, in the words of audit.CodexTrust.Of
 	PreservedDirect      []string         `json:"preserved_direct"`
 	SkippedSecretServers []string         `json:"skipped_secret_servers"`
 	TrackedSkipped       []string         `json:"-"`
@@ -259,7 +260,7 @@ func (c *connection) pickAgents() error {
 	if len(c.repo.Vendors) == 0 {
 		return errors.New("Git shares the config files of all these agents, or would see the access token of MCPScope in them. Connect read only with --shadow")
 	}
-	c.rep.Agents = c.repo.Vendors
+	c.rep.Agents, c.rep.CodexTrust = c.repo.Vendors, audit.LoadCodexTrust().Of(c.repo)
 	return nil
 }
 

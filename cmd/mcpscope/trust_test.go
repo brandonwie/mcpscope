@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
 )
 
@@ -191,4 +192,92 @@ func TestTrustLeavesTheseSettings(t *testing.T) {
 			hasBackups(t, 0)
 		})
 	}
+}
+
+// Codex ignores the servers in a folder that it does not trust, so no command says that it has them.
+func TestNoCommandPromisesCodexWithoutTrust(t *testing.T) {
+	home, config := codexHome(t, codexModel)
+	service := &serviceState{}
+	fakeService(t, home, service.ServeHTTP)
+	missing := func(slug string) string {
+		return "Codex does not use the servers of " + slug + " yet, because it does not trust the folder. To change that: mcpscope trust " + slug + "\n"
+	}
+	adopted := succeeds(t, "adopt api-server --servers notion", "Connected api-server.\n", "New agent sessions use it.\n"+missing("api-server")+"Undo with:")
+	added := succeeds(t, "add-repo mobile-app --servers notion", "Connected mobile-app", "New agent sessions use it.\n"+missing("mobile-app")+"Undo with:")
+	agents := succeeds(t, "agents codex agy --repo docs-site", "  Antigravity can use them in new sessions.\n", missing("docs-site"))
+	on := succeeds(t, "on playwright --repo web-app", "It applies to new agent sessions.\n"+missing("web-app"))
+	live := succeeds(t, "on playwright --repo web-app", "Claude Code has it with the next message.\n"+missing("web-app"))
+	for _, out := range []string{adopted, added, agents, on, live} {
+		if strings.Contains(out, "Codex has it") || strings.Contains(out, "Codex can") || strings.Contains(out, "T3 Code") {
+			t.Error(out)
+		}
+	}
+	for _, line := range []string{"adopt api-server --dry-run", "adopt api-server", "add-repo mobile-app"} {
+		if got := decode[struct {
+			Trust string `json:"codex_trust"`
+		}](t, succeeds(t, line+" --json")); got.Trust != "not_trusted" {
+			t.Errorf("%s: %+v", line, got)
+		}
+	}
+
+	web := filepath.Join(home, "web-app")
+	writeFile(t, config, trustEntry(web, "untrusted"))
+	refused := "Codex does not use the servers of web-app, because you told it not to trust the folder. To change that: mcpscope trust web-app\n"
+	succeeds(t, "on playwright --repo web-app", "Claude Code has it with the next message.\n"+refused)
+	for _, line := range []string{
+		"off playwright --repo web-app", // there is nothing to promise
+		"on linear --repo web-app",      // and this one is not for Codex
+		"adopt web-app --vendors claude",
+		"agents claude agy --repo web-app",
+	} {
+		if strings.HasPrefix(line, "on linear") {
+			m := readManifest(t, filepath.Join(home, "manifest.json"))
+			srv := m.Servers["linear"]
+			srv.Vendors = []string{"claude"}
+			m.Servers["linear"] = srv
+			if err := manifest.Save(filepath.Join(home, "manifest.json"), m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if out := succeeds(t, line); strings.Contains(out, "trust") {
+			t.Errorf("%s:\n%s", line, out)
+		}
+	}
+}
+
+// With the trust, or without settings of Codex, there is not one word about it.
+func TestTrustIsNoNewsWhereItWorks(t *testing.T) {
+	for name, settings := range map[string]string{"trusted": trustEntry("WEB", "trusted"), "without Codex": ""} {
+		home, config := codexHome(t, settings)
+		if settings == "" {
+			if err := os.Remove(config); err != nil {
+				t.Fatal(err)
+			}
+		}
+		service := &serviceState{}
+		fakeService(t, home, service.ServeHTTP)
+		for _, line := range []string{"adopt web-app --servers notion", "add-repo web-app", "agents codex --repo web-app", "agents claude codex --repo web-app", "on playwright --repo web-app", "on playwright --repo web-app"} {
+			if out := succeeds(t, line); strings.Contains(out, "trust") || strings.Contains(out, "T3 Code") {
+				t.Errorf("%s: %s:\n%s", name, line, out)
+			}
+		}
+		if got := decode[struct {
+			Trust string `json:"codex_trust"`
+		}](t, succeeds(t, "adopt web-app --json")); got.Trust != map[bool]string{true: "unknown", false: "trusted"}[settings == ""] {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
+// T3 Code starts a chat again that rested, and that is only news for those who have it.
+func TestRestedChatsInT3Code(t *testing.T) {
+	home, _ := codexHome(t, trustEntry("WEB", "trusted"))
+	service := &serviceState{}
+	fakeService(t, home, service.ServeHTTP)
+	succeeds(t, "on playwright --repo web-app")
+	succeeds(t, "on playwright --repo web-app", "Codex has it in the next chat.\n")
+	if err := os.Mkdir(filepath.Join(home, ".t3"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	succeeds(t, "on playwright --repo web-app", "Codex has it in the next chat. In T3 Code, a chat that rested for a few minutes has it too.\n")
 }
