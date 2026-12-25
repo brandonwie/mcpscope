@@ -15,6 +15,14 @@ func remote(name, signIn string) Server {
 	return Server{ServerInfo: ServerInfo{Name: name, Transport: "http", AuthTier: "broker", OAuthStatus: signIn}, Connected: true}
 }
 
+// refused is a server that shows its tools to everybody and refused a call of an agent.
+func refused(name string, offersSignIn bool) Server {
+	s := remote(name, "none")
+	s.ToolCount = 3
+	s.RefusedCall = &failure.RefusedCall{Method: "tools/call", Tool: "private", HTTPStatus: 401, OffersSignIn: offersSignIn}
+	return s
+}
+
 func repo(slug string, servers ...string) Repo {
 	r := Repo{Slug: slug, AbsPath: "/code/" + slug, PathExists: true, Vendors: []string{"claude"}}
 	for _, name := range servers {
@@ -46,8 +54,8 @@ func TestAttention(t *testing.T) {
 	atWork := online([]Server{remote("linear", "authenticated")}, repo("web-app", "linear"))
 	atWork.keys = oauth.Damage{Err: errors.New("no"), Why: "It is damaged", Way: "Move it away", Command: "mv vault vault-damaged"}
 	wiki := func(offersSignIn bool, lastError string) *Snapshot {
-		s := remote("deepwiki", "none")
-		s.ToolCount, s.LastError, s.RefusedCall = 3, lastError, &failure.RefusedCall{Method: "tools/call", Tool: "private", HTTPStatus: 401, OffersSignIn: offersSignIn}
+		s := refused("deepwiki", offersSignIn)
+		s.LastError = lastError
 		return online([]Server{paused, s}, repo("web-app", "deepwiki", "sentry"))
 	}
 	figma := remote("figma", "header_missing")

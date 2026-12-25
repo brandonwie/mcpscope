@@ -56,23 +56,26 @@ func headline(p *term.Printer, items []Attention, repo string) string {
 	if repo != "" {
 		where = " in " + repo
 	}
-	problems, paused := 0, 0
+	info, paused := 0, 0
 	for _, a := range items {
-		if a.paused() {
+		if a.Severity == Info {
+			info++
+		}
+		if a.Code == "server_paused" {
 			paused++
-		} else if !a.notice() {
-			problems++
 		}
 	}
 	switch {
-	case problems == 0 && paused == 0:
+	case len(items) == 0:
 		return p.Green("Everything works" + where + ".")
 	case items[0].Severity == Critical:
 		return p.Red("MCPScope is not working.")
-	case problems == 0:
+	case len(items) == paused:
 		return p.Green("Everything works" + where + " except what you paused.")
+	case len(items) == info:
+		return p.Green("Everything works" + where + " except for " + count(info, "thing", "things") + ".")
 	}
-	line := count(problems, "thing needs", "things need") + " your attention" + where
+	line := count(len(items)-info, "thing needs", "things need") + " your attention" + where
 	if paused > 0 {
 		line += ", and " + count(paused, "server is", "servers are") + " paused"
 	}
@@ -128,9 +131,7 @@ func (s *Snapshot) tables(p *term.Printer, items []Attention) [][][]string {
 		digits = max(digits, len(strconv.Itoa(row.ToolCount)))
 	}
 	for _, a := range items {
-		if !a.notice() {
-			problems[a.Server] = a.Code
-		}
+		problems[a.Server] = a.Code
 	}
 	tables := make([][][]string, len(s.Repos))
 	for i, r := range s.Repos {
@@ -140,7 +141,7 @@ func (s *Snapshot) tables(p *term.Printer, items []Attention) [][][]string {
 		for _, sv := range r.Servers {
 			row := []string{p.Green("on"), sv.Name, access(sv, r.TrackOnly), ""}
 			n, problem := tools[sv.Name], problems[sv.Name]
-			if !sv.throughMCPScope() {
+			if !sv.throughMCPScope() || problem == "call_refused" { // A server that refused one call works.
 				problem = ""
 			}
 			switch {

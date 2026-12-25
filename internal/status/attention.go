@@ -27,7 +27,7 @@ type Attention struct {
 const (
 	Critical = "critical" // nothing works
 	Warning  = "warning"  // something does not work
-	Info     = "info"     // nothing is wrong: a person chose this, or it is only a notice
+	Info     = "info"     // nothing is broken: a person chose this, or can still choose
 )
 
 var severities = []string{Critical, Warning, Info}
@@ -193,12 +193,6 @@ var rules = []struct {
 		command: "{repair}",
 	},
 }
-
-// paused reports an item about something that does not work because a person chose that.
-func (a Attention) paused() bool { return a.Code == "server_paused" }
-
-// notice reports an item about something that works.
-func (a Attention) notice() bool { return a.Severity == Info && !a.paused() }
 
 // attention lists what needs a person now, most severe first. Without a daemon the rows
 // hold no live state, so what only the daemon knows drops out by itself.
