@@ -389,7 +389,7 @@ func (r *restoration) cleans(dir, agent string) bool {
 	}
 	return !slices.ContainsFunc(r.rec.Items, func(item BackedUpItem) bool {
 		saved, _ := item.content(r.bundle)
-		return item.Kind == "receipt" && renderer.Knows(saved, dir, agent)
+		return item.Kind == "receipt" && !r.isOld(item.repo(), dir) && renderer.Knows(saved, dir, agent)
 	})
 }
 
@@ -469,7 +469,7 @@ func (r *restoration) putReceiptsBack() error {
 			if err != nil {
 				return err
 			}
-			saved[strings.TrimSuffix(filepath.Base(item.OriginalPath), ".json")] = raw
+			saved[item.repo()] = raw
 		}
 	}
 	for n, repo := range r.repos {
@@ -478,9 +478,7 @@ func (r *restoration) putReceiptsBack() error {
 			if folder == "" { // the lines that hide the files
 				return slices.ContainsFunc(repo.folders, func(dir string) bool { p, _, _ := renderer.ExcludeFile(dir, "claude"); return p == key })
 			}
-			if own := connectedAt(r.before, folder); own != "" && own != from {
-				// The folder had an entry of its own by then, and this is what its main folder had written there before.
-				// That is right again when somebody takes this connect back, so only the main folder gets it.
+			if r.isOld(from, folder) { // it is right again when somebody takes that connect back, so only the main folder gets it
 				return from == name && !slices.Contains(repo.folders, folder)
 			}
 			owner := slices.IndexFunc(r.repos, func(repo restoredRepo) bool { return slices.Contains(repo.folders, folder) })
@@ -491,6 +489,13 @@ func (r *restoration) putReceiptsBack() error {
 		}
 	}
 	return nil
+}
+
+// isOld reports whether a saved record of a repository about a folder tells only of a time before the backup. The folder
+// had an entry of its own by then, and this is what its main folder had written there before that.
+func (r *restoration) isOld(repo, folder string) bool {
+	own := connectedAt(r.before, folder)
+	return own != "" && own != repo
 }
 
 // recordGoesBack reports whether a saved record about a folder is right again after the restore, because

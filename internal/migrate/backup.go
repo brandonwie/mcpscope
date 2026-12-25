@@ -186,6 +186,11 @@ func (item *BackedUpItem) sum() string {
 	return item.SHA256
 }
 
+// repo returns the name of the repository that a receipt is about.
+func (item *BackedUpItem) repo() string {
+	return strings.TrimSuffix(filepath.Base(item.OriginalPath), ".json")
+}
+
 // holds reports whether an item is a file that can have entries of MCPScope for an agent in a folder.
 func (item *BackedUpItem) holds(dir, agent string) bool {
 	if item.Vendor != agent {
