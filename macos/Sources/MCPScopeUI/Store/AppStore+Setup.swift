@@ -70,11 +70,11 @@ extension AppStore {
         }
     }
 
-    /// Nothing may stop a service that works and could not start again. The user can have repaired it a moment ago.
+    /// Nothing may stop a service that works and could not start again. This always asks, because what the page knows can be
+    /// old: somebody has just repaired the problem, or has just made it, with a mistake in the settings file.
     private func checkThatItCanStart() async throws {
-        guard startObstacle != nil else { return }
-        let now = try await backend.status()
-        if now.brokerReachable, let obstacle = now.attention.first(where: \.keepsServiceFromStarting) { throw WouldNotStart(problem: obstacle.title) }
+        guard let now = (try? await backend.status()) ?? snapshot, now.brokerReachable else { return }
+        if let obstacle = now.attention.first(where: \.keepsServiceFromStarting) { throw WouldNotStart(problem: obstacle.title) }
     }
 
     private struct WouldNotStart: LocalizedError {

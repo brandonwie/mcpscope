@@ -85,6 +85,15 @@ extension MCPScopeSmoke {
         cli.problem = nil
         await store.restartService().value
         try expect(cli.state.calls.contains("stopForHandoff") && cli.state.isRunning && store.startObstacle == nil, "a restart again: \(cli.state.calls)")
+
+        // And the other way round: a mistake in the settings file, made a moment ago.
+        cli.state.calls = []
+        cli.problem = ["code": "settings_damaged", "title": "MCPScope cannot use its settings file", "command": "mcpscope doctor",
+                       "detail": "Line 1: a name in double quotes is missing. Until it is repaired, nothing can be changed, and the service cannot start again."]
+        await store.restartService().value
+        try expect(store.notices.last?.detail == "MCPScope cannot use its settings file. The service still works, but it could not start again.",
+                   "the page has not known it: \(store.notices)")
+        try expect(cli.state.isRunning && !cli.state.calls.contains("stopForHandoff"), "a service that goes on: \(cli.state.calls)")
     }
 
     private static func checkNewerSettings() async throws {
