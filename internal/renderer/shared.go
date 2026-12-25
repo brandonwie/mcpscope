@@ -110,7 +110,7 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 	}
 	made := t.removable && old != nil && rec.Preimage == "" && (t.whole || rec.SHA != "" || t.unknown)
 	if r.clean && t.note && marked(t.vendor, t.path, doc.Bytes()) {
-		doc.Drop(nil, t.first[0])
+		doc.DropLast(nil, t.first[0])
 	} else if _, there := doc.member(doc.root().at, t.first[0]); t.note && (b3 && r.Takeover || !there && len(plan.set) > 0) {
 		_, _ = doc.Set(nil, t.first[0], t.first[1], t.first[0])
 	}
@@ -362,19 +362,23 @@ func (r *reconciler) served(v string) map[string]bool {
 
 // blank reports whether nothing is left but what MCPScope itself puts into a new file.
 func (d *JSONDoc) blank(t sharedJSON) bool {
-	for depth := range len(t.object) + 1 {
-		names, values, err := d.Entries(t.object[:depth]...)
-		if err != nil {
-			return false
-		}
-		for _, name := range names {
-			starts := depth == 0 && name == t.first[0] && decodeEntry(values[name]) == any(t.first[1])
-			if !starts && (depth == len(t.object) || name != t.object[depth]) {
+	at := d.root().at
+	for depth := 0; ; depth++ {
+		inner := 0
+		for _, m := range d.members(at) {
+			switch value := d.src[m.value:m.end]; {
+			case depth == 0 && m.key == t.first[0] && decodeEntry(value) == any(t.first[1]):
+			case inner == 0 && depth < len(t.object) && m.key == t.object[depth] && value[0] == '{': // a second one is not MCPScope's
+				inner = m.value
+			default:
 				return false
 			}
 		}
+		if inner == 0 {
+			return true
+		}
+		at = inner
 	}
-	return true
 }
 
 func sortedKeys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }

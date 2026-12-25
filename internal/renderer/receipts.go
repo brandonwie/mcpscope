@@ -835,15 +835,26 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 	if len(next) == 0 {
 		r.emptied = p
 	}
-	if r.clean {
-		delete(r.files, key)
-	} else {
+	if !r.clean {
 		r.files[key] = rec
+		return r.action(v, p, status, note)
 	}
-	if status == "unchanged" && note == "" && r.clean {
+	delete(r.files, key)
+	if status != "unchanged" || note != "" {
+		_ = r.action(v, p, status, note)
+	}
+	return r.tokenLeft(v, key, p, next, rec)
+}
+
+// tokenLeft says where the access token still is in a file without the entries of MCPScope: in one that comes a second
+// time below it, or in what somebody made of an entry. The settings of Claude Code have the ones of other folders too.
+func (r *reconciler) tokenLeft(v, key, p string, text []byte, rec receipt) error {
+	token, _ := manifest.ReadLocalToken(r.StateDir, r.m.Broker.LocalTokenFile)
+	before, _, there := bytes.Cut(text, []byte(token))
+	if _, _, settings := rec.split(key); token == "" || !there || settings {
 		return nil
 	}
-	return r.action(v, p, status, note)
+	return r.action(v, p, "kept", fmt.Sprintf("line %d still has the access token of MCPScope, and nothing tells what else there is yours. Delete the token there", 1+bytes.Count(before, []byte("\n"))))
 }
 
 // announce notes what a file is about to be. Without that, one that is written just before somebody kills the

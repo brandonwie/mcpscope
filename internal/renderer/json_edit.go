@@ -268,14 +268,14 @@ func (d *JSONDoc) DropLast(path []string, key string) bool {
 }
 
 // DropEmpty removes the innermost n objects of path, from the inside, as long as they are
-// empty. It takes back what Set made.
+// empty. It takes back what Set made, and another one with the same name stays.
 func (d *JSONDoc) DropEmpty(path []string, n int) {
 	for ; n > 0 && len(path) > 0; n-- {
 		lv, missing, err := d.object(path)
 		if err != nil || len(missing) > 0 || len(d.members(lv.at)) > 0 {
 			return
 		}
-		d.Drop(path[:len(path)-1], path[len(path)-1])
+		d.DropLast(path[:len(path)-1], path[len(path)-1])
 		path = path[:len(path)-1]
 	}
 }
