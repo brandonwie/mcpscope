@@ -30,7 +30,7 @@ public struct OverviewFact: Identifiable, Equatable, Sendable {
 extension AppStore {
     /// There is no repository yet. Without its settings MCPScope knows none either, but then the answer says what to do.
     public var isFirstStart: Bool {
-        snapshot != nil && repos.isEmpty && serviceProblem?.leavesSettings != false
+        snapshot != nil && repos.isEmpty && !hasLegacyHome && serviceProblem?.leavesSettings != false
     }
 
     public var overviewFacts: [OverviewFact] { [serviceFact, signInFact, configFilesFact, commandLineToolFact, lastBackupFact] }

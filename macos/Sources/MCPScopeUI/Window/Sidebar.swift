@@ -112,7 +112,7 @@ private struct SidebarRepositories: View {
                     SidebarRepository(repo: repo).isPlace(.repo(repo.slug))
                 }
             }
-            if store.repos.isEmpty, store.snapshot != nil {
+            if store.isFirstStart {
                 // It starts where the icons of the rows start.
                 Text("Drop a folder here").foregroundStyle(SidebarDetail()).padding(.leading, 4).selectionDisabled()
             }

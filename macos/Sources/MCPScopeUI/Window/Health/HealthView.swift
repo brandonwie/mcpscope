@@ -41,7 +41,7 @@ private struct RewriteButton: View {
         ProgressButton(title: "Rewrite Config Files", symbol: "square.and.pencil", isBusy: isBusy) { store.rewriteConfigFiles() }
             .labelStyle(.titleAndIcon)
             .help("Write the config files of all repositories and their worktrees again")
-            .disabled(isBusy)
+            .disabled(isBusy || store.repos.isEmpty)
     }
 }
 

@@ -13,6 +13,10 @@ final class ChangedSample: PartialBackend {
     var editStatus: Edit = { _ in }
     /// Changes one check of doctor.
     var editCheck: Edit = { _ in }
+    /// Checks of doctor that `Sample` does not have.
+    var moreChecks: [Row] = []
+    /// Changes the review of the folder of one repository.
+    var editAudit: Edit = { _ in }
     /// Changes what MCPScope knows about one config file.
     var editFile: Edit = { _ in }
     /// The requests of the agents instead of those of `Sample`, newest first.
@@ -46,7 +50,7 @@ final class ChangedSample: PartialBackend {
 
     func doctor() async throws -> DoctorReport {
         try await run(.doctor)
-        return try change(await sample.doctor()) { $0["checks"] = edited($0["checks"], by: editCheck) }
+        return try change(await sample.doctor()) { $0["checks"] = moreChecks + edited($0["checks"], by: editCheck) }
     }
 
     func checkConfigFiles() async throws -> ConfigFilesReport {
@@ -97,7 +101,9 @@ final class ChangedSample: PartialBackend {
 
     func ensureInitialized() async throws {}
     func version() async throws -> VersionInfo { try await sample.version() }
-    func audit(repoPath: String?) async throws -> AuditReport { try await sample.audit(repoPath: repoPath) }
+    func audit(repoPath: String?) async throws -> AuditReport {
+        try change(await sample.audit(repoPath: repoPath)) { $0["repos"] = edited($0["repos"], by: editAudit) }
+    }
     func serviceStatus() async throws -> ServiceStatus { try await sample.serviceStatus() }
     func cliLinkStatus() async -> CLILinkStatus { await sample.cliLinkStatus() }
     func onboardPlan() async throws -> OnboardPlan { try await sample.onboardPlan() }

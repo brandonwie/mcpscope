@@ -1,0 +1,72 @@
+import MCPScopeCore
+import MCPScopeUI
+
+/// What the user has to repair before the service can start, and a service that would not start again.
+@MainActor
+extension Scene {
+    static let obstacles: [Scene] = pictures(of: "key-store", damagedKeyStore) + pictures(of: "newer-settings", newerSettings) + [
+        picture("window-health", .window(.health), of: "lost-program", lostProgram),
+    ]
+
+    /// Each place that says it.
+    private static func pictures(of trouble: String, _ sample: @escaping @MainActor () -> ChangedSample) -> [Scene] {
+        [("panel", .panel), ("window-overview", .window(.overview)), ("window-health", .window(.health)), ("settings", .settings)].map { place, surface in
+            picture(place, surface, of: trouble, sample)
+        }
+    }
+
+    private static func picture(_ place: String, _ surface: Surface, of trouble: String, _ sample: @escaping @MainActor () -> ChangedSample) -> Scene {
+        Scene(name: "\(place)-\(trouble)", surface: surface, mood: .fine, prepare: { store in
+            store.preferences.lastOpenedRepo = "web-app"
+            await store.loadHealth().value
+            await store.loadAudit().value
+            await store.loadConfigFiles().value
+            await store.loadVersions().value
+        }, sample: { _ in sample() })
+    }
+
+    private static func damagedKeyStore() -> ChangedSample {
+        let why = "The key store in ~/.mcpscope/vault is damaged, or the key beside it is another one"
+        let way = "Put back a copy of it if you have one. If not, move it away, restart the service, and sign in to your servers again"
+        let command = "mv ~/.mcpscope/vault ~/.mcpscope/vault-damaged"
+        return ChangedSample(.stopped) {
+            $0.editStatus = { $0["attention"] = [
+                ["code": "key_store_damaged", "severity": "critical", "title": "MCPScope cannot open its key store",
+                 "detail": "\(why). The service does not start without it. \(way).", "command": command],
+            ] }
+            $0.moreChecks = [["name": "vault.open", "status": "fail", "detail": "decrypt the store: message authentication failed",
+                              "message": "\(why), so the service does not start.", "remediation": "\(way): \(command)"]]
+        }
+    }
+
+    private static func newerSettings() -> ChangedSample {
+        ChangedSample(.damagedSettings) {
+            $0.editStatus = { $0["attention"] = [
+                ["code": "settings_newer", "severity": "critical", "title": "These settings are from a newer MCPScope", "command": "",
+                 "detail": "Open the newer one again, or update this one. Until then nothing can be changed, and the service cannot start again. "
+                     + "Nothing is lost."],
+            ] }
+            $0.editCheck = { $0.merge([
+                "detail": "manifest version 3 is newer than version 2", "remediation": "Open the newer one again, or update this one. Nothing is lost.",
+                "message": "MCPScope's settings file ~/.mcpscope/manifest.json is from a newer MCPScope.",
+            ]) { $1 } }
+        }
+    }
+
+    /// The app has another place now. One entry for Codex also belongs to another repository.
+    private static func lostProgram() -> ChangedSample {
+        ChangedSample {
+            $0.moreChecks = [[
+                "name": "service.program", "status": "warn", "detail": "missing: /Volumes/MCPScope/MCPScope.app/Contents/Resources/bin/mcpscope",
+                "message": "The service does not start again after a restart of this computer, because its program is gone: "
+                    + "/Volumes/MCPScope/MCPScope.app/Contents/Resources/bin/mcpscope.",
+                "remediation": "Repair it with: mcpscope service install",
+            ]]
+            $0.editAudit = { repo in
+                guard repo["slug"] as? String == "web-app" else { return }
+                repo["conflicts"] = [["severity": "critical", "code": "wrong_broker_endpoint", "vendor": "codex", "server": "linear",
+                                      "message": "linear points to another repository."]]
+            }
+        }
+    }
+}
