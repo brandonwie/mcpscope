@@ -86,3 +86,41 @@ func TestAWorktreeThatIsRemovedLeavesNothing(t *testing.T) {
 		t.Error("the receipts stayed", err)
 	}
 }
+
+// A stop can come after a config file and before its receipt. Then the file is newer than the receipt says,
+// but nobody else changed it. MCPScope said so about Codex, and it did not write there any more.
+func TestAStopBeforeTheReceipts(t *testing.T) {
+	r := newSharedRepo(t)
+	r.m.Servers["playwright"] = manifest.ServerConfig{Transport: "stdio", StdioMode: "direct", Command: "playwright"}
+	servers := r.m.Repos["web-app"].Servers
+	servers["playwright"] = manifest.ServerToggle{Enabled: true}
+	r.render(Options{})
+	receipts := filepath.Join(manifest.ReceiptsDir(manifest.DefaultStateDir()), "web-app.json")
+	for _, change := range []struct {
+		what string
+		make func()
+	}{
+		{"another address", func() { r.m.Broker.BaseURL = "http://127.0.0.1:18999" }},
+		{"a command that is off", func() { servers["playwright"] = manifest.ServerToggle{} }},
+		{"a command that is on again", func() { servers["playwright"] = manifest.ServerToggle{Enabled: true} }},
+	} {
+		before, err := os.ReadFile(receipts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		change.make()
+		r.render(Options{})
+		if err := os.WriteFile(receipts, before, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rep, err := Render(r.m, Options{EnsureExclude: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range rep.Actions {
+			if a.Status != "unchanged" || a.Detail != "" {
+				t.Errorf("%s: %s %s %q", change.what, a.Path, a.Status, a.Detail)
+			}
+		}
+	}
+}
