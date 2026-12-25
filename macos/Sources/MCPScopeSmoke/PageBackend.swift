@@ -1,0 +1,137 @@
+import Foundation
+import MCPScopeCore
+import MCPScopeUI
+
+/// `FakeBackend` for the state, with own answers for the results that Overview, Health and Backups load.
+@MainActor
+final class PageBackend: PartialBackend {
+    typealias File = (repo: String, agent: String, path: String, status: String, detail: String)
+
+    let state = FakeBackend()
+    var checks: [(name: String, status: String, detail: String, message: String, remediation: String)] = []
+    var files: [File] = []
+    /// What `render` says about the files that it writes and leaves alone.
+    var rewrite: [File] = []
+    /// The commands that do not work: `status`, `doctor`, `check` for the look at the config files, `render` and `backups`.
+    var broken: Set<String> = []
+    /// The one problem that the status names instead of its own.
+    var problem: [String: String]?
+    var readOnly: Set<String> = []
+    var conflicts: [(repo: String, code: String, agent: String, server: String, message: String)] = []
+    var auditError: String?
+    var syncErrors: [String] = []
+    var records: [[String: Any]] = []
+    var undoID: String?
+    var left: [String] = []
+    var calls: [String] = []
+
+    private func answer<T: Decodable>(_ json: Any) throws -> T {
+        try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+
+    private func run(_ command: String) throws {
+        calls.append(command)
+        if broken.contains(String(command.prefix { $0 != " " })) {
+            throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: permission denied\n")
+        }
+    }
+
+    nonisolated func events() -> AsyncStream<StreamEvent> { AsyncStream { _ in } }
+    func activity() async throws -> [ActivityEvent] { [] }
+    func serviceStatus() async throws -> ServiceStatus { try await state.serviceStatus() }
+    func cliLinkStatus() async -> CLILinkStatus { await state.cliLinkStatus() }
+
+    /// Like the real status, this one only has the problems of servers that agents get from MCPScope.
+    func status() async throws -> StatusSnapshot {
+        try run("status")
+        var status = try await state.status()
+        for index in status.repos.indices where readOnly.contains(status.repos[index].slug) { status.repos[index].vendors = [] }
+        let used = Set(status.repos.filter { !$0.isReadOnly }.flatMap(\.servers).filter(\.enabled).map(\.name))
+        status.attention.removeAll { $0.server.map { !used.contains($0) } ?? false }
+        if let problem {
+            status.attention = [try answer(["severity": "critical", "title": "x", "detail": "", "command": ""].merging(problem) { $1 })]
+        }
+        return status
+    }
+
+    func doctor() async throws -> DoctorReport {
+        try run("doctor")
+        return try answer(["ok": true, "checks": checks.map {
+            ["name": $0.name, "status": $0.status, "detail": $0.detail, "message": $0.message, "remediation": $0.remediation]
+        }] as [String: Any])
+    }
+
+    func checkConfigFiles() async throws -> ConfigFilesReport {
+        try run("check")
+        return try report(files)
+    }
+
+    func renderAll() async throws -> ConfigFilesReport {
+        files = rewrite.map { file in
+            var file = file
+            if file.status == "updated" { file.status = "unchanged" }
+            return file
+        }
+        try run("render")
+        return try report(rewrite)
+    }
+
+    func report(_ files: [File]) throws -> ConfigFilesReport {
+        try answer(["actions": files.map {
+            ["repo": $0.repo, "vendor": $0.agent, "path": "/tmp/\($0.repo)/\($0.path)", "status": $0.status, "detail": $0.detail]
+        }])
+    }
+
+    func audit(repoPath: String?) async throws -> AuditReport {
+        if let auditError { throw CLIRunnerError.executionFailed(code: 1, stderr: auditError) }
+        return try answer([
+            "timestamp": "", "conflicts": [], "summary": ["global_sources": 0, "repos_audited": 2, "critical_count": 0, "warning_count": 0, "direct_remote_hits": 0],
+            "repos": state.on.keys.sorted().map { slug in
+                ["repo_path": "/tmp/\(slug)", "slug": slug, "in_manifest": true, "migration_state": "proxied", "can_adopt_safe": true,
+                 "requires_takeover": false, "recommended_action": "verify", "explanation": "", "plan_sha256": "",
+                 "conflicts": conflicts.filter { $0.repo == slug }.map {
+                     ["severity": "warning", "code": $0.code, "vendor": $0.agent, "server": $0.server, "message": $0.message]
+                 }] as [String: Any]
+            },
+        ] as [String: Any])
+    }
+
+    func syncBroker() async throws -> SyncResult {
+        try run("sync")
+        return try answer(["created": [], "skipped": ["notion"], "errors": syncErrors] as [String: Any])
+    }
+
+    func version() async throws -> VersionInfo {
+        try answer(["cli_version": "0.4.0", "cli_commit": "abc", "cli_path": "/tmp/mcpscope", "daemon_outdated": false, "app_outdated": false] as [String: Any])
+    }
+
+    func backups() async throws -> [BackupRecord] {
+        try run("backups")
+        return try answer(records)
+    }
+
+    func deleteBackups(ids: [String]) async throws -> DeleteBackupsResult {
+        try run("delete \(ids.joined(separator: " "))")
+        records.removeAll { ids.contains($0["id"] as? String ?? "") }
+        return try answer(["deleted": ids])
+    }
+
+    func restore(backupID: String) async throws -> RestoreResult {
+        try run("restore \(backupID)")
+        return try answer(["backup_id": backupID, "restored_items": ["/tmp/a"], "removed_paths": [], "skipped": left, "undo_backup_id": undoID ?? ""] as [String: Any])
+    }
+}
+
+extension MCPScopeSmoke {
+    static func value<T>(of optional: T?, file: StaticString = #fileID, line: UInt = #line) throws -> T {
+        guard let optional else { throw Failure(description: "\(file):\(line): expected a value") }
+        return optional
+    }
+
+    @MainActor
+    static func makePageStore(_ cli: PageBackend, daemon: FakeDaemon? = nil) async -> AppStore {
+        let store = AppStore(backend: cli, daemon: daemon, preferences: AppPreferences(defaults: MemoryDefaults()))
+        await store.refresh().value
+        return store
+    }
+}
