@@ -521,7 +521,8 @@ func (r *reconciler) folders() []string {
 			continue // The service writes there as soon as it is complete.
 		}
 		dir, err := filepath.EvalSymlinks(wt.Folder)
-		if _, linked := gitrepo.CommonDir(dir); err == nil && linked && dir != r.root && r.ownEntry(dir) == "" {
+		its, linked := gitrepo.CommonDir(dir) // Git also lists a folder that belongs to another repository by now
+		if err == nil && linked && SameFolder(its, common) && dir != r.root && r.ownEntry(dir) == "" {
 			folders = append(folders, dir)
 		}
 	}
