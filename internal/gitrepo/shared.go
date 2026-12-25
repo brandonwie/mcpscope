@@ -34,14 +34,37 @@ var callersRepository = []string{
 // Shared returns what Git shares of some paths in a working tree: a file or a link itself, and
 // each file below a folder. Paths are relative to dir, with slashes.
 //
+// A disk can take .MCP.json and .mcp.json for the same file, and then Shared does so too. The answer has the
+// letters of the question. But Git still compares each letter of the folders above dir. So for a folder below the root
+// of a working tree, Shared also asks at the root, and then these folders are a part of the question.
+func Shared(dir string, paths ...string) ([]string, error) {
+	found, err := sharedFrom(dir, paths)
+	place, errPlace := Locate(dir)
+	real, _ := filepath.EvalSymlinks(dir)
+	way, below := strings.CutPrefix(real, place.Top+"/")
+	if err != nil || errPlace != nil || !below || !foldsCase(dir) {
+		return found, err
+	}
+	asked := make([]string, len(paths))
+	for i, p := range paths {
+		asked[i] = way + "/" + p
+	}
+	more, err := sharedFrom(place.Top, asked)
+	for _, name := range more {
+		if name = strings.TrimPrefix(name, way+"/"); !slices.Contains(found, name) {
+			found = append(found, name)
+		}
+	}
+	return found, err
+}
+
+// sharedFrom asks once, from one folder.
+//
 // Git writes the index of a new working tree last. During a slow checkout, or after
 // --no-checkout, there is none, and git ls-files says that nothing is shared. The commit
 // then tells what belongs there. It also names a link in the place of a parent folder: the
 // checkout has not made it yet.
-//
-// A disk can take .MCP.json and .mcp.json for the same file, and then Shared does so too. The answer has the
-// letters of the question.
-func Shared(dir string, paths ...string) ([]string, error) {
+func sharedFrom(dir string, paths []string) ([]string, error) {
 	folds := foldsCase(dir)
 	if hasIndex(dir) {
 		return listed(dir, folds, paths)

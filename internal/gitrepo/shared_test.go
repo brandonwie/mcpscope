@@ -111,7 +111,7 @@ func TestSharedWithOtherLetters(t *testing.T) {
 		must(t, os.WriteFile(filepath.Join(repo, rel), []byte("{}"), 0o644))
 	}
 	gitIn(t, root, "init", "-q", "web-app")
-	for _, rel := range []string{".MCP.json", ".Codex/Config.toml", ".Agents/plugins/mcpscope-repo/Plugin.json", "docs/.OpenCode/opencode.json", "[A]*.json"} {
+	for _, rel := range []string{".MCP.json", ".Codex/Config.toml", ".Agents/plugins/mcpscope-repo/Plugin.json", "docs/.OpenCode/opencode.json", "Guides/.mcp.json", "caf\u00e9/.mcp.json", "[A]*.json"} {
 		write(rel)
 	}
 	must(t, os.Symlink("settings", filepath.Join(repo, ".OpenCode")))
@@ -121,7 +121,10 @@ func TestSharedWithOtherLetters(t *testing.T) {
 	gitIn(t, repo, "worktree", "add", "-q", "--no-checkout", "-b", "making", making)
 	must(t, os.Remove(filepath.Join(repo, ".MCP.json"))) // Git shares it as long as nobody commits that
 	write(".Zed/settings.json")
-	must(t, os.Mkdir(filepath.Join(making, "docs"), 0o755))
+	must(t, os.Rename(filepath.Join(repo, "Guides"), filepath.Join(repo, "guides"))) // Git on a Mac sees no change
+	for _, dir := range []string{"docs", "guides", "caf\u00e9"} {
+		must(t, os.Mkdir(filepath.Join(making, dir), 0o755))
+	}
 
 	_, err := os.Stat(filepath.Join(root, "WEB-APP"))
 	folds := err == nil
@@ -132,6 +135,7 @@ func TestSharedWithOtherLetters(t *testing.T) {
 		{"", ".agents/plugins/mcpscope-repo", ".agents/plugins/mcpscope-repo/Plugin.json"},
 		{"", ".opencode/opencode.json", ".opencode"},
 		{"docs", ".opencode/opencode.json", ".opencode/opencode.json"},
+		{"guides", ".mcp.json", ".mcp.json"},
 		{"", "[a]*.json", "[a]*.json"},
 	} {
 		for _, dir := range []string{repo, making} {
@@ -147,6 +151,13 @@ func TestSharedWithOtherLetters(t *testing.T) {
 	for _, dir := range []string{repo, making} { // beside a folder .Agents
 		if got, err := Shared(dir, ".agents/mine.md"); err != nil || len(got) != 1 {
 			t.Errorf("one of two folders in %s: %q, %v", filepath.Base(dir), got, err)
+		}
+		other := filepath.Join(dir, "cafe\u0301") // on a Mac, Git itself knows both forms of such a letter
+		if _, err := os.Stat(other); err != nil {
+			continue
+		}
+		if got, err := Shared(other, ".mcp.json"); err != nil || !slices.Equal(got, []string{".mcp.json"}) {
+			t.Errorf("below a folder with an accent in %s: %q, %v", filepath.Base(dir), got, err)
 		}
 	}
 	if got, err := Untracked(repo, ".zed/settings.json"); err != nil || slices.Equal(got, []string{".zed/settings.json"}) != folds {

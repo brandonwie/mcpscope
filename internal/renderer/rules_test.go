@@ -129,6 +129,32 @@ func TestFilesWithOtherLetters(t *testing.T) {
 	}
 }
 
+// An old entry can be a folder below the root of a repository. Git compares the letters of that folder too, also when it
+// looks for the files in all letters.
+func TestAFolderWithOtherLettersAboveTheFiles(t *testing.T) {
+	r := newSharedRepo(t)
+	own, top := r.ownFiles(), r.dir
+	for rel, text := range own {
+		r.write("Docs/"+rel, text)
+	}
+	runGit(t, top, "add", ".")
+	r.dir = filepath.Join(top, "docs")
+	r.must(os.Rename(filepath.Join(top, "Docs"), r.dir))
+	if _, err := os.Stat(filepath.Join(top, "DOCS")); err != nil {
+		t.Skip("this disk tells the two names apart")
+	}
+	repo := r.m.Repos["web-app"]
+	repo.Path = r.dir
+	r.m.Repos["web-app"] = repo
+	rep, err := Render(r.m, Options{EnsureExclude: true, Takeover: true})
+	r.must(err)
+	for rel, text := range own {
+		if a := r.about(rep, rel); a.Detail != trackedReason || r.read(rel) != text {
+			t.Errorf("%+v\n%s", a, r.read(rel))
+		}
+	}
+}
+
 // Somebody can also add such a rule when the file has been there for a long time. No check said that
 // Git sees the access token from then on.
 func TestARuleThatComesLater(t *testing.T) {
