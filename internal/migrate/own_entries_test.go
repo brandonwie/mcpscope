@@ -133,6 +133,26 @@ func TestARestoreRemembersItsEntriesInTheClaudeSettings(t *testing.T) {
 	}
 }
 
+// A plain command does not show whose it is. When the restore of a removed server stopped between a file and
+// its record, the entry looked like one of the owner from then on, and nothing took it out again.
+func TestACommandThatComesBackIsKnownAtOnce(t *testing.T) {
+	s := newSandbox(t)
+	s.spread("postgres-local", manifest.ServerConfig{Transport: "stdio", Command: "postgres-mcp", StdioMode: "direct", AllowDaemonStdio: true})
+	id := s.remove("postgres-local").BackupID
+	removed := s.work()
+	for step := 0; s.stopAt(step, func() { s.takeBack(id) }); step++ {
+		if _, back := s.settings().Servers["postgres-local"]; back {
+			return // from here on the entries belong into the files
+		}
+		s.update() // as the service does when it starts again
+		s.same("after the next start", s.work(), removed)
+		if t.Failed() {
+			t.Fatalf("stopped before step %d", step)
+		}
+		s.forget(s.last().ID)
+	}
+}
+
 // Version 0.3 wrote into the main folder too when somebody connected a linked worktree. When that worktree is
 // gone, no entry lists the main folder. The restore put the files with the access token back there, but not
 // the lines that hide them from Git.

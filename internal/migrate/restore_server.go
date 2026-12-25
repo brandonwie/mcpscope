@@ -84,7 +84,7 @@ func (r serverRestore) run() error {
 	rec := BackupRecord{Kind: "restore", RestoreOf: r.rec.ID, Server: r.name, ManifestPath: r.rec.ManifestPath}
 	id, err := withBackup(r.state, rec, r.capture, func() error {
 		return inOrder(slices.Concat(
-			[]func() error{r.hideFiles}, r.fileSteps(), []func() error{r.putReceiptsBack, r.saveSettings, r.writeEntries, r.showFiles},
+			[]func() error{r.hideFiles, r.putReceiptsBack}, r.fileSteps(), []func() error{r.saveSettings, r.writeEntries, r.showFiles},
 		)...)
 	})
 	if err == nil {
