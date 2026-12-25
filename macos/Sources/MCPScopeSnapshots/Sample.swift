@@ -52,6 +52,13 @@ final class Sample: PartialBackend {
     var importsFailLater = false
     /// Each of them has an error.
     var importsAreBroken = false
+    /// The config files that MCPScope does not write over.
+    lazy var leftFiles: [LeftFile] = mood != .many ? [] : [
+        LeftFile(repo: "design-system", agent: "claude", status: "refused_tracked", reason: "Git tracks this file, so MCPScope does not change it"),
+        LeftFile(repo: "design-system", agent: "codex", status: "refused_foreign",
+                 reason: "it already has the entry github, and MCPScope did not write it"),
+        .changed(repo: "customer-support-dashboard-next", agent: "codex", server: "linear"),
+    ]
     private var importsRead = 0
 
     // MARK: Servers
@@ -417,18 +424,13 @@ final class Sample: PartialBackend {
             actions.removeAll { ["docs-site", "mobile-app"].contains($0["repo"] as? String) }
             actions.append(["repo": "mobile-app", "vendor": "all", "path": "\(NSHomeDirectory())/dev/mobile-app", "status": "skipped_missing"])
         }
-        if mood == .many {
-            func set(_ repo: String, _ agent: String, _ status: String, _ detail: String) {
-                for index in actions.indices where actions[index]["repo"] as? String == repo && actions[index]["vendor"] as? String == agent {
-                    (actions[index]["status"], actions[index]["detail"]) = (status, detail)
-                    actions[index]["repair"] = "mcpscope adopt ~/dev/\(repo) --takeover-foreign"
-                }
+        for file in leftFiles {
+            for index in actions.indices where actions[index]["repo"] as? String == file.repo && actions[index]["vendor"] as? String == file.agent {
+                (actions[index]["status"], actions[index]["detail"]) = (file.status, file.reason)
+                actions[index]["repair"] = "mcpscope adopt ~/dev/\(file.repo) --takeover-foreign"
             }
-            set("design-system", "claude", "refused_tracked", "Git tracks this file, so MCPScope does not change it")
-            set("design-system", "codex", "refused_foreign", "it already has the entry github, and MCPScope did not write it")
-            set("customer-support-dashboard-next", "codex", "refused_drift", "somebody changed the entry linear after MCPScope wrote it")
         }
-        return try answer(["actions": actions, "drifted": mood == .attention, "refused": mood == .many])
+        return try answer(["actions": actions, "drifted": mood == .attention, "refused": !leftFiles.isEmpty])
     }
 
     /// The review of all connected repositories: two servers are also in the global settings of an agent, and one in those of

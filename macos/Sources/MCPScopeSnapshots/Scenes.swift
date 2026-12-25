@@ -112,15 +112,15 @@ struct Scene {
             await connectFirst(in: $0)
             await removeCopies(in: $0)
         },
-        .connect("repair", "docs-site"),
+        .connect("repair", "docs-site", setUp: { $0.leftFiles = [.changed(repo: "docs-site", agent: "claude", server: "notion")] }),
         .connect("read-only", "design-tokens", then: connectFirst),
         Scene(name: "window-connect-loading", surface: .window(.connect), mood: .fine, setUp: { $0.importsHang = true }),
         .connect("question", "admin-panel", then: removeCopies),
         Scene(name: "window-connect-many", surface: .window(.connect), mood: .many) { await $0.loadImports().value },
-        Scene(name: "window-connect-long-name", surface: .window(.connect), mood: .many) {
+        Scene(name: "window-connect-long-name", surface: .window(.connect), mood: .many, prepare: {
             await $0.scan(folder: dev("customer-support-dashboard-next")).value
             await $0.loadImports().value
-        },
+        }, setUp: { $0.leftFiles = [] }),
         // The page reads the settings again when it opens.
         Scene(name: "window-connect-old-list", surface: .window(.connect), mood: .fine, prepare: { await $0.loadImports().value },
               setUp: { $0.importsFailLater = true }),
@@ -164,12 +164,13 @@ struct Scene {
 
     /// The Connect page after the user has chosen this folder below ~/dev.
     @MainActor
-    private static func connect(_ name: String, _ folder: String, then next: @escaping @MainActor (AppStore) async -> Void = { _ in }) -> Scene {
-        Scene(name: "window-connect-\(name)", surface: .window(.connect), mood: .fine) { store in
+    private static func connect(_ name: String, _ folder: String, then next: @escaping @MainActor (AppStore) async -> Void = { _ in },
+                                setUp: @escaping @MainActor (Sample) -> Void = { _ in }) -> Scene {
+        Scene(name: "window-connect-\(name)", surface: .window(.connect), mood: .fine, prepare: { store in
             await store.loadImports().value
             await store.scan(folder: dev(folder)).value
             await next(store)
-        }
+        }, setUp: setUp)
     }
 
     @MainActor

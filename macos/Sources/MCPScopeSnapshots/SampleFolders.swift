@@ -120,6 +120,15 @@ struct SampleFolder {
     static let unreadable = ["dev": "~/dev/archive", "clients": "~/dev/clients/archive", "locked": "~/dev/locked"]
 }
 
+/// A config file that MCPScope does not write over.
+struct LeftFile {
+    let repo, agent, status, reason: String
+
+    static func changed(repo: String, agent: String, server: String) -> LeftFile {
+        LeftFile(repo: repo, agent: agent, status: "refused_drift", reason: "somebody changed the entry \(server) after MCPScope wrote it")
+    }
+}
+
 extension SampleFolder.File {
     /// The servers as the scan and the check describe them.
     var facts: [[String: Any]] {
