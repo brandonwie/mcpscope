@@ -664,27 +664,35 @@ func TestARemovalLeavesAnEntryThatTheUserMadeTheirOwn(t *testing.T) {
 }
 
 // The entries of a repository that shares its .mcp.json are in Claude Code's own settings, which
-// Claude Code writes all day.
+// Claude Code writes all day. Some people keep them with their dotfiles and have a link there.
 func TestARemovalInClaudeCodesOwnSettings(t *testing.T) {
-	s := newSandbox(t)
-	web := s.newRepo("web-app")
-	s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {"figma": {"command": "figma-mcp"}}}`)
-	s.git(web, "add", ".mcp.json")
-	claude := s.at(".claude.json")
-	s.write(claude, `{"numStartups": 1}`)
-	s.save(catalog("notion", "sentry"))
-	s.connect(web, with("notion", "sentry"), func(o *AdoptOptions) { o.ClaudeLocalFallback, o.Vendors = true, []string{"claude"} })
-	if text := s.read(claude); !strings.Contains(text, "/s/sentry") {
-		t.Fatalf("no entry: %s", text)
-	}
-	id := s.remove("sentry").BackupID
-	if text := s.read(claude); strings.Contains(text, "/s/sentry") || !strings.Contains(text, "/s/notion") {
-		t.Errorf("wrong entries: %s", text)
-	}
-	s.write(claude, strings.Replace(s.read(claude), `"numStartups": 1`, `"numStartups": 2`, 1))
-	s.takeBack(id)
-	if text := s.read(claude); !strings.Contains(text, "/s/sentry") || !strings.Contains(text, `"numStartups": 2`) {
-		t.Errorf("wrong entries: %s", text)
+	for name, linked := range map[string]bool{"a file": false, "a link": true} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			web := s.newRepo("web-app")
+			s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {"figma": {"command": "figma-mcp"}}}`)
+			s.git(web, "add", ".mcp.json")
+			claude := s.at(".claude.json")
+			if linked {
+				s.must(os.Mkdir(s.at("dotfiles"), 0o755))
+				s.must(os.Symlink(s.at("dotfiles/claude.json"), claude))
+			}
+			s.must(os.WriteFile(claude, []byte(`{"numStartups": 1}`), 0o600)) // through the link
+			s.save(catalog("notion", "sentry"))
+			s.connect(web, with("notion", "sentry"), func(o *AdoptOptions) { o.ClaudeLocalFallback, o.Vendors = true, []string{"claude"} })
+			if text := s.read(claude); !strings.Contains(text, "/s/sentry") {
+				t.Fatalf("no entry: %s", text)
+			}
+			rep := s.remove("sentry")
+			if text := s.read(claude); strings.Contains(text, "/s/sentry") || !strings.Contains(text, "/s/notion") || len(rep.Left) > 0 {
+				t.Errorf("wrong entries: %s, and the report says %+v", text, rep.Left)
+			}
+			s.must(os.WriteFile(claude, []byte(strings.Replace(s.read(claude), `"numStartups": 1`, `"numStartups": 2`, 1)), 0o600))
+			s.takeBack(rep.BackupID)
+			if text := s.read(claude); !strings.Contains(text, "/s/sentry") || !strings.Contains(text, `"numStartups": 2`) {
+				t.Errorf("wrong entries: %s", text)
+			}
+		})
 	}
 }
 

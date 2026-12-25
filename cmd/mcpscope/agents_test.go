@@ -111,6 +111,19 @@ func TestAnAgentThatLeavesKeepsItsPlugin(t *testing.T) {
 	}
 }
 
+// A worktree on a disk that is not there keeps the entries of the agent that leaves, and the text says so.
+func TestAnAgentThatLeavesAWorktreeThatIsAway(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	addWorktree(t, "web-app", filepath.Join(home, "elsewhere", "feature"))
+	succeeds(t, "render")
+	if err := os.Rename("elsewhere", "away"); err != nil {
+		t.Fatal(err)
+	}
+	succeeds(t, "agents claude --repo web-app", "Codex loses them in new sessions. Its own servers stay.\n", "  ~/elsewhere/feature: this worktree is not there now, so the entries of MCPScope stay in its files.")
+}
+
 // Codex does not start when its own settings and those of the folder reach a server in two ways, so
 // the settings of the user have to change first.
 func TestAgentsWithAClashInCodex(t *testing.T) {
