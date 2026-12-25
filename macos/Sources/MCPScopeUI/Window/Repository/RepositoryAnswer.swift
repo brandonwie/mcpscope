@@ -33,4 +33,38 @@ extension AppStore {
         }
         return lines
     }
+
+    /// Other places lead to the page of a repository that misses config files. The page itself has the button that writes
+    /// them.
+    func line(_ item: AttentionItem, in scope: Answer.Scope) -> Answer.Line {
+        var line = line(item)
+        guard case let .repo(slug) = scope, item.missesConfigFiles else { return line }
+        // MCPScope has left some of them alone, and a second try would end the same way.
+        let repair: TestProblem.Repair = refusedFiles[slug]?.isEmpty == false ? .review : .rewriteFiles
+        (line.repair, line.button) = (repair, repair.title)
+        return line
+    }
+
+    /// Does what the button of a line says.
+    package func repair(_ line: Answer.Line) {
+        if let repair = line.repair, let repo = line.problem?.repo.flatMap(repo) {
+            if repair == .review { review(repo) } else { rewriteConfigFiles(of: repo.slug) }
+        } else if let problem = line.problem {
+            fix(problem)
+        } else {
+            // Without an item of the status the only thing to do is to read the state again.
+            refresh()
+        }
+    }
+
+    /// The repair has begun, so a second click makes no sense. Only a sign-in can start again.
+    func isRepairing(_ line: Answer.Line) -> Bool {
+        if line.repair != nil { return isPending(.global(.configFiles)) }
+        return line.glyph != .working && line.problem.map(isFixing) == true
+    }
+
+    /// The repairs that the first lines of the page offer. No row needs the same button.
+    package func repairsInAnswer(for repo: RepoRow) -> Set<TestProblem.Repair> {
+        Set(answer(for: .repo(repo.slug)).lines.compactMap(\.repair))
+    }
 }

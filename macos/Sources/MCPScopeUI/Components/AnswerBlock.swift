@@ -59,9 +59,7 @@ struct AnswerBlock: View {
     }
 
     private func button(_ title: String, _ line: Answer.Line) -> some View {
-        // Without an item of the status the only thing to do is to read the state again.
-        Button(title) { if let problem = line.problem { store.fix(problem) } else { store.refresh() } }
-            .disabled(line.glyph != .working && line.problem.map(store.isFixing) == true)
+        Button(title) { store.repair(line) }.disabled(store.isRepairing(line))
     }
 
     /// Text that opens the thing it is about. A line about nothing in particular is plain text.

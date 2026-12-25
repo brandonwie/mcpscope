@@ -30,6 +30,8 @@ extension Scene {
             RepositorySample.keep(["slack"], of: "customer-support-dashboard-next", in: &$0)
         } }),
         page("no-gateway", { RepositorySample { RepositorySample.change("web-app", in: &$0, ["gateway_enabled": false]) } }),
+        page("missing-files", missingFiles),
+        page("missing-files-refused", missingFiles) { await $0.rewriteConfigFiles(of: "web-app").value },
         page("unreadable", { damaged(after: 0) }),
         page("unreadable-later", { damaged(after: 1) }) { await $0.refresh().value },
 
@@ -69,6 +71,13 @@ extension Scene {
                 + "the connection before it sent a complete answer. The request was tried three times within thirty seconds. If this goes on, look "
                 + "at the status page of the provider, or send the request ID to its support.\",\"request_id\":\"req-0001-example\"}"]],
         ]
+        return sample
+    }
+
+    /// The service has found a file that somebody else has changed.
+    private static func missingFiles() -> RepositorySample {
+        let sample = RepositorySample { $0["attention"] = [unwritten] }
+        sample.refusedFiles = ["claude"]
         return sample
     }
 

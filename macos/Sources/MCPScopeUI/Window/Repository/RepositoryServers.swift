@@ -7,11 +7,13 @@ struct RepositoryServers: View {
     let repo: RepoRow
 
     var body: some View {
-        let shared = store.sharedFindings(in: repo), first = store.firstTestProblem(in: repo)
+        let shared = store.sharedFindings(in: repo), first = store.firstTestProblem(in: repo), offered = store.repairsInAnswer(for: repo)
         Section {
-            if !shared.isEmpty { TestFindings(problems: shared.problems, notes: shared.notes, repo: repo, hasGlyphs: true, first: first) }
+            if !shared.isEmpty {
+                TestFindings(problems: shared.problems, notes: shared.notes, repo: repo, offered: offered, hasGlyphs: true, first: first)
+            }
             ForEach(repo.servers) { server in
-                RepositoryServerRow(server: server, repo: repo, shared: shared, first: first)
+                RepositoryServerRow(server: server, repo: repo, shared: shared, offered: offered, first: first)
             }
             AddServerMenu(repo: repo) { RowMenuLabel(title: "Add Server…", symbol: "chevron.down") }
                 .rowMenu()

@@ -8,13 +8,15 @@ struct RepositoryServerRow: View {
     let repo: RepoRow
     /// What the tests of other servers have found too. It stands above the list.
     let shared: SharedFindings
+    /// What the first lines of the page repair.
+    let offered: Set<TestProblem.Repair>
     /// The problem whose button is the prominent one of the page.
     let first: TestProblem?
 
     var body: some View {
         Group {
             if store.hasSwitch(server, in: repo) {
-                ServerWithSwitch(server: server, repo: repo, shared: shared, first: first)
+                ServerWithSwitch(server: server, repo: repo, shared: shared, offered: offered, first: first)
             } else {
                 let word = store.state(of: server, in: repo)?.word ?? ""
                 HStack(spacing: 12) {
@@ -39,6 +41,7 @@ private struct ServerWithSwitch: View {
     let server: RepoServerRow
     let repo: RepoRow
     let shared: SharedFindings
+    let offered: Set<TestProblem.Repair>
     let first: TestProblem?
 
     var body: some View {
@@ -59,7 +62,7 @@ private struct ServerWithSwitch: View {
             }
             if let result, let own, !(own.problems.isEmpty && own.notes.isEmpty) {
                 TestFindings(problems: own.problems, notes: own.notes, repo: repo,
-                             offered: Set(shared.problems.filter(result.problems.contains).map(\.repair)), first: first)
+                             offered: offered.union(shared.problems.filter(result.problems.contains).map(\.repair)), first: first)
             }
             if let reason { Text(reason).detailText() }
         }

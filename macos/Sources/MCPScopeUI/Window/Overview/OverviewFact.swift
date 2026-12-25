@@ -75,11 +75,15 @@ extension AppStore {
             let old = files.filter { $0.state == .outOfDate }.count
             // MCPScope does not write over these, so a person has to look at them.
             let left = files.filter(\.isLeftAlone).count
-            isFine = old + left == 0
+            // The service could not write some of them, for a reason that the report does not know.
+            let isMissingSome = attention.contains(where: \.missesConfigFiles)
+            isFine = old + left == 0 && !isMissingSome
             if old > 0 {
                 value = "\(old) out of date"
             } else if left > 0 {
                 value = "\(left) to review"
+            } else if isMissingSome {
+                value = "Some are missing"
             } else {
                 value = files.isEmpty ? "None yet" : "Up to date"
             }

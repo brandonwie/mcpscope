@@ -16,7 +16,9 @@ extension AppStore {
 
     /// What is wrong with the config files. The Health page names them and repairs them. A newer status says it itself.
     private var fileProblems: [AttentionItem] {
-        guard let files = configFiles.value?.files, configFiles.error == nil, !attention.contains(where: \.isAboutConfigFiles) else { return [] }
+        guard var files = configFiles.value?.files, configFiles.error == nil, !attention.contains(where: \.isAboutConfigFiles) else { return [] }
+        let told = Set(attention.filter(\.missesConfigFiles).compactMap(\.repo))
+        files.removeAll { told.contains($0.repo) }
         let old = files.filter { $0.state == .outOfDate }, left = files.filter(\.isLeftAlone)
         var problems: [AttentionItem] = []
         if !old.isEmpty {

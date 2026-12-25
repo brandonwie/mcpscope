@@ -244,6 +244,7 @@ struct MCPScopeSmoke {
         try await checkStore()
         try await checkLeftovers()
         try await checkServiceObstacles()
+        try await checkUnwrittenFiles()
         try await checkRepository()
         try await checkServersAndActivity()
         try await checkOverviewPages()

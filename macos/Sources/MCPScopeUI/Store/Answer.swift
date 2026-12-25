@@ -18,6 +18,8 @@ public struct Answer: Equatable, Sendable {
         public var problem: AttentionItem?
         /// The title of the button that repairs it.
         public var button: String?
+        /// What the button does where `fix(_:)` would only open the page that the user is on.
+        package var repair: TestProblem.Repair?
         /// False when nobody can say whether it works. Then the line has no symbol.
         public var showsGlyph = true
 
@@ -40,7 +42,7 @@ extension AppStore {
                                         detail: "Your servers are ready in a moment.")])
         }
         let items = attention.filter { concerns($0, scope) }
-        let problems = unreadable + items.filter { $0.severity != .info }.map(line) + findings(in: scope, besides: items)
+        let problems = unreadable + items.filter { $0.severity != .info }.map { line($0, in: scope) } + findings(in: scope, besides: items)
         let choices = items.filter { $0.severity == .info }.map(line)
         // While everything that is on is paused, nothing works. Then the pause is the answer.
         if problems.isEmpty, !choices.isEmpty, !hasReadyServer(in: scope) { return Answer(lines: choices) }

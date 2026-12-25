@@ -38,8 +38,15 @@ extension AppStore {
         let hasGoodSettings = !checks.contains { $0.name == "manifest.validate" && $0.result != .ok }
         // Only the check knows where the mistake in the settings file is, and what brings the file back.
         if !hasGoodSettings { lines.removeAll { $0.id == Answer.Line.unreadable || $0.problem?.code == "settings_damaged" } }
-        // Only the report about the config files names them.
-        if configFiles.error == nil { lines.removeAll { $0.problem?.isAboutConfigFiles == true } }
+        // Only the report about the config files names them. It says nothing about a file that MCPScope could not write
+        // because of an error.
+        if configFiles.error == nil {
+            let named = Set((configFiles.value?.files ?? []).filter { $0.state == .outOfDate || $0.isLeftAlone }.map(\.repo))
+            lines.removeAll { line in
+                guard let problem = line.problem else { return false }
+                return problem.isAboutConfigFiles || problem.missesConfigFiles && problem.repo.map(named.contains) == true
+            }
+        }
         var findings = lines.map(finding), fine: [String] = []
         var known = Set(findings.map(\.id))
         for check in checks {
@@ -82,6 +89,7 @@ extension AppStore {
         switch line.problem {
         case let item? where item.code == "settings_damaged": repair = settingsFile
         case nil where line.id == Answer.Line.unreadable: repair = .readAgain
+        case let item? where item.missesConfigFiles: repair = .rewriteConfigFiles
         case let item? where item.action != nil || item.server != nil || item.repo != nil: repair = .fix(item)
         // The button would be Show Details, and it leads to this page.
         default: repair = nil
@@ -89,7 +97,8 @@ extension AppStore {
         // A service that starts is the same line as one that does not run, and an old check of it says nothing new.
         let id = line.problem.map(HealthSummary.subject) ?? (line.id == "starting" ? "service" : line.id)
         // Without a button, a command of MCPScope would only run these checks. Any other one repairs what no button can.
-        let command = line.problem.flatMap { repair == nil && $0.command.hasPrefix("mcpscope ") ? nil : $0.command }
+        let command = repair == .rewriteConfigFiles ? self.command(for: .global(.configFiles))
+            : line.problem.flatMap { repair == nil && $0.command.hasPrefix("mcpscope ") ? nil : $0.command }
         return HealthFinding(id: id, glyph: line.glyph, title: line.title, detail: line.detail, repair: repair, command: command)
     }
 

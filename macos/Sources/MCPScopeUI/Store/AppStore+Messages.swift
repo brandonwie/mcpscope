@@ -55,9 +55,12 @@ extension AppStore {
     /// These problems are gone, no matter who has repaired them. So nobody needs to know any more why an earlier
     /// try has failed.
     func removeErrors(aboutSolved problems: [AttentionItem]) {
-        let items = Set(problems.flatMap(\.pendingItems))
-        func isOld(_ notice: Notice) -> Bool { notice.kind == .error && notice.item.map(items.contains) == true }
+        let items = Set(problems.flatMap(\.pendingItems)), written = Set(problems.filter(\.missesConfigFiles).compactMap(\.repo))
+        func isOld(_ notice: Notice) -> Bool {
+            notice.kind == .error && (notice.item.map(items.contains) == true || notice.review.map(written.contains) == true)
+        }
         if notices.contains(where: isOld) { notices.removeAll(where: isOld) }
+        for slug in written { refusedFiles[slug] = nil }
     }
 
     func report(_ error: any Error, as failure: String, about item: PendingItem) {
@@ -202,6 +205,9 @@ extension AttentionItem {
         if let repo { return [.repo(repo)] }
         return [.global(.service), .global(.migration)]
     }
+
+    /// Some config files of `repo` could not be written. The servers are fine, but agents in these folders miss them.
+    var missesConfigFiles: Bool { code == "files_not_written" }
 
     /// The title for the button that calls `AppStore.fix(_:)`.
     public var buttonTitle: String {

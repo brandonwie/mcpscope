@@ -39,6 +39,9 @@ extension AppStore {
             guard let slug = line.problem?.repo else { break }
             words.title = "\(slug) is missing"
             if let repo = repo(slug) { words.detail = "\(repo.shortPath) was moved or deleted." }
+        case ("files_not_written", _):
+            guard let slug = line.problem?.repo else { break }
+            (words.title, words.detail) = ("\(slug) misses config files", "Agents there may miss servers.")
         default:
             guard line.glyph == .problem, let problem = line.problem, let server = problem.server else { break }
             words.title = title(for: problem, of: server) ?? words.title
@@ -81,7 +84,8 @@ extension AppStore {
                 (words.title, words.detail) = ("\(name) works again", "Agents can use it now.")
             }
         } else if let slug = problem.repo {
-            words.title = repo(slug) == nil ? "\(slug) is disconnected" : "The folder of \(slug) is back"
+            words.title = repo(slug) == nil ? "\(slug) is disconnected"
+                : problem.missesConfigFiles ? "\(slug) has its config files" : "The folder of \(slug) is back"
         } else {
             words.title = "The service works again"
         }

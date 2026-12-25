@@ -1,12 +1,26 @@
 import MCPScopeCore
 import MCPScopeUI
 
-/// What the user has to repair before the service can start, and a service that would not start again.
+/// What the user has to repair before the service can start, a service that would not start again, and config files that
+/// it could not write.
 @MainActor
 extension Scene {
     static let obstacles: [Scene] = pictures(of: "key-store", damagedKeyStore) + pictures(of: "newer-settings", newerSettings) + [
         picture("window-health", .window(.health), of: "lost-program", lostProgram),
+        picture("window-health", .window(.health), of: "missing-files", missingFiles),
+        picture("window-overview", .window(.overview), of: "missing-files", missingFiles),
+        picture("panel", .panel, of: "missing-files", missingFiles),
     ]
+
+    /// Somebody has an entry with the same name in a file of web-app.
+    static let unwritten: ChangedSample.Row = [
+        "code": "files_not_written", "severity": "warning", "repo": "web-app", "command": "mcpscope adopt ~/dev/web-app --takeover-foreign",
+        "title": "MCPScope could not write all config files of web-app",
+        "detail": "MCPScope may not change ~/dev/web-app-hotfix/.mcp.json: somebody changed the entry notion after MCPScope wrote it. "
+            + "Agents in 2 folders may miss servers.",
+    ]
+
+    private static func missingFiles() -> ChangedSample { ChangedSample { $0.editStatus = { $0["attention"] = [unwritten] } } }
 
     /// Each place that says it.
     private static func pictures(of trouble: String, _ sample: @escaping @MainActor () -> ChangedSample) -> [Scene] {
