@@ -765,7 +765,8 @@ extension MCPScopeSmoke {
         }
         let background = try service(installed: true, loaded: true)
         try expect(ServiceNote(background, state: .needsRestart).text.hasPrefix("The service runs in the background."), "a background service")
-        try expect(ServiceNote(nil, state: .running).text.hasPrefix("The service stops when you quit"), "a service of the app")
+        try expect(ServiceNote(try service(installed: false, loaded: false), state: .running).text.hasPrefix("The service stops when you quit"), "a service of the app")
+        try expect(ServiceNote(nil, state: .running).text == "Reading the state…", "no promise before anybody has looked")
         try expect(ServiceNote(background, state: .notRunning).repair == .start && ServiceNote(background, state: .starting).repair == nil,
                    "a button only for a service that does not start by itself")
         try expect(ServiceNote(try service(installed: true, loaded: false), state: .running).repair == .register, "a service that macOS did not load")

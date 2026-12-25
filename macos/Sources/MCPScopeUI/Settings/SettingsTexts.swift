@@ -39,6 +39,7 @@ public struct ServiceNote: Equatable, Sendable {
         case .unknown: (text, repair) = ("\(state.title), so it does not know if the service runs.", nil)
         case _ where obstacle != nil:
             (text, repair) = ("The service still works, but it could not start again. \(obstacle ?? "").", .showDetails)
+        case _ where service == nil: (text, repair) = (ServiceState.reading.label, nil)
         case _ where isRegistered && service?.loaded == false:
             (text, repair) = ("macOS did not load the service, so it still stops when you quit MCPScope.", .register)
         case _ where isRegistered: (text, repair) = ("The service runs in the background. A change restarts it.", nil)

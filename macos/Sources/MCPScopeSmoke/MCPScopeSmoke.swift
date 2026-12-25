@@ -246,6 +246,7 @@ struct MCPScopeSmoke {
         try await checkEventStream()
         try await checkPanel()
         try await checkStore()
+        try await checkLateAnswers()
         try await checkLeftovers()
         try await checkServiceObstacles()
         try await checkInfoRows()
