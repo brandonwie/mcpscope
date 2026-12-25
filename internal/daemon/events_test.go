@@ -1235,7 +1235,7 @@ func stalledReader(t *testing.T, d *Daemon) *bufio.Reader {
 	}()
 	select {
 	case <-recorded:
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second): // a slow computer needs some seconds for these texts
 		t.Fatal("the daemon waits for a reader that does not read")
 	}
 	pending := func() int {

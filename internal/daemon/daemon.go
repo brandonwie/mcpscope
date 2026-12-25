@@ -1062,7 +1062,7 @@ func (d *Daemon) handleReload(w http.ResponseWriter, r *http.Request) {
 func (d *Daemon) recordActivity(ev ActivityEvent) {
 	ev.Error = failure.Clean(ev.Error)
 	for _, text := range []*string{&ev.Server, &ev.Method, &ev.Tool, &ev.Error, &ev.Reason} {
-		*text = clip(failure.Printable(*text))
+		*text = failure.Printable(clip(*text))
 	}
 	d.actMu.Lock()
 	defer d.actMu.Unlock()
