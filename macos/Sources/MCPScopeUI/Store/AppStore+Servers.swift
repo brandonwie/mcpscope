@@ -47,7 +47,7 @@ extension AppStore {
             before: .server(server, repo: repo, wasOn: before?.enabled, exposure: before?.exposure.flatMap(Exposure.init))
         )
         remember(undo)
-        newSessionSwitches.remove(key)
+        let wasWaiting = newSessionSwitches.remove(key) != nil
         return change(item, failure: "Could not turn \(server) \(on ? "on" : "off") in \(repo)", edit: {
             $0.snapshot?.setServer(server, in: repo, on: on, exposure: exposure)
         }) { [self] in
@@ -56,9 +56,11 @@ extension AppStore {
                                                       approveStdio: approvesCommand)
                 guard result.appliesTo != "live" else { return }
                 newSessionSwitches.insert(key)
-                if lastSwitch?.id == undo.id, !isOnlyMode { lastSwitch?.text += " from the next session" }
+                if !isOnlyMode, let place = switches.firstIndex(where: { $0.id == undo.id }) { switches[place].text += " from the next session" }
             } catch {
                 forget(undo)
+                // An earlier switch still waits for the next session, and the row can offer "Use Now" again.
+                if wasWaiting { newSessionSwitches.insert(key) }
                 throw error
             }
         }

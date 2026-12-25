@@ -169,7 +169,9 @@ extension MCPScopeSmoke {
         try expect(isOn(store, "notion", "web-app") == true && store.notices.isEmpty, "the new position, without the old notice")
         await on.value
         try expect(isOn(store, "notion", "web-app") == false && store.notices.map(\.detail) == ["the file is in Git"]
-            && store.notices.first?.kind == .error && store.lastSwitch == nil, "the old position and the reason")
+            && store.notices.first?.kind == .error, "the old position and the reason")
+        try expect(store.lastSwitch?.text == "notion is off in web-app from the next session" && store.waitsForNewSession("notion", in: "web-app"),
+                   "Undo for the switch before, and the note about it")
         try await Task.sleep(for: .milliseconds(800))
         try expect(store.notices.count == 1, "an error that stays")
         store.dismiss(store.notices[0])

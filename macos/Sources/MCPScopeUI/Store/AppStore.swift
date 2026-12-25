@@ -93,7 +93,9 @@ public final class AppStore {
     // MARK: - Messages and navigation
 
     /// The last switch or pause, for Undo. Nil after a minute and after `undoLastSwitch()`.
-    public internal(set) var lastSwitch: SwitchUndo?
+    public var lastSwitch: SwitchUndo? { switches.last }
+    /// The switches of the last minute, oldest first. One that fails goes, and the one before it is the last again.
+    var switches: [SwitchUndo] = []
     var newSessionSwitches: Set<ServerInRepo> = []
     /// The server whose key the user wants to enter. The Servers page shows the form and sets it to nil.
     public var keyRequest: String?
