@@ -3,7 +3,9 @@ package main
 import (
 	"errors"
 	"flag"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -48,6 +50,11 @@ func setupRender(fs *flag.FlagSet) action {
 		}
 		if !*asJSON {
 			printRender(term.New(os.Stdout), rep)
+			for _, slug := range slices.Sorted(maps.Keys(m.Repos)) {
+				if why := codexStopped(m, slug); why != "" && (*repo == "" || *repo == slug) {
+					say("%s\n", why) // although the files are as they should be
+				}
+			}
 		}
 		if err := rep.RefusedError(); err != nil {
 			return err

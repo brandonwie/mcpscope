@@ -40,6 +40,7 @@ type switchResult struct {
 
 	agents   []string // that can use the server in this repository
 	trust    string   // whether Codex uses its config files there, in the words of audit.CodexTrust.Of
+	stopped  string   // why Codex does not start there, and what to do
 	unlisted bool     // it was not on the list before
 	unseen   error    // why no agent gets the server from MCPScope
 	problem  string   // why the service does not have the switch yet, and what to do
@@ -219,6 +220,9 @@ func (r *switchResult) print(p *term.Printer, blocked string) {
 	if r.Enabled && r.unseen == nil && slices.Contains(r.agents, "codex") {
 		sayTrust(r.Repo, r.trust)
 	}
+	if r.stopped != "" {
+		p.Printf("%s\n", r.stopped)
+	}
 }
 
 // noticed says when the agents notice a switch that works at once. Codex asks for the tools of a server
@@ -235,7 +239,7 @@ func (r *switchResult) noticed() string {
 	if soon := except(r.agents, []string{"codex"}); len(soon) > 0 {
 		words = append(words, fmt.Sprintf("%s %s it with the next message.", agentsInWords(soon), oneOrMany(soon, "has", "have")))
 	}
-	if slices.Contains(r.agents, "codex") && noTrust[r.trust] == "" {
+	if slices.Contains(r.agents, "codex") && noTrust[r.trust] == "" && r.stopped == "" {
 		words = append(words, "Codex has it in the next chat."+inT3Code("it"))
 	}
 	return strings.Join(words, " ")
@@ -322,6 +326,7 @@ func (s serverSwitch) apply() (*switchResult, error) {
 		}
 		return nil, err
 	}
+	res.stopped = codexStopped(m, s.repo)
 	if res.unlisted {
 		res.Applies = "live" // it is off the list already
 		return res, nil
