@@ -298,6 +298,7 @@ func TestCheckClearsOnlyWhatItTests(t *testing.T) {
 		{"tools/call", httpAnswer(http.StatusBadGateway), false},
 		{"tools/call", httpAnswer(http.StatusNotFound), false}, // the service first takes it for the end of the session
 		{"tools/call", rpcAnswer(refuses), false},
+		{"tools/call", func(w http.ResponseWriter, _ json.RawMessage) { fmt.Fprint(w, "<html>") }, false},
 		{"resources/read", httpAnswer(http.StatusInternalServerError), false},
 		{"tools/call", dropped, true}, // the way to the server is the same for every request
 		{"tools/list", httpAnswer(http.StatusBadGateway), true},
