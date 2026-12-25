@@ -34,12 +34,16 @@ extension AppStore {
     @discardableResult
     public func rewriteConfigFiles() -> Task<Void, Never> {
         change(.global(.configFiles), failure: "Could not rewrite the config files") { [self] in
-            // Some files can be new also when the command ends with an error.
-            defer { if health.hasEnded { loadHealth() } else if configFiles.hasEnded { loadConfigFiles() } }
+            defer { recheckConfigFiles() }
             let rewrite = Rewrite(try await backend.renderAll())
             refusedFiles = Dictionary(grouping: rewrite.left, by: \.repo)
             post(rewrite.left.isEmpty ? .success : .warning, rewrite.title, detail: rewrite.detail, about: .global(.configFiles))
         }
+    }
+
+    /// Looks again after a rewrite, if somebody has looked before. Some files can be new also when it has ended with an error.
+    func recheckConfigFiles() {
+        if health.hasEnded { loadHealth() } else if configFiles.hasEnded { loadConfigFiles() }
     }
 
     /// Reads the versions of the app, the command line tool and the service. The result is in `versions`.

@@ -124,6 +124,7 @@ extension MCPScopeSmoke {
         cli.state.signedOut = []
         let store = await makePageStore(cli)
         cli.files = [("web-app", "claude", ".mcp.json", "unchanged", ""), ("web-app", "codex", ".codex/config.toml", "unchanged", "")]
+        func page(_ slug: String) -> [Answer.Line] { store.answer(for: .repo(slug)).lines }
         await store.loadConfigFiles().value
         try expect(fact(.configFiles, store).value == "Up to date" && fact(.configFiles, store).glyph == nil && store.overviewAnswer == store.answer(), "files that are fine")
 
@@ -135,6 +136,8 @@ extension MCPScopeSmoke {
                    "no good news above a problem: \(review)")
         try value(of: review.headline.problem.map(store.fix))
         try expect(store.route == .health, "the page that knows more")
+        try expect(page("web-app").map(\.title) == review.lines.map(\.title) && page("web-app").map(\.button) == ["Review…"]
+            && page("docs-site").map(\.glyph) == [.fine] && store.repos.map(store.glyph) == [nil, .problem], "the page of the repository says the same: \(page("web-app"))")
 
         cli.files[1].status = "drift"
         cli.state.signedOut = ["linear"]
@@ -146,8 +149,16 @@ extension MCPScopeSmoke {
         try expect(store.overviewAnswer.lines.map(\.title) == ["Sign in to linear", "1 config file is out of date", "1 config file needs a look", "notion is paused"]
             && store.overviewAnswer.lines[1].detail == "Agents in web-app still get the old settings.", "a line for each problem, then the choices: \(store.overviewAnswer)")
         try expect(store.overviewProblemCount == 3, "the badge counts the lines that need somebody, not \(store.overviewProblemCount)")
+        try expect(page("web-app").map(\.title) == store.overviewAnswer.lines.map(\.title)
+            && page("web-app").map(\.button) == ["Sign In", "Rewrite Config Files", "Review…", "Resume"], "each line with its own repair: \(page("web-app"))")
+        (cli.calls, cli.files[1].status) = ([], "unchanged")
+        store.repair(page("web-app")[1])
+        try await eventually("the files are up to date, and the page knows it") { page("web-app").count == 3 }
+        try expect(cli.calls.first == "render web-app", "only the files of this repository: \(cli.calls)")
 
         // A newer status can know it too.
+        cli.files[1].status = "drift"
+        await store.loadConfigFiles().value
         cli.problem = ["code": "files_old", "title": "Some config files are out of date"]
         await store.refresh().value
         try expect(store.overviewAnswer == store.answer() && store.answer().lines.count == 1, "each problem once: \(store.overviewAnswer)")

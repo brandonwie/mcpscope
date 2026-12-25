@@ -78,6 +78,7 @@ extension MCPScopeSmoke {
         (cli.files, cli.problem) = ([], nil)
         cli.state.revision += 1
         await store.refresh().value
+        await store.loadConfigFiles().value
         try expect(store.notices.isEmpty && headline("web-app", store).glyph == .fine, "no reason for something that is over: \(store.notices)")
         cli.problem = unwritten
         cli.state.revision += 1

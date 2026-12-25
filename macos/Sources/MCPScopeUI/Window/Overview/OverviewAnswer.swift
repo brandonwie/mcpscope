@@ -6,7 +6,7 @@ extension AppStore {
     /// Without a line about them the page would say that everything works, above a fact that needs somebody.
     public var overviewAnswer: Answer {
         var lines = answer().lines
-        let files = snapshot == nil || isServiceStarting ? [] : fileProblems.map(line)
+        let files = snapshot == nil || isServiceStarting ? [] : fileProblems().map(line)
         guard !files.isEmpty else { return Answer(lines: lines) }
         lines.removeAll { $0.glyph == .fine }
         // The pauses and the notices come last, because nothing is wrong there.
@@ -19,24 +19,26 @@ extension AppStore {
         overviewAnswer.lines.filter { line in line.problem.map { $0.severity != .info } ?? (line.id == Answer.Line.unreadable) }.count
     }
 
-    /// What is wrong with the config files. The Health page names them and repairs them. A newer status says it itself.
-    private var fileProblems: [AttentionItem] {
+    /// What is wrong with the config files, of all repositories or of one. The Health page names them and repairs them. A newer
+    /// status says it itself.
+    func fileProblems(in slug: String? = nil) -> [AttentionItem] {
         guard var files = configFiles.value?.files, configFiles.error == nil, !attention.contains(where: \.isAboutConfigFiles) else { return [] }
-        let told = Set(attention.filter(\.missesConfigFiles).compactMap(\.repo))
-        files.removeAll { told.contains($0.repo) }
+        let told = Set(attention.filter(\.missesConfigFiles).compactMap(\.repo)), ofRepo = slug.map { " --repo \($0)" } ?? ""
+        files.removeAll { told.contains($0.repo) || $0.repo != slug ?? $0.repo }
         let old = files.filter { $0.state == .outOfDate }, left = files.filter(\.isLeftAlone)
         var problems: [AttentionItem] = []
         if !old.isEmpty {
             let repos = Set(old.map(\.repo)).sorted().inWords
             problems.append(AttentionItem(code: "files_old", severity: .warning, title: ConfigFile.outOfDate(old.count),
-                                          detail: "Agents in \(repos) still get the old settings.", command: "mcpscope render"))
+                                          detail: "Agents in \(repos) still get the old settings.", repo: slug,
+                                          command: "mcpscope render" + ofRepo))
         }
         if !left.isEmpty {
             let them = left.count == 1 ? "it" : "them"
             problems.append(AttentionItem(code: "file_changed", severity: .warning,
                                           title: "\(ConfigFile.count(left.count)) \(ConfigFile.needLook(left.count))",
                                           detail: "MCPScope does not write over \(them). Agents that read \(them) may not follow the switches.",
-                                          command: "mcpscope render --check"))
+                                          repo: slug, command: "mcpscope render --check" + ofRepo))
         }
         return problems
     }
