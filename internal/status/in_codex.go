@@ -50,7 +50,6 @@ func (a Attention) aboutCodex() bool {
 // StopCodex returns only the rows about servers that keep Codex from starting, for the health check.
 func StopCodex(m *manifest.Manifest) []Attention {
 	s := &Snapshot{}
-	s.addServers(m, nil)
 	s.addRepos(m)
 	return slices.DeleteFunc(attention(s), func(a Attention) bool { return a.Code != "codex_does_not_start" })
 }
