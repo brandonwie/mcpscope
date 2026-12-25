@@ -16,8 +16,7 @@ struct Sidebar: View {
         VStack(spacing: 0) {
             ScrollViewReader { list in
                 List(selection: selection) {
-                    place(.overview, "gauge.with.dots.needle.50percent")
-                        .badge(badge).accessibilityValue(problems == 0 ? "" : "\(problems) \(problems == 1 ? "problem" : "problems")")
+                    place(.overview, "gauge.with.dots.needle.50percent", problems: store.problemCount)
                     place(.servers, "server.rack")
                     place(.activity, "list.bullet.rectangle")
                     SidebarRepositories()
@@ -51,14 +50,13 @@ struct Sidebar: View {
         }
     }
 
-    private func place(_ section: Route.Section, _ symbol: String) -> some View {
-        Label(section.title, systemImage: symbol).isPlace(.section(section))
-    }
-
-    private var problems: Int { store.problemCount }
-
-    private var badge: Text? {
-        problems == 0 ? nil : Text("\(problems)").foregroundStyle(SidebarDetail())
+    /// `isPlace` comes last. The list does not find the tag of a row below other modifiers, and then the row is never
+    /// drawn as the selected one.
+    private func place(_ section: Route.Section, _ symbol: String, problems: Int = 0) -> some View {
+        Label(section.title, systemImage: symbol)
+            .badge(problems == 0 ? nil : Text("\(problems)").foregroundStyle(SidebarDetail()))
+            .accessibilityValue(problems == 0 ? "" : "\(problems) \(problems == 1 ? "problem" : "problems")")
+            .isPlace(.section(section))
     }
 
     private var selection: Binding<Item?> {
