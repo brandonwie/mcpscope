@@ -206,8 +206,9 @@ final class FakeBackend: PartialBackend {
 
     func verify(repo: String, server: String, killTest: Bool) async throws -> VerifyReport {
         try await run("verify \(repo) \(server)" + (killTest ? " kill-test" : ""))
+        let conflicts = isIgnoredByCodex(repo) ? [["severity": "warning", "code": "codex_missing_trust_row", "vendor": "codex", "message": "no trust"]] : []
         return try answer(["ok": false, "verdict": "broken", "repo_slug": repo, "server": server, "expected_endpoint": "",
-                           "failures": ["no answer"], "warnings": []] as [String: Any])
+                           "failures": ["no answer"], "warnings": conflicts.map { $0["message"]! }, "conflicts": conflicts] as [String: Any])
     }
 
     func setTier2Cache(enabled: Bool) async throws -> CacheStats {

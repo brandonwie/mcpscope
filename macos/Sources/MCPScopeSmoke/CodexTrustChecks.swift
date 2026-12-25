@@ -93,32 +93,33 @@ extension MCPScopeSmoke {
             && cli.codexTrust == ["web-app": "refused"], "the command names the folder of the question: \(store.notices)")
     }
 
-    /// The state is new after the change, older checks and tests are gone, and Undo brings back what was there before.
+    /// The state is new after the change, the older check is gone, and Undo brings back what was there before.
     private static func checkCodexAnswer() async throws {
         let cli = FakeBackend()
         cli.codexTrust = ["web-app": "refused"]
         let store = await makeStore(cli), item = try row(store)
-        func namesCodex() -> Bool { store.healthSummary.findings.contains { $0.title.contains("Codex") } }
-        func test() -> VerifyReport? { store.connectionTest(of: "notion", in: "web-app").value }
         await store.loadHealth().value
         await store.loadAudit().value
         await store.testConnections(in: "web-app", of: ["notion"]).value
-        try expect(namesCodex() && !store.healthSummary.isChecking && store.health.value?.checks.map(\.name) == ["codex.trust"]
-            && test() != nil && !store.isFixing(item), "a line in Health, and a test")
+        try expect(namesCodex(store) && !store.healthSummary.isChecking && store.health.value?.checks.map(\.name) == ["codex.trust"]
+            && !store.isFixing(item), "a line in Health")
+        // The test has found it too, but the row says it already, and better.
+        let test = try value(of: store.testResult(of: "notion", in: "web-app")), page = store.answer(for: .repo("web-app")).lines
+        try expect(store.connectionTest(of: "notion", in: "web-app").value?.conflicts?.map(\.code) == ["codex_missing_trust_row"]
+            && test.notes.isEmpty && page.filter { $0.title.contains("Codex") }.count == 1, "the page says it once: \(test) \(page)")
 
         cli.held = ["trust", "doctor"]
         try letCodexUse(item, store)
         try await eventually("the command") { cli.count("trust /tmp/web-app") == 1 }
         try expect(store.isFixing(item) && !store.isPending(.repo("web-app")), "only this button is busy")
-        cli.release(keeping: ["doctor", "verify"])
+        cli.release(keeping: ["doctor"])
         try await eventually("the new state") { !store.isFixing(item) }
         try expect(store.attention.isEmpty && store.answer().headline.title == "Everything works", "no row: \(store.attention)")
-        try expect(store.health.isLoading && !namesCodex(), "no old check while the new one runs: \(store.healthSummary.findings)")
-        // A test can have named the trust.
-        try await eventually("the same test again") { cli.count("verify web-app notion") == 2 }
-        try expect(test() == nil, "no old test while the new one runs")
+        try expect(store.health.isLoading && !namesCodex(store), "no old check while the new one runs: \(store.healthSummary.findings)")
+        try expect(store.testResult(of: "notion", in: "web-app") == test, "the test was not about Codex, so it stays")
         cli.release()
-        try await eventually("the new checks") { !store.health.isLoading && test() != nil }
+        try await eventually("the new checks") { !store.health.isLoading }
+        try expect(cli.count("doctor") == 2, "the checks run once more: \(cli.calls)")
 
         let notice = try value(of: store.notices.last)
         try expect(store.notices.count == 1 && notice.kind == .success && notice.backupID == "backup-7"

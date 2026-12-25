@@ -84,15 +84,8 @@ private final class CodexSample: PartialBackend {
     func status() async throws -> StatusSnapshot {
         try changed(await sample.status()) { json in
             let isConnected = EditedSample.rows(json["repos"]).contains { $0["slug"] as? String == repo }
-            json["attention"] = isConnected && trust != "trusted" ? [row] : []
+            json["attention"] = isConnected && trust != "trusted" ? [RepositorySample.ignoredByCodex(repo, isRefusal: trust == "refused")] : []
         }
-    }
-
-    private var row: [String: Any] {
-        ["code": "codex_not_trusted", "severity": "info", "title": "Codex does not use the servers of \(repo)", "repo": repo,
-         "command": "mcpscope trust \(repo)",
-         "detail": trust == "refused" ? "You told Codex not to trust the folder, so it ignores the settings in it."
-             : "It ignores the settings of a folder that it does not trust. Codex asks for that in a terminal, and other apps do not."]
     }
 
     /// A link to another file is what stops this change most often.

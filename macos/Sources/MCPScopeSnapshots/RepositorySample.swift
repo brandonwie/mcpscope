@@ -98,4 +98,12 @@ final class RepositorySample: PartialBackend {
     static func conflict(_ code: String, _ agent: String, _ message: String) -> Row {
         ["severity": "warning", "code": code, "vendor": agent, "message": message]
     }
+
+    /// The row about a folder that Codex does not trust, in the words of the command line tool.
+    static func ignoredByCodex(_ slug: String, isRefusal: Bool = false) -> Row {
+        ["code": "codex_not_trusted", "severity": "info", "title": "Codex does not use the servers of \(slug)", "repo": slug,
+         "command": "mcpscope trust \(slug)",
+         "detail": isRefusal ? "You told Codex not to trust the folder, so it ignores the settings in it."
+             : "It ignores the settings of a folder that it does not trust. Codex asks for that in a terminal, and other apps do not."]
+    }
 }

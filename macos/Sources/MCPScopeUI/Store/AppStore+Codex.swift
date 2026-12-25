@@ -33,11 +33,11 @@ extension AppStore {
             if let now = rowAboutCodex(slug), now.isRefusal != row.isRefusal || self.repo(slug)?.fullPath != repo.fullPath {
                 return askToLetCodexUse(slug, about: now)
             }
-            repeatTests(in: slug, after: letCodexUse(slug, in: repo.fullPath))
+            letCodexUse(slug, in: repo.fullPath)
         }
     }
 
-    private func letCodexUse(_ slug: String, in folder: String) -> Task<Void, Never> {
+    private func letCodexUse(_ slug: String, in folder: String) {
         change(.codexTrust(slug), failure: "Could not let Codex use the settings of \(slug)") { [self] in
             postCodexTrust(try await backend.trustCodex(repoPath: folder), of: slug)
             if backups.value != nil { loadBackups() }
