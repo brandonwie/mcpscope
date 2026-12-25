@@ -628,6 +628,17 @@ extension MCPScopeSmoke {
         await store.rewriteConfigFiles().value
         await store.testConnections(in: "web-app").value
         try expect(repairs() == [.rewriteFiles], "no file that stays: \(repairs())")
+
+        // The page looks at the files too. So it knows before the first click when a rewrite would change nothing.
+        cli.files = [file("web-app", "claude", "refused_drift"), file("docs-site", "codex", "drift")]
+        await store.loadConfigFiles().value
+        try expect(repairs() == [.review], "a click that would change nothing: \(repairs())")
+        cli.files.append(file("web-app", "codex", "drift"))
+        await store.loadConfigFiles().value
+        try expect(repairs() == [.rewriteFiles], "a click that writes another file: \(repairs())")
+        cli.files = [file("web-app", "claude", "refused_drift")]
+        await store.testConnections(in: "web-app").value
+        try await eventually("a test looks at the files again") { repairs() == [.review] }
     }
 
     // MARK: Sidebar

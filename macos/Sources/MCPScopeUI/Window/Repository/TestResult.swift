@@ -70,7 +70,7 @@ extension [TestProblem] {
 
 extension TestResult {
     /// Nil before the first test. `refused` are the files that MCPScope could not write again.
-    init?(_ test: Loadable<VerifyReport>, refused: [ConfigFile]) {
+    init?(_ test: Loadable<VerifyReport>, refused: @autoclosure () -> [ConfigFile]) {
         guard test.isLoading || test.value != nil || test.error != nil else { return nil }
         isRunning = test.isLoading
         date = test.loadedAt
@@ -79,10 +79,10 @@ extension TestResult {
         success = report?.success
         notes = report?.notes ?? []
         source = test.error ?? report?.failures.joined(separator: "\n") ?? ""
-        problems = (report?.problems ?? test.error.map { [TestProblem($0, .tryAgain)] } ?? []).map { problem in
-            // The same click would only be refused again.
-            problem.repair == .rewriteFiles && !refused.isEmpty ? .refused(refused) : problem
-        }.unique
+        let found: [TestProblem] = report?.problems ?? test.error.map { [TestProblem($0, .tryAgain)] } ?? []
+        // A click on Rewrite would only be refused.
+        let refused = found.contains { $0.repair == .rewriteFiles } ? refused() : []
+        problems = found.map { $0.repair == .rewriteFiles && !refused.isEmpty ? .refused(refused) : $0 }.unique
     }
 
     /// What is left for the row of the server.
