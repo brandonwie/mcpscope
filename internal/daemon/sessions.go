@@ -22,18 +22,33 @@ const sessionIdle = 24 * time.Hour
 // fewer, and without a limit made-up names could fill the memory.
 const mostContinued = 10_000
 
+// mostStreams is how many streams an agent has that serves the chats of all folders with one program, as OpenCode does
+// in T3 Code. Its program waits for 256 answers at the same time at most, a stream is an answer that does not end, and
+// each folder has one for each server. Without a free place no chat gets an answer any more, from any server. So an
+// agent that is over the limit gets a short stream again and again, and hears there what changed.
+const (
+	mostStreams = 100
+	streamPause = 5 * time.Second
+)
+
+func oneForAll(r *http.Request) bool { return strings.HasPrefix(r.UserAgent(), "opencode/") }
+
 type session struct {
 	scope
 	protocolVersion       string
 	lastChange            uint64
-	untold                bool // it is from an earlier process, and its agent did not hear yet that tools can have changed
+	untold                bool // tools changed, or can have changed before this process, and its agent did not hear that yet
 	createdAt, lastActive time.Time
+	asked                 time.Time // its last request, apart from streams
 	done                  chan struct{}
 	lists                 agentLists
 }
 
 type subscription struct {
 	scope
+	session *session // or nil
+	counts  bool     // see mostStreams
+	short   bool     // its agent has to come back later
 	changed chan uint64
 	done    chan struct{}
 }
@@ -42,6 +57,7 @@ type sessionHub struct {
 	mu        sync.Mutex
 	sessions  map[string]*session
 	streams   map[*subscription]struct{}
+	most      int // see mostStreams
 	seq       atomic.Uint64
 	nextSweep time.Time
 
@@ -52,7 +68,7 @@ type sessionHub struct {
 
 func newSessionHub() *sessionHub {
 	h := &sessionHub{
-		sessions: make(map[string]*session), streams: make(map[*subscription]struct{}),
+		sessions: make(map[string]*session), streams: make(map[*subscription]struct{}), most: mostStreams,
 		mark: randomHex(4), continued: make(map[string]bool), closed: make(map[scope]bool),
 	}
 	// An agent says which change it heard last, also when an earlier process told it. So each process
@@ -87,7 +103,7 @@ func (h *sessionHub) create(key scope, proto string) string {
 		}
 		h.nextSweep = now.Add(time.Hour)
 	}
-	h.sessions[id] = &session{scope: key, protocolVersion: proto, createdAt: now, lastActive: now, done: make(chan struct{})}
+	h.sessions[id] = &session{scope: key, protocolVersion: proto, createdAt: now, lastActive: now, asked: now, done: make(chan struct{})}
 	return id
 }
 
@@ -107,10 +123,37 @@ func (h *sessionHub) closeScope(key scope) {
 	}
 	for sub := range h.streams {
 		if sub.scope.server == key.server && (key.repo == "" || sub.scope.repo == key.repo) {
-			close(sub.done)
-			delete(h.streams, sub)
+			h.endLocked(sub)
 		}
 	}
+}
+
+func (h *sessionHub) endLocked(sub *subscription) {
+	close(sub.done)
+	delete(h.streams, sub)
+}
+
+// roomLocked reports whether session s gets a stream that lasts. The one that rested longest makes room for it.
+func (h *sessionHub) roomLocked(s *session) bool {
+	var rested *subscription
+	count := 0
+	for sub := range h.streams {
+		if !sub.counts {
+			continue
+		}
+		if count++; rested == nil || sub.session.asked.Before(rested.session.asked) {
+			rested = sub
+		}
+	}
+	if count < h.most {
+		return true
+	}
+	if !rested.session.asked.Before(s.asked) {
+		return false
+	}
+	rested.short = true
+	h.endLocked(rested)
+	return true
 }
 
 // goesOnLocked reports whether id is a session of an earlier process that nobody ended here. Agents keep
@@ -125,7 +168,8 @@ func (h *sessionHub) goesOnLocked(id string, key scope) bool {
 		!h.continued[id] && len(h.continued) < mostContinued && !h.closed[key]
 }
 
-func (h *sessionHub) use(id string, key scope, remove bool) (*session, bool) {
+// use finds a session for a request with that HTTP method, or for its stream that goes on with "".
+func (h *sessionHub) use(id string, key scope, method string) (*session, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	now := time.Now()
@@ -142,7 +186,10 @@ func (h *sessionHub) use(id string, key scope, remove bool) (*session, bool) {
 		return nil, false
 	}
 	s.lastActive = now
-	if remove {
+	switch method {
+	case http.MethodPost:
+		s.asked = now
+	case http.MethodDelete:
 		h.removeLocked(id)
 	}
 	return s, true
@@ -158,12 +205,15 @@ func (h *sessionHub) broadcast(key scope) {
 	}
 	for _, s := range h.sessions {
 		if matches(s.scope) {
-			s.lastChange = seq
+			s.lastChange, s.untold = seq, true
 		}
 	}
 	for sub := range h.streams {
 		if !matches(sub.scope) {
 			continue
+		}
+		if sub.session != nil {
+			sub.session.untold = false
 		}
 		// Only the most recent invalidation matters. All producers hold h.mu.
 		select {
@@ -175,9 +225,12 @@ func (h *sessionHub) broadcast(key scope) {
 }
 
 func (h *sessionHub) serve(root context.Context, w http.ResponseWriter, r *http.Request, key scope, s *session) {
-	sub := &subscription{scope: key, changed: make(chan uint64, 1), done: make(chan struct{})}
+	sub := &subscription{scope: key, session: s, counts: s != nil && oneForAll(r), changed: make(chan uint64, 1), done: make(chan struct{})}
 	h.mu.Lock()
-	h.streams[sub] = struct{}{}
+	short := sub.counts && !h.roomLocked(s)
+	if !short {
+		h.streams[sub] = struct{}{}
+	}
 	if last, err := strconv.ParseUint(r.Header.Get("Last-Event-ID"), 10, 64); s != nil && (s.untold || err == nil && s.lastChange > last) {
 		s.untold = false
 		sub.changed <- s.lastChange
@@ -196,7 +249,22 @@ func (h *sessionHub) serve(root context.Context, w http.ResponseWriter, r *http.
 		_, err := fmt.Fprint(w, msg)
 		return err == nil && rc.Flush() == nil
 	}
+	news := func(seq uint64) bool {
+		return send(fmt.Sprintf("id: %d\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n", seq))
+	}
+	comeBack := func() {
+		select {
+		case seq := <-sub.changed:
+			news(seq)
+		default:
+		}
+		send(fmt.Sprintf("retry: %d\n\n", streamPause.Milliseconds()))
+	}
 	if !send(": connected\n\n") {
+		return
+	}
+	if short {
+		comeBack()
 		return
 	}
 	tick := time.NewTicker(20 * time.Second)
@@ -210,10 +278,13 @@ func (h *sessionHub) serve(root context.Context, w http.ResponseWriter, r *http.
 		case <-done:
 			return
 		case <-sub.done:
+			if sub.short {
+				comeBack()
+			}
 			return
 		case <-tick.C:
 			if s != nil {
-				if _, ok := h.use(r.Header.Get("Mcp-Session-Id"), key, false); !ok {
+				if _, ok := h.use(r.Header.Get("Mcp-Session-Id"), key, ""); !ok {
 					return
 				}
 			}
@@ -221,7 +292,7 @@ func (h *sessionHub) serve(root context.Context, w http.ResponseWriter, r *http.
 				return
 			}
 		case seq := <-sub.changed:
-			if !send(fmt.Sprintf("id: %d\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n", seq)) {
+			if !news(seq) {
 				return
 			}
 		}
