@@ -68,6 +68,15 @@ var rules = []struct {
 		command: "mcpscope migrate-home",
 	},
 	{
+		applies: func(s subject) bool {
+			return s.service != nil && s.service.keys.Err != nil && s.service.BrokerReachable
+		},
+		code: "key_store_damaged", severity: Warning,
+		title:   "MCPScope cannot open its key store",
+		detail:  "{why}. The service goes on with the sign-ins and keys that it has in memory, but it cannot save new ones or start again. {way}.",
+		command: "{repair}",
+	},
+	{
 		applies: func(s subject) bool { return s.service != nil && s.service.keys.Err != nil },
 		code:    "key_store_damaged", severity: Critical,
 		title:   "MCPScope cannot open its key store",

@@ -43,6 +43,8 @@ func TestAttention(t *testing.T) {
 	const givenUp = `Post "https://mcp.example.com": context canceled`
 	paused := remote("sentry", "disabled")
 	paused.Killed = true
+	atWork := online([]Server{remote("linear", "authenticated")}, repo("web-app", "linear"))
+	atWork.keys = oauth.Damage{Err: errors.New("no"), Why: "It is damaged", Way: "Move it away", Command: "mv vault vault-damaged"}
 	wiki := func(offersSignIn bool, lastError string) *Snapshot {
 		s := remote("deepwiki", "none")
 		s.ToolCount, s.LastError, s.RefusedCall = 3, lastError, &failure.RefusedCall{Method: "tools/call", Tool: "private", HTTPStatus: 401, OffersSignIn: offersSignIn}
@@ -98,8 +100,10 @@ func TestAttention(t *testing.T) {
 			&Snapshot{damaged: "The file is damaged", oldData: true}, []string{"settings_damaged/critical////mcpscope doctor"},
 		},
 		"a key store that nobody can open is why the service does not start": {
-			&Snapshot{keys: oauth.Damage{Err: errors.New("no"), Why: "It is damaged", Way: "Move it away", Command: "mv vault vault-damaged"}},
-			[]string{"key_store_damaged/critical////mv vault vault-damaged"},
+			&Snapshot{keys: atWork.keys}, []string{"key_store_damaged/critical////mv vault vault-damaged"},
+		},
+		"a service that runs works without its key store": {
+			atWork, []string{"key_store_damaged/warning////mv vault vault-damaged"},
 		},
 		"settings of an older version replace the missing service": {
 			&Snapshot{oldData: true, Catalog: []Server{paused}, Repos: []Repo{repo("web-app", "sentry")}},
