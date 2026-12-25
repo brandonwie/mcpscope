@@ -193,6 +193,13 @@ var rules = []struct {
 		command: "mcpscope remove-repo {repo}",
 	},
 	{
+		applies: func(s subject) bool { return s.repo != nil && s.repo.unwritten.Exposed > 0 },
+		code:    "git_sees_token", severity: Warning,
+		title:   "Git sees the access token of MCPScope in {repo}",
+		detail:  "{problem}. {more}",
+		command: "{repair}",
+	},
+	{
 		applies: func(s subject) bool { return s.repo != nil && s.repo.unwritten.Problem != "" },
 		code:    "files_not_written", severity: Warning,
 		title:   "MCPScope could not write all config files of {repo}",
@@ -386,7 +393,13 @@ func (s subject) words() *strings.Replacer {
 		if files.Folders > 1 {
 			folders = fmt.Sprint(files.Folders, " folders")
 		}
-		return strings.NewReplacer("{repo}", s.repo.Slug, "{path}", ShortPath(s.repo.AbsPath),
+		more := "Whoever gets a commit with it gets the token too."
+		if n := files.Exposed - 1; n > 1 {
+			more = fmt.Sprintf("There are %d more files like that.", n)
+		} else if n == 1 {
+			more = "There is one more file like that."
+		}
+		return strings.NewReplacer("{repo}", s.repo.Slug, "{path}", ShortPath(s.repo.AbsPath), "{more}", more,
 			"{problem}", failure.Clean(files.Problem), "{folders}", folders, "{repair}", cmp.Or(files.Repair, "mcpscope doctor"))
 	}
 }

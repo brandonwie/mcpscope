@@ -231,8 +231,9 @@ type syncPass struct {
 	first   map[string]bool  // the new worktrees that still wait, as Git names them
 	repair  bool             // it looks for files that somebody removed
 	emptied bool             // it left a folder alone in which somebody does that right now
-	told    broker.Unwritten // the first problem of this pass
+	told    broker.Unwritten // the first problem of this pass, or the first file in which Git sees the access token
 	news    broker.Unwritten // the first one that the activity does not know
+	exposed int              // files in which Git sees the access token
 	updated int              // files
 	took    time.Duration
 }
@@ -289,9 +290,10 @@ func (d *Daemon) syncTurn(slug string, s *repoSync) {
 	if s.tries >= last { // Many folders can stay wrong for good. They must not keep the computer busy.
 		pause = max(pause, 100*p.took)
 	}
-	if s.tries >= last || s.lasting.Problem != "" { // Before that a Git command can still be at work there.
+	// Before the last try a Git command can still be at work there. No try takes the access token out of Git.
+	if s.tries >= last || s.lasting.Problem != "" || p.exposed > 0 {
 		s.lasting = p.told
-		s.lasting.Repo, s.lasting.Folders = slug, p.folders()
+		s.lasting.Repo, s.lasting.Folders, s.lasting.Exposed = slug, p.folders(), p.exposed
 	}
 	s.next = time.Now().Add(pause)
 	s.tries++
@@ -412,10 +414,17 @@ func (p *syncPass) write(dir string, write func() ([]renderer.Action, error)) {
 	}
 	repair := ""
 	for _, a := range actions {
-		if err == nil && strings.HasPrefix(a.Status, "refused") {
+		if err == nil && (a.Exposed || strings.HasPrefix(a.Status, "refused")) {
 			err = fmt.Errorf("%w %s: %s", renderer.ErrRefused, renderer.Tilde(a.Path), a.Detail)
 			repair = a.Repair
 		}
+		if !a.Exposed {
+			continue
+		}
+		if p.exposed++; p.exposed == 1 { // This counts more than a file that agents miss.
+			p.told.Problem = renderer.Tilde(a.Path) + ": " + a.Detail
+		}
+		p.told.Repair = a.Repair // The one of the last file is for all folders.
 	}
 	if _, gone := os.Stat(dir); err == nil || errors.Is(gone, fs.ErrNotExist) {
 		p.right[dir] = true

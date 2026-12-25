@@ -50,6 +50,8 @@ type Unwritten struct {
 	Folders int    `json:"folders"`          // how many of its folders miss files, 0 when that is not known
 	Problem string `json:"problem"`          // the first one
 	Repair  string `json:"repair,omitempty"` // the command for it, when there is one
+	// In so many files Git sees the access token of MCPScope. Then Problem is about the first of them.
+	Exposed int `json:"exposed,omitempty"`
 }
 
 // Info reads the identity and the current revision of a running daemon.
