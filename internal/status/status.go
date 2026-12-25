@@ -296,7 +296,7 @@ func refusedSignIns() func(id, url string) bool {
 		}
 		vault, err := oauth.NewStore(manifest.DefaultStateDir())
 		if err != nil {
-			return false
+			return true // nobody can save another sign-in now, so it is still this one
 		}
 		saved, ok := vault.Get(id, url)
 		return ok && saved.UpdatedAt.UnixNano() == times[id]

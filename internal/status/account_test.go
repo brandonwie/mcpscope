@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -95,6 +97,18 @@ func TestAccountStatus(t *testing.T) {
 		}
 	}
 	check("paused", true)
+	store := filepath.Join(manifest.VaultDir(home), "tokens.enc")
+	saved, err := os.ReadFile(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(store, 40); err != nil {
+		t.Fatal(err)
+	}
+	check("paused, and nobody can read the key store", true)
+	if err := os.WriteFile(store, saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := d.Shutdown(ctx); err != nil {
 		t.Fatal(err)
 	}

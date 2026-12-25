@@ -126,8 +126,13 @@ type asStranger struct{}
 
 // tryWithoutSignIn connects to server id and reads its tools. The connection has a state of its own, so
 // nobody sees the errors of a server that nobody could use so far. Only when the server is open, this
-// state takes the place of old.
+// state takes the place of old. While nobody can read the key store, the server gets no request: there
+// can be a sign-in for it.
 func (d *Daemon) tryWithoutSignIn(ctx context.Context, id string, srv manifest.ServerConfig, old *serverState) error {
+	if err := d.oauth.Store.Check(); err != nil {
+		d.proxy.retries.failed(id, 0)
+		return err
+	}
 	d.mu.Lock()
 	st := d.newStateLocked(srv)
 	d.mu.Unlock()
@@ -154,7 +159,7 @@ func (d *Daemon) tryWithoutSignIn(ctx context.Context, id string, srv manifest.S
 // there. The server offers no sign-in, so an older answer that it wants one is worth another question.
 func (d *Daemon) needsNoSignIn(ctx context.Context, id string, srv manifest.ServerConfig) bool {
 	open, _ := d.withoutSignIn(id, srv)
-	if open || d.credentialStamp(id, srv) != 0 {
+	if open || d.credentialStamp(id, srv) != 0 || d.oauth.Store.Check() != nil {
 		return open
 	}
 	d.forgetAnswer(id)
