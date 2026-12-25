@@ -109,6 +109,23 @@ func (r *sharedRepo) ownFiles() map[string]string {
 	return files
 }
 
+// While somebody merges two files by hand, a name can be there twice. The last one counts for the
+// agents, and only that one is from MCPScope.
+func TestCleanLeavesADraftWithTheSameName(t *testing.T) {
+	r := newSharedRepo(t)
+	r.render(Options{})
+	const draft = "\"notion\": {\"command\": \"my-draft\"},\n    "
+	text := r.read(".mcp.json")
+	if strings.Count(text, "\"notion\": {") != 1 {
+		t.Fatal(text)
+	}
+	r.write(".mcp.json", strings.Replace(text, "\"notion\": {", draft+"\"notion\": {", 1))
+	r.clean()
+	if text := r.read(".mcp.json"); !strings.Contains(text, "my-draft") || strings.Contains(text, "/mcp/r/") {
+		t.Errorf("after the clean:\n%s", text)
+	}
+}
+
 // T1: taking MCPScope out of a repository deleted .mcp.json and the Antigravity config with
 // the owner's servers in them.
 func TestCleanLeavesTheOwnersFilesAsTheyWere(t *testing.T) {

@@ -82,7 +82,7 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 		_, _ = doc.Set(nil, t.first[0], t.first[1])
 	}
 	for _, name := range plan.drop {
-		doc.Drop(t.object, name)
+		doc.DropLast(t.object, name) // the user can have the same name above it, and that one stays
 	}
 	for _, name := range plan.set {
 		made, err := doc.Set(t.object, name, desired[name])

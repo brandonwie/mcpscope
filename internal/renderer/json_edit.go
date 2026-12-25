@@ -233,28 +233,38 @@ func (d *JSONDoc) Set(path []string, key string, value any, order ...string) (ma
 	return len(missing), nil
 }
 
-// Drop removes one entry and reports whether it was there.
+// Drop removes an entry, also when it is there twice, and reports whether it was there.
 func (d *JSONDoc) Drop(path []string, key string) bool {
 	found := false
-	for {
-		lv, missing, err := d.object(path)
-		if err != nil || len(missing) > 0 {
-			return found
-		}
-		ms := d.members(lv.at)
-		i := slices.IndexFunc(ms, func(m jsonMember) bool { return m.key == key })
-		switch {
-		case i < 0:
-			return found
-		case len(ms) == 1:
-			d.splice(lv.at+1, valueEnd(d.src, lv.at)-1, nil)
-		case i == 0:
-			d.splice(ms[0].start, ms[1].start, nil)
-		default:
-			d.splice(ms[i-1].end, ms[i].end, nil)
-		}
+	for d.DropLast(path, key) {
 		found = true
 	}
+	return found
+}
+
+// DropLast removes one entry and reports whether it was there. When it is there twice, the last one
+// leaves, because that is the one that counts.
+func (d *JSONDoc) DropLast(path []string, key string) bool {
+	lv, missing, err := d.object(path)
+	if err != nil || len(missing) > 0 {
+		return false
+	}
+	ms := d.members(lv.at)
+	i := len(ms) - 1
+	for i >= 0 && ms[i].key != key {
+		i--
+	}
+	switch {
+	case i < 0:
+		return false
+	case len(ms) == 1:
+		d.splice(lv.at+1, valueEnd(d.src, lv.at)-1, nil)
+	case i == 0:
+		d.splice(ms[0].start, ms[1].start, nil)
+	default:
+		d.splice(ms[i-1].end, ms[i].end, nil)
+	}
+	return true
 }
 
 // DropEmpty removes the innermost n objects of path, from the inside, as long as they are
