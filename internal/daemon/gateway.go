@@ -45,7 +45,7 @@ func (d *Daemon) handleGatewayMCP(w http.ResponseWriter, r *http.Request, slug s
 	}
 	switch req.Method {
 	case "initialize":
-		d.initializeMCP(w, key, req, "List gateway servers, search tools, then call by server and tool name. Use native servers directly.", false, false)
+		d.initializeMCP(w, key, req, started, "List gateway servers, search tools, then call by server and tool name. Use native servers directly.", false, false)
 	case "resources/list":
 		writeRPCResult(w, req.ID, []byte(`{"resources":[]}`))
 	case "resources/templates/list":

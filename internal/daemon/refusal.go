@@ -114,21 +114,23 @@ func firstKey(srv manifest.ServerConfig, fits func(ref string) bool) (header str
 	return ""
 }
 
+// emptyLists are the lists of a server that has nothing.
+var emptyLists = map[string]string{
+	"tools/list":               `{"tools":[]}`,
+	"resources/list":           `{"resources":[]}`,
+	"resources/templates/list": `{"resourceTemplates":[]}`,
+	"prompts/list":             `{"prompts":[]}`,
+}
+
 // refuse answers a request without the server. A list is then empty and not an error: after an
 // error, an agent can take the server for signed out and stop asking for good.
 func (d *Daemon) refuse(w http.ResponseWriter, req rpcRequest, ev ActivityEvent, r *refused, started time.Time) {
 	text := "MCPScope: " + r.Error()
 	w.Header().Set("X-MCPScope-Cache", ev.CacheStatus)
-	switch req.Method {
-	case "tools/list":
-		writeRPCResult(w, req.ID, []byte(`{"tools":[]}`))
-	case "resources/list":
-		writeRPCResult(w, req.ID, []byte(`{"resources":[]}`))
-	case "resources/templates/list":
-		writeRPCResult(w, req.ID, []byte(`{"resourceTemplates":[]}`))
-	case "prompts/list":
-		writeRPCResult(w, req.ID, []byte(`{"prompts":[]}`))
-	case "tools/call":
+	switch empty, list := emptyLists[req.Method]; {
+	case list:
+		writeRPCResult(w, req.ID, []byte(empty))
+	case req.Method == "tools/call":
 		writeRPCResult(w, req.ID, toolError(text))
 	default:
 		writeRPCError(w, req.ID, -32001, text)

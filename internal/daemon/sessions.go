@@ -22,6 +22,7 @@ type session struct {
 	lastChange            uint64
 	createdAt, lastActive time.Time
 	done                  chan struct{}
+	lists                 agentLists
 }
 
 type subscription struct {

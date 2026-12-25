@@ -1010,7 +1010,11 @@ func (d *Daemon) setGlobalLocked(id string, enabled bool) error {
 	}
 	d.kills = next
 	if st := d.states[id]; st != nil {
+		lists := d.proxy.whole[st]
 		d.resetServerLocked(id, st.srv)
+		if lists != nil { // it is still the same server and the same account
+			d.proxy.whole = remember(d.proxy.whole, d.states[id], lists)
+		}
 	}
 	d.publishStdioLocked()
 	return nil

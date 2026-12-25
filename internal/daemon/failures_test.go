@@ -243,7 +243,11 @@ func TestHangingServerIsNoticed(t *testing.T) {
 			d.proxy.retries.mu.Lock()
 			d.proxy.retries.limit = 50 * time.Millisecond
 			d.proxy.retries.mu.Unlock()
-			giveUpAfter(t, d, 100*time.Millisecond, "notion", method)
+			if method == "initialize" { // it always gets an answer, see quiet.go
+				asAgent(t, d, "notion", method, "{}")
+			} else {
+				giveUpAfter(t, d, 100*time.Millisecond, "notion", method)
+			}
 			waitFor(t, "the reason in the status", func() bool {
 				return serverStatus(t, client, "notion").LastError == "context deadline exceeded"
 			})

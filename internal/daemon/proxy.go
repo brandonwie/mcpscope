@@ -40,8 +40,11 @@ type proxyMemory struct {
 	kept map[*serverState]bool
 	// lists has the tool lists that came in pages so far, see tools.go. Guarded by Daemon.mu.
 	lists map[*serverState]*toolList
-	// For tests. Zero stands for requestLimit and searchLimit.
-	listLimit, searchLimit time.Duration
+	// whole has the last whole tool list of each server, by the repository for a local one, see quiet.go.
+	// Guarded by Daemon.mu.
+	whole map[*serverState]map[string]*wholeList
+	// For tests. Zero stands for requestLimit, searchLimit and agentPatience.
+	listLimit, searchLimit, patience time.Duration
 }
 
 func (p *proxyMemory) keep(st *serverState) { p.kept = remember(p.kept, st, true) }
@@ -180,7 +183,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 		var instructions string
 		var hasResources, hasPrompts bool
 		if enabled && authOK && srv.Transport == "http" {
-			err := d.ensureUpstreamSession(ctx, target)
+			err := d.connect(ctx, target)
 			d.lookAfter(target, started, err)
 			st.mu.Lock()
 			instructions = st.instructions
@@ -191,7 +194,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 			hasResources = true
 			hasPrompts = true
 		}
-		d.initializeMCP(w, key, req, instructions, hasResources, hasPrompts)
+		d.initializeMCP(w, key, req, started, instructions, hasResources, hasPrompts)
 		d.recordRPC(ev, started)
 		return
 	}
@@ -204,15 +207,19 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	bypass, worktree := strings.EqualFold(r.Header.Get("X-MCPScope-Cache"), "bypass"), r.Header.Get(worktreeHeader)
+	if atStart(req) && !bypass {
+		d.answerList(ctx, w, target, r.Header.Get("Mcp-Session-Id"), worktree, req, ev, started)
+		return
+	}
 	if srv.UsesDaemonStdio() {
-		release, err := d.attachStdio(&target, r.Header.Get(worktreeHeader))
+		release, err := d.attachStdio(&target, worktree)
 		if err != nil {
 			d.finishRPC(w, target, req, ev, started, nil, err)
 			return
 		}
 		defer release()
 	}
-	bypass := strings.EqualFold(r.Header.Get("X-MCPScope-Cache"), "bypass")
 	if req.Method == "tools/call" {
 		var params struct{ Name string }
 		_ = json.Unmarshal(req.Params, &params)
@@ -229,7 +236,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	d.finishRPC(w, target, req, ev, started, raw, err)
 }
 
-func (d *Daemon) initializeMCP(w http.ResponseWriter, key scope, req rpcRequest, instructions string, hasResources, hasPrompts bool) {
+func (d *Daemon) initializeMCP(w http.ResponseWriter, key scope, req rpcRequest, started time.Time, instructions string, hasResources, hasPrompts bool) {
 	var initParams struct {
 		ProtocolVersion string `json:"protocolVersion"`
 		ClientInfo      struct{ Name string }
@@ -275,6 +282,7 @@ func (d *Daemon) initializeMCP(w http.ResponseWriter, key scope, req rpcRequest,
 	}
 	sid := d.hub.create(key, proto)
 	d.mu.RUnlock()
+	d.hub.waited(sid, time.Since(started))
 	w.Header().Set("Mcp-Session-Id", sid)
 	w.Header().Set("X-MCPScope-Cache", "SKIP")
 	writeRPCResult(w, req.ID, resBytes)
@@ -408,11 +416,17 @@ func (d *Daemon) failed(id string, st *serverState, err error, also func()) {
 	d.proxy.retries.failed(id, rest)
 }
 
-// lookAfter plans a check after an agent stopped waiting for a remote server. Most agents have less
-// patience than the service, so a server that hangs causes no error here.
+// lookAfter plans a check after an agent waited in vain for a remote server. An agent has less patience
+// than the service, so a server that hangs causes no error here.
 func (d *Daemon) lookAfter(u upstream, started time.Time, err error) {
-	if errors.Is(err, context.Canceled) && u.g.ctx.Err() == nil && u.child == nil {
-		d.proxy.retries.gaveUp(u.key.server, time.Since(started))
+	waited := time.Since(started)
+	if errors.Is(err, context.DeadlineExceeded) { // nobody stopped the request
+		waited = requestLimit
+	} else if !errors.Is(err, context.Canceled) {
+		return
+	}
+	if u.g.ctx.Err() == nil && u.child == nil {
+		d.proxy.retries.gaveUp(u.key.server, waited)
 	}
 }
 
@@ -475,7 +489,7 @@ func (d *Daemon) callUpstreamTool(ctx context.Context, w http.ResponseWriter, u 
 	d.finishRPC(w, u, req, ev, started, raw, err)
 }
 
-// finishRPC answers the agent and records the request.
+// finishRPC answers the agent and records the request. With raw and err, the agent does not hear of err.
 func (d *Daemon) finishRPC(w http.ResponseWriter, u upstream, req rpcRequest, ev ActivityEvent, started time.Time, raw json.RawMessage, err error) {
 	if u.g.ctx.Err() != nil { // somebody turned the server off meanwhile
 		r := d.blocked(u.key, u.srv, u.g.exposure)
@@ -485,9 +499,12 @@ func (d *Daemon) finishRPC(w http.ResponseWriter, u upstream, req rpcRequest, ev
 	}
 	d.lookAfter(u, started, err)
 	w.Header().Set("X-MCPScope-Cache", ev.CacheStatus)
+	var words failure.Words
 	if err != nil {
-		words, _ := d.inWords(u.key.server, err)
+		words, _ = d.inWords(u.key.server, err)
 		ev.Error, ev.Reason = err.Error(), words.Cause
+	}
+	if err != nil && raw == nil {
 		writeUpstreamError(w, req.ID, err, words)
 	} else {
 		writeRPCResult(w, req.ID, raw)
@@ -1009,12 +1026,8 @@ func (d *Daemon) readRPC(resp *http.Response, serverID string, id int64) (rpcRes
 }
 
 func isTier1Method(method string) bool {
-	switch method {
-	case "tools/list", "resources/list", "resources/templates/list", "prompts/list":
-		return true
-	default:
-		return false
-	}
+	_, list := emptyLists[method]
+	return list
 }
 
 func isToolResultError(raw []byte) bool {
