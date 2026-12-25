@@ -138,6 +138,16 @@ Worktrees
 }
 
 // The agents of a read-only repo do have the server, although MCPScope does not give it to them.
+// The names and the agents of a repository do not fit into one line when its folder is far down.
+func TestTextOfALongFolder(t *testing.T) {
+	r := repo("web-app", "notion")
+	r.AbsPath = "/srv/" + strings.Repeat("deep/", 14) + "web-app"
+	got := text(online([]Server{remote("notion", "authenticated")}, r), "", false)
+	if !strings.Contains(got, "/deep/web-app\n  ") || strings.Contains(got, "␊") {
+		t.Errorf("got\n%s", got)
+	}
+}
+
 func TestUnusedServers(t *testing.T) {
 	readOnly, off := repo("docs-site", "linear"), repo("web-app", "notion")
 	readOnly.TrackOnly, off.Servers[0].Enabled = true, false
