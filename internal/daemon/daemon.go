@@ -349,6 +349,7 @@ func (d *Daemon) Start() error {
 			sockPath = manifest.SocketPath(d.opts.StateDir)
 		}
 	}
+	d.socketPath = sockPath // known also when the start fails: the path can be the reason
 	if err := os.MkdirAll(filepath.Dir(sockPath), 0o700); err != nil {
 		_ = tcpLn.Close()
 		return err
@@ -385,7 +386,6 @@ func (d *Daemon) Start() error {
 		return err
 	}
 	d.udsLn = udsLn
-	d.socketPath = sockPath
 
 	d.tcpServer = &http.Server{Handler: d.routes(false), ReadHeaderTimeout: 10 * time.Second}
 	d.udsServer = &http.Server{Handler: d.routes(true), ReadHeaderTimeout: 10 * time.Second}

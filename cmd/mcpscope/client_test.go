@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -92,4 +93,12 @@ func TestServeSaysWhoHasItsPlace(t *testing.T) {
 	if runtime.GOOS == "darwin" { // every Mac has lsof
 		try("the port of another program", address, fmt.Sprintf(" (process %d) has the address", os.Getpid()))
 	}
+}
+
+// The system itself says only "invalid argument".
+func TestServeNamesASocketPathThatIsTooLong(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	refuses(t, "serve --listen 127.0.0.1:0 --state-dir "+filepath.Join(home, strings.Repeat("long", 40)),
+		"the path of the control socket is too long (", "Choose a folder with a shorter path in MCPSCOPE_STATE_DIR")
 }
