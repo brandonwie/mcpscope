@@ -57,6 +57,7 @@ type reconciler struct {
 	lock              string   // of a Git command that still changes the folder
 	unlinked          bool     // an old link is gone, and the files in its place have to come
 	begins            bool     // see Begin
+	fresh             []newFile
 }
 
 const pluginDir = ".agents/plugins/" + agyPluginName
@@ -538,6 +539,9 @@ func (r *reconciler) write(p string, old, next []byte, mode os.FileMode) (status
 		return "drift", nil
 	case r.DryRun:
 		return "would_update", nil
+	case r.begins:
+		r.fresh = append(r.fresh, newFile{p, next})
+		return "updated", nil
 	case next != nil:
 		// The disk needs a hundredth of a second right after a checkout, and an agent can wait for a new file.
 		// Nothing gets lost with such a file: when it is empty after a power failure, the next pass fills it.

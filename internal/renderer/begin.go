@@ -1,6 +1,7 @@
 package renderer
 
 import (
+	"cmp"
 	"errors"
 	"io/fs"
 	"os"
@@ -23,6 +24,12 @@ type Begun struct{ by *reconciler }
 
 // errThere is the answer to Begin when a command was faster.
 var errThere = errors.New("the file is there already")
+
+// newFile is one that Begin did not put into the worktree yet.
+type newFile struct {
+	path string
+	text []byte
+}
 
 // CanBegin reports whether Begin has something to do in a worktree. It costs a few looks at files.
 func CanBegin(m *manifest.Manifest, slug, folder string) bool {
@@ -53,15 +60,59 @@ func Begin(m *manifest.Manifest, slug, folder string, opts Options) *Begun {
 		return nil
 	}
 	for _, v := range agents {
-		// The last look comes right before the file, because a command can be about to disconnect the repository.
-		if r.askGit(dir).open.Wait(); r.stopped() == nil && r.canBegin(dir, v) {
-			_ = r.attach(dir, v)
+		done := len(r.report.Actions)
+		r.fresh = nil
+		err := r.attach(dir, v)
+		if err == nil {
+			err = r.place(dir, v)
+		}
+		if err != nil {
+			r.report.Actions = r.report.Actions[:done]
+			for _, file := range agentFiles[v] {
+				delete(r.files, filepath.Join(dir, file))
+			}
 		}
 	}
 	if len(r.files) == 0 {
 		return nil
 	}
 	return &Begun{r}
+}
+
+// place puts the files of an agent into the worktree. Git empties a worktree folder by folder. At one that gets a file
+// in the meantime it gives up, and then the rest of the checkout stays for good. So the files are ready before their
+// folder comes, and it does not stay without them.
+func (r *reconciler) place(dir, v string) error {
+	var ready []string
+	for _, f := range r.fresh {
+		tmp, err := os.CreateTemp(dir, ".mcpscope-*.tmp")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(tmp.Name())
+		_, err = tmp.Write(f.text)
+		if err = errors.Join(err, tmp.Close()); err != nil {
+			return err
+		}
+		ready = append(ready, tmp.Name())
+	}
+	// The last look comes right before the files, because a command can be about to disconnect the repository.
+	if err := r.stopped(); err != nil || !r.canBegin(dir, v) {
+		return cmp.Or(err, errThere)
+	}
+	for i, f := range r.fresh {
+		err := os.MkdirAll(filepath.Dir(f.path), 0o700)
+		if err == nil {
+			err = os.Rename(ready[i], f.path)
+		}
+		if err != nil {
+			for up := filepath.Dir(f.path); up != dir; up = filepath.Dir(up) {
+				_ = os.Remove(up)
+			}
+			return err
+		}
+	}
+	return nil
 }
 
 func beginner(m *manifest.Manifest, slug string, opts Options) *reconciler {

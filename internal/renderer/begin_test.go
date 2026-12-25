@@ -119,6 +119,42 @@ func TestBeginOnlyMakesTheFilesOfTheWorktree(t *testing.T) {
 	}
 }
 
+// Git empties a worktree folder by folder. At one that gets a file in the meantime it gives up, and then the rest of
+// the checkout stays for good. So a folder comes only when its files are ready.
+func TestBeginMakesNoFolderWithoutItsFiles(t *testing.T) {
+	w := withNewWorktree(t)
+	begun := w.begin(func() error {
+		for _, v := range Agents {
+			for _, file := range agentFiles[v] {
+				top, _, _ := strings.Cut(file, "/")
+				_, came := os.Lstat(filepath.Join(w.folder, top))
+				if _, err := os.Stat(filepath.Join(w.folder, file)); came == nil && err != nil {
+					t.Errorf("%s is there, and %s is not", top, file)
+				}
+			}
+		}
+		return nil
+	})
+	if begun == nil || len(here(w.folder)) != 4 {
+		t.Errorf("only %v have their files", here(w.folder))
+	}
+}
+
+// Git can also take a file away right before it gets its name.
+func TestBeginLeavesNoEmptyFolder(t *testing.T) {
+	w := withNewWorktree(t)
+	begun := w.begin(func() error {
+		ready, err := filepath.Glob(filepath.Join(w.folder, ".mcpscope-*.tmp"))
+		for _, path := range ready {
+			err = errors.Join(err, os.Remove(path))
+		}
+		return err
+	})
+	if entries, err := os.ReadDir(w.folder); begun != nil || err != nil || len(entries) != 2 { // .git and README.md
+		t.Errorf("the worktree is not as Git made it: %v, %v", entries, err)
+	}
+}
+
 // Everything that is not simple waits for the lock.
 func TestWhatBeginLeavesToRender(t *testing.T) {
 	all := []string{"claude", "codex", "agy", "opencode"}
@@ -176,8 +212,7 @@ func TestBeginDoesNotChangeAFileThatIsThere(t *testing.T) {
 		asked, put := 0, false
 		begun := w.begin(func() error {
 			_, there := os.Stat(path)
-			ready, _ := filepath.Glob(filepath.Join(w.folder, ".mcpscope-*.tmp")) // Only the new name is missing.
-			if asked++; asked == at && there != nil && len(ready) == 0 {
+			if asked++; asked == at && there != nil {
 				put = true
 				w.owner(path, text)
 			}
@@ -189,8 +224,15 @@ func TestBeginDoesNotChangeAFileThatIsThere(t *testing.T) {
 		if raw, _ := os.ReadFile(path); put && string(raw) != text {
 			t.Errorf("at question %d: the file of the command is now\n%s", at, raw)
 		}
-		if w.render(Options{Begun: []*Begun{begun}}); len(here(w.folder)) != 4 {
+		if left, _ := filepath.Glob(filepath.Join(w.folder, ".mcpscope-*")); len(left) > 0 {
+			t.Errorf("at question %d: %v stayed", at, left)
+		}
+		rep := w.render(Options{Begun: []*Begun{begun}})
+		if len(here(w.folder)) != 4 {
 			t.Errorf("at question %d: only %v have their files", at, here(w.folder))
+		}
+		if n := len(slices.DeleteFunc(rep.Actions, func(a Action) bool { return a.Path != path || !a.changed() })); n != 1 {
+			t.Errorf("at question %d: the report tells %d times that the file is new", at, n)
 		}
 		w.folder = fmt.Sprintf("%s-%d", w.root, at)
 		runGit(t, w.root, "worktree", "add", "--detach", w.folder)
