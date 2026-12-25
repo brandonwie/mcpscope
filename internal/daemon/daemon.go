@@ -406,6 +406,7 @@ func (d *Daemon) Shutdown(ctx context.Context) error {
 	// A local command can hang, so the daemon waits for it only as long as its caller allows.
 	working := make(chan struct{})
 	go func() {
+		d.oauth.Close()
 		d.bridgeWG.Wait()
 		d.closeStdioLogs()
 		close(working)
@@ -642,8 +643,8 @@ func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
 			desired[scope{server: id}] = manifest.ServerToggle{Enabled: true}
 		}
 		st := d.states[id]
-		if st != nil && st.srv.URL != srv.URL {
-			d.oauth.CancelLogin(id) // it is for the old address
+		if st != nil && !sameAccount(st.srv, srv) {
+			d.oauth.CancelLogin(id) // it is for the old one
 		}
 		if st == nil || (srv.Transport == "stdio" && !reflect.DeepEqual(st.srv, srv)) || st.srv.URL != srv.URL || st.srv.EffectiveAuthTier() != srv.EffectiveAuthTier() || !maps.Equal(st.srv.Headers, srv.Headers) {
 			d.resetServerLocked(id, srv)
@@ -975,7 +976,7 @@ func (d *Daemon) handleServerAction(w http.ResponseWriter, r *http.Request) {
 			NoBrowser bool `json:"no_browser"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		loginOpts := oauth.LoginOptions{NoBrowser: body.NoBrowser}
+		loginOpts := oauth.LoginOptions{NoBrowser: body.NoBrowser, Wanted: func() bool { return d.stillHas(id, srv) }}
 		if srv.OAuth != nil {
 			loginOpts.ClientID = srv.OAuth.ClientID
 			loginOpts.CallbackPort = srv.OAuth.CallbackPort
@@ -994,8 +995,11 @@ func (d *Daemon) handleServerAction(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			code := http.StatusBadGateway
-			if errors.As(err, new(oauth.Damage)) { // the trouble is here and not at the server
+			switch {
+			case errors.As(err, new(oauth.Damage)): // the trouble is here and not at the server
 				code = http.StatusInternalServerError
+			case errors.As(err, new(oauth.Ended)):
+				code = http.StatusConflict
 			}
 			writeAPIError(w, code, err.Error())
 			return
@@ -1048,6 +1052,9 @@ func (d *Daemon) setGlobalLocked(id string, enabled bool) error {
 		return err
 	}
 	d.kills = next
+	if !enabled {
+		d.oauth.CancelLogin(id)
+	}
 	if st := d.states[id]; st != nil {
 		d.resetServerLocked(id, st.srv)
 	}
