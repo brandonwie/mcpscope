@@ -83,6 +83,8 @@ extension AppStore {
 
     /// Why nobody can say yet if a server works.
     private func whyUnknown(_ server: CatalogServerRow) -> String {
+        // After a restart of the service, an agent that still runs goes on without a new look at the tools.
+        if server.isConnected { return "MCPScope is connected to it, but has not seen its tools yet." }
         if server.isRemote { return "MCPScope has not connected to it yet." }
         return controls(of: server).canTest ? "MCPScope starts it when an agent needs it."
             : "Each agent starts it, so MCPScope cannot tell if it works."

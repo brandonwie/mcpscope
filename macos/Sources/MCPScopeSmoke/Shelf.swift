@@ -20,7 +20,7 @@ final class Shelf: PartialBackend {
     var catalog = [
         remote("notion", ["broker_id": "notion-id", "tool_count": 14]), remote("linear", ["oauth_status": "sign_in_required"]),
         remote("sentry", ["oauth_status": "disabled", "killed": true]),
-        remote("github", ["auth_tier": "vaulted_header", "oauth_status": "vaulted_header", "key_headers": ["Authorization"]]),
+        remote("github", ["auth_tier": "vaulted_header", "oauth_status": "vaulted_header", "key_headers": ["Authorization"], "connected": false]),
         remote("figma", ["auth_tier": "vaulted_header", "oauth_status": "header_missing", "key_headers": ["Authorization"]]),
         remote("slack", ["auth_tier": "vendor_managed"]), remote("zapier", ["auth_tier": "byo"]), remote("vercel", ["auth_tier": "none"]),
         local("playwright"), local("postgres-local", ["allow_daemon_stdio": true]),

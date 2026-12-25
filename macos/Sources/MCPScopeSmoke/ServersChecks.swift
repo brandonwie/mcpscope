@@ -194,6 +194,9 @@ extension MCPScopeSmoke {
         try says("github", "On in web-app", "MCPScope has not connected to it yet.", nil)
         try says("memory", "On in web-app", "MCPScope starts it when an agent needs it.", nil)
         try says("playwright", "On in web-app", "Each agent starts it, so MCPScope cannot tell if it works.", nil)
+        shelf.set("github", ["connected": true])
+        await store.refresh().value
+        try says("github", "On in web-app", "MCPScope is connected to it, but has not seen its tools yet.", nil)
 
         // The list of problems is only about servers that an agent misses. Silence there does not mean "works".
         shelf.attention = []
