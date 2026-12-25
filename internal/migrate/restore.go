@@ -65,7 +65,8 @@ import (
 // Files that Git shares now are never changed, and neither are those of a worktree that has its own entry now or belongs
 // to another repository. A file that its owner moved behind a link only loses the entries of MCPScope. Where a link goes
 // back to its place, later work cannot stay: the report names it. It has a sentence for everything that did not go back.
-// A worktree that loses its own entry gets the config of its main repository, when that one is connected.
+// A worktree that loses its own entry gets the config of its main repository, when that one is connected. When it left
+// since the change, its entries do not come back with the files.
 //
 // A restore makes a backup of its own first. That one follows the same table: it takes the
 // restore back, so the entry, the files, the servers and the keys come again.
@@ -304,7 +305,7 @@ func (r *restoration) capture(c *change) error {
 func (r *restoration) apply(*change) error {
 	return inOrder(slices.Concat(
 		[]func() error{r.cleanRepos, r.hideFiles, r.putReceiptsBack}, r.fileSteps(),
-		[]func() error{r.putGlobalsBack, r.putKeysBack, r.saveSettings, r.writeEntries, r.showFiles},
+		[]func() error{r.putGlobalsBack, r.putKeysBack, r.saveSettings, r.writeEntries, r.cleanStray, r.showFiles},
 	)...)
 }
 
@@ -461,24 +462,26 @@ func (r *restoration) refused(a renderer.Action, hasEntries bool) {
 
 // putReceiptsBack tells the renderer again what is MCPScope's own in the files that are back.
 func (r *restoration) putReceiptsBack() error {
-	var saved [][]byte
+	saved := map[string][]byte{} // by the name of the repository
 	for i := range r.rec.Items {
 		if item := &r.rec.Items[i]; item.Kind == "receipt" && item.EntryType == "file" {
 			raw, err := item.content(r.bundle)
 			if err != nil {
 				return err
 			}
-			saved = append(saved, raw)
+			saved[strings.TrimSuffix(filepath.Base(item.OriginalPath), ".json")] = raw
 		}
 	}
 	for n, repo := range r.repos {
-		name := repo.slug
-		if repo.entry != "" {
-			name = repo.entry
-		}
-		back := func(key, folder string) bool {
+		name := cmp.Or(repo.entry, repo.slug)
+		back := func(from, key, folder string) bool {
 			if folder == "" { // the lines that hide the files
 				return slices.ContainsFunc(repo.folders, func(dir string) bool { p, _, _ := renderer.ExcludeFile(dir, "claude"); return p == key })
+			}
+			if own := connectedAt(r.before, folder); own != "" && own != from {
+				// The folder had an entry of its own by then, and this is what its main folder had written there before.
+				// That is right again when somebody takes this connect back, so only the main folder gets it.
+				return from == name && !slices.Contains(repo.folders, folder)
 			}
 			owner := slices.IndexFunc(r.repos, func(repo restoredRepo) bool { return slices.Contains(repo.folders, folder) })
 			return n == max(owner, 0) && r.recordGoesBack(key, folder) // of a folder that is gone, the first one knows it
@@ -557,16 +560,10 @@ func (r *restoration) saveSettings() error {
 	return r.undo.replace(now, text, saved, os.FileMode(item.file().Mode))
 }
 
-// writeEntries writes the config of an entry that is back. Its worktrees can be others now. When somebody disconnected
-// the folder since the change, the entries of MCPScope that came back with a file have to go out again.
+// writeEntries writes the config of an entry that is back. Its worktrees can be others now.
 func (r *restoration) writeEntries() error {
 	for _, repo := range r.repos {
 		if repo.entry == "" {
-			if repo.clean && r.next != nil && connectedAt(r.before, repoFolder(repo.settings.Repos[repo.slug])) != "" {
-				if _, err := r.clean(repo); err != nil {
-					return err
-				}
-			}
 			continue
 		}
 		rep, err := renderer.Render(r.next, r.options(repo.entry))
@@ -578,6 +575,36 @@ func (r *restoration) writeEntries() error {
 				text, _ := os.ReadFile(a.Path)
 				r.refused(a, renderer.HasToken(text) && !slices.Contains(r.rep.RestoredItems, a.Path))
 			}
+		}
+	}
+	return nil
+}
+
+// cleanStray takes the entries of MCPScope out again that came back with a file although nobody would keep them up to
+// date: since the change somebody disconnected the folder, or the main repository that this worktree belonged to.
+func (r *restoration) cleanStray() error {
+	dir := realPath(r.rec.RepoPath)
+	if r.rec.RepoPath == "" || r.next == nil || connectedAt(r.next, dir) != "" {
+		return nil
+	}
+	keeper := renderer.KeptBy(r.before, dir)
+	if connectedAt(r.before, dir) == "" && (keeper == "" || renderer.KeptBy(r.next, dir) != "") {
+		return nil
+	}
+	rep, err := r.clean(r.repos[0])
+	if err != nil {
+		return err
+	}
+	for _, a := range rep.Actions {
+		switch {
+		case a.Status == "removed":
+			r.rep.RestoredItems = slices.DeleteFunc(r.rep.RestoredItems, func(path string) bool { return path == a.Path })
+			r.report(a.Path, true)
+		case a.Status == "kept", strings.HasPrefix(a.Status, "refused"):
+			r.refused(a, true)
+		}
+		if keeper != "" && (a.Status == "removed" || a.Status == "updated") {
+			r.notes[dir] = fmt.Sprintf("%s belonged to %s, and %s is not connected any more, so its entries did not come back.", renderer.Tilde(dir), keeper, keeper)
 		}
 	}
 	return nil

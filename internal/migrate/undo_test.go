@@ -345,6 +345,24 @@ func TestARestoreAroundAWorktreeCanBeTakenBack(t *testing.T) {
 			s.connect(web, with("notion"), agents("claude", "codex"))
 			return id
 		}},
+		{"the main folder wrote into a file that is empty now", func(s *sandbox, web, login string) string {
+			id := s.connect(login, with("notion"), alone("claude")).BackupID
+			s.disconnect("web-app-login", true)
+			main := s.connect(web, with("notion"), agents("claude", "codex")).BackupID
+			s.connect(login, alone("claude"))
+			s.restore(s.restore(main).UndoBackupID)
+			return id
+		}},
+		{"the main folder left in between", func(s *sandbox, web, login string) string {
+			id := s.connect(login, with("notion"), alone("claude")).BackupID
+			s.disconnect("web-app-login", true)
+			s.connect(web, with("notion"), agents("claude", "codex"))
+			s.connect(login, alone("claude"))
+			s.disconnect("web-app", false)
+			s.update() // now web-app is an old name that knows the worktree
+			s.connect(web, agents("claude", "codex"))
+			return id
+		}},
 		{"a line for a worktree that is gone", func(s *sandbox, web, login string) string {
 			id := s.connect(web, with("notion")).BackupID
 			s.connect(login, alone())
@@ -370,6 +388,101 @@ func TestARestoreAroundAWorktreeCanBeTakenBack(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A worktree that loses its own entry belongs to its main folder again. When that one left since then, its entries came
+// back with the files all the same, and led to a repository that MCPScope does not know.
+func TestAWorktreeGetsNoEntriesOfAMainFolderThatLeft(t *testing.T) {
+	s := newSandbox(t)
+	s.save(withDirect())
+	web := s.newRepo("web-app")
+	login := s.worktree(web, "web-app-login")
+	file, exclude := filepath.Join(login, ".mcp.json"), filepath.Join(web, ".git", "info", "exclude")
+	s.write(file, `{"mcpServers": {`+figmaEntry+`}}`)
+	lines := s.read(exclude)
+	main := s.connect(web, with("notion", "postgres-local")).BackupID
+	id := s.connect(login, func(o *AdoptOptions) { o.Confirm = []string{"worktree"} }).BackupID
+	s.restore(main)
+	before := s.files()
+
+	rep := s.restore(id)
+	s.says(rep, "~/web-app-login", "web-app is not connected any more")
+	s.noEntries("after the restore")
+	if text := s.read(file); !strings.Contains(text, "my-figma") || s.read(exclude) != lines {
+		t.Errorf("the owner has %s, and Git hides %s", text, s.read(exclude))
+	}
+	for _, path := range rep.RestoredItems {
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("the report says that %s is back", path)
+		}
+	}
+	s.restore(rep.UndoBackupID)
+	s.same("after the undo", s.files(), before)
+}
+
+// A main folder still knows what it wrote into a worktree before that one got an entry of its own. A restore gave
+// this old record to the worktree, and then MCPScope did not know its own plain command there any more.
+func TestAnOldRecordStaysWithTheMainFolder(t *testing.T) {
+	use := func(agents ...string) func(*AdoptOptions) {
+		return func(o *AdoptOptions) { o.Vendors, o.Confirm = agents, []string{"worktree"} }
+	}
+	t.Run("the worktree does not get it", func(t *testing.T) {
+		s := newSandbox(t)
+		m := withDirect()
+		notion := m.Servers["notion"]
+		notion.Vendors = []string{"codex"}
+		m.Servers["notion"] = notion
+		s.save(m)
+		web, api := s.newRepo("web-app"), s.newRepo("api-server")
+		login := s.worktree(web, "login") // a backup has its records before those of the main folder
+		s.connect(web, with("notion"), use("codex", "opencode"))
+		s.connect(login, with("notion", "postgres-local"), use("codex", "opencode"))
+		s.connect(api, with("notion"), use("codex"))
+		_, id, err := s.setAgents("api-server", "codex", "opencode") // it opens notion for OpenCode, also in the other two
+		s.must(err)
+		s.restore(id)
+		s.restore(id) // now all files are as in the backup, so only the records go back
+
+		s.disconnect("login", true)
+		if text := s.read(filepath.Join(login, ".opencode", "opencode.json")); strings.Contains(text, "postgres-mcp") {
+			t.Errorf("an entry of MCPScope is left: %s", text)
+		}
+	})
+	t.Run("the main folder gets it back", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(withDirect())
+		web := s.newRepo("web-app")
+		login := s.worktree(web, "login")
+		main := s.connect(web, with("postgres-local"), use("opencode")).BackupID
+		id := s.connect(login, with("notion"), use("claude")).BackupID
+		s.restore(s.restore(main).UndoBackupID)
+		s.change(func(m *manifest.Manifest) {
+			postgres := m.Servers["postgres-local"]
+			postgres.Args = []string{"--read-only"}
+			m.Servers["postgres-local"] = postgres
+		})
+		rep := s.restore(id) // the file of OpenCode comes back with the old command, and the main folder writes the new one
+		if text := s.read(filepath.Join(login, ".opencode", "opencode.json")); len(rep.Skipped) > 0 || !strings.Contains(text, "--read-only") {
+			t.Errorf("%q %s", rep.Skipped, text)
+		}
+	})
+	t.Run("the main folder keeps a newer one", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(withDirect())
+		web := s.newRepo("web-app")
+		login := s.worktree(web, "login")
+		s.connect(web, with("notion"), use("opencode"))
+		s.connect(login, with("notion"), use("claude"))
+		id := s.connect(web, use("codex", "opencode")).BackupID
+		s.disconnect("login", true)
+		s.connect(web, with("postgres-local")) // login has it too now
+		s.restore(id)
+
+		s.disconnect("web-app", true)
+		if text := s.read(filepath.Join(login, ".opencode", "opencode.json")); strings.Contains(text, "postgres-mcp") {
+			t.Errorf("an entry of MCPScope is left: %s", text)
+		}
+	})
 }
 
 // Backups up to version 0.3 say only how things were before.

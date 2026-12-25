@@ -55,7 +55,7 @@ func TestTheFilesOfAnotherRepositoryStay(t *testing.T) {
 	if got := KnownAs("", "web-app", second); got != "" { // now both have files under this name
 		t.Errorf("the name belongs to %q", got)
 	}
-	none := func(string, string) bool { return false }
+	none := func(_, _, _ string) bool { return false }
 	r.must(PutReceiptsBack(r.m, "web-app", "shop", nil, none, Options{})) // a restore can give it another name
 	if one, two := KnownAs("", "web-app", second), KnownAs("", "shop", first); one != first || two != second {
 		t.Errorf("the names belong to %q and %q", one, two)
