@@ -60,18 +60,21 @@ extension AppStore {
                       button: "Try Again")]
     }
 
-    /// A stopped service concerns every place. A server concerns each repo where agents get it from MCPScope.
+    /// A stopped service concerns every place. With a mere warning about it the servers still work, and then each repo and
+    /// each server answers for itself. A server concerns each repo where agents get it from MCPScope.
     func concerns(_ item: AttentionItem, _ scope: Answer.Scope) -> Bool {
         switch scope {
         case .everything:
             return true
+        case _ where item.server == nil && item.repo == nil:
+            return item.severity == .critical || snapshot?.brokerReachable == false
         case let .repo(slug):
-            guard let name = item.server else { return item.repo == nil || item.repo == slug }
+            guard let name = item.server else { return item.repo == slug }
             // In a read-only repo agents keep their own configs, and in a missing folder there are none.
             guard let repo = repo(slug), !repo.isReadOnly, !repo.isMissing else { return false }
             return repo.servers.contains { $0.name == name && $0.enabled }
         case let .server(name):
-            return item.server == name || (item.server == nil && item.repo == nil)
+            return item.server == name
         }
     }
 

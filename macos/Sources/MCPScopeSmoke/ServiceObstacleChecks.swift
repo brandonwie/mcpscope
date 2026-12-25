@@ -67,6 +67,8 @@ extension MCPScopeSmoke {
                    "no service that has stopped: \(store.panelLines)")
         try expect(try store.controls(of: value(of: store.server("notion"))).keyObstacle == title + "." && store.keyObstacle == title + ".",
                    "no key that MCPScope could not save")
+        try expect(store.answer().headline.title == title && store.answer(for: .server("linear")).headline.glyph == .fine
+            && store.answer(for: .repo("web-app")).headline.glyph == .fine, "servers and repositories that still work: \(store.answer(for: .server("linear")))")
         let note = ServiceNote(store.service, overall: store.overall, obstacle: store.startObstacle)
         try expect(note.repair == .showDetails && !note.isStopped && note.text == "The service still works, but it could not start again. \(title).", "the settings: \(note)")
         try expect(store.healthSummary.findings.allSatisfy { $0.button == nil }, "no restart on Health: \(store.healthSummary.findings)")
