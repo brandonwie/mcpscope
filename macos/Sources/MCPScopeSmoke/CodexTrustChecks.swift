@@ -278,11 +278,22 @@ extension MCPScopeSmoke {
         await store.loadBackups().value
         let backup = try value(of: store.backups.value?.first { $0.id == done.backupID })
         try expect(backup.changeTitle == "Let Codex trust web-app" && backup.files.map(\.agent) == ["Codex"], "the backup: \(backup)")
-        store.askToRestore(backup)
-        store.accept(try value(of: store.confirmation))
-        try await eventually("the settings as they were") { !store.isPending(.backup(backup.id)) }
+        // Each undo can be undone too, and every question must be true.
+        var last = done
+        for step in ["ignores", "uses", "ignores"] {
+            await store.askToUndo(last).value
+            let question = try value(of: store.confirmation)
+            store.accept(question)
+            try await eventually("the undo") { !store.isPending(.backup(last.backupID ?? "")) }
+            let isIgnored = store.attention.contains { $0.code == item.code }
+            try expect(question.message.hasPrefix("Codex \(step) the settings of web-app again.") && isIgnored == (step == "ignores")
+                && content() == (isIgnored ? original : trusted), "\(step): \(question) \(try content())")
+            last = try value(of: store.notices.last)
+        }
         await store.loadBackups().value
-        try expect(try content() == original && store.backups.value?.first?.changeTitle == "Took back Codex’s trust in web-app", "the restore: \(store.notices)")
+        try expect(store.backups.value?.prefix(4).map(\.changeTitle) == [
+            "Took back Codex’s trust in web-app", "Let Codex trust web-app", "Took back Codex’s trust in web-app", "Let Codex trust web-app",
+        ], "the name of each undo: \(store.backups.value?.prefix(4).map(\.changeTitle) ?? [])")
 
         // The user says yes in Codex itself. The older checks of Health and of the Connect page must not come back.
         await store.loadHealth().value

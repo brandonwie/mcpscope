@@ -53,16 +53,17 @@ extension Scene {
         await store.connect(repo).value
     }
 
-    /// The change and its restore, newest first.
+    /// The change, its restore and the restore of that one, newest first.
     private static func changes() -> ChangedSample {
-        let settings: [ChangedSample.Row] = [
-            ["kind": "codex_trust", "vendor": "codex", "entry_type": "file", "original_path": NSHomeDirectory() + "/.codex/config.toml"],
-        ]
-        func backup(_ id: String, _ kind: String, _ secondsAgo: Double) -> ChangedSample.Row {
-            ["id": id, "kind": kind, "created_at": ChangedSample.time(secondsAgo), "completed_at": ChangedSample.time(secondsAgo - 1),
-             "repo_slug": "web-app", "repo_path": "", "items": settings, "size_bytes": 2_300]
+        func backup(_ id: String, _ kind: String, _ secondsAgo: Double, trust: String = "trusted") -> ChangedSample.Row {
+            let settings: ChangedSample.Row = ["kind": "codex_trust", "vendor": "codex", "entry_type": "file", "trust_level": trust,
+                                               "original_path": NSHomeDirectory() + "/.codex/config.toml"]
+            return ["id": id, "kind": kind, "created_at": ChangedSample.time(secondsAgo), "completed_at": ChangedSample.time(secondsAgo - 1),
+                    "repo_slug": "web-app", "repo_path": "", "items": [settings], "size_bytes": 2_300]
         }
-        return ChangedSample { $0.moreBackups = [backup("trust", "trust", 40), backup("taken-back", "restore", 400), backup("trust-before", "trust", 500)] }
+        return ChangedSample {
+            $0.moreBackups = [backup("given-back", "restore", 40), backup("taken-back", "restore", 400, trust: ""), backup("trust", "trust", 500)]
+        }
     }
 }
 

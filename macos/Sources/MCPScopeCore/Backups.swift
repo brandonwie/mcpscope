@@ -55,7 +55,8 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
         case "remove": return .removedServer(server ?? "a server")
         case "start_over": return .startedOver
         case "trust": return .trustedRepo(repoSlug)
-        // It names the repo, and like every backup of the trust it has no folder of it.
+        // It names the repo, and like every backup of the trust it has no folder of it. The next restore gives the trust back.
+        case "restore" where items.contains { $0.isCodexTrust && $0.trustLevel == "trusted" }: return .trustedRepo(repoSlug)
         case "restore" where items.contains(where: \.isCodexTrust): return .restoredTrust(repoSlug)
         case "restore": return isRepo ? .restoredRepo(repoSlug) : server.map(Reason.restoredServer) ?? restoredReason
         default: return .other(repo: isRepo ? repoSlug : nil)
@@ -99,6 +100,8 @@ public struct BackupItem: Codable, Equatable, Sendable {
     public let originalPath: String
     /// `absent` means that the file did not exist, so a restore removes it.
     public let entryType: String
+    /// What Codex thinks of the folder since this change, in its own words. Nil when it has no answer about the folder.
+    let trustLevel: String?
 
     /// The global settings of Codex, from before a change of the folders that it trusts.
     var isCodexTrust: Bool { kind == "codex_trust" }
@@ -109,5 +112,6 @@ public struct BackupItem: Codable, Equatable, Sendable {
         case kind, vendor
         case originalPath = "original_path"
         case entryType = "entry_type"
+        case trustLevel = "trust_level"
     }
 }
