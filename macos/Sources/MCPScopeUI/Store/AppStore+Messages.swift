@@ -160,6 +160,7 @@ extension AppStore {
         guard !item.isRemark else { return false }
         switch (item.action, item.server, item.repo) {
         case (.startService, _, _), (.restartService, _, _): return isPending(.global(.service))
+        case (.moveData, _, _): return isPending(.global(.migration))
         case let (_, server?, _): return isPending(.server(server)) || isSigningIn(to: server)
         case let (_, _, repo?): return isPending(.repo(repo))
         default: return false

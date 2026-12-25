@@ -9,7 +9,7 @@ extension MCPScopeSmoke {
     static func checkLateAnswers() async throws {
         let checks: [@MainActor () async throws -> Void] = [
             checkUnknownService, checkSeveralQuestions, checkOldPlan, checkListAfterImport, checkDeletedSelection,
-            checkBrokenSettings, checkLastPause,
+            checkBrokenSettings, checkMoveOfOldData, checkLastPause,
         ]
         for check in checks { try await check() }
     }
@@ -159,6 +159,23 @@ extension MCPScopeSmoke {
             let found = await obstacle(code, action)
             try expect(found == nil, "changes with \(code): \(found ?? "nothing")")
         }
+    }
+
+    /// While the old data moves, no button may ask for it again: the second question would come after the move.
+    private static func checkMoveOfOldData() async throws {
+        let cli = FakeBackend()
+        cli.hasLegacyHome = true
+        let store = await store(cli)
+        let problem: AttentionItem = try decode("""
+            {"severity": "critical", "code": "old_data", "action": "move_data", "title": "", "detail": "", "command": ""}
+            """)
+        try expect(!store.isFixing(problem), "a button that nobody has pressed")
+        cli.held = ["migrate-home"]
+        let move = store.migrateLegacyHome()
+        try expect(store.isFixing(problem), "no second move while the first one runs")
+        cli.release()
+        await move.value
+        try expect(!store.isFixing(problem), "the end of the move")
     }
 
     /// The pointer is over the panel, so the lines keep their places. The last server that worked gets a pause there.
