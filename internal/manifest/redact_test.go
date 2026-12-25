@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Each secret is a made-up word, so that the test finds it wherever it is shown.
@@ -46,6 +47,36 @@ func TestRedactCommandMasksCredentials(t *testing.T) {
 		"shell with a variable":   {"-c", "GITHUB_TOKEN=" + secret + " exec server"},
 		"word with a space":       {"--token " + secret},
 		"slash in front of a key": {"--api-key", "/" + secret},
+		"camel case, one dash":    {"-apiKey", secret},
+		"snake case, one dash":    {"-api_key", secret},
+		"user and password":       {"--basic-auth", "me:" + secret},
+		"password of a user":      {"-u", "me:" + secret},
+		"url without a user":      {"--url", "redis://:" + secret + "@localhost:6379/0"},
+		"url with @ in it":        {"postgresql://app:p@" + secret + "@localhost/web"},
+		"url with / in it":        {"postgresql://app:p/" + secret + "@localhost/web"},
+		"url with # in it":        {"postgresql://app:p#" + secret + "@localhost/web"},
+		"url with only a token":   {"https://" + secret + "@mcp.example.com/mcp"},
+		"token without password":  {"https://" + secret + ":@mcp.example.com/mcp"},
+		"token for git":           {"git+https://" + secret + "@github.com/example/web-app.git"},
+		"two urls":                {"https://mcp.example.com/@web,https://me:" + secret + "@mcp.example.com"},
+		"fragment":                {"https://mcp.example.com/mcp#token=" + secret},
+		"encoded name":            {"https://mcp.example.com/mcp?api%5Fkey=" + secret},
+		"comma in a parameter":    {"https://mcp.example.com/mcp?token=a,b;" + secret},
+		"json in quotes":          {"--config", `"{\"githubPersonalAccessToken\":\"` + secret + `\"}"`},
+		"json in quotes in json":  {"--config", `"{\\\"apiKey\\\": \\\"a\\\\\\\"` + secret + `\\\"}"`},
+		"json with a quote in it": {"--config", `{"apiKey": "a\"` + secret + `"}`},
+		"json without an end":     {"--config", `{"apiKey": "` + secret},
+		"json list":               {"--config", `{"tokens":["` + secret + `"], "team": "web"}`},
+		"json group":              {"--config", `{"tokens": {"github": ["` + secret + `"]}}`},
+		"json number":             {"--config", `{"password": 7` + `5318008, "x": "token=` + secret + `"}`},
+		"python":                  {"--config", `{'api_key': '` + secret + `'}`},
+		"javascript":              {"--config", `{apiKey: "` + secret + `"}`},
+		"toml":                    {"--config", `api_key = "` + secret + `"`},
+		"exported variable":       {"-c", "export PASSWORD='blue " + secret + " horse'; npx server"},
+		"escaped spaces":          {"-c", `server --password blue\ ` + secret + ` --port 80`},
+		"continued line":          {"-c", "server \\\n  --token \\\n  " + secret},
+		"script in a script":      {"-c", `sh -c "server --token ` + secret + ` --name \"web app\""`},
+		"header without quotes":   {"-c", "curl -H Authorization: Basic " + secret + " https://mcp.example.com"},
 	} {
 		command, got, found := RedactCommand("server", args)
 		if text := strings.Join(got, " "); !found || strings.Contains(text, secret) || !strings.Contains(text, redacted) {
@@ -90,6 +121,13 @@ func TestRedactCommandKeepsWhatIsHarmless(t *testing.T) {
 		`server --headers {"X-Team":"web","Authorization":"${AUTH}"}`,
 		"server --bind auth.internal:8080 --url https://mcp.example.com/mcp",
 		"server PATH=/usr/bin NODE_ENV=production MONKEY=1",
+		"docker compose -f compose.yaml -p web-app up", "docker-compose -p web-app up", "codex exec -p work",
+		"docker run -u node:node -u 1000:1000 --auth oauth image",
+		"npx @example/pkg@1.2.3 git+ssh://git@github.com/example/web-app.git git+https://git@github.com/example/web-app.git",
+		"server https://mcp.example.com:8443/@web/app https://mcp.example.com/mcp?email=me@example.com ssh://deploy@db.internal",
+		"server postgresql://app:{password}@localhost/web postgres://${USER}:${PASS}@localhost https://<token>@mcp.example.com",
+		"server --secrets ./secrets.env --tokens 4096 --token-env GITHUB_TOKEN --key GITHUB_TOKEN --token ${TOKEN:-}",
+		`server --config {"maxTokens":4096,"auth":{"type":"oauth"},"tokens":["${TOKEN}","{env:TOKEN}"],"X-Teams":"web"}`,
 	} {
 		words := strings.Fields(line)
 		command, args, found := RedactCommand(words[0], words[1:])
@@ -110,17 +148,71 @@ func TestRedactCommandKeepsWhatIsHarmless(t *testing.T) {
 }
 
 func TestRedactTextMasksKeysInAddresses(t *testing.T) {
-	got, found := RedactText("https://mcp.example.com/mcp?team=web&exaApiKey=abc123&page=2")
-	if want := "https://mcp.example.com/mcp?team=web&exaApiKey=[REDACTED]&page=2"; !found || got != want {
-		t.Errorf("got %q, want %q", got, want)
+	for text, want := range map[string]string{
+		"https://mcp.example.com/mcp?team=web&exaApiKey=abc123&page=2": "https://mcp.example.com/mcp?team=web&exaApiKey=[REDACTED]&page=2",
+		"postgres://app:abc123@db.internal/web":                        "postgres://[REDACTED]@db.internal/web",
+		"redis://:abc123@localhost:6379/0":                             "redis://[REDACTED]@localhost:6379/0",
+	} {
+		if got, found := RedactText(text); !found || got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
 	}
-	// What is masked already stays as it is.
+	// What is masked already stays as it is, and so does a reference.
 	for _, text := range []string{
 		"password=[REDACTED]", "Authorization: [REDACTED]", "https://mcp.example.com/mcp?token=[REDACTED]",
-		`{"Authorization": "Bearer ${NOTION_TOKEN}"}`,
+		`{"Authorization": "Bearer ${NOTION_TOKEN}"}`, "postgres://[REDACTED]@db.internal/web",
 	} {
 		if got, found := RedactText(text); found || got != text {
 			t.Errorf("%q became %q", text, got)
 		}
+	}
+}
+
+// People read these messages to find a mistake, so only a credential may be missing.
+func TestRedactTextInAMessage(t *testing.T) {
+	for text, want := range map[string]string{
+		"unauthorized: token=abc123 is not valid":             "unauthorized: token=[REDACTED] is not valid",
+		`Get "https://abc123@mcp.example.com/mcp": EOF`:       `Get "https://[REDACTED]@mcp.example.com/mcp": EOF`,
+		"login failed for api_key: abc123, try again":         "login failed for api_key: [REDACTED], try again",
+		"got Authorization: Basic abc123, want Bearer":        "got Authorization: [REDACTED], want Bearer",
+		"invalid token: expected a string":                    "invalid token: expected a string",
+		"HTTP 401 auth: missing, see https://example.com/x":   "HTTP 401 auth: missing, see https://example.com/x",
+		`the key "github" is unknown: no such entry (key=1s)`: `the key "github" is unknown: no such entry (key=[REDACTED]`,
+	} {
+		if got, _ := RedactText(text); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
+
+func TestHoldsSecret(t *testing.T) {
+	for _, tc := range []struct {
+		name, value string
+		want        bool
+	}{
+		{"Authorization", "Bearer ${NOTION_TOKEN}", false},
+		{"Authorization", "Basic ${USER}:${PASS}", false},
+		{"Authorization", "Bearer abc123", true},
+		{"API_TOKEN", "{env:NOTION_TOKEN}", false},
+		{"API_TOKEN", "${NOTION_TOKEN:-abc123}", true},
+		{"API_TOKEN", "abc123", true},
+		{"DATABASE_URL", "redis://:abc123@localhost", true},
+		{"X-Team", "web", false},
+	} {
+		if got := HoldsSecret(tc.name, tc.value); got != tc.want {
+			t.Errorf("%s: %s: got %v", tc.name, tc.value, got)
+		}
+	}
+}
+
+// Each word looked at all words in front of it, so an argument of 1 MB took two minutes.
+func TestRedactCommandIsFastEnoughForLongArguments(t *testing.T) {
+	started := time.Now()
+	RedactCommand("server", []string{strings.Repeat("-pa ", 1<<18)})
+	for _, word := range []string{"-p=a ", "--token ", "token=\"a ", `"tokens":[`, "a://b:c/", `'"`, "\\\""} {
+		RedactCommand("server", []string{strings.Repeat(word, 1<<17/len(word))})
+	}
+	if spent := time.Since(started); spent > 30*time.Second {
+		t.Errorf("8 long arguments took %v", spent)
 	}
 }

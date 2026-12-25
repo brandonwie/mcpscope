@@ -66,6 +66,9 @@ var (
 	// Rejects traversal segments (.., .), whitespace, +, =, ?, #, and appended trailing tokens.
 	safeSecretRefWholeRe = regexp.MustCompile(`^(?:secret:/{1,2}[A-Za-z0-9_~-]+(?:/[A-Za-z0-9_~.-]+)*|(?:op|vault|keychain|aws-sm|gcp-sm|1p)://[A-Za-z0-9_~-]+(?:/[A-Za-z0-9_~.-]+)*|\$\{[A-Za-z_][A-Za-z0-9_]*\})$`)
 	safeSecretRefFindRe  = regexp.MustCompile(`\b(?:secret:/{1,2}[A-Za-z0-9_~-]+(?:/[A-Za-z0-9_~.-]+)*|(?:op|vault|keychain|aws-sm|gcp-sm|1p)://[A-Za-z0-9_~-]+(?:/[A-Za-z0-9_~.-]+)*)|\$\{[A-Za-z_][A-Za-z0-9_]*\}`)
+	// Agents also know ${NAME:-default}, ${env:NAME}, {env:NAME} and {file:path}.
+	placeholderRe = regexp.MustCompile(`\$\{[A-Za-z_][^{}\s]*\}|\{(?:env|file|input|command):[^{}]+\}`)
+	nextRefRe     = regexp.MustCompile(`^\s+\$\{[A-Za-z_][A-Za-z0-9_]*\}`)
 
 	safePlaceholderValues = map[string]bool{
 		"":           true,
@@ -847,8 +850,12 @@ func IsSafeSecretRef(s string) bool {
 	return true
 }
 
-// HasSecretRefs reports whether raw text contains any validated safe secret-store reference URI.
+// HasSecretRefs reports whether a text names a value that an agent gets from somewhere else: from
+// its environment, from a file or from a key store.
 func HasSecretRefs(raw string) bool {
+	if placeholderRe.MatchString(raw) {
+		return true
+	}
 	for _, m := range safeSecretRefFindRe.FindAllString(raw, -1) {
 		if IsSafeSecretRef(m) {
 			return true
@@ -890,6 +897,10 @@ func CheckNoSecrets(raw string) error {
 		if strings.HasPrefix(val, "<") && strings.HasSuffix(val, ">") {
 			continue
 		}
+		// The reference can stand behind the scheme: `Authorization: Bearer ${TOKEN}`
+		if schemeRe.ReplaceAllString(val, "") == "" && nextRefRe.MatchString(raw[loc[1]:]) {
+			continue
+		}
 		return fmt.Errorf("the value of %q looks like a secret; write a reference such as ${NAME} instead", key)
 	}
 	return nil
@@ -907,66 +918,6 @@ func CheckNoSecretsKeyValue(key, val string) error {
 		return errors.New("its value looks like a secret; write a reference such as ${NAME} instead")
 	}
 	return CheckNoSecrets(key + "=" + val)
-}
-
-// RedactText masks recognized raw credentials for safe display in scan previews while preserving safe secret references.
-func RedactText(raw string) (string, bool) {
-	found := false
-	out := raw
-	for _, re := range hardSecretPatterns {
-		if re.MatchString(out) {
-			found = true
-			out = re.ReplaceAllString(out, "[REDACTED]")
-		}
-	}
-	out = urlUserinfoRe.ReplaceAllStringFunc(out, func(match string) string {
-		m := urlUserinfoRe.FindStringSubmatch(match)
-		if len(m) >= 3 && (templateVarRe.MatchString(m[2]) || IsSafeSecretRef(m[2])) {
-			return match
-		}
-		found = true
-		return "[REDACTED]"
-	})
-	// The key of an API often stands in the address: https://mcp.example.com/mcp?token=…
-	out = queryRe.ReplaceAllStringFunc(out, func(match string) string {
-		m := queryRe.FindStringSubmatch(match)
-		if !secretName(m[2]) || plainValue(m[2], m[3]) {
-			return match
-		}
-		found = true
-		return m[1] + m[2] + "=" + redacted
-	})
-	out = authRe.ReplaceAllStringFunc(out, func(match string) string {
-		m := authRe.FindStringSubmatch(match)
-		if !secretName(m[1]) || plainValue(m[1], m[3]) {
-			return match
-		}
-		found = true
-		return m[1] + m[2] + redacted
-	})
-	out = kvSecretRe.ReplaceAllStringFunc(out, func(match string) string {
-		subs := kvSecretRe.FindStringSubmatch(match)
-		if len(subs) < 4 {
-			return match
-		}
-		key := strings.ToLower(subs[1])
-		sep := subs[2]
-		val := strings.Trim(subs[3], `"'`)
-		// The expression stops in front of the bracket of a value that is masked already, and
-		// behind a word such as "Bearer", which is judged above together with its credential.
-		if safePlaceholderValues[strings.ToLower(val)] || val+"]" == redacted || schemeRe.ReplaceAllString(val, "") == "" {
-			return match
-		}
-		if key == "secret" && sep == ":" && IsSafeSecretRef(match) {
-			return match
-		}
-		if IsSafeSecretRef(val) || (strings.HasPrefix(val, "<") && strings.HasSuffix(val, ">")) {
-			return match
-		}
-		found = true
-		return subs[1] + sep + "[REDACTED]"
-	})
-	return out, found
 }
 
 func (srv ServerConfig) ExpandStdio() (string, []string, map[string]string) {
