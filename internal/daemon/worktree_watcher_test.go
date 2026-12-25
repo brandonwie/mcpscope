@@ -698,10 +698,12 @@ func TestSyncRunsOncePerChange(t *testing.T) {
 	d, _ := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{Repos: map[string]manifest.RepoConfig{
 		"web-app": managed(root), "docs-site": optedOut,
 	}})
-	all := map[string]*repoSync{}
-	// sync looks once, and reports whether the watcher wrote the files. A missing file shows that.
+	d.quiet = time.Hour
+	all, longAgo := map[string]*repoSync{}, time.Now().Add(-2*time.Hour)
+	// sync looks once, and reports whether the watcher wrote the file of the repository itself. A missing file
+	// shows that.
 	sync := func() bool {
-		_ = os.Remove(file)
+		_, _ = os.Remove(file), os.Chtimes(root, longAgo, longAgo)
 		d.refreshFolders()
 		d.syncWorktrees(all)
 		_, err := os.Stat(file)
@@ -725,41 +727,45 @@ func TestSyncRunsOncePerChange(t *testing.T) {
 		t.Fatal("a damaged manifest: the watcher wrote files")
 	}
 	noErr(t, os.WriteFile(d.opts.ManifestPath, good, 0o600))
+	quiet := func() error { all["web-app"].repair = time.Now(); return nil }
 	for _, step := range []struct {
 		name   string
 		change func() error
-		writes int // the files that the watcher writes: that of the repository and the missing ones
+		writes int  // the files that the watcher writes
+		own    bool // one of them is that of the repository itself
 	}{
-		{"the first look", func() error { return nil }, 2},
-		{"no change", func() error { return nil }, 0},
+		{"the first look", func() error { return nil }, 2, true},
+		{"no change", func() error { return nil }, 0, false},
 		{"a new worktree", func() error {
 			runGitCmd(t, root, "worktree", "add", "--detach", root+"-b")
 			return nil
-		}, 2},
+		}, 1, false},
 		{"a worktree is made again at its old place", func() error {
 			runGitCmd(t, root, "worktree", "remove", "--force", root+"-b")
 			runGitCmd(t, root, "worktree", "add", "--detach", root+"-b")
 			return nil
-		}, 2},
-		{"still no change", func() error { return nil }, 0},
+		}, 1, false},
+		{"still no change", func() error { return nil }, 0, false},
+		{"nothing changed for some time", quiet, 1, true},
 		{"somebody removes the repository", func() error {
 			return errors.Join(edit(d, func(m *manifest.Manifest) { delete(m.Repos, "web-app") }), d.reloadManifest())
-		}, 0},
+		}, 0, false},
 		{"somebody connects it again", func() error {
 			return errors.Join(os.WriteFile(d.opts.ManifestPath, good, 0o600), d.reloadManifest())
-		}, 1},
+		}, 1, true},
 		{"its worktrees go", func() error {
 			runGitCmd(t, root, "worktree", "remove", "--force", folders[1])
 			runGitCmd(t, root, "worktree", "remove", "--force", root+"-b")
 			return nil
-		}, 1},
-		{"the repository is gone", func() error { return os.Rename(root, root+"-gone") }, 0},
-		{"the repository is back", func() error { return os.Rename(root+"-gone", root) }, 1},
+		}, 0, false},
+		{"and then nothing changes for some time", quiet, 1, true},
+		{"the repository is gone", func() error { return os.Rename(root, root+"-gone") }, 0, false},
+		{"the repository is back", func() error { return os.Rename(root+"-gone", root) }, 1, true},
 	} {
 		before := syncs(d, "web-app")
 		noErr(t, step.change())
-		if wrote, want := sync(), step.writes > 0; wrote != want || syncs(d, "web-app") > before != want {
-			t.Fatalf("%s: wrote files: %v, want %v: %+v", step.name, wrote, want, d.activity)
+		if own := sync(); own != step.own || syncs(d, "web-app") > before != (step.writes > 0) {
+			t.Fatalf("%s: the repository got its own file: %v, want %v: %+v", step.name, own, step.own, d.activity)
 		}
 		if step.writes == 0 {
 			continue

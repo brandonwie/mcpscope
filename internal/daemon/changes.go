@@ -361,12 +361,11 @@ const folderWait = 500 * time.Millisecond
 // repoFolder is what the daemon knows about the folder of a repository. Whoever reads that
 // folder can wait for good, for example for a network drive that is gone.
 type repoFolder struct {
-	shown     string        // what status shows about it, empty before the first look
-	worktrees string        // the other checkouts, which need the same config files
-	look      chan struct{} // closed at the end of the look that runs now, nil without one
-	since     time.Time     // the start of that look
-	next      chan struct{} // closed at the end of the look that follows, nil when nobody needs one
-	writing   bool          // the daemon writes config files there
+	folderView               // what the last look found
+	look       chan struct{} // closed at the end of the look that runs now, nil without one
+	since      time.Time     // the start of that look
+	next       chan struct{} // closed at the end of the look that follows, nil when nobody needs one
+	writing    bool          // the daemon writes config files there
 }
 
 // silent reports whether the folder has not answered for that long. It needs Daemon.folderMu.
@@ -451,15 +450,18 @@ func (d *Daemon) lookLocked(path string, f *repoFolder) chan struct{} {
 
 // lookOnce reports whether one more look has to follow.
 func (d *Daemon) lookOnce(path string, f *repoFolder) bool {
-	shown, worktrees := readFolder(path)
+	view := readFolder(path)
 	d.folderMu.Lock()
 	defer d.folderMu.Unlock()
 	// The first look is no news for a client that waited for it, because the client read the
 	// folder after that. A client that did not wait can have read something older.
-	if shown != f.shown && (f.shown != "" || f.silent(folderWait)) {
+	if view.shown != f.shown && (f.shown != "" || f.silent(folderWait)) {
 		d.folderNews = true
 	}
-	f.shown, f.worktrees = shown, worktrees
+	if f.shown != "" && !view.sameWorktrees(f.folderView) { // After first looks the watcher starts anyway.
+		tell(d.changed)
+	}
+	f.folderView = view
 	close(f.look)
 	f.look, f.since, f.next = f.next, time.Now(), nil
 	return f.look != nil

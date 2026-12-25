@@ -92,6 +92,14 @@ type Options struct {
 	WorktreeWatchInterval time.Duration // 0 => 2s default, <0 disables the loops of startWatcher
 }
 
+// watchInterval returns the time between two looks, also when the loops are off.
+func (o Options) watchInterval() time.Duration {
+	if o.WorktreeWatchInterval > 0 {
+		return o.WorktreeWatchInterval
+	}
+	return defaultWorktreeWatchInterval
+}
+
 // Daemon is MCPScope's standalone local loopback HTTP + Unix Domain Socket MCP proxy,
 // OAuth 2.1 token coordinator, and two-tier RAM-only cache engine.
 type Daemon struct {
@@ -128,9 +136,12 @@ type Daemon struct {
 	folderMu   sync.Mutex
 	folders    map[string]*repoFolder // by the path in the manifest
 	folderNews bool                   // a look found a change that no event told yet
+	changed    chan struct{}          // a look found other worktrees than the one before
+	turnEnded  time.Time              // of the watcher, see syncWorktrees
 
 	// The patience of this daemon. Tests have less of it.
 	lostAfter time.Duration   // after that a folder that does not answer is lost
+	quiet     time.Duration   // how long the worktrees of a repository stay the same before all of them get a look
 	lockTurn  time.Duration   // how long the watcher keeps the lock of the manifest at a time
 	lockWait  time.Duration   // how long a request waits for that lock
 	retries   []time.Duration // the pauses before the watcher tries a folder again, the last one for good
@@ -202,7 +213,9 @@ func New(opts Options) (*Daemon, error) {
 		manifestFile: fi,
 		states:       map[string]*serverState{},
 		folders:      map[string]*repoFolder{},
+		changed:      make(chan struct{}, 1),
 		lostAfter:    2 * time.Second,
+		quiet:        5 * opts.watchInterval(),
 		lockTurn:     time.Second,
 		lockWait:     5 * time.Second,
 		// The watcher looks every 2 s, so its first new try comes with the next look.
