@@ -337,6 +337,7 @@ func TestReviewTellsWhatConnectDoes(t *testing.T) {
 		{"linked folder", nil, link(home, ".agents"), "clean", false, "Replace the link .agents with a normal folder"},
 		{"linked Claude settings", files{"mine.json": mcpJSON(postgresEntry)}, link("mine.json", ".mcp.json"), "unmanaged_direct", true, "Stays as it is: postgres-local (local server)."},
 		{"linked Codex folder", files{"mine/config.toml": codexLocal}, link("mine", ".codex"), "unmanaged_direct", true, "Stays as it is: postgres-local (local server)."},
+		{"linked OpenCode settings", files{"mine.json": `{"mcp": {"postgres-local": {"type": "local", "command": ["postgres-mcp"]}}}`, ".opencode/notes.md": "mine"}, link("../mine.json", ".opencode/opencode.json"), "unmanaged_direct", true, "Stays as it is: postgres-local (local server)."},
 		{"a link to nowhere", nil, link("mine.json", ".mcp.json"), "unmanaged_direct", true, "makes a backup first"},
 		{"a linked Codex folder without settings", nil, link("mine", ".codex"), "unmanaged_direct", true, "makes a backup first"},
 		{"a linked plugin", files{".agents/plugins/mine.txt": "mine"}, link("mine", ".agents/plugins/mcpscope-repo"), "unmanaged_direct", true, "makes a backup first"},

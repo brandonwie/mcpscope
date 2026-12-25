@@ -27,7 +27,7 @@ var ownFiles = []struct{ agent, rel, link string }{
 	{"agy", ".agents/plugins/mcpscope-repo/mcp_config.json", ".agents/plugins/mcpscope-repo"},
 	{"claude", ".mcp.json", ".mcp.json"},
 	{"codex", ".codex/config.toml", ".codex"},
-	{"opencode", renderer.OpenCodeConfigRel, ""},
+	{"opencode", renderer.OpenCodeConfigRel, renderer.OpenCodeConfigRel},
 }
 
 // agents returns the agents whose files MCPScope writes here, or would write after a connect. It
