@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -35,7 +36,7 @@ func Locate(dir string) (Place, error) {
 		if common, linked := CommonDir(top); common != "" {
 			place := Place{Top: top, Main: top}
 			// A bare main repository has no working tree of its own.
-			if main := filepath.Dir(common); linked && filepath.Join(main, ".git") == common && hasCheckout(common) {
+			if main := filepath.Dir(common); linked && filepath.Join(main, ".git") == common && !isBare(common) {
 				place.Main = main
 			}
 			return place, nil
@@ -98,8 +99,23 @@ func ReadPath(file, prefix string) string {
 	return filepath.Clean(path)
 }
 
-// hasCheckout reports whether the main repository has files checked out. A bare one has no index.
-func hasCheckout(common string) bool {
-	_, err := os.Stat(filepath.Join(common, "index"))
-	return err == nil
+// isBare reports whether Git says that a repository has no main working tree. A missing index does not tell it,
+// because a clone without a checkout has none either.
+func isBare(common string) (bare bool) {
+	for _, file := range []string{"config", "config.worktree"} { // the second one is for the main working tree alone
+		text, _ := os.ReadFile(filepath.Join(common, file))
+		section := ""
+		for _, line := range strings.Split(string(text), "\n") {
+			line, _, _ = strings.Cut(strings.ReplaceAll(line, ";", "#"), "#")
+			if line = strings.TrimSpace(line); strings.HasPrefix(line, "[") {
+				section, line, _ = strings.Cut(line[1:], "]")
+			}
+			name, value, given := strings.Cut(line, "=")
+			if strings.EqualFold(section, "core") && strings.EqualFold(strings.TrimSpace(name), "bare") {
+				value = strings.ToLower(strings.Trim(value, " \t\""))
+				bare = !given || !slices.Contains([]string{"", "false", "no", "off", "0"}, value)
+			}
+		}
+	}
+	return bare
 }
