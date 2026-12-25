@@ -14,8 +14,7 @@ struct ServerInspector: View {
             // The first answer of the service is on its way, and the selected server is in it.
             Color.clear
         } else {
-            ContentUnavailableView("No Server Selected", systemImage: "server.rack",
-                                   description: Text("Select a server to see if it works, who uses it and where it is."))
+            EmptyPage("No Server Selected", symbol: "server.rack", text: "Select a server to see if it works, who uses it and where it is.")
         }
     }
 }

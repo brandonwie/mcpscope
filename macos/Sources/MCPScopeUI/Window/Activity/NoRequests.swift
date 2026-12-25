@@ -14,11 +14,7 @@ struct NoRequests: View {
             if let problem = store.serviceProblem {
                 ServiceProblem(problem: problem)
             } else if let error {
-                ContentUnavailableView {
-                    Label("Could Not Read the Requests", systemImage: "exclamationmark.triangle")
-                } description: {
-                    Text(error)
-                } actions: {
+                EmptyPage("Could Not Read the Requests", symbol: "exclamationmark.triangle", text: error) {
                     Button("Try Again") {
                         store.refresh()
                         store.loadActivity()
@@ -32,10 +28,9 @@ struct NoRequests: View {
         } else if let server, store.requests(events, to: server).isEmpty {
             nothing("No Requests to \(server)", store.server(server).map(store.whyNoRequests) ?? "None of the last requests went to it.")
         } else if !search.isEmpty {
-            ContentUnavailableView.search(text: search)
+            EmptyPage(search: search)
         } else {
-            ContentUnavailableView("No Problems", systemImage: "checkmark.circle",
-                                   description: Text("Every request\(server.map { " to \($0)" } ?? "") in the list got its answer."))
+            EmptyPage("No Problems", symbol: "checkmark.circle", text: "Every request\(server.map { " to \($0)" } ?? "") in the list got its answer.")
         }
     }
 
@@ -45,6 +40,6 @@ struct NoRequests: View {
     private var error: String? { store.activity.error ?? (store.snapshot == nil ? store.loadError : nil) }
 
     private func nothing(_ title: String, _ reason: String) -> some View {
-        ContentUnavailableView(title, systemImage: "list.bullet.rectangle", description: Text(reason))
+        EmptyPage(title, symbol: "list.bullet.rectangle", text: reason)
     }
 }

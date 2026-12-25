@@ -49,9 +49,10 @@ struct RepositoryWithoutServers: View {
 
     var body: some View {
         if store.answer(for: .repo(repo.slug)).headline.glyph == .fine {
-            EmptyPage(title: "No Servers Yet", symbol: "server.rack", text: "Add the first one for \(repo.agents.formatted(.list(type: .and))).") {
+            EmptyPage("No Servers Yet", symbol: "server.rack", text: "Add the first one for \(repo.agents.formatted(.list(type: .and))).") {
                 AddServerMenu(repo: repo) { Text("Add Server…") }.menuStyle(.button).buttonStyle(.borderedProminent)
             }
+            .asPage()
         } else {
             PageForm {
                 Section { AnswerBlock(scope: .repo(repo.slug)) }
@@ -68,34 +69,10 @@ struct RepositoryInvitation: View {
     let text: String
 
     var body: some View {
-        EmptyPage(title: title, symbol: "folder", text: text) {
+        EmptyPage(title, symbol: "folder", text: text) {
             Button("Connect Repository…") { store.chooseFolder() }.buttonStyle(.borderedProminent)
         }
+        .asPage()
         .navigationTitle("Repositories")
-    }
-}
-
-/// A page with a few words and one button in its middle.
-private struct EmptyPage<Action: View>: View {
-    let title: String
-    let symbol: String
-    let text: String
-    @ViewBuilder let action: Action
-
-    var body: some View {
-        GeometryReader { page in
-            // The scroll view gives the page the same toolbar as every other page.
-            ScrollView {
-                ContentUnavailableView {
-                    Label { Text(title).foregroundStyle(.primary) } icon: { Image(systemName: symbol) }
-                } description: {
-                    Text(text).foregroundStyle(.detail)
-                } actions: {
-                    action
-                }
-                .frame(maxWidth: .infinity, minHeight: page.size.height)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-        }
     }
 }

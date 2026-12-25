@@ -7,11 +7,7 @@ struct ServiceProblem: View {
     let problem: AttentionItem
 
     var body: some View {
-        ContentUnavailableView {
-            Label(problem.title, systemImage: "exclamationmark.octagon")
-        } description: {
-            Text(problem.detail).textSelection(.enabled)
-        } actions: {
+        EmptyPage(problem.title, symbol: "exclamationmark.octagon", text: problem.detail) {
             Button(problem.buttonTitle) { store.fix(problem) }
                 .buttonStyle(.borderedProminent)
                 .disabled(store.isFixing(problem))

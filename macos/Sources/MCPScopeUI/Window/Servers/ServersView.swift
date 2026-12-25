@@ -102,11 +102,7 @@ private struct NoServers: View {
     var body: some View {
         if store.snapshot == nil {
             if let error = store.loadError {
-                ContentUnavailableView {
-                    Label("MCPScope Cannot Read Its State", systemImage: "exclamationmark.triangle")
-                } description: {
-                    Text(error).textSelection(.enabled)
-                } actions: {
+                EmptyPage("MCPScope Cannot Read Its State", symbol: "exclamationmark.triangle", text: error) {
                     Button("Try Again") { store.refresh() }
                 }
             } else {
@@ -115,21 +111,17 @@ private struct NoServers: View {
         } else if let problem = store.problemHidingServers {
             ServiceProblem(problem: problem)
         } else if store.servers.isEmpty {
-            ContentUnavailableView {
-                Label("No Servers Yet", systemImage: "server.rack")
-            } description: {
-                Text("Take over the servers that your agents already use, or add one yourself. Then turn it on in a repository.")
-            } actions: {
+            EmptyPage("No Servers Yet", symbol: "server.rack",
+                      text: "Take over the servers that your agents already use, or add one yourself. Then turn it on in a repository.") {
                 Button("Import from Agents…") { store.show(.connect) }.buttonStyle(.borderedProminent)
                 Button("Add Server…") { isAdding = true }
             }
         } else if !query.search.isEmpty {
-            ContentUnavailableView.search(text: query.search)
+            EmptyPage(search: query.search)
         } else if query.filter == .needsAttention {
-            ContentUnavailableView("Nothing Needs Your Attention", systemImage: "checkmark.circle", description: Text("No server that is on has a known problem."))
+            EmptyPage("Nothing Needs Your Attention", symbol: "checkmark.circle", text: "No server that is on has a known problem.")
         } else {
-            ContentUnavailableView("No Server Is in Use", systemImage: "server.rack",
-                                   description: Text("Choose All, then turn a server on in one of your repositories."))
+            EmptyPage("No Server Is in Use", symbol: "server.rack", text: "Choose All, then turn a server on in one of your repositories.")
         }
     }
 }
