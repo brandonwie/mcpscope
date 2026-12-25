@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -35,8 +36,8 @@ type BackedUpItem struct {
 	// from later work.
 	NewFolders  int        `json:"new_folders,omitempty"`     // folders above an absent file that were absent too
 	AfterRel    string     `json:"after_rel,omitempty"`       // the settings of MCPScope after the change
-	AfterSHA256 string     `json:"after_sha256,omitempty"`    // the key store, or a file of a repository, after the change
-	Removed     []EntryRef `json:"removed_entries,omitempty"` // servers that left a global agent config
+	AfterSHA256 string     `json:"after_sha256,omitempty"`    // the key store, or a file or a folder of a repository, after the change
+	Removed     []EntryRef `json:"removed_entries,omitempty"` // servers that left a global agent config, or that the change was going to take out
 	Added       []EntryRef `json:"added_entries,omitempty"`   // servers of the owner that came into an agent config
 	StoredKeys  []KeyRef   `json:"stored_keys,omitempty"`     // keys that came into the key store
 }
@@ -61,7 +62,7 @@ type BackupRecord struct {
 	PlanSHA256    string         `json:"plan_sha256,omitempty"`
 	Items         []BackedUpItem `json:"items"`
 	CreatedPaths  []string       `json:"created_paths,omitempty"`
-	CompletedAt   string         `json:"completed_at,omitempty"` // empty when the change failed
+	CompletedAt   string         `json:"completed_at,omitempty"` // empty when the change was stopped in the middle
 	RestoredAt    string         `json:"restored_at,omitempty"`
 }
 
@@ -133,6 +134,14 @@ func describe(path string) (item BackedUpItem, raw []byte, err error) {
 // sameAs reports whether what is at a path now is what a backup saved.
 func (item *BackedUpItem) sameAs(now BackedUpItem) bool {
 	return item.EntryType == now.EntryType && item.SHA256 == now.SHA256 && item.SymlinkTarget == now.SymlinkTarget
+}
+
+// sum tells what is at a path in one word, also for a link. It is empty when there is nothing.
+func (item *BackedUpItem) sum() string {
+	if item.EntryType == "symlink" {
+		return digest([]byte("link to " + item.SymlinkTarget))
+	}
+	return item.SHA256
 }
 
 // snapshotPath captures the exact pre-change state of origPath into bundleDir/objects/.
@@ -224,6 +233,11 @@ func ListBackups(stateDir string) ([]BackupRecord, error) {
 	return out, nil
 }
 
+// at returns the item for a path, which the backup must have.
+func (rec *BackupRecord) at(path string) *BackedUpItem {
+	return &rec.Items[slices.IndexFunc(rec.Items, func(item BackedUpItem) bool { return item.OriginalPath == path })]
+}
+
 func (rec *BackupRecord) item(kind string) *BackedUpItem {
 	for i := range rec.Items {
 		if rec.Items[i].Kind == kind {
@@ -249,6 +263,15 @@ func readReceipt(stateDir, backupID string) (*BackupRecord, error) {
 	}
 	rec.Kind = rec.kindOf()
 	return &rec, nil
+}
+
+// readFile returns the text of a file, or nil when there is none.
+func readFile(path string) ([]byte, error) {
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	return raw, err
 }
 
 func writePrivateFile(path string, data []byte, mode os.FileMode) error {
@@ -285,6 +308,27 @@ func writePrivateFile(path string, data []byte, mode os.FileMode) error {
 	}
 	tmpName = ""
 	return nil
+}
+
+// replaceDir puts a copy of a folder where dst is. The copy is complete before it gets that name, so
+// a stop in the middle never leaves a part of it there.
+func replaceDir(src, dst string) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(filepath.Dir(dst), ".mcpscope-bk-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	made := filepath.Join(tmp, filepath.Base(dst))
+	if err := copyDirPrivate(src, made); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(dst); err != nil {
+		return err
+	}
+	return os.Rename(made, dst)
 }
 
 func copyDirPrivate(src, dst string) error {
