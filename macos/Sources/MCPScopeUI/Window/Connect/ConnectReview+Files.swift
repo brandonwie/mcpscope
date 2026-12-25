@@ -114,6 +114,11 @@ extension ConnectReview {
         return notes + brokenFiles + conflictNotes + planNotes
     }
 
+    /// The notes below the row about Codex, which says the same as one of them and has a button.
+    package func notes(below row: AttentionItem?) -> [String] { row == nil ? notes : notes.filter { $0 != Self.codexNote } }
+
+    private static let codexNote = "Codex does not trust this folder yet, so it ignores its settings. Open the folder once in Codex and accept."
+
     /// What else connecting it does, and the files that do not go back when an agent leaves.
     private var planNotes: [String] {
         let folder = (repo.root as NSString).abbreviatingWithTildeInPath + "/"
@@ -173,8 +178,7 @@ extension ConnectReview {
         case "wrong_broker_endpoint": return "The entry for \(server) points to another repository (\(agents))."
         case "legacy_broker_endpoint": return "The entry for \(server) uses an old address (\(agents))."
         case "git_tracked_team_config": return "\(file(of: conflict)) is shared in Git. MCPScope never changes it."
-        case "codex_missing_trust_row":
-            return "Codex does not trust this folder yet, so it ignores its settings. Open the folder once in Codex and accept."
+        case "codex_missing_trust_row": return Self.codexNote
         case "blocked_file": // The message starts with the whole path.
             return conflict.message.replacingOccurrences(of: (repo.root as NSString).abbreviatingWithTildeInPath + "/", with: "")
         default: return Self.inApp(conflict.message)

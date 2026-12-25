@@ -10,6 +10,14 @@ extension AttentionItem {
 
     /// The user has told Codex not to trust the folder. The row has no field for that, but this sentence.
     fileprivate var isRefusal: Bool { detail.hasPrefix("You told Codex") }
+
+    /// The row in the words of the status, which has none while no server is on in the repository.
+    fileprivate init(ignoredByCodex slug: String, isRefusal: Bool) {
+        self.init(code: "codex_not_trusted", severity: .info, title: "Codex does not use the servers of \(slug)",
+                  detail: isRefusal ? "You told Codex not to trust the folder, so it ignores the settings in it."
+                      : "It ignores the settings of a folder that it does not trust. Codex asks for that in a terminal, and other apps do not.",
+                  repo: slug, command: "mcpscope trust \(slug)")
+    }
 }
 
 extension AppStore {
@@ -31,6 +39,7 @@ extension AppStore {
             health.value?.checks.removeAll { $0.name == "codex.trust" }
             if health.value != nil { loadHealth() }
             if backups.value != nil { loadBackups() }
+            for found in scan.value?.repos ?? [] where found.connectedSlug == slug { await checkAgain(found.root) }
         }
     }
 
@@ -46,6 +55,19 @@ extension AppStore {
                  detail: "It asks whether it can trust the folder when you start it there in a terminal.", about: item)
         default:
             post(.info, "Nothing changed.", about: item)
+        }
+    }
+
+    /// The row about a found repository that is connected now. Without a server that is on there, the status has no such row.
+    /// Then the answer of the command line tool about connecting it says the same.
+    package func rowAboutCodex(in found: FoundRepo) -> AttentionItem? {
+        guard let slug = found.connectedSlug, let repo = repo(slug), repo.vendors.contains("codex") else { return nil }
+        if let row = attention.first(where: { $0.ignoredByCodex == slug }) { return row }
+        guard !repo.servers.contains(where: \.enabled) else { return nil }
+        switch found.plan?.codexTrust {
+        case .notTrusted?: return AttentionItem(ignoredByCodex: slug, isRefusal: false)
+        case .refused?: return AttentionItem(ignoredByCodex: slug, isRefusal: true)
+        default: return nil
         }
     }
 }

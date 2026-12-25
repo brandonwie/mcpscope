@@ -10,6 +10,7 @@ extension MCPScopeSmoke {
         try await checkCodexAnswer()
         try await checkCodexAnswersWithoutChange()
         try await checkCodexError()
+        try await checkCodexAfterConnect()
     }
 
     private static let explanation = "Codex then uses all settings in the .codex folder of this repository, not only the ones of MCPScope."
@@ -135,6 +136,43 @@ extension MCPScopeSmoke {
         try expect(store.notices.isEmpty, "nobody needs the old error: \(store.notices)")
     }
 
+    /// The end of the Connect page has the same row, also when the status has none because no server is on yet.
+    private static func checkCodexAfterConnect() async throws {
+        let cli = FakeBackend()
+        cli.codexTrust = ["api-server": "not_trusted", "mobile-app": "not_trusted"]
+        cli.repoFacts = ["api-server": ["vendors": ["claude", "codex"]], "mobile-app": ["vendors": ["claude"]]]
+        let store = await makeStore(cli)
+        await store.scan(folder: URL(fileURLWithPath: "/tmp/dev")).value
+        func found(_ name: String) throws -> FoundRepo { try value(of: store.scan.value?.repos.first { $0.name == name }) }
+        try expect(try store.rowAboutCodex(in: found("api-server")) == nil, "no question before the repository is connected")
+        for name in ["api-server", "mobile-app"] { await store.connect(try found(name)).value }
+        let row = try value(of: store.rowAboutCodex(in: found("api-server")))
+        try expect(store.attention.contains(row) && row.repo == "api-server", "the row of the status: \(row)")
+        // The user says yes in Codex itself. The status knows it first.
+        cli.codexTrust["api-server"] = "trusted"
+        await store.refresh().value
+        try expect(try store.rowAboutCodex(in: found("api-server")) == nil, "no old answer")
+
+        cli.codexTrust["api-server"] = "not_trusted"
+        cli.on["api-server"] = ["linear": false]
+        cli.on["mobile-app"] = ["linear": false]
+        await store.refresh().value
+        let own = try value(of: store.rowAboutCodex(in: found("api-server")))
+        try expect(!store.attention.contains(own) && own == row, "the same words without the status: \(own)")
+        let review = ConnectReview(try found("api-server"), connected: store.repos)
+        try expect(review.notes.count == review.notes(below: own).count + 1 && review.notes(below: own).allSatisfy { !$0.contains("Codex does not trust") }
+            && review.notes(below: nil) == review.notes, "nothing twice: \(review.notes)")
+        try expect(try store.rowAboutCodex(in: found("mobile-app")) == nil, "Codex is not one of its agents")
+        cli.codexTrust["api-server"] = "refused"
+        await store.checkAgain(try found("api-server")).value
+        let refused = try value(of: store.rowAboutCodex(in: found("api-server")))
+        store.fix(refused)
+        try expect(store.confirmation?.message.hasSuffix(refusal) == true && refused.detail.hasPrefix("You told Codex not to"), "what the user told Codex: \(refused)")
+        store.accept(try value(of: store.confirmation))
+        try await eventually("the change") { !store.isFixing(refused) }
+        try expect(try store.rowAboutCodex(in: found("api-server")) == nil, "Codex uses the settings now")
+    }
+
     /// With the real tool, and with the settings of a Codex that nobody has. `store` has connected web-app.
     static func checkCodexTrust(_ store: AppStore, in home: URL) async throws {
         let fm = FileManager.default, folder = home.appendingPathComponent(".codex"), settings = folder.appendingPathComponent("config.toml")
@@ -150,11 +188,21 @@ extension MCPScopeSmoke {
             try await eventually("an answer") { !store.isFixing(item) }
             return try value(of: store.notices.last { $0.item == .codexTrust("web-app") })
         }
+        /// The row of the app itself, which must have the words of the status.
+        func ownRow() async throws -> AttentionItem? {
+            await store.setServer("linear", in: "web-app", on: false).value
+            let found = try value(of: store.scan.value?.repos.first)
+            await store.checkAgain(found).value
+            try expect(!store.attention.contains { $0.code == "codex_not_trusted" }, "no row while no server is on")
+            let own = try store.rowAboutCodex(in: value(of: store.scan.value?.repos.first))
+            await store.setServer("linear", in: "web-app", on: true).value
+            return own
+        }
 
         let original = "model = \"gpt-5\"\n"
         try await write(original)
-        let item = try row(store)
-        try expect(item.command == "mcpscope trust web-app", "the command of the row: \(item)")
+        let item = try row(store), own = try await ownRow()
+        try expect(own == item && item.command == "mcpscope trust web-app", "the words of the tool: \(item) \(String(describing: own))")
         let done = try await answer(to: item)
         try expect(done.kind == .success && done.backupID != nil && store.attention.allSatisfy { $0.code != item.code }, "the change: \(done)")
         let trusted = try content()
@@ -172,7 +220,8 @@ extension MCPScopeSmoke {
         try expect(try content() == original && store.backups.value?.first?.changeTitle == "Took back Codex’s trust in web-app", "the restore: \(store.notices)")
 
         try await write(trusted.replacingOccurrences(of: #""trusted""#, with: #""untrusted""#))
-        let refused = try row(store)
+        let refused = try row(store), ownRefused = try await ownRow()
+        try expect(ownRefused == refused && refused.detail != item.detail, "the words about a refusal: \(refused) \(String(describing: ownRefused))")
         store.fix(refused)
         try expect(store.confirmation?.message.hasSuffix(refusal) == true, "the question names it: \(String(describing: store.confirmation))")
         store.cancelConfirmation()

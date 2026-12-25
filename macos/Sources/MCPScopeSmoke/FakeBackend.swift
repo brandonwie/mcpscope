@@ -35,7 +35,7 @@ final class FakeBackend: PartialBackend {
     var ownSignIn: Set<String> = []
     /// More facts about a repo, such as `track_only`.
     var repoFacts: [String: [String: Any]] = [:]
-    /// Whether Codex uses the settings of a repo, in the words of `trust`.
+    /// Whether Codex uses the settings of a repo, in the words of `adopt` and `trust`.
     var codexTrust: [String: String] = [:]
     private var codexTrustBefore: [String: String] = [:]
 
@@ -231,12 +231,13 @@ final class FakeBackend: PartialBackend {
         let path = repoPath ?? "", slug = (path as NSString).lastPathComponent
         // The folder around the repos is in no repo itself.
         let gitRoot = ["api-server", "mobile-app"].contains(slug) ? path : ""
-        let copy = ["severity": "critical", "code": "global_direct_shadows_or_duplicates", "vendor": "claude", "server": "linear",
-                    "global_config_path": "/tmp/.claude.json", "message": ""]
+        var conflicts = [["severity": "critical", "code": "global_direct_shadows_or_duplicates", "vendor": "claude", "server": "linear",
+                          "global_config_path": "/tmp/.claude.json", "message": ""]]
+        if isIgnoredByCodex(slug) { conflicts.append(["severity": "warning", "code": "codex_missing_trust_row", "vendor": "codex", "message": ""]) }
         return try answer([
             "timestamp": "", "conflicts": [], "summary": ["global_sources": 0, "repos_audited": 1, "critical_count": 0,
                                                           "warning_count": 0, "direct_remote_hits": 0],
-            "repos": [["repo_path": path, "slug": slug, "in_manifest": on[slug] != nil, "conflicts": [copy], "sources": [],
+            "repos": [["repo_path": path, "slug": slug, "in_manifest": on[slug] != nil, "conflicts": conflicts, "sources": [],
                        "git_root": gitRoot, "main_worktree": gitRoot,
                        "migration_state": on[slug] != nil ? "proxied" : "unmanaged_direct", "can_adopt_safe": true,
                        "requires_takeover": false, "recommended_action": "adopt", "explanation": "", "plan_sha256": planSHA] as [String: Any]],
@@ -256,9 +257,13 @@ final class FakeBackend: PartialBackend {
                 + "Look at them again with: mcpscope audit \(repoPath)")
         }
         if !dryRun { on[slug] = ["linear": true] }
-        return try answer(["mode": shadowOnly ? "track_only" : "adopted", "slug": slug, "repo_path": repoPath, "plan_sha256": self.planSHA,
-                           "backup_id": dryRun || shadowOnly ? "" : "backup-1", "adopted_servers": ["linear"], "preserved_direct": ["figma"],
-                           "risks": risks.map { ["code": $0, "message": "This affects \($0)."] }, "notes": dryRun ? [] : notes] as [String: Any])
+        var result: [String: Any] = [
+            "mode": shadowOnly ? "track_only" : "adopted", "slug": slug, "repo_path": repoPath, "plan_sha256": self.planSHA,
+            "backup_id": dryRun || shadowOnly ? "" : "backup-1", "adopted_servers": ["linear"], "preserved_direct": ["figma"],
+            "risks": risks.map { ["code": $0, "message": "This affects \($0)."] }, "notes": dryRun ? [] : notes,
+        ]
+        result["codex_trust"] = codexTrust[slug]
+        return try answer(result)
     }
 
     /// The settings of Codex are no change of MCPScope, so the revision stays as it is.
