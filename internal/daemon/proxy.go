@@ -1051,6 +1051,13 @@ func (d *Daemon) toolsChanged(id string) {
 	defer d.mu.Unlock()
 	d.cache.InvalidateServer(id)
 	d.proxy.listChanged(d.states[id])
+	d.changeServerLocked(id, func() {
+		for _, asked := range d.proxy.questions[d.states[id]] {
+			if asked.now != nil {
+				asked.end(nil, false) // its answer can be the old list
+			}
+		}
+	})
 	for key, b := range d.bridges { // each process of a local server has its own list
 		if key.server == id {
 			d.proxy.listChanged(b.state)
