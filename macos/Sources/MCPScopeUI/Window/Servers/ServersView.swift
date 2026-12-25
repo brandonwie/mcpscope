@@ -68,7 +68,7 @@ struct ServersView: View {
         ToolbarItem {
             Menu("Add", systemImage: "plus") {
                 Button("Add Server…") { isAdding = true }
-                Button("Import from Agents…") { store.show(.connect) }
+                Button("Import Servers…") { store.show(.connect) }
             }
             .accessibilityLabel("Add")
             .help("Add a server")
@@ -113,7 +113,7 @@ private struct NoServers: View {
         } else if store.servers.isEmpty {
             EmptyPage("No Servers Yet", symbol: "server.rack",
                       text: "Take over the servers that your agents already use, or add one yourself. Then turn it on in a repository.") {
-                Button("Import from Agents…") { store.show(.connect) }.buttonStyle(.borderedProminent)
+                Button("Import Servers…") { store.show(.connect) }.buttonStyle(.borderedProminent)
                 Button("Add Server…") { isAdding = true }
             }
         } else if !query.search.isEmpty {
