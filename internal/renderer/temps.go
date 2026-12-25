@@ -80,13 +80,17 @@ func RemoveTemps(opts Options, dirs ...string) {
 }
 
 // RemoveFolder takes a folder away in one step, so that nobody ever finds a part of it. ready gets its turn when nobody
-// can work in it any more, and its error brings the folder back.
+// finds the folder any more, and its error brings it back.
 func RemoveFolder(path string, ready func(folder string) error) error {
 	tmp, err := os.MkdirTemp(filepath.Dir(path), ".mcpscope-bk-*.tmp")
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
+	defer func() {
+		if os.RemoveAll(tmp) != nil { // a program that has the folder open can write into it at the same moment
+			_ = os.RemoveAll(tmp)
+		}
+	}()
 	folder := filepath.Join(tmp, filepath.Base(path))
 	if err := os.Rename(path, folder); err != nil {
 		return err

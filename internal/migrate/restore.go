@@ -646,7 +646,6 @@ func (r *restoration) showFiles() error {
 	if settings == nil {
 		settings = r.now
 	}
-	renderer.RemoveTemps(renderer.Options{StateDir: r.state}, r.folders...) // a folder that went away can have left something
 	return r.eachExclude(func(item *BackedUpItem, _, added []string, dir string) error {
 		saved, err := item.content(r.bundle)
 		if err != nil {

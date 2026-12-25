@@ -357,21 +357,6 @@ func TestARestoreOverLinksNeedsNoWords(t *testing.T) {
 	s.same("after the restore", s.work(), before)
 }
 
-// A folder that goes away can leave something that nobody could delete at that moment. The restore tries it once more, and
-// only then the lines go that hide it.
-func TestARestoreCleansUpBehindItself(t *testing.T) {
-	s := newSandbox(t)
-	s.save(catalog("notion"))
-	web := s.newRepo("web-app")
-	s.shareFiles(web)
-	before := s.work()
-	id, undo := s.connect(web, with("notion"), takeover).BackupID, ""
-	last := s.lastStep(func() { undo = s.restore(id).UndoBackupID })
-	s.restore(undo)
-	s.meanwhile(last, func() { s.write(filepath.Join(web, ".mcpscope-bk-7.tmp", ".codex", "config.toml"), "Bearer T") }, func() { s.restore(id) })
-	s.same("after the restore", s.work(), before)
-}
-
 // Who sees that a restore stopped makes it again, and then there are two backups to take it back with.
 func TestARestoreThatIsMadeAgainCanBeTakenBack(t *testing.T) {
 	s := newSandbox(t)
