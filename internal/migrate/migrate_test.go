@@ -273,7 +273,7 @@ func TestVerifyEndToEndWithKillSwitchFalsification(t *testing.T) {
 		t.Fatal(err)
 	}
 	missingAuthRep, err := Verify(context.Background(), VerifyOptions{ManifestPath: mPath, StateDir: stateDir, RepoRef: repo, Server: "notion", HomeDir: fakeHome})
-	if err != nil || missingAuthRep.OK || !strings.Contains(strings.Join(missingAuthRep.Failures, " "), "Authorization") {
+	if err != nil || missingAuthRep.OK || !strings.Contains(strings.Join(missingAuthRep.Failures, " "), "the entry is out of date") {
 		t.Fatalf("expected failure on missing Bearer header, got %+v err=%v", missingAuthRep, err)
 	}
 
@@ -324,7 +324,7 @@ func TestVerifyEndToEndWithKillSwitchFalsification(t *testing.T) {
 	}
 	opts.KillTest = false
 	gw, err = Verify(context.Background(), opts)
-	if err != nil || gw.OK || !strings.Contains(strings.Join(gw.Failures, " "), "Plane A") {
+	if err != nil || gw.OK || !strings.Contains(strings.Join(gw.Failures, " "), "next to the one for all servers") {
 		t.Fatalf("missed duplicate: %+v %v", gw, err)
 	}
 }

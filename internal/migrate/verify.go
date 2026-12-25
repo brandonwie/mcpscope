@@ -3,6 +3,7 @@ package migrate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -17,6 +18,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/scanner"
+	"github.com/brandonwie/mcpscope/internal/words"
 )
 
 // VerifyOptions controls end-to-end cutover proof for one (repo, server).
@@ -67,6 +69,11 @@ type VerifyReport struct {
 	Failures         []string               `json:"failures"`
 	Warnings         []string               `json:"warnings"`
 }
+
+const (
+	writeAgain = "Write the config files again with: mcpscope render"
+	staleEntry = "the entry is out of date. " + writeAgain
+)
 
 // CanVerify reports whether the service answers for this server in a repository. An agent starts the
 // other ones by itself, so there is nothing to ask.
@@ -159,7 +166,7 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 				dir = opts.HomeDir
 			}
 			path := renderer.ClaudeConfigPath(dir)
-			chk = VendorConfigCheck{Vendor: v, ConfigPath: path, Detail: "missing Claude project server"}
+			chk = VendorConfigCheck{Vendor: v, ConfigPath: path, Detail: "there is no entry for " + entryName + " in the settings of Claude Code for this folder"}
 			var doc struct {
 				Projects map[string]struct {
 					Servers map[string]struct {
@@ -174,25 +181,25 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 				if chk.RenderedURL == expectedURL || (legacyURL != "" && chk.RenderedURL == legacyURL) {
 					if localToken != "" && entry.Headers["Authorization"] != "Bearer "+localToken {
 						chk.OK = false
-						chk.Detail = "missing or stale Authorization Bearer header in Claude project config; run `mcpscope render`"
+						chk.Detail = staleEntry
 					} else if wantWorktree != "" && entry.Headers["X-MCPScope-Worktree"] != wantWorktree {
 						chk.OK = false
-						chk.Detail = "missing or stale X-MCPScope-Worktree header in Claude project config; run `mcpscope render`"
+						chk.Detail = staleEntry
 					} else {
 						chk.OK = true
-						chk.Detail = "Claude project points to MCPScope"
+						chk.Detail = "points to MCPScope"
 					}
 				}
 				if _, exists := doc.Projects[repoAbs].Servers[excluded]; gateway && exists {
 					chk.OK = false
-					chk.Detail = "gateway server also rendered on Plane A"
+					chk.Detail = "the entry for " + excluded + " is still there, next to the one for all servers. " + writeAgain
 				}
 			}
 		} else {
 			chk = checkRenderedVendorURL(repoAbs, v, entryName, expectedURL, legacyURL, localToken, wantWorktree, excluded)
 		}
 		if chk.OK && chk.RenderedURL == legacyURL {
-			chk.Detail = "legacy unscoped broker endpoint"
+			chk.Detail = "it points to an address of an older version. " + writeAgain
 			rep.Warnings = append(rep.Warnings, v+" uses a legacy unscoped broker endpoint. Re-render this repository.")
 		}
 		rep.VendorChecks = append(rep.VendorChecks, chk)
@@ -450,18 +457,20 @@ func checkRenderedVendorURL(repoAbs, vendor, serverName, expectedURL, legacyURL,
 		cfgPath = filepath.Join(repoAbs, renderer.OpenCodeConfigRel)
 		format = "opencode"
 	default:
-		return VendorConfigCheck{Vendor: vendor, OK: false, Detail: "unsupported vendor"}
+		return VendorConfigCheck{Vendor: vendor, OK: false, Detail: "MCPScope does not know this agent"}
 	}
 	chk := VendorConfigCheck{Vendor: vendor, ConfigPath: cfgPath}
 	cfg, err := scanner.InspectConfigFile(repoAbs, cfgPath, format)
 	if err != nil {
-		chk.Detail = fmt.Sprintf("missing or unreadable config: %v", err)
+		if chk.Detail = "MCPScope cannot read the file: " + words.Printable(err.Error()); errors.Is(err, os.ErrNotExist) {
+			chk.Detail = "the config file is missing. " + writeAgain
+		}
 		return chk
 	}
 	if excluded != "" {
 		for _, s := range cfg.Servers {
 			if s.Name == excluded {
-				chk.Detail = "gateway server also rendered on Plane A"
+				chk.Detail = "the entry for " + excluded + " is still there, next to the one for all servers. " + writeAgain
 				return chk
 			}
 		}
@@ -470,27 +479,29 @@ func checkRenderedVendorURL(repoAbs, vendor, serverName, expectedURL, legacyURL,
 		if s.Name == serverName {
 			chk.RenderedURL = s.URL
 			if s.Disabled {
-				chk.Detail = "server is explicitly disabled in config"
+				chk.Detail = "the entry is switched off in the file"
 				return chk
 			}
 			if s.URL == expectedURL || (legacyURL != "" && s.URL == legacyURL) {
 				if localToken != "" && !renderedHasHeader(cfgPath, format, serverName, "Authorization", "Bearer "+localToken) {
-					chk.Detail = "missing or stale Authorization Bearer header; run `mcpscope render`"
+					chk.Detail = staleEntry
 					return chk
 				}
 				if wantWorktree != "" && !renderedHasHeader(cfgPath, format, serverName, "X-MCPScope-Worktree", wantWorktree) {
-					chk.Detail = "missing or stale X-MCPScope-Worktree header; run `mcpscope render`"
+					chk.Detail = staleEntry
 					return chk
 				}
 				chk.OK = true
-				chk.Detail = "points directly to MCPScope loopback proxy"
+				chk.Detail = "points to MCPScope"
 				return chk
 			}
-			chk.Detail = fmt.Sprintf("points to %q instead of %q", s.URL, expectedURL)
+			if chk.Detail = "it points to " + s.URL + ", not to " + expectedURL + ". " + writeAgain; s.URL == "" {
+				chk.Detail = "the entry starts a command of its own. " + writeAgain
+			}
 			return chk
 		}
 	}
-	chk.Detail = fmt.Sprintf("server %q not found in %s", serverName, cfgPath)
+	chk.Detail = fmt.Sprintf("there is no entry for %s in %s. %s", serverName, words.Path(cfgPath), writeAgain)
 	return chk
 }
 

@@ -124,7 +124,7 @@ func TestTextDoesNotRepeatItself(t *testing.T) {
 		never      string
 	}{
 		{"render --check", "out of date", 3, "up to date"},
-		{"verify web-app linear", "missing or unreadable config", 2, "config check failed"}, // Claude Code and Codex
+		{"verify web-app linear", "the config file is missing", 2, "config check failed"}, // Claude Code and Codex
 		{"adopt web-app --shadow --dry-run", "--confirm untrack", 1, "Connected"},
 		{"adopt web-app --shadow --confirm untrack", "Connected web-app read only", 1, "--confirm"},
 	} {

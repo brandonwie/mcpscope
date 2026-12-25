@@ -13,6 +13,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
+	"github.com/brandonwie/mcpscope/internal/term"
 )
 
 func TestAuditKnowsWhatIsConnected(t *testing.T) {
@@ -283,5 +284,46 @@ func TestStoppedPauseTestAllowsTheServer(t *testing.T) {
 	_ = cmd.cmd.Process.Signal(os.Interrupt) // a second Ctrl-C ends the command at once
 	if code := cmd.exitCode(t); code == 0 {
 		t.Error("a stopped check says that all is well")
+	}
+}
+
+// The report of a check has texts for programs. A person gets a cause and a command.
+func TestVerifySpeaksToPeople(t *testing.T) {
+	rep := &migrate.VerifyReport{
+		RepoSlug: "web-app", Server: "linear",
+		VendorChecks: []migrate.VendorConfigCheck{{Vendor: "claude", OK: true, Detail: "points to MCPScope"}, {Vendor: "codex", Detail: "the entry is switched off in the file"}},
+		LiveProbe:    &broker.MCPProbeResult{Error: "Post \"http://127.0.0.1:8787/mcp/r/web-app/s/linear\": context deadline exceeded"},
+		Warnings:     []string{"claude uses a legacy unscoped broker endpoint. Re-render this repository.", "repo is in Track-Only mode (vendors=[]); no rendered stubs checked"},
+		Failures: []string{
+			"codex config check failed: the entry is switched off in the file",
+			`server "linear-team" is not registered in daemon`,
+			`server "linear-team" is currently disabled (kill switch ON)`,
+			`server "linear-team" requires sign-in (oauth=sign_in_required)`,
+			`server "linear-team" is missing a vaulted header secret (status=missing); run ` + "`mcpscope vault set-header`",
+			"loopback MCP probe failed: Post \"http://127.0.0.1:8787/mcp/r/web-app/s/linear\": context deadline exceeded",
+			"loopback endpoint missing X-MCPScope-Instance header (another service may be on this port)",
+			`unexpected MCP serverInfo.name "other" (expected mcpscope)`,
+			`mcpscope_list does not include "linear"`,
+			"loopback endpoint returned 0 upstream tools",
+			"read local token: lstat /srv/run/local.token: no such file or directory",
+		},
+	}
+	out, _ := capture(t, func() error { printVerdict(term.New(os.Stdout), rep); return nil })
+	for _, raw := range []string{"daemon", "loopback", "kill switch", "oauth", "vaulted", "linear-team", "serverInfo", "mcpscope_list", "unscoped", "Track-Only", "vendors", "deadline", "config check", "lstat"} {
+		if strings.Contains(out, raw) {
+			t.Errorf("it says %q:\n%s", raw, out)
+		}
+	}
+	for _, words := range []string{
+		"fail  Codex        the entry is switched off in the file\n", "mcpscope service restart", "linear is paused everywhere", "mcpscope login linear",
+		"mcpscope vault set-header linear", "linear did not answer in time", "Another program answers", "linear has no tools", "web-app is connected read only",
+		"Claude Code uses an address of an older version. Write its config files again with: mcpscope render --repo web-app",
+	} {
+		if !strings.Contains(out, words) {
+			t.Errorf("it does not say %q:\n%s", words, out)
+		}
+	}
+	if n := strings.Count(out, "did not answer in time"); n != 1 {
+		t.Errorf("it says %d times that the server did not answer:\n%s", n, out)
 	}
 }

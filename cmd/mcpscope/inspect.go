@@ -16,6 +16,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/doctor"
+	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/scanner"
@@ -297,36 +298,66 @@ func printVerdict(p *term.Printer, rep *migrate.VerifyReport) {
 	}
 	var rows [][]string
 	var failed []string // the details in the rows, which rep.Failures repeats
-	add := func(ok bool, what, detail string) {
+	add := func(ok bool, what, detail, shown string) {
 		status := "ok"
 		if !ok {
 			status = "fail"
 			failed = append(failed, detail)
 		}
-		rows = append(rows, []string{mark(p, status), what, detail})
+		rows = append(rows, []string{mark(p, status), what, shown})
 	}
 	for _, v := range rep.VendorChecks {
-		add(v.OK, agentName(v.Vendor), v.Detail)
+		add(v.OK, agentName(v.Vendor), v.Detail, v.Detail)
 	}
 	if probe := rep.LiveProbe; probe != nil {
-		detail := fmt.Sprintf("%s in %d ms", count(probe.UpstreamToolCount, "tool", "tools"), probe.LatencyMS)
+		shown := fmt.Sprintf("%s in %d ms", count(probe.UpstreamToolCount, "tool", "tools"), probe.LatencyMS)
 		if probe.Error != "" {
-			detail = probe.Error
+			shown = failure.Server{Name: rep.Server}.Explain(probe.Error).String()
 		}
-		add(probe.Error == "", "test call", detail)
+		add(probe.Error == "", "test call", probe.Error, shown)
 	}
 	if kt := rep.KillTest; kt != nil {
-		add(kt.Passed, "pause test", kt.Detail)
+		add(kt.Passed, "pause test", kt.Detail, kt.Detail)
 	}
 	p.Table("  ", rows)
 	for _, w := range rep.Warnings {
-		p.Printf("  %s  %s\n", mark(p, "warn"), w)
+		p.Printf("  %s  %s\n", mark(p, "warn"), verdictWords(rep, w))
 	}
 	for _, f := range rep.Failures {
 		if !slices.ContainsFunc(failed, func(detail string) bool { return strings.Contains(f, detail) }) {
-			p.Printf("  %s  %s\n", mark(p, "fail"), f)
+			p.Printf("  %s  %s\n", mark(p, "fail"), verdictWords(rep, f))
 		}
 	}
+}
+
+// verdictWords says for a person what a check found. The report keeps its own texts, because the app
+// and scripts read them.
+func verdictWords(rep *migrate.VerifyReport, text string) string {
+	srv, render := failure.Server{Name: rep.Server}, "Write its config files again with: mcpscope render --repo "+rep.RepoSlug
+	switch {
+	case strings.HasSuffix(text, "(kill switch ON)"):
+		return srv.Blocked(failure.Paused, "").String()
+	case strings.Contains(text, " requires sign-in ("):
+		return srv.Blocked(failure.SignedOut, "").String()
+	case strings.Contains(text, " is missing a vaulted header secret "):
+		return srv.Blocked(failure.KeyMissing, "").String()
+	case strings.HasSuffix(text, " is not registered in daemon"):
+		return "The service does not know " + rep.Server + " yet. Start it again with: mcpscope service restart"
+	case strings.HasPrefix(text, "read local token: "):
+		return "MCPScope cannot read its local key. Start the service again with: mcpscope service restart"
+	case strings.HasPrefix(text, "loopback endpoint returned 0"):
+		return rep.Server + " has no tools"
+	case strings.HasPrefix(text, "loopback endpoint missing"), strings.HasPrefix(text, "unexpected MCP serverInfo"):
+		return "Another program answers at the address of MCPScope. Look for it with: mcpscope doctor"
+	case strings.HasPrefix(text, "mcpscope_list does not include"):
+		return "The service does not offer " + rep.Server + " in " + rep.RepoSlug + " yet. " + render
+	case strings.Contains(text, " uses a legacy unscoped broker endpoint"):
+		agent, _, _ := strings.Cut(text, " ")
+		return agentName(agent) + " uses an address of an older version. " + render
+	case strings.HasPrefix(text, "repo is in Track-Only mode"):
+		return rep.RepoSlug + " is connected read only, so its agents have no entries of MCPScope"
+	}
+	return text
 }
 
 func setupDoctor(fs *flag.FlagSet) action {
