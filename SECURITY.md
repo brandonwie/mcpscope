@@ -69,12 +69,14 @@ There is no telemetry, no update check and no MCPScope account.
   `.mcpscope-*.tmp`, the files that are not finished yet. A file that Git tracks is left
   alone, and so is one that is also the global config of an agent.
 - **In your home folder:** the global configs of your agents, only when you import
-  servers and ask to remove the old entries, or when you choose your private
-  `~/.claude.json` for a repository whose `.mcp.json` Git tracks.
+  servers and ask to remove the old entries, when you choose your private
+  `~/.claude.json` for a repository whose `.mcp.json` Git tracks, or when you let Codex
+  use the settings of a repository with `mcpscope trust`.
 
-Connecting and importing make a backup first. `mcpscope restore <backup-id>` puts
-everything back. When somebody stops a change in the middle, the next one in that
-repository takes it back first, or it names what is gone and the backup that has it.
+Connecting and importing make a backup first. `mcpscope restore <backup-id>` takes that
+change back, and what you changed since then stays. When somebody stops a change in the
+middle, the next one in that repository takes it back first, or it names what is gone and
+the backup that has it.
 
 Git replaces and deletes a file that it ignores without a question. A pull, a checkout or
 the end of a worktree is enough. So when you have servers of your own in one of these
