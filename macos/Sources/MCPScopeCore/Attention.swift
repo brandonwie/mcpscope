@@ -34,8 +34,19 @@ public struct AttentionItem: Codable, Equatable, Identifiable, Sendable {
     public var isPause: Bool { code == "server_paused" }
     /// Nothing is wrong. It is only good to know, such as one call that a server refused.
     public var isNotice: Bool { severity == .info && !isPause }
-    /// Agents cannot use the server. A warning of a newer CLI can also be about a server that works.
-    public var stopsServer: Bool { server != nil && ["sign_in_required", "header_missing", "server_error"].contains(code) }
+    /// Something about a server or a repository beside its own state, such as a second server of the same name in T3 Code.
+    /// Nothing repairs it from here, and as far as MCPScope knows, agents can use the server. So it can stand beside a row
+    /// about that state. A newer CLI has more of these than this app knows.
+    public var isRemark: Bool {
+        guard action == nil, (server ?? repo) != nil else { return false }
+        return !["server_paused", "sign_in_required", "header_missing", "server_error", "repo_missing", "files_not_written"].contains(code)
+    }
+    /// An agent or another app does not use servers that it could have from MCPScope. Nothing is broken: somebody chose it
+    /// there, or can still choose.
+    public var isLeftOut: Bool { ["off_in_t3code", "codex_not_trusted"].contains(code) }
+
+    /// Agents cannot use this server, and the user did not ask for that.
+    public func isTrouble(of server: String) -> Bool { self.server == server && severity != .info && !isRemark }
 
     enum CodingKeys: String, CodingKey {
         case code, severity, title, detail, server, repo, action, command

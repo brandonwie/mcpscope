@@ -66,9 +66,10 @@ extension AppStore {
     }
 
     /// What an item is about. The code can change while the user looks: a paused server can turn out to be
-    /// signed out, and that is still the same line.
+    /// signed out, and that is still the same line. A remark has a line of its own.
     private func subject(of item: AttentionItem) -> String {
-        item.server.map { "server \($0)" } ?? item.repo.map { "repo \($0)" } ?? item.code
+        if item.isRemark { return item.id }
+        return item.server.map { "server \($0)" } ?? item.repo.map { "repo \($0)" } ?? item.code
     }
 
     /// The words for a line whose problem has just gone away. Nil when it only went away for a moment, because
@@ -83,8 +84,8 @@ extension AppStore {
 
     /// Nil when nobody can say what is better now: agents could use the server all the time, or only a newer tool knows.
     private func news(after problem: AttentionItem) -> (title: String, detail: String?)? {
+        guard !problem.isRemark else { return nil }
         if let name = problem.server {
-            guard problem.isPause || problem.stopsServer else { return nil }
             guard let server = server(name) else { return ("\(name) was removed", nil) }
             if use(of: name).active.isEmpty { return ("\(name) is off everywhere", nil) }
             let isNewSignIn = problem.code == "sign_in_required" && server.signIn == .signedIn

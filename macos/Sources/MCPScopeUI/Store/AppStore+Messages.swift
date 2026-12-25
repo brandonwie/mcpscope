@@ -145,6 +145,7 @@ extension AppStore {
 
     /// True while `fix(_:)` works on this item.
     public func isFixing(_ item: AttentionItem) -> Bool {
+        guard !item.isRemark else { return false }
         switch (item.action, item.server, item.repo) {
         case (.startService, _, _), (.restartService, _, _): return isPending(.global(.service))
         case let (_, server?, _): return isPending(.server(server)) || isSigningIn(to: server)
@@ -201,6 +202,7 @@ extension AppStore {
 extension AttentionItem {
     /// What a try to repair this can be about. When the try fails, the error has one of these items.
     var pendingItems: [PendingItem] {
+        if isRemark { return [] }
         if let server { return [.server(server)] }
         if let repo { return [.repo(repo)] }
         return [.global(.service), .global(.migration)]

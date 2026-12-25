@@ -56,9 +56,7 @@ private struct AnswerLine: View {
     }
 
     /// The last error explains a problem of the server. It does not explain a pause or a stopped service.
-    private var isAboutServer: Bool {
-        line.problem?.server == server.name && line.problem?.severity != .info
-    }
+    private var isAboutServer: Bool { line.problem?.isTrouble(of: server.name) == true }
 
     @ViewBuilder
     private func remedy(for problem: AttentionItem) -> some View {
@@ -66,7 +64,7 @@ private struct AnswerLine: View {
             .disabled(line.glyph != .working && store.isFixing(problem))
         if problem.action == nil, problem.server == server.name {
             // Nothing repairs it from here. A test tells if the server still fails.
-            if problem.stopsServer { testButton }
+            if !problem.isRemark { testButton }
         } else if isHeadline, line.glyph != .paused {
             fix.buttonStyle(.borderedProminent)
         } else {

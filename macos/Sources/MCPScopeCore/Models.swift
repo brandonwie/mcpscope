@@ -742,6 +742,7 @@ public struct DoctorCheck: Codable, Equatable, Identifiable, Sendable {
         case "render.drift": return "Config files of the repositories"
         case "codex.trust": return "Codex trusts the repositories"
         case "claude.needs_auth_cache": return "Sign-in state that Claude Code remembers"
+        case "t3code.servers": return "T3 Code"
         default: return server ?? name
         }
     }

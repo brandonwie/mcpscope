@@ -352,7 +352,7 @@ extension StatusSnapshot {
         guard paused else { return attention.removeAll { $0.isPause && $0.server == name } }
         // The CLI says the same in a moment, when somebody uses the server. The item stands at its place already.
         guard let users = catalog.first(where: { $0.name == name })?.usedBy, !users.isEmpty else { return }
-        attention.removeAll { $0.server == name }
+        attention.removeAll { $0.server == name && !$0.isRemark }
         attention.insert(
             AttentionItem(code: "server_paused", severity: .info, title: "\(name) is paused everywhere",
                           detail: "Agents in \(users.joined(separator: ", ")) cannot use it until you resume it.", server: name,

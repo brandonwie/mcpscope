@@ -2,7 +2,8 @@ import MCPScopeCore
 import MCPScopeUI
 
 /// What the user has to repair before the service can start, a service that would not start again, config files that it
-/// could not write, something that is only good to know, and rows of the status that no click repairs.
+/// could not write, something that is only good to know, and rows of the status that no click repairs. The words are those
+/// of the command line tool.
 @MainActor
 extension Scene {
     static let obstacles: [Scene] = pictures(of: "key-store", damagedKeyStore) + pictures(of: "newer-settings", newerSettings) + [
@@ -14,6 +15,9 @@ extension Scene {
          ("window-servers", .window(.servers("cloudflare-docs")))].map { place, surface in picture(place, surface, of: "refused-call", refusedCall) }
         + [("panel", .panel), ("window-overview", .window(.overview)), ("window-health", .window(.health)), ("window-servers", .window(.servers("notion"))),
            ("window-repository", .window(.repos("web-app")))].map { place, surface in picture(place, surface, of: "beside-t3code", besideT3Code) }
+        + [("panel", .panel), ("window-overview", .window(.overview)), ("window-health", .window(.health))].flatMap { place, surface in
+            [picture(place, surface, of: "left-out", leftOut), picture(place, surface, of: "broken-service", brokenService)]
+        }
 
     /// Somebody has an entry with the same name in a file of web-app.
     static let unwritten: ChangedSample.Row = [
@@ -74,15 +78,46 @@ extension Scene {
         } }
     }
 
+    private static let offInT3Code: ChangedSample.Row = [
+        "code": "off_in_t3code", "severity": "info", "title": "linear is turned off in T3 Code", "server": "linear", "command": "",
+        "detail": "Agents in T3 Code do not load it, in any repository. Turn it on there: Settings > Tools > Found in your agents.",
+    ]
+
     /// All servers work. The rows are about another app, and about an agent that must start again.
     private static func besideT3Code() -> ChangedSample {
         ChangedSample { $0.editStatus = { $0["attention"] = [
-            ["code": "old_local_key", "severity": "warning", "title": "An agent in web-app uses an old key", "repo": "web-app",
-             "detail": "It gets no servers. Close and start it again.", "command": "mcpscope render --repo web-app"],
             ["code": "also_in_t3code", "severity": "warning", "title": "T3 Code has its own notion", "server": "notion", "command": "",
              "detail": "Agents in T3 Code use that one, so the switches of MCPScope do not count there. Take it out or rename it in T3 Code: Settings > Tools."],
-            ["code": "off_in_t3code", "severity": "info", "title": "linear is turned off in T3 Code", "server": "linear", "command": "",
-             "detail": "Agents in T3 Code do not load it, in any repository. Turn it on there: Settings > Tools > Found in your agents."],
+            ["code": "old_local_key", "severity": "warning", "title": "An agent in web-app uses an old key", "repo": "web-app",
+             "detail": "It gets no servers. Write its config files again, then close and start it.", "command": "mcpscope render --repo web-app"],
+            offInT3Code,
+        ] } }
+    }
+
+    /// Nothing is wrong, but two apps do not use all servers. The checks of Health find the same.
+    private static func leftOut() -> ChangedSample {
+        ChangedSample {
+            $0.editStatus = { $0["attention"] = [
+                offInT3Code,
+                ["code": "codex_not_trusted", "severity": "info", "title": "Codex does not use the servers of web-app", "repo": "web-app",
+                 "detail": "It ignores the settings of a folder that it does not trust. Codex asks for that in a terminal, and other apps such as T3 Code do not.",
+                 "command": "mcpscope trust web-app"],
+            ] }
+            $0.editCheck = { check in
+                guard check["name"] as? String == "codex.trust" else { return }
+                check.merge(["status": "warn", "message": "Codex does not trust these folders yet: ~/dev/web-app."]) { $1 }
+            }
+            $0.moreChecks = [["name": "t3code.servers", "status": "warn", "detail": "off_in_t3code: linear",
+                              "message": "linear is turned off in T3 Code.", "remediation": "Turn it on there: Settings > Tools > Found in your agents."]]
+        }
+    }
+
+    /// Another program has the address of the service.
+    private static func brokenService() -> ChangedSample {
+        ChangedSample(.stopped) { $0.editStatus = { $0["attention"] = [
+            ["code": "service_offline", "severity": "critical", "title": "The MCPScope service cannot start", "action": "start_service",
+             "detail": "It ended with this error: node (process 4242) has the address of the service, 127.0.0.1:8787. Quit that program, "
+                 + "or change base_url in ~/.mcpscope/manifest.json.", "command": "mcpscope service install"],
         ] } }
     }
 

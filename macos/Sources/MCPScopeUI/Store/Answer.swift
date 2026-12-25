@@ -46,7 +46,7 @@ extension AppStore {
         let pauses = items.filter(\.isPause).map(line), notices = items.filter(\.isNotice).map { line($0, in: scope) }
         // While everything that is on is paused, nothing works. Then the pause is the answer.
         if problems.isEmpty, !pauses.isEmpty, !hasReadyServer(in: scope) { return Answer(lines: pauses + notices) }
-        return Answer(lines: (problems.isEmpty ? [fine(scope)] : problems) + pauses + notices)
+        return Answer(lines: (problems.isEmpty ? [fine(scope, besides: items)] : problems) + pauses + notices)
     }
 
     /// Why the last read of the state failed, or nothing. An older state stays on the page, but nobody knows if it is
@@ -76,7 +76,7 @@ extension AppStore {
     }
 
     func line(_ item: AttentionItem) -> Answer.Line {
-        if let server = item.server, isSigningIn(to: server) {
+        if let server = item.server, !item.isRemark, isSigningIn(to: server) {
             return .init(id: item.id, glyph: .working, title: "Signing in to \(server)",
                          detail: "Finish the sign-in in your browser.", problem: item, button: "Open Again")
         }
@@ -90,8 +90,11 @@ extension AppStore {
                      problem: item, button: item.buttonTitle)
     }
 
-    private func fine(_ scope: Answer.Scope) -> Answer.Line {
-        let title: String, detail: String
+    private func fine(_ scope: Answer.Scope, besides items: [AttentionItem]) -> Answer.Line {
+        // The words of the command line tool. A pause alone is no exception, because its line says enough.
+        let leftOut = items.filter(\.isLeftOut).count, exceptions = leftOut + items.filter(\.isPause).count
+        let title = "Everything works" + (leftOut == 0 ? "" : " except for \(count(exceptions, "thing"))")
+        let detail: String
         switch scope {
         case .everything:
             let used = repos.filter { !$0.isReadOnly && $0.servers.contains(where: \.enabled) }
@@ -99,12 +102,10 @@ extension AppStore {
             guard !repos.isEmpty else {
                 return .init(id: "empty", glyph: .fine, title: "MCPScope is ready", detail: "Connect a repository to choose its servers.")
             }
-            title = "Everything works"
             detail = used.isEmpty
                 ? "No server is on yet."
                 : "\(count(ready, "server")) ready in \(count(used.count, "repository", "repositories"))"
         case let .repo(slug):
-            title = "Everything works"
             detail = repo(slug).map(whatIsReady) ?? ""
         case let .server(name):
             return standing(of: name)

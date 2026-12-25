@@ -48,11 +48,11 @@ extension AppStore {
         case .secretMissing: return ServerState("Key missing", .problem)
         default: break
         }
-        let problem = attention.first { $0.server == server.name && $0.severity != .info }
+        let problem = attention.first { $0.isTrouble(of: server.name) }
         if server.isUnknownToService && snapshot?.brokerReachable == true || problem?.isAboutUnknownServer == true {
             return isServiceNew ? ServerState("Starting…") : ServerState("Not loaded", .problem)
         }
-        return problem.map { $0.stopsServer ? ServerState("Not working", .problem) : ServerState("Needs attention", short: "Attention", .problem) }
+        return problem.map { _ in ServerState("Not working", .problem) }
     }
 }
 

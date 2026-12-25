@@ -41,7 +41,7 @@ struct ServerConnection: View {
 
     /// The first lines of the inspector show the error when it is the reason for a problem. Else it is old or harmless.
     private var isExplainedAbove: Bool {
-        store.attention.contains { $0.server == server.name && $0.severity != .info }
+        store.attention.contains { $0.isTrouble(of: server.name) }
     }
 }
 

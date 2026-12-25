@@ -122,6 +122,11 @@ extension AppStore {
             return [HealthFinding(check, repair: .restartService)]
         case "broker.config":
             return [HealthFinding(check, help: check.remediation, repair: settingsFile)]
+        // The status has a row for each server and for each repository that this is about.
+        case "t3code.servers":
+            return []
+        case "codex.trust" where attention.contains { $0.code == "codex_not_trusted" }:
+            return []
         case "claude.needs_auth_cache":
             let file = check.detail.firstMatch(of: #/ in (.+\.json)/#).map { String($0.1) }
             return [HealthFinding(check, help: check.remediation, repair: file.map { .showInFinder(path: $0) })]
@@ -172,6 +177,7 @@ extension HealthSummary {
     }
 
     fileprivate static func subject(of item: AttentionItem) -> String {
+        if item.isRemark { return item.id }
         if let server = item.server { return "server \(server)" }
         if let repo = item.repo { return "repository \(repo)" }
         if item.code.hasPrefix("service") { return "service" }

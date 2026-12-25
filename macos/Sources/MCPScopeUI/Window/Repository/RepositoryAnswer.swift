@@ -10,8 +10,7 @@ extension AppStore {
     /// everything works, and the rows below would say something else.
     func findings(in scope: Answer.Scope, besides known: [AttentionItem]) -> [Answer.Line] {
         guard case let .repo(slug) = scope, let repo = repo(slug), !repo.isReadOnly, !repo.isMissing else { return [] }
-        let named = known.filter { $0.severity != .info }.compactMap(\.server)
-        let on = repo.servers.filter { $0.enabled && !named.contains($0.name) }
+        let on = repo.servers.filter { server in server.enabled && !known.contains { $0.isTrouble(of: server.name) } }
         // Nothing but the gateway brings a live server to the agents.
         let lost = repo.isGatewayEnabled ? [] : on.filter(\.isGateway).map(\.name)
         let failed = on.map(\.name).filter { !lost.contains($0) && testResult(of: $0, in: slug)?.problems.isEmpty == false }

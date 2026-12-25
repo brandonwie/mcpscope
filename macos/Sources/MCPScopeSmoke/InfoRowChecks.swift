@@ -54,10 +54,62 @@ extension MCPScopeSmoke {
             ["code": "an_old_key", "severity": "warning", "title": "An agent in web-app uses an old key", "repo": "web-app", "command": "x"],
         ]
         let store = await makePageStore(cli)
-        let state = store.server("notion").flatMap(store.state)
-        try expect(state?.word == "Needs attention" && state?.glyph == .problem && store.server("linear").flatMap(store.state) == nil, "it works: \(String(describing: state))")
+        try expect(store.problemCount == 2 && store.servers.allSatisfy { store.state(of: $0) == nil }, "the lists of servers name no problem of notion")
         let panel = store.panelLines
         try expect(panel.map(\.button) == ["Show Details", "Show Details"] && panel.allSatisfy { store.solved($0) == nil }, "nobody knows what is better after that: \(panel)")
         try expect(store.answer(for: .repo("web-app")).lines.map(\.button) == ["Show Details", nil], "the way to the server, and none to the same page")
+    }
+
+    /// notion is signed out here, and T3 Code has its own notion. What happens to the one row does not happen to the other.
+    static func checkTwoRowsOfOneServer() async throws {
+        let cli = FakeBackend()
+        cli.signedOut = ["notion"]
+        cli.attention = [
+            ["code": "also_in_t3code", "severity": "warning", "title": "T3 Code has its own notion", "server": "notion"],
+            ["code": "sign_in_required", "severity": "warning", "title": "notion is signed out", "server": "notion", "action": "sign_in", "command": "x"],
+            ["code": "files_not_written", "severity": "warning", "title": "MCPScope could not write all config files of web-app", "repo": "web-app"],
+            ["code": "old_local_key", "severity": "warning", "title": "An agent in web-app uses an old key", "repo": "web-app"],
+        ]
+        let store = AppStore(backend: cli, host: FakeHost(), preferences: AppPreferences(defaults: MemoryDefaults()))
+        await store.refresh().value
+        let findings = store.healthSummary.findings
+        try expect(Set(store.panelLines.map(\.id)).count == 4 && Set(findings.map(\.id)).count == 4, "four lines: \(store.panelLines) \(findings)")
+        try expect(store.server("notion").flatMap(store.state)?.word == "Signed out", "the lists have the state here")
+
+        cli.failures["login"] = "no browser"
+        await store.signIn(to: "notion").value
+        try expect(store.panelLines.map { store.failure(of: $0) != nil } == [false, true, false, false], "the error belongs to the button that failed")
+        cli.failures = [:]
+        await store.signIn(to: "notion").value
+        try expect(store.panelLines.map(\.glyph) == [.problem, .working, .problem, .problem], "one of them waits for the browser: \(store.panelLines)")
+        let pause = store.setPaused(true, server: "notion")
+        try expect(store.attention.map(\.code) == ["also_in_t3code", "files_not_written", "old_local_key", "server_paused"], "a pause does not reach T3 Code")
+        await pause.value
+    }
+
+    /// T3 Code and Codex leave out servers, because somebody chose that there or can still choose. Nothing is broken.
+    static func checkLeftOutServers() async throws {
+        let cli = PageBackend()
+        cli.state.signedOut = []
+        cli.state.attention = [
+            ["code": "off_in_t3code", "severity": "info", "title": "linear is turned off in T3 Code", "server": "linear"],
+            ["code": "codex_not_trusted", "severity": "info", "title": "Codex does not use the servers of web-app", "repo": "web-app", "command": "x"],
+        ]
+        cli.checks = [("codex.trust", "warn", "missing", "Codex does not trust these folders yet: /tmp/web-app.", ""),
+                      ("t3code.servers", "warn", "off_in_t3code: linear", "linear is turned off in T3 Code.", "Turn it on there.")]
+        let store = await makePageStore(cli)
+        func headline(_ scope: Answer.Scope) -> String { store.answer(for: scope).headline.title }
+        try expect(headline(.everything) == "Everything works except for 2 things" && headline(.repo("web-app")) == headline(.everything)
+            && headline(.repo("docs-site")) == "Everything works" && store.overall == .fine, "the words of the command line tool: \(store.answer())")
+        await store.loadHealth().value
+        await store.loadAudit().value
+        try expect(store.healthSummary.findings.map(\.title) == store.attention.map(\.title), "Health says it once: \(store.healthSummary.findings)")
+
+        cli.state.attention = [["code": "server_paused", "severity": "info", "title": "linear is paused", "server": "linear", "action": "resume"]]
+        cli.checks[1] = ("t3code.servers", "ok", "", "T3 Code leaves your servers as they are.", "")
+        await store.refresh().value
+        await store.loadHealth().value
+        try expect(headline(.everything) == "Everything works" && store.healthSummary.fine.first == "T3 Code leaves your servers as they are."
+            && store.healthSummary.findings.map(\.title) == ["Codex does not trust these folders yet", "linear is paused"], "a pause says enough itself: \(store.healthSummary)")
     }
 }
