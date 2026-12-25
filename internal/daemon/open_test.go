@@ -408,17 +408,18 @@ func TestSignInThatNobodyNeeds(t *testing.T) {
 	for name, tc := range map[string]struct {
 		first, now answers
 		also       func(d *Daemon, c *broker.Client, url string)
-		notNeeded  bool
+		err        string // or nothing when nobody needs the sign-in
 		gets       string
 		status     string // after the end of a pause
 	}{
-		"open":              {answers{}, answers{}, nil, true, search, "none"},
-		"open and paused":   {answers{}, answers{}, pause, true, search, "none"},
-		"open by now":       {answers{"": httpAnswer(401)}, answers{}, nil, true, search + ", " + oneRound, "none"},
-		"answers by now":    {answers{"": dropped}, answers{}, nil, true, search + ", " + oneRound, "none"},
-		"closed":            {answers{"": httpAnswer(401)}, answers{"": httpAnswer(401)}, nil, false, search + ", POST initialize", "sign_in_required"},
-		"closed and paused": {answers{"": httpAnswer(401)}, answers{}, pause, false, search, "none"},
-		"has a sign-in":     {answers{}, answers{}, func(d *Daemon, c *broker.Client, url string) { signInto(t, d, c, "deepwiki", url) }, false, search, "authenticated"},
+		"open":              {answers{}, answers{}, nil, "", search, "none"},
+		"open and paused":   {answers{}, answers{}, pause, "", search, "none"},
+		"open by now":       {answers{"": httpAnswer(401)}, answers{}, nil, "", search + ", " + oneRound, "none"},
+		"answers by now":    {answers{"": dropped}, answers{}, nil, "", search + ", " + oneRound, "none"},
+		"closed":            {answers{"": httpAnswer(401)}, answers{"": httpAnswer(401)}, nil, "HTTP 405", search + ", POST initialize", "sign_in_required"},
+		"closed and paused": {answers{"": httpAnswer(401)}, answers{}, pause, "HTTP 405", search, "none"},
+		"has a sign-in":     {answers{}, answers{}, func(d *Daemon, c *broker.Client, url string) { signInto(t, d, c, "deepwiki", url) }, "HTTP 405", search, "authenticated"},
+		"can have one":      {answers{}, answers{"/.well-known/openid-configuration": httpAnswer(503)}, nil, "HTTP 503", search, "none"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			up := startOpenServer(t, tc.first)
@@ -435,10 +436,10 @@ func TestSignInThatNobodyNeeds(t *testing.T) {
 			if got := up.requests(); got != tc.gets {
 				t.Errorf("the server got %q, want %q", got, tc.gets)
 			}
-			if tc.notNeeded && (err != nil || len(res) != 2 || res["server"] != "deepwiki" || res["sign_in"] != "not_needed") {
+			if tc.err == "" && (err != nil || len(res) != 2 || res["server"] != "deepwiki" || res["sign_in"] != "not_needed") {
 				t.Errorf("got %v and %v", res, err)
-			} else if !tc.notNeeded && (err == nil || !strings.Contains(err.Error(), "oauth discovery failed") || !strings.Contains(err.Error(), "HTTP 405")) {
-				t.Errorf("the error is %v", err)
+			} else if tc.err != "" && (err == nil || !strings.Contains(err.Error(), "oauth discovery failed") || !strings.Contains(err.Error(), tc.err)) {
+				t.Errorf("the error is %v, want %q", err, tc.err)
 			}
 			noErr(t, client.EnableServer(ctx, "deepwiki"))
 			if s := answered(t, client); s.OAuthStatus != tc.status {

@@ -119,14 +119,28 @@ func TestAccountOfAServerThatNeedsNoSignIn(t *testing.T) {
 }
 
 // A person can turn a server on right after they added it. Then the answer of the server decides what
-// is still missing.
+// is still missing. Nobody waits for anything else.
 func TestOnWaitsForTheAnswerOfANewServer(t *testing.T) {
+	const signIn, inUse = "Agents cannot use it until you sign in: mcpscope login deepwiki\n", "has it with the next message."
 	service := openServerFixture(t)
-	for answer, missing := range map[string]bool{"sign_in_required": true, "none": false} {
-		service.deepwiki = []broker.ServerStatus{asksDeepwiki(), asksDeepwiki(), deepwikiIs(answer)}
-		out := succeeds(t, "on deepwiki --repo web-app", "Turned deepwiki on in web-app. ")
-		if got := strings.Contains(out, "Agents cannot use it until you sign in: mcpscope login deepwiki\n"); got != missing {
-			t.Errorf("%s: printed %q", answer, out)
+	succeeds(t, "on deepwiki --repo web-app") // from now on a switch is live
+	warmsUp := deepwikiIs("authenticated")
+	warmsUp.Connecting = true
+	for name, tc := range map[string]struct {
+		says     []broker.ServerStatus
+		patience time.Duration
+		want     string
+	}{
+		"needs no sign-in":          {[]broker.ServerStatus{asksDeepwiki(), asksDeepwiki(), deepwikiIs("none")}, 20 * time.Second, inUse},
+		"needs a sign-in":           {[]broker.ServerStatus{asksDeepwiki(), asksDeepwiki(), deepwikiIs("sign_in_required")}, 20 * time.Second, signIn},
+		"does not answer":           {[]broker.ServerStatus{asksDeepwiki()}, 50 * time.Millisecond, signIn},
+		"has an account":            {[]broker.ServerStatus{warmsUp, deepwikiIs("sign_in_required")}, 20 * time.Second, inUse},
+		"is unknown to the service": {nil, 20 * time.Second, inUse},
+	} {
+		service.deepwiki = tc.says
+		setPatience(t, tc.patience)
+		if out := succeeds(t, "on deepwiki --repo web-app"); !strings.Contains(out, tc.want) {
+			t.Errorf("%s: printed %q, want %q", name, out, tc.want)
 		}
 	}
 }
