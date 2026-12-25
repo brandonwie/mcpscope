@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -119,7 +120,7 @@ func (d *Daemon) readMCP(w http.ResponseWriter, r *http.Request, key scope) (rpc
 	// Notifications (no ID) get fast 202 Accepted.
 	if len(req.ID) == 0 || string(bytes.TrimSpace(req.ID)) == "null" {
 		if key.server != gatewayScopeID && req.Method == "notifications/tools/list_changed" {
-			d.cache.InvalidateServer(key.server)
+			d.toolsChanged(key.server)
 		}
 		w.WriteHeader(http.StatusAccepted)
 		return rpcRequest{}, false
@@ -296,6 +297,7 @@ type upstream struct {
 	listing bool   // the request is a part of a list that the service reads, see learnList
 	writes  bool   // the request can change something at the server
 	tool    string // that the request calls, or empty
+	epoch   uint64 // of the cache when the service asked for a tool list, see trust
 }
 
 func (u upstream) cacheKey(method string, params json.RawMessage) string {
@@ -414,6 +416,7 @@ func (d *Daemon) callUpstreamToolsList(ctx context.Context, u upstream, req rpcR
 	if err := u.g.ctx.Err(); err != nil {
 		return nil, "SKIP", err
 	}
+	u.epoch = d.cache.Epoch(u.key.server)
 	key := u.cacheKey(req.Method, req.Params)
 	var params struct{ Cursor json.RawMessage }
 	_ = json.Unmarshal(req.Params, &params)
@@ -441,30 +444,43 @@ func (d *Daemon) callUpstreamToolsList(ctx context.Context, u upstream, req rpcR
 	return raw, status, err
 }
 
+// readTool calls a tool that only reads. The answer can come from the cache or belong to an equal call. sent reports whether
+// this one went to the server.
+func (d *Daemon) readTool(ctx context.Context, u upstream, req rpcRequest, bypass bool) (raw json.RawMessage, status string, sent bool, err error) {
+	serve := (d.cache.Stats().Tier2Enabled || u.srv.CacheMode == "read_only") && u.srv.CacheMode != "off"
+	key := u.cacheKey("tools/call:"+u.tool, req.Params)
+	var loads atomic.Bool
+	load := func(ctx context.Context) ([]byte, bool, time.Duration, error) {
+		loads.Store(true)
+		result, err := d.forwardGranted(ctx, u, req)
+		return result, !isToolResultError(result), 0, err
+	}
+	raw, status, err = d.cache.GetOrLoad(ctx, u.key.server, cache.Tier2ReadOnly, key, serve, bypass, load)
+	return raw, status, loads.Load(), err
+}
+
 func (d *Daemon) callUpstreamTool(ctx context.Context, w http.ResponseWriter, u upstream, req rpcRequest, tool string, bypass bool, started time.Time) {
 	ev := ActivityEvent{Server: u.key.server, Repo: u.key.repo, Method: req.Method, Tool: tool, CacheStatus: "BYPASS"}
 	if u.g.exposure == "gateway" {
 		ev.Method = "gateway/tools/call"
 	}
 	// Hints affect caching only. Unknown tools also pass through the write barrier.
-	u.tool = tool
-	u.st.mu.Lock()
-	u.writes = !u.st.readOnlyTools[tool]
-	u.st.mu.Unlock()
+	u.tool, u.writes = tool, !d.onlyReads(u.st, tool)
 	var raw json.RawMessage
 	var err error
+	sent := false
+	if !u.writes {
+		raw, ev.CacheStatus, sent, err = d.readTool(ctx, u, req, bypass)
+		// The tools can change meanwhile, and then the answer to another call is not enough.
+		u.writes = u.g.ctx.Err() == nil && !d.onlyReads(u.st, tool)
+	}
 	if u.writes {
 		d.cache.InvalidateServerTier2(u.key.server)
-		raw, err = d.forwardGranted(ctx, u, req)
-		d.cache.InvalidateServerTier2(u.key.server)
-	} else {
-		serve := (d.cache.Stats().Tier2Enabled || u.srv.CacheMode == "read_only") && u.srv.CacheMode != "off"
-		key := u.cacheKey("tools/call:"+tool, req.Params)
-		load := func(ctx context.Context) ([]byte, bool, time.Duration, error) {
-			result, err := d.forwardGranted(ctx, u, req)
-			return result, !isToolResultError(result), 0, err
+		if !sent {
+			raw, err = d.forwardGranted(ctx, u, req)
+			ev.CacheStatus = "BYPASS"
 		}
-		raw, ev.CacheStatus, err = d.cache.GetOrLoad(ctx, u.key.server, cache.Tier2ReadOnly, key, serve, bypass, load)
+		d.cache.InvalidateServerTier2(u.key.server)
 	}
 	d.finishRPC(w, u, req, ev, started, raw, err)
 }
@@ -589,6 +605,7 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) error {
 		st.hasResources = initRes.Capabilities != nil && len(initRes.Capabilities["resources"]) > 0 && string(initRes.Capabilities["resources"]) != "null"
 		st.hasPrompts = initRes.Capabilities != nil && len(initRes.Capabilities["prompts"]) > 0 && string(initRes.Capabilities["prompts"]) != "null"
 		st.listChanged = tools.ListChanged
+		d.proxy.distrust(st) // the server told the old session what changes, and not this one
 		st.connected = true
 		if !u.listing && !d.proxy.kept[st] {
 			st.lastError = ""
@@ -975,11 +992,22 @@ func (d *Daemon) listenUpstream(ctx context.Context, id string, srv manifest.Ser
 }
 
 func (d *Daemon) upstreamChanged(id string) {
-	d.mu.Lock()
-	d.proxy.listChanged(d.states[id])
-	d.mu.Unlock()
-	d.cache.InvalidateServer(id)
+	d.toolsChanged(id)
 	d.hub.broadcast(scope{server: id})
+}
+
+// toolsChanged ends all that rests on the old tool list of a server. It is one step, so a page from before the change is either
+// forgotten here or comes too late for trust.
+func (d *Daemon) toolsChanged(id string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.cache.InvalidateServer(id)
+	d.proxy.listChanged(d.states[id])
+	for key, b := range d.bridges { // each process of a local server has its own list
+		if key.server == id {
+			d.proxy.listChanged(b.state)
+		}
+	}
 }
 
 func (d *Daemon) readRPC(resp *http.Response, serverID string, id int64) (rpcResponse, error) {
