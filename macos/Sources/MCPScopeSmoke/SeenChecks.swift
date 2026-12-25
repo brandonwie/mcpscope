@@ -13,6 +13,7 @@ extension MCPScopeSmoke {
         try await checkOtherAnswerOfCodex()
         try await checkKeyForAnotherServer()
         try await checkEndedSignIns()
+        try await checkEndsThatNoStatusTells()
     }
 
     private static let old = "https://notion.example/mcp", new = "https://other.example/mcp"
@@ -248,5 +249,22 @@ extension MCPScopeSmoke {
         await store.signIn(to: "linear").value
         try expect(store.notices.last?.text == "Could not start the sign-in to linear." && store.notices.last?.detail == ended
             && !store.isSigningIn(to: "linear"), "the words of the service: \(store.notices)")
+    }
+
+    /// The service has ended the sign-in, but the server is the same as before in every status that the app gets.
+    private static func checkEndsThatNoStatusTells() async throws {
+        // "Open Again" fails. The service ends the older sign-in before it registers the new one.
+        var (cli, store) = try await signingIn()
+        cli.failures["login"] = "linear got too many requests (HTTP 429). Wait a few minutes"
+        await store.signIn(to: "linear").value
+        try expect(!store.isSigningIn(to: "linear") && store.notices.map(\.text) == ["Could not start the sign-in to linear."],
+                   "no wait for a page without an answer: \(store.notices)")
+
+        // The user takes a pause back at once.
+        (cli, store) = try await signingIn()
+        store.setPaused(true, server: "linear")
+        store.undoLastSwitch()
+        try await eventually("the pause and its end") { cli.count("kill linear off") == 1 && !store.isPending(.server("linear")) }
+        try expect(!store.isSigningIn(to: "linear") && store.server("linear")?.isPaused == false, "no wait after a short pause")
     }
 }

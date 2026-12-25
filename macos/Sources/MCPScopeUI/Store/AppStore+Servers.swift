@@ -237,6 +237,8 @@ extension AppStore {
                 forget(undo)
                 throw error
             }
+            // The service has ended an open sign-in. No status shows a pause that the user takes back at once.
+            if paused { stopWaiting(for: server) }
         }
     }
 
@@ -262,8 +264,15 @@ extension AppStore {
     public func signIn(to server: String) -> Task<Void, Never> {
         change(.server(server), failure: "Could not start the sign-in to \(server)") { [self] in
             try checkKeyStore()
-            let start = try await backend.loginBroker(server: self.server(server)?.brokerKey ?? server)
-            // The service has ended an older one.
+            let start: LoginStart
+            do {
+                start = try await backend.loginBroker(server: self.server(server)?.brokerKey ?? server)
+            } catch {
+                // The service ends an older sign-in before it registers a new one, so that page can be dead by now. When it is not, the
+                // status still tells that the user has signed in.
+                stopWaiting(for: server)
+                throw error
+            }
             stopWaiting(for: server)
             guard !start.isNotNeeded else { return postNoSignIn(at: server, refused: start.refusedCall) }
             if start.browserOpened == false { host?.open(try signInPage(start.authURL)) }
