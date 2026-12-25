@@ -39,6 +39,21 @@ func TestWhyACommandEnded(t *testing.T) {
 	}
 }
 
+// The error is there also when nobody asked the command for anything.
+func TestCommandThatNeverAnswers(t *testing.T) {
+	was := startLimit
+	defer func() { startLimit = was }()
+	startLimit = 50 * time.Millisecond
+	c, err := Start(context.Background(), exec.Command("/bin/sh", "-c", "sleep 5"), json.RawMessage("{}"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-c.Done()
+	if err := c.StartError(); !errors.Is(err, errNoAnswer) {
+		t.Errorf("got %v", err)
+	}
+}
+
 // Somebody who stops the command knows why.
 func TestStoppedCommandIsNoFailure(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

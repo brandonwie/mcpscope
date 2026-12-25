@@ -11,7 +11,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -299,26 +298,9 @@ func describe(name string, srv manifest.ServerConfig) Server {
 	if srv.Transport == "stdio" {
 		row.StdioMode = srv.EffectiveStdioMode()
 		row.AllowDaemonStdio = &srv.AllowDaemonStdio
-		row.Command, row.Args = redactCommand(srv.Command, srv.Args)
+		row.Command, row.Args, _ = manifest.RedactCommand(srv.Command, srv.Args)
 	}
 	return row
-}
-
-// secretFlag is an option whose value is the next argument, such as --api-key.
-var secretFlag = regexp.MustCompile(`(?i)^--?[\w-]*(?:token|password|passwd|secret|key|bearer|authorization|credentials?)$`)
-
-// redactCommand hides the keys in a command line, also a key that is an argument of its own.
-func redactCommand(command string, args []string) (string, []string) {
-	command, _ = manifest.RedactText(command)
-	var shown []string
-	for i, arg := range args {
-		text, _ := manifest.RedactText(arg)
-		if i > 0 && secretFlag.MatchString(args[i-1]) && !strings.HasPrefix(arg, "-") && !manifest.IsSafeSecretRef(arg) {
-			text = "[REDACTED]"
-		}
-		shown = append(shown, text)
-	}
-	return command, shown
 }
 
 // addKeys names the headers of srv whose values are keys.

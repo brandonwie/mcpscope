@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -79,23 +80,24 @@ func (d *Daemon) gatewayTarget(slug, name string) (upstream, error) {
 	t, assigned := repo.Servers[name]
 	srv, known := d.manifest.Servers[name]
 	u := upstream{key: scope{slug, srv.EffectiveBrokerID(name)}, srv: srv}
-	u.st, u.g = d.states[u.key.server], d.grants[u.key]
+	g, granted := d.grants[u.key]
+	u.st, u.g = d.states[u.key.server], g
 	eligible := d.gateways[slug] && t.Enabled && (srv.UsesDaemonProxy() || (srv.Transport == "stdio" && srv.AllowDaemonStdio)) &&
 		u.st != nil && !d.kills[u.key.server] && u.g.enabled && u.g.exposure == "gateway" && u.g.ctx.Err() == nil
 	d.mu.RUnlock()
 	switch {
 	case !known:
-		return u, &refused{words: failure.Words{Cause: "MCPScope has no server with this name", Fix: "List the servers with the tool mcpscope_list"}}
+		return u, &refused{words: failure.Words{Cause: fmt.Sprintf("There is no server %q in MCPScope", clip(failure.Printable(name))), Fix: "List the servers with the tool mcpscope_list"}}
 	case !assigned:
 		off := failure.Server{Name: name}.Blocked(failure.Off, slug)
 		off.Command = "mcpscope toggle " + slug + " " + name + " on --exposure gateway" // running agents get it at once
-		return u, &refused{failure.Off, off}
-	case t.EffectiveExposure() == "native" || u.g.exposure == "native":
+		return u, &refused{why: failure.Off, words: off}
+	case t.Enabled && !granted: // agents reach it without the service
 		return u, notLive(name, slug)
-	case slices.ContainsFunc(repo.Vendors, func(agent string) bool { return !srv.AllowsVendor(agent) }):
-		return u, mistake(name + " is only for some agents of " + slug + ", and all of them use the gateway")
 	case !eligible:
 		return u, d.blocked(u.key, srv, "gateway")
+	case slices.ContainsFunc(repo.Vendors, func(agent string) bool { return !srv.AllowsVendor(agent) }):
+		return u, mistake(name + " is only for some agents of " + slug + ", and all of them use the gateway")
 	}
 	return u, nil
 }
@@ -295,7 +297,9 @@ func (d *Daemon) gatewayTools(ctx context.Context, u upstream, worktree string, 
 	defer release()
 	ctx, cancel := u.g.bind(ctx)
 	defer cancel()
+	started := time.Now()
 	raw, _, err := d.callUpstreamToolsList(ctx, u, rpcRequest{Method: "tools/list", Params: json.RawMessage("{}")}, bypass)
+	d.lookAfter(u, started, err)
 	if err != nil && u.g.ctx.Err() != nil {
 		err = d.blocked(u.key, u.srv, "gateway")
 	}

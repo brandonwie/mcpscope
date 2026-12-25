@@ -38,8 +38,14 @@ type Client struct {
 	byClientID map[string]json.RawMessage
 }
 
-// errClosedOutput ends a command that still runs but can no longer answer.
-var errClosedOutput = errors.New("the command closed its output")
+var (
+	// errClosedOutput ends a command that still runs but can no longer answer.
+	errClosedOutput = errors.New("the command closed its output")
+	errNoAnswer     = errors.New("the command did not answer in time")
+)
+
+// startLimit is how long a command may take to answer its first message. The tests change it.
+var startLimit = 30 * time.Second
 
 // Start initializes once in the background. All concurrent calls wait for the
 // same handshake. The owner's context controls the whole process lifetime.
@@ -151,7 +157,7 @@ func Start(parent context.Context, cmd *exec.Cmd, init json.RawMessage, notify f
 	go func() {
 		defer close(c.ready)
 		// Not a child of ctx: when the process ends, c.done brings the reason.
-		initCtx, stop := context.WithTimeout(parent, 30*time.Second)
+		initCtx, stop := context.WithTimeout(parent, startLimit)
 		defer stop()
 		reply, err := c.call(initCtx, Message{Method: "initialize", Params: init})
 		if err == nil && len(reply.Error) > 0 {
@@ -159,6 +165,9 @@ func Start(parent context.Context, cmd *exec.Cmd, init json.RawMessage, notify f
 		}
 		if err == nil {
 			err = c.sendRaw(initCtx, Message{Method: "notifications/initialized"})
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = errNoAnswer
 		}
 		if err != nil {
 			c.initErr = err
@@ -211,6 +220,13 @@ func terminateGroup(pid int) {
 
 func (c *Client) Done() <-chan struct{} { return c.done }
 func (c *Client) Close()                { c.cancel(nil); <-c.done }
+
+// StartError waits for the first answer of the command. It says why there was none, also when no
+// request waited for it.
+func (c *Client) StartError() error {
+	<-c.ready
+	return c.initErr
+}
 
 func (c *Client) sendRaw(ctx context.Context, msg Message) error {
 	msg.JSONRPC = "2.0"

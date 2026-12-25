@@ -106,7 +106,8 @@ type SyncResult struct {
 	Errors  []string `json:"errors,omitempty"`
 }
 
-// ActivityEvent is one sanitized runtime request trace (never contains tokens or raw secrets).
+// ActivityEvent is one sanitized runtime request trace. It shows neither the keys that MCPScope sent
+// nor anything else that looks like a key.
 type ActivityEvent struct {
 	Timestamp   time.Time `json:"timestamp"`
 	Server      string    `json:"server"`

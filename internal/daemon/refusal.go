@@ -19,9 +19,21 @@ import (
 type refused struct {
 	why   string // the value of ActivityEvent.Blocked, or empty when none of them fits
 	words failure.Words
+	sent  bool // the server got the request before, and it can change something there
 }
 
-func (r *refused) Error() string { return r.words.String() }
+const tryAgain = "Try again"
+
+func (r *refused) Error() string {
+	words := r.words
+	if r.sent {
+		words.Cause += ". The request may have worked, so check before you repeat it"
+		if words.Fix == tryAgain {
+			words.Fix = ""
+		}
+	}
+	return words.String()
+}
 
 // inWords explains the error of a request to server id. blocked is the value for the activity when
 // MCPScope itself refused the request.
@@ -41,7 +53,7 @@ func (d *Daemon) blocked(key scope, srv manifest.ServerConfig, asked string) *re
 	d.mu.RUnlock()
 	server := d.describe(key.server)
 	signedIn, _, _ := d.serverAuthState(key.server, srv)
-	because := func(why string) *refused { return &refused{why, server.Blocked(why, key.repo)} }
+	because := func(why string) *refused { return &refused{why: why, words: server.Blocked(why, key.repo)} }
 	switch {
 	case !g.enabled:
 		return because(failure.Off)
@@ -49,18 +61,20 @@ func (d *Daemon) blocked(key scope, srv manifest.ServerConfig, asked string) *re
 		return because(failure.Paused)
 	case g.exposure == "gateway" && asked != "gateway":
 		// The entry of the server itself stays in the config files, so agents still ask it.
-		return &refused{failure.Off, failure.Words{Cause: server.Name + " is live in " + key.repo + ", through the gateway",
+		return &refused{why: failure.Off, words: failure.Words{Cause: server.Name + " is live in " + key.repo + ", through the gateway",
 			Fix: "Use the tool mcpscope_call_tool of the server " + manifest.GatewayServerName}}
 	case g.exposure != "gateway" && asked == "gateway":
 		return notLive(server.Name, key.repo)
 	case !signedIn && srv.EffectiveAuthTier() != "vaulted_header":
 		return because(failure.SignedOut)
 	case !signedIn && d.missingKey(srv) == "": // the header without a value gets it from a variable
-		return &refused{failure.KeyMissing, server.Explain(errNoVariable.Error())}
+		return &refused{why: failure.KeyMissing, words: server.Explain(errNoVariable.Error())}
 	case !signedIn:
 		return because(failure.KeyMissing)
+	case d.root.Err() != nil:
+		return &refused{words: failure.Words{Cause: "The service stopped or restarted during the request", Fix: tryAgain}}
 	}
-	return &refused{words: failure.Words{Cause: "The settings of " + server.Name + " changed during the request", Fix: "Try again"}}
+	return &refused{words: failure.Words{Cause: "The key, the sign-in or the settings of " + server.Name + " changed during the request", Fix: tryAgain}}
 }
 
 func notLive(name, repo string) *refused {
@@ -74,7 +88,8 @@ func (d *Daemon) describe(id string) failure.Server {
 	m := d.manifest
 	d.mu.RUnlock()
 	for name, srv := range m.Servers {
-		if srv.EffectiveBrokerID(name) == id {
+		// A server that agents reach without the service can have the same ID.
+		if srv.EffectiveBrokerID(name) == id && (srv.UsesDaemonProxy() || srv.Transport == "stdio") {
 			return failure.Server{Name: name, Header: cmp.Or(d.missingKey(srv), firstKey(srv, func(string) bool { return true })),
 				Log: stdio.Messages(d.opts.StateDir, id)}
 		}

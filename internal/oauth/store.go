@@ -151,6 +151,17 @@ func (s *Store) Put(rec TokenRecord) error {
 	return s.WithWriteLock(func(w *Writer) error { return w.put(rec) })
 }
 
+// replace puts rec in the place of the sign-in that has this refresh token. Without that sign-in it
+// changes nothing.
+func (s *Store) replace(refreshToken string, rec TokenRecord) error {
+	return s.WithWriteLock(func(w *Writer) error {
+		if now, ok := s.records[BindingKey(rec.ServerID, rec.UpstreamURL)]; !ok || now.RefreshToken != refreshToken {
+			return ErrAccountChanged
+		}
+		return w.put(rec)
+	})
+}
+
 func (s *Store) Delete(serverID, upstreamURL string) error {
 	return s.WithWriteLock(func(w *Writer) error {
 		key := BindingKey(serverID, upstreamURL)

@@ -17,23 +17,28 @@ import (
 const (
 	firstPause   = 5 * time.Second
 	longestPause = 10 * time.Minute
+	longestCheck = 20 * time.Second
 	// A timer stands still while the computer sleeps. So as long as a try is planned, the loop looks
 	// at the time of day at least this often.
 	longestNap = time.Minute
 )
 
-// retries plans the next try for each remote server that failed. Without a plan nothing runs.
+// retries plans the next try for each remote server that failed or kept an agent waiting. Without a
+// plan nothing runs.
 type retries struct {
-	mu             sync.Mutex // taken before Daemon.mu, so call no method while holding that lock
-	plans          map[string]*plan
-	wake           chan struct{}
-	first, longest time.Duration // for tests; zero stands for firstPause and longestPause
+	mu    sync.Mutex // taken before Daemon.mu, so call no method while holding that lock
+	plans map[string]*plan
+	wake  chan struct{}
+	// For tests. Zero stands for firstPause, longestPause and longestCheck.
+	first, longest, limit time.Duration
 }
 
 // plan is the next try for one server.
 type plan struct {
 	pause     time.Duration
 	last, due time.Time
+	notBefore time.Time // the server asked for this time without requests
+	silent    bool      // an agent waited in vain, and no error says why
 	running   bool
 }
 
@@ -41,23 +46,52 @@ type plan struct {
 // different.
 func (p *plan) wait(pause time.Duration) {
 	p.pause, p.last = pause, time.Now().Round(0) // the time of day, which also passes during sleep
-	p.due = p.last.Add(pause*4/5 + rand.N(pause*2/5))
+	p.schedule(p.last.Add(pause*4/5 + rand.N(pause*2/5)))
 }
 
-// failed plans a try for server id, unless there is a plan already.
-func (r *retries) failed(id string) {
+func (p *plan) schedule(due time.Time) {
+	p.due = due
+	if due.Before(p.notBefore) {
+		p.due = p.notBefore
+	}
+}
+
+// failed plans a try for server id, unless there is a plan already. The server gets no request from
+// a try before rest is over.
+func (r *retries) failed(id string, rest time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.plans[id] != nil {
+	p := r.planLocked(id)
+	if rest > 0 {
+		p.notBefore = time.Now().Round(0).Add(rest)
+		p.schedule(p.due)
+	}
+	r.wakeLoop()
+}
+
+// gaveUp plans a try for server id because an agent waited for it in vain. Somebody who stops a
+// request at once says nothing about the server.
+func (r *retries) gaveUp(id string, waited time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if waited < cmp.Or(r.first, firstPause) {
 		return
 	}
-	if r.plans == nil {
-		r.plans = map[string]*plan{}
-	}
-	p := new(plan)
-	p.wait(cmp.Or(r.first, firstPause))
-	r.plans[id] = p
+	r.planLocked(id).silent = true
 	r.wakeLoop()
+}
+
+func (r *retries) planLocked(id string) *plan {
+	p := r.plans[id]
+	if p == nil {
+		p = new(plan)
+		p.wait(cmp.Or(r.first, firstPause))
+		if r.plans == nil {
+			r.plans = map[string]*plan{}
+		}
+		r.plans[id] = p
+	}
+	return p
 }
 
 // answered drops the plan for server id after a request that worked. The network may be back, so
@@ -72,7 +106,7 @@ func (r *retries) answered(id string) {
 	delete(r.plans, id)
 	for _, p := range r.plans {
 		if soon := p.last.Add(cmp.Or(r.first, firstPause)); soon.Before(p.due) {
-			p.due = soon
+			p.schedule(soon)
 		}
 	}
 	r.wakeLoop()
@@ -116,7 +150,7 @@ func (d *Daemon) tryDue() (nap time.Duration) {
 		if p.running {
 			continue // it wakes the loop at its end
 		}
-		useful, wanted := d.mayTry(id)
+		useful, wanted := d.mayTry(id, p.silent)
 		left := time.Until(p.due)
 		switch {
 		case !useful:
@@ -144,10 +178,11 @@ func (d *Daemon) try(id string, p *plan) {
 	r.wakeLoop()
 }
 
-// mayTry reports whether a request can clear the problem of server id, and whether anybody wants
-// that. A request is no use for a local server, whose process runs only for an agent, or while the
-// server waits for a person to sign in. Nobody wants it while no repository has the server on.
-func (d *Daemon) mayTry(id string) (useful, wanted bool) {
+// mayTry reports whether a request can clear or find the problem of server id, and whether anybody
+// wants that. A silent server can have a problem that no error tells. A request is no use for a local
+// server, whose process runs only for an agent, or while the server waits for a person to sign in.
+// Nobody wants it while no repository has the server on.
+func (d *Daemon) mayTry(id string, silent bool) (useful, wanted bool) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	st := d.states[id]
@@ -156,7 +191,7 @@ func (d *Daemon) mayTry(id string) (useful, wanted bool) {
 	}
 	st.mu.Lock()
 	last := st.lastError
-	useful = failure.Matters(last, st.connected, st.toolCount) && !failure.SignInRefused(last) && !failure.KeyRefused(last)
+	useful = (silent || failure.Matters(last, st.connected, st.toolCount)) && !failure.SignInRefused(last) && !failure.KeyRefused(last)
 	st.mu.Unlock()
 	for key, g := range d.grants {
 		// The agents of a read-only repository do not use the service.
@@ -169,7 +204,11 @@ func (d *Daemon) mayTry(id string) (useful, wanted bool) {
 
 // warm asks server id for its tools without an agent, so it is no activity.
 func (d *Daemon) warm(id string) {
-	ctx, cancel := context.WithTimeout(d.root, 20*time.Second)
+	r := &d.proxy.retries
+	r.mu.Lock()
+	limit := cmp.Or(r.limit, longestCheck)
+	r.mu.Unlock()
+	ctx, cancel := context.WithTimeout(d.root, limit)
 	defer cancel()
 	_ = d.warmUpstreamTools(ctx, id)
 }

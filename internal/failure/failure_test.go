@@ -12,12 +12,12 @@ func TestClean(t *testing.T) {
 	for in, want := range map[string]string{
 		"upstream linear HTTP 502": "upstream linear HTTP 502",
 		// The address of a server can hold a key that RedactText does not know.
-		`Post "https://mcp.example.com/notion?token=FAKE": EOF`:                          "EOF",
-		`reading: parse "https://mcp.example.com/notion?key=\"FAKE": no data`:            "reading: no data",
-		"see https://mcp.example.com/help?token=FAKE for help":                           "see https://mcp.example.com/help for help",
-		"api_key=abcdefghijklmnop refused":                                               "api_key=[REDACTED] refused",
-		"the key " + fakeKey + " has no access":                                          "the key [REDACTED] has no access",
-		`use a secret reference like secret:/... or ${ENV_VAR}, password=hunter2hunter2`: "use a secret reference like secret:/... or ${ENV_VAR}, password=[REDACTED]",
+		`Post "https://mcp.example.com/notion?token=FAKE": EOF`:               "EOF",
+		`reading: parse "https://mcp.example.com/notion?key=\"FAKE": no data`: "reading: no data",
+		"see https://mcp.example.com/help?token=FAKE for help":                "see https://mcp.example.com/help for help",
+		"api_key=abcdefghijklmnop refused":                                    "api_key=[REDACTED] refused",
+		"the key " + fakeKey + " has no access":                               "the key [REDACTED] has no access",
+		"Authorization: Bearer [REDACTED], password=hunter2hunter2":           "Authorization: Bearer [REDACTED], password=[REDACTED]",
 		// These would clear the screen, set the window title, hide text and turn it around.
 		"bad\x1b[2J \x1b]0;owned\a\u009b8m\u202e\r\n answer":  "bad answer",
 		"no end \x1b]0;owned":                                 "no end 0;owned",
@@ -33,6 +33,25 @@ func TestClean(t *testing.T) {
 		// The service cleans a text before it stores it, and the status does it again.
 		if again := Clean(got); again != got {
 			t.Errorf("a second Clean turns %q into %q", got, again)
+		}
+	}
+}
+
+func TestHide(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		keys []string
+		want string
+	}{
+		{"the key blue-lagoon is wrong", []string{"blue-lagoon"}, "the key [REDACTED] is wrong"},
+		{"blue-lagoon and blue-lagoon", []string{"", "blue-lagoon"}, "[REDACTED] and [REDACTED]"},
+		{"got Bearer blue-lagoon", []string{"blue-lagoon", "Bearer blue-lagoon"}, "got [REDACTED]"},
+		{"no refresh_token=1%2F%2Fblue+lagoon", []string{"1//blue lagoon"}, "no refresh_token=[REDACTED]"},
+		{`{"error":"1\/\/blue-lagoon is over"}`, []string{"1//blue-lagoon"}, `{"error":"[REDACTED] is over"}`},
+		{"the version is wrong", []string{"is"}, "the version is wrong"}, // no key is that short
+	} {
+		if got := Hide(tc.text, tc.keys...); got != tc.want {
+			t.Errorf("Hide(%q, %q) = %q, want %q", tc.text, tc.keys, got, tc.want)
 		}
 	}
 }
@@ -172,10 +191,12 @@ func TestExplain(t *testing.T) {
 		{"no session", "the command refused to start a session: needs a license", `linear refused to start a session: "needs a license"` + log},
 		{"a wrong list", "json: cannot unmarshal string into Go struct field .Tools of type []daemon.gatewayTool", "linear sent an answer that is not MCP. " + address},
 		{"silent command", "the command closed its output", "The command of linear stopped answering" + log},
+		{"slow command", "the command did not answer in time", "The command of linear did not answer in time" + log},
 		{"refusal", "upstream RPC error -32000: not ready", `linear answered "not ready"`},
 		{"refusal that looks like something else", "upstream RPC error -32000: oauth sign-in required", `linear answered "oauth sign-in required"`},
 		{"refusal without a text", "upstream RPC error -32000: ", "linear refused the request"},
 		{"cancelled", "context canceled", "The agent stopped the request"},
+		{"another account", "the sign-in changed during the request: context canceled", "The sign-in of linear changed during the request. Try again"},
 		{"unknown", "it is " + strings.Repeat("x", 200), `The request to linear failed with "it is ` + strings.Repeat("x", 91) + `..."`},
 	} {
 		linear := Server{Name: "linear", Header: "X-Api-Key", Log: "/home/person/.mcpscope/logs/stdio-linear.log"}

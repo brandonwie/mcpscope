@@ -30,6 +30,18 @@ type proxyMemory struct {
 	userPath stdio.UserPath
 	retries  retries
 	refused  refusedAccounts
+	// kept has the servers whose last error is the answer to a request such as tools/call. No check
+	// makes such a request, so only an agent can show that it works again. Guarded by Daemon.mu.
+	kept map[*serverState]bool
+}
+
+// keep also forgets the servers that somebody reset or removed.
+func (p *proxyMemory) keep(st *serverState) {
+	if p.kept == nil {
+		p.kept = map[*serverState]bool{}
+	}
+	maps.DeleteFunc(p.kept, func(old *serverState, _ bool) bool { return old.ctx.Err() != nil })
+	p.kept[st] = true
 }
 
 type rpcRequest struct {
@@ -148,7 +160,8 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 		var instructions string
 		var hasResources, hasPrompts bool
 		if enabled && authOK && srv.Transport == "http" {
-			_ = d.ensureUpstreamSession(ctx, serverID, srv, st)
+			err := d.ensureUpstreamSession(ctx, serverID, srv, st)
+			d.lookAfter(upstream{key: key, g: g}, started, err)
 			st.mu.Lock()
 			instructions = st.instructions
 			hasResources = st.hasResources
@@ -254,12 +267,14 @@ func (g grant) bind(parent context.Context) (context.Context, context.CancelFunc
 // upstream is a server as one request reaches it. The st of a local server ends with its process
 // child, and local is what stays.
 type upstream struct {
-	child *stdio.Client
-	local *serverState
-	key   scope
-	srv   manifest.ServerConfig
-	st    *serverState
-	g     grant
+	child  *stdio.Client
+	local  *serverState
+	key    scope
+	srv    manifest.ServerConfig
+	st     *serverState
+	g      grant
+	check  bool // the service asks, and not an agent
+	writes bool // the request can change something at the server
 }
 
 func (u upstream) cacheKey(method string, params json.RawMessage) string {
@@ -280,7 +295,7 @@ func (d *Daemon) forwardGranted(ctx context.Context, u upstream, req rpcRequest)
 	if u.child != nil {
 		raw, err = d.callLocal(ctx, u, req)
 	} else {
-		raw, err = d.forwardUpstreamRPC(ctx, u.key.server, u.srv, u.st, req.Method, req.Params)
+		raw, err = d.forwardUpstreamRPC(ctx, u, req)
 	}
 	if u.g.ctx.Err() != nil {
 		return nil, context.Canceled
@@ -322,17 +337,36 @@ func (d *Daemon) failed(id string, st *serverState, err error, also func()) {
 	text := clip(failure.Clean(err.Error()))
 	if failure.SignInRefused(text) {
 		d.mu.RLock()
-		srv := st.srv
+		srv, now := st.srv, d.states[id]
 		d.mu.RUnlock()
-		d.setRefused(id, d.credentialStamp(id, srv))
+		if now == st { // else somebody signed in again, and nobody refused that sign-in
+			d.setRefused(id, d.credentialStamp(id, srv))
+		}
 	}
 	d.changeServer(id, st, func() {
 		st.lastError = text
+		delete(d.proxy.kept, st)
 		if also != nil {
 			also()
 		}
 	})
-	d.proxy.retries.failed(id)
+	var rest time.Duration
+	var status *statusError
+	if errors.As(err, &status) {
+		rest = status.rest
+	}
+	if rest == 0 && strings.Contains(text, "HTTP 429") { // the server or its sign-in got too many requests
+		rest = busyRest
+	}
+	d.proxy.retries.failed(id, rest)
+}
+
+// lookAfter plans a check after an agent stopped waiting for a remote server. Most agents have less
+// patience than the service, so a server that hangs causes no error here.
+func (d *Daemon) lookAfter(u upstream, started time.Time, err error) {
+	if errors.Is(err, context.Canceled) && u.g.ctx.Err() == nil && u.child == nil {
+		d.proxy.retries.gaveUp(u.key.server, time.Since(started))
+	}
 }
 
 // All discovery methods share the Tier 1 policy and account epochs.
@@ -367,11 +401,11 @@ func (d *Daemon) callUpstreamTool(ctx context.Context, w http.ResponseWriter, u 
 	}
 	// Hints affect caching only. Unknown tools also pass through the write barrier.
 	u.st.mu.Lock()
-	readOnly := u.st.readOnlyTools[tool]
+	u.writes = !u.st.readOnlyTools[tool]
 	u.st.mu.Unlock()
 	var raw json.RawMessage
 	var err error
-	if !readOnly {
+	if u.writes {
 		d.cache.InvalidateServerTier2(u.key.server)
 		raw, err = d.forwardGranted(ctx, u, req)
 		d.cache.InvalidateServerTier2(u.key.server)
@@ -390,9 +424,12 @@ func (d *Daemon) callUpstreamTool(ctx context.Context, w http.ResponseWriter, u 
 // finishRPC answers the agent and records the request.
 func (d *Daemon) finishRPC(w http.ResponseWriter, u upstream, req rpcRequest, ev ActivityEvent, started time.Time, raw json.RawMessage, err error) {
 	if u.g.ctx.Err() != nil { // somebody turned the server off meanwhile
-		d.refuse(w, req, ev, d.blocked(u.key, u.srv, u.g.exposure), started)
+		r := d.blocked(u.key, u.srv, u.g.exposure)
+		r.sent = u.writes
+		d.refuse(w, req, ev, r, started)
 		return
 	}
+	d.lookAfter(u, started, err)
 	w.Header().Set("X-MCPScope-Cache", ev.CacheStatus)
 	if err != nil {
 		words, _ := d.inWords(u.key.server, err)
@@ -429,7 +466,7 @@ func (d *Daemon) warmUpstreamTools(ctx context.Context, serverID string) error {
 	if err := d.ensureUpstreamSession(ctx, serverID, srv, st); err != nil {
 		return err
 	}
-	u := upstream{key: scope{server: serverID}, srv: srv, st: st, g: grant{ctx: st.ctx}}
+	u := upstream{key: scope{server: serverID}, srv: srv, st: st, g: grant{ctx: st.ctx}, check: true}
 	_, _, err := d.callUpstreamToolsList(ctx, u, rpcRequest{Method: "tools/list", Params: json.RawMessage("{}")}, true)
 	return err
 }
@@ -482,7 +519,9 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, serverID string, srv
 		st.hasResources = initRes.Capabilities != nil && len(initRes.Capabilities["resources"]) > 0 && string(initRes.Capabilities["resources"]) != "null"
 		st.hasPrompts = initRes.Capabilities != nil && len(initRes.Capabilities["prompts"]) > 0 && string(initRes.Capabilities["prompts"]) != "null"
 		st.connected = true
-		st.lastError = ""
+		if !d.proxy.kept[st] {
+			st.lastError = ""
+		}
 		st.lastConnectedAt = time.Now()
 	})
 
@@ -509,7 +548,8 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, serverID string, srv
 	return nil
 }
 
-func (d *Daemon) forwardUpstreamRPC(ctx context.Context, serverID string, srv manifest.ServerConfig, st *serverState, method string, params json.RawMessage) (json.RawMessage, error) {
+func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequest) (json.RawMessage, error) {
+	serverID, srv, st := u.key.server, u.srv, u.st
 	if err := d.ensureUpstreamSession(ctx, serverID, srv, st); err != nil {
 		return nil, err
 	}
@@ -517,7 +557,7 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, serverID string, srv ma
 	sessID := st.upstreamSession
 	st.mu.Unlock()
 
-	raw, newSess, err := d.postUpstreamOnce(ctx, serverID, srv, sessID, method, params, false)
+	raw, newSess, err := d.postUpstreamOnce(ctx, serverID, srv, sessID, req.Method, req.Params, false)
 	if err != nil {
 		// If upstream session expired (404/400), re-initialize once and retry.
 		if errors.Is(err, errSessionExpired) {
@@ -531,11 +571,15 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, serverID string, srv ma
 			st.mu.Lock()
 			sessID = st.upstreamSession
 			st.mu.Unlock()
-			raw, newSess, err = d.postUpstreamOnce(ctx, serverID, srv, sessID, method, params, false)
+			raw, newSess, err = d.postUpstreamOnce(ctx, serverID, srv, sessID, req.Method, req.Params, false)
 		}
 	}
 	if err != nil {
-		d.failed(serverID, st, err, nil)
+		d.failed(serverID, st, err, func() {
+			if req.Method != "tools/list" && isAnswer(err) {
+				d.proxy.keep(st)
+			}
+		})
 		return nil, err
 	}
 	d.setRefused(serverID, 0)
@@ -544,13 +588,45 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, serverID string, srv ma
 			st.upstreamSession = newSess
 		}
 		st.connected = true
-		st.lastError = ""
+		if !u.check || !d.proxy.kept[st] {
+			st.lastError = ""
+		}
 	})
 	d.proxy.retries.answered(serverID)
 	return raw, nil
 }
 
+// isAnswer reports whether err is an answer of the server, and no problem on the way to it.
+func isAnswer(err error) bool {
+	var status *statusError
+	var refusal *upstreamRPCError
+	return errors.As(err, &status) || errors.As(err, &refusal) || errors.Is(err, errSessionExpired)
+}
+
 var errSessionExpired = errors.New("upstream mcp session expired")
+
+// statusError is an answer with an HTTP status that is no success.
+type statusError struct {
+	server string
+	status int
+	rest   time.Duration // how long the server wants no more requests, or zero when it does not say so
+}
+
+func (e *statusError) Error() string { return fmt.Sprintf("upstream %s HTTP %d", e.server, e.status) }
+
+// busyRest is for a server that got too many requests and does not say how long it needs.
+const busyRest = 5 * time.Minute
+
+// restOf reads how long a server wants no more requests: some seconds, or until a date. A very long
+// time ends sooner, because the status does not learn anything new about the server before.
+func restOf(answer http.Header) time.Duration {
+	value := answer.Get("Retry-After")
+	rest, err := time.ParseDuration(value + "s")
+	if at, notDate := http.ParseTime(value); err != nil && notDate == nil {
+		rest = time.Until(at)
+	}
+	return max(0, min(rest, time.Hour))
+}
 
 type upstreamRPCError struct {
 	Code    int
@@ -602,7 +678,7 @@ func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv mani
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	if err = d.applyUpstreamAuth(ctx, req, serverID, srv, refreshed); err != nil {
+	if err = d.applyUpstreamAuth(req, serverID, srv, refreshed); err != nil {
 		return nil, "", err
 	}
 	if sessID != "" {
@@ -627,7 +703,7 @@ func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv mani
 		return nil, "", errSessionExpired
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, "", fmt.Errorf("upstream %s HTTP %d", serverID, resp.StatusCode)
+		return nil, "", &statusError{serverID, resp.StatusCode, restOf(resp.Header)}
 	}
 	newSess := resp.Header.Get("Mcp-Session-Id")
 	rpcResp, err := d.readRPC(resp, serverID, rpcID)
@@ -635,9 +711,35 @@ func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv mani
 		return nil, newSess, err
 	}
 	if rpcResp.Error != nil {
-		return nil, newSess, &upstreamRPCError{Code: rpcResp.Error.Code, Message: rpcResp.Error.Message}
+		return nil, newSess, &upstreamRPCError{Code: rpcResp.Error.Code, Message: failure.Hide(rpcResp.Error.Message, sentKeys(req, srv)...)}
 	}
 	return rpcResp.Result, newSess, nil
+}
+
+// sentKeys returns what can be a key in a request to srv: the values that its settings only refer
+// to, the token of the sign-in, and the values in the query of the address.
+func sentKeys(req *http.Request, srv manifest.ServerConfig) []string {
+	headers := []string{"Authorization"}
+	for name, value := range srv.Headers {
+		if manifest.IsSafeSecretRef(value) {
+			headers = append(headers, name)
+		}
+	}
+	var keys []string
+	for _, name := range headers {
+		value := req.Header.Get(name)
+		_, key, _ := strings.Cut(value, " ") // without a word such as Bearer
+		keys = append(keys, value, key)
+	}
+	for _, param := range strings.Split(req.URL.RawQuery, "&") {
+		_, value, ok := strings.Cut(param, "=")
+		if !ok {
+			value = param
+		}
+		decoded, _ := url.QueryUnescape(value)
+		keys = append(keys, value, decoded)
+	}
+	return keys
 }
 
 func (d *Daemon) postUpstreamNotification(ctx context.Context, serverID string, srv manifest.ServerConfig, sessID, method string) error {
@@ -649,7 +751,7 @@ func (d *Daemon) postUpstreamNotification(ctx context.Context, serverID string, 
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
-		if err = d.applyUpstreamAuth(ctx, req, serverID, srv, refreshed); err != nil {
+		if err = d.applyUpstreamAuth(req, serverID, srv, refreshed); err != nil {
 			return err
 		}
 		if sessID != "" {
@@ -711,7 +813,7 @@ func (d *Daemon) listenUpstream(ctx context.Context, id string, srv manifest.Ser
 			return
 		}
 		req.Header.Set("Accept", "text/event-stream")
-		if d.applyUpstreamAuth(ctx, req, id, srv, forceRefresh) != nil {
+		if d.applyUpstreamAuth(req, id, srv, forceRefresh) != nil {
 			return
 		}
 		req.Header.Set("MCP-Protocol-Version", proto)
@@ -926,14 +1028,38 @@ func vaultRejected(id string) error {
 	return fmt.Errorf("upstream %s rejected vaulted header (HTTP 401)", id)
 }
 
-func (d *Daemon) applyUpstreamAuth(ctx context.Context, req *http.Request, serverID string, srv manifest.ServerConfig, forceRefresh bool) error {
+// renewalGrace is how long the end of the service waits for a token server. The app and the commands
+// wait about 5 seconds for the end of the service.
+const renewalGrace = 4 * time.Second
+
+// renewal returns the context for a request that can renew a sign-in. A token server can replace the
+// old tokens as soon as it has that request, so without its answer the sign-in is lost. An agent that
+// gives up does not end it, and Shutdown waits for done, but not much longer than grace.
+func (d *Daemon) renewal(grace time.Duration) (ctx context.Context, done func(), err error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if err := d.root.Err(); err != nil {
+		return nil, nil, err
+	}
+	d.bridgeWG.Add(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	stop := context.AfterFunc(d.root, func() { time.AfterFunc(grace, cancel) })
+	return ctx, func() {
+		stop()
+		cancel()
+		d.bridgeWG.Done()
+	}, nil
+}
+
+func (d *Daemon) applyUpstreamAuth(req *http.Request, serverID string, srv manifest.ServerConfig, forceRefresh bool) error {
 	broker := srv.EffectiveAuthTier() == "broker"
 	if broker {
-		// A token server can replace the old tokens as soon as it has the request. So an agent
-		// that gives up must not end a refresh, or the sign-in is lost.
-		refresh, cancel := context.WithTimeout(d.root, 30*time.Second)
-		tok, err := d.oauth.GetValidToken(refresh, serverID, srv.URL, forceRefresh)
-		cancel()
+		renewal, done, err := d.renewal(renewalGrace)
+		if err != nil {
+			return err
+		}
+		tok, err := d.oauth.GetValidToken(renewal, serverID, srv.URL, forceRefresh)
+		done()
 		if err != nil {
 			return err
 		}
