@@ -86,9 +86,8 @@ private struct ServiceRow: View {
                 case .moveData:
                     LateProgress(isActive: isMoving)
                     Button("Move Data…") {
-                        // The main window asks the question, and it can be behind this one.
-                        store.show(store.route)
-                        store.askToMoveData()
+                        // The main window asks the question, and it can be behind this one. It has room for only one form.
+                        if store.show(store.route) { store.askToMoveData() }
                     }
                     .disabled(isMoving)
                 }

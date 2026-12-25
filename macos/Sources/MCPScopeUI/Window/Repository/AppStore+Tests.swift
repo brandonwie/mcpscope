@@ -110,9 +110,7 @@ extension AppStore {
         case .restartService: repeatTests(in: slug, after: restartService())
         case .resume: repeatTests(in: slug, after: setPaused(false, server: server))
         case .signIn: signIn(to: server)
-        case .enterKey:
-            keyRequest = server
-            show(.servers(server))
+        case .enterKey: enterKey(of: server)
         case .review: if let repo = repo(slug) { review(repo) }
         case .tryAgain: testConnections(in: slug, of: servers)
         }

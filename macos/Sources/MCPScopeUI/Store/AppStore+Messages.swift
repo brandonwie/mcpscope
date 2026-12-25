@@ -133,8 +133,7 @@ extension AppStore {
         case (.restartService, _, _): restartService()
         case let (.signIn, server?, _): signIn(to: server)
         case let (.resume, server?, _): setPaused(false, server: server)
-        case let (.setHeader, server?, _):
-            if show(.servers(server)) { keyRequest = server }
+        case let (.setHeader, server?, _): enterKey(of: server)
         case let (.removeRepo, _, repo?): askToDisconnect(repo, removingFiles: false)
         case (.moveData, _, _): askToMoveData()
         case let (_, server?, _): show(.servers(server))
@@ -172,6 +171,19 @@ extension AppStore {
         if isFree { self.route = route }
         host?.openWindow()
         return isFree
+    }
+
+    /// Opens the form for the key of a server on its page. When another form is open, this only brings it to the front.
+    func enterKey(of server: String) {
+        if show(.servers(server)) { keyRequest = server }
+    }
+
+    /// Opens Connect with this repository, so that the user can review its files and connect it again.
+    func review(_ repo: RepoRow) { review(folder: repo.fullPath) }
+
+    /// When a form is open, this only brings it to the front: the page behind it keeps what it has found.
+    func review(folder: String) {
+        if show(.connect) { scan(folder: URL(fileURLWithPath: folder)) }
     }
 
     /// Follows a `mcpscope://` link. A link that the app does not know opens the overview. Any web page

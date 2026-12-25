@@ -3,13 +3,11 @@ import MCPScopeCore
 
 // What the buttons of the Health page do.
 extension AppStore {
-    func repair(_ finding: HealthFinding) {
+    package func repair(_ finding: HealthFinding) {
         switch finding.repair {
         case let .fix(item): fix(item)
         case let .signIn(server): signIn(to: server)
-        case let .enterKey(server):
-            keyRequest = server
-            show(.servers(server))
+        case let .enterKey(server): enterKey(of: server)
         case let .resume(server): setPaused(false, server: server)
         case .readAgain: refresh()
         case .restartService: restartService()
@@ -17,9 +15,7 @@ extension AppStore {
         case .tellService: tellServiceAboutServers()
         case .rewriteConfigFiles: rewriteConfigFiles()
         case .moveData: askToMoveData()
-        case let .review(folder):
-            show(.connect)
-            scan(folder: URL(fileURLWithPath: folder))
+        case let .review(folder): review(folder: folder)
         case let .open(place): show(place)
         case let .showInFinder(path):
             NSWorkspace.shared.reveal(URL(fileURLWithPath: (path as NSString).expandingTildeInPath))

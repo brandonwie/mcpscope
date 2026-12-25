@@ -89,9 +89,17 @@ extension MCPScopeSmoke {
     }
 
     static func checkOpenForm() async throws {
-        let host = FakeHost()
-        let store = AppStore(backend: FakeBackend(), host: host, preferences: AppPreferences(defaults: MemoryDefaults()))
+        let host = FakeHost(), cli = PageBackend()
+        let store = AppStore(backend: cli, host: host, preferences: AppPreferences(defaults: MemoryDefaults()))
+        // Health finds a server that nobody uses and that has no key, and an entry that someone has to look at.
+        cli.state.signedOut.insert("sentry")
+        cli.checks = [("broker.server.sentry", "warn", "missing a vaulted header secret", "The key of sentry is missing.", "")]
+        cli.conflicts = [("web-app", "direct_url_bypassing_broker", "claude", "notion", "x")]
         await store.refresh().value
+        await store.loadHealth().value
+        await store.loadAudit().value
+        func finding(_ button: String) throws -> HealthFinding { try value(of: store.healthSummary.findings.first { $0.button == button }) }
+        let missingKey = try finding("Enter Key…"), oldEntry = try finding("Review…")
         store.surfaceAppeared(.window)
         store.surfaceAppeared(.panel)
         store.route = .servers("notion")
@@ -101,16 +109,21 @@ extension MCPScopeSmoke {
         for (name, act) in [
             ("a link", { store.open(URL(string: "mcpscope://show/health")!) }), ("a page from the panel", { store.show(.repos("web-app")) }),
             ("a question from the panel", { store.askToSignOut(of: "notion") }), ("a key for a server", { store.fix(needsKey) }),
+            ("a key that Health misses", { store.repair(missingKey) }), ("a repository to review", { store.repair(oldEntry) }),
         ] as [(String, () -> Void)] {
             host.opened = []
             act()
-            try expect(host.opened == ["window"] && store.route == .servers("notion") && store.confirmation == nil && store.keyRequest == nil,
-                       "\(name) that only brings the open form to the front")
+            try expect(host.opened == ["window"] && store.route == .servers("notion") && store.confirmation == nil && store.keyRequest == nil
+                && store.scannedFolder == nil, "\(name) that only brings the open form to the front")
         }
 
         host.hasOpenSheet = false
         store.fix(needsKey)
         try expect(store.route == .servers("linear") && store.keyRequest == "linear", "the form for the key when no other one is open")
+        store.repair(missingKey)
+        try expect(store.route == .servers("sentry") && store.keyRequest == "sentry", "the same form from Health")
+        store.repair(oldEntry)
+        try expect(store.route == .connect && store.scannedFolder?.path == "/tmp/web-app", "Connect with the folder of the repository")
         store.askToSignOut(of: "notion")
         try expect(store.route == .servers("notion") && store.confirmation != nil, "the question when no form is open")
     }

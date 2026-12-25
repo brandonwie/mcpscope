@@ -539,6 +539,10 @@ extension MCPScopeSmoke {
         store.repair(problems[0], in: "web-app")
         try expect(store.isRepairing(problems[0], in: "web-app"), "one click is enough")
         try await eventually("new files, then the same test") { cli.calls == ["render web-app", "verify web-app notion"] && !store.isTesting(store.repo("web-app")!) }
+        host.hasOpenSheet = true
+        store.repair(problems[1], in: "web-app")
+        try expect(store.keyRequest == nil && store.route == .overview && host.opened == ["window"], "no second form over an open one")
+        (host.hasOpenSheet, host.opened) = (false, [])
         store.repair(problems[1], in: "web-app")
         try expect(store.keyRequest == "notion" && store.route == .servers("notion") && host.opened == ["window"], "the form for the key")
 

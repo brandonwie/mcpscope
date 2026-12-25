@@ -33,10 +33,4 @@ extension AppStore {
         if let slug { return repo(slug) }
         return preferences.lastOpenedRepo.flatMap(repo) ?? reposByName.first
     }
-
-    /// Opens Connect with this repository, so that the user can review its files and connect it again.
-    func review(_ repo: RepoRow) {
-        show(.connect)
-        scan(folder: URL(fileURLWithPath: repo.fullPath))
-    }
 }
