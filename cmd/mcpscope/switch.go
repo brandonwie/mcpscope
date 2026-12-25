@@ -153,7 +153,7 @@ func endPause(name, where string) string {
 
 // blocker says what still keeps agents from a server that is on, and how to change that.
 func blocker(path, name string) (words string) {
-	if m, err := loadManifest(path); err == nil && pausedOnDisk(m.Servers[name].EffectiveBrokerID(name)) {
+	if m, err := loadManifest(path); err == nil && pausedOnDisk(manifest.DefaultStateDir(), m.Servers[name].EffectiveBrokerID(name)) {
 		return endPause(name, "")
 	}
 	_ = callService(path, serviceTimeout, func(ctx context.Context, bc *broker.Client, m *manifest.Manifest) error {

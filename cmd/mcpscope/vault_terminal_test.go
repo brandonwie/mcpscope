@@ -86,6 +86,7 @@ func TestVaultAsksInATerminal(t *testing.T) {
 		code         int
 	}{
 		{"Ctrl-C", "private", true, 1},
+		{"a blank", " \n", false, 1},
 		{"a key", "private-value\n", false, 0},
 	} {
 		w := runInTerminal(t, "vault", "set-header", "sentry", "X-Org-Key", "--value-stdin")

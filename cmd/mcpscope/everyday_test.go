@@ -214,7 +214,10 @@ func TestServersThatCannotBePausedOrSignedIn(t *testing.T) {
 		{"pause postgres-local", "stdio_mode=direct"},
 		{"login playwright", "runs on this computer"},
 		{"login sentry", "mcpscope vault set-header sentry"},
-		{"logout sentry", "mcpscope vault set-header sentry"},
+		{"logout sentry", "mcpscope vault clear-headers sentry"},
+		{"broker logout sentry", "mcpscope vault clear-headers sentry"}, // a key is gone for good, and no sign-in brings it back
+		{"broker logout playwright", "runs on this computer"},
+		{"broker logout github", "each agent connects to github by itself"},
 		{"login github", "each agent connects to github by itself"},
 		{"kill gone on", `MCPScope has no server named "gone"`},
 		{"kill gone off", `MCPScope has no server named "gone"`},
