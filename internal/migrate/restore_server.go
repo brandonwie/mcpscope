@@ -29,35 +29,19 @@ type serverRestore struct {
 
 // RestoreBackup takes back the change behind a backup of any kind.
 func RestoreBackup(stateDir, backupID string) (*RestoreReport, error) {
-	if stateDir == "" {
-		stateDir = manifest.DefaultStateDir()
-	}
-	rec, err := readReceipt(stateDir, backupID)
+	r, err := newRestoration(stateDir, backupID)
 	if err != nil {
 		return nil, err
 	}
-	settings := rec.item("manifest")
-	if rec.item(lostServers) != nil {
-		r, err := newRestoration(stateDir, backupID)
-		if err == nil {
-			err = r.restoreServers()
-		}
-		if err != nil {
-			return nil, err
-		}
-		return r.rep, nil
-	}
-	if rec.Server == "" || settings == nil {
+	switch settings := r.rec.item("manifest"); {
+	case r.rec.item(lostServers) != nil:
+		err = r.restoreServers()
+	case r.rec.Server != "" && settings != nil:
+		err = manifest.WithLock(settings.OriginalPath, serverRestore{r, r.rec.Server}.withKeys)
+	default:
 		return Restore(stateDir, backupID)
 	}
-	r := serverRestore{name: rec.Server, restoration: &restoration{
-		rec: rec, state: stateDir, bundle: filepath.Join(backupsRoot(stateDir), backupID),
-		rep:   &RestoreReport{BackupID: backupID, RestoredItems: []string{}, RemovedPaths: []string{}, Skipped: []string{}},
-		gone:  map[string]manifest.ServerConfig{},
-		back:  map[string]manifest.ServerConfig{},
-		notes: map[string]string{}, rest: map[string][]byte{},
-	}}
-	if err := manifest.WithLock(settings.OriginalPath, r.withKeys); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	return r.rep, nil

@@ -67,7 +67,7 @@ func Places(m *manifest.Manifest, slug string, agents []string, opts Options) ([
 		} else if dir != "" && !settings && !kept && slices.Contains(agents, rec.Vendor) {
 			add("repo_stub", rec.Vendor, key)
 		}
-		if dir := rec.folder(key); slices.Contains(agents, rec.Vendor) && key == ConfigFile(dir, rec.Vendor) {
+		if slices.Contains(agents, rec.Vendor) && key == ConfigFile(dir, rec.Vendor) {
 			if path := r.moved(dir, rec.Vendor); path != "" {
 				list = append(list, Place{"global_config", rec.Vendor, path, true})
 			}
