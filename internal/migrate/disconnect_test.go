@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 func (s *sandbox) disconnect(slug string, clean bool) *DisconnectReport {
@@ -174,6 +175,46 @@ func TestARestoredRepositoryGetsAFreeName(t *testing.T) {
 	if rep := s.disconnect("web-app-2", true); !rep.Cleaned {
 		t.Errorf("%+v", rep)
 	}
+}
+
+// The main repository of a worktree cannot always take it over: the worktree can have a server of its owner
+// with the same name. Then its agents get nothing, and no report said so.
+func TestAWorktreeThatItsMainRepositoryCannotServe(t *testing.T) {
+	alone := func(o *AdoptOptions) { o.Confirm = []string{"worktree"} }
+	prepare := func(t *testing.T) (s *sandbox, login, id string) {
+		s = newSandbox(t)
+		s.save(catalog("notion", "linear"))
+		web := s.newRepo("web-app")
+		login = s.worktree(web, "web-app-login")
+		s.write(filepath.Join(login, ".mcp.json"), `{"mcpServers": {`+notionEntry+`}}`)
+		s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}} // a note`) // its own trouble is no news
+		id = s.connect(login, alone, takeover, with("notion")).BackupID
+		s.connect(web, with("notion", "linear"), func(o *AdoptOptions) { o.Vendors = []string{"codex"} })
+		m := s.settings()
+		repo := m.Repos["web-app"]
+		repo.Vendors = renderer.Agents
+		m.Repos["web-app"] = repo
+		s.save(m)
+		return s, login, id
+	}
+	t.Run("restore", func(t *testing.T) {
+		s, _, id := prepare(t)
+		want := "~/web-app-login/.mcp.json does not have the servers of web-app, because it already has the entry notion, and MCPScope did not write it. Repair it with: mcpscope adopt ~/web-app --takeover-foreign"
+		if rep := s.restore(id); !slices.Equal(rep.Skipped, []string{want}) {
+			t.Errorf("%q", rep.Skipped)
+		}
+	})
+	t.Run("disconnect", func(t *testing.T) {
+		s, login, _ := prepare(t)
+		s.edit("web-app-login/.mcp.json", `"mcpServers": {`, `"mcpServers": {`+linearEntry+`, `)
+		rep := s.disconnect("web-app-login", true)
+		if len(rep.BlockedFiles) != 1 || rep.BlockedFiles[0].Path != filepath.Join(login, ".mcp.json") || !strings.Contains(rep.BlockedFiles[0].Reason, "linear") || rep.WorktreeOf != "web-app" {
+			t.Errorf("%+v", rep)
+		}
+		if s.restore(rep.BackupID); s.disconnect("web-app", true).BlockedFiles == nil {
+			t.Error("a list is null")
+		}
+	})
 }
 
 // A worktree that was connected on its own belongs to its main repository again. Without that, its

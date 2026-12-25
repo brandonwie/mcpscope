@@ -83,6 +83,23 @@ func TestConnectAWorktreeOfAConnectedRepository(t *testing.T) {
 	}
 }
 
+// A worktree goes back to its main repository, but its owner can have a server there with the same name. The
+// report said that all of its agents get the servers.
+func TestRemoveRepoNamesWhatTheMainRepositoryCannotWrite(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	addWorktree(t, "web-app", filepath.Join(home, "web-app-fix"))
+	succeeds(t, "render")
+	succeeds(t, "adopt web-app-fix --confirm worktree")
+	succeeds(t, "off linear --repo web-app-fix")
+	text := readFile(t, "web-app-fix/.mcp.json")
+	writeFile(t, "web-app-fix/.mcp.json", strings.Replace(text, `"mcpServers": {`, `"mcpServers": {"linear": {"command": "linear-mcp"},`, 1))
+	succeeds(t, "remove-repo web-app-fix --clean", "It is a worktree of web-app, so its agents get the servers of web-app now.\n"+
+		"  not for Claude Code: ~/web-app-fix/.mcp.json: somebody changed the entry linear after MCPScope wrote it. Repair it with: mcpscope adopt ~/web-app --takeover-foreign\n"+
+		"Undo with: mcpscope restore ")
+}
+
 func TestTwoFoldersWithOneName(t *testing.T) {
 	home := testHome(t)
 	path := saveFixture(t, home)

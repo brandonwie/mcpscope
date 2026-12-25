@@ -205,7 +205,14 @@ func (r *restoration) run() error {
 		r.skip("%s came later. That place is a link again, so only the backup of this restore has it now. To take the restore back, run: mcpscope restore %s", where, id)
 	}
 	if r.rec.RepoPath != "" && r.next != nil {
-		handBack(r.next, realPath(r.rec.RepoPath), r.repos[0].slug, renderer.Options{StateDir: r.state})
+		keeper, blocked := handBack(r.next, realPath(r.rec.RepoPath), r.repos[0].slug, renderer.Options{StateDir: r.state})
+		for _, f := range blocked {
+			note := fmt.Sprintf("%s does not have the servers of %s, because %s.", renderer.Tilde(f.Path), keeper, f.Reason)
+			if f.Repair != "" {
+				note += " Repair it with: " + f.Repair
+			}
+			r.skip("%s", note)
+		}
 	}
 	r.rep.RemovedPaths = slices.DeleteFunc(r.rep.RemovedPaths, func(path string) bool {
 		_, err := os.Lstat(path)
