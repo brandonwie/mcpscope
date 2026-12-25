@@ -113,12 +113,9 @@ private func render(to folder: String, _ options: Options) async {
     var acts: [@MainActor () async -> Void] = []
     for scene in scenes {
         for (mode, appearance) in options.looks {
-            // No scene sees what the one before it has chosen.
-            UserDefaults.standard.removePersistentDomain(forName: "mcpscope-snapshots")
             let backend = scene.sample(scene.mood)
             if let sample = backend as? Sample { scene.setUp(sample) }
-            let store = AppStore(backend: backend, daemon: SampleDaemon(),
-                                 preferences: AppPreferences(defaults: UserDefaults(suiteName: "mcpscope-snapshots")!), timing: endless)
+            let store = AppStore(backend: backend, daemon: SampleDaemon(), preferences: AppPreferences(defaults: SampleDefaults()), timing: endless)
             if case let .window(route) = scene.surface { store.route = route }
             await store.refresh().value
             await store.loadActivity().value
