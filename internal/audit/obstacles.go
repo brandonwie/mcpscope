@@ -85,6 +85,32 @@ func (f *folder) findObstacles() {
 			}
 		}
 	}
+	if f.clash = f.codexClash(); !f.InManifest { // a connected folder keeps working, only connecting again fails
+		f.block(f.clash)
+	}
+}
+
+// codexClash finds a server for which Codex has a command in its own settings, while connecting
+// writes an address into the folder, or the other way round. Codex puts the two together, and then it
+// does not start in that folder at all.
+func (f *folder) codexClash() string {
+	for _, s := range f.globals {
+		for _, own := range s.Servers {
+			srv := f.catalog.Servers[own.Name]
+			_, listed := f.repo.Servers[own.Name]
+			hasCommand, getsCommand := own.Transport == "stdio", srv.Transport == "stdio" && !srv.UsesDaemonStdio()
+			if s.Vendor != "codex" || listed || !f.handled[own.Name] || !srv.AllowsVendor("codex") || !slices.Contains(f.agents(), "codex") || hasCommand == getsCommand {
+				continue
+			}
+			has, gets := "an address", "a command"
+			if hasCommand {
+				has, gets = gets, has
+			}
+			return fmt.Sprintf("Codex has %s for %s in %s, and MCPScope would give it %s. Codex does not start in a folder with both. Remove it there with `codex mcp remove %s`, or %s",
+				has, own.Name, words.Path(s.ConfigPath), gets, own.Name, f.leaveOut("codex"))
+		}
+	}
+	return ""
 }
 
 // block notes what is in the way. The first one is enough: people do one thing after the other.

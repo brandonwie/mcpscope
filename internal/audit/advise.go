@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -204,8 +205,8 @@ func (f *folder) repair(what string, flags ...string) string {
 	if !f.canConnect() {
 		return "Remove the entry by hand if you do not need it."
 	}
-	if f.inWay != "" {
-		what = f.inWay + " Then: " + what
+	if first := cmp.Or(f.inWay, f.clash); first != "" {
+		what = first + " Then: " + what
 	}
 	return what + f.command(flags...)
 }

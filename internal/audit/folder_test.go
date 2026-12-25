@@ -113,6 +113,50 @@ func TestReviewBringsAMovedRepositoryBack(t *testing.T) {
 	}
 }
 
+// Codex does not start in a folder when its own settings have a command for a server and the file in
+// the folder has an address, or the other way round. So connecting refuses that, and the review names it.
+func TestReviewNamesAServerThatWouldStopCodex(t *testing.T) {
+	home := isolatedHome(t)
+	webApp := newRepo(t, filepath.Join(home, "web-app"))
+	write(t, filepath.Join(webApp, ".mcp.json"), mcpJSON(notionEntry, `"postgres-local":{"command":"mcpscope","args":["stdio-shim","--repo","web-app","--server","postgres-local","--","postgres-mcp"]}`))
+	const (
+		command = "[mcp_servers.%s]\nenabled = false\ncommand = \"my-mcp\"\n"
+		address = "[mcp_servers.%s]\nurl = \"https://mcp.example.com/mcp\"\n"
+		clash   = "Codex has %s for %s in ~/.codex/config.toml, and MCPScope would give it %s. Codex does not start in a folder with both. " +
+			"Remove it there with `codex mcp remove %[2]s`, or connect without Codex: `mcpscope adopt ~/web-app --takeover-foreign --vendors "
+	)
+	notion := fmt.Sprintf(clash, "a command", "notion", "an address")
+	on := map[string]manifest.ServerToggle{"notion": {Enabled: true}}
+	for _, tc := range []struct {
+		name, settings string
+		repo           *manifest.RepoConfig // nil for a folder that is not connected
+		says           string
+	}{
+		{"a command", fmt.Sprintf(command, "notion"), nil, "MCPScope cannot connect this folder yet. " + notion + "agy,claude,opencode`."},
+		{"a command for a server that nobody has here", fmt.Sprintf(command, "linear"), nil, ""},
+		{"the same address", fmt.Sprintf(address, "notion"), nil, ""},
+		{"a connected folder", fmt.Sprintf(command, "notion"), &manifest.RepoConfig{Vendors: []string{"claude", "codex"}}, notion + "claude`. Then: Let MCPScope take it over after a backup: "},
+		{"a server that is on the list already", fmt.Sprintf(command, "notion"), &manifest.RepoConfig{Vendors: []string{"claude", "codex"}, Servers: on}, ""},
+		{"a folder without Codex", fmt.Sprintf(command, "notion"), &manifest.RepoConfig{Vendors: []string{"claude"}}, ""},
+	} {
+		write(t, filepath.Join(home, ".codex", "config.toml"), tc.settings)
+		m := newManifest(nil)
+		m.Servers["postgres-local"] = manifest.ServerConfig{Transport: "stdio", StdioMode: "direct", Command: "postgres-mcp"}
+		if tc.repo != nil {
+			tc.repo.Path = webApp
+			m.Repos = map[string]manifest.RepoConfig{"web-app": *tc.repo}
+		}
+		got := review(t, webApp, m)
+		text := texts(got)
+		if !strings.Contains(text, tc.says) || strings.Contains(text, "does not start") != (tc.says != "") || strings.Contains(text, "cannot update") {
+			t.Errorf("%s: %s", tc.name, text)
+		}
+		if blocked := tc.repo == nil && tc.says != ""; blocked != (got["recommended_action"] == "none") || blocked == (got["can_adopt_safe"] == true) {
+			t.Errorf("%s: %v, %v", tc.name, got["recommended_action"], got["can_adopt_safe"])
+		}
+	}
+}
+
 // On a Mac, ~/DEV/Web-App is ~/dev/web-app. The review offered to connect it a second time.
 func TestReviewKnowsAFolderByItsOtherName(t *testing.T) {
 	home := isolatedHome(t)

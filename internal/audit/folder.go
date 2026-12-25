@@ -59,6 +59,7 @@ type folder struct {
 	instead string            // why the folder cannot be connected by itself, and what to do then
 	inWay   string            // what the user has to do before MCPScope can write its files
 	linked  string            // a link in place of a file of a connected folder: only connecting again replaces it
+	clash   string            // a server that would stop Codex here after a connect, and what to do first
 	shared  map[string]string // agent and the file in Git that MCPScope would need for it
 
 	b3, b3Elsewhere bool // B3 writes a file that MCPScope needs, or another one
@@ -108,8 +109,8 @@ func (c *computer) review(slug, path string, connected bool) RepoAudit {
 	}
 
 	f.findShared()
-	f.findObstacles()
 	f.sortServers()
+	f.findObstacles()
 	if !connected {
 		f.instead = f.connectInstead()
 	}
