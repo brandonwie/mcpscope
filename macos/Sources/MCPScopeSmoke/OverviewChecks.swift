@@ -250,7 +250,7 @@ extension MCPScopeSmoke {
             ("codex.trust", "warn", "missing … for: /tmp/web-app", "Codex does not trust these folders yet: /tmp/web-app.", "Open Codex once."),
         ]
         await store.loadHealth().value
-        try expect(store.healthSummary == nil, "nothing before all results are there, so that no line moves")
+        try expect(store.healthSummary.isChecking, "nothing before all results are there, so that no line moves")
         await store.loadAudit().value
         var health = try value(of: store.healthSummary)
         try expect(health.findings.map(\.title) == ["Sign in to linear", "Codex does not trust these folders yet", "sentry needs a sign-in"],
@@ -296,7 +296,7 @@ extension MCPScopeSmoke {
         try expect(cli.calls.last == "sync", "a service that reads its servers again")
         cli.checks.removeLast()
         await store.loadHealth().value
-        try expect(store.healthSummary?.fineTitle == "All 2 checks are fine", "the answer when nothing is wrong")
+        try expect(store.healthSummary.fineTitle == "All 2 checks are fine", "the answer when nothing is wrong")
 
         // A result stays when a later check cannot run, and the page says so.
         cli.auditError = "no answer"
@@ -341,11 +341,11 @@ extension MCPScopeSmoke {
         cli.files = []
         await store.loadConfigFiles().value
         await store.loadAudit().value
-        try expect(store.healthSummary?.findings.map(\.title) == ["linear goes to its server directly in web-app"], "an entry that goes around MCPScope")
+        try expect(store.healthSummary.findings.map(\.title) == ["linear goes to its server directly in web-app"], "an entry that goes around MCPScope")
         cli.readOnly = ["web-app"]
         cli.state.revision += 1
         await store.refresh().value
-        try expect(store.healthSummary?.findings.isEmpty == true, "agents in a read-only repo keep their own entries")
+        try expect(store.healthSummary.findings.isEmpty == true, "agents in a read-only repo keep their own entries")
         cli.readOnly = []
         cli.state.revision += 1
         await store.refresh().value
@@ -353,12 +353,12 @@ extension MCPScopeSmoke {
         cli.conflicts = [("web-app", "legacy_broker_endpoint", "codex", "linear", "x")]
         await store.loadHealth().value
         await store.loadAudit().value
-        try expect(store.healthSummary?.findings.map(\.button) == ["Rewrite"], "MCPScope writes over its own old entry: \(String(describing: store.healthSummary))")
+        try expect(store.healthSummary.findings.map(\.button) == ["Rewrite"], "MCPScope writes over its own old entry: \(String(describing: store.healthSummary))")
 
         // Without a new report about the files the check speaks for itself.
         cli.broken = ["render"]
         await store.loadHealth().value
-        try expect(store.healthSummary?.findings.first?.title == "Some config files are out of date", "no answer from an old report")
+        try expect(store.healthSummary.findings.first?.title == "Some config files are out of date", "no answer from an old report")
         let other = await makeStore(cli)
         await other.loadHealth().value
         await other.loadAudit().value
@@ -396,7 +396,7 @@ extension MCPScopeSmoke {
         await blind.loadHealth().value
         await blind.loadAudit().value
         try expect(blind.answer().headline.title == "MCPScope cannot read its state"
-            && blind.healthSummary?.findings.map(\.title) == ["The settings are still in the folders of an older version"],
+            && blind.healthSummary.findings.map(\.title) == ["The settings are still in the folders of an older version"],
             "the reason only once: \(String(describing: blind.healthSummary))")
 
         cli.state.hasManifest = true

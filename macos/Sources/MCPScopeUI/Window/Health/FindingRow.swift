@@ -28,8 +28,12 @@ struct FindingRow: View {
                 if !finding.places.isEmpty { PlaceList(places: finding.places) }
             }
             .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 16)
+            // A button reaches above the words beside it. The words always leave that room, so that nothing moves when a
+            // button comes or goes.
+            .padding(.top, 4)
+            Spacer(minLength: 0)
             if let title = finding.button {
+                LateProgress(isActive: store.isRepairing(finding))
                 if isFirstProblem { button(title).buttonStyle(.borderedProminent) } else { button(title) }
             }
         }

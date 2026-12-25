@@ -1,3 +1,4 @@
+import Foundation
 import MCPScopeCore
 
 /// One line of the Health page about something that is not simply fine.
@@ -9,6 +10,8 @@ public struct HealthFinding: Identifiable, Equatable, Sendable {
         case signIn(String)
         case enterKey(String)
         case resume(String)
+        /// Reads the state again.
+        case readAgain
         case restartService
         /// The service reads the list of servers again.
         case tellService
@@ -49,6 +52,7 @@ public struct HealthFinding: Identifiable, Equatable, Sendable {
         case .signIn: return glyph == .working ? "Open Again" : "Sign In"
         case .enterKey: return "Enter Key…"
         case .resume: return "Resume"
+        case .readAgain: return "Try Again"
         case .restartService: return "Restart"
         case .tellService: return "Tell the Service"
         case .rewriteConfigFiles: return "Rewrite"
@@ -87,7 +91,18 @@ extension HealthFinding {
     }
 }
 
+extension AttentionItem {
+    /// A newer status can also say that config files are old, or that somebody has changed them.
+    var isAboutConfigFiles: Bool { ["files_old", "file_changed"].contains(code) }
+}
+
 extension DoctorCheck {
+    /// The check wants Codex to trust the folders, but Codex has no settings file at all.
+    var isAboutMissingCodexSettings: Bool {
+        guard name == "codex.trust", result != .ok, let path = detail.firstMatch(of: #/(?:could not read|in) (.+?\.toml)/#)?.1 else { return false }
+        return !FileManager.default.fileExists(atPath: (String(path) as NSString).expandingTildeInPath)
+    }
+
     /// The command at the end of the advice, for Copy Command. Nil when there is none, or a list of several.
     var advisedCommand: String? {
         guard let command = remediation?.firstMatch(of: #/: ((?:mcpscope|cp) .+)$/#)?.1 else { return nil }

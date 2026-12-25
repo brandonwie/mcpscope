@@ -8,24 +8,21 @@ struct HealthView: View {
     var body: some View {
         PageForm {
             Section {
-                if let summary = store.healthSummary {
-                    let first = summary.findings.first { $0.rank < 2 }
-                    ForEach(summary.findings) { FindingRow(finding: $0, isFirstProblem: $0.id == first?.id) }
-                    if let title = summary.fineTitle { FineChecks(title: title, sentences: summary.fine, isAll: summary.findings.isEmpty) }
-                } else {
+                let summary = store.healthSummary, first = summary.findings.first { $0.rank < 2 }
+                ForEach(summary.findings) { FindingRow(finding: $0, isFirstProblem: $0.id == first?.id) }
+                if summary.isChecking {
                     HStack(spacing: Theme.gap) {
                         GlyphView(glyph: .working, size: 15).frame(width: Theme.gutter)
                         Text("Checking…")
                     }
                 }
+                if let title = summary.fineTitle { FineChecks(title: title, sentences: summary.fine, isAll: summary.findings.isEmpty) }
             }
             VersionsSection()
         }
         .navigationTitle("Health")
         .toolbar {
-            Button("Rewrite Config Files") { store.rewriteConfigFiles() }
-                .help("Write the config files of all repositories and their worktrees again")
-                .disabled(store.isPending(.global(.configFiles)))
+            RewriteButton()
             ReloadButton(title: "Check Again", isLoading: store.health.isLoading || store.audit.isLoading)
         }
         .loadsResults {
@@ -33,6 +30,18 @@ struct HealthView: View {
             store.loadAudit()
             store.loadVersions()
         }
+    }
+}
+
+private struct RewriteButton: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        let isBusy = store.isPending(.global(.configFiles))
+        ProgressButton(title: "Rewrite Config Files", symbol: "square.and.pencil", isBusy: isBusy) { store.rewriteConfigFiles() }
+            .labelStyle(.titleAndIcon)
+            .help("Write the config files of all repositories and their worktrees again")
+            .disabled(isBusy)
     }
 }
 

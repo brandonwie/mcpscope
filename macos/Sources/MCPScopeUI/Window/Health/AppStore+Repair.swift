@@ -11,6 +11,7 @@ extension AppStore {
             keyRequest = server
             show(.servers(server))
         case let .resume(server): setPaused(false, server: server)
+        case .readAgain: refresh()
         case .restartService: restartService()
         case .tellService: tellServiceAboutServers()
         case .rewriteConfigFiles: rewriteConfigFiles()
@@ -31,6 +32,7 @@ extension AppStore {
         switch finding.repair {
         case let .fix(item): return isFixing(item)
         case let .signIn(server), let .enterKey(server), let .resume(server): return isPending(.server(server))
+        case .readAgain: return isPending(.global(.refresh))
         case .restartService, .tellService: return isPending(.global(.service))
         case .rewriteConfigFiles: return isPending(.global(.configFiles))
         case .moveData: return isPending(.global(.migration))
@@ -42,8 +44,17 @@ extension AppStore {
     @discardableResult
     public func tellServiceAboutServers() -> Task<Void, Never> {
         change(.global(.service), failure: "Could not tell the service about the servers") { [self] in
-            _ = try await backend.syncBroker()
-            post(.success, "The service knows all servers.", about: .global(.service))
+            // The command also ends well when the service has refused some of them.
+            let refused = try await backend.syncBroker().errors ?? []
+            if refused.isEmpty {
+                post(.success, "The service knows all servers.", about: .global(.service))
+            } else {
+                // Each line starts with the ID that the service has for the server.
+                let ids = refused.map { String($0.prefix { $0 != ":" }) }
+                let names = ids.map { id in servers.first { $0.brokerKey == id }?.name ?? id }.sorted()
+                post(.warning, "The service did not accept \(names.formatted(.list(type: .and))).", detail: noticeDetail(refused),
+                     about: .global(.service))
+            }
             loadHealth()
         }
     }
