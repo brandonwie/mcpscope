@@ -95,6 +95,29 @@ func TestAddAServerWithAKey(t *testing.T) {
 	succeeds(t, "add github-docs https://docs.example.com/mcp --key-header Authorization --value-stdin", "Most servers want the word Bearer and a space in front of the key.")
 }
 
+func TestAddAKeyWithoutAKeyStore(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	before := readFile(t, path)
+	breakKeyStore(t, home)
+	input(t, "private-value")
+	refuses(t, "add figma https://figma.example.com/mcp --key-header X-Api-Key --value-stdin", "MCPScope cannot open its encrypted key store, so nothing changed: ")
+	if readFile(t, path) != before {
+		t.Error("the settings changed")
+	}
+}
+
+// breakKeyStore leaves the encrypted file without the key for it.
+func breakKeyStore(t *testing.T, home string) {
+	t.Helper()
+	if err := keyStore(t, home).PutHeader(onboard.HeaderRef("other", "X-Api-Key"), "https://other.example.com/mcp", "other-value"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(manifest.VaultDir(home), "vault.key")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAddRefuses(t *testing.T) {
 	home := testHome(t)
 	path := saveFixture(t, home)
@@ -134,7 +157,12 @@ func TestAddRefuses(t *testing.T) {
 		{"add figma --env " + key + " -- figma-mcp", "--env takes a name and a value"},
 		{"add figma --env " + key + "=1 -- figma-mcp", "--env takes a name and a value"},
 		{"add " + key + " https://figma.example.com/mcp", "the name looks like a key"},
+		{"add figma https://figma.example.com/mcp --key-header X-Api-Key --value-stdin=short-one", "--value-stdin takes no value"},
 	}
+	for _, name := range []string{"PGPASSWORD", "MYSQL_PWD", "DB_PASS", "GITHUB_PAT", "githubToken", "OPENAI_APIKEY", "AWS_CREDENTIALS"} {
+		usage = append(usage, struct{ line, want string }{"add figma --env " + name + "=short-one -- figma-mcp", "the value of " + name + " looks like a key"})
+	}
+	usage = append(usage, struct{ line, want string }{"add figma --env SESSION_JWT=aaa.bbb.short-one -- figma-mcp", "the value of SESSION_JWT looks like a key"})
 	for _, tc := range usage {
 		out, err := captureRun(t, strings.Fields(tc.line)...)
 		var wrong *usageError
@@ -147,13 +175,25 @@ func TestAddRefuses(t *testing.T) {
 	refuses(t, "add linear https://other.example.com/mcp", "linear is already in MCPScope (https://linear.example.com/mcp)", "mcpscope remove linear")
 	refuses(t, "add playwright -- npx", "playwright is already in MCPScope (a local server)")
 	refuses(t, "add linear-team https://other.example.com/mcp", "the name linear-team is taken, because MCPScope uses it in the address of linear")
-	refuses(t, "add figma -- figma-mcp --dir=/home/me/notes", "--dir ~/notes in place of --dir=~/notes")
+	refuses(t, "add figma -- figma-mcp --dir=/home/me/notes", "a word of the command has the path of a home folder", "--dir ~/notes in place of --dir=~/notes")
+	refuses(t, "add figma --env PATH=/usr/bin:/home/me/bin -- figma-mcp", "the value of PATH has the path of a home folder", "${HOME}")
 	if readFile(t, path) != before {
 		t.Error("a refused command changed the settings")
 	}
+	// Settings from an older version can have a key in an address.
+	m := readManifest(t, path)
+	sentry := m.Servers["sentry"]
+	sentry.URL += "?token=short-one"
+	m.Servers["sentry"] = sentry
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := captureRun(t, "add", "sentry", "https://sentry.example.com/mcp"); err == nil || !strings.Contains(err.Error(), "sentry is already in MCPScope (https://sentry.example.com/mcp?") || strings.Contains(err.Error(), "short-one") {
+		t.Errorf("a server with a key in its address: %v", err)
+	}
 	// A name in place of the key is what the errors ask for.
-	succeeds(t, "add figma --env API_KEY=${FIGMA_KEY} -- figma-mcp --token ${FIGMA_KEY}")
-	if srv := readManifest(t, path).Servers["figma"]; !slices.Equal(srv.Args, []string{"--token", "${FIGMA_KEY}"}) || srv.Env["API_KEY"] != "${FIGMA_KEY}" {
+	succeeds(t, "add figma --env API_KEY=${FIGMA_KEY} --env PGPASSWORD=${FIGMA_KEY} --env PGPASSFILE=~/.pgpass -- figma-mcp --token ${FIGMA_KEY}")
+	if srv := readManifest(t, path).Servers["figma"]; !slices.Equal(srv.Args, []string{"--token", "${FIGMA_KEY}"}) || srv.Env["API_KEY"] != "${FIGMA_KEY}" || srv.Env["PGPASSWORD"] != "${FIGMA_KEY}" {
 		t.Errorf("saved %+v", srv)
 	}
 }

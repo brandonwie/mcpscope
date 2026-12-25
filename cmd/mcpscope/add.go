@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -137,7 +138,7 @@ func localServer(command []string, env repeated) (manifest.ServerConfig, error) 
 	if len(command) == 0 || strings.TrimSpace(command[0]) == "" {
 		return srv, usagef("the command of the server is missing behind the two dashes")
 	}
-	const instead = "looks like a key, and the settings never hold one. Write ${NAME} in its place, and set that variable where your agents start"
+	const instead = "looks like a key, and the settings never hold one. Write ${NAME} in its place, in a shell with single quotes around it, and set that variable where your agents start"
 	if _, _, found := manifest.RedactCommand(command[0], command[1:]); found || slices.ContainsFunc(command, holdsKey) {
 		return srv, usagef("something in the command %s", instead)
 	}
@@ -150,7 +151,8 @@ func localServer(command []string, env repeated) (manifest.ServerConfig, error) 
 		if !ok || !variableName.MatchString(name) || holdsKey(name) {
 			return srv, usagef("--env takes a name and a value, such as --env LOG_LEVEL=debug")
 		}
-		if holdsKey(pair) || manifest.CheckNoSecretsKeyValue(name, value) != nil {
+		// A command knows more names that mean a key, such as PGPASSWORD, than the settings refuse.
+		if _, _, found := manifest.RedactCommand("env", []string{pair}); found || holdsKey(pair) || manifest.CheckNoSecretsKeyValue(name, value) != nil {
 			return srv, usagef("the value of %s %s", name, instead)
 		}
 		if srv.Env == nil {
@@ -164,7 +166,7 @@ func localServer(command []string, env repeated) (manifest.ServerConfig, error) 
 // putInto puts the new server into the settings, or says what is in its way.
 func (a addition) putInto(m *manifest.Manifest) error {
 	if old, taken := m.Servers[a.name]; taken {
-		what := old.URL
+		what, _ := manifest.RedactText(old.URL) // from a time when an address could have a key
 		if old.Transport == "stdio" {
 			what = "a local server"
 		}
@@ -178,6 +180,11 @@ func (a addition) putInto(m *manifest.Manifest) error {
 	}
 	m.Servers[a.name] = a.srv
 	if err := m.Validate(); err != nil {
+		for _, name := range slices.Sorted(maps.Keys(a.srv.Env)) {
+			if strings.Contains(err.Error(), ".env."+name+": use $HOME") {
+				return fmt.Errorf("the value of %s has the path of a home folder behind other text. Write ${HOME} in place of that folder, in a shell with single quotes around it", name)
+			}
+		}
 		if strings.Contains(err.Error(), "home path") {
 			return errors.New("a word of the command has the path of a home folder behind other text. The settings can hold such a path only as a word of its own, such as --dir ~/notes in place of --dir=~/notes")
 		}
@@ -230,7 +237,7 @@ func (a addition) save(key string) error {
 	if a.header == "" {
 		return manifest.Save(a.path, m)
 	}
-	store, err := oauth.NewStore(a.state)
+	store, err := openKeyStore(a.state)
 	if err != nil {
 		return err
 	}

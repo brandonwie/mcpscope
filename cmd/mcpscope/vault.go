@@ -136,7 +136,7 @@ func (c keyChange) load() (*manifest.Manifest, *oauth.Store, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	store, err := oauth.NewStore(c.state)
+	store, err := openKeyStore(c.state)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -145,12 +145,23 @@ func (c keyChange) load() (*manifest.Manifest, *oauth.Store, error) {
 	switch {
 	case srv.Transport != "http":
 		err = fmt.Errorf("%s runs on this computer. Only a remote server takes a header", c.server)
+	case c.header != "" && (!headerName.MatchString(c.header) || holdsKey(c.header)):
+		err = usagef("set-header takes only the name of the header, such as X-Api-Key. MCPScope asks for the key itself")
 	case manifest.IsForbiddenUpstreamHeader(c.header):
 		err = fmt.Errorf("the header %q belongs to the protocol, so MCPScope cannot set it", c.header)
 	case c.header != "" && !c.confirmed && srv.EffectiveAuthTier() == "broker" && (signedIn || srv.OAuth != nil):
 		err = fmt.Errorf("%s uses a sign-in, and a key would take its place for all your agents. To do that, add --confirm sign-in. To go back later: mcpscope vault clear-headers %s", c.server, c.server)
 	}
 	return m, store, err
+}
+
+// openKeyStore opens the encrypted file with the sign-ins and the keys.
+func openKeyStore(stateDir string) (*oauth.Store, error) {
+	store, err := oauth.NewStore(stateDir)
+	if err != nil {
+		return nil, fmt.Errorf("MCPScope cannot open its encrypted key store, so nothing changed: %w", err)
+	}
+	return store, nil
 }
 
 // run makes the change and returns the text for the person who asked for it.

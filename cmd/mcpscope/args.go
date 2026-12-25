@@ -124,6 +124,9 @@ func flagError(fs *flag.FlagSet, err error) error {
 		}
 	} else if name, ok := strings.CutPrefix(msg, "flag needs an argument: -"); ok {
 		msg = "--" + name + " needs a value"
+	} else if strings.HasPrefix(msg, "invalid boolean value ") { // it can be a key, so the error does not repeat it
+		name, _, _ := strings.Cut(msg[strings.LastIndex(msg, " for -")+len(" for -"):], ":")
+		msg = "--" + name + " takes no value"
 	} else {
 		msg = strings.NewReplacer(" for flag -", " for --", " for -", " for --").Replace(msg)
 	}
@@ -173,6 +176,9 @@ func checkArgs(want []placeholder, got []string) error {
 		}
 	}
 	if len(got) > len(want) {
+		if len(want) > 0 && want[len(want)-1].name == "header" { // the word can be the key, so the error does not repeat it
+			return usagef("there is a word too much. The key does not belong into the command: --value-stdin asks for it")
+		}
 		return usagef("unexpected argument %q", got[len(want)])
 	}
 	return nil
