@@ -127,6 +127,9 @@ extension MCPScopeSmoke {
         let note = ServiceNote(store.service, state: store.serviceState, problem: store.startObstacle)
         try expect(note.repair == .showDetails && !note.isCritical && note.text == "The service still works, but it could not start again. \(title).", "the settings: \(note)")
         try expect(store.healthSummary.findings.allSatisfy { $0.button == nil }, "no restart on Health: \(store.healthSummary.findings)")
+        let lost = "The service stops with the app, and your agents lose these tools."
+        try expect(store.quitQuestion.text == "\(lost) It could not start again. \(title)." && !store.quitQuestion.offersToKeepService,
+                   "a question that promises nothing: \(store.quitQuestion)")
 
         // The service would open the browser, and the sign-in would fail there at its end.
         await store.signIn(to: "linear").value
@@ -149,6 +152,10 @@ extension MCPScopeSmoke {
         cli.problem = nil
         await store.restartService().value
         try expect(cli.state.calls.contains("stopForHandoff") && cli.state.isRunning && store.startObstacle == nil, "a restart again: \(cli.state.calls)")
+        try expect(store.quitQuestion.text == lost && store.quitQuestion.offersToKeepService, "a service that can go on: \(store.quitQuestion)")
+        daemon.supportsLaunchAgent = false
+        try expect(!store.quitQuestion.offersToKeepService, "no offer without a background service")
+        daemon.supportsLaunchAgent = true
 
         // And the other way round: a mistake in the settings file, made a moment ago.
         cli.state.calls = []

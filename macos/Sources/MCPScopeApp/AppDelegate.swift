@@ -50,7 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func startAtConnect(from place: Route) {
-        if store.snapshot?.repos.isEmpty == true, store.route == place, !hasOpenSheet { store.route = .connect }
+        if store.isFirstStart, store.route == place, !hasOpenSheet { store.route = .connect }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -126,13 +126,13 @@ extension AppDelegate: AppHost {
 
     private func askToQuit() {
         guard NSApp.modalWindow == nil else { return }
+        let question = store.quitQuestion, alert = NSAlert()
         var answers: [(title: String, action: () -> Void)] = [("Quit", { NSApp.terminate(nil) }), ("Cancel", {})]
-        if store.canKeepRunning { answers.insert(("Keep Service Running and Quit", keepServiceAndQuit), at: 0) }
-        let question = NSAlert()
-        question.messageText = "Quit MCPScope?"
-        question.informativeText = "The service stops with the app, and your agents lose these tools."
-        answers.forEach { question.addButton(withTitle: $0.title) }
-        let button = activator.ask(question).rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        if question.offersToKeepService { answers.insert(("Keep Service Running and Quit", keepServiceAndQuit), at: 0) }
+        alert.messageText = question.title
+        alert.informativeText = question.text
+        answers.forEach { alert.addButton(withTitle: $0.title) }
+        let button = activator.ask(alert).rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
         if answers.indices.contains(button) { answers[button].action() }
     }
 
