@@ -7,7 +7,8 @@ extension String {
     /// The first word can be the name of a server or of a repository, so only words that are none get a capital letter.
     var inWordsOfApp: String {
         var text = self[...]
-        if let name = text.range(of: "mcpscope: ", options: .anchored) { text = text[name.upperBound...] }
+        // The error is the last thing that the tool says. Before that it can have told that it waits for another command.
+        if let name = text.range(of: "\nmcpscope: ", options: .backwards) ?? text.range(of: "mcpscope: ", options: .anchored) { text = text[name.upperBound...] }
         if let usage = text.range(of: "\nUsage: mcpscope ") { text = text[..<usage.lowerBound] }
         let words = text
             .replacing(#/Leave it out and name the header for it: mcpscope add \S+ <address> --key-header <header>\. MCPScope then asks for the key and encrypts it/#,

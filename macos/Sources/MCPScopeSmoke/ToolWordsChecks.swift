@@ -24,6 +24,8 @@ extension MCPScopeSmoke {
         }
         try expect(text("mcpscope: wiki is already in MCPScope. Choose another name\n") == "wiki is already in MCPScope. Choose another name", "the name of a server stays")
         try expect(text("mcpscope: open ~/.mcpscope/manifest.json: permission denied\n") == "open ~/.mcpscope/manifest.json: permission denied", "no sentence")
+        try expect(text("Another mcpscope command changes the settings. Waiting for it.\nmcpscope: there is no server linear\n") == "There is no server linear",
+                   "only the error, and not what came before")
         try expect(text("  \n") == "mcpscope exited with code 2", "an error without words")
 
         // Both forms have a field for the header and one for the key.
