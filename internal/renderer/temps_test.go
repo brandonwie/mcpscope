@@ -194,3 +194,31 @@ func TestAFolderGoesInOneStep(t *testing.T) {
 		}
 	}
 }
+
+// Somebody can also make a new folder there before the old one is back. Then nobody may lose what is in the old one.
+func TestAFolderThatCannotComeBackIsKept(t *testing.T) {
+	dir := t.TempDir()
+	folder := filepath.Join(dir, "b3-repo-mcp")
+	write := func(text string) error {
+		return errors.Join(os.MkdirAll(folder, 0o755), os.WriteFile(filepath.Join(folder, "mine.md"), []byte(text), 0o644))
+	}
+	if err := write("old\n"); err != nil {
+		t.Fatal(err)
+	}
+	err := RemoveFolder(folder, func(string) error { return errors.Join(ErrFileChanged, write("new\n")) })
+	if err == nil {
+		t.Fatal("no error")
+	}
+	for _, path := range tempsIn(dir) {
+		t.Errorf("the next command removes %s", path)
+	}
+	kept, _ := filepath.Glob(filepath.Join(dir, TempLine, "b3-repo-mcp", "mine.md"))
+	if len(kept) != 1 || !strings.Contains(err.Error(), filepath.Dir(filepath.Dir(kept[0]))) {
+		t.Fatalf("%v: %q", err, kept)
+	}
+	for path, want := range map[string]string{filepath.Join(folder, "mine.md"): "new\n", kept[0]: "old\n"} {
+		if text, _ := os.ReadFile(path); string(text) != want {
+			t.Errorf("%s: %q", path, text)
+		}
+	}
+}

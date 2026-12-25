@@ -3,10 +3,12 @@ package renderer
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/scanner"
@@ -86,17 +88,19 @@ func RemoveFolder(path string, ready func(folder string) error) error {
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if os.RemoveAll(tmp) != nil { // a program that has the folder open can write into it at the same moment
-			_ = os.RemoveAll(tmp)
-		}
-	}()
 	folder := filepath.Join(tmp, filepath.Base(path))
 	if err := os.Rename(path, folder); err != nil {
-		return err
+		return errors.Join(err, os.Remove(tmp))
 	}
 	if err := ready(folder); err != nil {
-		return errors.Join(err, os.Rename(folder, path))
+		if os.Rename(folder, path) == nil {
+			return errors.Join(err, os.Remove(tmp))
+		}
+		kept := strings.TrimSuffix(tmp, ".tmp") + "-kept.tmp" // Git does not see it, and tempName does not fit
+		return errors.Join(fmt.Errorf("somebody made a new one at the same time, so the old one is in %s now", Tilde(kept)), os.Rename(tmp, kept))
+	}
+	if os.RemoveAll(tmp) != nil { // a program that has the folder open can write into it at the same moment
+		_ = os.RemoveAll(tmp)
 	}
 	return nil
 }
