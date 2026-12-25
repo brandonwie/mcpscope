@@ -41,6 +41,12 @@ type receipt struct {
 	ByEntry     bool              `json:"by_entry,omitempty"`      // Servers is complete, also when it is empty
 	Made        int               `json:"made_objects,omitempty"`  // groups that MCPScope made around its entries
 	Lines       []string          `json:"exclude_lines,omitempty"` // for .git/info/exclude
+
+	// Somebody can kill the program at any moment. So a change notes here first what it is about to do, and
+	// then the next command knows it whether it came to that or not: see settled and linkAt.
+	Next *receipt `json:"next,omitempty"`       // what is right as soon as the file is written
+	Was  string   `json:"was_sha256,omitempty"` // the file before that
+	Gone string   `json:"gone,omitempty"`       // where the link led that goes away before the file comes
 }
 
 // settingsKey names the receipt for the entries of one folder in Claude Code's own settings. That of any
@@ -85,9 +91,10 @@ type reconciler struct {
 	repo              manifest.RepoConfig
 	report            *Report
 	files             map[string]receipt
-	settings          *JSONDoc // Claude Code's own, as they were at first
-	lock              string   // of a Git command that still changes the folder
-	unlinked          bool     // an old link is gone, and the files in its place have to come
+	save              func() error // writes files down
+	settings          *JSONDoc     // Claude Code's own, as they were at first
+	lock              string       // of a Git command that still changes the folder
+	unlinked          bool         // an old link is gone, and the files in its place have to come
 }
 
 const pluginDir = ".agents/plugins/" + agyPluginName
@@ -109,9 +116,12 @@ func (r *reconciler) run() (retErr error) {
 	if err != nil {
 		return err
 	}
-	save := func() error {
-		if r.CheckOnly || r.DryRun || errors.Is(r.stopped(), ErrGivenUp) {
+	r.save = func() error {
+		if r.CheckOnly || r.DryRun {
 			return nil
+		}
+		if err := r.stopped(); errors.Is(err, ErrGivenUp) {
+			return err
 		}
 		now, err := r.saveReceipts(path, old)
 		if err == nil {
@@ -119,8 +129,11 @@ func (r *reconciler) run() (retErr error) {
 		}
 		return err
 	}
-	// Also after an error, because some files are written by then.
-	defer func() { retErr = errors.Join(retErr, save()) }()
+	defer func() { // also after an error, because some files are written by then
+		if err := r.save(); !errors.Is(err, ErrGivenUp) {
+			retErr = errors.Join(retErr, err)
+		}
+	}()
 	if err := r.removeTemps(filepath.Dir(path), filepath.Dir(realFile(ClaudeConfigPath(r.ClaudeConfigDir)))); err != nil {
 		return err
 	}
@@ -140,7 +153,7 @@ func (r *reconciler) run() (retErr error) {
 	r.noReceipts = len(r.files) == 0
 	r.noteOldLines(folders)
 	for _, dir := range folders {
-		write := func() ([]Action, error) { return r.attachAll(dir, agents, save) }
+		write := func() ([]Action, error) { return r.attachAll(dir, agents) }
 		if r.EachFolder == nil {
 			_, err = write()
 		} else {
@@ -167,10 +180,9 @@ func (r *reconciler) run() (retErr error) {
 	return r.unhide()
 }
 
-// attachAll does the work in one folder, and returns what it did there. It saves the receipts
-// after each change: somebody can kill the program, or a drive can stop to answer, and then a
-// file that they do not name looks like the file of another tool.
-func (r *reconciler) attachAll(dir string, agents []string, save func() error) ([]Action, error) {
+// attachAll does the work in one folder, and returns what it did there. It saves the receipts after each change, so
+// that after a kill only the last file has to tell what came of it.
+func (r *reconciler) attachAll(dir string, agents []string) ([]Action, error) {
 	before := len(r.report.Actions)
 	if !r.CheckOnly && !r.DryRun {
 		r.lock = gitrepo.Settled(dir, time.Second)
@@ -186,7 +198,7 @@ func (r *reconciler) attachAll(dir string, agents []string, save func() error) (
 			done := len(r.report.Actions)
 			err = r.attach(dir, v)
 			if slices.ContainsFunc(r.report.Actions[done:], Action.changed) {
-				_ = save() // When this does not work, the last one tells it.
+				_ = r.save() // When this does not work, the last one tells it.
 			}
 		}
 		if err != nil {
@@ -205,9 +217,20 @@ func (r *reconciler) stopped() error {
 	return r.Stopped()
 }
 
+// noted saves the receipts before a change, and asks the caller again, because that can take some time.
+func (r *reconciler) noted() error {
+	if err := r.save(); err != nil {
+		return err
+	}
+	return r.stopped()
+}
+
 // saveReceipts makes a file of the receipts when old, which is what the file has, differs. It
 // returns the new text of the file.
 func (r *reconciler) saveReceipts(path string, old []byte) ([]byte, error) {
+	maps.DeleteFunc(r.files, func(_ string, rec receipt) bool { // of a file that never came
+		return rec.Vendor != "git" && rec.Next == nil && rec.SHA+rec.Link+rec.Gone == ""
+	})
 	if len(r.files) == 0 {
 		if old == nil {
 			return nil, nil
@@ -615,10 +638,14 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 		} else if rec.SHA == "" && !traced(v, p, old) {
 			rec.Preimage, rec.Mode = digest(old), uint32(modeOf(p, 0))
 		}
+		rec.Path, rec.Vendor, rec.SHA, rec.Next, rec.Was = p, v, digest(next), nil, ""
 	}
 	status := "unchanged"
 	if force || !bytes.Equal(old, next) || (old == nil) != (next == nil) {
 		err := r.stopped()
+		if err == nil && !r.clean {
+			err = r.announce(key, rec, old)
+		}
 		if err != nil {
 			return err
 		}
@@ -632,15 +659,35 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 	if r.clean {
 		delete(r.files, key)
 	} else {
-		rec.Path = p
-		rec.Vendor = v
-		rec.SHA = digest(next)
 		r.files[key] = rec
 	}
 	if status == "unchanged" && note == "" && r.clean {
 		return nil
 	}
 	return r.action(v, p, status, note)
+}
+
+// announce notes what a file is about to be. Without that, one that is written just before somebody kills the
+// program looks like the file of another tool.
+func (r *reconciler) announce(key string, next receipt, old []byte) error {
+	rec := r.files[key]
+	rec.Path, rec.Vendor, rec.Folder, rec.Next, rec.Was = next.Path, next.Vendor, next.Folder, &next, digest(old)
+	r.files[key] = rec
+	return r.save()
+}
+
+// settled returns the receipt that is right for a file. The announced one is, when the file is not as it was
+// before the change and has more of the entries that were to come. Somebody can have edited it since then too.
+func (rec receipt) settled(key string) receipt {
+	if rec.Next == nil {
+		return rec
+	}
+	path, _, _ := rec.split(key)
+	if text, _ := os.ReadFile(path); digest(text) != rec.Was && rec.Next.fit(key) > rec.fit(key) {
+		return *rec.Next
+	}
+	rec.Next, rec.Was = nil, ""
+	return rec
 }
 
 func (r *reconciler) write(p string, old, next []byte, mode os.FileMode) (status string, err error) {
@@ -695,7 +742,11 @@ func (r *reconciler) reportLink(v, path, target string) error {
 	if v == "codex" || v == "agy" {
 		path = filepath.Dir(path)
 	}
-	return r.action(v, path, "replaced_link", "MCPScope replaced a link to "+Tilde(target)+" here, and only a restore of that change brings it back")
+	return r.action(v, path, "replaced_link", replacedLink(target))
+}
+
+func replacedLink(target string) string {
+	return "MCPScope replaced a link to " + Tilde(target) + " here, and only a restore of that change brings it back"
 }
 
 // mode returns the permissions for a file. Only its owner may read it while the access token is in it,

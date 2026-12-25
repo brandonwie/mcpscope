@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -40,18 +41,23 @@ var (
 
 // attach brings the config of one agent in one folder in line with the manifest, or takes
 // MCPScope's entries out of it when the repository is cleaned.
-func (r *reconciler) attach(wt, v string) error {
+func (r *reconciler) attach(wt, v string) (err error) {
 	switch v {
 	case "claude":
-		return r.attachClaude(wt)
+		err = r.attachClaude(wt)
 	case "codex":
-		return r.attachCodex(wt)
+		err = r.attachCodex(wt)
 	case "agy":
-		return r.attachAGY(wt)
+		err = r.attachAGY(wt)
 	case "opencode":
-		return r.attachOpenCode(wt)
+		err = r.attachOpenCode(wt)
+	default:
+		return fmt.Errorf("unsupported vendor %q", v)
 	}
-	return fmt.Errorf("unsupported vendor %q", v)
+	if r.unlinked && r.files[filepath.Join(wt, agentFiles[v][0])].Gone != "" { // no file came in its place
+		err = errors.Join(err, r.relink(v, wt))
+	}
+	return err
 }
 
 // place is what stands where the config of an agent belongs.
@@ -67,14 +73,17 @@ type place struct {
 // what a link of an old version leads to.
 func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
 	path := filepath.Join(wt, top)
-	target, err := os.Readlink(path)
-	if at.link = err == nil; at.link {
-		at.legacy = part != "" && r.legacyTarget(path, target, part)
-	}
 	if r.lock != "" {
 		// A switch to a branch that shares this file writes the file first and the index last.
 		at.blocked = true
 		return at, r.leave(v, wt, path, "refused_tracked", "Git is changing this folder at the moment. Try again when it has finished. If no Git command runs here, delete "+r.lock, "")
+	}
+	target, err := r.linkAt(v, wt, path)
+	if err != nil {
+		return at, err
+	}
+	if at.link = target != ""; at.link {
+		at.legacy = part != "" && r.legacyTarget(path, target, part)
 	}
 	ask := top
 	if v == "codex" && !at.link {
@@ -551,14 +560,17 @@ func (r *reconciler) gatewayName() []string {
 }
 
 // unlink removes a linked folder, so that a real one can take its place. Git says only then whether it
-// sees the files there, and when it does, the link comes back.
+// sees the files there. Until the file is there the receipt says where the link led, and attach puts it back.
 func (r *reconciler) unlink(v, wt, dir string) (ok bool, err error) {
 	if r.DryRun || r.CheckOnly {
 		return true, nil
 	}
-	target, err := os.Readlink(dir)
-	if err == nil {
-		err = r.stopped()
+	key := filepath.Join(wt, agentFiles[v][0])
+	rec := r.files[key]
+	rec.Path, rec.Vendor = key, v
+	if rec.Gone, err = os.Readlink(dir); err == nil {
+		r.files[key] = rec
+		err = r.noted()
 	}
 	if err == nil {
 		err = os.Remove(dir)
@@ -568,13 +580,57 @@ func (r *reconciler) unlink(v, wt, dir string) (ok bool, err error) {
 	}
 	r.unlinked = true
 	seen, err := seenByGit(wt)
-	if err == nil && seen[v] == "" {
-		return true, nil
+	if err == nil && seen[v] != "" {
+		return false, r.refuse(v, dir, "refused_tracked", seenReason(seen[v]), r.withoutCommand(v))
 	}
-	if err == nil {
-		err = r.refuse(v, dir, "refused_tracked", seenReason(seen[v]), r.withoutCommand(v))
+	return err == nil, err
+}
+
+// linkAt returns where the link at a place leads, or "". When somebody killed a command after it took the link
+// away, the servers behind it would be gone for the agent, so it comes back first.
+func (r *reconciler) linkAt(v, wt, path string) (target string, err error) {
+	target, _ = os.Readlink(path)
+	key := filepath.Join(wt, agentFiles[v][0])
+	rec := r.files[key]
+	gone, status := rec.Gone, "updated"
+	if gone == "" {
+		return target, nil
 	}
-	return false, errors.Join(err, os.Symlink(target, dir))
+	rec.Gone = ""
+	switch entries, err := os.ReadDir(path); {
+	case target != "": // it never went away, or somebody put it back
+		r.files[key] = rec
+		return target, nil
+	case len(entries) > 0 || err != nil && !errors.Is(err, os.ErrNotExist): // the owner made something new there
+		rec.Link = gone
+		r.files[key] = rec
+		return "", r.action(v, path, "replaced_link", replacedLink(gone))
+	case r.CheckOnly:
+		status = "drift"
+	case r.DryRun:
+		status = "would_update"
+	default:
+		if err := r.stopped(); err != nil {
+			return "", err
+		}
+		if err := r.relink(v, wt); err != nil {
+			return "", err
+		}
+	}
+	return gone, r.action(v, path, status, "a command that was stopped had taken the link to "+Tilde(gone)+" away, so it comes back")
+}
+
+// relink puts a link back that unlink removed. Only an empty folder goes away for it.
+func (r *reconciler) relink(v, wt string) error {
+	key := filepath.Join(wt, agentFiles[v][0])
+	rec, link := r.files[key], filepath.Dir(key)
+	_ = syscall.Rmdir(link)
+	if err := os.Symlink(rec.Gone, link); err != nil {
+		return FileError(link, err)
+	}
+	rec.Gone = ""
+	r.files[key] = rec
+	return nil
 }
 
 // removeLink removes a link that an old version made.

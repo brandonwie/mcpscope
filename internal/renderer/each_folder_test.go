@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -115,7 +116,8 @@ func TestEachFolder(t *testing.T) {
 	}
 }
 
-// filesOf returns the files of a repository that MCPScope can change, without its temporary ones.
+// filesOf returns the files of a repository that MCPScope can change, without its temporary ones. For a link to a
+// folder it says where that leads.
 func filesOf(t *testing.T, root string) map[string]string {
 	t.Helper()
 	files := map[string]string{}
@@ -124,6 +126,9 @@ func filesOf(t *testing.T, root string) map[string]string {
 			return err
 		}
 		raw, err := os.ReadFile(path)
+		if target, _ := os.Readlink(path); errors.Is(err, syscall.EISDIR) {
+			raw, err = []byte("a link to "+target), nil
+		}
 		files[path] = string(raw)
 		return err
 	}); err != nil {
@@ -158,7 +163,7 @@ func TestStopAtEachStep(t *testing.T) {
 				}
 				return files
 			}
-			steps, refused := 0, 0
+			steps := 0
 			for stops := true; stops; steps++ {
 				for _, path := range ours {
 					if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
@@ -198,17 +203,12 @@ func TestStopAtEachStep(t *testing.T) {
 				switch rep, err := render("playwright-mcp", nil); {
 				case err != nil:
 					t.Fatalf("%s, after %v at step %d: %v", start, stop, steps, err)
-				case rep.Refused && stop == ErrGivenUp:
-					refused++
 				case rep.Refused || !complete(filesOf(t, root)):
 					t.Fatalf("%s, after %v at step %d: %+v, and these files: %v", start, stop, steps, rep, filesOf(t, root))
 				}
 			}
 			if steps < 8 {
 				t.Fatalf("%s, %v: only %d steps", start, stop, steps)
-			}
-			if refused > 2 { // Only the step between a file and its receipt can do that.
-				t.Errorf("%s: a later Render is refused after a stop at %d of %d steps", start, refused, steps)
 			}
 		}
 	}

@@ -175,5 +175,8 @@ func (r *reconciler) loadReceipts() (path string, raw []byte, err error) {
 	if err := json.Unmarshal(raw, &r.files); err != nil || r.files == nil {
 		return path, nil, fmt.Errorf("%w of the files that it wrote for %s. Set it aside with `mv %s %s`, and try again. MCPScope finds its entries without it", ErrRecord, r.slug, ShellPath(path), ShellPath(path+"-old"))
 	}
+	for key, rec := range r.files {
+		r.files[key] = rec.settled(key)
+	}
 	return path, raw, nil
 }

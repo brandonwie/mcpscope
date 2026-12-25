@@ -24,6 +24,14 @@ func (r *sharedRepo) direct(dirs ...string) {
 	}
 }
 
+// onlyDirect turns everything else off, so that no address in a file shows that it is from MCPScope.
+func (r *sharedRepo) onlyDirect() {
+	off, repo := false, r.m.Repos["web-app"]
+	repo.Gateway = &off
+	delete(repo.Servers, "notion")
+	r.m.Repos["web-app"] = repo
+}
+
 // has fails when a config of a folder misses a server.
 func (r *sharedRepo) has(dir, server string) {
 	r.t.Helper()
@@ -248,10 +256,7 @@ func TestPlainCommandsWithoutTheReceipts(t *testing.T) {
 	r := newSharedRepo(t)
 	before := r.files()
 	r.direct()
-	off, repo := false, r.m.Repos["web-app"]
-	repo.Gateway = &off
-	delete(repo.Servers, "notion")
-	r.m.Repos["web-app"] = repo
+	r.onlyDirect()
 	r.render(Options{})
 	r.must(os.Remove(filepath.Join(manifest.ReceiptsDir(manifest.DefaultStateDir()), "web-app.json")))
 	r.clean()

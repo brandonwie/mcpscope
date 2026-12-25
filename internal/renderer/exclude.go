@@ -152,9 +152,14 @@ func (r *reconciler) hide(wt, v string) error {
 	if err := errors.Join(err, r.stopped()); err != nil {
 		return err
 	}
-	added, err := AddExcludeLines(path, line)
+	if len(linesIn(path, []string{line})) > 0 {
+		r.note(path)
+	} else {
+		r.note(path, line) // before it is there, because somebody can kill the program right after that
+		err = r.noted()
+	}
 	if err == nil {
-		r.note(path, added...)
+		_, err = AddExcludeLines(path, line)
 	}
 	return err
 }
