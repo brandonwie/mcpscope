@@ -169,7 +169,7 @@ func (r *reconciler) run() (retErr error) {
 	if err := r.keepLost(r.removedFolders()...); err != nil {
 		return err
 	}
-	if r.New != nil {
+	if r.New != nil && len(folders) > 1 { // none, when the folder of the repository is gone
 		r.beginAll(folders[1:], agents)
 	}
 	for _, dir := range folders {
