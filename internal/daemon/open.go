@@ -88,6 +88,19 @@ func (d *Daemon) ask(ctx context.Context, id string, srv manifest.ServerConfig, 
 	return err
 }
 
+// needsNoSignIn reports whether server id works without a sign-in, for somebody who wants to sign in
+// there. The server offers no sign-in, so an older answer that it wants one is worth another question.
+func (d *Daemon) needsNoSignIn(ctx context.Context, id string, srv manifest.ServerConfig) bool {
+	open, _ := d.withoutSignIn(id, srv)
+	if open || d.credentialStamp(id, srv) != 0 {
+		return open
+	}
+	d.forgetAnswer(id)
+	_ = d.warmUpstreamTools(ctx, id)
+	open, _ = d.withoutSignIn(id, srv)
+	return open
+}
+
 // settle remembers whether server id is open. st is the connection to an open server, and nil stands
 // for one that wants a sign-in. When that is news, the server gets another state in the place of old.
 // It reports whether st is in use now.

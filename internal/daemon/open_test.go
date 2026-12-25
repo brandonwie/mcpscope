@@ -45,11 +45,13 @@ func startOpenServer(t *testing.T, first answers) *openServer {
 		if r.Header.Get("Authorization") != "" {
 			s.signedIn.Add(1)
 		}
-		if r.Method != http.MethodPost {
+		if r.Method == http.MethodPost {
+			s.now.Load().reply(w, req)
+		} else if page := (*s.now.Load())[r.URL.Path]; page != nil {
+			page(w, nil)
+		} else {
 			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
 		}
-		s.now.Load().reply(w, req)
 	}))
 	t.Cleanup(srv.Close)
 	s.url = srv.URL
@@ -394,6 +396,76 @@ func TestStoredSignInWins(t *testing.T) {
 	noErr(t, client.LogoutServer(context.Background(), "deepwiki"))
 	if s, got := answered(t, client), up.requests(); s.OAuthStatus != "none" || !s.Connected || got != "" || revision(t, client) != before {
 		t.Errorf("a sign-out without a sign-in: %+v, and the server got %q", s, got)
+	}
+}
+
+// Somebody can want to sign in at a server that offers no sign-in. When it is open, there is nothing to
+// do. An older answer of the server can be wrong by then, so the service asks it again first.
+func TestSignInThatNobodyNeeds(t *testing.T) {
+	ctx := context.Background()
+	const search = "POST initialize, GET, GET, GET" // for a page where somebody can sign in
+	pause := func(_ *Daemon, c *broker.Client, _ string) { noErr(t, c.DisableServer(ctx, "deepwiki")) }
+	for name, tc := range map[string]struct {
+		first, now answers
+		also       func(d *Daemon, c *broker.Client, url string)
+		notNeeded  bool
+		gets       string
+		status     string // after the end of a pause
+	}{
+		"open":              {answers{}, answers{}, nil, true, search, "none"},
+		"open and paused":   {answers{}, answers{}, pause, true, search, "none"},
+		"open by now":       {answers{"": httpAnswer(401)}, answers{}, nil, true, search + ", " + oneRound, "none"},
+		"answers by now":    {answers{"": dropped}, answers{}, nil, true, search + ", " + oneRound, "none"},
+		"closed":            {answers{"": httpAnswer(401)}, answers{"": httpAnswer(401)}, nil, false, search + ", POST initialize", "sign_in_required"},
+		"closed and paused": {answers{"": httpAnswer(401)}, answers{}, pause, false, search, "none"},
+		"has a sign-in":     {answers{}, answers{}, func(d *Daemon, c *broker.Client, url string) { signInto(t, d, c, "deepwiki", url) }, false, search, "authenticated"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			up := startOpenServer(t, tc.first)
+			d := newEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(deepwiki(up.url)))
+			setPauses(d, time.Hour, time.Hour)
+			client := start(t, d)
+			answered(t, client)
+			if tc.also != nil {
+				tc.also(d, client, up.url)
+			}
+			up.now.Store(&tc.now)
+			up.requests()
+			res, err := client.LoginServer(ctx, "deepwiki", true)
+			if got := up.requests(); got != tc.gets {
+				t.Errorf("the server got %q, want %q", got, tc.gets)
+			}
+			if tc.notNeeded && (err != nil || len(res) != 2 || res["server"] != "deepwiki" || res["sign_in"] != "not_needed") {
+				t.Errorf("got %v and %v", res, err)
+			} else if !tc.notNeeded && (err == nil || !strings.Contains(err.Error(), "oauth discovery failed") || !strings.Contains(err.Error(), "HTTP 405")) {
+				t.Errorf("the error is %v", err)
+			}
+			noErr(t, client.EnableServer(ctx, "deepwiki"))
+			if s := answered(t, client); s.OAuthStatus != tc.status {
+				t.Errorf("after the sign-in: %+v", s)
+			}
+		})
+	}
+}
+
+// An open server can also offer a sign-in. Then somebody can use it, and agents need not wait for that.
+func TestSignInAtAnOpenServer(t *testing.T) {
+	up := startOpenServer(t, answers{})
+	up.now.Store(&answers{"/.well-known/oauth-authorization-server": func(w http.ResponseWriter, _ json.RawMessage) {
+		fmt.Fprintf(w, `{"issuer":%[1]q,"authorization_endpoint":"%[1]s/authorize","token_endpoint":"%[1]s/token"}`, up.url)
+	}})
+	srv := remoteServer(up.url)
+	srv.OAuth = &manifest.OAuthConfig{ClientID: "mcpscope"}
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"deepwiki": srv}))
+	answered(t, client)
+	res, err := client.LoginServer(context.Background(), "deepwiki", true)
+	noErr(t, err)
+	defer d.oauth.CancelLogin("deepwiki")
+	if page, _ := res["auth_url"].(string); !strings.HasPrefix(page, up.url+"/authorize?") {
+		t.Errorf("the sign-in did not start: %v", res)
+	}
+	if s := serverStatus(t, client, "deepwiki"); s.OAuthStatus != "none" || s.Status != "ready" {
+		t.Errorf("during the sign-in: %+v", s)
 	}
 }
 

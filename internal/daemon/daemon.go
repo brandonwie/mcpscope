@@ -949,6 +949,10 @@ func (d *Daemon) handleServerAction(w http.ResponseWriter, r *http.Request) {
 			loginOpts.Scopes = srv.OAuth.Scopes
 		}
 		res, err := d.oauth.StartLoginWithOptions(r.Context(), id, srv.URL, loginOpts)
+		if err != nil && failure.NoSignIn(err.Error()) && d.needsNoSignIn(r.Context(), id, srv) {
+			writeAPIJSON(w, http.StatusOK, map[string]any{"success": true, "data": map[string]any{"server": id, "sign_in": "not_needed"}})
+			return
+		}
 		if err != nil {
 			writeAPIError(w, http.StatusBadGateway, err.Error())
 			return
