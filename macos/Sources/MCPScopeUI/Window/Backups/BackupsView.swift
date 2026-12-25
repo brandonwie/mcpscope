@@ -142,8 +142,8 @@ private struct BackupRow: View {
 
 /// The second-level words of a row. On the blue of a selected row they need the full strength of the title.
 private struct RowDetail: ShapeStyle {
-    func resolve(in environment: EnvironmentValues) -> Color {
-        environment.backgroundProminence == .increased ? .primary : .detail
+    func resolve(in environment: EnvironmentValues) -> AnyShapeStyle {
+        environment.backgroundProminence == .increased ? AnyShapeStyle(Color.primary) : AnyShapeStyle(.detail)
     }
 }
 

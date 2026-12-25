@@ -87,7 +87,7 @@ private struct RequestCells: View {
                 HStack(spacing: 5) {
                     if let glyph = request.glyph { GlyphView(glyph: glyph, size: 12) }
                     // The tooltip of a failure has the whole error.
-                    Text(request.result ?? "").foregroundStyle(request.glyph == nil ? Color.detail : .primary)
+                    Text(request.result ?? "").foregroundStyle(request.glyph == nil ? AnyShapeStyle(.detail) : AnyShapeStyle(Color.primary))
                         .help(request.error ?? request.result ?? "")
                 }
                 .frame(minWidth: 154, idealWidth: 154, maxWidth: .infinity, alignment: .leading)
