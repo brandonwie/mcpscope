@@ -3,7 +3,9 @@ package migrate
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/brandonwie/mcpscope/internal/renderer"
@@ -33,5 +35,33 @@ func TestAnEditOfAGlobalConfigLosesNoOtherWrite(t *testing.T) {
 	}
 	if left, _ := filepath.Glob(filepath.Join(s.home, ".mcpscope-*")); len(left) > 0 {
 		t.Errorf("%v", left)
+	}
+}
+
+// The settings of Claude Code can move into a folder with dotfiles after a connect. Its restore did
+// nothing there, and reported nothing.
+func TestARestoreReachesSettingsBehindALink(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {}}`)
+	s.git(web, "add", ".mcp.json")
+	settings, dotfile := filepath.Join(s.home, ".claude.json"), filepath.Join(s.home, "dotfiles", "claude.json")
+	s.write(settings, `{"numStartups": 1}`)
+	id := s.connect(web, with("notion"), func(o *AdoptOptions) { o.ClaudeLocalFallback = true }).BackupID
+	s.write(dotfile, s.read(settings))
+	s.must(os.Remove(settings))
+	s.must(os.Symlink("dotfiles/claude.json", settings))
+
+	rep := s.restore(id)
+	if text := s.read(dotfile); strings.Contains(text, "/web-app/s/") || !strings.Contains(text, `"numStartups": 1`) {
+		t.Errorf("%s\n%q", text, rep.Skipped)
+	}
+	if target, err := os.Readlink(settings); target != "dotfiles/claude.json" {
+		t.Errorf("the link of the owner is gone: %v", err)
+	}
+	s.restore(rep.UndoBackupID)
+	if text := s.read(dotfile); !strings.Contains(text, "/web-app/s/notion") {
+		t.Errorf("after the undo: %s", text)
 	}
 }

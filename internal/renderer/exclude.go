@@ -58,6 +58,14 @@ func (r *reconciler) hide(wt, v string) error {
 	return nil
 }
 
+// realFile returns the file that a link leads to, so that a write does not replace the link.
+func realFile(path string) string {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return real
+	}
+	return path
+}
+
 // AddExcludeLines appends the lines that an exclude file does not have yet, and returns them.
 func AddExcludeLines(path string, lines ...string) (added []string, err error) {
 	old, err := readFile(path)

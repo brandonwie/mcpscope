@@ -47,10 +47,10 @@ func (r *reconciler) reconcileShared(t sharedJSON, desired map[string]any) error
 }
 
 func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
-	if fi, err := os.Lstat(t.path); err == nil && !fi.Mode().IsRegular() && !t.link {
-		return r.leaveText(t, nil, "it is not a regular file")
-	}
 	old, err := readFile(t.path)
+	if fi, err := os.Lstat(t.path); err == nil && !fi.Mode().IsRegular() && !t.link {
+		return r.leaveText(t, old, "it is not a regular file")
+	}
 	if err != nil {
 		return err
 	}

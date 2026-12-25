@@ -186,7 +186,7 @@ func (r *reconciler) fallbackPaths(wt string, wanted bool) []string {
 // that shares its .mcp.json in Git.
 func (r *reconciler) fallback(path, wt string, desired map[string]any) error {
 	return r.reconcileShared(sharedJSON{
-		vendor: "claude", wt: wt, path: path, key: path + "#" + wt,
+		vendor: "claude", wt: wt, path: realFile(path), key: path + "#" + wt,
 		object: []string{"projects", wt, "mcpServers"}, marker: "projects.mcpServers",
 	}, desired)
 }
