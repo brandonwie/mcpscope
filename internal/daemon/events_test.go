@@ -1139,13 +1139,13 @@ func holdReader(t *testing.T, path string) *os.File {
 	return pipe
 }
 
-// addWorktree makes a linked worktree without a branch: its folder and what Git notes about
-// it. It returns the file that names the folder.
+// addWorktree makes a complete linked worktree without a branch: its folder and what Git notes
+// about it. It returns the file that names the folder.
 func addWorktree(t *testing.T, root, folder string) string {
 	t.Helper()
 	meta := filepath.Join(root, ".git", "worktrees", filepath.Base(folder))
 	gitdir, head := filepath.Join(meta, "gitdir"), filepath.Join(root, ".git", "HEAD")
-	noErr(t, errors.Join(os.MkdirAll(meta, 0o755), os.Mkdir(folder, 0o755), os.WriteFile(gitdir, []byte(folder+"/.git\n"), 0o644)))
+	noErr(t, errors.Join(os.MkdirAll(meta, 0o755), os.Mkdir(folder, 0o755), os.WriteFile(filepath.Join(meta, "index"), nil, 0o644), os.WriteFile(gitdir, []byte(folder+"/.git\n"), 0o644)))
 	if _, err := os.Stat(head); err != nil {
 		noErr(t, os.WriteFile(head, []byte("ref: refs/heads/main\n"), 0o644))
 	}
