@@ -34,8 +34,8 @@ struct ReviewRows: View {
     // MARK: What it is
 
     private func state(_ review: ConnectReview, isOpen: Bool) -> some View {
-        let text = Text(review.text).foregroundStyle(.detail).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-        return VStack(alignment: .leading, spacing: 3) {
+        let text = Text(review.text).detailText().textSelection(.enabled)
+        return VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: Theme.gap) {
                 if isListed {
                     text

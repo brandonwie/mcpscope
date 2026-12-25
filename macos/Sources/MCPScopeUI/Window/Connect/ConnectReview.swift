@@ -40,8 +40,8 @@ public struct ConnectReview: Equatable, Sendable {
         if repo.checkError != nil { return "Could not be checked" }
         if row?.isReadOnly == true { return "Connected read only" }
         if !repo.isInGit { return "Not a Git repository" }
-        if obstacle != nil { return row == nil ? "Cannot be connected yet" : "Connected, with a problem" }
-        if row != nil { return "Connected" }
+        if row != nil { return obstacle != nil || needsRepair ? "Connected, with a problem" : "Connected" }
+        if obstacle != nil { return "Cannot be connected yet" }
         switch state {
         case .clean: return "Ready"
         case .hasOwnConfig: return "Has its own servers"

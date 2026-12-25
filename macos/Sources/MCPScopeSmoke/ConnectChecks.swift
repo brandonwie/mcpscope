@@ -300,8 +300,8 @@ extension MCPScopeSmoke {
         try expect(review.missingChoice == nil && review.button == "Connect" && cli.adopts == ["adopt docs-site dry-run takeover agents=opencode"], "the choice")
         cli.connect("docs-site", agents: ["codex"])
         review = try await self.review("docs-site", store)
-        try expect(review.isOpen && review.button == nil && review.missingChoice == "Choose at least one agent." && review.title == "Connected",
-                   "a repository whose only agent has its file in Git now")
+        try expect(review.isOpen && review.button == nil && review.missingChoice == "Choose at least one agent." && review.glyph == .problem
+            && review.title == "Connected, with a problem", "a repository whose only agent has its file in Git now")
         cli.plans = [:]
 
         // Only the dry run knows that a whole folder is a link in Git.
