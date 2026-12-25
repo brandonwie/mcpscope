@@ -71,7 +71,12 @@ func TestWorktrees(t *testing.T) {
 	check("a missing folder", at("nowhere"))
 
 	// The status must name the folders that MCPScope really keeps up to date.
-	for _, root := range []string{at("web-app"), at("login"), at("empty-fix")} {
+	roots := []string{at("web-app"), at("login"), at("empty-fix")}
+	if _, err := os.Stat(at("LOGIN")); err == nil { // the disk takes this for the same name, and so do the settings
+		check("with other letters", at("LOGIN"), review, Worktree{at("web-app"), "main"})
+		roots = append(roots, at("LOGIN"), at("WEB-APP"))
+	}
+	for _, root := range roots {
 		var paths []string
 		for _, wt := range worktrees(root) {
 			paths = append(paths, wt.Path)

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 // Worktree is another folder with a checkout of the same Git repo.
@@ -27,7 +28,7 @@ func worktrees(root string) []Worktree {
 	}
 	add := func(folder, head string) {
 		folder, err := filepath.EvalSymlinks(folder)
-		if err != nil || folder == self {
+		if err != nil || renderer.SameFolder(folder, self) {
 			return // deleted without `git worktree prune`, or the repo itself
 		}
 		list = append(list, Worktree{Path: folder, Branch: branch(head)})
