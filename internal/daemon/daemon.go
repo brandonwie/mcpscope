@@ -604,7 +604,11 @@ func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
 		if srv.UsesDaemonProxy() && allowGlobal && (len(m.Repos) == 0 || hasNativeRepo[id] || !hasGatewayRepo[id]) {
 			desired[scope{server: id}] = manifest.ServerToggle{Enabled: true}
 		}
-		if st := d.states[id]; st == nil || (srv.Transport == "stdio" && !reflect.DeepEqual(st.srv, srv)) || st.srv.URL != srv.URL || st.srv.EffectiveAuthTier() != srv.EffectiveAuthTier() || !maps.Equal(st.srv.Headers, srv.Headers) {
+		st := d.states[id]
+		if st != nil && st.srv.URL != srv.URL {
+			d.oauth.CancelLogin(id) // it is for the old address
+		}
+		if st == nil || (srv.Transport == "stdio" && !reflect.DeepEqual(st.srv, srv)) || st.srv.URL != srv.URL || st.srv.EffectiveAuthTier() != srv.EffectiveAuthTier() || !maps.Equal(st.srv.Headers, srv.Headers) {
 			d.resetServerLocked(id, srv)
 		} else {
 			st.srv = srv
@@ -616,6 +620,7 @@ func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
 				st.cancel()
 			}
 			delete(d.states, id)
+			d.oauth.CancelLogin(id) // else its end leaves a sign-in that no server needs
 			d.cache.InvalidateServer(id)
 			d.hub.closeScope(scope{server: id})
 		}
@@ -690,16 +695,25 @@ func validHost(host string) bool {
 	return host == "127.0.0.1" || strings.EqualFold(host, "localhost")
 }
 
-func (d *Daemon) secureProxy(w http.ResponseWriter, r *http.Request) {
+// refuseWebPage answers a request that a page in a browser can have sent: such a page has an
+// origin, or it reaches this port by a name of its own.
+func refuseWebPage(w http.ResponseWriter, r *http.Request) bool {
 	if !validHost(r.Host) {
 		http.Error(w, "forbidden host", 403)
-		return
+		return true
 	}
 	for _, origin := range r.Header.Values("Origin") {
 		if origin != "" {
 			http.Error(w, "forbidden origin", 403)
-			return
+			return true
 		}
+	}
+	return false
+}
+
+func (d *Daemon) secureProxy(w http.ResponseWriter, r *http.Request) {
+	if refuseWebPage(w, r) {
+		return
 	}
 	d.mu.RLock()
 	token := d.localToken
@@ -718,7 +732,9 @@ func (d *Daemon) secureProxy(w http.ResponseWriter, r *http.Request) {
 func (d *Daemon) routes(admin bool) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		writeAPIJSON(w, http.StatusOK, d.health(admin))
+		if admin || !refuseWebPage(w, r) {
+			writeAPIJSON(w, http.StatusOK, d.health(admin))
+		}
 	})
 	if admin {
 		mux.HandleFunc("GET /api/v1/events", d.streams(d.handleEvents))

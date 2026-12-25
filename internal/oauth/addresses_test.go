@@ -102,7 +102,7 @@ func TestAServerSignsInOnlyForItself(t *testing.T) {
 			case tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)):
 				t.Fatalf("got the error %v, want %q", err, tc.err)
 			case err == nil:
-				m.cancelLogin("notion")
+				m.CancelLogin("notion")
 				if !strings.HasPrefix(start.AuthURL, "http") {
 					t.Error(start.AuthURL)
 				}
@@ -165,7 +165,7 @@ func TestASignInPageOfAnotherServer(t *testing.T) {
 		if _, signedIn := m.Store.Get("notion", own+"/mcp"); signedIn != tc.done || (resp.StatusCode == http.StatusOK) != tc.done {
 			t.Errorf("iss %q: signed in %v, HTTP %d: %s", tc.iss, signedIn, resp.StatusCode, text)
 		}
-		m.cancelLogin("notion")
+		m.CancelLogin("notion")
 	}
 }
 

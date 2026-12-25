@@ -272,7 +272,7 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 	}
 
 	// Cancel any prior pending login for this server FIRST so a fixed callback port is freed cleanly.
-	m.cancelLogin(serverID)
+	m.CancelLogin(serverID)
 
 	// Bind loopback callback listener (fixed port when configured for static OAuth apps, else ephemeral).
 	listenAddr := "127.0.0.1:0"
@@ -374,13 +374,13 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 		// and would get the code here that opens the account there.
 		if iss := r.URL.Query().Get("iss"); iss != "" && strings.TrimRight(iss, "/") != strings.TrimRight(meta.Issuer, "/") {
 			http.Error(w, "This sign-in page belongs to another server, so MCPScope did not finish the sign-in.", http.StatusBadRequest)
-			go m.cancelLogin(serverID)
+			go m.CancelLogin(serverID)
 			return
 		}
 		if errCode := r.URL.Query().Get("error"); errCode != "" {
 			desc := r.URL.Query().Get("error_description")
 			http.Error(w, fmt.Sprintf("OAuth error: %s (%s)", errCode, desc), http.StatusBadRequest)
-			go m.cancelLogin(serverID)
+			go m.CancelLogin(serverID)
 			return
 		}
 		code := r.URL.Query().Get("code")
@@ -395,7 +395,7 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 		})
 		if exchErr != nil {
 			http.Error(w, fmt.Sprintf("Token exchange failed: %v", exchErr), http.StatusBadGateway)
-			go m.cancelLogin(serverID)
+			go m.CancelLogin(serverID)
 			return
 		}
 		if rec == nil {
@@ -404,7 +404,7 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 		}
 		if saveErr := m.Store.Put(*rec); saveErr != nil {
 			http.Error(w, fmt.Sprintf("Failed to store token: %v", saveErr), http.StatusInternalServerError)
-			go m.cancelLogin(serverID)
+			go m.CancelLogin(serverID)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -418,7 +418,7 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 		}
 		go func() {
 			time.Sleep(500 * time.Millisecond)
-			m.cancelLogin(serverID)
+			m.CancelLogin(serverID)
 		}()
 	}
 	mux.HandleFunc(cbPath, cbHandler)
@@ -473,7 +473,8 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 	}, nil
 }
 
-func (m *Manager) cancelLogin(serverID string) {
+// CancelLogin ends a sign-in that waits for its person.
+func (m *Manager) CancelLogin(serverID string) {
 	m.mu.Lock()
 	pl, ok := m.activeLogins[serverID]
 	delete(m.activeLogins, serverID)
@@ -675,7 +676,7 @@ func (m *Manager) HasValidOrRefreshableToken(serverID, upstreamURL string) (auth
 
 // Logout removes stored tokens and cancels any pending login flow.
 func (m *Manager) Logout(serverID, upstreamURL string) error {
-	m.cancelLogin(serverID)
+	m.CancelLogin(serverID)
 	return m.Store.Delete(serverID, upstreamURL)
 }
 

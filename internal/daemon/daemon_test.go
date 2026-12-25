@@ -463,6 +463,8 @@ func TestScopedControlAndStreams(t *testing.T) {
 		call("POST", p, "", "tools/list", 404)
 	}
 	request("GET", "/healthz", "", "", "", "", "", 200).Body.Close()
+	request("GET", "/healthz", "", "", "bad.example:80", "", "", 403).Body.Close()
+	request("GET", "/healthz", "", "", "", "https://bad.example", "", 403).Body.Close()
 	for _, method := range []string{"GET", "POST", "DELETE"} {
 		request(method, a, "", "", "bad.example:80", "", token, 403).Body.Close()
 		request(method, a, "", "", "localhost", "null", token, 403).Body.Close()
