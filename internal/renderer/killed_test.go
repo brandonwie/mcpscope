@@ -109,6 +109,14 @@ func TestWhatCameAfterAKill(t *testing.T) {
 		r.clean()
 		r.same("after the disconnect", r.files(), before)
 	})
+	t.Run("a file without servers", func(t *testing.T) {
+		r := newSharedRepo(t)
+		plugin := filepath.Join(r.dir, pluginDir)
+		r.killed(Options{}, func() bool { return r.files()[filepath.Join(plugin, "plugin.json")] != "" })
+		if !Wrote(filepath.Join(r.home, "state"), plugin) {
+			t.Error("the plugin counts as one of somebody else")
+		}
+	})
 }
 
 // Another program can write a file while MCPScope works on it. Then MCPScope starts again from the new text.

@@ -701,13 +701,15 @@ func (r *reconciler) announce(key string, next receipt, old []byte) error {
 }
 
 // settled returns the receipt that is right for a file. The announced one is, when the file is not as it was
-// before the change and has more of the entries that were to come. Somebody can have edited it since then too.
+// before the change, and has the text that was to come. Somebody can have edited it since then too, and then
+// more of the new entries in it are enough.
 func (rec receipt) settled(key string) receipt {
 	if rec.Next == nil {
 		return rec
 	}
 	path, _, _ := rec.split(key)
-	if text, _ := os.ReadFile(path); digest(text) != rec.Was && rec.Next.fit(key) > rec.fit(key) {
+	text, _ := os.ReadFile(path)
+	if now := digest(text); now != rec.Was && (now == rec.Next.SHA || rec.Next.fit(key) > rec.fit(key)) {
 		return *rec.Next
 	}
 	rec.Next, rec.Was = nil, ""
