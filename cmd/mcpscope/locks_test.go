@@ -64,9 +64,10 @@ func TestWritersKeepEachOthersChanges(t *testing.T) {
 		[]string{"render"}, // it writes config files, which must fit the newest manifest
 	)
 	for _, r := range running {
-		// No service runs in this test, and that is not a problem to report.
-		if code := r.exitCode(t); code != 0 || r.stderr.Len() > 0 {
-			t.Errorf("%v: exit %d, stderr %q", r.cmd.Args[1:], code, r.stderr.String())
+		// No service runs in this test, and that is not a problem to report. On a slow computer the last ones say that they wait.
+		code, said := r.exitCode(t), strings.ReplaceAll(r.stderr.String(), "Another mcpscope command changes the settings. Waiting for it.\n", "")
+		if code != 0 || said != "" {
+			t.Errorf("%v: exit %d, stderr %q", r.cmd.Args[1:], code, said)
 		}
 	}
 	m := readManifest(t, path)

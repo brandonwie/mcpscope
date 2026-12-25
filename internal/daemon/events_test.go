@@ -994,8 +994,11 @@ func TestEventStreamSeesWhatNoRequestTells(t *testing.T) {
 	expires := time.Now().Add(time.Second)
 	noErr(t, otherProcess.Put(oauth.TokenRecord{ServerID: "notion", UpstreamURL: "https://notion.invalid/mcp", AccessToken: "token", ExpiresAt: expires}))
 	ev, s := log.next("change"), serverStatus(t, client, "notion")
-	if time.Now().Before(expires) { // else this machine was too slow to see the sign-in
-		if !slices.Equal(ev.Topics, []string{"auth"}) || !s.Authenticated {
+	if time.Now().Before(expires) && !s.Authenticated { // else this machine was too slow to see the sign-in
+		t.Fatalf("sign-in by another process: %v %+v", ev.Topics, s)
+	}
+	for s.Authenticated { // when the daemon looks during the write, it sees the sign-in in two steps
+		if !slices.Equal(ev.Topics, []string{"auth"}) {
 			t.Fatalf("sign-in by another process: %v %+v", ev.Topics, s)
 		}
 		ev, s = log.next("change"), serverStatus(t, client, "notion")
