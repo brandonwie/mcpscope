@@ -2,7 +2,6 @@ package status
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/words"
 )
 
 // damage says in one line why MCPScope cannot use its settings. err is from loading the file.
@@ -30,22 +30,7 @@ func damage(path string, err error) string {
 	if where := plainKey(raw); where != "" {
 		return "MCPScope's settings file " + ShortPath(path) + " holds a key or a password in plain text" + where
 	}
-	if inner := errors.Unwrap(err); inner != nil {
-		err = inner // without the path
-	}
-	reason, at := err.Error(), int64(0)
-	var syntax *json.SyntaxError
-	var kind *json.UnmarshalTypeError
-	if errors.As(err, &syntax) {
-		at = syntax.Offset
-	} else if errors.As(err, &kind) {
-		reason, at = fmt.Sprintf("%s has a value of the wrong kind (%s)", cmp.Or(kind.Field, "the file"), kind.Value), kind.Offset
-	}
-	where := ""
-	if 0 < at && at <= int64(len(raw)) {
-		where = fmt.Sprintf(" in line %d", 1+bytes.Count(raw[:at-1], []byte("\n")))
-	}
-	return fmt.Sprintf("MCPScope's settings file %s is damaged%s: %s", ShortPath(path), where, failure.Clean(reason))
+	return failure.Clean("MCPScope's settings file " + ShortPath(path) + " is damaged" + words.Damage(path, err))
 }
 
 // plainKey says where the settings file holds a key itself, which MCPScope never accepts, and where the

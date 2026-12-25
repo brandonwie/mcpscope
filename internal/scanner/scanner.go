@@ -136,7 +136,7 @@ func ScanRoots(roots []string, opts Options) (*ScanReport, error) {
 			return nil, fmt.Errorf("find the folder %s: %w", rawRoot, err)
 		}
 		if !opts.AllowHome && cleanHome != "" && filepath.Clean(realRoot) == cleanHome {
-			return nil, errors.New("MCPScope does not scan the whole home folder, because macOS would ask for access to Documents, Downloads and more: choose a folder with code, such as ~/dev (--allow-home scans it anyway)")
+			return nil, errors.New("MCPScope does not scan the whole home folder: choose a folder with code, such as ~/dev (--allow-home scans it anyway)")
 		}
 		info, err := os.Stat(realRoot)
 		if err != nil || !info.IsDir() {

@@ -92,9 +92,9 @@ func badSettings(path string, err error) CheckResult {
 	case errors.Is(err, os.ErrNotExist): // init would not make this one
 		c.Message, c.Remediation = "There is no settings file at "+file+".", "Check the path after --manifest."
 	case saved == "":
-		c.Message, c.Remediation = damaged+mistake(path, err)+".", "Correct the file. MCPScope has no backup of it."
+		c.Message, c.Remediation = damaged+words.Damage(path, err)+".", "Correct the file. MCPScope has no backup of it."
 	default:
-		c.Message, c.Remediation = damaged+mistake(path, err)+".", "Correct the file, or put back "+theCopy
+		c.Message, c.Remediation = damaged+words.Damage(path, err)+".", "Correct the file, or put back "+theCopy
 	}
 	return c
 }
@@ -119,20 +119,6 @@ func savedSettings(path string) (saved, when string) {
 		}
 	}
 	return "", ""
-}
-
-// mistake returns the reason without the path, and the line if the file is not even JSON. It
-// follows the word damaged.
-func mistake(path string, err error) string {
-	if inner := errors.Unwrap(err); inner != nil {
-		err = inner
-	}
-	raw, _ := os.ReadFile(path)
-	text := words.JSONMistake(raw, err)
-	if strings.HasPrefix(text, "line ") {
-		return " in " + text
-	}
-	return ": " + text
 }
 
 // checkFiles compares the config files with the settings. The message names everything that is wrong,

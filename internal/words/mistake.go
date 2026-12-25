@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"strings"
 	"syscall"
 )
@@ -61,6 +62,20 @@ func JSONMistake(raw []byte, err error) string {
 		return fmt.Sprintf("line %d: %s", 1+bytes.Count(raw[:at-1], []byte("\n")), text)
 	}
 	return text
+}
+
+// Damage says where a settings file is damaged and why. It follows the word damaged. err is from
+// loading the file.
+func Damage(path string, err error) string {
+	if inner := errors.Unwrap(err); inner != nil {
+		err = inner // without the path
+	}
+	raw, _ := os.ReadFile(path)
+	text := JSONMistake(raw, err)
+	if strings.HasPrefix(text, "line ") {
+		return " in " + text
+	}
+	return ": " + text
 }
 
 // FileError says why a file or folder cannot be opened, without its path: the message around it

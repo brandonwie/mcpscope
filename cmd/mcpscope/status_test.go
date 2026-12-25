@@ -48,7 +48,7 @@ func TestStatusWithDamagedSettings(t *testing.T) {
 	if err := os.WriteFile(path, []byte("{\n  \"servers\": oops\n}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	const want = "MCPScope's settings file ~/state/manifest.json is damaged in line 2: invalid character 'o' looking for beginning of value. Find out more with: mcpscope doctor"
+	const want = "MCPScope's settings file ~/state/manifest.json is damaged in line 2: a value is missing or needs double quotes. Find out more with: mcpscope doctor"
 	for _, args := range [][]string{{"status"}, {"status", "--repo", "web-app"}} {
 		if out, err := captureRun(t, args...); err == nil || err.Error() != want || exitCode(err) != 1 || out != "" {
 			t.Errorf("%v: got %v\n%s", args, err, out)

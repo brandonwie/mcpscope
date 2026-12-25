@@ -22,11 +22,11 @@ func TestDamagedSettings(t *testing.T) {
 		mode os.FileMode
 		want string
 	}{
-		"no JSON":       {"{\n  \"servers\": {\n    \"linear\": }\n}\n", 0o600, "MCPScope's settings file ~/manifest.json is damaged in line 3: invalid character '}' looking for beginning of value"},
-		"half a file":   {"{\n  \"servers\": {\n", 0o600, "MCPScope's settings file ~/manifest.json is damaged in line 2: unexpected end of JSON input"},
-		"empty":         {"", 0o600, "MCPScope's settings file ~/manifest.json is damaged: unexpected end of JSON input"},
-		"a list":        {"[]", 0o600, "MCPScope's settings file ~/manifest.json is damaged in line 1: the file has a value of the wrong kind (array)"},
-		"a wrong kind":  {"{\n  \"schema_version\": \"one\"\n}\n", 0o600, "MCPScope's settings file ~/manifest.json is damaged in line 2: schema_version has a value of the wrong kind (string)"},
+		"no JSON":       {"{\n  \"servers\": {\n    \"linear\": }\n}\n", 0o600, "MCPScope's settings file ~/manifest.json is damaged in line 3: a value is missing or needs double quotes"},
+		"half a file":   {"{\n  \"servers\": {\n", 0o600, "MCPScope's settings file ~/manifest.json is damaged in line 2: the file ends too early, so a } or ] is missing"},
+		"empty":         {"", 0o600, "MCPScope's settings file ~/manifest.json is damaged: the file ends too early, so a } or ] is missing"},
+		"a list":        {"[]", 0o600, "MCPScope's settings file ~/manifest.json is damaged in line 1: the file must start with {"},
+		"a wrong kind":  {"{\n  \"schema_version\": \"one\"\n}\n", 0o600, "MCPScope's settings file ~/manifest.json is damaged in line 2: schema_version must not be a text"},
 		"a wrong value": {`{"schema_version": 0}`, 0o600, "MCPScope's settings file ~/manifest.json is damaged: schema_version must be 1, got 0"},
 		"not for us":    {"{}", 0, "MCPScope is not allowed to read its settings file ~/manifest.json"},
 		"the key of a header": {`{"schema_version": 1, "servers": {"figma": {"transport": "http", "url": "https://mcp.example.com/figma"},
