@@ -1,3 +1,5 @@
+> This page is the history of version 0.3. For version 0.4, read [ARCHITECTURE.md](ARCHITECTURE.md).
+
 # MCPScope v0.3 Architecture — Single Canonical Home, Physical Attachments, and Live Mid-Session Add/Remove
 
 > **Status:** Architecture blueprint synthesized from a 2-wave cross-vendor design council (`GPT-6.3 Astra high` + `Gemini 4 Neon high` + root source audit; `Claude Opus 5.5 xhigh` recorded as `probe_failed` gap due to expired CLI auth) and gated by live on-wire smoke tests against host clients (`Claude Code 2.1.353`, `codex-cli 0.179.0`, `agy 1.6.1`).
