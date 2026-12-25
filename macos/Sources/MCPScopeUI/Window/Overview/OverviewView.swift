@@ -8,10 +8,10 @@ struct OverviewView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
-                AnswerBlock().padding(Theme.pageEdge).overviewWidth()
+                AnswerBlock(answer: store.overviewAnswer).padding(Theme.pageEdge).overviewWidth()
                 if store.isFirstStart {
                     Divider()
-                    FirstSteps().overviewWidth()
+                    OverviewFirstSteps().overviewWidth()
                 } else if !store.repos.isEmpty {
                     Divider()
                     FactStrip().overviewWidth()

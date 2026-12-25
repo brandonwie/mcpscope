@@ -30,9 +30,9 @@ private struct FactButton: View {
                     if let glyph = fact.glyph { GlyphView(glyph: glyph, size: 13) }
                 }
             }
+            // The columns are equal, but in the smallest window a fact with long words takes more than its share.
             .lineLimit(1)
-            // The smallest window is a little too narrow for the longest words. They stay above 11 points.
-            .minimumScaleFactor(0.92)
+            .fixedSize()
             .padding(.horizontal, FactButton.inset)
             .padding(.vertical, 6)
             .background(.quaternary.opacity(isHovered ? 0.6 : 0), in: RoundedRectangle(cornerRadius: 6))

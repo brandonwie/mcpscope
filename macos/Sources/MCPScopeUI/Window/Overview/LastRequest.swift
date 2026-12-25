@@ -30,16 +30,21 @@ public struct LastRequest: Identifiable, Equatable, Sendable {
             (server, repo) = (names[event.server] ?? event.server, event.repo)
         }
         request = LastRequest.words(for: event)
-        (result, glyph) = LastRequest.ending(of: event)
-        duration = event.blocked == nil ? LastRequest.duration(event.latencyMS) : nil
+        let refusal = LastRequest.refusal(of: event)
+        (result, glyph) = refusal ?? LastRequest.ending(of: event)
+        duration = refusal == nil ? LastRequest.duration(event.latencyMS) : nil
         error = event.error.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// The time, with the day when it was not today.
+    public var when: String {
+        Calendar.current.isDateInToday(time) ? time.formatted(date: .omitted, time: .standard) : DayWords.short(time)
     }
 
     /// The row as one sentence for VoiceOver.
     public var sentence: String {
         let place = repo.map { " in \($0)" } ?? ""
-        return ["\(time.formatted(date: .omitted, time: .standard)): \(server), \(request)\(place)", result ?? "Answered", duration]
-            .compactMap { $0 }.joined(separator: ", ")
+        return ["\(when): \(server), \(request)\(place)", result ?? "Answered", duration].compactMap { $0 }.joined(separator: ", ")
     }
 }
 
@@ -63,6 +68,17 @@ extension LastRequest {
     }
 
     private static func ending(of event: ActivityEvent) -> (String?, StateGlyph?) {
+        if event.failed { return (shortError(of: event), .problem) }
+        if event.isCacheHit { return ("From cache", nil) }
+        return (event.cacheStatus == "COALESCED" ? "Shared answer" : nil, nil)
+    }
+
+    /// Why MCPScope has answered in the place of the server. Nil when the request went through.
+    private static func refusal(of event: ActivityEvent) -> (String?, StateGlyph?)? {
+        let error = event.error ?? ""
+        // An agent also asks the own entry of a server that is live, and gets its tools through the gateway. This is
+        // no failure, and the server is not off either.
+        if error.contains("through the gateway") || error.contains("Plane B gateway") { return ("Live through the gateway", nil) }
         switch event.blocked {
         case nil: break
         case "paused": return ("Blocked: paused", .paused)
@@ -71,16 +87,18 @@ extension LastRequest {
         case "key_missing": return ("Blocked: key missing", .problem)
         default: return ("Blocked", .problem)
         }
-        if event.failed { return (shortError(of: event), .problem) }
-        if event.isCacheHit { return ("From cache", nil) }
-        return (event.cacheStatus == "COALESCED" ? "Shared answer" : nil, nil)
+        // An older service has no field for it. It has only these texts.
+        guard error.hasPrefix("MCPScope: server") else { return nil }
+        if error.contains("is currently disabled") { return ("Blocked: off or paused", nil) }
+        if error.contains("requires sign-in") { return ("Blocked: signed out", .problem) }
+        if error.contains("is missing a vaulted header") { return ("Blocked: key missing", .problem) }
+        return error.contains("disabled or revoked while calling") ? ("Turned off meanwhile", nil) : nil
     }
 
     private static func shortError(of event: ActivityEvent) -> String {
         let error = (event.error ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
         func has(_ pattern: some RegexComponent) -> Bool { error.firstMatch(of: pattern) != nil }
         if has(#/context canceled$/#) { return "Cancelled by the agent" }
-        if has(#/disabled or revoked while calling/#) { return "Turned off meanwhile" }
         if has(#/sign-in required|requires sign-in|rejected OAuth token/#) { return "Signed out" }
         if has(#/missing (a )?vaulted header/#) { return "Key missing" }
         if has(#/rejected vaulted header/#) { return "Key not accepted" }

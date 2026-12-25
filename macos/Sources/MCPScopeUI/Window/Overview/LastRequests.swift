@@ -39,7 +39,17 @@ private struct RequestGrid: View {
     let requests: [LastRequest]
 
     var body: some View {
-        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 0) {
+        // Long names get their whole width as long as the other columns still have enough.
+        ViewThatFits(in: .horizontal) {
+            grid(nameWidth: nil, spacing: 14)
+            grid(nameWidth: 120, spacing: 14)
+            grid(nameWidth: 72, spacing: 10)
+        }
+        .padding(.top, 2)
+    }
+
+    private func grid(nameWidth: CGFloat?, spacing: CGFloat) -> some View {
+        Grid(alignment: .leading, horizontalSpacing: spacing, verticalSpacing: 0) {
             GridRow {
                 Text("Time")
                 Text("Server")
@@ -53,44 +63,46 @@ private struct RequestGrid: View {
             .padding(.bottom, 5)
             .accessibilityHidden(true)
             Divider()
-            ForEach(requests) { RequestCells(request: $0) }
+            ForEach(requests) { RequestCells(request: $0, nameWidth: nameWidth) }
         }
-        .padding(.top, 2)
     }
 }
 
 private struct RequestCells: View {
     let request: LastRequest
+    /// Nil for names in their whole width.
+    let nameWidth: CGFloat?
 
     var body: some View {
         // The eye finds the server first, and then a result that needs somebody.
         GridRow {
-            Text(time).monospacedDigit().fixedSize()
+            Text(request.when).monospacedDigit().fixedSize()
                 .accessibilityLabel(request.sentence)
             Group {
-                cell(request.server).foregroundStyle(Color.primary)
-                cell(request.request)
-                cell(request.repo ?? "")
+                name(request.server).foregroundStyle(Color.primary)
+                // Its last word often is the one that matters.
+                Text(request.request).truncationMode(.middle).help(request.request)
+                    .frame(minWidth: 100, idealWidth: 100, maxWidth: .infinity, alignment: .leading)
+                name(request.repo ?? "")
                 HStack(spacing: 5) {
                     if let glyph = request.glyph { GlyphView(glyph: glyph, size: 12) }
                     // The tooltip of a failure has the whole error.
-                    cell(request.result ?? "", help: request.error).foregroundStyle(request.glyph == nil ? Color.detail : .primary)
+                    Text(request.result ?? "").foregroundStyle(request.glyph == nil ? Color.detail : .primary)
+                        .help(request.error ?? request.result ?? "")
                 }
-                .frame(minWidth: 140)
+                .frame(minWidth: 154, idealWidth: 154, maxWidth: .infinity, alignment: .leading)
                 Text(request.duration ?? "").monospacedDigit().fixedSize()
             }
             .accessibilityHidden(true)
         }
+        .lineLimit(1)
         .foregroundStyle(.detail)
         .frame(minHeight: 26)
     }
 
-    private var time: String {
-        let isToday = Calendar.current.isDateInToday(request.time)
-        return isToday ? request.time.formatted(date: .omitted, time: .standard) : DayWords.short(request.time)
-    }
-
-    private func cell(_ text: String, help: String? = nil) -> some View {
-        Text(text).lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading).help(help ?? text)
+    private func name(_ text: String) -> some View {
+        Text(text).truncationMode(.middle).help(text)
+            .frame(minWidth: nameWidth ?? 72, maxWidth: nameWidth, alignment: .leading)
+            .fixedSize(horizontal: nameWidth == nil, vertical: false)
     }
 }

@@ -39,6 +39,8 @@ extension AppStore {
         let value: String, glyph: StateGlyph?
         switch overall {
         case .starting: (value, glyph) = ("Starting…", nil)
+        // The answer above says that the state is old.
+        case _ where loadError != nil: (value, glyph) = ("Not known", nil)
         // A service that hangs still runs, and the answer above does not call it stopped either.
         case .stopped: (value, glyph) = (attention.contains { $0.action == .restartService } ? "No answer" : "Stopped", .critical)
         case .fine, .needsAttention: (value, glyph) = snapshot?.daemonOutdated == true ? ("Needs a restart", .problem) : ("Running", nil)
@@ -49,9 +51,14 @@ extension AppStore {
     /// Counts the servers that agents use now and that need an account or a key. A paused server is a choice,
     /// and nobody can tell if it is signed in.
     private var signInFact: OverviewFact {
+        guard loadError == nil else {
+            return OverviewFact(kind: .signIns, value: "Not known", place: .servers(), help: "Open Servers")
+        }
         let needed = servers.filter { isInUse($0) && !$0.isPaused && $0.isRemote && $0.isDaemonProxied }
-        let valid = needed.filter { [.signedIn, .secretStored].contains($0.signIn) }.count
-        let broken = needed.filter { [.required, .secretMissing].contains($0.signIn) }
+        // A key can be there although the server does not accept it. Only the answer above knows that.
+        let refused = attention.filter { [.signIn, .setHeader].contains($0.action) }.compactMap(\.server)
+        let broken = needed.filter { [.required, .secretMissing].contains($0.signIn) || refused.contains($0.name) }
+        let valid = needed.filter { [.signedIn, .secretStored].contains($0.signIn) && !refused.contains($0.name) }.count
         // Without the service nobody knows. Shortly after its start it knows only some of them.
         let known = valid + broken.count
         let value = needed.isEmpty ? "None needed" : known == 0 ? "Not known" : "\(valid) of \(known) valid"
@@ -68,10 +75,10 @@ extension AppStore {
 
     private var configFilesFact: OverviewFact {
         let value: String, isFine: Bool
-        if let files = configFiles.value?.files {
+        if let files = configFiles.value?.files, configFiles.error == nil {
             let old = files.filter { $0.state == .outOfDate }.count
             // MCPScope does not write over these, so a person has to look at them.
-            let left = files.filter { [.changedByHand, .foreign, .sharedInGit].contains($0.state) }.count
+            let left = files.filter(\.isLeftAlone).count
             isFine = old + left == 0
             if old > 0 {
                 value = "\(old) out of date"
@@ -96,16 +103,12 @@ extension AppStore {
     }
 
     private var lastBackupFact: OverviewFact {
-        // Nobody needs the backup of a change that failed.
-        let last = backups.value?.first { $0.date != nil && $0.outcome == .finished }
-        let value: String
-        if let date = last?.date {
-            value = DayWords.brief(date)
-        } else if backups.value != nil {
-            value = "None yet"
-        } else {
-            value = backups.error == nil ? "Checking…" : "Not known"
+        guard let all = backups.value, backups.error == nil else {
+            return OverviewFact(kind: .lastBackup, value: backups.error == nil ? "Checking…" : "Not known", place: .backups(), help: "Open Backups")
         }
-        return OverviewFact(kind: .lastBackup, value: value, place: .backups(last?.id), help: "Open Backups")
+        // Nobody needs the backup of a change that failed.
+        let last = all.first { $0.date != nil && $0.outcome == .finished }
+        return OverviewFact(kind: .lastBackup, value: last?.date.map { DayWords.brief($0) } ?? "None yet", place: .backups(last?.id),
+                            help: "Open Backups")
     }
 }

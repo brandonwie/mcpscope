@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// What a new user does first. Both steps are on the Connect page.
-struct FirstSteps: View {
+struct OverviewFirstSteps: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
@@ -9,7 +9,7 @@ struct FirstSteps: View {
             Step(symbol: "folder.badge.plus", title: "Connect a repository",
                  text: "Choose its servers and the agents that get them. MCPScope makes a backup before it changes a file.") {
                 // The answer above has the one prominent button when something is wrong.
-                if store.answer().headline.button == nil {
+                if store.overviewAnswer.headline.button == nil {
                     connect.buttonStyle(.borderedProminent)
                 } else {
                     connect
