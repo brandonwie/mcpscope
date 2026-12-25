@@ -143,7 +143,8 @@ private struct BackupMenuItems: View {
     var body: some View {
         if let backup = backups.first {
             if backups.count == 1 {
-                Button("Restore…") { store.askToRestore(backup) }.disabled(!store.canRestore(backup) || store.isPending(.backup(backup.id)))
+                Button("Restore…") { store.askToRestore(backup) }
+                    .disabled(!store.canRestore(backup) || store.isPending(.backup(backup.id)) || store.settingsObstacle != nil)
             }
             DeleteButton(backups: backups)
             if backups.count == 1 {

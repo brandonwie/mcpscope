@@ -7,7 +7,7 @@ import MCPScopeUI
 @MainActor
 extension MCPScopeSmoke {
     static func checkLateAnswers() async throws {
-        let checks: [@MainActor () async throws -> Void] = [checkUnknownService, checkSeveralQuestions, checkOldPlan, checkLastPause]
+        let checks: [@MainActor () async throws -> Void] = [checkUnknownService, checkSeveralQuestions, checkOldPlan, checkBrokenSettings, checkLastPause]
         for check in checks { try await check() }
     }
 
@@ -44,6 +44,7 @@ extension MCPScopeSmoke {
         await page.startService().value
         try expect(other.calls.contains("restart") && other.isRunning && page.notices.isEmpty, "a start through launchd: \(other.calls), \(page.notices)")
     }
+
     /// One question after the other. Two at once would mix: macOS keeps the text of the first one and takes the button of the
     /// second one.
     private static func checkSeveralQuestions() async throws {
@@ -101,6 +102,23 @@ extension MCPScopeSmoke {
         cli.calls = []
         await store.connect(try found()).value
         try expect(cli.calls.contains { $0.hasPrefix("adopt mobile-app") && !$0.contains("dry-run") }, "a connection with the plan on the page: \(cli.calls)")
+    }
+
+    /// Without settings that it can use, MCPScope refuses every change. Without its service it still takes most of them.
+    private static func checkBrokenSettings() async throws {
+        func obstacle(_ code: String, _ action: String) async -> String? {
+            let cli = PageBackend()
+            cli.problem = ["code": code, "action": action, "title": "This is why"]
+            return await store(cli).settingsObstacle
+        }
+        for (code, action) in [("settings_damaged", ""), ("settings_newer", ""), ("old_data", "move_data")] {
+            let found = await obstacle(code, action)
+            try expect(found == "This is why.", "no change with \(code): \(found ?? "nothing")")
+        }
+        for (code, action) in [("service_offline", "start_service"), ("service_offline", "restart_service"), ("key_store_damaged", "")] {
+            let found = await obstacle(code, action)
+            try expect(found == nil, "changes with \(code): \(found ?? "nothing")")
+        }
     }
 
     /// The pointer is over the panel, so the lines keep their places. The last server that worked gets a pause there.

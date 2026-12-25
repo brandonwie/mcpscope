@@ -40,7 +40,8 @@ private struct OneBackup: View {
                 }
                 HStack {
                     if store.canRestore(backup) {
-                        Button("Restore…") { store.askToRestore(backup) }.disabled(store.isPending(.backup(backup.id)))
+                        Button("Restore…") { store.askToRestore(backup) }
+                            .disabled(store.isPending(.backup(backup.id)) || store.settingsObstacle != nil).help(store.settingsObstacle ?? "")
                     }
                     DeleteButton(backups: [backup])
                     LateProgress(isActive: store.isPending(.backup(backup.id)))
