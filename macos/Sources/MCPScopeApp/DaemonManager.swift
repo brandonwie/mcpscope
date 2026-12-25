@@ -16,8 +16,11 @@ final class BundledDaemonManager: DaemonManaging {
     }
     private var usualDir: String { "\(home)/.mcpscope" }
     private var sockPath: String { "\(stateDir)/run/mcpscope.sock" }
-    /// There is one LaunchAgent for each user, and it serves the usual folder.
-    var supportsLaunchAgent: Bool { stateDir == usualDir }
+    /// There is one LaunchAgent for each user, and it serves the usual folder, no matter how its path is written.
+    var supportsLaunchAgent: Bool { Self.place(of: stateDir) == Self.place(of: usualDir) }
+    private static func place(of folder: String) -> String {
+        URL(fileURLWithPath: folder).resolvingSymlinksInPath().standardizedFileURL.path
+    }
     private var hasLaunchAgent: Bool {
         supportsLaunchAgent && FileManager.default.fileExists(
             atPath: "\(home)/Library/LaunchAgents/dev.brandonwie.mcpscope.daemon.plist"
