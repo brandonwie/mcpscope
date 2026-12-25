@@ -63,9 +63,12 @@ extension AppStore {
     /// does this by itself.
     @discardableResult
     public func loadImports() -> Task<Void, Never> {
-        load(\.imports) { [self] in
-            ImportDraft(plan: try await backend.onboardPlan(), after: imports.value)
-        }
+        load(\.imports) { [self] in try await readImports() }
+    }
+
+    private func readImports() async throws -> ImportDraft {
+        let plan = try await backend.onboardPlan()
+        return ImportDraft(plan: plan, after: imports.value)
     }
 
     /// Selects a server for the import or leaves it out.
@@ -131,15 +134,16 @@ extension AppStore {
                      detail: noticeDetail([next] + news), about: .global(.importing), backupID: result.backupID)
             } catch where isStaleImport(error) {
                 // This plan can never succeed again.
-                guard let plan = try? await backend.onboardPlan() else { throw error }
-                var draft = ImportDraft(plan: plan, after: imports.value)
+                guard var draft = try? await readImports() else { throw error }
                 (draft.storesSecrets, draft.removesGlobalEntries) = (false, false)
                 imports.value = draft
                 post(.warning, "The MCP settings changed since you looked.",
                      detail: "Here is the current state. Please check it and import again.", about: .global(.importing))
                 return
             }
-            loadImports()
+            // The import ends with the new list. With the old one its button would come back for a moment, and a click there could
+            // only fail.
+            if let draft = try? await readImports() { imports.value = draft } else { loadImports() }
             Task { await checkFoundRepos() }
         }
     }

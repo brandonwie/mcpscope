@@ -8,8 +8,8 @@ import MCPScopeUI
 extension MCPScopeSmoke {
     static func checkLateAnswers() async throws {
         let checks: [@MainActor () async throws -> Void] = [
-            checkUnknownService, checkSeveralQuestions, checkOldPlan, checkDeletedSelection, checkBrokenSettings,
-            checkLastPause,
+            checkUnknownService, checkSeveralQuestions, checkOldPlan, checkListAfterImport, checkDeletedSelection,
+            checkBrokenSettings, checkLastPause,
         ]
         for check in checks { try await check() }
     }
@@ -105,6 +105,21 @@ extension MCPScopeSmoke {
         cli.calls = []
         await store.connect(try found()).value
         try expect(cli.calls.contains { $0.hasPrefix("adopt mobile-app") && !$0.contains("dry-run") }, "a connection with the plan on the page: \(cli.calls)")
+    }
+
+    /// An import uses up its list. While the page still shows that one, the button of the import must not come back.
+    private static func checkListAfterImport() async throws {
+        let cli = FakeBackend(), store = await store(cli)
+        await store.loadImports().value
+        (cli.held, cli.calls) = (["onboard"], [])
+        store.importSelected()
+        try await eventually("a look at the new list") { cli.calls.contains("onboard") && store.notices.last?.backupID == "backup-2" }
+        for _ in 0..<200 { await Task.yield() }
+        try expect(store.isPending(.global(.importing)), "no button for a list that is used up: \(cli.calls)")
+        cli.candidates = []
+        cli.release()
+        try await eventually("the end of the import") { !store.isPending(.global(.importing)) }
+        try expect(store.imports.value?.selected.isEmpty == true, "the new list comes with the end of the import")
     }
 
     /// All backups of a selection are on their way out at once. Nobody can restore or delete one of them again.
