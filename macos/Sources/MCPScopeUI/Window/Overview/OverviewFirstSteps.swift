@@ -23,7 +23,7 @@ struct OverviewFirstSteps: View {
     }
 
     private var connect: some View {
-        Button("Connect Repository…") { store.show(.connect) }
+        Button("Connect Repository…") { store.chooseFolder() }
     }
 
     /// The store looks into the settings of the agents on the first start.

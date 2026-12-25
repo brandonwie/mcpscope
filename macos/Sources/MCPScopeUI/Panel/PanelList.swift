@@ -35,7 +35,7 @@ struct PanelBody: View {
         case .nothing:
             Color.clear.frame(height: 0)
         case .noRepository:
-            FirstSteps()
+            PanelFirstSteps()
         case .list:
             PanelList()
                 .padding(.vertical, 6)
@@ -122,7 +122,7 @@ private struct FloatingScroller: NSViewRepresentable {
 }
 
 /// The two ways to begin.
-private struct FirstSteps: View {
+private struct PanelFirstSteps: View {
     @Environment(AppStore.self) private var store
     @Environment(PanelModel.self) private var panel
 

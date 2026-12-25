@@ -50,7 +50,7 @@ struct BackupsView: View {
                 if store.backups.error != nil {
                     Button("Try Again") { store.loadBackups() }
                 } else if store.isFirstStart {
-                    Button("Connect Repository…") { store.show(.connect) }
+                    Button("Connect Repository…") { store.chooseFolder() }
                 }
             }
         } else {
