@@ -24,10 +24,10 @@ func (e exposure) reason() string {
 	return "Git sees this file with the access token of MCPScope in it, because " + e.rule
 }
 
-// exposed finds the config files in a folder in which Git sees the access token. MCPScope writes no such file, but
+// exposures finds the config files in a folder in which Git sees the access token. MCPScope writes no such file, but
 // version 0.3 did when a rule in .gitignore shows it, and it left the files of an agent that went. And anybody can
 // add a file to Git. The keys are agents, also those that the repository does not have.
-func (r *reconciler) exposed(wt string) map[string]exposure {
+func (r *reconciler) exposures(wt string) map[string]exposure {
 	token, _ := manifest.ReadLocalToken(r.StateDir, r.m.Broker.LocalTokenFile)
 	found := map[string]exposure{}
 	for _, v := range Agents {
@@ -67,7 +67,7 @@ func (r *reconciler) tellExposed(wt string, first int) {
 	if r.clean || r.lock != "" {
 		return
 	}
-	found := r.exposed(wt)
+	found := r.exposures(wt)
 	if r.agents != nil {
 		maps.DeleteFunc(found, func(v string, _ exposure) bool { return !slices.Contains(r.agents, v) })
 	}
@@ -99,7 +99,7 @@ func (r *reconciler) tellExposed(wt string, first int) {
 func (r *reconciler) wayOut() string {
 	command, without := "", []string{} // the agents that cannot have their file in every folder
 	for _, dir := range r.folders() {
-		found, git, added := r.exposed(dir), r.askGit(dir), ""
+		found, git, added := r.exposures(dir), r.askGit(dir), ""
 		git.open.Wait()
 		for _, v := range sortedKeys(found) {
 			for _, file := range found[v].added {
