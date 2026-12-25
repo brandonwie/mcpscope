@@ -6,6 +6,12 @@ extension [String] {
 }
 
 extension String {
+    /// The first letter as at the start of a sentence.
+    var withCapital: String { prefix(1).uppercased() + dropFirst() }
+
+    /// The tool writes many reasons as a part of a sentence. On a line of its own such a reason is one.
+    var asSentence: String { isEmpty || hasSuffix(".") ? withCapital : withCapital + "." }
+
     /// The command line tool writes a name or a command between backticks, as it is usual in a terminal.
     var withoutBackticks: String {
         contains("`") ? replacing(#/`([^`]+)`/#) { "\u{201C}\($0.1)\u{201D}" } : self

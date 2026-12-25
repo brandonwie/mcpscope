@@ -65,7 +65,6 @@ extension AppStore {
         let value: String, isFine: Bool
         if let files = configFiles.value?.files, configFiles.error == nil {
             let old = files.filter { $0.state == .outOfDate }.count
-            // MCPScope does not write over these, so a person has to look at them.
             let left = files.filter(\.isLeftAlone).count
             // The service could not write some of them, for a reason that the report does not know.
             let isMissingSome = attention.contains(where: \.missesConfigFiles)
@@ -73,7 +72,7 @@ extension AppStore {
             if old > 0 {
                 value = "\(old) out of date"
             } else if left > 0 {
-                value = "\(left) to review"
+                value = "\(left) \(ConfigFile.needLook(left))"
             } else if isMissingSome {
                 value = "Some are missing"
             } else {

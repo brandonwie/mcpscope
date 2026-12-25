@@ -14,6 +14,11 @@ extension AppStore {
         return Answer(lines: lines)
     }
 
+    /// The number beside the Overview in the sidebar: its lines about something that needs the user.
+    public var overviewProblemCount: Int {
+        overviewAnswer.lines.filter { line in line.problem.map { $0.severity != .info } ?? (line.id == Answer.Line.unreadable) }.count
+    }
+
     /// What is wrong with the config files. The Health page names them and repairs them. A newer status says it itself.
     private var fileProblems: [AttentionItem] {
         guard var files = configFiles.value?.files, configFiles.error == nil, !attention.contains(where: \.isAboutConfigFiles) else { return [] }
@@ -23,14 +28,13 @@ extension AppStore {
         var problems: [AttentionItem] = []
         if !old.isEmpty {
             let repos = Set(old.map(\.repo)).sorted().inWords
-            problems.append(AttentionItem(code: "files_old", severity: .warning,
-                                          title: old.count == 1 ? "1 config file is out of date" : "\(old.count) config files are out of date",
+            problems.append(AttentionItem(code: "files_old", severity: .warning, title: ConfigFile.outOfDate(old.count),
                                           detail: "Agents in \(repos) still get the old settings.", command: "mcpscope render"))
         }
         if !left.isEmpty {
             let them = left.count == 1 ? "it" : "them"
             problems.append(AttentionItem(code: "file_changed", severity: .warning,
-                                          title: left.count == 1 ? "1 config file needs a look" : "\(left.count) config files need a look",
+                                          title: "\(ConfigFile.count(left.count)) \(ConfigFile.needLook(left.count))",
                                           detail: "MCPScope does not write over \(them). Agents that read \(them) may not follow the switches.",
                                           command: "mcpscope render --check"))
         }

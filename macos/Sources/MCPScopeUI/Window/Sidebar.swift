@@ -16,7 +16,7 @@ struct Sidebar: View {
         VStack(spacing: 0) {
             ScrollViewReader { list in
                 List(selection: selection) {
-                    place(.overview, "gauge.with.dots.needle.50percent", problems: store.problemCount)
+                    place(.overview, "gauge.with.dots.needle.50percent", problems: store.overviewProblemCount)
                     place(.servers, "server.rack")
                     place(.activity, "list.bullet.rectangle")
                     SidebarRepositories()

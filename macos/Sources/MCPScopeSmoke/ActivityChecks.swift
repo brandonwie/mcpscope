@@ -73,9 +73,9 @@ extension MCPScopeSmoke {
             "HTTP request failed: HTTP 502": "Failed (HTTP 502)",
             // Only a text of MCPScope itself can say that a server is live.
             "upstream notion HTTP 502: lost on its way through the gateway": "Failed (HTTP 502)",
-            "MCPScope: tool search\n  is unknown": "tool search is unknown",
+            "MCPScope: tool search\n  is unknown": "Tool search is unknown",
             // The server has written this for a person, and the connection is fine.
-            "upstream RPC error -32602: timeout must be a number": "upstream RPC error -32602: timeout must be a number",
+            "upstream RPC error -32602: timeout must be a number": "Upstream RPC error -32602: timeout must be a number",
         ]
         for (error, words) in texts {
             // Nearly every failure has the status 200, because the answer itself is one of the protocol.
@@ -112,7 +112,7 @@ extension MCPScopeSmoke {
         }
         // These words have the text of the error in them, or the other way round.
         let quote = try request(["error": "a new error", "reason": "The request to notion failed with \"a new error\""])
-        try expect(quote.result == "a new error" && quote.error == "a new error", "nothing twice: \(quote)")
+        try expect(quote.result == "A new error" && quote.error == "a new error", "nothing twice: \(quote)")
         let own = "MCPScope: The service stopped or restarted during the request. Try again"
         let stopped = try request(["error": own, "reason": "The service stopped or restarted during the request"])
         try expect(stopped.result == "The service stopped or restarted during the request" && stopped.error == own, "the text of MCPScope has the words: \(stopped)")

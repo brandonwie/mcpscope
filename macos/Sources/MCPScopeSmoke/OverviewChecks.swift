@@ -116,7 +116,7 @@ extension MCPScopeSmoke {
 
     // MARK: Answer
 
-    /// The config files are not in the status. The page still must not say that everything works above "3 to review".
+    /// The config files are not in the status. The page still must not say that everything works above "3 need a look".
     private static func checkOverviewAnswer() async throws {
         let cli = PageBackend()
         cli.state.signedOut = []
@@ -128,7 +128,7 @@ extension MCPScopeSmoke {
         cli.files[0].status = "refused_drift"
         await store.loadConfigFiles().value
         let review = store.overviewAnswer
-        try expect(fact(.configFiles, store).value == "1 to review" && fact(.configFiles, store).glyph == .problem, "a file that somebody has changed")
+        try expect(fact(.configFiles, store).value == "1 needs a look" && fact(.configFiles, store).glyph == .problem, "a file that somebody has changed")
         try expect(review.lines.map(\.title) == ["1 config file needs a look"] && review.headline.glyph == .problem && review.headline.button == "Show Details",
                    "no good news above a problem: \(review)")
         try value(of: review.headline.problem.map(store.fix))
@@ -143,6 +143,7 @@ extension MCPScopeSmoke {
         try expect(fact(.configFiles, store).value == "1 out of date" && fact(.configFiles, store).place == .health, "a file that MCPScope can repair")
         try expect(store.overviewAnswer.lines.map(\.title) == ["Sign in to linear", "1 config file is out of date", "1 config file needs a look", "notion is paused"]
             && store.overviewAnswer.lines[1].detail == "Agents in web-app still get the old settings.", "a line for each problem, then the choices: \(store.overviewAnswer)")
+        try expect(store.overviewProblemCount == 3, "the badge counts the lines that need somebody, not \(store.overviewProblemCount)")
 
         // A newer status can know it too.
         cli.problem = ["code": "files_old", "title": "Some config files are out of date"]

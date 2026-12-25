@@ -14,7 +14,7 @@ extension AppStore {
         var found: [HealthFinding] = []
         if !old.isEmpty {
             let repos = Set(old.map(\.repo)).sorted().inWords
-            found.append(HealthFinding(id: "files.old", glyph: .problem, title: "Some config files are out of date",
+            found.append(HealthFinding(id: "files.old", glyph: .problem, title: ConfigFile.outOfDate(old.count),
                                        detail: "Agents in \(repos) still get the old settings.", places: old.map(place),
                                        repair: .rewriteConfigFiles, command: command(for: .global(.configFiles))))
         }
@@ -35,9 +35,7 @@ extension AppStore {
     }
 
     private func place(_ file: ConfigFile) -> HealthFinding.Place {
-        // The CLI writes the reason as a part of a sentence.
-        let reason = file.state == .outOfDate ? nil : file.detail.map { $0.prefix(1).uppercased() + $0.dropFirst() }
-        return .init(path: file.path, agent: Agent.name(of: file.vendor), reason: reason)
+        .init(path: file.path, agent: Agent.name(of: file.vendor), reason: file.state == .outOfDate ? nil : file.detail?.asSentence)
     }
 
     private func byRepo(_ files: [ConfigFile], _ finding: (String, [ConfigFile]) -> HealthFinding) -> [HealthFinding] {

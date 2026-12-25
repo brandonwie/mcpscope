@@ -95,11 +95,11 @@ enum RequestWords {
                 }
             }
         }
-        guard let reason = reason(of: event) else { return error.hasPrefix("MCPScope: ") ? String(error.dropFirst("MCPScope: ".count)) : error }
+        guard let reason = reason(of: event) else { return (error.hasPrefix("MCPScope: ") ? String(error.dropFirst("MCPScope: ".count)) : error).withCapital }
         // The names of the server and of the tool stand in the same row.
         var words = reason.hasPrefix(server + " ") ? String(reason.dropFirst(server.count + 1)) : reason.replacingOccurrences(of: " of \(server)", with: "")
         if let tool = event.tool { words = words.replacingOccurrences(of: " the tool `\(tool)`", with: "") }
-        return (words.prefix(1).uppercased() + words.dropFirst()).withoutBackticks
+        return words.withCapital.withoutBackticks
     }
 
     /// The words of the service for an error. Nil when they only quote it.

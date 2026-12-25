@@ -163,14 +163,14 @@ extension MCPScopeSmoke {
         await loadChecks(store)
         let findings = store.healthSummary.findings
         let titles = [
-            "Some config files are out of date", "A config file of web-app was changed by hand", "MCPScope does not write some config files of web-app",
+            "2 config files are out of date", "A config file of web-app was changed by hand", "MCPScope does not write some config files of web-app",
             "The words of a newer CLI.", "linear and notion are also in the global settings of Claude Code", "The entry for linear in docs-site belongs to another repository or server",
         ]
         try expect(findings.map(\.title) == titles, "the files, then the ways around MCPScope: \(findings.map(\.title))")
         try expect(findings[0].places.map(\.path) == ["/tmp/docs-site/.mcp.json", "/tmp/web-app/.codex/config.toml"]
             && findings[0].places.map(\.agent) == ["Claude Code", "Codex"] && findings[0].detail == "Agents in docs-site and web-app still get the old settings.",
             "which files are old: \(findings[0])")
-        try expect(findings[1].places.map(\.reason) == ["Somebody changed the entry notion"] && findings[2].places.count == 2, "why MCPScope leaves files alone")
+        try expect(findings[1].places.map(\.reason) == ["Somebody changed the entry notion."] && findings[2].places.count == 2, "why MCPScope leaves files alone")
         try expect(findings.map(\.button) == ["Rewrite", "Review…", "Review…", "Review…", "Review…", "Rewrite"], "a repair that helps: \(findings.map(\.button))")
         try expect(findings[5].detail == "Codex gets the wrong switches there until MCPScope writes its file again.", "why: \(findings[5])")
         // A newer status says it too, but only this report names the files.
