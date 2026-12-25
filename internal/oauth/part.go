@@ -9,7 +9,12 @@ import (
 func (s *Store) Has(like func(TokenRecord) bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.reloadIfChangedLocked() == nil && slices.ContainsFunc(slices.Collect(maps.Values(s.records)), like)
+	return s.reloadIfChangedLocked() == nil && (&Writer{s}).Has(like)
+}
+
+// Has is the same for somebody who has the lock.
+func (w *Writer) Has(like func(TokenRecord) bool) bool {
+	return slices.ContainsFunc(slices.Collect(maps.Values(w.s.records)), like)
 }
 
 // Extract writes some records into a file of their own, encrypted with the key of this store. So the

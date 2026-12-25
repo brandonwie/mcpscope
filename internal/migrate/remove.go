@@ -157,12 +157,6 @@ func (r *removal) planAccount(srv manifest.ServerConfig) {
 		r.rep.Skipped = append(r.rep.Skipped, fmt.Sprintf("MCPScope cannot read its key store, so a sign-in or a key of %s stays in it: %v", r.Server, err))
 		return
 	}
-	for _, ref := range vaultedRefs(srv) {
-		if _, stored := store.GetHeader(ref, srv.URL); stored {
-			r.rep.SharedWith = append(r.rep.SharedWith, keyUsers(r.after, ref, srv.URL)...)
-		}
-	}
-	r.rep.SharedWith = slices.Compact(slices.Sorted(slices.Values(r.rep.SharedWith)))
 	id := srv.EffectiveBrokerID(r.Server)
 	shared := slices.ContainsFunc(sortedKeys(r.after.Servers), func(name string) bool {
 		other := r.after.Servers[name]
@@ -170,10 +164,27 @@ func (r *removal) planAccount(srv manifest.ServerConfig) {
 	})
 	r.ownKey = keysOf(srv, r.after)
 	r.ownSignIn = func(rec oauth.TokenRecord) bool { return !shared && rec.ServerID == id }
-	_, signedIn := store.Get(id, srv.URL)
-	r.rep.Key, r.rep.SignIn = store.Has(r.ownKey), !shared && signedIn
-	r.rep.SignedOut = r.rep.Key || r.rep.SignIn
+	r.look(store.Has)
 	r.store = store // also with nothing in it, because the service can save a sign-in at this moment
+}
+
+// own finds everything in the key store that goes away with the server.
+func (r *removal) own(rec oauth.TokenRecord) bool { return r.ownKey(rec) || r.ownSignIn(rec) }
+
+// look brings what the key store has of the server into the report. has asks the store.
+func (r *removal) look(has func(like func(oauth.TokenRecord) bool) bool) {
+	srv := r.before.Servers[r.Server]
+	current := func(rec oauth.TokenRecord) bool { return urlsEquivalent(rec.UpstreamURL, srv.URL) }
+	r.rep.SharedWith = nil
+	for _, ref := range vaultedRefs(srv) {
+		if has(func(rec oauth.TokenRecord) bool { return rec.ServerID == oauth.HeaderServerID(ref) && current(rec) }) {
+			r.rep.SharedWith = append(r.rep.SharedWith, keyUsers(r.after, ref, srv.URL)...)
+		}
+	}
+	r.rep.SharedWith = slices.Compact(slices.Sorted(slices.Values(r.rep.SharedWith)))
+	r.rep.Key = has(r.ownKey)
+	r.rep.SignIn = has(func(rec oauth.TokenRecord) bool { return r.ownSignIn(rec) && current(rec) })
+	r.rep.SignedOut = r.rep.Key || r.rep.SignIn
 }
 
 // keysOf finds the keys of a server that no other server in these settings uses, also those for an
@@ -208,6 +219,9 @@ func hasKeyStore(stateDir string) bool {
 
 // save makes the change. The caller holds the locks. keys is nil without a key store.
 func (r *removal) save(keys *oauth.Writer) error {
+	if keys != nil {
+		r.look(keys.Has) // the service can have saved an account while this waited for the lock
+	}
 	id, err := withBackup(r.StateDir, BackupRecord{
 		Kind: "remove", Server: r.Server, SignedOut: r.rep.SignIn, ManifestPath: r.ManifestPath,
 		RepoSlug: "remove-" + r.Server, // only for the id of the backup, which people read
@@ -230,8 +244,7 @@ func (r *removal) save(keys *oauth.Writer) error {
 	}
 	if keys != nil {
 		// No backup holds the sign-in, so this comes last, when nothing else can fail.
-		gone := func(rec oauth.TokenRecord) bool { return r.ownKey(rec) || r.ownSignIn(rec) }
-		if err := keys.Swap(gone, nil); err != nil {
+		if err := keys.Swap(r.own, nil); err != nil {
 			return rollbackError(r.StateDir, id, fmt.Errorf("cannot delete what the key store has of %s: %w", r.Server, err))
 		}
 	}

@@ -218,11 +218,9 @@ func TestARemovalForgetsTheSignIn(t *testing.T) {
 	}
 }
 
-// The service can save a sign-in while the command takes the server out of the settings. Nobody would know of that account
-// afterwards, so it goes too.
-func TestARemovalDuringTheEndOfASignIn(t *testing.T) {
-	s := newSandbox(t)
-	s.spread("sentry", sentry)
+// removeMeanwhile takes sentry out while another process has the lock of the key store and saves this account.
+func (s *sandbox) removeMeanwhile(account oauth.TokenRecord) *RemoveReport {
+	s.Helper()
 	store := s.keys()
 	locked, removed, saved := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	go func() {
@@ -233,15 +231,60 @@ func TestARemovalDuringTheEndOfASignIn(t *testing.T) {
 			case <-time.After(200 * time.Millisecond): // the removal waits for this
 			}
 			none := func(oauth.TokenRecord) bool { return false }
-			return w.Swap(none, []oauth.TokenRecord{{ServerID: "sentry", UpstreamURL: sentry.URL, AccessToken: "signed-in"}})
+			return w.Swap(none, []oauth.TokenRecord{account})
 		})
 	}()
 	<-locked
-	s.remove("sentry")
+	rep := s.remove("sentry")
 	close(removed)
 	s.must(<-saved)
+	return rep
+}
+
+// The service can save a sign-in while the command takes the server out of the settings. Nobody would know of that account
+// afterwards, so it goes too. The report and the restore say so.
+func TestARemovalDuringTheEndOfASignIn(t *testing.T) {
+	s := newSandbox(t)
+	s.spread("sentry", sentry)
+	rep := s.removeMeanwhile(oauth.TokenRecord{ServerID: "sentry", UpstreamURL: sentry.URL, AccessToken: "signed-in"})
 	if _, there := s.keys().Get("sentry", sentry.URL); there {
 		t.Error("the server is gone, and its sign-in is still there")
+	}
+	if !rep.SignedOut || !rep.SignIn || rep.Key {
+		t.Errorf("the report does not name the sign-in: %+v", rep)
+	}
+	s.says(s.takeBack(rep.BackupID), "sign-in of sentry did not come back", "mcpscope login sentry")
+}
+
+// The same for a key that somebody saves at this moment. The backup has it, unless another server needs it too.
+func TestARemovalWhileAKeyIsSaved(t *testing.T) {
+	for name, shared := range map[string]bool{"a key of its own": false, "a key of two servers": true} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			global := s.at(".claude.json")
+			s.write(global, `{}`)
+			s.importSentry(global)
+			if shared {
+				s.change(func(m *manifest.Manifest) {
+					second := m.Servers["sentry"]
+					second.BrokerID = "sentry-eu"
+					m.Servers["sentry-eu"] = second
+				})
+			}
+			s.must(s.keys().DeleteHeader(sentryRef, sentry.URL))
+			rep := s.removeMeanwhile(oauth.TokenRecord{ServerID: oauth.HeaderServerID(sentryRef), UpstreamURL: sentry.URL, AccessToken: "key-2"})
+			if rep.Key == shared || rep.SignedOut == shared || (len(rep.SharedWith) > 0) != shared {
+				t.Errorf("%+v", rep)
+			}
+			if _, there := s.keys().GetHeader(sentryRef, sentry.URL); there != shared {
+				t.Errorf("the key is still there: %v, want %v", there, shared)
+			}
+			back := s.takeBack(rep.BackupID)
+			if key, _ := s.keys().GetHeader(sentryRef, sentry.URL); key != "key-2" || len(back.Skipped) > 0 {
+				t.Errorf("after the restore the key is %q, and it says %q", key, back.Skipped)
+			}
+		})
 	}
 }
 
