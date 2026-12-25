@@ -7,19 +7,7 @@ extension AppStore {
     /// The lines of `answer()` in the words of the panel.
     package var panelLines: [PanelLine] {
         let lines = answer().lines, problems = lines.filter { $0.problem != nil && $0.glyph != .paused }.count
-        let all = lines.map { shortened($0, isOnlyProblem: problems == 1) }
-        guard let unreadable else { return all }
-        // The list still shows the last state. Its problems may still exist, but nobody can say now that everything works.
-        return [unreadable] + all.filter { $0.problem != nil }
-    }
-
-    /// Says that the state cannot be read any more. Nil before the first state, because then `answer()` says it.
-    private var unreadable: PanelLine? {
-        guard snapshot != nil, !isServiceStarting, let loadError, let lastUpdated else { return nil }
-        let day: Date.FormatStyle.DateStyle = Calendar.current.isDateInToday(lastUpdated) ? .omitted : .abbreviated
-        // The age comes first, because a long reason is cut.
-        return PanelLine(id: PanelLine.unreadable, glyph: .critical, title: "MCPScope cannot read its state",
-                         detail: "You see the state from \(lastUpdated.formatted(date: day, time: .shortened)). \(loadError)", button: "Show Details")
+        return lines.map { shortened($0, isOnlyProblem: problems == 1) }
     }
 
     /// The panel is narrow, and a name can be long. So most lines have words of their own here, which are short enough
@@ -30,8 +18,9 @@ extension AppStore {
         switch (line.problem?.code ?? line.id, line.problem?.action) {
         case (PanelLine.noRepository, _):
             (words.glyph, words.title, words.detail) = (nil, "No repository yet", "Connect one to choose its servers.")
-        case (PanelLine.unreadable, _):
-            words.button = "Show Details"
+        case (Answer.Line.unreadable, _):
+            // The age of the state comes first, because a long reason is cut.
+            (words.detail, words.button) = (line.detail?.replacingOccurrences(of: "\n", with: " "), "Show Details")
         case ("settings_damaged", _):
             words.title = "The settings file is damaged"
         case ("old_data", _):

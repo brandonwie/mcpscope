@@ -24,7 +24,6 @@ package struct PanelLine: Equatable, Identifiable {
 
     static let everythingWorks = "fine"
     static let noRepository = "empty"
-    static let unreadable = "unreadable"
 
     /// A state of the whole panel, such as a stopped service. It changes everything below it, so it never waits.
     var showsAtOnce: Bool {

@@ -39,8 +39,8 @@ extension AppStore {
         let value: String, glyph: StateGlyph?
         switch overall {
         case .starting: (value, glyph) = ("Starting…", nil)
-        // The answer above says that the state is old.
-        case _ where loadError != nil: (value, glyph) = ("Not known", nil)
+        // The answer above says why, and that the state is old.
+        case .unreadable: (value, glyph) = ("Not known", nil)
         // A service that hangs still runs, and the answer above does not call it stopped either.
         case .stopped: (value, glyph) = (attention.contains { $0.action == .restartService } ? "No answer" : "Stopped", .critical)
         case .fine, .needsAttention: (value, glyph) = snapshot?.daemonOutdated == true ? ("Needs a restart", .problem) : ("Running", nil)

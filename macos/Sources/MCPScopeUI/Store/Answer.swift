@@ -20,6 +20,9 @@ public struct Answer: Equatable, Sendable {
         public var button: String?
         /// False when nobody can say whether it works. Then the line has no symbol.
         public var showsGlyph = true
+
+        /// The ID of the line that says why nobody can read the state.
+        static let unreadable = "unreadable"
     }
 
     /// The headline, then one line for each further problem, then one for each pause. Never empty.
@@ -51,7 +54,8 @@ extension AppStore {
         let older = snapshot == nil ? nil : lastUpdated.map { date in
             "You see the state from \(date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .abbreviated, time: .shortened)).\n"
         }
-        return [.init(id: "unreadable", glyph: .critical, title: "MCPScope cannot read its state", detail: (older ?? "") + loadError)]
+        return [.init(id: Answer.Line.unreadable, glyph: .critical, title: "MCPScope cannot read its state", detail: (older ?? "") + loadError,
+                      button: "Try Again")]
     }
 
     /// A stopped service concerns every place. A server concerns each repo where agents get it from MCPScope.

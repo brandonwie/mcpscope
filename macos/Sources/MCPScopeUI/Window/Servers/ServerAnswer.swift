@@ -43,6 +43,9 @@ private struct AnswerLine: View {
                 if isAboutServer { LastFailure(server: server) }
                 if let problem = line.problem {
                     remedy(for: problem).padding(.top, 4)
+                } else if let title = line.button {
+                    // Without an item of the status the only thing to do is to read the state again.
+                    Button(title) { store.refresh() }.padding(.top, 4)
                 } else if !line.showsGlyph {
                     // Nobody knows yet if it works. A test tells.
                     testButton.padding(.top, 4)

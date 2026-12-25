@@ -22,10 +22,17 @@ struct CacheSettings: View {
                     Button("Clear Cache") { store.clearCache() }
                 }
             } else {
-                Text(store.overall == .stopped ? "The cache is in the memory of the service, and the service is stopped." : "Reading the state…")
-                    .foregroundStyle(.detail)
+                Text(whyEmpty).foregroundStyle(.detail)
             }
             SettingsProblem(item: .global(.cache))
+        }
+    }
+
+    private var whyEmpty: String {
+        switch store.overall {
+        case .stopped: return "The cache is in the memory of the service, and the service is stopped."
+        case .unreadable: return "MCPScope cannot read its state."
+        case .starting, .fine, .needsAttention: return "Reading the state…"
         }
     }
 

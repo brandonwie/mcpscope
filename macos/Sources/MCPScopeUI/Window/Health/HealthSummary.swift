@@ -37,7 +37,7 @@ extension AppStore {
         let checks = health.value?.checks ?? []
         let hasGoodSettings = !checks.contains { $0.name == "manifest.validate" && $0.result != .ok }
         // Only the check knows where the mistake in the settings file is, and what brings the file back.
-        if !hasGoodSettings { lines.removeAll { $0.id == "unreadable" || $0.problem?.code == "settings_damaged" } }
+        if !hasGoodSettings { lines.removeAll { $0.id == Answer.Line.unreadable || $0.problem?.code == "settings_damaged" } }
         // Only the report about the config files names them.
         if configFiles.error == nil { lines.removeAll { $0.problem?.isAboutConfigFiles == true } }
         var findings = lines.map(finding), fine: [String] = []
@@ -54,7 +54,7 @@ extension AppStore {
             findings += found
             if found.isEmpty, check.result == .ok { fine.append(check.message ?? check.title) }
         }
-        if let error = health.error, !known.contains("unreadable") {
+        if let error = health.error, !known.contains(Answer.Line.unreadable) {
             findings.append(HealthFinding(id: "checks", glyph: .problem, title: "MCPScope could not run the checks", detail: error))
         }
         let detours = detours
@@ -81,7 +81,7 @@ extension AppStore {
         let repair: HealthFinding.Repair?
         switch line.problem {
         case let item? where item.code == "settings_damaged": repair = settingsFile
-        case nil where line.id == "unreadable": repair = .readAgain
+        case nil where line.id == Answer.Line.unreadable: repair = .readAgain
         case let item? where item.action != nil || item.server != nil || item.repo != nil: repair = .fix(item)
         // The button would be Show Details, and it leads to this page.
         default: repair = nil

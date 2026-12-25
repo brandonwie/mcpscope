@@ -270,7 +270,9 @@ public final class AppStore {
     /// The short answer to "is everything fine?", for the menu bar icon and the head of the panel.
     public var overall: Overall {
         if isServiceStarting { return .starting }
-        guard let snapshot else { return loadError == nil ? .starting : .stopped }
+        // An older state can still be on the page, but nobody knows if it is still true.
+        if loadError != nil { return .unreadable }
+        guard let snapshot else { return .starting }
         guard snapshot.brokerReachable else { return .stopped }
         return problemCount == 0 ? .fine : .needsAttention(problemCount)
     }
@@ -281,8 +283,10 @@ public final class AppStore {
         case .off:
             return nil
         case .attention:
-            guard case let .needsAttention(count) = overall else { return nil }
-            return count
+            switch overall {
+            case .needsAttention, .unreadable: return problemCount
+            case .starting, .fine, .stopped: return nil
+            }
         case .serversOn:
             let count = repos.reduce(0) { $0 + $1.servers.filter(\.enabled).count }
             return count == 0 ? nil : count
@@ -327,8 +331,9 @@ extension AppStore {
         /// This many things need the user. Something that the user chose, such as a paused server, is
         /// in `attention` but does not count.
         case needsAttention(Int)
-        /// The service does not run, or the state cannot be read at all (then see `loadError`).
         case stopped
+        /// The state cannot be read, and `loadError` says why. An older one can still be on the page.
+        case unreadable
     }
 
     /// The pauses and life times of the store. Only tests change them.

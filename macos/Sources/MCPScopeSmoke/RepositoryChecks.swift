@@ -235,7 +235,8 @@ extension MCPScopeSmoke {
         await store.refresh().value
         try expect(store.serviceLine.text == "State unknown" && store.serviceLine.glyph == .problem && store.serviceLine.help == cli.statusError,
                    "nobody knows if the service runs: \(store.serviceLine)")
-        try expect(store.answer().lines.map(\.detail) == [cli.statusError], "why, and no older state")
+        try expect(store.answer().lines.map(\.detail) == [cli.statusError] && store.overall == .unreadable, "why, and no older state")
+        try expect(store.serviceObstacle == "MCPScope cannot read its state.", "no word about a stopped service")
         try expect(store.repositoryPage(for: nil) == .noState && store.repositoryPage(for: "web-app") == .noState, "no word about the repositories")
         cli.statusError = nil
         await store.refresh().value
@@ -246,9 +247,9 @@ extension MCPScopeSmoke {
         await store.refresh().value
         let line = store.answer(for: .repo("web-app")).headline
         try expect(line.title == "MCPScope cannot read its state" && line.glyph == .critical && line.detail?.hasPrefix("You see the state from ") == true
-            && line.detail?.hasSuffix("\n" + cli.statusError!) == true, "the first line: \(line)")
-        try expect(store.serviceLine.text == "State unknown" && store.overall == .needsAttention(1) && store.problemCount == 1 && store.repos.count == 1,
-                   "the foot of the sidebar and the badge")
+            && line.detail?.hasSuffix("\n" + cli.statusError!) == true && line.button == "Try Again", "the first line: \(line)")
+        try expect(store.serviceLine.text == "State unknown" && store.overall == .unreadable && store.problemCount == 1 && store.menuBarNumber == 1
+            && store.repos.count == 1, "the foot of the sidebar, the badge and the menu bar")
         try expect(store.repositoryPage(for: "docs-site") == .noState, "nobody knows if it is connected now")
         (cli.statusError, cli.repos) = (nil, [])
         await store.refresh().value

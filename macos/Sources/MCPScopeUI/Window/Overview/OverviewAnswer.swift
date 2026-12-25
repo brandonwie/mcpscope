@@ -6,7 +6,6 @@ extension AppStore {
     /// Without a line about them the page would say that everything works, above a fact that needs somebody.
     public var overviewAnswer: Answer {
         var lines = answer().lines
-        for index in lines.indices where lines[index].id == "unreadable" { lines[index].button = "Try Again" }
         let files = snapshot == nil || isServiceStarting ? [] : fileProblems.map(line)
         guard !files.isEmpty else { return Answer(lines: lines) }
         lines.removeAll { $0.glyph == .fine }

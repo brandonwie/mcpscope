@@ -22,6 +22,7 @@ public struct ServiceNote: Equatable, Sendable {
         case _ where hasOldData: (text, repair) = ("Your data must move once. Then the service can start.", .moveData)
         case .starting: (text, repair) = ("Starting the service…", nil)
         case .stopped: (text, repair) = ("The service is stopped.", .start)
+        case .unreadable: (text, repair) = ("MCPScope cannot read its state, so it does not know if the service runs.", nil)
         case _ where isRegistered && service?.loaded == false:
             (text, repair) = ("macOS did not load the service, so it still stops when you quit MCPScope.", .register)
         case _ where isRegistered: (text, repair) = ("The service runs in the background. A change restarts it.", nil)
