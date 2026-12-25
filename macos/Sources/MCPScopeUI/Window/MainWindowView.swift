@@ -10,7 +10,7 @@ public struct MainWindowView: View {
         NavigationSplitView {
             Sidebar().navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 320)
         } detail: {
-            page.showsNotices(of: store)
+            page
         }
         .showsQuestions(of: store)
         .environment(store)
@@ -19,12 +19,14 @@ public struct MainWindowView: View {
     @ViewBuilder
     private var page: some View {
         switch store.route {
-        case .overview, .settings: OverviewView()
+        case .overview, .settings: OverviewView().showsNotices(of: store)
+        // This page shows the notices beside its inspector, so that they cover no button there.
         case .servers: ServersView()
-        case .activity: ActivityView()
-        case let .repos(slug): RepositoryView(slug: slug)
-        case .connect: ConnectView()
-        case .health: HealthView()
+        case .activity: ActivityView().showsNotices(of: store)
+        case let .repos(slug): RepositoryView(slug: slug).showsNotices(of: store)
+        case .connect: ConnectView().showsNotices(of: store)
+        case .health: HealthView().showsNotices(of: store)
+        // This page has an inspector too.
         case .backups: BackupsView()
         }
     }
