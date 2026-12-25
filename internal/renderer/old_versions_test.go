@@ -1,6 +1,7 @@
 package renderer
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -121,15 +122,38 @@ func TestAFileOfVersion03(t *testing.T) {
 	}
 }
 
-// Version 0.2 had the file of Codex behind a link, with other addresses and at first without a token.
+// Version 0.2 wrote its tables first and the text of the owner behind them, so the model of the owner became a part of
+// its last table. With the update, that line was gone. The update takes its tables over as a whole, as it does with the
+// other files that version 0.2 made.
 func TestACodexFileOfVersion02(t *testing.T) {
 	r := newSharedRepo(t)
-	const theirs = "model = \"gpt\"\n[mcp_servers.figma]\ncommand = \"figma\"\n"
-	r.write(".local/mcpscope/codex/config.toml", theirs+"# mcpscope-managed-mcp-ids-v1: notion, sentry\n"+
-		"[mcp_servers.notion]\nurl = \"http://127.0.0.1:8787/mcp/s/notion\"\n[mcp_servers.sentry]\nenabled = false\n")
-	r.link(".local/mcpscope/codex", ".codex")
-	r.render(r.opts)
-	if text := r.read(".codex/config.toml"); !strings.HasPrefix(text, theirs) || !strings.Contains(text, "/mcp/r/web-app/s/notion") || strings.Contains(text, "sentry") {
-		t.Errorf("after the update:\n%s", text)
+	r.write(".local/mcpscope/codex/config.toml", `# mcpscope-managed-mcp-ids-v1: notion, sentry
+# mcpscope-generated: managed by mcpscope; unrelated tables are preserved.
+
+[mcp_servers.sentry]
+enabled = false
+
+[mcp_servers.notion]
+url = "http://127.0.0.1:8787/mcp/s/notion"
+tool_timeout_sec = 60
+
+# mine
+model = "o3"
+notify = [
+  "say",
+]
+
+[mcp_servers.figma]
+command = "figma"
+`)
+	r.must(os.Symlink(filepath.Join(".local", "mcpscope", "codex"), filepath.Join(r.dir, ".codex")))
+	r.render(Options{})
+	text := r.read(".codex/config.toml")
+	own, tables, _ := strings.Cut(text, "[mcp_servers.")
+	if !strings.Contains(own, "# mine\nmodel = \"o3\"\nnotify = [\n  \"say\",\n]\n") || !strings.HasPrefix(tables, "figma]\ncommand = \"figma\"\n") {
+		t.Errorf("the settings of the owner are not at the top:\n%s", text)
+	}
+	if strings.Contains(text, "tool_timeout_sec") || strings.Contains(text, "sentry") || !strings.Contains(text, "/mcp/r/web-app/s/notion") {
+		t.Errorf("the tables are still those of version 0.2:\n%s", text)
 	}
 }

@@ -487,6 +487,9 @@ func (r *reconciler) attachCodex(wt string) error {
 	rec := r.files[path]
 	rec.Marker = codexOwnedMarkerPrefix
 	names, servers := enabledServersForVendor(r.m, r.repo, "codex")
+	if at.legacy {
+		doc.giveBack()
+	}
 	changed, kept := r.claimTables(&doc, rec, sharedJSON{vendor: "codex", wt: wt, whole: at.legacy}, names, servers)
 	if len(changed) > 0 {
 		return r.refuse("codex", path, "refused_drift", changedReason(changed), r.takeoverCommand())
