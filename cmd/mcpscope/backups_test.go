@@ -145,6 +145,41 @@ func TestRestoreTheLastChange(t *testing.T) {
 	}
 }
 
+// A connect of version 0.3 that failed left its backup. After the next try had worked, a restore of the
+// failed one disconnected the repository.
+func TestRestoreAChangeThatDidNotFinish(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Chdir(home)
+	failed := restoreID(t, succeeds(t, "adopt mobile-app"))
+	receipt := filepath.Join(manifest.BackupsDir(manifest.DefaultStateDir()), failed, "receipt.json")
+	edit := func(change func(rec map[string]any)) {
+		t.Helper()
+		rec := decode[map[string]any](t, readFile(t, receipt))
+		change(rec)
+		text, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, receipt, string(text))
+	}
+	edit(func(rec map[string]any) { delete(rec, "completed_at") })
+	ageBackup(t, failed, 1)
+	succeeds(t, "backups", "connected mobile-app  did not finish\n")
+	succeeds(t, "adopt api-server")                                                             // another repository
+	succeeds(t, "restore "+restoreID(t, succeeds(t, "restore "+failed, "Put mobile-app back"))) // alone it can go back, and again
+
+	edit(func(rec map[string]any) { rec["restored_at"] = rec["created_at"] })
+	succeeds(t, "backups", "connected mobile-app  did not finish, taken back\n")
+	refuses(t, "restore "+failed, "there is nothing to restore. This change did not finish (", ": connected mobile-app), and it is taken back already")
+
+	edit(func(rec map[string]any) { delete(rec, "restored_at") })
+	refuses(t, "restore "+failed, "there is nothing to restore. ", "and a later one worked (", "Take that one back with: mcpscope restore ")
+	if m := readManifest(t, path); m.Repos["mobile-app"].Path == "" {
+		t.Errorf("%+v", m.Repos)
+	}
+}
+
 // Version 0.3 did not write down which servers an import added.
 func TestRestoreAnImportOfAnOldVersion(t *testing.T) {
 	home := testHome(t)

@@ -83,6 +83,30 @@ func (rec *BackupRecord) kindOf() string {
 	return "import"
 }
 
+// Finished reports whether the change behind a backup reached its end. Version 0.2 never said so, and its
+// backups hold none of MCPScope's own records.
+func (rec *BackupRecord) Finished() bool {
+	oldKind := slices.Contains([]string{"connect", "import", "move"}, rec.kindOf())
+	return rec.CompletedAt != "" || oldKind && !slices.ContainsFunc(rec.Items, func(item BackedUpItem) bool {
+		return slices.Contains([]string{"receipt", "vault", "source"}, item.Kind)
+	})
+}
+
+// Later returns the first change of the same thing that finished after a change that did not. A restore
+// of the older one would only break what works since then. It is nil when there is none.
+func (rec *BackupRecord) Later(all []BackupRecord) (later *BackupRecord) {
+	if rec.Finished() {
+		return nil
+	}
+	for i, b := range all {
+		same := b.RepoPath == rec.RepoPath && (rec.RepoPath != "" || b.RepoSlug == rec.RepoSlug && b.Server == rec.Server)
+		if same && b.Finished() && b.CreatedAt > rec.CreatedAt && (later == nil || b.CreatedAt < later.CreatedAt) {
+			later = &all[i]
+		}
+	}
+	return later
+}
+
 func backupsRoot(stateDir string) string {
 	if stateDir == "" {
 		stateDir = manifest.DefaultStateDir()

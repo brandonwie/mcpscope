@@ -61,7 +61,12 @@ func printBackups(p *term.Printer, list []migrate.BackupRecord) {
 	rows := make([][]string, len(list))
 	for i, b := range list {
 		note := ""
-		if b.RestoredAt != "" {
+		switch {
+		case !b.Finished() && b.RestoredAt != "":
+			note = "did not finish, taken back"
+		case !b.Finished():
+			note = "did not finish"
+		case b.RestoredAt != "":
 			note = "restored " + localTime(b.RestoredAt)
 		}
 		rows[i] = []string{b.ID, localTime(b.CreatedAt), changeOf(b, list), p.Dim(note)}

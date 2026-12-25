@@ -34,6 +34,9 @@ func setupRestore(fs *flag.FlagSet) action {
 		} else {
 			err = unknownBackup(backups, args[0])
 		}
+		if err == nil {
+			err = nothingToRestore(rec, backups)
+		}
 		if err != nil {
 			return err
 		}
@@ -66,6 +69,19 @@ func lastChange(backups []migrate.BackupRecord) (migrate.BackupRecord, error) {
 		return last, fmt.Errorf("the last change is taken back already (%s: %s). Take back an older one with mcpscope restore <backup-id>. List them with: mcpscope backups", localTime(last.CreatedAt), changeOf(last, backups))
 	}
 	return backups[i], nil
+}
+
+// nothingToRestore refuses a change that never finished when a restore of it can only do harm. The app
+// has the same rule.
+func nothingToRestore(rec migrate.BackupRecord, backups []migrate.BackupRecord) error {
+	what := "there is nothing to restore. This change did not finish (" + localTime(rec.CreatedAt) + ": " + changeOf(rec, backups) + ")"
+	if !rec.Finished() && rec.RestoredAt != "" {
+		return errors.New(what + ", and it is taken back already")
+	}
+	if later := rec.Later(backups); later != nil {
+		return fmt.Errorf("%s, and a later one worked (%s: %s). Take that one back with: mcpscope restore %s", what, localTime(later.CreatedAt), changeOf(*later, backups), later.ID)
+	}
+	return nil
 }
 
 func printRestore(rep *migrate.RestoreReport, rec migrate.BackupRecord, backups []migrate.BackupRecord) {
