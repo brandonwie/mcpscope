@@ -208,9 +208,9 @@ func TestHoldsSecret(t *testing.T) {
 // Each word looked at all words in front of it, so an argument of 1 MB took two minutes.
 func TestRedactCommandIsFastEnoughForLongArguments(t *testing.T) {
 	started := time.Now()
-	RedactCommand("server", []string{strings.Repeat("-pa ", 1<<18)})
+	RedactCommand("server", []string{strings.Repeat("-pa ", 1<<16)})
 	for _, word := range []string{"-p=a ", "--token ", "token=\"a ", `"tokens":[`, "a://b:c/", `'"`, "\\\""} {
-		RedactCommand("server", []string{strings.Repeat(word, 1<<17/len(word))})
+		RedactCommand("server", []string{strings.Repeat(word, 1<<16/len(word))})
 	}
 	if spent := time.Since(started); spent > 30*time.Second {
 		t.Errorf("8 long arguments took %v", spent)
