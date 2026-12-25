@@ -316,6 +316,25 @@ func TestARestoreBringsNoOldLineBack(t *testing.T) {
 	s.same("after the restore", s.work(), before)
 }
 
+// The lines of MCPScope need no order among each other. Still the file goes back word for word when only they have another
+// place: some of them were there again before the restore.
+func TestTheLinesOfMCPScopeGoBackToTheirPlace(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	file := filepath.Join(web, ".git", "info", "exclude")
+	s.write(file, "*.log\n")
+	s.connect(web, with("notion"))
+	s.write(file, s.read(file)+"!important.log\n")
+	before := s.work()
+	id := s.disconnect("web-app", true).BackupID
+	s.write(file, s.read(file)+"/.mcp.json\n")
+	if rep := s.restore(id); len(rep.Skipped) != 0 {
+		t.Errorf("%q", rep.Skipped)
+	}
+	s.same("after the restore", s.work(), before)
+}
+
 // An empty group says something too. A restore took those of the owner away, together with those that MCPScope had made.
 func TestARestoreLeavesTheEmptyGroupsOfTheOwner(t *testing.T) {
 	s := newSandbox(t)

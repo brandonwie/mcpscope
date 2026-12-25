@@ -1,7 +1,6 @@
 package migrate
 
 import (
-	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -640,16 +639,20 @@ func (r *restoration) hideFiles() error {
 }
 
 // showFiles takes out the lines that the change added, and those that this restore added for a while, unless something
-// still needs them. All others stay as they are, because in this file the order counts too.
+// still needs them. All others stay as they are, because in this file the order counts too. Only among the lines of
+// MCPScope it does not.
 func (r *restoration) showFiles() error {
 	settings := r.next
 	if settings == nil {
 		settings = r.now
 	}
-	return r.eachExclude(func(item *BackedUpItem, _, added []string, dir string) error {
+	return r.eachExclude(func(item *BackedUpItem, removed, added []string, dir string) error {
 		saved, err := item.content(r.bundle)
 		if err != nil {
 			return err
+		}
+		others := func(text []byte) string {
+			return strings.TrimSpace(renderer.WithoutLines(string(text), func(line string) bool { return slices.Contains(removed, line) }))
 		}
 		was := lineSet(saved)
 		for _, line := range namesIn(r.undo.at(item.OriginalPath).Added) {
@@ -661,7 +664,7 @@ func (r *restoration) showFiles() error {
 			return err
 		}
 		err = r.undo.editFile(item.OriginalPath, 0, func(now []byte) ([]byte, error) {
-			if slices.Equal(lineSet(now), was) && (r.onlyOurs(item, now) || bytes.Equal(bytes.TrimSpace(now), bytes.TrimSpace(saved))) {
+			if slices.Equal(lineSet(now), was) && (r.onlyOurs(item, now) || others(now) == others(saved)) {
 				return saved, nil // word for word
 			}
 			return now, nil
