@@ -1,7 +1,10 @@
 package oauth
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -67,5 +70,39 @@ func TestHeaderBindingAndConcurrentVaultWriters(t *testing.T) {
 	}
 	if err := s.DeleteHeader(ref+"0", endpoint); err != nil || s.HasAllVaultedHeaders(srv) {
 		t.Fatal("delete failed")
+	}
+}
+
+// When the settings cannot change, the old key comes back. When that fails as well, the error says that the new one stays.
+func TestAKeyWithoutItsSettings(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the administrator may write into every folder")
+	}
+	dir := t.TempDir()
+	const ref, endpoint = manifest.VaultedHeaderPrefix + "docs/key", "https://example.com/mcp"
+	s, err := NewStore(dir)
+	if err == nil {
+		err = s.PutHeader(ref, endpoint, "old")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(manifest.VaultDir(dir), 0o700) })
+	full := errors.New("the disk is full")
+	for _, tc := range []struct {
+		stuck bool
+		key   string
+	}{{false, "old"}, {true, "new"}} {
+		err := s.WithWriteLock(func(w *Writer) error {
+			return w.SetHeaderAndSave(ref, endpoint, "new", func() error {
+				if tc.stuck {
+					return errors.Join(full, os.Chmod(manifest.VaultDir(dir), 0o500))
+				}
+				return full
+			})
+		})
+		if key, _ := s.GetHeader(ref, endpoint); key != tc.key || !errors.Is(err, full) || strings.Contains(err.Error(), "The new key is in the key store already") != tc.stuck {
+			t.Errorf("the key store has the %s key, and the error is: %v", key, err)
+		}
 	}
 }

@@ -153,7 +153,7 @@ func endPause(name, where string) string {
 
 // blocker says what still keeps agents from a server that is on, and how to change that.
 func blocker(path, name string) (words string) {
-	if m, err := loadManifest(path); err == nil && pausedOnDisk(m.Servers[name].EffectiveBrokerID(name)) {
+	if m, err := loadManifest(path); err == nil && pausedOnDisk(manifest.DefaultStateDir(), m.Servers[name].EffectiveBrokerID(name)) {
 		return endPause(name, "")
 	}
 	_ = callService(path, serviceTimeout, func(ctx context.Context, bc *broker.Client, m *manifest.Manifest) error {
@@ -232,7 +232,8 @@ func (s serverSwitch) apply() (*switchResult, error) {
 	var (
 		m         *manifest.Manifest
 		wasNative bool
-		rewrite   bool // the config files change, and only a new session reads them
+		rewrite   bool             // the config files change, and only a new session reads them
+		looked    *renderer.Report // at all files, before the settings changed
 	)
 	err := manifest.WithLock(s.manifestPath, func() (err error) {
 		if m, err = loadManifest(s.manifestPath); err != nil {
@@ -285,11 +286,10 @@ func (s serverSwitch) apply() (*switchResult, error) {
 				return needed.RefusedError()
 			}
 			res.stale = needed.RefusedError()
-			all, err := renderer.Render(m, renderer.Options{RepoFilter: s.repo, DryRun: true})
-			if err != nil {
+			if looked, err = renderer.Render(m, renderer.Options{RepoFilter: s.repo, DryRun: true}); err != nil {
 				return err
 			}
-			rewrite = slices.ContainsFunc(all.Actions, func(a renderer.Action) bool { return a.Status == "would_update" })
+			rewrite = slices.ContainsFunc(looked.Actions, func(a renderer.Action) bool { return a.Status == "would_update" })
 		}
 		if err := manifest.Save(s.manifestPath, m); err != nil {
 			return err
@@ -298,6 +298,9 @@ func (s serverSwitch) apply() (*switchResult, error) {
 		if rewrite {
 			if res.Render, err = renderer.Render(m, renderer.Options{RepoFilter: s.repo, EnsureExclude: true}); err != nil {
 				return outdated(err)
+			}
+			if refusedSince(looked, res.Render) {
+				return fmt.Errorf("the settings changed, but %w", res.Render.RefusedError())
 			}
 		}
 		return nil
@@ -344,6 +347,14 @@ func (s serverSwitch) stopsCodex(old, m *manifest.Manifest) (*renderer.Report, e
 		return nil, nil
 	}
 	return rep, rep.RefusedError()
+}
+
+// refusedSince reports whether somebody changed a config file after the look at it, so that MCPScope
+// could not write it any more. A file that was in the way before did not stop the switch either.
+func refusedSince(looked, written *renderer.Report) bool {
+	return slices.ContainsFunc(written.Actions, func(a renderer.Action) bool {
+		return refused(a) && !slices.ContainsFunc(looked.Actions, func(b renderer.Action) bool { return b.Path == a.Path && refused(b) })
+	})
 }
 
 // needsService reports whether agents reach a server only while the service runs. The other local

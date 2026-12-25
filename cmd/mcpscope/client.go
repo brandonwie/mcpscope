@@ -120,9 +120,22 @@ func tellService(path, stateDir string) {
 
 // serviceClient also works without a manifest, because the control socket has a usual place.
 func serviceClient(path string) (*broker.Client, error) {
+	return serviceOf(path, manifest.DefaultStateDir())
+}
+
+// serviceOf is serviceClient for another state folder. The service there can use other settings than these.
+func serviceOf(path, stateDir string) (*broker.Client, error) {
 	cfg := manifest.DefaultBroker()
 	if m, err := manifest.Load(path); err == nil {
 		cfg = m.Broker
+	}
+	return clientOf(cfg, stateDir)
+}
+
+// clientOf reaches the service of a state folder, unless the settings name a socket of their own.
+func clientOf(cfg manifest.BrokerConfig, stateDir string) (*broker.Client, error) {
+	if cfg.SocketPath == "" || cfg.SocketPath == manifest.DefaultBroker().SocketPath {
+		cfg.SocketPath = manifest.SocketPath(stateDir)
 	}
 	return broker.NewClient(cfg)
 }

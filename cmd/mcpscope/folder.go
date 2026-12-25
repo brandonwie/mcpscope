@@ -143,7 +143,10 @@ func vendorsFlag(fs *flag.FlagSet) *string {
 
 // agentsOf returns the agents of a --vendors flag, or none.
 func agentsOf(flag string) ([]string, error) {
-	agents := splitList(flag)
+	agents, err := agentList(flag)
+	if err != nil {
+		return nil, err
+	}
 	for _, agent := range agents {
 		if !slices.Contains(allAgents, agent) {
 			return nil, usagef("--vendors does not know %q. It takes: %s", agent, join(allAgents))
