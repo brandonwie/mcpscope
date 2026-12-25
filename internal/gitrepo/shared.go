@@ -122,21 +122,24 @@ func foldsCase(dir string) bool {
 	return err == nil && errOther == nil && os.SameFile(name, other)
 }
 
-// OnDisk returns a path below a folder with the names that the disk has. They can have other letters: see foldsCase.
-func OnDisk(dir, path string) string {
+// OnDisk returns some paths below a folder with the names that the disk has. They can have other letters: see foldsCase.
+func OnDisk(dir string, paths ...string) (found []string) {
 	if !foldsCase(dir) {
-		return path
+		return paths
 	}
-	names := strings.Split(path, "/")
-	for i, name := range names {
-		entries, _ := os.ReadDir(filepath.Join(dir, filepath.Join(names[:i]...)))
-		for _, e := range entries {
-			if strings.EqualFold(e.Name(), name) {
-				names[i] = e.Name()
+	for _, path := range paths {
+		names := strings.Split(path, "/")
+		for i, name := range names {
+			entries, _ := os.ReadDir(filepath.Join(dir, filepath.Join(names[:i]...)))
+			for _, e := range entries {
+				if strings.EqualFold(e.Name(), name) {
+					names[i] = e.Name()
+				}
 			}
 		}
+		found = append(found, strings.Join(names, "/"))
 	}
-	return strings.Join(names, "/")
+	return found
 }
 
 // ask runs git and splits its answer at each zero byte. An error has what git says, in one line.

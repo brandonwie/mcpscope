@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 )
 
@@ -20,22 +21,50 @@ func SameFolder(a, b string) bool {
 	if filepath.Clean(a) == filepath.Clean(b) {
 		return true
 	}
-	x, restA := lastThere(a)
-	y, restB := lastThere(b)
-	return x != nil && y != nil && os.SameFile(x, y) && sameNames(restA, restB)
+	return lastThere(a).same(lastThere(b))
 }
 
-// isAmong reports whether a folder is one of these.
-func isAmong(folders []string, dir string) bool {
-	return slices.Contains(folders, dir) || slices.ContainsFunc(folders, func(f string) bool { return SameFolder(f, dir) })
+// finder returns a function that finds a path among these folders: see SameFolder. It returns "" for one that leads to
+// none of them. The receipts can know hundreds of worktrees that are gone, so it looks at each path only once.
+func finder(folders []string) func(path string) string {
+	found := map[string]string{"": ""}
+	for _, dir := range folders {
+		found[dir] = dir
+	}
+	spots := sync.OnceValue(func() (all []spot) {
+		for _, dir := range folders {
+			all = append(all, lastThere(dir))
+		}
+		return all
+	})
+	return func(path string) string {
+		dir, known := found[path]
+		if !known {
+			if i := slices.IndexFunc(spots(), lastThere(path).same); i >= 0 {
+				dir = folders[i]
+			}
+			found[path] = dir
+		}
+		return dir
+	}
 }
 
-// lastThere returns the last folder on the way to a path that is there, and the rest of the path. It also follows a
-// link that leads nowhere at the moment.
-func lastThere(path string) (dir os.FileInfo, rest string) {
+// spot is where a path leads: the last folder on the way that is there, and the names after that.
+type spot struct {
+	dir  os.FileInfo
+	rest string
+}
+
+func (s spot) same(o spot) bool {
+	return s.dir != nil && o.dir != nil && os.SameFile(s.dir, o.dir) && sameNames(s.rest, o.rest)
+}
+
+// lastThere finds the spot of a path. It also follows a link that leads nowhere at the moment.
+func lastThere(path string) spot {
+	rest := ""
 	for range 1000 { // links can go round in a circle
 		if fi, err := os.Stat(path); err == nil {
-			return fi, rest
+			return spot{fi, rest}
 		}
 		up := filepath.Dir(path)
 		target, err := os.Readlink(path)
@@ -48,7 +77,7 @@ func lastThere(path string) (dir os.FileInfo, rest string) {
 			path = filepath.Join(realFile(up), target)
 		}
 	}
-	return nil, ""
+	return spot{}
 }
 
 // sameNames asks a disk whether it takes two paths without a folder for the same one.

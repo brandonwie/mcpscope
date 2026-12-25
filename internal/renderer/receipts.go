@@ -426,12 +426,13 @@ func TakeReceipts(m *manifest.Manifest, from, slug string, opts Options) error {
 		return err
 	}
 	folders := Folders(m, slug)
+	find := finder(folders)
 	theyWrote := func(_, key, folder string) bool { // when both know a file, the receipt of the last one fits better
 		rec, known := theirs.files[key]
 		if rec.Vendor == "git" {
 			return slices.ContainsFunc(folders, func(dir string) bool { p, _, _ := ExcludeFile(dir, "claude"); return SameFolder(p, key) })
 		}
-		return known && isAmong(folders, folder) && rec.fit(key) >= ours.files[key].fit(key)
+		return known && find(folder) != "" && rec.fit(key) >= ours.files[key].fit(key)
 	}
 	for key, rec := range theirs.files {
 		if rec.Vendor == "git" { // a line that went away since then does not come back
@@ -590,7 +591,7 @@ func Keeper(m *manifest.Manifest, dir string) string {
 // entry of its own.
 func KeptBy(m *manifest.Manifest, dir string) string {
 	slug := Keeper(m, dir)
-	if folders := Folders(m, slug); len(folders) > 1 && slices.ContainsFunc(folders[1:], func(kept string) bool { return SameFolder(kept, dir) }) {
+	if folders := Folders(m, slug); len(folders) > 1 && finder(folders[1:])(dir) != "" {
 		return slug
 	}
 	return ""
@@ -667,7 +668,7 @@ func KnownAs(stateDir, name, folder string) (other string) {
 func (r *reconciler) cleanRest(done []string) error {
 	var told []string
 	var last string
-	away := awayWorktrees(commonDir(r.root))
+	away := finder(awayWorktrees(commonDir(r.root)))
 	for _, key := range slices.Sorted(maps.Keys(r.files)) {
 		rec, open := r.files[key]
 		dir := rec.folder(key)
@@ -676,7 +677,7 @@ func (r *reconciler) cleanRest(done []string) error {
 		}
 		_, _, settings := rec.split(key)
 		_, gone := os.Stat(dir)
-		if gone != nil && !settings && (r.root == "" || isAmong(away, dir)) {
+		if gone != nil && !settings && (r.root == "" || away(dir) != "") {
 			// It can come back, with the access token in it. So the receipt stays, and with it the
 			// lines that hide the files: see DropExcludeLines.
 			if r.root != "" && !slices.Contains(told, dir) {

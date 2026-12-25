@@ -65,6 +65,7 @@ func seenByGit(dir string) (map[string]string, error) {
 	}
 	defer os.Remove(lines.Name())
 	why, asked := map[string]string{}, map[string]string{} // asked has our name for one that the disk has
+	var paths []string
 	var files, rules strings.Builder
 	fmt.Fprintln(&rules, TempLine)
 	for _, v := range Agents {
@@ -74,12 +75,12 @@ func seenByGit(dir string) (map[string]string, error) {
 		case repo != "":
 			why[v] = repo + " is a Git repository of its own"
 		default:
-			for _, rel := range []string{agentFiles[v][0], hiddenFiles[v], tempBeside(v)} {
-				name := gitrepo.OnDisk(dir, rel)
-				asked[name] = rel
-				files.WriteString(name + "\x00")
-			}
+			paths = append(paths, agentFiles[v][0], hiddenFiles[v], tempBeside(v))
 		}
+	}
+	for i, name := range gitrepo.OnDisk(dir, paths...) {
+		asked[name] = paths[i]
+		files.WriteString(name + "\x00")
 	}
 	_, err = lines.WriteString(rules.String())
 	if err := errors.Join(err, lines.Close()); err != nil { // the disk is full, for example
@@ -383,8 +384,9 @@ func awayLines(root, stateDir string) (lines []string) {
 	if len(away) == 0 {
 		return nil
 	}
+	find := finder(away)
 	for key, rec := range everyReceipt(stateDir) {
-		if _, _, settings := rec.split(key); !settings && isAmong(away, rec.folder(key)) {
+		if _, _, settings := rec.split(key); !settings && find(rec.folder(key)) != "" {
 			lines = append(lines, "/"+hiddenFiles[rec.Vendor])
 		}
 	}
