@@ -106,7 +106,7 @@ func (m *Manager) Discover(ctx context.Context, upstreamURL string) (*ASMetadata
 
 	// 1. Try probing the MCP endpoint for a 401 WWW-Authenticate resource_metadata hint.
 	var prmCandidates []string
-	if hint := m.probeResourceMetadataHint(ctx, upstreamURL); hint != "" {
+	if hint := m.probeResourceMetadataHint(ctx, upstreamURL); hint != "" && checkAddress(hint, u) == nil {
 		prmCandidates = append(prmCandidates, hint)
 	}
 	cleanPath := strings.TrimRight(u.Path, "/")
@@ -127,7 +127,14 @@ func (m *Manager) Discover(ctx context.Context, upstreamURL string) (*ASMetadata
 		}
 		if err := m.getJSON(ctx, prmURL, &prm); err == nil && len(prm.AuthorizationServers) > 0 {
 			authServerBase = strings.TrimRight(prm.AuthorizationServers[0], "/")
+			if err := checkAddress(authServerBase, u); err != nil {
+				return nil, err
+			}
 			if prm.Resource != "" {
+				// A server speaks only for itself (RFC 9728, 3.3). Else it could get a sign-in to another one.
+				if !sameHost(prm.Resource, u) {
+					return nil, fmt.Errorf("the server offers the sign-in of another address, %s", prm.Resource)
+				}
 				resourceVal = prm.Resource
 			}
 			prmScopes = prm.ScopesSupported
@@ -165,6 +172,11 @@ func (m *Manager) Discover(ctx context.Context, upstreamURL string) (*ASMetadata
 	for _, cand := range asCandidates {
 		var meta ASMetadata
 		if err := m.getJSON(ctx, cand, &meta); err == nil && meta.AuthorizationEndpoint != "" && meta.TokenEndpoint != "" {
+			for _, address := range []string{meta.AuthorizationEndpoint, meta.TokenEndpoint, meta.RegistrationEndpoint} {
+				if err := checkAddress(address, u); address != "" && err != nil {
+					return nil, err
+				}
+			}
 			meta.Resource = resourceVal
 			meta.ResourceScopesSupported = prmScopes
 			return &meta, nil
@@ -173,6 +185,34 @@ func (m *Manager) Discover(ctx context.Context, upstreamURL string) (*ASMetadata
 		}
 	}
 	return nil, fmt.Errorf("oauth discovery failed for %s: %w", upstreamURL, lastErr)
+}
+
+// checkAddress refuses an address of a sign-in that is no web address with https. The server names
+// these addresses, so each one could be anything: a file, or a link that starts a program of this
+// computer. Only a server that has no https itself may name addresses without it.
+func checkAddress(raw string, server *url.URL) error {
+	u, err := url.Parse(raw)
+	if err == nil && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http" && server.Scheme == "http") {
+		return nil
+	}
+	return fmt.Errorf("the sign-in leads to %s, which is not a secure web address", raw)
+}
+
+// sameHost tells whether an address belongs to the host of the server. localhost has more names than one.
+func sameHost(raw string, server *url.URL) bool {
+	host := func(u *url.URL) string {
+		name, port := strings.ToLower(u.Hostname()), u.Port()
+		if ip := net.ParseIP(name); name == "localhost" || ip != nil && ip.IsLoopback() {
+			name = "localhost"
+		}
+		if port == "" {
+			port = u.Scheme
+		}
+		port = strings.NewReplacer("https", "443", "http", "80").Replace(port)
+		return u.Scheme + " " + name + " " + port
+	}
+	u, err := url.Parse(raw)
+	return err == nil && host(u) == host(server)
 }
 
 func (m *Manager) probeResourceMetadataHint(ctx context.Context, upstreamURL string) string {
@@ -328,6 +368,13 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 		gotState := r.URL.Query().Get("state")
 		if gotState != state {
 			http.Error(w, "Invalid OAuth state parameter.", http.StatusBadRequest)
+			return
+		}
+		// The page says who it is (RFC 9207). A hostile server can name the sign-in page of another one,
+		// and would get the code here that opens the account there.
+		if iss := r.URL.Query().Get("iss"); iss != "" && strings.TrimRight(iss, "/") != strings.TrimRight(meta.Issuer, "/") {
+			http.Error(w, "This sign-in page belongs to another server, so MCPScope did not finish the sign-in.", http.StatusBadRequest)
+			go m.cancelLogin(serverID)
 			return
 		}
 		if errCode := r.URL.Query().Get("error"); errCode != "" {
@@ -716,6 +763,10 @@ func randomURLSafe(nBytes int) (string, error) {
 
 // OpenBrowser opens a page in the default browser of this computer.
 func OpenBrowser(rawURL string) error {
+	// The programs below also open files, and links that start other programs.
+	if u, err := url.Parse(rawURL); err != nil || u.Host == "" || u.Scheme != "https" && u.Scheme != "http" {
+		return fmt.Errorf("%s is not a web address", rawURL)
+	}
 	switch runtime.GOOS {
 	case "darwin":
 		return exec.Command("open", rawURL).Start()
