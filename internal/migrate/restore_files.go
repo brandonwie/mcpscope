@@ -453,8 +453,8 @@ func (r *restoration) textBack(item *BackedUpItem, taken takenEntries, saved, no
 	if rest, left := r.rest[f.path]; left && sameText(rest, now) {
 		return saved, nil, nil // nobody changed it, so everything is as it was
 	}
-	if now == nil && len(r.cleaned[f.path]) == 0 && (!global || item.AfterSHA256 == "absent") {
-		return saved, nil, nil // it is gone, and comes back as a whole
+	if now == nil && (!global || item.AfterSHA256 == "absent") {
+		return saved, nil, nil // it is gone, or there were only entries of MCPScope in it, so it comes back as a whole
 	}
 	taken.removed = r.missing(item, taken, saved, now)
 	if global && !taken.any() {

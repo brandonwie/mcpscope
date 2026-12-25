@@ -200,6 +200,28 @@ func TestARestoreThatStopsCanBeTakenBack(t *testing.T) {
 	}
 }
 
+// Who sees that a restore stopped makes it again, and then there are two backups to take it back with.
+func TestARestoreThatIsMadeAgainCanBeTakenBack(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	id := restorable["connect over links"](s, web)
+	before := s.work()
+	for step := 0; s.stopAt(step, func() { s.restore(id) }); step++ {
+		first := s.last().ID
+		second := s.restore(id).UndoBackupID
+		again, rep := s.restore(second), s.restore(first)
+		if len(rep.Skipped) != 0 {
+			t.Errorf("%q", rep.Skipped)
+		}
+		s.same("after both ways back", s.work(), before)
+		if t.Failed() {
+			t.Fatalf("stopped before step %d", step)
+		}
+		s.forget(first, second, again.UndoBackupID, rep.UndoBackupID)
+	}
+}
+
 // The files with the access token came back before the lines that hide them from Git also when a change
 // failed, so a stop in the middle of that let Git see them.
 func TestARollbackThatStopsCanBeTakenBack(t *testing.T) {

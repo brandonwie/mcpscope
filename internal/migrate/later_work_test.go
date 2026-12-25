@@ -60,6 +60,31 @@ func TestARestoreKeepsAllLaterWork(t *testing.T) {
 	s.same("after the undo", s.files(), before)
 }
 
+// The owner deleted the config files, or a restore stopped behind that, and MCPScope wrote them again with
+// nothing but its own entries. A restore brought back some of their servers then, and nobody heard of the rest.
+func TestARestoreBringsBackAFileThatMCPScopeMadeAgain(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	claude, codex, opencode := filepath.Join(web, ".mcp.json"), filepath.Join(web, ".codex", "config.toml"), filepath.Join(web, ".opencode", "opencode.json")
+	s.write(claude, `{"inputs": [], "mcpServers": {`+postgresEntry+`, `+notionEntry+`}}`)
+	s.write(codex, "# mine\nmodel = \"o3\"\n\n[mcp_servers.postgres-local]\ncommand = \"postgres-mcp\"\n")
+	s.write(opencode, `{"theme": "dark"}`)
+	old := s.work()
+	id := s.connect(web, takeover).BackupID
+	for _, file := range []string{claude, codex, opencode} {
+		s.must(os.Remove(file))
+	}
+	s.update()
+	before := s.work()
+	rep := s.restore(id)
+	if s.same("after the restore", s.work(), old); len(rep.Skipped) != 0 {
+		t.Errorf("%q", rep.Skipped)
+	}
+	s.restore(rep.UndoBackupID)
+	s.same("after the undo", s.work(), before)
+}
+
 // The other way round too: what the owner took out of a file after the change does not come again.
 func TestARestoreBringsBackOnlyWhatTheChangeTook(t *testing.T) {
 	s := newSandbox(t)
