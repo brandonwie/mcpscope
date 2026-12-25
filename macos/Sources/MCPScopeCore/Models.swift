@@ -705,7 +705,7 @@ public struct KillTestResult: Codable, Equatable, Sendable {
 
 public struct DoctorReport: Codable, Equatable, Sendable {
     public let ok: Bool
-    public let checks: [DoctorCheck]
+    public var checks: [DoctorCheck]
 }
 
 public struct DoctorCheck: Codable, Equatable, Identifiable, Sendable {

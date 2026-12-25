@@ -160,7 +160,8 @@ extension AppStore {
         for key in connectionTests.keys {
             switch change {
             case let .repo(id) where isRepo(key.repo, id): forgetTest(key)
-            case .server(key.server), .backup, .global(.configFiles), .global(.importing), .global(.migration), .global(.service):
+            case .server(key.server), .codexTrust(key.repo), .backup, .global(.configFiles), .global(.importing), .global(.migration),
+                 .global(.service):
                 forgetTest(key)
             default: break
             }

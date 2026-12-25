@@ -125,7 +125,7 @@ extension AppStore {
         // The status has a row for each server and for each repository that this is about.
         case "t3code.servers":
             return []
-        case "codex.trust" where attention.contains { $0.code == "codex_not_trusted" }:
+        case "codex.trust" where attention.contains { $0.ignoredByCodex != nil }:
             return []
         case "claude.needs_auth_cache":
             let file = check.detail.firstMatch(of: #/ in (.+\.json)/#).map { String($0.1) }

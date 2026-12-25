@@ -77,10 +77,11 @@ extension AppStore {
         }
     }
 
-    /// The text of an error without the "mcpscope:" that the CLI puts in front.
+    /// The text of an error without the "mcpscope:" that the CLI puts in front. A change can explain itself before that line,
+    /// and the user has read the explanation in the question.
     func describe(_ error: any Error) -> String {
         let text = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.hasPrefix("mcpscope: ") ? String(text.dropFirst("mcpscope: ".count)) : text
+        return text.firstMatch(of: #/^mcpscope: /#.anchorsMatchLineEndings()).map { String(text[$0.range.upperBound...]) } ?? text
     }
 }
 
@@ -112,7 +113,7 @@ extension AppStore {
 
     private func place(of item: PendingItem) -> Route {
         switch item {
-        case let .serverInRepo(_, slug): return .repos(slug)
+        case let .serverInRepo(_, slug), let .codexTrust(slug): return .repos(slug)
         case let .server(name): return .servers(name)
         case let .repo(id): return repo(id) == nil ? .connect : .repos(id)
         case let .backup(id): return .backups(id)
@@ -128,6 +129,7 @@ extension AppStore {
     /// Repairs a problem with one click: starts the service, signs in, resumes the server. For a problem
     /// that needs more from the user it opens the window at the right place.
     public func fix(_ item: AttentionItem) {
+        if let slug = item.ignoredByCodex { return askToLetCodexUse(slug, about: item) }
         switch (item.action, item.server, item.repo) {
         case (.startService, _, _): startService()
         case (.restartService, _, _): restartService()
@@ -144,6 +146,7 @@ extension AppStore {
 
     /// True while `fix(_:)` works on this item.
     public func isFixing(_ item: AttentionItem) -> Bool {
+        if let slug = item.ignoredByCodex { return isPending(.codexTrust(slug)) }
         guard !item.isRemark else { return false }
         switch (item.action, item.server, item.repo) {
         case (.startService, _, _), (.restartService, _, _): return isPending(.global(.service))
@@ -205,6 +208,7 @@ extension AppStore {
             return "mcpscope \(server.isPaused ? "resume" : server.signIn == .required ? "login" : "pause") \(name)"
         case let .repo(id):
             return repo(id) == nil ? "mcpscope adopt '\(id.replacingOccurrences(of: "'", with: "'\\''"))'" : "mcpscope status --repo \(id)"
+        case let .codexTrust(slug): return "mcpscope trust \(slug)"
         case let .backup(id): return "mcpscope restore \(id)"
         case .global(.refresh): return "mcpscope status"
         case .global(.service): return "mcpscope service restart"
@@ -220,6 +224,7 @@ extension AppStore {
 extension AttentionItem {
     /// What a try to repair this can be about. When the try fails, the error has one of these items.
     var pendingItems: [PendingItem] {
+        if let ignoredByCodex { return [.codexTrust(ignoredByCodex)] }
         if isRemark { return [] }
         if let server { return [.server(server)] }
         if let repo { return [.repo(repo)] }
@@ -239,7 +244,7 @@ extension AttentionItem {
         case .setHeader: return "Enter Key…"
         case .removeRepo: return "Disconnect…"
         case .moveData: return "Move Data…"
-        case nil: return "Show Details"
+        case nil: return ignoredByCodex == nil ? "Show Details" : "Let Codex Use It…"
         }
     }
 }

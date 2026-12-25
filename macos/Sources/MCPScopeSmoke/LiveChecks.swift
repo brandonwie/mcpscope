@@ -42,6 +42,7 @@ extension MCPScopeSmoke {
         guard let again = store.scan.value?.repos.first else { throw Failure(description: "expected a repo") }
         await store.connect(again).value
         try expect(store.repo("web-app") != nil, "a repo that is connected again")
+        try await checkCodexTrust(store, in: home)
 
         // Import a server that an agent has in its global config.
         let claude = home.appendingPathComponent(".claude")
@@ -72,7 +73,7 @@ extension MCPScopeSmoke {
             try expect(item?.code == "service_offline" && item?.severity == .critical && item?.command.isEmpty == false, "a stopped service")
             // "Copy Command" must not teach a command that does not exist.
             let items: [PendingItem] = [
-                .serverInRepo(server: "linear", repo: "web-app"), .server("linear"), .repo("web-app"), .repo("/tmp/x"), .backup("x"),
+                .serverInRepo(server: "linear", repo: "web-app"), .server("linear"), .repo("web-app"), .repo("/tmp/x"), .codexTrust("web-app"), .backup("x"),
                 .global(.refresh), .global(.service), .global(.cache), .global(.importing), .global(.migration), .global(.configFiles),
             ]
             for command in items.compactMap(store.command) + ["mcpscope login", "mcpscope resume"] {

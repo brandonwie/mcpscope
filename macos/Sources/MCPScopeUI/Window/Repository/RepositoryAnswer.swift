@@ -37,7 +37,7 @@ extension AppStore {
     /// writes missing config files, or none.
     func line(_ item: AttentionItem, in scope: Answer.Scope) -> Answer.Line {
         var line = line(item)
-        guard case let .repo(slug) = scope, item.repo == slug, item.server == nil, item.action == nil else { return line }
+        guard case let .repo(slug) = scope, item.repo == slug, item.server == nil, item.action == nil, item.ignoredByCodex == nil else { return line }
         if item.missesConfigFiles {
             // MCPScope has left some of them alone, and a second try would end the same way.
             line.repair = refusedFiles[slug]?.isEmpty == false ? .review : .rewriteFiles

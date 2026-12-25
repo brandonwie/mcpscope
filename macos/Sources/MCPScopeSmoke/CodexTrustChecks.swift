@@ -1,0 +1,192 @@
+import Foundation
+import MCPScopeCore
+import MCPScopeUI
+
+// Codex ignores the settings in a folder that it does not trust. The app can let Codex use them, but only after a question.
+@MainActor
+extension MCPScopeSmoke {
+    static func checkCodexTrust() async throws {
+        try await checkCodexQuestion()
+        try await checkCodexAnswer()
+        try await checkCodexAnswersWithoutChange()
+        try await checkCodexError()
+    }
+
+    private static let explanation = "Codex then uses all settings in the .codex folder of this repository, not only the ones of MCPScope."
+    private static let refusal = "You told Codex before not to trust this folder."
+
+    private static func makeStore(_ cli: FakeBackend, _ host: FakeHost? = nil) async -> AppStore {
+        cli.signedOut = []
+        let store = AppStore(backend: cli, host: host, preferences: AppPreferences(defaults: MemoryDefaults()))
+        await store.refresh().value
+        return store
+    }
+
+    private static func row(_ store: AppStore) throws -> AttentionItem {
+        try value(of: store.attention.first { $0.code == "codex_not_trusted" })
+    }
+
+    /// Clicks the button of the row and the button of the question.
+    private static func letCodexUse(_ item: AttentionItem, _ store: AppStore) throws {
+        store.fix(item)
+        store.accept(try value(of: store.confirmation))
+    }
+
+    /// Every place with the row has the button, and a click on it only asks.
+    private static func checkCodexQuestion() async throws {
+        let cli = FakeBackend(), host = FakeHost()
+        cli.codexTrust = ["web-app": "not_trusted", "docs-site": "trusted"]
+        let store = await makeStore(cli, host)
+        let button = "Let Codex Use It…"
+        let overview = store.answer().lines, page = store.answer(for: .repo("web-app")).lines, panel = store.panelLines
+        let health = store.healthSummary.findings.filter { $0.title.contains("Codex") }
+        try expect(overview.map(\.button) == [nil, button] && page.map(\.button) == [nil, button], "the button in the window: \(overview) \(page)")
+        try expect(panel.map(\.button) == [nil, button] && health.map(\.button) == [button], "the button in the panel and in Health: \(panel) \(health)")
+        try expect(store.answer(for: .repo("docs-site")).lines.count == 1, "nothing about a folder that Codex trusts")
+
+        store.fixFromPanel(panel[1])
+        let question = try value(of: store.confirmation)
+        try expect(question.title == "Let Codex use the settings of web-app?" && question.message == explanation
+            && question.button == "Let Codex Use It" && !question.isDestructive, "the question: \(question)")
+        try expect(host.opened == ["window", "no panel"] && store.route == .repos("web-app"), "a question needs the window: \(host.opened)")
+        store.cancelConfirmation()
+
+        cli.codexTrust["web-app"] = "refused"
+        await store.refresh().value
+        store.fix(try row(store))
+        try expect(store.confirmation?.message == "\(explanation)\n\n\(refusal)", "what the user told Codex: \(String(describing: store.confirmation))")
+        store.cancelConfirmation()
+        try expect(cli.count("trust web-app") == 0, "nothing without the second click")
+    }
+
+    /// The state is new after the change, older checks and tests are gone, and Undo brings back what was there before.
+    private static func checkCodexAnswer() async throws {
+        let cli = FakeBackend()
+        cli.codexTrust = ["web-app": "refused"]
+        let store = await makeStore(cli), item = try row(store)
+        func namesCodex() -> Bool { store.healthSummary.findings.contains { $0.title.contains("Codex") } }
+        func test() -> VerifyReport? { store.connectionTest(of: "notion", in: "web-app").value }
+        await store.loadHealth().value
+        await store.loadAudit().value
+        await store.testConnections(in: "web-app", of: ["notion"]).value
+        try expect(namesCodex() && !store.healthSummary.isChecking && store.health.value?.checks.map(\.name) == ["codex.trust"]
+            && test() != nil && !store.isFixing(item), "a line in Health, and a test")
+
+        cli.held = ["trust", "doctor"]
+        try letCodexUse(item, store)
+        try await eventually("the command") { cli.count("trust web-app") == 1 }
+        try expect(store.isFixing(item) && !store.isPending(.repo("web-app")), "only this button is busy")
+        cli.release(keeping: ["doctor", "verify"])
+        try await eventually("the new state") { !store.isFixing(item) }
+        try expect(store.attention.isEmpty && store.answer().headline.title == "Everything works", "no row: \(store.attention)")
+        try expect(store.health.isLoading && !namesCodex(), "no old check while the new one runs: \(store.healthSummary.findings)")
+        // A test can have named the trust.
+        try await eventually("the same test again") { cli.count("verify web-app notion") == 2 }
+        try expect(test() == nil, "no old test while the new one runs")
+        cli.release()
+        try await eventually("the new checks") { !store.health.isLoading && test() != nil }
+
+        let notice = try value(of: store.notices.last)
+        try expect(store.notices.count == 1 && notice.kind == .success && notice.backupID == "backup-7"
+            && notice.text == "Codex trusts web-app now, and uses its settings from the next chat on.", "a message with Undo: \(notice)")
+        await store.askToUndo(notice).value
+        store.accept(try value(of: store.confirmation))
+        try await eventually("the undo") { store.attention.contains { $0.detail.hasPrefix("You told Codex") } }
+        try expect(cli.count("restore backup-7") == 1, "the backup of this change")
+    }
+
+    /// Somebody can have changed the settings of Codex since the status was read. Then there is nothing to undo.
+    private static func checkCodexAnswersWithoutChange() async throws {
+        let answers = [
+            ("trusted", "Codex uses the settings of web-app already, so nothing changed."),
+            ("unknown", "Codex has no settings on this Mac yet, so nothing changed."),
+            ("a_new_answer", "Nothing changed."),
+        ]
+        for (answer, text) in answers {
+            let cli = FakeBackend()
+            cli.codexTrust = ["web-app": "not_trusted"]
+            let store = await makeStore(cli), item = try row(store)
+            cli.codexTrust["web-app"] = answer
+            try letCodexUse(item, store)
+            try await eventually("an answer to \(answer)") { !store.isFixing(item) && !store.notices.isEmpty }
+            let notice = try value(of: store.notices.last)
+            try expect(notice.kind == .info && notice.text == text && notice.backupID == nil, "\(answer): \(notice)")
+        }
+    }
+
+    /// The words of the tool stand beside the button that has failed. Its explanation was in the question already.
+    private static func checkCodexError() async throws {
+        let cli = FakeBackend()
+        let files = ["code": "files_not_written", "severity": "warning", "title": "MCPScope could not write all config files of web-app", "repo": "web-app"]
+        cli.attention = [files, ["code": "codex_not_trusted", "severity": "info", "title": "Codex does not use the servers of web-app", "repo": "web-app"]]
+        let store = await makeStore(cli), item = try row(store)
+        let reason = "nothing was changed, because the change failed and was rolled back: cannot change ~/.codex/config.toml: permission denied"
+        cli.failures["trust"] = reason
+        try letCodexUse(item, store)
+        try await eventually("the error") { !store.isFixing(item) && !store.notices.isEmpty }
+        let notice = try value(of: store.notices.last)
+        try expect(notice.kind == .error && notice.text == "Could not let Codex use the settings of web-app." && notice.detail == reason,
+                   "the reason, and nothing else: \(notice)")
+        try expect(store.panelLines.map { store.failure(of: $0) != nil } == [false, true] && store.place(of: notice) == .repos("web-app"),
+                   "the error belongs to this row: \(store.panelLines)")
+        // The user says yes in Codex itself.
+        cli.attention = [files]
+        await store.refresh().value
+        try expect(store.notices.isEmpty, "nobody needs the old error: \(store.notices)")
+    }
+
+    /// With the real tool, and with the settings of a Codex that nobody has. `store` has connected web-app.
+    static func checkCodexTrust(_ store: AppStore, in home: URL) async throws {
+        let fm = FileManager.default, folder = home.appendingPathComponent(".codex"), settings = folder.appendingPathComponent("config.toml")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        func content() throws -> String { try String(contentsOf: settings, encoding: .utf8) }
+        func write(_ text: String) async throws {
+            try text.write(to: settings, atomically: true, encoding: .utf8)
+            await store.refresh().value
+        }
+        func answer(to item: AttentionItem) async throws -> Notice {
+            try letCodexUse(item, store)
+            try await eventually("an answer") { !store.isFixing(item) }
+            return try value(of: store.notices.last { $0.item == .codexTrust("web-app") })
+        }
+
+        let original = "model = \"gpt-5\"\n"
+        try await write(original)
+        let item = try row(store)
+        try expect(item.command == "mcpscope trust web-app", "the command of the row: \(item)")
+        let done = try await answer(to: item)
+        try expect(done.kind == .success && done.backupID != nil && store.attention.allSatisfy { $0.code != item.code }, "the change: \(done)")
+        let trusted = try content()
+        try expect(trusted.hasPrefix(original) && trusted.contains(#"trust_level = "trusted""#), "Codex trusts the folder: \(trusted)")
+        let again = try await answer(to: item)
+        try expect(again.kind == .info && again.text.contains("already") && again.backupID == nil, "nothing to do: \(again)")
+
+        await store.loadBackups().value
+        let backup = try value(of: store.backups.value?.first { $0.id == done.backupID })
+        try expect(backup.changeTitle == "Let Codex trust web-app" && backup.files.map(\.agent) == ["Codex"], "the backup: \(backup)")
+        store.askToRestore(backup)
+        store.accept(try value(of: store.confirmation))
+        try await eventually("the settings as they were") { !store.isPending(.backup(backup.id)) }
+        await store.loadBackups().value
+        try expect(try content() == original && store.backups.value?.first?.changeTitle == "Took back Codex’s trust in web-app", "the restore: \(store.notices)")
+
+        try await write(trusted.replacingOccurrences(of: #""trusted""#, with: #""untrusted""#))
+        let refused = try row(store)
+        store.fix(refused)
+        try expect(store.confirmation?.message.hasSuffix(refusal) == true, "the question names it: \(String(describing: store.confirmation))")
+        store.cancelConfirmation()
+
+        // The tool explains the change before it fails.
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+        let failed = try await answer(to: refused)
+        try expect(failed.kind == .error && failed.detail?.contains("permission denied") == true && failed.detail?.contains("Codex then uses") == false,
+                   "only the reason: \(failed)")
+        store.dismiss(failed)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        try fm.removeItem(at: settings)
+        await store.refresh().value
+        try expect(store.attention.allSatisfy { $0.code != item.code }, "no row without Codex: \(store.attention)")
+    }
+}
