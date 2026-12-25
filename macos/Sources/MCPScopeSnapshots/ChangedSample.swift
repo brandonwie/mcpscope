@@ -7,7 +7,7 @@ import MCPScopeCore
 final class ChangedSample: PartialBackend {
     typealias Row = [String: Any]
     typealias Edit = @MainActor (inout Row) -> Void
-    enum Command { case doctor, rewrite, restart }
+    enum Command { case doctor, rewrite, restart, activity, backups }
 
     /// Changes the status.
     var editStatus: Edit = { _ in }
@@ -25,6 +25,8 @@ final class ChangedSample: PartialBackend {
     var moreBackups: [Row] = []
     /// These commands still run when the picture is taken.
     var endless: Set<Command> = []
+    /// Why these commands fail.
+    var broken: [Command: String] = [:]
     /// How often the state can be read before somebody takes the files of MCPScope away. Then no command works.
     var readableTimes = Int.max
 
@@ -74,12 +76,13 @@ final class ChangedSample: PartialBackend {
     }
 
     func activity() async throws -> [ActivityEvent] {
+        try await run(.activity)
         guard let requests else { return try await sample.activity() }
         return try requests.map(decode)
     }
 
     func backups() async throws -> [BackupRecord] {
-        try await run()
+        try await run(.backups)
         return try moreBackups.map(decode) + (await sample.backups())
     }
 
@@ -114,6 +117,7 @@ final class ChangedSample: PartialBackend {
         if readableTimes < 0 {
             throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: open ~/.mcpscope/manifest.json: permission denied")
         }
+        if let reason = command.flatMap({ broken[$0] }) { throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: \(reason)") }
         while let command, endless.contains(command) { try await Task.sleep(for: .seconds(1)) }
     }
 

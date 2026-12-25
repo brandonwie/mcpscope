@@ -117,10 +117,12 @@ extension MCPScopeSmoke {
         let store = await makePageStore(cli, daemon: daemon)
         cli.checks = [("broker.health", "warn", "x", "The service is not running.", "Open the MCPScope app, or run: mcpscope service install")]
         await loadChecks(store)
-        try expect(store.healthSummary.findings.map(\.button) == ["Start"], "one line about a service that does not run: \(store.healthSummary)")
+        try expect(store.healthSummary.findings.map(\.button) == ["Start"] && store.overviewProblemCount == 1,
+                   "one line about a service that does not run: \(store.healthSummary)")
         daemon.isSlow = true
         let start = store.startService()
-        try expect(store.healthSummary.findings.map(\.title) == ["Starting the service…"], "the same line while it starts: \(store.healthSummary)")
+        try expect(store.healthSummary.findings.map(\.title) == ["Starting the service…"] && store.overviewProblemCount == 0,
+                   "the same line while it starts, and nothing that needs the user: \(store.healthSummary)")
         daemon.isSlow = false
         await start.value
 

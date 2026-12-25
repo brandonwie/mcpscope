@@ -70,6 +70,9 @@ extension Scene {
             if let question = store.confirmation { store.accept(question) }
             for _ in 0 ..< 100 where store.notices.isEmpty { try? await Task.sleep(for: .milliseconds(20)) }
         },
+        // Lists that MCPScope could not read.
+        page("backups-unreadable", .backups(), { ChangedSample { $0.broken = [.backups: "open ~/.mcpscope/backups: permission denied"] } }),
+        page("activity-unreadable", .activity(), { ChangedSample { $0.broken = [.activity: "the service sent nothing for 10s: context deadline exceeded"] } }),
         page("backups-several", .backups(), changes, act: { _, window in
             window.longestTable?.selectRowIndexes([2, 3, 4], byExtendingSelection: false)
             try? await Task.sleep(for: .seconds(0.3))
