@@ -39,27 +39,25 @@ private struct OneBackup: View {
                     }
                 }
                 HStack {
-                    if backup.canRestore {
+                    if store.canRestore(backup) {
                         Button("Restore…") { store.askToRestore(backup) }.disabled(store.isPending(.backup(backup.id)))
                     }
                     DeleteButton(backups: [backup])
                     LateProgress(isActive: store.isPending(.backup(backup.id)))
                 }
-                Text(explanation).font(.detail).foregroundStyle(.detail)
+                Text(backup.explanation(canRestore: store.canRestore(backup))).font(.detail).foregroundStyle(.detail)
                 Divider()
+                if backup.files.isEmpty {
+                    let hasSettings = backup.items.contains { $0.kind == "manifest" }
+                    Text(hasSettings ? "It holds the settings of MCPScope from before the change, and no config file of an agent."
+                        : "It holds no config file of an agent.")
+                        .font(.detail).foregroundStyle(.detail)
+                }
                 FileList(files: backup.files)
             }
             .fixedSize(horizontal: false, vertical: true)
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private var explanation: String {
-        switch backup.outcome {
-        case .finished: return "A restore takes back only this change, and you can undo it."
-        case .takenBack: return "This change did not finish, and it was taken back. There is nothing to restore."
-        case .unfinished: return "This change did not finish. A restore takes back what is left of it."
         }
     }
 }
@@ -78,9 +76,6 @@ private struct FileList: View {
     let files: [BackedUpFile]
 
     var body: some View {
-        if files.isEmpty {
-            Text("This backup has no config file of an agent.").font(.detail).foregroundStyle(.detail)
-        }
         ForEach(groups, id: \.title) { group in
             VStack(alignment: .leading, spacing: 8) {
                 Text(group.title).font(.headline).lineLimit(2).truncationMode(.middle).help(group.title)

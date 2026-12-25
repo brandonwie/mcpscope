@@ -13,37 +13,36 @@ extension BackupRecord {
     }
 
     public var outcome: Outcome {
-        // Version 0.2 never says if a change was finished. Its backups hold none of MCPScope's own records, and it
-        // made no backup for the newer kinds of changes.
-        let canSay = items.contains { ["receipt", "vault", "source"].contains($0.kind) }
-            || ["read_only", "disconnect", "restore"].contains(kind)
+        // Version 0.2 never says if a change was finished. Its backups hold none of MCPScope's own records.
+        let canSay = isNewKind || items.contains { ["receipt", "vault", "source"].contains($0.kind) }
         if completedAt != nil || !canSay { return .finished }
         return restoredAt == nil ? .unfinished : .takenBack
     }
 
     /// What happened, such as "Connected web-app" or "Connecting web-app failed".
-    public var changeTitle: String {
-        switch outcome {
-        case .finished: return change
-        case .takenBack: return change + " failed"
-        case .unfinished: return change + " did not finish"
-        }
-    }
+    public var changeTitle: String { outcome == .finished ? change : change + " failed" }
 
-    /// The change without how it ended: "Connected web-app", or "Connecting web-app" when it did not finish.
-    var change: String {
-        let done: String, doing: String
+    /// The change without how it ended: "Connected web-app", or "Connecting web-app" when it failed.
+    var change: String { outcome == .finished ? words.done : words.doing }
+
+    /// The change inside a question, such as "connecting web-app".
+    var doing: String { words.doing.prefix(1).lowercased() + words.doing.dropFirst() }
+
+    private var words: (done: String, doing: String) {
         switch reason {
-        case let .connectedRepo(slug): (done, doing) = ("Connected \(slug)", "Connecting \(slug)")
-        case let .madeReadOnly(slug): (done, doing) = ("Made \(slug) read only", "Making \(slug) read only")
-        case let .disconnectedRepo(slug): (done, doing) = ("Disconnected \(slug)", "Disconnecting \(slug)")
-        case .importedServers: (done, doing) = ("Imported servers", "Importing servers")
-        case .movedHome: (done, doing) = ("Moved the old data folders", "Moving the old data folders")
-        case let .restoredRepo(slug): (done, doing) = ("Restored \(slug)", "Restoring \(slug)")
-        case .restoredImport: (done, doing) = ("Took back an import", "Taking back an import")
-        case .restoredHome: (done, doing) = ("Took back the move of the old data", "Taking back the move of the old data")
+        case let .connectedRepo(slug): return ("Connected \(slug)", "Connecting \(slug)")
+        case let .madeReadOnly(slug): return ("Made \(slug) read only", "Making \(slug) read only")
+        case let .disconnectedRepo(slug): return ("Disconnected \(slug)", "Disconnecting \(slug)")
+        case .importedServers: return ("Imported servers", "Importing servers")
+        case .movedHome: return ("Moved the old data folders", "Moving the old data folders")
+        case let .removedServer(name): return ("Removed \(name)", "Removing \(name)")
+        case .startedOver: return ("Started over", "Starting over")
+        case let .restoredRepo(name), let .restoredServer(name): return ("Restored \(name)", "Restoring \(name)")
+        case .restoredImport: return ("Took back an import", "Taking back an import")
+        case .restoredHome: return ("Took back the move of the old data", "Taking back the move of the old data")
+        case .restoredSettings: return ("Brought the old settings back", "Bringing the old settings back")
+        case let .other(slug): return ("Changed \(slug ?? "the settings")", "Changing \(slug ?? "the settings")")
         }
-        return outcome == .finished ? done : doing
     }
 
     /// A few words beside the title. Nil when there is nothing more to say.
@@ -58,13 +57,42 @@ extension BackupRecord {
     /// What happened to the change later. The backup of a restore can only undo that restore.
     var restoredWord: String { kind == "restore" ? "Undone" : "Restored" }
 
-    /// A change that was taken back already leaves nothing to restore.
-    public var canRestore: Bool { outcome != .takenBack }
+    /// Whether a restore can help. A change that was taken back leaves nothing to restore. When a later change of the
+    /// same thing has worked, a restore of the failed one could only break what works now.
+    public func canRestore(among all: [BackupRecord]) -> Bool {
+        switch outcome {
+        case .finished: return true
+        case .takenBack: return false
+        case .unfinished:
+            guard let date else { return true }
+            return !all.contains { $0.outcome == .finished && $0.subject == subject && $0.date.map { $0 > date } == true }
+        }
+    }
+
+    /// The repo that the change was about. An import, a server and the settings have no folder.
+    private var subject: String { repoPath.isEmpty ? "\(repoSlug) \(server ?? "")" : repoPath }
+
+    /// What a restore does, for the page. The question before it says more.
+    public func explanation(canRestore: Bool) -> String {
+        switch (outcome, reason) {
+        case (.finished, _): return "A restore takes back only this change, and you can undo it."
+        case (.takenBack, _): return "This change failed, and MCPScope took it back. There is nothing to restore."
+        case (.unfinished, _) where !canRestore: return "This change failed, and a later one worked. There is nothing to restore."
+        case let (.unfinished, .connectedRepo(slug)), let (.unfinished, .restoredRepo(slug)):
+            return "This change failed. A restore puts back what was there before, and that disconnects \(slug) if it was not connected then."
+        case (.unfinished, _): return "This change failed. A restore puts back what was there before."
+        }
+    }
 
     public var files: [BackedUpFile] {
         let paths = Set(configFiles)
         return items.filter { paths.contains($0.originalPath) }.map(BackedUpFile.init)
     }
+}
+
+extension AppStore {
+    /// Whether the page offers to restore this backup.
+    public func canRestore(_ backup: BackupRecord) -> Bool { backup.canRestore(among: backups.value ?? []) }
 }
 
 /// A config file of an agent in a backup.

@@ -23,17 +23,35 @@ struct BackupsView: View {
                 // Both parts fit beside the sidebar in the smallest window, which is 900 points wide. The window grows
                 // when the ideal width does not fit.
                 .frame(minWidth: 400)
+                // Below a bar across both parts nobody could scroll to the last lines of the list and of the files.
+                .showsNotices(of: store)
                 .inspector(isPresented: .constant(true)) {
                     BackupDetails(backups: backups.filter { selection.wrappedValue.contains($0.id) })
                         .inspectorColumnWidth(min: 260, ideal: 270, max: 420)
                 }
-        } else if store.backups.hasEnded {
+        } else {
+            withoutList.showsNotices(of: store)
+        }
+    }
+
+    @ViewBuilder
+    private var withoutList: some View {
+        if store.backups.hasEnded {
+            // The colours that the system gives these words are too weak in light mode.
             ContentUnavailableView {
-                Label(store.backups.error == nil ? "No Backups Yet" : "The Backups Could Not Be Read", systemImage: "clock.arrow.circlepath")
+                Label {
+                    Text(store.backups.error == nil ? "No Backups Yet" : "The Backups Could Not Be Read").foregroundStyle(.primary)
+                } icon: {
+                    Image(systemName: "clock.arrow.circlepath")
+                }
             } description: {
-                Text(store.backups.error ?? BackupsView.explanation)
+                Text(store.backups.error ?? BackupsView.explanation).foregroundStyle(.detail)
             } actions: {
-                if store.backups.error != nil { Button("Try Again") { store.loadBackups() } }
+                if store.backups.error != nil {
+                    Button("Try Again") { store.loadBackups() }
+                } else if store.isFirstStart {
+                    Button("Connect Repository…") { store.show(.connect) }
+                }
             }
         } else {
             LateProgress(isActive: true).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -59,8 +77,10 @@ struct BackupsView: View {
             .listRowSeparator(.hidden)
             .selectionDisabled()
             ForEach(BackupDay.days(of: backups)) { day in
-                Section(day.title) {
+                Section {
                     ForEach(day.backups) { BackupRow(backup: $0, showsSize: showsSize) }
+                } header: {
+                    Text(day.title).foregroundStyle(.detail)
                 }
             }
         }
@@ -92,7 +112,7 @@ private struct BackupRow: View {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: Theme.gap) {
                     title
-                    if let note = backup.note { Text(note).foregroundStyle(.detail).lineLimit(1) }
+                    if let note = backup.note { Text(note).foregroundStyle(RowDetail()).lineLimit(1) }
                 }
                 title
             }
@@ -116,7 +136,14 @@ private struct BackupRow: View {
 
     /// The numbers stand below each other. A longer text, such as the time in another language, is never cut.
     private func column(_ text: String?, width: CGFloat) -> some View {
-        Text(text ?? "").monospacedDigit().foregroundStyle(.detail).frame(minWidth: width, alignment: .trailing).fixedSize()
+        Text(text ?? "").monospacedDigit().foregroundStyle(RowDetail()).frame(minWidth: width, alignment: .trailing).fixedSize()
+    }
+}
+
+/// The second-level words of a row. On the blue of a selected row they need the full strength of the title.
+private struct RowDetail: ShapeStyle {
+    func resolve(in environment: EnvironmentValues) -> Color {
+        environment.backgroundProminence == .increased ? .primary : .detail
     }
 }
 
@@ -128,7 +155,7 @@ private struct BackupMenuItems: View {
     var body: some View {
         if let backup = backups.first {
             if backups.count == 1 {
-                Button("Restore…") { store.askToRestore(backup) }.disabled(!backup.canRestore || store.isPending(.backup(backup.id)))
+                Button("Restore…") { store.askToRestore(backup) }.disabled(!store.canRestore(backup) || store.isPending(.backup(backup.id)))
             }
             DeleteButton(backups: backups)
             if backups.count == 1 {

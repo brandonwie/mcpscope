@@ -96,8 +96,8 @@ extension AppStore {
     }
 
     private var lastBackupFact: OverviewFact {
-        // A change that failed and went back at once leaves a backup that nobody needs.
-        let last = backups.value?.first { $0.date != nil && $0.canRestore }
+        // Nobody needs the backup of a change that failed.
+        let last = backups.value?.first { $0.date != nil && $0.outcome == .finished }
         let value: String
         if let date = last?.date {
             value = DayWords.brief(date)

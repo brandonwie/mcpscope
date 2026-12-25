@@ -2,8 +2,8 @@ import Foundation
 import MCPScopeCore
 
 /// The question before a restore. A restore takes back what one change did and nothing that came later: the files
-/// of a repo get their saved content, global settings get only their entries back, and sign-ins, keys and other repos
-/// stay as they are now.
+/// of a repo get their saved content, all other files get only their entries back, and sign-ins, keys and other
+/// repos stay as they are now.
 public struct RestoreQuestion: Equatable, Sendable {
     public let title: String
     public let message: String
@@ -11,25 +11,24 @@ public struct RestoreQuestion: Equatable, Sendable {
     /// What the notice says afterwards.
     public let done: String
 
-    /// For Undo right after a change, when nobody has read the list of backups yet.
+    /// For Undo when MCPScope cannot read the backup. It says only what is true for every change.
     static let undo = RestoreQuestion(title: "Undo this change?", message: """
-        MCPScope takes back only what this change did. Config files go back to how they were before it, and later edits \
-        to them go away.
+        MCPScope takes back only what this change did. Everything else stays as it is now.
 
-        Everything else stays as it is now. You can undo this too.
+        You can undo this too.
         """, button: "Undo", done: "The change is undone.")
 }
 
 extension RestoreQuestion {
-    public init(_ backup: BackupRecord) {
-        let time = backup.date.map { " (\(DayWords.short($0, inSentence: true)))" } ?? "", words = Words(backup)
-        let message = [words.effect, words.files, words.kept + " You can undo this."].compactMap { $0 }.joined(separator: "\n\n")
-        switch backup.reason {
-        case .restoredRepo, .restoredImport, .restoredHome:
-            self.init(title: "Undo this restore\(time)?", message: message, button: "Undo", done: "The restore is undone.")
-        default:
-            self.init(title: "Take back “\(backup.change)”\(time)?", message: message, button: "Restore", done: "Took back “\(backup.change)”.")
-        }
+    /// - Parameter isUndo: The user asks right after the change, so its time would say nothing new.
+    public init(_ backup: BackupRecord, isUndo: Bool = false) {
+        let words = Words(backup), time = isUndo ? nil : backup.date.map { " (\(DayWords.short($0, inSentence: true)))" }
+        let last = [words.kept, "You can undo this."].compactMap { $0 }.joined(separator: " ")
+        let isRestore = backup.kind == "restore"
+        title = (isRestore ? "Undo this restore" : isUndo ? "Undo \(backup.doing)" : "Take back “\(backup.change)”") + (time ?? "") + "?"
+        message = [words.effect, words.files, last].compactMap { $0 }.joined(separator: "\n\n")
+        button = isRestore || isUndo ? "Undo" : "Restore"
+        done = isRestore ? "The restore is undone." : words.done ?? "Took back “\(backup.change)”."
     }
 }
 
@@ -37,7 +36,9 @@ extension RestoreQuestion {
 private struct Words {
     let effect: String?
     let files: String?
-    var kept = "Other repositories, sign-ins and keys stay as they are now."
+    var kept: String? = "Other repositories, sign-ins and keys stay as they are now."
+    /// What the notice says afterwards, when the name of the change would promise too much.
+    var done: String?
 
     init(_ backup: BackupRecord) {
         let agents = Set(backup.files.filter(\.isGlobal).compactMap(\.agent)).sorted().formatted(.list(type: .and))
@@ -70,6 +71,29 @@ private struct Words {
             effect = nil
             parts = ["The config files of your repositories go back to how they were before, and later edits go away."]
             kept = "MCPScope stays in its new folder, with all repositories, sign-ins and keys."
+            done = "The config files are as they were before the move."
+        case let .removedServer(name):
+            effect = ["\(name) comes back, in the repositories that used it.",
+                      backup.items.contains { $0.kind == "vault" } ? "Its saved key comes back too." : nil,
+                      backup.signedOut == true ? "Then sign in to it again." : nil].compactMap { $0 }.joined(separator: " ")
+            parts = [backup.files.isEmpty ? nil : "Their config files get its entry again, and later edits stay."]
+            kept = "Other servers, sign-ins and keys stay as they are now."
+        case let .restoredServer(name):
+            effect = "\(name) leaves MCPScope again, unless another repository uses it now or somebody changed it."
+            parts = [backup.files.isEmpty ? nil : "The config files lose its entry again, and later edits stay."]
+            kept = "Other servers, sign-ins and keys stay as they are now."
+        case .startedOver:
+            effect = "All old settings come back: servers, repositories and switches. What you have added since then stays."
+            parts = []
+            kept = "Config files, sign-ins and keys stay as they are now."
+        case .restoredSettings:
+            effect = "The settings from before the restore come back. What you have added since then stays."
+            parts = []
+            kept = "Config files, sign-ins and keys stay as they are now."
+        case .other:
+            effect = "This app does not know this kind of change, so it cannot say what comes back."
+            parts = []
+            kept = nil
         }
         let sentences = parts.compactMap { $0 }
         files = sentences.isEmpty ? nil : sentences.joined(separator: " ")
