@@ -323,6 +323,10 @@ func TestARestoreThatStopsCanBeTakenBack(t *testing.T) {
 				if undo.RestoreOf != id || (undo.CompletedAt == "") != stopped {
 					t.Errorf("%+v", undo)
 				}
+				notes := filepath.Join(backupsRoot(s.state), undo.ID, notesFile)
+				if text, _ := os.ReadFile(notes); stopped && len(text) > 0 { // nobody noted the end of the last write
+					s.write(notes, strings.TrimSuffix(string(text), "\n"))
+				}
 				rep := s.restore(undo.ID)
 				if len(rep.Skipped) != 0 {
 					t.Errorf("%q", rep.Skipped)

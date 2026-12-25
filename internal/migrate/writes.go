@@ -163,15 +163,19 @@ func (rec *BackupRecord) catchUp(bundle string) error {
 	return err
 }
 
-// made reports whether a write took place although nobody noted its end. When somebody works in the file after the stop, it
-// is neither as before the write nor as after it. Then its entries tell: one that the write brings is there, or it only
-// takes some away, and they are gone.
+// made reports whether a write took place although nobody noted its end. It did when the path is as the write leaves it, and
+// not when it is as before. When somebody works in the file after the stop, it is neither. Then its entries tell: one that
+// the write brings is there, or it only takes some away, and they are gone.
 func (rec *BackupRecord) made(w written, bundle string) bool {
 	now, text, err := describe(w.Path)
-	if err == nil && now.sum() == w.Was {
+	after, before := w.Items[0], BackedUpItem{}
+	switch is := now.sum(); {
+	case err != nil:
+	case is == after.AfterSHA256 && (after.AfterMode == 0 || after.AfterMode == now.Mode): // a write can change only the mode
+		return true
+	case is == w.Was:
 		return false
 	}
-	after, before := w.Items[0], BackedUpItem{}
 	if place := rec.at(after.OriginalPath); place != nil {
 		before = *place
 	}
