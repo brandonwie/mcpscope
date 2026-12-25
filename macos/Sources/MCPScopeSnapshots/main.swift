@@ -143,6 +143,7 @@ guard CommandLine.arguments.count > 1 else {
 }
 private let folder = CommandLine.arguments[1]
 try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+if CommandLine.arguments.contains("--contrast") { increaseContrast() }
 NSApplication.shared.setActivationPolicy(.accessory)
 Task { @MainActor in
     await render(to: folder, Options(Array(CommandLine.arguments.dropFirst(2))))
