@@ -5,6 +5,7 @@ package main
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -225,4 +226,43 @@ func TestTrustAsksInATerminal(t *testing.T) {
 		}
 	}
 	hasBackups(t, 1)
+}
+
+// Codex can get another answer while the question is open, also for the folder of a worktree. The yes was not
+// for that.
+func TestTrustIsForTheQuestion(t *testing.T) {
+	const changed = "the settings of Codex changed while the question was open, so nothing changed here. Run the command again"
+	for _, tc := range []struct {
+		about, before, now string // the settings of Codex, before the question and with the answer
+		code               int
+		says               string
+	}{
+		{"a no", codexModel, trustEntry("WEB", "untrusted"), 1, changed},
+		{"a no in the worktree", trustEntry("WEB", "untrusted"), trustEntry("WEB", "untrusted") + trustEntry("WEB-fix", "untrusted"), 1, changed},
+		{"no settings", codexModel, "", 1, changed},
+		{"a yes", codexModel, trustEntry("WEB", "trusted"), 0, "Codex uses the settings of web-app already, so nothing changed."},
+	} {
+		t.Run(tc.about, func(t *testing.T) {
+			home, config := codexHome(t, tc.before)
+			web := filepath.Join(home, "web-app")
+			addWorktree(t, web, web+"-fix")
+			now := strings.ReplaceAll(tc.now, "WEB", web)
+			w := whileItAsks(t, "trust "+web+"-fix", "Go on? (y/N) ", func() {
+				if err := os.Remove(config); err != nil {
+					t.Fatal(err)
+				}
+				if now != "" {
+					writeFile(t, config, now)
+				}
+			}, "y\n")
+			if code := w.command.exitCode(t); code != tc.code {
+				t.Errorf("exit %d, want %d:\n%s", code, tc.code, w.screen())
+			}
+			if got, _ := os.ReadFile(config); string(got) != now {
+				t.Errorf("the settings of Codex changed:\n%s", got)
+			}
+			hasBackups(t, 0)
+			w.waitFor(t, tc.says)
+		})
+	}
 }
