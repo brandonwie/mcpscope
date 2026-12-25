@@ -98,8 +98,8 @@ private func window(for scene: Scene, store: AppStore, _ options: Options) -> NS
     return window
 }
 
-/// The windows of a group are made before its first picture. That can take longer than a notice stays, a service starts or
-/// the store waits for a sign-in. Here none of them ends.
+/// The windows of a group are made before its first picture. That can take longer than a notice or the offer of Undo stays,
+/// a service starts or the store waits for a sign-in. Here none of them ends.
 private let endless: AppStore.Timing = {
     var timing = AppStore.Timing()
     let hour = Duration.seconds(3600)

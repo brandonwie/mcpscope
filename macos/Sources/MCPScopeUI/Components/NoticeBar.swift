@@ -35,7 +35,7 @@ private struct NoticeBar: View {
                 } close: { store.seenSwitch = undo.id }
                 .id(undo.id)
                 .task(id: undo.id) {
-                    try? await Task.sleep(for: .seconds(8))
+                    try? await Task.sleep(for: store.timing.info)
                     if !Task.isCancelled { store.seenSwitch = undo.id }
                 }
             }
