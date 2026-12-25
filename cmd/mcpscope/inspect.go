@@ -372,6 +372,14 @@ func setupDoctor(fs *flag.FlagSet) action {
 				c.Status, rep.OK = "fail", false
 			}
 		}
+		if s, err := getServiceStatus(); err == nil && s.lostProgram() {
+			after := 1 + slices.IndexFunc(rep.Checks, func(c doctor.CheckResult) bool { return c.Name == "broker.health" })
+			rep.Checks = slices.Insert(rep.Checks, after, doctor.CheckResult{
+				Name: "service.program", Status: "warn", Detail: "missing: " + s.ServiceBinary,
+				Message:     "The service does not start again after a restart of this computer, because its program is gone: " + tilde(s.ServiceBinary) + ".",
+				Remediation: "Repair it with: mcpscope service install",
+			})
+		}
 		if *asJSON {
 			if err := printJSON(rep); err != nil {
 				return err
@@ -387,7 +395,7 @@ func setupDoctor(fs *flag.FlagSet) action {
 }
 
 var checkNames = map[string]string{
-	"manifest.validate": "settings", "broker.config": "service", "broker.health": "service", "broker.servers": "servers",
+	"manifest.validate": "settings", "broker.config": "service", "broker.health": "service", "service.program": "service", "broker.servers": "servers",
 	"render.drift": "config files", "codex.trust": "Codex", "claude.needs_auth_cache": "Claude Code",
 }
 

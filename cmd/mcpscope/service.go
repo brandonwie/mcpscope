@@ -642,11 +642,16 @@ func serviceLog() string {
 	return filepath.Join(manifest.LogsDir(manifest.DefaultStateDir()), "daemon.log")
 }
 
+// lostProgram reports that the installed service starts a program that is not there any more.
+func (s serviceStatus) lostProgram() bool {
+	_, err := os.Stat(s.ServiceBinary)
+	return s.Installed && s.Reason != otherSetup && s.CanInstall && s.ServiceBinary != "" && errors.Is(err, os.ErrNotExist)
+}
+
 func (s serviceStatus) print(p *term.Printer) {
 	const byHand = "This computer has no systemd for your user, so your own start-up script must keep `mcpscope serve` running."
 	here := s.Installed && s.Reason != otherSetup
-	_, err := os.Stat(s.ServiceBinary)
-	gone := here && s.CanInstall && s.ServiceBinary != "" && errors.Is(err, os.ErrNotExist)
+	gone := s.lostProgram()
 	switch {
 	case gone && s.SocketAlive:
 		p.Printf("The service is %s. It does not start again after a restart of this computer, because its program is %s: %s\nRepair it with: mcpscope service install\n",

@@ -333,7 +333,14 @@ func testServiceStatusOfALostService(t *testing.T) {
 	says("The service is installed, but it does not answer, because its " + program + "  file: " + tilde(file) + "\n")
 	manager.start()
 	says(runs + program + "  file: " + tilde(file) + "\n")
+	lost := "does not start again after a restart of this computer, because its program is gone: /opt/old/mcpscope."
+	if out, _ := captureRun(t, "doctor"); !strings.Contains(out, lost) || !strings.Contains(out, "Repair it with: mcpscope service install\n") {
+		t.Errorf("the health check says:\n%s", out)
+	}
 	succeeds(t, "service install", "The service is running. It starts by itself when you log in.\n")
+	if out, _ := captureRun(t, "doctor"); strings.Contains(out, "is gone") {
+		t.Errorf("after the repair, the health check says:\n%s", out)
+	}
 	if goos == "linux" { // systemd is asked only for a unit that is there
 		return
 	}
