@@ -14,7 +14,7 @@ struct CacheSettings: View {
                 HStack(alignment: .top) {
                     number(cache.hits.formatted(), "from the cache", "Answers from the cache since the service started")
                     number(cache.coalesced.formatted(), "shared requests", "Equal requests at the same time, answered with one")
-                    number(cache.bytesSaved.formatted(.byteCount(style: .file)), "not loaded again", "Data that no server had to send again")
+                    number(cache.bytesSaved.formatted(.byteCount(style: .file, spellsOutZero: false)), "not loaded again", "Data that no server had to send again")
                 }
                 // Clearing sets this number to 0, so the user sees what the button did.
                 FactRow(cache.entries == 1 ? "1 answer in memory" : "\(cache.entries.formatted()) answers in memory", nil) {

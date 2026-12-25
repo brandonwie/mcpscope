@@ -249,10 +249,17 @@ final class Sample: PartialBackend {
             "has_legacy_home": mood == .oldData, "broker_reachable": isRunning, "broker_transport": "unix", "broker_url": "http://127.0.0.1:8787",
             "socket_path": NSHomeDirectory() + "/.mcpscope/run/mcpscope.sock", "instance_id": isRunning ? "sample" : "", "revision": isRunning ? 1 : 0,
             "catalog": catalog, "repos": rows.map { row in row.merging(special(row["slug"] as? String ?? "")) { $1 } }, "attention": attention,
-        ].merging(isRunning ? ["cache": [
-            "entries": 38, "max_entries": 512, "hits": 1204, "misses": 391, "coalesced": 57, "shadow_hits": 0,
-            "invalidations": 12, "bytes_saved": 4_812_331, "tier2_enabled": true,
-        ] as [String: Any]] : [:]) { $1 })
+        ].merging(isRunning ? ["cache": cache] : [:]) { $1 })
+    }
+
+    private var cache: [String: Any] {
+        // Nothing has asked a server yet.
+        guard !isEmpty else {
+            return ["entries": 0, "max_entries": 512, "hits": 0, "misses": 0, "coalesced": 0, "shadow_hits": 0, "invalidations": 0,
+                    "bytes_saved": 0, "tier2_enabled": true]
+        }
+        return ["entries": 38, "max_entries": 512, "hits": 1204, "misses": 391, "coalesced": 57, "shadow_hits": 0, "invalidations": 12,
+                "bytes_saved": 4_812_331, "tier2_enabled": true]
     }
 
     static let damagedSettings: [String: Any] = [

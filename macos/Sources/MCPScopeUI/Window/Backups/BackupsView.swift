@@ -110,7 +110,7 @@ private struct BackupRow: View {
             if store.isPending(.backup(backup.id)) { LateProgress(isActive: true) }
             column(backup.date.map(DayWords.time), width: 58)
             column(files, width: 48)
-            if showsSize { column(backup.sizeBytes?.formatted(.byteCount(style: .file)), width: 52) }
+            if showsSize { column(backup.sizeBytes?.formatted(.byteCount(style: .file, spellsOutZero: false)), width: 52) }
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
