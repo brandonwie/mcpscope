@@ -194,6 +194,19 @@ func TestOfflineGrant(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "state", "kills.json"), []byte(`{"alias":true}`), 0600); err != nil || o.offline() {
 		t.Fatal("kill ignored", err)
 	}
+
+	// The answer to a call says which command helps.
+	says := func(want string) {
+		t.Helper()
+		if got := string(o.disabled(stdio.Message{Method: "tools/call"}).Result); !strings.Contains(got, want) {
+			t.Errorf("a call gets %s, want %q", got, want)
+		}
+	}
+	says("mcpscope resume s")
+	if err := os.WriteFile(filepath.Join(dir, "state", "kills.json"), []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	says("mcpscope on s --repo r")
 }
 
 func TestShimPreInitDiscoverImmediateEOFAndDaemonRestart(t *testing.T) {
