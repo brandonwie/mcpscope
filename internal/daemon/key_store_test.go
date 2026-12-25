@@ -33,13 +33,15 @@ func TestKeyStoreThatCannotBeRead(t *testing.T) {
 			}))
 			setPauses(d, 10*time.Millisecond, 40*time.Millisecond)
 			client := start(t, d)
-			signInto(t, d, client, "github", github.url)
 			state := func(id string) string {
 				if s := serverStatus(t, client, id); !s.SignInUnknown {
 					return s.OAuthStatus
 				}
 				return "unknown"
 			}
+			// The first question about github has no sign-in, so it must be over before the sign-in.
+			waitFor(t, "the first answer of github", func() bool { return state("github") == "none" })
+			signInto(t, d, client, "github", github.url)
 			states := func() string {
 				return strings.Join([]string{state("github"), state("deepwiki"), state("linear"), state("sentry")}, ", ")
 			}
