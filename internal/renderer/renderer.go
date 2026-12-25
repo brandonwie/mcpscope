@@ -28,10 +28,21 @@ type Options struct {
 	EnsureExclude   bool
 	StateDir        string
 	ClaudeConfigDir string
+	// EachFolder gets every folder of a repository, and write does the work there. So a caller can
+	// leave a folder out, go on after an error, or stop before the last folder with fs.SkipAll.
+	EachFolder func(dir string, write func() ([]Action, error)) error
+	// Stopped is asked before each change of a config file, and an error of it ends the work. The
+	// receipts name every file that is written by then, so a later Render can go on. Only after
+	// ErrGivenUp they stay as they are too.
+	Stopped func() error
 	// Takeover is set only by adoption after a verified backup.
 	Takeover bool
 	clean    bool
 }
+
+// ErrGivenUp is the error of Options.Stopped when the caller has lost the lock of the manifest. A
+// command can have changed everything since then, so what this Render knows is old.
+var ErrGivenUp = errors.New("another command can work here now")
 
 // Action records one planned or executed attachment change.
 type Action struct {
@@ -41,6 +52,8 @@ type Action struct {
 	Status string `json:"status"` // "unchanged" | "updated" | "would_update" | "drift" | "refused_foreign" | "refused_tracked" | "skipped_missing"
 	Detail string `json:"detail,omitempty"`
 }
+
+func (a Action) changed() bool { return a.Status == "updated" || a.Status == "removed" }
 
 // Report summarizes a Render invocation.
 type Report struct {
@@ -174,7 +187,9 @@ func CleanRepo(m *manifest.Manifest, slug string) (*Report, error) {
 	return Render(m, Options{RepoFilter: slug, clean: true})
 }
 
-func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
+// atomicWriteFile replaces a file in one step. checks can still prevent that. They come last,
+// because a drive that does not answer can hold up everything before that step.
+func atomicWriteFile(path string, data []byte, mode os.FileMode, checks ...func() error) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -204,6 +219,11 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
+	for _, check := range checks {
+		if err := check(); err != nil {
+			return err
+		}
+	}
 	if err := os.Rename(tmpName, path); err != nil {
 		return err
 	}
@@ -226,7 +246,7 @@ func gitTracked(repoAbs, rel string) (bool, error) {
 	return len(out) > 0, err
 }
 
-func ensureGitInfoExclude(repoAbs string, patterns []string) error {
+func (r *reconciler) ensureGitInfoExclude(repoAbs string, patterns []string) error {
 	cmd := exec.Command("git", "-C", repoAbs, "rev-parse", "--git-common-dir")
 	out, err := cmd.Output()
 	if err != nil {
@@ -268,7 +288,7 @@ func ensureGitInfoExclude(repoAbs string, patterns []string) error {
 	for _, p := range toAppend {
 		b.WriteString(p + "\n")
 	}
-	return atomicWriteFile(excludePath, []byte(b.String()), 0o644)
+	return atomicWriteFile(excludePath, []byte(b.String()), 0o644, r.stopped)
 }
 
 // LinkedWorktrees returns realpaths of all linked git worktrees OTHER than repoAbs.

@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -32,6 +34,7 @@ type reconciler struct {
 	repo              manifest.RepoConfig
 	report            *Report
 	files             map[string]receipt
+	unlinked          bool // an old link is gone, and the files in its place have to come
 }
 
 const pluginDir = ".agents/plugins/" + agyPluginName
@@ -60,7 +63,7 @@ func (r *reconciler) run() (retErr error) {
 		return err
 	}
 	flushReceipt := func() error {
-		if r.CheckOnly || r.DryRun {
+		if r.CheckOnly || r.DryRun || errors.Is(r.stopped(), ErrGivenUp) {
 			return nil
 		}
 		if len(r.files) == 0 {
@@ -68,6 +71,7 @@ func (r *reconciler) run() (retErr error) {
 				if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 					return err
 				}
+				old = nil
 			}
 			return nil
 		}
@@ -75,7 +79,11 @@ func (r *reconciler) run() (retErr error) {
 		if bytes.Equal(old, data) {
 			return nil
 		}
-		return atomicWriteFile(path, data, 0600)
+		if err := atomicWriteFile(path, data, 0600); err != nil {
+			return err
+		}
+		old = data
+		return nil
 	}
 	defer func() {
 		if retErr != nil {
@@ -100,10 +108,17 @@ func (r *reconciler) run() (retErr error) {
 		}
 	}
 	for _, wt := range roots {
-		for _, v := range vendors {
-			if err := r.attach(wt, v); err != nil {
-				return err
-			}
+		write := func() ([]Action, error) { return r.attachAll(wt, vendors, flushReceipt) }
+		if r.EachFolder == nil {
+			_, err = write()
+		} else {
+			err = r.EachFolder(wt, write)
+		}
+		if errors.Is(err, fs.SkipAll) {
+			break
+		}
+		if err != nil {
+			return err
 		}
 	}
 	if r.CheckOnly || r.DryRun {
@@ -156,6 +171,37 @@ func (r *reconciler) legacyTarget(link, target, part string) bool {
 		}
 	}
 	return false
+}
+
+// attachAll does the work in one folder, and returns what it did there. It saves the receipts
+// after each change: somebody can kill the program, or a drive can stop to answer, and then a
+// file that they do not name looks like the file of another tool.
+func (r *reconciler) attachAll(wt string, vendors []string, save func() error) ([]Action, error) {
+	before := len(r.report.Actions)
+	for _, v := range vendors {
+		r.unlinked = false
+		err := r.stopped()
+		if err == nil {
+			done := len(r.report.Actions)
+			err = r.attach(wt, v)
+			if slices.ContainsFunc(r.report.Actions[done:], Action.changed) {
+				_ = save() // When this does not work, the last one tells it.
+			}
+		}
+		if err != nil {
+			return r.report.Actions[before:], err
+		}
+	}
+	return r.report.Actions[before:], nil
+}
+
+// stopped asks the caller, except when an old link is gone already: the new file has the
+// servers of the user that were behind it.
+func (r *reconciler) stopped() error {
+	if r.Stopped == nil || r.unlinked {
+		return nil
+	}
+	return r.Stopped()
 }
 
 func (r *reconciler) attach(wt, v string) error {
@@ -242,7 +288,7 @@ func (r *reconciler) attach(wt, v string) error {
 		if v == "codex" {
 			pattern += "/config.toml"
 		}
-		if err := ensureGitInfoExclude(wt, []string{"/" + pattern}); err != nil {
+		if err := r.ensureGitInfoExclude(wt, []string{"/" + pattern}); err != nil {
 			return err
 		}
 	}
@@ -373,9 +419,13 @@ func (r *reconciler) attach(wt, v string) error {
 			}
 		}
 		if link && !r.CheckOnly && !r.DryRun {
+			if err := r.stopped(); err != nil {
+				return err
+			}
 			if err := os.Remove(stub); err != nil {
 				return err
 			}
+			r.unlinked = true
 			link = false
 			old = nil
 		}
@@ -436,6 +486,9 @@ func marked(v, p string, raw []byte) bool {
 func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, force bool) error {
 	status := "unchanged"
 	if force || !bytes.Equal(old, next) {
+		if err := r.stopped(); err != nil {
+			return err
+		}
 		switch {
 		case r.CheckOnly:
 			status = "drift"
@@ -447,7 +500,7 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 			}
 			status = "removed"
 		default:
-			if err := atomicWriteFile(p, next, 0600); err != nil {
+			if err := atomicWriteFile(p, next, 0600, r.stopped); err != nil {
 				return err
 			}
 			status = "updated"
@@ -559,7 +612,7 @@ func (r *reconciler) attachOpenCode(wt string) error {
 		return r.action("opencode", path, "refused_tracked", "git-tracked attachment")
 	}
 	if r.EnsureExclude && !r.DryRun && !r.CheckOnly && !r.clean {
-		if err := ensureGitInfoExclude(wt, []string{"/" + filepath.ToSlash(OpenCodeConfigRel)}); err != nil {
+		if err := r.ensureGitInfoExclude(wt, []string{"/" + filepath.ToSlash(OpenCodeConfigRel)}); err != nil {
 			return err
 		}
 	}
