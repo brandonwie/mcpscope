@@ -229,8 +229,10 @@ func TestALateListReachesTheAgents(t *testing.T) {
 		t.Errorf("a server that hangs: %q", tools)
 	}
 	// Claude Code offers the tools of a server only after it has an answer about the prompts, too.
-	if prompts := agents[0].list(t.Context(), "prompts/list", "{}"); !strings.Contains(prompts, "notion did not answer in time") {
-		t.Errorf("the prompts of a server that hangs: %q", prompts)
+	started := time.Now()
+	prompts := agents[0].list(t.Context(), "prompts/list", "{}")
+	if took := time.Since(started); took > requestLimit/2 || !strings.Contains(prompts, "notion did not answer in time") {
+		t.Errorf("the prompts of a server that hangs: %q after %s", prompts, took)
 	}
 }
 
@@ -341,9 +343,10 @@ func TestAnAgentHearsOfTheToolsThatItMissed(t *testing.T) {
 		after  string
 	}{
 		{"the first list", "", &answers{}, 1, "search write"},
+		{"another list", "search write", &answers{"tools/list": rpcAnswer("%s", page("", "add_page"))}, 1, "add_page"},
+		{"the first list again", "add_page", &answers{}, 1, "search write"},
 		{"the same list", "search write", &answers{}, 0, "search write"},
 		{"the same list in another order", "search write", &answers{"tools/list": rpcAnswer(`"result":{"tools":[{"name":"write"},{"annotations":{"readOnlyHint":true},"name":"search"}]}`)}, 0, "write search"},
-		{"another list", "search write", &answers{"tools/list": rpcAnswer("%s", page("", "add_page"))}, 1, "add_page"},
 	} {
 		now.Store(broken)
 		d.cache.InvalidateServer("notion")
