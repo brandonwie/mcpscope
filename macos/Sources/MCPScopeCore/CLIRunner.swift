@@ -177,12 +177,15 @@ public struct CLIRunner: Sendable {
     /// The time limit of a command that looks through many folders or changes files. A command
     /// that only reads the state gets the default of `runRaw`.
     static let longLimit: Duration = .seconds(120)
+    /// How long a command that changes something may still work after its limit. The test of a pause must turn the server on
+    /// again, and it tries that for ten seconds.
+    static let timeToEndWell: Duration = .seconds(12)
 
     /// Runs a command to its end and returns its stdout. The command is stopped when `timeout`
-    /// is over or when the calling task is cancelled.
-    public func runRaw(_ args: [String], input: String? = nil, timeout: Duration = .seconds(30),
+    /// is over or when the calling task is cancelled. It then has the time of `grace` to put things in order.
+    public func runRaw(_ args: [String], input: String? = nil, timeout: Duration = .seconds(30), grace: Duration = .seconds(2),
                        allowNonZeroWithStdout: Bool = false) async throws -> Data {
-        let exit = try await run(args, input: input, timeout: timeout)
+        let exit = try await run(args, input: input, timeout: timeout, grace: grace)
         guard exit.status == 0 || (allowNonZeroWithStdout && !exit.stdout.isEmpty) else { throw failure(exit) }
         return exit.stdout
     }
@@ -192,15 +195,15 @@ public struct CLIRunner: Sendable {
     }
 
     /// The same, also when the command fails.
-    private func run(_ args: [String], input: String? = nil, timeout: Duration) async throws -> ChildProcess.Exit {
+    private func run(_ args: [String], input: String? = nil, timeout: Duration, grace: Duration) async throws -> ChildProcess.Exit {
         try Task.checkCancellation()
         let child = ChildProcess(binaryURL, args, text: input.map { Data($0.utf8) })
         try child.start()
-        child.stop(after: timeout, isTimeout: true)
+        child.stop(after: timeout, isTimeout: true, grace: grace)
         let exit = await withTaskCancellationHandler {
             await child.wait()
         } onCancel: {
-            child.stop()
+            child.stop(grace: grace)
         }
         try Task.checkCancellation()
         if exit.timedOut {
@@ -228,7 +231,7 @@ public struct CLIRunner: Sendable {
     @discardableResult
     func change(_ args: [String], input: String? = nil, allowNonZeroWithStdout: Bool = false) async throws -> Data {
         try await Task {
-            try await runRaw(args, input: input, timeout: Self.longLimit, allowNonZeroWithStdout: allowNonZeroWithStdout)
+            try await runRaw(args, input: input, timeout: Self.longLimit, grace: Self.timeToEndWell, allowNonZeroWithStdout: allowNonZeroWithStdout)
         }.value
     }
 
@@ -384,7 +387,7 @@ public struct CLIRunner: Sendable {
             args.append("--dry-run")
         }
         // Like `change(_:)`, a cancelled caller does not stop it.
-        let exit = try await Task { [args] in try await run(args, timeout: Self.longLimit) }.value
+        let exit = try await Task { [args] in try await run(args, timeout: Self.longLimit, grace: Self.timeToEndWell) }.value
         guard exit.status != 0 else { return try decode(exit.stdout) }
         // The command still prints which files are in the way, and what helps.
         let error = failure(exit), result: AdoptResult? = try? decode(exit.stdout)

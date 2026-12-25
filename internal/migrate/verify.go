@@ -50,7 +50,7 @@ type KillTestResult struct {
 	ToolsWhileKilled  int    `json:"tools_while_killed"`
 	ToolsAfterRestore int    `json:"tools_after_restore"`
 	RestoredEnabled   bool   `json:"restored_enabled"`
-	Detail            string `json:"detail"` // the app looks for "failed to re-enable"
+	Detail            string `json:"detail"` // after a failure also one of the failures, where the app finds it by this text
 }
 
 // VerifyReport is emitted by `mcpscope verify <repo> <server> [--kill-test] --json`.
