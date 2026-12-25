@@ -243,6 +243,51 @@ func TestTheOldPlaceKeepsItsServersUntilTheNewOneHasThem(t *testing.T) {
 	}
 }
 
+// Some people keep the settings of Claude Code in a repository, with a link to them in the home folder, or the home folder
+// is a repository. MCPScope asked Git only about the files in the folders that it connects, so its access token came into a
+// file that Git shares.
+func TestSettingsThatGitShares(t *testing.T) {
+	for _, place := range []string{".claude.json", "dotfiles/claude.json"} {
+		t.Run(place, func(t *testing.T) {
+			r := newSharedRepo(t)
+			file := filepath.Join(r.home, place)
+			r.write("../"+place, "{\"theme\": \"dark\"}\n")
+			if place != ".claude.json" {
+				r.link(place, "../.claude.json")
+			}
+			runGit(t, filepath.Dir(file), "init", "-q")
+			r.write(".mcp.json", `{"mcpServers": {}}`)
+			runGit(t, r.dir, "add", ".mcp.json")
+			r.m = r.changed(func(_ *manifest.Manifest, repo *manifest.RepoConfig) { repo.ClaudeLocalFallback = true })
+			stays := func(when string, m *manifest.Manifest, text string) {
+				t.Helper()
+				rep, err := Render(m, r.opts)
+				a := r.about(rep, file)
+				if err != nil || a.Status != "refused_tracked" || a.Detail != trackedReason || a.Repair != "mcpscope adopt ~/web-app --vendors codex,agy,opencode" {
+					t.Errorf("%s: %+v %v", when, a, err)
+				}
+				if now := r.read("../" + place); now != text {
+					t.Errorf("%s: MCPScope changed a file that Git shares: %s", when, now)
+				}
+			}
+			r.render(r.opts)
+			written := r.read("../" + place)
+			if !ownText.MatchString(written) {
+				t.Fatalf("Git does not share the settings yet, and they have no server: %s", written)
+			}
+
+			runGit(t, filepath.Dir(file), "add", filepath.Base(file))
+			stays("a server less", r.turn("notion", manifest.ServerToggle{}), written)
+			r.clean()
+			rest := r.read("../" + place)
+			if ownText.MatchString(rest) || !strings.Contains(rest, `"theme": "dark"`) {
+				t.Errorf("the settings after a disconnect: %s", rest)
+			}
+			stays("a new connect", r.m, rest)
+		})
+	}
+}
+
 // The branch of a worktree can have other rules than the main folder.
 func TestARuleOfOneWorktree(t *testing.T) {
 	r := newSharedRepo(t)

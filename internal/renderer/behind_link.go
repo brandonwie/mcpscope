@@ -31,12 +31,7 @@ func (r *reconciler) moved(wt, v string) string {
 	if path == ConfigFile(realFile(wt), v) || filepath.Ext(path) != filepath.Ext(key) || r.oldFile(key, path) {
 		return ""
 	}
-	tracked, err := GitTracked(filepath.Dir(path), filepath.Base(path))
-	if err != nil { // without Git there, nobody shares the file
-		_, err = gitrepo.Locate(filepath.Dir(path))
-		tracked = !errors.Is(err, gitrepo.ErrNotGit)
-	}
-	if tracked {
+	if whyShared(path) != "" {
 		return ""
 	}
 	for _, slug := range sortedKeys(r.m.Repos) {
@@ -50,6 +45,23 @@ func (r *reconciler) moved(wt, v string) string {
 		}
 	}
 	return path
+}
+
+// whyShared says why MCPScope keeps its access token out of a file that can be in a repository of its owner: Git shares it
+// there, or does not say so. A file that is in no repository is shared by nobody.
+func whyShared(path string) string {
+	dir := filepath.Dir(path)
+	if _, err := gitrepo.Locate(dir); errors.Is(err, gitrepo.ErrNotGit) || errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	tracked, err := GitTracked(dir, filepath.Base(path))
+	switch {
+	case err != nil:
+		return fmt.Sprintf(unknownReason, err)
+	case tracked:
+		return trackedReason
+	}
+	return ""
 }
 
 // hasOwn reports whether a config file of the repository has entries of MCPScope. An entry that is a plain

@@ -120,7 +120,7 @@ func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
 	if err != nil {
 		if _, e := gitrepo.Locate(wt); !errors.Is(e, gitrepo.ErrNotGit) && !errors.Is(e, os.ErrNotExist) {
 			at.blocked = true
-			return at, r.leave(v, wt, path, "refused_tracked", "Git did not say whether it shares this file ("+err.Error()+")", "")
+			return at, r.leave(v, wt, path, "refused_tracked", fmt.Sprintf(unknownReason, err), "")
 		}
 		if !r.clean { // else nothing is shared without Git
 			at.blocked = true
@@ -226,6 +226,7 @@ func (r *reconciler) projectFile(wt string, at place, settings bool) error {
 
 const (
 	trackedReason      = "Git tracks this file, so MCPScope does not change it"
+	unknownReason      = "Git did not say whether it shares this file (%v)"
 	sharedPluginReason = "Git shares the plugin b3-repo-mcp of B3, which already gives Antigravity its servers, so MCPScope does not take its place"
 )
 
@@ -254,10 +255,15 @@ func (r *reconciler) fallbackPaths(wt string, wanted bool) []string {
 }
 
 // fallback keeps the entries for one folder in Claude Code's own settings, for a repository
-// that shares its .mcp.json in Git, or takes them out.
+// that shares its .mcp.json in Git, or takes them out. Some people have these settings in a repository
+// too, with a link to them in the home folder.
 func (r *reconciler) fallback(wt string, wanted bool) error {
 	desired := map[string]any{}
 	if wanted {
+		path := realFile(ClaudeConfigPath(r.ClaudeConfigDir))
+		if why := whyShared(path); why != "" {
+			return r.refuse("claude", path, "refused_tracked", why, r.withoutCommand("claude"))
+		}
 		desired = r.servers(wt, "claude")
 	}
 	for _, path := range r.fallbackPaths(wt, wanted) {
