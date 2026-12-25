@@ -244,14 +244,15 @@ func configFiles(folder string) []string {
 
 func hasFiles(folder string) func() bool { return func() bool { return len(configFiles(folder)) == 2 } }
 
-// holdGit makes each Git command in one folder wait at a named pipe, until the test removes it.
+// holdGit makes the first Git command in one folder wait at a named pipe. Only that one: two commands can run
+// at the same time, and a Mac often does not tell the second reader of a pipe about its end.
 func holdGit(t *testing.T, folder string) string {
 	t.Helper()
 	git, err := exec.LookPath("git")
 	noErr(t, err)
 	dir := t.TempDir()
 	pipe := makePipe(t, filepath.Join(dir, "pipe"))
-	script := fmt.Sprintf("#!/bin/sh\ncase \" $* \" in *' -C %s '*) [ -p '%s' ] && cat '%s' >/dev/null ;; esac\nexec '%s' \"$@\"\n", folder, pipe, pipe, git)
+	script := fmt.Sprintf("#!/bin/sh\ncase \" $* \" in *' -C %s '*) mkdir '%s.held' 2>/dev/null && cat '%s' >/dev/null ;; esac\nexec '%s' \"$@\"\n", folder, pipe, pipe, git)
 	noErr(t, os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return pipe
