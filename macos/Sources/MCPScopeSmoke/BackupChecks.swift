@@ -261,5 +261,14 @@ extension MCPScopeSmoke {
         // The page keeps a selection of several backups, and then the route has none.
         try expect(try await delete([3, 5], from: .backups()) == .backups("backup-1"), "the one before when there is no next")
         try expect(try await delete([1], from: .backups("backup-1")) == .backups(), "nothing when all are gone")
+
+        // The list must not keep a backup that is gone only because another one is still there.
+        cli.records = (6...7).map { record("backup-\($0)") }
+        cli.stuck = "backup-6"
+        await store.loadBackups().value
+        store.askToDelete(store.backups.value ?? [])
+        store.accept(try value(of: store.confirmation))
+        try await eventually("the backup that is left") { store.backups.value?.map(\.id) == ["backup-6"] }
+        try expect(store.notices.last?.kind == .error && store.notices.last?.text == "Could not delete all backups.", "a part of a deletion: \(store.notices)")
     }
 }

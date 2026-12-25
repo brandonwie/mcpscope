@@ -78,10 +78,10 @@ extension BackupRecord {
         switch (outcome, reason) {
         case (.finished, _): return "A restore takes back only this change, and you can undo it."
         case (.takenBack, _): return "This change failed, and MCPScope took it back. There is nothing to restore."
-        case (.unfinished, _) where !canRestore: return "This change failed, and a later one worked. There is nothing to restore."
+        case (.unfinished, _) where !canRestore: return "This change did not finish, and a later one worked. There is nothing to restore."
         case let (.unfinished, .connectedRepo(slug)), let (.unfinished, .restoredRepo(slug)):
-            return "This change failed. A restore puts back what was there before, and that disconnects \(slug) if it was not connected then."
-        case (.unfinished, _): return "This change failed. A restore puts back what was there before."
+            return "This change did not finish. A restore puts back what was there before, and that disconnects \(slug) if it was not connected then."
+        case (.unfinished, _): return "This change did not finish. A restore puts back what was there before."
         }
     }
 

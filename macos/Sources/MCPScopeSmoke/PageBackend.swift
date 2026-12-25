@@ -21,6 +21,8 @@ final class PageBackend: PartialBackend {
     var auditError: String?
     var syncErrors: [String] = []
     var records: [[String: Any]] = []
+    /// A backup that nobody can delete. The command deletes the others and ends with an error.
+    var stuck: String?
     var undoID: String?
     var left: [String] = []
     var calls: [String] = []
@@ -112,7 +114,8 @@ final class PageBackend: PartialBackend {
 
     func deleteBackups(ids: [String]) async throws -> DeleteBackupsResult {
         try run("delete \(ids.joined(separator: " "))")
-        records.removeAll { ids.contains($0["id"] as? String ?? "") }
+        records.removeAll { record in ids.contains { $0 == record["id"] as? String && $0 != stuck } }
+        if ids.contains(where: { $0 == stuck }) { throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: permission denied\n") }
         return try answer(["deleted": ids])
     }
 
