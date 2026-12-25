@@ -484,7 +484,7 @@ extension MCPScopeSmoke {
                                 "sources": [FolderBackend.file("web-app/.mcp.json", "claude", ["notion"])]]
         await store.connect(old).value
         var review = try currentReview(store)
-        try expect(store.notices.last?.kind == .warning && store.notices.last?.text == "The MCP settings of web-app changed since you looked."
+        try expect(store.notices.last?.kind == .warning && store.notices.last?.text == "The MCP settings changed since you looked at web-app."
             && store.repos.isEmpty && review.title == "Has its own servers", "a new review, not a change that nobody has seen")
 
         // The same while a question is open. The user can also have to accept more than before.
@@ -521,12 +521,33 @@ extension MCPScopeSmoke {
     /// The catalog and the global settings belong to all repositories, so a change there makes every list on the page old.
     static func checkSharedSettings() async throws {
         let cli = FolderBackend(), store = makeStore(cli)
-        cli.configs = [("api-server", "api-server", "api-server"), ("web-app", "web-app", "web-app")]
+        cli.configs = ["api-server", "docs-1", "docs-2", "docs-3", "docs-4", "web-app"].map { ($0, $0, $0) }
         cli.candidates = [FolderBackend.candidate("notion", ["claude"])]
         guard let repo = try await scan("", store).repos.last else { throw Failure(description: "expected a repository") }
         await store.loadImports().value
+        // For how many repositories Connect is off when a command comes for the first time. A look before a restore does not count.
+        var waiting: [String: Int] = [:]
+        cli.onCall = { call in
+            if call == "restore before" { waiting = [:] }
+            waiting[call] = waiting[call] ?? store.scan.value?.repos.filter(\.isBeingChecked).count
+        }
+        /// Every repository is read again. Until its turn comes, nobody can connect one with its old plan.
+        func expectNewPlans(after change: String, _ item: PendingItem) async throws {
+            try await eventually("new plans after \(change)") {
+                waiting["audit api-server"] != nil && !store.isPending(item) && store.scan.value?.repos.contains(where: \.isBeingChecked) == false
+            }
+            try expect(waiting["audit api-server"] == 6, "no Connect with an old plan after \(change): \(waiting)")
+            waiting = [:]
+        }
         (cli.calls, cli.candidates) = ([], [FolderBackend.candidate("notion", ["claude"], ["already_in_catalog": true])])
-        await store.connect(repo).value
+        // The second click comes while the first change runs, so its plan is old when it is its turn.
+        (cli.isSlow, cli.duringConnect) = (true, { cli.facts["docs-4"] = ["plan_sha256": "plan-2"] })
+        let second = store.scan.value?.repos.first { $0.name == "docs-4" }
+        for change in [store.connect(repo), second.map(store.connect)] { await change?.value }
+        (cli.isSlow, cli.duringConnect) = (false, {})
+        try expect(waiting["status"] == 5, "no Connect with an old plan after the first change: \(waiting)")
+        try expect(store.repo("docs-4") == nil && store.notices.last?.text == "The MCP settings changed since you looked at docs-4.",
+                   "a new look before the second change: \(store.notices)")
         try await eventually("no offer to import a server that MCPScope has now") { store.imports.value?.selected.isEmpty == true }
         try await eventually("a new look at the other repository") { cli.calls.contains("adopt api-server dry-run takeover") }
 
@@ -536,7 +557,7 @@ extension MCPScopeSmoke {
         store.accept(goodbye)
         try await eventually("the list after the end of a connection") { store.imports.value?.selected.map(\.name) == ["sentry"] && store.repos.isEmpty }
 
-        cli.calls = []
+        (cli.calls, waiting) = ([], [:])
         store.setImportRemovesGlobalEntries(true)
         store.importSelected()
         guard let question = store.confirmation else { throw Failure(description: "expected a question before an import that removes") }
@@ -544,6 +565,24 @@ extension MCPScopeSmoke {
         try await eventually("a new look at every repository") {
             Set(cli.calls).isSuperset(of: ["import sentry prune", "audit api-server", "audit web-app"])
         }
+        try await expectNewPlans(after: "an import", .global(.importing))
+
+        let time = "2026-01-02T03:04:05Z"
+        store.askToRestore(try FolderBackend.answer(["id": "before", "kind": "import", "created_at": time, "completed_at": time, "repo_slug": "", "repo_path": ""]))
+        guard let undo = store.confirmation else { throw Failure(description: "expected a question before a restore") }
+        store.accept(undo)
+        try await eventually("the state after the restore") { waiting["status"] == 6 }
+        try await expectNewPlans(after: "a restore", .backup("before"))
+
+        // Connecting takes over a server of a repository, but not while MCPScope has another one with its name.
+        var draft = ServerDraft()
+        (draft.name, draft.address) = ("linear", "https://mcp.linear.app/mcp")
+        try expect(await store.addServer(draft).value, "a new server: \(store.notices)")
+        try await expectNewPlans(after: "a new server", .server("linear"))
+        store.askToRemoveServer("linear")
+        guard let removal = store.confirmation else { throw Failure(description: "expected a question before a removal") }
+        store.accept(removal)
+        try await expectNewPlans(after: "a removal", .server("linear"))
     }
 
     static func checkConnectedRepos() async throws {
@@ -819,7 +858,11 @@ private final class FolderBackend: PartialBackend {
     private var rows: [String: [String: Any]] = [:]
     private var connected: Set<String> = []
 
-    var calls: [String] = []
+    var calls: [String] = [] {
+        didSet { if let call = calls.last { onCall(call) } }
+    }
+    var onCall: (String) -> Void = { _ in }
+    var isSlow = false
     var adopts: [String] { calls.filter { $0.hasPrefix("adopt") } }
 
     static func path(_ folder: String) -> String { folder.isEmpty ? "/tmp/dev" : "/tmp/dev/" + folder }
@@ -888,6 +931,7 @@ private final class FolderBackend: PartialBackend {
     func audit(repoPath: String?) async throws -> AuditReport {
         let path = repoPath ?? "", name = Self.name(path)
         calls.append("audit \(name)")
+        if isSlow { try? await Task.sleep(for: .milliseconds(20)) }
         if let error = errors["audit \(name)"] { throw CLIRunnerError.executionFailed(code: 1, stderr: error) }
         let gitRoot = name.isEmpty || outsideGit.contains(name) ? "" : path, isConnected = connected.contains(name)
         let usual: [String: Any] = [
@@ -907,6 +951,7 @@ private final class FolderBackend: PartialBackend {
         let flags = [dryRun ? "dry-run" : nil, takeoverForeign ? "takeover" : nil, claudeLocalFallback ? "fallback" : nil, pruneGlobal ? "prune" : nil,
                      shadowOnly ? "shadow" : nil, agents == Agent.connectable || shadowOnly ? nil : "agents=" + agents.joined(separator: ",")]
         calls.append((["adopt", name] + flags.compactMap { $0 }).joined(separator: " "))
+        if isSlow { try? await Task.sleep(for: .milliseconds(20)) }
         if let error = errors["adopt \(name)"] { throw CLIRunnerError.executionFailed(code: 1, stderr: error) }
         let inTheWay = (blocked[name] ?? []).filter { note in
             !shadowOnly && agents.contains(note["agent"] ?? "") && !(claudeLocalFallback && note["repair"]?.hasSuffix("fallback") == true)
@@ -931,7 +976,15 @@ private final class FolderBackend: PartialBackend {
     }
 
     func restore(backupID: String) async throws -> RestoreResult {
-        try Self.answer(["backup_id": backupID, "restored_items": ["/tmp/dev/web-app/.mcp.json"], "removed_paths": [String]()])
+        calls.append("restore \(backupID)")
+        return try Self.answer(["backup_id": backupID, "restored_items": ["/tmp/dev/web-app/.mcp.json"], "removed_paths": [String]()])
+    }
+
+    func addServer(_ server: NewServer) async throws { calls.append("add \(server.name)") }
+
+    func removeServer(name: String) async throws -> RemoveServerResult {
+        calls.append("remove \(name)")
+        return try Self.answer(["server": name, "repos": [String]()] as [String: Any])
     }
 
     func onboardPlan() async throws -> OnboardPlan {

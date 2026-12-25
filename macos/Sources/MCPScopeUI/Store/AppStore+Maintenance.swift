@@ -69,6 +69,7 @@ extension AppStore {
         ask(question.title, question.message, button: question.button, about: .backup(id)) { [self] in
             change(.backup(id), failure: "Could not restore the backup") { [self] in
                 let result = try await backend.restore(backupID: id)
+                expireFoundRepos()
                 notices.removeAll { $0.backupID == id }
                 if result.restoredItems.isEmpty, result.removedPaths.isEmpty {
                     // Everything was already as it was before the change, or only the user can take it back.

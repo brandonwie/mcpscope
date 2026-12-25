@@ -13,6 +13,7 @@ extension AppStore {
         return attempt(.server(server.name), failure: "Could not add \(server.name)") { [self] in
             try await backend.addServer(server)
             post(.success, "Added \(server.name).", detail: "Turn it on in a repository to use it.", about: .server(server.name))
+            Task { await checkFoundRepos() }
         }
     }
 
@@ -26,6 +27,7 @@ extension AppStore {
                 connectionTests = connectionTests.filter { $0.key.server != name }
                 post(result.left?.isEmpty == false ? .warning : .success, "Removed \(name).", detail: noticeDetail(result.lines),
                      about: .server(name), backupID: result.backupID)
+                Task { await checkFoundRepos() }
             }
         }
     }
