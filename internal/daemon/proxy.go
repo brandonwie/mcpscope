@@ -652,7 +652,7 @@ func (d *Daemon) listen(serverID string, srv manifest.ServerConfig, st *serverSt
 }
 
 func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequest) (json.RawMessage, error) {
-	serverID, srv, st := u.key.server, u.srv, u.st
+	serverID, srv, st, began := u.key.server, u.srv, u.st, time.Now()
 	if err := d.ensureUpstreamSession(ctx, u); err != nil {
 		return nil, err
 	}
@@ -681,6 +681,10 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 	if errors.As(err, &refusal) && refusal.aboutTheRequest() {
 		d.changeServer(serverID, st, func() { st.connected = true })
 		return nil, err
+	}
+	if err != nil && !isAnswer(err) && isTier1Method(req.Method) && d.newerList(u, began) {
+		// The server has answered somebody else since then, so this says nothing about the server of now.
+		return nil, fmt.Errorf("%w: %w", context.Canceled, err)
 	}
 	if err != nil {
 		d.failed(serverID, st, err, func() {

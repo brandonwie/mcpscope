@@ -469,6 +469,58 @@ func TestAServerThatHangsAndAnOlderProblem(t *testing.T) {
 	}
 }
 
+// The service finds out by itself that a server works again, while older requests to it are still open. They
+// end without an answer some time later, and nobody may notice.
+func TestAnOldQuestionLeavesNoTrace(t *testing.T) {
+	url, now, _ := scriptedServer(t, answers{})
+	hang, requests := hold(t)
+	d, client := startQuiet(t, time.Hour, webApp(notion(url)))
+	agent := openChat(t, d, "web-app", "notion")
+	agent.tools()
+	now.Store(&answers{"tools/list": hang, "prompts/list": hang, "resources/list": hang})
+	d.cache.InvalidateServer("notion")
+	var old []held
+	for _, method := range []string{"tools/list", "prompts/list", "resources/list"} {
+		old = append(old, agent.asksAndLeaves(t, method, requests))
+	}
+	waitInVain(d, "notion")
+	log := readEvents(t, d)
+	log.next("hello")
+
+	now.Store(&answers{"tools/list": rpcAnswer("%s", page("", "add_page"))})
+	d.warm("notion")
+	works := func(when string, tools int) {
+		t.Helper()
+		if s := serverStatus(t, client, "notion"); s.LastError != "" || s.ToolCount != tools {
+			t.Errorf("%s: %+v", when, s)
+		}
+	}
+	works("after a good check", 1)
+	if got := log.catchUp(client); got != "servers" {
+		t.Errorf("topics %q", got)
+	}
+	waitInVain(d, "notion") // the patience of an agent can end right after that
+	works("the server has answered in the meantime", 1)
+	waitFor(t, "the notice", func() bool { return agent.told.Load() == 1 })
+
+	now.Store(&answers{"tools/list": rpcAnswer("%s", page("", "add_page", "get_page"))})
+	if got := agent.tools(); got != "add_page get_page" {
+		t.Errorf("the next request does not wait for the fresh list: %q", got)
+	}
+	log.catchUp(client)
+	old[0] <- dropped
+	old[1] <- dropped
+	time.Sleep(100 * time.Millisecond)
+	works("after the end of the old requests", 2)
+	if got := log.catchUp(client); got != "" {
+		t.Errorf("topics %q", got)
+	}
+	old[2] <- httpAnswer(http.StatusInternalServerError) // an answer is news, also a late one
+	waitFor(t, "the new problem", func() bool {
+		return serverStatus(t, client, "notion").LastError == "upstream notion HTTP 500"
+	})
+}
+
 // A check that no agent waits for says nothing about the patience of one. But the agents that come
 // meanwhile, and after it, need not find out themselves that the server hangs.
 func TestAgentsLearnFromACheck(t *testing.T) {

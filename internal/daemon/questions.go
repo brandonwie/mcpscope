@@ -117,6 +117,13 @@ func (d *Daemon) tooLate(u upstream, q *openQuestion) {
 	}
 }
 
+// newerList reports whether a whole list of server u came after that time.
+func (d *Daemon) newerList(u upstream, than time.Time) bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.proxy.last(u).tools.after(than)
+}
+
 // mayHang reports whether an agent that has limit waits in vain for the prompts of server u, which gave its
 // tools before.
 func (d *Daemon) mayHang(u upstream, limit time.Duration) bool {
