@@ -229,7 +229,7 @@ final class Sample: PartialBackend {
             let copy = "~/.mcpscope/backups/20260612-071204-web-app-3f2a91c0/objects/" + String(repeating: "0a1b2c3d", count: 8)
             return try answer(["ok": false, "checks": [[
                 "name": "manifest.validate", "status": "fail", "detail": "invalid character '\"' after object key:value pair",
-                "message": "MCPScope's settings file ~/.mcpscope/manifest.json is damaged in line 41: invalid character '\"' after object key:value pair.",
+                "message": "MCPScope's settings file ~/.mcpscope/manifest.json is damaged in line 41: a comma or a } is missing.",
                 "remediation": "Correct the file, or put back the copy from 2026-06-12 09:12 (later changes are lost): cp \(copy) ~/.mcpscope/manifest.json",
             ]]] as [String: Any])
         }
