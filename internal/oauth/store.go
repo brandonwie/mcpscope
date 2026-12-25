@@ -353,10 +353,6 @@ func (s *Store) readLocked() (err error) {
 		}
 		return err
 	}
-	if len(blob) == 0 {
-		s.file = fi
-		return nil
-	}
 	key, err := s.loadKey(false)
 	if err != nil {
 		return err

@@ -143,6 +143,7 @@ func TestEachErrorOfTheStoreSaysWhatHelps(t *testing.T) {
 		"a key that is none":      {func(st *Store) error { return os.WriteFile(st.keyPath, []byte("made up"), 0o600) }, damagedStore, damagedStore},
 		"another key":             {func(st *Store) error { return os.WriteFile(st.keyPath, []byte(strings.Repeat("ab", 32)), 0o600) }, damagedStore, damagedStore},
 		"half a file":             {func(st *Store) error { return os.Truncate(st.encPath, 40) }, damagedStore, damagedStore},
+		"nothing in the file":     {func(st *Store) error { return os.Truncate(st.encPath, 0) }, damagedStore, damagedStore},
 		"a folder in its place":   {func(st *Store) error { return errors.Join(os.Remove(st.encPath), os.Mkdir(st.encPath, 0o700)) }, damagedStore, damagedStore},
 		"no right for the folder": {func(st *Store) error { return os.Chmod(st.dir, 0) }, noRightToRead, noRightToWrite},
 		"no right for the file":   {func(st *Store) error { return os.Chmod(st.encPath, 0) }, noRightToRead, noRightToRead},
