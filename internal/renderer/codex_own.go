@@ -57,6 +57,16 @@ func RemoveFromCodex(clashes ...CodexClash) string {
 	return "codex mcp remove " + strings.Join(ClashingServers(clashes), " && codex mcp remove ")
 }
 
+// OutOfCodex says in words what that command takes away. Codex keeps no copy, and the entry can have the only
+// copy of a key.
+func OutOfCodex(clashes ...CodexClash) string {
+	keys := "its keys"
+	if len(clashes) > 1 {
+		keys = "their keys"
+	}
+	return inWords(ClashingServers(clashes)) + " out of Codex in every folder, with " + keys
+}
+
 // against returns the servers that these settings reach in another way than the tables of MCPScope do.
 func (s CodexServers) against(ours map[string]string) (clashes []CodexClash) {
 	for _, name := range sortedKeys(ours) {
@@ -69,35 +79,86 @@ func (s CodexServers) against(ours map[string]string) (clashes []CodexClash) {
 
 // Clashes returns the servers because of which Codex does not start in a folder of a repository. What the
 // file there has counts, and not the manifest: MCPScope may not write every file, and a server that is off
-// can stop Codex too.
+// can stop Codex too. So can a file that stayed there after Codex was taken out of the agents.
 func (s CodexServers) Clashes(m *manifest.Manifest, slug, dir string) []CodexClash {
+	file := filepath.Join(dir, agentFiles["codex"][0])
+	if !slices.Contains(m.Repos[slug].Vendors, "codex") {
+		return s.against(leftInCodex(m, file))
+	}
 	clashes := s.against(codexForms(m, slug))
 	if len(clashes) == 0 {
 		return nil
 	}
-	there := codexServers(filepath.Join(dir, agentFiles["codex"][0]))
+	there := codexServers(file)
 	return slices.DeleteFunc(clashes, func(c CodexClash) bool { return codexForm(there[c.Server]) != c.Ours })
+}
+
+// leftInCodex tells what the tables of MCPScope have that are still in a config file of Codex. Nobody writes
+// the file again.
+func leftInCodex(m *manifest.Manifest, file string) map[string]string {
+	raw, _ := os.ReadFile(file)
+	doc, _ := parseCodex(string(raw))
+	forms := map[string]string{}
+	for name, table := range codexServers(file) {
+		if doc.owned[name] || pointsHere(m, name, table) {
+			forms[name] = codexForm(table)
+		}
+	}
+	return forms
 }
 
 // LeftOut returns the servers that are on in a repository and that Codex leaves out in a folder of it. These
 // settings turn them off, and the file there does not say yet that they are on: see turnOn. One that stops
 // Codex is not among them.
 func (s CodexServers) LeftOut(m *manifest.Manifest, slug, dir string) []string {
-	names := slices.DeleteFunc(sortedKeys(onInCodex(m, slug)), func(name string) bool { return !s.turnsOff(name) })
+	return s.inFolder(m, slug, dir, s.turnsOff, func(table map[string]any) bool { return table["enabled"] != true })
+}
+
+// WithOwnKey returns the servers that are on in a repository and that Codex cannot use in a folder of it,
+// because these settings have another key for them: see hasKey.
+func (s CodexServers) WithOwnKey(m *manifest.Manifest, slug, dir string) []string {
+	return s.inFolder(m, slug, dir, s.hasKey, func(table map[string]any) bool { return table["url"] != nil })
+}
+
+// inFolder returns the servers that are on in a repository, that these settings change in this way, and whose
+// table in a folder of it is like that. One that stops Codex is not among them.
+func (s CodexServers) inFolder(m *manifest.Manifest, slug, dir string, own func(string) bool, there func(map[string]any) bool) []string {
+	names := slices.DeleteFunc(sortedKeys(onInCodex(m, slug)), func(name string) bool { return !own(name) })
 	if len(names) == 0 {
 		return nil
 	}
-	there := codexServers(filepath.Join(dir, agentFiles["codex"][0]))
+	tables := codexServers(filepath.Join(dir, agentFiles["codex"][0]))
 	return slices.DeleteFunc(names, func(name string) bool {
-		table, _ := there[name].(map[string]any)
+		table, _ := tables[name].(map[string]any)
 		form, own := codexForm(table), codexForm(s[name])
-		return form == "" || own != "" && own != form || table["enabled"] == true
+		return form == "" || own != "" && own != form || !there(table)
 	})
 }
 
+// turnsOff reports whether these settings turn a server off, and the line enabled = true brings it back. It
+// does not where they have a key for the server too: Codex would only get an error then.
 func (s CodexServers) turnsOff(name string) bool {
 	table, _ := s[name].(map[string]any)
-	return table["enabled"] == false
+	return table["enabled"] == false && !s.hasKey(name)
+}
+
+// hasKey reports whether these settings have a key for a server. Codex sends it in the place of the one that
+// MCPScope writes into the file of a repository, and MCPScope refuses it. Only the header with exactly the
+// name that MCPScope writes too makes room for that one.
+func (s CodexServers) hasKey(name string) bool {
+	table, _ := s[name].(map[string]any)
+	if table["bearer_token_env_var"] != nil || table["http_headers_helper"] != nil {
+		return true
+	}
+	for _, field := range []string{"http_headers", "env_http_headers"} {
+		headers, _ := table[field].(map[string]any)
+		for header := range headers {
+			if strings.EqualFold(header, "Authorization") && (field != "http_headers" || header != "Authorization") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // comesOn reports whether a change turns on a server that these settings turn off.

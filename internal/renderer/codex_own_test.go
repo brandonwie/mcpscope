@@ -301,11 +301,6 @@ url = "http://127.0.0.1:8931/mcp"
 	if got := clashes(); len(got) != 0 {
 		t.Errorf("both sides have the same kind of entry: %+v", got)
 	}
-	r.m = r.changed(func(_ *manifest.Manifest, repo *manifest.RepoConfig) { repo.Vendors = []string{"claude"} })
-	r.ownCodex("[mcp_servers.notion]\ncommand = \"notion\"\n")
-	if got := clashes(); len(got) != 0 {
-		t.Errorf("the repository has no Codex any more: %+v", got)
-	}
 }
 
 // Between a change of the settings of the person and the next time that MCPScope writes the file, Codex leaves
