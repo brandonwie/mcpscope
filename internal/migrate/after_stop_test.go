@@ -66,6 +66,9 @@ func TestAStoppedChangeGoesBackFirst(t *testing.T) {
 			t.Errorf("step %d: %q", step, rep.Skipped)
 		}
 		s.same("after one restore", s.work(), before)
+		if left := s.records(); len(left) != 0 {
+			t.Errorf("after one restore MCPScope still remembers %q", left)
+		}
 		connect()
 		s.same("connected as if nothing had been stopped", after, s.work())
 		if t.Failed() {
@@ -88,6 +91,9 @@ func TestADisconnectAfterAStop(t *testing.T) {
 			t.Errorf("%+v", rep)
 		}
 		s.same("after the disconnect", s.work(), before)
+		if left := s.records(); len(left) != 0 {
+			t.Errorf("after the disconnect MCPScope still remembers %q", left)
+		}
 		if s.restore(rep.BackupID); !sameManifest(s.settings(), half) {
 			t.Errorf("after the undo: %+v", s.settings().Repos)
 		}

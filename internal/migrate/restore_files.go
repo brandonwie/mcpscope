@@ -352,7 +352,7 @@ func (r *restoration) putFileBack(item *BackedUpItem) (err error) {
 		}
 		r.report(path, item.EntryType == "absent")
 	}
-	delete(r.notes, path)
+	maps.DeleteFunc(r.notes, func(about, _ string) bool { return about == path || within([]string{path}, about) })
 	if f, saved, now, err := item.around(r.bundle); err == nil && f.hasAll(saved, now) { // behind a link there can be less now
 		r.inPlace = append(r.inPlace, path)
 	}

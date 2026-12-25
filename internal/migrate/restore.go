@@ -103,7 +103,7 @@ type restoration struct {
 
 	globals map[string]takenEntries // by path
 	repos   []restoredRepo
-	served  bool                // MCPScope keeps the files of the folder up to date now
+	served  bool                // MCPScope keeps the files of the folder up to date now, or was about to do that when the change stopped
 	keeps   map[string][]string // see writer
 	folders []string            // of these repositories and their worktrees
 	files   []*BackedUpItem     // of these folders: they go back
@@ -344,7 +344,7 @@ func (r *restoration) planRepos() {
 	}
 	dir := realPath(r.rec.RepoPath)
 	repo := restoredRepo{settings: r.now, slug: connectedAt(r.now, dir), entry: connectedAt(r.next, dir), clean: true}
-	r.served = repo.slug != "" || renderer.KeptBy(r.now, dir) != ""
+	r.served = repo.slug != "" || renderer.KeptBy(r.now, dir) != "" || !r.rec.Finished() && connectedAt(r.after, dir) != ""
 	if repo.slug == "" { // MCPScope can still have entries there
 		repo.keeper = renderer.KeptBy(r.now, dir)
 		repo.settings, repo.slug = cloneManifest(r.now), freeName(r.now, r.state, r.rec.RepoSlug, dir)

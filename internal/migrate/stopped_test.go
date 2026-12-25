@@ -315,7 +315,7 @@ func TestARestoreThatStopsCanBeTakenBack(t *testing.T) {
 			s.save(catalog("notion"))
 			web := s.newRepo("web-app")
 			id := change(s, web)
-			before := s.work()
+			before, records := s.work(), s.records()
 			for step, stopped := 0, true; stopped; step++ { // each one begins where the undo of the last one ended
 				stopped = s.stopAt(step, func() { s.restore(id) })
 				s.hidden("after the stop", web)
@@ -328,6 +328,9 @@ func TestARestoreThatStopsCanBeTakenBack(t *testing.T) {
 					t.Errorf("%q", rep.Skipped)
 				}
 				s.same("after the undo", s.work(), before)
+				if left := s.records(); !slices.Equal(left, records) {
+					t.Errorf("the records are %q, and they were %q", left, records)
+				}
 				if t.Failed() {
 					t.Fatalf("stopped before step %d", step)
 				}
@@ -335,6 +338,19 @@ func TestARestoreThatStopsCanBeTakenBack(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The report said that a file of MCPScope has to stay, although the link of the owner was in the place of its folder again.
+func TestARestoreOverLinksNeedsNoWords(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.shareFiles(web)
+	before := s.work()
+	if rep := s.restore(s.connect(web, with("notion"), takeover).BackupID); len(rep.Skipped) != 0 {
+		t.Errorf("%q", rep.Skipped)
+	}
+	s.same("after the restore", s.work(), before)
 }
 
 // Who sees that a restore stopped makes it again, and then there are two backups to take it back with.
