@@ -237,6 +237,24 @@ func TestWordsForAnotherBuild(t *testing.T) {
 	}
 }
 
+// Nobody can close an agent in T3 Code. A new chat has the new key there.
+func TestWordsForAnOldKey(t *testing.T) {
+	for outdated, want := range map[bool]string{
+		false: "It gets no servers. Close and start it again.",
+		true:  "It gets no servers. Write its config files again, then close and start it.",
+	} {
+		s := online(nil, withOldKey(repo("web-app"), outdated))
+		if got := attention(s); len(got) != 1 || got[0].Detail != want {
+			t.Errorf("got %+v, want %q", got, want)
+		}
+		s.hasT3 = true
+		want += " In T3 Code, start a new chat."
+		if got := attention(s); len(got) != 1 || got[0].Detail != want {
+			t.Errorf("with T3 Code: got %+v, want %q", got, want)
+		}
+	}
+}
+
 func TestOneItemPerProblem(t *testing.T) {
 	signedOut := remote("linear", "sign_in_required")
 	signedOut.LastError, signedOut.Connected = "upstream linear HTTP 500", false
