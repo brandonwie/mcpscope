@@ -72,6 +72,13 @@ func (c *Cache) epochsLocked(id string, tier Tier) epochs {
 	return e
 }
 
+// Epoch is another number whenever everything that the cache has of one server stopped being valid.
+func (c *Cache) Epoch(serverID string) uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.clearEpoch + c.serverEpochs[serverID]
+}
+
 type flightCall struct {
 	epochs  epochs
 	done    chan struct{}

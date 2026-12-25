@@ -34,15 +34,21 @@ type proxyMemory struct {
 	// kept has the servers whose last error is the answer to a request such as tools/call. No check
 	// makes such a request, so only an agent can show that it works again. Guarded by Daemon.mu.
 	kept map[*serverState]bool
+	// lists has the tool lists that came in pages so far, see tools.go. Guarded by Daemon.mu.
+	lists     map[*serverState]*toolList
+	listLimit time.Duration // for tests. Zero stands for requestLimit.
 }
 
-// keep also forgets the servers that somebody reset or removed.
-func (p *proxyMemory) keep(st *serverState) {
-	if p.kept == nil {
-		p.kept = map[*serverState]bool{}
+func (p *proxyMemory) keep(st *serverState) { p.kept = remember(p.kept, st, true) }
+
+// remember stores value for a server. It also forgets the servers that somebody reset or removed.
+func remember[V any](memory map[*serverState]V, st *serverState, value V) map[*serverState]V {
+	if memory == nil {
+		memory = map[*serverState]V{}
 	}
-	maps.DeleteFunc(p.kept, func(old *serverState, _ bool) bool { return old.ctx.Err() != nil })
-	p.kept[st] = true
+	maps.DeleteFunc(memory, func(old *serverState, _ V) bool { return old.ctx.Err() != nil })
+	memory[st] = value
+	return memory
 }
 
 type rpcRequest struct {
@@ -150,7 +156,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	timeout := 60 * time.Second
+	timeout := requestLimit
 	if req.Method == "tools/call" {
 		timeout = 5 * time.Minute
 	}
@@ -388,13 +394,17 @@ func (d *Daemon) callUpstreamToolsList(ctx context.Context, u upstream, req rpcR
 	key := u.cacheKey(req.Method, req.Params)
 	load := func(ctx context.Context) ([]byte, bool, time.Duration, error) {
 		raw, err := d.forwardGranted(ctx, u, req)
+		var params struct{ Cursor json.RawMessage }
+		_ = json.Unmarshal(req.Params, &params)
+		cursor := cursorOf(params.Cursor)
 		if req.Method == "tools/list" {
-			if err == nil {
-				d.updateReadOnlyIndex(u.key.server, u.st, raw)
-			} else if !errors.Is(err, context.Canceled) {
-				// Agents get no tools now, whatever the server had before.
-				d.changeServer(u.key.server, u.st, func() { u.st.toolCount, u.st.readOnlyTools = 0, map[string]bool{} })
-			}
+			d.learnTools(u, cursor, raw, err)
+		}
+		var refusal *upstreamRPCError
+		if cursor != "" && errors.As(err, &refusal) {
+			// The server can have forgotten this cursor since a page with it came into the cache. With
+			// that page every agent would end here again.
+			d.cache.InvalidateServer(u.key.server)
 		}
 		return raw, true, extractTTL(raw), err
 	}
@@ -478,7 +488,7 @@ func (d *Daemon) warmUpstreamTools(ctx context.Context, serverID string) error {
 		return err
 	}
 	u := upstream{key: scope{server: serverID}, srv: srv, st: st, g: grant{ctx: st.ctx}, check: true}
-	_, _, err := d.callUpstreamToolsList(ctx, u, rpcRequest{Method: "tools/list", Params: json.RawMessage("{}")}, true)
+	_, err := d.allTools(ctx, u, true)
 	return err
 }
 
@@ -890,6 +900,9 @@ func (d *Daemon) listenUpstream(ctx context.Context, id string, srv manifest.Ser
 }
 
 func (d *Daemon) upstreamChanged(id string) {
+	d.mu.Lock()
+	d.proxy.listChanged(d.states[id])
+	d.mu.Unlock()
 	d.cache.InvalidateServer(id)
 	d.hub.broadcast(scope{server: id})
 }
@@ -930,33 +943,6 @@ func (d *Daemon) readRPC(resp *http.Response, serverID string, id int64) (rpcRes
 		return result, errors.New("missing upstream JSON-RPC result")
 	}
 	return result, nil
-}
-
-func (d *Daemon) updateReadOnlyIndex(serverID string, st *serverState, rawToolsResult []byte) {
-	var doc struct {
-		Tools []struct {
-			Name        string `json:"name"`
-			Annotations *struct {
-				ReadOnlyHint    *bool `json:"readOnlyHint"`
-				DestructiveHint *bool `json:"destructiveHint"`
-			} `json:"annotations"`
-		} `json:"tools"`
-	}
-	if err := json.Unmarshal(rawToolsResult, &doc); err != nil {
-		return
-	}
-	ro := make(map[string]bool)
-	for _, t := range doc.Tools {
-		if t.Annotations != nil && t.Annotations.ReadOnlyHint != nil && *t.Annotations.ReadOnlyHint {
-			if t.Annotations.DestructiveHint == nil || !*t.Annotations.DestructiveHint {
-				ro[t.Name] = true
-			}
-		}
-	}
-	d.changeServer(serverID, st, func() {
-		st.toolCount = len(doc.Tools)
-		st.readOnlyTools = ro
-	})
 }
 
 func isTier1Method(method string) bool {
