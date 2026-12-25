@@ -19,8 +19,9 @@ struct ReviewRows: View {
             state(review, isOpen: isOpen)
             if isOpen, repo.audit != nil, repo.isInGit {
                 if !repo.options.readOnly, isOffered(review) { servers(review) }
-                if !repo.options.readOnly { agents(review) }
-                options(review)
+                // Connect goes on with the choices from the moment of the click.
+                if !repo.options.readOnly { agents(review).disabled(store.isPending(item)) }
+                options(review).disabled(store.isPending(item))
             }
             if !review.notes.isEmpty { notes(review.notes) }
             if isOpen, isOffered(review) { buttons(review) }
