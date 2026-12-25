@@ -57,12 +57,14 @@ extension MCPScopeSmoke {
         }
 
         var notice = await refused("MCPScope may not change this file:\n  \(first) Repair it with: mcpscope adopt /tmp/web-app --takeover-foreign")
-        try expect(notice?.detail == "MCPScope may not change this file: \(first)" && notice?.review == "web-app", "one file: \(String(describing: notice))")
+        try expect(notice?.detail == "MCPScope may not change this file: \(first)" && notice?.review == "web-app", "one file: \(store.notices)")
         notice = await refused("MCPScope may not change these 2 files:\n  \(first) Repair it with: mcpscope adopt /tmp/web-app --takeover-foreign\n"
             + "  \(second) Repair it with: mcpscope adopt /tmp/web-app --takeover-foreign")
-        try expect(notice?.detail == "MCPScope may not change these 2 files:\n  \(first)\n  \(second)" && notice?.review == "web-app", "a line for each file: \(String(describing: notice))")
+        try expect(notice?.detail == "MCPScope may not change these 2 files:\n  \(first)\n  \(second)" && notice?.review == "web-app",
+                   "a line for each file: \(store.notices)")
         notice = await refused("MCPScope may not read /tmp/web-app/.mcp.json. Repair it with: chmod u+rw /tmp/web-app/.mcp.json")
-        try expect(notice?.detail?.hasSuffix("chmod u+rw /tmp/web-app/.mcp.json") == true && notice?.review == nil, "a command that no button has: \(String(describing: notice))")
+        try expect(notice?.detail?.hasSuffix("chmod u+rw /tmp/web-app/.mcp.json") == true && notice?.review == nil,
+                   "a command that no button has: \(store.notices)")
     }
 
     private static func checkEmptyCache() async throws {

@@ -71,7 +71,8 @@ extension AppStore {
 
     /// Review does what the command behind a file says. A single file needs no line of its own then.
     private func withoutRepairs(_ text: String) -> String {
-        text.replacing(#/ Repair it with: mcpscope adopt [^\n]+/#, with: "").replacing("MCPScope may not change this file:\n  ", with: "MCPScope may not change this file: ")
+        text.replacing(#/ Repair it with: mcpscope adopt [^\n]+/#, with: "")
+            .replacing("MCPScope may not change this file:\n  ", with: "MCPScope may not change this file: ")
     }
 
     /// The repo that this is about. When the tool names the command that connects it again, the Connect page can do the same.
