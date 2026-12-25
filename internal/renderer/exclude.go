@@ -276,11 +276,9 @@ func awayWorktrees(dir string) (folders []string) {
 		return nil
 	}
 	common, _ := gitrepo.CommonDir(place.Top)
-	names, _ := os.ReadDir(filepath.Join(common, "worktrees"))
-	for _, name := range names {
-		wt := filepath.Dir(gitrepo.ReadPath(filepath.Join(common, "worktrees", name.Name(), "gitdir"), ""))
-		if _, err := os.Stat(wt); err != nil {
-			folders = append(folders, wt)
+	for _, wt := range gitrepo.Worktrees(common) {
+		if _, err := os.Stat(wt.Folder); err != nil && wt.Folder != "" {
+			folders = append(folders, wt.Folder)
 		}
 	}
 	return folders
