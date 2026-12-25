@@ -75,9 +75,7 @@ extension VerifyReport {
             if text.contains("requires sign-in") { return .init("\(server) needs a sign-in.", .signIn) }
             if text.contains("missing a vaulted header secret") { return .init("\(server) needs a key.", .enterKey) }
         }
-        if text.hasPrefix("loopback endpoint returned 0 upstream tools") {
-            return .init("\(server) offers no tools. Is it on in this repository?", .tryAgain)
-        }
+        if text.hasPrefix("loopback endpoint returned 0 upstream tools") { return .init("\(server) has no tools.", .tryAgain) }
         if text.hasPrefix("mcpscope_list does not include") { return .init("The gateway does not offer \(server) here.", .tryAgain) }
         if text.hasPrefix("loopback endpoint missing X-MCPScope-Instance") || text.hasPrefix("unexpected MCP serverInfo.name") {
             return .init("Another program answers on MCPScope's port.", .tryAgain)
@@ -93,10 +91,10 @@ extension VerifyReport {
     /// The user is in the app already, so here a button says the second part.
     private func words(forRequest error: String) -> TestProblem {
         let mark = "MCPScope: ", advice = ". Open MCPScope and "
-        if error.hasSuffix("context deadline exceeded") {
-            return .init("\(server) did not answer in time. Try again later, or check your network.", .tryAgain)
+        guard error.hasPrefix(mark) else {
+            let isLate = error.contains("context deadline exceeded") // The test itself ends after fifteen seconds.
+            return .init(isLate ? "\(server) did not answer in time. Try again later, or check your network." : "\(server) did not answer: \(error)", .tryAgain)
         }
-        guard error.hasPrefix(mark) else { return .init("\(server) did not answer: \(error)", .tryAgain) }
         let words = String(error.dropFirst(mark.count))
         if let start = words.range(of: advice, options: .backwards) {
             let buttons: [(String, TestProblem.Repair)] = [("choose Sign In", .signIn), ("choose Enter Key", .enterKey), ("choose Resume", .resume)]

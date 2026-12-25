@@ -61,10 +61,10 @@ extension MCPScopeSmoke {
              "notion needs a key.", .enterKey),
             // The answer of a server can hold any other text.
             ("loopback MCP probe failed: server says it requires sign-in", "notion did not answer: server says it requires sign-in", .tryAgain),
-            (#"loopback MCP probe failed: Post "http://127.0.0.1:8787/mcp/r/web-app/s/notion": context deadline exceeded"#,
+            (#"loopback MCP probe failed: Post "http://127.0.0.1:8787/mcp/r/web-app/s/notion": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"#,
              "notion did not answer in time. Try again later, or check your network.", .tryAgain),
             ("read local token: lstat /tmp/run/local: no such file or directory", "MCPScope cannot read its local key.", .restartService),
-            ("loopback endpoint returned 0 upstream tools", "notion offers no tools. Is it on in this repository?", .tryAgain),
+            ("loopback endpoint returned 0 upstream tools", "notion has no tools.", .tryAgain),
             (#"mcpscope_list does not include "notion""#, "The gateway does not offer notion here.", .tryAgain),
             ("loopback endpoint missing X-MCPScope-Instance header (another service may be on this port)",
              "Another program answers on MCPScope's port.", .tryAgain),
@@ -582,6 +582,18 @@ extension MCPScopeSmoke {
         cli.calls = []
         store.repair(stuck, in: "web-app")
         try await eventually("no pause, then the same test") { cli.calls == ["kill notion off", "verify web-app notion"] }
+
+        // The first lines of the page have some of these buttons already.
+        let repo = store.repo("web-app")!
+        try expect(store.repairsInAnswer(for: repo).isEmpty && store.repairsInAnswer(for: repo, server: "notion").isEmpty, "no button above the list")
+        cli.attention = [["code": "server_error", "severity": "warning", "title": "x", "server": "notion", "action": "set_header"]]
+        await store.refresh().value
+        try expect(store.repairsInAnswer(for: repo, server: "notion") == [.enterKey] && store.repairsInAnswer(for: repo, server: "figma").isEmpty,
+                   "Enter Key for this server only")
+        cli.attention = [["code": "service_offline", "severity": "critical", "title": "x", "action": "start_service"]]
+        cli.isRunning = false
+        await store.refresh().value
+        try expect(store.repairsInAnswer(for: repo) == [.startService], "one button that starts the service")
     }
 
     /// MCPScope does not write over the work of somebody else. The same button again would lead nowhere.

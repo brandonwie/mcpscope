@@ -66,8 +66,12 @@ extension AppStore {
         return line.glyph != .working && line.problem.map(isFixing) == true
     }
 
-    /// The repairs that the first lines of the page offer. No row needs the same button.
-    package func repairsInAnswer(for repo: RepoRow) -> Set<TestProblem.Repair> {
-        Set(answer(for: .repo(repo.slug)).lines.compactMap(\.repair))
+    /// The repairs that the first lines of the page offer for the whole repository, or for one of its servers. No row needs the
+    /// same button.
+    package func repairsInAnswer(for repo: RepoRow, server: String? = nil) -> Set<TestProblem.Repair> {
+        let lines = answer(for: .repo(repo.slug)).lines
+        let items = lines.compactMap(\.problem).filter { $0.server == server }
+        let known = TestProblem.Repair.allCases.filter { repair in repair.action != nil && items.contains { $0.action == repair.action } }
+        return Set(known).union(server == nil ? lines.compactMap(\.repair) : [])
     }
 }
