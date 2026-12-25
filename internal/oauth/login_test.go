@@ -285,6 +285,47 @@ func TestSignInRightAfterAnother(t *testing.T) {
 	}
 }
 
+// A sign-in waits in the browser, and somebody starts another one. The server can refuse that one until it has a page of its own. So
+// the first one ends then, and not before.
+func TestSecondSignInThatTheServerRefuses(t *testing.T) {
+	m, own := signInServer(t, false, nil)
+	defer m.Close()
+	web := m.HTTPClient.Transport
+	var refuses atomic.Bool
+	m.HTTPClient.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/register" && refuses.Load() {
+			return nil, errors.New("too many requests")
+		}
+		return web.RoundTrip(r)
+	})
+	start := func() (*LoginStartResult, error) {
+		return m.StartLogin(context.Background(), "notion", own+"/mcp", true)
+	}
+	first, err := start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	refuses.Store(true)
+	if _, err := start(); err == nil {
+		t.Fatal("the server refuses the second sign-in, and it starts")
+	}
+	if code, page := lastPage(first); code != http.StatusOK {
+		t.Errorf("the first sign-in is over: HTTP %d: %s", code, page)
+	}
+	refuses.Store(false)
+	var next [2]*LoginStartResult
+	for i := range next {
+		if next[i], err = start(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, want := range []int{0, http.StatusOK} {
+		if code, page := lastPage(next[i]); code != want {
+			t.Errorf("sign-in %d of 2: HTTP %d: %s, want HTTP %d", i+1, code, page, want)
+		}
+	}
+}
+
 // Whatever comes at the same time, nothing hangs, and nothing of a sign-in stays after the last sign-out.
 func TestSignInsAndSignOutsAtOnce(t *testing.T) {
 	setPatience(t, time.Minute)
