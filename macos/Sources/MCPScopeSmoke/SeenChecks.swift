@@ -147,9 +147,9 @@ extension MCPScopeSmoke {
         try await eventually("the question again") { store.confirmation != nil }
         let again = try value(of: store.confirmation)
         try expect(again.message.hasPrefix(news) && again.message.hasSuffix("You told Codex before not to trust this folder.")
-            && cli.count("trust web-app") == 0, "what the user told Codex: \(again)")
+            && !cli.calls.contains { $0.hasPrefix("trust") }, "what the user told Codex: \(again) \(cli.calls)")
         store.accept(again)
-        try await eventually("the change after the second answer") { cli.count("trust web-app") == 1 }
+        try await eventually("the change after the second answer") { cli.count("trust /tmp/web-app") == 1 }
 
         // On the Connect page no server is on yet, and only a look at the folder knows the answer.
         await store.scan(folder: URL(fileURLWithPath: "/tmp/dev")).value
@@ -161,7 +161,7 @@ extension MCPScopeSmoke {
         cli.codexTrust["api-server"] = "refused"
         store.accept(try value(of: store.confirmation))
         try await eventually("the question on the Connect page again") { store.confirmation?.message.hasPrefix(news) == true }
-        try expect(cli.count("trust api-server") == 0, "nothing sent: \(cli.calls)")
+        try expect(cli.calls.filter { $0.hasPrefix("trust") } == ["trust /tmp/web-app"], "nothing sent: \(cli.calls)")
     }
 
     /// The key is for the server that the form showed.

@@ -76,20 +76,25 @@ extension MCPScopeSmoke {
         cli.codexTrust["web-app"] = "refused"
         await store.refresh().value
         store.accept(first)
+        try await eventually("the question again") { store.confirmation != nil }
         let second = try value(of: store.confirmation)
         try expect(second.id != first.id && second.message.hasSuffix(refusal), "a question that knows about the no: \(second)")
         // Another folder gets the name.
         cli.repoFacts["web-app"] = ["path": "/tmp/two/web-app"]
         await store.refresh().value
         store.accept(second)
+        try await eventually("the question about the other folder") { store.confirmation != nil }
         let third = try value(of: store.confirmation)
         try expect(third.id != second.id && third.command == "/tmp/two/web-app" && !cli.calls.contains { $0.hasPrefix("trust") },
                    "a question about the other folder, and no change: \(third)")
-        // It happens again, and the app has not read the state since then.
-        cli.repoFacts["web-app"] = nil
+        // It happens again, this time after the last look at the state.
+        cli.held = ["trust"]
         store.accept(third)
+        try await eventually("the command") { cli.count("trust /tmp/two/web-app") == 1 }
+        cli.repoFacts["web-app"] = nil
+        cli.release()
         try await eventually("the answer") { !store.notices.isEmpty }
-        try expect(cli.count("trust /tmp/two/web-app") == 1 && store.notices.last?.detail == "/tmp/two/web-app is not inside a connected repository"
+        try expect(store.notices.last?.detail == "/tmp/two/web-app is not inside a connected repository"
             && cli.codexTrust == ["web-app": "refused"], "the command names the folder of the question: \(store.notices)")
     }
 
@@ -324,6 +329,7 @@ extension MCPScopeSmoke {
         let early = try value(of: store.confirmation), no = trusted.replacingOccurrences(of: #""trusted""#, with: #""untrusted""#)
         try await write(no)
         store.accept(early)
+        try await eventually("the question again") { store.confirmation != nil }
         let refused = try row(store)
         try expect(store.confirmation?.message.hasSuffix(refusal) == true && store.confirmation?.id != early.id, "a question that names it: \(refused)")
         store.cancelConfirmation()
@@ -364,11 +370,16 @@ extension MCPScopeSmoke {
         try await disconnect()
         _ = try await connect("two/docs-site")
         store.accept(question)
-        try await eventually("an answer") { !store.isFixing(item) }
-        let answer = try value(of: store.notices.last)
-        try expect(question.command?.hasSuffix("/one/docs-site") == true && answer.kind == .error
-            && answer.detail?.contains("one/docs-site") == true, "a command for the folder of the question: \(question) \(answer)")
-        store.dismiss(answer)
+        try await eventually("a question about the other folder") { store.confirmation != nil }
+        let next = try value(of: store.confirmation)
+        try expect(question.command?.hasSuffix("/one/docs-site") == true && next.command?.hasSuffix("/two/docs-site") == true
+            && next.message.hasPrefix("docs-site got another folder in the meantime, "), "the folder of each question: \(question) \(next)")
+        store.cancelConfirmation()
+        // Between the last look of the app and the command, only the tool can notice it.
+        do {
+            _ = try await cli.trustCodex(repoPath: one.path)
+            throw Failure(description: "a folder that is no longer connected got the trust")
+        } catch CLIRunnerError.executionFailed(_, let stderr) where stderr.contains("one/docs-site") {}
         try await disconnect()
         try FileManager.default.removeItem(at: one.deletingLastPathComponent())
         try FileManager.default.removeItem(at: home.appendingPathComponent("two"))
