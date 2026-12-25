@@ -64,17 +64,25 @@ struct ServerAccount: View {
         case .replace?:
             HStack {
                 Button("Replace Key…") { store.keyRequest = server.name }
-                Button("Remove Key…") { store.askToSignOut(of: server.name) }
+                Button("Remove Key…") { store.askToRemoveKey(of: server.name) }
             }
-        case .enter? where !store.firstLinesOffer(.setHeader, for: server.name):
-            Button("Enter Key…") { store.keyRequest = server.name }
-        case .enter?, nil:
-            if server.signIn == .signedIn {
-                Button("Sign Out…") { store.askToSignOut(of: server.name) }
-            } else if store.canSignIn(to: server.name), !store.firstLinesOffer(.signIn, for: server.name) {
-                Button(store.isSigningIn(to: server.name) ? "Open Again" : "Sign In") { store.signIn(to: server.name) }
-                    .disabled(store.isPending(.server(server.name)) || store.isServiceStarting)
+        case .enter?:
+            if !store.firstLinesOffer(.setHeader, for: server.name) {
+                Button("Enter Key…") { store.keyRequest = server.name }
             }
+        case .insteadOfSignIn?:
+            HStack {
+                if server.signIn == .signedIn {
+                    Button("Sign Out…") { store.askToSignOut(of: server.name) }
+                } else if store.canSignIn(to: server.name), !store.firstLinesOffer(.signIn, for: server.name) {
+                    Button(store.isSigningIn(to: server.name) ? "Open Again" : "Sign In") { store.signIn(to: server.name) }
+                        .disabled(store.isPending(.server(server.name)) || store.isServiceStarting)
+                }
+                // Not every server has a page to sign in. For one that works, the menu has the same.
+                if server.signIn == .required { Button("Use a Key…") { store.keyRequest = server.name } }
+            }
+        case nil:
+            EmptyView()
         }
     }
 }

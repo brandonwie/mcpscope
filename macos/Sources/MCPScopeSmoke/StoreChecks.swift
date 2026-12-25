@@ -256,7 +256,7 @@ extension MCPScopeSmoke {
         let cli = FakeBackend(), host = FakeHost()
         let store = makeStore(cli, host: host)
         await store.refresh().value
-        try expect(store.canSignIn(to: "linear") && !store.canSignIn(to: "notion") && store.canSignOut(of: "notion")
+        try expect(store.canSignIn(to: "linear") && !store.canSignIn(to: "notion")
             && !store.canSignIn(to: "playwright"), "who can sign in")
         store.fix(store.attention[0])
         try expect(store.isFixing(store.attention[0]), "a sign-in that starts")
@@ -293,7 +293,7 @@ extension MCPScopeSmoke {
         await early.signIn(to: "linear").value
         try expect(host.opened.isEmpty && !early.isSigningIn(to: "linear")
             && early.notices.map(\.text) == ["linear needs no sign-in. Agents can use it already."], "nothing to open: \(early.notices)")
-        try expect(!early.canSignIn(to: "linear") && !early.canSignOut(of: "linear") && early.overall == .fine
+        try expect(!early.canSignIn(to: "linear") && early.overall == .fine
             && early.server("linear").flatMap(early.state) == nil && early.panelLines.allSatisfy { $0.button == nil },
                    "a server without an account is just ready: \(early.panelLines)")
 
@@ -301,8 +301,7 @@ extension MCPScopeSmoke {
         cli.paused = ["linear", "notion"]
         cli.revision += 1
         await early.refresh().value
-        try expect(early.server("linear")?.signIn == .notNeeded && early.server("notion")?.signIn == .signedIn && early.canSignOut(of: "notion"),
-                   "what a pause hides")
+        try expect(early.server("linear")?.signIn == .notNeeded && early.server("notion")?.signIn == .signedIn, "what a pause hides")
     }
 
     // MARK: The event stream

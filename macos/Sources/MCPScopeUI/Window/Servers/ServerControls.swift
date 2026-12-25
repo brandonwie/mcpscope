@@ -5,7 +5,7 @@ import MCPScopeCore
 /// A control that can never work for this kind of server is missing. A control that only cannot work now is there,
 /// and an obstacle says why.
 public struct ServerControls: Equatable, Sendable {
-    public enum Key: Equatable, Sendable { case enter, replace }
+    public enum Key: Equatable, Sendable { case enter, replace, insteadOfSignIn }
 
     /// Why the service cannot do anything now. It stops a pause, a test and the clearing of the cache.
     public let serviceObstacle: String?
@@ -20,7 +20,7 @@ public struct ServerControls: Equatable, Sendable {
     /// Why no test can pass now.
     public let testObstacle: String?
 
-    /// The form for the key of a server that uses one. It works without the service too.
+    /// The form for a key. A remote server that uses a sign-in can use a key instead. It works without the service too.
     public let key: Key?
     /// MCPScope may run the command of this local server, and the user can take that back.
     public let canWithdrawPermission: Bool
@@ -46,11 +46,19 @@ extension AppStore {
             canTest: isProxied,
             testRepos: testRepos,
             testObstacle: serviceObstacle ?? accountObstacle(of: server) ?? (testRepos.isEmpty ? whyNoRepo : nil),
-            key: server.isRemote && server.authTier == "vaulted_header" ? (server.signIn == .secretStored ? .replace : .enter) : nil,
+            key: key(of: server),
             canWithdrawPermission: !server.isRemote && isAllowed,
             permissionRepos: server.isRemote || isAllowed
                 ? [] : repos.map(\.slug).filter { writable.contains($0) && canRunLive(server.name, in: $0) }
         )
+    }
+
+    private func key(of server: CatalogServerRow) -> ServerControls.Key? {
+        switch server.authTier {
+        case "vaulted_header" where server.isRemote: return server.signIn == .secretStored ? .replace : .enter
+        case "broker" where server.isRemote: return .insteadOfSignIn
+        default: return nil
+        }
     }
 
     private func accountObstacle(of server: CatalogServerRow) -> String? {

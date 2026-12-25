@@ -61,8 +61,10 @@ public protocol Backend: Sendable {
     func setAgents(repo: String, agents: [String]) async throws -> AgentsResult
     /// Takes back the permission to run the command of a local server.
     func disallow(server: String) async throws -> DisallowResult
-    /// Saves a key for this header in the vault.
-    func storeKey(server: String, header: String, key: String) async throws
+    /// Saves a key for this header in the vault. It may take the place of a sign-in only when the user has agreed to that.
+    func storeKey(server: String, header: String, key: String, replacesSignIn: Bool) async throws
+    /// Deletes the keys of a server. A sign-in that a key has replaced comes back.
+    func removeKeys(of server: String) async throws
     func deleteBackups(ids: [String]) async throws -> DeleteBackupsResult
 
     // MARK: Import and setup
@@ -138,7 +140,8 @@ extension PartialBackend {
     public func takeOff(server: String, repo: String) async throws { throw unavailable }
     public func setAgents(repo: String, agents: [String]) async throws -> AgentsResult { throw unavailable }
     public func disallow(server: String) async throws -> DisallowResult { throw unavailable }
-    public func storeKey(server: String, header: String, key: String) async throws { throw unavailable }
+    public func storeKey(server: String, header: String, key: String, replacesSignIn: Bool) async throws { throw unavailable }
+    public func removeKeys(of server: String) async throws { throw unavailable }
     public func deleteBackups(ids: [String]) async throws -> DeleteBackupsResult { throw unavailable }
 
     public func onboardPlan() async throws -> OnboardPlan { throw unavailable }

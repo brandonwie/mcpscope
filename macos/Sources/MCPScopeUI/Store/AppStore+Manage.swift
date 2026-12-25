@@ -48,12 +48,27 @@ extension AppStore {
         }
     }
 
-    /// Saves the key that a server wants in a header. The result is true when it worked.
+    /// Saves the key that a server wants in a header. The result is true when it worked. Before a key takes the place of a
+    /// sign-in, ask the user.
     @discardableResult
-    public func storeKey(_ key: String, header: String, for server: String) -> Task<Bool, Never> {
+    public func storeKey(_ key: String, header: String, for server: String, replacesSignIn: Bool = false) -> Task<Bool, Never> {
         attempt(.server(server), failure: "Could not save the key of \(server)") { [self] in
-            try await backend.storeKey(server: server, header: header, key: key)
+            try await backend.storeKey(server: server, header: header, key: key, replacesSignIn: replacesSignIn)
             post(.success, "Saved the key of \(server).", about: .server(server))
+        }
+    }
+
+    /// Asks if the saved key of this server should be deleted. The state does not tell if the key took the place of a sign-in,
+    /// so the question says what happens then and what happens else.
+    public func askToRemoveKey(of server: String) {
+        ask("Remove the saved key for \(server)?",
+            "MCPScope deletes the key and cannot show it again. If the key took the place of a sign-in, \(server) uses that sign-in again. "
+                + "If not, every repository and every agent on this Mac loses \(server) until you enter a key again.",
+            button: "Remove Key", isDestructive: true, about: .server(server)) { [self] in
+            change(.server(server), failure: "Could not remove the key for \(server)") { [self] in
+                try await backend.removeKeys(of: server)
+                post(.success, "Removed the key for \(server).", about: .server(server))
+            }
         }
     }
 

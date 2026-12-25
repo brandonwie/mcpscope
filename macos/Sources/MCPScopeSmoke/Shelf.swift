@@ -106,6 +106,12 @@ final class Shelf: PartialBackend {
 
     func logoutBroker(server: String) async throws { calls.append("logout \(server)") }
 
+    func storeKey(server: String, header: String, key: String, replacesSignIn: Bool) async throws {
+        calls.append("key \(server) \(header) \(key)" + (replacesSignIn ? " instead of a sign-in" : ""))
+    }
+
+    func removeKeys(of server: String) async throws { calls.append("no key \(server)") }
+
     private func decode<T: Decodable>(_ json: [String: Any]) throws -> T {
         try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: json))
     }

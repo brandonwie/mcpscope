@@ -11,7 +11,7 @@ struct ServerMenuItems: View {
     var body: some View {
         let can = store.controls(of: server), canSignIn = store.canSignIn(to: server.name)
         let hasMain = hasMainActions && (canSignIn || can.key == .enter || can.canPause)
-        let hasMore = can.canPause || can.canWithdrawPermission || !can.permissionRepos.isEmpty
+        let hasMore = can.canPause || can.key == .insteadOfSignIn || can.canWithdrawPermission || !can.permissionRepos.isEmpty
         // A line stands only between two groups. The system draws every line, also one at the top and two in a row, and a
         // `Section` brings its own two lines.
         if hasMain { mainActions(can, canSignIn: canSignIn) }
@@ -57,6 +57,7 @@ struct ServerMenuItems: View {
     @ViewBuilder
     private func more(_ can: ServerControls) -> some View {
         if can.canPause { CopyCommandButton(store.command(for: .server(server.name))) }
+        if can.key == .insteadOfSignIn { Button("Use a Key…") { store.keyRequest = server.name } }
         if can.canWithdrawPermission { Button("Withdraw the Permission to Run It") { store.disallowCommand(of: server.name) } }
         if !can.permissionRepos.isEmpty {
             Menu("Allow to Run Live In") {

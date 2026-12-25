@@ -64,6 +64,7 @@ extension Scene {
         }) { _ in },
 
         Scene(name: "form-keys", surface: .form(AnyView(EnterKeySheet(server: "github"))), mood: .fine, sample: { _ in twoKeys() }),
+        Scene(name: "form-key-instead", surface: .form(AnyView(EnterKeySheet(server: "linear"))), mood: .fine),
         Scene(name: "form-key-refused", surface: .form(AnyView(EnterKeySheet(server: "github"))), mood: .fine, act: { _, window in
             await window.pressReturn(afterTyping: "example")
         }),

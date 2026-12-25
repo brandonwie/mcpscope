@@ -114,8 +114,13 @@ extension CLIRunner {
         try decode(await change(["disallow", server, "--json"] + manifestArgs()))
     }
 
-    public func storeKey(server: String, header: String, key: String) async throws {
-        try await change(["vault", "set-header", server, header, "--value-stdin", "--json"] + manifestArgs(), input: key)
+    public func storeKey(server: String, header: String, key: String, replacesSignIn: Bool) async throws {
+        let consent = replacesSignIn ? ["--confirm", "sign-in"] : []
+        try await change(["vault", "set-header", server, header, "--value-stdin", "--json"] + consent + manifestArgs(), input: key)
+    }
+
+    public func removeKeys(of server: String) async throws {
+        try await change(["vault", "clear-headers", server, "--json"] + manifestArgs())
     }
 
     public func deleteBackups(ids: [String]) async throws -> DeleteBackupsResult {

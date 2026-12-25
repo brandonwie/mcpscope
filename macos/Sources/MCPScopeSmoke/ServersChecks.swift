@@ -8,7 +8,8 @@ extension MCPScopeSmoke {
     static func checkServersAndActivity() async throws {
         let checks: [@MainActor () async throws -> Void] = [
             checkServerRows, checkServerListing, checkServerControls, checkServerKinds, checkPauseQuestion, checkServerStanding, checkServerAccount,
-            checkKeyRemoval, checkRemovalQuestion, checkServiceProblem, checkKeyEntries, checkServerColumns, checkShortNames, checkServerTests, checkActivityPage,
+            checkKeyRemoval, checkRemovalQuestion, checkServiceProblem, checkKeyQuestion, checkKeyEntries, checkServerColumns, checkShortNames, checkServerTests,
+            checkActivityPage,
         ]
         for check in checks { try await check() }
     }
@@ -115,7 +116,7 @@ extension MCPScopeSmoke {
         func controls(_ name: String) throws -> ServerControls { store.controls(of: try server(store, name)) }
 
         let notion = try controls("notion")
-        try expect(notion.canPause && notion.canTest && notion.testObstacle == nil && notion.key == nil, "a remote server: \(notion)")
+        try expect(notion.canPause && notion.canTest && notion.testObstacle == nil && notion.key == .insteadOfSignIn, "a remote server: \(notion)")
         try expect(notion.testRepos == ["api-server", "web-app"], "no test in a read-only repository or without a folder: \(notion.testRepos)")
         try expect(try controls("linear").testObstacle == "It is signed out." && controls("sentry").testObstacle == "It is paused."
                    && controls("figma").testObstacle == "Its key is missing." && controls("github").testRepos == ["web-app"], "why a test cannot pass")
@@ -232,11 +233,14 @@ extension MCPScopeSmoke {
     private static func checkKeyRemoval() async throws {
         let shelf = Shelf()
         let store = await shelf.open()
-        store.askToSignOut(of: "github")
+        store.askToRemoveKey(of: "github")
         try expect(store.confirmation?.title == "Remove the saved key for github?" && store.confirmation?.button == "Remove Key"
-                   && store.confirmation?.isDestructive == true, "the question before a key is gone")
+                   && store.confirmation?.isDestructive == true
+                   && store.confirmation?.message == "MCPScope deletes the key and cannot show it again. If the key took the place of a sign-in, github uses that "
+                       + "sign-in again. If not, every repository and every agent on this Mac loses github until you enter a key again.",
+                   "the question before a key is gone: \(store.confirmation?.message ?? "")")
         store.confirmation.map(store.accept)
-        try await eventually("a removed key") { shelf.calls == ["logout github"] && store.notices.last?.text == "Removed the key for github." }
+        try await eventually("a removed key") { shelf.calls == ["no key github"] && store.notices.last?.text == "Removed the key for github." }
         store.askToSignOut(of: "notion")
         try expect(store.confirmation?.title == "Sign out of notion?" && store.confirmation?.button == "Sign Out", "the question before a sign-out")
     }
@@ -283,6 +287,31 @@ extension MCPScopeSmoke {
             await show("service_offline", action)
             try expect(store.serviceProblem?.code == "service_offline" && store.problemHidingServers == nil, "a stopped service hides no servers")
         }
+    }
+
+    /// The form asks before a key takes the place of a sign-in, and only then the tool may do it.
+    private static func checkKeyQuestion() async throws {
+        let shelf = Shelf()
+        shelf.set("notion", ["oauth_status": "none"])
+        shelf.catalog.append(Shelf.remote("datadog", ["auth_tier": "vaulted_header", "oauth_status": "header_missing", "key_headers": ["DD-API-KEY", "DD-APPLICATION-KEY"]]))
+        let store = await shelf.open()
+        func question(_ name: String) -> KeyQuestion { KeyQuestion(for: name, store.server(name)) }
+
+        let linear = question("linear")
+        try expect(linear.title == "Use a key for linear instead of a sign-in?" && linear.button == "Use Key" && linear.replacesSignIn
+                   && linear.explanation == "The key takes the place of the sign-in for every repository and every agent. MCPScope keeps the key encrypted on "
+                       + "this Mac and sends it to linear. Your agents never see it. Remove the key later to use the sign-in again.", "the question: \(linear)")
+        try expect(question("figma").title == "Enter the key for figma" && question("github").title == "Replace the key for github"
+                   && question("datadog").title == "Enter the keys for datadog", "a server that uses a key")
+        try expect(["figma", "github", "datadog"].allSatisfy { !question($0).replacesSignIn && question($0).explanation.hasPrefix("MCPScope keeps ") },
+                   "no sign-in to replace")
+        // A server that lets everybody in has no sign-in to lose, and still it can want a key for more.
+        try expect(question("notion").title == "Enter the key for notion" && question("notion").button == "Save Key" && question("notion").replacesSignIn,
+                   "nothing to ask: \(question("notion"))")
+
+        let works = await store.storeKey("abc", header: "X-Api-Key", for: "linear", replacesSignIn: linear.replacesSignIn).value
+        try expect(works && shelf.calls == ["key linear X-Api-Key abc instead of a sign-in"] && store.notices.last?.text == "Saved the key of linear.",
+                   "a key in place of a sign-in: \(shelf.calls)")
     }
 
     private static func checkKeyEntries() throws {

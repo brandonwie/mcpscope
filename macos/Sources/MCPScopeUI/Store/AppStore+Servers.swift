@@ -288,23 +288,14 @@ extension AppStore {
         return ![.signedIn, .notNeeded].contains(row.signIn) && snapshot?.brokerReachable == true
     }
 
-    /// Whether to offer Sign Out, or Remove Key when `signIn` is `.secretStored`.
-    public func canSignOut(of server: String) -> Bool {
-        guard let state = self.server(server)?.signIn else { return false }
-        return state == .signedIn || state == .secretStored
-    }
-
-    /// Asks if the saved sign-in or the saved key of this server should be deleted.
+    /// Asks if the saved sign-in of this server should be deleted. `askToRemoveKey(of:)` does the same for a key.
     public func askToSignOut(of server: String) {
-        let isKey = self.server(server)?.signIn == .secretStored
-        let loss = "Every repository and every agent on this Mac loses \(server) until you "
-        ask(isKey ? "Remove the saved key for \(server)?" : "Sign out of \(server)?",
-            isKey ? "MCPScope deletes the key and cannot show it again. \(loss)enter the key again."
-                : "MCPScope deletes the saved sign-in from this Mac. \(loss)sign in again.",
-            button: isKey ? "Remove Key" : "Sign Out", isDestructive: true, about: .server(server)) { [self] in
-            change(.server(server), failure: isKey ? "Could not remove the key for \(server)" : "Could not sign out of \(server)") { [self] in
+        ask("Sign out of \(server)?",
+            "MCPScope deletes the saved sign-in from this Mac. Every repository and every agent on this Mac loses \(server) until you sign in again.",
+            button: "Sign Out", isDestructive: true, about: .server(server)) { [self] in
+            change(.server(server), failure: "Could not sign out of \(server)") { [self] in
                 try await backend.logoutBroker(server: self.server(server)?.brokerKey ?? server)
-                post(.success, isKey ? "Removed the key for \(server)." : "Signed out of \(server).", about: .server(server))
+                post(.success, "Signed out of \(server).", about: .server(server))
             }
         }
     }

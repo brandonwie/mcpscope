@@ -1,7 +1,7 @@
 import MCPScopeCore
 import SwiftUI
 
-/// Asks for the key of a server that wants one in a header. MCPScope can never show the key again.
+/// Asks for the key that a server gets in a header. MCPScope can never show the key again.
 public struct EnterKeySheet: View {
     @Environment(AppStore.self) private var store
     private let server: String
@@ -10,7 +10,7 @@ public struct EnterKeySheet: View {
 
     public var body: some View {
         let row = store.server(server)
-        KeyForm(server: server, isReplacing: row?.signIn == .secretStored, entries: KeyEntries(headers: row?.keyHeaders ?? []))
+        KeyForm(server: server, question: KeyQuestion(for: server, row), entries: KeyEntries(headers: row?.keyHeaders ?? []))
     }
 }
 
@@ -18,14 +18,14 @@ private struct KeyForm: View {
     @Environment(AppStore.self) private var store
     let server: String
     // Both are as they were when the form came. The first saved key changes what the store says.
-    @State var isReplacing: Bool
+    @State var question: KeyQuestion
     @State var entries: KeyEntries
+    @FocusState private var isAtKey: Bool
 
     var body: some View {
         let hasSeveral = entries.headers.count > 1
-        FormSheet(title: "\(isReplacing ? "Replace" : "Enter") the \(hasSeveral ? "keys" : "key") for \(server)",
-                  explanation: "MCPScope keeps \(hasSeveral ? "each key" : "the key") encrypted on this Mac and sends it to \(server). Your agents never see it.",
-                  button: hasSeveral ? "Save" : "Save Key", item: .server(server), missing: entries.missing, submit: save) {
+        FormSheet(title: question.title, explanation: question.explanation, button: question.button,
+                  item: .server(server), missing: entries.missing, submit: save) {
             Section {
                 if hasSeveral {
                     ForEach(entries.headers, id: \.self) { header in
@@ -37,7 +37,7 @@ private struct KeyForm: View {
                     } else {
                         TextField("Header", text: $entries.newHeader)
                     }
-                    SecureField("Key", text: $entries[entries.fields[0]])
+                    SecureField("Key", text: $entries[entries.fields[0]]).focused($isAtKey)
                 }
             } footer: {
                 if let hint = entries.hint {
@@ -47,11 +47,13 @@ private struct KeyForm: View {
                 }
             }
         }
+        // The name of the header is there already. In that field, everybody could read a key that the user pastes.
+        .onAppear { isAtKey = true }
     }
 
     private func save() async -> Bool {
         while let next = entries.takeNext() {
-            guard await store.storeKey(next.key, header: next.header, for: server).value else { return false }
+            guard await store.storeKey(next.key, header: next.header, for: server, replacesSignIn: question.replacesSignIn).value else { return false }
             entries.markSaved(next.header)
         }
         return true

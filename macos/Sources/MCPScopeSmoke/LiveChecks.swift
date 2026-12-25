@@ -52,6 +52,7 @@ extension MCPScopeSmoke {
         try expect(store.imports.value?.selected.map(\.name) == ["sentry"], "a server to import, not: \(store.imports)")
         store.importSelected()
         try await eventually("an imported server") { store.server("sentry") != nil }
+        try await checkKeyInsteadOfSignIn(store)
 
         // Without a service a switch still works, for new sessions.
         await store.setServer("linear", in: "web-app", on: false).value
@@ -79,6 +80,27 @@ extension MCPScopeSmoke {
             }
         }
         try await checkLiveService(cli, store)
+    }
+
+    /// The tool puts a key in the place of a sign-in only when the user has agreed, and brings the sign-in back without the key.
+    private static func checkKeyInsteadOfSignIn(_ store: AppStore) async throws {
+        // A real sign-in needs an account. The tool also asks when the settings say how to sign in.
+        let manifest = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MCPSCOPE_MANIFEST"] ?? "")
+        var settings = try JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any] ?? [:]
+        var servers = settings["servers"] as? [String: [String: Any]] ?? [:]
+        servers["sentry"]?["oauth"] = ["client_id": "example"]
+        settings["servers"] = servers
+        try JSONSerialization.data(withJSONObject: settings, options: .prettyPrinted).write(to: manifest)
+
+        let agreed = await store.storeKey("example", header: "X-Api-Key", for: "sentry", replacesSignIn: false).value
+        try expect(!agreed && store.server("sentry")?.authTier == "broker" && store.notices.last?.detail?.contains("--confirm sign-in") == true,
+                   "no key without a question, not: \(store.notices)")
+        store.notices.last.map(store.dismiss)
+        let works = await store.storeKey("example", header: "X-Api-Key", for: "sentry", replacesSignIn: true).value
+        try expect(works && store.server("sentry")?.keyHeaders == ["X-Api-Key"], "a key instead of a sign-in, not: \(store.notices)")
+        store.askToRemoveKey(of: "sentry")
+        store.confirmation.map(store.accept)
+        try await eventually("a server that uses a sign-in again") { store.server("sentry")?.authTier == "broker" && !store.isPending(.server("sentry")) }
     }
 
     private static func checkLiveService(_ cli: CLIRunner, _ store: AppStore) async throws {
