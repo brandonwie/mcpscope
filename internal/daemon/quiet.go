@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -16,8 +17,9 @@ import (
 // for its tools and its prompts. After an error it leaves the server out for the whole chat, some agents
 // tell the person to remove the server, and one that hangs holds up the first message. So at this point
 // a server that does not answer is quiet: the agent gets the last tools that the service knows, and it
-// hears when there are others. The status and the activity still say what is wrong, and a command that
-// checks a server asks past the cache and gets the error.
+// hears when there are others. After one agent waited in vain, the next ones do not wait. The status and
+// the activity still say what is wrong, and a command that checks a server asks past the cache and gets
+// the error.
 
 // agentPatience is how long all of that takes at most. T3 Code holds back the first message for up to 10
 // seconds.
@@ -39,9 +41,9 @@ type reply struct {
 	err    error
 }
 
-// inTime asks a server and waits only that long for its answer. The question goes on without the agent,
-// until limit or until somebody turns the server off, so the next agent gets the answer.
-func (g grant) inTime(ctx context.Context, wait, limit time.Duration, ask func(context.Context) reply) reply {
+// goOn asks a server for longer than an agent waits: until limit, or until somebody turns the server
+// off. So the next agent gets the answer.
+func (g grant) goOn(ctx context.Context, limit time.Duration, ask func(context.Context) reply) <-chan reply {
 	answer := make(chan reply, 1)
 	go func() {
 		ctx, release := g.bind(context.WithoutCancel(ctx))
@@ -50,12 +52,15 @@ func (g grant) inTime(ctx context.Context, wait, limit time.Duration, ask func(c
 		defer cancel()
 		answer <- ask(ctx)
 	}()
-	late := time.NewTimer(wait)
-	defer late.Stop()
+	return answer
+}
+
+// inTime asks a server and waits only that long for its answer.
+func (g grant) inTime(ctx context.Context, wait, limit time.Duration, ask func(context.Context) reply) reply {
 	select {
-	case r := <-answer:
+	case r := <-g.goOn(ctx, limit, ask):
 		return r
-	case <-late.C:
+	case <-time.After(wait):
 		return reply{status: "MISS", err: context.DeadlineExceeded}
 	case <-ctx.Done():
 		return reply{status: "MISS", err: ctx.Err()}
@@ -64,8 +69,14 @@ func (g grant) inTime(ctx context.Context, wait, limit time.Duration, ask func(c
 
 // connect connects to a server for the first request of an agent. It leaves some time for the lists.
 func (d *Daemon) connect(ctx context.Context, u upstream) error {
+	u.st.mu.Lock()
+	connected := u.st.connected
+	u.st.mu.Unlock()
+	if connected {
+		return nil
+	}
 	limit := d.agentLimit()
-	return u.g.inTime(ctx, limit-limit/6, d.checkTime(), func(ctx context.Context) reply {
+	return d.share(ctx, u, false, limit-limit/6, d.checkTime(), func(ctx context.Context) reply {
 		return reply{err: d.ensureUpstreamSession(ctx, u)}
 	}).err
 }
@@ -74,7 +85,7 @@ func (d *Daemon) connect(ctx context.Context, u upstream) error {
 // the agent then. After one, Claude Code asks for the prompts three times more, and it offers no tools of
 // the server before that.
 func (d *Daemon) answerList(ctx context.Context, w http.ResponseWriter, u upstream, session, worktree string, req rpcRequest, ev ActivityEvent, started time.Time) {
-	got := u.g.inTime(ctx, d.hub.patience(session, d.agentLimit()), requestLimit, func(ctx context.Context) reply {
+	ask := func(ctx context.Context) reply {
 		u := u
 		if u.srv.UsesDaemonStdio() {
 			release, err := d.attachStdio(&u, worktree)
@@ -85,9 +96,26 @@ func (d *Daemon) answerList(ctx context.Context, w http.ResponseWriter, u upstre
 		}
 		raw, status, err := d.callUpstreamToolsList(ctx, u, req, false)
 		return reply{raw, status, err}
-	})
-	switch tools := req.Method == "tools/list"; {
-	case tools && got.err != nil:
+	}
+	var got reply
+	wait, tools := d.hub.patience(session, d.agentLimit()), req.Method == "tools/list"
+	switch cached := d.cache.Has(u.cacheKey(req.Method, req.Params)); {
+	case tools && !cached:
+		got = d.share(ctx, u, true, wait, requestLimit, ask)
+	case !cached && d.mayHang(u, moment):
+		u.g.goOn(ctx, requestLimit, ask) // for the next agent
+		got = reply{raw: d.lastPrompts(u), status: "COALESCED"}
+		if d.mayHang(u, d.agentLimit()) {
+			got = reply{status: "MISS", err: context.DeadlineExceeded}
+		}
+	default:
+		got = u.g.inTime(ctx, wait, requestLimit, ask)
+		if errors.Is(got.err, context.DeadlineExceeded) { // so the next agent does not wait for them
+			d.keepPrompts(u, nil, true)
+		}
+	}
+	switch {
+	case tools && (got.err != nil || got.raw == nil):
 		got.raw = d.lastTools(u, session)
 	case tools:
 		d.hub.owe(session, nil)
@@ -100,8 +128,9 @@ func (d *Daemon) answerList(ctx context.Context, w http.ResponseWriter, u upstre
 
 // wholeLists are the last lists of a server that somebody read to their ends.
 type wholeLists struct {
-	tools   *wholeList
-	prompts json.RawMessage
+	tools       *wholeList
+	prompts     json.RawMessage
+	latePrompts bool // the last question for them took longer than an agent waits
 }
 
 // wholeList is the tool list of a server as one page, because nobody can ask for the next page of a
@@ -109,6 +138,7 @@ type wholeLists struct {
 type wholeList struct {
 	page json.RawMessage
 	text func() []byte // the same for two lists with the same tools
+	at   time.Time     // when it came
 }
 
 func newWholeList(tools map[string]json.RawMessage) *wholeList {
@@ -119,7 +149,7 @@ func newWholeList(tools map[string]json.RawMessage) *wholeList {
 		list.Tools = append(list.Tools, tools[name])
 	}
 	page, _ := json.Marshal(list)
-	return &wholeList{page, sync.OnceValue(func() []byte { return canonicalJSON(page) })}
+	return &wholeList{page, sync.OnceValue(func() []byte { return canonicalJSON(page) }), time.Now()}
 }
 
 var noTools = newWholeList(nil)
@@ -127,6 +157,8 @@ var noTools = newWholeList(nil)
 func (l *wholeList) sameAs(other *wholeList) bool {
 	return l == other || bytes.Equal(l.text(), other.text())
 }
+
+func (l *wholeList) after(t time.Time) bool { return l != nil && l.at.After(t) }
 
 // home is where the last list of a server is. A remote server does not learn which repository asks. A
 // local one runs in the folder of the repository, so it can have another list in each.
@@ -162,16 +194,18 @@ func (p *proxyMemory) last(u upstream) wholeLists {
 	return p.whole[st][repo]
 }
 
-// keepPrompts remembers the prompts of a server when they came as one page.
-func (d *Daemon) keepPrompts(u upstream, raw json.RawMessage) {
+// keepPrompts remembers how a question for the prompts of a server ended: with raw or an error, and late
+// when no agent waits that long. A list of several pages does not count as the last one.
+func (d *Daemon) keepPrompts(u upstream, raw json.RawMessage, late bool) {
 	var page struct{ NextCursor json.RawMessage }
-	if json.Unmarshal(raw, &page) != nil || cursorOf(page.NextCursor) != "" {
-		return
-	}
+	whole := json.Unmarshal(raw, &page) == nil && cursorOf(page.NextCursor) == ""
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	lists := d.proxy.last(u)
-	lists.prompts = raw
+	lists.latePrompts = late
+	if whole {
+		lists.prompts = raw
+	}
 	d.proxy.whole = put(d.proxy.whole, u, lists)
 }
 

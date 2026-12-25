@@ -130,6 +130,13 @@ func notion(url string) map[string]manifest.ServerConfig {
 	return map[string]manifest.ServerConfig{"notion": keyServer(url)}
 }
 
+// twoRepos is a manifest with a server that two repositories use.
+func twoRepos(server manifest.ServerConfig) *manifest.Manifest {
+	m := webApp(map[string]manifest.ServerConfig{"notion": server})
+	m.Repos["api-server"] = manifest.RepoConfig{Path: "/tmp/api-server", Vendors: []string{"claude"}, Servers: m.Repos["web-app"].Servers}
+	return m
+}
+
 // held is a request that waits at a server until the test answers it.
 type held chan func(http.ResponseWriter, json.RawMessage)
 
@@ -148,6 +155,21 @@ func hold(t *testing.T) (hang func(http.ResponseWriter, json.RawMessage), reques
 		case <-end:
 		}
 	}, requests
+}
+
+// only returns the next request that a server holds, and no other one may wait there.
+func only(t *testing.T, requests <-chan held) held {
+	t.Helper()
+	select {
+	case request := <-requests:
+		if n := len(requests); n != 0 {
+			t.Errorf("%d more requests", n)
+		}
+		return request
+	case <-time.After(30 * time.Second):
+		t.Fatal("the server got no request")
+		return nil
+	}
 }
 
 // fresh waits until the service has a whole list of server id with this tool.
@@ -386,9 +408,7 @@ func TestTheStatusNamesAServerThatHangs(t *testing.T) {
 func TestAnAgentHearsOfTheToolsThatItMissed(t *testing.T) {
 	broken := &answers{"tools/list": httpAnswer(http.StatusBadGateway)}
 	url, now, _ := scriptedServer(t, *broken)
-	m := webApp(notion(url))
-	m.Repos["api-server"] = manifest.RepoConfig{Path: "/tmp/api-server", Vendors: []string{"claude"}, Servers: m.Repos["web-app"].Servers}
-	d, _ := startQuiet(t, time.Minute, m)
+	d, _ := startQuiet(t, time.Minute, twoRepos(keyServer(url)))
 	agent, other := openChat(t, d, "web-app", "notion"), openChat(t, d, "api-server", "notion")
 	for _, step := range []struct {
 		name   string

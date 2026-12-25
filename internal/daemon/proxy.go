@@ -40,9 +40,10 @@ type proxyMemory struct {
 	kept map[*serverState]bool
 	// lists has the tool lists that came in pages so far, see tools.go. Guarded by Daemon.mu.
 	lists map[*serverState]*toolList
-	// whole has the last whole lists of each server, by the repository for a local one, see quiet.go.
-	// Guarded by Daemon.mu.
-	whole map[*serverState]map[string]wholeLists
+	// whole has the last whole lists of each server, by the repository for a local one, see quiet.go. And
+	// questions has what the service knows about asking for the tools. Guarded by Daemon.mu.
+	whole     map[*serverState]map[string]wholeLists
+	questions map[*serverState]map[string]*questions
 	// For tests. Zero stands for requestLimit, searchLimit and agentPatience.
 	listLimit, searchLimit, patience time.Duration
 }
@@ -443,11 +444,15 @@ func (d *Daemon) callUpstreamToolsList(ctx context.Context, u upstream, req rpcR
 	_ = json.Unmarshal(req.Params, &params)
 	cursor := cursorOf(params.Cursor)
 	load := func(ctx context.Context) ([]byte, bool, time.Duration, error) {
+		if req.Method == "tools/list" && cursor == "" {
+			defer d.asks(u)()
+		}
+		began := time.Now()
 		raw, err := d.forwardGranted(ctx, u, req)
 		if req.Method == "tools/list" {
 			d.learnTools(u, cursor, raw, err)
-		} else if atStart(req) && err == nil {
-			d.keepPrompts(u, raw)
+		} else if atStart(req) {
+			d.keepPrompts(u, raw, time.Since(began) >= d.agentLimit())
 		}
 		var refusal *upstreamRPCError
 		if cursor != "" && errors.As(err, &refusal) {
@@ -583,6 +588,7 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) error {
 		return nil
 	}
 
+	defer d.asks(u)()
 	raw, sessID, err := d.postUpstreamOnce(ctx, serverID, srv, "", "initialize", handshake, false)
 	if err == nil { // a server can still refuse the account or drop the connection here
 		err = d.postUpstreamNotification(ctx, serverID, srv, sessID, "notifications/initialized")
