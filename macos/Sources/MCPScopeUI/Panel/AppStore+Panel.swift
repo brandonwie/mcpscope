@@ -30,7 +30,9 @@ extension AppStore {
         case ("old_data", _):
             (words.title, words.detail) = ("Your data must move once", "Then the service can start.")
         case ("service_offline", .startService?):
-            (words.title, words.detail) = ("The service is stopped", "Agents can’t reach your servers.")
+            // A service that ended with an error would end again. Then the error helps more than Start does.
+            let isBroken = line.title.hasSuffix("cannot start")
+            (words.title, words.detail) = isBroken ? ("The service cannot start", line.detail) : ("The service is stopped", "Agents can’t reach your servers.")
         case ("service_offline", .restartService?):
             (words.title, words.detail) = ("The service does not answer", "Agents can’t reach your servers.")
         case ("service_outdated", _):
