@@ -1,7 +1,9 @@
 package renderer
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -102,6 +104,40 @@ func TestAFolderThatIsGoneDoesNotStandForAnother(t *testing.T) {
 	for path, text := range after {
 		if strings.HasPrefix(path, worktree+"/") && strings.Contains(text, "/mcp/r/") {
 			t.Errorf("the worktree is not clean: %s", path)
+		}
+	}
+}
+
+// Git tells a hook its repository in the environment, and each Git command in the hook goes by that. When MCPScope
+// asked for the worktrees of web-app there, it got those of the other repository, and wrote the access token into them.
+func TestARenderInAHookOfAnotherRepository(t *testing.T) {
+	if path := os.Getenv("HOOKED_RENDER"); path != "" { // the hook
+		m, err := manifest.Load(path)
+		if err == nil {
+			_, err = Render(m, Options{EnsureExclude: true})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	r := newSharedRepo(t)
+	path := filepath.Join(r.home, "manifest.json")
+	r.must(manifest.Save(path, r.m))
+	program, err := os.Executable()
+	r.must(err)
+	other, fix := filepath.Join(r.home, "api-server"), filepath.Join(r.home, "api-server-fix")
+	r.must(os.MkdirAll(other, 0o755))
+	initGitRepo(t, other)
+	runGit(t, other, "worktree", "add", "-q", "-b", "fix", fix)
+	hooks := filepath.Join(other, ".git", "hooks")
+	r.must(os.MkdirAll(hooks, 0o755))
+	r.must(os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte(fmt.Sprintf("#!/bin/sh\nHOOKED_RENDER='%s' exec '%s' -test.run '^%s$'\n", path, program, t.Name())), 0o755))
+	runGit(t, fix, "checkout", "-q", "-b", "topic")
+	r.has(".", "/mcp/r/web-app/")
+	for _, dir := range []string{other, fix} {
+		if out, err := exec.Command("git", "-C", dir, "status", "--porcelain", "--ignored").CombinedOutput(); err != nil || len(out) > 0 {
+			t.Errorf("%s has new files: %s %v", dir, out, err)
 		}
 	}
 }
