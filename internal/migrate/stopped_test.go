@@ -64,6 +64,105 @@ func TestAStopInTheMiddleOfAWrite(t *testing.T) {
 	s.same("after the restore", s.work(), before)
 }
 
+// cutOff makes a change, and leaves its backup as if the computer had stopped right behind the last write.
+func (s *sandbox) cutOff(change func()) (id, bundle string) {
+	s.Helper()
+	receipt := ""
+	s.meanwhile(0, func() {
+		id = s.last().ID
+		bundle = filepath.Join(backupsRoot(s.state), id)
+		receipt = s.read(filepath.Join(bundle, "receipt.json"))
+	}, change)
+	s.write(filepath.Join(bundle, "receipt.json"), receipt)
+	return id, bundle
+}
+
+const twoServers = "{\n  \"mcpServers\": {\n    " + notionEntry + ",\n    " + postgresEntry + "\n  },\n  \"inputs\": []\n}\n"
+
+func onlyClaude(o *AdoptOptions) {
+	o.Vendors, o.PruneGlobal, o.Confirm = []string{"claude"}, true, []string{"prune"}
+}
+
+// Whoever works in the file after such a stop leaves neither the old text nor the new one. A server that its owner took out
+// came back then, because the notes say that the change was about to do that.
+func TestLaterWorkAfterAStopInTheMiddleOfAWrite(t *testing.T) {
+	const mcp, global = "web-app/.mcp.json", ".claude.json"
+	replace := func(old, new string) func(text string) string {
+		return func(text string) string { return strings.Replace(text, old, new, 1) }
+	}
+	setting := replace(`"inputs": []`, `"inputs": ["mine"]`)
+	for name, c := range map[string]struct {
+		file string // of the last write
+		came bool   // that write
+		work func(text string) string
+		gone string
+	}{
+		"it did not come": {mcp, false, setting, ""},
+		"it came":         {mcp, true, setting, ""},
+		"it did not come, and a server went away":       {mcp, false, replace(notionEntry+",\n    ", ""), "the server notion in ~/web-app/.mcp.json"},
+		"a server did not leave the global config":      {global, false, setting, ""},
+		"a server left the global config":               {global, true, setting, ""},
+		"the global config lost another one since then": {global, false, replace(",\n    "+postgresEntry, ""), "the server postgres-local in ~/.claude.json"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web, file := s.newRepo("web-app"), s.at(c.file)
+			s.write(file, twoServers)
+			id, bundle := s.cutOff(func() { s.connect(web, with("notion"), takeover, onlyClaude) })
+			s.write(filepath.Join(bundle, notesFile), strings.TrimSuffix(s.read(filepath.Join(bundle, notesFile)), "\n"))
+			if !c.came {
+				s.write(file, twoServers)
+			}
+			s.write(file, c.work(s.read(file)))
+			rep := s.restore(id)
+			if got, want := s.read(file), c.work(twoServers); got != want {
+				t.Errorf("got  %s\nwant %s", got, want)
+			}
+			if said := strings.Join(rep.Skipped, " "); c.gone == "" && said != "" || !strings.Contains(said, c.gone) {
+				t.Errorf("the report does not name %q: %q", c.gone, said)
+			}
+		})
+	}
+}
+
+// A rollback can stop there too. It was about to leave nothing of the change in the file, and its note says so.
+func TestLaterWorkAfterARollbackThatStopsInTheMiddleOfAWrite(t *testing.T) {
+	for name, c := range map[string]struct {
+		file  string
+		begin func(s *sandbox, web string) (change func())
+	}{
+		"of a connect": {"web-app/.mcp.json", func(s *sandbox, web string) func() {
+			return func() { s.connect(web, with("notion"), takeover, onlyClaude) }
+		}},
+		"of a restore": {".claude.json", func(s *sandbox, web string) func() {
+			id := s.connect(web, with("notion"), takeover, onlyClaude).BackupID
+			return func() { s.restore(id) }
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web, file := s.newRepo("web-app"), s.at(c.file)
+			s.write(s.at("web-app/.mcp.json"), twoServers)
+			s.write(s.at(".claude.json"), twoServers)
+			begin := c.begin(s, web)
+			work := func() { s.edit(c.file, `"inputs": []`, `"inputs": ["mine"]`) }
+			want := s.theirs(work)
+			id, bundle := s.cutOff(begin)
+			rec, err := readReceipt(s.state, id)
+			s.must(err)
+			back := &change{BackupRecord: rec, bundle: bundle, wrote: map[string]string{file: rec.at(file).AfterSHA256}}
+			if !s.stopAt(-1, func() { s.must(back.put(file, rec.at(file), nil, func() error { panic(stop{}) })) }) {
+				t.Fatal("it was not stopped")
+			}
+			work()
+			s.restore(id)
+			s.same("after the restore", s.work(), want)
+		})
+	}
+}
+
 // failAt makes a step of a change fail. The change that has no such step works. The steps of the
 // rollback go on as the last atStep says.
 func (s *sandbox) failAt(step int, change func() error) error {

@@ -148,11 +148,8 @@ func (rec *BackupRecord) catchUp(bundle string) error {
 	notes, err := readFile(filepath.Join(bundle, notesFile))
 	for _, line := range bytes.SplitAfter(notes, []byte("\n")) {
 		var w written
-		if json.Unmarshal(line, &w) != nil {
-			continue // the disk did not get all of it, so this write never came
-		}
-		if now, _, err := describe(w.Path); !bytes.HasSuffix(line, []byte("\n")) && err == nil && now.sum() == w.Was {
-			continue
+		if json.Unmarshal(line, &w) != nil || !bytes.HasSuffix(line, []byte("\n")) && !rec.made(w, bundle) {
+			continue // when the disk did not get all of the line, the write never came
 		}
 		for _, item := range w.Items {
 			if place := rec.at(item.OriginalPath); place != nil {
@@ -163,6 +160,35 @@ func (rec *BackupRecord) catchUp(bundle string) error {
 		}
 	}
 	return err
+}
+
+// made reports whether a write took place although nobody noted its end. When somebody works in the file after the stop, it
+// is neither as before the write nor as after it. Then its entries tell: one that the write brings is there, or it only
+// takes some away, and they are gone.
+func (rec *BackupRecord) made(w written, bundle string) bool {
+	now, text, err := describe(w.Path)
+	if err == nil && now.sum() == w.Was {
+		return false
+	}
+	after, before := w.Items[0], BackedUpItem{}
+	if place := rec.at(after.OriginalPath); place != nil {
+		before = *place
+	}
+	f, _, err := after.servers(bundle)
+	g, bad := f.parse(text)
+	if err != nil || bad != nil || f.path == "" { // it has no entries
+		return true
+	}
+	is := g.byKey()
+	there := func(e EntryRef) bool { return is[e.key()].SHA256 == e.SHA256 }
+	brings := append(onlyIn(after.Added, before.Added), onlyIn(before.Removed, after.Removed)...)
+	takes := append(onlyIn(after.Removed, before.Removed), onlyIn(before.Added, after.Added)...)
+	return slices.ContainsFunc(brings, there) || len(brings) == 0 && !slices.ContainsFunc(takes, there)
+}
+
+// onlyIn returns the entries of a list that another one does not have.
+func onlyIn(list, other []EntryRef) []EntryRef {
+	return slices.DeleteFunc(slices.Clone(list), func(e EntryRef) bool { return slices.ContainsFunc(other, e.is) })
 }
 
 // placeOf returns the item that a path belongs to: its own one, or a link that made room for the folder with this path.
