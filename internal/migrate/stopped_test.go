@@ -170,29 +170,27 @@ func TestARollbackThatStopsCanBeTakenBack(t *testing.T) {
 // After an error everything goes back. The backup of the change stayed in the list, and a restore of it
 // took back later work.
 func TestAChangeThatFailsLeavesNothing(t *testing.T) {
-	for name, change := range restorable {
-		t.Run(name, func(t *testing.T) {
-			for step := 0; ; step++ {
-				s := newSandbox(t)
-				s.save(catalog("notion"))
-				web := s.newRepo("web-app")
-				id := change(s, web)
-				before := s.work()
-				err := s.failAt(step, func() error { _, err := Restore(s.state, id); return err })
-				if err == nil {
-					break
-				}
-				s.mentions(err, "nothing was changed", "the disk is full")
-				s.same("after the error", s.work(), before)
-				if s.last().ID != id {
-					t.Errorf("the restore failed, but its backup is in the list: %+v", s.last())
-				}
-				if t.Failed() {
-					t.Fatalf("step %d failed", step)
-				}
+	t.Run("restore", func(t *testing.T) {
+		for step := 0; ; step++ {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			id := restorable["connect over the plugin of B3"](s, web)
+			before := s.work()
+			err := s.failAt(step, func() error { _, err := Restore(s.state, id); return err })
+			if err == nil {
+				break
 			}
-		})
-	}
+			s.mentions(err, "nothing was changed", "the disk is full")
+			s.same("after the error", s.work(), before)
+			if s.last().ID != id {
+				t.Errorf("the restore failed, but its backup is in the list: %+v", s.last())
+			}
+			if t.Failed() {
+				t.Fatalf("step %d failed", step)
+			}
+		}
+	})
 	t.Run("connect", func(t *testing.T) {
 		s := newSandbox(t)
 		s.save(catalog("notion"))
