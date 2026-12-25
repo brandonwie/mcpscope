@@ -293,6 +293,19 @@ extension MCPScopeSmoke {
         await early.signIn(to: "linear").value
         try expect(host.opened.isEmpty && !early.isSigningIn(to: "linear")
             && early.notices.map(\.text) == ["linear needs no sign-in. Agents can use it already."], "nothing to open: \(early.notices)")
+        // Such a server can still want a key for one tool. Then nobody promises that agents can use it.
+        func refuse(_ call: [String: Any]) async -> [String?] {
+            cli.refusedCall = ["http_status": 401, "offers_sign_in": false].merging(call) { $1 }
+            await early.signIn(to: "linear").value
+            return [early.notices.last?.text, early.notices.last?.detail]
+        }
+        var words = await refuse(["method": "tools/call", "tool": "search"])
+        try expect(words == ["linear shows its tools to everybody, but it refused the tool “search” (HTTP 401).", "If this tool needs an API key, save one."],
+                   "a tool with a key: \(words)")
+        words = await refuse(["method": "resources/read", "http_status": 403, "offers_sign_in": true])
+        try expect(words == ["linear shows its tools to everybody, but it refused the request “resources/read” (HTTP 403).", "Sign in for this request."],
+                   "a request with an account: \(words)")
+        cli.refusedCall = nil
         try expect(!early.canSignIn(to: "linear") && early.overall == .fine
             && early.server("linear").flatMap(early.state) == nil && early.panelLines.allSatisfy { $0.button == nil },
                    "a server without an account is just ready: \(early.panelLines)")

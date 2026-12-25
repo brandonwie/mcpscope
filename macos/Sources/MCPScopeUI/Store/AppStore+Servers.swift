@@ -255,14 +255,22 @@ extension AppStore {
     public func signIn(to server: String) -> Task<Void, Never> {
         change(.server(server), failure: "Could not start the sign-in to \(server)") { [self] in
             let start = try await backend.loginBroker(server: self.server(server)?.brokerKey ?? server)
-            guard !start.isNotNeeded else {
-                let next = use(of: server).active.isEmpty ? "Turn it on in a repository to use it." : "Agents can use it already."
-                return post(.info, "\(server) needs no sign-in. \(next)", about: .server(server))
-            }
+            guard !start.isNotNeeded else { return postNoSignIn(at: server, refused: start.refusedCall) }
             if start.browserOpened == false { host?.open(try signInPage(start.authURL)) }
             waitForSignIn(to: server)
             post(.info, "Finish the sign-in to \(server) in your browser.", about: .server(server))
         }
+    }
+
+    /// A server that lets everybody in can still want a key for one of its tools.
+    private func postNoSignIn(at server: String, refused call: RefusedCall?) {
+        guard let call else {
+            let next = use(of: server).active.isEmpty ? "Turn it on in a repository to use it." : "Agents can use it already."
+            return post(.info, "\(server) needs no sign-in. \(next)", about: .server(server))
+        }
+        let kind = call.tool == nil ? "request" : "tool", name = call.tool ?? call.method
+        post(.warning, "\(server) shows its tools to everybody, but it refused the \(kind) “\(name)” (HTTP \(call.httpStatus)).",
+             detail: call.offersSignIn ? "Sign in for this \(kind)." : "If this \(kind) needs an API key, save one.", about: .server(server))
     }
 
     /// The address comes from the service, and in the end from the remote server. macOS would also open a file, a program

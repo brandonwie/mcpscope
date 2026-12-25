@@ -18,8 +18,8 @@ final class FakeBackend: PartialBackend {
     var gateway: Set<String> = []
     var paused: Set<String> = []
     var signedOut: Set<String> = ["linear"]
-    /// Remote servers that let everybody in.
-    var open: Set<String> = []
+    /// Remote servers that let everybody in, and a call that such a server refused.
+    var open: Set<String> = [], refusedCall: [String: Any]?
     var signInPage = "https://example.com/authorize"
     var hasLegacyHome = false
     var candidates = ["notion", "sentry"]
@@ -174,7 +174,9 @@ final class FakeBackend: PartialBackend {
 
     func loginBroker(server: String) async throws -> LoginStart {
         try await run("login \(server)")
-        if open.contains(where: { "\($0)-id" == server }) { return try answer(["sign_in": "not_needed"]) }
+        if open.contains(where: { "\($0)-id" == server }) {
+            return try answer((refusedCall.map { ["refused_call": $0] } ?? [:]).merging(["sign_in": "not_needed"]) { $1 } as [String: Any])
+        }
         return LoginStart(authURL: signInPage, browserOpened: false)
     }
 

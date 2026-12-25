@@ -810,17 +810,35 @@ public struct LoginStart: Codable, Equatable, Sendable {
     /// The server lets everybody in, so there is no page to open.
     public var isNotNeeded: Bool { signIn == "not_needed" }
     private let signIn: String?
+    /// What such a server refused in the last hour all the same.
+    public let refusedCall: RefusedCall?
 
-    public init(authURL: String? = nil, browserOpened: Bool? = nil, isNotNeeded: Bool = false) {
-        self.authURL = authURL
-        self.browserOpened = browserOpened
-        signIn = isNotNeeded ? "not_needed" : nil
+    public init(authURL: String? = nil, browserOpened: Bool? = nil) {
+        (self.authURL, self.browserOpened) = (authURL, browserOpened)
+        (signIn, refusedCall) = (nil, nil)
     }
 
     enum CodingKeys: String, CodingKey {
         case authURL = "auth_url"
         case browserOpened = "browser_opened"
         case signIn = "sign_in"
+        case refusedCall = "refused_call"
+    }
+}
+
+/// A request of an agent that a server refused, although it shows its tools to everybody.
+public struct RefusedCall: Codable, Equatable, Sendable {
+    public let method: String
+    /// Nil when the request was no call of a tool.
+    public let tool: String?
+    public let httpStatus: Int
+    /// Somebody can sign in at this server.
+    public let offersSignIn: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case method, tool
+        case httpStatus = "http_status"
+        case offersSignIn = "offers_sign_in"
     }
 }
 
