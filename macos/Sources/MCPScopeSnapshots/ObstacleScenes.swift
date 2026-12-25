@@ -7,23 +7,30 @@ import SwiftUI
 /// of the command line tool.
 @MainActor
 extension Scene {
-    static let obstacles: [Scene] = pictures(of: "key-store", damagedKeyStore) + pictures(of: "newer-settings", newerSettings)
-        + pictures(of: "without-key-store", runningWithoutKeyStore) + pictures(of: "broken-service", brokenService)
-        + pictures(of: "stuck-service", stuckService) + [
-        Scene(name: "form-key-without-key-store", surface: .form(AnyView(EnterKeySheet(server: "github"))), mood: .fine, sample: { _ in runningWithoutKeyStore() }),
-        picture("window-servers", .window(.servers("linear")), of: "without-key-store", runningWithoutKeyStore),
-        picture("window-repository", .window(.repos("web-app")), of: "without-key-store", runningWithoutKeyStore),
-        picture("window-health", .window(.health), of: "lost-program", lostProgram),
-        picture("window-health", .window(.health), of: "missing-files", missingFiles),
-        picture("window-overview", .window(.overview), of: "missing-files", missingFiles),
-        picture("panel", .panel, of: "missing-files", missingFiles),
-    ] + [("panel", .panel), ("window-overview", .window(.overview)), ("window-health", .window(.health)),
-         ("window-servers", .window(.servers("cloudflare-docs")))].map { place, surface in picture(place, surface, of: "refused-call", refusedCall) }
-        + [("panel", .panel), ("window-overview", .window(.overview)), ("window-health", .window(.health)), ("window-servers", .window(.servers("notion"))),
-           ("window-repository", .window(.repos("web-app")))].map { place, surface in picture(place, surface, of: "beside-t3code", besideT3Code) }
-        + [("panel", .panel), ("window-overview", .window(.overview)), ("window-health", .window(.health))].map { place, surface in
-            picture(place, surface, of: "left-out", leftOut)
-        }
+    static let obstacles: [Scene] = {
+        // One statement for each group: the compiler of Xcode 16.4 gives up on one long sum.
+        let servers: (String) -> (String, Surface) = { ("window-servers", .window(.servers($0))) }
+        let repository: (String, Surface) = ("window-repository", .window(.repos("web-app")))
+        let panel: (String, Surface) = ("panel", .panel)
+        let overview: (String, Surface) = ("window-overview", .window(.overview))
+        let health: (String, Surface) = ("window-health", .window(.health))
+        let each: [(String, Surface)] = [panel, overview, health, ("settings", .settings)]
+
+        var all: [Scene] = []
+        all += pictures(each, of: "key-store", damagedKeyStore)
+        all += pictures(each, of: "newer-settings", newerSettings)
+        all += pictures(each + [servers("linear"), repository], of: "without-key-store", runningWithoutKeyStore)
+        all += pictures(each, of: "broken-service", brokenService)
+        all += pictures(each, of: "stuck-service", stuckService)
+        all.append(Scene(name: "form-key-without-key-store", surface: .form(AnyView(EnterKeySheet(server: "github"))), mood: .fine,
+                         sample: { _ in runningWithoutKeyStore() }))
+        all += pictures([health], of: "lost-program", lostProgram)
+        all += pictures([health, overview, panel], of: "missing-files", missingFiles)
+        all += pictures([panel, overview, health, servers("cloudflare-docs")], of: "refused-call", refusedCall)
+        all += pictures([panel, overview, health, servers("notion"), repository], of: "beside-t3code", besideT3Code)
+        all += pictures([panel, overview, health], of: "left-out", leftOut)
+        return all
+    }()
 
     /// Somebody has an entry with the same name in a file of web-app.
     static let unwritten: ChangedSample.Row = [
@@ -35,11 +42,9 @@ extension Scene {
 
     private static func missingFiles() -> ChangedSample { ChangedSample { $0.editStatus = { $0["attention"] = [unwritten] } } }
 
-    /// Each place that says it.
-    private static func pictures(of trouble: String, _ sample: @escaping @MainActor () -> ChangedSample) -> [Scene] {
-        [("panel", .panel), ("window-overview", .window(.overview)), ("window-health", .window(.health)), ("settings", .settings)].map { place, surface in
-            picture(place, surface, of: trouble, sample)
-        }
+    /// One picture for each place that says it.
+    private static func pictures(_ places: [(String, Surface)], of trouble: String, _ sample: @escaping @MainActor () -> ChangedSample) -> [Scene] {
+        places.map { place, surface in picture(place, surface, of: trouble, sample) }
     }
 
     private static func picture(_ place: String, _ surface: Surface, of trouble: String, _ sample: @escaping @MainActor () -> ChangedSample) -> Scene {
