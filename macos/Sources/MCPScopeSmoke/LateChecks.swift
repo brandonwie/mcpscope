@@ -7,7 +7,7 @@ import MCPScopeUI
 @MainActor
 extension MCPScopeSmoke {
     static func checkLateAnswers() async throws {
-        let checks: [@MainActor () async throws -> Void] = [checkUnknownService, checkSeveralQuestions]
+        let checks: [@MainActor () async throws -> Void] = [checkUnknownService, checkSeveralQuestions, checkOldPlan]
         for check in checks { try await check() }
     }
 
@@ -77,5 +77,29 @@ extension MCPScopeSmoke {
         store.surfaceDisappeared(.window)
         store.cancelConfirmation()
         try expect(store.confirmation == nil, "no question after its window has closed: \(title())")
+    }
+
+    /// An option changes what Connect does. Until the page shows that, the button of the old plan does nothing.
+    private static func checkOldPlan() async throws {
+        let cli = FakeBackend(), store = await store(cli)
+        await store.scan(folder: URL(fileURLWithPath: "/tmp/work")).value
+        func found() throws -> FoundRepo { try value(of: store.scan.value?.repos.first { $0.name == "mobile-app" }) }
+        var options = try found().options
+        options.readOnly.toggle()
+
+        (cli.held, cli.calls) = (["audit"], [])
+        let check = store.setOptions(options, of: try found())
+        try expect(found().options == options && found().canConnect, "the new choice with the old plan")
+        let click = store.connect(try found())
+        try await eventually("the question what the new choice does") { !cli.calls.isEmpty }
+        for _ in 0..<100 { await Task.yield() }
+        try expect(!cli.calls.contains { $0.hasPrefix("adopt") } && cli.on["mobile-app"] == nil, "no repository with a plan that nobody has seen: \(cli.calls)")
+        cli.release()
+        await check.value
+        await click.value
+
+        cli.calls = []
+        await store.connect(try found()).value
+        try expect(cli.calls.contains { $0.hasPrefix("adopt mobile-app") && !$0.contains("dry-run") }, "a connection with the plan on the page: \(cli.calls)")
     }
 }

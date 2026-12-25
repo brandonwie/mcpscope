@@ -48,7 +48,7 @@ struct ReviewRows: View {
                     .accessibilityElement(children: .combine).accessibilityValue(review.text)
                 }
                 Spacer(minLength: Theme.gap)
-                if review.isBlocked || !isOpen { LateProgress(isActive: store.isPending(item)) }
+                if review.isBlocked || !isOpen { LateProgress(isActive: isBusy) }
                 if review.isBlocked {
                     if let title = review.leaveOutButton {
                         Button(title) { change { for agent in review.agentsInTheWay { $0.setAgent(agent, on: false) } } }
@@ -166,10 +166,10 @@ struct ReviewRows: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 16)
-            if !review.isBlocked { LateProgress(isActive: store.isPending(item)) }
+            if !review.isBlocked { LateProgress(isActive: isBusy) }
             openButton(review).prominent(!review.isWorthwhile)
             if let title = review.button {
-                Button(title) { connect() }.prominent(review.isWorthwhile).disabled(store.isPending(item))
+                Button(title) { connect() }.prominent(review.isWorthwhile).disabled(isBusy)
             }
         }
         .padding(.vertical, 2)
@@ -182,6 +182,7 @@ struct ReviewRows: View {
     }
 
     private var item: PendingItem { .repo(repo.root) }
+    private var isBusy: Bool { store.isPending(item) || repo.isBeingChecked }
     private var dataFolder: String { ((store.snapshot?.homeDir ?? "~/.mcpscope") as NSString).abbreviatingWithTildeInPath }
 }
 

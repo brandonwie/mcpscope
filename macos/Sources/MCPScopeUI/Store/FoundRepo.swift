@@ -67,6 +67,8 @@ public struct FoundRepo: Equatable, Identifiable, Sendable {
     var row: RepoRow?
     /// Counts the checks after the scan. Only the newest one may change this repo.
     var checks = 0
+    /// A check runs, so `plan` can be the answer to older options. Nobody should connect the repo with it.
+    public internal(set) var isBeingChecked = false
 
     init(root: String) { self.root = root }
 

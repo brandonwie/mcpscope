@@ -14,8 +14,9 @@ extension AppStore {
     ///   `scan` and asks the user to review it once more. It never connects files that the user has not seen.
     @discardableResult
     public func connect(_ repo: FoundRepo) -> Task<Void, Never> {
-        // It uses up the plan of the scan, so a second click could only fail.
-        guard repo.canConnect, !isPending(.repo(repo.root)) else { return Task {} }
+        // It uses up the plan of the scan, so a second click could only fail. And a plan that is read again is not the one that
+        // the user has seen.
+        guard repo.canConnect, !isPending(.repo(repo.root)), self[found: repo.root]?.isBeingChecked != true else { return Task {} }
         return connect(repo, accepted: [])
     }
 
