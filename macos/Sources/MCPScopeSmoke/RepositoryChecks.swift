@@ -67,7 +67,7 @@ extension MCPScopeSmoke {
             ("loopback endpoint returned 0 upstream tools", "notion has no tools.", .tryAgain),
             (#"mcpscope_list does not include "notion""#, "The gateway does not offer notion here.", .tryAgain),
             ("loopback endpoint missing X-MCPScope-Instance header (another service may be on this port)",
-             "Another program answers on MCPScope's port.", .tryAgain),
+             "Another program answers on MCPScope’s port.", .tryAgain),
             ("something new", "something new", .tryAgain),
         ]
         for (failure, text, repair) in words {

@@ -78,7 +78,7 @@ extension VerifyReport {
         if text.hasPrefix("loopback endpoint returned 0 upstream tools") { return .init("\(server) has no tools.", .tryAgain) }
         if text.hasPrefix("mcpscope_list does not include") { return .init("The gateway does not offer \(server) here.", .tryAgain) }
         if text.hasPrefix("loopback endpoint missing X-MCPScope-Instance") || text.hasPrefix("unexpected MCP serverInfo.name") {
-            return .init("Another program answers on MCPScope's port.", .tryAgain)
+            return .init("Another program answers on MCPScope’s port.", .tryAgain)
         }
         if let agent = text.prefixMatch(of: #/(\w+) uses a legacy unscoped broker endpoint/#) {
             return .init("The settings of \(Agent.name(of: String(agent.1))) here are from an older version of MCPScope.", .rewriteFiles)
