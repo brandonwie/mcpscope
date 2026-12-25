@@ -53,8 +53,6 @@ func (d *Daemon) askNewLocked() {
 		ctx, done := st.connects(d.root) // at once, so whoever changed the settings can wait for the answer
 		go func() {
 			defer done()
-			ctx, cancel := context.WithTimeout(ctx, d.checkTime())
-			defer cancel()
 			_ = d.ask(ctx, id, srv, st)
 		}()
 	}

@@ -804,3 +804,17 @@ func TestAgentsHearOfAnOpenServer(t *testing.T) {
 		t.Errorf("an open server that has no stream for strangers: %+v, asked %d times for the stream", s, streams.Load()-before)
 	}
 }
+
+// Nobody waits for the first question to a server. So each page of its tools has a time of its own, and a
+// long list is no server that does not answer.
+func TestQuestionHasTimeForALongList(t *testing.T) {
+	up := httptest.NewServer(&pagedServer{pages: threePages()})
+	t.Cleanup(up.Close)
+	d := newEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(deepwiki(up.URL)))
+	pages := &pageTimes{next: d.httpClient.Transport}
+	d.httpClient.Transport = pages
+	client := start(t, d)
+	if s := answered(t, client); s.ToolCount != 4 || len(pages.ends) != 3 || !pages.ends[1].After(pages.ends[0]) || !pages.ends[2].After(pages.ends[1]) {
+		t.Errorf("status %+v, the pages can wait until %v", s, pages.ends)
+	}
+}

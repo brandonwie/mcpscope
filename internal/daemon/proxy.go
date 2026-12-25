@@ -3,6 +3,7 @@ package daemon
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,8 +38,9 @@ type proxyMemory struct {
 	// makes such a request, so only an agent can show that it works again. Guarded by Daemon.mu.
 	kept map[*serverState]bool
 	// lists has the tool lists that came in pages so far, see tools.go. Guarded by Daemon.mu.
-	lists     map[*serverState]*toolList
-	listLimit time.Duration // for tests. Zero stands for requestLimit.
+	lists map[*serverState]*toolList
+	// For tests. Zero stands for requestLimit and searchLimit.
+	listLimit, searchLimit time.Duration
 }
 
 func (p *proxyMemory) keep(st *serverState) { p.kept = remember(p.kept, st, true) }
@@ -167,6 +169,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	ctx, release := g.bind(ctx)
 	defer release()
 	enabled := g.enabled && g.exposure == "native" && g.ctx.Err() == nil
+	target := upstream{key: key, srv: srv, st: st, g: g}
 	authOK, _, _ := d.serverAuthState(serverID, srv)
 	ev := ActivityEvent{Server: serverID, Repo: slug, Method: req.Method, CacheStatus: "SKIP"}
 
@@ -176,8 +179,8 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 		var instructions string
 		var hasResources, hasPrompts bool
 		if enabled && authOK && srv.Transport == "http" {
-			err := d.ensureUpstreamSession(ctx, serverID, srv, st)
-			d.lookAfter(upstream{key: key, g: g}, started, err)
+			err := d.ensureUpstreamSession(ctx, target)
+			d.lookAfter(target, started, err)
 			st.mu.Lock()
 			instructions = st.instructions
 			hasResources = st.hasResources
@@ -200,7 +203,6 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	target := upstream{key: key, srv: srv, st: st, g: g}
 	if srv.UsesDaemonStdio() {
 		release, err := d.attachStdio(&target, r.Header.Get(worktreeHeader))
 		if err != nil {
@@ -284,14 +286,15 @@ func (g grant) bind(parent context.Context) (context.Context, context.CancelFunc
 // upstream is a server as one request reaches it. The st of a local server ends with its process
 // child, and local is what stays.
 type upstream struct {
-	child  *stdio.Client
-	local  *serverState
-	key    scope
-	srv    manifest.ServerConfig
-	st     *serverState
-	g      grant
-	check  bool // the service asks, and not an agent
-	writes bool // the request can change something at the server
+	child   *stdio.Client
+	local   *serverState
+	key     scope
+	srv     manifest.ServerConfig
+	st      *serverState
+	g       grant
+	check   bool // the service asks, and not an agent
+	listing bool // the request is a part of a list that the service reads, see learnList
+	writes  bool // the request can change something at the server
 }
 
 func (u upstream) cacheKey(method string, params json.RawMessage) string {
@@ -342,8 +345,22 @@ func (d *Daemon) callLocal(ctx context.Context, u upstream, req rpcRequest) (jso
 		}
 		return nil, rpcErr
 	}
-	d.changeServer(u.key.server, u.local, func() { u.local.lastError = "" })
+	if !u.listing {
+		d.works(u)
+	}
 	return reply.Result, nil
+}
+
+// works ends the problem of a server that answered. A check only asks for the tools, so it does not end
+// the problem of another request.
+func (d *Daemon) works(u upstream) {
+	st := cmp.Or(u.local, u.st)
+	d.changeServer(u.key.server, st, func() {
+		if !u.check || !d.proxy.kept[st] {
+			st.lastError = ""
+		}
+	})
+	d.proxy.retries.answered(u.key.server)
 }
 
 // failed keeps err as the last error of server id and makes the other changes that belong to it.
@@ -397,11 +414,11 @@ func (d *Daemon) callUpstreamToolsList(ctx context.Context, u upstream, req rpcR
 		return nil, "SKIP", err
 	}
 	key := u.cacheKey(req.Method, req.Params)
+	var params struct{ Cursor json.RawMessage }
+	_ = json.Unmarshal(req.Params, &params)
+	cursor := cursorOf(params.Cursor)
 	load := func(ctx context.Context) ([]byte, bool, time.Duration, error) {
 		raw, err := d.forwardGranted(ctx, u, req)
-		var params struct{ Cursor json.RawMessage }
-		_ = json.Unmarshal(req.Params, &params)
-		cursor := cursorOf(params.Cursor)
 		if req.Method == "tools/list" {
 			d.learnTools(u, cursor, raw, err)
 		}
@@ -416,6 +433,9 @@ func (d *Daemon) callUpstreamToolsList(ctx context.Context, u upstream, req rpcR
 	raw, status, err := d.cache.GetOrLoad(ctx, u.key.server, cache.Tier1Discovery, key, true, bypass || u.srv.CacheMode == "off", load)
 	if u.g.ctx.Err() != nil {
 		return nil, status, context.Canceled
+	}
+	if status == "HIT" && req.Method == "tools/list" && !u.listing {
+		d.learnCached(u, cursor, raw)
 	}
 	return raw, status, err
 }
@@ -499,11 +519,15 @@ func (st *serverState) connects(ctx context.Context) (_ context.Context, done fu
 	return ctx, func() { show(false); stop(); cancel() }
 }
 
+// readServer connects to a server and reads its tools. Only the server knows how many pages its list
+// has. So each answer has its own limit, and the whole list has the one of allTools.
 func (d *Daemon) readServer(ctx context.Context, serverID string, srv manifest.ServerConfig, st *serverState) ([]gatewayTool, error) {
-	if err := d.ensureUpstreamSession(ctx, serverID, srv, st); err != nil {
+	u := upstream{key: scope{server: serverID}, srv: srv, st: st, g: grant{ctx: st.ctx}, check: true, listing: true}
+	first, cancel := context.WithTimeout(ctx, d.checkTime())
+	defer cancel()
+	if err := d.ensureUpstreamSession(first, u); err != nil {
 		return nil, err
 	}
-	u := upstream{key: scope{server: serverID}, srv: srv, st: st, g: grant{ctx: st.ctx}, check: true}
 	return d.allTools(ctx, u, true)
 }
 
@@ -514,7 +538,8 @@ var handshake, _ = json.Marshal(map[string]any{
 	"clientInfo":      map[string]string{"name": "mcpscope", "version": version.Version},
 })
 
-func (d *Daemon) ensureUpstreamSession(ctx context.Context, serverID string, srv manifest.ServerConfig, st *serverState) error {
+func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) error {
+	serverID, srv, st := u.key.server, u.srv, u.st
 	st.initMu.Lock()
 	defer st.initMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -558,7 +583,7 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, serverID string, srv
 		st.hasPrompts = initRes.Capabilities != nil && len(initRes.Capabilities["prompts"]) > 0 && string(initRes.Capabilities["prompts"]) != "null"
 		st.listChanged = tools.ListChanged
 		st.connected = true
-		if !d.proxy.kept[st] {
+		if !u.listing && !d.proxy.kept[st] {
 			st.lastError = ""
 		}
 		st.lastConnectedAt = time.Now()
@@ -587,7 +612,7 @@ func (d *Daemon) listen(serverID string, srv manifest.ServerConfig, st *serverSt
 
 func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequest) (json.RawMessage, error) {
 	serverID, srv, st := u.key.server, u.srv, u.st
-	if err := d.ensureUpstreamSession(ctx, serverID, srv, st); err != nil {
+	if err := d.ensureUpstreamSession(ctx, u); err != nil {
 		return nil, err
 	}
 	st.mu.Lock()
@@ -602,7 +627,7 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 				st.upstreamSession = ""
 				st.connected = false
 			})
-			if ierr := d.ensureUpstreamSession(ctx, serverID, srv, st); ierr != nil {
+			if ierr := d.ensureUpstreamSession(ctx, u); ierr != nil {
 				return nil, ierr
 			}
 			st.mu.Lock()
@@ -630,11 +655,10 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 			st.upstreamSession = newSess
 		}
 		st.connected = true
-		if !u.check || !d.proxy.kept[st] {
-			st.lastError = ""
-		}
 	})
-	d.proxy.retries.answered(serverID)
+	if !u.listing {
+		d.works(u)
+	}
 	return raw, nil
 }
 
