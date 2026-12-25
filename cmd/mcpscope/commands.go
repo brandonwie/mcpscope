@@ -261,8 +261,9 @@ func serviceCommands() []command {
 			name: "service", args: "<status|install|uninstall|restart>", setup: setupService,
 			summary: "Check, install, restart or remove the background service",
 			about: `The service is a LaunchAgent on macOS and a systemd user unit on Linux. After an update of
-MCPScope, a restart makes it run the new version. On a computer without systemd, your own
-start-up script must keep mcpscope serve running.`,
+MCPScope, a restart makes it run the new version. Agents go on with their work after it. Only a
+tool call that runs at that moment fails. On a computer without systemd, your own start-up script
+must keep mcpscope serve running.`,
 			example: "mcpscope service restart",
 		},
 		{
