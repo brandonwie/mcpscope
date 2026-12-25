@@ -106,7 +106,10 @@ func TestCompletionOfBackups(t *testing.T) {
 		"mcpscope backups delete ":                         second + " " + first,
 		"mcpscope backups delete " + second + " ":          first,
 		"mcpscope backups delete --older-than ":            "7d 30d 90d",
+		"mcpscope backups delete --older-than 30d ":        "",
 		"mcpscope restore ":                                second + " " + first,
+		"mcpscope restore --json ":                         second + " " + first,
+		"mcpscope restore --last ":                         "",
 		"mcpscope restore --state-dir ~/nothing-here ":     "",
 		"mcpscope restore --state-dir=" + home + " " + "2": second + " " + first,
 	} {
