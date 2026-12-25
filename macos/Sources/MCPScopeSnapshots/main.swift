@@ -136,6 +136,9 @@ private func render(to folder: String, _ options: Options) async {
     // One wait for all windows: lists and materials need a moment to draw.
     try? await Task.sleep(for: .seconds(1.2))
     for act in acts { await act() }
+    // With the cursor in a field for a key, the system shows a menu with the password managers of this Mac over the form.
+    for (window, _, _) in ready where (window.firstResponder as? NSTextView)?.delegate is NSSecureTextField { window.makeFirstResponder(nil) }
+    try? await Task.sleep(for: .seconds(0.5))
     func shoot(_ window: NSWindow, _ name: String) -> Process {
         let shot = Process()
         shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
