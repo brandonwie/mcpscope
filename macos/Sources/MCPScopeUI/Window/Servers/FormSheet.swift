@@ -1,3 +1,4 @@
+import AppKit
 import MCPScopeCore
 import SwiftUI
 
@@ -13,6 +14,9 @@ struct FormSheet<Fields: View>: View {
     let button: String
     /// What the change is about.
     let item: PendingItem
+    /// How often another program has changed what the form is about. The next press can still be meant for the old state: the second
+    /// half of a double click, or a Return key that is held down. So the button rests for a moment, and Return never presses it again.
+    var news = 0
     /// What the user still has to enter, or why the change cannot work now.
     let missing: String?
     let submit: @MainActor () async -> Bool
@@ -23,6 +27,8 @@ struct FormSheet<Fields: View>: View {
     @State private var isRunning = false
     /// The change goes on when the user closes the form. Its end must not close the next form then.
     @State private var submission: Task<Void, Never>?
+    /// The news that the user has had a moment to see.
+    @State private var seenNews = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -55,12 +61,25 @@ struct FormSheet<Fields: View>: View {
                 LateProgress(isActive: isBusy)
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(button, action: start)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(missing != nil || isBusy)
+                    .keyboardShortcut(news == 0 ? .defaultAction : nil)
+                    .disabled(missing != nil || isBusy || news != seenNews)
             }
             .padding([.horizontal, .bottom], 20)
         }
         .frame(width: 480)
+        .task(id: news) {
+            // The user decides how far apart the two halves of a double click can be.
+            try? await Task.sleep(for: .seconds(max(1, NSEvent.doubleClickInterval)))
+            if !Task.isCancelled { seenNews = news }
+        }
+        // VoiceOver is at the button or in a field, and does not say that a text has come above it.
+        .onChange(of: failure?.id) {
+            guard let failure else { return }
+            let text: String = [failure.text, failure.detail].compactMap { $0 }.joined(separator: " ")
+            var speech = AttributedString(text)
+            speech.accessibilitySpeechAnnouncementPriority = .high
+            AccessibilityNotification.Announcement(speech).post()
+        }
         .onDisappear {
             forgetFailure()
             submission?.cancel()

@@ -88,6 +88,9 @@ extension Scene {
         }, act: { _, window, change in
             change()
             await window.pressReturn(afterTyping: "example")
+            // Somebody presses twice. The second press must not save the key for an address that nobody has read.
+            await window.pressReturn()
+            await settle(1)
         }))
         all.append(changed("window-servers-question-again", .window(.servers("notion")), by: { state in
             state.set("notion", ["url": "https://notion-proxy.example/mcp"])

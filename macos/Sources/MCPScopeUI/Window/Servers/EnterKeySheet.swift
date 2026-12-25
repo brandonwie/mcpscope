@@ -22,12 +22,13 @@ private struct KeyForm: View {
     @State var seen: Seen
     @State var question: KeyQuestion
     @State var entries: KeyEntries
+    @State private var news = 0
     @FocusState private var isAtKey: Bool
 
     var body: some View {
         let hasSeveral = entries.headers.count > 1
         FormSheet(title: question.title, explanation: question.explanation, button: question.button,
-                  item: .server(server), missing: store.keyObstacle ?? entries.missing, submit: save) {
+                  item: .server(server), news: news, missing: store.keyObstacle ?? entries.missing, submit: save) {
             Section {
                 // A key is only for this address.
                 if let address = seen.address {
@@ -75,5 +76,6 @@ private struct KeyForm: View {
         let row = store.server(server), headers = row?.keyHeaders ?? []
         (seen, question) = (store.seen(.server(server)), KeyQuestion(for: server, row))
         if headers != entries.headers { entries = KeyEntries(headers: headers) }
+        news += 1
     }
 }
