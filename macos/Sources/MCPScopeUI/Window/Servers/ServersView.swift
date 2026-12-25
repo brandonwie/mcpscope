@@ -22,7 +22,7 @@ struct ServersView: View {
                     .inspectorColumnWidth(min: 280, ideal: 300, max: 420)
                     .toolbar { details }
             }
-            .navigationTitle("Servers")
+            .navigationTitle(Route.Section.servers.title)
             .navigationSubtitle(subtitle(for: rows))
             .sheet(isPresented: $isAdding) { AddServerSheet() }
             .sheet(item: keyRequest) { EnterKeySheet(server: $0.id) }

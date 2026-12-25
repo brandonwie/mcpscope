@@ -21,7 +21,7 @@ struct ActivityView: View {
                     .help("Choose which requests the table shows")
                 }
             }
-            .navigationTitle("Activity")
+            .navigationTitle(Route.Section.activity.title)
     }
 
     private var server: String? {

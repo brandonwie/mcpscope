@@ -16,7 +16,7 @@ struct ConnectView: View {
                 if store.isFirstStart { CommandLineToolHint() }
             }
         }
-        .navigationTitle("Connect")
+        .navigationTitle(Route.Section.connect.title)
         .dropDestination(for: URL.self) { items, _ in !store.hasLegacyHome && store.scan(dropped: items) } isTargeted: { isDropTarget = $0 }
         // Somebody can also import servers and connect repositories in the Terminal while the page is open.
         .task(id: store.servers.map(\.name)) { store.loadImports() }

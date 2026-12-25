@@ -9,7 +9,7 @@ struct RepositoryView: View {
     var body: some View {
         switch store.repositoryPage(for: slug) {
         case .noState:
-            PageForm { Section { AnswerBlock() } }.navigationTitle("Repositories")
+            PageForm { Section { AnswerBlock() } }.navigationTitle(Route.Section.repos.title)
         case .noRepository:
             RepositoryInvitation(title: "No Repository Yet", text: "Connect one to choose its servers.")
         case let .notConnected(name):

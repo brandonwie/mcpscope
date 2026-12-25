@@ -20,7 +20,7 @@ struct OverviewView: View {
                 }
             }
         }
-        .navigationTitle("Overview")
+        .navigationTitle(Route.Section.overview.title)
         .toolbar { ReloadButton(isLoading: store.configFiles.isLoading || store.backups.isLoading) }
         .loadsResults {
             store.loadConfigFiles()

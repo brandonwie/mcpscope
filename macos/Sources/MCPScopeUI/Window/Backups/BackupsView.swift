@@ -10,7 +10,7 @@ struct BackupsView: View {
 
     var body: some View {
         content
-            .navigationTitle("Backups")
+            .navigationTitle(Route.Section.backups.title)
             .toolbar { ReloadButton(isLoading: store.backups.isLoading) }
             .loadsResults { store.loadBackups() }
             .onChange(of: store.route) { if store.route.name != nil { several = [] } }

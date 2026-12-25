@@ -20,7 +20,7 @@ struct HealthView: View {
             }
             VersionsSection()
         }
-        .navigationTitle("Health")
+        .navigationTitle(Route.Section.health.title)
         .toolbar {
             RewriteButton()
             ReloadButton(title: "Check Again", isLoading: store.health.isLoading || store.audit.isLoading)

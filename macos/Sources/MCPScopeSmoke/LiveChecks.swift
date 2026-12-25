@@ -79,6 +79,10 @@ extension MCPScopeSmoke {
                 _ = try await cli.runRaw(["help", String(command.split(separator: " ")[1])])
             }
         }
+        // `mcpscope open` and the links of the app name the same places.
+        let help = String(decoding: try await cli.runRaw(["help", "open"]), as: UTF8.self)
+        let named = help.firstMatch(of: #/The sections are (.+)\./#)?.1.split(separator: #/, | and /#).map(String.init) ?? []
+        try expect(Set(named) == Set(Route.Section.allCases.map(\.rawValue)), "the places of the tool: \(named)")
         try await checkLiveService(cli, store)
     }
 

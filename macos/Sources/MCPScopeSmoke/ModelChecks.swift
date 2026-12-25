@@ -134,7 +134,8 @@ extension MCPScopeSmoke {
         for section in Route.Section.allCases {
             try expect(route("mcpscope://show/\(section.rawValue)")?.section == section, "a link to \(section)")
         }
-        try expect(!Route.Section.sidebar.contains(.settings) && Route.Section.sidebar.count == 7, "seven sections in the sidebar")
+        try expect(Route.Section.sidebar.map(\.title) == ["Overview", "Servers", "Activity", "Repositories", "Connect", "Health", "Backups"],
+                   "the places of the window, for the sidebar, the menu and the pages: \(Route.Section.sidebar.map(\.title))")
         try expect(Route(.health, name: "x") == .health && Route(.repos, name: "x").name == "x", "routes from a section")
     }
 }

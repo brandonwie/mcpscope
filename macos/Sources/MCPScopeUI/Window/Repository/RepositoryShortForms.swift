@@ -73,6 +73,6 @@ struct RepositoryInvitation: View {
             Button("Connect Repository…") { store.chooseFolder() }.buttonStyle(.borderedProminent)
         }
         .asPage()
-        .navigationTitle("Repositories")
+        .navigationTitle(Route.Section.repos.title)
     }
 }

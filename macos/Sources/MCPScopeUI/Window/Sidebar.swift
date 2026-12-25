@@ -16,16 +16,15 @@ struct Sidebar: View {
         VStack(spacing: 0) {
             ScrollViewReader { list in
                 List(selection: selection) {
-                    Label("Overview", systemImage: "gauge.with.dots.needle.50percent")
+                    place(.overview, "gauge.with.dots.needle.50percent")
                         .badge(badge).accessibilityValue(problems == 0 ? "" : "\(problems) \(problems == 1 ? "problem" : "problems")")
-                        .isPlace(.section(.overview))
-                    Label("Servers", systemImage: "server.rack").isPlace(.section(.servers))
-                    Label("Activity", systemImage: "list.bullet.rectangle").isPlace(.section(.activity))
+                    place(.servers, "server.rack")
+                    place(.activity, "list.bullet.rectangle")
                     SidebarRepositories()
                     Section {
-                        Label("Connect", systemImage: "plus.circle").isPlace(.section(.connect))
-                        Label("Health", systemImage: "stethoscope").isPlace(.section(.health))
-                        Label("Backups", systemImage: "clock.arrow.circlepath").isPlace(.section(.backups))
+                        place(.connect, "plus.circle")
+                        place(.health, "stethoscope")
+                        place(.backups, "clock.arrow.circlepath")
                     } header: {
                         Text("Setup").foregroundStyle(SidebarDetail())
                     }
@@ -50,6 +49,10 @@ struct Sidebar: View {
                 RoundedRectangle(cornerRadius: 10).strokeBorder(.tint, lineWidth: 2).padding([.horizontal, .bottom], 5).allowsHitTesting(false)
             }
         }
+    }
+
+    private func place(_ section: Route.Section, _ symbol: String) -> some View {
+        Label(section.title, systemImage: symbol).isPlace(.section(section))
     }
 
     private var problems: Int { store.problemCount }
@@ -118,7 +121,7 @@ private struct SidebarRepositories: View {
             }
         } header: {
             HStack(spacing: 4) {
-                Group { if canClose { title } else { Text("Repositories") } }.foregroundStyle(SidebarDetail())
+                Group { if canClose { title } else { Text(Route.Section.repos.title) } }.foregroundStyle(SidebarDetail())
                 Spacer(minLength: 0)
                 Button("Connect Repository…", systemImage: "plus") { store.chooseFolder() }
                     .labelStyle(.iconOnly).buttonStyle(.borderless).help("Connect a repository")
@@ -138,7 +141,7 @@ private struct SidebarRepositories: View {
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { store.preferences.showsRepositories.toggle() }
         } label: {
             HStack(spacing: 5) {
-                Text("Repositories")
+                Text(Route.Section.repos.title)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 8, weight: .bold))
                     .rotationEffect(.degrees(isOpen ? 90 : 0))
