@@ -385,8 +385,11 @@ func (c *change) goBack(item *BackedUpItem) error {
 	now, _, err := describe(saved.OriginalPath)
 	isFile := func(i *BackedUpItem) bool { return i.EntryType == "file" || i.EntryType == "absent" }
 	switch {
-	case err != nil || saved.sameAs(now):
+	case err != nil:
 		return err
+	case saved.sameAs(now):
+		saved.removeFolders() // a write that failed can have made them
+		return nil
 	case item.Kind == "manifest" && now.sum() != filepath.Base(item.AfterRel):
 		return errOthers
 	case slices.Contains(locked, item.Kind):
@@ -402,7 +405,19 @@ func (c *change) goBack(item *BackedUpItem) error {
 	case !isLeft(item.AfterSHA256, now):
 		return errOthers
 	}
-	return c.put(item.place(), saved, nil, func() error { return saved.putBack(c.bundle, now) })
+	return c.putBack(item.place(), saved, nil, c.bundle, now)
+}
+
+// putBack makes a path what a backup has. now says what is there, and text what a file has then. For a folder or a link
+// that has to go first. It is a write of its own, because the second one can fail.
+func (c *change) putBack(path string, saved *BackedUpItem, text []byte, bundle string, now BackedUpItem) error {
+	if now.EntryType != "absent" && (saved.EntryType == "dir" || saved.EntryType == "symlink") {
+		none := &BackedUpItem{EntryType: "absent", OriginalPath: saved.OriginalPath}
+		if err := c.put(path, none, nil, func() error { return none.putBack(bundle, now) }); err != nil {
+			return err
+		}
+	}
+	return c.put(path, saved, text, func() error { return saved.putBack(bundle, now) })
 }
 
 // isBack reports whether a path is as the backup has it. Of a global agent config only the servers count, or how
@@ -427,7 +442,7 @@ func (item *BackedUpItem) isBack(bundle string) bool {
 	return err == nil && ok && len(removed)+len(added) == 0
 }
 
-// putBack makes a path what it was. now says what is there.
+// putBack makes a path what it was. now says what is there. A folder or a link only comes where nothing is.
 func (item *BackedUpItem) putBack(bundle string, now BackedUpItem) error {
 	switch item.EntryType {
 	case "absent":
@@ -446,11 +461,8 @@ func (item *BackedUpItem) putBack(bundle string, now BackedUpItem) error {
 		}
 		return writePrivateFile(item.OriginalPath, raw, mode)
 	case "dir":
-		return replaceDir(filepath.Join(bundle, item.SnapshotRel), item.OriginalPath)
+		return copyDir(filepath.Join(bundle, item.SnapshotRel), item.OriginalPath)
 	case "symlink":
-		if err := item.clear(now); err != nil {
-			return err
-		}
 		if err := os.MkdirAll(filepath.Dir(item.OriginalPath), 0o700); err != nil {
 			return err
 		}
@@ -459,12 +471,19 @@ func (item *BackedUpItem) putBack(bundle string, now BackedUpItem) error {
 	return fmt.Errorf("unknown entry type %q", item.EntryType)
 }
 
-// remove deletes what was not there before, and the folders above it that were not there either. When it
-// is a whole folder, the caller knows that nobody else has files in it.
+// remove deletes what was not there before, and the folders above it that were not there either. When it is a whole
+// folder, the caller knows from now that nobody else has files in it.
 func (item *BackedUpItem) remove(now BackedUpItem) error {
 	remove := os.Remove
 	if now.EntryType == "dir" {
-		remove = os.RemoveAll
+		remove = func(path string) error {
+			return renderer.RemoveFolder(path, func(folder string) error {
+				if is, _, err := describe(folder); err != nil || !now.sameAs(is) {
+					return errors.Join(errOthers, err)
+				}
+				return nil
+			})
+		}
 	}
 	if err := remove(item.OriginalPath); err != nil && !os.IsNotExist(err) {
 		return err
@@ -490,18 +509,3 @@ var (
 	ownFiles   = map[string][]string{"codex": {"config.toml"}, "agy": {"plugin.json", "mcp_config.json"}}
 	serverFile = map[string]string{"claude": ".mcp.json", "codex": "config.toml", "agy": "mcp_config.json", "opencode": "opencode.json"}
 )
-
-// clear makes room for a link. A real folder goes away only when nobody else has files in it.
-func (item *BackedUpItem) clear(now BackedUpItem) error {
-	if now.EntryType == "dir" {
-		for _, name := range ownFiles[item.Vendor] {
-			if err := os.Remove(filepath.Join(item.OriginalPath, name)); err != nil && !os.IsNotExist(err) {
-				return err
-			}
-		}
-	}
-	if err := os.Remove(item.OriginalPath); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return nil
-}

@@ -327,6 +327,68 @@ func TestALinkThatAChangeMakesGoesBack(t *testing.T) {
 	s.same("after the rollback", s.tree(s.at("web-app")), before)
 }
 
+// A link comes back in the place of a folder, and that takes two steps on the disk. When the second one failed, the rollback
+// took the work of the first one for that of somebody else.
+func TestARollbackAfterHalfOfAStep(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.shareFiles(web)
+	id := s.connect(web, with("notion"), takeover).BackupID
+	before := s.work()
+	s.editBackup(id, func(_ map[string]any, items []map[string]any) {
+		for _, item := range items {
+			if item["entry_type"] == "symlink" && item["vendor"] == "codex" {
+				item["symlink_target"] = strings.Repeat("x", 5000) // no link can be that long
+			}
+		}
+	})
+	_, err := Restore(s.state, id)
+	s.mentions(err, "nothing was changed", "~/web-app/.codex")
+	s.same("after the rollback", s.work(), before)
+}
+
+// A write that fails can have made the folder for its file already.
+func TestARollbackLeavesNoEmptyFolder(t *testing.T) {
+	s := newSandbox(t)
+	web := s.newRepo("web-app")
+	path := filepath.Join(web, ".agents", "plugins", "mcp_config.json")
+	before := s.tree(web)
+	_, err := withBackup(s.state, BackupRecord{}, func(c *change) error { return c.save("repo_stub", "agy", path) }, func(c *change) error {
+		return c.writing(renderer.Write{Agent: "agy", Path: path, Text: []byte("{}")}, func() error {
+			s.must(os.MkdirAll(filepath.Dir(path), 0o755))
+			return errors.New("the disk is full")
+		})
+	})
+	s.mentions(err, "nothing was changed", "the disk is full")
+	s.same("after the rollback", s.tree(web), before)
+}
+
+// Files of the owner can come into the folder that was a link right before the link comes back.
+func TestAFileThatComesIntoTheFolderOfALink(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.shareFiles(web)
+	id := s.connect(web, with("notion"), takeover).BackupID
+	later, folder := filepath.Join(web, ".codex", "prompts.md"), filepath.Join(web, ".codex")
+	s.meanwhile(3, func() { s.write(later, "later\n") }, func() {
+		s.says(s.restore(id), "~/web-app/.codex did not become a link to ~/shared/codex again, because there are other files in it now.")
+	})
+	if text := s.read(later); text != "later\n" || len(s.tree(folder)) != 3 {
+		t.Errorf("%q %q", text, s.tree(folder))
+	}
+
+	now, _, err := describe(folder)
+	s.must(err)
+	s.write(filepath.Join(folder, "review.md"), "even later\n")
+	files := s.tree(web)
+	if err := (&BackedUpItem{EntryType: "absent", OriginalPath: folder}).putBack("", now); !errors.Is(err, errOthers) {
+		t.Errorf("%v", err)
+	}
+	s.same("after the last look", s.tree(web), files)
+}
+
 // The end of a restore can fail too, and then everything goes back. The list of backups said all the same that this one is
 // restored, so the next connect did not take back the change that was stopped.
 func TestARestoreThatFailsAtItsEndLeavesNoMark(t *testing.T) {

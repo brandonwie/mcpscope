@@ -165,3 +165,32 @@ func TestALeftoverBesideALinkGoes(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// A folder that cannot go stays as a whole, and nobody ever finds a part of it.
+func TestAFolderGoesInOneStep(t *testing.T) {
+	dir := t.TempDir()
+	folder := filepath.Join(dir, "b3-repo-mcp")
+	file := filepath.Join(folder, "skills", "deploy", "SKILL.md")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o755), os.WriteFile(file, []byte("deploy\n"), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	for _, reason := range []error{ErrFileChanged, nil} {
+		err := RemoveFolder(folder, func(aside string) error {
+			_, gone := os.Lstat(folder)
+			text, err := os.ReadFile(filepath.Join(aside, "skills", "deploy", "SKILL.md"))
+			if !os.IsNotExist(gone) || err != nil || string(text) != "deploy\n" {
+				t.Errorf("%v %v %q", gone, err, text)
+			}
+			return reason
+		})
+		if !errors.Is(err, reason) {
+			t.Errorf("%v", err)
+		}
+		left, _ := filepath.Glob(filepath.Join(dir, "*"))
+		hidden, _ := filepath.Glob(filepath.Join(dir, ".*"))
+		text, _ := os.ReadFile(file)
+		if len(hidden) != 0 || (len(left) == 1 && string(text) == "deploy\n") != (reason != nil) {
+			t.Errorf("%v: %q %q %q", reason, left, hidden, text)
+		}
+	}
+}

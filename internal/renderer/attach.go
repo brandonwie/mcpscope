@@ -376,7 +376,7 @@ func (r *reconciler) attachAGY(wt string) error {
 	if err := r.apply("agy", meta, meta, plugin, next, rec, false, ""); err != nil || !replaced || r.DryRun || r.CheckOnly {
 		return err
 	}
-	return r.writing(Write{Agent: "agy", Path: b3Plugin}, func() error { return os.RemoveAll(b3Plugin) })
+	return r.writing(Write{Agent: "agy", Path: b3Plugin}, func() error { return RemoveFolder(b3Plugin, func(string) error { return nil }) })
 }
 
 // replacedPlugin says what goes away with the plugin of B3.

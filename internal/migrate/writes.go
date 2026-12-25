@@ -54,7 +54,8 @@ func (c *change) writing(w renderer.Write, do func() error) error {
 	return c.put(w.Path, after, w.Text, do)
 }
 
-// put makes one write, and notes it before that. after is what the path becomes, and text what a file has then.
+// put makes one write, and notes it before that. after is what the path becomes, and text what a file has then. do is one
+// step on the disk. When it fails, the path is as it was, so the note goes away again.
 func (c *change) put(path string, after *BackedUpItem, text []byte, do func() error) error {
 	now, old, err := describe(path)
 	if err != nil {

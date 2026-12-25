@@ -222,15 +222,24 @@ func (r *restoration) obstacle(item *BackedUpItem, now BackedUpItem, text []byte
 			return path, r.stays(item)
 		}
 	}
-	if item.EntryType == "symlink" {
-		entries, _ := os.ReadDir(path)
-		for _, e := range entries {
-			if !slices.Contains(ownFiles[item.Vendor], e.Name()) {
-				return path, item.unlikeBefore() + ", because there are other files in it now."
-			}
-		}
+	if why := item.crowded(); why != "" {
+		return path, why
 	}
 	return "", ""
+}
+
+// crowded says that a link cannot come back, because somebody else has files in the folder that is there now, or "".
+func (item *BackedUpItem) crowded() string {
+	if item.EntryType != "symlink" {
+		return ""
+	}
+	entries, _ := os.ReadDir(item.OriginalPath)
+	for _, e := range entries {
+		if !slices.Contains(ownFiles[item.Vendor], e.Name()) {
+			return item.unlikeBefore() + ", because there are other files in it now."
+		}
+	}
+	return ""
 }
 
 // unlikeBefore is the first half of the sentence about an item that stays as it is now.
@@ -332,9 +341,13 @@ func (r *restoration) putFileBack(item *BackedUpItem) (err error) {
 		return r.putEntriesBack(item, takenEntries{item.Removed, item.Added})
 	}
 	if !item.sameAs(now) {
-		if !r.mayGo(item, now) {
+		why := item.crowded() // somebody can have worked there since the plan
+		if why == "" && !r.mayGo(item, now) {
+			why = r.stays(item)
+		}
+		if why != "" {
 			if _, said := r.notes[path]; !said {
-				r.notes[path] = r.stays(item)
+				r.notes[path] = why
 			}
 			return nil
 		}
@@ -345,7 +358,7 @@ func (r *restoration) putFileBack(item *BackedUpItem) (err error) {
 		}
 		text, err := item.content(r.bundle)
 		if err == nil {
-			err = r.undo.put(r.undo.at(path).place(), item, text, func() error { return item.putBack(r.bundle, now) })
+			err = r.undo.putBack(r.undo.at(path).place(), item, text, r.bundle, now)
 		}
 		if err != nil {
 			return err

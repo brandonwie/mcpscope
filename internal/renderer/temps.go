@@ -2,6 +2,7 @@ package renderer
 
 import (
 	"cmp"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -76,6 +77,24 @@ func RemoveTemps(opts Options, dirs ...string) {
 	for _, path := range tempsIn(places...) {
 		_ = os.RemoveAll(path)
 	}
+}
+
+// RemoveFolder takes a folder away in one step, so that nobody ever finds a part of it. ready gets its turn when nobody
+// can work in it any more, and its error brings the folder back.
+func RemoveFolder(path string, ready func(folder string) error) error {
+	tmp, err := os.MkdirTemp(filepath.Dir(path), ".mcpscope-bk-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	folder := filepath.Join(tmp, filepath.Base(path))
+	if err := os.Rename(path, folder); err != nil {
+		return err
+	}
+	if err := ready(folder); err != nil {
+		return errors.Join(err, os.Rename(folder, path))
+	}
+	return nil
 }
 
 // removeTemps does this for some folders, and tells it.

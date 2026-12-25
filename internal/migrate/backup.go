@@ -388,9 +388,9 @@ func writePrivateFile(path string, data []byte, mode os.FileMode) error {
 	return nil
 }
 
-// replaceDir puts a copy of a folder where dst is. The copy is complete before it gets that name, so
+// copyDir puts a copy of a folder where nothing is. The copy is complete before it gets that name, so
 // a stop in the middle never leaves a part of it there.
-func replaceDir(src, dst string) error {
+func copyDir(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
 	}
@@ -401,9 +401,6 @@ func replaceDir(src, dst string) error {
 	defer os.RemoveAll(tmp)
 	made := filepath.Join(tmp, filepath.Base(dst))
 	if err := copyDirPrivate(src, made); err != nil {
-		return err
-	}
-	if err := os.RemoveAll(dst); err != nil {
 		return err
 	}
 	return os.Rename(made, dst)
