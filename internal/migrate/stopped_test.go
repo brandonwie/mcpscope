@@ -116,7 +116,7 @@ func (s *sandbox) shareFiles(web string) (shared string) {
 }
 
 // restorable are changes with a restore that writes many files. Some have the access token in them,
-// one is a whole folder, and in one world links lead to files that are not only for this repository.
+// one is a whole folder, and links lead to files of the owner.
 var restorable = map[string]func(s *sandbox, web string) (id string){
 	"connect over links": func(s *sandbox, web string) string {
 		s.shareFiles(web)
@@ -128,6 +128,13 @@ var restorable = map[string]func(s *sandbox, web string) (id string){
 		s.write(filepath.Join(s.home, ".claude.json"), `{"mcpServers": {`+notionEntry+`}}`)
 		s.write(filepath.Join(s.home, ".codex", "config.toml"), "[mcp_servers.notion]\nurl = \"https://mcp.notion.com/mcp\"\n")
 		return s.connect(web, with("notion"), takeover, func(o *AdoptOptions) { o.PruneGlobal, o.Confirm = true, []string{"prune"} }).BackupID
+	},
+	"connect before the owner moved files": func(s *sandbox, web string) string {
+		s.write(filepath.Join(web, ".mcp.json"), configs[".mcp.json"])
+		id := s.connect(web, with("notion")).BackupID
+		s.moveAway(web, ".mcp.json", ".mcp.json")
+		s.moveAway(web, ".codex/config.toml", ".codex")
+		return id
 	},
 	"disconnect": func(s *sandbox, web string) string {
 		s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}}`)

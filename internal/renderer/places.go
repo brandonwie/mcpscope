@@ -17,6 +17,7 @@ type Place struct {
 	Kind  string // "receipt" | "exclude" | "repo_stub" | "global_config" | "legacy", as in a backup
 	Agent string
 	Path  string
+	Moved bool // a config file of the repository that its owner put behind a link: see moved
 }
 
 // Places lists all that writing or cleaning the config of some agents may change for a
@@ -33,13 +34,14 @@ func Places(m *manifest.Manifest, slug string, agents []string, opts Options) ([
 		root = "" // the folder is gone
 	}
 	r := &reconciler{Options: opts, m: m, slug: slug, repo: m.Repos[slug], root: root}
+	r.agents = agents
 	receipts, _, err := r.loadReceipts()
 	if err != nil {
 		return nil, err
 	}
-	list := []Place{{"receipt", "", receipts}}
+	list := []Place{{Kind: "receipt", Path: receipts}}
 	add := func(kind, agent, path string) {
-		if p := (Place{kind, agent, path}); !slices.Contains(list, p) {
+		if p := (Place{Kind: kind, Agent: agent, Path: path}); !slices.Contains(list, p) {
 			list = append(list, p)
 		}
 	}
@@ -68,6 +70,11 @@ func Places(m *manifest.Manifest, slug string, agents []string, opts Options) ([
 			add("global_config", "claude", path)
 		} else if dir := rec.folder(key); dir != "" && !settings && slices.Contains(agents, rec.Vendor) && !slices.Contains(folders, dir) {
 			add("repo_stub", rec.Vendor, key)
+		}
+		if dir := rec.folder(key); slices.Contains(agents, rec.Vendor) && key == ConfigFile(dir, rec.Vendor) {
+			if path := r.moved(dir, rec.Vendor); path != "" {
+				list = append(list, Place{"global_config", rec.Vendor, path, true})
+			}
 		}
 	}
 	if root != "" {

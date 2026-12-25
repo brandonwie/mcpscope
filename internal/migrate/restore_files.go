@@ -71,6 +71,9 @@ func (r *restoration) goesBack(item *BackedUpItem) bool {
 	default:
 		return false
 	}
+	if item.RealDir != "" && item.RealDir != filepath.Dir(item.OriginalPath) {
+		return false // it was behind a link of the owner, and when a change cleaned that file, it has its own item
+	}
 	path := item.OriginalPath
 	now, text, err := describe(path)
 	if err == nil && now.sum() == item.AfterSHA256 {
@@ -162,14 +165,20 @@ func (r *restoration) obstacle(item *BackedUpItem, now BackedUpItem, text []byte
 		if err != nil || fi.IsDir() || r.linkGoesAway(at) {
 			continue
 		}
-		if item.EntryType == "absent" {
-			return path, "" // nothing has to come back, and a file behind a link is not ours
+		if item.EntryType == "absent" || r.notes[at] != "" {
+			return path, "" // nothing has to come back, or there is a sentence about the whole folder
 		}
 		kind := "link"
 		if fi.Mode().IsRegular() {
 			kind = "file"
 		}
-		return path, fmt.Sprintf("%s did not come back, because %s is a %s now.", renderer.Tilde(path), renderer.Tilde(at), kind)
+		return path, fmt.Sprintf("%s, because %s is a %s now.", item.unlikeBefore(), renderer.Tilde(at), kind)
+	}
+	switch left := slices.Contains(r.asLeft, path); {
+	case now.EntryType == "symlink" && !left:
+		return path, fmt.Sprintf("%s, because it is a link to %s now.", item.unlikeBefore(), renderer.Tilde(now.SymlinkTarget))
+	case now.EntryType == "dir" && item.EntryType == "file" && !left:
+		return path, item.unlikeBefore() + ", because it is a folder now."
 	}
 	if now.EntryType != "absent" { // else there is nothing that Git could see change
 		if tracked, _ := renderer.GitTracked(dir, rel); tracked {
@@ -179,15 +188,15 @@ func (r *restoration) obstacle(item *BackedUpItem, now BackedUpItem, text []byte
 	if item.EntryType == "file" {
 		saved, _ := item.content(r.bundle)
 		if why := renderer.Exposes(dir, item.Vendor, saved); why != "" {
-			return path, fmt.Sprintf("%s did not come back, because it has the access token of MCPScope in it, and Git would see that: %s.", renderer.Tilde(path), why)
+			return path, fmt.Sprintf("%s, because it has the access token of MCPScope in it, and Git would see that: %s.", item.unlikeBefore(), why)
 		}
 		if _, _, err := renderer.ExcludeFile(dir, item.Vendor); err != nil && renderer.HasToken(saved) {
-			return path, fmt.Sprintf("%s did not come back, because it has the access token of MCPScope in it, and MCPScope cannot hide that from Git there: %v.", renderer.Tilde(path), err)
+			return path, fmt.Sprintf("%s, because it has the access token of MCPScope in it, and MCPScope cannot hide that from Git there: %v.", item.unlikeBefore(), err)
 		}
 	}
 	if item.isConfig() && now.EntryType == "file" && !slices.Contains(r.asLeft, path) {
-		if _, err := (configFile{path, true}).parse(text); err != nil && item.EntryType == "file" {
-			return path, fmt.Sprintf("%s did not come back, because MCPScope cannot edit it now: %v.", renderer.Tilde(path), err)
+		if _, err := item.config().parse(text); err != nil && item.EntryType == "file" {
+			return path, fmt.Sprintf("%s, because MCPScope cannot edit it now: %v.", item.unlikeBefore(), err)
 		} else if err != nil {
 			return path, r.stays(item)
 		}
@@ -196,11 +205,23 @@ func (r *restoration) obstacle(item *BackedUpItem, now BackedUpItem, text []byte
 		entries, _ := os.ReadDir(path)
 		for _, e := range entries {
 			if !slices.Contains(ownFiles[item.Vendor], e.Name()) {
-				return path, fmt.Sprintf("%s did not become a link to %s again, because there are other files in it now.", renderer.Tilde(path), renderer.Tilde(item.SymlinkTarget))
+				return path, item.unlikeBefore() + ", because there are other files in it now."
 			}
 		}
 	}
 	return "", ""
+}
+
+// unlikeBefore is the first half of the sentence about an item that stays as it is now.
+func (item *BackedUpItem) unlikeBefore() string {
+	path := renderer.Tilde(item.OriginalPath)
+	switch item.EntryType {
+	case "absent":
+		return path + " stays"
+	case "symlink":
+		return path + " did not become a link to " + renderer.Tilde(item.SymlinkTarget) + " again"
+	}
+	return path + " did not come back"
 }
 
 // otherOwner returns the folder of another repository that a folder belonged to before the change,
@@ -226,9 +247,13 @@ func (r *restoration) hasOwnEntry(dir string) bool {
 	return r.rec.RepoPath != "" && dir != realPath(r.rec.RepoPath) && connectedAt(r.now, dir) != ""
 }
 
-// linkGoesAway reports whether the backup has a real folder where a link is now.
+// linkGoesAway reports whether the backup has a real folder where a link is now, and that link is the one of
+// the change. Another one stays, and then no file may go through it.
 func (r *restoration) linkGoesAway(path string) bool {
-	return slices.ContainsFunc(r.rec.Items, func(item BackedUpItem) bool { return item.OriginalPath == path && item.EntryType == "dir" })
+	now, _, _ := describe(path)
+	return slices.ContainsFunc(r.rec.Items, func(item BackedUpItem) bool {
+		return item.OriginalPath == path && item.EntryType == "dir" && item.AfterSHA256 == now.sum()
+	})
 }
 
 // planFile notes in the backup what the restore is going to do with a file. After a stop, nothing else
@@ -244,7 +269,7 @@ func (r *restoration) planFile(c *change, item *BackedUpItem) error {
 		return err
 	}
 	saved, err := item.content(r.bundle)
-	_, comes, _ := configFile{item.OriginalPath, true}.compare(now, saved)
+	_, comes, _ := item.config().compare(now, saved)
 	undo.Added = refsOf(comes)
 	return err
 }
@@ -296,7 +321,7 @@ func (r *restoration) putFileBack(item *BackedUpItem) (err error) {
 		return err
 	}
 	if item.isConfig() && r.now != nil && (now.EntryType == "file" || now.EntryType == "absent") {
-		return r.putEntriesBack(item, configFile{path, true}, takenEntries{item.Removed, item.Added})
+		return r.putEntriesBack(item, takenEntries{item.Removed, item.Added})
 	}
 	if !item.sameAs(now) {
 		if !r.mayGo(item, now) {
@@ -353,11 +378,10 @@ func (r *restoration) mayGo(item *BackedUpItem, now BackedUpItem) bool {
 
 // stays says that a file is not as the backup has it, because its owner has something in it now.
 func (r *restoration) stays(item *BackedUpItem) string {
-	path := renderer.Tilde(item.OriginalPath)
+	note := item.unlikeBefore() + ", because it has other content now."
 	if item.EntryType != "absent" {
-		return path + " did not come back, because it has other content now."
+		return note
 	}
-	note := path + " stays, because it has other content now."
 	text, err := os.ReadFile(item.OriginalPath)
 	if err == nil && !renderer.HasToken(text) && (r.next == nil || r.writer(item.folder(), item.Vendor) == "") {
 		note += " The entries of MCPScope are out of it."
@@ -383,20 +407,20 @@ func (r *restoration) nameCovered(item *BackedUpItem) error {
 }
 
 // putEntriesBack gives a config file its entries back.
-func (r *restoration) putEntriesBack(item *BackedUpItem, f configFile, taken takenEntries) error {
+func (r *restoration) putEntriesBack(item *BackedUpItem, taken takenEntries) error {
 	saved, err := item.content(r.bundle)
 	if err != nil {
 		return err
 	}
-	path, mode := f.path, os.FileMode(item.file().Mode)
-	if _, err := os.Stat(path); err == nil && !f.whole {
+	path, mode, global := item.OriginalPath, os.FileMode(item.file().Mode), item.Kind == "global_config"
+	if _, err := os.Stat(path); err == nil && global {
 		mode = 0 // the owner can have changed that
 	}
 	var text []byte
 	var notes []string
 	changed := len(r.cleaned[path]) > 0 // the entries of MCPScope went out of it at first
 	err = editFile(path, mode, func(now []byte) (_ []byte, err error) {
-		text, notes, err = r.textBack(item, f, taken, saved, now)
+		text, notes, err = r.textBack(item, taken, saved, now)
 		changed = changed || err == nil && !sameText(text, now)
 		return text, err
 	})
@@ -410,7 +434,7 @@ func (r *restoration) putEntriesBack(item *BackedUpItem, f configFile, taken tak
 	if text == nil {
 		item.removeFolders()
 	}
-	if changed && (text == nil || saved != nil || !f.whole) { // else it stays, and a sentence says why
+	if changed && (text == nil || saved != nil || global) { // else it stays, and a sentence says why
 		r.report(path, text == nil)
 	}
 	if delete(r.notes, path); len(notes) > 0 {
@@ -422,22 +446,23 @@ func (r *restoration) putEntriesBack(item *BackedUpItem, f configFile, taken tak
 
 // textBack returns the text of a config file after the restore. now is the one without the entries of
 // MCPScope.
-func (r *restoration) textBack(item *BackedUpItem, f configFile, taken takenEntries, saved, now []byte) (text []byte, notes []string, err error) {
+func (r *restoration) textBack(item *BackedUpItem, taken takenEntries, saved, now []byte) (text []byte, notes []string, err error) {
+	f, global := item.config(), item.Kind == "global_config"
 	if rest, left := r.rest[f.path]; left && sameText(rest, now) {
 		return saved, nil, nil // nobody changed it, so everything is as it was
 	}
-	if now == nil && len(r.cleaned[f.path]) == 0 && (f.whole || item.AfterSHA256 == "absent") {
+	if now == nil && len(r.cleaned[f.path]) == 0 && (!global || item.AfterSHA256 == "absent") {
 		return saved, nil, nil // it is gone, and comes back as a whole
 	}
-	taken.removed = r.missing(item, f, taken, saved, now)
-	if !f.whole && !taken.any() {
+	taken.removed = r.missing(item, taken, saved, now)
+	if global && !taken.any() {
 		return now, nil, nil
 	}
-	if now == nil && !f.whole && len(taken.removed) > 0 {
+	if global && now == nil && len(taken.removed) > 0 {
 		return nil, nil, fmt.Errorf("%w: it is gone", errNoGlobal)
 	}
 	text, notes, err = f.takeBack(saved, now, taken)
-	if err != nil || !f.whole {
+	if err != nil || global {
 		return text, notes, err
 	}
 	if saved == nil {
@@ -456,7 +481,8 @@ func (r *restoration) textBack(item *BackedUpItem, f configFile, taken takenEntr
 // missing returns the entries of a saved file that have to come back: those that the change took out, and
 // those that this restore cleaned away. When nobody noted what the change did to a file of a repository, or
 // to the entries for its folder in the settings of Claude Code, all of them do.
-func (r *restoration) missing(item *BackedUpItem, f configFile, taken takenEntries, saved, now []byte) (refs []EntryRef) {
+func (r *restoration) missing(item *BackedUpItem, taken takenEntries, saved, now []byte) (refs []EntryRef) {
+	f := item.config()
 	gone, _, _ := f.compare(saved, now)
 	for _, e := range gone {
 		unknown := f.whole && !item.ByEntry

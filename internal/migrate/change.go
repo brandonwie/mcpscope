@@ -117,6 +117,9 @@ func (c *change) savePlaces(m *manifest.Manifest, slug string, agents []string, 
 		if err := c.save(p.Kind, p.Agent, p.Path); err != nil {
 			return err
 		}
+		if p.Moved {
+			c.at(p.Path).Moved = true
+		}
 	}
 	return nil
 }
@@ -234,7 +237,7 @@ func (c *change) completeGlobal(item *BackedUpItem) error {
 		return err
 	}
 	item.AfterSHA256 = now.sum()
-	item.note(configFile{path: item.OriginalPath}, saved, text) // so far it had the plan
+	item.ByEntry = item.note(item.config(), saved, text) // so far it had the plan
 	return nil
 }
 
@@ -422,7 +425,7 @@ func (item *BackedUpItem) putGlobalBack(bundle string) error {
 		if now == nil {
 			return saved, nil
 		}
-		f := configFile{path: item.OriginalPath}
+		f := item.config()
 		removed, added, _ := f.compare(saved, now)
 		text, _, err := f.takeBack(saved, now, takenEntries{refsOf(removed), refsOf(added)})
 		return text, err
@@ -440,7 +443,7 @@ func (item *BackedUpItem) isBack(bundle string) bool {
 	if err != nil || item.Kind != "global_config" || item.EntryType == "symlink" || now.EntryType != "file" {
 		return false
 	}
-	removed, added, ok := configFile{path: item.OriginalPath}.compare(saved, text)
+	removed, added, ok := item.config().compare(saved, text)
 	return ok && len(removed)+len(added) == 0
 }
 

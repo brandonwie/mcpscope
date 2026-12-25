@@ -32,6 +32,7 @@ type BackedUpItem struct {
 	SnapshotRel   string        `json:"snapshot_rel,omitempty"`
 	SHA256        string        `json:"sha256,omitempty"`
 	RealDir       string        `json:"real_dir,omitempty"` // the folder that it is in, without links
+	Moved         bool          `json:"moved,omitempty"`    // a config file of the repository that is behind a link of its owner. Like a global one, only entries of it change
 	PrunedServers []string      `json:"pruned_servers,omitempty"`
 
 	// What the change made of it, since version 0.4. A restore needs that to tell the change
@@ -41,7 +42,7 @@ type BackedUpItem struct {
 	AfterSHA256 string     `json:"after_sha256,omitempty"`    // the key store after the change, or an agent config: see sum. Empty when nobody noted it
 	Removed     []EntryRef `json:"removed_entries,omitempty"` // entries that left an agent config, or that the change was going to take out
 	Added       []EntryRef `json:"added_entries,omitempty"`   // entries that came into an agent config
-	ByEntry     bool       `json:"by_entry,omitempty"`        // of a file in a repository: Removed and Added have all entries
+	ByEntry     bool       `json:"by_entry,omitempty"`        // Removed and Added have all that the change did to the entries
 	StoredKeys  []KeyRef   `json:"stored_keys,omitempty"`     // keys that came into the key store
 }
 

@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -57,10 +58,11 @@ import (
 //	                                                  other keys stay.
 //	copied backups        -                           -                         Stay.
 //
-// Files that Git shares now, files behind a link, and files of a worktree that has its own entry
-// now are never changed. Where a link goes back to its place, later work cannot stay: the report
-// names it. It has a sentence for everything that did not go back. A worktree that loses its own
-// entry gets the config of its main repository, when that one is connected.
+// Files that Git shares now, and files of a worktree that has its own entry now, are never changed. A
+// file that its owner moved behind a link only loses the entries of MCPScope. Where a link goes back to
+// its place, later work cannot stay: the report names it. It has a sentence for everything that did not
+// go back. A worktree that loses its own entry gets the config of its main repository, when that one is
+// connected.
 //
 // A restore makes a backup of its own first. That one follows the same table: it takes the
 // restore back, so the entry, the files, the servers and the keys come again.
@@ -281,7 +283,7 @@ func (r *restoration) planGlobals(c *change) error {
 		if err != nil {
 			return err
 		}
-		undo, f := c.at(item.OriginalPath), configFile{path: item.OriginalPath}
+		undo, f := c.at(item.OriginalPath), item.config()
 		now, err := undo.content(c.bundle)
 		if err != nil {
 			return err
@@ -351,10 +353,11 @@ func (r *restoration) planRepos() {
 // cleans reports whether the entries of MCPScope for an agent go out of a folder before its files go back.
 // They do when the change touched them. Else they do only when MCPScope wrote them later, for an entry that
 // goes away now, because nobody would keep them up to date. The files of a repository that is read only
-// again stay, and so does what was there before the change.
+// again stay, and so does what was there before the change. Behind a link of the owner nobody could write
+// them again, so there they stay as long as the folder is connected.
 func (r *restoration) cleans(dir, agent string) bool {
 	if slices.ContainsFunc(r.rec.Items, func(item BackedUpItem) bool { return item.holds(dir, agent) && item.touched() }) {
-		return true
+		return r.next == nil || realPath(renderer.ConfigFile(dir, agent)) == renderer.ConfigFile(dir, agent) || r.writer(dir, agent) == ""
 	}
 	if !r.served || r.writer(dir, agent) != "" {
 		return false
@@ -371,12 +374,10 @@ func (r *restoration) cleans(dir, agent string) bool {
 // cleanRepos takes out what MCPScope has in the files now.
 func (r *restoration) cleanRepos() error {
 	before := map[configFile][]byte{}
-	for path := range r.globals {
-		before[configFile{path: path}], _ = readFile(path) // without it nothing can go out of it
-	}
-	for _, item := range r.files {
-		if item.isConfig() {
-			before[configFile{item.OriginalPath, true}], _ = readFile(item.OriginalPath)
+	for i := range r.rec.Items {
+		item := &r.rec.Items[i]
+		if _, global := r.globals[item.OriginalPath]; global || item.isConfig() && slices.Contains(r.files, item) {
+			before[item.config()], _ = readFile(item.OriginalPath) // without it nothing can go out of it
 		}
 	}
 	defer func() {
@@ -393,24 +394,46 @@ func (r *restoration) cleanRepos() error {
 		if !repo.clean {
 			continue
 		}
+		moved := map[string]string{} // the config files that are behind a link of the owner now, by their new place
+		for _, dir := range repo.folders {
+			for _, agent := range renderer.Agents {
+				path := renderer.ConfigFile(dir, agent)
+				moved[realPath(path)] = path
+			}
+		}
 		leave := func(dir, agent string) bool { return !r.cleans(dir, agent) }
 		rep, err := renderer.CleanAgents(repo.settings, repo.slug, renderer.Agents, renderer.Options{StateDir: r.state, Leave: leave})
 		if err != nil {
 			return err
 		}
 		for _, a := range rep.Actions {
-			switch {
+			switch path := moved[a.Path]; {
 			case a.Status == "replaced_link": // this restore puts the link back itself, if it was there before the change
 			case a.Status == "removed":
 				r.rep.RemovedPaths = append(r.rep.RemovedPaths, a.Path)
+			case a.Status == "updated" && path != "" && path != a.Path:
+				r.notes[path] = cmp.Or(r.notes[path], renderer.Tilde(path)+" stays, because it is behind a link now.") + " The entries of MCPScope are out of it."
 			case a.Status == "skipped_missing":
 				r.notes[a.Path] = renderer.Tilde(a.Path) + " is gone, so its files did not come back. If somebody moved it, the entries of MCPScope are still in them."
 			case a.Status == "kept", strings.HasPrefix(a.Status, "refused"):
-				r.notes[a.Path] = fmt.Sprintf("%s: %s.", renderer.Tilde(a.Path), a.Detail)
+				r.refused(a, true)
 			}
 		}
 	}
 	return nil
+}
+
+// refused notes a file that the renderer left alone. When the report already says why it did not come back,
+// only one thing is missing: whether the entries of MCPScope are still in it.
+func (r *restoration) refused(a renderer.Action, hasEntries bool) {
+	const still = " The entries of MCPScope are still in it."
+	note, said := r.notes[a.Path]
+	if !said {
+		note = fmt.Sprintf("%s: %s.", renderer.Tilde(a.Path), a.Detail)
+	} else if hasEntries && !strings.HasSuffix(note, still) {
+		note += still
+	}
+	r.notes[a.Path] = note
 }
 
 // putReceiptsBack tells the renderer again what is MCPScope's own in the files that are back.
@@ -447,8 +470,11 @@ func (r *restoration) putReceiptsBack() error {
 // recordGoesBack reports whether a saved record about a folder is right again after the restore, because
 // the entries that it is about come back.
 func (r *restoration) recordGoesBack(key, folder string) bool {
-	if !within([]string{folder}, key) { // it is about Claude Code's own settings
+	if strings.HasSuffix(key, "#"+folder) { // it is about Claude Code's own settings
 		return len(r.globals) > 0 && r.cleans(folder, "claude")
+	}
+	if path := realPath(key); r.globals[path].any() || len(r.cleaned[path]) > 0 && path != key { // it is behind a link of the owner
+		return true
 	}
 	return slices.ContainsFunc(r.files, func(item *BackedUpItem) bool {
 		return key == item.OriginalPath || within([]string{item.OriginalPath}, key)
@@ -476,7 +502,7 @@ func (r *restoration) putGlobalsBack() error {
 	for i := range r.rec.Items {
 		item := &r.rec.Items[i]
 		if taken, ok := r.globals[item.OriginalPath]; ok {
-			if err := r.putEntriesBack(item, configFile{path: item.OriginalPath}, taken); err != nil {
+			if err := r.putEntriesBack(item, taken); err != nil {
 				return err
 			}
 		}
@@ -515,12 +541,22 @@ func (r *restoration) writeEntries() error {
 			return err
 		}
 		for _, a := range rep.Actions {
-			if strings.HasPrefix(a.Status, "refused") && !slices.Contains(r.inPlace, a.Path) {
-				r.notes[a.Path] = fmt.Sprintf("%s: %s.", renderer.Tilde(a.Path), a.Detail)
+			if strings.HasPrefix(a.Status, "refused") && !r.isInPlace(a.Path) {
+				text, _ := os.ReadFile(a.Path)
+				r.refused(a, renderer.HasToken(text))
 			}
 		}
 	}
 	return nil
+}
+
+// isInPlace reports whether a path has what the backup has. It can also be a link of the owner to a file that
+// got its entries back.
+func (r *restoration) isInPlace(path string) bool {
+	real := realPath(path)
+	return slices.ContainsFunc(r.inPlace, func(p string) bool {
+		return p == path || real != path && (p == real || within([]string{real}, p))
+	})
 }
 
 // hideFiles brings back the lines of .git/info/exclude that hid MCPScope's files from Git and that are

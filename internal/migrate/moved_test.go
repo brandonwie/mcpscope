@@ -1,0 +1,228 @@
+package migrate
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// configs are the config files of the agents in a repository, each with a server of its owner.
+var configs = map[string]string{
+	".mcp.json":               `{"mcpServers": {"playwright": {"command": "playwright-mcp"}}, "note": "mine"}`,
+	".codex/config.toml":      "# mine\nmodel = \"o3\"\n\n[mcp_servers.playwright]\ncommand = \"playwright-mcp\"\n",
+	".opencode/opencode.json": `{"theme": "dark", "mcp": {"servers": {"playwright": {"type": "local", "command": ["playwright-mcp"]}}}}`,
+}
+
+// moveAway does what somebody does who keeps his config files in one place: he adds a server to the file,
+// moves the file or a folder above it to ~/dot, and puts a link there.
+func (s *sandbox) moveAway(repo, rel, top string) (place string) {
+	s.Helper()
+	file, place := filepath.Join(repo, rel), filepath.Join(s.home, "dot", strings.TrimPrefix(filepath.Base(top), "."))
+	if text := s.read(file); strings.HasSuffix(rel, ".toml") {
+		s.write(file, text+"\n[mcp_servers.figma]\nurl = \"https://mcp.figma.com/mcp\"\n")
+	} else {
+		s.write(file, strings.Replace(text, `ervers": {`, `ervers": {"figma": {"command": "figma-mcp"},`, 1))
+	}
+	s.must(os.MkdirAll(filepath.Dir(place), 0o755))
+	s.must(os.Rename(filepath.Join(repo, top), place))
+	s.must(os.Symlink(place, filepath.Join(repo, top)))
+	return place
+}
+
+// After a connect the owner moved a config file to another place and put a link there. A restore put the old
+// file over that link, with no word about the servers that came later. And the file behind the link kept the
+// entries of MCPScope with the access token, which nobody would ever have taken out.
+func TestARestoreLeavesAFileThatIsALinkNow(t *testing.T) {
+	const plugin = ".agents/plugins/mcpscope-repo"
+	for _, tc := range []struct{ rel, top string }{
+		{".mcp.json", ".mcp.json"},
+		{".codex/config.toml", ".codex/config.toml"},
+		{".codex/config.toml", ".codex"},
+		{".opencode/opencode.json", ".opencode/opencode.json"},
+		{".opencode/opencode.json", ".opencode"},
+		{plugin + "/mcp_config.json", plugin},
+		{plugin + "/mcp_config.json", ".agents"},
+	} {
+		for _, had := range []bool{true, false} {
+			if had && configs[tc.rel] == "" {
+				continue // nobody but MCPScope has a plugin with its name
+			}
+			t.Run(tc.top+map[bool]string{true: ", with a file before", false: ""}[had], func(t *testing.T) {
+				s := newSandbox(t)
+				s.save(withDirect())
+				web := s.newRepo("web-app")
+				if had {
+					s.write(filepath.Join(web, tc.rel), configs[tc.rel])
+				}
+				id := s.connect(web, with("notion", "postgres-local")).BackupID
+				place := s.moveAway(web, tc.rel, tc.top)
+				before := s.files()
+
+				rep := s.restore(id)
+				if to, err := os.Readlink(filepath.Join(web, tc.top)); err != nil || to != place {
+					t.Errorf("the link is gone: %v", err)
+				}
+				if text := s.read(filepath.Join(web, tc.rel)); !strings.Contains(text, "figma") || had && !strings.Contains(text, "playwright") {
+					t.Errorf("the servers of the owner are gone: %s", text)
+				}
+				s.noEntries("after the restore")
+				why := "~/web-app/" + tc.rel + map[bool]string{true: " did not come back, because ", false: " stays, because "}[had]
+				switch {
+				case tc.rel == tc.top:
+					why += "it is a link to ~/dot/" + filepath.Base(place) + " now."
+				case had:
+					why += "~/web-app/" + tc.top + " is a link now."
+				default:
+					why += "it is behind a link now."
+				}
+				want := []string{why + " The entries of MCPScope are out of it."}
+				if strings.HasPrefix(tc.rel, plugin) {
+					want = append(want, "~/web-app/"+plugin+"/plugin.json: your own servers in mcp_config.json need it.")
+				}
+				if !slices.Equal(rep.Skipped, want) {
+					t.Errorf("%q", rep.Skipped)
+				}
+
+				if rep := s.restore(rep.UndoBackupID); len(rep.Skipped) != 0 {
+					t.Errorf("the undo: %q", rep.Skipped)
+				}
+				s.same("after the undo", s.files(), before)
+				if rep := s.disconnect("web-app", true); rep.Cleaned != (len(want) == 1) {
+					t.Errorf("%+v", rep.Left)
+				}
+				s.noEntries("after a disconnect with removal")
+			})
+		}
+	}
+}
+
+// Where somebody else needs the file behind the link, the entries of MCPScope stay in it. The sentence about
+// the file says so, because they have the access token.
+func TestARestoreLeavesEntriesThatSomebodyNeeds(t *testing.T) {
+	for name, tc := range map[string]struct {
+		now    func(s *sandbox, web, place string)
+		change func(s *sandbox, web string) (id string)
+	}{
+		"another repository has a link to the same file": {now: func(s *sandbox, web, place string) {
+			api := s.newRepo("api-server")
+			s.connect(api, with("notion"))
+			s.must(os.Remove(filepath.Join(api, ".mcp.json")))
+			s.must(os.Symlink(place, filepath.Join(api, ".mcp.json")))
+		}},
+		"Git shares the file": {now: func(s *sandbox, web, place string) {
+			s.git(filepath.Dir(place), "init", "-q")
+			s.git(filepath.Dir(place), "add", filepath.Base(place))
+		}},
+		"it is read only": {now: func(s *sandbox, web, place string) {
+			if os.Geteuid() == 0 {
+				s.Skip("root may write everywhere")
+			}
+			s.must(os.Chmod(filepath.Dir(place), 0o500))
+			s.Cleanup(func() { _ = os.Chmod(filepath.Dir(place), 0o700) })
+		}},
+		"the repository stays connected": {change: func(s *sandbox, web string) string {
+			s.connect(web, with("notion"))
+			return s.connect(web, with("notion", "postgres-local")).BackupID
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(withDirect())
+			web := s.newRepo("web-app")
+			s.write(filepath.Join(web, ".mcp.json"), configs[".mcp.json"])
+			if tc.change == nil {
+				tc.change = func(s *sandbox, web string) string { return s.connect(web, with("notion", "postgres-local")).BackupID }
+			}
+			id := tc.change(s, web)
+			place := s.moveAway(web, ".mcp.json", ".mcp.json")
+			if tc.now != nil {
+				tc.now(s, web, place)
+			}
+			text, before := s.read(place), s.files()
+
+			rep := s.restore(id)
+			if got := s.read(place); got != text {
+				t.Errorf("the file changed: %s", got)
+			}
+			want := "~/web-app/.mcp.json did not come back, because it is a link to ~/dot/mcp.json now. The entries of MCPScope are still in it."
+			if len(rep.Skipped) != 1 || rep.Skipped[0] != want {
+				t.Errorf("%q", rep.Skipped)
+			}
+			if rep := s.restore(rep.UndoBackupID); len(rep.Skipped) != 0 {
+				t.Errorf("the undo: %q", rep.Skipped)
+			}
+			s.same("after the undo", s.files(), before)
+		})
+	}
+}
+
+// A link that the owner changed since then stays too, and so does a folder in the place of a file. One of them
+// made the whole restore fail, and through the other one the restore wrote into the folder of somebody else.
+func TestARestoreGoesAroundWhatIsInItsPlace(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	mine, other := filepath.Join(s.home, "dot", "codex"), filepath.Join(s.home, "dot", "other")
+	s.write(filepath.Join(mine, "config.toml"), "model = \"o3\"\n")
+	s.write(filepath.Join(other, "config.toml"), "model = \"o4\"\n")
+	s.write(filepath.Join(web, ".mcp.json"), configs[".mcp.json"])
+	codex := filepath.Join(web, ".codex")
+	s.must(os.Symlink(mine, codex))
+	undo := s.restore(s.connect(web, takeover).BackupID).UndoBackupID // so this one has a real folder, and the link is there again
+	s.must(os.Remove(codex))
+	s.must(os.Symlink(other, codex))
+	s.must(os.Remove(filepath.Join(web, ".mcp.json")))
+	s.write(filepath.Join(web, ".mcp.json", "README.md"), "a folder now\n")
+	files := s.tree(filepath.Join(s.home, "dot"), filepath.Join(web, ".mcp.json"))
+
+	rep := s.restore(undo)
+	s.same("the files of the owner", s.tree(filepath.Join(s.home, "dot"), filepath.Join(web, ".mcp.json")), files)
+	want := []string{"~/web-app/.codex did not come back, because it is a link to ~/dot/other now.", "~/web-app/.mcp.json did not come back, because it is a folder now."}
+	if !slices.Equal(rep.Skipped, want) {
+		t.Errorf("%q", rep.Skipped)
+	}
+	if _, there := s.settings().Repos["web-app"]; !there {
+		t.Error("the repository is not connected again")
+	}
+}
+
+// The links of a repository and of its worktrees often lead to one file. All of these folders leave together, so
+// none of them needs the entries any more.
+func TestEntriesLeaveAFileThatWorktreesShare(t *testing.T) {
+	for name, takeBack := range map[string]func(s *sandbox, id string) []string{
+		"restore": func(s *sandbox, id string) []string { return s.restore(id).Skipped },
+		"disconnect": func(s *sandbox, _ string) (left []string) {
+			for _, note := range s.disconnect("web-app", true).Left {
+				left = append(left, note.Reason)
+			}
+			return left
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(withDirect())
+			web := s.newRepo("web-app")
+			login := s.worktree(web, "web-app-login")
+			id := s.connect(web, with("notion", "postgres-local")).BackupID
+			place := s.moveAway(web, ".mcp.json", ".mcp.json")
+			s.must(os.Remove(filepath.Join(login, ".mcp.json")))
+			s.must(os.Symlink(place, filepath.Join(login, ".mcp.json")))
+			before := s.files()
+			for _, note := range takeBack(s, id) {
+				if strings.Contains(note, "still in it") || strings.Contains(note, "stay in it") {
+					t.Error(note)
+				}
+			}
+			s.noEntries("after the " + name)
+			if text := s.read(place); !strings.Contains(text, "figma") {
+				t.Errorf("the server of the owner is gone: %s", text)
+			}
+			if rep := s.restore(s.last().ID); len(rep.Skipped) != 0 {
+				t.Errorf("%q", rep.Skipped)
+			}
+			s.same("after the way back", s.files(), before)
+		})
+	}
+}

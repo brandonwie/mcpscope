@@ -29,6 +29,11 @@ type configFile struct {
 	whole bool
 }
 
+// config says how to read an item that is a config file.
+func (item *BackedUpItem) config() configFile {
+	return configFile{item.OriginalPath, item.Kind != "global_config" || item.Moved}
+}
+
 // EntryRef names one entry in a config file.
 type EntryRef struct {
 	Object []string `json:"object"` // the keys that lead to its group, such as ["mcpServers"], or [] at the top

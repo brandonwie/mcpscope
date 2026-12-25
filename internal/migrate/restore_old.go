@@ -84,7 +84,7 @@ func (r *restoration) guessGlobals(dir string, served map[string]manifest.Server
 		if g, err := parseGlobal(item.OriginalPath, now); err == nil {
 			there = g.byKey()
 		}
-		removed, _, _ := configFile{path: item.OriginalPath}.compare(saved, now)
+		removed, _, _ := item.config().compare(saved, now)
 		var refs []EntryRef
 		for _, e := range removed {
 			_, changed := there[e.key()]

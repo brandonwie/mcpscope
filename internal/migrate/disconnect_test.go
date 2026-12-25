@@ -81,6 +81,21 @@ func TestDisconnectSaysWhichFilesStay(t *testing.T) {
 	}
 }
 
+// The entry of a server that the agent starts itself is a plain command, without an address of MCPScope. When
+// such an entry had to stay, the answer said "cleaned" too.
+func TestDisconnectNamesACommandThatStays(t *testing.T) {
+	s := newSandbox(t)
+	web, m, off := s.newRepo("web-app"), withDirect(), false
+	m.Repos["web-app"] = manifest.RepoConfig{Path: web, Vendors: []string{"claude"}, Gateway: &off, Servers: map[string]manifest.ServerToggle{"postgres-local": {Enabled: true}}}
+	s.save(m)
+	s.update()
+	s.git(web, "add", "-f", ".mcp.json")
+	rep := s.disconnect("web-app", true)
+	if rep.Cleaned || len(rep.Left) != 1 || !strings.Contains(rep.Left[0].Reason, "Git tracks this file") {
+		t.Errorf("%+v", rep)
+	}
+}
+
 // The files of a repository can stay after a disconnect, with the access token in them. All worktrees
 // share the lines that hide such files from Git, so cleaning one folder uncovered those of another.
 func TestFilesThatStayAreHiddenFromGit(t *testing.T) {
