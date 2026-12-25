@@ -242,9 +242,7 @@ func (r *reconciler) attachAll(dir string, agents []string) ([]Action, error) {
 // came of it. Somebody can remove a worktree at any moment, and it must not come back.
 func (r *reconciler) attachEach(dir string, agents []string) error {
 	gone := func() bool { _, err := os.Stat(dir); return errors.Is(err, fs.ErrNotExist) }
-	if !r.CheckOnly && !r.DryRun {
-		r.lock = gitrepo.Settled(dir, time.Second)
-	}
+	r.settle(dir)
 	if gone() {
 		return nil
 	}
@@ -281,6 +279,14 @@ func (r *reconciler) attachEach(dir string, agents []string) error {
 		return nil
 	}
 	return r.dropLateAnswers(dir)
+}
+
+// settle waits for Git before the work in a folder, because it replaces the files there during a switch to another
+// branch. r.lock is what it still holds after that.
+func (r *reconciler) settle(dir string) {
+	if !r.CheckOnly && !r.DryRun {
+		r.lock = gitrepo.Settled(dir, time.Second)
+	}
 }
 
 // soonest are the agents in the order in which they read their files in a new worktree. A Codex that
@@ -659,6 +665,7 @@ func KnownAs(stateDir, name, folder string) (other string) {
 // such as Claude Code's settings for a worktree that is gone.
 func (r *reconciler) cleanRest(done []string) error {
 	var told []string
+	var last string
 	away := awayWorktrees(commonDir(r.root))
 	for _, key := range slices.Sorted(maps.Keys(r.files)) {
 		rec, open := r.files[key]
@@ -692,8 +699,12 @@ func (r *reconciler) cleanRest(done []string) error {
 			})
 			continue
 		}
+		if dir != last {
+			last = dir
+			r.settle(dir)
+		}
 		err := r.removeTemps(writtenIn(dir)...)
-		if err == nil && gone == nil { // run did this already for a folder that is gone for good
+		if err == nil && gone == nil && r.lock == "" { // run did this already for a folder that is gone for good
 			err = r.keepLost(dir)
 		}
 		if err == nil {
