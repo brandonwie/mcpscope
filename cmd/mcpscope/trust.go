@@ -26,9 +26,6 @@ func setupTrust(fs *flag.FlagSet) action {
 	yes := fs.Bool("yes", false, "do not ask")
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
-		if err := checkRepoFlag(fs); err != nil {
-			return err
-		}
 		if len(args) > 0 {
 			*repo = args[0]
 		}

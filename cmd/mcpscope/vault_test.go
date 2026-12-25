@@ -147,6 +147,20 @@ func TestClearTheKeysOfAServerThatCameWithOne(t *testing.T) {
 	}
 }
 
+// Only clear-headers takes keys away. A change without the name of a header is no other way to do that.
+func TestAKeyWithoutAHeaderNameTakesNoKeyAway(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	sentry := readManifest(t, path).Servers["sentry"]
+	if err := keyStore(t, home).PutHeader(onboard.HeaderRef("sentry", "X-Api-Key"), sentry.URL, "private-value"); err != nil {
+		t.Fatal(err)
+	}
+	text, err := keyChange{path: path, state: home, server: "sentry"}.run("another-value")
+	if err == nil || !hasKey(keyStore(t, home), sentry) {
+		t.Errorf("it said %q (%v), and the key is there: %v", text, err, hasKey(keyStore(t, home), sentry))
+	}
+}
+
 // An import from the agents stores a key too, but it has no settings to go back to.
 func TestASignInInPlaceOfAnImportedKey(t *testing.T) {
 	home := testHome(t)

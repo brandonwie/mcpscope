@@ -81,9 +81,6 @@ func setupSwitch(enabled bool) func(*flag.FlagSet) action {
 		}
 		asJSON := jsonFlag(fs)
 		return func(args []string) error {
-			if err := checkRepoFlag(fs); err != nil {
-				return err
-			}
 			m, err := loadServer(*path, args[0])
 			if err != nil {
 				return err
@@ -95,22 +92,6 @@ func setupSwitch(enabled bool) func(*flag.FlagSet) action {
 			return serverSwitch{manifestPath: *path, repo: slug, server: args[0], enabled: enabled, remove: *remove}.run(*asJSON)
 		}
 	}
-}
-
-// checkRepoFlag refuses an empty --repo, so that a command does not change the repository that it
-// happens to run in.
-func checkRepoFlag(fs *flag.FlagSet) error {
-	if isEmpty(fs, "repo") {
-		return usagef("--repo is empty. Name a repository, or leave --repo out for the one around the current folder")
-	}
-	return nil
-}
-
-// isEmpty reports whether a flag is there without a value, such as from a script with a variable that
-// is not set.
-func isEmpty(fs *flag.FlagSet, name string) (empty bool) {
-	fs.Visit(func(f *flag.Flag) { empty = empty || f.Name == name && strings.TrimSpace(f.Value.String()) == "" })
-	return empty
 }
 
 func parseSwitch(word string) (bool, error) {

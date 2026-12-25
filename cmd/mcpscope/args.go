@@ -53,12 +53,27 @@ func (c command) parse(fs *flag.FlagSet, args []string) error {
 	if !c.wraps {
 		args = reorderFlags(args, valueFlags(fs))
 	}
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	return checkArgs(placeholders(c.args), fs.Args())
+}
+
+// parseFlags also refuses an empty value, such as from a script whose variable is not set. It never means all of
+// them, or the one around the current folder.
+func parseFlags(fs *flag.FlagSet, args []string) error {
 	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return err
 	} else if err != nil {
 		return flagError(fs, err)
 	}
-	return checkArgs(placeholders(c.args), fs.Args())
+	var empty error
+	fs.Visit(func(f *flag.Flag) {
+		if empty == nil && !isSwitch(f) && len(splitList(f.Value.String())) == 0 {
+			empty = usagef("--%s is empty. Give it a value, or leave it out", f.Name)
+		}
+	})
+	return empty
 }
 
 func (c command) usage() string {
@@ -139,16 +154,19 @@ type placeholder struct {
 	choices  []string // the only words that fit, if the command knows them
 	optional bool
 	many     bool
+	wrapped  bool // it is for another command, where an empty word can be right
 }
 
 func placeholders(usage string) []placeholder {
 	var out []placeholder
+	wrapped := false
 	for _, word := range strings.Fields(usage) {
 		if word == "--" {
+			wrapped = true
 			continue
 		}
 		word, many := strings.CutSuffix(word, "...")
-		p := placeholder{name: strings.Trim(word, "<>[]"), optional: strings.HasPrefix(word, "["), many: many}
+		p := placeholder{name: strings.Trim(word, "<>[]"), optional: strings.HasPrefix(word, "["), many: many, wrapped: wrapped}
 		if p.name == "section" {
 			p.choices = appSections
 		} else if strings.Contains(p.name, "|") {
@@ -166,6 +184,13 @@ func checkArgs(want []placeholder, got []string) error {
 				return nil
 			}
 			return usagef("missing <%s>", p.name)
+		}
+		words := got[i : i+1]
+		if p.many {
+			words = got[i:]
+		}
+		if !p.wrapped && slices.ContainsFunc(words, func(word string) bool { return strings.TrimSpace(word) == "" }) {
+			return usagef("<%s> is empty", p.name)
 		}
 		if p.many {
 			return nil

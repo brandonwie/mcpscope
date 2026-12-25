@@ -50,12 +50,12 @@ func setupAdd(fs *flag.FlagSet) action {
 			return usagef("the address of a remote server starts with https://. A local server has a command in its place, behind two dashes: mcpscope add <name> -- <command>")
 		}
 		// The flags of this command can also stand behind the name.
-		err := fs.Parse(reorderFlags(args, valueFlags(fs)))
+		err := parseFlags(fs, reorderFlags(args, valueFlags(fs)))
 		if errors.Is(err, flag.ErrHelp) {
 			c, _ := findCommand("add")
 			return c.printHelp()
 		} else if err != nil {
-			return flagError(fs, err)
+			return err
 		}
 		a := addition{path: *path, state: *state, name: fs.Arg(0), header: *header}
 		switch {
@@ -67,8 +67,6 @@ func setupAdd(fs *flag.FlagSet) action {
 			return usagef("--key-header is for a remote server. A local one gets a key from its environment")
 		case !local && len(env) > 0:
 			return usagef("--env is for a local server, whose command stands behind two dashes")
-		case isEmpty(fs, "key-header"):
-			return usagef("--key-header is empty. It takes the name of the header, such as X-Api-Key")
 		case *stdin && *header == "":
 			return usagef("--value-stdin gives the key for --key-header")
 		case local:
@@ -87,7 +85,7 @@ func setupAdd(fs *flag.FlagSet) action {
 // flag package would repeat a wrong one in its error, and it can hold a key.
 type repeated []string
 
-func (r *repeated) String() string     { return "" }
+func (r *repeated) String() string     { return strings.Join(*r, " ") }
 func (r *repeated) Set(s string) error { *r = append(*r, s); return nil }
 
 var (
