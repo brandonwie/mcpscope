@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -391,7 +392,7 @@ func (r *reconciler) cleanPlugin(text []byte, path, config string) error {
 	rec := r.files[path]
 	delete(r.files, path)
 	if text != nil && (marked("agy", path, text) || rec.SHA == digest(text)) {
-		if left, err := readFile(config); err != nil {
+		if left, err := readFile(config); err != nil && !errors.Is(err, syscall.EISDIR) {
 			return err
 		} else if left != nil && r.emptied != config {
 			return r.action("agy", path, "kept", "your own servers in "+filepath.Base(config)+" need it")

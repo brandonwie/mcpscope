@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 // configs are the config files of the agents in a repository, each with a server of its owner.
@@ -189,6 +191,34 @@ func TestARestoreGoesAroundWhatIsInItsPlace(t *testing.T) {
 			}
 			if _, there := s.settings().Repos["web-app"]; !there {
 				t.Error("the repository is not connected again")
+			}
+		})
+	}
+}
+
+// A folder in the place of a config file has no entries of MCPScope. Where the one of Antigravity was, it stopped
+// every restore and every disconnect with removal.
+func TestAFolderInThePlaceOfAConfigFileStopsNothing(t *testing.T) {
+	for name, takeBack := range map[string]func(s *sandbox, id string){
+		"restore":    func(s *sandbox, id string) { s.restore(id) },
+		"disconnect": func(s *sandbox, _ string) { s.disconnect("web-app", true) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			id := s.connect(web, with("notion")).BackupID
+			for _, agent := range renderer.Agents {
+				file := renderer.ConfigFile(web, agent)
+				s.must(os.Remove(file))
+				s.write(filepath.Join(file, "README.md"), "a folder now\n")
+			}
+			takeBack(s, id)
+			for _, agent := range renderer.Agents {
+				s.read(filepath.Join(renderer.ConfigFile(web, agent), "README.md"))
+			}
+			if _, connected := s.settings().Repos["web-app"]; connected {
+				t.Error("the repository is still connected")
 			}
 		})
 	}
