@@ -23,6 +23,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/stdio"
 	"github.com/brandonwie/mcpscope/internal/t3code"
 	"github.com/brandonwie/mcpscope/internal/version"
@@ -60,6 +61,7 @@ type Snapshot struct {
 	installed bool   // launchd or systemd runs the daemon
 	byHand    bool   // nothing on this computer can keep the daemon running
 	unwritten []broker.Unwritten
+	oldKeys   []broker.OldKey
 	t3        *t3code.Settings // nil when T3 Code has nothing to say
 	hasT3     bool             // T3 Code is on this computer
 }
@@ -123,6 +125,8 @@ type Repo struct {
 	Servers        []RepoServer `json:"servers"`
 
 	unwritten broker.Unwritten // the config files that the daemon cannot write
+	oldKey    bool             // an agent there has an old key
+	outdated  bool             // and its config files are not right, so a new start alone does not help
 	trust     string           // whether Codex uses its config files, in the words of audit.CodexTrust.Of
 }
 
@@ -212,7 +216,7 @@ func (s *Snapshot) askDaemon(ctx context.Context, client *broker.Client) map[str
 	s.BrokerReachable = true
 	s.DaemonVersion, s.DaemonCommit = info.Version, info.Commit
 	s.DaemonOutdated = OtherBuild(info, version.Commit())
-	s.InstanceID, s.Revision, s.unwritten = info.InstanceID, info.Revision, info.Unwritten
+	s.InstanceID, s.Revision, s.unwritten, s.oldKeys = info.InstanceID, info.Revision, info.Unwritten, info.OldKeys
 	if stats, err := client.CacheStats(ctx); err == nil {
 		s.Cache = stats
 	}
@@ -400,6 +404,10 @@ func (s *Snapshot) addRepos(m *manifest.Manifest) {
 		}
 		if i := slices.IndexFunc(s.unwritten, func(u broker.Unwritten) bool { return u.Repo == slug }); i >= 0 {
 			row.unwritten = s.unwritten[i]
+		}
+		if slices.ContainsFunc(s.oldKeys, func(k broker.OldKey) bool { return k.Repo == slug }) {
+			files, err := renderer.Render(m, renderer.Options{RepoFilter: slug, CheckOnly: true})
+			row.oldKey, row.outdated = true, err == nil && files.Drifted
 		}
 		for _, name := range slices.Sorted(maps.Keys(r.Servers)) {
 			row.Servers = append(row.Servers, RepoServer{

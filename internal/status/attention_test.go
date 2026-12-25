@@ -38,6 +38,12 @@ func unwritten(slug, repair string) Repo {
 	return r
 }
 
+// withOldKey is a repo with an agent that has an old key. outdated says that its config files are not right.
+func withOldKey(r Repo, outdated bool) Repo {
+	r.oldKey, r.outdated = true, outdated
+	return r
+}
+
 func online(servers []Server, repos ...Repo) *Snapshot {
 	return &Snapshot{BrokerReachable: true, DaemonVersion: "0.4.0", CLIVersion: "0.4.0", Catalog: servers, Repos: repos, installed: true}
 }
@@ -182,6 +188,14 @@ func TestAttention(t *testing.T) {
 		},
 		"a refusal in the words of the service": {
 			online(last("upstream RPC error -32602: upstream linear rejected vaulted header (HTTP 401)", true, 5), repo("web-app", "linear")), nil,
+		},
+		"agents with an old key": {
+			online(nil, withOldKey(repo("web-app"), false), withOldKey(repo("api-server"), true)),
+			[]string{"old_local_key/warning//api-server//mcpscope render --repo api-server", "old_local_key/warning//web-app//"},
+		},
+		"an old key where something else comes first": {
+			online(nil, withOldKey(moved, true), withOldKey(unwritten("web-app", ""), true)),
+			[]string{"repo_missing/warning//mobile-app/remove_repo/mcpscope remove-repo mobile-app", "files_not_written/warning//web-app//mcpscope doctor"},
 		},
 		"an agent that gave up on one request": {
 			online(last(givenUp, true, 5), repo("web-app", "linear")), nil,

@@ -45,7 +45,7 @@ func (d *Daemon) handleGatewayMCP(w http.ResponseWriter, r *http.Request, slug s
 	}
 	switch req.Method {
 	case "initialize":
-		d.initializeMCP(w, key, req, "List gateway servers, search tools, then call by server and tool name. Use native servers directly.", false, false)
+		d.initializeMCP(w, key, req, started, "List gateway servers, search tools, then call by server and tool name. Use native servers directly.", false, false)
 	case "resources/list":
 		writeRPCResult(w, req.ID, []byte(`{"resources":[]}`))
 	case "resources/templates/list":
@@ -57,7 +57,7 @@ func (d *Daemon) handleGatewayMCP(w http.ResponseWriter, r *http.Request, slug s
 	case "tools/call":
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 		defer cancel()
-		bypass := strings.EqualFold(r.Header.Get("X-MCPScope-Cache"), "bypass")
+		bypass := bypassed(r)
 		d.gatewayCall(ctx, w, slug, r.Header.Get(worktreeHeader), req, bypass, started)
 	default:
 		writeRPCError(w, req.ID, -32601, "method not found")

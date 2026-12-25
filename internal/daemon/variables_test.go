@@ -75,6 +75,7 @@ done
 	} {
 		req, _ := http.NewRequestWithContext(ctx, "POST", d.ListenURL()+"/mcp/r/web-app/s/"+server, strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`))
 		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-MCPScope-Cache", "bypass") // without it a problem is quiet
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
