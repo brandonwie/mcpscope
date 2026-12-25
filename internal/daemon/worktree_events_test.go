@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,28 +46,41 @@ func TestEventsBringTheFilesOfANewWorktree(t *testing.T) {
 }
 
 // T3 Code puts a complete folder in the place of the empty one, and only then takes its lock away. Another
-// worktree does not have to wait for that.
+// worktree does not have to wait for that. Git can refuse to take a lock away while somebody makes one more worktree.
 func TestWatcherWaitsForAWorktreeThatSomebodyMakes(t *testing.T) {
-	needEvents(t)
-	root := realRepo(t)[0]
-	making, quick := root+"-making", root+"-quick"
-	startEventDaemon(t, Options{WorktreeWatchInterval: time.Hour}, watched(root))
-	waitFor(t, "the files of the repository", hasFiles(root))
-	runGitCmd(t, root, "worktree", "add", "--detach", "--no-checkout", "--lock", "--reason", "t3-create-1", making)
-	empty := func(when string) {
-		t.Helper()
-		if files := configFiles(making); len(files) > 0 {
-			t.Fatalf("%s it has the files %v already", when, files)
-		}
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprint("the lock stays: ", refused), func(t *testing.T) {
+			needEvents(t)
+			root := realRepo(t)[0]
+			making, quick := root+"-making", root+"-quick"
+			startEventDaemon(t, Options{WorktreeWatchInterval: time.Hour}, watched(root))
+			waitFor(t, "the files of the repository", hasFiles(root))
+			runGitCmd(t, root, "worktree", "add", "--detach", "--no-checkout", "--lock", "--reason", "t3-create-1", making)
+			empty := func(when string) {
+				t.Helper()
+				if files := configFiles(making); len(files) > 0 {
+					t.Fatalf("%s it has the files %v already", when, files)
+				}
+			}
+			runGitCmd(t, root, "worktree", "add", "--detach", quick)
+			waitFor(t, "the files of the other worktree", hasFiles(quick))
+			empty("before the checkout")
+			index := filepath.Join(root, ".git", "worktrees", filepath.Base(making), "index")
+			runGitCmd(t, making, "read-tree", "--reset", "-u", "--index-output="+index+".new", "HEAD")
+			at := time.Now().Add(time.Hour) // so it stays new, also on a slow computer
+			if err := errors.Join(os.Chtimes(index+".new", at, at), os.Rename(index+".new", index)); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(50 * time.Millisecond)
+			empty("with the lock")
+			if at = time.Now(); !refused {
+				runGitCmd(t, root, "worktree", "unlock", making)
+			} else if err := os.Chtimes(index, at, at); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "the files", hasFiles(making))
+		})
 	}
-	runGitCmd(t, root, "worktree", "add", "--detach", quick)
-	waitFor(t, "the files of the other worktree", hasFiles(quick))
-	empty("before the checkout")
-	runGitCmd(t, making, "reset", "--hard")
-	time.Sleep(50 * time.Millisecond)
-	empty("with the lock")
-	runGitCmd(t, root, "worktree", "unlock", making)
-	waitFor(t, "the files", hasFiles(making))
 }
 
 // Every commit in the main folder changes something in the Git folder. As long as a repository has no worktree,

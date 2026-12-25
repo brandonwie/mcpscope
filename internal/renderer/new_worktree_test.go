@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // forAllAgents connects a repository for every agent, in the order of the settings.
@@ -87,7 +88,11 @@ func TestLeavesAWorktreeThatSomebodyMakes(t *testing.T) {
 	if err := os.RemoveAll(begun); err != nil { // Git itself cannot unlock anything as long as this is there.
 		t.Fatal(err)
 	}
-	runGit(t, making, "reset", "--hard")
+	index, at := filepath.Join(root, ".git", "worktrees", "making", "index"), time.Now().Add(time.Hour)
+	runGit(t, making, "read-tree", "--reset", "-u", "--index-output="+index+".new", "HEAD")
+	if err := errors.Join(os.Chtimes(index+".new", at, at), os.Rename(index+".new", index)); err != nil { // It stays new.
+		t.Fatal(err)
+	}
 	render(Options{})
 	if got := here(making); len(got) != 0 {
 		t.Fatalf("T3 Code has not unlocked it, but it has the files of %v", got)
