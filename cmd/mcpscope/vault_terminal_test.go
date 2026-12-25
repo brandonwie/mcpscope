@@ -121,3 +121,42 @@ func TestAddAsksInATerminal(t *testing.T) {
 		t.Errorf("the stored key is %q", key)
 	}
 }
+
+// A no changes nothing, and neither does another word or the Enter key alone.
+func TestTrustAsksInATerminal(t *testing.T) {
+	_, config := codexHome(t, trustEntry("WEB", "untrusted"))
+	before := readFile(t, config)
+	for _, tc := range []struct {
+		typed   string
+		stopped bool
+		code    int
+		says    string
+	}{
+		{"", true, 1, "stopped, and nothing changed"},
+		{"\n", false, 0, "Nothing changed."},
+		{"n\n", false, 0, "Nothing changed."},
+		{"Y\n", false, 0, "Codex trusts ~/web-app now"},
+	} {
+		w := runInTerminal(t, "trust", "web-app")
+		w.waitFor(t, "Go on? (y/N) ")
+		if _, err := w.keyboard.WriteString(tc.typed); err != nil {
+			t.Fatal(err)
+		}
+		if tc.stopped {
+			_ = w.command.cmd.Process.Signal(os.Interrupt)
+		}
+		if code := w.command.exitCode(t); code != tc.code {
+			t.Errorf("%q: exit %d, want %d:\n%s", tc.typed, code, tc.code, w.screen())
+		}
+		w.waitFor(t, tc.says)
+		for _, want := range []string{"~/web-app", codexMeans, "You told Codex before not to trust it."} {
+			if !strings.Contains(w.screen(), want) {
+				t.Errorf("%q: the terminal does not show %q:\n%s", tc.typed, want, w.screen())
+			}
+		}
+		if changed := readFile(t, config) != before; changed != (tc.typed == "Y\n") {
+			t.Errorf("%q: %s", tc.typed, readFile(t, config))
+		}
+	}
+	hasBackups(t, 1)
+}

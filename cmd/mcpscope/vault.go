@@ -75,7 +75,7 @@ func setupVault(fs *flag.FlagSet) action {
 // Else it asks for it in a terminal. Only with stdin it also takes it from another program.
 func readKey(stdin bool, env, question string) (value string, err error) {
 	if env == "" {
-		value, err = askHidden(question)
+		value, err = ask(question, false)
 		if errors.Is(err, errNoTerminal) && !stdin {
 			err = errors.New("there is no terminal to ask for the key. Another program can give it on standard input, with --value-stdin")
 		} else if errors.Is(err, errNoTerminal) {
@@ -97,17 +97,23 @@ func readKey(stdin bool, env, question string) (value string, err error) {
 
 var errNoTerminal = errors.New("standard input is not a terminal")
 
-// askHidden asks for one line in a terminal, which does not show it.
-func askHidden(question string) (string, error) {
+// ask asks for one line in a terminal, which shows the typing only when it is no secret.
+func ask(question string, shown bool) (string, error) {
 	// From here on, Ctrl-C must not end the command before the terminal shows the typing again.
 	stopped, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if fi, err := os.Stdin.Stat(); err != nil || fi.Mode()&os.ModeCharDevice == 0 || stty("-echo") != nil {
+	setting := "-echo"
+	if shown {
+		setting = "echo"
+	}
+	if fi, err := os.Stdin.Stat(); err != nil || fi.Mode()&os.ModeCharDevice == 0 || stty(setting) != nil {
 		return "", errNoTerminal
 	}
 	defer func() {
 		_ = stty("echo")
-		warn("\n")
+		if !shown || stopped.Err() != nil { // the terminal did not show the Enter key
+			warn("\n")
+		}
 	}()
 	warn("%s", question)
 	typed := make(chan string, 1)
