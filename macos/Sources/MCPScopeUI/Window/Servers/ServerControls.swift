@@ -31,6 +31,9 @@ public struct ServerControls: Equatable, Sendable {
 }
 
 extension AppStore {
+    /// Why MCPScope can neither save nor remove a key now.
+    package var keyObstacle: String? { startObstacle.map { "\($0.title)." } }
+
     public func controls(of server: CatalogServerRow) -> ServerControls {
         let rows = repos.compactMap { repo in repo.servers.first { $0.name == server.name }.map { (repo: repo.slug, server: $0) } }
         let writable = Set(repos.filter { !$0.isReadOnly && !$0.isMissing }.map(\.slug))
@@ -49,7 +52,7 @@ extension AppStore {
             testRepos: testRepos,
             testObstacle: serviceObstacle ?? accountObstacle(of: server) ?? (testRepos.isEmpty ? whyNoRepo : nil),
             key: key(of: server),
-            keyObstacle: startObstacle.map { "\($0.title)." },
+            keyObstacle: keyObstacle,
             canWithdrawPermission: !server.isRemote && isAllowed,
             permissionRepos: server.isRemote || isAllowed
                 ? [] : repos.map(\.slug).filter { writable.contains($0) && canRunLive(server.name, in: $0) }

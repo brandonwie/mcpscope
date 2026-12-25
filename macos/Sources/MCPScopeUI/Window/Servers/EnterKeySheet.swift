@@ -25,7 +25,7 @@ private struct KeyForm: View {
     var body: some View {
         let hasSeveral = entries.headers.count > 1
         FormSheet(title: question.title, explanation: question.explanation, button: question.button,
-                  item: .server(server), missing: entries.missing, submit: save) {
+                  item: .server(server), missing: store.keyObstacle ?? entries.missing, submit: save) {
             Section {
                 if hasSeveral {
                     ForEach(entries.headers, id: \.self) { header in

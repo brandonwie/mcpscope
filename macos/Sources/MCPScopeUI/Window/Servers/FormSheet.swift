@@ -13,7 +13,7 @@ struct FormSheet<Fields: View>: View {
     let button: String
     /// What the change is about.
     let item: PendingItem
-    /// What the user still has to enter.
+    /// What the user still has to enter, or why the change cannot work now.
     let missing: String?
     let submit: @MainActor () async -> Bool
     @ViewBuilder let fields: Fields

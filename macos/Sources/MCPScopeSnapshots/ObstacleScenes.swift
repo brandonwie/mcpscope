@@ -1,5 +1,6 @@
 import MCPScopeCore
 import MCPScopeUI
+import SwiftUI
 
 /// What the user has to repair before the service can start, a service that would not start again, config files that it
 /// could not write, something that is only good to know, and rows of the status that no click repairs. The words are those
@@ -8,6 +9,7 @@ import MCPScopeUI
 extension Scene {
     static let obstacles: [Scene] = pictures(of: "key-store", damagedKeyStore) + pictures(of: "newer-settings", newerSettings)
         + pictures(of: "without-key-store", runningWithoutKeyStore) + [
+        Scene(name: "form-key-without-key-store", surface: .form(AnyView(EnterKeySheet(server: "github"))), mood: .fine, sample: { _ in runningWithoutKeyStore() }),
         picture("window-health", .window(.health), of: "lost-program", lostProgram),
         picture("window-health", .window(.health), of: "missing-files", missingFiles),
         picture("window-overview", .window(.overview), of: "missing-files", missingFiles),

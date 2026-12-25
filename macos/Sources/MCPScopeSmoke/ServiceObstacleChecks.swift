@@ -65,7 +65,8 @@ extension MCPScopeSmoke {
         let store = await store(cli, daemon: daemon)
         try expect(store.overall == .needsAttention(1) && store.serviceProblem == nil && store.panelLines.first?.detail == "The service can’t save sign-ins or keys.",
                    "no service that has stopped: \(store.panelLines)")
-        try expect(try store.controls(of: value(of: store.server("notion"))).keyObstacle == title + ".", "no form for a key that MCPScope could not save")
+        try expect(try store.controls(of: value(of: store.server("notion"))).keyObstacle == title + "." && store.keyObstacle == title + ".",
+                   "no key that MCPScope could not save")
         let note = ServiceNote(store.service, overall: store.overall, obstacle: store.startObstacle)
         try expect(note.repair == .showDetails && !note.isStopped && note.text == "The service still works, but it could not start again. \(title).", "the settings: \(note)")
         try expect(store.healthSummary.findings.allSatisfy { $0.button == nil }, "no restart on Health: \(store.healthSummary.findings)")
