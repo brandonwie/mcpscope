@@ -26,7 +26,7 @@ final class EditedSample: PartialBackend {
             repos = repos.map { row in
                 let others = EditedSample.rows(row["servers"]).filter { !servers.contains($0["name"] as? String ?? "") }
                 let these = catalog.filter { servers.contains($0["name"] as? String ?? "") }.map { $0.merging(["enabled": true, "exposure": "native"]) { $1 } }
-                return row.merging(["servers": row["slug"] as? String == repo ? others + these : others]) { $1 }
+                return row.merging(["servers": row["slug"] as? String == repo ? EditedSample.byName(others + these) : others]) { $1 }
             }
             for server in servers { set(server, ["used_by": [repo]]) }
         }
@@ -45,6 +45,7 @@ final class EditedSample: PartialBackend {
             catalog.append(["name": "cloudflare-docs", "transport": "http", "url": "https://mcp.cloudflare-docs.example/mcp", "auth_tier": "broker",
                             "broker_id": "cloudflare-docs", "broker_alive": true, "connected": true, "killed": false, "oauth_status": "none",
                             "tool_count": 2, "readonly_tool_count": 2, "used_by": [String](), "key_headers": [String](), "env_names": [String]()])
+            catalog = EditedSample.byName(catalog)
             use(["cloudflare-docs"], onlyIn: "web-app")
         }
 
@@ -102,6 +103,11 @@ final class EditedSample: PartialBackend {
     }
 
     nonisolated static func rows(_ value: Any?) -> [[String: Any]] { value as? [[String: Any]] ?? [] }
+
+    /// The order in which the tool lists servers.
+    nonisolated static func byName(_ rows: [[String: Any]]) -> [[String: Any]] {
+        rows.sorted { ($0["name"] as? String ?? "") < ($1["name"] as? String ?? "") }
+    }
 }
 
 /// The same value with a change in its JSON.
