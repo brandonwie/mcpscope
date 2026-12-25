@@ -32,14 +32,17 @@ func (s *sandbox) stopAt(step int, change func()) (stopped bool) {
 	return false
 }
 
-// failAt makes a step of a change fail. The change that has no such step works.
+// failAt makes a step of a change fail. The change that has no such step works. The steps of the
+// rollback go on as the last atStep says.
 func (s *sandbox) failAt(step int, change func() error) error {
-	defer func() { atStep = func(int) error { return nil } }()
+	old := atStep
+	defer func() { atStep = old }()
 	atStep = func(n int) error {
-		if n == step {
-			return errors.New("the disk is full")
+		if n != step {
+			return nil
 		}
-		return nil
+		atStep = old
+		return errors.New("the disk is full")
 	}
 	return change()
 }
@@ -135,6 +138,30 @@ func TestARestoreThatStopsCanBeTakenBack(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The files with the access token came back before the lines that hide them from Git also when a change
+// failed, so a stop in the middle of that let Git see them.
+func TestARollbackThatStopsCanBeTakenBack(t *testing.T) {
+	for step, stopped := 0, true; stopped; step++ {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web := s.newRepo("web-app")
+		id := s.connect(web, with("notion")).BackupID
+		before := s.work()
+		stopped = s.stopAt(step, func() {
+			err := s.failAt(9, func() error { _, err := Restore(s.state, id); return err }) // its last step
+			s.mentions(err, "nothing was changed", "the disk is full")
+		})
+		s.hidden("after the stop", web)
+		if stopped {
+			s.restore(s.last().ID)
+		}
+		s.same("after the rollback", s.work(), before)
+		if t.Failed() {
+			t.Fatalf("stopped before step %d", step)
+		}
 	}
 }
 

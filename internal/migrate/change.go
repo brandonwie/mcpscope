@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -307,19 +308,36 @@ func (rec *BackupRecord) rollback(bundle string) error {
 		return err
 	}
 	var failed error
-	for i := len(items) - 1; i >= 0; i-- {
-		item := &items[i]
-		now, _, err := describe(item.OriginalPath)
-		if err == nil && !item.sameAs(now) {
-			if err = item.putGlobalBack(bundle); errors.Is(err, errNoGlobal) {
-				err = item.putBack(bundle, now)
+	steps := []func() error{func() error { // the files that come back can have the access token
+		for _, item := range items {
+			if item.Kind == "exclude" {
+				saved, _ := item.content(bundle)
+				_, _ = renderer.AddExcludeLines(item.OriginalPath, lineSet(saved)...) // an error comes again below
 			}
 		}
-		if err != nil {
-			failed = errors.Join(failed, renderer.FileError(item.OriginalPath, err))
-		}
+		return nil
+	}}
+	for _, item := range slices.Backward(items) {
+		steps = append(steps, func() error {
+			if err := item.goBack(bundle); err != nil {
+				failed = errors.Join(failed, renderer.FileError(item.OriginalPath, err))
+			}
+			return nil
+		})
 	}
-	return failed
+	return errors.Join(inOrder(steps...), failed)
+}
+
+// goBack makes a path what it was before the change.
+func (item *BackedUpItem) goBack(bundle string) error {
+	now, _, err := describe(item.OriginalPath)
+	if err != nil || item.sameAs(now) {
+		return err
+	}
+	if err = item.putGlobalBack(bundle); errors.Is(err, errNoGlobal) {
+		err = item.putBack(bundle, now)
+	}
+	return err
 }
 
 // putGlobalBack takes back what a change did to a global agent config, which the agent can have
