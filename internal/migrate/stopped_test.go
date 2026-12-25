@@ -235,3 +235,14 @@ func TestARestoreRemovesWhatAStoppedOneLeft(t *testing.T) {
 		t.Errorf("after the restore of an import: %v %s", err, s.read(global))
 	}
 }
+
+// The error of a full disk had a second line about a file that never came.
+func TestAPlanThatCannotBeSaved(t *testing.T) {
+	bundle := filepath.Join(t.TempDir(), "backup")
+	if err := os.WriteFile(bundle, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&change{&BackupRecord{}, bundle}).plan(catalog("notion")); err == nil || strings.Contains(err.Error(), "remove") || strings.Contains(err.Error(), "\n") {
+		t.Errorf("%v", err)
+	}
+}

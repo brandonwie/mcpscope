@@ -123,11 +123,10 @@ func (c *change) savePlaces(m *manifest.Manifest, slug string, agents []string, 
 // restore knows from them what the change did, and does not have to guess.
 func (c *change) plan(after *manifest.Manifest) error {
 	path := filepath.Join(c.bundle, "planned.json")
-	err := manifest.Save(path, after)
-	if err == nil {
-		err = c.noteSettings(path)
+	if err := manifest.Save(path, after); err != nil {
+		return err
 	}
-	return errors.Join(err, os.Remove(path))
+	return errors.Join(c.noteSettings(path), os.Remove(path))
 }
 
 // noteSettings keeps a copy of the settings after the change.
