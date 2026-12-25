@@ -18,6 +18,10 @@ struct FormSheet<Fields: View>: View {
     let submit: @MainActor () async -> Bool
     @ViewBuilder let fields: Fields
 
+    /// The last press of the button. An older error about the same server is not about this form.
+    @State private var attempt: (item: PendingItem, date: Date)?
+    @State private var isRunning = false
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
@@ -43,13 +47,14 @@ struct FormSheet<Fields: View>: View {
                 .scrollDisabled(true)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
-                Text(missing ?? "").font(.detail).foregroundStyle(.detail)
+                // The form can empty its fields while it works, and then nothing is missing.
+                Text(isBusy ? "" : missing ?? "").font(.detail).foregroundStyle(.detail)
                 Spacer()
-                LateProgress(isActive: store.isPending(item))
+                LateProgress(isActive: isBusy)
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(button, action: start)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(missing != nil || store.isPending(item))
+                    .disabled(missing != nil || isBusy)
             }
             .padding([.horizontal, .bottom], 20)
         }
@@ -57,24 +62,24 @@ struct FormSheet<Fields: View>: View {
         .onDisappear(perform: forgetFailure)
     }
 
+    private var isBusy: Bool { isRunning || store.isPending(item) }
+
     private var failure: Notice? {
-        store.notices.last { $0.kind == .error && $0.item == item }
+        attempt.flatMap { attempt in store.notices.last { $0.kind == .error && $0.item == attempt.item && $0.date >= attempt.date } }
     }
 
     private func start() {
-        Task { if await submit() { dismiss() } }
+        forgetFailure()
+        (attempt, isRunning) = ((item, .now), true)
+        Task {
+            let works = await submit()
+            isRunning = false
+            if works { dismiss() }
+        }
     }
 
     /// The user has seen it here. The window need not show it again.
     private func forgetFailure() {
         if let failure { store.dismiss(failure) }
-    }
-}
-
-/// The word that people forget in front of a key. A server that wants it says only that the key is wrong.
-public enum KeyHint {
-    public static func text(header: String, key: String) -> String? {
-        guard header.trimmingCharacters(in: .whitespaces).lowercased() == "authorization", !key.isEmpty, !key.contains(" ") else { return nil }
-        return "Most servers want the word Bearer and a space before the key in this header."
     }
 }

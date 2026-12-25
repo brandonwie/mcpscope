@@ -5,43 +5,55 @@ import SwiftUI
 public struct EnterKeySheet: View {
     @Environment(AppStore.self) private var store
     private let server: String
-    @State private var header = "Authorization"
-    @State private var key = ""
 
     public init(server: String) { self.server = server }
 
     public var body: some View {
-        FormSheet(title: title, explanation: "MCPScope keeps the key encrypted on this Mac and sends it to \(server). Your agents never see it.",
-                  button: "Save Key", item: .server(server), missing: missing, submit: save) {
+        let row = store.server(server)
+        KeyForm(server: server, isReplacing: row?.signIn == .secretStored, entries: KeyEntries(headers: row?.keyHeaders ?? []))
+    }
+}
+
+private struct KeyForm: View {
+    @Environment(AppStore.self) private var store
+    let server: String
+    // Both are as they were when the form came. The first saved key changes what the store says.
+    @State var isReplacing: Bool
+    @State var entries: KeyEntries
+
+    var body: some View {
+        let hasSeveral = entries.headers.count > 1
+        FormSheet(title: "\(isReplacing ? "Replace" : "Enter") the \(hasSeveral ? "keys" : "key") for \(server)",
+                  explanation: "MCPScope keeps \(hasSeveral ? "each key" : "the key") encrypted on this Mac and sends it to \(server). Your agents never see it.",
+                  button: hasSeveral ? "Save" : "Save Key", item: .server(server), missing: entries.missing, submit: save) {
             Section {
-                switch headers.count {
-                case 0: TextField("Header", text: $header)
-                case 1: LabeledContent("Header", value: headers[0])
-                default:
-                    Picker("Header", selection: $header) { ForEach(headers, id: \.self) { Text($0) } }
+                if hasSeveral {
+                    ForEach(entries.headers, id: \.self) { header in
+                        SecureField(header, text: $entries[header], prompt: entries.saved.contains(header) ? Text("Saved") : nil)
+                    }
+                } else {
+                    if let header = entries.headers.first {
+                        LabeledContent("Header", value: header)
+                    } else {
+                        TextField("Header", text: $entries.newHeader)
+                    }
+                    SecureField("Key", text: $entries[entries.fields[0]])
                 }
-                SecureField("Key", text: $key)
             } footer: {
-                if let hint = KeyHint.text(header: header, key: key) { Text(hint) }
+                if let hint = entries.hint {
+                    Text(hint)
+                } else if hasSeveral {
+                    Text("Leave a field empty to keep the key that is saved for it.")
+                }
             }
         }
-        .onAppear { header = headers.first ?? header }
-    }
-
-    private var headers: [String] { store.server(server)?.keyHeaders ?? [] }
-
-    private var title: String {
-        store.server(server)?.signIn == .secretStored ? "Replace the key for \(server)" : "Enter the key for \(server)"
-    }
-
-    private var missing: String? {
-        if header.trimmingCharacters(in: .whitespaces).isEmpty { return "Enter the name of the header." }
-        return key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Enter the key." : nil
     }
 
     private func save() async -> Bool {
-        let secret = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        key = ""
-        return await store.storeKey(secret, header: header.trimmingCharacters(in: .whitespaces), for: server).value
+        while let next = entries.takeNext() {
+            guard await store.storeKey(next.key, header: next.header, for: server).value else { return false }
+            entries.markSaved(next.header)
+        }
+        return true
     }
 }
