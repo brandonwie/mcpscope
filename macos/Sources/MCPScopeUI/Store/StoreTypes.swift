@@ -94,6 +94,9 @@ public struct Confirmation: Identifiable {
     /// The title of the button that accepts. The other button is always Cancel.
     public let button: String
     public let isDestructive: Bool
+    /// The question comes once more, because another program has changed what it is about. Return can still be down from the last
+    /// answer, and must not give this one.
+    public let hasNews: Bool
     /// What the question is about, for a view that shows it next to that item.
     public let item: PendingItem?
     let action: @MainActor () -> Void

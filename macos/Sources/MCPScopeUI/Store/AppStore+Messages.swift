@@ -114,7 +114,7 @@ extension AppStore {
         let open = [confirmation].compactMap { $0 } + waitingQuestions
         guard !open.contains(where: { $0.title == title && $0.item == item }) else { return }
         waitingQuestions.append(Confirmation(title: title, message: (news.map { $0 + "\n\n" } ?? "") + message, command: command, button: button,
-                                             isDestructive: isDestructive, item: item, action: action))
+                                             isDestructive: isDestructive, hasNews: news != nil, item: item, action: action))
         askNext()
     }
 

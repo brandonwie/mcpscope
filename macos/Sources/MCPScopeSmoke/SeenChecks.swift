@@ -74,6 +74,7 @@ extension MCPScopeSmoke {
             try expect(cli.calls.allSatisfy { $0 == "status" } && store.notices.isEmpty && store.lastSwitch == nil, "nothing sent: \(cli.calls) \(store.notices)")
             try expect(second.message == "\(wanted.news)\n\n\(first.message)" && second.command == wanted.command, "one sentence and the new state: \(second)")
             try expect(second.title == first.title && second.button == first.button && second.isDestructive == first.isDestructive, "the same question: \(second)")
+            try expect(!first.hasNews && second.hasNews, "Return is not a yes to the second one")
             store.accept(second)
             try await eventually("the change after the second answer") { cli.count(wanted.call) == 1 }
         }

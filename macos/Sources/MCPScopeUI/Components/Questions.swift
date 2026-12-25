@@ -15,6 +15,7 @@ private struct Questions: ViewModifier {
         content
             .alert(plain?.title ?? "", isPresented: isPresented(plain), presenting: plain) { question in
                 Button(question.button, role: question.isDestructive ? .destructive : nil) { store.accept(question) }
+                    .keyboardShortcut(shortcut(for: question))
                 Button("Cancel", role: .cancel) { store.cancelConfirmation() }
             } message: { question in
                 Text(question.message)
@@ -27,6 +28,11 @@ private struct Questions: ViewModifier {
 
     private var plain: Confirmation? { store.confirmation.flatMap { $0.command == nil ? $0 : nil } }
     private var withCommand: Confirmation? { store.confirmation.flatMap { $0.command == nil ? nil : $0 } }
+
+    /// An alert gives Return to the first button that destroys nothing, unless the button has another shortcut.
+    private func shortcut(for question: Confirmation) -> KeyboardShortcut? {
+        question.hasNews && !question.isDestructive ? KeyboardShortcut(.return, modifiers: .command) : nil
+    }
 
     private func isPresented(_ question: Confirmation?) -> Binding<Bool> {
         Binding(get: { question != nil }, set: { if !$0 { store.cancelConfirmation() } })

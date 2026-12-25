@@ -99,6 +99,15 @@ extension Scene {
             change()
             await answer(store)
         }))
+        all.append(changed("window-repository-test-again", .window(.repos("web-app")), by: { state in
+            state.set("notion", ["url": "https://notion-proxy.example/mcp"])
+        }, act: { store, window, change in
+            store.askToTestPause(of: "notion", in: "web-app")
+            change()
+            await answer(store)
+            // Return can still be down from the first answer. It is no yes to the second question, so that one stays.
+            if let question = window.attachedSheet { await question.pressReturn() } else { print("There is no question.") }
+        }))
         all.append(changed("window-repository-command-again", .window(.repos("web-app")), by: { state in
             state.set("playwright", ["args": ["-y", "@playwright/mcp@0.0.41", "--headless", "--browser=firefox"]])
         }, act: { store, _, change in
