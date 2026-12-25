@@ -108,11 +108,7 @@ func (r *reconciler) cleanMoved(wt, v, path string) error {
 			return r.action("agy", plugin, "kept", "your own servers in "+filepath.Base(key)+" need it")
 		}
 	case "claude":
-		for _, settings := range r.fallbackPaths(wt, false) {
-			if err := r.fallback(settings, wt, nil); err != nil {
-				return err
-			}
-		}
+		return r.fallback(wt, false)
 	}
 	return nil
 }

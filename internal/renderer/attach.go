@@ -168,8 +168,9 @@ func (r *reconciler) leave(v, wt, path, status, reason, repair string) error {
 	return r.refuse(v, path, status, reason, repair)
 }
 
+// attachClaude writes to the one of two places where Claude Code can have the servers, and then it empties the other
+// one. The old place keeps them until the new one has them.
 func (r *reconciler) attachClaude(wt string) error {
-	path := filepath.Join(wt, ".mcp.json")
 	at, err := r.look("claude", wt, ".mcp.json", "claude.mcp.json")
 	if err != nil {
 		return err
@@ -178,15 +179,23 @@ func (r *reconciler) attachClaude(wt string) error {
 		return nil
 	}
 	settings := at.seen != "" && r.repo.ClaudeLocalFallback && !r.clean
-	for _, path := range r.fallbackPaths(wt, settings) {
-		desired := map[string]any{}
-		if settings {
-			desired = r.servers(wt, "claude")
-		}
-		if err := r.fallback(path, wt, desired); err != nil {
-			return err
-		}
+	places := []func() error{
+		func() error { return r.fallback(wt, settings) },
+		func() error { return r.projectFile(wt, at, settings) },
 	}
+	if !settings {
+		slices.Reverse(places)
+	}
+	before := len(r.report.Actions)
+	if err := places[0](); err != nil || !r.clean && slices.ContainsFunc(r.report.Actions[before:], Action.refused) {
+		return err
+	}
+	return places[1]()
+}
+
+// projectFile keeps the entries in .mcp.json, or takes them out when Claude Code has them in its own settings.
+func (r *reconciler) projectFile(wt string, at place, settings bool) error {
+	path := filepath.Join(wt, ".mcp.json")
 	switch {
 	case at.blocked || settings && (at.tracked || at.link && !at.legacy): // nothing of MCPScope is in it
 		return nil
@@ -245,12 +254,22 @@ func (r *reconciler) fallbackPaths(wt string, wanted bool) []string {
 }
 
 // fallback keeps the entries for one folder in Claude Code's own settings, for a repository
-// that shares its .mcp.json in Git.
-func (r *reconciler) fallback(path, wt string, desired map[string]any) error {
-	return r.reconcileShared(sharedJSON{
-		vendor: "claude", wt: wt, path: realFile(path), key: settingsKey(path, wt),
-		object: receipt{Vendor: "claude"}.object(wt), marker: "projects.mcpServers",
-	}, desired)
+// that shares its .mcp.json in Git, or takes them out.
+func (r *reconciler) fallback(wt string, wanted bool) error {
+	desired := map[string]any{}
+	if wanted {
+		desired = r.servers(wt, "claude")
+	}
+	for _, path := range r.fallbackPaths(wt, wanted) {
+		err := r.reconcileShared(sharedJSON{
+			vendor: "claude", wt: wt, path: realFile(path), key: settingsKey(path, wt),
+			object: receipt{Vendor: "claude"}.object(wt), marker: "projects.mcpServers",
+		}, desired)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *reconciler) attachOpenCode(wt string) error {

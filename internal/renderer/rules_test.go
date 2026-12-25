@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
 // about returns what a report says about a file of the repository, or about its folder.
@@ -165,6 +167,53 @@ func TestARuleThatComesLater(t *testing.T) {
 	r.render(Options{})
 	if text := r.read("../.claude.json"); strings.Contains(text, "/mcp/r/") || !strings.Contains(r.read(".mcp.json"), "/mcp/r/web-app/s/notion") {
 		t.Errorf("the entries are not in one place: %s", text)
+	}
+}
+
+// Claude Code finds the servers of MCPScope in one of two files. On a move the old one lost them first, so when the new
+// one was refused, Claude Code had none of them.
+func TestTheOldPlaceKeepsItsServersUntilTheNewOneHasThem(t *testing.T) {
+	r := newSharedRepo(t)
+	const settings, team, mine = "../.claude.json", `{"mcpServers": {"notion": {"command": "team-notion"}}}`, `"mcpServers": {"notion": {"command": "my-notion"}}`
+	seen := func(rel string) bool {
+		text, _ := os.ReadFile(filepath.Join(r.dir, rel))
+		return strings.Contains(string(text), "/mcp/r/web-app/s/notion")
+	}
+	refused := func(what, stays string) {
+		t.Helper()
+		rep, err := Render(r.m, r.opts)
+		if err != nil || !rep.Refused || !seen(stays) {
+			t.Errorf("%s: %s has the server: %v\n%+v %v", what, stays, seen(stays), rep, err)
+		}
+	}
+	fallback := func(on bool) {
+		r.m = r.changed(func(_ *manifest.Manifest, repo *manifest.RepoConfig) { repo.ClaudeLocalFallback = on })
+	}
+	r.render(r.opts)
+
+	fallback(true)
+	r.write(".gitignore", "!.mcp.json\n")
+	r.write(settings, `{"projects": {"`+r.dir+`": {`+mine+`}}}`)
+	refused("the settings have a server with this name", ".mcp.json")
+	r.must(os.Remove(filepath.Join(r.dir, settings)))
+	r.render(r.opts)
+	if !seen(settings) {
+		t.Fatal("no move into the settings")
+	}
+
+	r.write(".gitignore", "")
+	r.write(".mcp.json", team)
+	refused("the file has a server with this name", settings)
+	r.must(os.Remove(filepath.Join(r.dir, ".mcp.json")))
+
+	fallback(false)
+	r.write(".gitignore", "!.mcp.json\n")
+	refused("Git sees the file, and the settings are no longer wanted", settings)
+
+	r.write(".gitignore", "")
+	r.render(r.opts)
+	if !seen(".mcp.json") || seen(settings) {
+		t.Error("the servers are not in the file alone")
 	}
 }
 
