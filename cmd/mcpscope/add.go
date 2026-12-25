@@ -179,6 +179,9 @@ func (a addition) putInto(m *manifest.Manifest) error {
 		return usagef("this is an address of MCPScope. Take the address of the server itself")
 	}
 	m.Servers[a.name] = a.srv
+	if users := (keyChange{server: a.name}).keyUsers(m, a.srv.Headers[a.header]); a.header != "" && len(users) > 0 {
+		return fmt.Errorf("the name %s is taken, because the key of %s is stored under it. Choose another one", a.name, inWords(users))
+	}
 	if err := m.Validate(); err != nil {
 		for _, name := range slices.Sorted(maps.Keys(a.srv.Env)) {
 			if strings.Contains(err.Error(), ".env."+name+": use $HOME") {

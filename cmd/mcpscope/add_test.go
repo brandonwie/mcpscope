@@ -109,6 +109,28 @@ func TestAddAKeyWithoutAKeyStore(t *testing.T) {
 	}
 }
 
+// When a person renames a server in the settings, its key keeps the old name. A new server with that name does not put
+// the key of another account in its place.
+func TestAddLeavesTheKeyOfARenamedServerAlone(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	const url = "https://figma.example.com/mcp"
+	m, ref := readManifest(t, path), onboard.HeaderRef("figma", "X-Api-Key")
+	m.Servers["figma-eu"] = manifest.ServerConfig{Transport: "http", URL: url, AuthTier: "vaulted_header", Headers: map[string]string{"X-Api-Key": ref}}
+	if err := errors.Join(manifest.Save(path, m), keyStore(t, home).PutHeader(ref, url, "private-value")); err != nil {
+		t.Fatal(err)
+	}
+	input(t, "another-value\n")
+	refuses(t, "add figma "+url+" --key-header X-Api-Key --value-stdin", "the name figma is taken, because the key of figma-eu is stored under it. Choose another one")
+	input(t, "another-value\n")
+	succeeds(t, "add figma-us "+url+" --key-header X-Api-Key --value-stdin", "Added figma-us")
+	input(t, "another-value\n")
+	succeeds(t, "add figma https://figma.example.org/mcp --key-header X-Api-Key --value-stdin", "Added figma") // each address has its own key
+	if key, _ := keyStore(t, home).GetHeader(ref, url); key != "private-value" {
+		t.Errorf("figma-eu has the key %q now", key)
+	}
+}
+
 // breakKeyStore leaves the encrypted file without the key for it.
 func breakKeyStore(t *testing.T, home string) {
 	t.Helper()
