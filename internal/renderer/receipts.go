@@ -51,6 +51,7 @@ type reconciler struct {
 	m                 *manifest.Manifest
 	slug, root, token string
 	repo              manifest.RepoConfig
+	codex             CodexServers // the settings of the person
 	report            *Report
 	files             map[string]receipt
 	settings          *JSONDoc // Claude Code's own, as they were at first

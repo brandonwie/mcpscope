@@ -105,6 +105,7 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 		slugs = append(slugs, slug)
 	}
 	sort.Strings(slugs)
+	codex := codexServers(opts.codexSettings())
 
 	for _, slug := range slugs {
 		repo := m.Repos[slug]
@@ -143,7 +144,7 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 				return nil, err
 			}
 		}
-		r := &reconciler{Options: opts, m: m, slug: slug, repo: repo, root: repoAbs, token: localToken, report: report}
+		r := &reconciler{Options: opts, m: m, slug: slug, repo: repo, root: repoAbs, token: localToken, codex: codex, report: report}
 		if err := r.run(); err != nil {
 			return report, fmt.Errorf("%s: %w", slug, err)
 		}

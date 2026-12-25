@@ -1,8 +1,6 @@
 package renderer
 
 import (
-	"os"
-	"path/filepath"
 	"slices"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -16,37 +14,16 @@ import (
 // A clash that was there before the change does not stop it, and settings that MCPScope cannot read
 // do not either.
 func CodexClashes(before, after *manifest.Manifest, slug string, opts Options) []Action {
-	dir := opts.CodexHome
-	if dir == "" {
-		dir = os.Getenv("CODEX_HOME")
-	}
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil
-		}
-		dir = filepath.Join(home, ".codex")
-	}
-	path := filepath.Join(dir, "config.toml")
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	own, err := CodexServerTables(string(raw))
-	if err != nil {
-		return nil
-	}
 	var clashes []Action
-	was, will := codexForms(before, slug), codexForms(after, slug)
-	for _, name := range sortedKeys(will) {
-		form := codexForm(own[name])
-		if form == "" || form == will[name] || was[name] == will[name] {
+	path, was := opts.codexSettings(), codexForms(before, slug)
+	for _, c := range codexServers(path).against(codexForms(after, slug)) {
+		if was[c.Server] == c.Ours {
 			continue
 		}
 		clashes = append(clashes, Action{
 			Repo: slug, Vendor: "codex", Path: path, Status: "refused_foreign",
-			Detail: "it has " + form + " for " + name + ", and MCPScope has " + will[name] + " for it. Codex does not start in a folder with both",
-			Repair: "codex mcp remove " + name,
+			Detail: "it has " + c.Own + " for " + c.Server + ", and MCPScope has " + c.Ours + " for it. Codex does not start in a folder with both",
+			Repair: "codex mcp remove " + c.Server,
 		})
 	}
 	return clashes

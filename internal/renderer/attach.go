@@ -431,6 +431,7 @@ func (r *reconciler) attachCodex(wt string) error {
 	rec := r.files[path]
 	rec.Marker = codexOwnedMarkerPrefix
 	names, servers := enabledServersForVendor(r.m, r.repo, "codex")
+	doc.on = r.turnOn(doc, wt, names, servers)
 	changed, kept := r.claimTables(&doc, rec, wt, names, servers)
 	if len(changed) > 0 {
 		return r.refuse("codex", path, "refused_drift", changedReason(changed), r.takeoverCommand())
@@ -494,7 +495,7 @@ func (r *reconciler) attachCodex(wt string) error {
 func (r *reconciler) claimTables(d *tomlDoc, rec receipt, wt string, wanted []string, servers map[string]manifest.ServerConfig) (changed, kept []string) {
 	hashes := d.serverHashes(nil)
 	// After a stop, the file can have what MCPScope writes now, and the receipt still what it wrote before.
-	own := tomlDoc{owned: map[string]bool{}}
+	own := tomlDoc{owned: map[string]bool{}, on: d.on}
 	for id := range rec.Servers {
 		own.owned[id] = true
 	}
