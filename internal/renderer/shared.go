@@ -301,9 +301,11 @@ func (r *reconciler) writes(t sharedJSON, name string, value any) bool {
 	return known && entryHash(value) == entryHash(want)
 }
 
-// ownNames are the names that MCPScope writes into an entry, and into the headers in it.
+// ownNames are the names that MCPScope writes into an entry, and into the headers in it. What Codex saves about
+// tools stays with every change, so it counts here too.
 var ownNames = map[string][]string{
 	"claude":   {"type", "url", "headers", "command", "args", "env"},
+	"codex":    {"enabled", "url", "http_headers", "command", "args", "env", "env_vars", "startup_timeout_sec", "tools"},
 	"agy":      {"url", "headers", "command", "args", "env", "cwd"},
 	"opencode": {"type", "url", "headers", "oauth", "command", "environment"},
 	"headers":  {"Authorization", "X-MCPScope-Worktree"},
@@ -312,7 +314,7 @@ var ownNames = map[string][]string{
 // ownPart returns an entry without what somebody added to it, such as a timeout.
 func (r *reconciler) ownPart(t sharedJSON, rec receipt, name string, value any) any {
 	own := only(value, ownNames[t.vendor])
-	own["headers"] = only(own["headers"], ownNames["headers"])
+	own["headers"], own["http_headers"] = only(own["headers"], ownNames["headers"]), only(own["http_headers"], ownNames["headers"])
 	if srv, known := r.m.Servers[name]; known {
 		variables := sortedKeys(srv.Env)
 		own["env"], own["environment"] = only(own["env"], variables), only(own["environment"], variables)
