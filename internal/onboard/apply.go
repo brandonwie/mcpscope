@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -89,14 +88,11 @@ func Apply(o ApplyOptions) (*ApplyResult, error) {
 					return err
 				}
 				for _, path := range r.PrunedGlobal {
-					current, err := os.ReadFile(path)
-					if err != nil {
-						return err
-					}
-					if !bytes.Equal(current, i.files[path]) {
+					err := migrate.WriteGlobalConfigVerified(path, i.targets[path], i.modes[path], i.files[path], changes.updated[path])
+					if errors.Is(err, renderer.ErrFileChanged) {
 						return fmt.Errorf("an agent changed %s during the import: check the list and import again (global config changed during apply)", words.Path(path))
 					}
-					if err := migrate.WriteGlobalConfigVerified(path, i.targets[path], i.modes[path], changes.updated[path]); err != nil {
+					if err != nil {
 						return err
 					}
 				}

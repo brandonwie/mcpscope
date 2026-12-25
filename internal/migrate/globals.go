@@ -267,9 +267,9 @@ func editGlobal(path string, edit func(now []byte) ([]byte, error)) error {
 	}
 }
 
-// WriteGlobalConfigVerified verifies the resolved symlink referent has not swapped since snapshotting
-// and preserves the referent's original file mode.
-func WriteGlobalConfigVerified(path, expectedTarget string, mode os.FileMode, raw []byte) error {
+// WriteGlobalConfigVerified writes a global config whose text is still old. It verifies that the resolved
+// symlink referent has not swapped since snapshotting and preserves the referent's original file mode.
+func WriteGlobalConfigVerified(path, expectedTarget string, mode os.FileMode, old, raw []byte) error {
 	target, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return err
@@ -280,5 +280,5 @@ func WriteGlobalConfigVerified(path, expectedTarget string, mode os.FileMode, ra
 	if mode == 0 {
 		mode = 0600
 	}
-	return writePrivateFile(target, raw, mode)
+	return renderer.ReplaceFile(target, old, raw, mode)
 }
