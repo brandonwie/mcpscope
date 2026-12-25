@@ -65,7 +65,7 @@ private final class LeftoverSample: PartialBackend {
     }
 
     func disallow(server: String) async throws -> DisallowResult {
-        try decode(["server": server, "changed_repos": ["docs-site", "web-app"], "left": [
+        try decode(["server": server, "changed_repos": ["web-app"], "left": [
             note("claude", "web-app/.mcp.json", tracked, "mcpscope adopt ~/dev/web-app --claude-local-fallback"),
         ]])
     }

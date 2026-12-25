@@ -79,7 +79,7 @@ extension AppStore {
         change(.server(server), failure: "Could not take back the permission of \(server)") { [self] in
             let result = try await backend.disallow(server: server)
             post(result.isIncomplete ? .warning : .success, "MCPScope no longer runs the command of \(server).",
-                 detail: noticeDetail(result.lines), about: .server(server))
+                 detail: noticeDetail(result.lines), about: .server(server), review: repoToReview(for: result.left))
         }
     }
 

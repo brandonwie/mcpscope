@@ -346,7 +346,7 @@ extension AppStore {
         /// Between two refreshes without an event stream, while a surface is visible or not.
         public var poll: Duration = .seconds(15)
         public var hiddenPoll: Duration = .seconds(60)
-        /// How long a notice stays. A notice with Undo stays longer. An error stays.
+        /// How long a notice stays. One with something to do, such as Undo, stays as long as `undo`. An error stays.
         public var success: Duration = .seconds(5)
         public var info: Duration = .seconds(8)
         public var warning: Duration = .seconds(20)

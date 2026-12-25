@@ -41,7 +41,7 @@ extension AppStore {
         case .warning: life = timing.warning
         }
         Task {
-            try? await Task.sleep(for: undo == nil ? life : max(life, timing.undo))
+            try? await Task.sleep(for: undo == nil && review == nil && !notice.namesRepair ? life : max(life, timing.undo))
             dismiss(notice)
         }
     }

@@ -10,6 +10,15 @@ extension Notice {
     var namesRepair: Bool { detail?.contains(repairWords) == true }
 }
 
+extension AppStore {
+    /// The repo of the first of these files that the Connect page can repair, as the command of the tool does.
+    func repoToReview(for files: [FileNote]?) -> String? {
+        files?.first { $0.repair?.hasPrefix("mcpscope adopt ") == true }.flatMap { file in
+            repos.first { file.path.hasPrefix($0.fullPath + "/") }?.slug
+        }
+    }
+}
+
 extension FileNote {
     /// The repair of the tool is to use the user's own Claude Code settings instead of this file.
     var offersOwnClaudeSettings: Bool { repair?.hasSuffix("--claude-local-fallback") == true }

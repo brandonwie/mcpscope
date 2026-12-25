@@ -13,8 +13,8 @@ extension MCPScopeSmoke {
         try await checkReviewOfRefusal()
     }
 
-    private static func store(_ cli: FakeBackend) async -> AppStore {
-        let store = AppStore(backend: cli, preferences: AppPreferences(defaults: MemoryDefaults()))
+    private static func store(_ cli: FakeBackend, _ timing: AppStore.Timing = .init()) async -> AppStore {
+        let store = AppStore(backend: cli, preferences: AppPreferences(defaults: MemoryDefaults()), timing: timing)
         await store.refresh().value
         return store
     }
@@ -71,7 +71,8 @@ extension MCPScopeSmoke {
         let cli = FakeBackend(), store = await store(cli)
         await store.disallowCommand(of: "linear").value
         try expect(store.notices.last?.kind == .success && store.notices.last?.text == "MCPScope no longer runs the command of linear."
-            && store.notices.last?.detail == "Agents in web-app start it themselves, in new sessions.", "who starts it now: \(store.notices)")
+            && store.notices.last?.detail == "Agents in web-app start it themselves, in new sessions." && store.notices.last?.review == nil,
+                   "who starts it now: \(store.notices)")
         cli.left = [file("claude", "/tmp/web-app/.mcp.json", tracked, "mcpscope adopt /tmp/web-app --claude-local-fallback")]
         await store.disallowCommand(of: "linear").value
         try expect(store.notices.last?.kind == .warning && store.notices.last?.detail == """
@@ -79,6 +80,17 @@ extension MCPScopeSmoke {
             /tmp/web-app/.mcp.json is out of date, so Claude Code does not get linear there: \(tracked). \
             Repair it with: mcpscope adopt /tmp/web-app --claude-local-fallback
             """, "an agent that has it no longer: \(store.notices.last?.detail ?? "")")
+        try expect(store.notices.last?.review == "web-app", "the page Connect can do that")
+
+        // Somebody has to read a command before he can use it.
+        var timing = AppStore.Timing()
+        timing.warning = .milliseconds(20)
+        let quick = await self.store(cli, timing)
+        await quick.disallowCommand(of: "linear").value
+        cli.left = [file("claude", "/tmp/web-app/.mcp.json", tracked)]
+        await quick.disallowCommand(of: "notion").value
+        try expect(quick.notices.count == 2, "two notices: \(quick.notices)")
+        try await eventually("a warning that leaves by itself") { quick.notices.map(\.item) == [.server("linear")] }
     }
 
     private static func checkRemovalNotice() async throws {
