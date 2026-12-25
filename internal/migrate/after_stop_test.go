@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -303,10 +304,19 @@ func (s *sandbox) ownWorkIsBack(web string, before map[string]string, ids []stri
 		s.restore(id)
 	}
 	now := s.work()
-	for _, path := range []string{filepath.Join(web, ".codex"), filepath.Join(web, ".opencode/opencode.json"), filepath.Join(web, ".mcp.json"), filepath.Join(web, b3Plugin, "mcp_config.json"), s.at(".claude.json"), s.at(".codex/config.toml")} {
+	for _, path := range []string{filepath.Join(web, ".codex"), filepath.Join(web, ".opencode/opencode.json"), filepath.Join(web, b3Plugin, "mcp_config.json"), s.at(".claude.json"), s.at(".codex/config.toml")} {
 		if now[path] != before[path] {
 			s.Errorf("%s: %q, want %q", path, now[path], before[path])
 		}
+	}
+	file := filepath.Join(web, ".mcp.json")
+	servers := func(files map[string]string) (doc struct{ McpServers map[string]any }) { // other keys in it can be newer
+		_, text, _ := strings.Cut(files[file], " ")
+		s.must(json.Unmarshal([]byte(text), &doc))
+		return doc
+	}
+	if got, want := servers(now), servers(before); !sameJSON(got, want) {
+		s.Errorf("%s: %v, want %v", file, got, want)
 	}
 }
 
