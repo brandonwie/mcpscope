@@ -433,6 +433,12 @@ func (r *reconciler) claimTables(d *tomlDoc, rec receipt, wanted []string) (chan
 		}
 	}
 	maps.DeleteFunc(d.owned, func(_ string, own bool) bool { return !own })
+	for id := range r.repo.Servers {
+		// A new file needs the table of a command that is off too: see tomlDoc.render.
+		if _, there := hashes[id]; !there && !r.clean && offInCodex(r.m, r.repo, id) {
+			d.owned[id] = true
+		}
+	}
 	if r.Takeover {
 		d.removeB3Markers()
 	}

@@ -331,6 +331,38 @@ func TestCodexGetsWholeTablesOnly(t *testing.T) {
 	}
 }
 
+// Codex reads its own settings too. So a command that is off in a repository has a table in every file
+// there, also when it was never on. A table of the owner with this name stays.
+func TestACommandThatIsOffIsOffInEveryFileOfCodex(t *testing.T) {
+	r := newSharedRepo(t)
+	r.m.Servers["postgres-local"] = manifest.ServerConfig{Transport: "stdio", StdioMode: "direct", Command: "postgres-mcp"}
+	r.m.Repos["web-app"].Servers["postgres-local"] = manifest.ServerToggle{}
+	r.render(Options{})
+	runGit(t, r.dir, "worktree", "add", "-b", "fix", filepath.Join(r.home, "web-app-fix"))
+	r.render(Options{})
+	files := []string{".codex/config.toml", "../web-app-fix/.codex/config.toml"}
+	for _, file := range files {
+		if got := r.read(file); !strings.Contains(got, "[mcp_servers.postgres-local]\nenabled = false\ncommand = \"postgres-mcp\"\n") {
+			t.Errorf("%s does not turn it off:\n%s", file, got)
+		}
+	}
+	if rep := r.render(Options{CheckOnly: true}); rep.Drifted {
+		t.Errorf("out of date: %+v", rep.Actions)
+	}
+	r.clean()
+	for _, file := range files {
+		if _, err := os.Stat(filepath.Join(r.dir, file)); !os.IsNotExist(err) {
+			t.Errorf("%s is still there: %s", file, r.read(file))
+		}
+	}
+	mine := "[mcp_servers.postgres-local]\ncommand = \"my-postgres\"\n"
+	r.write(files[0], mine)
+	r.render(Options{})
+	if got := r.read(files[0]); !strings.Contains(got, mine) || strings.Contains(got, "enabled = false") {
+		t.Errorf("the table of the owner changed:\n%s", got)
+	}
+}
+
 // A linked worktree that is connected as a repository of its own keeps its own entries.
 func TestAWorktreeConnectedOnItsOwnBelongsToItself(t *testing.T) {
 	r := newSharedRepo(t)
