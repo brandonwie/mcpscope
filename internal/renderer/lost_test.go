@@ -213,6 +213,33 @@ func TestServersOfAWorktree(t *testing.T) {
 	}
 }
 
+// Claude Code's own settings can have entries for a worktree that is not there now. A clean takes these out, and then
+// it said that the servers in the other files of the worktree are gone.
+func TestServersOfAWorktreeThatIsAway(t *testing.T) {
+	for _, alone := range []bool{false, true} { // whether the worktree is connected on its own
+		r := newSharedRepo(t)
+		keeps(t)
+		wt := filepath.Join(r.home, "web-app-fix")
+		runGit(t, r.dir, "worktree", "add", "-q", "-b", "fix", wt)
+		r.write("../web-app-fix/.mcp.json", "{}")
+		runGit(t, wt, "add", ".mcp.json")
+		r.write("../web-app-fix/.codex/config.toml", "[mcp_servers.figma]\ncommand = \"my-figma\"\n")
+		repo, slug := r.m.Repos["web-app"], "web-app"
+		repo.ClaudeLocalFallback = true
+		if alone {
+			repo.Path, repo.Worktrees, slug = wt, "none", "fix"
+		}
+		r.m.Repos[slug] = repo
+		r.render(Options{})
+		r.must(os.Rename(wt, wt+"-away"))
+		rep, err := CleanRepo(r.m, slug)
+		r.must(err)
+		if got := said(rep, "lost"); len(got) != 0 {
+			t.Errorf("connected on its own: %v: %q", alone, got)
+		}
+	}
+}
+
 // MCPScope writes a server of its own with the same text again, so that one is not lost.
 func TestAServerThatMCPScopeWritesToo(t *testing.T) {
 	r := newSharedRepo(t)

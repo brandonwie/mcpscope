@@ -580,7 +580,8 @@ func (r *reconciler) cleanRest(done []string) error {
 			continue
 		}
 		_, _, settings := rec.split(key)
-		if _, err := os.Stat(dir); err != nil && !settings && (r.root == "" || slices.Contains(away, dir)) {
+		_, gone := os.Stat(dir)
+		if gone != nil && !settings && (r.root == "" || slices.Contains(away, dir)) {
 			// It can come back, with the access token in it. So the receipt stays, and with it the
 			// lines that hide the files: see DropExcludeLines.
 			if r.root != "" && !slices.Contains(told, dir) {
@@ -605,7 +606,7 @@ func (r *reconciler) cleanRest(done []string) error {
 			continue
 		}
 		err := r.removeTemps(writtenIn(dir)...)
-		if err == nil {
+		if err == nil && gone == nil { // run did this already for a folder that is gone for good
 			err = r.keepLost(dir)
 		}
 		if err == nil {
