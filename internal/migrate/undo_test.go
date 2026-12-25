@@ -668,7 +668,7 @@ func TestRestoreCleansNewWorktrees(t *testing.T) {
 	}
 	s.restore(id)
 	for path := range s.tree(login) {
-		if strings.Contains(path, "mcp") || strings.Contains(path, ".codex") || strings.Contains(path, ".opencode") {
+		if file := strings.TrimPrefix(path, login); strings.Contains(file, "mcp") || strings.Contains(file, ".codex") || strings.Contains(file, ".opencode") {
 			t.Errorf("a file of MCPScope is left: %s", path)
 		}
 	}
