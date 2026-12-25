@@ -607,51 +607,59 @@ func probeEndpoint(ctx context.Context, endpointURL, localToken, server, worktre
 	// 2. notifications/initialized (best effort)
 	_, _, _ = postRPC(res.SessionID, map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
 
-	// 3. tools/list
-	listResp, listRaw, err := postRPC(res.SessionID, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      2,
-		"method":  "tools/list",
-		"params":  map[string]any{},
-	})
-	res.LatencyMS = time.Since(started).Milliseconds()
-	if err != nil {
-		res.Error = err.Error()
-		return res
-	}
-	res.CacheHeader = listResp.Header.Get("X-MCPScope-Cache")
-	if listResp.StatusCode != http.StatusOK {
-		res.Error = fmt.Sprintf("tools/list returned HTTP %d", listResp.StatusCode)
-		return res
-	}
-	listJSON := extractSSEOrJSON(listResp.Header.Get("Content-Type"), listRaw)
-	var listDoc struct {
-		Result struct {
-			Tools []struct {
-				Name string `json:"name"`
-			} `json:"tools"`
-		} `json:"result"`
-		Error *struct {
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(listJSON, &listDoc); err != nil {
-		res.Error = fmt.Sprintf("decode tools/list: %v", err)
-		return res
-	}
-	if listDoc.Error != nil {
-		res.Error = listDoc.Error.Message
-		return res
-	}
-	res.ToolCount = len(listDoc.Result.Tools)
-	for _, t := range listDoc.Result.Tools {
-		if t.Name == "describe_tool" {
-			continue
+	// 3. tools/list, with all its pages
+	params, asked := map[string]any{}, map[string]bool{}
+	for more := true; more; {
+		listResp, listRaw, err := postRPC(res.SessionID, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      2 + len(asked),
+			"method":  "tools/list",
+			"params":  params,
+		})
+		res.LatencyMS = time.Since(started).Milliseconds()
+		if err != nil {
+			res.Error = err.Error()
+			return res
 		}
-		res.UpstreamToolCount++
-		if len(res.SampleTools) < 6 {
-			res.SampleTools = append(res.SampleTools, t.Name)
+		res.CacheHeader = listResp.Header.Get("X-MCPScope-Cache")
+		if listResp.StatusCode != http.StatusOK {
+			res.Error = fmt.Sprintf("tools/list returned HTTP %d", listResp.StatusCode)
+			return res
 		}
+		listJSON := extractSSEOrJSON(listResp.Header.Get("Content-Type"), listRaw)
+		var listDoc struct {
+			Result struct {
+				Tools []struct {
+					Name string `json:"name"`
+				} `json:"tools"`
+				NextCursor json.RawMessage `json:"nextCursor"`
+			} `json:"result"`
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(listJSON, &listDoc); err != nil {
+			res.Error = fmt.Sprintf("decode tools/list: %v", err)
+			return res
+		}
+		if listDoc.Error != nil {
+			res.Error = listDoc.Error.Message
+			return res
+		}
+		res.ToolCount += len(listDoc.Result.Tools)
+		for _, t := range listDoc.Result.Tools {
+			if t.Name == "describe_tool" {
+				continue
+			}
+			res.UpstreamToolCount++
+			if len(res.SampleTools) < 6 {
+				res.SampleTools = append(res.SampleTools, t.Name)
+			}
+		}
+		// Some servers write null or an empty text behind the last page, and one can go round in circles.
+		next := string(listDoc.Result.NextCursor)
+		more = next != "" && next != "null" && next != `""` && !asked[next] && len(asked) < 100
+		asked[next], params = true, map[string]any{"cursor": listDoc.Result.NextCursor}
 	}
 	if server == "" {
 		return res

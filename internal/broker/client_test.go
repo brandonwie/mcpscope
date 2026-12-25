@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 )
@@ -234,5 +236,49 @@ func TestEffectiveOAuthStatusMatchesMCPProxyV077(t *testing.T) {
 	st.Enabled = false
 	if got := st.EffectiveOAuthStatus(); got != "disabled" {
 		t.Fatalf("expected disabled, got %q", got)
+	}
+}
+
+// A server can send its tools in pages. The check counted only the first one, so it said less than the
+// status. A server that never ends its list must not hold the check.
+func TestTheCheckReadsEveryPageOfTools(t *testing.T) {
+	for name, tc := range map[string]struct {
+		next  map[string]string // the cursor behind each page
+		tools int
+	}{
+		"three pages":     {map[string]string{"": `"a"`, `"a"`: `7`, `7`: `null`}, 6},
+		"no cursor":       {map[string]string{}, 2},
+		"an empty cursor": {map[string]string{"": `""`}, 2},
+		"a circle":        {map[string]string{"": `"a"`, `"a"`: `"a"`}, 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					ID     any
+					Method string
+					Params struct{ Cursor json.RawMessage }
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				w.Header().Set("Content-Type", "application/json")
+				switch req.Method {
+				case "initialize":
+					_, _ = fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","serverInfo":{"name":"mcpscope","version":"0"}}}`)
+				case "tools/list":
+					cursor := string(req.Params.Cursor)
+					more := ""
+					if next := tc.next[cursor]; next != "" {
+						more = `,"nextCursor":` + next
+					}
+					_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":%q},{"name":%q}]%s}}`, "one of "+cursor, "two of "+cursor, more)
+				}
+			}))
+			defer server.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			got := ProbeEndpointMCP(ctx, server.URL, "")
+			if got.Error != "" || got.UpstreamToolCount != tc.tools || got.ToolCount != tc.tools {
+				t.Errorf("got %d of %d tools, %q", got.UpstreamToolCount, tc.tools, got.Error)
+			}
+		})
 	}
 }
