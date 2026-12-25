@@ -58,7 +58,7 @@ extension AppStore {
         struct Kind: Hashable { let code, agent, repo: String }
         var servers: [Kind: Set<String>] = [:], messages: [Kind: String] = [:]
         for audit in audit.value?.repos ?? [] where repo(audit.slug).map({ !$0.isReadOnly }) ?? false {
-            for conflict in audit.conflicts where !AppStore.toldByChecks.contains(conflict.code) {
+            for conflict in audit.conflicts where !AppStore.toldByChecks.contains(conflict.code) && !isToldByFiles(conflict, in: audit.slug) {
                 // One entry in the global settings is a conflict in every repo. It is still one thing to repair.
                 let isGlobal = conflict.code == "global_direct_shadows_or_duplicates"
                 let kind = Kind(code: conflict.code, agent: Agent.name(of: conflict.vendor), repo: isGlobal ? "" : audit.slug)
@@ -69,7 +69,7 @@ extension AppStore {
         return servers.sorted { ($0.key.code, $0.key.agent, $0.key.repo) < ($1.key.code, $1.key.agent, $1.key.repo) }.map { kind, names in
             let words = AppStore.detour(kind.code, names.sorted(), agent: kind.agent, repo: kind.repo)
             let anyRepo = kind.repo.isEmpty ? repos.first { repo in repo.servers.contains { names.contains($0.name) } }?.slug : kind.repo
-            let isRewritable = words?.isRewritable == true
+            let isRewritable = AppStore.wrongAddresses.contains(kind.code)
             return HealthFinding(id: "around \(kind.code) \(kind.agent) \(kind.repo)", glyph: .problem,
                                  title: words?.title ?? messages[kind] ?? kind.code, detail: words?.detail,
                                  repair: isRewritable ? .rewriteConfigFiles : anyRepo.flatMap(review),
@@ -80,24 +80,35 @@ extension AppStore {
     /// The checks of the config files and of Codex say the same already.
     private static let toldByChecks: Set = ["blocked_file", "codex_missing_trust_row", "foreign_managed_stub", "git_tracked_team_config"]
 
+    /// These entries stand in a file of MCPScope, so it repairs them when it writes the file again.
+    private static let wrongAddresses: Set = ["wrong_broker_endpoint", "legacy_broker_endpoint"]
+
+    /// The report about the config files names the file with this wrong entry, with the button that helps: a rewrite, or
+    /// a review when MCPScope leaves the file alone. A second line for each agent would only say it again.
+    private func isToldByFiles(_ conflict: ShadowConflict, in slug: String) -> Bool {
+        guard AppStore.wrongAddresses.contains(conflict.code), configFiles.error == nil else { return false }
+        return configFiles.value?.files.contains {
+            $0.repo == slug && $0.vendor == conflict.vendor && ($0.state == .outOfDate || $0.isLeftAlone)
+        } == true
+    }
+
     /// Nil for a conflict that this app does not know.
-    private static func detour(_ code: String, _ servers: [String], agent: String,
-                               repo: String) -> (title: String, detail: String, isRewritable: Bool)? {
+    private static func detour(_ code: String, _ servers: [String], agent: String, repo: String) -> (title: String, detail: String)? {
         let names = servers.inWords, isOne = servers.count == 1
         let reach = "\(agent) reaches \(isOne ? "it" : "them") there without MCPScope, so a switch or a pause does not stop \(isOne ? "it" : "them")."
         switch code {
         case "global_direct_shadows_or_duplicates":
-            return ("\(names) \(isOne ? "is" : "are") also in the global settings of \(agent)", reach, false)
+            return ("\(names) \(isOne ? "is" : "are") also in the global settings of \(agent)", reach)
         case "claude_project_entry_shadows":
-            return ("Claude Code has its own \(isOne ? "entry" : "entries") for \(repo): \(names)", reach, false)
+            return ("Claude Code has its own \(isOne ? "entry" : "entries") for \(repo): \(names)", reach)
         case "direct_url_bypassing_broker":
-            return ("\(names) \(isOne ? "goes to its server" : "go to their servers") directly in \(repo)", reach, false)
+            return ("\(names) \(isOne ? "goes to its server" : "go to their servers") directly in \(repo)", reach)
         case "wrong_broker_endpoint":
             return ("\(isOne ? "The entry" : "The entries") for \(names) in \(repo) \(isOne ? "belongs" : "belong") to another repository or server",
-                    "\(agent) gets the wrong switches there until MCPScope writes its file again.", true)
+                    "\(agent) gets the wrong switches there until MCPScope writes its file again.")
         case "legacy_broker_endpoint":
             return ("\(isOne ? "The entry" : "The entries") for \(names) in \(repo) \(isOne ? "uses" : "use") an old address",
-                    "\(agent) does not follow the switches of this repository until MCPScope writes its file again.", true)
+                    "\(agent) does not follow the switches of this repository until MCPScope writes its file again.")
         default:
             return nil
         }

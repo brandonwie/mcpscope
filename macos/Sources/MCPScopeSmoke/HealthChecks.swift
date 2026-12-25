@@ -154,7 +154,9 @@ extension MCPScopeSmoke {
         ]
         cli.conflicts = [
             ("docs-site", "global_direct_shadows_or_duplicates", "claude", "notion", "x"), ("web-app", "global_direct_shadows_or_duplicates", "claude", "notion", "x"),
-            ("web-app", "global_direct_shadows_or_duplicates", "claude", "linear", "x"), ("web-app", "wrong_broker_endpoint", "codex", "linear", "x"),
+            ("web-app", "global_direct_shadows_or_duplicates", "claude", "linear", "x"), ("docs-site", "wrong_broker_endpoint", "codex", "linear", "x"),
+            // The lines about these two files say it already: one is out of date, and MCPScope leaves the other one alone.
+            ("web-app", "wrong_broker_endpoint", "codex", "linear", "x"), ("web-app", "wrong_broker_endpoint", "claude", "linear", "x"),
             ("web-app", "codex_missing_trust_row", "codex", "", "x"), ("web-app", "a_new_code", "cursor", "notion", "The words of a newer CLI."),
             ("web-app", "blocked_file", "claude", "", "x"),
         ]
@@ -162,7 +164,7 @@ extension MCPScopeSmoke {
         let findings = store.healthSummary.findings
         let titles = [
             "Some config files are out of date", "A config file of web-app was changed by hand", "MCPScope does not write some config files of web-app",
-            "The words of a newer CLI.", "linear and notion are also in the global settings of Claude Code", "The entry for linear in web-app belongs to another repository or server",
+            "The words of a newer CLI.", "linear and notion are also in the global settings of Claude Code", "The entry for linear in docs-site belongs to another repository or server",
         ]
         try expect(findings.map(\.title) == titles, "the files, then the ways around MCPScope: \(findings.map(\.title))")
         try expect(findings[0].places.map(\.path) == ["/tmp/docs-site/.mcp.json", "/tmp/web-app/.codex/config.toml"]
