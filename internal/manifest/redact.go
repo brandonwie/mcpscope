@@ -140,6 +140,8 @@ var (
 	// The texts in a list or a group stand in quotes: {"tokens": ["abc"]}
 	groupRe     = regexp.MustCompile(`^[\[{][\s\w.,+\[{-]*\\*["']`)
 	groupPartRe = regexp.MustCompile(`\\*["']|[\[\]{}]`)
+	// A group with one of these names is about a server, and that can have any name itself.
+	serverPartRe = regexp.MustCompile(`^(?:command|url|serverUrl|httpUrl)$`)
 	// Other values end at a space. A password can hold a comma, but in ?token=abc&page=2 and in
 	// {"token": 123, "page": 2} the next name begins.
 	valueRe        = regexp.MustCompile(`^(?i:(?:bearer|basic|digest|token)\s+)?(?:<[^<>]*>|[^\s"'])+`)
@@ -197,7 +199,8 @@ func values(text string) (found []part) {
 	}
 }
 
-// textsInGroup finds the texts in a list or a group with a secret name, and where the group ends.
+// textsInGroup finds the texts in a list or a group with a secret name, and where the group ends. That is 0 when the
+// group is about a server, because the names in it come next.
 func textsInGroup(name, group string) (found []part, end int) {
 	for depth := 0; ; {
 		loc := groupPartRe.FindStringIndex(group[end:])
@@ -218,6 +221,9 @@ func textsInGroup(name, group string) (found []part, end int) {
 			text := part{end, close}
 			end = min(close+len(sign), len(group))
 			isName := strings.HasPrefix(strings.TrimLeft(group[end:], " \t\r\n"), ":")
+			if isName && depth == 1 && serverPartRe.MatchString(group[text.start:text.end]) {
+				return nil, 0
+			}
 			if !isName && !plainValue(name, group[text.start:text.end]) {
 				found = append(found, text)
 			}
