@@ -21,6 +21,8 @@ struct FormSheet<Fields: View>: View {
     /// The last press of the button. An older error about the same server is not about this form.
     @State private var attempt: (item: PendingItem, date: Date)?
     @State private var isRunning = false
+    /// The change goes on when the user closes the form. Its end must not close the next form then.
+    @State private var submission: Task<Void, Never>?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -59,7 +61,10 @@ struct FormSheet<Fields: View>: View {
             .padding([.horizontal, .bottom], 20)
         }
         .frame(width: 480)
-        .onDisappear(perform: forgetFailure)
+        .onDisappear {
+            forgetFailure()
+            submission?.cancel()
+        }
     }
 
     private var isBusy: Bool { isRunning || store.isPending(item) }
@@ -71,10 +76,10 @@ struct FormSheet<Fields: View>: View {
     private func start() {
         forgetFailure()
         (attempt, isRunning) = ((item, .now), true)
-        Task {
+        submission = Task {
             let works = await submit()
             isRunning = false
-            if works { dismiss() }
+            if works, !Task.isCancelled { dismiss() }
         }
     }
 
