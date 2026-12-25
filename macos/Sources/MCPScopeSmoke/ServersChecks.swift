@@ -344,7 +344,21 @@ extension MCPScopeSmoke {
         try expect(two.saved == ["DD-API-KEY"] && two["DD-API-KEY"].isEmpty && two["DD-APPLICATION-KEY"] == "b" && two.missing == nil, "a second try for the other key")
         two["DD-APPLICATION-KEY"] = "c"
         two.markSaved(both[1])
-        try expect(two["DD-APPLICATION-KEY"] == "c", "what the user has typed meanwhile")
+        try expect(two["DD-APPLICATION-KEY"] == "c" && two.entered.map(\.key) == ["c"], "what the user has typed meanwhile")
+        // The first key is saved while the user types the second one, and the form stays open with that.
+        two = KeyEntries(headers: ["DD-API-KEY", "DD-APPLICATION-KEY"])
+        two["DD-API-KEY"] = "a"
+        let sent = two.entered
+        two["DD-APPLICATION-KEY"] = "b"
+        sent.forEach { two.markSaved($0) }
+        try expect(two.entered.map(\.key) == ["b"], "a second key that is not saved yet: \(two)")
+        // The same key for another header, because the user has seen a mistake in the name.
+        one = KeyEntries(headers: [])
+        one[""] = "abc"
+        let old = try value(of: one.entered.first)
+        one.newHeader = "X-API-Key"
+        one.markSaved(old)
+        try expect(one.entered.map(\.header) == ["X-API-Key"], "a header that has no key yet: \(one)")
 
         try expect(KeyHint.text(header: "authorization ", key: "abc") != nil && KeyHint.text(header: "Authorization", key: "Bearer abc") == nil
                    && KeyHint.text(header: "X-API-Key", key: "abc") == nil && KeyHint.text(header: "Authorization", key: "") == nil, "a hint only when it can help")

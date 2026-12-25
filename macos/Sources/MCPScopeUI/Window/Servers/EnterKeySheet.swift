@@ -56,6 +56,7 @@ private struct KeyForm: View {
             guard await store.storeKey(entry.key, header: entry.header, for: server, replacesSignIn: question.replacesSignIn).value else { return false }
             entries.markSaved(entry)
         }
-        return true
+        // The user can have typed another key meanwhile. The form stays open with it.
+        return entries.entered.isEmpty
     }
 }

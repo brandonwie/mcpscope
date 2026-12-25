@@ -40,8 +40,8 @@ public struct KeyEntries: Equatable, Sendable {
     public mutating func markSaved(_ entry: (header: String, key: String)) {
         saved.insert(entry.header)
         let field = headers.isEmpty ? "" : entry.header
-        // The user can have typed another one meanwhile.
-        if key(in: field) == entry.key { texts[field] = nil }
+        // The user can have typed another one meanwhile, or another name for its header.
+        if key(in: field) == entry.key, name(of: field) == entry.header { texts[field] = nil }
     }
 
     private func name(of field: String) -> String { field.isEmpty ? newHeader.trimmingCharacters(in: .whitespaces) : field }
