@@ -50,8 +50,8 @@ struct Sidebar: View {
         }
     }
 
-    /// `isPlace` comes last. The list does not find the tag of a row below other modifiers, and then the row is never
-    /// drawn as the selected one.
+    /// `isPlace` goes around the badge. Below a badge the list does not find the tag of a row, and never draws the row as
+    /// the selected one.
     private func place(_ section: Route.Section, _ symbol: String, problems: Int = 0) -> some View {
         Label(section.title, systemImage: symbol)
             .badge(problems == 0 ? nil : Text("\(problems)").foregroundStyle(SidebarDetail()))
