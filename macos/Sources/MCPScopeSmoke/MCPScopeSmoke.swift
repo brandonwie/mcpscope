@@ -253,6 +253,7 @@ struct MCPScopeSmoke {
         try await checkRowsOfNewerTool()
         try await checkTwoRowsOfOneServer()
         try await checkLeftOutServers()
+        try await checkCodexTrust()
         try await checkUnwrittenFiles()
         try await checkRepository()
         try await checkServersAndActivity()

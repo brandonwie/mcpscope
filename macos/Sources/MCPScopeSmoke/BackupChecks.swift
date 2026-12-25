@@ -33,6 +33,8 @@ extension MCPScopeSmoke {
     }
 
     private static let receipt = item("receipt", "/tmp/state/receipts/web-app.json", isNew: true)
+    /// The global settings of Codex in the backup of `trust`, which has no folder of the repo.
+    private static let trust = item("codex_trust", NSHomeDirectory() + "/.codex/config.toml", vendor: "codex")
 
     // MARK: The list
 
@@ -73,6 +75,8 @@ extension MCPScopeSmoke {
                 backup("home", kind: "restore", isFinished: isFinished),
                 backup("", kind: "restore", server: "sentry", isFinished: isFinished),
                 backup("start-over", kind: "restore", isFinished: isFinished),
+                backup("web-app", [trust], kind: "trust", isFinished: isFinished),
+                backup("home", [trust], kind: "restore", isFinished: isFinished),
                 backup("web-app", path: path, kind: "a_new_kind", isFinished: isFinished),
                 backup("", kind: "a_new_kind", isFinished: isFinished),
             ].map(\.changeTitle)
@@ -81,13 +85,15 @@ extension MCPScopeSmoke {
         try expect(done == [
             "Connected web-app", "Made web-app read only", "Disconnected web-app", "Changed agents of web-app", "Imported servers",
             "Moved the old data folders", "Removed sentry", "Started over", "Restored web-app", "Took back an import",
-            "Took back the move of the old data", "Restored sentry", "Brought the old settings back", "Changed web-app", "Changed the settings",
+            "Took back the move of the old data", "Restored sentry", "Brought the old settings back", "Let Codex trust web-app",
+            "Took back Codex’s trust in home", "Changed web-app", "Changed the settings",
         ], "every kind of change: \(done)")
         try expect(failed == [
             "Connecting web-app failed", "Making web-app read only failed", "Disconnecting web-app failed", "Changing agents of web-app failed",
             "Importing servers failed", "Moving the old data folders failed", "Removing sentry failed", "Starting over failed",
             "Restoring web-app failed", "Taking back an import failed", "Taking back the move of the old data failed", "Restoring sentry failed",
-            "Bringing the old settings back failed", "Changing web-app failed", "Changing the settings failed",
+            "Bringing the old settings back failed", "Letting Codex trust web-app failed", "Taking back Codex’s trust in home failed",
+            "Changing web-app failed", "Changing the settings failed",
         ], "every kind of change that failed: \(failed)")
         let old = try [backup("web-app", path: path), backup(""), backup("home"), backup("home", path: "/tmp/home")].map(\.changeTitle)
         try expect(old == ["Connected web-app", "Imported servers", "Moved the old data folders", "Connected home"], "no kind from an older CLI: \(old)")
@@ -128,6 +134,10 @@ extension MCPScopeSmoke {
         let two = [item("repo_stub", "/tmp/web-app/.mcp.json", vendor: "claude"), item("repo_stub", "/tmp/web-app/.codex/config.toml", vendor: "codex", isNew: true)]
         let counts = try ["connect", "disconnect", "remove", "restore"].map { try backup("web-app", path: "/tmp/web-app", two, kind: $0).files.count }
         try expect(counts == [2, 1, 1, 1], "no files that never were: \(counts)")
+
+        let settings = try backup("web-app", [trust], kind: "trust").files
+        try expect(settings.map(\.name) == ["~/.codex/config.toml"] && settings.map(\.group) == ["Global Settings"] && settings.map(\.agent) == ["Codex"],
+                   "the settings of Codex: \(settings)")
     }
 
     // MARK: Questions
@@ -163,6 +173,14 @@ extension MCPScopeSmoke {
                    "files that nobody can count: \(made)")
         let failed = RestoreQuestion(try backup("web-app", path: "/tmp/web-app", kind: "disconnect", isFinished: false)).title
         try expect(failed.hasPrefix("Take back “Disconnecting web-app” ("), "no sentence inside the title: \(failed)")
+
+        let trusted = RestoreQuestion(try backup("web-app", [trust], kind: "trust"), isUndo: true)
+        try expect(trusted.title == "Undo letting Codex trust web-app?" && trusted.done == "Codex ignores the settings of web-app again."
+            && trusted.message == "Codex ignores the settings of web-app again.\n\nIn the global settings of Codex, only the changes of MCPScope go back."
+                + "\n\nEverything else stays as it is now. You can undo this.", "the trust of Codex: \(trusted)")
+        let trustedAgain = RestoreQuestion(try backup("web-app", [trust], kind: "restore"))
+        try expect(trustedAgain.title.hasPrefix("Undo this restore (") && trustedAgain.message.hasPrefix("Codex uses the settings of web-app again.\n\n"),
+                   "the trust comes back: \(trustedAgain)")
 
         // Right after a change the title names it, and the rest is the same.
         let undo = RestoreQuestion(connect, isUndo: true)

@@ -14,15 +14,17 @@ struct ReviewRows: View {
 
     var body: some View {
         let review = ConnectReview(repo, connected: store.repos), isOpen = opensReview || review.isOpen
+        let codex = store.rowAboutCodex(in: repo), notes = review.notes(below: codex)
         Group {
             if let choiceNote { Text(choiceNote).fixedSize(horizontal: false, vertical: true) }
             state(review, isOpen: isOpen)
+            if let codex { row(codex) }
             if isOpen, repo.audit != nil, repo.isInGit {
                 if !repo.options.readOnly, isOffered(review) { servers(review) }
                 if !repo.options.readOnly { agents(review) }
                 options(review)
             }
-            if !review.notes.isEmpty { notes(review.notes) }
+            if !notes.isEmpty { self.notes(notes) }
             if isOpen, isOffered(review) { buttons(review) }
         }
         .padding(.leading, isListed ? 14 + Theme.gap : 0)
@@ -60,6 +62,24 @@ struct ReviewRows: View {
                 if !isOpen || !isOffered(review) { openButton(review).buttonStyle(.borderedProminent) }
             }
             if !isListed { text.padding(.leading, review.glyph == nil ? 0 : glyphWidth + Theme.gap).accessibilityHidden(true) }
+        }
+    }
+
+    /// Something about the connected repository, in the words of its page and with the same button.
+    private func row(_ item: AttentionItem) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.gap) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.gap) {
+                GlyphView(glyph: .note, size: 15).frame(width: glyphWidth)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(item.title)
+                    Text(item.detail).font(.detail).foregroundStyle(.detail)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: Theme.gap)
+            LateProgress(isActive: store.isFixing(item))
+            Button(item.buttonTitle) { store.fix(item) }.disabled(store.isFixing(item))
         }
     }
 

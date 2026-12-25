@@ -28,7 +28,8 @@ extension Scene {
         all += pictures([health, overview, panel], of: "missing-files", missingFiles)
         all += pictures([panel, overview, health, servers("cloudflare-docs")], of: "refused-call", refusedCall)
         all += pictures([panel, overview, health, servers("notion"), repository], of: "beside-t3code", besideT3Code)
-        all += pictures([panel, overview, health], of: "left-out", leftOut)
+        all += pictures([panel, overview, health, repository], of: "left-out", leftOut)
+        all += codex
         return all
     }()
 

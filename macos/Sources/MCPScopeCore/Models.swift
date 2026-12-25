@@ -605,9 +605,13 @@ public struct AdoptResult: Codable, Equatable, Sendable {
     public let blockedFiles: [FileNote]?
     /// What else happens, in a sentence each, such as a setting of a server that MCPScope does not keep.
     public let notes: [String]?
+    private let trust: String?
+    /// Whether Codex uses the new settings. Nil when it is not one of the agents, and from a CLI that does not say.
+    public var codexTrust: CodexTrust? { trust.flatMap(CodexTrust.init) }
 
     enum CodingKeys: String, CodingKey {
         case mode, slug, risks, agents, notes
+        case trust = "codex_trust"
         case repoPath = "repo_path"
         case planSHA256 = "plan_sha256"
         case backupID = "backup_id"
@@ -705,7 +709,7 @@ public struct KillTestResult: Codable, Equatable, Sendable {
 
 public struct DoctorReport: Codable, Equatable, Sendable {
     public let ok: Bool
-    public let checks: [DoctorCheck]
+    public var checks: [DoctorCheck]
 }
 
 public struct DoctorCheck: Codable, Equatable, Identifiable, Sendable {

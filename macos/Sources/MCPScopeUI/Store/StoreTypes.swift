@@ -37,6 +37,8 @@ public enum PendingItem: Hashable, Sendable {
     case server(String)
     /// A connected repo by its slug, or a found one by its folder path.
     case repo(String)
+    /// Whether Codex uses the settings of the repo with this slug.
+    case codexTrust(String)
     case backup(String)
     case global(Job)
 
