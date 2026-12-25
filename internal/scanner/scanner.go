@@ -366,18 +366,32 @@ func GlobalAGYPaths(home string) []string {
 
 type configFile struct{ rel, format string }
 
+// Antigravity reads a folder with each of these names, also when a repository has several of them.
+var agyFolders = []string{".agents", ".agent", "_agents", "_agent"}
+
 // configFiles lists the MCP config files that agents look for in a folder and that are there.
 func configFiles(dir string) (found []configFile) {
-	files := []configFile{
-		{".mcp.json", "claude"}, {".agents/mcp_config.json", "agy"}, {".codex/config.toml", "codex"},
-		{".cursor/mcp.json", "cursor"}, {".vscode/mcp.json", "vscode"},
+	var folders []string
+	seen := map[string]bool{}
+	for _, name := range agyFolders {
+		if real, err := filepath.EvalSymlinks(filepath.Join(dir, name)); err == nil && !seen[real] { // one can be a link to another
+			seen[real] = true
+			folders = append(folders, name)
+		}
 	}
+	files := []configFile{{".mcp.json", "claude"}}
+	for _, folder := range folders {
+		files = append(files, configFile{filepath.Join(folder, "mcp_config.json"), "agy"})
+	}
+	files = append(files, configFile{".codex/config.toml", "codex"}, configFile{".cursor/mcp.json", "cursor"}, configFile{".vscode/mcp.json", "vscode"})
 	for _, rel := range OpenCodeConfigFiles {
 		files = append(files, configFile{rel, "opencode"})
 	}
-	plugins, _ := os.ReadDir(filepath.Join(dir, ".agents", "plugins"))
-	for _, e := range plugins {
-		files = append(files, configFile{filepath.Join(".agents", "plugins", e.Name(), "mcp_config.json"), "agy"})
+	for _, folder := range folders {
+		plugins, _ := os.ReadDir(filepath.Join(dir, folder, "plugins"))
+		for _, e := range plugins {
+			files = append(files, configFile{filepath.Join(folder, "plugins", e.Name(), "mcp_config.json"), "agy"})
+		}
 	}
 	for _, f := range files {
 		if _, err := os.Lstat(filepath.Join(dir, f.rel)); err == nil {
@@ -389,7 +403,7 @@ func configFiles(dir string) (found []configFile) {
 
 // InspectFolder reads the MCP config files that agents look for in a folder.
 func InspectFolder(dir string) ([]DiscoveredConfig, GitAnswer) {
-	git := askGit(dir, ".mcp.json", ".agents", ".codex", ".cursor", ".opencode", ".vscode", "opencode.json", "opencode.jsonc")
+	git := askGit(dir, append([]string{".mcp.json", ".codex", ".cursor", ".opencode", ".vscode", "opencode.json", "opencode.jsonc"}, agyFolders...)...)
 	var configs []DiscoveredConfig
 	for _, f := range configFiles(dir) {
 		cfg, _ := readConfig(dir, filepath.Join(dir, f.rel), f.format)

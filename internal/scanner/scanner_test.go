@@ -2,9 +2,12 @@ package scanner
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -147,6 +150,43 @@ func TestScanAGYHomePluginsAndRepository(t *testing.T) {
 	}
 	if report.Configs[0].RepoRoot == "" {
 		t.Fatalf("expected non-empty RepoRoot for workspace config: %+v", report.Configs[0])
+	}
+}
+
+// Antigravity reads four folder names and the plugins in each of them.
+func TestScanReadsAllFoldersOfAntigravity(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	repo := t.TempDir()
+	want := []string{
+		".agents/mcp_config.json", ".agent/mcp_config.json", "_agents/mcp_config.json", "_agent/mcp_config.json",
+		".agents/plugins/demo/mcp_config.json", ".agent/plugins/demo/mcp_config.json", "_agents/plugins/demo/mcp_config.json", "_agent/plugins/demo/mcp_config.json",
+	}
+	for i, rel := range want {
+		mustMkdir(t, filepath.Dir(filepath.Join(repo, rel)))
+		mustWrite(t, filepath.Join(repo, rel), fmt.Sprintf(`{"mcpServers":{"server-%d":{"command":"echo"}}}`, i))
+	}
+	read := func() (rels []string) {
+		configs, _ := InspectFolder(repo)
+		for i, c := range configs {
+			rel, _ := filepath.Rel(repo, c.ConfigPath)
+			rels = append(rels, rel)
+			if c.Format != "agy" || len(c.Servers) != 1 {
+				t.Errorf("file %d: %+v", i, c)
+			}
+		}
+		return rels
+	}
+	if got := read(); !slices.Equal(got, want) {
+		t.Errorf("got %v", got)
+	}
+	// With links the agent still finds one folder.
+	for _, name := range []string{".agent", "_agents", "_agent"} {
+		if err := errors.Join(os.RemoveAll(filepath.Join(repo, name)), os.Symlink(".agents", filepath.Join(repo, name))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := read(); !slices.Equal(got, []string{want[0], want[4]}) {
+		t.Errorf("with links: got %v", got)
 	}
 }
 
