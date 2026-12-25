@@ -84,7 +84,7 @@ func everydayCommands() []command {
 		{
 			name: "pause", args: "<server>", setup: setupPause(true),
 			summary: "Stop a server in every repository at once",
-			about:   "Running agents lose its tools now. No config file changes.",
+			about:   "Its tools stop working at once, also in running chats. No config file changes.",
 			example: "mcpscope pause notion",
 		},
 		{
@@ -177,7 +177,7 @@ The new server is off in every repository.`,
 		{
 			name: "remove", args: "<server>", setup: setupRemove,
 			summary: "Take a server out of MCPScope and out of every repository",
-			about: `It also deletes the sign-in or the key of the server. There is a backup first, and mcpscope
+			about: `It also deletes the sign-in and the key of the server. There is a backup first, and mcpscope
 restore brings back everything but the sign-in. Look first with --dry-run.`,
 			example: "mcpscope remove notion",
 		},
