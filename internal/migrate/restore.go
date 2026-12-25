@@ -57,8 +57,9 @@ import (
 //	copied backups        -                           -                         Stay.
 //
 // Files that Git shares now, files behind a link, and files of a worktree that has its own entry
-// now are never changed. The report has a sentence for everything that did not go back. A worktree
-// that loses its own entry gets the config of its main repository, when that one is connected.
+// now are never changed. Where a link goes back to its place, later servers cannot stay: the report
+// names them. It has a sentence for everything that did not go back. A worktree that loses its own
+// entry gets the config of its main repository, when that one is connected.
 //
 // A restore makes a backup of its own first. That one follows the same table: it takes the
 // restore back, so the entry, the files, the servers and the keys come again.
@@ -101,6 +102,7 @@ type restoration struct {
 	asLeft  []string          // paths of files that are still as the change left them
 	inPlace []string          // paths that are as the backup has them
 	notes   map[string]string // sentences for the report, by path
+	covered []string          // later servers in a place that is a link again: only the undo has them
 }
 
 // takenEntries are the servers that the change took out of a global config, or put into it.
@@ -192,6 +194,9 @@ func (r *restoration) run() error {
 		return fmt.Errorf("the restore failed: %w", err)
 	}
 	r.rep.UndoBackupID = id
+	for _, where := range r.covered {
+		r.skip("%s came later. That place is a link again, so only the backup of this restore has it now. To take the restore back, run: mcpscope restore %s", where, id)
+	}
 	if r.rec.RepoPath != "" && r.next != nil {
 		handBack(r.next, realPath(r.rec.RepoPath), r.repos[0].slug, renderer.Options{StateDir: r.state})
 	}
@@ -505,7 +510,7 @@ func (r *restoration) putFileBack(item *BackedUpItem) error {
 			}
 			return nil
 		}
-		if later, err = r.laterServers(item, text); err != nil {
+		if later, err = r.laterServers(item, now, text); err != nil {
 			return err
 		}
 		if err := item.putBack(r.bundle, now); err != nil {
@@ -519,25 +524,39 @@ func (r *restoration) putFileBack(item *BackedUpItem) error {
 	}
 	delete(r.notes, path)
 	r.inPlace = append(r.inPlace, path)
+	if item.EntryType == "symlink" { // the file behind it is not ours to change
+		for _, e := range later {
+			r.covered = append(r.covered, e.Name+" in "+renderer.Tilde(path))
+		}
+		return nil
+	}
 	return r.keep(path, later)
 }
 
 // laterServers returns the servers that somebody put into a file of a repository after the change.
-// text is the file now, without the entries of MCPScope.
-func (r *restoration) laterServers(item *BackedUpItem, text []byte) ([]globalEntry, error) {
-	if item.Kind != "repo_stub" || item.EntryType != "file" || slices.Contains(r.asLeft, item.OriginalPath) {
+// text is the file now, without the entries of MCPScope. A link can also lead to the folder of the file.
+func (r *restoration) laterServers(item *BackedUpItem, now BackedUpItem, text []byte) ([]globalEntry, error) {
+	linked := item.EntryType == "symlink" && now.EntryType != "symlink"
+	if item.Kind != "repo_stub" || item.EntryType != "file" && !linked || slices.Contains(r.asLeft, item.OriginalPath) {
 		return nil, nil
 	}
+	path := item.OriginalPath
 	saved, err := item.content(r.bundle)
+	if name := serverFile[item.Vendor]; now.EntryType == "dir" && name != "" {
+		path = filepath.Join(path, name)
+		if text, err = readFile(path); err == nil && item.Referent != nil {
+			saved, err = readFile(filepath.Join(r.bundle, item.Referent.SnapshotRel, name))
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
-	old, err := parseGlobal(item.OriginalPath, saved)
+	old, err := parseGlobal(path, saved)
 	if err != nil {
 		return nil, nil // nothing can be added to such a file
 	}
 	was := old.byKey()
-	_, others := compareGlobals(item.OriginalPath, saved, text)
+	_, others := compareGlobals(path, saved, text)
 	return slices.DeleteFunc(others, func(e globalEntry) bool {
 		_, known := was[e.key()]
 		return known || slices.ContainsFunc(item.Added, func(a EntryRef) bool { return a.key() == e.key() && a.SHA256 == e.SHA256 })

@@ -243,3 +243,45 @@ func TestRestoreLeavesTheRestOfAGlobalConfigAlone(t *testing.T) {
 		t.Errorf("wrong Codex config: %s", got)
 	}
 }
+
+// Behind a link are files that other repositories can use too. A restore put the old copy over a whole
+// shared folder, and a server that came into the place of the link later was gone without a word.
+func TestRestoreLeavesWhatIsBehindALinkAlone(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	plugin, codex, claude := filepath.Join(s.home, "shared", "plugin"), filepath.Join(s.home, "shared", "codex"), filepath.Join(s.home, "shared", "web-app.mcp.json")
+	s.write(filepath.Join(plugin, "mcp_config.json"), `{"mcpServers": {}}`)
+	s.write(filepath.Join(plugin, "skills", "deploy", "SKILL.md"), "version 1\n")
+	s.write(filepath.Join(codex, "config.toml"), "model = \"o3\"\n")
+	s.write(claude, `{"mcpServers": {`+notionEntry+`}}`)
+	links := map[string]string{filepath.Join(web, b3Plugin): plugin, filepath.Join(web, ".codex"): codex, filepath.Join(web, ".mcp.json"): claude}
+	s.must(os.MkdirAll(filepath.Join(web, ".agents", "plugins"), 0o755))
+	for path, target := range links {
+		s.must(os.Symlink(target, path))
+	}
+	id := s.connect(web, takeover).BackupID
+
+	s.write(filepath.Join(plugin, "skills", "deploy", "SKILL.md"), "version 2, a week later\n")
+	s.write(filepath.Join(plugin, "skills", "review", "SKILL.md"), "new\n")
+	shared := s.tree(filepath.Join(s.home, "shared"))
+	file, table := filepath.Join(web, ".mcp.json"), filepath.Join(web, ".codex", "config.toml")
+	s.write(file, strings.Replace(s.read(file), `"mcpServers": {`, `"mcpServers": { `+postgresEntry+`,`, 1))
+	s.write(table, s.read(table)+"\n[mcp_servers.playwright]\ncommand = \"playwright-mcp\"\n")
+	before := s.work()
+
+	rep := s.restore(id)
+	s.same("the shared folder", s.tree(filepath.Join(s.home, "shared")), shared)
+	for path, target := range links {
+		if got, err := os.Readlink(path); err != nil || got != target {
+			t.Errorf("the link %s did not come back: %s %v", path, got, err)
+		}
+	}
+	s.says(rep, "postgres-local in ~/web-app/.mcp.json came later", "mcpscope restore "+rep.UndoBackupID)
+	s.says(rep, "playwright in ~/web-app/.codex came later", "mcpscope restore "+rep.UndoBackupID)
+	if len(rep.Skipped) != 2 {
+		t.Errorf("%q", rep.Skipped)
+	}
+	s.restore(rep.UndoBackupID)
+	s.same("after the undo", s.work(), before)
+}
