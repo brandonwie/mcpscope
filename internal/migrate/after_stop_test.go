@@ -143,11 +143,12 @@ func TestWhatAStoppedChangeDidNotTake(t *testing.T) {
 	s.editBackup(connect().BackupID, unfinished)
 	s.edit("web-app/.codex/config.toml", "o3", "o4") // so everything stays as it is
 	s.edit(".claude.json", `"github":`, `"github-old":`)
+	s.edit("web-app/.mcp.json", "postgres-mcp", "postgres-mcp-2")
 	notes := aboutStops(connect().Notes)
 	if len(notes) != 1 || !strings.Contains(notes[0], "the server linear in ~/.claude.json") {
 		t.Fatalf("%q", notes)
 	}
-	for _, word := range []string{"github", "linear in ~/web-app/.mcp.json"} {
+	for _, word := range []string{"github", "linear in ~/web-app/.mcp.json", "postgres-local"} {
 		if strings.Contains(notes[0], word) {
 			t.Errorf("it names %s: %q", word, notes)
 		}
@@ -163,6 +164,7 @@ func TestStoppedChangesThatDoNotCount(t *testing.T) {
 		"it is taken back already": {func(s *sandbox, id string) {
 			_, err := DeleteBackups(s.state, []string{s.restore(id).UndoBackupID})
 			s.must(err)
+			s.write(s.at("web-app/.mcp.json"), `{"mcpServers": {`+postgresEntry+`}}`) // later work
 		}, false},
 		"it is about other settings": {func(s *sandbox, id string) {
 			s.editBackup(id, func(rec map[string]any, _ []map[string]any) { rec["manifest_path"] = s.at("other.json") })
@@ -176,10 +178,9 @@ func TestStoppedChangesThatDoNotCount(t *testing.T) {
 		}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s, web, connect := ownWork(t)
+			s, _, connect := ownWork(t)
 			s.stopAt(4, func() { connect() })
 			c.edit(s, s.last().ID)
-			s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}}`)
 			notes := aboutStops(connect().Notes)
 			if len(notes) > 1 || c.named != (len(notes) == 1) || slices.Contains(notes, tookBack) {
 				t.Errorf("%q", notes)
