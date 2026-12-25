@@ -99,6 +99,7 @@ type restoration struct {
 	globals map[string]takenEntries // by path
 	repos   []restoredRepo
 	served  bool                // MCPScope keeps the files of the folder up to date now
+	leaves  bool                // this is a disconnect with removal, so no entry comes back
 	keeps   map[string][]string // see writer
 	folders []string            // of these repositories and their worktrees
 	files   []*BackedUpItem     // of these folders: they go back
@@ -573,15 +574,16 @@ func (r *restoration) writeEntries() error {
 	return nil
 }
 
-// cleanStray takes the entries out again that a worktree got back from its main repository, when that one left since
-// the change. Nobody would keep them up to date.
+// cleanStray takes the entries of MCPScope out again that came back with the files although nobody would keep them up to
+// date. A worktree had them from its main repository, and that one left since the change. Or an earlier disconnect left
+// them, and this one is to remove them.
 func (r *restoration) cleanStray() error {
 	dir := realPath(r.rec.RepoPath)
 	if r.rec.RepoPath == "" || r.next == nil || connectedAt(r.next, dir) != "" || renderer.KeptBy(r.next, dir) != "" {
 		return nil
 	}
 	keeper := renderer.KeptBy(r.before, dir)
-	if keeper == "" {
+	if keeper == "" && !r.leaves {
 		return nil
 	}
 	rep, err := renderer.CleanAgents(r.repos[0].settings, r.repos[0].slug, renderer.Agents, renderer.Options{StateDir: r.state})
@@ -596,7 +598,7 @@ func (r *restoration) cleanStray() error {
 		case a.Status == "kept", strings.HasPrefix(a.Status, "refused"):
 			r.refused(a, true)
 		}
-		if a.Status == "removed" || a.Status == "updated" {
+		if !r.leaves && (a.Status == "removed" || a.Status == "updated") {
 			r.notes[dir] = fmt.Sprintf("%s belonged to %s, and %s is not connected any more, so its entries did not come back.", renderer.Tilde(dir), keeper, keeper)
 		}
 	}
