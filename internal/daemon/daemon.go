@@ -123,7 +123,10 @@ type Daemon struct {
 	folderMu   sync.Mutex
 	folders    map[string]*repoFolder // by the path in the manifest
 	folderNews bool                   // a look found a change that no event told yet
-	lostAfter  time.Duration          // the time after which a folder that does not answer is lost
+
+	// The patience of this daemon. Tests have less of it.
+	lostAfter time.Duration // after that a folder that does not answer is lost
+	lockWait  time.Duration // how long a request waits for the lock of the manifest
 
 	oauth      *oauth.Manager
 	cache      *cache.Cache
@@ -191,6 +194,7 @@ func New(opts Options) (*Daemon, error) {
 		states:       map[string]*serverState{},
 		folders:      map[string]*repoFolder{},
 		lostAfter:    2 * time.Second,
+		lockWait:     5 * time.Second,
 		oauth:        oauth.NewManager(store),
 		cache:        cache.New(cacheConfig(m)),
 		httpClient: &http.Client{
@@ -491,6 +495,34 @@ func (d *Daemon) reloadManifest() error {
 		d.cache.UpdateConfig(cacheConfig(m))
 		return tokenErr
 	})
+}
+
+// errBusy is the answer when somebody keeps the lock of the manifest for too long.
+var errBusy = errors.New("MCPScope is writing config files at the moment, so nothing was changed. Try again shortly")
+
+// withLock runs fn with the lock of the manifest. A command can keep that lock for long, so
+// withLock gives up when ctx ends, and then fn never runs. It waits for a fn that has started.
+// So whoever hears of a failure can be sure that no change comes later.
+func (d *Daemon) withLock(ctx context.Context, fn func() error) error {
+	var taken atomic.Bool // by fn or by the end of ctx, whichever comes first
+	ended := make(chan error, 1)
+	go func() {
+		ended <- manifest.WithLock(d.opts.ManifestPath, func() error {
+			if !taken.CompareAndSwap(false, true) {
+				return nil
+			}
+			return fn()
+		})
+	}()
+	select {
+	case err := <-ended:
+		return err
+	case <-ctx.Done():
+		if taken.CompareAndSwap(false, true) {
+			return errBusy
+		}
+		return <-ended
+	}
 }
 
 // A grant is immutable once published. Replacing it cancels work authorized
@@ -1009,7 +1041,12 @@ func (d *Daemon) handleCacheMode(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	err := manifest.WithLock(d.opts.ManifestPath, func() error {
+	// The client gives up after 10 s, and it must not get its change after that.
+	ctx, cancel := context.WithTimeout(r.Context(), d.lockWait)
+	defer cancel()
+	stop := context.AfterFunc(d.root, cancel)
+	defer stop()
+	err := d.withLock(ctx, func() error {
 		m, err := manifest.Load(d.opts.ManifestPath)
 		if errors.Is(err, os.ErrNotExist) {
 			m, err = emptyManifest(), nil
@@ -1020,6 +1057,10 @@ func (d *Daemon) handleCacheMode(w http.ResponseWriter, r *http.Request) {
 		m.Cache.Tier2ReadOnly = body.Tier2ReadOnly
 		return manifest.Save(d.opts.ManifestPath, m)
 	})
+	if errors.Is(err, errBusy) {
+		writeAPIError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
 	if err == nil {
 		err = d.reloadManifest()
 	}

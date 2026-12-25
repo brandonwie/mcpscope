@@ -540,6 +540,70 @@ func TestLateSwitchDoesNotWin(t *testing.T) {
 	}
 }
 
+// The cache mode is in the manifest, and somebody else can keep its lock for long. Whoever hears
+// that it did not work, or stopped to wait, must not find the change later.
+func TestCacheModeGivesUp(t *testing.T) {
+	d := newEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{})
+	if d.lockWait >= 10*time.Second {
+		t.Fatalf("`mcpscope cache` gives up before the daemon, which waits for %s", d.lockWait)
+	}
+	d.lockWait = 300 * time.Millisecond
+	client := start(t, d)
+	unchanged := func(name string) {
+		t.Helper()
+		time.Sleep(100 * time.Millisecond) // enough for a change that comes late
+		m, err := manifest.Load(d.opts.ManifestPath)
+		noErr(t, err)
+		if m.Cache.Tier2ReadOnly || d.cache.Stats().Tier2Enabled {
+			t.Fatalf("%s: the change came after the error", name)
+		}
+	}
+	lock := func() func() {
+		t.Helper()
+		unlock, ok := tryLock(t, d)
+		if !ok {
+			t.Fatal("the lock is not free")
+		}
+		return unlock
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	unlock := lock()
+	if _, err := client.SetCacheMode(ctx, true); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a client that did not wait: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond) // The daemon hears of it when the connection is gone.
+	unlock()
+	unchanged("a client that did not wait")
+
+	unlock = lock()
+	if _, err := client.SetCacheMode(context.Background(), true); err == nil || !strings.Contains(err.Error(), errBusy.Error()) {
+		t.Fatalf("a client that waited: %v", err)
+	}
+	unlock()
+	unchanged("a client that waited")
+
+	if _, err := client.SetCacheMode(context.Background(), true); err != nil || !d.cache.Stats().Tier2Enabled {
+		t.Fatalf("nobody has the lock: %v", err)
+	}
+}
+
+// The limit can end in the moment in which the change starts. Then the answer has to wait.
+func TestLockKeepsItsWord(t *testing.T) {
+	d := newEventDaemon(t, Options{}, &manifest.Manifest{})
+	ctx, cancel := context.WithCancel(context.Background())
+	failure := errors.New("the disk is full")
+	ran := false
+	if err := d.withLock(ctx, func() error {
+		cancel()
+		time.Sleep(50 * time.Millisecond)
+		ran = true
+		return failure
+	}); !errors.Is(err, failure) || !ran {
+		t.Fatalf("ran: %v, error: %v", ran, err)
+	}
+}
+
 // `mcpscope service restart` names the process when it cannot restart it. Agents and web
 // pages can reach the TCP port, and they have no use for the number.
 func TestOnlyTheSocketTellsTheProcess(t *testing.T) {
