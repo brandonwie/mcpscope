@@ -52,7 +52,7 @@ type KeyRef struct {
 type BackupRecord struct {
 	SchemaVersion int            `json:"schema_version"`
 	ID            string         `json:"id"`
-	Kind          string         `json:"kind"`                 // "connect" | "read_only" | "disconnect" | "import" | "move" | "remove" | "restore"
+	Kind          string         `json:"kind"`                 // "connect" | "read_only" | "disconnect" | "agents" | "import" | "move" | "remove" | "restore"
 	RestoreOf     string         `json:"restore_of,omitempty"` // of kind restore: the backup that was restored
 	Server        string         `json:"server,omitempty"`     // of kind remove, and of the restore of one: the server that left all repositories
 	SignedOut     bool           `json:"signed_out,omitempty"` // of kind remove: a sign-in went away, and no restore brings it back

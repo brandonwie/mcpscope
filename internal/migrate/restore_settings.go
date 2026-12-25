@@ -156,15 +156,30 @@ func (r *restoration) serversBack() {
 }
 
 // agentsNeeded reports whether another repository uses a server for an agent that the change
-// opened it to.
+// opened it to. One that had both already before the change did without it then.
 func (r *restoration) agentsNeeded(name string, old, after manifest.ServerConfig) bool {
 	for _, slug := range usersOf(r.next, name) {
 		repo := r.next.Repos[slug]
-		if repoFolder(repo) != realPath(r.rec.RepoPath) && slices.ContainsFunc(repo.Vendors, func(v string) bool { return after.AllowsVendor(v) && !old.AllowsVendor(v) }) {
+		if repoFolder(repo) == realPath(r.rec.RepoPath) {
+			continue
+		}
+		was := r.before.Repos[connectedAt(r.before, repoFolder(repo))]
+		_, listed := was.Servers[name]
+		if slices.ContainsFunc(repo.Vendors, func(v string) bool {
+			return after.AllowsVendor(v) && !old.AllowsVendor(v) && !(listed && slices.Contains(was.Vendors, v))
+		}) {
 			return true
 		}
 	}
 	return false
+}
+
+// agentsDiffer reports whether the restore opens or closes a server of a repository for an agent.
+func (r *restoration) agentsDiffer(slug string) bool {
+	return slices.ContainsFunc(sortedKeys(r.next.Repos[slug].Servers), func(name string) bool {
+		now, there := r.now.Servers[name]
+		return there && !slices.Equal(now.Vendors, r.next.Servers[name].Vendors)
+	})
 }
 
 // usersOf returns the repositories that have a server in their list, on or off.

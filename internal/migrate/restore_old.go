@@ -30,7 +30,7 @@ func (r *restoration) guess() error {
 	for name, srv := range later.Servers {
 		old, known := r.before.Servers[name]
 		if known {
-			if r.rec.Kind == "connect" && len(srv.Vendors) > len(old.Vendors) {
+			if (r.rec.Kind == "connect" || r.rec.Kind == "agents") && len(srv.Vendors) > len(old.Vendors) {
 				old.Vendors = srv.Vendors
 				r.after.Servers[name] = old
 			}

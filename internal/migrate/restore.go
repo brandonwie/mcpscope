@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/renderer"
@@ -19,7 +20,7 @@ import (
 // leaves alone what happened after it. "Goes back" means the saved text or entry, word for word.
 //
 //	                      connect, read only,         import of global          move of the old
-//	                      disconnect                  servers                   data folders
+//	                      agents, disconnect          servers                   data folders
 //	--------------------  --------------------------  ------------------------  -----------------------
 //	manifest.json         The entry of this folder    Every entry stays.        Stays as it is, because
 //	(never deleted)       goes back, or away if it                              the new folder is in
@@ -291,9 +292,16 @@ func (r *restoration) planRepos() {
 	r.repos = append(r.repos, repo)
 	r.folders = append(r.folders, dir)
 	r.folders = append(r.folders, renderer.Folders(repo.settings, repo.slug)...)
+	var others []string // the change wrote into these too, because a server opened there for an agent
+	for i := range r.rec.Items {
+		if item := &r.rec.Items[i]; item.Kind == "repo_stub" {
+			others = append(others, connectedAt(r.next, r.otherOwner(item.folder())))
+		}
+	}
 	// A repository that lost its entry to this folder comes back too: see entryBack.
 	for _, slug := range sortedKeys(r.next.Repos) {
-		if slug != repo.entry && connectedAt(r.now, repoFolder(r.next.Repos[slug])) == "" {
+		lost := connectedAt(r.now, repoFolder(r.next.Repos[slug])) == ""
+		if slug != repo.entry && (lost || slices.Contains(others, slug) || r.agentsDiffer(slug)) {
 			r.repos = append(r.repos, restoredRepo{settings: r.next, slug: slug, entry: slug})
 		}
 	}
@@ -368,6 +376,9 @@ func (r *restoration) behindLink(item *BackedUpItem) bool {
 // nothing is.
 func (r *restoration) obstacle(item *BackedUpItem) (about, reason string) {
 	path, dir := item.OriginalPath, item.folder()
+	if r.otherOwner(dir) != "" {
+		return dir, "" // the renderer writes the files there, when it is still connected: see planRepos
+	}
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 		return dir, renderer.Tilde(dir) + " is gone, so its files did not come back."
 	}
@@ -399,6 +410,24 @@ func (r *restoration) obstacle(item *BackedUpItem) (about, reason string) {
 		}
 	}
 	return "", ""
+}
+
+// otherOwner returns the folder of another repository that a folder belonged to before the change,
+// itself or as a worktree, or "". The backup of the change has files of it only when a server opened
+// there for an agent.
+func (r *restoration) otherOwner(dir string) string {
+	own := realPath(r.rec.RepoPath)
+	if r.rec.RepoPath == "" || dir == own {
+		return ""
+	}
+	owner := connectedAt(r.before, dir)
+	if place, err := gitrepo.Locate(dir); owner == "" && err == nil {
+		owner = connectedAt(r.before, place.Main)
+	}
+	if folder := repoFolder(r.before.Repos[owner]); owner != "" && folder != own {
+		return folder
+	}
+	return ""
 }
 
 // linkGoesAway reports whether the backup has a real folder where a link is now.

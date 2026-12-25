@@ -11,13 +11,13 @@ import (
 	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
-func (s *sandbox) setAgents(slug string, agents ...string) (rep *renderer.Report, err error) {
+func (s *sandbox) setAgents(slug string, agents ...string) (rep *renderer.Report, backupID string, err error) {
 	s.Helper()
 	s.must(manifest.WithLock(s.path, func() error {
-		rep, err = SetAgents(s.settings(), s.path, s.state, slug, agents)
+		rep, backupID, err = SetAgents(s.settings(), s.path, s.state, slug, agents)
 		return nil
 	}))
-	return rep, err
+	return rep, backupID, err
 }
 
 // An agent that leaves and comes back finds everything as it was, in the worktrees too. The entries
@@ -29,7 +29,7 @@ func TestAnAgentLeavesAndComesBack(t *testing.T) {
 	s.write(own, "model = \"o3\"\n\n[mcp_servers.figma]\ncommand = \"figma-mcp\"\n\n"+s.read(own))
 	before := s.tree(s.home)
 
-	rep, err := s.setAgents("web-app", "claude")
+	rep, id, err := s.setAgents("web-app", "claude")
 	s.must(err)
 	if got := s.settings().Repos["web-app"].Vendors; !slices.Equal(got, []string{"claude"}) || rep.Refused {
 		t.Errorf("agents %v, %+v", got, rep)
@@ -47,11 +47,11 @@ func TestAnAgentLeavesAndComesBack(t *testing.T) {
 			t.Errorf("%s changed", rel)
 		}
 	}
-	if list, err := ListBackups(s.state); err != nil || len(list) > 0 {
-		t.Errorf("a backup that nobody needs: %+v, %v", list, err)
+	if list, err := ListBackups(s.state); err != nil || len(list) > 0 || id != "" {
+		t.Errorf("a backup that nobody needs: %q, %+v, %v", id, list, err)
 	}
 
-	_, err = s.setAgents("web-app", "claude", "opencode", "agy", "codex", "codex")
+	_, _, err = s.setAgents("web-app", "claude", "opencode", "agy", "codex", "codex")
 	s.must(err)
 	after, exclude := s.tree(s.home), s.at("web-app/.git/info/exclude")
 	if got, want := lineSet([]byte(after[exclude])), lineSet([]byte(before[exclude])); !slices.Equal(got, want) {
@@ -80,7 +80,7 @@ func TestAnAgentThatComesGetsTheServers(t *testing.T) {
 	s.save(m)
 	s.update()
 
-	rep, err := s.setAgents("web-app", "claude", "codex", "opencode")
+	rep, id, err := s.setAgents("web-app", "claude", "codex", "opencode")
 	s.must(err)
 	text := s.read(s.at("web-app/.opencode/opencode.json"))
 	for name, want := range map[string]bool{"notion": true, "linear": true, "sentry": false} {
@@ -95,20 +95,183 @@ func TestAnAgentThatComesGetsTheServers(t *testing.T) {
 	if !slices.ContainsFunc(rep.Actions, func(a renderer.Action) bool { return a.Repo == "api-server" && a.Vendor == "opencode" }) {
 		t.Errorf("the report does not say so: %+v", rep.Actions)
 	}
+	if id == "" {
+		t.Error("the command for the opposite does not close linear again, and there is no backup")
+	}
 	s.same("a new render", s.tree(s.home), func() map[string]string { before := s.tree(s.home); s.update(); return before }())
+}
+
+// Somebody can write into an entry of MCPScope, such as which tools an agent may use. The command for
+// the opposite writes a plain entry, so an agent could then use what was closed for it.
+func TestAnAgentLeavesWithEntriesThatSomebodyChanged(t *testing.T) {
+	s := newSandbox(t)
+	s.spread("playwright", manifest.ServerConfig{Transport: "stdio", Command: "npx", Args: []string{"-y", "@playwright/mcp"}, AllowDaemonStdio: true})
+	edit := func(rel, old, new, tail string) {
+		text := s.read(s.at(rel))
+		if !strings.Contains(text, old) {
+			t.Fatalf("%s has no %s: %s", rel, old, text)
+		}
+		s.write(s.at(rel), strings.Replace(text, old, new, 1)+tail)
+	}
+	edit("web-app/.opencode/opencode.json", `"notion": {`, `"notion": {"enabled": false, "timeout": 30000,`, "")
+	changed := s.read(s.at("web-app/.opencode/opencode.json"))
+	if rep, id, err := s.setAgents("web-app", "agy", "claude", "opencode"); err != nil || id != "" || s.read(s.at("web-app/.opencode/opencode.json")) != changed {
+		t.Errorf("the changed file stays, so nobody needs a backup: %q, %+v, %v", id, rep, err)
+	}
+	_, _, err := s.setAgents("web-app", "agy", "claude", "codex", "opencode")
+	s.must(err)
+
+	edit("web-app/.codex/config.toml", "[mcp_servers.playwright]\n", "[mcp_servers.playwright]\nenabled_tools = [\"browser_navigate\"]\n",
+		"\n[mcp_servers.playwright.tools.browser_navigate]\napproval_mode = \"approve\"\n")
+	edit("web-app-login/.codex/config.toml", "[mcp_servers.notion]\n", "[mcp_servers.notion]\nenabled = false\n", "")
+	edit("web-app/.mcp.json", `"playwright": {`, `"playwright": {"env": {"BROWSER": "firefox"},`, "")
+	before := s.tree(s.home)
+	rep, id, err := s.setAgents("web-app", "agy")
+	s.must(err)
+	if id == "" {
+		t.Fatal("the changes are gone, and there is no backup")
+	}
+	if rec := s.backup(id); rec.Kind != "agents" || rec.RepoSlug != "web-app" || rec.CompletedAt == "" {
+		t.Errorf("wrong record: %+v", rec)
+	}
+	said := map[string]string{}
+	for _, a := range rep.Actions {
+		if a.Detail != "" {
+			said[a.Path] = a.Detail
+		}
+	}
+	for rel, entry := range map[string]string{
+		"web-app/.codex/config.toml": "playwright", "web-app-login/.codex/config.toml": "notion",
+		"web-app/.mcp.json": "playwright", "web-app/.opencode/opencode.json": "notion",
+	} {
+		if text := said[s.at(rel)]; !strings.Contains(text, "somebody changed the entry "+entry+" ") || !strings.Contains(text, "Only the backup has that now") {
+			t.Errorf("the report says about %s: %q", rel, text)
+		}
+		delete(said, s.at(rel))
+	}
+	if len(said) > 0 {
+		t.Errorf("nobody changed these: %q", said)
+	}
+
+	after := s.tree(s.home)
+	first := s.takeBack(id)
+	s.same("after the restore", s.tree(s.home), before)
+	second := s.takeBack(first.UndoBackupID)
+	s.same("after the undo", s.tree(s.home), after)
+	if len(first.Skipped)+len(second.Skipped) > 0 {
+		t.Errorf("%q, %q", first.Skipped, second.Skipped)
+	}
+}
+
+// restricted connects repositories that have figma, which only Claude Code and Codex may use so far. One
+// of them has an agent that figma is closed for, and a worktree.
+func (s *sandbox) restricted() {
+	s.Helper()
+	m := catalog("notion", "figma")
+	figma := m.Servers["figma"]
+	figma.Vendors = []string{"claude", "codex"}
+	m.Servers["figma"] = figma
+	for slug, agents := range map[string][]string{"web-app": {"claude", "codex"}, "api-server": {"agy", "claude"}, "docs-site": {"agy"}} {
+		m.Repos[slug] = manifest.RepoConfig{Path: manifest.ContractHome(s.newRepo(slug)), Vendors: agents, Servers: on("figma")}
+	}
+	m.Repos["api-server"].Servers["notion"] = manifest.ServerToggle{Enabled: true}
+	s.worktree(s.at("api-server"), "api-server-login")
+	s.save(m)
+	s.update()
+}
+
+// A server that opens for an agent does so in every repository. Only the backup closes it again.
+func TestAServerThatOpenedForAnAgentClosesAgain(t *testing.T) {
+	s := newSandbox(t)
+	s.restricted()
+	before := s.tree(s.home)
+
+	_, id, err := s.setAgents("web-app", "claude", "codex", "agy")
+	s.must(err)
+	other := s.at("api-server/.agents/plugins/mcpscope-repo/mcp_config.json")
+	if got := s.settings().Servers["figma"].Vendors; !slices.Equal(got, []string{"agy", "claude", "codex"}) || !strings.Contains(s.read(other), "/s/figma") {
+		t.Fatalf("figma is for %v, and the other repository has %s", got, s.read(other))
+	}
+	after := s.tree(s.home)
+	first := s.takeBack(id)
+	s.same("after the restore", s.tree(s.home), before)
+	second := s.takeBack(first.UndoBackupID)
+	s.same("after the undo", s.tree(s.home), after)
+	if len(first.Skipped)+len(second.Skipped) > 0 {
+		t.Errorf("%q, %q", first.Skipped, second.Skipped)
+	}
+
+	// A repository that came later and uses it for that agent keeps it open.
+	s.connect(s.newRepo("later"), with("figma"), func(o *AdoptOptions) { o.Vendors = []string{"agy"} })
+	s.takeBack(id)
+	if got := s.settings().Servers["figma"].Vendors; !slices.Equal(got, []string{"agy", "claude", "codex"}) {
+		t.Errorf("figma is only for %v, and later lost it", got)
+	}
+}
+
+// Another repository keeps what happened in it since then, and one that is not connected any more gets
+// nothing back.
+func TestARestoreOfAgentsLeavesOtherRepositoriesAlone(t *testing.T) {
+	s := newSandbox(t)
+	s.restricted()
+	_, id, err := s.setAgents("web-app", "claude", "codex", "agy")
+	s.must(err)
+	s.change(func(m *manifest.Manifest) {
+		m.Repos["api-server"].Servers["notion"] = manifest.ServerToggle{Enabled: false}
+	})
+	mine := s.at("api-server/.agents/plugins/mcpscope-repo/mcp_config.json")
+	s.write(mine, strings.Replace(s.read(mine), `"mcpServers": {`, `"mcpServers": { `+postgresEntry+`,`, 1))
+	s.disconnect("docs-site", true)
+	left := s.tree(s.at("docs-site"))
+
+	if rep := s.takeBack(id); len(rep.Skipped) > 0 {
+		t.Errorf("%q", rep.Skipped)
+	}
+	if text := s.read(mine); !strings.Contains(text, "postgres-mcp") || strings.Contains(text, "/s/figma") {
+		t.Errorf("wrong file in the other repository: %s", text)
+	}
+	if s.settings().Repos["api-server"].Servers["notion"].Enabled {
+		t.Error("a later switch is gone")
+	}
+	s.same("the repository that left", s.tree(s.at("docs-site")), left)
+}
+
+// The settings are the last step of the change.
+func TestRestoreOfAgentsThatWereStopped(t *testing.T) {
+	for name, saved := range map[string]bool{"before the settings were saved": false, "after that": true} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.restricted()
+			before, settings := s.tree(s.home), s.read(s.path)
+			_, id, err := s.setAgents("web-app", "agy")
+			s.must(err)
+			if !saved {
+				s.write(s.path, settings)
+			}
+			s.editBackup(id, func(rec map[string]any, items []map[string]any) {
+				delete(rec, "completed_at")
+				for _, item := range items {
+					delete(item, "after_rel")
+					delete(item, "after_sha256")
+				}
+			})
+			s.takeBack(id)
+			s.same("after the restore", s.tree(s.home), before)
+		})
+	}
 }
 
 func TestSetAgentsIsAllOrNothing(t *testing.T) {
 	s := newSandbox(t)
 	s.spread("sentry", sentry)
-	_, err := s.setAgents("web-app", "claude", "codex")
+	_, _, err := s.setAgents("web-app", "claude", "codex")
 	s.must(err)
 	git := s.at("web-app")
 	s.write(s.at("web-app/.opencode/opencode.json"), `{"mcp": {"servers": {"figma": {"type": "local"}}}}`)
 	s.git(git, "add", "-f", ".opencode/opencode.json")
 	before := s.tree(s.home)
 
-	rep, err := s.setAgents("web-app", "agy", "opencode") // Claude Code and Codex would leave
+	rep, _, err := s.setAgents("web-app", "agy", "opencode") // Claude Code and Codex would leave
 	if !errors.Is(err, renderer.ErrRefused) || rep == nil || !rep.Refused {
 		t.Fatalf("Git shares the file of OpenCode: %+v, %v", rep, err)
 	}
@@ -119,7 +282,7 @@ func TestSetAgentsIsAllOrNothing(t *testing.T) {
 	}
 	s.must(os.Chmod(s.state, 0o500)) // the settings are the last thing to be written
 	s.must(os.MkdirAll(s.at(".mcpscope/backups"), 0o700))
-	_, err = s.setAgents("web-app", "agy")
+	_, _, err = s.setAgents("web-app", "agy")
 	s.must(os.Chmod(s.state, 0o700))
 	if err == nil || !strings.Contains(err.Error(), "rolled back") {
 		t.Errorf("it could not write, and said %v", err)
@@ -133,7 +296,7 @@ func TestAnAgentThatLeavesKeepsAnEntryOfTheUser(t *testing.T) {
 	s.spread("postgres-local", manifest.ServerConfig{Transport: "stdio", Command: "postgres-mcp", StdioMode: "direct", AllowDaemonStdio: true})
 	path := s.at("web-app/.opencode/opencode.json")
 	s.write(path, strings.Replace(s.read(path), "postgres-mcp", "my-postgres", 1))
-	rep, err := s.setAgents("web-app", "claude")
+	rep, _, err := s.setAgents("web-app", "claude")
 	s.must(err)
 	if text := s.read(path); !strings.Contains(text, "my-postgres") || strings.Contains(text, "/s/notion") {
 		t.Errorf("wrong file: %s", text)
