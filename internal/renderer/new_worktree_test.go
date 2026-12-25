@@ -180,6 +180,26 @@ func TestAsksBeforeAFileComesBack(t *testing.T) {
 	}
 }
 
+// MCPScope does not wait for the disk when it makes a file. After a power failure such a file can be empty.
+func TestFillsAnEmptyFile(t *testing.T) {
+	root, render := forAllAgents(t)
+	render(Options{})
+	for _, v := range Agents {
+		for _, rel := range agentFiles[v] {
+			if err := os.Truncate(filepath.Join(root, rel), 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if rep := render(Options{CheckOnly: true}); !rep.Drifted {
+		t.Fatalf("the check does not see the empty files: %+v", rep.Actions)
+	}
+	render(Options{})
+	if rep := render(Options{CheckOnly: true}); rep.Drifted {
+		t.Errorf("there is still something to write: %+v", rep.Actions)
+	}
+}
+
 // Somebody removes a worktree while its files are written. The answers of Git are from before that.
 func TestARemovedWorktreeStaysAway(t *testing.T) {
 	root, render := forAllAgents(t)

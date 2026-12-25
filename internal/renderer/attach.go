@@ -364,7 +364,7 @@ func (r *reconciler) lookAtPlugin(path string, link bool) (text []byte, ok bool,
 		return nil, false, r.unreadable("agy", path, err)
 	}
 	sum := r.files[path].SHA
-	if text == nil || marked("agy", path, text) || sum == digest(text) || r.Takeover || r.clean {
+	if len(text) == 0 || marked("agy", path, text) || sum == digest(text) || r.Takeover || r.clean {
 		return text, true, nil
 	}
 	if sum != "" {

@@ -546,7 +546,9 @@ func (r *reconciler) write(p string, old, next []byte, mode os.FileMode) (status
 	case r.DryRun:
 		return "would_update", nil
 	case next != nil:
-		return "updated", writeFile(p, next, mode, func() error { return r.ready(p, old) })
+		// The disk needs a hundredth of a second right after a checkout, and an agent can wait for a new file.
+		// Nothing gets lost with such a file: when it is empty after a power failure, the next pass fills it.
+		return "updated", writeFile(p, next, mode, old != nil, func() error { return r.ready(p, old) })
 	}
 	if err = r.ready(p, old); err == nil {
 		err = os.Remove(p)
