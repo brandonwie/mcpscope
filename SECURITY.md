@@ -16,6 +16,7 @@ are `0700` and files are `0600`: only your user can read them.
 | `vault/vault.key` | The key for that file |
 | `run/local.token` | The password that your agents send to the local port |
 | `backups/` | Config files as they were before a change. If an old config held an API key, its backup holds it too |
+| `state/receipts/` | What MCPScope wrote into which file, and a copy of your own servers in these files, also with a key that is in such an entry |
 | `logs/` | Messages of the service and the error output of local servers that it started |
 
 The key lies next to the encrypted file. That protects a stray copy of
@@ -64,13 +65,22 @@ There is no telemetry, no update check and no MCPScope account.
 - **In a connected repository:** `.mcp.json`, `.codex/config.toml`,
   `.agents/plugins/mcpscope-repo/` or `.opencode/opencode.json`, depending on your
   agents. These files hold the local password. They are `0600` and are listed in
-  `.git/info/exclude`, so Git does not add them. A file that Git tracks is left alone.
+  `.git/info/exclude`, so Git does not add them. A line there also hides
+  `.mcpscope-*.tmp`, the files that are not finished yet. A file that Git tracks is left
+  alone, and so is one that is also the global config of an agent.
 - **In your home folder:** the global configs of your agents, only when you import
   servers and ask to remove the old entries, or when you choose your private
   `~/.claude.json` for a repository whose `.mcp.json` Git tracks.
 
 Connecting and importing make a backup first. `mcpscope restore <backup-id>` puts
-everything back.
+everything back. When somebody stops a change in the middle, the next one in that
+repository takes it back first, or it names what is gone and the backup that has it.
+
+Git replaces and deletes a file that it ignores without a question. A pull, a checkout or
+the end of a worktree is enough. So when you have servers of your own in one of these
+files, `mcpscope adopt` tells you. If Git takes them away, MCPScope puts a copy into a
+backup, `mcpscope render`, `doctor` and `audit` name them, and
+`mcpscope restore <backup-id>` puts them back.
 
 ## What it cannot do for you
 
