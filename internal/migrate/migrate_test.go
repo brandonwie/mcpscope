@@ -438,7 +438,8 @@ func TestMigrateHomeLegacyAndRestore(t *testing.T) {
 
 func TestRollbackIncludesRestoreFailure(t *testing.T) {
 	cause := os.ErrPermission
-	err := rollbackError(t.TempDir(), "missing", cause)
+	c := &change{BackupRecord: &BackupRecord{ID: "missing", Items: []BackedUpItem{{EntryType: "file"}}}, state: t.TempDir()}
+	err := c.rollbackError(cause)
 	if !errors.Is(err, cause) || !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "rollback failed") {
 		t.Fatal(err)
 	}
@@ -541,9 +542,11 @@ func TestRestoreModifiedSymlinkReferentDirWithSymlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := BackupRecord{SchemaVersion: 1, ID: bundleID, CreatedAt: "2026-12-20T00:00:00Z", RepoSlug: "referent-test"}
-	if err := rec.capture(bundleDir, "repo_stub", "agy", linkPath); err != nil {
+	item, err := snapshotPath(bundleDir, "repo_stub", "agy", linkPath)
+	if err != nil {
 		t.Fatal(err)
 	}
+	rec.Items = []BackedUpItem{item}
 	if err := saveReceipt(bundleDir, &rec); err != nil {
 		t.Fatal(err)
 	}

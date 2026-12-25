@@ -15,8 +15,9 @@ var ErrNotGit = errors.New("not inside a Git repository")
 
 // Place is the position of a folder in Git. Paths are absolute and without symlinks.
 type Place struct {
-	Top  string // root of the working tree that holds the folder
-	Main string // root of the main working tree, the same as Top outside a linked worktree
+	Top    string // root of the working tree that holds the folder
+	Main   string // root of the main working tree, the same as Top outside a linked worktree
+	Common string // the Git folder that all working trees of the repository share
 }
 
 // Linked reports whether the folder is in a linked worktree.
@@ -33,7 +34,7 @@ func Locate(dir string) (Place, error) {
 	}
 	for {
 		if common, linked := CommonDir(top); common != "" {
-			place := Place{Top: top, Main: top}
+			place := Place{Top: top, Main: top, Common: common}
 			// A bare main repository has no working tree of its own.
 			if main := filepath.Dir(common); linked && filepath.Join(main, ".git") == common && hasCheckout(common) {
 				place.Main = main

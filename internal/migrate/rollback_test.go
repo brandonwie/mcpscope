@@ -74,13 +74,13 @@ func TestARollbackLooksAtTheResult(t *testing.T) {
 		_, err := Adopt(s.options(web, with("notion")))
 		return err
 	})
-	rec := s.last()
-	s.mentions(err, "the disk is full", "~/web-app/.mcp.json", "mcpscope restore "+rec.ID)
-	if strings.Contains(err.Error(), "nothing was changed") {
+	s.mentions(err, "the disk is full", "~/web-app/.mcp.json: somebody else changed it at the same time, so it stays as it is now. What was there before is in ~/.mcpscope/backups/"+s.last().ID+"/objects/")
+	if strings.Contains(err.Error(), "nothing was changed") || strings.Contains(err.Error(), "mcpscope restore") {
 		t.Errorf("the error is not exact: %v", err)
 	}
-	if saved, err := rec.at(claude).content(filepath.Join(s.state, "backups", rec.ID)); err != nil || !strings.Contains(string(saved), "postgres-mcp") {
-		t.Errorf("%q %v", saved, err)
+	_, copied, _ := strings.Cut(err.Error(), "What was there before is in ~")
+	if text := s.read(s.home + copied); !strings.Contains(text, "postgres-mcp") || s.read(claude) != "{}\n" {
+		t.Errorf("%q, and the copy is %q", s.read(claude), text)
 	}
 }
 

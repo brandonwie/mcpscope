@@ -91,7 +91,7 @@ func Apply(o ApplyOptions) (*ApplyResult, error) {
 				}
 				return nil
 			}
-			r.BackupID, err = migrate.OnboardTransaction(o.StateDir, o.ManifestPath, w.Path(), r.PlanSHA256, i.catalog, changes.updated, check, func() error {
+			r.BackupID, err = migrate.OnboardTransaction(o.StateDir, o.ManifestPath, w.Path(), r.PlanSHA256, i.catalog, r.PrunedGlobal, check, func(opts renderer.Options) error {
 				for _, h := range changes.secrets {
 					if err := w.PutHeader(h.ref, h.url, h.value); err != nil {
 						return err
@@ -101,7 +101,7 @@ func Apply(o ApplyOptions) (*ApplyResult, error) {
 					return err
 				}
 				for _, path := range r.PrunedGlobal {
-					err := migrate.WriteGlobalConfigVerified(path, i.targets[path], i.modes[path], i.files[path], changes.updated[path])
+					err := migrate.WriteGlobalConfigVerified(opts, path, i.targets[path], i.modes[path], i.files[path], changes.updated[path])
 					if errors.Is(err, renderer.ErrFileChanged) {
 						return fmt.Errorf("an agent changed %s during the import: check the list and import again (global config changed during apply)", words.Path(path))
 					}
@@ -182,23 +182,18 @@ func (i *inventory) prepare(o ApplyOptions, r *ApplyResult) (*changeSet, error) 
 	if err := i.catalog.Validate(); err != nil {
 		return nil, err
 	}
-	// Not the plain result, which is nil without a file and would be null in JSON.
-	r.PrunedGlobal = append(r.PrunedGlobal, slices.Sorted(maps.Keys(ch.prune))...)
-	for _, path := range r.PrunedGlobal {
+	for _, path := range slices.Sorted(maps.Keys(ch.prune)) {
 		raw := i.files[path]
-		ids := ch.prune[path]
-		if strings.HasSuffix(path, ".toml") {
-			updated, err := renderer.RemoveCodexServers(string(raw), ids)
-			if err != nil {
-				return nil, err
-			}
-			ch.updated[path] = []byte(updated)
-		} else {
-			updated, err := pruneJSON(raw, ids)
-			if err != nil {
-				return nil, err
-			}
+		updated, twice, err := pruneFile(path, raw, ch.prune[path])
+		if err != nil {
+			return nil, err
+		}
+		if len(twice) > 0 {
+			r.Warnings = append(r.Warnings, fmt.Sprintf("%s: %s. Until then they stay.", words.Path(path), renderer.TwiceReason(twice)))
+		}
+		if !bytes.Equal(updated, raw) {
 			ch.updated[path] = updated
+			r.PrunedGlobal = append(r.PrunedGlobal, path)
 		}
 	}
 	return ch, nil
@@ -217,20 +212,26 @@ func (i *inventory) hasKeys(stateDir, id string) bool {
 	})
 }
 
-// pruneJSON takes servers out of a file of the owner. Everything else in it stays as it is.
-func pruneJSON(raw []byte, ids map[string]bool) ([]byte, error) {
+// pruneFile takes servers out of a file of the owner. Everything else in it stays as it is, and so do the servers that
+// JSON has twice.
+func pruneFile(path string, raw []byte, ids map[string]bool) (text []byte, twice []string, err error) {
+	if strings.HasSuffix(path, ".toml") {
+		updated, err := renderer.RemoveCodexServers(string(raw), ids)
+		return []byte(updated), nil, err
+	}
 	doc, err := renderer.ParseJSON(raw)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	key := "mcpServers"
 	if names, _, err := doc.Entries(key); err != nil || len(names) == 0 {
 		key = "servers"
 	}
+	twice = slices.DeleteFunc(doc.Twice(key), func(name string) bool { return !ids[name] })
 	for name := range ids {
-		if !doc.Drop([]string{key}, name) {
-			return nil, fmt.Errorf("the server %s is not in the file any more", name)
+		if !slices.Contains(twice, name) && !doc.Drop([]string{key}, name) {
+			return nil, nil, fmt.Errorf("the server %s is not in the file any more", name)
 		}
 	}
-	return doc.Bytes(), nil
+	return doc.Bytes(), twice, nil
 }

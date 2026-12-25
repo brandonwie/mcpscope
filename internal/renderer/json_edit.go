@@ -184,6 +184,27 @@ func (d *JSONDoc) Entries(path ...string) ([]string, map[string]json.RawMessage,
 	return names, values, nil
 }
 
+// Twice returns the names that are there more than once in the object at path. An agent uses the last one, but its
+// owner can mean another one. So MCPScope leaves all of them alone, unless it wrote the last one itself.
+func (d *JSONDoc) Twice(path ...string) (names []string) {
+	lv, missing, err := d.object(path)
+	if err != nil || len(missing) > 0 {
+		return nil
+	}
+	seen := map[string]int{}
+	for _, m := range d.members(lv.at) {
+		if seen[m.key]++; seen[m.key] == 2 {
+			names = append(names, m.key)
+		}
+	}
+	return names
+}
+
+// TwiceReason says why MCPScope does not touch such entries of a file.
+func TwiceReason(names []string) string {
+	return "the file has " + entryList(names) + " twice, and MCPScope does not know which one counts for you. Delete the other one"
+}
+
 // Set writes one entry into the object at path and makes the objects that are missing on the
 // way; made says how many. A new entry goes behind the last of the names in order that come
 // before it there, or to the end without an order.

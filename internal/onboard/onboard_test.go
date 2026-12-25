@@ -2,6 +2,7 @@ package onboard
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 func TestInventoryAndReversibleImport(t *testing.T) {
@@ -138,13 +140,13 @@ func TestRollbackRestoresAbsentDestinationsAndSymlink(t *testing.T) {
 	}
 	failure := errors.New("simulated write failure")
 	after := &manifest.Manifest{SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker()}
-	_, err := migrate.OnboardTransaction(home, path, vault, "sha", after, map[string][]byte{link: []byte("changed")}, func() error { return nil }, func() error {
-		for _, dest := range []string{path, vault, link} {
-			if err := os.WriteFile(dest, []byte("changed"), 0600); err != nil {
-				return err
-			}
-		}
-		return failure
+	_, err := migrate.OnboardTransaction(home, path, vault, "sha", after, []string{link}, func() error { return nil }, func(opts renderer.Options) error {
+		return cmp.Or(
+			manifest.Save(path, after),
+			os.WriteFile(vault, []byte("changed"), 0600),
+			migrate.WriteGlobalConfigVerified(opts, link, "", 0, []byte("before"), []byte("changed")),
+			failure,
+		)
 	})
 	if !errors.Is(err, failure) {
 		t.Fatal("write failure lost", err)
@@ -282,10 +284,10 @@ func TestPruningKeepsTheRestOfTheFile(t *testing.T) {
 }
 `
 	want := strings.Replace(before, "\t\t\"notion\": {\"url\": \"https://mcp.example.com/notion\"},\n", "", 1)
-	if after, err := pruneJSON([]byte(before), map[string]bool{"notion": true}); err != nil || string(after) != want {
+	if after, _, err := pruneFile("claude.json", []byte(before), map[string]bool{"notion": true}); err != nil || string(after) != want {
 		t.Errorf("%v\n%s", err, after)
 	}
-	if _, err := pruneJSON([]byte(before), map[string]bool{"linear": true}); err == nil {
+	if _, _, err := pruneFile("claude.json", []byte(before), map[string]bool{"linear": true}); err == nil {
 		t.Error("a server that is not there")
 	}
 }

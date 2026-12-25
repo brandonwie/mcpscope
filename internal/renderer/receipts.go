@@ -33,7 +33,6 @@ type receipt struct {
 	Folder   string            `json:"folder,omitempty"` // that the entries are for, in Claude Code's own settings
 	Vendor   string            `json:"vendor"`
 	SHA      string            `json:"sha256"`
-	From     string            `json:"from_sha256,omitempty"` // the last text by somebody else that MCPScope wrote into
 	Marker   string            `json:"managed_marker"`
 	Preimage string            `json:"preimage_sha256,omitempty"` // empty when MCPScope made the file
 	Mode     uint32            `json:"mode,omitempty"`            // of the file before MCPScope wrote its access token into it
@@ -196,7 +195,7 @@ func (r *reconciler) run() (retErr error) {
 		return err // files that are not here now stay hidden from Git
 	}
 	if legacy != nil && !r.report.Refused { // a link that has to stay can lead to them
-		if _, err := RemoveLegacy(r.root, legacy); err != nil {
+		if err := r.RemoveLegacy(r.root, legacy); err != nil {
 			return err
 		}
 	}
@@ -366,7 +365,7 @@ func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved [][]byte, ba
 				r.files[key] = rec
 				continue
 			}
-			if _, err := AddExcludeLines(key, rec.Lines...); err != nil {
+			if err := r.AddExcludeLines(key, rec.Lines...); err != nil {
 				return err
 			}
 			r.note(key, rec.Lines...)
@@ -454,34 +453,6 @@ func (rec receipt) outdated(key string) bool {
 	path, _, _ := rec.split(key)
 	text, _ := os.ReadFile(path)
 	return rec.Gone == "" && rec.fit(key) == 0 && digest(text) != rec.SHA
-}
-
-// Wrote reports whether a config file is still as MCPScope wrote it last, and whether nobody else worked on it since it
-// had one of the texts that known names by their digest. Of a folder it looks at all files.
-func Wrote(stateDir, path string, known func(file string) []string) bool {
-	last := map[string]bool{}
-	for key, rec := range everyReceipt(stateDir) {
-		if rec = rec.settled(key); rec.From != "" { // else an older version wrote it
-			last[key+" "+rec.SHA+" "+rec.From] = true
-		}
-	}
-	return filepath.WalkDir(path, func(file string, e fs.DirEntry, err error) error {
-		if err != nil || e.IsDir() || tempName.MatchString(e.Name()) {
-			return err
-		}
-		raw, err := os.ReadFile(file)
-		if err != nil || !e.Type().IsRegular() || !slices.ContainsFunc(known(file), func(from string) bool { return last[file+" "+digest(raw)+" "+from] }) {
-			return ErrFileChanged
-		}
-		return nil
-	}) == nil
-}
-
-// FromIn returns the last text by somebody else that MCPScope wrote into, as saved receipts say.
-func FromIn(receipts []byte, path string) string {
-	var files map[string]receipt
-	_ = json.Unmarshal(receipts, &files) // what nobody can read knows none
-	return files[path].From
 }
 
 // ServersIn returns the servers that MCPScope wrote into a config file, as the text of saved receipts says.
@@ -811,9 +782,6 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 		} else if rec.SHA == "" && !traced(v, p, old) {
 			rec.Preimage, rec.Mode = digest(old), uint32(modeOf(p, 0))
 		}
-		if was := digest(old); was != rec.SHA || rec.From == "" {
-			rec.From = was
-		}
 		rec.Path, rec.Vendor, rec.SHA, rec.Next, rec.Was = p, v, digest(next), nil, ""
 	}
 	status := "unchanged"
@@ -828,7 +796,7 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 		if err != nil {
 			return err
 		}
-		if status, err = r.write(p, old, next, r.mode(rec, next)); err != nil {
+		if status, err = r.write(v, p, old, next, r.mode(rec, next)); err != nil {
 			return err
 		}
 	}
@@ -874,25 +842,33 @@ func (rec receipt) settled(key string) receipt {
 	return rec
 }
 
-func (r *reconciler) write(p string, old, next []byte, mode os.FileMode) (status string, err error) {
+func (r *reconciler) write(v, p string, old, next []byte, mode os.FileMode) (status string, err error) {
 	switch {
 	case r.CheckOnly:
 		return "drift", nil
 	case r.DryRun:
 		return "would_update", nil
-	case next != nil:
-		// The disk needs a hundredth of a second right after a checkout, and an agent can wait for a new file.
-		// Nothing gets lost with such a file: when it is empty after a power failure, the next pass fills it. But
-		// one that takes the place of a link has the servers that were behind it.
-		return "updated", writeFile(p, next, mode, old != nil || r.unlinked, func() error { return r.ready(p, old) })
 	}
-	if err = r.ready(p, old); err == nil {
-		err = os.Remove(p)
-	}
-	if err != nil {
+	ready := func() error { return r.ready(p, old) }
+	err = r.writing(Write{Agent: v, Path: p, Text: next, Mode: mode}, func() error {
+		if next != nil {
+			// The disk needs a hundredth of a second right after a checkout, and an agent can wait for a new file.
+			// Nothing gets lost with such a file: when it is empty after a power failure, the next pass fills it. But
+			// one that takes the place of a link has the servers that were behind it.
+			return writeFile(p, next, mode, old != nil || r.unlinked, ready)
+		}
+		if err := ready(); err != nil {
+			return err
+		}
+		return os.Remove(p)
+	})
+	switch {
+	case err != nil:
 		return "", FileError(p, err)
+	case next == nil:
+		return "removed", nil
 	}
-	return "removed", nil
+	return "updated", nil
 }
 
 // ready has the last word before a change. It asks the caller last, because a drive that does not
@@ -1041,20 +1017,19 @@ func LegacyFiles(root string) (map[string]string, error) {
 	return result, nil
 }
 
-func RemoveLegacy(root string, files map[string]string) ([]string, error) {
-	var removed []string
-	for p, sum := range files {
+// RemoveLegacy removes these files, unless somebody changed one of them since LegacyFiles found it.
+func (o Options) RemoveLegacy(root string, files map[string]string) error {
+	for _, p := range sortedKeys(files) {
 		data, err := os.ReadFile(p)
 		if err != nil {
-			return removed, err
+			return err
 		}
-		if digest(data) != sum {
-			return removed, fmt.Errorf("legacy file changed: %s", p)
+		if digest(data) != files[p] {
+			return fmt.Errorf("legacy file changed: %s", p)
 		}
-		if err := os.Remove(p); err != nil {
-			return removed, err
+		if err := o.writing(Write{Path: p}, func() error { return os.Remove(p) }); err != nil {
+			return err
 		}
-		removed = append(removed, p)
 	}
 	base := filepath.Join(root, ".local", "mcpscope")
 	for _, rel := range []string{"agy/mcpscope-repo", "agy", "codex", "."} {
@@ -1066,8 +1041,8 @@ func RemoveLegacy(root string, files map[string]string) ([]string, error) {
 			continue
 		}
 		if err := os.Remove(p); err != nil && !errors.Is(err, syscall.ENOTEMPTY) {
-			return removed, err
+			return err
 		}
 	}
-	return removed, nil
+	return nil
 }

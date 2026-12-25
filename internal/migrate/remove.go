@@ -209,18 +209,20 @@ func hasKeyStore(stateDir string) bool {
 
 // save makes the change. The caller holds the locks. keys is nil when nothing of the server is in
 // the key store.
-func (r *removal) save(keys *oauth.Writer) error {
-	id, err := withBackup(r.StateDir, BackupRecord{
+func (r *removal) save(keys *oauth.Writer) (err error) {
+	r.rep.BackupID, err = withBackup(r.StateDir, BackupRecord{
 		Kind: "remove", Server: r.Server, SignedOut: r.rep.SignIn, ManifestPath: r.ManifestPath,
 		RepoSlug: "remove-" + r.Server, // only for the id of the backup, which people read
 	}, func(c *change) error {
 		c.RepoSlug = ""
 		return r.capture(c, keys)
-	}, func() error {
+	}, func(c *change) error {
+		opts := r.renderOptions()
+		opts.Writing = c.writing
 		var steps []func() error
 		for _, slug := range sortedKeys(r.agents) {
 			steps = append(steps, func() error {
-				rep, left, err := renderer.RenderWithout(r.before, r.unlisted, slug, r.Server, r.renderOptions())
+				rep, left, err := renderer.RenderWithout(r.before, r.unlisted, slug, r.Server, opts)
 				if r.addLeft(left); err == nil {
 					r.rep.Skipped = append(r.rep.Skipped, rep.News()...)
 				}
@@ -228,19 +230,17 @@ func (r *removal) save(keys *oauth.Writer) error {
 			})
 		}
 		return inOrder(append(steps, func() error { return manifest.Save(r.ManifestPath, r.after) })...)
-	})
-	if err != nil {
-		return err
-	}
-	if keys != nil {
-		// No backup holds the sign-in, so this comes last, when nothing else can fail.
+	}, func() error { // No backup holds the sign-in.
+		if keys == nil {
+			return nil
+		}
 		gone := func(rec oauth.TokenRecord) bool { return r.ownKey(rec) || r.ownSignIn(rec) }
 		if err := keys.Swap(gone, nil); err != nil {
-			return rollbackError(r.StateDir, id, fmt.Errorf("cannot delete what the key store has of %s: %w", r.Server, err))
+			return fmt.Errorf("cannot delete what the key store has of %s: %w", r.Server, err)
 		}
-	}
-	r.rep.BackupID = id
-	return nil
+		return nil
+	})
+	return err
 }
 
 // capture saves everything that the removal changes. Of the key store it saves only the keys of the

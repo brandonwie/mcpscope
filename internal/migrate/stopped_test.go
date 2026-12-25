@@ -239,7 +239,7 @@ func TestARollbackThatStopsCanBeTakenBack(t *testing.T) {
 		id := s.connect(web, with("notion")).BackupID
 		before := s.work()
 		stopped = s.stopAt(step, func() {
-			err := s.failAt(13, func() error { _, err := Restore(s.state, id); return err }) // its last step
+			err := s.failAt(12, func() error { _, err := Restore(s.state, id); return err }) // its last step
 			s.mentions(err, "nothing was changed", "the disk is full")
 		})
 		s.hidden("after the stop", web)
@@ -329,7 +329,7 @@ func TestAPlanThatCannotBeSaved(t *testing.T) {
 	if err := os.WriteFile(bundle, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := (&change{&BackupRecord{}, bundle}).plan(catalog("notion")); err == nil || strings.Contains(err.Error(), "remove") || strings.Contains(err.Error(), "\n") {
+	if err := (&change{BackupRecord: &BackupRecord{}, bundle: bundle}).plan(catalog("notion")); err == nil || strings.Contains(err.Error(), "remove") || strings.Contains(err.Error(), "\n") {
 		t.Errorf("%v", err)
 	}
 }

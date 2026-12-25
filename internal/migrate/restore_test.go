@@ -11,6 +11,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 // A restore takes back one connect. It put the whole settings file of that time back, so every
@@ -172,12 +173,14 @@ func (s *sandbox) importSentry(global string) (backupID string) {
 			Headers: map[string]string{"X-Api-Key": sentryRef},
 		}
 		return store.WithWriteLock(func(w *oauth.Writer) error {
-			pruned := []byte(`{"mcpServers": {}}`)
-			backupID, err = OnboardTransaction(s.state, s.path, w.Path(), "sha", m, map[string][]byte{global: pruned}, func() error { return nil }, func() error {
+			old := []byte(s.read(global))
+			backupID, err = OnboardTransaction(s.state, s.path, w.Path(), "sha", m, []string{global}, func() error { return nil }, func(opts renderer.Options) error {
 				return inOrder(
 					func() error { return w.PutHeader(sentryRef, "https://mcp.sentry.dev/mcp", "key-1") },
 					func() error { return manifest.Save(s.path, m) },
-					func() error { return os.WriteFile(global, pruned, 0o600) },
+					func() error {
+						return WriteGlobalConfigVerified(opts, global, "", 0o600, old, []byte(`{"mcpServers": {}}`))
+					},
 					func() error { return nil },
 				)
 			})

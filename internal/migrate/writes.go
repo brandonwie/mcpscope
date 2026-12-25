@@ -1,0 +1,389 @@
+package migrate
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/brandonwie/mcpscope/internal/renderer"
+)
+
+// notesFile is in the backup of a change. It gets a line for each write right before the write, and the end of the
+// line after it. So only the last line leaves it open whether it came to that.
+const notesFile = "written"
+
+// written is one line of the notes.
+type written struct {
+	Path  string         `json:"path"`
+	Was   string         `json:"was"`   // the sum of the path right before the write
+	Items []BackedUpItem `json:"items"` // the places that the write changes, as the backup has them after it
+}
+
+// errOthers says why a place stays as it is.
+var errOthers = errors.New("somebody else changed it at the same time")
+
+// mixed is the AfterSHA256 of a place where nobody can tell the work of somebody else from that of the change. No file
+// has this sum.
+const mixed = "changed by somebody else too"
+
+// options are those of a renderer whose writes belong to the change.
+func (c *change) options() renderer.Options {
+	return renderer.Options{StateDir: c.state, Writing: c.writing}
+}
+
+// writing makes a write of the renderer.
+func (c *change) writing(w renderer.Write, do func() error) error {
+	if c.placeOf(w.Path) == nil && w.Agent != "" { // in a worktree that somebody made a moment ago
+		if err := c.save("repo_stub", w.Agent, w.Path); err != nil {
+			return err
+		}
+	}
+	after := &BackedUpItem{EntryType: "absent"}
+	if w.Link != "" {
+		after = &BackedUpItem{EntryType: "symlink", SymlinkTarget: w.Link}
+	} else if w.Text != nil {
+		after = &BackedUpItem{EntryType: "file", SHA256: digest(w.Text), Mode: uint32(w.Mode)}
+	}
+	return c.put(w.Path, after, w.Text, do)
+}
+
+// put makes one write, and notes it before that. after is what the path becomes, and text what a file has then.
+func (c *change) put(path string, after *BackedUpItem, text []byte, do func() error) error {
+	now, old, err := describe(path)
+	if err != nil {
+		return err
+	}
+	place := c.placeOf(path)
+	if place == nil {
+		return fmt.Errorf("the backup does not have %s", renderer.Tilde(path))
+	}
+	item := *place
+	apart, err := c.meet(&item, path, now, old)
+	if err == nil {
+		err = c.became(&item, path, after, text)
+	}
+	if err != nil {
+		return err
+	}
+	if !apart {
+		item.AfterSHA256 = mixed
+	}
+	places, items := []*BackedUpItem{place}, []BackedUpItem{item}
+	for i := range c.Items { // of a folder that comes, or that goes
+		inside := c.Items[i]
+		if !within([]string{path}, inside.OriginalPath) || inside.place() != inside.OriginalPath {
+			continue
+		}
+		if inside.untouch(); after.EntryType != "dir" {
+			if err := c.became(&inside, inside.OriginalPath, &BackedUpItem{EntryType: "absent"}, nil); err != nil {
+				return err
+			}
+		}
+		places, items = append(places, &c.Items[i]), append(items, inside)
+	}
+	end, err := c.note(written{path, now.sum(), items})
+	if err != nil && !c.failed { // a change that goes back does that also when the disk is full
+		return err
+	}
+	err = do()
+	if end(err == nil); err != nil {
+		return err
+	}
+	for i := range places {
+		*places[i] = items[i]
+	}
+	for file := range c.wrote {
+		if within([]string{path}, file) {
+			delete(c.wrote, file)
+		}
+	}
+	c.wrote[path], c.wrote[item.place()] = after.sum(), item.AfterSHA256
+	return nil
+}
+
+// note writes a line of the notes, and the disk has it before everything that comes later. end says whether the write is
+// made. If not, the line goes away again.
+func (c *change) note(w written) (end func(made bool), err error) {
+	end = func(bool) {}
+	line, err := json.Marshal(w)
+	if err != nil {
+		return end, err
+	}
+	line = append([]byte("\n"), line...) // when the disk was full, the end of the last one can be missing
+	notes, err := os.OpenFile(filepath.Join(c.bundle, notesFile), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return end, err
+	}
+	size := int64(0)
+	if info, e := notes.Stat(); e == nil {
+		size = info.Size()
+	}
+	finish := func(made bool) {
+		if made {
+			_, _ = notes.WriteString("\n")
+		} else {
+			_ = notes.Truncate(size)
+		}
+		_ = notes.Close()
+	}
+	if _, err = notes.Write(line); err == nil {
+		err = renderer.WriteOut(notes)
+	}
+	if err != nil {
+		finish(false)
+		return end, err
+	}
+	return finish, nil
+}
+
+// catchUp brings the items of a change that did not finish up to date with its notes.
+func (rec *BackupRecord) catchUp(bundle string) error {
+	notes, err := readFile(filepath.Join(bundle, notesFile))
+	for _, line := range bytes.SplitAfter(notes, []byte("\n")) {
+		var w written
+		if json.Unmarshal(line, &w) != nil {
+			continue // the disk did not get all of it, so this write never came
+		}
+		if now, _, err := describe(w.Path); !bytes.HasSuffix(line, []byte("\n")) && err == nil && now.sum() == w.Was {
+			continue
+		}
+		for _, item := range w.Items {
+			if place := rec.at(item.OriginalPath); place != nil {
+				*place = item
+			} else {
+				rec.Items = append(rec.Items, item)
+			}
+		}
+	}
+	return err
+}
+
+// placeOf returns the item that a path belongs to: its own one, or a link that made room for the folder with this path.
+// It is nil when the backup has none.
+func (rec *BackupRecord) placeOf(path string) *BackedUpItem {
+	for _, fits := range []func(item *BackedUpItem) bool{
+		func(item *BackedUpItem) bool { return item.OriginalPath == path && item.place() == path },
+		func(item *BackedUpItem) bool { return item.place() == path },
+		func(item *BackedUpItem) bool {
+			return item.EntryType == "symlink" && item.target() == item && within([]string{item.OriginalPath}, path)
+		},
+	} {
+		for i := range rec.Items {
+			if fits(&rec.Items[i]) {
+				return &rec.Items[i]
+			}
+		}
+	}
+	return nil
+}
+
+// target returns what a change writes for an item. In a repository it replaces a link of the owner, and everywhere else it
+// writes into the file that the link leads to.
+func (item *BackedUpItem) target() *BackedUpItem {
+	if item.Referent == nil || slices.Contains([]string{"repo_stub", "foreign_plugin", "legacy"}, item.Kind) {
+		return item
+	}
+	return item.Referent
+}
+
+// place returns the path of the target without links above it.
+func (item *BackedUpItem) place() string {
+	t := item.target()
+	if t.RealDir == "" { // version 0.3 did not note it
+		return t.OriginalPath
+	}
+	return filepath.Join(t.RealDir, filepath.Base(t.OriginalPath))
+}
+
+// untouch notes that nothing of the change is at a place.
+func (item *BackedUpItem) untouch() {
+	t := item.target()
+	item.AfterSHA256, item.AfterMode, item.Removed, item.Added, item.ByEntry = t.sum(), t.Mode, nil, nil, true
+}
+
+// touched reports whether something of the change is at a place, as far as the backup knows it.
+func (item *BackedUpItem) touched() bool {
+	t := item.target()
+	return item.AfterSHA256 != t.sum() || item.AfterMode != 0 && item.AfterMode != t.Mode
+}
+
+// meet takes the work of somebody else into the backup, who wrote at a path since the change saved it or wrote there
+// itself. So at every moment the backup has what would be there without the change. It is not apart when nobody can
+// tell the two from each other.
+func (c *change) meet(item *BackedUpItem, path string, now BackedUpItem, old []byte) (apart bool, err error) {
+	apart = item.AfterSHA256 != mixed
+	switch sum, wrote := c.wrote[path]; {
+	case wrote && isLeft(sum, now), !wrote && path == item.place() && item.target().sameAs(now):
+		return apart, nil
+	case !wrote && path != item.place() && now.EntryType == "absent": // the folder is new
+		return apart, nil
+	case item.EntryType == "dir" && now.EntryType == "dir" && c.onlyOneIn(item):
+		return apart, nil
+	}
+	if _, met := c.first[item.OriginalPath]; !met {
+		c.first[item.OriginalPath] = *item
+	}
+	if !item.touched() {
+		fresh, err := snapshotPath(c.bundle, item.Kind, item.Vendor, item.OriginalPath)
+		fresh.Moved, fresh.TrustFolder, fresh.TrustLevel = item.Moved, item.TrustFolder, item.TrustLevel
+		fresh.untouch()
+		*item = fresh
+		return apart, err
+	}
+	text, err := item.without(c.bundle, old)
+	if err != nil || path != item.place() || item.target().EntryType == "symlink" {
+		return false, nil
+	}
+	return apart, item.saveText(c.bundle, text)
+}
+
+// onlyOneIn reports whether nobody but this change worked in a folder since the backup.
+func (c *change) onlyOneIn(item *BackedUpItem) bool {
+	var ours []string
+	for path, sum := range c.wrote {
+		if within([]string{item.OriginalPath}, path) {
+			if now, _, err := describe(path); err != nil || !isLeft(sum, now) {
+				return false
+			}
+			ours = append(ours, path[len(item.OriginalPath)+1:])
+		}
+	}
+	was, errWas := treeDigest(filepath.Join(c.bundle, item.SnapshotRel), ours...)
+	is, errIs := treeDigest(item.OriginalPath, ours...)
+	return errWas == nil && errIs == nil && was == is
+}
+
+// saveText puts another text into the backup of a file.
+func (item *BackedUpItem) saveText(bundle string, text []byte) error {
+	t := *item.target()
+	if t.EntryType, t.SHA256, t.SnapshotRel = "absent", "", ""; text != nil {
+		t.EntryType, t.SHA256 = "file", digest(text)
+		t.SnapshotRel = filepath.Join("objects", t.SHA256)
+	}
+	if item.target() != item {
+		item.Referent = &t
+	} else {
+		*item = t
+	}
+	if text == nil {
+		return nil
+	}
+	return writePrivateFile(filepath.Join(bundle, t.SnapshotRel), text, 0o600)
+}
+
+// became notes in an item what a write at a path makes of its place.
+func (c *change) became(item *BackedUpItem, path string, after *BackedUpItem, text []byte) error {
+	if item.AfterSHA256, item.AfterMode = after.sum(), after.Mode; path != item.place() {
+		item.AfterSHA256, item.AfterMode = c.folderAfter(item.OriginalPath, path, after), 0
+	}
+	if !item.touched() {
+		item.untouch()
+		return nil
+	}
+	f, saved, err := item.servers(c.bundle)
+	switch {
+	case err != nil:
+	case item.Kind == "exclude":
+		item.Removed, item.Added = linesOnlyIn(saved, text), linesOnlyIn(text, saved)
+	case f.path != "" && (path == item.place() || path == f.path):
+		item.ByEntry = item.note(f, saved, text)
+	}
+	return err
+}
+
+// folderAfter returns the sum of the folder that took the place of a link, after one more write in it. The change made
+// this folder, so only its own files are there.
+func (c *change) folderAfter(folder, path string, after *BackedUpItem) string {
+	files := map[string]string{}
+	for file, sum := range c.wrote {
+		if within([]string{folder}, file) && sum != "absent" {
+			files[file[len(folder)+1:]] = sum
+		}
+	}
+	if files[path[len(folder)+1:]] = after.sum(); after.EntryType == "absent" {
+		delete(files, path[len(folder)+1:])
+	}
+	if len(files) == 0 {
+		return "absent"
+	}
+	return folderSum(files)
+}
+
+// folderSum is the treeDigest of a folder that has only some files. They have their digests.
+func folderSum(files map[string]string) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%q %d %x\n", ".", os.ModeDir, sha256.Sum256(nil))
+	for _, name := range sortedKeys(files) {
+		fmt.Fprintf(h, "%q %d %s\n", name, 0, files[name])
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// isLeft reports whether a place still has the sum that MCPScope left there. Where it took something away, there can be the
+// empty folder for a file that then did not come.
+func isLeft(sum string, now BackedUpItem) bool {
+	is := now.sum()
+	return is != "" && (is == sum || sum == "absent" && is == folderSum(nil))
+}
+
+// without returns the text of a file without the work of the change: the saved one, or when somebody else wrote there too,
+// the one of now with the entries of the change taken back.
+func (item *BackedUpItem) without(bundle string, now []byte) ([]byte, error) {
+	if sumOf(now) == item.AfterSHA256 {
+		return item.content(bundle)
+	}
+	f, saved, err := item.servers(bundle)
+	switch {
+	case err != nil:
+		return nil, err
+	case now == nil:
+		return nil, errOthers
+	case item.Kind == "exclude":
+		added := namesIn(item.Added)
+		rest := renderer.WithoutLines(string(now), func(line string) bool { return slices.Contains(added, line) })
+		if rest = renderer.WithLines(rest, namesIn(item.Removed)...); rest == "" && saved == nil {
+			return nil, nil
+		}
+		return []byte(rest), nil
+	case item.Kind == "codex_trust":
+		text, err := item.trustBack(bundle, string(now))
+		return []byte(text), err
+	case f.path == "":
+		return nil, errOthers
+	}
+	text, _, err := f.takeBack(saved, now, takenEntries{item.Removed, item.Added})
+	return text, err
+}
+
+// sumOf is the sum of a file with this text. nil is no file.
+func sumOf(text []byte) string {
+	if text == nil {
+		return "absent"
+	}
+	return digest(text)
+}
+
+// linesOnlyIn returns the lines of a text that another one does not have, in their order, as entries without a group.
+func linesOnlyIn(text, other []byte) (refs []EntryRef) {
+	seen := lineSet(other)
+	for _, line := range strings.Split(string(text), "\n") {
+		if line = strings.TrimSpace(line); line != "" && !slices.Contains(seen, line) {
+			seen, refs = append(seen, line), append(refs, EntryRef{Object: []string{}, Name: line})
+		}
+	}
+	return refs
+}
+
+func namesIn(refs []EntryRef) (names []string) {
+	for _, e := range refs {
+		names = append(names, e.Name)
+	}
+	return names
+}

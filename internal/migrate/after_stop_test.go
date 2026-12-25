@@ -320,7 +320,8 @@ func (s *sandbox) ownWorkIsBack(web string, before map[string]string, ids []stri
 	}
 }
 
-// A disconnect that was stopped took out what MCPScope wrote, plain commands too. None of it was the owner's.
+// A disconnect that was stopped took out what MCPScope wrote, plain commands too. None of it was the owner's, so the next
+// connect names nothing.
 func TestAStoppedDisconnect(t *testing.T) {
 	s := newSandbox(t)
 	m := catalog("linear")
@@ -333,7 +334,7 @@ func TestAStoppedDisconnect(t *testing.T) {
 	connected, settings := s.read(file), s.read(s.path)
 	s.editBackup(s.disconnect("web-app", true).BackupID, unfinished)
 	s.write(s.path, settings) // it was stopped before it saved them
-	if rep := s.connect(web); len(aboutStops(rep.Notes)) != 0 || s.read(file) != connected || !strings.Contains(connected, "playwright") {
+	if rep := s.connect(web); !slices.Equal(aboutStops(rep.Notes), []string{tookBack}) || s.read(file) != connected || !strings.Contains(connected, "playwright") {
 		t.Errorf("%q %s", rep.Notes, s.read(file))
 	}
 }
@@ -371,12 +372,7 @@ func TestOtherAgentsAfterAStop(t *testing.T) {
 }
 
 // unfinished makes of a complete backup one of a change that was stopped right before its end.
-func unfinished(rec map[string]any, items []map[string]any) {
-	delete(rec, "completed_at")
-	for _, item := range items {
-		delete(item, "after_sha256")
-	}
-}
+func unfinished(rec map[string]any, items []map[string]any) { delete(rec, "completed_at") }
 
 // Whoever works on after a stop must not lose that. So everything stays, and the report names what is gone.
 func TestLaterWorkAfterAStop(t *testing.T) {

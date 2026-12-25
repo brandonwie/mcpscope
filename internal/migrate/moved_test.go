@@ -366,16 +366,13 @@ func TestARestoreFindsARepositoryBehindALink(t *testing.T) {
 // agent back found the link as it was, and did not say that the servers are missing behind it.
 func TestARestoreNamesAMovedFileWithoutItsServers(t *testing.T) {
 	s := newSandbox(t)
-	s.save(catalog("notion", "linear"))
+	s.save(catalog("notion"))
 	web := s.newRepo("web-app")
+	s.write(filepath.Join(web, ".codex", "config.toml"), "model = \"o3\"\n")
 	s.connect(web, with("notion"))
-	second := s.connect(web, with("linear")).BackupID
-	place := s.moveAway(web, ".codex/config.toml", ".codex/config.toml")
-	undo := s.restore(second).UndoBackupID
-	if _, _, err := s.setAgents("web-app", "opencode"); err != nil || strings.Contains(s.read(place), "/s/") {
-		t.Fatalf("%v\n%s", err, s.read(place))
-	}
-	rep := s.restore(undo)
+	id := s.connect(web, func(o *AdoptOptions) { o.Vendors = []string{"opencode"} }).BackupID
+	s.moveAway(web, ".codex/config.toml", ".codex/config.toml")
+	rep := s.restore(id)
 	if agents := s.settings().Repos["web-app"].Vendors; !slices.Contains(agents, "codex") {
 		t.Fatalf("%q", agents)
 	}

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 
@@ -231,10 +230,11 @@ func migrateHome(path string, dry bool) (*HomeReport, error) {
 		return r, nil
 	}
 
-	var backup *change
 	r.BackupID, err = withBackup(state, BackupRecord{Kind: "move", RepoSlug: "home", ManifestPath: path}, func(c *change) error {
-		backup = c
 		if err := c.save("manifest", "", path); err != nil {
+			return err
+		}
+		if err := c.plan(m); err != nil {
 			return err
 		}
 		if first {
@@ -256,16 +256,18 @@ func migrateHome(path string, dry bool) (*HomeReport, error) {
 			}
 		}
 		return nil
-	}, func() error {
+	}, func(c *change) error {
 		for _, dst := range sortedKeys(copies) {
-			if err := backup.copyTo(dst, copies[dst]); err != nil {
+			if err := c.copyTo(dst, copies[dst]); err != nil {
 				return err
 			}
 		}
 		if err := manifest.Save(path, m); err != nil {
 			return err
 		}
-		rendered, err := renderer.Render(m, renderer.Options{EnsureExclude: true})
+		opts := c.options()
+		opts.EnsureExclude = true
+		rendered, err := renderer.Render(m, opts)
 		if err != nil {
 			return err
 		}
@@ -273,7 +275,7 @@ func migrateHome(path string, dry bool) (*HomeReport, error) {
 			return err
 		}
 		for root, files := range legacy {
-			if _, err := renderer.RemoveLegacy(root, files); err != nil {
+			if err := c.options().RemoveLegacy(root, files); err != nil {
 				return err
 			}
 		}
@@ -284,27 +286,28 @@ func migrateHome(path string, dry bool) (*HomeReport, error) {
 
 // copyTo writes the saved copy of one path to another path and checks the result.
 func (c *change) copyTo(dst, src string) error {
-	at := slices.IndexFunc(c.Items, func(item BackedUpItem) bool { return item.OriginalPath == src })
-	item := &c.Items[at]
+	item := *c.at(src)
 	saved := filepath.Join(c.bundle, item.SnapshotRel)
-	switch item.EntryType {
-	case "file":
-		raw, err := os.ReadFile(saved)
-		if err != nil {
-			return err
+	return c.put(c.at(dst).place(), &item, nil, func() error {
+		switch item.EntryType {
+		case "file":
+			raw, err := os.ReadFile(saved)
+			if err != nil {
+				return err
+			}
+			if digest(raw) != item.SHA256 {
+				return fmt.Errorf("invalid backup %s", saved)
+			}
+			return writePrivateFile(dst, raw, 0o600)
+		case "dir":
+			if err := copyDirPrivate(saved, dst); err != nil {
+				return err
+			}
+			if sum, err := treeDigest(dst); err != nil || sum != item.SHA256 {
+				return fmt.Errorf("invalid backup copy %s", dst)
+			}
+			return nil
 		}
-		if digest(raw) != item.SHA256 {
-			return fmt.Errorf("invalid backup %s", saved)
-		}
-		return writePrivateFile(dst, raw, 0o600)
-	case "dir":
-		if err := copyDirPrivate(saved, dst); err != nil {
-			return err
-		}
-		if sum, err := treeDigest(dst); err != nil || sum != item.SHA256 {
-			return fmt.Errorf("invalid backup copy %s", dst)
-		}
-		return nil
-	}
-	return fmt.Errorf("unsupported legacy source %s", src)
+		return fmt.Errorf("unsupported legacy source %s", src)
+	})
 }

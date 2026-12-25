@@ -9,7 +9,6 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/manifest"
-	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/scanner"
 )
 
@@ -29,6 +28,10 @@ func (r *restoration) guess() error {
 		folder = connectedAt(later, dir)
 		if connectedAt(r.before, dir) != r.rec.RepoSlug { // connecting a folder replaced another one with the same name
 			delete(r.after.Repos, r.rec.RepoSlug)
+		}
+		if folder != "" { // else somebody disconnected it after the change, because that one always made a connection
+			delete(r.after.Repos, connectedAt(r.before, dir))
+			r.after.Repos[folder] = later.Repos[folder]
 		}
 	}
 	added := map[string]manifest.ServerConfig{}
@@ -97,7 +100,7 @@ func (r *restoration) guessGlobals(dir string, served map[string]manifest.Server
 			case e.leadsToMCPScope() || servedAs(served, e):
 				refs = append(refs, e.EntryRef)
 			default:
-				r.skip("%s was in %s before this change and is not there now. It did not come back, because nothing says that the change removed it.", e.Name, renderer.Tilde(item.OriginalPath))
+				r.skip("%s", item.notTraced(e))
 			}
 		}
 		r.globals[item.OriginalPath] = takenEntries{removed: refs}

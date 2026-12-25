@@ -139,11 +139,11 @@ func TestAWriteRemovesOldTemps(t *testing.T) {
 			}
 		}
 	}
-	if err := ReplaceFile(path, []byte("old"), []byte("{}"), 0o600); !errors.Is(err, ErrFileChanged) {
+	if err := (Options{}).ReplaceFile(path, []byte("old"), []byte("{}"), 0o600); !errors.Is(err, ErrFileChanged) {
 		t.Error(err)
 	}
 	check("without a write", left, other, mine)
-	r.must(ReplaceFile(path, nil, []byte("{}"), 0o600))
+	r.must(Options{}.ReplaceFile(path, nil, []byte("{}"), 0o600))
 	check("after a write", other, mine, path)
 }
 

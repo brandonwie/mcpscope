@@ -18,11 +18,13 @@ func TestAnEditOfAGlobalConfigLosesNoOtherWrite(t *testing.T) {
 	path := filepath.Join(s.home, ".claude.json")
 	edit := func(writes int) (reads int, err error) {
 		s.write(path, "start 0")
-		err = editGlobal(path, func(now []byte) ([]byte, error) {
-			if reads++; reads <= writes {
-				s.write(path, fmt.Sprintf("start %d", reads))
-			}
-			return append(now, " and MCPScope"...), nil
+		_, err = withBackup(s.state, BackupRecord{}, func(c *change) error { return c.save("global_config", "claude", path) }, func(c *change) error {
+			return c.editGlobal(path, func(now []byte) ([]byte, error) {
+				if reads++; reads <= writes {
+					s.write(path, fmt.Sprintf("start %d", reads))
+				}
+				return append(now, " and MCPScope"...), nil
+			})
 		})
 		return reads, err
 	}

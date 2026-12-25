@@ -376,7 +376,7 @@ func (r *reconciler) attachAGY(wt string) error {
 	if err := r.apply("agy", meta, meta, plugin, next, rec, false, ""); err != nil || !replaced || r.DryRun || r.CheckOnly {
 		return err
 	}
-	return os.RemoveAll(b3Plugin)
+	return r.writing(Write{Agent: "agy", Path: b3Plugin}, func() error { return os.RemoveAll(b3Plugin) })
 }
 
 // replacedPlugin says what goes away with the plugin of B3.
@@ -598,7 +598,7 @@ func (r *reconciler) unlink(v, wt, dir string) (ok bool, err error) {
 		err = r.noted()
 	}
 	if err == nil {
-		err = os.Remove(dir)
+		err = r.writing(Write{Agent: v, Path: dir}, func() error { return os.Remove(dir) })
 	}
 	if err != nil {
 		return false, err
@@ -649,8 +649,11 @@ func (r *reconciler) linkAt(v, wt, path string) (target string, err error) {
 func (r *reconciler) relink(v, wt string) error {
 	key := filepath.Join(wt, agentFiles[v][0])
 	rec, link := r.files[key], filepath.Dir(key)
-	_ = syscall.Rmdir(link)
-	if err := os.Symlink(rec.Gone, link); err != nil {
+	err := r.writing(Write{Agent: v, Path: link, Link: rec.Gone}, func() error {
+		_ = syscall.Rmdir(link)
+		return os.Symlink(rec.Gone, link)
+	})
+	if err != nil {
 		return FileError(link, err)
 	}
 	rec.Gone = ""
@@ -663,7 +666,7 @@ func (r *reconciler) removeLink(v, path string) error {
 	if r.DryRun || r.CheckOnly {
 		return r.action(v, path, "would_update", "")
 	}
-	if err := os.Remove(path); err != nil {
+	if err := r.writing(Write{Agent: v, Path: path}, func() error { return os.Remove(path) }); err != nil {
 		return err
 	}
 	return r.action(v, path, "removed", "")

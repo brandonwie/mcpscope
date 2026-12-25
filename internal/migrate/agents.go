@@ -28,10 +28,11 @@ func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents
 	openServersToVendors(next, repo, had, nil)
 
 	// A server that opens for an agent does so in every repository that lists it.
-	render := func(dry bool) (map[string]*renderer.Report, error) {
+	render := func(opts renderer.Options) (map[string]*renderer.Report, error) {
 		reports := map[string]*renderer.Report{}
 		for _, name := range sortedKeys(next.Repos) {
-			rep, err := renderer.RenderChange(m, next, name, renderer.Options{StateDir: stateDir, EnsureExclude: true, DryRun: dry})
+			opts.EnsureExclude = true
+			rep, err := renderer.RenderChange(m, next, name, opts)
 			if err != nil {
 				return nil, err
 			}
@@ -39,7 +40,7 @@ func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents
 		}
 		return reports, reports[slug].RefusedError()
 	}
-	plan, err := render(true)
+	plan, err := render(renderer.Options{StateDir: stateDir, DryRun: true})
 	if err != nil {
 		return plan[slug], "", err
 	}
@@ -70,9 +71,9 @@ func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents
 			}
 		}
 		return nil
-	}, func() error {
+	}, func(c *change) error {
 		return inOrder(
-			func() (err error) { done, err = render(false); return err },
+			func() (err error) { done, err = render(c.options()); return err },
 			func() error { return manifest.Save(manifestPath, next) },
 		)
 	})
