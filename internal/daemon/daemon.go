@@ -218,7 +218,7 @@ func New(opts Options) (*Daemon, error) {
 			// Custom API-key headers must never follow redirects to another URL.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 			Transport: &http.Transport{
-				DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+				DialContext:         Dial,
 				TLSHandshakeTimeout: 10 * time.Second,
 				IdleConnTimeout:     90 * time.Second,
 			},
@@ -234,6 +234,9 @@ func New(opts Options) (*Daemon, error) {
 
 	return d, nil
 }
+
+// Dial opens the connections to remote servers. It is a variable for the tests, see testenv.Dial.
+var Dial = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 
 // firstManifest loads the manifest of a daemon that starts, and writes an empty one where
 // there is none. The version of a new file stays unknown, so the first look reads it again.

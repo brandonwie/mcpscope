@@ -21,8 +21,11 @@ import (
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/testenv"
 	"github.com/brandonwie/mcpscope/internal/version"
 )
+
+func init() { daemon.Dial = testenv.Dial }
 
 // fixture writes a manifest into an isolated home. The home is in /tmp because the path of
 // a Unix socket has at most 104 characters.

@@ -25,8 +25,11 @@ import (
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/testenv"
 	"github.com/brandonwie/mcpscope/internal/version"
 )
+
+func init() { Dial = testenv.Dial }
 
 const sentryRef = manifest.VaultedHeaderPrefix + "sentry/key"
 

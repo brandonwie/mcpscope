@@ -19,17 +19,18 @@ import (
 	"github.com/brandonwie/mcpscope/internal/daemon"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
-	_ "github.com/brandonwie/mcpscope/internal/testenv"
+	"github.com/brandonwie/mcpscope/internal/testenv"
 	"github.com/brandonwie/mcpscope/internal/version"
 )
 
 var realCanInstall func() bool // TestMain replaces it
 
-// TestMain keeps every test away from the settings and the service of this computer. With
-// MCPSCOPE_TEST_MAIN set it is the command itself, for tests that need a real process.
+// TestMain keeps every test away from the settings and the service of this computer, and from other
+// computers. With MCPSCOPE_TEST_MAIN set it is the command itself, for tests that need a real process.
 func TestMain(m *testing.M) {
 	refuse := func(args ...string) error { return fmt.Errorf("a test called a tool of this computer: %v", args) }
 	launchctl, systemctl = refuse, refuse
+	daemon.Dial = testenv.Dial
 	openTool = "/no-open-in-tests"
 	appFolders = []string{"$HOME/Applications"} // HOME is a temporary folder
 	// Every test plays a Mac with a program that stays, unless it says something else.
