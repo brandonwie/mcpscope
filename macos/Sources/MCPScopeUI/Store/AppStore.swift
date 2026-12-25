@@ -99,7 +99,7 @@ public final class AppStore {
     public var keyRequest: String?
 
     /// Messages about finished work, oldest first. They leave by themselves, except errors, which stay
-    /// until the user dismisses them or tries the same thing again.
+    /// until the user dismisses them, tries the same thing again, or has no such problem any more.
     public internal(set) var notices: [Notice] = []
     /// The open question, or nil. The main window shows it as an alert or a dialog with its `button` and
     /// Cancel, and calls `accept(_:)` or `cancelConfirmation()`. There is never more than one.
@@ -505,8 +505,10 @@ extension AppStore {
             guard confirmed.snapshot == nil else { return }
             fresh.attention = []
         }
+        let before = confirmed.snapshot?.attention ?? []
         confirmed.snapshot = fresh
         publish()
+        removeErrors(aboutSolved: before.filter { old in !fresh.attention.contains { $0.id == old.id } })
         finishSignIns()
         lookForImportsOnFirstRun()
     }
