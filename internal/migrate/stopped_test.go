@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
 type stop struct{}
@@ -60,8 +62,15 @@ func TestAStopInTheMiddleOfAWrite(t *testing.T) {
 	s.write(notes, whole[:len(whole)-9])
 	s.write(file, wrote)
 	touched("the disk did not get the whole line, so the write did not begin", false)
-	receipt := filepath.Join(filepath.Dir(notes), "receipt.json")
+	receipt, elsewhere := filepath.Join(filepath.Dir(notes), "receipt.json"), s.at("other/manifest.json")
 	saved := s.read(receipt)
+	s.write(notes, whole)
+	s.must(manifest.Save(elsewhere, catalog("notion")))
+	s.restore(s.connect(other, with("notion"), func(o *AdoptOptions) { o.ManifestPath = elsewhere }).BackupID)
+	if s.read(notes) != whole { // it does not have the lock of these settings, so the first change can still be at work
+		t.Error("a change with other settings asked too")
+	}
+	s.must(os.RemoveAll(filepath.Dir(elsewhere)))
 	for _, came := range []bool{false, true} {
 		s.write(receipt, saved)
 		if s.write(notes, whole); !came {
