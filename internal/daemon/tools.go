@@ -153,12 +153,13 @@ type toolList struct {
 	toolPage
 	whole bool            // the status has the numbers of a list that somebody read to its end
 	reads map[string]bool // whether a tool only reads, from the newest page with that tool
+	sure  map[string]bool // the tools that only read, as the server said since its last change, see trust
 }
 
 // listOf needs Daemon.mu.
 func (p *proxyMemory) listOf(st *serverState) *toolList {
 	if p.lists[st] == nil {
-		p.lists = remember(p.lists, st, &toolList{reads: map[string]bool{}})
+		p.lists = remember(p.lists, st, &toolList{reads: map[string]bool{}, sure: map[string]bool{}})
 	}
 	return p.lists[st]
 }
@@ -192,7 +193,9 @@ func (l *toolList) show(st *serverState, tools map[string]bool) {
 		}
 	}
 	if l.whole {
-		maps.DeleteFunc(l.reads, func(name string, _ bool) bool { _, listed := tools[name]; return !listed })
+		gone := func(name string, _ bool) bool { _, listed := tools[name]; return !listed }
+		maps.DeleteFunc(l.reads, gone)
+		maps.DeleteFunc(l.sure, gone)
 	}
 }
 
@@ -206,10 +209,41 @@ func (l *toolList) showPages(st *serverState) (whole map[string]json.RawMessage)
 }
 
 // listChanged forgets the pages of a list that is no longer the one of the server. So the rest of it
-// does not count.
+// does not count. The status keeps its numbers until somebody reads the new list.
 func (p *proxyMemory) listChanged(st *serverState) {
 	if list := p.lists[st]; list != nil {
 		list.toolPage = toolPage{}
+	}
+	p.distrust(st)
+}
+
+// distrust forgets which tools only read. Each of their calls then goes to the server, until it says so again.
+func (p *proxyMemory) distrust(st *serverState) {
+	if list := p.lists[st]; list != nil {
+		clear(list.sure)
+	}
+}
+
+// onlyReads tells whether a call of the tool may get an answer from the cache or share one with an equal call.
+func (d *Daemon) onlyReads(st *serverState, tool string) bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	list := d.proxy.lists[st]
+	return list != nil && list.sure[tool]
+}
+
+// trust remembers which tools of a page only read. A page that somebody asked for before the tools changed can come after the
+// news of that change. Nothing in it is sure any more, except that a tool writes.
+func (d *Daemon) trust(u upstream, page toolPage) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	sure, current := d.proxy.listOf(u.st).sure, d.cache.Epoch(u.key.server) == u.epoch
+	for name, reads := range page.tools {
+		if !reads {
+			delete(sure, name)
+		} else if current {
+			sure[name] = true
+		}
 	}
 }
 
@@ -236,10 +270,11 @@ func (d *Daemon) learnTools(u upstream, cursor string, raw []byte, err error) {
 		if !u.listing && list.add(cursor, page) { // else see learnList
 			return list.showPages(u.st)
 		}
-		// A tool of this page that writes now counts at once: nobody may keep its answers.
+		// A tool of this page that writes now counts at once.
 		maps.DeleteFunc(u.st.readOnlyTools, func(name string, _ bool) bool { return !list.reads[name] })
 		return nil
 	})
+	d.trust(u, page)
 }
 
 // learn runs fn, which brings a part of the newest list into the status. When that makes the list whole,

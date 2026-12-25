@@ -2,10 +2,33 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
 )
+
+// sameAccount tells whether a sign-in to a server is still the right one after a change of the settings.
+func sameAccount(a, b manifest.ServerConfig) bool {
+	return a.URL == b.URL && a.Account == b.Account && a.EffectiveAuthTier() == b.EffectiveAuthTier()
+}
+
+// stillHas looks for server id in the file, because a command can change it a moment before the service looks at it again. While
+// nobody can read the file, the service goes on with the servers that it has.
+func (d *Daemon) stillHas(id string, srv manifest.ServerConfig) bool {
+	m, err := manifest.Load(d.opts.ManifestPath)
+	if err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	for name, now := range m.Servers {
+		if now.EffectiveBrokerID(name) == id && sameAccount(now, srv) {
+			return true
+		}
+	}
+	return false
+}
 
 func refusedPath(stateDir string) string { return filepath.Join(stateDir, "state", "refused.json") }
 

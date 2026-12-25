@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"time"
@@ -21,7 +22,7 @@ const renewedLimit = 500 * time.Millisecond
 func (s *Store) replace(refreshToken string, rec TokenRecord) error {
 	rec.UpdatedAt = time.Now().UTC()
 	key := BindingKey(rec.ServerID, rec.UpstreamURL)
-	err := s.write(renewedLimit, func(*Writer) error {
+	err := s.write(context.Background(), renewedLimit, func(*Writer) error {
 		if s.records[key].RefreshToken != refreshToken {
 			return ErrAccountChanged
 		}
@@ -76,5 +77,5 @@ func (s *Store) SaveRenewed() (servers []string, err error) {
 		return nil, nil
 	}
 	slices.Sort(servers)
-	return servers, s.write(0, func(*Writer) error { return s.saveLocked() })
+	return servers, s.write(context.Background(), 0, func(*Writer) error { return s.saveLocked() })
 }

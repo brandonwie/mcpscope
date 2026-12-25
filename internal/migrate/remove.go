@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -48,7 +49,7 @@ type removal struct {
 	before, after *manifest.Manifest
 	unlisted      *manifest.Manifest           // after, but the catalog still has the server
 	agents        map[string][]string          // whose config files change, by repository
-	store         *oauth.Store                 // nil when it has nothing of the server
+	store         *oauth.Store                 // nil when it cannot have anything of the server
 	ownKey        func(oauth.TokenRecord) bool // finds the keys that go away
 	ownSignIn     func(oauth.TokenRecord) bool // and the sign-ins
 }
@@ -148,7 +149,8 @@ func (r *removal) renderOptions() renderer.Options {
 
 // planAccount finds the sign-in and the keys that nobody needs without the server.
 func (r *removal) planAccount(srv manifest.ServerConfig) {
-	if srv.Transport != "http" || !oauth.HasStore(r.StateDir) {
+	// The service makes the folder at its start, and the file with the first account, which can come at this moment.
+	if _, err := os.Stat(manifest.VaultDir(r.StateDir)); srv.Transport != "http" || err != nil && !oauth.HasStore(r.StateDir) {
 		return
 	}
 	store, err := oauth.NewStore(r.StateDir)
@@ -172,9 +174,7 @@ func (r *removal) planAccount(srv manifest.ServerConfig) {
 	_, signedIn := store.Get(id, srv.URL)
 	r.rep.Key, r.rep.SignIn = store.Has(r.ownKey), !shared && signedIn
 	r.rep.SignedOut = r.rep.Key || r.rep.SignIn
-	if r.rep.Key || store.Has(r.ownSignIn) {
-		r.store = store
-	}
+	r.store = store // also with nothing in it, because the service can save a sign-in at this moment
 }
 
 // keysOf finds the keys of a server that no other server in these settings uses, also those for an
@@ -198,8 +198,7 @@ func keyUsers(m *manifest.Manifest, ref, address string) (names []string) {
 	return names
 }
 
-// save makes the change. The caller holds the locks. keys is nil when nothing of the server is in
-// the key store.
+// save makes the change. The caller holds the locks. keys is nil without a key store.
 func (r *removal) save(keys *oauth.Writer) error {
 	id, err := withBackup(r.StateDir, BackupRecord{
 		Kind: "remove", Server: r.Server, SignedOut: r.rep.SignIn, ManifestPath: r.ManifestPath,

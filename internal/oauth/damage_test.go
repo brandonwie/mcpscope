@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -373,25 +371,6 @@ func TestSignInThatNobodyCouldSave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// finish is what the browser does at the end, and returns the page that it shows then.
-	finish := func(started *LoginStartResult) (int, string) {
-		t.Helper()
-		page, err := url.Parse(started.AuthURL)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp, err := http.Get(started.RedirectURI + "?" + url.Values{"code": {"code-1"}, "state": {page.Query().Get("state")}}.Encode())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		text, err := io.ReadAll(resp.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return resp.StatusCode, strings.TrimSpace(string(text))
-	}
-
 	setPatience(t, 50*time.Millisecond)
 	release := holdLock(t, m.Store) // another command hangs
 	if _, err := start(); !errors.Is(err, ErrBusy) || clients != 1 {
@@ -423,7 +402,7 @@ func TestSignInThatNobodyCouldSave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code, page := finish(waits); code != http.StatusInternalServerError || page != "MCPScope on "+computer+" could not save this sign-in: "+damagedStore {
+	if code, page := lastPage(waits); code != http.StatusInternalServerError || page != "MCPScope on "+computer+" could not save this sign-in: "+damagedStore {
 		t.Errorf("HTTP %d: %s", code, page)
 	}
 
@@ -434,7 +413,7 @@ func TestSignInThatNobodyCouldSave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code, page := finish(again); code != http.StatusOK {
+	if code, page := lastPage(again); code != http.StatusOK {
 		t.Errorf("HTTP %d: %s", code, page)
 	}
 	if rec, ok := m.Store.Get("linear", own+"/mcp"); !ok || rec.AccessToken != "made-up" {
