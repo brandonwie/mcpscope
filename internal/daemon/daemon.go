@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net"
 	"net/http"
@@ -112,15 +113,18 @@ type Daemon struct {
 	opts          Options
 	instanceID    string
 
-	mu           sync.RWMutex // see changes.go for the lock order
-	manifest     *manifest.Manifest
-	manifestErr  string      // why manifest.json on disk cannot be used, or empty
-	manifestFile os.FileInfo // the version of manifest.json that is in use, nil without a file
-	states       map[string]*serverState
-	auth         map[string]authView // written under reloadMu and mu
+	mu            sync.RWMutex // see changes.go for the lock order
+	manifest      *manifest.Manifest
+	manifestErr   string      // why manifest.json on disk cannot be used, or empty
+	manifestFile  os.FileInfo // the version of manifest.json that was read last, nil without a file
+	manifestAgain bool        // something outside that file was in the way, so read it again
+	states        map[string]*serverState
+	auth          map[string]authView // written under reloadMu and mu
 
-	folderTurn chan struct{}     // a lock with a limit for the wait: whoever put a value in has it
-	folders    map[string]string // what status shows about the folder of a repository, by path
+	folderMu   sync.Mutex
+	folders    map[string]*repoFolder // by the path in the manifest
+	folderNews bool                   // a look found a change that no event told yet
+	lostAfter  time.Duration          // the time after which a folder that does not answer is lost
 
 	oauth      *oauth.Manager
 	cache      *cache.Cache
@@ -148,21 +152,9 @@ func New(opts Options) (*Daemon, error) {
 	if opts.StateDir == "" {
 		opts.StateDir = manifest.DefaultStateDir()
 	}
-	// The version of the file comes before its content. So an edit in between counts as new.
-	fi, _ := os.Stat(opts.ManifestPath)
-	m, err := manifest.Load(opts.ManifestPath)
+	m, fi, err := firstManifest(opts.ManifestPath)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			if manifest.LegacyHomePending(opts.ManifestPath) {
-				return nil, errors.New("legacy MCPScope home detected, run mcpscope migrate-home before starting the daemon")
-			}
-			m = emptyManifest()
-			if serr := manifest.Save(opts.ManifestPath, m); serr != nil {
-				return nil, fmt.Errorf("initialize manifest: %w", serr)
-			}
-		} else {
-			return nil, err
-		}
+		return nil, err
 	}
 
 	store, err := oauth.NewStore(opts.StateDir)
@@ -200,7 +192,8 @@ func New(opts Options) (*Daemon, error) {
 		manifest:     m,
 		manifestFile: fi,
 		states:       map[string]*serverState{},
-		folderTurn:   make(chan struct{}, 1),
+		folders:      map[string]*repoFolder{},
+		lostAfter:    2 * time.Second,
 		oauth:        oauth.NewManager(store),
 		cache:        cache.New(cacheConfig(m)),
 		httpClient: &http.Client{
@@ -224,6 +217,32 @@ func New(opts Options) (*Daemon, error) {
 	}
 
 	return d, nil
+}
+
+// firstManifest loads the manifest of a daemon that starts, and writes an empty one where
+// there is none. The version of a new file stays unknown, so the first look reads it again.
+func firstManifest(path string) (*manifest.Manifest, os.FileInfo, error) {
+	// The version of the file comes before its content. So an edit in between counts as new.
+	fi, _ := os.Stat(path)
+	m, err := manifest.Load(path)
+	if !errors.Is(err, os.ErrNotExist) {
+		return m, fi, err
+	}
+	if manifest.LegacyHomePending(path) {
+		return nil, nil, errors.New("legacy MCPScope home detected, run mcpscope migrate-home before starting the daemon")
+	}
+	// A command can write the first manifest at this moment, so look again with the lock.
+	err = manifest.WithLock(path, func() error {
+		if m, err = manifest.Load(path); !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		m = emptyManifest()
+		if err := manifest.Save(path, m); err != nil {
+			return fmt.Errorf("initialize manifest: %w", err)
+		}
+		return nil
+	})
+	return m, nil, err
 }
 
 func emptyManifest() *manifest.Manifest {
@@ -347,7 +366,17 @@ func (d *Daemon) Shutdown(ctx context.Context) error {
 	d.mu.Unlock()
 	d.bridgeWG.Wait()
 	d.closeStdioLogs()
-	d.watchWG.Wait() // A repository whose config files are only half written would refuse the next sync.
+	// A repository whose config files are only half written can refuse the next sync. The
+	// watcher itself does not wait for a folder that is lost.
+	watching := make(chan struct{})
+	go func() {
+		d.watchWG.Wait()
+		close(watching)
+	}()
+	select {
+	case <-watching:
+	case <-ctx.Done():
+	}
 	d.httpClient.CloseIdleConnections()
 	d.cache.Clear()
 	var errs []error
@@ -393,36 +422,42 @@ func (d *Daemon) currentManifest() *manifest.Manifest {
 }
 
 func (d *Daemon) maybeReloadManifest() {
-	fi, err := os.Stat(d.opts.ManifestPath)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return
-	}
+	fi, _ := os.Stat(d.opts.ManifestPath)
 	d.mu.RLock()
-	// A repair can bring back the time and size of the last good file.
-	changed := d.manifestErr != "" || !sameVersion(fi, d.manifestFile)
+	changed := d.manifestAgain || !sameVersion(fi, d.manifestFile)
 	d.mu.RUnlock()
 	if changed {
 		_ = d.reloadManifest()
 	}
 }
 
-// sameVersion compares two looks at one file. A look is nil when there was no file.
+// sameVersion compares two looks at one file. A look is nil when there was no file. Each save
+// makes a new file, which tells two saves of the same moment apart. The mode says whether
+// the daemon may read it.
 func sameVersion(a, b os.FileInfo) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	return a.ModTime().Equal(b.ModTime()) && a.Size() == b.Size()
+	return os.SameFile(a, b) && a.ModTime().Equal(b.ModTime()) && a.Size() == b.Size() && a.Mode() == b.Mode()
 }
+
+// noManifest is the problem of a daemon whose manifest is gone. It then serves nothing, as
+// with an empty manifest, but status shows an error and not an empty list.
+const noManifest = "there is no manifest"
 
 func (d *Daemon) reloadManifest() error {
 	d.reloadMu.Lock()
 	defer d.reloadMu.Unlock()
 	fi, _ := os.Stat(d.opts.ManifestPath)
 	m, err := manifest.Load(d.opts.ManifestPath)
+	problem := ""
 	if errors.Is(err, os.ErrNotExist) {
-		m, fi, err = emptyManifest(), nil, nil
+		m, fi, err, problem = emptyManifest(), nil, nil, noManifest
 	}
 	if err != nil {
+		// A file that could not be read can be fine the next time, and its version is the same.
+		var unreadable *fs.PathError
+		again := errors.As(err, &unreadable)
 		return d.changeState(func() error {
 			// Removing execution approval before changing the mode can leave an
 			// invalid manifest. Never retain a previous stdio grant in that case.
@@ -433,7 +468,7 @@ func (d *Daemon) reloadManifest() error {
 				}
 			}
 			d.publishStdioLocked()
-			d.manifestErr = err.Error()
+			d.manifestErr, d.manifestFile, d.manifestAgain = err.Error(), fi, again
 			return err
 		})
 	}
@@ -441,10 +476,10 @@ func (d *Daemon) reloadManifest() error {
 	auth := d.readAuth(m)
 	return d.changeState(func() error {
 		// Without its token file the rest of the manifest counts all the same, above all a
-		// server that was turned off. The old token then stays valid, and so does the noted
-		// version of the file, so that each look tries again.
+		// server that was turned off. The old token then stays valid, and each look tries again.
+		d.manifestFile, d.manifestAgain = fi, tokenErr != nil
 		if tokenErr == nil {
-			d.localToken, d.manifestFile = token, fi
+			d.localToken = token
 		}
 		for key, g := range d.grants {
 			if st := d.states[key.server]; st != nil && st.srv.Transport == "stdio" && d.manifest.Repos[key.repo].Path != m.Repos[key.repo].Path {
@@ -452,7 +487,7 @@ func (d *Daemon) reloadManifest() error {
 				delete(d.grants, key)
 			}
 		}
-		d.manifest, d.manifestErr = m, ""
+		d.manifest, d.manifestErr = m, problem
 		d.syncStatesLocked(m)
 		d.setAuthLocked(auth, "")
 		d.cache.UpdateConfig(cacheConfig(m))
@@ -641,10 +676,12 @@ func (d *Daemon) secureProxy(w http.ResponseWriter, r *http.Request) {
 
 func (d *Daemon) routes(admin bool) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", d.handleHealthz)
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		writeAPIJSON(w, http.StatusOK, d.health(admin))
+	})
 	if admin {
-		mux.HandleFunc("GET /api/v1/events", d.handleEvents)
-		mux.HandleFunc("GET /api/v1/events/stdio", d.handleStdioEvents)
+		mux.HandleFunc("GET /api/v1/events", d.streams(d.handleEvents))
+		mux.HandleFunc("GET /api/v1/events/stdio", d.streams(d.handleStdioEvents))
 		mux.HandleFunc("/api/v1/repos/", d.handleRepoAction)
 		mux.HandleFunc("/api/v1/servers", d.handleServersCollection)
 		mux.HandleFunc("/api/v1/servers/", d.handleServerAction)
@@ -663,14 +700,20 @@ func (d *Daemon) routes(admin bool) http.Handler {
 	})
 }
 
-func (d *Daemon) handleHealthz(w http.ResponseWriter, r *http.Request) {
-	writeAPIJSON(w, http.StatusOK, map[string]any{
+// health tells which daemon answers. A person needs the process number to end a daemon that
+// no service manager started. Only the private socket tells it.
+func (d *Daemon) health(admin bool) map[string]any {
+	reply := map[string]any{
 		"status":      "ok",
 		"version":     version.Version,
 		"commit":      version.Commit(),
 		"instance_id": d.instanceID,
 		"revision":    d.events.current(),
-	})
+	}
+	if admin {
+		reply["pid"] = os.Getpid()
+	}
+	return reply
 }
 
 func (d *Daemon) handleServersCollection(w http.ResponseWriter, r *http.Request) {
@@ -905,8 +948,6 @@ func (d *Daemon) handleRepoAction(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	key := scope{p[0], p[2]}
-	enabled := p[3] == "enable"
 	var body struct{ Exposure string }
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil && err != io.EOF {
 		http.Error(w, "invalid JSON", 400)
@@ -916,43 +957,21 @@ func (d *Daemon) handleRepoAction(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid exposure", 400)
 		return
 	}
-	if err := d.reloadManifest(); err != nil && !errors.Is(err, os.ErrNotExist) {
+	// The caller saved its switch and gave back the lock of the manifest before this call, so a
+	// later switch can be here first. The manifest knows which one was the last. The words of
+	// the caller only say what to look at.
+	if err := d.reloadManifest(); err != nil {
 		writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("reload manifest: %v", err))
 		return
 	}
-	switch err := d.changeState(func() error { return d.setGrantLocked(key, enabled, body.Exposure) }); err {
-	case nil:
-		writeAPIJSON(w, 200, map[string]any{"success": true, "data": map[string]any{"enabled": enabled}})
-	case errStdioApproval:
-		http.Error(w, err.Error(), 400)
-	default:
-		http.NotFound(w, r)
-	}
-}
-
-var (
-	errStdioApproval = errors.New("stdio execution approval required")
-	errNoGrant       = errors.New("server is not assigned to this repository")
-)
-
-func (d *Daemon) setGrantLocked(key scope, enabled bool, exposure string) error {
-	g, ok := d.grants[key]
-	if exposure == "" {
-		exposure = g.exposure
-	}
-	if st := d.states[key.server]; st != nil && st.srv.Transport == "stdio" && exposure == "gateway" && !st.srv.AllowDaemonStdio {
-		return errStdioApproval
-	}
+	d.mu.RLock()
+	g, ok := d.grants[scope{p[0], p[2]}]
+	d.mu.RUnlock()
 	if !ok {
-		return errNoGrant
+		http.NotFound(w, r)
+		return
 	}
-	if g.enabled != enabled || g.exposure != exposure {
-		g.cancel()
-		d.grants[key] = d.newGrantLocked(enabled, exposure)
-		d.hub.broadcast(key)
-		d.publishStdioLocked()
-	}
-	return nil
+	writeAPIJSON(w, 200, map[string]any{"success": true, "data": map[string]any{"enabled": g.enabled, "exposure": g.exposure}})
 }
 
 func (d *Daemon) handleCacheStats(w http.ResponseWriter, r *http.Request) {

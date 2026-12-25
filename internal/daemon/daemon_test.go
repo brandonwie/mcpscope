@@ -508,7 +508,7 @@ func TestScopedControlAndStreams(t *testing.T) {
 		t.Fatal(body)
 	}
 	changed(stream)
-	if err := client.SetRepoServerEnabled(ctx, "a", "notion", false); err != nil {
+	if err := flip(d, client, "a", "alias", false); err != nil {
 		t.Fatal(err)
 	}
 	changed(stream)
@@ -521,7 +521,7 @@ func TestScopedControlAndStreams(t *testing.T) {
 	if _, body := call("POST", b, "", "tools/list", 200); !strings.Contains(body, `"name":"ok"`) {
 		t.Fatal(body)
 	}
-	if err := client.SetRepoServerEnabled(ctx, "a", "notion", true); err != nil {
+	if err := flip(d, client, "a", "alias", true); err != nil {
 		t.Fatal(err)
 	}
 	changed(stream)
@@ -855,7 +855,7 @@ func TestGatewayLiveSession(t *testing.T) {
 		}
 		switch change {
 		case "disable":
-			must(client.SetRepoServerEnabled(ctx, "app", "docs-id", false))
+			must(flip(d, client, "app", "docs", false))
 		case "kill":
 			must(client.DisableServer(ctx, "docs-id"))
 		case "promote":
@@ -877,7 +877,7 @@ func TestGatewayLiveSession(t *testing.T) {
 		}
 		switch change {
 		case "disable":
-			must(client.SetRepoServerEnabled(ctx, "app", "docs-id", true))
+			must(flip(d, client, "app", "docs", true))
 		case "kill":
 			must(client.EnableServer(ctx, "docs-id"))
 		case "promote":
@@ -1349,11 +1349,11 @@ func TestStdioEventsAndIsolatedBridge(t *testing.T) {
 		fi1.Mode().Perm() != 0600 || fi1.Size() <= 0 || fi1.Size() > stdioLogLimit {
 		t.Fatalf("stderr rotation bounds: cur=%v prev=%v", fi, fi1)
 	}
-	must(client.SetRepoServerEnabled(ctx, "r", "local", false))
+	must(flip(d, client, "r", "local", false))
 	checkGrant(false, false)
 	gone(first)
 	gone(second)
-	must(client.SetRepoServerEnabled(ctx, "r", "local", true))
+	must(flip(d, client, "r", "local", true))
 	checkGrant(true, false)
 	third := get(gateway, a, call)
 	must(client.DisableServer(ctx, "local"))

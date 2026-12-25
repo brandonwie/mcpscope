@@ -1,8 +1,11 @@
 package daemon
 
 import (
+	"context"
 	"maps"
+	"os"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -15,23 +18,20 @@ import (
 // things have their own comparison: handleCacheClear, and refreshFolders for the folders of
 // the repositories.
 //
-// Lock order: serverState.initMu, Daemon.reloadMu or Daemon.folderTurn, then Daemon.mu, then
-// one of serverState.mu, sessionHub.mu, the cache and the vault. eventHub.mu is always the
-// last one, also after actMu: its holder takes no other lock.
+// Lock order: the lock of manifest.json, serverState.initMu, Daemon.reloadMu or
+// Daemon.folderMu, then Daemon.mu, then one of serverState.mu, sessionHub.mu, the cache and
+// the vault. eventHub.mu is always the last one, also after actMu: its holder takes no other
+// lock. A command can keep the lock of manifest.json for seconds, so nobody waits for it with
+// a lock of the daemon in hand.
 
 // statusView holds the values of `mcpscope status --json` that this daemon can move.
 type statusView struct {
 	manifest    *manifest.Manifest
 	manifestErr string
-	grants      map[scope]grantView
+	refused     os.FileInfo // the version of a manifest that cannot be used
 	cache       cacheView
 	servers     map[string]runtimeView
 	auth        map[string]authView
-}
-
-type grantView struct {
-	enabled  bool
-	exposure string
 }
 
 type cacheView struct {
@@ -91,7 +91,9 @@ func (d *Daemon) changeServerLocked(id string, fn func()) {
 // change, so the other topics compare only the servers that both views have.
 func (before statusView) changed(now statusView) topics {
 	var t topics
-	if before.manifestErr != now.manifestErr || !maps.Equal(before.grants, now.grants) || !sameConfig(before.manifest, now.manifest) {
+	// Status can name another line of a damaged manifest while the error stays the same. So each
+	// new version of such a file counts.
+	if before.manifestErr != now.manifestErr || !sameVersion(before.refused, now.refused) || !sameConfig(before.manifest, now.manifest) {
 		t |= topicConfig
 	}
 	if before.cache != now.cache {
@@ -110,10 +112,55 @@ func (before statusView) changed(now statusView) topics {
 	return t
 }
 
-// The cache section has its own topic. A loaded manifest is never written to, so the same
-// pointer means the same content.
+// sameConfig reports whether status says the same about both manifests. A loaded manifest is
+// never written to, so the same pointer means the same content.
 func sameConfig(a, b *manifest.Manifest) bool {
-	return a == b || a.Broker == b.Broker && reflect.DeepEqual(a.Servers, b.Servers) && reflect.DeepEqual(a.Repos, b.Repos)
+	return a == b || reflect.DeepEqual(shownConfig(a), shownConfig(b))
+}
+
+// shownConfig returns m as status shows it: with the defaults filled in, and without the
+// fields that status leaves out. A new field of the manifest counts until somebody names it
+// here. That is the safe side: one event too many costs a read, and a missing one leaves an
+// old state on the screen. The cache section has its own topic.
+func shownConfig(m *manifest.Manifest) manifest.Manifest {
+	shown := manifest.Manifest{
+		Broker:  m.Broker,
+		Servers: make(map[string]manifest.ServerConfig, len(m.Servers)),
+		Repos:   make(map[string]manifest.RepoConfig, len(m.Repos)),
+	}
+	shown.Broker.APIKeyEnv, shown.Broker.LocalTokenFile, shown.Broker.AllowLegacyGlobalRoute = "", "", false
+	for name, srv := range m.Servers {
+		srv.AuthTier, srv.StdioMode, srv.BrokerID = srv.EffectiveAuthTier(), srv.EffectiveStdioMode(), srv.EffectiveBrokerID(name)
+		srv.Headers, srv.Env = withoutValues(srv.Headers), withoutValues(srv.Env)
+		srv.OAuth, srv.CacheMode, srv.StartupTimeout, srv.AccessContract, srv.Vendors, srv.Notes = nil, "", 0, "", nil, ""
+		shown.Servers[name] = srv
+	}
+	for slug, repo := range m.Repos {
+		gateway := repo.GatewayEnabled()
+		repo.Gateway, repo.ClaudeLocalFallback, repo.Worktrees = &gateway, false, ""
+		toggles := make(map[string]manifest.ServerToggle, len(repo.Servers))
+		for name, t := range repo.Servers {
+			t.Exposure = t.EffectiveExposure()
+			toggles[name] = t
+		}
+		repo.Servers = toggles
+		shown.Repos[slug] = repo
+	}
+	return shown
+}
+
+// withoutValues keeps the names, and whether a value comes from the vault or the environment.
+// Status names the headers that need a value, but it never shows one.
+func withoutValues(values map[string]string) map[string]string {
+	kinds := make(map[string]string, len(values))
+	for name, value := range values {
+		for _, kind := range []string{"", "${", manifest.VaultedHeaderPrefix} {
+			if strings.HasPrefix(value, kind) {
+				kinds[name] = kind
+			}
+		}
+	}
+	return kinds
 }
 
 func (d *Daemon) viewLocked() statusView {
@@ -121,11 +168,10 @@ func (d *Daemon) viewLocked() statusView {
 	v := statusView{
 		manifest: d.manifest, manifestErr: d.manifestErr, auth: d.auth,
 		cache:   cacheView{tier2: stats.Tier2Enabled, maxEntries: stats.MaxEntries},
-		grants:  make(map[scope]grantView, len(d.grants)),
 		servers: make(map[string]runtimeView, len(d.states)),
 	}
-	for key, g := range d.grants {
-		v.grants[key] = grantView{enabled: g.enabled, exposure: g.exposure}
+	if d.manifestErr != "" {
+		v.refused = d.manifestFile
 	}
 	for id := range d.states {
 		v.servers[id] = d.runtimeLocked(id)
@@ -208,12 +254,15 @@ func (d *Daemon) signOut(id string, srv manifest.ServerConfig) error {
 	if err != nil {
 		return err
 	}
-	// Compare with the state right before the sign-out. The last look can be older than a
-	// sign-in that status has already shown.
-	d.mu.Lock()
-	d.auth = maps.Clone(d.auth)
-	d.auth[id] = before
-	d.mu.Unlock()
+	// The last look can be older than a sign-in that status has already shown. Then compare
+	// with the state right before the sign-out. When that was signed out already, the last look
+	// is the older one, and what happened in between still has to be told.
+	if before != d.authOf(id, srv) {
+		d.mu.Lock()
+		d.auth = maps.Clone(d.auth)
+		d.auth[id] = before
+		d.mu.Unlock()
+	}
 	d.refreshAuthLocked(id)
 	return nil
 }
@@ -271,47 +320,113 @@ func (d *Daemon) setAuthLocked(auth map[string]authView, account string) {
 	d.auth = auth
 }
 
-// folderWait is far more than a look at the folders takes, and little for a person who waits
+// folderWait is far more than a look at a folder takes, and little for a person who waits
 // for the status.
 const folderWait = 500 * time.Millisecond
+
+// repoFolder is what the daemon knows about the folder of a repository. Whoever reads that
+// folder can wait for good, for example for a network drive that is gone.
+type repoFolder struct {
+	shown     string        // what status shows about it, empty before the first look
+	worktrees string        // the other checkouts, which need the same config files
+	look      chan struct{} // closed at the end of the look that runs now, nil without one
+	since     time.Time     // the start of that look
+	next      chan struct{} // closed at the end of the look that follows, nil when nobody needs one
+	writing   bool          // the daemon writes config files there
+}
+
+// silent reports whether the folder has not answered for that long. It needs Daemon.folderMu.
+func (f *repoFolder) silent(limit time.Duration) bool {
+	return f.look != nil && time.Since(f.since) >= limit
+}
 
 // refreshFolders compares the folder of each repository with the last look. Status reads
 // these folders itself, right after GET /api/v1/servers, and that request comes here first.
 // So whatever happens to a folder after a client read it, the next look finds a difference.
-// For the same reason the first look at a folder can stay silent.
 //
-// A folder can block for good, for example on a network drive that is gone. Then this
-// returns without a result, and the look goes on by itself. No other look starts until it ends.
+// A folder that does not answer holds up neither the others nor this call for long. Its look
+// goes on by itself, and a later call tells what it found.
 func (d *Daemon) refreshFolders() {
-	limit := time.After(folderWait)
-	select {
-	case d.folderTurn <- struct{}{}:
-	case <-limit: // the look before this one is stuck
-		return
+	looks := d.lookAtFolders()
+	limit, cancel := context.WithTimeout(d.root, folderWait)
+	defer cancel()
+	for _, look := range looks {
+		select {
+		case <-look:
+		case <-limit.Done():
+		}
 	}
-	done := make(chan struct{})
-	go func() {
-		d.compareFolders()
-		<-d.folderTurn
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-limit:
+	d.folderMu.Lock()
+	defer d.folderMu.Unlock()
+	if d.folderNews {
+		d.folderNews = false
+		d.events.publish(topicConfig)
 	}
 }
 
-// compareFolders needs d.folderTurn.
-func (d *Daemon) compareFolders() {
-	views, changed := map[string]string{}, false
+// lookAtFolders starts a look at the folder of each repository in the manifest. It returns the
+// ones that are worth a wait. It forgets the folders that left the manifest, so a repository
+// that comes back starts with a first look.
+func (d *Daemon) lookAtFolders() []chan struct{} {
+	d.folderMu.Lock()
+	defer d.folderMu.Unlock()
+	wanted := map[string]bool{}
 	for _, repo := range d.currentManifest().Repos {
-		view := folderView(repoFolder(repo))
-		old, known := d.folders[repo.Path]
-		changed = changed || known && old != view
-		views[repo.Path] = view
+		wanted[repo.Path] = true
 	}
-	d.folders = views
-	if changed {
-		d.events.publish(topicConfig)
+	for path, f := range d.folders {
+		switch {
+		case wanted[path]:
+		case f.look == nil && !f.writing:
+			delete(d.folders, path)
+		default: // Somebody still waits for this folder.
+			f.shown = ""
+		}
 	}
+	var looks []chan struct{}
+	for path := range wanted {
+		if d.folders[path] == nil {
+			d.folders[path] = &repoFolder{}
+		}
+		f := d.folders[path]
+		if look := d.lookLocked(path, f); !f.silent(folderWait) {
+			looks = append(looks, look)
+		}
+	}
+	return looks
+}
+
+// lookLocked starts a look at a folder. The result is closed at its end. When a look runs
+// already, one more follows it, because the first one can be past what changed since. All
+// callers share that one, so a lost folder keeps one thread and not one per call: Go ends a
+// process that has too many. lookLocked needs d.folderMu.
+func (d *Daemon) lookLocked(path string, f *repoFolder) chan struct{} {
+	switch {
+	case f.look == nil:
+		f.look, f.since = make(chan struct{}), time.Now()
+		go func() {
+			for d.lookOnce(path, f) {
+			}
+		}()
+		return f.look
+	case f.next == nil:
+		f.next = make(chan struct{})
+	}
+	return f.next
+}
+
+// lookOnce reports whether one more look has to follow.
+func (d *Daemon) lookOnce(path string, f *repoFolder) bool {
+	shown, worktrees := readFolder(path)
+	d.folderMu.Lock()
+	defer d.folderMu.Unlock()
+	// The first look is no news for a client that waited for it, because the client read the
+	// folder after that. A client that did not wait can have read something older.
+	if shown != f.shown && (f.shown != "" || f.silent(folderWait)) {
+		d.folderNews = true
+	}
+	f.shown, f.worktrees = shown, worktrees
+	close(f.look)
+	f.look, f.since, f.next = f.next, time.Now(), nil
+	return f.look != nil
 }

@@ -136,6 +136,23 @@ func (h *eventHub) next(r *eventReader) (broker.Event, bool) {
 	return broker.Event{}, false
 }
 
+// streams guards the routes that answer until the reader leaves or the daemon stops.
+func (d *Daemon) streams(serve http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet { // HEAD matches a route of GET, but it would wait for the end.
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		// The socket accepts connections until the end. A stream would say hello, as if the
+		// service were back, and end at once.
+		if d.root.Err() != nil {
+			http.Error(w, "the service is stopping", http.StatusServiceUnavailable)
+			return
+		}
+		serve(w, r)
+	}
+}
+
 // handleEvents serves one stream until the reader leaves or the daemon stops.
 func (d *Daemon) handleEvents(w http.ResponseWriter, r *http.Request) {
 	reader, revision := d.events.open()

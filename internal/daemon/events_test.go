@@ -13,7 +13,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,9 +37,9 @@ func noErr(t *testing.T, err error) {
 	}
 }
 
-// startEventDaemon runs a daemon with its own state folder. The folder is in /tmp, because
+// newEventDaemon makes a daemon with its own state folder. The folder is in /tmp, because
 // macOS allows only 104 bytes for the path of a socket.
-func startEventDaemon(t *testing.T, opts Options, m *manifest.Manifest) (*Daemon, *broker.Client) {
+func newEventDaemon(t *testing.T, opts Options, m *manifest.Manifest) *Daemon {
 	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "mcpscope-ev-")
 	noErr(t, err)
@@ -51,15 +50,65 @@ func startEventDaemon(t *testing.T, opts Options, m *manifest.Manifest) (*Daemon
 	noErr(t, manifest.Save(opts.ManifestPath, m))
 	d, err := New(opts)
 	noErr(t, err)
+	return d
+}
+
+func startEventDaemon(t *testing.T, opts Options, m *manifest.Manifest) (*Daemon, *broker.Client) {
+	t.Helper()
+	d := newEventDaemon(t, opts, m)
+	return d, start(t, d)
+}
+
+// start runs d until the end of the test.
+func start(t *testing.T, d *Daemon) *broker.Client {
+	t.Helper()
 	noErr(t, d.Start())
 	t.Cleanup(func() {
+		// A connection that no request used yet would hold up the end for 5 s.
+		http.DefaultClient.CloseIdleConnections()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = d.Shutdown(ctx)
 	})
 	client, err := broker.NewClient(manifest.BrokerConfig{SocketPath: d.SocketPath()})
 	noErr(t, err)
-	return d, client
+	return client
+}
+
+// edit changes the manifest on disk. The daemon hears of it later, or never.
+func edit(d *Daemon, change func(*manifest.Manifest)) error {
+	return tryEdit(d, func(m *manifest.Manifest) error { change(m); return nil })
+}
+
+func tryEdit(d *Daemon, change func(*manifest.Manifest) error) error {
+	return manifest.WithLock(d.opts.ManifestPath, func() error {
+		m, err := manifest.Load(d.opts.ManifestPath)
+		if err != nil {
+			return err
+		}
+		if err := change(m); err != nil {
+			return err
+		}
+		return manifest.Save(d.opts.ManifestPath, m)
+	})
+}
+
+// flip turns a server of a repository on or off, as `mcpscope on` and `mcpscope off` do.
+func flip(d *Daemon, client *broker.Client, repo, server string, enabled bool) error {
+	id := server
+	if err := tryEdit(d, func(m *manifest.Manifest) error {
+		toggle, ok := m.Repos[repo].Servers[server]
+		if !ok {
+			return fmt.Errorf("%s does not have %s", repo, server)
+		}
+		id = m.Servers[server].EffectiveBrokerID(server)
+		toggle.Enabled = enabled
+		m.Repos[repo].Servers[server] = toggle
+		return nil
+	}); err != nil {
+		return err
+	}
+	return client.SetRepoServerEnabled(context.Background(), repo, id, enabled)
 }
 
 func remoteServer(url string) manifest.ServerConfig {
@@ -150,22 +199,7 @@ func TestEventStreamReportsEachChangeOnce(t *testing.T) {
 		},
 	})
 	path := d.opts.ManifestPath
-	edit := func(change func(*manifest.Manifest)) error {
-		m, err := manifest.Load(path)
-		if err != nil {
-			return err
-		}
-		change(m)
-		return manifest.Save(path, m)
-	}
-	toggle := func(enabled bool) error {
-		if err := edit(func(m *manifest.Manifest) {
-			m.Repos["web-app"].Servers["notion"] = manifest.ServerToggle{Enabled: enabled}
-		}); err != nil {
-			return err
-		}
-		return client.SetRepoServerState(ctx, "web-app", "notion", enabled, "native")
-	}
+	toggle := func(enabled bool) error { return flip(d, client, "web-app", "notion", enabled) }
 	otherProcess, err := oauth.NewStore(d.opts.StateDir)
 	noErr(t, err)
 	signInElsewhere := func() error {
@@ -193,7 +227,7 @@ func TestEventStreamReportsEachChangeOnce(t *testing.T) {
 		info, err := client.Info(ctx)
 		noErr(t, err)
 		if hello.Type != "hello" || hello.Revision != 1 || hello.Time.IsZero() || hello.InstanceID != d.InstanceID() || hello.Version != version.Version || hello.Commit != version.Commit() ||
-			*info != (broker.DaemonInfo{Version: hello.Version, Commit: hello.Commit, InstanceID: hello.InstanceID, Revision: 1}) {
+			info.Version != hello.Version || info.Commit != hello.Commit || info.InstanceID != hello.InstanceID || info.Revision != 1 {
 			t.Fatalf("hello %+v does not match healthz %+v", hello, info)
 		}
 	}
@@ -216,13 +250,17 @@ func TestEventStreamReportsEachChangeOnce(t *testing.T) {
 		{"sign in that a status request notices first", func() error { return errors.Join(signInElsewhere(), readStatus()) }, []string{"auth"}, func() bool { return notion().Authenticated }},
 		{"sign out again", func() error { return client.LogoutServer(ctx, "notion") }, []string{"auth"}, func() bool { return !notion().Authenticated }},
 		{"sign out of an account that the daemon did not notice", func() error { return errors.Join(signInElsewhere(), client.LogoutServer(ctx, "notion")) }, []string{"auth"}, func() bool { return !notion().Authenticated }},
+		{"sign in once more", func() error { return errors.Join(signInElsewhere(), readStatus()) }, []string{"auth"}, nil},
+		{"sign out when another process was faster", func() error {
+			return errors.Join(otherProcess.Delete("notion", "https://notion.invalid/mcp"), client.LogoutServer(ctx, "notion"))
+		}, []string{"auth"}, func() bool { return !notion().Authenticated }},
 		{"set a vaulted header", setHeader, []string{"auth"}, func() bool { return sentry().Authenticated }},
 		{"replace the vaulted header", setHeader, []string{"auth"}, nil},
 		{"clear the vaulted header", func() error { return client.LogoutServer(ctx, "sentry") }, []string{"auth"}, func() bool { return sentry().OAuthStatus == "header_missing" }},
 		{"cache mode", cacheMode(true), []string{"cache"}, func() bool { return d.cache.Stats().Tier2Enabled }},
 		{"same cache mode", cacheMode(true), nil, nil},
 		{"cache size", func() error {
-			return errors.Join(edit(func(m *manifest.Manifest) { m.Cache.MaxEntries = 100 }), client.Reload(ctx))
+			return errors.Join(edit(d, func(m *manifest.Manifest) { m.Cache.MaxEntries = 100 }), client.Reload(ctx))
 		}, []string{"cache"}, func() bool { return d.cache.Stats().MaxEntries == 100 }},
 		{"clear an empty cache", clearCache, nil, nil},
 		{"clear the cache", func() error {
@@ -230,12 +268,12 @@ func TestEventStreamReportsEachChangeOnce(t *testing.T) {
 			return errors.Join(err, clearCache())
 		}, []string{"cache"}, func() bool { return d.cache.Stats().Entries == 0 }},
 		{"edit the manifest", func() error {
-			return errors.Join(edit(func(m *manifest.Manifest) {
+			return errors.Join(edit(d, func(m *manifest.Manifest) {
 				m.Repos["docs-site"] = manifest.RepoConfig{Path: "/tmp/docs-site"}
 				m.Cache.Tier2ReadOnly = false
 			}), client.Reload(ctx))
 		}, []string{"cache", "config"}, func() bool { return !d.cache.Stats().Tier2Enabled }},
-		{"write the same manifest again", func() error { return errors.Join(edit(func(*manifest.Manifest) {}), client.Reload(ctx)) }, nil, nil},
+		{"write the same manifest again", func() error { return errors.Join(edit(d, func(*manifest.Manifest) {}), client.Reload(ctx)) }, nil, nil},
 		{"break the manifest", func() error {
 			good, _ = os.ReadFile(path)
 			fi, err := os.Stat(path)
@@ -252,6 +290,8 @@ func TestEventStreamReportsEachChangeOnce(t *testing.T) {
 			return nil
 		}, []string{"config"}, nil},
 		{"read the broken manifest again", readStatus, nil, nil},
+		// The error is the same, but status can name the line of the damage.
+		{"break it in another line", func() error { return errors.Join(os.WriteFile(path, []byte("\n{"), 0o600), readStatus()) }, []string{"config"}, nil},
 		{"break it in another way", func() error {
 			shared := bytes.ReplaceAll(good, []byte(`"transport": "http"`), []byte(`"transport": "http", "broker_id": "shared"`))
 			return errors.Join(os.WriteFile(path, shared, 0o600), readStatus())
@@ -266,7 +306,31 @@ func TestEventStreamReportsEachChangeOnce(t *testing.T) {
 		{"put the last good manifest back with its old time", func() error {
 			return errors.Join(os.WriteFile(path, good, 0o600), os.Chtimes(path, goodTime, goodTime), readStatus())
 		}, []string{"config"}, nil},
+		{"break it without a change of its size", func() error {
+			damaged := append(good[:len(good)-1:len(good)-1], 'x')
+			return errors.Join(os.WriteFile(path, damaged, 0o600), readStatus())
+		}, []string{"config"}, nil},
+		{"give it the time of the good one", func() error { return errors.Join(os.Chtimes(path, goodTime, goodTime), readStatus()) }, []string{"config"}, nil},
+		// Nobody can see that repair without reading the file, and a look does not read a file
+		// that it refused before.
+		{"repair it with the same size and time", func() error {
+			return errors.Join(os.WriteFile(path, good, 0o600), os.Chtimes(path, goodTime, goodTime), readStatus())
+		}, nil, nil},
+		{"ask for a reload", func() error { return client.Reload(ctx) }, []string{"config"}, nil},
 		{"delete the manifest", func() error { return errors.Join(os.Remove(path), readStatus()) }, []string{"config"}, nil},
+		{"look again without a manifest", readStatus, nil, nil},
+		// Status fails without a manifest, so each of these is a change for whoever shows it.
+		{"write an empty manifest", func() error { return errors.Join(manifest.Save(path, emptyManifest()), readStatus()) }, []string{"config"}, nil},
+		{"delete the empty manifest", func() error { return errors.Join(os.Remove(path), readStatus()) }, []string{"config"}, nil},
+		{"bring the good one back", func() error { return errors.Join(os.WriteFile(path, good, 0o600), readStatus()) }, []string{"config"}, nil},
+		{"save another one of the same size at the same moment", func() error {
+			fi, err := os.Stat(path)
+			if err != nil {
+				return err
+			}
+			other := bytes.ReplaceAll(good, []byte("docs-site"), []byte("docs-next"))
+			return errors.Join(os.WriteFile(path+".new", other, 0o600), os.Chtimes(path+".new", fi.ModTime(), fi.ModTime()), os.Rename(path+".new", path), readStatus())
+		}, []string{"config"}, nil},
 	} {
 		if err := step.act(); err != nil {
 			t.Fatalf("%s: %v", step.name, err)
@@ -286,6 +350,47 @@ func TestEventStreamReportsEachChangeOnce(t *testing.T) {
 		if got := revision(t, client); got != last {
 			t.Fatalf("%s: revision is %d, want %d", step.name, got, last)
 		}
+	}
+}
+
+// The content of the file is the same all the time, and so are its time and size.
+func TestManifestThatNobodyMayRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may read everything")
+	}
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{})
+	for _, step := range []struct {
+		mode    os.FileMode
+		changes uint64
+	}{{0, 1}, {0, 0}, {0o600, 1}, {0o600, 0}} {
+		before := revision(t, client)
+		noErr(t, os.Chmod(d.opts.ManifestPath, step.mode))
+		_, err := client.ListServers(context.Background())
+		noErr(t, err)
+		if got := revision(t, client) - before; got != step.changes {
+			t.Fatalf("mode %o: %d changes, want %d", step.mode, got, step.changes)
+		}
+	}
+}
+
+// Here the process has too many open files for a moment. Nothing in the file tells when such a
+// problem is over, so each look has to try again.
+func TestManifestThatCannotBeOpenedNow(t *testing.T) {
+	d, _ := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{})
+	before := d.events.current()
+	var normal syscall.Rlimit
+	noErr(t, syscall.Getrlimit(syscall.RLIMIT_NOFILE, &normal))
+	few := normal
+	few.Cur = 1
+	noErr(t, syscall.Setrlimit(syscall.RLIMIT_NOFILE, &few))
+	err := d.reloadManifest()
+	noErr(t, syscall.Setrlimit(syscall.RLIMIT_NOFILE, &normal))
+	if err == nil || d.events.current() != before+1 {
+		t.Fatalf("the problem: %v, %d changes", err, d.events.current()-before)
+	}
+	d.maybeReloadManifest()
+	if got := d.events.current(); got != before+2 {
+		t.Fatalf("after the problem: %d changes, want 2", got-before)
 	}
 }
 
@@ -318,7 +423,7 @@ func TestEventsWaitForReadersOfTheOldState(t *testing.T) {
 		act  func() error
 	}{
 		{"pause", func() error { return client.DisableServer(ctx, "notion") }},
-		{"toggle", func() error { return client.SetRepoServerEnabled(ctx, "web-app", "notion", false) }},
+		{"toggle", func() error { return flip(d, client, "web-app", "notion", false) }},
 		{"connection", func() error {
 			st := d.states["notion"]
 			d.changeServer("notion", st, func() { st.lastError = "down" })
@@ -340,7 +445,10 @@ func TestEventsWaitForReadersOfTheOldState(t *testing.T) {
 }
 
 func TestEventStreamIsAdminOnly(t *testing.T) {
-	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{})
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{
+		Servers: map[string]manifest.ServerConfig{"playwright": {Transport: "stdio", Command: "playwright-mcp"}},
+		Repos:   map[string]manifest.RepoConfig{"web-app": {Path: "/tmp/web-app", Servers: map[string]manifest.ServerToggle{"playwright": {Enabled: true}}}},
+	})
 	req, err := http.NewRequest(http.MethodGet, d.ListenURL()+"/api/v1/events", nil)
 	noErr(t, err)
 	req.Header.Set("Authorization", "Bearer "+d.localToken)
@@ -350,11 +458,105 @@ func TestEventStreamIsAdminOnly(t *testing.T) {
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("TCP answered HTTP %d", resp.StatusCode)
 	}
-	resp, err = client.HTTPClient.Post("http://localhost/api/v1/events", "", nil)
+	for _, path := range []string{"/api/v1/events", "/api/v1/events/stdio?repo=web-app&server=playwright"} {
+		// A stream has no end, so the answer to HEAD would hold up the next request.
+		for _, method := range []string{http.MethodPost, http.MethodHead} {
+			req, err := http.NewRequest(method, "http://localhost"+path, nil)
+			noErr(t, err)
+			resp, err := client.HTTPClient.Do(req)
+			noErr(t, err)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusMethodNotAllowed {
+				t.Fatalf("%s %s answered HTTP %d", method, path, resp.StatusCode)
+			}
+		}
+	}
+}
+
+// A daemon that stops still accepts connections until its last request is done. A stream
+// that says hello then tells the app that the service is back.
+func TestStoppingDaemonOpensNoStream(t *testing.T) {
+	d, _ := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{
+		Servers: map[string]manifest.ServerConfig{"playwright": {Transport: "stdio", Command: "playwright-mcp"}},
+		Repos:   map[string]manifest.RepoConfig{"web-app": {Path: "/tmp/web-app", Servers: map[string]manifest.ServerToggle{"playwright": {Enabled: true}}}},
+	})
+	d.mu.Lock()
+	d.stop()
+	d.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := broker.WatchEvents(ctx, d.SocketPath(), func(ev broker.Event) { t.Errorf("event %+v", ev) })
+	if err == nil || !strings.Contains(err.Error(), "503") {
+		t.Errorf("events: %v", err)
+	}
+	err = broker.WatchStdio(ctx, d.SocketPath(), "web-app", "playwright", func(g broker.StdioGrant) { t.Errorf("grant %+v", g) })
+	if err == nil || errors.Is(err, broker.ErrStdioGrantRemoved) || !strings.Contains(err.Error(), "503") {
+		t.Errorf("stdio events: %v", err)
+	}
+}
+
+// `on` and `off` run at the same time. Each saves the manifest and tells the daemon after
+// that. When the call of the older one comes last, the newer switch must stay.
+func TestLateSwitchDoesNotWin(t *testing.T) {
+	ctx := context.Background()
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{
+		Servers: map[string]manifest.ServerConfig{"notion": remoteServer("https://notion.invalid/mcp"), "linear": remoteServer("https://linear.invalid/mcp")},
+		Repos: map[string]manifest.RepoConfig{
+			"web-app": {Path: "/tmp/web-app", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}}},
+		},
+	})
+	noErr(t, flip(d, client, "web-app", "notion", false))
+	before := revision(t, client)
+	noErr(t, client.SetRepoServerState(ctx, "web-app", "notion", true, "gateway"))
+	if _, _, g, ok := d.lookup(scope{"web-app", "notion"}); !ok || g.enabled || g.exposure != "native" {
+		t.Fatalf("an old call replaced what the manifest says: %+v", g)
+	}
+	if now := revision(t, client); now != before {
+		t.Fatalf("revision went from %d to %d", before, now)
+	}
+	resp, err := client.HTTPClient.Post("http://localhost/api/v1/repos/web-app/servers/notion/enable", "application/json", nil)
 	noErr(t, err)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusMethodNotAllowed {
-		t.Fatalf("POST answered HTTP %d", resp.StatusCode)
+	defer resp.Body.Close()
+	var reply struct {
+		Data struct {
+			Enabled  bool   `json:"enabled"`
+			Exposure string `json:"exposure"`
+		} `json:"data"`
+	}
+	noErr(t, json.NewDecoder(resp.Body).Decode(&reply))
+	if reply.Data.Enabled || reply.Data.Exposure != "native" {
+		t.Fatalf("the reply does not say what counts: %+v", reply)
+	}
+	for _, step := range []struct {
+		repo, server, exposure, want string
+	}{
+		{"web-app", "linear", "", "404"},
+		{"docs-site", "notion", "", "404"},
+		{"web-app", "notion", "both", "400"},
+	} {
+		if err := client.SetRepoServerState(ctx, step.repo, step.server, true, step.exposure); err == nil || !strings.Contains(err.Error(), step.want) {
+			t.Fatalf("%+v: %v", step, err)
+		}
+	}
+}
+
+// `mcpscope service restart` names the process when it cannot restart it. Agents and web
+// pages can reach the TCP port, and they have no use for the number.
+func TestOnlyTheSocketTellsTheProcess(t *testing.T) {
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{})
+	for url, get := range map[string]*http.Client{"http://localhost": client.HTTPClient, d.ListenURL(): http.DefaultClient} {
+		resp, err := get.Get(url + "/healthz")
+		noErr(t, err)
+		defer resp.Body.Close()
+		var reply map[string]any
+		noErr(t, json.NewDecoder(resp.Body).Decode(&reply))
+		want := any(nil)
+		if get == client.HTTPClient {
+			want = float64(os.Getpid())
+		}
+		if reply["pid"] != want || reply["instance_id"] != d.InstanceID() {
+			t.Errorf("%s: %v", url, reply)
+		}
 	}
 }
 
@@ -796,6 +998,10 @@ func TestEventStreamFollowsTheRepositoryFolders(t *testing.T) {
 			noErr(t, errors.Join(manifest.Save(d.opts.ManifestPath, m), client.Reload(ctx)))
 		}, 1},
 		{"new branch in its own folder", git(linked, "switch", "-c", "docs-3"), 0},
+		{"the main checkout comes back", func() {
+			m.Repos["web-app"] = manifest.RepoConfig{Path: root}
+			noErr(t, errors.Join(manifest.Save(d.opts.ManifestPath, m), client.Reload(ctx)))
+		}, 1},
 	} {
 		before := revision(t, client)
 		step.act()
@@ -807,6 +1013,39 @@ func TestEventStreamFollowsTheRepositoryFolders(t *testing.T) {
 		if got := log.catchUp(client); step.changes > 0 && got != "config" {
 			t.Fatalf("%s: topics %q", step.name, got)
 		}
+	}
+}
+
+// A look that runs already can be past the place of a change. A client that asks after the
+// change needs one more look. Else the daemon keeps the state before it in mind, and has
+// nothing to tell when the folder changes back.
+func TestCallGetsALookThatStartsAfterIt(t *testing.T) {
+	ctx := context.Background()
+	root := filepath.Join(t.TempDir(), "web-app")
+	head := filepath.Join(filepath.Dir(addWorktree(t, root, root+"-1")), "HEAD")
+	gitdir := addWorktree(t, root, root+"-2")
+	content, err := os.ReadFile(gitdir)
+	noErr(t, err)
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{Repos: map[string]manifest.RepoConfig{"web-app": {Path: root}}})
+	_, err = client.ListServers(ctx)
+	noErr(t, err)
+	before := revision(t, client)
+
+	makePipe(t, gitdir)
+	started := time.Now()
+	go d.refreshFolders()
+	held := holdReader(t, gitdir) // This look knows the branch of the first worktree already.
+	noErr(t, errors.Join(os.Remove(gitdir), os.WriteFile(gitdir, content, 0o644), os.WriteFile(head, []byte("ref: refs/heads/docs\n"), 0o644)))
+	answered := make(chan error, 1)
+	go func() { _, err := client.ListServers(ctx); answered <- err }()
+	time.Sleep(50 * time.Millisecond) // The call now waits.
+	release(t, held, string(content))
+	noErr(t, <-answered)
+	if time.Since(started) >= folderWait {
+		t.Skip("this machine is too slow: the call did not wait for its look")
+	}
+	if got := revision(t, client) - before; got != 1 {
+		t.Fatalf("%d changes, want 1", got)
 	}
 }
 
@@ -824,102 +1063,64 @@ func holdReader(t *testing.T, path string) *os.File {
 	return pipe
 }
 
-// addWorktree makes a linked worktree without a branch: its folder and what Git notes about it.
-func addWorktree(t *testing.T, root, folder string) {
+// addWorktree makes a linked worktree without a branch: its folder and what Git notes about
+// it. It returns the file that names the folder.
+func addWorktree(t *testing.T, root, folder string) string {
 	t.Helper()
 	meta := filepath.Join(root, ".git", "worktrees", filepath.Base(folder))
-	noErr(t, errors.Join(os.MkdirAll(meta, 0o755), os.Mkdir(folder, 0o755), os.WriteFile(filepath.Join(meta, "gitdir"), []byte(folder+"/.git\n"), 0o644)))
+	gitdir, head := filepath.Join(meta, "gitdir"), filepath.Join(root, ".git", "HEAD")
+	noErr(t, errors.Join(os.MkdirAll(meta, 0o755), os.Mkdir(folder, 0o755), os.WriteFile(gitdir, []byte(folder+"/.git\n"), 0o644)))
+	if _, err := os.Stat(head); err != nil {
+		noErr(t, os.WriteFile(head, []byte("ref: refs/heads/main\n"), 0o644))
+	}
+	return gitdir
 }
 
-// Writing the config files of many worktrees takes seconds. Here a pipe in the place of the
-// receipt makes it take as long as the test wants. Only the end of the daemon may wait for it.
-func TestEditIsSeenWhileWorktreesGetTheirFiles(t *testing.T) {
+// makePipe puts a named pipe in the place of a file. Whoever opens it to read waits there.
+func makePipe(t *testing.T, path string) string {
+	t.Helper()
+	noErr(t, errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), syscall.Mkfifo(path+".pipe", 0o600), os.Rename(path+".pipe", path)))
+	return path
+}
+
+// release ends the wait at a named pipe. The reader gets this text.
+func release(t *testing.T, pipe *os.File, text string) {
+	t.Helper()
+	_, err := pipe.WriteString(text)
+	noErr(t, errors.Join(err, pipe.Close()))
+}
+
+// The service can start while the first command writes the manifest. An empty manifest from
+// the service would take the place of everything that the command imported.
+func TestStartKeepsTheFirstManifest(t *testing.T) {
 	dir := t.TempDir()
-	root := filepath.Join(dir, "web-app")
-	addWorktree(t, root, filepath.Join(dir, "docs"))
-	d, _ := startEventDaemon(t, Options{WorktreeWatchInterval: 20 * time.Millisecond}, &manifest.Manifest{})
-	receipt := filepath.Join(manifest.ReceiptsDir(d.opts.StateDir), "web-app.json")
-	noErr(t, errors.Join(os.MkdirAll(filepath.Dir(receipt), 0o700), syscall.Mkfifo(receipt, 0o600)))
-	log := readEvents(t, d)
-	log.next("hello")
-
-	m := emptyManifest()
-	m.Repos["web-app"] = manifest.RepoConfig{Path: root, Vendors: []string{"claude"}}
-	noErr(t, manifest.Save(d.opts.ManifestPath, m))
-	log.next("change")
-	held := holdReader(t, receipt)
-	m.Servers["linear"] = remoteServer("https://linear.invalid/mcp")
-	noErr(t, manifest.Save(d.opts.ManifestPath, m))
-	if ev := log.next("change"); !slices.Equal(ev.Topics, []string{"config"}) {
-		t.Fatalf("topics %v", ev.Topics)
-	}
-
-	ended := make(chan error, 1)
-	go func() { ended <- d.Shutdown(context.Background()) }()
-	select {
-	case <-ended:
-		t.Fatal("the daemon ended with a repository half written")
-	case <-time.After(50 * time.Millisecond):
-	}
-	noErr(t, errors.Join(os.Remove(receipt), held.Close(), <-ended))
-}
-
-func TestSyncRunsOncePerChange(t *testing.T) {
-	dir := t.TempDir()
-	folder := func(name string) string { return filepath.Join(dir, name) }
-	d, _ := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{Repos: map[string]manifest.RepoConfig{
-		"web-app":   {Path: folder("web-app"), Vendors: []string{"claude"}},
-		"docs-site": {Path: folder("docs-site"), Vendors: []string{"claude"}, Worktrees: "none"},
-	}})
-	receipts := manifest.ReceiptsDir(d.opts.StateDir)
-	noErr(t, os.MkdirAll(receipts, 0o700))
-	for _, slug := range []string{"web-app", "docs-site"} {
-		addWorktree(t, folder(slug), folder(slug+"-1"))
-		// With a broken receipt each sync fails, so each one leaves an activity.
-		noErr(t, os.WriteFile(filepath.Join(receipts, slug+".json"), []byte("{"), 0o600))
-	}
-	synced := map[string]string{}
-	for pass, want := range []int{1, 1, 2, 2} {
-		if pass == 2 {
-			addWorktree(t, folder("web-app"), folder("web-app-2"))
+	t.Setenv("HOME", dir) // An old MCPScope home of this computer must not count.
+	t.Setenv("MCPSCOPE_HOME", dir)
+	path := filepath.Join(dir, "manifest.json")
+	started := make(chan *Daemon, 1)
+	noErr(t, manifest.WithLock(path, func() error { // as `mcpscope init` does
+		go func() {
+			d, err := New(Options{StateDir: dir, ManifestPath: path})
+			if err != nil {
+				t.Error(err)
+			}
+			started <- d
+		}()
+		select {
+		case <-started:
+			return errors.New("the service did not wait for the command")
+		case <-time.After(100 * time.Millisecond):
 		}
-		d.syncWorktrees(synced)
-		if len(d.activity) != want {
-			t.Fatalf("pass %d: %d syncs, want %d: %+v", pass, len(d.activity), want, d.activity)
-		}
+		m := emptyManifest()
+		m.Servers["linear"] = remoteServer("https://linear.invalid/mcp")
+		return manifest.Save(path, m)
+	}))
+	d := <-started
+	m, err := manifest.Load(path)
+	noErr(t, err)
+	if _, _, _, served := d.lookupServer("linear"); !served || len(m.Servers) != 1 {
+		t.Fatalf("the first manifest got lost: served=%v, on disk: %v", served, m.Servers)
 	}
-	if a := d.activity[0]; a.Method != "worktree/sync" || a.Repo != "web-app" || a.Server != "web-app" || a.Error == "" {
-		t.Fatalf("activity %+v", a)
-	}
-}
-
-// Whoever reads a folder on a network drive that is gone waits for good. A pipe that nobody
-// writes to does the same. Everything else must go on.
-func TestLostFolderHoldsUpNothing(t *testing.T) {
-	root := t.TempDir()
-	gitdir := filepath.Join(root, ".git", "worktrees", "docs", "gitdir")
-	noErr(t, errors.Join(os.MkdirAll(filepath.Dir(gitdir), 0o755), syscall.Mkfifo(gitdir, 0o600)))
-	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: 20 * time.Millisecond}, &manifest.Manifest{
-		Repos: map[string]manifest.RepoConfig{"web-app": {Path: root}},
-	})
-	holdReader(t, gitdir)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if _, err := client.ListServers(ctx); err != nil {
-		t.Fatalf("status: %v", err)
-	}
-	log := readEvents(t, d)
-	log.next("hello")
-	noErr(t, manifest.Save(d.opts.ManifestPath, emptyManifest()))
-	if ev := log.next("change"); !slices.Equal(ev.Topics, []string{"config"}) {
-		t.Fatalf("topics %v", ev.Topics)
-	}
-	// Each look that waits costs a thread, and Go ends a process that has too many.
-	stacks := make([]byte, 1<<20)
-	if n := bytes.Count(stacks[:runtime.Stack(stacks, true)], []byte("compareFolders(")); n != 1 {
-		t.Fatalf("%d looks wait for the folder", n)
-	}
-	noErr(t, d.Shutdown(ctx))
 }
 
 // An edit during the start can come right after the daemon read the file.
@@ -1074,7 +1275,7 @@ func TestSlowReaderGetsMergedEvents(t *testing.T) {
 	for i, act := range []func() error{
 		func() error { return client.DisableServer(ctx, "notion") },
 		func() error { _, err := client.SetCacheMode(ctx, true); return err },
-		func() error { return client.SetRepoServerEnabled(ctx, "web-app", "notion", false) },
+		func() error { return flip(d, client, "web-app", "notion", false) },
 	} {
 		noErr(t, act())
 		if ev := healthy.next("change"); ev.Revision != uint64(i+2) {
