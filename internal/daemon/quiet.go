@@ -123,6 +123,7 @@ type wholeLists struct {
 	tools       *wholeList
 	prompts     json.RawMessage
 	latePrompts bool // the last question for them took longer than an agent waits
+	lostPrompts bool // and it brought no list
 }
 
 // wholeList is the tool list of a server as one page, because nobody can ask for the next page of a
@@ -194,7 +195,7 @@ func (d *Daemon) keepPrompts(u upstream, raw json.RawMessage, late bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	lists := d.proxy.last(u)
-	lists.latePrompts = late
+	lists.latePrompts, lists.lostPrompts = late, late && raw == nil
 	if whole {
 		lists.prompts = raw
 	}

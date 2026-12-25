@@ -118,6 +118,32 @@ func TestNobodyWaitsTwiceForAServerThatHangs(t *testing.T) {
 	}
 }
 
+// A server can be slow once. The next agent does not wait for it, and that is no problem of the server. When it
+// hangs again, the activity says so.
+func TestAServerThatWasSlowOnce(t *testing.T) {
+	url, now, _ := scriptedServer(t, answers{})
+	hang, requests := hold(t)
+	d, client := startQuiet(t, time.Hour, webApp(notion(url)))
+	agent := openChat(t, d, "web-app", "notion")
+	agent.tools()
+	now.Store(&answers{"tools/list": hang})
+	d.cache.InvalidateServer("notion")
+	question := agent.asksAndLeaves(t, "tools/list", requests)
+	timePasses(d, "notion", d.agentLimit())
+	question <- rpcAnswer(twoTools)
+	noQuestion(t, d, "notion")
+	d.cache.InvalidateServer("notion")
+	for _, want := range []ActivityEvent{{CacheStatus: "COALESCED"}, {CacheStatus: "MISS", Reason: "notion did not answer in time"}} {
+		if got := agent.tools(); got != "search write" {
+			t.Errorf("the next agent gets %q", got)
+		}
+		if ev := lastActivity(t, client); ev.CacheStatus != want.CacheStatus || ev.Reason != want.Reason {
+			t.Errorf("the activity says %s %q, want %s %q", ev.CacheStatus, ev.Reason, want.CacheStatus, want.Reason)
+		}
+		waitInVain(d, "notion")
+	}
+}
+
 // Ten chats can start at the same time. Only the agent whose question goes out waits for long.
 func TestTenChatsAskOnce(t *testing.T) {
 	for _, mode := range []string{"", "off"} {
@@ -484,6 +510,9 @@ func TestAServerThatHangsOnlyForItsPrompts(t *testing.T) {
 			}
 			if prompts := <-got; prompts != tc.next {
 				t.Errorf("after the answer the next agent gets %q", prompts)
+			}
+			if ev := lastActivity(t, client); ev.Error != "" {
+				t.Errorf("the server answered, and the activity says %+v", ev)
 			}
 		})
 	}
