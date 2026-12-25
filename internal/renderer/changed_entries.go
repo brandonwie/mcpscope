@@ -23,9 +23,14 @@ func ChangedEntries(m *manifest.Manifest, slug string, agents []string, opts Opt
 			continue
 		}
 		path, _, _ := rec.split(key)
+		file := sharedJSON{vendor: rec.Vendor, wt: rec.folder(key), key: key}
 		for name, now := range rec.entries(key) {
-			hash, ours := rec.Servers[name]
-			if ours && !slices.Contains(now.hashes, hash) && pointsHere(m, name, now.value) && !r.forAnother(name, now.value) {
+			hash, noted := rec.Servers[name]
+			same := !noted || slices.Contains(now.hashes, hash)
+			if rec.whole(key) {
+				same = entryHash(r.ownPart(file, rec, name, now.value)) == entryHash(now.value)
+			}
+			if !same && pointsHere(m, name, now.value) && !r.forAnother(name, now.value) {
 				names[path] = append(names[path], name)
 			}
 		}

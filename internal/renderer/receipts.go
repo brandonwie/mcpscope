@@ -24,7 +24,7 @@ import (
 // MCPScope's own; everything else in the file belongs to somebody else.
 //
 // Versions up to 0.3 wrote .mcp.json and the Antigravity config as a whole. Their receipts
-// for these files have no Servers, and Passthrough lists the entries that are not
+// for these files have no Servers that count, and Passthrough lists the entries that are not
 // MCPScope's. Passthrough and SHA are still written: an older service can run beside a newer
 // command, and without them it would refuse the file or drop these entries. And when the file
 // goes away, only Passthrough knows them: see lost.
@@ -69,6 +69,12 @@ func (rec receipt) split(key string) (path, dir string, settings bool) {
 		path += name
 	}
 	return path, dir, settings
+}
+
+// whole reports whether version 0.3 or an older one wrote the file, which they did as a whole for two agents.
+func (rec receipt) whole(key string) bool {
+	_, _, settings := rec.split(key)
+	return rec.SHA != "" && !rec.ByEntry && (rec.Vendor == "claude" && !settings || rec.Vendor == "agy")
 }
 
 // object says where the servers are in a JSON file. dir is the folder that split returned.
