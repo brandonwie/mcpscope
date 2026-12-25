@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -127,12 +128,14 @@ func (s *Store) CanSave() error { return s.WithWriteLock((*Writer).CanSave) }
 
 // WithWriteLock serializes read-modify-write transactions across daemon and CLI
 // processes. The callback must use the supplied writer, never reenter Store.
-func (s *Store) WithWriteLock(fn func(*Writer) error) error { return s.write(lockLimit, fn) }
+func (s *Store) WithWriteLock(fn func(*Writer) error) error {
+	return s.write(context.Background(), lockLimit, fn)
+}
 
 // write takes the mutex only when it has the lock. Another process can keep the lock for long, and
 // Get, which needs the mutex, must not wait for that.
-func (s *Store) write(limit time.Duration, fn func(*Writer) error) error {
-	return withVaultLock(s.dir, limit, func() error {
+func (s *Store) write(ctx context.Context, limit time.Duration, fn func(*Writer) error) error {
+	return withVaultLock(ctx, s.dir, limit, func() error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if err := s.loadLocked(); err != nil {
@@ -151,9 +154,11 @@ var ErrBusy = errors.New("another mcpscope command uses the key store, so nothin
 var lockLimit = 2 * time.Second
 
 // WithVaultLock also protects restore, which may need to replace an unreadable vault.
-func WithVaultLock(dir string, fn func() error) error { return withVaultLock(dir, lockLimit, fn) }
+func WithVaultLock(dir string, fn func() error) error {
+	return withVaultLock(context.Background(), dir, lockLimit, fn)
+}
 
-func withVaultLock(dir string, limit time.Duration, fn func() error) error {
+func withVaultLock(ctx context.Context, dir string, limit time.Duration, fn func() error) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
@@ -162,16 +167,18 @@ func withVaultLock(dir string, limit time.Duration, fn func() error) error {
 		return unwritable(dir, err)
 	}
 	defer f.Close()
-	if err = waitForLock(int(f.Fd()), limit); err != nil {
+	ctx, done := context.WithTimeoutCause(ctx, limit, ErrBusy)
+	defer done()
+	if err = waitForLock(ctx, int(f.Fd())); err != nil {
 		return err
 	}
 	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 	return fn()
 }
 
-// waitForLock tries at least once.
-func waitForLock(fd int, limit time.Duration) error {
-	for start := time.Now(); ; time.Sleep(25 * time.Millisecond) {
+// waitForLock tries at least once, and then until the end of ctx.
+func waitForLock(ctx context.Context, fd int) error {
+	for {
 		err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
 			return nil
@@ -179,8 +186,10 @@ func waitForLock(fd int, limit time.Duration) error {
 		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
 			return fmt.Errorf("lock the key store: %w", err)
 		}
-		if time.Since(start) >= limit {
-			return ErrBusy
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-time.After(25 * time.Millisecond):
 		}
 	}
 }
@@ -207,10 +216,14 @@ func (w *Writer) put(rec TokenRecord) error {
 	return w.s.saveLocked()
 }
 
-// Put has more patience than other writers: a sign-in in the browser gives these tokens only once, and
-// nobody waits behind it.
+// newSignIn has more patience than other writers: a sign-in in the browser gives its tokens only once, and
+// nobody waits behind it. The end of ctx ends the wait.
+func (s *Store) newSignIn(ctx context.Context, save func(*Writer) error) error {
+	return s.write(ctx, 5*lockLimit, save)
+}
+
 func (s *Store) Put(rec TokenRecord) error {
-	return s.write(5*lockLimit, func(w *Writer) error { return w.put(rec) })
+	return s.newSignIn(context.Background(), func(w *Writer) error { return w.put(rec) })
 }
 
 func (s *Store) Delete(serverID, upstreamURL string) error {
