@@ -24,6 +24,7 @@ final class PageBackend: PartialBackend {
     /// A backup that nobody can delete. The command deletes the others and ends with an error.
     var stuck: String?
     var undoID: String?
+    var restored = ["/tmp/a"]
     var left: [String] = []
     var calls: [String] = []
 
@@ -121,7 +122,7 @@ final class PageBackend: PartialBackend {
 
     func restore(backupID: String) async throws -> RestoreResult {
         try run("restore \(backupID)")
-        return try answer(["backup_id": backupID, "restored_items": ["/tmp/a"], "removed_paths": [], "skipped": left, "undo_backup_id": undoID ?? ""] as [String: Any])
+        return try answer(["backup_id": backupID, "restored_items": restored, "removed_paths": [], "skipped": left, "undo_backup_id": undoID ?? ""] as [String: Any])
     }
 }
 

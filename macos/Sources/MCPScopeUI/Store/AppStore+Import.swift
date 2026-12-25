@@ -121,11 +121,14 @@ extension AppStore {
                     planSHA: draft.plan.planSHA256, servers: draft.selected.map(\.id).sorted(),
                     vaultHeaders: draft.storesSecrets, pruneGlobal: removing
                 )
-                let count = result.importedServers.count, secrets = result.vaultedServers.count
-                post(.success, "Imported \(count) \(count == 1 ? "server" : "servers").",
-                     detail: "Turn \(count == 1 ? "it" : "them") on in a repository to use \(count == 1 ? "it" : "them")."
-                         + (secrets == 0 ? "" : " \(secrets) \(secrets == 1 ? "key is" : "keys are") in the vault now."),
-                     about: .global(.importing), backupID: result.backupID)
+                let count = result.importedServers.count, secrets = result.vaultedServers.count, them = count == 1 ? "it" : "them"
+                let next = "Turn \(them) on in a repository to use \(them)."
+                    + (secrets == 0 ? "" : " \(secrets) \(secrets == 1 ? "key is" : "keys are") in the vault now.")
+                // The page has shown the other warnings before the import, and it still does.
+                let news = (result.warnings ?? []).filter { draft.plan.warnings?.contains($0) != true }
+                    + (result.skippedServers.isEmpty ? [] : ["MCPScope left out \(result.skippedServers.inWords)."])
+                post(news.isEmpty ? .success : .warning, "Imported \(count) \(count == 1 ? "server" : "servers").",
+                     detail: noticeDetail([next] + news), about: .global(.importing), backupID: result.backupID)
             } catch where isStaleImport(error) {
                 // This plan can never succeed again.
                 guard let plan = try? await backend.onboardPlan() else { throw error }

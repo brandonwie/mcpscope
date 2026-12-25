@@ -22,6 +22,8 @@ final class FakeBackend: PartialBackend {
     var hasLegacyHome = false
     var candidates = ["notion", "sentry"]
     var planSHA = "plan-1"
+    /// What an import says besides the servers that it added.
+    var importWarnings: [String] = [], importSkips: [String] = []
     var risks: [String] = []
     var isInstalled = false
     var hasLink = false
@@ -282,7 +284,7 @@ final class FakeBackend: PartialBackend {
             throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: onboarding plan SHA mismatch; rescan before applying")
         }
         return try answer(["dry_run": false, "plan_sha256": planSHA, "backup_id": "backup-2", "imported_servers": servers,
-                           "vaulted_servers": [], "skipped_servers": [], "pruned_global": []] as [String: Any])
+                           "vaulted_servers": [], "skipped_servers": importSkips, "pruned_global": [], "warnings": importWarnings] as [String: Any])
     }
 
     func migrateHome(dryRun: Bool) async throws -> MigrateHomeResult {

@@ -924,7 +924,7 @@ private final class FolderBackend: PartialBackend {
     }
 
     func restore(backupID: String) async throws -> RestoreResult {
-        try Self.answer(["backup_id": backupID, "restored_items": [String](), "removed_paths": [String]()])
+        try Self.answer(["backup_id": backupID, "restored_items": ["/tmp/dev/web-app/.mcp.json"], "removed_paths": [String]()])
     }
 
     func onboardPlan() async throws -> OnboardPlan {

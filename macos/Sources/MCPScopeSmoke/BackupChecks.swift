@@ -241,6 +241,16 @@ extension MCPScopeSmoke {
         await store.askToUndo(notice).value
         store.accept(try value(of: store.confirmation))
         try await eventually("the undo") { cli.calls.contains("restore backup-8") }
+
+        // Somebody restores the same backup again, or only the user can take back what the change did.
+        for (left, text, kind) in [([], "Nothing had to change.", Notice.Kind.info), (left, "Nothing changed.", .warning)] {
+            (cli.restored, cli.left) = ([], left)
+            store.askToRestore(try value(of: store.backups.value?.last))
+            store.accept(try value(of: store.confirmation))
+            try await eventually(text) { store.notices.last?.text == text }
+            try expect(store.notices.last?.kind == kind && store.notices.last?.backupID == nil && (store.notices.last?.detail == nil) == left.isEmpty,
+                       "nothing to undo: \(store.notices)")
+        }
     }
 
     private static func checkDeletion() async throws {

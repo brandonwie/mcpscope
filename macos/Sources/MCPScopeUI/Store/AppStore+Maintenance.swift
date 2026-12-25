@@ -70,7 +70,14 @@ extension AppStore {
             change(.backup(id), failure: "Could not restore the backup") { [self] in
                 let result = try await backend.restore(backupID: id)
                 notices.removeAll { $0.backupID == id }
-                post(.success, question.done, detail: noticeDetail(result.skipped), about: .backup(id), backupID: result.undoBackupID)
+                if result.restoredItems.isEmpty, result.removedPaths.isEmpty {
+                    // Everything was already as it was before the change, or only the user can take it back.
+                    let isFine = result.skipped.isEmpty
+                    post(isFine ? .info : .warning, isFine ? "Nothing had to change." : "Nothing changed.",
+                         detail: noticeDetail(result.skipped), about: .backup(id))
+                } else {
+                    post(.success, question.done, detail: noticeDetail(result.skipped), about: .backup(id), backupID: result.undoBackupID)
+                }
                 if backups.value != nil { loadBackups() }
                 if imports.value != nil { loadImports() }
                 if health.value != nil { loadHealth() }

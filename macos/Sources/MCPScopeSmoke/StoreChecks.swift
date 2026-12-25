@@ -475,9 +475,15 @@ extension MCPScopeSmoke {
         try await eventually("the reason") { store.notices.last?.kind == .warning }
 
         store.setImport(try candidate("sentry"), selected: true)
+        (cli.importWarnings, cli.importSkips) = (["MCPScope does not keep timeout of sentry in ~/.claude.json."], ["github"])
         store.importSelected()
         try await eventually("an import") { store.notices.last?.backupID == "backup-2" }
         try expect(cli.calls.filter { $0.hasPrefix("import") } == ["import plan-1 notion prune", "import plan-2 sentry"], "the exact choices")
+        try expect(store.notices.last?.kind == .warning && store.notices.last?.detail == """
+            Turn it on in a repository to use it.
+            MCPScope does not keep timeout of sentry in ~/.claude.json.
+            MCPScope left out github.
+            """, "what the list did not say before: \(store.notices)")
     }
 
     static func checkService() async throws {
