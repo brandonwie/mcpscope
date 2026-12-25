@@ -102,6 +102,11 @@ extension MCPScopeSmoke {
         cli.calls = []
         await store.scan(folder: URL(fileURLWithPath: NSHomeDirectory())).value
         try expect(store.scan.error?.hasPrefix("This is your home folder.") == true && cli.calls.isEmpty, "no look into the home folder")
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("home-\(UUID().uuidString)")
+        try FileManager.default.createSymbolicLink(at: home, withDestinationURL: URL(fileURLWithPath: NSHomeDirectory()))
+        defer { unlink(home.path) }
+        await store.scan(folder: home).value
+        try expect(store.scan.error?.hasPrefix("This is your home folder.") == true && cli.calls.isEmpty, "the same through a link to it")
 
         try await withFolder { folder in
             let one = folder.appendingPathComponent("one"), two = folder.appendingPathComponent("two")

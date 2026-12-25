@@ -25,7 +25,7 @@ extension AppStore {
         // An old error is about another folder, or about an older try.
         scan.error = nil
         return load(\.scan) { [self] in
-            guard folder.standardizedFileURL.path != NSHomeDirectory() else { throw HomeFolder() }
+            guard !Self.isHome(folder) else { throw HomeFolder() }
             do {
                 return try await look(into: folder)
             } catch where describe(error).hasSuffix("no such file or directory") {
@@ -79,6 +79,11 @@ extension AppStore {
     /// Stops a scan that takes too long. The last result stays.
     public func cancelScan() {
         cancelLoad(\.scan)
+    }
+
+    /// Also a link to it, which leads to the same place.
+    static func isHome(_ folder: URL) -> Bool {
+        folder.resolvingSymlinksInPath().path == URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath().path
     }
 
     private struct HomeFolder: LocalizedError {
