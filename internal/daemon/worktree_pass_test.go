@@ -33,7 +33,7 @@ func TestNewWorktreeGoesBeforeTheOthers(t *testing.T) {
 		d.syncWorktrees(all) // It ends early, because the next look finds something new.
 		d.syncWorktrees(all)
 	}()
-	held := holdReader(t, pipe)
+	held := holdBetween(t, folders[1], pipe)
 	runGitCmd(t, folders[0], "worktree", "add", "--detach", fresh)
 	d.refreshFolders()
 	letGo(t, held)

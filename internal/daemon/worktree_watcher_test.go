@@ -258,11 +258,24 @@ func holdGit(t *testing.T, folder string) string {
 	return pipe
 }
 
-// holdFile makes the watcher wait when it reads the file of OpenCode in a folder. Claude Code has its own one
-// by then.
+// holdFile makes the watcher wait when it reads the file of OpenCode in a folder.
 func holdFile(t *testing.T, folder string) string {
 	t.Helper()
 	return makePipe(t, filepath.Join(folder, renderer.OpenCodeConfigRel))
+}
+
+// holdBetween waits until the watcher is at the pipe of holdFile and Claude Code has its file in that folder. A
+// reader that comes before that finds an empty file.
+func holdBetween(t *testing.T, folder, pipe string) *os.File {
+	t.Helper()
+	for {
+		held := holdReader(t, pipe)
+		if _, err := os.Stat(filepath.Join(folder, ".mcp.json")); err == nil {
+			return held
+		}
+		_, _ = held.WriteString("\n") // The reader can be gone already.
+		_ = held.Close()
+	}
 }
 
 // letGo ends the wait at the pipe of holdGit or holdFile for good.
@@ -415,7 +428,7 @@ func TestShutdownBetweenTwoFiles(t *testing.T) {
 	d := newEventDaemon(t, Options{WorktreeWatchInterval: 20 * time.Millisecond}, watched(folders[0]))
 	pipe := holdFile(t, folders[2])
 	start(t, d)
-	held := holdReader(t, pipe)
+	held := holdBetween(t, folders[2], pipe)
 	ended := make(chan error, 1)
 	go func() {
 		limit, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
@@ -1000,7 +1013,7 @@ func TestNoFilesForALostFolderThatWasRemoved(t *testing.T) {
 	noErr(t, err)
 	pipe := holdFile(t, folders[0])
 	start(t, d)
-	write := holdReader(t, pipe)
+	write := holdBetween(t, folders[0], pipe)
 	makePipe(t, gitdir)
 	look := holdReader(t, gitdir)
 	noErr(t, edit(d, func(m *manifest.Manifest) { // as `mcpscope remove-repo --clean` does
