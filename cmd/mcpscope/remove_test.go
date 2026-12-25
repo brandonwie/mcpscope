@@ -61,11 +61,9 @@ func TestRemoveAServer(t *testing.T) {
 		t.Error("the key is still there")
 	}
 
-	if _, err := captureRun(t, "restore", restoreID(t, out)); err != nil && strings.Contains(err.Error(), "takes more back than its own change") {
-		t.Skip("restore still refuses what is not about one repository")
-	} else if err != nil {
-		t.Fatal(err)
-	}
+	succeeds(t, "backups", "removed sentry\n")
+	succeeds(t, "restore --last", "removed sentry.\n", "Undo with: mcpscope restore ")
+	succeeds(t, "backups", "restored sentry\n")
 	if after := readManifest(t, path); !reflect.DeepEqual(after, before) || !slices.Equal(look(), texts) || !key() {
 		t.Errorf("the restore has to bring everything back, but there is %+v, want %+v", after, before)
 	}

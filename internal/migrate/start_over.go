@@ -23,9 +23,9 @@ func StartOver(stateDir, path string, m *manifest.Manifest) (backupID string, er
 		func() error { return manifest.Save(path, m) })
 }
 
-// Undo takes back the change behind a backup, whatever it was. Restore does that for a change of
-// one repository, an import and a move. After a start over it would bring back only the servers,
-// so here all of the old settings come back, and work with the new ones stays beside them.
+// Undo takes back the change behind a backup, whatever it was. RestoreBackup does that for every
+// other change. After a start over it would bring back only the servers, so here all of the old
+// settings come back, and work with the new ones stays beside them.
 func Undo(stateDir, backupID string) (*RestoreReport, error) {
 	if stateDir == "" {
 		stateDir = manifest.DefaultStateDir()
@@ -36,7 +36,7 @@ func Undo(stateDir, backupID string) (*RestoreReport, error) {
 	}
 	item := rec.item("manifest")
 	if rec.RepoSlug != startOver || rec.RepoPath != "" || item == nil {
-		return Restore(stateDir, backupID)
+		return RestoreBackup(stateDir, backupID)
 	}
 	r := &restoration{
 		rec: rec, state: stateDir, bundle: filepath.Join(backupsRoot(stateDir), backupID),

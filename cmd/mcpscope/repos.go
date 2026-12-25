@@ -133,7 +133,7 @@ func printAdoption(p *term.Printer, o migrate.AdoptOptions, rep *migrate.AdoptRe
 		names []string
 	}{
 		{servers, rep.ServersOn},
-		{"left as they are", without(rep.PreservedDirect, rep.SkippedSecretServers)},
+		{"left as they are", except(rep.PreservedDirect, rep.SkippedSecretServers)},
 		{"left as they are, because they hold a key", rep.SkippedSecretServers},
 		{"removed from your global settings", prunedNames(rep.PrunedGlobal)},
 	} {
@@ -191,10 +191,6 @@ func prunedNames(labels []string) (names []string) {
 		names = append(names, name)
 	}
 	return names
-}
-
-func without(names, others []string) []string {
-	return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return slices.Contains(others, name) })
 }
 
 // printPlannedFiles ends the text of a dry run: the files by folder, because every worktree gets
@@ -342,7 +338,7 @@ func (r *newRepo) add(path string) (rendered *renderer.Report, err error) {
 // write brings the config files up to date. An agent that left loses the entries of MCPScope.
 func (r *newRepo) write(m *manifest.Manifest) (*renderer.Report, error) {
 	rendered, err := renderer.Render(m, renderer.Options{RepoFilter: r.slug, EnsureExclude: true})
-	leaving := without(r.before.Repos[r.slug].Vendors, m.Repos[r.slug].Vendors)
+	leaving := except(r.before.Repos[r.slug].Vendors, m.Repos[r.slug].Vendors)
 	if err != nil || len(leaving) == 0 {
 		return rendered, err
 	}

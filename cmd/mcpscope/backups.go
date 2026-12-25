@@ -124,7 +124,7 @@ func parseAge(age string) (time.Duration, error) {
 // changeWords say what MCPScope did after it made a backup, by the kind of the backup.
 var changeWords = map[string]string{
 	"connect": "connected", "read_only": "connected read only:", "disconnect": "disconnected", "restore": "restored",
-	"import": "imported servers", "move": "moved the files of version 0.2", "start_over": "started over",
+	"import": "imported servers", "move": "moved the files of version 0.2", "start_over": "started over", "remove": "removed",
 }
 
 // changeOf names the change that a restore of a backup takes back. all are the backups that there
@@ -137,6 +137,8 @@ func changeOf(b migrate.BackupRecord, all []migrate.BackupRecord) string {
 	switch {
 	case b.RepoPath != "": // the other kinds are not about one repository
 		return words + " " + b.RepoSlug
+	case b.Server != "":
+		return words + " " + b.Server
 	case b.Kind != "restore":
 		return words
 	}
