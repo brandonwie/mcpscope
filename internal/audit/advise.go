@@ -144,6 +144,9 @@ func (f *folder) plan() string {
 		}
 		text += " Stays as it is: " + strings.Join(kept, ", ") + "."
 	}
+	if len(f.gone) > 0 {
+		text += " MCPScope does not have these servers any more, so connecting removes their entries: " + names(f.gone) + "."
+	}
 	return text
 }
 

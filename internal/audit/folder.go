@@ -52,7 +52,7 @@ func readClaudeSettings(path string) claudeSettings {
 type folder struct {
 	RepoAudit
 	*computer
-	repo    manifest.RepoConfig // its entry, empty for a folder that is not connected
+	repo    manifest.RepoConfig // its entry, or the one that connecting starts with: see entryBehind
 	roots   []root
 	catalog *manifest.Manifest // the servers of MCPScope, and those that connecting adds
 
@@ -70,6 +70,7 @@ type folder struct {
 
 	handled map[string]bool   // servers that connecting takes over
 	kept    map[string]string // servers that stay as they are, and why
+	gone    map[string]bool   // servers of entries for MCPScope that it does not have any more
 	around  map[string]bool   // servers that still go around MCPScope, and where
 	wrong   map[string]bool   // entries for another repository or server, and where
 	twice   map[string]bool   // servers that agents also get from their global settings
@@ -89,7 +90,7 @@ func (c *computer) review(slug, path string, connected bool) RepoAudit {
 	f := &folder{
 		RepoAudit: RepoAudit{RepoPath: path, Slug: slug, InManifest: connected, Sources: []ScopeSource{}, Conflicts: []ShadowConflict{}},
 		computer:  c, catalog: withServers(c.m), shared: map[string]string{},
-		handled: map[string]bool{}, kept: map[string]string{}, around: map[string]bool{},
+		handled: map[string]bool{}, kept: map[string]string{}, gone: map[string]bool{}, around: map[string]bool{},
 		wrong: map[string]bool{}, twice: map[string]bool{}, project: map[string]bool{}, aside: map[string]bool{},
 	}
 	if connected {
@@ -98,6 +99,9 @@ func (c *computer) review(slug, path string, connected bool) RepoAudit {
 		f.WorktreeOf = WorktreeOwner(c.m, path)
 	}
 	f.addRoot("repo", path)
+	if !connected {
+		f.repo = f.entryBehind(slices.Concat(f.Sources, f.claudeEntries(path)))
+	}
 	if f.GitRoot, f.MainWorktree = f.roots[0].git.Place.Top, f.roots[0].git.Place.Main; f.GitRoot != "" {
 		// Connecting the main folder also writes into its linked worktrees.
 		for _, dir := range CoveredWorktrees(c.m, path, f.repo) {
@@ -174,7 +178,7 @@ func (f *folder) planHash() string {
 		}
 		fmt.Fprintf(h, "%s\x00%s\x00%s\x00%t\x00", s.ConfigPath, digest, s.SymlinkTarget, s.GitTracked)
 	}
-	fmt.Fprintf(h, "%s\x00%s", jsonDigest(f.shared), jsonDigest([]any{f.handled, f.kept}))
+	fmt.Fprintf(h, "%s\x00%s", jsonDigest(f.shared), jsonDigest([]any{f.handled, f.kept, f.gone}))
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 

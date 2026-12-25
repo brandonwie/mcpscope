@@ -43,7 +43,7 @@ func (f *folder) agents() (list []string) {
 
 // uses reports whether MCPScope would write for an agent if Git did not share its file.
 func (f *folder) uses(agent string) bool {
-	return !f.InManifest || slices.Contains(f.repo.Vendors, agent)
+	return !f.InManifest && len(f.repo.Vendors) == 0 || slices.Contains(f.repo.Vendors, agent)
 }
 
 // findShared finds the files of agents that Git shares. A file that only a worktree shares counts for
@@ -88,6 +88,9 @@ func (f *folder) findObstacles() {
 	if f.clash = f.codexClash(); !f.InManifest { // a connected folder keeps working, only connecting again fails
 		f.block(f.clash)
 	}
+	if !f.InManifest && len(f.agents()) == 0 { // the old entry of a moved folder can have only one
+		f.block("Git shares the config files of all its agents, and MCPScope does not change shared files. You can " + f.leaveOut(""))
+	}
 }
 
 // codexClash finds a server for which Codex has a command in its own settings, while connecting
@@ -97,9 +100,11 @@ func (f *folder) codexClash() string {
 	for _, s := range f.globals {
 		for _, own := range s.Servers {
 			srv := f.catalog.Servers[own.Name]
-			_, listed := f.repo.Servers[own.Name]
+			toggle, listed := f.repo.Servers[own.Name]
 			hasCommand, getsCommand := own.Transport == "stdio", srv.Transport == "stdio" && !srv.UsesDaemonStdio()
-			if s.Vendor != "codex" || listed || !f.handled[own.Name] || !srv.AllowsVendor("codex") || !slices.Contains(f.agents(), "codex") || hasCommand == getsCommand {
+			// A server that is off has its entry too, because the service does the switching.
+			if s.Vendor != "codex" || listed && f.InManifest || toggle.EffectiveExposure() != "native" ||
+				!f.replaces(own.Name, "codex") || hasCommand == getsCommand {
 				continue
 			}
 			has, gets := "an address", "a command"

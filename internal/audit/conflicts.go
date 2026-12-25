@@ -127,7 +127,9 @@ func (f *folder) addOwner(s ScopeSource) {
 		}
 		f.conflict(severity, "git_tracked_team_config", s.Vendor, "", file+" is shared in Git, so MCPScope does not change it.", remediation).RepoConfigPath = s.ConfigPath
 	case needed && f.uses(s.Vendor) && !s.GitTracked:
-		f.own = f.own || s.Vendor == "claude" && s.Owner == "user"
+		f.own = f.own || s.Vendor == "claude" && s.Owner == "user" || slices.ContainsFunc(s.Servers, func(srv AuditedServer) bool {
+			return !srv.RoutesThroughSelf && f.replaces(srv.Name, s.Vendor)
+		})
 	}
 }
 

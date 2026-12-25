@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"net/url"
 	"slices"
 	"strings"
 
@@ -52,20 +53,59 @@ func sameAddress(a, b string) bool {
 	return canonA == canonB
 }
 
+// entryBehind returns the entry of the repository that the files of another folder lead to, because
+// somebody moved or copied it. Connecting the folder starts with the agents and switches of that entry.
+func (c *computer) entryBehind(sources []ScopeSource) manifest.RepoConfig {
+	for _, s := range sources {
+		for _, srv := range s.Servers {
+			if repo, ok := c.m.Repos[repoIn(srv)]; ok && srv.RoutesThroughSelf && !srv.Disabled && !srv.Overridden && !s.GitTracked {
+				return repo
+			}
+		}
+	}
+	return manifest.RepoConfig{}
+}
+
+// repoIn returns the name of the repository in an entry that leads to MCPScope, or "".
+func repoIn(srv AuditedServer) string {
+	u, err := url.Parse(srv.URL)
+	if srv.Transport != "http" || err != nil {
+		return srv.ShimRepo
+	}
+	if slug, ok := manifest.ParseGatewayPath(u.Path); ok {
+		return slug
+	}
+	slug, _, _ := manifest.ParseBrokerPath(u.Path)
+	return slug
+}
+
 // sortServers finds out what a connect does with every server in the files of the folder.
 func (f *folder) sortServers() {
+	for name, toggle := range f.repo.Servers {
+		if !f.InManifest && toggle.Enabled && f.offers(name) {
+			f.handled[name] = true
+		}
+	}
 	for _, s := range f.Sources {
 		for _, srv := range s.Servers {
-			if s.Scope == "claude_project" || srv.Disabled || srv.Overridden || srv.RoutesThroughSelf {
+			if srv.Disabled || srv.Overridden {
+				continue
+			} else if srv.RoutesThroughSelf {
+				f.bringAlong(s, srv.Name)
+				continue
+			} else if s.Scope == "claude_project" {
 				continue
 			}
 			reason := KeepReason(srv, f.catalog)
-			if reason == "" && s.Scope != "repo" {
+			if f.replaces(srv.Name, s.Vendor) {
+				reason = ""
+			} else if reason == "" && s.Scope != "repo" {
 				reason = "only in a worktree"
 			}
 			if reason == "" {
 				f.handled[srv.Name] = true
 				delete(f.kept, srv.Name)
+				delete(f.gone, srv.Name)
 				if _, known := f.catalog.Servers[srv.Name]; !known {
 					addServer(f.catalog, srv)
 				}
@@ -76,11 +116,37 @@ func (f *folder) sortServers() {
 	}
 }
 
-// served reports whether an agent gets a server through MCPScope here, now or after a connect.
-func (f *folder) served(name, agent string) bool {
+// bringAlong looks at an entry that leads to MCPScope already, although the folder is not connected.
+// Without an entry behind it there are no switches, so connecting turns every server on that MCPScope has.
+func (f *folder) bringAlong(s ScopeSource, name string) {
+	own := s.Scope == "repo" || s.Scope == "claude_project" && s.ProjectRoot == f.RepoPath
+	if f.InManifest || !own || s.GitTracked || name == manifest.GatewayServerName {
+		return
+	}
+	if _, known := f.catalog.Servers[name]; !known && needed(s) {
+		f.gone[name] = true
+	} else if f.repo.Path == "" && f.offers(name) {
+		f.handled[name] = true
+		delete(f.kept, name)
+	}
+}
+
+// offers reports whether MCPScope has a server that agents can get through it.
+func (f *folder) offers(name string) bool {
 	srv := f.catalog.Servers[name]
+	return srv.Transport == "stdio" || srv.UsesDaemonProxy()
+}
+
+// replaces reports whether MCPScope answers an agent under this name here, now or after a connect. Then no
+// other entry with the name can stay, not even when the server is off.
+func (f *folder) replaces(name, agent string) bool {
 	_, listed := f.repo.Servers[name]
-	return (listed || f.handled[name]) && srv.UsesDaemonProxy() && srv.AllowsVendor(agent) && slices.Contains(f.agents(), agent)
+	return (listed || f.handled[name]) && f.offers(name) && f.catalog.Servers[name].AllowsVendor(agent) && slices.Contains(f.agents(), agent)
+}
+
+// served reports whether an agent gets a remote server through MCPScope here, now or after a connect.
+func (f *folder) served(name, agent string) bool {
+	return f.replaces(name, agent) && f.catalog.Servers[name].UsesDaemonProxy()
 }
 
 // has reports whether a config file in the folder gives an agent this server.

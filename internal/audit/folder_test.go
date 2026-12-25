@@ -1,6 +1,7 @@
 package audit_test
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"os/exec"
@@ -113,6 +114,103 @@ func TestReviewBringsAMovedRepositoryBack(t *testing.T) {
 	}
 }
 
+// The files of a folder that somebody moved still lead to MCPScope. A connect brings these servers along,
+// also in place of another entry with the same name.
+func TestReviewOfAFolderThatWasConnected(t *testing.T) {
+	webApp := newRepo(t, filepath.Join(isolatedHome(t), "web-app"))
+	routed := func(name string) string {
+		return `"` + name + `":{"type":"http","url":"http://127.0.0.1:8787/mcp/r/web-app/s/` + name + `"}`
+	}
+	write(t, filepath.Join(webApp, ".mcp.json"), `{"_comment":"mcpscope-generated","mcpServers":{`+routed("notion")+`,`+routed("linear")+`}}`)
+	got := review(t, webApp, newManifest(nil))
+	const want = "The config files point to MCPScope, but this folder is not connected. Connect it, so that MCPScope keeps them up to date. " +
+		"MCPScope will handle: notion. MCPScope does not have these servers any more, so connecting removes their entries: linear."
+	if got["explanation"] != want || got["recommended_action"] != "adopt" {
+		t.Errorf("%v: %v", got["recommended_action"], got["explanation"])
+	}
+	write(t, filepath.Join(webApp, ".codex", "config.toml"), "[mcp_servers.notion]\nurl = \"https://mcp.notion.com/mcp\"\nhttp_headers = { X-Key = \"hunter2horse\" }\n")
+	if text := review(t, webApp, newManifest(nil))["explanation"].(string); !strings.Contains(text, "MCPScope will handle: notion.") || strings.Contains(text, "Stays as it is") {
+		t.Errorf("%s", text)
+	}
+
+	// Codex has the address of a server that MCPScope lost, so nothing goes away.
+	write(t, filepath.Join(webApp, ".codex", "config.toml"), codexRemote)
+	if text := review(t, webApp, newManifest(nil))["explanation"].(string); !strings.Contains(text, "MCPScope will handle: linear, notion.") || strings.Contains(text, "any more") {
+		t.Errorf("%s", text)
+	}
+
+	// While its old entry is there, connecting starts with the agents and switches of that one. MCPScope
+	// answers for a server that is off too, so an own entry with its name cannot stay.
+	write(t, filepath.Join(webApp, ".codex", "config.toml"), codexLocal)
+	write(t, filepath.Join(webApp, ".mcp.json"), `{"_comment":"mcpscope-generated","mcpServers":{`+routed("notion")+`,`+routed("linear")+`,`+postgresEntry+`}}`)
+	if err := os.Symlink("mine", filepath.Join(webApp, ".agents")); err != nil {
+		t.Fatal(err)
+	}
+	m := newManifest(map[string]manifest.RepoConfig{"web-app": {Path: "/srv/web-app", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{
+		"notion": {}, "postgres-local": {}, "sentry": {Enabled: true, Exposure: "gateway"},
+	}}})
+	m.Servers["postgres-local"] = manifest.ServerConfig{Transport: "stdio", Command: "postgres-mcp"}
+	m.Servers["sentry"] = manifest.ServerConfig{Transport: "http", URL: "https://mcp.sentry.dev/mcp", AuthTier: "broker"}
+	const moved = "There are MCP settings here already, so MCPScope makes a backup first. MCPScope will handle: postgres-local, sentry. " +
+		"MCPScope does not have these servers any more, so connecting removes their entries: linear."
+	if got := review(t, webApp, m); got["explanation"] != moved || got["can_adopt_safe"] != true || got["requires_takeover"] != true {
+		t.Errorf("%v: %v", got["requires_takeover"], got["explanation"])
+	}
+
+	// It can have only agents whose files Git shares by now.
+	git(t, "-C", webApp, "add", ".codex")
+	m.Repos["web-app"] = manifest.RepoConfig{Path: "/srv/web-app", Vendors: []string{"codex"}}
+	const shared = "MCPScope cannot connect this folder yet. Git shares the config files of all its agents, and MCPScope does not change shared files. " +
+		"You can connect read only: `mcpscope adopt ~/web-app --shadow`."
+	if got := review(t, webApp, m); got["explanation"] != shared || got["recommended_action"] != "none" {
+		t.Errorf("%v: %v", got["recommended_action"], got["explanation"])
+	}
+}
+
+// The old entry of a folder is the one that its agents still use. Otherwise all servers in its files are on.
+func TestReviewFindsTheOldEntryOfAFolder(t *testing.T) {
+	home := isolatedHome(t)
+	const (
+		notion = `"notion":{"type":"http","url":"http://127.0.0.1:8787/mcp/r/web-app/s/notion"}`
+		shim   = `"notion":{"command":"mcpscope","args":["stdio-shim","--repo","web-app","--server","notion","--","notion-mcp"]}`
+	)
+	m := newManifest(map[string]manifest.RepoConfig{"web-app": {Path: "/srv/web-app", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"sentry": {Enabled: true}}}})
+	m.Servers["sentry"] = manifest.ServerConfig{Transport: "http", URL: "https://mcp.sentry.dev/mcp", AuthTier: "broker"}
+	for name, tc := range map[string]struct {
+		files map[string]string
+		setup setup
+		found bool
+	}{
+		"an address":     {map[string]string{".mcp.json": mcpJSON(notion)}, nil, true},
+		"the gateway":    {map[string]string{".mcp.json": mcpJSON(`"mcpscope":{"type":"http","url":"http://127.0.0.1:8787/mcp/r/web-app/gateway"}`)}, nil, true},
+		"a local server": {map[string]string{".codex/config.toml": "[mcp_servers.notion]\ncommand = \"mcpscope\"\nargs = [\"stdio-shim\", \"--repo\", \"web-app\", \"--server\", \"notion\", \"--\", \"notion-mcp\"]\n"}, nil, true},
+		"the settings of Claude": {nil, func(repo string) error {
+			write(t, filepath.Join(home, ".claude.json"), `{"projects":{"`+repo+`":`+mcpJSON(shim)+`}}`)
+			return nil
+		}, true},
+		"a very old address":   {map[string]string{".mcp.json": mcpJSON(`"notion":{"type":"http","url":"http://127.0.0.1:8787/mcp/s/notion"}`)}, nil, false},
+		"an entry that is off": {map[string]string{".mcp.json": mcpJSON(strings.Replace(notion, `{"type"`, `{"disabled":true,"type"`, 1))}, nil, false},
+		"a shared file":        {map[string]string{".mcp.json": mcpJSON(notion)}, share(".mcp.json"), false},
+		"a file behind another": {map[string]string{
+			"opencode.json":           `{"mcp":{"servers":{"notion":{"type":"remote","url":"http://127.0.0.1:8787/mcp/r/web-app/s/notion"}}}}`,
+			".opencode/opencode.json": `{"mcp":{"servers":{"notion":{"type":"local","command":["notion-mcp"]}}}}`,
+		}, nil, false},
+	} {
+		webApp := newRepo(t, filepath.Join(home, strings.ReplaceAll(name, " ", "-"), "web-app"))
+		for rel, body := range tc.files {
+			write(t, filepath.Join(webApp, rel), body)
+		}
+		if tc.setup != nil {
+			if err := tc.setup(webApp); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if text := review(t, webApp, m)["explanation"].(string); strings.Contains(text, "MCPScope will handle: sentry.") != tc.found {
+			t.Errorf("%s: %s", name, text)
+		}
+	}
+}
+
 // Codex does not start in a folder when its own settings have a command for a server and the file in
 // the folder has an address, or the other way round. So connecting refuses that, and the review names it.
 func TestReviewNamesAServerThatWouldStopCodex(t *testing.T) {
@@ -126,24 +224,27 @@ func TestReviewNamesAServerThatWouldStopCodex(t *testing.T) {
 			"Remove it there with `codex mcp remove %[2]s`, or connect without Codex: `mcpscope adopt ~/web-app --takeover-foreign --vendors "
 	)
 	notion := fmt.Sprintf(clash, "a command", "notion", "an address")
-	on := map[string]manifest.ServerToggle{"notion": {Enabled: true}}
+	on, gateway := map[string]manifest.ServerToggle{"notion": {Enabled: true}}, map[string]manifest.ServerToggle{"notion": {Enabled: true, Exposure: "gateway"}}
 	for _, tc := range []struct {
 		name, settings string
-		repo           *manifest.RepoConfig // nil for a folder that is not connected
+		repo           *manifest.RepoConfig // nil when MCPScope does not know the folder
 		says           string
 	}{
 		{"a command", fmt.Sprintf(command, "notion"), nil, "MCPScope cannot connect this folder yet. " + notion + "agy,claude,opencode`."},
 		{"a command for a server that nobody has here", fmt.Sprintf(command, "linear"), nil, ""},
 		{"the same address", fmt.Sprintf(address, "notion"), nil, ""},
+		{"an address", fmt.Sprintf(address, "postgres-local"), nil, "MCPScope cannot connect this folder yet. " + fmt.Sprintf(clash, "an address", "postgres-local", "a command") + "agy,claude,opencode`."},
 		{"a connected folder", fmt.Sprintf(command, "notion"), &manifest.RepoConfig{Vendors: []string{"claude", "codex"}}, notion + "claude`. Then: Let MCPScope take it over after a backup: "},
 		{"a server that is on the list already", fmt.Sprintf(command, "notion"), &manifest.RepoConfig{Vendors: []string{"claude", "codex"}, Servers: on}, ""},
 		{"a folder without Codex", fmt.Sprintf(command, "notion"), &manifest.RepoConfig{Vendors: []string{"claude"}}, ""},
+		{"a moved folder", fmt.Sprintf(command, "notion"), &manifest.RepoConfig{Path: "/srv/web-app", Vendors: []string{"claude", "codex"}, Servers: on}, "MCPScope cannot connect this folder yet. " + notion + "claude`."},
+		{"a moved folder where Codex asks the gateway", fmt.Sprintf(command, "notion"), &manifest.RepoConfig{Path: "/srv/web-app", Vendors: []string{"claude", "codex"}, Servers: gateway}, ""},
 	} {
 		write(t, filepath.Join(home, ".codex", "config.toml"), tc.settings)
 		m := newManifest(nil)
 		m.Servers["postgres-local"] = manifest.ServerConfig{Transport: "stdio", StdioMode: "direct", Command: "postgres-mcp"}
 		if tc.repo != nil {
-			tc.repo.Path = webApp
+			tc.repo.Path = cmp.Or(tc.repo.Path, webApp)
 			m.Repos = map[string]manifest.RepoConfig{"web-app": *tc.repo}
 		}
 		got := review(t, webApp, m)
@@ -151,7 +252,7 @@ func TestReviewNamesAServerThatWouldStopCodex(t *testing.T) {
 		if !strings.Contains(text, tc.says) || strings.Contains(text, "does not start") != (tc.says != "") || strings.Contains(text, "cannot update") {
 			t.Errorf("%s: %s", tc.name, text)
 		}
-		if blocked := tc.repo == nil && tc.says != ""; blocked != (got["recommended_action"] == "none") || blocked == (got["can_adopt_safe"] == true) {
+		if blocked := got["in_manifest"] == false && tc.says != ""; blocked != (got["recommended_action"] == "none") || blocked == (got["can_adopt_safe"] == true) {
 			t.Errorf("%s: %v, %v", tc.name, got["recommended_action"], got["can_adopt_safe"])
 		}
 	}
