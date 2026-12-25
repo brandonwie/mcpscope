@@ -206,7 +206,7 @@ func (r *restoration) run() error {
 	if r.rec.RepoPath != "" && r.next != nil {
 		keeper, blocked := handBack(r.next, realPath(r.rec.RepoPath), r.repos[0].slug, renderer.Options{StateDir: r.state})
 		for _, f := range blocked {
-			r.skip("%s", withRepair(fmt.Sprintf("%s does not have the servers of %s, because %s", renderer.Tilde(f.Path), keeper, f.Reason), f.Repair))
+			r.skip("%s", withRepair(fmt.Sprintf("%s does not have the servers of %s, because %s.", renderer.Tilde(f.Path), keeper, f.Reason), f.Repair))
 		}
 	}
 	r.rep.RemovedPaths = slices.DeleteFunc(r.rep.RemovedPaths, func(path string) bool {
@@ -425,25 +425,25 @@ func (r *restoration) cleanRepos() error {
 	return nil
 }
 
-// withRepair ends a sentence about a file, and adds the command that helps.
-func withRepair(sentence, command string) string {
-	if sentence += "."; command != "" {
-		sentence += " Repair it with: " + command
+// withRepair adds the command that helps to a sentence about a file, unless it is there already.
+func withRepair(note, command string) string {
+	if command != "" && !strings.Contains(note, command) {
+		note += " Repair it with: " + command
 	}
-	return sentence
+	return note
 }
 
 // refused notes a file that the renderer left alone. When the report already says why it did not come back,
-// only one thing is missing: whether the entries of MCPScope are still in it.
+// only the rest is missing: whether the entries of MCPScope are still in it, and the command that helps.
 func (r *restoration) refused(a renderer.Action, hasEntries bool) {
 	const still = " The entries of MCPScope are still in it."
 	note, said := r.notes[a.Path]
 	if !said {
-		note = withRepair(renderer.Tilde(a.Path)+": "+a.Detail, a.Repair)
-	} else if hasEntries && !strings.HasSuffix(note, still) {
+		note = renderer.Tilde(a.Path) + ": " + a.Detail + "."
+	} else if hasEntries && !strings.Contains(note, still) {
 		note += still
 	}
-	r.notes[a.Path] = note
+	r.notes[a.Path] = withRepair(note, a.Repair)
 }
 
 // putReceiptsBack tells the renderer again what is MCPScope's own in the files that are back.

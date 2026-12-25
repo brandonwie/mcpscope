@@ -106,6 +106,7 @@ func TestARestoreLeavesEntriesThatSomebodyNeeds(t *testing.T) {
 	for name, tc := range map[string]struct {
 		now    func(s *sandbox, web, place string)
 		change func(s *sandbox, web string) (id string)
+		repair string
 	}{
 		"another repository has a link to the same file": {now: func(s *sandbox, web, place string) {
 			api := s.newRepo("api-server")
@@ -127,7 +128,7 @@ func TestARestoreLeavesEntriesThatSomebodyNeeds(t *testing.T) {
 		"the repository stays connected": {change: func(s *sandbox, web string) string {
 			s.connect(web, with("notion"))
 			return s.connect(web, with("notion", "postgres-local")).BackupID
-		}},
+		}, repair: " Repair it with: mcpscope adopt ~/web-app --takeover-foreign"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newSandbox(t)
@@ -148,7 +149,7 @@ func TestARestoreLeavesEntriesThatSomebodyNeeds(t *testing.T) {
 			if got := s.read(place); got != text {
 				t.Errorf("the file changed: %s", got)
 			}
-			want := "~/web-app/.mcp.json did not come back, because it is a link to ~/dot/mcp.json now. The entries of MCPScope are still in it."
+			want := "~/web-app/.mcp.json did not come back, because it is a link to ~/dot/mcp.json now. The entries of MCPScope are still in it." + tc.repair
 			if len(rep.Skipped) != 1 || rep.Skipped[0] != want {
 				t.Errorf("%q", rep.Skipped)
 			}
@@ -163,9 +164,18 @@ func TestARestoreLeavesEntriesThatSomebodyNeeds(t *testing.T) {
 // A link that the owner changed since then stays too, and so does a folder in the place of a file. One of them
 // made the whole restore fail, and through the other one the restore wrote into the folder of somebody else.
 func TestARestoreGoesAroundWhatIsInItsPlace(t *testing.T) {
-	for now, put := range map[string]func(s *sandbox, path string){
-		"a link to ~/dot/other": func(s *sandbox, path string) { s.must(os.Symlink(filepath.Join(s.home, "dot", "other"), path)) },
-		"a file":                func(s *sandbox, path string) { s.write(path, "so that no folder can come here\n") },
+	for now, tc := range map[string]struct {
+		put    func(s *sandbox, path string)
+		repair string
+	}{
+		"a link to ~/dot/other": {
+			func(s *sandbox, path string) { s.must(os.Symlink(filepath.Join(s.home, "dot", "other"), path)) },
+			"mcpscope adopt ~/web-app --takeover-foreign",
+		},
+		"a file": {
+			func(s *sandbox, path string) { s.write(path, "so that no folder can come here\n") },
+			"mv -n ~/web-app/.codex ~/web-app/.codex-old",
+		},
 	} {
 		t.Run(now, func(t *testing.T) {
 			s := newSandbox(t)
@@ -178,14 +188,17 @@ func TestARestoreGoesAroundWhatIsInItsPlace(t *testing.T) {
 			s.must(os.Symlink(filepath.Join(dot, "codex"), codex))
 			undo := s.restore(s.connect(web, takeover).BackupID).UndoBackupID // so this one has a real folder, and the link is there again
 			s.must(os.Remove(codex))
-			put(s, codex)
+			tc.put(s, codex)
 			s.must(os.Remove(claude))
 			s.write(filepath.Join(claude, "README.md"), "a folder now\n")
 			files := s.tree(dot, claude, codex)
 
 			rep := s.restore(undo)
 			s.same("the files of the owner", s.tree(dot, claude, codex), files)
-			want := []string{"~/web-app/.codex did not come back, because it is " + now + " now.", "~/web-app/.mcp.json did not come back, because it is a folder now."}
+			want := []string{
+				"~/web-app/.codex did not come back, because it is " + now + " now. Repair it with: " + tc.repair,
+				"~/web-app/.mcp.json did not come back, because it is a folder now. Repair it with: mcpscope adopt ~/web-app --vendors agy,codex,opencode",
+			}
 			if !slices.Equal(rep.Skipped, want) {
 				t.Errorf("%q", rep.Skipped)
 			}

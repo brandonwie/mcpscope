@@ -520,7 +520,7 @@ func TestRestoreOfARemovalSaysWhatItLeavesAlone(t *testing.T) {
 		id := s.remove("sentry").BackupID
 		s.git(s.at("mobile-app"), "add", "-f", ".mcp.json")
 		shared := s.read(s.at("mobile-app/.mcp.json"))
-		s.says(s.takeBack(id), "~/mobile-app/.mcp.json", "Git")
+		s.says(s.takeBack(id), "~/mobile-app/.mcp.json", "Git", "Repair it with: mcpscope adopt ~/mobile-app")
 		if got := s.read(s.at("mobile-app/.mcp.json")); got != shared {
 			t.Errorf("a file that Git shares changed: %s", got)
 		}

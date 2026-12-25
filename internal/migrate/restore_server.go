@@ -311,7 +311,7 @@ func (r serverRestore) writeEntries() error {
 			case a.Status == "removed":
 				r.rep.RemovedPaths = append(r.rep.RemovedPaths, a.Path)
 			case strings.HasPrefix(a.Status, "refused") && !slices.Contains(r.inPlace, a.Path):
-				r.notes[a.Path] = fmt.Sprintf("%s: %s.", renderer.Tilde(a.Path), a.Detail)
+				r.refused(a, false)
 			}
 		}
 	}
