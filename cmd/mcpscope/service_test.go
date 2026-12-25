@@ -296,6 +296,24 @@ func testTwoInstallsAtOnce(t *testing.T) {
 	}
 }
 
+// The app reads the status next to an error too, so it must be true when nothing was done.
+func TestServiceWithoutItsLock(t *testing.T) { onBoth(t, testServiceWithoutItsLock) }
+
+func testServiceWithoutItsLock(t *testing.T) {
+	home := testHome(t)
+	manager := &fakeServiceManager{t: t, home: home}
+	manageWith(t, manager.call)
+	installServiceFile(t)
+	manager.start()
+	if err := os.Mkdir(filepath.Join(home, "service.lock"), 0o700); err != nil { // so nobody can get it
+		t.Fatal(err)
+	}
+	out, err := captureRun(t, "service", "restart", "--json")
+	if s := decode[serviceStatus](t, out); err == nil || !s.Installed || !s.Loaded || !s.SocketAlive || len(manager.changes()) > 0 {
+		t.Errorf("%+v, %v", s, err)
+	}
+}
+
 // Without its program or its file, a service does not start at the next login, although it runs now.
 func TestServiceStatusOfALostService(t *testing.T) { onBoth(t, testServiceStatusOfALostService) }
 

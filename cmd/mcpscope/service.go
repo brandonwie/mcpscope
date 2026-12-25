@@ -473,8 +473,9 @@ func setupService(fs *flag.FlagSet) action {
 // changeService installs, restarts or removes the service. After a start it also returns who answers. One
 // command at a time does that: of two at once, the slower one would take back what the other one did.
 func changeService(s serviceStatus, verb string) (after serviceStatus, now *broker.DaemonInfo, err error) {
+	after = s
 	if err := s.mayChange(verb); err != nil {
-		return s, nil, err
+		return after, nil, err
 	}
 	err = manifest.WithLock(filepath.Join(manifest.DefaultStateDir(), "service"), func() (err error) {
 		if s, err = getServiceStatus(); err != nil { // the one before can have changed it
