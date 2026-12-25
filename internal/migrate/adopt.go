@@ -58,7 +58,7 @@ type AdoptReport struct {
 	Agents               []string         `json:"agents"`         // MCPScope writes config files for them
 	SkippedAgents        []FileNote       `json:"skipped_agents"` // left out, because Git shares their file
 	BlockedFiles         []FileNote       `json:"blocked_files"`  // files that stop the change
-	LeftFiles            []FileNote       `json:"left_files"`     // of agents that left, but entries stay in them
+	LeftFiles            []FileNote       `json:"left_files"`     // of agents that left: what cannot go away there
 	Notes                []string         `json:"notes"`          // sentences about effects that the other fields do not show
 	AdoptedServers       []string         `json:"adopted_servers"`
 	ServersOn            []string         `json:"servers_on"` // all that are on in the repository now, not only new ones
@@ -135,6 +135,7 @@ type connection struct {
 	behind string              // the name of the entry that a new folder has belonged to so far, or ""
 	was    manifest.RepoConfig // the entry of the folder so far, empty when it has none
 	repo   manifest.RepoConfig // the entry after
+	left   []string            // agents that MCPScope writes no config for any more, and that have some
 	prune  []pruning
 }
 
@@ -156,6 +157,9 @@ func adopt(opts AdoptOptions) (*AdoptReport, error) {
 	c.listRisks()
 	if err := c.checkFiles(); err != nil {
 		return c.rep, err
+	}
+	if err := c.findLeft(); err != nil {
+		return nil, err
 	}
 	if opts.DryRun {
 		c.rep.Mode = "dry_run"
@@ -345,34 +349,38 @@ func (c *connection) record(kind string) BackupRecord {
 	return BackupRecord{Kind: kind, RepoSlug: c.folder.Name, RepoPath: c.folder.Path, ManifestPath: c.ManifestPath, PlanSHA256: c.rep.PlanSHA256}
 }
 
-// leaving returns the agents that MCPScope writes no config for any more, and that have some. The
-// old entry does not name all of them: read only, it names none, and the files are still there.
-// An agent without an entry of MCPScope is not in the list, because its file is not ours to save
-// or to put back.
-func (c *connection) leaving() ([]string, error) {
-	others := slices.DeleteFunc(slices.Clone(renderer.Agents), func(agent string) bool { return slices.Contains(c.repo.Vendors, agent) })
+// findLeft finds the agents that leave. The old entry does not name all of them: read only, it names
+// none, and the files are still there. An agent without an entry of MCPScope is not in the list,
+// because its file is not ours to save or to put back.
+func (c *connection) findLeft() error {
+	if c.ShadowOnly { // the files stay as they are
+		return nil
+	}
 	opts := c.renderOptions()
 	opts.DryRun = true
-	found, err := renderer.CleanAgents(c.m, c.folder.Name, others, opts)
+	found, err := renderer.CleanAgents(c.m, c.folder.Name, c.others(), opts)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return slices.DeleteFunc(others, func(agent string) bool {
+	c.left = slices.DeleteFunc(c.others(), func(agent string) bool {
 		return !slices.Contains(c.was.Vendors, agent) && !slices.ContainsFunc(found.Actions, func(a renderer.Action) bool { return a.Vendor == agent })
-	}), nil
+	})
+	c.rep.LeftFiles = leftFiles(found)
+	return nil
+}
+
+// others returns the agents that the repository does not have.
+func (c *connection) others() []string {
+	return slices.DeleteFunc(slices.Clone(renderer.Agents), func(agent string) bool { return slices.Contains(c.repo.Vendors, agent) })
 }
 
 // save connects the repository.
 func (c *connection) save() error {
-	left, err := c.leaving()
-	if err != nil {
-		return err
-	}
 	id, err := withBackup(c.StateDir, c.record("connect"), func(b *change) error {
 		if err := b.save("manifest", "", c.ManifestPath); err != nil {
 			return err
 		}
-		if err := b.savePlaces(c.m, c.folder.Name, append(slices.Clone(c.repo.Vendors), left...), c.renderOptions()); err != nil {
+		if err := b.savePlaces(c.m, c.folder.Name, append(slices.Clone(c.repo.Vendors), c.left...), c.renderOptions()); err != nil {
 			return err
 		}
 		for _, p := range c.prune {
@@ -382,7 +390,7 @@ func (c *connection) save() error {
 			b.at(p.path).Removed = p.entries
 		}
 		return b.plan(c.m)
-	}, func() error { return c.write(left) })
+	}, c.write)
 	if err != nil {
 		return err
 	}
@@ -393,13 +401,11 @@ func (c *connection) save() error {
 // write makes the change. The settings come before the config files: an entry there that leads to a
 // server that MCPScope does not know is dead, and the next connect would remove it. The global configs
 // come last: their servers go away only when MCPScope answers for them.
-func (c *connection) write(left []string) error {
+func (c *connection) write() error {
 	return inOrder(
 		c.takeReceipts,
 		func() error { return manifest.Save(c.ManifestPath, c.m) },
-		c.writeFiles,
-		func() error { return c.cleanFiles(left) },
-		c.pruneGlobals,
+		c.writeFiles, c.cleanFiles, c.pruneGlobals,
 	)
 }
 
@@ -417,11 +423,11 @@ func (c *connection) writeFiles() (err error) {
 	return c.rep.Render.RefusedError()
 }
 
-func (c *connection) cleanFiles(left []string) error {
-	if len(left) == 0 {
+func (c *connection) cleanFiles() error {
+	if len(c.left)+len(c.rep.LeftFiles) == 0 {
 		return nil
 	}
-	cleaned, err := renderer.CleanAgents(c.m, c.folder.Name, left, c.renderOptions())
+	cleaned, err := renderer.CleanAgents(c.m, c.folder.Name, c.others(), c.renderOptions())
 	if err != nil {
 		return err
 	}

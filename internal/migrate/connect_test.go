@@ -308,6 +308,25 @@ func TestAgentsLeaveAlsoAfterReadOnly(t *testing.T) {
 	}
 }
 
+// The file of an agent that leaves can have servers of the owner by now. The dry run did not say that a
+// part of MCPScope stays for them.
+func TestADryRunNamesTheFilesThatStay(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.connect(web, with("notion"))
+	plugin := filepath.Join(web, ".agents", "plugins", "mcpscope-repo")
+	config := filepath.Join(plugin, "mcp_config.json")
+	s.write(config, strings.Replace(s.read(config), `"mcpServers": {`, `"mcpServers": { `+postgresEntry+`,`, 1))
+	want := []FileNote{{Agent: "agy", Path: filepath.Join(plugin, "plugin.json"), Reason: "your own servers in mcp_config.json need it"}}
+	for _, change := range []func(*AdoptOptions){dryRun, func(*AdoptOptions) {}} {
+		rep := s.connect(web, change, func(o *AdoptOptions) { o.Vendors = []string{"claude", "codex"} })
+		if !slices.Equal(rep.LeftFiles, want) {
+			t.Errorf("%s: %+v", rep.Mode, rep.LeftFiles)
+		}
+	}
+}
+
 // A file that Git shares can come from other people. Its entries must not give the folder the
 // servers of another repository.
 func TestASharedFileBringsNoServersAlong(t *testing.T) {
