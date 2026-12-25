@@ -43,7 +43,7 @@ struct RequestDetails: View {
                     Text(row.result ?? "")
                 }
             }
-            if let error = row.event.error, !error.isEmpty { Text(error).font(.detail) }
+            if let error = row.error { Text(error).font(.detail) }
         }
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)

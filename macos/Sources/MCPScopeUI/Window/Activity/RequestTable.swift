@@ -39,7 +39,7 @@ struct RequestTable: View {
                     if let glyph = row.glyph { GlyphView(glyph: glyph, size: 12).frame(width: 14).accessibilityHidden(true) }
                     Text(row.result ?? "").lineLimit(1)
                 }
-                .help([row.result, row.event.error].compactMap { $0 }.joined(separator: "\n"))
+                .help([row.result, row.error].compactMap { $0 }.joined(separator: "\n"))
             }
             .width(min: 90, ideal: 204)
             TableColumn("Duration") { row in

@@ -58,17 +58,23 @@ final class TroubledSample: PartialBackend {
         }
     }
 
-    /// Every further call has five requests more.
+    /// Every further call has five requests more. One of them fails, and one asks a server that is live for its own tools.
     func activity() async throws -> [ActivityEvent] {
         if hasDamagedSettings { return [] }
         if requests.isEmpty { requests = try await sample.activity() }
         requests += try (1 ... 5).map { index in
-            let fails = index == 4
-            return try decode([
-                "timestamp": ISO8601DateFormatter().string(from: .now), "server": fails ? "figma" : "notion", "repo": "web-app", "method": "tools/call",
-                "tool": fails ? "get_screenshot" : "notion-search", "cache_status": "MISS", "status_code": fails ? 502 : 200,
-                "latency_ms": 340 + index, "error": fails ? Self.longError : "",
-            ] as [String: Any])
+            var event: [String: Any] = [
+                "timestamp": ISO8601DateFormatter().string(from: .now), "server": "notion", "repo": "web-app", "method": "tools/call",
+                "tool": "notion-search", "cache_status": "MISS", "status_code": 200, "latency_ms": 340 + index,
+            ]
+            if index == 2 {
+                event.merge(["server": "postgres-local", "method": "tools/list", "tool": "", "blocked": "off",
+                             "error": "MCPScope: postgres-local is live in web-app, through the gateway. Use the tool mcpscope_call_tool of the server mcpscope"]) { $1 }
+            } else if index == 4 {
+                event.merge(["server": "figma", "tool": "get_screenshot", "status_code": 502, "error": Self.longError,
+                             "reason": "figma has a problem of its own (HTTP 502)"]) { $1 }
+            }
+            return try decode(event)
         }
         return requests
     }

@@ -49,6 +49,6 @@ private struct RecentRequest: View {
             .foregroundStyle(.detail)
         }
         .accessibilityElement(children: .combine)
-        .help(row.event.error ?? row.request)
+        .help(row.error ?? row.request)
     }
 }

@@ -8,6 +8,7 @@ extension MCPScopeSmoke {
     static func checkActivityPage() async throws {
         try checkRequestWords()
         try checkRequestErrors()
+        try checkRequestReasons()
         try checkRequestTimes()
         try checkRequestSearch()
         try checkRequestRows()
@@ -42,6 +43,12 @@ extension MCPScopeSmoke {
             let row = try request(["blocked": reason, "status_code": 503, "error": "MCPScope: no", "latency_ms": 0])
             try expect(row.result == words && row.glyph == glyph && row.isProblem && row.duration == nil, "the reason \(reason): \(row)")
         }
+        // An agent also asks the own entry of a server that is live, and gets the tools through the gateway.
+        let elsewhere: [String: Any] = ["blocked": "off", "error": "MCPScope: notion is live in web-app, through the gateway. Use the tool mcpscope_call_tool"]
+        let call = try request(elsewhere), list = try request(elsewhere.merging(["method": "tools/list", "tool": ""]) { $1 })
+        try expect(list.result == "Live through the gateway" && list.glyph == nil && !list.isProblem && list.duration == nil, "nothing is off, and no tool is missing: \(list)")
+        try expect(call.result == "Live through the gateway" && call.isProblem, "a call that has to go another way")
+
         let report = try request(["error": "HTTP 502 from the server", "status_code": 502]).report
         try expect(report.contains("Server: notion") && report.contains("Request: tools/call search") && report.contains("Duration: 412 ms")
                    && report.hasSuffix("Error: HTTP 502 from the server"), "everything for Copy: \(report)")
@@ -50,10 +57,6 @@ extension MCPScopeSmoke {
     private static func checkRequestErrors() throws {
         let texts = [
             "Post \"https://mcp.notion.example\": context canceled": "Cancelled by the agent",
-            "server \"notion\" was disabled or revoked while calling search": "Turned off meanwhile",
-            "MCPScope: server \"notion\" is currently disabled. Re-enable it in MCPScope.": "Blocked: off or paused",
-            "MCPScope: server \"notion\" is routed through the Plane B gateway (mcpscope)": "Blocked: live through the gateway",
-            "MCPScope: server \"notion\" requires sign-in. Open MCPScope in your menu bar -> Accounts -> Sign In.": "Signed out",
             "oauth sign-in required": "Signed out",
             "upstream rejected OAuth token": "Signed out",
             "server \"notion\" is missing a vaulted header secret": "Key missing",
@@ -66,6 +69,8 @@ extension MCPScopeSmoke {
             "upstream answered HTTP 403": "Not allowed (HTTP 403)",
             "HTTP request failed: HTTP 502": "Failed (HTTP 502)",
             "MCPScope: tool search\n  is unknown": "tool search is unknown",
+            // The server has written this for a person, and the connection is fine.
+            "upstream RPC error -32602: timeout must be a number": "upstream RPC error -32602: timeout must be a number",
         ]
         for (error, words) in texts {
             // Nearly every failure has the status 200, because the answer itself is one of the protocol.
@@ -73,6 +78,39 @@ extension MCPScopeSmoke {
             try expect(row.result == words && row.glyph == .problem && row.isProblem, "\(error) as \(words): \(row.result ?? "nothing")")
         }
         try expect(try request(["status_code": 504]).result == "No answer in time (HTTP 504)", "only a number")
+
+        // An older service gives no code for a request that it stops itself, only these texts.
+        let refusals: [(String, String, StateGlyph?)] = [
+            ("is currently disabled. Re-enable it in MCPScope.", "Blocked: off or paused", nil),
+            ("is routed through the Plane B gateway (mcpscope)", "Live through the gateway", nil),
+            ("requires sign-in. Open MCPScope in your menu bar -> Accounts -> Sign In.", "Blocked: signed out", .problem),
+            ("is missing a vaulted header secret. Run: mcpscope vault set-header notion", "Blocked: key missing", .problem),
+            ("was disabled or revoked while calling \"search\"", "Turned off meanwhile", nil),
+        ]
+        for (text, words, glyph) in refusals {
+            let row = try request(["error": "MCPScope: server \"notion\" " + text])
+            try expect(row.result == words && row.glyph == glyph && row.isProblem && row.duration == nil, "\(text) as \(words): \(row)")
+        }
+    }
+
+    /// A newer service has words for each error. They stand in the row when there are no shorter ones, and the details have both.
+    private static func checkRequestReasons() throws {
+        let reasons = [
+            ("exec: \"npx\": executable file not found in $PATH", "The command npx is not installed", "The command npx is not installed"),
+            ("the command did not answer in time", "The command of notion did not answer in time", "The command did not answer in time"),
+            ("upstream RPC error -32602: no timeout", "notion answered \"no timeout\"", "Answered \"no timeout\""),
+            ("upstream notion-id HTTP 429", "notion got too many requests (HTTP 429)", "Too many requests (HTTP 429)"),
+        ]
+        for (error, reason, words) in reasons {
+            let row = try request(["error": error, "reason": reason])
+            try expect(row.result == words && row.error == "\(reason)\n\(error)" && row.matches(reason) && row.matches(error), "\(error) as \(words): \(row)")
+        }
+        // These words have the text of the error in them, or the other way round.
+        let quote = try request(["error": "a new error", "reason": "The request to notion failed with \"a new error\""])
+        try expect(quote.result == "a new error" && quote.error == "a new error", "nothing twice: \(quote)")
+        let own = "MCPScope: The service stopped or restarted during the request. Try again"
+        let stopped = try request(["error": own, "reason": "The service stopped or restarted during the request"])
+        try expect(stopped.result == "The service stopped or restarted during the request" && stopped.error == own, "the text of MCPScope has the words: \(stopped)")
     }
 
     private static func checkRequestTimes() throws {

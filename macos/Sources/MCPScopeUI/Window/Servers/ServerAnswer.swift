@@ -113,7 +113,7 @@ private struct LastFailure: View {
     let server: CatalogServerRow
 
     var body: some View {
-        if let time = store.activity.events.first(where: { $0.server == server.brokerKey && $0.failed })?.time {
+        if let time = store.activity.events.first(where: { $0.server == server.brokerKey && $0.isProblem })?.time {
             Text("Last failed request: \(RequestRow.time(time, seconds: false))").font(.detail).foregroundStyle(.detail)
         }
     }

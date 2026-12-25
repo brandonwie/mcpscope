@@ -13,6 +13,10 @@ public struct RequestRow: Identifiable, Equatable, Sendable {
     /// How it ended, in a few words. Nil when the server simply answered.
     public let result: String?
     public let glyph: StateGlyph?
+    /// How long the server took. Nil when the request never reached it.
+    public let duration: String?
+    /// The error in words for a person, and below them its text. Nil when there was none.
+    public let error: String?
     /// The columns and the error, ready for a search.
     private let searchText: String
 
@@ -29,16 +33,21 @@ public struct RequestRow: Identifiable, Equatable, Sendable {
             (server, repo) = (names[event.server] ?? event.server, event.repo)
         }
         request = RequestWords.request(of: event)
-        (result, glyph) = RequestWords.ending(of: event)
-        searchText = Self.searchable([server, request, event.method, repo, result, event.error].compactMap { $0 }.joined(separator: "\n"))
+        let ending = RequestWords.ending(of: event, server: server)
+        (result, glyph) = (ending.words, ending.glyph)
+        duration = ending.isRefusal ? nil : RequestWords.duration(event.latencyMS)
+        error = Self.wholeError(of: event)
+        searchText = Self.searchable([server, request, event.method, repo, result, error].compactMap { $0 }.joined(separator: "\n"))
     }
 
-    /// How long the server took. Nil when the request never reached it.
-    public var duration: String? { event.blocked == nil ? RequestWords.duration(event.latencyMS) : nil }
+    public var isProblem: Bool { event.isProblem }
 
-    /// True when the agent did not get what it asked for. That includes a request that a pause has stopped: it is no
-    /// fault, but it is what somebody looks for who wonders why an agent cannot use a server.
-    public var isProblem: Bool { event.failed || event.blocked != nil }
+    /// The texts of MCPScope itself have the words for a person already.
+    private static func wholeError(of event: ActivityEvent) -> String? {
+        guard let error = event.error, !error.isEmpty else { return nil }
+        guard let reason = RequestWords.reason(of: event), !error.contains(reason) else { return error }
+        return "\(reason)\n\(error)"
+    }
 
     /// - Parameter search: Each of its words must be in one of the columns or in the error.
     public func matches(_ search: String) -> Bool {
@@ -61,7 +70,7 @@ public struct RequestRow: Identifiable, Equatable, Sendable {
         if let repo { lines.append("Repository: \(repo)") }
         lines.append("Result: \(result ?? "Answered")")
         if let duration { lines.append("Duration: \(duration)") }
-        if let error = event.error, !error.isEmpty { lines.append("Error: \(error)") }
+        if let error { lines.append("Error: \(error)") }
         return lines.joined(separator: "\n")
     }
 }
