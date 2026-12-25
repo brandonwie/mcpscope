@@ -453,17 +453,15 @@ func atomicWrite(path string, data []byte, mode os.FileMode) error {
 	return nil
 }
 
-func (w *Writer) ClearHeaders(srv manifest.ServerConfig) error {
-	for _, ref := range srv.Headers {
-		if strings.HasPrefix(ref, manifest.VaultedHeaderPrefix) {
-			delete(w.s.records, BindingKey(HeaderServerID(ref), srv.URL))
-		}
-	}
-	return w.s.saveLocked()
-}
-
 func (s *Store) ClearHeaders(srv manifest.ServerConfig) error {
-	return s.WithWriteLock(func(w *Writer) error { return w.ClearHeaders(srv) })
+	return s.WithWriteLock(func(w *Writer) error {
+		for _, ref := range srv.Headers {
+			if strings.HasPrefix(ref, manifest.VaultedHeaderPrefix) {
+				delete(s.records, BindingKey(HeaderServerID(ref), srv.URL))
+			}
+		}
+		return s.saveLocked()
+	})
 }
 
 // SetHeaderAndSave restores the old binding if publishing its reference fails.
