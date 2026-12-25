@@ -27,7 +27,7 @@ public struct Answer: Equatable, Sendable {
         static let unreadable = "unreadable"
     }
 
-    /// The headline, then one line for each further problem, then one for each pause. Never empty.
+    /// The headline, then one line for each further problem, then one for each pause and for each notice. Never empty.
     public let lines: [Line]
     public var headline: Line { lines[0] }
 }
@@ -43,10 +43,10 @@ extension AppStore {
         }
         let items = attention.filter { concerns($0, scope) }
         let problems = unreadable + items.filter { $0.severity != .info }.map { line($0, in: scope) } + findings(in: scope, besides: items)
-        let choices = items.filter { $0.severity == .info }.map(line)
+        let pauses = items.filter(\.isPause).map(line), notices = items.filter(\.isNotice).map(line)
         // While everything that is on is paused, nothing works. Then the pause is the answer.
-        if problems.isEmpty, !choices.isEmpty, !hasReadyServer(in: scope) { return Answer(lines: choices) }
-        return Answer(lines: (problems.isEmpty ? [fine(scope)] : problems) + choices)
+        if problems.isEmpty, !pauses.isEmpty, !hasReadyServer(in: scope) { return Answer(lines: pauses + notices) }
+        return Answer(lines: (problems.isEmpty ? [fine(scope)] : problems) + pauses + notices)
     }
 
     /// Why the last read of the state failed, or nothing. An older state stays on the page, but nobody knows if it is
@@ -84,7 +84,7 @@ extension AppStore {
         switch item.severity {
         case .critical: glyph = .critical
         case .warning: glyph = .problem
-        case .info: glyph = .paused
+        case .info: glyph = item.isPause ? .paused : .note
         }
         return .init(id: item.id, glyph: glyph, title: item.title, detail: item.detail.isEmpty ? nil : item.detail,
                      problem: item, button: item.buttonTitle)

@@ -1,8 +1,8 @@
 import MCPScopeCore
 import MCPScopeUI
 
-/// What the user has to repair before the service can start, a service that would not start again, and config files that
-/// it could not write.
+/// What the user has to repair before the service can start, a service that would not start again, config files that it
+/// could not write, and something that is only good to know.
 @MainActor
 extension Scene {
     static let obstacles: [Scene] = pictures(of: "key-store", damagedKeyStore) + pictures(of: "newer-settings", newerSettings) + [
@@ -10,7 +10,8 @@ extension Scene {
         picture("window-health", .window(.health), of: "missing-files", missingFiles),
         picture("window-overview", .window(.overview), of: "missing-files", missingFiles),
         picture("panel", .panel, of: "missing-files", missingFiles),
-    ]
+    ] + [("panel", .panel), ("window-overview", .window(.overview)), ("window-health", .window(.health)),
+         ("window-servers", .window(.servers("cloudflare-docs")))].map { place, surface in picture(place, surface, of: "refused-call", refusedCall) }
 
     /// Somebody has an entry with the same name in a file of web-app.
     static let unwritten: ChangedSample.Row = [
@@ -51,6 +52,24 @@ extension Scene {
             $0.moreChecks = [["name": "vault.open", "status": "fail", "detail": "decrypt the store: message authentication failed",
                               "message": "\(why), so the service does not start.", "remediation": "\(way): \(command)"]]
         }
+    }
+
+    /// A server that lets everybody in did not answer one call. Another one is paused.
+    private static func refusedCall() -> ChangedSample {
+        ChangedSample { $0.editStatus = { json in
+            EditedSample.State.edit(&json) { state in
+                state.addOpenServer()
+                state.set("sentry", ["killed": true])
+                state.attention = [
+                    ["code": "server_paused", "severity": "info", "title": "sentry is paused everywhere", "server": "sentry", "action": "resume",
+                     "detail": "Agents in api-server, mobile-app and web-app cannot use it until you resume it.", "command": "mcpscope resume sentry"],
+                    ["code": "call_refused", "severity": "info", "title": "cloudflare-docs refused the tool `search_private` (HTTP 401)",
+                     "detail": "It shows its tools to everybody, but this call of an agent failed. If it needs an API key, save one.",
+                     "server": "cloudflare-docs", "action": "set_header",
+                     "command": "mcpscope vault set-header cloudflare-docs Authorization --value-stdin"],
+                ]
+            }
+        } }
     }
 
     private static func newerSettings() -> ChangedSample {

@@ -9,8 +9,8 @@ extension AppStore {
         let files = snapshot == nil || isServiceStarting ? [] : fileProblems.map(line)
         guard !files.isEmpty else { return Answer(lines: lines) }
         lines.removeAll { $0.glyph == .fine }
-        // The pauses come last, because the user has chosen them.
-        lines.insert(contentsOf: files, at: lines.firstIndex { $0.glyph == .paused } ?? lines.count)
+        // The pauses and the notices come last, because nothing is wrong there.
+        lines.insert(contentsOf: files, at: lines.firstIndex { $0.problem?.severity == .info } ?? lines.count)
         return Answer(lines: lines)
     }
 

@@ -75,7 +75,7 @@ public struct HealthFinding: Identifiable, Equatable, Sendable {
         case .critical: return 0
         // A sign-in that has started keeps its place.
         case .problem, .working: return 1
-        case .paused: return 2
+        case .paused, .note: return 2
         case .fine, nil: return 3
         }
     }

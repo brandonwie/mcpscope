@@ -38,7 +38,7 @@ public struct ServerRow: Identifiable, Equatable, Sendable {
         case .critical: return 0
         case .problem: return 1
         case .working: return 2
-        case .paused: return ServerRow.calm
+        case .paused, .note: return ServerRow.calm
         case .fine, nil: return state == nil ? ServerRow.calm + 2 : ServerRow.calm + 1
         }
     }

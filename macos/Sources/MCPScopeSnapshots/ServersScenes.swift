@@ -18,12 +18,7 @@ extension Scene {
         },
         page("new", "notion") { $0.set("notion", ["tool_count": 0, "connected": false]) },
         // This one lets everybody in.
-        page("no-sign-in", "cloudflare-docs") { state in
-            state.catalog.append(["name": "cloudflare-docs", "transport": "http", "url": "https://mcp.cloudflare-docs.example/mcp", "auth_tier": "broker",
-                                  "broker_id": "cloudflare-docs", "broker_alive": true, "connected": true, "killed": false, "oauth_status": "none",
-                                  "tool_count": 2, "readonly_tool_count": 2, "used_by": [String](), "key_headers": [String](), "env_names": [String]()])
-            state.use(["cloudflare-docs"], onlyIn: "web-app")
-        },
+        page("no-sign-in", "cloudflare-docs") { $0.addOpenServer() },
         Scene(name: "window-servers-just-started", surface: .window(.servers("notion")), mood: .fine, prepare: { store in
             await store.refresh().value
         }, sample: { _ in

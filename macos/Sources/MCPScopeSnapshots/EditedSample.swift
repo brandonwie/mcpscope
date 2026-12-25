@@ -39,6 +39,21 @@ final class EditedSample: PartialBackend {
         mutating func warn(_ server: String, _ title: String, _ detail: String, _ action: String) {
             attention.append(["code": "server_error", "severity": "warning", "title": title, "server": server, "detail": detail, "action": action, "command": ""])
         }
+
+        /// A remote server that lets everybody in.
+        mutating func addOpenServer() {
+            catalog.append(["name": "cloudflare-docs", "transport": "http", "url": "https://mcp.cloudflare-docs.example/mcp", "auth_tier": "broker",
+                            "broker_id": "cloudflare-docs", "broker_alive": true, "connected": true, "killed": false, "oauth_status": "none",
+                            "tool_count": 2, "readonly_tool_count": 2, "used_by": [String](), "key_headers": [String](), "env_names": [String]()])
+            use(["cloudflare-docs"], onlyIn: "web-app")
+        }
+
+        /// The status with these changes. Its own rows about what needs somebody are gone.
+        static func edit(_ json: inout [String: Any], _ change: (inout State) -> Void) {
+            var state = State(catalog: EditedSample.rows(json["catalog"]), repos: EditedSample.rows(json["repos"]))
+            change(&state)
+            (json["catalog"], json["repos"], json["attention"]) = (state.catalog, state.repos, state.attention)
+        }
     }
 
     /// The service does not come up again after a restart.
@@ -59,9 +74,7 @@ final class EditedSample: PartialBackend {
         looks += 1
         return try changed(await sample.status()) { json in
             if hasJustStarted, looks == 1 { json["broker_reachable"] = false }
-            var state = State(catalog: Self.rows(json["catalog"]), repos: Self.rows(json["repos"]))
-            edit(&state)
-            (json["catalog"], json["repos"], json["attention"]) = (state.catalog, state.repos, state.attention)
+            State.edit(&json, edit)
         }
     }
 

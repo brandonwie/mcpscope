@@ -30,6 +30,11 @@ public struct AttentionItem: Codable, Equatable, Identifiable, Sendable {
     /// The CLI command that does the same as `action`.
     public let command: String
 
+    /// Agents cannot use a server, because the user wants it so.
+    public var isPause: Bool { code == "server_paused" }
+    /// Nothing is wrong. It is only good to know, such as one call that a server refused.
+    public var isNotice: Bool { severity == .info && !isPause }
+
     enum CodingKeys: String, CodingKey {
         case code, severity, title, detail, server, repo, action, command
     }

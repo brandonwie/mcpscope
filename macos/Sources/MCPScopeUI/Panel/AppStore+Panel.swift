@@ -6,7 +6,7 @@ import MCPScopeCore
 extension AppStore {
     /// The lines of `answer()` in the words of the panel.
     package var panelLines: [PanelLine] {
-        let lines = answer().lines, problems = lines.filter { $0.problem != nil && $0.glyph != .paused }.count
+        let lines = answer().lines, problems = lines.filter { $0.problem.map { $0.severity != .info } ?? false }.count
         return lines.map { shortened($0, isOnlyProblem: problems == 1) }
     }
 
@@ -72,7 +72,7 @@ extension AppStore {
     /// The words for a line whose problem has just gone away. Nil when it only went away for a moment, because
     /// the change failed.
     package func solved(_ line: PanelLine) -> PanelLine? {
-        guard let problem = line.problem, failure(of: line) == nil else { return nil }
+        guard let problem = line.problem, !problem.isNotice, failure(of: line) == nil else { return nil }
         var words = line
         (words.glyph, words.detail, words.addition, words.button) = (.fine, nil, nil, nil)
         if let name = problem.server {
