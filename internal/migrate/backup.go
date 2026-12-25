@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 // BackedUpItem records how one file, folder or link was before a change.
@@ -149,6 +150,10 @@ func (item *BackedUpItem) sum() string {
 func snapshotPath(bundleDir, kind, vendor, origPath string) (BackedUpItem, error) {
 	item, raw, err := describe(origPath)
 	item.Kind, item.Vendor = kind, vendor
+	var file *os.PathError
+	if errors.Is(err, os.ErrPermission) && errors.As(err, &file) {
+		err = fmt.Errorf("nothing was changed, because MCPScope may not read %s for the backup. Repair it with: %s", renderer.Tilde(file.Path), renderer.OpenCommand(file.Path))
+	}
 	if err != nil {
 		return item, err
 	}

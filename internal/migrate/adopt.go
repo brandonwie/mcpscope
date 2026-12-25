@@ -148,9 +148,11 @@ func adopt(opts AdoptOptions) (*AdoptReport, error) {
 		TrackedSkipped: []string{}, PrunedGlobal: []string{}, Notes: []string{},
 	}}
 	for _, step := range []func() error{c.review, c.pickAgents, c.pickServers, c.planPrune} {
-		if err := step(); errors.Is(err, ErrWrongFolder) && c.rep.UsePath != "" {
+		err := step()
+		if errors.Is(err, ErrWrongFolder) && c.rep.UsePath != "" || len(c.rep.BlockedFiles) > 0 {
 			return c.rep, err
-		} else if err != nil {
+		}
+		if err != nil {
 			return nil, err
 		}
 	}

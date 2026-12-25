@@ -265,6 +265,9 @@ func (r *reconciler) realFolder(v, wt, path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if fi.Mode()&os.ModeSymlink == 0 {
+		return false, r.leave(v, wt, path, "refused_foreign", "it is a file, and a folder has to be here", "mv -n "+ShellPath(path)+" "+ShellPath(path+"-old"))
+	}
 	return false, r.leave(v, wt, path, "refused_foreign", "it is not a folder of its own, and MCPScope does not write through a link", r.withoutCommand(v))
 }
 
@@ -293,6 +296,11 @@ func (r *reconciler) attachAGY(wt string) error {
 	case replaced && !r.Takeover:
 		return r.refuse("agy", dir, "refused_foreign", "the plugin b3-repo-mcp of B3 already gives Antigravity its servers", r.takeoverCommand())
 	}
+	if !at.link {
+		if ok, err := r.realFolder("agy", wt, dir); !ok {
+			return err
+		}
+	}
 	config, meta := filepath.Join(dir, "mcp_config.json"), filepath.Join(dir, "plugin.json")
 	if at.link && r.clean { // an old version made it, and everything behind it
 		delete(r.files, config)
@@ -314,7 +322,7 @@ func (r *reconciler) attachAGY(wt string) error {
 	}
 	if replaced {
 		if t.extra, err = pluginServers(b3Plugin); err != nil {
-			return err
+			return r.unreadable("agy", filepath.Join(b3Plugin, "mcp_config.json"), err)
 		}
 		t.effect = sentence(t.effect, replacedPlugin(b3Plugin))
 	}
@@ -361,10 +369,12 @@ func (r *reconciler) lookAtPlugin(path string, link bool) (text []byte, ok bool,
 	if link {
 		return nil, true, nil
 	}
-	text, err = readFile(path)
+	if text, err = readFile(path); err != nil {
+		return nil, false, r.unreadable("agy", path, err)
+	}
 	sum := r.files[path].SHA
-	if err != nil || text == nil || marked("agy", path, text) || sum == digest(text) || r.Takeover || r.clean {
-		return text, err == nil, err
+	if text == nil || marked("agy", path, text) || sum == digest(text) || r.Takeover || r.clean {
+		return text, true, nil
 	}
 	if sum != "" {
 		return nil, false, r.refuse("agy", path, "refused_drift", "somebody changed the file after MCPScope wrote it", r.takeoverCommand())
@@ -403,12 +413,17 @@ func (r *reconciler) attachCodex(wt string) error {
 	if at.seen != "" {
 		return r.leave("codex", wt, path, "refused_tracked", at.seen, r.withoutCommand("codex"))
 	}
+	if !at.link {
+		if ok, err := r.realFolder("codex", wt, dir); !ok {
+			return err
+		}
+	}
 	if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
 		return r.leave("codex", wt, path, "refused_foreign", "it is not a regular file", r.withoutCommand("codex"))
 	}
 	old, err := readFile(path)
 	if err != nil {
-		return err
+		return r.unreadable("codex", path, err)
 	}
 	if old == nil && r.clean {
 		rec := r.files[path]

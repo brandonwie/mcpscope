@@ -54,7 +54,7 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 		return r.leaveText(t, old, "it is not a regular file")
 	}
 	if err != nil {
-		return err
+		return r.unreadable(t.vendor, t.path, err)
 	}
 	if old == nil && len(desired) == 0 && t.linkedDir == "" {
 		rec := r.files[t.key]

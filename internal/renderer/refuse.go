@@ -136,6 +136,30 @@ func itOrThem(names []string) string {
 	return "them"
 }
 
+// unreadable refuses a file that MCPScope may not read. Any other error stays one.
+func (r *reconciler) unreadable(v, path string, err error) error {
+	if !errors.Is(err, os.ErrPermission) {
+		return err
+	}
+	reason := "MCPScope may not read this file"
+	if r.clean {
+		reason += ", so the entries of MCPScope can still be in it"
+	}
+	return r.refuse(v, path, "refused_foreign", reason, OpenCommand(path))
+}
+
+// OpenCommand returns the command that lets MCPScope read and write a file or a folder again.
+func OpenCommand(path string) string {
+	fi, err := os.Lstat(path)
+	if err != nil { // the folder around it is closed
+		path = filepath.Dir(path)
+	}
+	if err != nil || fi.IsDir() {
+		return "chmod u+rwx " + ShellPath(path)
+	}
+	return "chmod u+rw " + ShellPath(path)
+}
+
 // adoptCommand connects the repository again, which keeps its agents and switches.
 func (r *reconciler) adoptCommand(flags string) string {
 	return "mcpscope adopt " + ShellPath(r.root) + " " + flags

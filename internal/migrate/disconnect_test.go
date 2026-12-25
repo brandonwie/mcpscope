@@ -279,6 +279,24 @@ func TestDisconnectKeepsTheFilesOfAGoneWorktreeHidden(t *testing.T) {
 	s.same("after the undo", s.tree(s.home), before)
 }
 
+// Without the permission to read a file there is no backup of it. The error of the system named neither
+// the reason nor a repair, and it did not say that nothing had changed.
+func TestDisconnectNamesAFileThatItCannotSave(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read everything")
+	}
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.connect(web, with("notion"))
+	before, file := s.tree(s.home), filepath.Join(web, ".codex", "config.toml")
+	s.must(os.Chmod(file, 0))
+	_, err := Disconnect(DisconnectOptions{ManifestPath: s.path, StateDir: s.state, Slug: "web-app", Clean: true})
+	s.must(os.Chmod(file, 0o600))
+	s.mentions(err, "nothing was changed, because MCPScope may not read ~/web-app/.codex/config.toml for the backup. Repair it with: chmod u+rw ~/web-app/.codex/config.toml")
+	s.same("after the refusal", s.tree(s.home), before)
+}
+
 func TestDisconnectOfAnUnknownRepository(t *testing.T) {
 	s := newSandbox(t)
 	s.save(catalog("notion"))
