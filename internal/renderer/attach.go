@@ -490,7 +490,7 @@ func (r *reconciler) attachCodex(wt string) error {
 	if at.legacy {
 		doc.giveBack()
 	}
-	changed, kept := r.claimTables(&doc, rec, sharedJSON{vendor: "codex", wt: wt, whole: at.legacy}, names, servers)
+	changed, kept := r.claimTables(&doc, rec, sharedJSON{vendor: "codex", wt: wt, whole: at.legacy})
 	if len(changed) > 0 {
 		return r.refuse("codex", path, "refused_drift", changedReason(changed), r.takeoverCommand())
 	}
@@ -559,31 +559,24 @@ func (r *reconciler) attachCodex(wt string) error {
 // claimTables decides which tables of a Codex config are MCPScope's: see author. The marker line only says into which ones
 // it wrote. It returns the ones that somebody changed, so that MCPScope must not write them, and those that are somebody
 // else's now, because they no longer lead to MCPScope and it does not need them.
-func (r *reconciler) claimTables(d *tomlDoc, rec receipt, t sharedJSON, wanted []string, servers map[string]manifest.ServerConfig) (refused, kept []string) {
+func (r *reconciler) claimTables(d *tomlDoc, rec receipt, t sharedJSON) (refused, kept []string) {
 	hashes, served := d.serverHashes(nil), r.served("codex")
-	// After a stop, the file can have what MCPScope writes now, and the receipt still what it wrote before.
-	own := tomlDoc{owned: map[string]bool{}}
-	for id := range rec.Servers {
-		own.owned[id] = true
-	}
-	next, _ := parseCodex(own.render(r, t.wt, wanted, servers))
-	newer := next.serverHashes(nil)
+	wanted, _ := enabledServersForVendor(r.m, r.repo, "codex")
+	wanted = append(wanted, r.gatewayName()...)
 	for _, id := range sortedKeys(hashes) {
 		table := d.table(id)
 		here := pointsHere(r.m, id, table) || r.clean && leadsHere(table)
 		file := t
 		file.unknown, file.whole = d.owned[id], t.whole && d.owned[id]
 		author := r.author(file, rec, nil, id, fileEntry{table, []string{hashes[id]}})
-		if author == changed && newer[id] == hashes[id] {
-			author = ours
-		} else if author == ours && newer[id] == "" && d.setsTools(id) {
+		if author == ours && !slices.Contains(wanted, id) && !offInCodex(r.m, r.repo, id) && d.setsTools(id) {
 			author = changed // and that would go away with the entry
 		}
 		switch d.owned[id] = false; {
 		case author == ours, r.Takeover && served[id], here && (r.clean || r.Takeover):
 			d.owned[id] = true
 		case author == theirs:
-		case !r.clean && (here || slices.Contains(wanted, id) || slices.Contains(r.gatewayName(), id)):
+		case !r.clean && (here || slices.Contains(wanted, id)):
 			refused = append(refused, id)
 		default:
 			kept = append(kept, id)

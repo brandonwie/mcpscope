@@ -265,7 +265,7 @@ const (
 // author tells who wrote an entry. old is the text of the file.
 func (r *reconciler) author(t sharedJSON, rec receipt, old []byte, name string, now fileEntry) author {
 	if hash, known := rec.Servers[name]; known {
-		if slices.Contains(now.hashes, hash) || r.forAnother(name, now.value) && r.asWritten(t.vendor, t.wt, name, now.value) {
+		if slices.Contains(now.hashes, hash) || r.asWritten(t.vendor, t.wt, name, now.value) {
 			return ours
 		}
 		return changed
@@ -314,13 +314,6 @@ func pointsHere(m *manifest.Manifest, server string, value any) bool {
 func leadsHere(value any) bool {
 	_, _, here := leadsTo(value)
 	return here
-}
-
-// forAnother reports whether an entry sends its agent to MCPScope for another repository. MCPScope
-// wrote that one too, when the folder had its own entry in the manifest or another name.
-func (r *reconciler) forAnother(name string, value any) bool {
-	slug, _, _ := leadsTo(value)
-	return pointsHere(r.m, name, value) && slug != "" && slug != r.slug
 }
 
 // leadsTo returns the repository and the server that an entry names when it sends its agent to MCPScope. Very

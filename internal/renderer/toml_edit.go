@@ -285,15 +285,21 @@ func AddCodexServers(src string, entries map[string]string) (string, error) {
 }
 
 // table returns the entry of one server, without what Codex saved about its tools. It is nil when nobody can read it.
+// What somebody wrote behind a line is a part of the entry too, because a new one would not have it.
 func (d tomlDoc) table(id string) map[string]any {
-	var b strings.Builder
+	var b, notes strings.Builder
 	for _, p := range d.parts {
 		if p.id == id && !p.answer {
 			b.WriteString(p.raw)
+			_, code, _ := statement(p.raw)
+			notes.WriteString(strings.TrimPrefix(strings.TrimSpace(p.raw), code))
 		}
 	}
 	servers, _ := scanner.Entries("codex", []byte(b.String()))
 	entry, _ := servers[id].(map[string]any)
+	if entry != nil && notes.Len() > 0 {
+		entry["#"] = notes.String()
+	}
 	return entry
 }
 

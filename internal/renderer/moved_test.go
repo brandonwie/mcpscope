@@ -281,6 +281,17 @@ func TestAChangedEntryForAnotherRepository(t *testing.T) {
 			edit()
 			return "web-app-2"
 		},
+		"the files of the main folder over those of a worktree": func(r *sharedRepo, edit func()) string {
+			main := r.dir
+			r.dir += "-login"
+			runGit(r.t, main, "worktree", "add", "-q", "-b", "login", r.dir)
+			r.render(r.opts)
+			for _, rel := range r.configs {
+				r.write(rel, r.read(filepath.Join("..", filepath.Base(main), rel)))
+			}
+			edit()
+			return "web-app"
+		},
 	} {
 		for _, what := range []string{"nothing", "a timeout", "a variable for the token", "an argument"} {
 			t.Run(name+" with "+what, func(t *testing.T) {
@@ -300,7 +311,7 @@ func TestAChangedEntryForAnotherRepository(t *testing.T) {
 				r.must(err)
 				for rel, text := range edited {
 					switch a := r.about(rep, rel); {
-					case what == "nothing" && (a.refused() || !strings.Contains(r.read(rel), "/mcp/r/"+slug+"/gateway")):
+					case what == "nothing" && (a.refused() || !strings.Contains(r.read(rel), "/mcp/r/"+slug+"/gateway") || !strings.Contains(r.read(rel), `"`+r.dir+`"`)):
 						t.Errorf("not taken over: %+v\n%s", a, r.read(rel))
 					case what != "nothing" && (a.Status != "refused_drift" || a.Detail != changedReason(change.names) || r.read(rel) != text):
 						t.Errorf("%+v\n%s", a, r.read(rel))

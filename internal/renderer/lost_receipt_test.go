@@ -108,6 +108,18 @@ var byHand = map[string]struct {
 	"another value of a variable":    {strings.NewReplacer(`"DEBUG": "off"`, `"DEBUG": "on"`, `"DEBUG" = "off"`, `"DEBUG" = "on"`).Replace, []string{"playwright"}},
 	"more time":                      {strings.NewReplacer("startup_timeout_sec = 20", "startup_timeout_sec = 90").Replace, []string{"playwright"}},
 	"an argument of a plain command": {strings.NewReplacer(`"--read-only"`, `"--read-write"`).Replace, []string{"figma"}},
+	"a folder": {func(text string) string {
+		return regexp.MustCompile(`("X-MCPScope-Worktree" ?[:=] "[^"]+)`).ReplaceAllString(text, "$1/.git")
+	}, []string{"mcpscope"}},
+	"a folder of the commands": {func(text string) string {
+		return regexp.MustCompile(`("cwd": "[^"]+)`).ReplaceAllString(text, "$1/.git")
+	}, []string{"figma", "playwright"}},
+	"off for Codex": {func(text string) string {
+		return regexp.MustCompile(`(?s)(\[mcp_servers.notion\]\n).*?(\n\[)`).ReplaceAllString(text, "${1}enabled = false$2")
+	}, []string{"notion"}},
+	"a note behind a line": {func(text string) string {
+		return regexp.MustCompile(`(?m)^url = .*$`).ReplaceAllString(text, "$0 # for the team")
+	}, []string{"mcpscope", "notion"}},
 }
 
 // commands gives the repository a command behind MCPScope, and one that each agent starts itself.
@@ -150,6 +162,57 @@ func TestAChangeWithoutARecord(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Somebody can give a server a second name. That entry leads to MCPScope too, but MCPScope writes it only under the name
+// of the server, so it is not its own.
+func TestASecondNameWithoutARecord(t *testing.T) {
+	r := newSharedRepo(t)
+	r.commands()
+	r.render(Options{})
+	r.must(os.Remove(filepath.Join(manifest.ReceiptsDir(manifest.DefaultStateDir()), "web-app.json")))
+	for _, rel := range r.configs {
+		r.write(rel, strings.NewReplacer(`"notion": {`, `"my-notion": {`, "[mcp_servers.notion]", "[mcp_servers.my-notion]").Replace(r.read(rel)))
+	}
+	rep := r.render(Options{})
+	for _, rel := range r.configs {
+		if text, a := r.read(rel), r.about(rep, rel); strings.Count(text, "/s/notion") != 2 || a.Detail != "" {
+			t.Errorf("%+v\n%s", a, text)
+		}
+	}
+}
+
+// The settings of a server can change after the record was lost. An entry with an address shows by itself how its agent
+// reaches the server, so MCPScope still knows it. And for Codex, version 0.3 wrote a single line for a server that is off.
+func TestOtherSettingsWithoutARecord(t *testing.T) {
+	r := newSharedRepo(t)
+	r.commands()
+	r.m.Servers["linear"] = manifest.ServerConfig{Transport: "stdio", Command: "linear-mcp", StdioMode: "daemon_managed", AllowDaemonStdio: true}
+	servers := r.m.Repos["web-app"].Servers
+	servers["linear"] = manifest.ServerToggle{Enabled: true}
+	r.render(Options{})
+	const file, tool = ".codex/config.toml", "[mcp_servers.playwright.tools.click]\nenabled = false\n"
+	figma := regexp.MustCompile(`(?s)(\[mcp_servers.figma\]\n).*?(\n\[)`)
+	r.write(file, figma.ReplaceAllString(r.read(file), "${1}enabled = false$2")+tool)
+	receipt := filepath.Join(manifest.ReceiptsDir(manifest.DefaultStateDir()), "web-app.json")
+	r.must(os.Remove(receipt))
+
+	r.m.Servers["notion"] = manifest.ServerConfig{Transport: "stdio", Command: "notion-mcp"}
+	r.m.Servers["linear"] = manifest.ServerConfig{Transport: "http", URL: "https://mcp.linear.app/mcp", BrokerID: "linear", AuthTier: "broker"}
+	playwright := r.m.Servers["playwright"]
+	playwright.StdioMode, playwright.AllowDaemonStdio = "daemon_managed", true
+	r.m.Servers["playwright"] = playwright
+	servers["figma"] = manifest.ServerToggle{}
+	r.render(Options{})
+	got := r.files()
+	for _, rel := range r.configs {
+		r.must(os.Remove(filepath.Join(r.dir, rel)))
+	}
+	r.must(os.Remove(receipt))
+	r.render(Options{})
+	want := r.files()
+	want[filepath.Join(r.dir, file)] += tool
+	r.same("after the render", got, want)
 }
 
 // MCPScope could not go on with a damaged record of the files that it wrote, and only named the file.

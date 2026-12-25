@@ -75,10 +75,12 @@ func TestAnAnswerIsNoEntry(t *testing.T) {
 		t.Errorf("only the answer was there, so the entry has room: %s", text)
 	}
 
-	changed := strings.Replace(r.read(file), "[mcp_servers.notion]\n", "[mcp_servers.notion]\nenabled = false\n", 1)
-	r.write(file, changed)
-	if rep, err := Render(r.m, r.opts); err != nil || !rep.Refused || r.read(file) != changed {
-		t.Errorf("somebody changed the entry itself: %+v, %v", rep, err)
+	text := r.read(file)
+	for _, changed := range []string{strings.Replace(text, "[mcp_servers.notion]\n", "[mcp_servers.notion]\nenabled = false\n", 1), byHand["off for Codex"].edit(text)} {
+		r.write(file, changed)
+		if rep, err := Render(r.m, r.opts); err != nil || !rep.Refused || r.read(file) != changed {
+			t.Errorf("somebody changed the entry itself: %+v, %v", rep, err)
+		}
 	}
 }
 
