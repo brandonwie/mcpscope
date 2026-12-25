@@ -43,11 +43,23 @@ const (
 	refuses  = `"error":{"code":-32000,"message":"not ready"}`
 )
 
+// wantsSignIn puts a server behind a sign-in or a key.
+func wantsSignIn(server http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" && r.Header.Get("X-Api-Key") == "" {
+			http.Error(w, "sign in first", http.StatusUnauthorized)
+			return
+		}
+		server.ServeHTTP(w, r)
+	})
+}
+
+// scriptedServer counts only the requests with a sign-in or a key.
 func scriptedServer(t *testing.T, first answers) (url string, now *atomic.Pointer[answers], requests *atomic.Int32) {
 	t.Helper()
 	now, requests = new(atomic.Pointer[answers]), new(atomic.Int32)
 	now.Store(&first)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(wantsSignIn(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
@@ -70,7 +82,7 @@ func scriptedServer(t *testing.T, first answers) (url string, now *atomic.Pointe
 		default:
 			rpcAnswer(twoTools)(w, req.ID)
 		}
-	}))
+	})))
 	t.Cleanup(srv.Close)
 	return srv.URL, now, requests
 }

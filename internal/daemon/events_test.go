@@ -636,7 +636,7 @@ type fakeUpstream struct {
 
 func startUpstream(t *testing.T) *fakeUpstream {
 	u := &fakeUpstream{renew: make(chan struct{})}
-	srv := httptest.NewServer(u)
+	srv := httptest.NewServer(wantsSignIn(u))
 	t.Cleanup(srv.Close)
 	u.url = srv.URL
 	return u

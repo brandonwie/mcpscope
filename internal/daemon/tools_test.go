@@ -28,7 +28,7 @@ type pagedServer struct {
 func startPages(t *testing.T, pages map[string]string) *pagedServer {
 	t.Helper()
 	s := &pagedServer{pages: pages}
-	srv := httptest.NewServer(s)
+	srv := httptest.NewServer(wantsSignIn(s))
 	t.Cleanup(srv.Close)
 	s.url = srv.URL
 	return s

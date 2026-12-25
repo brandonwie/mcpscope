@@ -204,7 +204,7 @@ func TestStandaloneDaemonProxyCacheKillSwitchAndWriteBarrier(t *testing.T) {
 
 func TestProxyMirrorsUpstreamCapabilitiesAndPreservesRPCErrorCodes(t *testing.T) {
 	// Mock upstream that ONLY supports tools (no resources, no prompts, like Atlassian/Slack).
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewServer(wantsSignIn(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			ID     any    `json:"id"`
 			Method string `json:"method"`
@@ -230,7 +230,7 @@ func TestProxyMirrorsUpstreamCapabilitiesAndPreservesRPCErrorCodes(t *testing.T)
 				"error": map[string]any{"code": -32601, "message": "Method not found: prompts/list"},
 			})
 		}
-	}))
+	})))
 	defer upstream.Close()
 
 	stateDir, err := os.MkdirTemp("/tmp", "mcpscope-cap-*")
@@ -332,7 +332,7 @@ func TestScopedControlAndStreams(t *testing.T) {
 	var last atomic.Int64
 	var push atomic.Bool
 	sendPush := make(chan struct{}, 1)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewServer(wantsSignIn(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			if r.Header.Get("Mcp-Session-Id") != "upstream" || r.Header.Get("Authorization") != "Bearer valid" {
 				t.Error("unauthenticated upstream GET")
@@ -377,7 +377,7 @@ func TestScopedControlAndStreams(t *testing.T) {
 		fmt.Fprintf(w, "event: message\ndata: {\"id\":%d,\"result\":{\"tools\":[{\"name\":\"ok\"}]}}\n\ndata: {\"id\":-2,\"result\":{}}\n\n", req.ID)
 		w.(http.Flusher).Flush()
 		<-r.Context().Done() // The proxy must return on the matching event before EOF.
-	}))
+	})))
 	defer upstream.Close()
 	opts := Options{ManifestPath: filepath.Join(dir, "manifest.json"), StateDir: dir, ListenAddr: "127.0.0.1:0", WorktreeWatchInterval: -1}
 	m := &manifest.Manifest{SchemaVersion: 1, Broker: manifest.DefaultBroker(), Servers: map[string]manifest.ServerConfig{"alias": {Transport: "http", URL: upstream.URL, BrokerID: "notion"}}, Repos: map[string]manifest.RepoConfig{}}
@@ -614,7 +614,7 @@ func TestGatewayLiveSession(t *testing.T) {
 	defer cancel()
 	var lists, reads, writes, total atomic.Int32
 	entered, revoked := make(chan struct{}, 1), make(chan struct{}, 1)
-	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	remote := httptest.NewServer(wantsSignIn(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		total.Add(1)
 		if r.Header.Get("Authorization") != "Bearer valid" {
 			t.Error("missing upstream authentication")
@@ -666,7 +666,7 @@ func TestGatewayLiveSession(t *testing.T) {
 			return
 		}
 		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":%s}`, req.ID, result)
-	}))
+	})))
 	defer remote.Close()
 	opts := Options{ManifestPath: filepath.Join(dir, "manifest.json"), StateDir: dir, ListenAddr: "127.0.0.1:0", WorktreeWatchInterval: -1}
 	off := false
