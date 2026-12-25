@@ -45,9 +45,9 @@ extension AppStore {
     private var unreadable: [Answer.Line] {
         guard let loadError else { return [] }
         let older = snapshot == nil ? nil : lastUpdated.map { date in
-            "\nYou see the state from \(date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .abbreviated, time: .shortened))."
+            "You see the state from \(date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .abbreviated, time: .shortened)).\n"
         }
-        return [.init(id: "unreadable", glyph: .critical, title: "MCPScope cannot read its state", detail: loadError + (older ?? ""))]
+        return [.init(id: "unreadable", glyph: .critical, title: "MCPScope cannot read its state", detail: (older ?? "") + loadError)]
     }
 
     /// A stopped service concerns every place. A server concerns each repo where it is on.

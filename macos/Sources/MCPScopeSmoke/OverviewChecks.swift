@@ -232,7 +232,8 @@ extension MCPScopeSmoke {
         await store.loadBackups().value
         let headline = store.overviewAnswer.headline
         try expect(headline.title == "MCPScope cannot read its state" && headline.glyph == .critical && headline.button == "Try Again"
-            && headline.detail?.hasPrefix("permission denied\nYou see the state from ") == true, "an old state that does not look new: \(headline)")
+            && headline.detail?.hasPrefix("You see the state from ") == true && headline.detail?.hasSuffix(".\npermission denied") == true,
+                   "an old state that does not look new: \(headline)")
         try expect(store.overviewFacts.map(\.value) == ["Not known", "Not known", "Not checked", "Not installed", "Not known"]
             && store.overviewFacts.allSatisfy { $0.glyph == nil }, "facts that nobody knows any more: \(store.overviewFacts.map(\.value))")
         cli.broken = []
