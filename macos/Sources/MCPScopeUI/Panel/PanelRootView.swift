@@ -23,25 +23,40 @@ public struct PanelRootView: View {
 /// The panel from its opening until it closes.
 private struct OpenPanel: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.panelMaxHeight) private var maxHeight
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var isInField: Bool
     @State private var panel: PanelModel
 
     init(_ panel: PanelModel) { _panel = State(initialValue: panel) }
 
     var body: some View {
-        PanelStack {
+        PanelStack(maxHeight: min(maxHeight, Theme.panelMaxHeight)) {
             VStack(alignment: .leading, spacing: 0) {
                 PanelHeader()
-                PanelField()
+                PanelField(hasKeyboard: $isInField)
             }
             .padding(.top, 12)
             .padding(.bottom, 10)
             .accessibilityElement(children: .contain)
             PanelBody()
             PanelFooter()
+            if let undo = store.lastSwitch { PanelUndo(undo: undo) }
         }
+        // A line at the top that comes, goes or changes also moves everything below it.
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: panel.lines)
         .onKeyPress(phases: [.down, .repeat]) { press in
             guard let key = PanelKey(press) else { return .ignored }
-            return panel.handle(key) ? .handled : .ignored
+            // The arrows lead from a button back to the list.
+            if key == .up || key == .down { isInField = true }
+            return panel.handle(key, isRepeat: press.phase == .repeat) ? .handled : .ignored
+        }
+        .onChange(of: panel.spokenHighlight) { _, words in
+            guard let words else { return }
+            var speech = AttributedString(words)
+            // The next row is worth more than the end of the last one.
+            speech.accessibilitySpeechAnnouncementPriority = .high
+            AccessibilityNotification.Announcement(speech).post()
         }
         .onHover { panel.isPointerInside = $0 }
         .onChange(of: store.repos.isEmpty, initial: true) { panel.holdRows() }

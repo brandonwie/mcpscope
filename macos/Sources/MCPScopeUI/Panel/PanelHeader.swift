@@ -49,6 +49,8 @@ private struct KeepsRoom<Content: View>: View {
 private struct Headline: View {
     /// The title and the buttons beside it.
     static let titleHeight: CGFloat = 24
+    /// Above and below the title. So its first line stands beside the buttons, no matter how many follow.
+    private static let titleEdge: CGFloat = 3
     /// Two lines in every state, so that the list below does not jump.
     private static let height: CGFloat = 40
 
@@ -61,13 +63,15 @@ private struct Headline: View {
             Glyph(line: line, size: 20).frame(height: Self.height)
             PlaceLink(line: line) {
                 VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: Theme.gap) {
+                    HStack(spacing: 0) {
+                        // A long name takes two lines beside the button, and what is wrong comes after it.
                         Text(line.title)
                             .font(.panelHeadline)
-                            .lineLimit(2)
+                            .lineLimit(4)
                             .fixedSize(horizontal: false, vertical: true)
+                            .padding(.vertical, Self.titleEdge)
                             .accessibilityAddTraits(.isHeader)
-                        Spacer(minLength: 0)
+                        Spacer(minLength: Theme.gap)
                         // The buttons lie over the text, because a button cannot stand in a button. This keeps their room.
                         HStack(spacing: 6) {
                             LineButton(line: line).buttonStyle(.borderedProminent)
@@ -91,7 +95,7 @@ private struct Headline: View {
             ViewThatFits(in: .horizontal) {
                 if let addition = line.addition { Text(detail + " " + addition).lineLimit(1) }
                 // Without a list there is room for a long reason, and nothing else would say it.
-                Text(detail).lineLimit(panel.content == .nothing ? 8 : 2).fixedSize(horizontal: false, vertical: true)
+                Text(detail).lineLimit(panel.content == .nothing ? 8 : 3).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -103,18 +107,18 @@ private struct FurtherLine: View {
     let line: PanelLine
 
     var body: some View {
-        HStack(spacing: Theme.gap) {
-            Glyph(line: line, size: 14)
+        HStack(spacing: 0) {
+            Glyph(line: line, size: 14).padding(.trailing, Theme.gap)
             PlaceLink(line: line) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(line.title).font(.system(size: 13)).lineLimit(2)
+                    Text(line.title).font(.system(size: 13)).lineLimit(3)
                     if let failure = store.failure(of: line) {
                         Text(failure.sentence).font(.detail).foregroundStyle(.detail).lineLimit(2)
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: Theme.gap)
             LineButton(line: line).buttonStyle(.bordered)
         }
         .frame(minHeight: 24)
@@ -156,13 +160,15 @@ private struct PlaceLink<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
+        let words = [line.fullTitle, store.failure(of: line)?.sentence ?? line.fullDetail].compactMap { $0 }.joined(separator: "\n")
         if let problem = line.problem, let place = store.place(of: problem) {
             Button { store.leavePanel(for: place) } label: { content.contentShape(Rectangle()) }
                 .buttonStyle(.plain)
-                .help([line.title, store.failure(of: line)?.sentence ?? line.detail].compactMap { $0 }.joined(separator: "\n"))
+                .help(words)
                 .contextMenu { CopyCommandButton(problem.command) }
         } else {
-            content.accessibilityElement(children: .combine)
+            // A long reason is cut, and no click on the text leads to the rest of it.
+            content.accessibilityElement(children: .combine).help(line.glyph == .critical ? words : "")
         }
     }
 }

@@ -11,8 +11,10 @@ extension MCPScopeSmoke {
         try checkPlacesOfRows()
         try checkHeldLines()
         let checks: [@MainActor () async throws -> Void] = [
-            checkPanelLines, checkSolvedLines, checkPauseLine, checkRepoSummaries, checkPanelContent, checkDamagedSettings,
-            checkPanelSearch, checkPanelKeys, checkUseNow, checkFailedSwitch, checkLeavingThePanel,
+            checkPanelLines, checkPanelWords, checkUnreadableState, checkSolvedLines, checkOldErrors, checkPauseLine,
+            checkRepoSummaries, checkPanelContent, checkDamagedSettings, checkPanelSearch, checkSearchWithoutSwitch,
+            checkPanelKeys, checkHeldKeys, checkKeyboardOnButton, checkSpokenHighlight, checkUseNow, checkFailedUseNow,
+            checkFailedSwitch, checkLeavingThePanel,
         ]
         for check in checks { try await check() }
     }
@@ -116,6 +118,76 @@ extension MCPScopeSmoke {
         await store.refresh().value
         try expect(panel.lines.map(\.line.title) == ["The service is stopped"] && panel.isDimmed, "a stopped service")
         try expect(panel.handle(.enter) && store.isServiceStarting, "Return starts the service")
+    }
+
+    /// The panel is narrow, so every problem needs a title that is short also with a long name.
+    static func checkPanelWords() async throws {
+        let cli = FakeBackend()
+        let lines: [(code: String, facts: [String: Any], title: String, detail: String)] = [
+            ("header_missing", ["server": "notion", "action": "set_header"], "notion needs its key", "docs-site and web-app can’t use it."),
+            ("server_error", ["server": "notion", "action": "set_header"], "notion rejects its key", "docs-site and web-app can’t use it."),
+            ("server_error", ["server": "linear", "action": "restart_service"], "linear is not loaded",
+             "web-app can’t use it until the service restarts."),
+            ("server_error", ["server": "linear"], "linear is not working", "A long reason."),
+            ("repo_missing", ["repo": "web-app", "action": "remove_repo"], "web-app is missing", "/tmp/web-app was moved or deleted."),
+            ("service_outdated", ["action": "restart_service"], "The service needs a restart", "It runs a different version of MCPScope."),
+            ("service_offline", ["action": "restart_service", "severity": "critical"], "The service does not answer", "Agents can’t reach your servers."),
+            // Nobody knows whether this service runs. A code of a newer tool is unknown here too.
+            ("service_offline", [:], "A long title", "A long reason."), ("something_new", ["server": "linear"], "A long title", "A long reason."),
+        ]
+        for wanted in lines {
+            let item: [String: Any] = ["code": wanted.code, "severity": "warning", "title": "A long title", "detail": "A long reason."]
+            cli.attention = [item.merging(wanted.facts) { $1 }]
+            let line = await makePanel(cli).panel.lines[0].line
+            try expect(line.title == wanted.title && line.detail == wanted.detail, "\(wanted.code) says \(line.title): \(line.detail ?? "nothing")")
+            try expect(line.fullTitle == "A long title" && line.fullDetail == "A long reason.", "the tooltip of \(wanted.code)")
+        }
+    }
+
+    static func checkUnreadableState() async throws {
+        let cli = FakeBackend()
+        let (panel, store, host) = await makePanel(cli)
+        panel.remember(panel.lines)
+        panel.isPointerInside = true
+        cli.failures["status"] = "a comma is missing"
+        await store.refresh().value
+        let line = panel.lines[0].line
+        try expect(line.title == "MCPScope cannot read its state" && line.detail?.hasSuffix("a comma is missing") == true && line.button == "Show Details",
+                   "the reason at once, also under the pointer")
+        try expect(panel.lines.count == 2 && panel.lines[1].line.problem?.server == "linear" && panel.content == .list && !panel.isDimmed,
+                   "the last state below it")
+        try expect(panel.handle(.enter) && store.route == .health && host.opened == ["window", "no panel"], "Return shows the details")
+
+        panel.remember(panel.lines)
+        (cli.failures, cli.signedOut) = ([:], [])
+        await store.refresh().value
+        try expect(panel.lines.map(\.line.title) == ["Everything works"], "a state that can be read again")
+        cli.failures["status"] = "a comma is missing"
+        await store.refresh().value
+        try expect(panel.lines.count == 1 && panel.lines[0].line.glyph == .critical, "nobody can say that everything works")
+    }
+
+    /// An error is about a try. When somebody has solved the problem in another way, it is only confusing.
+    static func checkOldErrors() async throws {
+        let cli = FakeBackend()
+        cli.signedOut = ["linear", "notion"]
+        let (panel, store, _) = await makePanel(cli)
+        cli.failures["login"] = "no browser"
+        await store.signIn(to: "linear").value
+        await store.signIn(to: "notion").value
+        try expect(store.notices.map(\.kind) == [.error, .error] && panel.lines.allSatisfy { store.failure(of: $0.line) != nil }, "why Sign In did nothing")
+        cli.signedOut = ["notion"]
+        await store.refresh().value
+        try expect(store.notices.map(\.item) == [.server("notion")] && panel.otherFailures.isEmpty, "only the error of the other server stays")
+
+        cli.isRunning = false
+        await store.refresh().value
+        cli.failures["restart"] = "no answer"
+        await store.restartService().value
+        try expect(store.notices.last?.item == .global(.service), "why the service did not start")
+        cli.isRunning = true
+        await store.refresh().value
+        try expect(!store.notices.contains { $0.item == .global(.service) }, "the service runs again")
     }
 
     static func checkSolvedLines() async throws {
@@ -222,7 +294,7 @@ extension MCPScopeSmoke {
         let (panel, store, _) = await makePanel(cli, query: "not")
         func found() -> [String] { panel.results.map { "\($0.server.name) \($0.repo.slug)" } }
         try expect(found() == ["notion web-app", "notion docs-site"], "the open repository first")
-        try expect(panel.hint == "Return turns off notion in web-app" && panel.repoToOpen?.slug == "web-app", "what Return does")
+        try expect(panel.hint == "Return turns off notion in web-app" && panel.placeToOpen?.route == .repos("web-app"), "what Return does")
         try expect(panel.handle(.enter) && !panel.isOn("notion", in: "web-app"), "Return flips the best result")
         try expect(found() == ["notion web-app", "notion docs-site"] && panel.hint == "Return turns on notion in web-app",
                    "the results keep their places")
@@ -234,13 +306,35 @@ extension MCPScopeSmoke {
         panel.query = "sen docs"
         try expect(found() == ["sentry docs-site"], "one word for each name")
         panel.query = "nothing"
-        try expect(found().isEmpty && !panel.handle(.enter) && !panel.handle(.down) && panel.repoToOpen == nil, "nothing to press without a result")
+        try expect(found().isEmpty && !panel.handle(.enter) && !panel.handle(.down) && panel.miss == nil && panel.placeToOpen == nil,
+                   "nothing to press without a result")
         panel.query = " "
         try expect(!panel.isSearching && panel.content == .list, "a space is no search")
         for number in 1...20 { cli.on["web-app"]?["server-\(number)"] = true }
         await store.refresh().value
         panel.query = "server"
         try expect(panel.results.count == 12, "at most 12 results")
+    }
+
+    /// Names that exist, but have no switch.
+    static func checkSearchWithoutSwitch() async throws {
+        let cli = FakeBackend()
+        cli.on = ["web-app": ["notion": true, "slack": true], "docs-site": ["notion": true], "old-app": [:]]
+        cli.ownSignIn = ["slack"]
+        cli.repoFacts = ["docs-site": ["track_only": true], "old-app": ["path_exists": false]]
+        let (panel, _, _) = await makePanel(cli)
+        for (text, reason, place) in [
+            ("docs", "docs-site is read only, so it has no switches.", Route.repos("docs-site")),
+            ("notion docs", "docs-site is read only, so it has no switches.", .repos("docs-site")),
+            ("old", "The folder of old-app is missing, so it has no switches.", .repos("old-app")),
+            ("님차", "slack signs in inside each agent, so it has no switch.", .servers("slack")),
+            ("slack docs", "slack signs in inside each agent, so it has no switch.", .servers("slack")),
+        ] {
+            panel.query = text
+            try expect(panel.results.isEmpty && panel.miss?.reason == reason && panel.placeToOpen?.route == place, "the reason for \(text): \(String(describing: panel.miss))")
+        }
+        panel.query = "notion"
+        try expect(panel.miss == nil && panel.results.map(\.repo.slug) == ["web-app"], "a switch needs no reason")
     }
 
     // MARK: The keyboard
@@ -278,6 +372,57 @@ extension MCPScopeSmoke {
         try await eventually("the sign-in") { cli.calls.contains("login notion-id") }
     }
 
+    static func checkHeldKeys() async throws {
+        let cli = FakeBackend()
+        cli.signedOut = []
+        let (panel, _, host) = await makePanel(cli)
+        _ = (panel.handle(.down), panel.handle(.down, isRepeat: true))
+        try expect(panel.current == .server("linear", repo: "web-app"), "a held arrow goes on")
+        try expect(panel.handle(.space) && panel.handle(.space, isRepeat: true) && panel.handle(.enter, isRepeat: true)
+            && !panel.isOn("linear", in: "web-app"), "a held key flips the switch once")
+        panel.query = "lin"
+        try expect(!panel.handle(.space, isRepeat: true) && !panel.handle(.left, isRepeat: true), "in a text it writes on")
+        try expect(panel.handle(.escape) && panel.query.isEmpty && panel.handle(.escape, isRepeat: true) && host.opened.isEmpty,
+                   "a long Escape clears the search, and the panel stays")
+    }
+
+    /// With "Keyboard navigation" on in the System Settings, the Tab key brings the keyboard to a button.
+    static func checkKeyboardOnButton() async throws {
+        let cli = FakeBackend()
+        let (panel, store, host) = await makePanel(cli)
+        _ = (panel.handle(.down), panel.handle(.down))
+        panel.isKeyboardOnButton = true
+        try expect(panel.current == nil && !panel.handle(.space) && !panel.handle(.enter) && !panel.handle(.left) && !panel.handle(.right),
+                   "the button gets its keys, and no row looks as if it had them")
+        try expect(store.lastSwitch == nil && !store.isPending(.server("linear")) && panel.openRepo?.slug == "web-app", "nothing else happens")
+        _ = panel.handle(.down)
+        panel.isKeyboardOnButton = false
+        try expect(panel.current == .server("notion", repo: "web-app"), "the arrows go on in the list")
+        panel.query = "no"
+        panel.isKeyboardOnButton = true
+        try expect(!panel.handle(.space) && panel.hint == "Escape clears the search" && panel.placeToOpen?.name == "web-app", "the same during a search")
+        try expect(panel.handle(.escape) && panel.query.isEmpty && panel.handle(.escape) && host.opened == ["no panel"], "Escape works everywhere")
+    }
+
+    /// VoiceOver stays in the search field.
+    static func checkSpokenHighlight() async throws {
+        let cli = FakeBackend()
+        let (panel, _, _) = await makePanel(cli)
+        try expect(panel.spokenHighlight == nil, "nothing to say without a highlight")
+        _ = panel.handle(.down)
+        try expect(panel.spokenHighlight == "web-app, open", "an open repository")
+        _ = panel.handle(.down)
+        try expect(panel.spokenHighlight == "linear, Signed out, on", "a server with its state")
+        _ = panel.handle(.space)
+        try expect(panel.spokenHighlight == "linear, off", "what the key has done")
+        _ = panel.handle(.up)
+        _ = panel.handle(.up)
+        _ = panel.handle(.up)
+        try expect(panel.spokenHighlight == "docs-site, notion", "a closed repository with its servers")
+        panel.query = "sen"
+        try expect(panel.spokenHighlight == "sentry in web-app, off", "a result of the search")
+    }
+
     static func checkUseNow() async throws {
         let cli = FakeBackend()
         cli.signedOut = []
@@ -302,6 +447,41 @@ extension MCPScopeSmoke {
         try expect(can("playwright") && store.confirmation == nil, "nothing asks before the click")
         store.setServer("playwright", in: "web-app", on: true, exposure: .gateway)
         try expect(store.confirmation?.command == "npx @playwright/mcp" && host.opened == ["window"], "the window asks about a local command")
+    }
+
+    static func checkFailedUseNow() async throws {
+        let cli = FakeBackend()
+        cli.signedOut = []
+        let (_, store, _) = await makePanel(cli)
+        func offers() -> Bool {
+            guard let repo = store.repo("web-app"), let server = repo.servers.first(where: { $0.name == "sentry" }) else { return false }
+            return store.canUseNow(server, in: repo) && store.state(of: server, in: repo)?.word == "From the next session"
+        }
+        await store.setServer("sentry", in: "web-app", on: true).value
+        let undo = store.lastSwitch
+        try expect(offers() && undo?.text == "sentry is on in web-app from the next session", "what the switch offers")
+        cli.failures = ["toggle": "no answer", "kill": "no answer"]
+        await store.setServer("sentry", in: "web-app", on: true, exposure: .gateway).value
+        try expect(offers() && store.lastSwitch == undo && store.notices.last?.detail == "no answer", "the same offers after a failed Use Now")
+        await store.setPaused(true, server: "notion").value
+        try expect(store.lastSwitch == undo, "the same after a failed pause")
+
+        // Two clicks before the first answer, and both fail.
+        await store.setServer("notion", in: "docs-site", on: false).value
+        let first = store.setServer("notion", in: "web-app", on: false), second = store.setServer("linear", in: "web-app", on: false)
+        await first.value
+        await second.value
+        try expect(store.lastSwitch == undo, "never the offer of a switch that has failed")
+
+        // The same, but only the second one fails.
+        cli.failures = ["kill": "no answer"]
+        let good = store.setServer("notion", in: "docs-site", on: false), bad = store.setPaused(true, server: "linear")
+        await good.value
+        await bad.value
+        try expect(store.lastSwitch?.text == "notion is off in docs-site from the next session", "the offer of the first one with all its words")
+        cli.failures = [:]
+        store.undoLastSwitch()
+        try expect(store.lastSwitch == nil, "one Undo and no second one")
     }
 
     static func checkFailedSwitch() async throws {

@@ -5,21 +5,24 @@ import SwiftUI
 /// first letter already lands in it, and input methods work.
 struct PanelField: View {
     @Environment(PanelModel.self) private var panel
-    @FocusState private var hasKeyboard: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    let hasKeyboard: FocusState<Bool>.Binding
 
     var body: some View {
         @Bindable var panel = panel
         let isVisible = panel.hasLongLists || !panel.query.isEmpty
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").foregroundStyle(.detail).accessibilityHidden(true)
-            TextField("Search", text: $panel.query, prompt: Text("Search servers and repositories"))
+            TextField("Search", text: $panel.query, prompt: Text(""))
                 .textFieldStyle(.plain)
+                .overlay(alignment: .leading) { if panel.query.isEmpty { prompt } }
                 .font(.system(size: 13))
                 .autocorrectionDisabled()
-                .focused($hasKeyboard)
+                .focused(hasKeyboard)
                 .accessibilityLabel("Search servers and repositories")
                 .background {
-                    FieldWatcher(text: panel.query) { panel.query = $0 } keyboardIsFree: { hasKeyboard = true }
+                    FieldWatcher(text: panel.query) { panel.query = $0 } takesKeyboard: { hasKeyboard.wrappedValue = true }
+                        keyboardMoved: { panel.isKeyboardOnButton = $0 }
                 }
             if !panel.query.isEmpty {
                 Button("Clear", systemImage: "xmark.circle.fill") { panel.query = "" }
@@ -37,28 +40,43 @@ struct PanelField: View {
         .frame(height: isVisible ? nil : 0, alignment: .top)
         .clipped()
     }
+
+    /// The field is lighter than the panel. In dark mode the system's colour for a prompt is too weak on it, and a text
+    /// field takes no other colour.
+    private var prompt: some View {
+        Text("Search servers and repositories")
+            .foregroundStyle(colorScheme == .dark ? AnyShapeStyle(.primary) : AnyShapeStyle(.detail))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
 }
 
-/// Tells what the text field of SwiftUI keeps to itself: the letters that an input method has not finished, and
-/// that no control has the keyboard. A Korean syllable is only finished when the next one begins.
+/// Tells what the text field of SwiftUI keeps to itself: the letters that an input method has not finished, when the
+/// field should take the keyboard, and whether a button has it now. A Korean syllable is only finished when the next
+/// one begins.
 private struct FieldWatcher: NSViewRepresentable {
     let text: String
     let textChanged: (String) -> Void
-    let keyboardIsFree: () -> Void
+    let takesKeyboard: () -> Void
+    let keyboardMoved: (_ isOnButton: Bool) -> Void
 
     func makeNSView(context: Context) -> Watcher { Watcher() }
 
     func updateNSView(_ view: Watcher, context: Context) {
-        (view.textChanged, view.keyboardIsFree) = (textChanged, keyboardIsFree)
+        (view.textChanged, view.takesKeyboard, view.keyboardMoved) = (textChanged, takesKeyboard, keyboardMoved)
         view.text = text
     }
 
     final class Watcher: NSView {
         var textChanged: (String) -> Void = { _ in }
-        var keyboardIsFree: () -> Void = {}
+        var takesKeyboard: () -> Void = {}
+        var keyboardMoved: (Bool) -> Void = { _ in }
         var text = "" {
             didSet { if text.isEmpty, !oldValue.isEmpty { discardUnfinishedText() } }
         }
+        /// The panel has just opened. With "Keyboard navigation" on in the System Settings, macOS gives the keyboard to
+        /// the first button then, and the letters that somebody types would go nowhere.
+        private var isNew = true
         private var responder: NSKeyValueObservation?
 
         init() {
@@ -75,19 +93,26 @@ private struct FieldWatcher: NSViewRepresentable {
             super.viewDidMoveToWindow()
             responder = window?.observe(\.firstResponder, options: .initial) { [weak self] _, _ in
                 // The window is in the middle of a change now, so look after it.
-                DispatchQueue.main.async { self?.lookForFreeKeyboard() }
+                DispatchQueue.main.async { self?.lookForKeyboard() }
             }
         }
 
         @objc private func windowBecameKey(_ notification: Notification) {
-            if notification.object as? NSWindow === window { lookForFreeKeyboard() }
+            guard let window, notification.object as? NSWindow === window else { return }
+            isNew = true
+            lookForKeyboard()
         }
 
-        /// The window itself is the first responder when no control in it has the keyboard. All windows share one
-        /// text editor, so a window behind another one must not take it back.
-        private func lookForFreeKeyboard() {
-            guard let window, window.firstResponder === window, NSApp.windows.filter(\.isKeyWindow) == [window] else { return }
-            keyboardIsFree()
+        /// The field takes the keyboard at the opening, and later when no control has it. Then the window itself is
+        /// the first responder. All windows share one text editor, so a window behind another one must not take it back.
+        private func lookForKeyboard() {
+            guard let window else { return }
+            if isNew || window.firstResponder === window, NSApp.windows.filter(\.isKeyWindow) == [window] {
+                isNew = false
+                takesKeyboard()
+            } else {
+                keyboardMoved(window.firstResponder !== window && !(window.firstResponder is NSText))
+            }
         }
 
         @objc private func textDidChange(_ notification: Notification) {

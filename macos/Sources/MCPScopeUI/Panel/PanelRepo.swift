@@ -21,6 +21,7 @@ struct PanelRepo: View {
                 }
                 .accessibilityLabel(repo.slug)
                 .accessibilityValue(isOpen ? "Open" : store.summary(of: repo).spoken)
+                .accessibilityAddTraits(panel.current == .repo(repo.slug) ? .isSelected : [])
                 .id(PanelRow.repo(repo.slug))
             if isOpen { OpenRepo(repo: repo).transition(.opacity) }
         }
@@ -40,9 +41,9 @@ struct PanelRepo: View {
                 if !isShort { SummaryLine(summary: store.summary(of: repo)) }
             }
             .layoutPriority(1)
+            // The name of the repository only gets shorter when not even the number of its servers fits beside it.
             if isShort, !isOpen {
-                Spacer(minLength: 0)
-                SummaryLine(summary: store.summary(of: repo)).frame(minWidth: 52, alignment: .trailing)
+                SummaryLine(summary: store.summary(of: repo)).frame(minWidth: 52, maxWidth: .infinity, alignment: .trailing)
             }
         }
         .frame(minHeight: Theme.panelRow)

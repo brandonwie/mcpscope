@@ -24,11 +24,17 @@ package struct PanelLine: Equatable, Identifiable {
 
     static let everythingWorks = "fine"
     static let noRepository = "empty"
+    static let unreadable = "unreadable"
 
     /// A state of the whole panel, such as a stopped service. It changes everything below it, so it never waits.
     var showsAtOnce: Bool {
         problem.map { $0.severity == .critical } ?? (id != Self.everythingWorks)
     }
+
+    /// The problem in the words of the command line tool, which has more room. A solved line has only its own words.
+    package var fullTitle: String { hasProblem ? problem?.title ?? title : title }
+    package var fullDetail: String? { hasProblem ? problem?.detail ?? detail : detail }
+    private var hasProblem: Bool { glyph != .fine && glyph != .working }
 }
 
 /// A line as the user sees it. While the pointer is over the panel, the lines keep their places: a solved line

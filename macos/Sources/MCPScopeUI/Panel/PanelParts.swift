@@ -5,9 +5,24 @@ extension Theme {
     static let panelRow: CGFloat = 30
 }
 
-/// The header, the list and the footer below each other. Only the list gets less room than it wants when the
-/// panel would be too tall, and then it scrolls.
+private struct PanelMaxHeight: EnvironmentKey {
+    static let defaultValue = Theme.panelMaxHeight
+}
+
+extension EnvironmentValues {
+    /// How tall the panel can be on its screen. Only the window of the panel knows that, and it sets this value when
+    /// the screen has less room than `Theme.panelMaxHeight`.
+    package var panelMaxHeight: CGFloat {
+        get { self[PanelMaxHeight.self] }
+        set { self[PanelMaxHeight.self] = newValue }
+    }
+}
+
+/// The header, the list and the footer below each other, and at times the offer to undo at the end. Only the list
+/// gets less room than it wants when the panel would be too tall, and then it scrolls.
 struct PanelStack: Layout {
+    let maxHeight: CGFloat
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         CGSize(width: Theme.panelWidth, height: heights(of: subviews, limit: proposal.height).reduce(0, +))
     }
@@ -22,7 +37,11 @@ struct PanelStack: Layout {
 
     private func heights(of parts: Subviews, limit: CGFloat?) -> [CGFloat] {
         var heights = parts.map { $0.sizeThatFits(ProposedViewSize(width: Theme.panelWidth, height: nil)).height }
-        let excess = heights.reduce(0, +) - min(limit ?? .infinity, Theme.panelMaxHeight)
+        let undo = heights.count > 3 ? heights[3] : 0
+        // The offer to undo comes and goes. A tall panel always keeps room for it. Otherwise the list would get
+        // shorter then, and the footer would jump away from under the pointer.
+        let room = min(maxHeight - PanelUndo.height, (limit ?? .infinity) - undo)
+        let excess = heights.prefix(3).reduce(0, +) - room
         if excess > 0, heights.indices.contains(1) { heights[1] = max(0, heights[1] - excess) }
         return heights
     }
@@ -55,23 +74,29 @@ struct RowLight: ViewModifier {
     var followsPointer = false
     @State private var isPointerOver = false
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
 
     func body(content: Content) -> some View {
         content
+            // Second-level text gets its white from `DetailStyle`.
+            .foregroundStyle(isLit && colorScheme == .dark ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+            .environment(\.isOverLight, isLit)
             .opacity(isEnabled ? 1 : 0.5)
             .background {
                 RoundedRectangle(cornerRadius: 6)
                     .fill(.primary.opacity(strength))
+                    // More light would make the text harder to read. So with more contrast the row gets a line.
+                    .strokeBorder(.primary.opacity(isLit && contrast == .increased ? 0.7 : 0), lineWidth: 1)
                     .padding(.horizontal, 6)
             }
             .onHover { isPointerOver = followsPointer && $0 }
     }
 
+    private var isLit: Bool { strength > 0 }
     private var strength: Double {
         guard isEnabled else { return 0 }
-        let strength = isHighlighted ? 0.12 : isPointerOver ? 0.07 : 0
-        return contrast == .increased ? 2 * strength : strength
+        return isHighlighted ? 0.12 : isPointerOver ? 0.07 : 0
     }
 }
 

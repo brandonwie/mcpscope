@@ -7,11 +7,6 @@ package enum PanelRow: Hashable {
     case server(String, repo: String)
 }
 
-/// The keys that mean something in the panel. All other keys write into the search field.
-package enum PanelKey {
-    case up, down, left, right, space, enter, escape
-}
-
 /// What only the panel knows: the search, the highlight, and what the user saw when it opened. The facts stay
 /// in the store. Each opening of the panel gets a new one.
 @MainActor
@@ -22,8 +17,11 @@ package final class PanelModel {
         didSet { if query != oldValue { highlight = nil } }
     }
     package var isPointerInside = false
+    /// A button has the keyboard, and not the search field. With "Keyboard navigation" on in the System Settings, the
+    /// Tab key brings it there.
+    package var isKeyboardOnButton = false
     /// The row that the arrow keys have reached. Read `current` instead.
-    private var highlight: PanelRow?
+    var highlight: PanelRow?
     /// The user has closed the repository that would be open.
     private var isRepoClosed = false
     /// The rows when the panel opened. Nil while there is nothing to see yet.
@@ -31,7 +29,7 @@ package final class PanelModel {
     /// The lines at the top as the user saw them last.
     private var shown: [HeldLine] = []
 
-    @ObservationIgnored private let store: AppStore
+    @ObservationIgnored let store: AppStore
 
     package init(store: AppStore, query: String = "") {
         self.store = store
@@ -44,7 +42,7 @@ package final class PanelModel {
         order = PanelOrder(store.repos, first: store.preferences.lastOpenedRepo)
     }
 
-    private var places: PanelOrder { order ?? PanelOrder(store.repos, first: store.preferences.lastOpenedRepo) }
+    var places: PanelOrder { order ?? PanelOrder(store.repos, first: store.preferences.lastOpenedRepo) }
 
     // MARK: The lines at the top
 
@@ -130,155 +128,4 @@ package final class PanelModel {
 
     /// With many repositories a closed row has one line.
     var hasShortRows: Bool { store.repos.count > 6 }
-
-    // MARK: The search
-
-    package var isSearching: Bool { query.contains { !$0.isWhitespace } }
-
-    /// In a long list the search field is always there. In a short one it appears with the first letter.
-    package var hasLongLists: Bool {
-        store.repos.count > 6 || Set(store.repos.flatMap(\.servers).map(\.name)).count > 12
-    }
-
-    /// What Return does now. Only a search needs these words, because there a row is highlighted by itself.
-    package var hint: String? {
-        guard isSearching else { return nil }
-        guard case let .server(name, slug)? = current else { return "Escape clears the search" }
-        return "Return turns \(isOn(name, in: slug) ? "off" : "on") \(name) in \(slug)"
-    }
-
-    /// The repository that the window opens with.
-    package var repoToOpen: RepoRow? {
-        guard isSearching else { return openRepo }
-        guard case let .server(_, slug)? = current else { return nil }
-        return store.repo(slug)
-    }
-
-    /// Every server in every repository where it can be switched, the best match first.
-    package var results: [SearchResult] {
-        guard isSearching else { return [] }
-        let search = ServerSearch(query), places = places
-        var found: [(result: SearchResult, rank: [Int])] = []
-        for (place, repo) in repos.enumerated() where repo.hasSwitches {
-            let others = store.otherServers(for: repo).map { RepoServerRow($0, enabled: false, exposure: nil) }
-            for server in repo.servers.filter({ store.hasSwitch($0, in: repo) }) + others {
-                guard let score = search.score(server: server.name, repo: repo.slug) else { continue }
-                // Of equal results the ones in the first repository come first, because that is where the user is.
-                // Only facts from the opening of the panel count, so a switch never moves a result.
-                let isNew = !places.had(server.name, in: repo.slug)
-                found.append((SearchResult(server: server, repo: repo), [-score, min(place, 1), isNew ? 1 : 0, place]))
-            }
-        }
-        return found.sorted { a, b in
-            a.rank == b.rank ? a.result.server.name < b.result.server.name : a.rank.lexicographicallyPrecedes(b.rank)
-        }.prefix(12).map(\.result)
-    }
-
-    // MARK: The keyboard
-
-    /// Every row that the arrow keys can reach, from top to bottom. A row without a switch is not one of them.
-    package var rows: [PanelRow] {
-        guard !isSearching else { return results.map(\.id) }
-        let open = openRepo?.slug
-        return repos.flatMap { repo -> [PanelRow] in
-            guard repo.slug == open, repo.hasSwitches else { return [.repo(repo.slug)] }
-            return [.repo(repo.slug)] + servers(of: repo).filter { store.hasSwitch($0, in: repo) }.map { .server($0.name, repo: repo.slug) }
-        }
-    }
-
-    /// The highlighted row. A search highlights its best result by itself. The list never does, so that Return
-    /// changes nothing that the user has not chosen.
-    package var current: PanelRow? {
-        let rows = rows
-        if let highlight, rows.contains(highlight) { return highlight }
-        return isSearching ? rows.first : nil
-    }
-
-    /// False when the key has no meaning now. Then the search field gets it.
-    package func handle(_ key: PanelKey) -> Bool {
-        switch key {
-        case .up: return move(-1)
-        case .down: return move(1)
-        // In a text these keys do what they always do.
-        case .left: return query.isEmpty && collapse()
-        case .right: return query.isEmpty && expand()
-        case .space:
-            guard query.isEmpty else { return false }
-            _ = press()
-            return true
-        case .enter: return press() || (!isSearching && pressMainButton())
-        case .escape:
-            if query.isEmpty { store.host?.closePanel() } else { query = "" }
-            return true
-        }
-    }
-
-    private func move(_ step: Int) -> Bool {
-        let rows = rows
-        guard let now = current.flatMap(rows.firstIndex) else {
-            highlight = step > 0 ? rows.first : rows.last
-            return !rows.isEmpty
-        }
-        if rows.indices.contains(now + step) {
-            highlight = rows[now + step]
-        } else if step < 0 {
-            // Above the first row nothing is highlighted, and Return belongs to the header again.
-            highlight = nil
-        }
-        return true
-    }
-
-    /// Opens the highlighted repository, or goes into it.
-    private func expand() -> Bool {
-        guard case let .repo(slug)? = current else { return false }
-        if openRepo?.slug != slug { toggle(slug) } else if rows.contains(where: { $0.isServer(of: slug) }) { _ = move(1) }
-        return true
-    }
-
-    /// Closes the repository of the highlighted row.
-    private func collapse() -> Bool {
-        switch current {
-        case let .repo(slug)?:
-            if openRepo?.slug == slug { toggle(slug) }
-        case let .server(_, slug)?:
-            toggle(slug)
-            highlight = .repo(slug)
-        case nil:
-            return false
-        }
-        return true
-    }
-
-    /// Does what a click on the highlighted row does.
-    private func press() -> Bool {
-        switch current {
-        case let .repo(slug)?: toggle(slug)
-        case let .server(name, slug)?: store.setServer(name, in: slug, on: !isOn(name, in: slug))
-        case nil: return false
-        }
-        return true
-    }
-
-    private func pressMainButton() -> Bool {
-        guard let line = lines.first?.line else { return false }
-        if line.id == PanelLine.noRepository {
-            store.chooseFolderFromPanel()
-        } else if line.button != nil, store.canFix(line) {
-            store.fixFromPanel(line)
-        } else {
-            return false
-        }
-        return true
-    }
-
-    package func isOn(_ server: String, in repo: String) -> Bool {
-        store.repo(repo)?.servers.first { $0.name == server }?.enabled ?? false
-    }
-}
-
-private extension PanelRow {
-    func isServer(of slug: String) -> Bool {
-        if case .server(_, slug) = self { return true }
-        return false
-    }
 }

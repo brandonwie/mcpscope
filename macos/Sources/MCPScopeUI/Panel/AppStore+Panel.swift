@@ -1,37 +1,69 @@
+import Foundation
 import MCPScopeCore
 
 // What the panel says and offers. Every fact comes from the store.
 
 extension AppStore {
-    /// The lines of `answer()` in the words of the panel. It is narrow, so it says the same in fewer words.
+    /// The lines of `answer()` in the words of the panel.
     package var panelLines: [PanelLine] {
         let lines = answer().lines, problems = lines.filter { $0.problem != nil && $0.glyph != .paused }.count
-        return lines.map { line in
-            var words = PanelLine(id: line.problem.map(subject) ?? line.id, glyph: line.glyph, title: line.title,
-                                  detail: line.detail, problem: line.problem, button: line.button)
-            switch line.problem?.code ?? line.id {
-            case PanelLine.noRepository:
-                (words.glyph, words.title, words.detail) = (nil, "No repository yet", "Connect one to choose its servers.")
-            case "unreadable":
-                words.button = "Show Details"
-            case "settings_damaged":
-                words.title = "The settings file is damaged"
-            case "old_data":
-                (words.title, words.detail) = ("Your data must move once", "Then the service can start.")
-            case "service_offline":
-                words.title = line.problem?.action == .restartService ? "The service does not answer" : "The service is stopped"
-                words.detail = "Agents can’t reach your servers."
-            case "service_outdated":
-                words.detail = "Some features may not work until it restarts."
-            case "repo_missing":
-                if let repo = line.problem?.repo.flatMap(repo) { words.detail = "\(repo.shortPath) was moved or deleted." }
-            default:
-                // A server that one click repairs. Without such a click the reason is worth more than the consequence.
-                guard line.glyph == .problem, let server = line.problem?.server, line.problem?.action != nil else { break }
-                words.detail = "\(names(ofReposUsing: server)) can’t use it."
-                if problems == 1 { words.addition = "Everything else works." }
-            }
-            return words
+        let all = lines.map { shortened($0, isOnlyProblem: problems == 1) }
+        guard let unreadable else { return all }
+        // The list still shows the last state. Its problems may still exist, but nobody can say now that everything works.
+        return [unreadable] + all.filter { $0.problem != nil }
+    }
+
+    /// Says that the state cannot be read any more. Nil before the first state, because then `answer()` says it.
+    private var unreadable: PanelLine? {
+        guard snapshot != nil, !isServiceStarting, let loadError, let lastUpdated else { return nil }
+        let day: Date.FormatStyle.DateStyle = Calendar.current.isDateInToday(lastUpdated) ? .omitted : .abbreviated
+        // The age comes first, because a long reason is cut.
+        return PanelLine(id: PanelLine.unreadable, glyph: .critical, title: "MCPScope cannot read its state",
+                         detail: "You see the state from \(lastUpdated.formatted(date: day, time: .shortened)). \(loadError)", button: "Show Details")
+    }
+
+    /// The panel is narrow, and a name can be long. So most lines have words of their own here, which are short enough
+    /// to say what is wrong. The tooltip has the words of the command line tool.
+    private func shortened(_ line: Answer.Line, isOnlyProblem: Bool) -> PanelLine {
+        var words = PanelLine(id: line.problem.map(subject) ?? line.id, glyph: line.glyph, title: line.title,
+                              detail: line.detail, problem: line.problem, button: line.button)
+        switch (line.problem?.code ?? line.id, line.problem?.action) {
+        case (PanelLine.noRepository, _):
+            (words.glyph, words.title, words.detail) = (nil, "No repository yet", "Connect one to choose its servers.")
+        case (PanelLine.unreadable, _):
+            words.button = "Show Details"
+        case ("settings_damaged", _):
+            words.title = "The settings file is damaged"
+        case ("old_data", _):
+            (words.title, words.detail) = ("Your data must move once", "Then the service can start.")
+        case ("service_offline", .startService?):
+            (words.title, words.detail) = ("The service is stopped", "Agents can’t reach your servers.")
+        case ("service_offline", .restartService?):
+            (words.title, words.detail) = ("The service does not answer", "Agents can’t reach your servers.")
+        case ("service_outdated", _):
+            (words.title, words.detail) = ("The service needs a restart", "It runs a different version of MCPScope.")
+        case ("repo_missing", _):
+            guard let slug = line.problem?.repo else { break }
+            words.title = "\(slug) is missing"
+            if let repo = repo(slug) { words.detail = "\(repo.shortPath) was moved or deleted." }
+        default:
+            guard line.glyph == .problem, let problem = line.problem, let server = problem.server else { break }
+            words.title = title(for: problem, of: server) ?? words.title
+            // Without a click that repairs it, the reason is worth more than who misses the server.
+            guard let action = problem.action else { break }
+            words.detail = "\(names(ofReposUsing: server)) can’t use it" + (action == .restartService ? " until the service restarts." : ".")
+            if isOnlyProblem { words.addition = "Everything else works." }
+        }
+        return words
+    }
+
+    private func title(for problem: AttentionItem, of server: String) -> String? {
+        switch (problem.code, problem.action) {
+        case ("header_missing", _): return "\(server) needs its key"
+        case ("server_error", .setHeader?): return "\(server) rejects its key"
+        case ("server_error", .restartService?): return "\(server) is not loaded"
+        case ("server_error", nil): return "\(server) is not working"
+        default: return nil
         }
     }
 
@@ -104,10 +136,7 @@ extension AppStore {
 
     /// Why the button of this line did not help.
     package func failure(of line: PanelLine) -> Notice? {
-        guard let problem = line.problem else { return nil }
-        if let server = problem.server { return failure(of: .server(server)) }
-        if let slug = problem.repo { return failure(of: .repo(slug)) }
-        return failure(of: .global(.service)) ?? failure(of: .global(.migration))
+        line.problem?.pendingItems.compactMap { failure(of: $0) }.first
     }
 }
 

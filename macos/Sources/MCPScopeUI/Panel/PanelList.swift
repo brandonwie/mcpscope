@@ -6,7 +6,29 @@ struct PanelBody: View {
     @Environment(AppStore.self) private var store
     @Environment(PanelModel.self) private var panel
 
+    // The scroll view is always there, and only its content changes. The header above it glides to another height
+    // at times. A scroll view that comes and goes with its content then stops between two pixels, and all its text
+    // is soft from there on.
     var body: some View {
+        VStack(spacing: 0) {
+            if panel.content == .list { PanelDivider() }
+            ScrollViewReader { scroll in
+                ScrollView {
+                    // A new list shows its scroll bar for a moment.
+                    content.background { FloatingScroller().id(panel.content) }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .onChange(of: panel.current) { _, row in
+                    if let row { scroll.scrollTo(row) }
+                }
+            }
+        }
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+            if panel.content == .list, !panel.isSearching { store.preferences.panelListHeight = height }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
         switch panel.content {
         case .reading:
             Color.clear.frame(height: store.preferences.panelListHeight ?? 240)
@@ -15,30 +37,11 @@ struct PanelBody: View {
         case .noRepository:
             FirstSteps()
         case .list:
-            VStack(spacing: 0) {
-                PanelDivider()
-                list
-            }
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
-                if !panel.isSearching { store.preferences.panelListHeight = height }
-            }
-        }
-    }
-
-    private var list: some View {
-        ScrollViewReader { scroll in
-            ScrollView {
-                PanelList()
-                    .padding(.vertical, 6)
-                    // Even a list in which nothing works must be easy to read, so its names only get the colour of
-                    // the second level.
-                    .foregroundStyle(panel.isDimmed ? AnyShapeStyle(.detail) : AnyShapeStyle(.primary))
-                    .background { FloatingScroller() }
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .onChange(of: panel.current) { _, row in
-                if let row { scroll.scrollTo(row) }
-            }
+            PanelList()
+                .padding(.vertical, 6)
+                // Even a list in which nothing works must be easy to read, so its names only get the colour of
+                // the second level.
+                .foregroundStyle(panel.isDimmed ? AnyShapeStyle(.detail) : AnyShapeStyle(.primary))
         }
     }
 }
@@ -55,15 +58,7 @@ private struct PanelList: View {
                 ForEach(results) { result in
                     PanelServerRow(server: result.server, repo: result.repo, isHighlighted: result.id == current, isResult: true).id(result.id)
                 }
-                if results.isEmpty {
-                    Text("No server or repository matches “\(panel.query)”")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.detail)
-                        .lineLimit(2)
-                        .padding(.leading, Theme.panelText)
-                        .padding(.trailing, Theme.panelEdge)
-                        .frame(maxWidth: .infinity, minHeight: Theme.panelRow, alignment: .leading)
-                }
+                if results.isEmpty { NoResult() }
             } else {
                 let repos = panel.repos, open = panel.openRepo?.slug
                 ForEach(repos) { repo in
@@ -75,6 +70,23 @@ private struct PanelList: View {
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: panel.openRepo?.slug)
+    }
+}
+
+/// A search that finds no switch. The name can exist all the same, and then this says why it has none.
+private struct NoResult: View {
+    @Environment(PanelModel.self) private var panel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("No switch matches “\(panel.query)”").lineLimit(2)
+            if let miss = panel.miss { Text(miss.reason).fixedSize(horizontal: false, vertical: true) }
+        }
+        .font(.system(size: 13))
+        .foregroundStyle(.detail)
+        .padding(.leading, Theme.panelText)
+        .padding(.trailing, Theme.panelEdge)
+        .frame(maxWidth: .infinity, minHeight: Theme.panelRow, alignment: .leading)
     }
 }
 

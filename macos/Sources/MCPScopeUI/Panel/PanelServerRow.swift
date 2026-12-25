@@ -62,7 +62,7 @@ struct PanelServerRow: View {
         }
         .frame(height: Theme.panelRow)
         .accessibilityElement(children: .ignore)
-        .accessibilityRepresentation { spoken(state) }
+        .accessibilityRepresentation { spoken(state).accessibilityAddTraits(isHighlighted ? .isSelected : []) }
     }
 
     private func words(_ word: String?, cutsNames: Bool = false) -> some View {
