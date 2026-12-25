@@ -1,13 +1,13 @@
 import SwiftUI
 
 /// The measures that the panel and the windows share.
-enum Theme {
+package enum Theme {
     /// Symbols and chevrons share one gutter, so that every name starts at the same edge.
     static let gutter: CGFloat = 24
     static let gap: CGFloat = 8
 
-    static let panelWidth: CGFloat = 360
-    static let panelMaxHeight: CGFloat = 640
+    package static let panelWidth: CGFloat = 360
+    package static let panelMaxHeight: CGFloat = 640
     static let panelEdge: CGFloat = 14
     /// Where a name starts in the panel.
     static let panelText = panelEdge + gutter + gap

@@ -274,8 +274,8 @@ extension MCPScopeSmoke {
         let line = store.answer(for: .repo("web-app")).headline
         try expect(line.title == "MCPScope cannot read its state" && line.glyph == .critical && line.detail?.hasPrefix("You see the state from ") == true
             && line.detail?.hasSuffix("\n" + cli.statusError!) == true && line.button == "Try Again", "the first line: \(line)")
-        try expect(store.serviceLine.text == "State unknown" && store.overall == .unreadable && store.problemCount == 1 && store.menuBarNumber == 1
-            && store.repos.count == 1, "the foot of the sidebar, the badge and the menu bar")
+        try expect(store.serviceLine.text == "State unknown" && store.overall == .unreadable && store.problemCount == 1
+            && store.menuBarState.shape == .needsUser && store.repos.count == 1, "the foot of the sidebar, the badge and the menu bar")
         try expect(store.repositoryPage(for: "docs-site") == .noState, "nobody knows if it is connected now")
         (cli.statusError, cli.repos) = (nil, [])
         await store.refresh().value

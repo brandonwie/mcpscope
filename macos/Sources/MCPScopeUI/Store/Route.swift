@@ -21,7 +21,7 @@ public enum Route: Hashable, Sendable {
 
     /// The raw values are the words in links.
     public enum Section: String, CaseIterable, Identifiable, Sendable {
-        case overview, repos, servers, activity, connect, health, backups, settings
+        case overview, servers, activity, repos, connect, health, backups, settings
         public var id: String { rawValue }
         /// The sections of the main window in the order of its sidebar. The settings have their own window.
         public static let sidebar = allCases.filter { $0 != .settings }
