@@ -127,7 +127,7 @@ struct ReviewRows: View {
                           isOn: option(repo.options.usesOwnClaudeSettings) { $0.usesOwnClaudeSettings = $1 })
             }
             if let removal = review.removal {
-                OptionRow(removal, "MCPScope makes a backup first. Every repository that MCPScope does not manage loses them.",
+                OptionRow(removal, review.removalEffect,
                           isOn: option(repo.options.removesGlobalEntries) { $0.removesGlobalEntries = $1 })
             }
         }

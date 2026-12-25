@@ -542,6 +542,8 @@ extension MCPScopeSmoke {
         store.importSelected()
         guard let question = store.confirmation else { throw Failure(description: "expected a question") }
         try expect(cli.calls.allSatisfy { !$0.hasPrefix("import") }, "no import before the answer")
+        try expect(question.title == "Add notion and remove it from your global settings?" && question.message.contains(" loses it.")
+            && !question.message.contains("Local servers"), "a question about one server: \(question.message)")
 
         // The global configs change while the question is open.
         (cli.planSHA, cli.candidates) = ("plan-2", ["sentry"])

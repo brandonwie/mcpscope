@@ -384,6 +384,7 @@ extension MCPScopeSmoke {
         try expect(review.text == "linear, notion and sentry are also in the global settings of Claude Code, Codex, Cursor and VS Code. "
             + "Agents could load them twice or go around MCPScope.", "the servers that agents also get from somewhere else")
         try expect(review.removal == "Also remove notion from my global settings", "only what these agents get from MCPScope, and nothing from Cursor or VS Code")
+        try expect(review.removalEffect.hasSuffix(" loses it."), "what one server means for the others: \(review.removalEffect)")
         try expect(review.notes == [
             "MCPScope calls it web-app-2, because another repository has the name web-app.",
             "Codex does not trust this folder yet, so it ignores its settings. Open the folder once in Codex and accept.",

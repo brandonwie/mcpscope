@@ -36,7 +36,7 @@ struct ServerConnection: View {
     private var tools: String? {
         guard let count = server.toolCount, count > 0 else { return server.isDaemonProxied ? "Not known yet" : nil }
         guard let readOnly = server.readOnlyToolCount, readOnly > 0 else { return "\(count)" }
-        return "\(count), \(readOnly == count ? "all" : "\(readOnly)") of them read only"
+        return count == 1 ? "1, read only" : "\(count), \(readOnly == count ? "all" : "\(readOnly)") of them read only"
     }
 
     /// The first lines of the inspector show the error when it is the reason for a problem. Else it is old or harmless.

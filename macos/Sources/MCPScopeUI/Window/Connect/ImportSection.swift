@@ -44,6 +44,7 @@ struct ImportSection: View {
 
     @ViewBuilder
     private func rows(_ list: ImportList, _ draft: ImportDraft) -> some View {
+        let isOne = list.rows.count == 1
         ForEach(list.rows) { row in ImportRow(row: row) }
         if list.rows.isEmpty { Text(list.emptyText).foregroundStyle(.detail) }
         else if !list.known.isEmpty { knownServers(list.known) }
@@ -54,15 +55,16 @@ struct ImportSection: View {
                       isOn: Binding { draft.storesSecrets } set: { store.setImportStoresSecrets($0) })
         }
         if draft.offersRemoval {
-            OptionRow("Also remove them from the global settings",
-                      "MCPScope makes a backup first. Every repository that MCPScope does not manage loses these servers.",
+            OptionRow("Also remove \(isOne ? "it" : "them") from the global settings",
+                      "MCPScope makes a backup first. Every repository that MCPScope does not manage loses \(isOne ? "this server" : "these servers").",
                       isOn: Binding { draft.removesGlobalEntries } set: { store.setImportRemovesGlobalEntries($0) })
         }
         // The list above is from the last time that it worked.
         if let error = store.imports.error { FactRow("MCPScope could not read these settings again", error, glyph: .problem) {} }
         HStack(spacing: Theme.gap) {
             if !list.rows.isEmpty {
-                Text("The servers are off at first. You turn them on in a repository.").font(.detail).foregroundStyle(.detail)
+                Text(isOne ? "The server is off at first. You turn it on in a repository." : "The servers are off at first. You turn them on in a repository.")
+                    .font(.detail).foregroundStyle(.detail)
             }
             Spacer(minLength: 16)
             LateProgress(isActive: store.imports.isLoading || store.isPending(.global(.importing)))
