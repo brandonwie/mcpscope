@@ -257,7 +257,7 @@ func (s serverSwitch) apply() (*switchResult, error) {
 		if s.remove {
 			res.Exposure = previous.EffectiveExposure()
 		}
-		if res.Render, err = s.stopsCodex(m); err != nil {
+		if res.Render, err = s.stopsCodex(old, m); err != nil {
 			return err
 		}
 		if !s.noRender {
@@ -321,15 +321,11 @@ func (s serverSwitch) apply() (*switchResult, error) {
 // stopsCodex refuses a switch after which Codex does not start in the repository, because its own
 // settings reach the server in another way. Turning a server off can do that too: one that goes
 // through the service comes into the config files all the same.
-func (s serverSwitch) stopsCodex(m *manifest.Manifest) (*renderer.Report, error) {
+func (s serverSwitch) stopsCodex(old, m *manifest.Manifest) (*renderer.Report, error) {
 	if s.noRender {
 		return nil, nil
 	}
-	was, err := loadManifest(s.manifestPath) // change works on the maps of m
-	if err != nil {
-		return nil, err
-	}
-	rep := &renderer.Report{Actions: renderer.CodexClashes(was, m, s.repo, renderer.Options{})}
+	rep := &renderer.Report{Actions: renderer.CodexClashes(old, m, s.repo, renderer.Options{})}
 	if rep.Refused = len(rep.Actions) > 0; !rep.Refused {
 		return nil, nil
 	}
