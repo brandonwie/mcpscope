@@ -2,6 +2,7 @@ package renderer
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -155,16 +156,24 @@ func (r *reconciler) inClaudeSettings(dir string) bool {
 	return len(names) > 0
 }
 
+// ErrRecord reports that nobody can read the receipts of a repository. Without them, MCPScope goes by
+// what is in the config files.
+var ErrRecord = errors.New("MCPScope cannot read its record")
+
 // loadReceipts reads what MCPScope wrote for the repository. It returns the path and the text of
 // the file too.
 func (r *reconciler) loadReceipts() (path string, raw []byte, err error) {
 	path = filepath.Join(manifest.ReceiptsDir(r.StateDir), r.slug+".json")
 	r.files = map[string]receipt{}
-	if raw, err = readFile(path); raw == nil || err != nil {
+	raw, err = readFile(path)
+	switch {
+	case errors.Is(err, os.ErrPermission):
+		return path, nil, fmt.Errorf("%w of the files that it wrote for %s. Allow it with `%s`, and try again", ErrRecord, r.slug, OpenCommand(path))
+	case raw == nil || err != nil:
 		return path, nil, err
 	}
 	if err := json.Unmarshal(raw, &r.files); err != nil || r.files == nil {
-		return path, nil, fmt.Errorf("invalid receipt %s", path)
+		return path, nil, fmt.Errorf("%w of the files that it wrote for %s. Set it aside with `mv %s %s`, and try again. MCPScope finds its entries without it", ErrRecord, r.slug, ShellPath(path), ShellPath(path+"-old"))
 	}
 	return path, raw, nil
 }

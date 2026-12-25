@@ -466,6 +466,45 @@ func TestPruneRemovesExactlyWhatItNames(t *testing.T) {
 	s.same("Cursor and VS Code", s.tree(filepath.Dir(cursor), filepath.Dir(vscode)), untouched)
 }
 
+// A global config that MCPScope may not read or cannot edit ended with "permission denied" or "cannot edit inline or
+// dotted mcp_servers", without a way on.
+func TestPruneNamesAFileThatItCannotChange(t *testing.T) {
+	prune := func(o *AdoptOptions) { o.PruneGlobal = true }
+	for _, c := range []struct {
+		rel, text      string
+		mode           os.FileMode
+		reason, repair string
+	}{
+		{".codex/config.toml", "[mcp_servers.notion]\nurl = \"https://mcp.notion.com/mcp\"\n", 0, "MCPScope may not read this file", "chmod u+rw ~/.codex/config.toml"},
+		{".codex/config.toml", "mcp_servers = { notion = { url = \"https://mcp.notion.com/mcp\" } }\n", 0o600, "Write each server below its own line [mcp_servers.<name>], because MCPScope cannot edit another form (cannot edit inline or dotted mcp_servers)", ""},
+		{".gemini/config/mcp_config.json", "{\n  // mine\n  \"mcpServers\": {\"notion\": {\"serverUrl\": \"https://mcp.notion.com/mcp\"}}\n}\n", 0o600, "it has a mistake (line 2: a comment is not allowed in this file)", ""},
+	} {
+		if c.mode == 0 && os.Geteuid() == 0 {
+			continue // root can read everything
+		}
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web, path := s.newRepo("web-app"), s.at(c.rel)
+		s.write(path, c.text)
+		s.must(os.Chmod(path, c.mode))
+		for _, change := range []func(*AdoptOptions){dryRun, func(*AdoptOptions) {}} {
+			rep, err := Adopt(s.options(web, with("notion"), prune, change))
+			s.mentions(err, "MCPScope may not change this file:\n  ~/"+c.rel+": "+c.reason+".", c.repair, "\nOr connect without --prune-global")
+			if rep == nil || len(rep.BlockedFiles) != 1 || rep.BlockedFiles[0].Path != path || rep.BlockedFiles[0].Reason != c.reason || rep.BlockedFiles[0].Repair != c.repair {
+				t.Errorf("%s: %+v", c.rel, rep)
+			}
+		}
+		if _, connected := s.settings().Repos["web-app"]; connected {
+			t.Errorf("%s: something changed", c.rel)
+		}
+		s.connect(web, with("notion"))
+		s.must(os.Chmod(path, 0o600))
+		if got := s.read(path); got != c.text {
+			t.Errorf("%s changed: %s", c.rel, got)
+		}
+	}
+}
+
 // The question said that only repositories that are not connected lose the servers. A connected one
 // without them loses them as well.
 func TestPruneSaysWhoLosesTheServersToo(t *testing.T) {

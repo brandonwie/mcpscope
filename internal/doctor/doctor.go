@@ -142,7 +142,11 @@ func savedSettings(path string) (saved, when string) {
 func (r *Report) checkFiles(m *manifest.Manifest) {
 	rep, err := renderer.Render(m, renderer.Options{CheckOnly: true})
 	if err != nil {
-		r.add(CheckResult{"render.drift", "fail", err.Error(), "MCPScope could not check the config files: " + err.Error() + ".", "See what you can do with: mcpscope audit"})
+		next := "See what you can do with: mcpscope audit"
+		if errors.Is(err, renderer.ErrRecord) { // the review stops there too, and the message has the repair
+			next = "Then check again with: mcpscope doctor"
+		}
+		r.add(CheckResult{"render.drift", "fail", err.Error(), "MCPScope could not check the config files: " + err.Error() + ".", next})
 		return
 	}
 	var blocked, changed, outdated, refused, gone found

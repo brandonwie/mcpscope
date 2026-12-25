@@ -1,11 +1,13 @@
 package migrate
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"slices"
 	"strings"
 
+	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/words"
@@ -36,11 +38,11 @@ func (c *connection) planPrune() error {
 		seen[file] = true
 		raw, err := os.ReadFile(src.ConfigPath)
 		if err != nil {
-			return err
+			return c.cannotPrune(src, err)
 		}
 		g, err := parseGlobal(src.ConfigPath, raw)
 		if err != nil {
-			return fmt.Errorf("--prune-global cannot change %s: %w", renderer.Tilde(src.ConfigPath), err)
+			return c.cannotPrune(src, err)
 		}
 		p := pruning{path: src.ConfigPath, agent: src.Vendor}
 		for _, e := range g.entries() {
@@ -63,6 +65,22 @@ func (c *connection) planPrune() error {
 	}
 	slices.Sort(c.rep.PrunedGlobal)
 	return nil
+}
+
+// cannotPrune names a global config that MCPScope cannot take servers out of, and the ways on.
+func (c *connection) cannotPrune(src audit.ScopeSource, err error) error {
+	file := renderer.Action{Vendor: src.Vendor, Path: src.ConfigPath, Status: "refused_foreign"}
+	switch {
+	case errors.Is(err, os.ErrPermission):
+		file.Detail, file.Repair = "MCPScope may not read this file", renderer.OpenCommand(src.ConfigPath)
+	case src.ParseError != "":
+		file.Detail = "it has a mistake (" + src.ParseError + ")"
+	default: // Codex reads forms that MCPScope cannot edit
+		file.Detail = "Write each server below its own line [mcp_servers.<name>], because MCPScope cannot edit another form (" + err.Error() + ")"
+	}
+	c.rep.BlockedFiles = append(c.rep.BlockedFiles, fileNote(file))
+	refused := renderer.Report{Actions: []renderer.Action{file}}
+	return fmt.Errorf("%w\nOr connect without --prune-global. Then the servers in that file stay", refused.RefusedError())
 }
 
 // answersFor reports whether a global entry is a remote server that MCPScope gives this agent in

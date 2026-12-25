@@ -74,7 +74,7 @@ type AdoptReport struct {
 // FileNote is a config file that MCPScope did not write or clean, with the reason. It can also be
 // a whole folder that is gone.
 type FileNote struct {
-	Agent  string `json:"agent"` // "" for a folder
+	Agent  string `json:"agent"` // "" for what belongs to no agent, such as a folder
 	Path   string `json:"path"`
 	Reason string `json:"reason"`
 	Repair string `json:"repair"` // the command that lets MCPScope write the file, or ""
@@ -324,7 +324,7 @@ func (c *connection) checkFiles() error {
 }
 
 func fileNote(a renderer.Action) FileNote {
-	if a.Status == "skipped_missing" {
+	if a.Vendor == "all" { // a whole folder, or what a stopped command left
 		a.Vendor = ""
 	}
 	return FileNote{Agent: a.Vendor, Path: a.Path, Reason: a.Detail, Repair: a.Repair, Status: a.Status}

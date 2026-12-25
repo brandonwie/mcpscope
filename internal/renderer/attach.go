@@ -175,9 +175,11 @@ func (r *reconciler) attachClaude(wt string) error {
 	}
 	if at.legacy {
 		t.whole = true
-		if t.passed, err = legacyPassthrough(path); err != nil {
+		passed, ok, err := r.takeOver("claude", passthrough(path))
+		if !ok {
 			return err
 		}
+		t.passed = passed
 	} else if at.link {
 		t.target, t.effect = linkNote(path)
 	}
@@ -321,9 +323,11 @@ func (r *reconciler) attachAGY(wt string) error {
 		}
 	}
 	if replaced {
-		if t.extra, err = pluginServers(b3Plugin); err != nil {
-			return r.unreadable("agy", filepath.Join(b3Plugin, "mcp_config.json"), err)
+		extra, ok, err := r.takeOver("agy", filepath.Join(b3Plugin, "mcp_config.json"), "mcpServers")
+		if !ok {
+			return err
 		}
+		t.extra = extra
 		t.effect = sentence(t.effect, replacedPlugin(b3Plugin))
 	}
 	before, desired := len(r.report.Actions), r.desired(wt, "agy")

@@ -166,18 +166,17 @@ func (r *reconciler) applyShared(t sharedJSON, old, next []byte, rec receipt, pl
 // leaveText refuses a file that MCPScope cannot edit. While cleaning it does so only when
 // entries of MCPScope stay there.
 func (r *reconciler) leaveText(t sharedJSON, text []byte, reason string) error {
-	repair := r.withoutCommand(t.vendor)
 	if r.clean {
 		if !ownText.Match(text) {
 			return nil
 		}
-		reason, repair = reason+", so the entries of MCPScope stay in it", ""
+		reason += ", so the entries of MCPScope stay in it"
 	}
 	status := "refused_foreign"
 	if r.files[t.key].SHA != "" { // it was a file that MCPScope could edit
 		status = "refused_drift"
 	}
-	return r.refuse(t.vendor, t.path, status, reason, repair)
+	return r.refuse(t.vendor, t.path, status, reason, r.withoutCommand(t.vendor))
 }
 
 // entryPlan says what happens to the entries of a shared file.
@@ -433,41 +432,36 @@ func openCodeEntry(entry map[string]any) map[string]any {
 	return out
 }
 
-// legacyPassthrough reads the entries that an old version kept beside its generated file,
-// because they were not its own.
-func legacyPassthrough(link string) (map[string]any, error) {
+// passthrough returns the file with the entries that an old version kept beside its generated file,
+// because they were not its own. link leads to the generated file.
+func passthrough(link string) string {
 	target, err := filepath.EvalSymlinks(link)
-	if err != nil {
-		return nil, nil // a link to nothing
+	if err != nil { // a link to nothing
+		target = link
 	}
-	path := filepath.Join(filepath.Dir(target), "claude.passthrough.json")
-	raw, err := readFile(path)
-	if raw == nil || err != nil {
-		return nil, err
-	}
-	var entries map[string]any
-	if err := json.Unmarshal(raw, &entries); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
-	}
-	return entries, nil
+	return filepath.Join(filepath.Dir(target), "claude.passthrough.json")
 }
 
-// pluginServers reads the MCP entries of an AGY plugin folder. A plugin without
-// a config has none. An unreadable config is an error, so takeover never drops
-// servers that it could not read.
-func pluginServers(dir string) (map[string]any, error) {
-	path := filepath.Join(dir, "mcp_config.json")
+// takeOver reads the MCP entries of a file that goes away, so that they move into the one of MCPScope.
+// It is not ok when nobody can read them, because they would be lost.
+func (r *reconciler) takeOver(v, path string, object ...string) (servers map[string]any, ok bool, err error) {
 	raw, err := readFile(path)
-	if raw == nil || err != nil {
-		return nil, err
+	if err != nil {
+		return nil, false, r.unreadable(v, path, err)
 	}
-	var doc struct {
-		Servers map[string]any `json:"mcpServers"`
+	doc, err := ParseJSON(raw)
+	var entries map[string]json.RawMessage
+	if err == nil {
+		_, entries, err = doc.Entries(object...)
+	} else {
+		err = fmt.Errorf("it is %w", err)
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	if err := dec.Decode(&doc); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
+	if err != nil {
+		return nil, false, r.refuse(v, path, "refused_foreign", err.Error()+", so MCPScope cannot take over the servers in it", r.withoutCommand(v))
 	}
-	return doc.Servers, nil
+	servers = map[string]any{}
+	for name, value := range entries {
+		servers[name] = decodeEntry(value)
+	}
+	return servers, true, nil
 }
