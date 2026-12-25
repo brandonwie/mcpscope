@@ -575,6 +575,16 @@ extension MCPScopeSmoke {
         cli.reports["figma"] = failure
         await store.testConnections(in: "web-app").value
         try expect(repairs() == [.rewriteFiles], "a new problem: \(repairs())")
+
+        // The rewrite of all repositories names the files that stay, and each page knows those of its repository.
+        cli.files = [file("web-app", "claude", "refused_drift"), file("docs-site", "codex", "updated")]
+        await store.rewriteConfigFiles().value
+        await store.testConnections(in: "web-app").value
+        try expect(repairs() == [.review], "a file that stays: \(repairs())")
+        cli.files = [file("web-app", "claude", "updated")]
+        await store.rewriteConfigFiles().value
+        await store.testConnections(in: "web-app").value
+        try expect(repairs() == [.rewriteFiles], "no file that stays: \(repairs())")
     }
 
     // MARK: Sidebar
@@ -683,6 +693,15 @@ private final class RepositoryBackend: PartialBackend {
 
     func checkConfigFiles() async throws -> ConfigFilesReport {
         calls.append("render --check")
-        return try JSONDecoder().decode(ConfigFilesReport.self, from: JSONSerialization.data(withJSONObject: ["actions": files]))
+        return try report()
+    }
+
+    func renderAll() async throws -> ConfigFilesReport {
+        calls.append("render")
+        return try report()
+    }
+
+    private func report() throws -> ConfigFilesReport {
+        try JSONDecoder().decode(ConfigFilesReport.self, from: JSONSerialization.data(withJSONObject: ["actions": files]))
     }
 }
