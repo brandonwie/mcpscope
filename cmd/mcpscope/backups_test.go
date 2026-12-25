@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -80,6 +81,34 @@ func TestDeleteBackups(t *testing.T) {
 		t.Errorf("deleted %v, left %v", got, backupIDs(t))
 	}
 	succeeds(t, "restore "+last, "Put api-server back")
+}
+
+// A restore reads its backup under the lock of the settings, so to delete one waits for that lock.
+func TestDeleteBackupsNeedsTheLock(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	id := restoreID(t, succeeds(t, "adopt "+filepath.Join(home, "api-server")))
+	receipt := filepath.Join(manifest.BackupsDir(home), id, "receipt.json")
+
+	lock := path + ".lock"
+	if err := errors.Join(os.Remove(lock), os.Mkdir(lock, 0o700)); err != nil { // so nobody can get it
+		t.Fatal(err)
+	}
+	out, err := captureRun(t, "backups", "delete", id, "--json")
+	if got := decode[struct{ Deleted []string }](t, out).Deleted; err == nil || got == nil || len(got) != 0 {
+		t.Errorf("without the lock: deleted %v, %v", got, err)
+	}
+	if out, err := captureRun(t, "backups", "delete", id); err == nil || strings.Contains(out, "Deleted") {
+		t.Errorf("without the lock: %v\n%s", err, out)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+
+	running := whileLocked(t, path, func() { readFile(t, receipt) }, []string{"backups", "delete", id})[0]
+	if code := running.exitCode(t); code != 0 || len(backupIDs(t)) != 0 {
+		t.Errorf("exit %d, %s left %v", code, running.stderr.String(), backupIDs(t))
+	}
 }
 
 func TestRestoreTheLastChange(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 // DeleteBackups deletes backups for good, and returns the ones that are gone. It looks at all of
@@ -33,7 +34,7 @@ func DeleteBackups(stateDir string, ids []string) (deleted []string, err error) 
 			continue
 		}
 		remove := func() error { return deleteBundle(filepath.Join(backupsRoot(stateDir), id)) }
-		if _, err := os.Stat(filepath.Dir(locks[id])); locks[id] == "" || err != nil { // to lock creates the folder
+		if _, gone := os.Stat(filepath.Dir(locks[id])); locks[id] == "" || gone != nil { // to lock creates the folder
 			err = remove()
 		} else { // so that no restore reads the backup now
 			err = manifest.WithLock(locks[id], remove)
@@ -52,7 +53,10 @@ func deleteBundle(dir string) error {
 	if err := os.Remove(filepath.Join(dir, "receipt.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return os.RemoveAll(dir)
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("some files of the backup are still in %s. Delete them by hand: %w", renderer.Tilde(dir), err)
+	}
+	return nil
 }
 
 // BackupSize returns how many bytes a backup takes. What it cannot read does not count.
