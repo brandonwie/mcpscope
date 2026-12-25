@@ -11,10 +11,15 @@ import (
 func SaveRepo(stateDir, path string, m *manifest.Manifest, slug string, agents []string, write func() error) (backupID string, err error) {
 	rec := BackupRecord{Kind: "connect", RepoSlug: slug, RepoPath: repoFolder(m.Repos[slug]), ManifestPath: path}
 	return withBackup(stateDir, rec, func(c *change) error {
-		if err := c.save("manifest", "", path); err != nil || len(agents) == 0 {
+		if err := c.save("manifest", "", path); err != nil {
 			return err
 		}
-		return c.savePlaces(m, slug, agents, renderer.Options{StateDir: stateDir})
+		if len(agents) > 0 {
+			if err := c.savePlaces(m, slug, agents, renderer.Options{StateDir: stateDir}); err != nil {
+				return err
+			}
+		}
+		return c.plan(m)
 	}, func() error {
 		// The settings come first, because an entry in a config file that MCPScope does not know is dead.
 		if err := manifest.Save(path, m); err != nil || len(agents) == 0 {

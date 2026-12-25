@@ -81,6 +81,7 @@ func TestAgentsWithAWayBack(t *testing.T) {
 
 	out := succeeds(t, "agents agy codex --repo web-app", opened, "  ~/"+file+": somebody changed the entry linear after MCPScope wrote it. Only the backup has that now.\n",
 		"  ~/docs-site/.agents/plugins/mcpscope-repo/mcp_config.json changed too, because Antigravity can use one more server.\n")
+	succeeds(t, "backups", "changed the agents of web-app")
 	succeeds(t, "restore "+restoreID(t, out))
 	if after := readManifest(t, path); !reflect.DeepEqual(after, before) || readFile(t, file) != mine {
 		t.Errorf("the restore left %+v and\n%s", after, readFile(t, file))

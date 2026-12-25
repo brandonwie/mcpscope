@@ -137,8 +137,36 @@ func TestAddRepoWithADamagedFile(t *testing.T) {
 	t.Chdir(home)
 	writeFile(t, "broken.json", `{"mcpServers":{"x":`)
 	refuses(t, "add-repo api-server --from-config broken.json", "cannot read the servers of ~/broken.json: ")
+	writeFile(t, "config.toml", "[mcp_servers.figma]\nurl = \n")
+	refuses(t, "add-repo api-server --from-config config.toml", "cannot read the servers of ~/config.toml: line 2")
 	writeFile(t, "empty.json", `{"mcpServers":{}}`) // this was never an error
 	succeeds(t, "add-repo api-server --from-config empty.json", "Connected api-server", "~/empty.json has no servers")
+}
+
+// The key of this server stays with Codex, so MCPScope could not sign in there.
+func TestAddRepoLeavesAServerWithItsOwnKey(t *testing.T) {
+	saveFixture(t, testHome(t))
+	t.Chdir(os.Getenv("HOME"))
+	writeFile(t, "config.toml", "[mcp_servers.figma]\nurl = \"https://figma.example.com/mcp\"\nbearer_token_env_var = \"FIGMA_KEY\"\n")
+	succeeds(t, "add-repo api-server --from-config config.toml", "need variables or headers that this command does not copy: figma")
+	if _, ok := readManifest(t, manifest.DefaultManifestPath()).Servers["figma"]; ok {
+		t.Error("MCPScope has the server without its key")
+	}
+}
+
+// Codex does not start in a folder when its own settings have a command for a server, and the folder an address.
+func TestAddRepoKeepsCodexWorking(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	writeFile(t, ".codex/config.toml", "[mcp_servers.notion]\ncommand = \"notion-mcp\"\n")
+	before := texts(t, "mobile-app")
+	refuses(t, "add-repo mobile-app --servers notion", "Codex does not start in a folder with both", "codex mcp remove notion")
+	if !maps.Equal(texts(t, "mobile-app"), before) {
+		t.Error("the refusal changed the files")
+	}
+	succeeds(t, "add-repo mobile-app --servers notion --vendors claude", "through MCPScope: notion")
 }
 
 // The last sentence says what is still to do.

@@ -365,9 +365,10 @@ func (r *newRepo) add(path string) (rendered *renderer.Report, err error) {
 			if err != nil {
 				return err
 			}
-			if pre.Refused {
-				rendered = pre
-				return pre.RefusedError()
+			pre.Actions = append(pre.Actions, renderer.CodexClashes(r.before, m, r.slug, renderer.Options{})...)
+			if err := pre.RefusedError(); err != nil {
+				rendered, pre.Refused = pre, true
+				return err
 			}
 		}
 		r.after = m
@@ -524,7 +525,7 @@ func (r *newRepo) importServers(m *manifest.Manifest, repo manifest.RepoConfig) 
 			r.different = append(r.different, s.Name)
 		case exists:
 			turnOn(repo, s.Name)
-		case len(s.EnvKeys)+len(s.HeaderKeys) > 0: // the scanner tells only their names
+		case len(s.EnvKeys)+len(s.HeaderKeys) > 0 || s.OwnAccess == scanner.OwnReference: // the scanner tells only their names
 			r.partial = append(r.partial, s.Name)
 		case !addServer(m, s):
 			r.unusable = append(r.unusable, s.Name)
