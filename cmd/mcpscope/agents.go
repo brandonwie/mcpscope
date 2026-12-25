@@ -204,8 +204,8 @@ func (r *agentsReport) print(m *manifest.Manifest, asked bool) {
 	r.printOpened(m)
 	for _, a := range r.Render.Actions {
 		switch {
-		case a.Status == "skipped_missing":
-		case a.Status == "kept":
+		case a.Status == "skipped_missing" && a.Repo != r.Repo: // its folder is gone
+		case a.Status == "kept" && strings.Contains(a.Detail, "so the entries of MCPScope stay in it"):
 			say("  But %s still reads %s: %s.\n", agentName(a.Vendor), tilde(a.Path), a.Detail)
 		case a.Detail != "":
 			say("  %s: %s.\n", tilde(a.Path), a.Detail)

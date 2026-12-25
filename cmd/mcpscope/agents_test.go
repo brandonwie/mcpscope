@@ -96,6 +96,20 @@ func TestAgentsWithAWayBack(t *testing.T) {
 	}
 }
 
+// An agent that leaves keeps its own servers, and with them the file that makes it look for servers.
+func TestAnAgentThatLeavesKeepsItsPlugin(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	succeeds(t, "agents claude agy --repo docs-site")
+	const plugin = "docs-site/.agents/plugins/mcpscope-repo/"
+	writeFile(t, plugin+"mcp_config.json", strings.Replace(readFile(t, plugin+"mcp_config.json"), `"mcpServers": {`, `"mcpServers": { "figma": {"command": "figma-mcp"},`, 1))
+	succeeds(t, "agents claude --repo docs-site", "Antigravity loses them in new sessions. Its own servers stay.\n  ~/"+plugin+"plugin.json: your own servers in mcp_config.json need it.\n")
+	if text := readFile(t, plugin+"mcp_config.json"); strings.Contains(text, "linear") || !strings.Contains(text, "figma-mcp") {
+		t.Errorf("Antigravity has to keep only its own server:\n%s", text)
+	}
+}
+
 // Codex does not start when its own settings and those of the folder reach a server in two ways, so
 // the settings of the user have to change first.
 func TestAgentsWithAClashInCodex(t *testing.T) {

@@ -104,14 +104,17 @@ func (r *reconciler) holds(v, key, server string) bool {
 // or empty when that says nothing about the file.
 func (r *Report) outcome(entry Action, server string) (note Action, stays bool) {
 	kept := regexp.MustCompile(`^kept the .* ` + regexp.QuoteMeta(server) + `(?:,| and )`)
+	keeps := func(note string) bool { // a file can have more than one
+		names, _, _ := strings.Cut(note, " because ")
+		return kept.MatchString(names)
+	}
 	stays = true
 	for _, a := range r.Actions {
-		same := a.Vendor == entry.Vendor && a.Path == entry.Path
+		same := a.Vendor == entry.Vendor && SameFolder(a.Path, entry.Path) // Claude Code's settings can be a link
 		// A link above the file or the plugin file beside it can be in the way too.
 		near := a.Vendor == entry.Vendor && (strings.HasPrefix(entry.Path, a.Path+"/") || a.Path == filepath.Join(filepath.Dir(entry.Path), "plugin.json"))
-		detail, _, _ := strings.Cut(a.Detail, " because ")
 		switch {
-		case (same || near) && a.refused(), same && kept.MatchString(detail):
+		case (same || near) && a.refused(), same && slices.ContainsFunc(strings.Split(a.Detail, "; "), keeps):
 			return a, true
 		case same && a.Status != "unchanged":
 			stays = false
