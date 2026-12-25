@@ -22,7 +22,9 @@ struct EmptyPage<Actions: View>: View {
             actions
         }
     }
+}
 
+extension View {
     /// The words in the middle of a page of their own. The scroll view gives the page the same toolbar as every other page.
     func asPage() -> some View {
         GeometryReader { page in

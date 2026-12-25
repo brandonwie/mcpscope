@@ -36,14 +36,11 @@ struct BackupsView: View {
 
     @ViewBuilder
     private var withoutList: some View {
-        if store.backups.hasEnded {
-            EmptyPage(store.backups.error == nil ? "No Backups Yet" : "The Backups Could Not Be Read", symbol: "clock.arrow.circlepath",
-                      text: store.backups.error ?? BackupsView.explanation) {
-                if store.backups.error != nil {
-                    Button("Try Again") { store.loadBackups() }
-                } else if store.isFirstStart {
-                    Button("Connect Repository…") { store.chooseFolder() }
-                }
+        if let error = store.backups.error {
+            ReadingProblem(title: "MCPScope could not read the backups", error: error) { store.loadBackups() }.asPage()
+        } else if store.backups.hasEnded {
+            EmptyPage("No Backups Yet", symbol: "clock.arrow.circlepath", text: BackupsView.explanation) {
+                if store.isFirstStart { Button("Connect Repository…") { store.chooseFolder() }.buttonStyle(.borderedProminent) }
             }
             .asPage()
         } else {

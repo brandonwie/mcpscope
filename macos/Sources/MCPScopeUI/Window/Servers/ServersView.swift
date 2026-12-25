@@ -102,9 +102,7 @@ private struct NoServers: View {
     var body: some View {
         if store.snapshot == nil {
             if let error = store.loadError {
-                EmptyPage("MCPScope Cannot Read Its State", symbol: "exclamationmark.triangle", text: error) {
-                    Button("Try Again") { store.refresh() }
-                }
+                ReadingProblem(title: ServiceState.unknown.title, error: error) { store.refresh() }
             } else {
                 ProgressView()
             }

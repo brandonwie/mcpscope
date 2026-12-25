@@ -15,6 +15,19 @@ struct ServiceProblem: View {
     }
 }
 
+/// Something that MCPScope could not read, in the place of its list.
+struct ReadingProblem: View {
+    let title: String
+    let error: String
+    let readAgain: () -> Void
+
+    var body: some View {
+        EmptyPage(title, symbol: "exclamationmark.triangle", text: error) {
+            Button("Try Again", action: readAgain).buttonStyle(.borderedProminent)
+        }
+    }
+}
+
 extension AppStore {
     /// Why nothing works: the service does not run, or something keeps it from starting, such as damaged settings.
     public var serviceProblem: AttentionItem? {

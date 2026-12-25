@@ -13,13 +13,10 @@ struct NoRequests: View {
         if events.isEmpty {
             if let problem = store.serviceProblem {
                 ServiceProblem(problem: problem)
-            } else if let error {
-                EmptyPage("Could Not Read the Requests", symbol: "exclamationmark.triangle", text: error) {
-                    Button("Try Again") {
-                        store.refresh()
-                        store.loadActivity()
-                    }
-                }
+            } else if store.snapshot == nil, let error = store.loadError {
+                ReadingProblem(title: ServiceState.unknown.title, error: error, readAgain: readAgain)
+            } else if let error = store.activity.error {
+                ReadingProblem(title: "MCPScope could not read the requests", error: error, readAgain: readAgain)
             } else if !store.activity.hasLoaded || store.overall == .starting {
                 ProgressView()
             } else {
@@ -36,8 +33,10 @@ struct NoRequests: View {
 
     private static let unseen = "Local servers that an agent starts itself do not appear here."
 
-    /// Without any state the reason for that explains the missing requests too.
-    private var error: String? { store.activity.error ?? (store.snapshot == nil ? store.loadError : nil) }
+    private func readAgain() {
+        store.refresh()
+        store.loadActivity()
+    }
 
     private func nothing(_ title: String, _ reason: String) -> some View {
         EmptyPage(title, symbol: "list.bullet.rectangle", text: reason)
