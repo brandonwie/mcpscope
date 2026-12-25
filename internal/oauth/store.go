@@ -477,7 +477,10 @@ func (w *Writer) SetHeaderAndSave(ref, upstreamURL, value string, save func() er
 		} else {
 			delete(w.s.records, key)
 		}
-		return errors.Join(err, w.s.saveLocked())
+		if back := w.s.saveLocked(); back != nil {
+			return fmt.Errorf("%w. The new key is in the key store already, and it could not go back: %w. Run the command again", err, back)
+		}
+		return err
 	}
 	return nil
 }
