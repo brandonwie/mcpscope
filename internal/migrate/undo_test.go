@@ -672,11 +672,14 @@ func TestRestoreSaysWhatItLeavesAlone(t *testing.T) {
 	t.Run("a link or a file where a folder was", func(t *testing.T) {
 		s := newSandbox(t)
 		s.save(catalog("notion"))
-		web, shared := s.newRepo("web-app"), filepath.Join(s.home, "shared", "config.toml")
+		web := s.newRepo("web-app")
+		shared := filepath.Join(s.home, "shared", "config.toml")
+		plugin := filepath.Join(s.home, "shared", "plugins", "mcpscope-repo", "mcp_config.json")
 		s.write(filepath.Join(web, ".codex", "config.toml"), "model = \"o3\"\n")
 		s.write(filepath.Join(web, ".opencode", "opencode.json"), `{"theme": "mine"}`)
 		id := s.connect(web, with("notion")).BackupID
 		s.write(shared, "model = \"o4\"\n")
+		s.write(plugin, "{}\n")
 		for _, dir := range []string{".codex", ".agents", ".opencode"} {
 			s.must(os.Rename(filepath.Join(web, dir), filepath.Join(s.home, "old"+dir)))
 		}
@@ -690,7 +693,7 @@ func TestRestoreSaysWhatItLeavesAlone(t *testing.T) {
 		if rep := s.restore(id); !slices.Equal(rep.Skipped, want) {
 			t.Errorf("%q", rep.Skipped)
 		}
-		if got := s.read(shared) + s.read(filepath.Join(web, ".opencode")); got != "model = \"o4\"\na note\n" {
+		if got := s.read(shared) + s.read(plugin) + s.read(filepath.Join(web, ".opencode")); got != "model = \"o4\"\n{}\na note\n" {
 			t.Errorf("a file of the user changed: %s", got)
 		}
 	})
