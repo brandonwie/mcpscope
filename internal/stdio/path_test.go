@@ -56,9 +56,11 @@ func gone(t *testing.T, dir string) {
 	}
 }
 
+// Of two programs with one name, the terminal decides which one runs: its folders come first, in its
+// order. The service adds only what is missing there.
 func TestUserPathAsksTheShell(t *testing.T) {
 	const export = "export PATH=/opt/tools/bin:relative::/usr/bin:/opt/more/bin:/opt/tools/bin"
-	const want = barePath + ":/opt/tools/bin:/opt/more/bin"
+	const want = "/opt/tools/bin:/usr/bin:/opt/more/bin:/bin:/usr/sbin:/sbin"
 	for name, startup := range map[string]string{
 		"quiet": export,
 		"noise": export + "\nprintf 'Welcome back! PATH=/fake\\n/fake/bin no end of line'; echo 'warning: old config' >&2",

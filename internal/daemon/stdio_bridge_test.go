@@ -10,16 +10,17 @@ import (
 )
 
 // T50: the background service starts without a shell, so its PATH does not have the folder of the
-// user's tools. A command often needs such a folder a second time, for the program that runs it.
+// user's tools. A command often needs such a folder a second time, for the program that runs it. The
+// user can also have an own program with the name of one of the system, as many have a python3.
 func TestLocalCommandIsFoundWhereTheShellFindsIt(t *testing.T) {
 	home := t.TempDir()
 	tools, root := filepath.Join(home, "tools"), filepath.Join(home, "web-app")
 	noErr(t, os.Mkdir(tools, 0o755))
 	noErr(t, os.Mkdir(root, 0o755))
 	script := func(file, text string) { noErr(t, os.WriteFile(file, []byte(text), 0o755)) }
-	script(filepath.Join(home, "shell"), "#!/bin/sh\necho x >> "+home+"/starts\necho 'Welcome back!'\nexport PATH=$PATH:"+tools+"\neval \"$4\"\n")
+	script(filepath.Join(home, "shell"), "#!/bin/sh\necho x >> "+home+"/starts\necho 'Welcome back!'\nexport PATH="+tools+":$PATH\neval \"$4\"\n")
 	script(filepath.Join(tools, "fake-runtime"), "#!/bin/sh\nexec /bin/sh \"$@\"\n")
-	script(filepath.Join(tools, "fake-mcp"), `#!/usr/bin/env fake-runtime
+	const server = `#!/usr/bin/env fake-runtime
 i=0
 while [ "$i" -lt 20 ] && read -r line; do
   i=$((i+1))
@@ -30,14 +31,16 @@ while [ "$i" -lt 20 ] && read -r line; do
     *) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"query"}]}}\n' "$id";;
   esac
 done
-`)
+`
+	script(filepath.Join(tools, "fake-mcp"), server)
+	script(filepath.Join(tools, "cat"), server)
 	t.Setenv("HOME", home)
 	t.Setenv("SHELL", filepath.Join(home, "shell"))
 	t.Setenv("PATH", "/usr/bin:/bin")
-	local := func(env map[string]string) manifest.ServerConfig {
-		return manifest.ServerConfig{Transport: "stdio", Command: "fake-mcp", Env: env, StdioMode: "daemon_managed", AllowDaemonStdio: true}
+	local := func(command string, env map[string]string) manifest.ServerConfig {
+		return manifest.ServerConfig{Transport: "stdio", Command: command, Env: env, StdioMode: "daemon_managed", AllowDaemonStdio: true}
 	}
-	m := webApp(map[string]manifest.ServerConfig{"playwright": local(nil), "figma": local(nil), "github": local(map[string]string{"PATH": "/usr/bin:/bin"})})
+	m := webApp(map[string]manifest.ServerConfig{"playwright": local("fake-mcp", nil), "figma": local("cat", nil), "github": local("fake-mcp", map[string]string{"PATH": "/usr/bin:/bin"})})
 	repo := m.Repos["web-app"]
 	repo.Path = root
 	m.Repos["web-app"] = repo

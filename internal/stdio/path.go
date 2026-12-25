@@ -34,16 +34,19 @@ type UserPath struct {
 // Get returns the PATH for a command of the user. The first call can take shellLimit, because it
 // asks the login shell. The others get the same answer, also when the shell gave none.
 func (u *UserPath) Get(ctx context.Context) string {
-	own := os.Getenv("PATH")
-	if !bare(own) {
-		return own
+	path := os.Getenv("PATH")
+	if !bare(path) {
+		return path
 	}
 	u.once.Do(func() {
+		own := filepath.SplitList(path)
 		folders, err := askShell(ctx, loginShell())
 		if err != nil {
-			folders = usualFolders
+			u.path = join(own, usualFolders)
+			return
 		}
-		u.path = join(own, folders)
+		// A command starts the same program as in a terminal, so the order of the shell counts.
+		u.path = join(folders, own)
 	})
 	return u.path
 }
@@ -55,12 +58,12 @@ func bare(path string) bool {
 	})
 }
 
-// join puts the folders behind path. It leaves out a relative one: a command must never come from
-// the folder in which it happens to start.
-func join(path string, folders []string) string {
+// join makes a PATH of the first folders and then the others. It leaves out a relative one: a
+// command must never come from the folder in which it happens to start.
+func join(first, others []string) string {
 	home, _ := os.UserHomeDir()
-	list := filepath.SplitList(path)
-	for _, dir := range folders {
+	var list []string
+	for _, dir := range slices.Concat(first, others) {
 		if rest, ok := strings.CutPrefix(dir, "~/"); ok {
 			dir = filepath.Join(home, rest)
 		}
