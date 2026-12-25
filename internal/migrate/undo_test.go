@@ -390,6 +390,36 @@ func TestARestoreAroundAWorktreeCanBeTakenBack(t *testing.T) {
 	}
 }
 
+// A worktree that loses its own entry belongs to its main folder again. When that one left since then, its entries came
+// back with the files all the same, and led to a repository that MCPScope does not know.
+func TestAWorktreeGetsNoEntriesOfAMainFolderThatLeft(t *testing.T) {
+	s := newSandbox(t)
+	s.save(withDirect())
+	web := s.newRepo("web-app")
+	login := s.worktree(web, "web-app-login")
+	file, exclude := filepath.Join(login, ".mcp.json"), filepath.Join(web, ".git", "info", "exclude")
+	s.write(file, `{"mcpServers": {`+figmaEntry+`}}`)
+	lines := s.read(exclude)
+	main := s.connect(web, with("notion", "postgres-local")).BackupID
+	id := s.connect(login, func(o *AdoptOptions) { o.Confirm = []string{"worktree"} }).BackupID
+	s.restore(main)
+	before := s.files()
+
+	rep := s.restore(id)
+	s.says(rep, "~/web-app-login", "web-app is not connected any more")
+	s.noEntries("after the restore")
+	if text := s.read(file); !strings.Contains(text, "my-figma") || s.read(exclude) != lines {
+		t.Errorf("the owner has %s, and Git hides %s", text, s.read(exclude))
+	}
+	for _, path := range rep.RestoredItems {
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("the report says that %s is back", path)
+		}
+	}
+	s.restore(rep.UndoBackupID)
+	s.same("after the undo", s.files(), before)
+}
+
 // A main folder still knows what it wrote into a worktree before that one got an entry of its own. A restore gave
 // this old record to the worktree, and then MCPScope did not know its own plain command there any more.
 func TestAnOldRecordStaysWithTheMainFolder(t *testing.T) {
