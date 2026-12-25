@@ -730,6 +730,8 @@ public struct DoctorCheck: Codable, Equatable, Identifiable, Sendable {
         case "manifest.validate": return "List of servers and repositories"
         case "broker.config": return "Address of the service"
         case "broker.health": return "Service"
+        case "service.program": return "Program of the service"
+        case "vault.open": return "Key store"
         case "broker.servers": return "Servers in the service"
         case "render.drift": return "Config files of the repositories"
         case "codex.trust": return "Codex trusts the repositories"

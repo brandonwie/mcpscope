@@ -5,6 +5,8 @@ import MCPScopeCore
 public struct ServiceNote: Equatable, Sendable {
     public enum Repair: Equatable, Sendable {
         case start
+        /// Only the user can repair what keeps the service from starting. Health says how.
+        case showDetails
         /// macOS knows the service, but does not run it. Another one answers, which stops with the app.
         case register
         /// The files of version 0.2 are at their old place, and the service does not start before they move.
@@ -15,13 +17,15 @@ public struct ServiceNote: Equatable, Sendable {
     /// Nil when nothing is wrong.
     public let repair: Repair?
 
-    /// - Parameter overall: `.starting` also while the user changes how the service runs.
-    public init(_ service: ServiceStatus?, overall: AppStore.Overall, hasOldData: Bool = false) {
+    /// - Parameters:
+    ///   - overall: `.starting` also while the user changes how the service runs.
+    ///   - obstacle: What keeps a stopped service from starting.
+    public init(_ service: ServiceStatus?, overall: AppStore.Overall, hasOldData: Bool = false, obstacle: AttentionItem? = nil) {
         let isRegistered = service?.installed ?? false
         switch overall {
         case _ where hasOldData: (text, repair) = ("Your data must move once. Then the service can start.", .moveData)
         case .starting: (text, repair) = ("Starting the service…", nil)
-        case .stopped: (text, repair) = ("The service is stopped.", .start)
+        case .stopped: (text, repair) = obstacle.map { ("The service cannot start. \($0.title).", .showDetails) } ?? ("The service is stopped.", .start)
         case .unreadable: (text, repair) = ("MCPScope cannot read its state, so it does not know if the service runs.", nil)
         case _ where isRegistered && service?.loaded == false:
             (text, repair) = ("macOS did not load the service, so it still stops when you quit MCPScope.", .register)

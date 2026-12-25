@@ -13,6 +13,8 @@ public struct HealthFinding: Identifiable, Equatable, Sendable {
         /// Reads the state again.
         case readAgain
         case restartService
+        /// Writes the entry of the background service again, with the program of this app.
+        case repairService
         /// The service reads the list of servers again.
         case tellService
         case rewriteConfigFiles
@@ -41,7 +43,7 @@ public struct HealthFinding: Identifiable, Equatable, Sendable {
     public var detail: String?
     public var places: [Place] = []
     public var repair: Repair?
-    /// The command that does the same as the button.
+    /// The command that does the same as the button. Without a button only this command repairs it.
     public var command: String?
 
     /// Nil when there is no button.
@@ -54,6 +56,7 @@ public struct HealthFinding: Identifiable, Equatable, Sendable {
         case .resume: return "Resume"
         case .readAgain: return "Try Again"
         case .restartService: return "Restart"
+        case .repairService: return "Repair"
         case .tellService: return "Tell the Service"
         case .rewriteConfigFiles: return "Rewrite"
         case .moveData: return "Move Data…"
@@ -105,7 +108,7 @@ extension DoctorCheck {
 
     /// The command at the end of the advice, for Copy Command. Nil when there is none, or a list of several.
     var advisedCommand: String? {
-        guard let command = remediation?.firstMatch(of: #/: ((?:mcpscope|cp) .+)$/#)?.1 else { return nil }
+        guard let command = remediation?.firstMatch(of: #/: ((?:mcpscope|cp|mv|chmod) .+)$/#)?.1 else { return nil }
         return command.ranges(of: "mcpscope ").count > 1 ? nil : String(command)
     }
 }

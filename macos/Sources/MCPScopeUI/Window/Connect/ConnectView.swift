@@ -11,9 +11,9 @@ struct ConnectView: View {
             if store.hasLegacyHome {
                 OldData()
             } else {
-                FolderSection(isFirstStart: isFirstStart, isDropTarget: isDropTarget)
+                FolderSection(isFirstStart: store.isFirstStart, isDropTarget: isDropTarget)
                 ImportSection()
-                if isFirstStart { CommandLineToolHint() }
+                if store.isFirstStart { CommandLineToolHint() }
             }
         }
         .navigationTitle("Connect")
@@ -22,8 +22,6 @@ struct ConnectView: View {
         .task(id: store.servers.map(\.name)) { store.loadImports() }
         .task(id: store.repos.map { [$0.slug] + $0.vendors }) { await store.checkChangedRepos() }
     }
-
-    private var isFirstStart: Bool { store.snapshot != nil && store.repos.isEmpty }
 }
 
 /// The service does not start while the files of version 0.2 are at their old place, so nothing else can work.

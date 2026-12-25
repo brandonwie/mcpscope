@@ -16,15 +16,22 @@ struct ServiceProblem: View {
 }
 
 extension AppStore {
-    /// Why nothing works: the service does not run, the settings are damaged, or old data must move first.
+    /// Why nothing works: the service does not run, or something keeps it from starting, such as damaged settings.
     public var serviceProblem: AttentionItem? {
         attention.first { $0.severity == .critical && $0.server == nil && $0.repo == nil }
     }
 
-    /// The problem that hides the servers of the user. A stopped service hides none, because MCPScope reads them from
-    /// its settings.
+    /// The problem that hides the servers of the user.
     public var problemHidingServers: AttentionItem? {
-        guard servers.isEmpty, let problem = serviceProblem else { return nil }
-        return problem.action == .startService || problem.action == .restartService ? nil : problem
+        servers.isEmpty ? serviceProblem.flatMap { $0.leavesSettings ? nil : $0 } : nil
     }
+
+    /// What the user has to repair before the service can start. A button that starts it would only fail.
+    public var startObstacle: AttentionItem? { serviceProblem.flatMap { $0.action == nil ? $0 : nil } }
+}
+
+extension AttentionItem {
+    /// MCPScope still knows the servers and the repositories of the user, because it reads them from its settings and not
+    /// from the service.
+    var leavesSettings: Bool { action == .startService || action == .restartService || code == "key_store_damaged" }
 }

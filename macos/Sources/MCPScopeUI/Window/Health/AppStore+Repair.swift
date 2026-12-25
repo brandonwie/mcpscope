@@ -13,6 +13,7 @@ extension AppStore {
         case let .resume(server): setPaused(false, server: server)
         case .readAgain: refresh()
         case .restartService: restartService()
+        case .repairService: repairService()
         case .tellService: tellServiceAboutServers()
         case .rewriteConfigFiles: rewriteConfigFiles()
         case .moveData: askToMoveData()
@@ -33,10 +34,21 @@ extension AppStore {
         case let .fix(item): return isFixing(item)
         case let .signIn(server), let .enterKey(server), let .resume(server): return isPending(.server(server))
         case .readAgain: return isPending(.global(.refresh))
-        case .restartService, .tellService: return isPending(.global(.service))
+        case .restartService, .repairService, .tellService: return isPending(.global(.service))
         case .rewriteConfigFiles: return isPending(.global(.configFiles))
         case .moveData: return isPending(.global(.migration))
         case .review, .open, .showInFinder, nil: return false
+        }
+    }
+
+    /// The program in the entry of the background service is gone, for example because the app has another place now. So
+    /// the service would not start again with this Mac.
+    @discardableResult
+    public func repairService() -> Task<Void, Never> {
+        let work = setKeepsRunning(true)
+        return Task {
+            await work.value
+            loadHealth()
         }
     }
 

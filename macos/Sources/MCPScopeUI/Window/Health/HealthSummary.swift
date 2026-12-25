@@ -88,8 +88,9 @@ extension AppStore {
         }
         // A service that starts is the same line as one that does not run, and an old check of it says nothing new.
         let id = line.problem.map(HealthSummary.subject) ?? (line.id == "starting" ? "service" : line.id)
-        return HealthFinding(id: id, glyph: line.glyph, title: line.title, detail: line.detail, repair: repair,
-                             command: repair == nil ? nil : line.problem?.command)
+        // Without a button, a command of MCPScope would only run these checks. Any other one repairs what no button can.
+        let command = line.problem.flatMap { repair == nil && $0.command.hasPrefix("mcpscope ") ? nil : $0.command }
+        return HealthFinding(id: id, glyph: line.glyph, title: line.title, detail: line.detail, repair: repair, command: command)
     }
 
     /// Empty when the check is fine, or when the status says that it is fine by now.
@@ -103,9 +104,16 @@ extension AppStore {
         case "manifest.validate":
             // A restore of a backup needs settings that MCPScope can read, so the user has to repair the file.
             return [HealthFinding(check, glyph: .critical, help: check.remediation, repair: settingsFile)]
-        // The service has started since the check. While it does not run, the status says so, with the right button.
-        case "broker.health" where snapshot?.brokerReachable == true:
+        case "vault.open":
+            // The words of the status, which looks at the key store only when the service does not run.
+            return [HealthFinding(id: "key store", glyph: .critical, title: "MCPScope cannot open its key store",
+                                  detail: [check.message, check.remediation].compactMap { $0 }.joined(separator: "\n"), command: check.advisedCommand)]
+        // The service has started since the check. While it does not run, the status says so, with the right button, or it
+        // says what has to be repaired first.
+        case "broker.health" where snapshot?.brokerReachable == true || startObstacle != nil:
             return []
+        case "service.program":
+            return [HealthFinding(check, repair: canKeepRunning ? .repairService : nil)]
         case "broker.servers":
             return [HealthFinding(check, repair: .restartService)]
         case "broker.config":
@@ -153,6 +161,7 @@ extension HealthSummary {
         if let server = check.server { return "server \(server)" }
         switch check.name {
         case "manifest.validate": return "settings"
+        case "vault.open": return "key store"
         case "broker.health", "broker.config": return "service"
         default: return check.name
         }
@@ -162,6 +171,10 @@ extension HealthSummary {
         if let server = item.server { return "server \(server)" }
         if let repo = item.repo { return "repository \(repo)" }
         if item.code.hasPrefix("service") { return "service" }
-        return ["settings_damaged", "old_data"].contains(item.code) ? "settings" : item.code
+        switch item.code {
+        case "settings_damaged", "settings_newer", "old_data": return "settings"
+        case "key_store_damaged": return "key store"
+        default: return item.code
+        }
     }
 }

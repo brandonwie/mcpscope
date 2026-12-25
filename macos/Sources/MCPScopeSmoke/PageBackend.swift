@@ -42,6 +42,7 @@ final class PageBackend: PartialBackend {
     nonisolated func events() -> AsyncStream<StreamEvent> { AsyncStream { _ in } }
     func activity() async throws -> [ActivityEvent] { [] }
     func serviceStatus() async throws -> ServiceStatus { try await state.serviceStatus() }
+    func installService() async throws -> ServiceStatus { try await state.installService() }
     func cliLinkStatus() async -> CLILinkStatus { await state.cliLinkStatus() }
 
     /// Like the real status, this one only has the problems of servers that agents get from MCPScope.

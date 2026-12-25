@@ -97,7 +97,7 @@ package final class PanelModel {
         guard store.repos.isEmpty else { return .list }
         // Without the service somebody can still connect a repository. With damaged settings or old data
         // folders the repositories exist, and only MCPScope does not know them.
-        return obstacle == nil || obstacle?.code == "service_offline" ? .noRepository : .nothing
+        return obstacle?.leavesSettings == false ? .nothing : .noRepository
     }
 
     /// Nothing in the list can work now.

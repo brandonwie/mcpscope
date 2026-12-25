@@ -62,7 +62,7 @@ extension AppStore {
                 // One entry in the global settings is a conflict in every repo. It is still one thing to repair.
                 let isGlobal = conflict.code == "global_direct_shadows_or_duplicates"
                 let kind = Kind(code: conflict.code, agent: Agent.name(of: conflict.vendor), repo: isGlobal ? "" : audit.slug)
-                servers[kind, default: []].formUnion([conflict.matchedServer ?? conflict.server].compactMap { $0 })
+                servers[kind, default: []].formUnion([conflict.matchedServer ?? conflict.server].compactMap { $0 == "mcpscope" ? "MCPScope" : $0 })
                 messages[kind] = messages[kind] ?? conflict.message
             }
         }
@@ -93,9 +93,8 @@ extension AppStore {
         case "direct_url_bypassing_broker":
             return ("\(names) \(isOne ? "goes to its server" : "go to their servers") directly in \(repo)", reach, false)
         case "wrong_broker_endpoint":
-            // Somebody changed the entry, and MCPScope does not write over that without a review.
             return ("\(isOne ? "The entry" : "The entries") for \(names) in \(repo) \(isOne ? "belongs" : "belong") to another repository or server",
-                    "\(agent) gets the wrong switches there. Connect \(repo) again to repair it.", false)
+                    "\(agent) gets the wrong switches there until MCPScope writes its file again.", true)
         case "legacy_broker_endpoint":
             return ("\(isOne ? "The entry" : "The entries") for \(names) in \(repo) \(isOne ? "uses" : "use") an old address",
                     "\(agent) does not follow the switches of this repository until MCPScope writes its file again.", true)

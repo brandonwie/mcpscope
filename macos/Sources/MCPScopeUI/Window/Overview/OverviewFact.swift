@@ -28,9 +28,9 @@ public struct OverviewFact: Identifiable, Equatable, Sendable {
 }
 
 extension AppStore {
-    /// There is no repository yet. Damaged settings have none either, but then the answer says what to do.
+    /// There is no repository yet. Without its settings MCPScope knows none either, but then the answer says what to do.
     public var isFirstStart: Bool {
-        snapshot != nil && repos.isEmpty && !attention.contains { $0.code == "settings_damaged" }
+        snapshot != nil && repos.isEmpty && serviceProblem?.leavesSettings != false
     }
 
     public var overviewFacts: [OverviewFact] { [serviceFact, signInFact, configFilesFact, commandLineToolFact, lastBackupFact] }

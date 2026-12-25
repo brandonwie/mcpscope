@@ -64,7 +64,8 @@ private struct ServiceRow: View {
 
     var body: some View {
         let isPending = store.isPending(.global(.service)), isMoving = store.isPending(.global(.migration))
-        let note = ServiceNote(store.service, overall: isPending ? .starting : store.overall, hasOldData: store.hasLegacyHome)
+        let note = ServiceNote(store.service, overall: isPending ? .starting : store.overall, hasOldData: store.hasLegacyHome,
+                               obstacle: store.startObstacle)
         OptionRow("Keep the service running when MCPScope is closed", note.repair == nil ? note.text : nil, isPending: isPending,
                   isOn: Binding { store.keepsRunning } set: { isOn in
                       if isOn { store.setKeepsRunning(true) } else { asksToTurnOff = true }
@@ -77,9 +78,10 @@ private struct ServiceRow: View {
             }
             .disabled(note.repair == .moveData)
         if let repair = note.repair {
-            FactRow(note.text, nil, glyph: repair == .start ? .critical : .problem) {
+            FactRow(note.text, nil, glyph: [.start, .showDetails].contains(repair) ? .critical : .problem) {
                 switch repair {
                 case .start: Button("Start") { store.startService() }
+                case .showDetails: Button("Show Details") { store.show(.health) }
                 case .register: Button("Try Again") { store.setKeepsRunning(true) }
                 case .moveData:
                     LateProgress(isActive: isMoving)

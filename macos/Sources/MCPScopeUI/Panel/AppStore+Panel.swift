@@ -23,6 +23,10 @@ extension AppStore {
             (words.detail, words.button) = (line.detail?.replacingOccurrences(of: "\n", with: " "), "Show Details")
         case ("settings_damaged", _):
             words.title = "The settings file is damaged"
+        case ("settings_newer", _):
+            (words.title, words.detail) = ("The settings are from a newer version", "Open the newer MCPScope, or update this one.")
+        case ("key_store_damaged", _):
+            (words.title, words.detail) = ("The key store does not open", "The service needs it to start.")
         case ("old_data", _):
             (words.title, words.detail) = ("Your data must move once", "Then the service can start.")
         case ("service_offline", .startService?):

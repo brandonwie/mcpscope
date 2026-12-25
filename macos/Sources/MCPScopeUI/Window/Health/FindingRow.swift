@@ -35,6 +35,8 @@ struct FindingRow: View {
             if let title = finding.button {
                 LateProgress(isActive: store.isRepairing(finding))
                 if isFirstProblem { button(title).buttonStyle(.borderedProminent) } else { button(title) }
+            } else {
+                CopyCommandButton(finding.command)
             }
         }
         .padding(.vertical, 2)
