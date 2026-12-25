@@ -559,7 +559,7 @@ func (s serviceStatus) canStart() error {
 			if keys = oauth.CannotSave(""); keys.Err == nil || !s.SocketAlive {
 				return nil
 			}
-			return fmt.Errorf("The service that runs now can have sign-ins that a new one would miss, so it stays. %w", keys)
+			return fmt.Errorf("the service that runs now can have sign-ins that a new one would miss, so it stays. %w", keys)
 		}
 		misses, has, fix = "open its key store", "the sign-ins and keys in its memory", keys.Error()
 	}
@@ -709,7 +709,7 @@ func (s serviceStatus) print(p *term.Printer) {
 		p.Printf("The service is %s. Start it with: mcpscope serve\n"+byHand+"\n", p.Yellow("not running"))
 	}
 	if obstacle != nil && s.SocketAlive {
-		p.Printf("%s\n", obstacle)
+		p.Printf("%s\n", sentence(obstacle.Error()))
 	}
 	if s.Reason == otherSetup {
 		p.Printf("%s.\n", sentence(s.difference()))

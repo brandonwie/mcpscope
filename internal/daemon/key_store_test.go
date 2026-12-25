@@ -128,7 +128,7 @@ func TestSignInAndSignOutWithADamagedKeyStore(t *testing.T) {
 		"linear": remoteServer(linear.url), "notion": remoteServer(notion.url),
 	}))
 	signInto(t, d, client, "notion", notion.url)
-	waitFor(t, "the answer of linear", func() bool { return serverStatus(t, client, "linear").OAuthStatus == "sign_in_required" })
+	waitFor(t, "the answer of linear", func() bool { return !serverStatus(t, client, "linear").SignInUnknown }) // else its first question can come later
 	linear.now.Store(&answers{"": httpAnswer(401), "/.well-known/oauth-authorization-server": func(w http.ResponseWriter, _ json.RawMessage) {
 		fmt.Fprintf(w, `{"issuer":%[1]q,"authorization_endpoint":"%[1]s/authorize","token_endpoint":"%[1]s/token","registration_endpoint":"%[1]s/register"}`, linear.url)
 	}})
