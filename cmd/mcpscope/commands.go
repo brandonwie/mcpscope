@@ -206,15 +206,18 @@ func inspectCommands() []command {
 		{
 			name: "backups", args: "[list|delete] [backup-id]...", setup: setupBackups,
 			summary: "List the backups of changed config files, or delete old ones",
-			about: `MCPScope makes a backup before it changes a config file. delete takes backups away for good:
-those that you name, or all that are older than --older-than.`,
+			about: `Connecting, disconnecting, importing, moving, removing and starting over make a backup. A switch
+makes none: take it back with mcpscope on or off. delete takes backups away for good: those that
+you name, or all that are older than --older-than.`,
 			example: "mcpscope backups delete --older-than 30d",
 		},
 		{
 			name: "restore", args: "[backup-id]", setup: setupRestore,
 			summary: "Take a change back",
-			about: `It takes back only what that change did, and keeps your later work. It makes a backup of its
-own first, so you can undo it. See all backups with: mcpscope backups`,
+			about: `It takes back only what that change did, and keeps your later work. --last restores the newest
+backup, without its ID. Connecting, disconnecting, importing, moving, removing and starting over
+make one. Take a switch back with mcpscope on or off. A restore makes a backup of its own first,
+so you can undo it. See all backups with: mcpscope backups`,
 			example: "mcpscope restore --last",
 		},
 		{
@@ -285,7 +288,7 @@ line: hello, change, activity or offline.`,
 		},
 		{
 			name: "add-repo", args: "<repo-folder>", setup: setupAddRepo,
-			summary: "Connect a repository without a backup; adopt is the safe way",
+			summary: "Connect a repository, but leave its own servers alone; adopt takes them over",
 			example: "mcpscope add-repo ~/dev/web-app --servers notion",
 		},
 		{

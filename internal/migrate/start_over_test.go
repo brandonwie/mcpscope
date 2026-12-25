@@ -2,6 +2,7 @@ package migrate
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -70,6 +71,7 @@ func TestStartOverKeepsLaterWork(t *testing.T) {
 	changed := m.Servers["notion"]
 	changed.CacheMode = "off"
 	m.Servers["notion"] = changed
+	m.Broker.BaseURL = "http://127.0.0.1:18787" // the usual port is taken
 	s.save(m)
 	s.connect(web, with("notion"))
 	s.connect(s.newRepo("two/shop"), with("figma"))
@@ -82,7 +84,7 @@ func TestStartOverKeepsLaterWork(t *testing.T) {
 			t.Errorf("%s is %+v, want it with %q", slug, repo, want)
 		}
 	}
-	if m.Repos["shop"].Path != "$HOME/two/shop" || m.Cache.MaxEntries != 9 || m.Servers["notion"].CacheMode != "off" {
+	if m.Repos["shop"].Path != "$HOME/two/shop" || m.Cache.MaxEntries != 9 || m.Servers["notion"].CacheMode != "off" || m.Broker.BaseURL != "http://127.0.0.1:18787" {
 		t.Errorf("%+v", m)
 	}
 	if _, ok := m.Servers["figma"]; !ok {
@@ -106,17 +108,37 @@ func TestStartOverKeepsLaterWork(t *testing.T) {
 // What came with the new settings goes away with them, unless somebody uses it now.
 func TestStartOverTakesTheNewSettingsBack(t *testing.T) {
 	s := newSandbox(t)
-	s.save(catalog("notion"))
+	old := catalog("notion")
+	old.Broker.BaseURL = "http://127.0.0.1:18787"
+	s.save(old)
 	started := catalog("linear", "sentry")
 	started.Repos["docs-site"] = manifest.RepoConfig{Path: "$HOME/docs-site", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"sentry": {Enabled: true}}}
 	id := s.startOver(started)
 	s.connect(s.newRepo("web-app"), with("linear"))
 	rep := s.undo(id)
 	m := s.settings()
-	if len(m.Repos) != 1 || len(m.Servers) != 2 || m.Servers["linear"].URL == "" || m.Servers["notion"].URL == "" {
+	if len(m.Repos) != 1 || len(m.Servers) != 2 || m.Servers["linear"].URL == "" || m.Servers["notion"].URL == "" || m.Broker.BaseURL != old.Broker.BaseURL {
 		t.Errorf("%+v", m)
 	}
 	s.says(rep, "MCPScope still has the server linear, because web-app uses it")
+}
+
+// The entry of a repository comes back also when its files are gone, and then the servers look as if they
+// were on.
+func TestStartOverSaysWhenFilesAreMissing(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.connect(web, with("notion"))
+	s.connect(s.newRepo("api-server"), with("notion"))
+	id := s.startOver(catalog("notion"))
+	s.connect(web, with("notion"))
+	_, err := Disconnect(DisconnectOptions{ManifestPath: s.path, StateDir: s.state, Slug: "web-app", Clean: true})
+	s.must(err)
+	rep := s.undo(id)
+	if want := []string{"web-app has no up-to-date config files. Write them with: mcpscope render --repo web-app"}; !slices.Equal(rep.Skipped, want) || len(s.settings().Repos) != 2 {
+		t.Errorf("%q, want %q", rep.Skipped, want)
+	}
 }
 
 func TestStartOverWithDamagedSettings(t *testing.T) {
