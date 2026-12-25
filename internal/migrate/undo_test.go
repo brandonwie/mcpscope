@@ -353,6 +353,16 @@ func TestARestoreAroundAWorktreeCanBeTakenBack(t *testing.T) {
 			s.restore(s.restore(main).UndoBackupID)
 			return id
 		}},
+		{"the main folder left in between", func(s *sandbox, web, login string) string {
+			id := s.connect(login, with("notion"), alone("claude")).BackupID
+			s.disconnect("web-app-login", true)
+			s.connect(web, with("notion"), agents("claude", "codex"))
+			s.connect(login, alone("claude"))
+			s.disconnect("web-app", false)
+			s.update() // now web-app is an old name that knows the worktree
+			s.connect(web, agents("claude", "codex"))
+			return id
+		}},
 		{"a line for a worktree that is gone", func(s *sandbox, web, login string) string {
 			id := s.connect(web, with("notion")).BackupID
 			s.connect(login, alone())

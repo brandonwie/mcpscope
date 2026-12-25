@@ -22,6 +22,7 @@ func (r *reconciler) followMoves(folders []string) (names []*reconciler) {
 		r.take(key, rec, folders)
 	}
 	names = r.oldNames(folders)
+	wrote := r.wroteInto()
 	for _, old := range names {
 		common, others := commonDir(r.root), false
 		for key, rec := range old.files {
@@ -29,7 +30,11 @@ func (r *reconciler) followMoves(folders []string) (names []*reconciler) {
 			case rec.Vendor == "git" && SameFolder(rec.gitFolder(key), common):
 				r.note(key, linesIn(key, rec.Lines)...)
 			case isAmong(folders, rec.folder(key)):
-				r.take(key, rec, folders)
+				// Once this name wrote into the folder too, the old one knows only how it was before. Then its entries
+				// still have to be in the file.
+				if !isAmong(wrote, rec.folder(key)) || rec.fit(key) > 0 {
+					r.take(key, rec, folders)
+				}
 				delete(old.files, key)
 			case rec.Vendor != "git":
 				others = true
@@ -39,12 +44,9 @@ func (r *reconciler) followMoves(folders []string) (names []*reconciler) {
 			clear(old.files) // the lines for Git alone hide nothing
 		}
 	}
-	known := map[string]bool{}
-	for key, rec := range r.files {
-		known[rec.folder(key)] = true
-	}
+	wrote = r.wroteInto()
 	for _, dir := range folders {
-		if known[dir] {
+		if slices.Contains(wrote, dir) {
 			continue
 		}
 		from, was := r.movedFrom(dir)
@@ -77,6 +79,14 @@ func (r *reconciler) take(key string, rec receipt, folders []string) {
 	if own, known := r.files[key]; !known || rec.fit(key) > own.fit(key) {
 		r.files[key] = rec
 	}
+}
+
+// wroteInto returns the folders that the receipts are about.
+func (r *reconciler) wroteInto() (folders []string) {
+	for key, rec := range r.files {
+		folders = append(folders, rec.folder(key))
+	}
+	return folders
 }
 
 // forget saves the receipts of old names without what is in those of the repository now.
