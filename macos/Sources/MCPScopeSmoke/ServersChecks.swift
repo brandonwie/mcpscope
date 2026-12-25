@@ -289,7 +289,7 @@ extension MCPScopeSmoke {
         }
         await show("settings_damaged", "")
         try expect(store.serviceProblem?.code == "settings_damaged" && store.problemHidingServers == nil, "servers that are there are not hidden")
-        try expect(store.settingsProblem?.code == "settings_damaged" && !store.canUseSettings, "no command could connect a repository now")
+        try expect(store.settingsObstacle == "t." && !store.canUseSettings, "no command could connect a repository now")
         shelf.catalog = []
         await show("settings_damaged", "")
         try expect(store.problemHidingServers?.code == "settings_damaged", "why there seems to be no server")

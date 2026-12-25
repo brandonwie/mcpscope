@@ -10,7 +10,7 @@ struct ConnectView: View {
         PageForm {
             if store.hasLegacyHome {
                 OldData()
-            } else if let problem = store.settingsProblem {
+            } else if store.settingsObstacle != nil, let problem = store.serviceProblem {
                 Section { AnswerBlock(answer: Answer(lines: [store.line(problem)])) }
             } else {
                 FolderSection(isFirstStart: store.isFirstStart, isDropTarget: isDropTarget)
