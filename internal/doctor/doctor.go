@@ -161,7 +161,7 @@ func (r *Report) checkFiles(m *manifest.Manifest) {
 			}
 		case a.Status == "drift":
 			outdated.add(file, "mcpscope render")
-		case strings.HasPrefix(a.Status, "refused"):
+		case strings.HasPrefix(a.Status, "refused"), a.Exposed:
 			refused.add(file+" ("+a.Detail+")", "mcpscope audit "+folder)
 		case a.Status == "skipped_missing":
 			gone.add(a.Repo, "mcpscope remove-repo "+a.Repo)

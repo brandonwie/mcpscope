@@ -24,7 +24,7 @@ func AddBlockedFiles(rep *Report, m *manifest.Manifest) {
 			continue
 		}
 		for _, a := range plan.Actions {
-			if !strings.HasPrefix(a.Status, "refused") || r.names(a) {
+			if !a.Exposed && (!strings.HasPrefix(a.Status, "refused") || r.names(a)) {
 				continue
 			}
 			c := ShadowConflict{Vendor: a.Vendor, RepoConfigPath: a.Path, Message: fmt.Sprintf("%s: %s.", words.Path(a.Path), a.Detail)}
