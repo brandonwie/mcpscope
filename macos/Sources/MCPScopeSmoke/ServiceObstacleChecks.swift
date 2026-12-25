@@ -57,7 +57,7 @@ extension MCPScopeSmoke {
                 let panel = store.panelLines[0].title, window = store.overviewAnswer.headline.title
                 try expect(panel == window && (window == state.title || !code.hasPrefix("service") || state == .unknown), "one title: \(panel) and \(window)")
             }
-            let note = ServiceNote(nil, state: state, problem: store.startObstacle ?? store.serviceProblem)
+            let note = ServiceNote(try await cli.serviceStatus(), state: state, problem: store.startObstacle ?? store.serviceProblem)
             try expect(note.repair == wanted.settings && note.text == wanted.text && note.isCritical == (service.glyph == .critical), "the settings: \(note)")
         }
         cli.problem = nil

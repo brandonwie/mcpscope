@@ -312,7 +312,9 @@ final class FakeBackend: PartialBackend {
     }
 
     func serviceStatus() async throws -> ServiceStatus {
-        try answer(["platform": "darwin", "label": "x", "plist_path": "", "binary_path": "", "installed": isInstalled,
+        // This is none of the `calls`: the store asks it with every look at the setup.
+        if let text = failures["service"] { throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: \(text)\n") }
+        return try answer(["platform": "darwin", "label": "x", "plist_path": "", "binary_path": "", "installed": isInstalled,
                     "loaded": isInstalled, "socket_alive": isRunning] as [String: Any])
     }
 

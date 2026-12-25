@@ -215,6 +215,7 @@ extension AppStore {
     public func setOptions(_ options: ConnectOptions, of repo: FoundRepo) -> Task<Void, Never> {
         guard let old = self[found: repo.root], old.options != options else { return Task {} }
         self[found: repo.root]?.options = options
+        self[found: repo.root]?.isBeingChecked = true
         return Task { await checkAgain(repo.root) }
     }
 
@@ -253,8 +254,10 @@ extension AppStore {
 
     func checkAgain(_ root: String) async {
         self[found: root]?.checks += 1
+        self[found: root]?.isBeingChecked = true
         guard let repo = self[found: root] else { return }
-        let checked = await check(repo)
+        var checked = await check(repo)
+        checked.isBeingChecked = false
         // A later check knows more: the user has changed an option, or a change has finished.
         if self[found: root]?.checks == repo.checks { self[found: root] = checked }
     }

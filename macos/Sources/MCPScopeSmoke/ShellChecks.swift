@@ -152,14 +152,19 @@ extension MCPScopeSmoke {
         host.hasOpenSheet = true
         for (name, act) in [
             ("a link", { store.open(URL(string: "mcpscope://show/health")!) }), ("a page from the panel", { store.show(.repos("web-app")) }),
-            ("a question from the panel", { store.askToSignOut(of: "notion") }), ("a key for a server", { store.fix(needsKey) }),
-            ("a key that Health misses", { store.repair(missingKey) }), ("a repository to review", { store.repair(oldEntry) }),
+            ("a key for a server", { store.fix(needsKey) }), ("a key that Health misses", { store.repair(missingKey) }),
+            ("a repository to review", { store.repair(oldEntry) }),
         ] as [(String, () -> Void)] {
             host.opened = []
             act()
             try expect(host.opened == ["window"] && store.route == .servers("notion") && store.confirmation == nil && store.keyRequest == nil
                 && store.scannedFolder == nil, "\(name) that only brings the open form to the front")
         }
+        // macOS shows it as soon as the form is closed.
+        host.opened = []
+        store.askToSignOut(of: "notion")
+        try expect(host.opened == ["window"] && store.route == .servers("notion") && store.confirmation != nil, "a question that waits behind the open form")
+        store.cancelConfirmation()
 
         host.hasOpenSheet = false
         store.fix(needsKey)

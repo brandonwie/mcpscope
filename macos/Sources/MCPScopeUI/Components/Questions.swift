@@ -22,6 +22,7 @@ private struct Questions: ViewModifier {
             .sheet(item: Binding(get: { withCommand }, set: { if $0 == nil { store.cancelConfirmation() } })) { question in
                 CommandQuestion(question: question, store: store)
             }
+            .onChange(of: store.confirmation?.id, initial: true) { _, question in store.drawnQuestion = question }
     }
 
     private var plain: Confirmation? { store.confirmation.flatMap { $0.command == nil ? $0 : nil } }

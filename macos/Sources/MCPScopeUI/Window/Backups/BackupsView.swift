@@ -85,6 +85,8 @@ struct BackupsView: View {
         Binding {
             several.isEmpty ? Set([store.route.name].compactMap { $0 }) : several
         } set: { ids in
+            // As in the table of the servers: a list that goes away can report an empty selection.
+            guard store.route.section == .backups else { return }
             several = ids.count > 1 ? ids : []
             store.route = .backups(ids.count == 1 ? ids.first : nil)
         }
@@ -138,7 +140,8 @@ private struct BackupMenuItems: View {
     var body: some View {
         if let backup = backups.first {
             if backups.count == 1 {
-                Button("Restore…") { store.askToRestore(backup) }.disabled(!store.canRestore(backup) || store.isPending(.backup(backup.id)))
+                Button("Restore…") { store.askToRestore(backup) }
+                    .disabled(!store.canRestore(backup) || store.isPending(.backup(backup.id)) || store.settingsObstacle != nil)
             }
             DeleteButton(backups: backups)
             if backups.count == 1 {

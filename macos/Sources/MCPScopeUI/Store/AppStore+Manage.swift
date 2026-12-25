@@ -150,12 +150,16 @@ extension StatusSnapshot {
 extension AppStore {
     /// Asks if these backups should be deleted.
     public func askToDelete(_ records: [BackupRecord]) {
+        // A selection can hold some that are on their way out already.
+        let records = records.filter { !isPending(.backup($0.id)) }
         guard let first = records.first else { return }
         let isOne = records.count == 1
         ask(isOne ? "Delete this backup?" : "Delete \(records.count) backups?",
             "You cannot go back to \(isOne ? "this state" : "these states") any more.",
             button: "Delete", isDestructive: true, about: .backup(first.id)) { [self] in
-            change(.backup(first.id), failure: isOne ? "Could not delete the backup" : "Could not delete all backups") { [self] in
+            let others = records.dropFirst().map { PendingItem.backup($0.id) }
+            others.forEach(begin)
+            let deletion = change(.backup(first.id), failure: isOne ? "Could not delete the backup" : "Could not delete all backups") { [self] in
                 // Some of them can be gone also when the command ends with an error.
                 defer { loadBackups() }
                 let deleted = Set(try await backend.deleteBackups(ids: records.map(\.id)).deleted), all = backups.value ?? []
@@ -165,6 +169,10 @@ extension AppStore {
                 if case let .backups(selected) = route, selected.map(deleted.contains) ?? !isOne {
                     route = .backups(backup(besides: deleted, in: all)?.id)
                 }
+            }
+            Task {
+                await deletion.value
+                others.forEach(end)
             }
         }
     }

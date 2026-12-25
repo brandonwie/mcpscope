@@ -177,7 +177,7 @@ private struct SidebarRepository: View {
             RepositoryFolderItems(store: store, repo: repo)
             if !repo.isReadOnly, !repo.isMissing { TestConnectionsButton(store: store, repo: repo) }
             Divider()
-            Button("Disconnect…") { store.askToDisconnect(repo.slug, removingFiles: false) }
+            Button("Disconnect…") { store.askToDisconnect(repo.slug, removingFiles: false) }.disabled(store.isPending(.repo(repo.slug)))
         }
     }
 }

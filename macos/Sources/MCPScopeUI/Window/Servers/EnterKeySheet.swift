@@ -52,9 +52,9 @@ private struct KeyForm: View {
     }
 
     private func save() async -> Bool {
-        while let next = entries.takeNext() {
-            guard await store.storeKey(next.key, header: next.header, for: server, replacesSignIn: question.replacesSignIn).value else { return false }
-            entries.markSaved(next.header)
+        for entry in entries.entered where !Task.isCancelled {
+            guard await store.storeKey(entry.key, header: entry.header, for: server, replacesSignIn: question.replacesSignIn).value else { return false }
+            entries.markSaved(entry)
         }
         return true
     }
