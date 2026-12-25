@@ -353,8 +353,11 @@ func editFile(path string, mode os.FileMode, edit func(now []byte) ([]byte, erro
 		if err != nil {
 			return err
 		}
-		if file.EntryType != "file" && file.EntryType != "absent" {
+		switch file.EntryType {
+		case "dir":
 			return fmt.Errorf("%w: a folder is in its place", errNoGlobal)
+		case "symlink":
+			return fmt.Errorf("%w: it is a link to a file that is gone", errNoGlobal)
 		}
 		next, err := edit(now)
 		if err != nil {
