@@ -214,6 +214,7 @@ The service listens on `127.0.0.1:8787`, only for your own computer. MCPScope ha
 ## More
 
 - [Security](SECURITY.md): what MCPScope stores, opens, runs and changes, and how to report a problem.
-- [Architecture](docs/ARCHITECTURE_V04.md): how the parts work together.
+- [Architecture](docs/ARCHITECTURE.md): how the parts work together.
+- [Changes](CHANGELOG.md): what is different from version 0.3.
 - Work on the code: `go test ./...` runs the tests, and `bash scripts/build-app.sh` builds the app without an install.
 - [MIT license](LICENSE)
