@@ -1,0 +1,24 @@
+import Foundation
+
+extension String {
+    /// What the command line tool says about an error, as a text of the app. The tool writes its name in front and goes on with a
+    /// small letter. After a wrong use it tells how to type the command, which helps nobody in the app, and so do its options.
+    ///
+    /// The first word can be the name of a server or of a repository, so only words that are none get a capital letter.
+    var inWordsOfApp: String {
+        var text = self[...]
+        if let name = text.range(of: "mcpscope: ", options: .anchored) { text = text[name.upperBound...] }
+        if let usage = text.range(of: "\nUsage: mcpscope ") { text = text[..<usage.lowerBound] }
+        let words = text
+            .replacing(#/Leave it out and name the header for it: mcpscope add \S+ <address> --key-header <header>\. MCPScope then asks for the key and encrypts it/#,
+                       with: "Leave it out, and enter it as the key of a header")
+            .replacing(#/^\S+ takes only the name of the header, such as X-Api-Key\. MCPScope asks for the key itself/#,
+                       with: "This looks like a key in the place of the header. A header has a name such as X-Api-Key")
+        let first = words.prefix { $0 != " " }
+        return Self.firstWords.contains(String(first)) ? first.capitalized + words.dropFirst(first.count) : String(words)
+    }
+
+    private static let firstWords: Set<String> = [
+        "a", "another", "cannot", "could", "each", "no", "only", "some", "something", "the", "there", "this", "your",
+    ]
+}

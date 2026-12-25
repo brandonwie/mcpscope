@@ -12,7 +12,7 @@ public enum CLIRunnerError: LocalizedError {
             return "Could not find the `mcpscope` helper binary. Build with scripts/build-app.sh or set MCPSCOPE_BIN."
         case let .executionFailed(code, stderr):
             let trimmed = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? "mcpscope exited with code \(code)" : trimmed
+            return trimmed.isEmpty ? "mcpscope exited with code \(code)" : trimmed.inWordsOfApp
         case let .decodeFailed(msg):
             return "Failed to decode mcpscope output: \(msg)"
         case let .timedOut(command, seconds):

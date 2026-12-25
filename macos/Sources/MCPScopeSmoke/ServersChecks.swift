@@ -8,7 +8,7 @@ extension MCPScopeSmoke {
     static func checkServersAndActivity() async throws {
         let checks: [@MainActor () async throws -> Void] = [
             checkServerRows, checkServerListing, checkServerControls, checkServerKinds, checkPauseQuestion, checkServerStanding, checkServerAccount,
-            checkKeyRemoval, checkRemovalQuestion, checkServiceProblem, checkKeyQuestion, checkKeyEntries, checkServerColumns, checkShortNames, checkServerTests,
+            checkKeyRemoval, checkRemovalQuestion, checkServiceProblem, checkKeyQuestion, checkKeyEntries, checkToolWords, checkServerColumns, checkShortNames, checkServerTests,
             checkActivityPage,
         ]
         for check in checks { try await check() }

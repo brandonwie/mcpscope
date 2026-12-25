@@ -635,7 +635,7 @@ extension MCPScopeSmoke {
         // Another error is no refusal, and new files end one.
         cli.files = []
         await store.rewriteConfigFiles(of: "web-app").value
-        try expect(store.notices.last?.detail == "could not write 1 file" && store.notices.last?.review == nil, "another error")
+        try expect(store.notices.last?.detail == "Could not write 1 file" && store.notices.last?.review == nil, "another error")
         cli.renderError = nil
         await store.rewriteConfigFiles(of: "web-app").value
         try expect(store.notices.last?.text == "The config files of web-app are up to date.", "new files")
