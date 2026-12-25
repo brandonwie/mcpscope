@@ -33,7 +33,7 @@ func signedIn(t *testing.T, tokenEndpoint string) *Store {
 
 // tokenServer accepts each refresh token once, as many services do. It calls meanwhile before it
 // answers.
-func tokenServer(t *testing.T, meanwhile func()) string {
+func tokenServer(t *testing.T, expiresIn any, meanwhile func()) string {
 	t.Helper()
 	var used atomic.Int32
 	tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -43,7 +43,7 @@ func tokenServer(t *testing.T, meanwhile func()) string {
 			return
 		}
 		meanwhile()
-		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": fmt.Sprint("access-", n+1), "refresh_token": fmt.Sprint("refresh-", n+1), "expires_in": 3600})
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": fmt.Sprint("access-", n+1), "refresh_token": fmt.Sprint("refresh-", n+1), "expires_in": expiresIn})
 	}))
 	t.Cleanup(tokens.Close)
 	return tokens.URL
@@ -88,7 +88,7 @@ func another(t *testing.T, st *Store) *Store {
 // The token server accepts the old refresh token no more, so the new one must not get lost while
 // another process has the lock.
 func TestRenewedSignInWaitsForTheLock(t *testing.T) {
-	st := signedIn(t, tokenServer(t, func() {}))
+	st := signedIn(t, tokenServer(t, 3600, func() {}))
 	release := holdLock(t, st)
 	renew(t, st, false, "access-1")
 	renew(t, st, true, "access-2") // of one that is not saved yet
@@ -125,7 +125,7 @@ func TestChangesBeforeARenewedSignInIsSaved(t *testing.T) {
 		}, "access-1"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			st := signedIn(t, tokenServer(t, func() {}))
+			st := signedIn(t, tokenServer(t, 3600, func() {}))
 			release := holdLock(t, st)
 			renew(t, st, false, "access-1")
 			release()
@@ -147,7 +147,7 @@ func TestChangesBeforeARenewedSignInIsSaved(t *testing.T) {
 // A store that cannot be read or written for a while is no reason to lose the new tokens either.
 func TestRenewedSignInSurvivesABrokenStore(t *testing.T) {
 	var st *Store
-	st = signedIn(t, tokenServer(t, func() {
+	st = signedIn(t, tokenServer(t, 3600, func() {
 		if err := os.Rename(st.keyPath, st.keyPath+".away"); err != nil {
 			t.Error(err)
 		}
@@ -163,4 +163,17 @@ func TestRenewedSignInSurvivesABrokenStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(t, another(t, st), "access-1")
+}
+
+// The old access token is over. When its time counted for the new one too, each request of an agent
+// would ask for tokens again.
+func TestRenewedSignInHasItsOwnEnd(t *testing.T) {
+	for name, expiresIn := range map[string]any{"no time": nil, "more than a time.Duration can hold": int64(1) << 40} {
+		t.Run(name, func(t *testing.T) {
+			st := signedIn(t, tokenServer(t, expiresIn, func() {}))
+			for range 2 {
+				renew(t, st, false, "access-1")
+			}
+		})
+	}
 }

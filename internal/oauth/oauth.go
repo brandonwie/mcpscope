@@ -490,6 +490,15 @@ type tokenResponse struct {
 	} `json:"authed_user,omitempty"`
 }
 
+// expiry is the end of the new access token, or zero when the server does not tell it.
+func (tr *tokenResponse) expiry() time.Time {
+	const century = 100 * 365 * 24 * 60 * 60 // many more seconds do not fit into a time.Duration
+	if tr.ExpiresIn <= 0 {
+		return time.Time{}
+	}
+	return time.Now().UTC().Add(time.Duration(min(tr.ExpiresIn, century)) * time.Second)
+}
+
 func (m *Manager) exchangeCode(ctx context.Context, meta *ASMetadata, serverID, upstreamURL, clientID, redirectURI, code, verifier string) (*TokenRecord, error) {
 	form := url.Values{
 		"grant_type":    {"authorization_code"},
@@ -512,13 +521,11 @@ func (m *Manager) exchangeCode(ctx context.Context, meta *ASMetadata, serverID, 
 		RefreshToken:  tr.RefreshToken,
 		TokenType:     tr.TokenType,
 		Scope:         tr.Scope,
+		ExpiresAt:     tr.expiry(),
 		Issuer:        meta.Issuer,
 		TokenEndpoint: meta.TokenEndpoint,
 		ClientID:      clientID,
 		RedirectURI:   redirectURI,
-	}
-	if tr.ExpiresIn > 0 {
-		rec.ExpiresAt = time.Now().UTC().Add(time.Duration(tr.ExpiresIn) * time.Second)
 	}
 	return rec, nil
 }
@@ -587,7 +594,7 @@ func (m *Manager) refresh(ctx context.Context, rec TokenRecord) (string, error) 
 		}
 		return "", fmt.Errorf("refresh token failed (%w): %v", ErrAuthRequired, err)
 	}
-	rec.AccessToken = tr.AccessToken
+	rec.AccessToken, rec.ExpiresAt = tr.AccessToken, tr.expiry()
 	if tr.RefreshToken != "" {
 		rec.RefreshToken = tr.RefreshToken
 	}
@@ -596,9 +603,6 @@ func (m *Manager) refresh(ctx context.Context, rec TokenRecord) (string, error) 
 	}
 	if tr.Scope != "" {
 		rec.Scope = tr.Scope
-	}
-	if tr.ExpiresIn > 0 {
-		rec.ExpiresAt = time.Now().UTC().Add(time.Duration(tr.ExpiresIn) * time.Second)
 	}
 	if err := m.Store.replace(sent, rec); err != nil {
 		return "", err
