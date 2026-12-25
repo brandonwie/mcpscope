@@ -56,6 +56,7 @@ type BackupRecord struct {
 	RestoreOf     string         `json:"restore_of,omitempty"` // of kind restore: the backup that was restored
 	Server        string         `json:"server,omitempty"`     // of kind remove, and of the restore of one: the server that left all repositories
 	SignedOut     bool           `json:"signed_out,omitempty"` // of kind remove: a sign-in went away, and no restore brings it back
+	KeysRel       string         `json:"keys_rel,omitempty"`   // of kind remove, and of the restore of one: the keys of that server, encrypted
 	CreatedAt     string         `json:"created_at"`
 	RepoSlug      string         `json:"repo_slug"`
 	RepoPath      string         `json:"repo_path"`

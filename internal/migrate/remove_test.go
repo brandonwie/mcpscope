@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -257,6 +258,96 @@ func TestARemovalKeepsTheKeyInTheBackup(t *testing.T) {
 	}
 }
 
+// opened returns every part of a backup that the key of the key store opens.
+func (s *sandbox) opened(id string) (parts []*oauth.Store) {
+	s.Helper()
+	var file string
+	s.must(s.keys().WithWriteLock(func(w *oauth.Writer) error { file = w.Path(); return nil }))
+	s.must(filepath.WalkDir(filepath.Join(s.state, "backups", id), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		dir := s.TempDir()
+		vault := manifest.VaultDir(dir)
+		s.write(filepath.Join(vault, filepath.Base(file)), s.read(path))
+		s.must(os.Symlink(filepath.Join(filepath.Dir(file), "vault.key"), filepath.Join(vault, "vault.key")))
+		if store, err := oauth.NewStore(dir); err == nil {
+			parts = append(parts, store)
+		}
+		return nil
+	}))
+	return parts
+}
+
+// A key can take the place of a sign-in, which stays in the key store. Both go away with the server, and
+// the backup has only the key: a sign-in that somebody ends later must not live on in a copy.
+func TestTheBackupOfARemovalHasNoSignIns(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	s.write(s.at(".claude.json"), `{}`)
+	s.importSentry(s.at(".claude.json"))
+	store, notion := s.keys(), s.settings().Servers["notion"].URL
+	s.must(store.Put(oauth.TokenRecord{ServerID: "notion", UpstreamURL: notion, AccessToken: "signed-in"}))
+	s.must(store.Put(oauth.TokenRecord{ServerID: "sentry", UpstreamURL: sentry.URL, AccessToken: "from-before-the-key"}))
+
+	rep := s.remove("sentry")
+	if !rep.SignedOut || !rep.Key || !rep.SignIn || !s.backup(rep.BackupID).SignedOut {
+		t.Errorf("the report does not say that both are gone: %+v", rep)
+	}
+	first := s.takeBack(rep.BackupID)
+	s.says(first, "The sign-in that sentry had before its key did not come back", "mcpscope vault clear-headers sentry --sign-in", "mcpscope login sentry")
+	second := s.takeBack(first.UndoBackupID) // this deletes the key again
+	for name, id := range map[string]string{"the removal": rep.BackupID, "the undo of the restore": second.UndoBackupID} {
+		keys := 0
+		for _, part := range s.opened(id) {
+			if key, _ := part.GetHeader(sentryRef, sentry.URL); key == "key-1" {
+				keys++
+			}
+			for server, url := range map[string]string{"notion": notion, "sentry": sentry.URL} {
+				if _, there := part.Get(server, url); there {
+					t.Errorf("the backup of %s has the sign-in of %s", name, server)
+				}
+			}
+		}
+		if keys != 1 {
+			t.Errorf("the backup of %s has the key %d times", name, keys)
+		}
+	}
+	if parts := s.opened(first.UndoBackupID); len(parts) > 0 {
+		t.Errorf("the restore deleted nothing, but its backup has %d parts of the key store", len(parts))
+	}
+	s.takeBack(second.UndoBackupID)
+	if key, _ := store.GetHeader(sentryRef, sentry.URL); key != "key-1" {
+		t.Errorf("the key did not come back again: %q", key)
+	}
+	if _, there := store.Get("notion", notion); !there {
+		t.Error("the sign-in of another server is gone")
+	}
+}
+
+// Without the key store MCPScope cannot forget a sign-in. The server can go all the same.
+func TestARemovalWhenTheKeyStoreCannotBeRead(t *testing.T) {
+	s := newSandbox(t)
+	s.spread("sentry", sentry)
+	s.must(s.keys().Put(oauth.TokenRecord{ServerID: "sentry", UpstreamURL: sentry.URL, AccessToken: "signed-in"}))
+	key, away := filepath.Join(manifest.VaultDir(s.state), "vault.key"), s.at("vault.key")
+	s.must(os.Rename(key, away))
+	for _, dry := range []bool{true, false} {
+		rep, err := RemoveServer(RemoveOptions{ManifestPath: s.path, StateDir: s.state, Server: "sentry", DryRun: dry})
+		s.must(err)
+		if rep.SignedOut || len(rep.Skipped) != 1 || !strings.Contains(rep.Skipped[0], "MCPScope cannot read its key store, so a sign-in or a key of sentry stays in it") {
+			t.Errorf("dry run %v: %+v", dry, rep)
+		}
+	}
+	if _, known := s.settings().Servers["sentry"]; known {
+		t.Error("the server is still there")
+	}
+	s.must(os.Rename(away, key))
+	if _, there := s.keys().Get("sentry", sentry.URL); !there {
+		t.Error("the sign-in is gone, and nobody said so")
+	}
+}
+
 // Two servers can use one key, and a server without a sign-in of MCPScope can have the ID of one.
 func TestARemovalLeavesTheAccountOfAnotherServer(t *testing.T) {
 	s := newSandbox(t)
@@ -304,8 +395,11 @@ func TestARemovalIsAllOrNothing(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newSandbox(t)
-			s.spread("sentry", sentry)
+			keyed := sentry
+			keyed.AuthTier, keyed.Headers = "vaulted_header", map[string]string{"X-Api-Key": sentryRef}
+			s.spread("sentry", keyed)
 			s.must(s.keys().Put(oauth.TokenRecord{ServerID: "sentry", UpstreamURL: sentry.URL, AccessToken: "signed-in"}))
+			s.must(s.keys().PutHeader(sentryRef, sentry.URL, "key-1"))
 			s.must(os.MkdirAll(filepath.Join(s.state, "backups"), 0o700))
 			s.must(manifest.WithLock(s.path, func() error { return nil })) // makes the file of the lock
 			before := s.tree(s.home)
@@ -325,6 +419,9 @@ func TestARemovalIsAllOrNothing(t *testing.T) {
 			s.same("after the failure", s.tree(s.home), before)
 			if token, ok := s.keys().Get("sentry", sentry.URL); !ok || token.AccessToken != "signed-in" {
 				t.Error("the sign-in is lost")
+			}
+			if key, _ := s.keys().GetHeader(sentryRef, sentry.URL); key != "key-1" {
+				t.Error("the key is lost")
 			}
 		})
 	}
@@ -456,6 +553,19 @@ func TestRestoreOfARemovalSaysWhatItLeavesAlone(t *testing.T) {
 		s.says(s.takeBack(undo), "sentry", "its settings changed since then")
 		if m := s.settings(); m.Servers["sentry"].CacheMode != "off" || len(usersOf(m, "sentry")) > 0 {
 			t.Errorf("%+v", m)
+		}
+	})
+	t.Run("the undo of a restore when the key changed", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		s.write(s.at(".claude.json"), `{}`)
+		s.importSentry(s.at(".claude.json"))
+		undo := s.takeBack(s.remove("sentry").BackupID).UndoBackupID
+		s.editBackup(undo, func(rec map[string]any, _ []map[string]any) { rec["completed_at"] = "2020-01-01T00:00:00Z" }) // long ago
+		s.must(s.keys().PutHeader(sentryRef, sentry.URL, "key-2"))
+		s.says(s.takeBack(undo), "sentry", "its key changed since then")
+		if key, _ := s.keys().GetHeader(sentryRef, sentry.URL); key != "key-2" || s.settings().Servers["sentry"].URL == "" {
+			t.Errorf("the key is %q, and the server is %+v", key, s.settings().Servers["sentry"])
 		}
 	})
 	t.Run("the undo of a restore when the server is gone", func(t *testing.T) {

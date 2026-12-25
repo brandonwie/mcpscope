@@ -204,6 +204,9 @@ func vaultedRefs(srv manifest.ServerConfig) (refs []string) {
 // keyChanged reports whether somebody stored another key for a server after the import.
 func (r *restoration) keyChanged(name string, srv manifest.ServerConfig) bool {
 	item := r.rec.item("vault")
+	if item == nil && r.rec.Server != "" { // the backup of one server notes no keys, so the time has to tell
+		item = &BackedUpItem{}
+	}
 	if item == nil || r.live == nil {
 		return false
 	}
