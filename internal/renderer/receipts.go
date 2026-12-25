@@ -56,6 +56,7 @@ type reconciler struct {
 	settings          *JSONDoc // Claude Code's own, as they were at first
 	lock              string   // of a Git command that still changes the folder
 	unlinked          bool     // an old link is gone, and the files in its place have to come
+	begins            bool     // see Begin
 }
 
 const pluginDir = ".agents/plugins/" + agyPluginName
@@ -103,8 +104,9 @@ func (r *reconciler) run() (retErr error) {
 	}
 	folders := r.folders()
 	r.noteOldLines(folders)
-	if r.New != nil {
-		r.beginAll(folders[1:], agents, save)
+	folders, unwanted := r.join(folders, agents)
+	if !r.clean {
+		_ = r.takeBack(append(unwanted, r.leftFiles()...)) // The next Render tries it again.
 	}
 	for _, dir := range folders {
 		write := func() ([]Action, error) { return r.attachAll(dir, agents, save) }
@@ -134,26 +136,6 @@ func (r *reconciler) run() (retErr error) {
 	return r.unhide()
 }
 
-// beginAll gives the new worktrees their files, one agent after the other, so that no agent waits for a file
-// that is not its own. Git gets its questions about the next folders in the meantime. The visit of each folder
-// follows, and it tells what went wrong.
-func (r *reconciler) beginAll(folders, agents []string, save func() error) {
-	busy := func(dir string) bool { return gitrepo.Settled(dir, 0) != "" }
-	for n, v := range slices.SortedStableFunc(slices.Values(agents), byPlaceIn(soonest)) {
-		for i, dir := range folders {
-			for _, next := range folders[i:min(i+4, len(folders))] {
-				if !busy(next) {
-					r.askGit(next)
-				}
-			}
-			_, err := os.Stat(filepath.Join(dir, agentFiles[v][0]))
-			if err != nil && (n == 0 || !busy(dir)) { // The first agent has waited for Git long enough.
-				_, _ = r.attachAll(dir, []string{v}, save)
-			}
-		}
-	}
-}
-
 // attachAll does the work in one folder, and returns what it did there. It saves the receipts
 // after each change: somebody can kill the program, or a drive can stop to answer, and then a
 // file that they do not name looks like the file of another tool.
@@ -165,8 +147,7 @@ func (r *reconciler) attachAll(dir string, agents []string, save func() error) (
 	var err error
 	for _, v := range slices.SortedStableFunc(slices.Values(agents), byPlaceIn(soonest)) {
 		r.unlinked = false
-		err = r.stopped()
-		if _, gone := os.Stat(dir); err != nil || errors.Is(gone, fs.ErrNotExist) {
+		if err = r.stopped(); err != nil || r.gone(dir) {
 			break // Somebody can remove a worktree at any moment, and it must not come back.
 		}
 		done := len(r.report.Actions)
@@ -523,6 +504,9 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 		err := r.stopped()
 		if err == nil && old == nil && r.files[key].SHA != "" && r.Missing != nil {
 			err = r.Missing()
+		}
+		if err == nil && r.begins && old != nil {
+			err = errThere
 		}
 		if err != nil {
 			return err

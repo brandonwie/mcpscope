@@ -45,9 +45,9 @@ func (r *reconciler) attach(wt, v string) error {
 	case "claude":
 		return r.attachClaude(wt)
 	case "codex":
-		return r.attachCodex(wt)
+		return again(func() error { return r.attachCodex(wt) })
 	case "agy":
-		return r.attachAGY(wt)
+		return again(func() error { return r.attachAGY(wt) })
 	case "opencode":
 		return r.attachOpenCode(wt)
 	}

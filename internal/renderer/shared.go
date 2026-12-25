@@ -39,9 +39,14 @@ type sharedJSON struct {
 }
 
 func (r *reconciler) reconcileShared(t sharedJSON, desired map[string]any) error {
+	return again(func() error { return r.editShared(t, desired) })
+}
+
+// again starts an edit from the new text when somebody else writes the file at the same time. Claude Code rewrites its
+// settings all day, and the service can give a new worktree its files while a command is there: see Begin.
+func again(edit func() error) error {
 	for try := 1; ; try++ {
-		// Claude Code rewrites its settings all day. Then the edit starts again from the new text.
-		if err := r.editShared(t, desired); !errors.Is(err, ErrFileChanged) || try == FileTries {
+		if err := edit(); !errors.Is(err, ErrFileChanged) || try == FileTries {
 			return err
 		}
 		time.Sleep(10 * time.Millisecond)

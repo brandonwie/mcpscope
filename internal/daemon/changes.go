@@ -12,6 +12,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 // This file decides what counts as a change. Code that can move a value of
@@ -386,6 +387,12 @@ type repoFolder struct {
 	writing    bool          // the daemon writes config files there
 	heard      bool          // an event came that no look has followed yet
 	followed   bool          // follow runs
+
+	// See worktree_begin.go.
+	early     bool              // it was connected before the daemon started
+	beginning map[string]bool   // new worktrees that get their first files now
+	begun     []*renderer.Begun // what they got, until the receipts name it
+	left      bool              // Git gave up the folder of a worktree, and it is still there
 }
 
 // silent reports whether the folder has not answered for that long. It needs Daemon.folderMu.
@@ -430,7 +437,7 @@ func (d *Daemon) lookAtFolders() []chan struct{} {
 	for path, f := range d.folders {
 		switch {
 		case wanted[path]:
-		case f.look == nil && !f.writing:
+		case f.look == nil && !f.writing && len(f.beginning)+len(f.begun) == 0:
 			delete(d.folders, path)
 			d.lists.forget(path)
 		default: // Somebody still waits for this folder.
@@ -440,13 +447,14 @@ func (d *Daemon) lookAtFolders() []chan struct{} {
 	var looks []chan struct{}
 	for path := range wanted {
 		if d.folders[path] == nil {
-			d.folders[path] = &repoFolder{}
+			d.folders[path] = &repoFolder{early: !d.looked, beginning: map[string]bool{}}
 		}
 		f := d.folders[path]
 		if look := d.lookLocked(path, f); !f.silent(folderWait) {
 			looks = append(looks, look)
 		}
 	}
+	d.looked = true
 	return looks
 }
 
@@ -472,8 +480,11 @@ func (d *Daemon) lookLocked(path string, f *repoFolder) chan struct{} {
 // lookOnce reports whether one more look has to follow.
 func (d *Daemon) lookOnce(path string, f *repoFolder) bool {
 	view := readFolder(path, func(folder string) bool { return d.lists.watch(path, folder) })
+	fresh, left := d.compare(path, f, view)
 	d.folderMu.Lock()
 	defer d.folderMu.Unlock()
+	d.beginLocked(path, f, fresh)
+	f.left = f.left || left
 	// The first look is no news for a client that waited for it, because the client read the
 	// folder after that. A client that did not wait can have read something older.
 	if view.shown != f.shown && (f.shown != "" || f.silent(folderWait)) {

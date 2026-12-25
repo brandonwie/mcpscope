@@ -135,37 +135,6 @@ func TestTheSoonestAgentGetsItsFileFirst(t *testing.T) {
 	}
 }
 
-// Several chats can begin at the same moment. No agent waits for the file of another one then.
-func TestNewWorktreesBeginTogether(t *testing.T) {
-	root, render := forAllAgents(t)
-	questions := countQuestions(t)
-	var folders, order []string
-	for _, name := range []string{"a", "b", "old"} {
-		folders = append(folders, filepath.Join(filepath.Dir(root), name))
-		runGit(t, root, "worktree", "add", "--detach", filepath.Join(filepath.Dir(root), name))
-	}
-	note := func() error {
-		for _, folder := range folders {
-			for _, v := range here(folder) {
-				if entry := filepath.Base(folder) + " " + v; !slices.Contains(order, entry) {
-					order = append(order, entry)
-				}
-			}
-		}
-		return nil
-	}
-	render(Options{Stopped: note, New: folders[:2]})
-	_ = note()
-	if want := []string{"a codex", "b codex", "a claude", "b claude", "a opencode", "b opencode", "a agy", "b agy"}; !slices.Equal(order, want) {
-		t.Errorf("the files came in the order\n%q, want\n%q", order, want)
-	}
-	for _, folder := range folders[:2] {
-		if n := questions(folder); n != 2 {
-			t.Errorf("%d questions to Git about %s, want 2", n, filepath.Base(folder))
-		}
-	}
-}
-
 // Git has said that the branch of a new worktree shares no config file, and then somebody changes to one that does.
 func TestAsksGitAgainAfterASwitch(t *testing.T) {
 	root, m := repoWithServer(t)

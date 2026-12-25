@@ -42,9 +42,10 @@ type Options struct {
 	// Missing is asked before a config file comes back that MCPScope wrote and that is gone. An error of it ends
 	// the work in the folder.
 	Missing func() error
-	// New are worktrees that Git has just made, as Git names them. The other worktrees are left out then, and the
-	// agent that comes first in each of them gets its file before all others.
+	// New are worktrees that Git has just made, as Git names them. The other worktrees are left out then.
 	New []string
+	// Begun is what Begin wrote since the last Render.
+	Begun []*Begun
 	// Takeover is set only by adoption after a verified backup. It replaces entries under the
 	// names that MCPScope answers for, and keeps every other entry.
 	Takeover bool
@@ -82,18 +83,7 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
-	if opts.StateDir == "" {
-		opts.StateDir = manifest.DefaultStateDir()
-	}
-	if opts.BinaryPath == "" {
-		opts.BinaryPath = "mcpscope"
-		if exe, err := os.Executable(); err == nil && !strings.HasSuffix(exe, ".test") {
-			if real, e := filepath.EvalSymlinks(exe); e == nil {
-				exe = real
-			}
-			opts.BinaryPath = exe
-		}
-	}
+	opts = opts.complete()
 	var localToken string
 	report := &Report{Actions: []Action{}}
 
@@ -150,6 +140,23 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 	}
 
 	return report, nil
+}
+
+// complete fills in what the caller left out.
+func (o Options) complete() Options {
+	if o.StateDir == "" {
+		o.StateDir = manifest.DefaultStateDir()
+	}
+	if o.BinaryPath == "" {
+		o.BinaryPath = "mcpscope"
+		if exe, err := os.Executable(); err == nil && !strings.HasSuffix(exe, ".test") {
+			if real, e := filepath.EvalSymlinks(exe); e == nil {
+				exe = real
+			}
+			o.BinaryPath = exe
+		}
+	}
+	return o
 }
 
 func needsLocalToken(m *manifest.Manifest, repo manifest.RepoConfig) bool {
