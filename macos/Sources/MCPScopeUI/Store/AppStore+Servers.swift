@@ -179,9 +179,9 @@ extension AppStore {
         signIns.contains(server)
     }
 
-    /// Whether to offer Sign In: the service runs, and the server uses an account that is not signed in.
+    /// Whether to offer Sign In: the service runs and knows the server, which uses an account that is not signed in.
     public func canSignIn(to server: String) -> Bool {
-        guard let row = self.server(server), row.isRemote, row.authTier == "broker", !row.isPaused else { return false }
+        guard let row = self.server(server), row.isRemote, row.authTier == "broker", !row.isPaused, !row.isUnknownToService else { return false }
         return row.signIn != .signedIn && snapshot?.brokerReachable == true
     }
 

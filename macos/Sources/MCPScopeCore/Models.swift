@@ -105,6 +105,8 @@ extension ServerFacts {
     }
     /// The name that the daemon, `broker login` and activity events use for this server.
     public var brokerKey: String { brokerID ?? name }
+    /// The service runs, but it has not loaded this server. It cannot sign in to it then.
+    public var isUnknownToService: Bool { oauthStatus == "unregistered" }
 
     /// Read this instead of `oauthStatus`, which hides the sign-in of a paused server behind "disabled".
     public var signIn: SignInState {
