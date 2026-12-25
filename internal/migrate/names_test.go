@@ -104,3 +104,28 @@ func TestAMovedFolderKeepsItsName(t *testing.T) {
 		t.Errorf("%+v", rep.Left)
 	}
 }
+
+// The backup of a restore has the name that the change before it was about, and another folder can have that one
+// by then. When its owner had disconnected it since, a restore of this backup connected it again.
+func TestARestoreConnectsNoOtherFolder(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	first, second := s.newRepo("one/web-app"), s.newRepo("two/web-app")
+	rep := s.restore(s.connect(second, with("notion")).BackupID)
+	s.connect(first, with("notion"))
+	rep = s.restore(rep.UndoBackupID)
+	s.says(rep, "~/two/web-app is called web-app-2 now, because ~/one/web-app has the name web-app")
+	s.disconnect("web-app", true)
+	clean := s.tree(first)
+
+	rep = s.restore(rep.UndoBackupID)
+	if got := sortedKeys(s.settings().Repos); len(got) != 0 {
+		t.Errorf("connected: %v", got)
+	}
+	s.same("the first folder", s.tree(first), clean)
+	s.restore(rep.UndoBackupID)
+	if got := s.settings().Repos; len(got) != 1 || repoFolder(got["web-app-2"]) != second {
+		t.Errorf("only the second folder comes back: %+v", got)
+	}
+	s.same("the first folder after the undo", s.tree(first), clean)
+}

@@ -22,12 +22,15 @@ func (r *restoration) guess() error {
 		return err
 	}
 	seen := r.origins()
+	r.after = cloneManifest(r.before)
 	dir, folder := "", ""
 	if r.rec.RepoPath != "" {
 		dir = realPath(r.rec.RepoPath)
 		folder = connectedAt(later, dir)
+		if connectedAt(r.before, dir) != r.rec.RepoSlug { // connecting a folder replaced another one with the same name
+			delete(r.after.Repos, r.rec.RepoSlug)
+		}
 	}
-	r.after = cloneManifest(r.before)
 	added := map[string]manifest.ServerConfig{}
 	for name, srv := range later.Servers {
 		old, known := r.before.Servers[name]

@@ -65,8 +65,8 @@ func (r *restoration) entryBack() {
 	if name := connectedAt(r.before, dir); name != "" {
 		r.connect(name, r.before.Repos[name])
 	}
-	// Up to version 0.3, connecting a folder replaced another one with the same name.
-	if other, ok := r.before.Repos[r.rec.RepoSlug]; ok && repoFolder(other) != dir && connectedAt(r.next, repoFolder(other)) == "" {
+	// Up to version 0.3, a change could take away the entry of another folder too: see guess.
+	if other, ok := r.before.Repos[r.rec.RepoSlug]; ok && connectedAt(r.after, repoFolder(other)) == "" && connectedAt(r.next, repoFolder(other)) == "" {
 		r.connect(r.rec.RepoSlug, other)
 	}
 }
