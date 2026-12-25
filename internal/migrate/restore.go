@@ -124,9 +124,6 @@ type restoredRepo struct {
 // Restore takes back the change behind a backup, as the table above says. Everything goes back or
 // nothing: after an error, all is as it was before the restore.
 func Restore(stateDir, backupID string) (*RestoreReport, error) {
-	if stateDir == "" {
-		stateDir = manifest.DefaultStateDir()
-	}
 	r, err := newRestoration(stateDir, backupID)
 	if err != nil {
 		return nil, err
@@ -148,6 +145,9 @@ func Restore(stateDir, backupID string) (*RestoreReport, error) {
 
 // newRestoration returns a restore that has not begun. Its run needs the lock of the settings.
 func newRestoration(stateDir, backupID string) (*restoration, error) {
+	if stateDir == "" {
+		stateDir = manifest.DefaultStateDir()
+	}
 	rec, err := readReceipt(stateDir, backupID)
 	if err != nil {
 		return nil, err

@@ -57,9 +57,7 @@ func printDisconnect(rep *migrate.DisconnectReport, repo manifest.RepoConfig, cl
 	if rep.WorktreeOf != "" {
 		say("It is a worktree of %s, so its agents get the servers of %s now.\n", rep.WorktreeOf, rep.WorktreeOf)
 	}
-	for _, note := range rep.Notes {
-		say("  note: %s\n", note)
-	}
+	sayNotes(rep.Notes)
 	for _, f := range rep.BlockedFiles {
 		who := "not for its agents" // when the whole folder is in the way
 		if f.Agent != "" {
