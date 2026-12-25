@@ -179,6 +179,8 @@ func (r *restoration) obstacle(item *BackedUpItem, now BackedUpItem, text []byte
 		return path, fmt.Sprintf("%s, because it is a link to %s now.", item.unlikeBefore(), renderer.Tilde(now.SymlinkTarget))
 	case now.EntryType == "dir" && item.EntryType == "file" && !left:
 		return path, item.unlikeBefore() + ", because it is a folder now."
+	case now.EntryType == "file" && item.EntryType == "dir" && !left:
+		return path, item.unlikeBefore() + ", because it is a file now."
 	}
 	if now.EntryType != "absent" { // else there is nothing that Git could see change
 		if tracked, _ := renderer.GitTracked(dir, rel); tracked {

@@ -161,30 +161,59 @@ func TestARestoreLeavesEntriesThatSomebodyNeeds(t *testing.T) {
 // A link that the owner changed since then stays too, and so does a folder in the place of a file. One of them
 // made the whole restore fail, and through the other one the restore wrote into the folder of somebody else.
 func TestARestoreGoesAroundWhatIsInItsPlace(t *testing.T) {
+	for now, put := range map[string]func(s *sandbox, path string){
+		"a link to ~/dot/other": func(s *sandbox, path string) { s.must(os.Symlink(filepath.Join(s.home, "dot", "other"), path)) },
+		"a file":                func(s *sandbox, path string) { s.write(path, "so that no folder can come here\n") },
+	} {
+		t.Run(now, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			dot, claude, codex := filepath.Join(s.home, "dot"), filepath.Join(web, ".mcp.json"), filepath.Join(web, ".codex")
+			s.write(filepath.Join(dot, "codex", "config.toml"), "model = \"o3\"\n")
+			s.write(filepath.Join(dot, "other", "config.toml"), "model = \"o4\"\n")
+			s.write(claude, configs[".mcp.json"])
+			s.must(os.Symlink(filepath.Join(dot, "codex"), codex))
+			undo := s.restore(s.connect(web, takeover).BackupID).UndoBackupID // so this one has a real folder, and the link is there again
+			s.must(os.Remove(codex))
+			put(s, codex)
+			s.must(os.Remove(claude))
+			s.write(filepath.Join(claude, "README.md"), "a folder now\n")
+			files := s.tree(dot, claude, codex)
+
+			rep := s.restore(undo)
+			s.same("the files of the owner", s.tree(dot, claude, codex), files)
+			want := []string{"~/web-app/.codex did not come back, because it is " + now + " now.", "~/web-app/.mcp.json did not come back, because it is a folder now."}
+			if !slices.Equal(rep.Skipped, want) {
+				t.Errorf("%q", rep.Skipped)
+			}
+			if _, there := s.settings().Repos["web-app"]; !there {
+				t.Error("the repository is not connected again")
+			}
+		})
+	}
+}
+
+// A restore takes away the folders that its change made. When the owner had put a link to a folder of his own in
+// the place of one, the link was gone.
+func TestARestoreLeavesALinkInThePlaceOfItsFolder(t *testing.T) {
 	s := newSandbox(t)
 	s.save(catalog("notion"))
 	web := s.newRepo("web-app")
-	mine, other := filepath.Join(s.home, "dot", "codex"), filepath.Join(s.home, "dot", "other")
-	s.write(filepath.Join(mine, "config.toml"), "model = \"o3\"\n")
-	s.write(filepath.Join(other, "config.toml"), "model = \"o4\"\n")
-	s.write(filepath.Join(web, ".mcp.json"), configs[".mcp.json"])
-	codex := filepath.Join(web, ".codex")
-	s.must(os.Symlink(mine, codex))
-	undo := s.restore(s.connect(web, takeover).BackupID).UndoBackupID // so this one has a real folder, and the link is there again
-	s.must(os.Remove(codex))
-	s.must(os.Symlink(other, codex))
-	s.must(os.Remove(filepath.Join(web, ".mcp.json")))
-	s.write(filepath.Join(web, ".mcp.json", "README.md"), "a folder now\n")
-	files := s.tree(filepath.Join(s.home, "dot"), filepath.Join(web, ".mcp.json"))
-
-	rep := s.restore(undo)
-	s.same("the files of the owner", s.tree(filepath.Join(s.home, "dot"), filepath.Join(web, ".mcp.json")), files)
-	want := []string{"~/web-app/.codex did not come back, because it is a link to ~/dot/other now.", "~/web-app/.mcp.json did not come back, because it is a folder now."}
-	if !slices.Equal(rep.Skipped, want) {
-		t.Errorf("%q", rep.Skipped)
+	id := s.connect(web, with("notion")).BackupID
+	for _, name := range []string{".codex", ".agents", ".opencode"} {
+		s.must(os.RemoveAll(filepath.Join(web, name)))
+		s.write(filepath.Join(s.home, "dot", name, "notes.md"), "mine\n")
+		s.must(os.Symlink(filepath.Join(s.home, "dot", name), filepath.Join(web, name)))
 	}
-	if _, there := s.settings().Repos["web-app"]; !there {
-		t.Error("the repository is not connected again")
+	rep := s.restore(id)
+	for _, name := range []string{".codex", ".agents", ".opencode"} {
+		if _, err := os.Readlink(filepath.Join(web, name)); err != nil {
+			t.Error(err)
+		}
+	}
+	if len(rep.Skipped) != 0 { // nothing of MCPScope is there
+		t.Errorf("%q", rep.Skipped)
 	}
 }
 

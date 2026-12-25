@@ -497,7 +497,7 @@ func (item *BackedUpItem) remove(now BackedUpItem) error {
 func (item *BackedUpItem) removeFolders() {
 	dir := filepath.Dir(item.OriginalPath)
 	for range item.NewFolders {
-		if err := os.Remove(dir); err != nil && !os.IsNotExist(err) { // somebody else uses it
+		if err := syscall.Rmdir(dir); err != nil && !os.IsNotExist(err) { // somebody else uses it, or put a link there
 			return
 		}
 		dir = filepath.Dir(dir)
