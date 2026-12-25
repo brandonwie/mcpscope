@@ -106,16 +106,21 @@ func savedSettings(path string) (saved, when string) {
 	backups, _ := migrate.ListBackups(state)
 	path, _ = filepath.Abs(path)
 	for _, b := range backups {
-		i := slices.IndexFunc(b.Items, func(item migrate.BackedUpItem) bool {
-			return item.Kind == "manifest" && item.OriginalPath == path && item.SnapshotRel != ""
-		})
-		if i < 0 {
-			continue
-		}
-		saved = filepath.Join(manifest.BackupsDir(state), b.ID, b.Items[i].SnapshotRel)
-		if _, err := manifest.Load(saved); err == nil {
-			at, _ := time.Parse(time.RFC3339, b.CreatedAt)
-			return saved, at.Local().Format("2006-01-02 15:04")
+		for _, item := range b.Items {
+			if item.Kind != "manifest" || item.OriginalPath != path {
+				continue
+			}
+			copies := []string{item.SnapshotRel} // from before the change
+			if b.CompletedAt != "" {
+				copies = []string{item.AfterRel, item.SnapshotRel}
+			}
+			for _, rel := range copies {
+				saved = filepath.Join(manifest.BackupsDir(state), b.ID, rel)
+				if _, err := manifest.Load(saved); rel != "" && err == nil {
+					at, _ := time.Parse(time.RFC3339, b.CreatedAt)
+					return saved, at.Local().Format("2006-01-02 15:04")
+				}
+			}
 		}
 	}
 	return "", ""

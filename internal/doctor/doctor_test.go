@@ -172,6 +172,9 @@ func TestTheAdviceBringsTheSettingsBack(t *testing.T) {
 		if c := check(); c.Status != "ok" {
 			t.Errorf("%s: %+v", says, c)
 		}
+		if m, err := manifest.Load(path); err != nil || len(m.Repos) != 1 {
+			t.Errorf("%s: the connected repository is lost: %+v, %v", says, m, err)
+		}
 	}
 }
 
