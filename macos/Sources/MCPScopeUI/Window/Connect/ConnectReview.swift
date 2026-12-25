@@ -35,9 +35,8 @@ public struct ConnectReview: Equatable, Sendable {
         return isBlocked || isTroubled ? .problem : row == nil ? nil : .fine
     }
 
-    /// A connected repo needs a repair, or its agents get servers from the global settings too, where no switch reaches them.
-    /// Health and a connection test call these copies a problem as well.
-    private var isTroubled: Bool { needsRepair || row != nil && repo.state == .overlapsGlobalConfig }
+    /// Something is wrong in a connected repo. Health and a connection test say so too.
+    private var isTroubled: Bool { needsRepair || hasCopiesInUse }
 
     /// What the folder is, in a few words.
     public var title: String {
@@ -112,6 +111,9 @@ public struct ConnectReview: Equatable, Sendable {
             problem = "Some of its entries have a wrong address. Connect it again to repair them."
         } else if let file = repo.refusedClaudeFile {
             problem = "MCPScope can no longer change \(self.file(at: file.path)). Connect it again to use your own Claude Code settings instead."
+        } else if !lostAgents.isEmpty {
+            let agents = lostAgents.map(Agent.name(of:)).inWords
+            problem = "MCPScope can no longer change the settings of \(agents) here. Connect it again without \(lostAgents.count == 1 ? agents : "them")."
         } else {
             problem = "MCPScope can no longer change \(changedFiles.inWords). Connect it again to repair that."
         }

@@ -313,6 +313,13 @@ extension MCPScopeSmoke {
         try expect(review.isWorthwhile && review.leftOut == ["Codex is left out. Git shares .codex, so MCPScope does not change it."]
             && !review.agents[1].isOn
             && !review.agents[1].canChange && review.handled.isEmpty, "an agent that the dry run leaves out")
+        cli.facts["web-app"] = ["migration_state": "proxied", "sources": [FolderBackend.file("web-app/.mcp.json", "claude", ["notion="])]]
+        try expect(try await self.review("web-app", store).glyph == .fine, "nothing is wrong without an agent that MCPScope has never served")
+        cli.connect("web-app", agents: ["claude", "codex"])
+        review = try await self.review("web-app", store)
+        try expect(review.glyph == .problem && review.isWorthwhile && review.button == "Connect Again"
+            && review.text == "MCPScope can no longer change the settings of Codex here. Connect it again without Codex.", "an agent that MCPScope served until then")
+        cli.connect("web-app", agents: ["claude"])
 
         // The files of a folder that somebody has moved still lead to its old entry. Only the command line tool knows the agents there.
         cli.facts["moved"] = ["migration_state": "proxied", "sources": [FolderBackend.file("moved/.mcp.json", "claude", ["notion="])]]
@@ -637,6 +644,10 @@ extension MCPScopeSmoke {
                    "nothing to remove without the agent that has the copy")
         cli.facts["web-app"] = ["migration_state": "shadowed", "conflicts": [FolderBackend.conflict(global, "claude", server: "notion")]]
         try expect(try await self.review("web-app", store).text.hasSuffix(" Connect Again can remove it there."), "a short word when it can remove all of them")
+        cli.facts["web-app"] = ["migration_state": "shadowed", "conflicts": [FolderBackend.conflict(global, "cursor", server: "notion")]]
+        review = try await self.review("web-app", store)
+        try expect(review.glyph == .fine && review.title == "Connected" && review.text.hasPrefix("notion is also in the global settings of Cursor."),
+                   "only good to know about an agent that MCPScope does not serve")
     }
 
     /// The dry run names every server in every file. The page offers only a repair that works.

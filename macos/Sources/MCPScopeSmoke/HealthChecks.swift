@@ -194,6 +194,15 @@ extension MCPScopeSmoke {
         }
         cli.readOnly = []
 
+        // MCPScope does not serve Cursor, so nothing is wrong there.
+        cli.conflicts = [("web-app", "global_direct_shadows_or_duplicates", "cursor", "notion", "x"), ("web-app", "direct_url_bypassing_broker", "cursor", "linear", "x")]
+        cli.state.revision += 1
+        await store.refresh().value
+        await store.loadConfigFiles().value
+        await store.loadAudit().value
+        try expect(store.healthSummary.findings.map(\.glyph) == [.note, .note] && store.healthSummary.findings.allSatisfy { $0.button == nil },
+                   "only good to know about an agent that MCPScope does not serve: \(store.healthSummary.findings)")
+
         cli.conflicts = [("web-app", "direct_url_bypassing_broker", "claude", "linear", "x")]
         cli.state.revision += 1
         await store.refresh().value

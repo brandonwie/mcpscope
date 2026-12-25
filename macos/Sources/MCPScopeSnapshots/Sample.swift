@@ -431,13 +431,15 @@ final class Sample: PartialBackend {
         return try answer(["actions": actions, "drifted": mood == .attention, "refused": mood == .many])
     }
 
-    /// The review of all connected repositories: two servers are also in the global settings of an agent.
+    /// The review of all connected repositories: two servers are also in the global settings of an agent, and one in those of
+    /// an agent that MCPScope does not serve.
     private func auditOfAll() throws -> AuditReport {
         try readSettings()
-        let conflicts: [[String: Any]] = mood == .many ? ["figma", "notion"].map {
-            ["severity": "critical", "code": "global_direct_shadows_or_duplicates", "vendor": "claude", "server": $0,
-             "message": "\($0) is also in the global settings of Claude Code."]
-        } : []
+        let copies = mood == .many ? [("figma", "claude"), ("notion", "claude"), ("notion", "cursor")] : []
+        let conflicts: [[String: Any]] = copies.map { server, agent in
+            ["severity": "critical", "code": "global_direct_shadows_or_duplicates", "vendor": agent, "server": server,
+             "message": "\(server) is also in the global settings of \(agent)."]
+        }
         return try answer([
             "timestamp": time(0), "conflicts": conflicts,
             "summary": ["global_sources": 3, "repos_audited": repos.count, "critical_count": 0, "warning_count": 0, "direct_remote_hits": 0],

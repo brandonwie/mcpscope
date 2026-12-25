@@ -51,17 +51,20 @@ extension AppStore {
 
 extension AppStore {
     /// Servers that agents also get without MCPScope. A switch or a pause does not reach them there, so a switch
-    /// alone would mislead. In a read-only repository that is what the user has chosen.
+    /// alone would mislead. In a read-only repository that is what the user has chosen. And what an agent does that
+    /// MCPScope does not serve is only good to know.
     var detours: [HealthFinding] {
         struct Kind: Hashable { let code, agent, repo: String }
-        var servers: [Kind: Set<String>] = [:], messages: [Kind: String] = [:]
-        for audit in audit.value?.repos ?? [] where repo(audit.slug).map({ !$0.isReadOnly }) ?? false {
+        var servers: [Kind: Set<String>] = [:], messages: [Kind: String] = [:], served: Set<Kind> = []
+        for audit in audit.value?.repos ?? [] {
+            guard let repo = self.repo(audit.slug), !repo.isReadOnly else { continue }
             for conflict in audit.conflicts where !AppStore.toldByChecks.contains(conflict.code) && !isToldByFiles(conflict, in: audit.slug) {
                 // One entry in the global settings is a conflict in every repo. It is still one thing to repair.
                 let isGlobal = conflict.code == "global_direct_shadows_or_duplicates"
                 let kind = Kind(code: conflict.code, agent: Agent.name(of: conflict.vendor), repo: isGlobal ? "" : audit.slug)
                 servers[kind, default: []].formUnion([conflict.matchedServer ?? conflict.server].compactMap { $0 == "mcpscope" ? "MCPScope" : $0 })
                 messages[kind] = messages[kind] ?? conflict.message
+                if repo.vendors.contains(conflict.vendor) { served.insert(kind) }
             }
         }
         return servers.sorted { ($0.key.code, $0.key.agent, $0.key.repo) < ($1.key.code, $1.key.agent, $1.key.repo) }.map { kind, names in
@@ -70,9 +73,10 @@ extension AppStore {
             let writtenRepos = repos.filter { !$0.isReadOnly && !$0.isMissing }
             let anyRepo = kind.repo.isEmpty ? writtenRepos.first { repo in repo.servers.contains { names.contains($0.name) } }?.slug : kind.repo
             let isRewritable = AppStore.wrongAddresses.contains(kind.code)
-            return HealthFinding(id: "around \(kind.code) \(kind.agent) \(kind.repo)", glyph: .problem,
+            let isNote = words != nil && !isRewritable && !served.contains(kind)
+            return HealthFinding(id: "around \(kind.code) \(kind.agent) \(kind.repo)", glyph: isNote ? .note : .problem,
                                  title: words?.title ?? messages[kind] ?? kind.code, detail: words?.detail,
-                                 repair: isRewritable ? .rewriteConfigFiles : anyRepo.flatMap(review),
+                                 repair: isNote ? nil : isRewritable ? .rewriteConfigFiles : anyRepo.flatMap(review),
                                  command: isRewritable ? command(for: .global(.configFiles)) : nil)
         }
     }

@@ -62,8 +62,10 @@ extension ConnectReview {
     /// Something in a connected repo does not go through MCPScope. Connecting it again repairs that.
     var needsRepair: Bool {
         guard row?.isReadOnly == false else { return false }
-        return !handled.isEmpty || lacksFiles || hasWrongAddress || !changedFiles.isEmpty || repo.refusedClaudeFile != nil
+        return !handled.isEmpty || lacksFiles || hasWrongAddress || !changedFiles.isEmpty || repo.refusedClaudeFile != nil || !lostAgents.isEmpty
     }
+    /// The agents that MCPScope has served here until Git began to share their file. Claude Code has a way of its own.
+    var lostAgents: [String] { row?.vendors.filter { $0 != "claude" && repo.fileInGit(of: $0) != nil } ?? [] }
     var hasWrongAddress: Bool { !conflicts("wrong_broker_endpoint").isEmpty || !conflicts("legacy_broker_endpoint").isEmpty }
     /// The files that a switch cannot change any more, for example after a change by hand. Files in Git stay as they are.
     var changedFiles: [String] { Set(conflicts("blocked_file").map(file(of:))).subtracting(filesInGit).sorted() }
@@ -72,6 +74,14 @@ extension ConnectReview {
     var lacksFiles: Bool {
         guard let row, !row.isReadOnly, row.servers.contains(where: \.enabled), let audit = repo.audit else { return false }
         return !audit.sources.contains { $0.scope != "worktree" && $0.servers.contains(where: \.routesThroughProxy) }
+    }
+
+    /// An agent that MCPScope serves here also gets a server from somewhere else, and no switch reaches it there. What an
+    /// agent does that MCPScope does not serve is only good to know.
+    var hasCopiesInUse: Bool {
+        guard let agents = row?.vendors, repo.state == .overlapsGlobalConfig else { return false }
+        let copies = conflicts("global_direct_shadows_or_duplicates") + conflicts("claude_project_entry_shadows")
+        return copies.contains { agents.contains($0.vendor) }
     }
 
     /// Servers that agents also get from somewhere else, where a switch or a pause does not reach them.
