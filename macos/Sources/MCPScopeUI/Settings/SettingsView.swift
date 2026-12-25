@@ -36,7 +36,8 @@ private struct ContentHeight: Layout {
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let content = subviews[0].sizeThatFits(ProposedViewSize(width: 540, height: nil))
-        return CGSize(width: 540, height: min(content.height, limit))
+        // A window has no half points. One that is half a point too low gets a scroll bar.
+        return CGSize(width: 540, height: min(content.height.rounded(.up), limit))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
@@ -52,8 +53,7 @@ struct SettingsProblem: View {
     var body: some View {
         if let notice = store.notices.last(where: { $0.item == item && $0.kind == .error }) {
             FactRow(notice.text, notice.detail, glyph: .problem) {
-                Button("Close", systemImage: "xmark") { store.dismiss(notice) }
-                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("Close")
+                CloseButton { store.dismiss(notice) }
             }
         }
     }

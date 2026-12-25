@@ -14,9 +14,9 @@ public struct AddServerSheet: View {
                   missing: (draft.kind == .remote && draft.usesKey ? store.keyObstacle : nil) ?? draft.problem(names: store.servers.map(\.name)),
                   submit: { await store.addServer(draft).value }) {
             Section {
-                Picker("Kind", selection: $draft.kind) {
+                Picker("Type", selection: $draft.kind) {
                     Text("Remote").tag(ServerDraft.Kind.remote)
-                    Text("On This Mac").tag(ServerDraft.Kind.local)
+                    Text("Local").tag(ServerDraft.Kind.local)
                 }
                 .pickerStyle(.segmented)
                 TextField("Name", text: $draft.name, prompt: Text("notion"))
@@ -30,6 +30,7 @@ public struct AddServerSheet: View {
             } footer: {
                 if draft.kind == .local {
                     Text("As you would type it in a terminal. Environment values can stand in front of it, such as LOG_LEVEL=debug.")
+                        .detailText()
                 }
             }
             if draft.kind == .remote {
@@ -40,7 +41,7 @@ public struct AddServerSheet: View {
                         SecureField("Key", text: $draft.key)
                     }
                 } footer: {
-                    if draft.usesKey, let hint = KeyHint.text(header: draft.keyHeader, key: draft.key) { Text(hint) }
+                    if draft.usesKey, let hint = KeyHint.text(header: draft.keyHeader, key: draft.key) { Text(hint).detailText() }
                 }
             }
         }

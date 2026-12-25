@@ -26,11 +26,7 @@ struct FailureText: View {
             Button("Details") { store.leavePanel(for: store.place(of: notice)) }
                 .controlSize(.small)
                 .fixedSize()
-            Button("Dismiss", systemImage: "xmark") { store.dismiss(notice) }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
-                .controlSize(.small)
-                .help("Dismiss")
+            CloseButton { store.dismiss(notice) }.controlSize(.small)
         }
     }
 }

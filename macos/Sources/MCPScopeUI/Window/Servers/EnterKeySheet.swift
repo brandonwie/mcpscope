@@ -33,7 +33,7 @@ private struct KeyForm: View {
                     }
                 } else {
                     if let header = entries.headers.first {
-                        LabeledContent("Header", value: header)
+                        LabeledContent("Header") { Text(header).foregroundStyle(.detail) }
                     } else {
                         TextField("Header", text: $entries.newHeader)
                     }
@@ -41,9 +41,9 @@ private struct KeyForm: View {
                 }
             } footer: {
                 if let hint = entries.hint {
-                    Text(hint)
+                    Text(hint).detailText()
                 } else if hasSeveral {
-                    Text("Leave a field empty to keep the key that is saved for it.")
+                    Text("Leave a field empty to keep the key that is saved for it.").detailText()
                 }
             }
         }

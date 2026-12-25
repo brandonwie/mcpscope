@@ -73,8 +73,7 @@ private struct NoticeBar: View {
                 .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 12)
                 buttons()
-                Button("Close", systemImage: "xmark", action: close)
-                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("Close")
+                CloseButton(action: close)
             }
             .padding(.horizontal, Theme.pageEdge)
             .padding(.vertical, 10)
@@ -82,6 +81,15 @@ private struct NoticeBar: View {
         .background(.bar)
         .accessibilityElement(children: .contain)
         .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+}
+
+/// Takes a notice away.
+struct CloseButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button("Close", systemImage: "xmark", action: action).labelStyle(.iconOnly).buttonStyle(.borderless).help("Close")
     }
 }
 
