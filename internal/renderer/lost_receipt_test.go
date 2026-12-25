@@ -62,6 +62,7 @@ func TestADamagedRecordHasARepair(t *testing.T) {
 	for _, text := range []string{"", "null", "{\"/web-app/.mcp"} {
 		r := newSharedRepo(t)
 		before := r.files()
+		r.direct()
 		r.render(Options{})
 		want := r.files()
 		path := filepath.Join(manifest.ReceiptsDir(manifest.DefaultStateDir()), "web-app.json")
@@ -78,12 +79,7 @@ func TestADamagedRecordHasARepair(t *testing.T) {
 		r.render(Options{})
 		r.same("after the repair", r.files(), want)
 		r.clean()
-		after, shell := r.files(), filepath.Join(r.dir, OpenCodeConfigRel)
-		if text := after[shell]; !strings.Contains(text, `"servers": {}`) { // nothing tells any more who made this file
-			t.Errorf("OpenCode still has servers: %s", text)
-		}
-		delete(after, shell)
-		r.same("after the clean", after, before)
+		r.same("after the clean", r.files(), before)
 	}
 	if os.Geteuid() == 0 {
 		return // root can read everything

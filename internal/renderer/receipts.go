@@ -75,6 +75,7 @@ func (rec receipt) object(dir string) []string {
 type reconciler struct {
 	Options
 	noReceipts bool              // nothing tells what MCPScope wrote for the repository
+	traces     bool              // a file in the folder at hand shows that MCPScope wrote it
 	emptied    string            // the last file that lost everything, or would lose it
 	seenIn     string            // the folder that seen is about
 	seen       map[string]string // see seenByGit
@@ -120,7 +121,6 @@ func (r *reconciler) run() (retErr error) {
 	}
 	// Also after an error, because some files are written by then.
 	defer func() { retErr = errors.Join(retErr, save()) }()
-	r.noReceipts = old == nil
 	if err := r.removeTemps(filepath.Dir(path), filepath.Dir(realFile(ClaudeConfigPath(r.ClaudeConfigDir)))); err != nil {
 		return err
 	}
@@ -136,6 +136,8 @@ func (r *reconciler) run() (retErr error) {
 		}
 	}
 	folders := r.folders()
+	r.followMoves(folders)
+	r.noReceipts = len(r.files) == 0
 	r.noteOldLines(folders)
 	for _, dir := range folders {
 		write := func() ([]Action, error) { return r.attachAll(dir, agents, save) }
@@ -176,6 +178,7 @@ func (r *reconciler) attachAll(dir string, agents []string, save func() error) (
 	if err := r.removeTemps(writtenIn(dir)...); err != nil {
 		return r.report.Actions[before:], err
 	}
+	r.traces = tracesIn(dir) // now, because cleaning takes them away
 	for _, v := range agents {
 		r.unlinked = false
 		err := r.stopped()
@@ -609,7 +612,7 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 	if !r.clean {
 		if old == nil {
 			rec.Preimage = ""
-		} else if rec.SHA == "" && !marked(v, p, old) {
+		} else if rec.SHA == "" && !traced(v, p, old) {
 			rec.Preimage, rec.Mode = digest(old), uint32(modeOf(p, 0))
 		}
 	}
@@ -668,10 +671,20 @@ func (r *reconciler) ready(p string, old []byte) error {
 }
 
 // forgot reports whether a repository gets clean although nothing tells any more what MCPScope wrote for
-// an agent: the folder with the receipts is gone. Then an entry that is just as MCPScope writes it counts
-// as its own.
+// an agent: the receipts are gone.
 func (r *reconciler) forgot(v string) bool {
 	return r.noReceipts && r.clean && len(r.agents) == len(Agents) && slices.Contains(r.repo.Vendors, v)
+}
+
+// traced reports whether a text shows that MCPScope wrote into the file. A plain command does not.
+func traced(v, path string, text []byte) bool { return marked(v, path, text) || ownText.Match(text) }
+
+func tracesIn(dir string) bool {
+	return slices.ContainsFunc(Agents, func(v string) bool {
+		path := filepath.Join(dir, agentFiles[v][0])
+		text, _ := os.ReadFile(path)
+		return traced(v, path, text)
+	})
 }
 
 // reportLink says what cleaning cannot take back: MCPScope put a file or a folder where a link was.

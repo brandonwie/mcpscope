@@ -191,7 +191,7 @@ func (r *reconciler) noteOldLines(folders []string) {
 				continue
 			}
 			file := filepath.Join(dir, agentFiles[v][0])
-			if text, _ := os.ReadFile(file); r.files[file].SHA != "" || ownText.Match(text) {
+			if text, _ := os.ReadFile(file); r.files[file].SHA != "" || traced(v, file, text) || r.forgot(v) && tracesIn(dir) {
 				wrote = append(wrote, line)
 			}
 			there = append(there, line)

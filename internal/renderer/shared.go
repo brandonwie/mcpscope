@@ -33,6 +33,7 @@ type sharedJSON struct {
 	linkedDir string         // the folder of the file is a link that a real one replaces
 	target    string         // where that link of the owner leads
 	whole     bool           // an old version wrote everything except passed
+	unknown   bool           // MCPScope wrote into the file, and no receipt tells what
 	passed    map[string]any // see receipt.Passthrough
 	extra     map[string]any // entries of a plugin that this file replaces
 	effect    string         // what else goes away, for the report
@@ -72,6 +73,8 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 		return r.leaveText(t, old, err.Error())
 	}
 	rec := r.files[t.key]
+	// Somebody copied the file, or the receipts are gone.
+	t.unknown = rec.SHA == "" && (traced(t.vendor, t.path, old) || r.forgot(t.vendor) && r.traces)
 	plan := r.planEntries(t, rec, old, names, entries, desired)
 	b3 := t.note && doc.writtenByB3(t.first[0])
 	switch {
@@ -105,7 +108,7 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 		}
 		plan.others[name] = t.extra[name]
 	}
-	made := t.removable && old != nil && rec.Preimage == "" && (t.whole || rec.SHA != "" || marked(t.vendor, t.path, old) || r.forgot(t.vendor) && len(plan.drop) > 0)
+	made := t.removable && old != nil && rec.Preimage == "" && (t.whole || rec.SHA != "" || t.unknown)
 	if r.clean && t.note && marked(t.vendor, t.path, doc.Bytes()) {
 		doc.Drop(nil, t.first[0])
 	} else if _, there := doc.member(doc.root().at, t.first[0]); t.note && (b3 && r.Takeover || !there && len(plan.set) > 0) {
@@ -160,6 +163,9 @@ func (r *reconciler) applyShared(t sharedJSON, old, next []byte, rec receipt, pl
 	if len(desired) == 0 && !t.removable {
 		delete(r.files, t.key) // nothing of MCPScope is left in the settings
 	}
+	if len(plan.unsure) > 0 {
+		_ = r.action(t.vendor, t.path, "kept", "kept "+entryList(plan.unsure)+", because nothing tells whether MCPScope wrote "+itOrThem(plan.unsure))
+	}
 	return r.reportLink(t.vendor, t.path, rec.Link)
 }
 
@@ -186,6 +192,7 @@ type entryPlan struct {
 	foreign   []string       // somebody else's under a name that MCPScope needs
 	kept      []string       // once MCPScope's own, now somebody else's
 	equal     []string       // somebody else's, and just what MCPScope would write
+	unsure    []string       // the same while cleaning, when nothing tells whose they are
 	others    map[string]any // everything that is not MCPScope's
 }
 
@@ -211,6 +218,8 @@ func (r *reconciler) planEntries(t sharedJSON, rec receipt, old []byte, names []
 		case author == theirs:
 			if wanted {
 				plan.foreign = append(plan.foreign, name)
+			} else if rec.SHA == "" && r.forgot(t.vendor) && r.writes(t, name, value) {
+				plan.unsure = append(plan.unsure, name)
 			}
 		case pointsHere(r.m, name, value) && (r.clean || r.Takeover):
 			mine = true
@@ -263,20 +272,24 @@ func (r *reconciler) author(t sharedJSON, rec receipt, old []byte, name string, 
 		return theirs
 	}
 	// An old version wrote this file as a whole.
-	whole := t.note && !rec.ByEntry && (rec.SHA != "" || marked(t.vendor, t.path, old))
+	whole := t.note && !rec.ByEntry && rec.SHA != ""
 	switch {
 	case t.whole, whole && rec.SHA == digest(old), pointsHere(r.m, name, value):
 		return ours
-	case whole: // somebody changed it since, so the receipt no longer tells: compare
-		if srv, ok := r.m.Servers[name]; ok && entryHash(value) == entryHash(r.entry(t.wt, t.vendor, name, srv)) {
-			return ours
-		}
-	case r.forgot(t.vendor):
-		if want, ok := r.servers(t.wt, t.vendor)[name]; ok && entryHash(value) == entryHash(want) {
-			return ours
-		}
+	case (whole || t.unknown) && r.writes(t, name, value): // somebody changed the file since, so compare
+		return ours
 	}
 	return theirs
+}
+
+// writes reports whether an entry is just as MCPScope writes it for a server that it knows.
+func (r *reconciler) writes(t sharedJSON, name string, value any) bool {
+	srv, known := r.m.Servers[name]
+	wt := t.wt
+	if entry, _ := value.(map[string]any); t.vendor == "agy" && entry["cwd"] != nil {
+		wt = fmt.Sprint(entry["cwd"]) // of the folder that the file was made for
+	}
+	return known && entryHash(value) == entryHash(r.entry(wt, t.vendor, name, srv))
 }
 
 func decodeEntry(raw []byte) (value any) {

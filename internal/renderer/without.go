@@ -57,7 +57,9 @@ func entriesOf(m *manifest.Manifest, slug, server string, opts Options) (found [
 	if _, _, err := r.loadReceipts(); err != nil {
 		return nil, err
 	}
-	for _, dir := range r.folders() {
+	folders := r.folders()
+	r.followMoves(folders)
+	for _, dir := range folders {
 		for _, v := range Agents {
 			files := map[string]receipt{filepath.Join(dir, filepath.FromSlash(agentFiles[v][0])): {Vendor: v}}
 			if v == "claude" && r.inClaudeSettings(dir) {
