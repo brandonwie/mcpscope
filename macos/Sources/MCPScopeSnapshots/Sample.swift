@@ -4,7 +4,7 @@ import MCPScopeCore
 /// A made-up MCPScope for pictures. Every name in it is a public product or an example.
 @MainActor
 final class Sample: PartialBackend {
-    enum Mood {
+    enum Mood: Equatable {
         case fine
         /// `linear` is signed out and `sentry` is paused.
         case attention
@@ -28,6 +28,10 @@ final class Sample: PartialBackend {
         case damagedSettings
         /// The command that reads the state fails with a long reason.
         case unreadable
+        /// The state can be read once and then no more.
+        case lost
+        /// `many` with these problems.
+        case trouble([Trouble])
     }
 
     private let mood: Mood
@@ -62,7 +66,12 @@ final class Sample: PartialBackend {
     }
 
     private var isRunning: Bool { mood != .stopped && mood != .oldData }
-    private var isLarge: Bool { mood == .many || mood == .outage }
+    private var isLarge: Bool { mood == .many || mood == .outage || !troubles.isEmpty }
+    private var troubles: [Trouble] {
+        guard case let .trouble(all) = mood else { return [] }
+        return all
+    }
+    private var reads = 0
     private var isEmpty: Bool { mood == .empty || mood == .damagedSettings }
 
     private func facts(_ server: Server) -> [String: Any] {
@@ -82,6 +91,7 @@ final class Sample: PartialBackend {
                 : server.tier == "vaulted_header" ? "vaulted_header"
                 : mood == .attention && server.name == "linear" ? "sign_in_required" : "authenticated"
         }
+        if let signIn = troubles.first(where: { $0.name == server.name })?.signIn { row["oauth_status"] = signIn }
         return row
     }
 
@@ -97,7 +107,7 @@ final class Sample: PartialBackend {
         ]
         switch mood {
         case .empty, .damagedSettings: return []
-        case .many, .outage:
+        case .many, .outage, .trouble:
             return (some + [
                 ("billing-service", ["datadog", "github", "pagerduty", "stripe"]),
                 ("customer-support-dashboard-next", ["google-analytics-reporting", "hubspot", "intercom", "jira", "slack", "vercel"]),
@@ -131,7 +141,7 @@ final class Sample: PartialBackend {
         switch (mood, slug) {
         case (.readOnly, "docs-site"), (.missingFolder, "docs-site"): return ["track_only": true, "vendors": [String]()]
         case (.missingFolder, "mobile-app"): return ["path_exists": false]
-        default: return [:]
+        default: return troubles.contains(Trouble(kind: .missingFolder, name: slug)) ? ["path_exists": false] : [:]
         }
     }
 
@@ -171,7 +181,8 @@ final class Sample: PartialBackend {
     }
 
     func status() async throws -> StatusSnapshot {
-        guard mood != .unreadable else { throw Refusal.read }
+        reads += 1
+        guard mood != .unreadable, mood != .lost || reads == 1 else { throw Refusal.read }
         let catalog = servers.map { server -> [String: Any] in
             var row = facts(server)
             row["url"] = server.url
@@ -235,6 +246,8 @@ final class Sample: PartialBackend {
         case .damagedSettings:
             return [["code": "settings_damaged", "severity": "critical", "title": "MCPScope cannot read its settings",
                      "detail": "~/.mcpscope/manifest.json has an error in line 41: a comma is missing.", "command": "mcpscope doctor"]]
+        case let .trouble(all):
+            return all.map(\.item)
         default:
             return []
         }

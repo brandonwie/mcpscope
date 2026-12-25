@@ -29,7 +29,29 @@ extension Scene {
         Scene(name: "panel-unreadable", surface: .panel, mood: .unreadable),
         Scene(name: "panel-first-start", surface: .panel, mood: .empty),
         Scene(name: "panel-many", surface: .panel, mood: .many) { open("web-app", $0) },
-    ]
+        Scene(name: "panel-many-undo", surface: .panel, mood: .many) {
+            open("web-app", $0)
+            await $0.setServer("github", in: "web-app", on: true).value
+        },
+        Scene(name: "panel-lost", surface: .panel, mood: .lost) {
+            open("web-app", $0)
+            await $0.refresh().value
+        },
+        Scene(name: "panel-search-read-only", surface: .search("docs"), mood: .readOnly) { open("web-app", $0) },
+        Scene(name: "panel-search-own-sign-in", surface: .search("slack"), mood: .many) { open("web-app", $0) },
+        Scene(name: "panel-search-missing-folder", surface: .search("mobile"), mood: .missingFolder) { open("web-app", $0) },
+        Scene(name: "panel-trouble-many", surface: .panel, mood: .trouble([
+            Trouble(kind: .outdated, name: ""), Trouble(kind: .keyMissing), Trouble(kind: .keyRejected, name: "cloudflare-docs"),
+            Trouble(kind: .notLoaded, name: "mongodb-atlas"), Trouble(kind: .notWorking, name: "aws-knowledge"),
+            Trouble(kind: .missingFolder, name: longRepo),
+        ])) { open("web-app", $0) },
+    ] + Trouble.Kind.allCases.map { kind in
+        // Each problem as the headline, with the longest names.
+        let trouble = kind == .missingFolder ? Trouble(kind: kind, name: longRepo) : Trouble(kind: kind)
+        return Scene(name: "panel-trouble-\(kind.rawValue)", surface: .panel, mood: .trouble([trouble])) { open(longRepo, $0) }
+    }
+
+    private static let longRepo = "customer-support-dashboard-next"
 
     /// The panel opens the repository that the user has opened last.
     private static func open(_ repo: String, _ store: AppStore) { store.preferences.lastOpenedRepo = repo }
