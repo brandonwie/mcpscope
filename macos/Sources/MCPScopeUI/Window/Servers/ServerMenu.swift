@@ -5,32 +5,59 @@ import SwiftUI
 struct ServerMenuItems: View {
     @Environment(AppStore.self) private var store
     let server: CatalogServerRow
+    /// The inspector has buttons for the most important actions. It can be hidden, so the context menu has them too.
+    var hasMainActions = false
 
     var body: some View {
-        let can = store.controls(of: server)
-        if can.canTest {
-            Obstacle(can.testObstacle) {
-                RepoChoice(title: "Test", repos: can.testRepos) { repo in
-                    showResult()
-                    store.testConnection(of: server.name, in: repo)
-                }
-                RepoChoice(title: "Test the Pause", asks: true, repos: can.testRepos) { repo in
-                    showResult()
-                    store.askToTestPause(of: server.name, in: repo)
-                }
+        let can = store.controls(of: server), canSignIn = store.canSignIn(to: server.name)
+        let hasMain = hasMainActions && (canSignIn || can.key == .enter || can.canPause)
+        let hasMore = can.canPause || can.canWithdrawPermission || !can.permissionRepos.isEmpty
+        // A line stands only between two groups. The system draws every line, also one at the top and two in a row, and a
+        // `Section` brings its own two lines.
+        if hasMain { mainActions(can, canSignIn: canSignIn) }
+        if hasMain, can.canTest { Divider() }
+        if can.canTest { tests(can) }
+        if hasMain || can.canTest, hasMore { Divider() }
+        if hasMore { more(can) }
+        if hasMain || can.canTest || hasMore { Divider() }
+        Button("Remove Server…", role: .destructive) { store.askToRemoveServer(server.name) }
+    }
+
+    @ViewBuilder
+    private func mainActions(_ can: ServerControls, canSignIn: Bool) -> some View {
+        if canSignIn {
+            Button(store.isSigningIn(to: server.name) ? "Open the Sign-In Again" : "Sign In") { store.signIn(to: server.name) }
+                .disabled(can.serviceObstacle != nil)
+        }
+        if can.key == .enter { Button("Enter Key…") { store.keyRequest = server.name } }
+        if can.canPause {
+            Button(server.isPaused ? "Resume" : "Pause Everywhere") { store.setPaused(!server.isPaused, server: server.name) }
+                .disabled(can.serviceObstacle != nil)
+        }
+    }
+
+    @ViewBuilder
+    private func tests(_ can: ServerControls) -> some View {
+        // Items that cannot work now stay in the menu under a line that says why.
+        if let obstacle = can.testObstacle { Text(obstacle) }
+        Group {
+            RepoChoice(title: "Test", repos: can.testRepos) { repo in
+                showResult()
+                store.testConnection(of: server.name, in: repo)
+            }
+            RepoChoice(title: "Test the Pause", asks: true, repos: can.testRepos) { repo in
+                showResult()
+                store.askToTestPause(of: server.name, in: repo)
             }
         }
-        if can.canClearCache {
-            Obstacle(can.testObstacle == can.serviceObstacle ? nil : can.serviceObstacle) {
-                Button("Clear Cache") { store.clearCache(of: server.name) }
-            }
-            .disabled(can.serviceObstacle != nil)
-        }
-        Divider()
+        .disabled(can.testObstacle != nil)
+        Button("Clear Cache") { store.clearCache(of: server.name) }.disabled(can.serviceObstacle != nil)
+    }
+
+    @ViewBuilder
+    private func more(_ can: ServerControls) -> some View {
         if can.canPause { CopyCommandButton(store.command(for: .server(server.name))) }
-        if can.canWithdrawPermission {
-            Button("Withdraw the Permission to Run It") { store.disallowCommand(of: server.name) }
-        }
+        if can.canWithdrawPermission { Button("Withdraw the Permission to Run It") { store.disallowCommand(of: server.name) } }
         if !can.permissionRepos.isEmpty {
             Menu("Allow to Run Live In") {
                 ForEach(can.permissionRepos, id: \.self) { repo in
@@ -38,33 +65,12 @@ struct ServerMenuItems: View {
                 }
             }
         }
-        Divider()
-        Button("Remove Server…", role: .destructive) { store.askToRemoveServer(server.name) }
     }
 
     /// The inspector shows the result of a test, and the context menu can belong to a row that is not selected.
     private func showResult() {
         store.route = .servers(server.name)
         store.preferences.showsInspector = true
-    }
-}
-
-/// Items that cannot work now stay in the menu under a line that says why.
-private struct Obstacle<Items: View>: View {
-    let reason: String?
-    @ViewBuilder let items: Items
-
-    init(_ reason: String?, @ViewBuilder items: () -> Items) {
-        self.reason = reason
-        self.items = items()
-    }
-
-    var body: some View {
-        if let reason {
-            Section(reason) { items }.disabled(true)
-        } else {
-            items
-        }
     }
 }
 

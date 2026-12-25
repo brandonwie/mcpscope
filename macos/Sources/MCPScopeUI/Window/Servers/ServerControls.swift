@@ -9,11 +9,11 @@ public struct ServerControls: Equatable, Sendable {
 
     /// Why the service cannot do anything now. It stops a pause, a test and the clearing of the cache.
     public let serviceObstacle: String?
-    /// True where MCPScope stands between the agents and the server. It also resumes.
+    /// True where MCPScope can stop the server for all agents. It also resumes.
     public let canPause: Bool
-    public let canClearCache: Bool
 
-    /// True when MCPScope can test this server. A test goes the way of an agent, so it needs a repository.
+    /// True when the requests go through MCPScope. So it can test the server, and it has a cache for it. A test goes the
+    /// way of an agent, so it needs a repository.
     public let canTest: Bool
     /// The repositories where the server is on, for a test.
     public let testRepos: [String]
@@ -38,15 +38,16 @@ extension AppStore {
             ? server.isDaemonProxied
             : isAllowed && (server.effectiveStdioMode == "daemon_managed" || rows.contains { $0.server.isGateway })
         let testRepos = testable.filter(\.server.enabled).map(\.repo)
-        let serviceObstacle = snapshot?.brokerReachable == true ? nil : "The service is not running"
+        let whyNoRepo = use(of: server.name).all.isEmpty ? "It is off in every repository" : "No agent gets it from MCPScope"
+        let serviceObstacle = isServiceStarting ? "The service is starting"
+            : snapshot?.brokerReachable == true ? nil : "The service is not running"
 
         return ServerControls(
             serviceObstacle: serviceObstacle,
             canPause: canPause(server.name),
-            canClearCache: isProxied,
             canTest: isProxied,
             testRepos: testRepos,
-            testObstacle: serviceObstacle ?? accountObstacle(of: server) ?? (testRepos.isEmpty ? "It is off in every repository" : nil),
+            testObstacle: serviceObstacle ?? accountObstacle(of: server) ?? (testRepos.isEmpty ? whyNoRepo : nil),
             key: server.isRemote && server.authTier == "vaulted_header" ? (server.signIn == .secretStored ? .replace : .enter) : nil,
             canWithdrawPermission: !server.isRemote && isAllowed,
             permissionRepos: server.isRemote || isAllowed

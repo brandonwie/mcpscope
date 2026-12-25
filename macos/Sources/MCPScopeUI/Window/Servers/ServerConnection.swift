@@ -16,7 +16,8 @@ struct ServerConnection: View {
                         Fact("Address", copies: url) { Text(url.hasPrefix("https://") ? String(url.dropFirst(8)) : url).lineLimit(4) }
                     }
                 } else {
-                    Fact("Command", copies: server.commandPreview) {
+                    // "Copy Command" in the menus copies a command of MCPScope.
+                    Fact("Command", copies: server.commandPreview, as: "Start Command") {
                         Text(server.commandPreview.isEmpty ? "Not known" : server.commandPreview)
                             .font(.system(size: 12, design: .monospaced))
                             .lineLimit(6)
@@ -47,12 +48,14 @@ struct ServerConnection: View {
 /// A name with its value, and with a button that copies the value.
 private struct Fact<Value: View>: View {
     let name: String
-    var copy: String?
+    let copy: String?
+    let nameOfCopy: String
     @ViewBuilder let value: Value
 
-    init(_ name: String, copies copy: String? = nil, @ViewBuilder value: () -> Value) {
+    init(_ name: String, copies copy: String? = nil, as nameOfCopy: String? = nil, @ViewBuilder value: () -> Value) {
         self.name = name
         self.copy = copy
+        self.nameOfCopy = nameOfCopy ?? name
         self.value = value()
     }
 
@@ -61,10 +64,10 @@ private struct Fact<Value: View>: View {
             Text(name).foregroundStyle(.detail).frame(width: 82, alignment: .leading)
             value.textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if let copy, !copy.isEmpty {
-                Button("Copy \(name)", systemImage: "doc.on.doc") { Clipboard.copy(copy) }
+                Button("Copy \(nameOfCopy)", systemImage: "doc.on.doc") { Clipboard.copy(copy) }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
-                    .help("Copy")
+                    .help("Copy \(nameOfCopy)")
             }
         }
         .accessibilityElement(children: .contain)
