@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 // withDirect returns settings with a remote server and one that each agent starts itself. The entry of that
@@ -92,6 +93,20 @@ func TestARestoreTouchesOnlyWhatItsChangeTouched(t *testing.T) {
 			s.same("after the undo", s.work(), after)
 			s.knowsItsOwn(web)
 		})
+	}
+}
+
+// The records of a repository keep its name for its folder. After the restore of its connect nothing of MCPScope
+// is left there, so nobody needs them.
+func TestARestoreOfAConnectLeavesNoRecords(t *testing.T) {
+	for _, agents := range [][]string{renderer.Agents, {"codex"}} {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web := s.newRepo("web-app")
+		s.restore(s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = agents }).BackupID)
+		if left, _ := os.ReadDir(manifest.ReceiptsDir(s.state)); len(left) != 0 {
+			t.Errorf("%q: %s", agents, s.read(filepath.Join(manifest.ReceiptsDir(s.state), left[0].Name())))
+		}
 	}
 }
 
