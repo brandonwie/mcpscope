@@ -11,7 +11,6 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
-	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/onboard"
 	"github.com/brandonwie/mcpscope/internal/term"
 )
@@ -63,26 +62,13 @@ func createManifest(path string, force bool, m *manifest.Manifest) (old oldManif
 			}
 			return nil
 		}
-		old.backup, err = backUp(manifest.DefaultStateDir(), path, nil, save)
+		old.backup, err = migrate.StartOver(manifest.DefaultStateDir(), path, m)
 		return err
 	})
 	if err == nil {
 		tellService(path, manifest.DefaultStateDir())
 	}
 	return old, err
-}
-
-// backUp makes a backup of the manifest, the key store and the files before it runs change, and
-// returns its ID. When change fails, everything goes back. The caller holds the lock of the
-// manifest.
-func backUp(state, path string, files []string, change func() error) (id string, err error) {
-	vault := manifest.VaultDir(state)
-	err = oauth.WithVaultLock(vault, func() (err error) {
-		noCheck := func() error { return nil }
-		id, err = migrate.OnboardTransaction(state, path, filepath.Join(vault, "tokens.enc"), "", files, noCheck, change)
-		return err
-	})
-	return id, err
 }
 
 func setupInit(fs *flag.FlagSet) action {
@@ -240,15 +226,6 @@ func setupOnboard(fs *flag.FlagSet) action {
 	}
 }
 
-var skipReasons = map[string]string{
-	"already_in_catalog":           "already in MCPScope",
-	"vendor_managed":               "each agent signs in to it by itself",
-	"inline_secrets":               "its settings hold a key",
-	"missing_command":              "it has no command",
-	"invalid_or_nonportable_paths": "it uses a path that only works on another computer",
-	"conflicting_credentials":      "your agents use different keys for it",
-}
-
 func printPlan(p *term.Printer, plan *onboard.Plan) {
 	rows, ready := [][]string{}, 0
 	for _, c := range plan.Candidates {
@@ -256,25 +233,24 @@ func printPlan(p *term.Printer, plan *onboard.Plan) {
 		if c.Transport == "stdio" {
 			kind = "local"
 		}
-		note := p.Green("ready")
+		note := p.Dim(c.Reason)
 		switch {
 		case c.VaultImportable:
-			note = p.Yellow("has a key: needs --vault-headers")
-		case !c.Importable:
-			note = p.Dim("skipped: " + skipReasons[c.SkipReason])
-		default:
+			note = p.Yellow(c.Reason)
+		case c.Importable:
+			note = p.Green(c.Reason)
 			ready++
 		}
 		var agents []string
 		for _, s := range c.Sources {
 			agents = append(agents, agentName(s.Vendor))
 		}
-		rows = append(rows, []string{c.ID, kind, join(agents), note})
+		rows = append(rows, []string{c.FinalName, kind, join(agents), note})
 	}
 	p.Printf("Found %s in the global settings of your agents.\n", count(len(plan.Candidates), "server", "servers"))
 	p.Table("  ", rows)
 	for _, w := range plan.Warnings {
-		p.Printf("%s %s\n", p.Yellow("warn"), w)
+		p.Printf("%s\n", p.Yellow(w))
 	}
 	if ready > 0 {
 		p.Printf("Import %s with: mcpscope onboard --apply --plan-sha %s\n", count(ready, "server", "servers"), plan.PlanSHA256)
@@ -292,14 +268,14 @@ func printImport(p *term.Printer, r *onboard.ApplyResult) {
 		names []string
 	}{
 		{"imported", r.ImportedServers}, {"key in the vault", r.VaultedServers},
-		{"skipped", r.SkippedServers}, {"removed from", r.PrunedGlobal},
+		{"skipped", r.SkippedServers}, {"removed from", tildes(r.PrunedGlobal)},
 	} {
 		if len(row.names) > 0 {
 			p.Printf("  %s: %s\n", row.label, join(row.names))
 		}
 	}
 	for _, w := range r.Warnings {
-		p.Printf("%s %s\n", p.Yellow("warn"), w)
+		p.Printf("%s\n", p.Yellow(w))
 	}
 	if r.BackupID != "" {
 		p.Printf("Next, connect a repository: mcpscope adopt <folder>\nUndo the import with: mcpscope restore %s\n", r.BackupID)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 )
 
@@ -122,5 +124,96 @@ esac
 				}
 			}
 		})
+	}
+}
+
+// The service passes on what a server or the network said. A person needs the cause and what helps.
+func TestSignInThatCannotStart(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	var reason string
+	fakeService(t, home, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "error": reason})
+	})
+	for _, tc := range []struct{ reason, want string }{
+		{"oauth discovery failed for https://linear.example.com/mcp?api_key=private-value: dial tcp: lookup linear.example.com on 1.1.1.1:53: no such host",
+			"linear.example.com was not found. Check the address https://linear.example.com/mcp, or your network"},
+		{"oauth discovery failed for https://linear.example.com/mcp: HTTP 404 from https://linear.example.com/.well-known/oauth-protected-resource",
+			"linear does not say where to sign in (HTTP 404). Check the address https://linear.example.com/mcp. If it uses an API key, save one with: mcpscope vault set-header linear <header> --value-stdin"},
+		// The client of the service cuts a reply of this length.
+		{"dynamic client registration for linear-team: HTTP 500: " + strings.Repeat(`{"error":"süß"}`, 60),
+			"linear has a problem of its own (HTTP 500). Try again later"},
+	} {
+		reason = tc.reason
+		_, err := captureRun(t, "login", "linear")
+		if err == nil || err.Error() != tc.want {
+			t.Errorf("got %v\nwant %s", err, tc.want)
+		}
+		out, err := captureRun(t, "login", "linear", "--json")
+		if err == nil || err.Error() != tc.want || strings.Contains(out, "private-value") {
+			t.Errorf("with --json: %v\n%s", err, out)
+		}
+		if raw := decode[map[string]string](t, out); raw["server"] != "linear-team" || !strings.HasPrefix(raw["error"], tc.reason[:30]) {
+			t.Errorf("the raw text is gone: %s", out)
+		}
+	}
+}
+
+func TestReplyOfTheService(t *testing.T) {
+	for _, tc := range []struct{ err, want string }{
+		{`daemon POST /api/v1/reload returned HTTP 500: {"success":false,"error":"a \"quoted\" reason"}`, `a "quoted" reason`},
+		{`daemon POST /api/v1/reload returned HTTP 500: {"error":"cut in the mid`, "cut in the mid..."},
+		{`daemon POST /api/v1/reload returned HTTP 500: {"error":"cut in an escape \u00`, "cut in an escape..."},
+		{`daemon POST /api/v1/reload returned HTTP 500: {"error":"cut after a backslash \`, "cut after a backslash..."},
+		{`daemon GET /api/v1/activity returned HTTP 404: 404 page not found`, ""},
+		{`linear said: {"error":"no reply of the service"}`, ""},
+	} {
+		if got := answered(errors.New(tc.err)); got != tc.want {
+			t.Errorf("%s\ngot  %q\nwant %q", tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestBrokerStatusExplainsTheLastError(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	servers := []broker.ServerStatus{
+		{ID: "linear-team", Name: "linear-team", Enabled: true, OAuthStatus: "authenticated", URL: "https://linear.example.com/mcp?api_key=private-value",
+			LastError: `Post "https://linear.example.com/mcp?api_key=private-value": dial tcp: lookup linear.example.com: no such host`},
+		{ID: "notion", Name: "notion", Enabled: true, OAuthStatus: "authenticated", Connected: true, ToolCount: 3, LastError: "context canceled"}, // harmless
+	}
+	fakeService(t, home, func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]any{"servers": servers}})
+	})
+	out := succeeds(t, "broker status", "linear  signed in  0 tools  linear.example.com was not found\n", "notion  signed in  3 tools\n")
+	if strings.Contains(out, "private-value") {
+		t.Errorf("a key is on the screen:\n%s", out)
+	}
+	if out := succeeds(t, "broker status --json", "no such host"); strings.Contains(out, "private-value") {
+		t.Errorf("a key is in the output:\n%s", out)
+	}
+}
+
+func TestLoginOverSSHNamesTheCause(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+":/usr/bin:/bin")
+	for _, tc := range []struct{ ssh, want string }{
+		{"echo 'ssh: connect to host box port 22: Connection refused' >&2; exit 255",
+			"ssh could not connect to box: ssh: connect to host box port 22: Connection refused\nTry it with: ssh box"},
+		{"echo 'sh: mcpscope: command not found' >&2; exit 127", "box has no mcpscope command. Install MCPScope there first"},
+		{"echo Welcome >&2; echo 'mcpscope: there is no manifest. Create one with: mcpscope init' >&2; exit 1",
+			"box says: there is no manifest. Create one with: mcpscope init"},
+		{"echo Killed >&2; exit 137", "mcpscope failed on box: Killed"},
+		{"exit 1", "mcpscope failed on box: exit status 1"},
+		{"echo Welcome", "the answer of box is not from mcpscope. Look what its shell prints with: ssh box true"},
+		{`echo '{"reachable":false}'`, "the MCPScope service on box is not running. See there how to start it with: mcpscope service status"},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte("#!/bin/sh\n"+tc.ssh+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := captureRun(t, "login", "linear", "--ssh", "box"); err == nil || err.Error() != tc.want {
+			t.Errorf("%s\ngot  %v\nwant %s", tc.ssh, err, tc.want)
+		}
 	}
 }

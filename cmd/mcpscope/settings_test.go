@@ -44,14 +44,14 @@ func TestOldSettingsMoveFirst(t *testing.T) {
 		"init", "init --empty --force", "import-b3 " + b3, "onboard", "adopt web-app", "add-repo web-app --no-render",
 		"on notion --repo web-app", "doctor", "service install",
 	} {
-		if _, err := captureRun(t, strings.Fields(line)...); err == nil || !strings.Contains(err.Error(), "mcpscope migrate-home") {
-			t.Errorf("%s: %v", line, err)
+		if out, err := captureRun(t, strings.Fields(line)...); err == nil || !strings.Contains(out+err.Error(), "mcpscope migrate-home") {
+			t.Errorf("%s: %v\n%s", line, err, out)
 		}
 		if _, err := os.Stat(path); err == nil {
 			t.Fatalf("%s made new settings, and the move does not touch the old ones after that", line)
 		}
 	}
-	if out, err := captureRun(t, "status"); err != nil || !strings.HasPrefix(out, "Your settings are still in the folders of MCPScope 0.2.") || !strings.Contains(out, "web-app") {
+	if out, err := captureRun(t, "status"); err != nil || !strings.Contains(out, "mcpscope migrate-home") || strings.Contains(out, "service install") || !strings.Contains(out, "web-app") {
 		t.Errorf("status: %v\n%s", err, out)
 	}
 

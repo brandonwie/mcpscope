@@ -9,7 +9,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/migrate"
 )
 
 //go:embed completions
@@ -28,7 +30,7 @@ func setupCompletion(*flag.FlagSet) action {
 
 // effects are what --confirm takes, by command.
 var effects = map[string][]string{
-	"adopt": {"worktree", "untrack", "prune"}, "add-repo": {"worktree"}, "restore": {"overwrite"}, "vault": {"sign-in"},
+	"adopt": {"worktree", "untrack", "prune"}, "add-repo": {"worktree"}, "vault": {"sign-in"},
 }
 
 // candidate is a word that can stand at the cursor, with a short text about it.
@@ -173,6 +175,10 @@ func (l *commandLine) values(kind string, choices []string, word string) []candi
 			out = append(out, candidate{word: effect})
 		}
 		return listed(word, out)
+	case "backup-id":
+		return l.backups()
+	case "age":
+		return []candidate{{"7d", "a week"}, {"30d", "a month"}, {"90d", "three months"}}
 	case "file", "folder", "repo-folder", "b3-manifest":
 		return []candidate{files}
 	}
@@ -203,7 +209,7 @@ func (l *commandLine) servers() []candidate {
 	var out []candidate
 	for _, name := range slices.Sorted(maps.Keys(m.Servers)) {
 		srv := m.Servers[name]
-		about := srv.URL
+		about := failure.Address(srv.URL)
 		if srv.Transport == "stdio" {
 			about = "local"
 		}
@@ -221,10 +227,34 @@ func (l *commandLine) repos() []candidate {
 	return out
 }
 
+// backups lists the backups that are not on the line yet, the newest first.
+func (l *commandLine) backups() []candidate {
+	if len(l.args) > 0 && l.args[0] == "list" {
+		return nil
+	}
+	dir := manifest.DefaultStateDir()
+	if f := l.flags.Lookup("state-dir"); f != nil {
+		dir = f.Value.String()
+	}
+	if full, err := manifest.ExpandHome(dir); err == nil {
+		dir = full
+	}
+	list, _ := migrate.ListBackups(dir)
+	var out []candidate
+	for _, b := range list {
+		if !slices.Contains(l.args, b.ID) {
+			out = append(out, candidate{b.ID, localTime(b.CreatedAt) + ", " + changeOf(b, list)})
+		}
+	}
+	return out
+}
+
 func commandNames() []candidate {
 	var out []candidate
-	for _, c := range allCommands() {
-		out = append(out, candidate{c.name, c.summary})
+	for _, g := range commandTable() {
+		for _, c := range g.listed() {
+			out = append(out, candidate{c.name, c.summary})
+		}
 	}
 	return out
 }

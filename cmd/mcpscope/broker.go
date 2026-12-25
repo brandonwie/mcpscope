@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/term"
 )
@@ -59,7 +60,7 @@ func setupBroker(fs *flag.FlagSet) action {
 }
 
 func brokerStatus(path string, asJSON bool) error {
-	return callService(path, serviceTimeout, func(ctx context.Context, bc *broker.Client, _ *manifest.Manifest) error {
+	return callService(path, serviceTimeout, func(ctx context.Context, bc *broker.Client, m *manifest.Manifest) error {
 		down := bc.Health(ctx)
 		servers := []broker.ServerStatus{}
 		var listErr error
@@ -69,6 +70,9 @@ func brokerStatus(path string, asJSON bool) error {
 			} else {
 				servers = list
 			}
+		}
+		for i, s := range servers { // an address can hold a key
+			servers[i].URL, servers[i].LastError = failure.Address(s.URL), failure.Clean(s.LastError)
 		}
 		if asJSON {
 			out := map[string]any{
@@ -88,7 +92,11 @@ func brokerStatus(path string, asJSON bool) error {
 		p.Printf("The service is running with %s.\n", count(len(servers), "server", "servers"))
 		var rows [][]string
 		for _, s := range servers {
-			rows = append(rows, []string{s.Name, signInWords(s.EffectiveOAuthStatus()), count(s.ToolCount, "tool", "tools"), s.LastError})
+			name, problem := catalogName(m, s.ID), ""
+			if failure.Matters(s.LastError, s.Connected, s.ToolCount) {
+				problem = failure.Server{Name: name}.Explain(s.LastError).Cause
+			}
+			rows = append(rows, []string{name, signInWords(s.EffectiveOAuthStatus()), count(s.ToolCount, "tool", "tools"), problem})
 		}
 		p.Table("  ", rows)
 		return listErr

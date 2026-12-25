@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
@@ -71,6 +73,9 @@ func login(path, id string, noBrowser, asJSON bool) error {
 		name := catalogName(m, id)
 		res, err := bc.LoginServer(ctx, id, noBrowser)
 		if err != nil {
+			if reason := answered(err); reason != "" {
+				return signInFailed(id, name, m.Servers[name].URL, reason, asJSON)
+			}
 			return tooSlow(bc, name, err) // the service asks the server where to sign in
 		}
 		if asJSON {
@@ -83,6 +88,17 @@ func login(path, id string, noBrowser, asJSON bool) error {
 		say("Finish the sign-in to %s in your browser. After that, every agent can use it.\n", name)
 		return nil
 	})
+}
+
+// signInFailed says in words why a sign-in could not start, and what helps. The JSON has the raw text.
+func signInFailed(id, name, url, reason string, asJSON bool) error {
+	words := failure.Server{Name: name, Address: failure.Address(url)}.Explain(reason)
+	words.App = "" // who works in a terminal needs only the command
+	err := errors.New(words.String())
+	if asJSON {
+		return errors.Join(printJSON(map[string]any{"server": id, "error": reason}), err)
+	}
+	return err
 }
 
 func logout(path, id string, asJSON bool) error {

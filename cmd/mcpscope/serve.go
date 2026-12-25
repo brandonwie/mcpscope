@@ -65,6 +65,9 @@ func setupStdioShim(fs *flag.FlagSet) action {
 	fs.StringVar(&o.StateDir, "state-dir", manifest.DefaultStateDir(), "state `folder`")
 	fs.StringVar(&o.Socket, "socket", "", "`file` of the control socket")
 	return func(args []string) error {
+		if o.Repo == "" || o.Server == "" {
+			return usagef("stdio-shim needs --repo and --server")
+		}
 		o.Command = args
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 		defer cancel()

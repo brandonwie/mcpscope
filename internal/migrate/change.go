@@ -1,0 +1,368 @@
+package migrate
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/renderer"
+)
+
+// change is one change of MCPScope together with the backup that can take it back.
+type change struct {
+	*BackupRecord
+	bundle string
+}
+
+// withBackup makes a change that a backup can take back. capture saves everything that the
+// change can touch, and an error there leaves nothing behind. When do fails, everything goes
+// back to the way it was, and the error says so. The caller holds the locks. The id of the
+// backup is empty when the change was not made.
+func withBackup(stateDir string, rec BackupRecord, capture func(*change) error, do func() error) (id string, err error) {
+	rec.SchemaVersion, rec.ID, rec.CreatedAt = 1, newBackupID(rec.idName()), nextBackupTime(stateDir)
+	c := &change{&rec, filepath.Join(backupsRoot(stateDir), rec.ID)}
+	if err := os.MkdirAll(c.bundle, 0o700); err != nil {
+		return "", fmt.Errorf("create backup bundle: %w", err)
+	}
+	err = capture(c)
+	if err == nil {
+		err = c.prepare()
+	}
+	if err != nil {
+		return "", errors.Join(err, os.RemoveAll(c.bundle)) // nothing was changed yet
+	}
+	if err = do(); err == nil {
+		err = c.complete(stateDir)
+	}
+	if err != nil {
+		return "", rollbackError(stateDir, rec.ID, err)
+	}
+	return rec.ID, nil
+}
+
+// idName is the part of the id that people can read.
+func (rec *BackupRecord) idName() string {
+	switch {
+	case rec.Kind == "restore":
+		return "undo-restore"
+	case rec.Kind == "import":
+		return "onboard"
+	}
+	return rec.RepoSlug
+}
+
+// nextBackupTime returns the time for a new backup. The list is sorted by it, and a restore of
+// an old backup looks for the next one, so two backups never have the same time.
+func nextBackupTime(stateDir string) string {
+	now := time.Now().UTC().Truncate(time.Second)
+	if list, err := ListBackups(stateDir); err == nil && len(list) > 0 {
+		last, err := time.Parse(time.RFC3339, list[0].CreatedAt)
+		if err == nil && !last.Before(now) && last.Sub(now) < time.Minute {
+			now = last.Add(time.Second)
+		}
+	}
+	return now.Format(time.RFC3339)
+}
+
+func (rec *BackupRecord) capture(bundle, kind, vendor, path string) error {
+	for _, item := range rec.Items {
+		if item.OriginalPath == path {
+			return nil
+		}
+	}
+	item, err := snapshotPath(bundle, kind, vendor, path)
+	if err != nil {
+		return err
+	}
+	rec.Items = append(rec.Items, item)
+	return nil
+}
+
+func (c *change) save(kind, vendor, path string) error {
+	return c.capture(c.bundle, kind, vendor, path)
+}
+
+// savePlaces saves all that MCPScope may change for the config of some agents of a repository.
+func (c *change) savePlaces(m *manifest.Manifest, slug string, agents []string, opts renderer.Options) error {
+	places, err := renderer.Places(m, slug, agents, opts)
+	if err != nil {
+		return err
+	}
+	for _, p := range places {
+		if err := c.save(p.Kind, p.Agent, p.Path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *change) prepare() error {
+	if err := verifySnapshots(c.bundle, c.restoreItems(true)); err != nil {
+		return err
+	}
+	return saveReceipt(c.bundle, c.BackupRecord)
+}
+
+// complete records what the change made of the files that other programs change too. Without
+// that, a restore could not tell the change from later work.
+func (c *change) complete(stateDir string) error {
+	for i := range c.Items {
+		item := &c.Items[i]
+		var err error
+		switch item.Kind {
+		case "manifest":
+			err = c.completeManifest(item)
+		case "vault":
+			err = c.completeVault(item, stateDir)
+		case "global_config":
+			err = c.completeGlobal(item)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	c.CompletedAt = time.Now().UTC().Format(time.RFC3339)
+	return saveReceipt(c.bundle, c.BackupRecord)
+}
+
+func (c *change) completeManifest(item *BackedUpItem) error {
+	now, raw, err := describe(item.OriginalPath)
+	if err != nil || now.EntryType != "file" {
+		return err
+	}
+	item.AfterRel = filepath.Join("objects", now.SHA256)
+	return writePrivateFile(filepath.Join(c.bundle, item.AfterRel), raw, 0o600)
+}
+
+// completeVault notes which keys came with the servers that the change added.
+func (c *change) completeVault(item *BackedUpItem, stateDir string) error {
+	now, _, err := describe(item.OriginalPath)
+	if err != nil {
+		return err
+	}
+	item.AfterSHA256 = now.SHA256
+	settings := c.item("manifest")
+	if settings == nil || settings.AfterRel == "" || settings.AfterRel == settings.SnapshotRel {
+		return nil
+	}
+	before, after, err := c.manifests(c.bundle)
+	if err != nil {
+		return err
+	}
+	store, err := oauth.NewStore(stateDir) // only to read: the caller has the lock
+	if err != nil {
+		return err
+	}
+	for name, srv := range after.Servers {
+		if _, known := before.Servers[name]; known {
+			continue
+		}
+		for _, ref := range vaultedRefs(srv) {
+			if key, ok := store.Get(oauth.HeaderServerID(ref), srv.URL); ok {
+				item.StoredKeys = append(item.StoredKeys, KeyRef{ref, srv.URL, key.UpdatedAt})
+			}
+		}
+	}
+	return nil
+}
+
+func (c *change) completeGlobal(item *BackedUpItem) error {
+	saved, err := item.content(c.bundle)
+	if err != nil {
+		return err
+	}
+	now, err := os.ReadFile(item.OriginalPath)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	removed, added := compareGlobals(item.OriginalPath, saved, now)
+	item.Removed, item.Added = ownersRefs(removed), ownersRefs(added)
+	return nil
+}
+
+// ownersRefs names the servers that belong to the owner of the file.
+func ownersRefs(entries []globalEntry) (refs []EntryRef) {
+	for _, e := range entries {
+		if !e.leadsToMCPScope() {
+			refs = append(refs, e.EntryRef)
+		}
+	}
+	return refs
+}
+
+// manifests returns the settings of MCPScope before and after the change. Settings that did not
+// exist are nil.
+func (rec *BackupRecord) manifests(bundle string) (before, after *manifest.Manifest, err error) {
+	item := rec.item("manifest")
+	if item == nil {
+		return nil, nil, nil
+	}
+	if item.SnapshotRel != "" {
+		if before, err = manifest.Load(filepath.Join(bundle, item.SnapshotRel)); err != nil {
+			return nil, nil, err
+		}
+	} else {
+		before = emptyManifest(manifest.DefaultBroker())
+	}
+	if item.AfterRel != "" {
+		after, err = manifest.Load(filepath.Join(bundle, item.AfterRel))
+	}
+	return before, after, err
+}
+
+func emptyManifest(broker manifest.BrokerConfig) *manifest.Manifest {
+	return &manifest.Manifest{
+		SchemaVersion: manifest.SchemaVersion, Broker: broker,
+		Servers: map[string]manifest.ServerConfig{}, Repos: map[string]manifest.RepoConfig{},
+	}
+}
+
+// content returns the saved text of a file, also when it is behind a link. It is nil when there
+// was no file.
+func (item *BackedUpItem) content(bundle string) ([]byte, error) {
+	if item.Referent != nil {
+		item = item.Referent
+	}
+	if item.EntryType != "file" {
+		return nil, nil
+	}
+	return os.ReadFile(filepath.Join(bundle, item.SnapshotRel))
+}
+
+// rollbackError undoes a change that failed with cause. Its caller holds the locks, which
+// Restore would wait for.
+func rollbackError(stateDir, id string, cause error) error {
+	rec, err := readReceipt(stateDir, id)
+	if err == nil {
+		err = rec.rollback(filepath.Join(backupsRoot(stateDir), id))
+	}
+	if err != nil {
+		return errors.Join(cause, fmt.Errorf("rollback failed (backup %s): %w", id, err))
+	}
+	return dropRolledBack(stateDir, id, cause)
+}
+
+// rollback puts everything back that the backup holds. Unlike a restore it is exact, because the
+// change was stopped a moment ago and there is no later work yet. It goes on after an error, so
+// that as much as possible comes back.
+func (rec *BackupRecord) rollback(bundle string) error {
+	items := rec.restoreItems(false)
+	if err := verifySnapshots(bundle, items); err != nil {
+		return err
+	}
+	var failed error
+	for i := len(items) - 1; i >= 0; i-- {
+		item := &items[i]
+		now, raw, err := describe(item.OriginalPath)
+		if err == nil && !item.sameAs(now) {
+			if err = item.putGlobalBack(bundle, raw); err != nil {
+				err = item.putBack(bundle, now)
+			}
+		}
+		if err != nil {
+			failed = errors.Join(failed, renderer.FileError(item.OriginalPath, err))
+		}
+	}
+	return failed
+}
+
+// putGlobalBack takes back what a change did to a global agent config, which the agent can have
+// written in the same moment. It is an error when it is not such a file.
+func (item *BackedUpItem) putGlobalBack(bundle string, now []byte) error {
+	if item.Kind != "global_config" || item.EntryType != "file" {
+		return errors.New("not a file with servers")
+	}
+	saved, err := item.content(bundle)
+	if err != nil {
+		return err
+	}
+	var removed, added []EntryRef
+	out, in := compareGlobals(item.OriginalPath, saved, now)
+	for _, e := range out {
+		removed = append(removed, e.EntryRef)
+	}
+	for _, e := range in {
+		added = append(added, e.EntryRef)
+	}
+	text, _, err := takeBack(item.OriginalPath, saved, now, removed, added)
+	if err != nil {
+		return err
+	}
+	return WriteGlobalConfig(item.OriginalPath, text)
+}
+
+// putBack makes a path what it was. now says what is there.
+func (item *BackedUpItem) putBack(bundle string, now BackedUpItem) error {
+	switch item.EntryType {
+	case "absent":
+		return item.remove(now)
+	case "file":
+		if now.EntryType == "dir" {
+			return errors.New("there is a folder now")
+		}
+		raw, err := os.ReadFile(filepath.Join(bundle, item.SnapshotRel))
+		if err != nil {
+			return err
+		}
+		mode := os.FileMode(item.Mode)
+		if mode == 0 {
+			mode = 0o600
+		}
+		return writePrivateFile(item.OriginalPath, raw, mode)
+	case "dir":
+		if err := os.RemoveAll(item.OriginalPath); err != nil {
+			return err
+		}
+		return copyDirPrivate(filepath.Join(bundle, item.SnapshotRel), item.OriginalPath)
+	case "symlink":
+		if err := item.clear(now); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(item.OriginalPath), 0o700); err != nil {
+			return err
+		}
+		return os.Symlink(item.SymlinkTarget, item.OriginalPath)
+	}
+	return fmt.Errorf("unknown entry type %q", item.EntryType)
+}
+
+// remove deletes what was not there before, and the folders above it that were not there either.
+func (item *BackedUpItem) remove(now BackedUpItem) error {
+	remove := os.Remove
+	if item.Kind == "destination" { // a copy that the move of the old data made
+		remove = os.RemoveAll
+	}
+	if err := remove(item.OriginalPath); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	dir := filepath.Dir(item.OriginalPath)
+	for range item.NewFolders {
+		if os.Remove(dir) != nil { // somebody else uses it
+			return nil
+		}
+		dir = filepath.Dir(dir)
+	}
+	return nil
+}
+
+// ownFiles are the files that MCPScope puts into a folder where an old version had a link.
+var ownFiles = map[string][]string{"codex": {"config.toml"}, "agy": {"plugin.json", "mcp_config.json"}}
+
+// clear makes room for a link. A real folder goes away only when nobody else has files in it.
+func (item *BackedUpItem) clear(now BackedUpItem) error {
+	if now.EntryType == "dir" {
+		for _, name := range ownFiles[item.Vendor] {
+			if err := os.Remove(filepath.Join(item.OriginalPath, name)); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+	}
+	if err := os.Remove(item.OriginalPath); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/term"
 )
@@ -136,8 +137,12 @@ func when(t time.Time) string {
 
 func problem(p *term.Printer, a broker.ActivityEvent) string {
 	switch {
-	case a.Error != "":
-		return p.Red(a.Error)
+	case a.Blocked != "": // MCPScope did what somebody chose, so nothing failed
+		return p.Yellow(a.Reason)
+	case a.Reason != "":
+		return p.Red(a.Reason)
+	case a.Error != "": // a service before 0.4 gives no reason
+		return p.Red(failure.Clean(a.Error))
 	case a.StatusCode >= 400:
 		return p.Red(fmt.Sprintf("HTTP %d", a.StatusCode))
 	}

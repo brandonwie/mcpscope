@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"slices"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 )
@@ -22,6 +23,8 @@ type command struct {
 	setup func(fs *flag.FlagSet) action
 	// wraps marks a command whose arguments are another command line, so their order counts.
 	wraps bool
+	// app marks a command that needs the desktop app, which is only for macOS.
+	app bool
 }
 
 type commandGroup struct {
@@ -37,6 +40,11 @@ func commandTable() []commandGroup {
 		{"Service", serviceCommands()},
 		{"Advanced", advancedCommands()},
 	}
+}
+
+// listed leaves out what this computer cannot have.
+func (g commandGroup) listed() []command {
+	return slices.DeleteFunc(g.commands, func(c command) bool { return c.app && goos != "darwin" })
 }
 
 func allCommands() []command {
@@ -104,7 +112,7 @@ func everydayCommands() []command {
 			example: "mcpscope logout notion",
 		},
 		{
-			name: "open", args: "[section] [name]", aka: "app", setup: setupOpen,
+			name: "open", args: "[section] [name]", aka: "app", setup: setupOpen, app: true,
 			summary: "Open the desktop app, also at one server or repository",
 			about:   "The sections are overview, repos, servers, activity, connect, health, backups and settings.",
 			example: "mcpscope open servers notion",
@@ -196,19 +204,22 @@ func inspectCommands() []command {
 			example: "mcpscope verify web-app notion",
 		},
 		{
-			name: "backups", setup: setupBackups,
-			summary: "List the backups of changed config files",
-			example: "mcpscope backups",
+			name: "backups", args: "[list|delete] [backup-id]...", setup: setupBackups,
+			summary: "List the backups of changed config files, or delete old ones",
+			about: `MCPScope makes a backup before it changes a config file. delete takes backups away for good:
+those that you name, or all that are older than --older-than.`,
+			example: "mcpscope backups delete --older-than 30d",
 		},
 		{
-			name: "restore", args: "<backup-id>", setup: setupRestore,
-			summary: "Put the files of a backup back",
-			about:   "It makes a backup of its own first, so you can undo it. See all backups with: mcpscope backups",
-			example: "mcpscope restore 20260102-030405-web-app-1a2b3c4d",
+			name: "restore", args: "[backup-id]", setup: setupRestore,
+			summary: "Take a change back",
+			about: `It takes back only what that change did, and keeps your later work. It makes a backup of its
+own first, so you can undo it. See all backups with: mcpscope backups`,
+			example: "mcpscope restore --last",
 		},
 		{
 			name: "version", setup: setupVersion,
-			summary: "Show the versions of this command, the service and the app",
+			summary: "Show the version of each part of MCPScope",
 			example: "mcpscope version --json",
 		},
 	}
@@ -220,7 +231,8 @@ func serviceCommands() []command {
 			name: "service", args: "<status|install|uninstall|restart>", setup: setupService,
 			summary: "Check, install, restart or remove the background service",
 			about: `The service is a LaunchAgent on macOS and a systemd user unit on Linux. After an update of
-MCPScope, a restart makes it run the new version.`,
+MCPScope, a restart makes it run the new version. On a computer without systemd, your own
+start-up script must keep mcpscope serve running.`,
 			example: "mcpscope service restart",
 		},
 		{

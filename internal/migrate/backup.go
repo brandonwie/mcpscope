@@ -12,15 +12,15 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
-	"github.com/brandonwie/mcpscope/internal/oauth"
 )
 
-// BackedUpItem records the exact pre-adoption filesystem state of one target.
+// BackedUpItem records how one file, folder or link was before a change.
 type BackedUpItem struct {
-	Kind          string        `json:"kind"` // "repo_stub" | "foreign_plugin" | "global_config" | "manifest"
+	Kind          string        `json:"kind"` // "manifest" | "vault" | "repo_stub" | "global_config" | "receipt" | "exclude" | "legacy" | "source" | "destination" | "referent"
 	Vendor        string        `json:"vendor,omitempty"`
 	OriginalPath  string        `json:"original_path"`
 	EntryType     string        `json:"entry_type"` // "absent" | "file" | "symlink" | "dir"
@@ -30,12 +30,30 @@ type BackedUpItem struct {
 	SnapshotRel   string        `json:"snapshot_rel,omitempty"`
 	SHA256        string        `json:"sha256,omitempty"`
 	PrunedServers []string      `json:"pruned_servers,omitempty"`
+
+	// What the change made of it, since version 0.4. A restore needs that to tell the change
+	// from later work.
+	NewFolders  int        `json:"new_folders,omitempty"`     // folders above an absent file that were absent too
+	AfterRel    string     `json:"after_rel,omitempty"`       // the settings of MCPScope after the change
+	AfterSHA256 string     `json:"after_sha256,omitempty"`    // the key store after the change
+	Removed     []EntryRef `json:"removed_entries,omitempty"` // servers that left a global agent config
+	Added       []EntryRef `json:"added_entries,omitempty"`   // servers that came into it
+	StoredKeys  []KeyRef   `json:"stored_keys,omitempty"`     // keys that came into the key store
+}
+
+// KeyRef names a key in the key store, without its value.
+type KeyRef struct {
+	Ref       string    `json:"ref"`
+	URL       string    `json:"url"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // BackupRecord is the durable receipt saved at ~/.mcpscope/backups/<id>/receipt.json.
 type BackupRecord struct {
 	SchemaVersion int            `json:"schema_version"`
 	ID            string         `json:"id"`
+	Kind          string         `json:"kind"`                 // "connect" | "read_only" | "disconnect" | "import" | "move" | "restore"
+	RestoreOf     string         `json:"restore_of,omitempty"` // of kind restore: the backup that was restored
 	CreatedAt     string         `json:"created_at"`
 	RepoSlug      string         `json:"repo_slug"`
 	RepoPath      string         `json:"repo_path"`
@@ -43,16 +61,21 @@ type BackupRecord struct {
 	PlanSHA256    string         `json:"plan_sha256,omitempty"`
 	Items         []BackedUpItem `json:"items"`
 	CreatedPaths  []string       `json:"created_paths,omitempty"`
-	CompletedAt   string         `json:"completed_at,omitempty"`
+	CompletedAt   string         `json:"completed_at,omitempty"` // empty when the change failed
 	RestoredAt    string         `json:"restored_at,omitempty"`
 }
 
-// RestoreReport summarizes a `mcpscope restore <id>` invocation.
-type RestoreReport struct {
-	BackupID      string   `json:"backup_id"`
-	RestoredItems []string `json:"restored_items"`
-	RemovedPaths  []string `json:"removed_paths"`
-	Skipped       []string `json:"skipped,omitempty"`
+// kindOf names the change behind a backup. Up to version 0.3 the record did not say it.
+func (rec *BackupRecord) kindOf() string {
+	switch {
+	case rec.Kind != "":
+		return rec.Kind
+	case rec.RepoPath != "":
+		return "connect"
+	case rec.RepoSlug == "home":
+		return "move"
+	}
+	return "import"
 }
 
 func backupsRoot(stateDir string) string {
@@ -77,29 +100,57 @@ func newBackupID(slug string) string {
 	return fmt.Sprintf("%s-%s-%s", time.Now().UTC().Format("20060102-150405"), safeSlug, hex.EncodeToString(b[:]))
 }
 
-// snapshotPath captures the exact pre-change state of origPath into bundleDir/objects/.
-func snapshotPath(bundleDir, kind, vendor, origPath string) (BackedUpItem, error) {
-	item := BackedUpItem{
-		Kind:         kind,
-		Vendor:       vendor,
-		OriginalPath: origPath,
+// describe tells what is at a path. It returns the content of a file too, so that a copy and its
+// checksum are of the same moment.
+func describe(path string) (item BackedUpItem, raw []byte, err error) {
+	item.OriginalPath = path
+	fi, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		item.EntryType = "absent"
+		return item, nil, nil
 	}
-	fi, err := os.Lstat(origPath)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			item.EntryType = "absent"
-			return item, nil
-		}
-		return item, err
+		return item, nil, err
 	}
 	item.Mode = uint32(fi.Mode().Perm())
-	if fi.Mode()&os.ModeSymlink != 0 {
+	switch {
+	case fi.Mode()&os.ModeSymlink != 0:
 		item.EntryType = "symlink"
-		target, err := os.Readlink(origPath)
-		if err != nil {
-			return item, err
+		item.SymlinkTarget, err = os.Readlink(path)
+	case fi.IsDir():
+		item.EntryType = "dir"
+		item.SHA256, err = treeDigest(path)
+	case fi.Mode().IsRegular():
+		item.EntryType = "file"
+		raw, err = os.ReadFile(path)
+		item.SHA256 = digest(raw)
+	default:
+		err = fmt.Errorf("not a regular file: %s", path)
+	}
+	return item, raw, err
+}
+
+// sameAs reports whether what is at a path now is what a backup saved.
+func (item *BackedUpItem) sameAs(now BackedUpItem) bool {
+	return item.EntryType == now.EntryType && item.SHA256 == now.SHA256 && item.SymlinkTarget == now.SymlinkTarget
+}
+
+// snapshotPath captures the exact pre-change state of origPath into bundleDir/objects/.
+func snapshotPath(bundleDir, kind, vendor, origPath string) (BackedUpItem, error) {
+	item, raw, err := describe(origPath)
+	item.Kind, item.Vendor = kind, vendor
+	if err != nil {
+		return item, err
+	}
+	switch item.EntryType {
+	case "absent":
+		for dir := filepath.Dir(origPath); ; dir = filepath.Dir(dir) {
+			if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+				return item, nil
+			}
+			item.NewFolders++
 		}
-		item.SymlinkTarget = target
+	case "symlink":
 		real, err := filepath.EvalSymlinks(origPath)
 		if os.IsNotExist(err) {
 			return item, nil
@@ -112,43 +163,27 @@ func snapshotPath(bundleDir, kind, vendor, origPath string) (BackedUpItem, error
 			return item, err
 		}
 		item.Referent = &ref
-		return item, nil
-	}
-	if fi.IsDir() {
-		item.EntryType = "dir"
-		subRel := filepath.Join("dirs", fmt.Sprintf("%d-%s", time.Now().UnixNano(), filepath.Base(origPath)))
-		dst := filepath.Join(bundleDir, subRel)
+	case "dir":
+		item.SnapshotRel = filepath.Join("dirs", fmt.Sprintf("%d-%s", time.Now().UnixNano(), filepath.Base(origPath)))
+		dst := filepath.Join(bundleDir, item.SnapshotRel)
 		if rel, e := filepath.Rel(origPath, dst); e == nil && filepath.IsLocal(rel) {
 			return item, fmt.Errorf("backup would contain itself: %s", origPath)
 		}
 		if err := copyDirPrivate(origPath, dst); err != nil {
 			return item, err
 		}
-		item.SnapshotRel = subRel
-		item.SHA256, err = treeDigest(origPath)
-		if err != nil {
+	case "file":
+		item.SnapshotRel = filepath.Join("objects", item.SHA256)
+		if err := writePrivateFile(filepath.Join(bundleDir, item.SnapshotRel), raw, 0o600); err != nil {
 			return item, err
 		}
-		return item, nil
-	}
-
-	if !fi.Mode().IsRegular() {
-		return item, fmt.Errorf("not a regular file: %s", origPath)
-	}
-	item.EntryType = "file"
-	raw, err := os.ReadFile(origPath)
-	if err != nil {
-		return item, err
-	}
-	sum := sha256.Sum256(raw)
-	hash := hex.EncodeToString(sum[:])
-	item.SHA256 = hash
-	item.SnapshotRel = filepath.Join("objects", hash)
-	objPath := filepath.Join(bundleDir, item.SnapshotRel)
-	if err := writePrivateFile(objPath, raw, 0o600); err != nil {
-		return item, err
 	}
 	return item, nil
+}
+
+func digest(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 func saveReceipt(bundleDir string, rec *BackupRecord) error {
@@ -181,36 +216,12 @@ func ListBackups(stateDir string) ([]BackupRecord, error) {
 		}
 		var rec BackupRecord
 		if json.Unmarshal(raw, &rec) == nil && rec.ID != "" {
+			rec.Kind = rec.kindOf()
 			out = append(out, rec)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt > out[j].CreatedAt })
 	return out, nil
-}
-
-// Restore reverses a backed-up adopt transaction: verifies snapshot SHA-256 hashes first,
-// removes newly created mcpscope-owned paths, and restores original files/symlinks/dirs atomically.
-func Restore(stateDir, backupID string) (*RestoreReport, error) {
-	rec, err := readReceipt(stateDir, backupID)
-	if err != nil {
-		return nil, err
-	}
-	var rep *RestoreReport
-	restore := func() (err error) {
-		rep, err = restoreLocked(stateDir, backupID, rec)
-		return err
-	}
-	// The manifest lock comes first, as in onboarding, so that the two cannot wait for each other.
-	if vault := rec.item("vault"); vault != nil {
-		inner := restore
-		restore = func() error { return oauth.WithVaultLock(filepath.Dir(vault.OriginalPath), inner) }
-	}
-	if m := rec.item("manifest"); m != nil {
-		inner := restore
-		restore = func() error { return manifest.WithLock(m.OriginalPath, inner) }
-	}
-	err = restore()
-	return rep, err
 }
 
 func (rec *BackupRecord) item(kind string) *BackedUpItem {
@@ -236,98 +247,8 @@ func readReceipt(stateDir, backupID string) (*BackupRecord, error) {
 	if err := json.Unmarshal(raw, &rec); err != nil {
 		return nil, fmt.Errorf("parse backup receipt: %w", err)
 	}
-
+	rec.Kind = rec.kindOf()
 	return &rec, nil
-}
-
-func restoreLocked(stateDir, backupID string, rec *BackupRecord) (*RestoreReport, error) {
-	bundleDir := filepath.Join(backupsRoot(stateDir), backupID)
-	items := rec.restoreItems(false)
-	if err := verifySnapshots(bundleDir, items); err != nil {
-		return nil, err
-	}
-	rep := &RestoreReport{
-		BackupID:      backupID,
-		RestoredItems: []string{},
-		RemovedPaths:  []string{},
-	}
-
-	// 1. Remove paths created purely during adopt.
-	for _, cp := range rec.CreatedPaths {
-		if err := os.RemoveAll(cp); err != nil {
-			return rep, err
-		}
-		rep.RemovedPaths = append(rep.RemovedPaths, cp)
-	}
-
-	// 2. Restore backed-up items in reverse order.
-	for i := len(items) - 1; i >= 0; i-- {
-		item := items[i]
-		switch item.EntryType {
-		case "absent":
-			if item.Kind == "destination" {
-				if err := os.RemoveAll(item.OriginalPath); err != nil {
-					return rep, err
-				}
-				continue
-			}
-			if err := os.Remove(item.OriginalPath); err == nil {
-				rep.RemovedPaths = append(rep.RemovedPaths, item.OriginalPath)
-			} else if !os.IsNotExist(err) {
-				return rep, err
-			}
-		case "symlink":
-			if fi, e := os.Lstat(item.OriginalPath); e == nil && fi.IsDir() && item.Kind == "repo_stub" {
-				for _, name := range map[string][]string{"codex": {"config.toml"}, "agy": {"plugin.json", "mcp_config.json"}}[item.Vendor] {
-					if err := os.Remove(filepath.Join(item.OriginalPath, name)); err != nil && !os.IsNotExist(err) {
-						return rep, err
-					}
-				}
-			}
-			if err := os.MkdirAll(filepath.Dir(item.OriginalPath), 0700); err != nil {
-				return rep, err
-			}
-			if err := os.Remove(item.OriginalPath); err != nil && !os.IsNotExist(err) {
-				return rep, err
-			}
-			if err := os.Symlink(item.SymlinkTarget, item.OriginalPath); err != nil {
-				return rep, fmt.Errorf("restore symlink %s: %w", item.OriginalPath, err)
-			}
-			rep.RestoredItems = append(rep.RestoredItems, item.OriginalPath)
-		case "file":
-			data, err := os.ReadFile(filepath.Join(bundleDir, item.SnapshotRel))
-			if err != nil {
-				return rep, err
-			}
-			mode := os.FileMode(item.Mode)
-			if mode == 0 {
-				mode = 0o600
-			}
-			if err := writePrivateFile(item.OriginalPath, data, mode); err != nil {
-				return rep, fmt.Errorf("restore file %s: %w", item.OriginalPath, err)
-			}
-			rep.RestoredItems = append(rep.RestoredItems, item.OriginalPath)
-		case "dir":
-			if item.Kind == "referent" {
-				if sum, e := treeDigest(item.OriginalPath); e == nil && sum == item.SHA256 {
-					continue
-				}
-			}
-			if err := os.RemoveAll(item.OriginalPath); err != nil {
-				return rep, err
-			}
-			if err := copyDirPrivate(filepath.Join(bundleDir, item.SnapshotRel), item.OriginalPath); err != nil {
-				return rep, fmt.Errorf("restore dir %s: %w", item.OriginalPath, err)
-			}
-			rep.RestoredItems = append(rep.RestoredItems, item.OriginalPath)
-		}
-	}
-
-	rec.RestoredAt = time.Now().UTC().Format(time.RFC3339)
-	if err := saveReceipt(bundleDir, rec); err != nil {
-		return rep, err
-	}
-	return rep, nil
 }
 
 func writePrivateFile(path string, data []byte, mode os.FileMode) error {
@@ -387,7 +308,7 @@ func copyDirPrivate(src, dst string) error {
 			return os.Symlink(link, target)
 		}
 		if info.IsDir() {
-			return os.MkdirAll(target, 0o700)
+			return os.MkdirAll(target, info.Mode().Perm()|0o700)
 		}
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("unsupported snapshot file %s", path)
@@ -436,7 +357,6 @@ func treeDigest(root string) (string, error) {
 }
 
 func (rec *BackupRecord) restoreItems(includeSources bool) []BackedUpItem {
-	// Preflight: verify every snapshot object SHA-256 before touching disk.
 	items := []BackedUpItem{}
 	for _, it := range rec.Items {
 		if it.Kind == "source" && !includeSources {
@@ -444,7 +364,11 @@ func (rec *BackupRecord) restoreItems(includeSources bool) []BackedUpItem {
 		}
 		items = append(items, it)
 		if it.Referent != nil {
-			items = append(items, *it.Referent)
+			behind := *it.Referent
+			if it.Kind == "global_config" {
+				behind.Kind = it.Kind
+			}
+			items = append(items, behind)
 		}
 	}
 	return items
@@ -463,92 +387,10 @@ func verifySnapshots(bundleDir string, items []BackedUpItem) error {
 			if err != nil {
 				return fmt.Errorf("missing snapshot for %s: %w", item.OriginalPath, err)
 			}
-			sum := sha256.Sum256(data)
-			if hex.EncodeToString(sum[:]) != item.SHA256 {
+			if digest(data) != item.SHA256 {
 				return fmt.Errorf("snapshot checksum mismatch for %s", item.OriginalPath)
 			}
 		}
 	}
-
 	return nil
-}
-
-func (rec *BackupRecord) prepare(bundle string) error {
-	if err := verifySnapshots(bundle, rec.restoreItems(true)); err != nil {
-		return err
-	}
-	return saveReceipt(bundle, rec)
-}
-
-func (rec *BackupRecord) complete(bundle string) error {
-	rec.CompletedAt = time.Now().UTC().Format(time.RFC3339)
-	return saveReceipt(bundle, rec)
-}
-
-// OnboardTransaction snapshots all destinations, including absent files, before
-// the first write. The caller holds both manifest and vault locks.
-func OnboardTransaction(stateDir, manifestPath, vaultPath, planSHA string, globals []string, check, write func() error) (string, error) {
-	rec := BackupRecord{SchemaVersion: 1, ID: newBackupID("onboard"), CreatedAt: time.Now().UTC().Format(time.RFC3339), ManifestPath: manifestPath, PlanSHA256: planSHA}
-	bundle := filepath.Join(backupsRoot(stateDir), rec.ID)
-	if err := os.MkdirAll(bundle, 0700); err != nil {
-		return "", err
-	}
-	for _, path := range append([]string{manifestPath, vaultPath}, globals...) {
-		kind := "global_config"
-		switch path {
-		case manifestPath:
-			kind = "manifest"
-		case vaultPath:
-			kind = "vault"
-		}
-		item, err := snapshotPath(bundle, kind, "", path)
-		if err != nil {
-			return "", err
-		}
-		rec.Items = append(rec.Items, item)
-	}
-	if err := rec.prepare(bundle); err != nil {
-		return "", err
-	}
-	if err := check(); err != nil {
-		return "", err
-	}
-	err := write()
-	if err == nil {
-		err = rec.complete(bundle)
-	}
-	if err != nil {
-		_, rollback := restoreLocked(stateDir, rec.ID, &rec)
-		return "", errors.Join(err, rollback)
-	}
-	return rec.ID, nil
-}
-
-// WriteGlobalConfig replaces the referent, preserving a user's symlink.
-func WriteGlobalConfig(path string, raw []byte) error {
-	target, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return err
-	}
-	mode := os.FileMode(0600)
-	if fi, err := os.Stat(target); err == nil && fi.Mode().Perm() != 0 {
-		mode = fi.Mode().Perm()
-	}
-	return writePrivateFile(target, raw, mode)
-}
-
-// WriteGlobalConfigVerified verifies the resolved symlink referent has not swapped since snapshotting
-// and preserves the referent's original file mode.
-func WriteGlobalConfigVerified(path, expectedTarget string, mode os.FileMode, raw []byte) error {
-	target, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return err
-	}
-	if expectedTarget != "" && target != expectedTarget {
-		return fmt.Errorf("global config target changed during apply (%s -> %s)", expectedTarget, target)
-	}
-	if mode == 0 {
-		mode = 0600
-	}
-	return writePrivateFile(target, raw, mode)
 }

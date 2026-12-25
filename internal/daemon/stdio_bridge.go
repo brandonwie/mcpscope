@@ -21,7 +21,6 @@ import (
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/scanner"
 	"github.com/brandonwie/mcpscope/internal/stdio"
-	"github.com/brandonwie/mcpscope/internal/version"
 )
 
 type stdioGrant = broker.StdioGrant
@@ -187,6 +186,7 @@ func (d *Daemon) attachStdio(u *upstream, header string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
+	u.local = u.st
 	command, args, env := u.srv.ExpandStdio()
 	// encoding/json orders map keys deterministically.
 	config, _ := json.Marshal([]any{command, args, env, u.g.policyGen})
@@ -240,25 +240,16 @@ func (d *Daemon) attachStdio(u *upstream, header string) (func(), error) {
 			d.mu.Unlock()
 		}
 
-		cmd := exec.Command(command, args...)
+		cmd := d.localCommand(command, args, env)
 		cmd.Dir = wt
-		cmd.Env = []string{"PWD=" + wt}
-		for _, k := range []string{"HOME", "USER", "PATH", "LANG", "LC_ALL", "TMPDIR", "SHELL"} {
-			if val, ok := os.LookupEnv(k); ok {
-				cmd.Env = append(cmd.Env, k+"="+val)
-			}
-		}
-		for k, v := range env {
-			cmd.Env = append(cmd.Env, k+"="+v)
-		}
+		cmd.Env = append(cmd.Env, "PWD="+wt)
 		cmd.Stderr = d.stdioLogFor(key.server)
 		ctx, cancel := context.WithCancel(u.g.ctx)
 		st := &serverState{ctx: ctx, cancel: cancel, accountGen: gen, readOnlyTools: map[string]bool{}}
-		init, _ := json.Marshal(map[string]any{"protocolVersion": "2025-11-25", "capabilities": struct{}{}, "clientInfo": map[string]string{"name": "mcpscope", "version": version.Version}})
 		scopeKey := u.key
 		var clientPtr atomic.Pointer[stdio.Client]
 		clientReady := make(chan struct{})
-		client, err := stdio.Start(ctx, cmd, init, func(msg stdio.Message) {
+		client, err := stdio.Start(ctx, cmd, handshake, func(msg stdio.Message) {
 			if msg.Method == "notifications/tools/list_changed" {
 				d.changeServer(key.server, st, func() { st.readOnlyTools = map[string]bool{} })
 				d.cache.InvalidateServer(key.server)
@@ -292,6 +283,7 @@ func (d *Daemon) attachStdio(u *upstream, header string) (func(), error) {
 			close(clientReady)
 			cancel()
 			finishStart()
+			d.failed(u.key.server, u.local, err, nil)
 			return nil, err
 		}
 		clientPtr.Store(client)
@@ -337,6 +329,27 @@ func (d *Daemon) attachStdio(u *upstream, header string) (func(), error) {
 	}
 }
 
+// localCommand prepares the command of a local server that the user has allowed. It finds the
+// command where the user's shell finds it, unless the settings of the server name a PATH.
+func (d *Daemon) localCommand(command string, args []string, env map[string]string) *exec.Cmd {
+	path, ok := env["PATH"]
+	if !ok {
+		path = d.proxy.userPath.Get(d.root)
+	}
+	file, err := stdio.Find(command, path)
+	cmd := &exec.Cmd{Path: file, Args: append([]string{command}, args...), Err: err}
+	for _, k := range []string{"HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "SHELL"} {
+		if val, ok := os.LookupEnv(k); ok {
+			cmd.Env = append(cmd.Env, k+"="+val)
+		}
+	}
+	cmd.Env = append(cmd.Env, "PATH="+path)
+	for k, v := range env {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	return cmd
+}
+
 // dropBridgeLocked forgets a child process. Status then no longer shows its tools.
 func (d *Daemon) dropBridgeLocked(key stdioBridgeKey) {
 	d.changeServerLocked(key.server, func() { delete(d.bridges, key) })
@@ -366,8 +379,7 @@ const stdioLogLimit = 256 << 10
 
 type stdioLogWriter struct {
 	mu       sync.Mutex
-	dir      string
-	server   string
+	file     string
 	f        *os.File
 	size     int64
 	dirReady bool
@@ -379,7 +391,7 @@ func (d *Daemon) stdioLogFor(server string) *stdioLogWriter {
 	if w, ok := d.stdioLogs[server]; ok {
 		return w
 	}
-	w := &stdioLogWriter{dir: manifest.LogsDir(d.opts.StateDir), server: server}
+	w := &stdioLogWriter{file: stdio.LogFile(d.opts.StateDir, server)}
 	d.stdioLogs[server] = w
 	return w
 }
@@ -404,7 +416,7 @@ func (w *stdioLogWriter) close() {
 
 func (w *stdioLogWriter) openLocked(trunc bool) error {
 	if !w.dirReady {
-		if err := os.MkdirAll(w.dir, 0700); err != nil {
+		if err := os.MkdirAll(filepath.Dir(w.file), 0700); err != nil {
 			return err
 		}
 		w.dirReady = true
@@ -415,7 +427,7 @@ func (w *stdioLogWriter) openLocked(trunc bool) error {
 	} else {
 		flags |= os.O_APPEND
 	}
-	f, err := os.OpenFile(filepath.Join(w.dir, "stdio-"+w.server+".log"), flags, 0600)
+	f, err := os.OpenFile(w.file, flags, 0600)
 	if err != nil {
 		w.dirReady = false
 		return err
@@ -447,8 +459,7 @@ func (w *stdioLogWriter) Write(p []byte) (int, error) {
 	if w.size+int64(len(chunk)) > stdioLogLimit {
 		_ = w.f.Close()
 		w.f = nil
-		base := filepath.Join(w.dir, "stdio-"+w.server+".log")
-		_ = os.Rename(base, base+".1")
+		_ = os.Rename(w.file, w.file+".1")
 		if w.openLocked(true) != nil {
 			return len(p), nil
 		}

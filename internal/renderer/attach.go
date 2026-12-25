@@ -1,0 +1,466 @@
+package renderer
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/scanner"
+)
+
+// OpenCodeConfigRel is the project file MCPScope shares with the user. OpenCode
+// 2 lets it override opencode.json, so the user's own file is never edited.
+var OpenCodeConfigRel = filepath.Join(".opencode", "opencode.json")
+
+const (
+	pluginNote  = "MCPScope managed per-repo MCP plugin"
+	b3PluginDir = ".agents/plugins/b3-repo-mcp"
+)
+
+// Agents are the coding agents that MCPScope writes config files for.
+var Agents = []string{"claude", "codex", "agy", "opencode"}
+
+var (
+	// agentFiles lists the files that MCPScope writes for an agent, below the folder of the
+	// repository. The first one holds the servers.
+	agentFiles = map[string][]string{
+		"claude":   {".mcp.json"},
+		"codex":    {".codex/config.toml"},
+		"agy":      {pluginDir + "/mcp_config.json", pluginDir + "/plugin.json"},
+		"opencode": {filepath.ToSlash(OpenCodeConfigRel)},
+	}
+)
+
+// attach brings the config of one agent in one folder in line with the manifest, or takes
+// MCPScope's entries out of it when the repository is cleaned.
+func (r *reconciler) attach(wt, v string) error {
+	switch v {
+	case "claude":
+		return r.attachClaude(wt)
+	case "codex":
+		return r.attachCodex(wt)
+	case "agy":
+		return r.attachAGY(wt)
+	case "opencode":
+		return r.attachOpenCode(wt)
+	}
+	return fmt.Errorf("unsupported vendor %q", v)
+}
+
+// place is what stands where the config of an agent belongs.
+type place struct {
+	link    bool // a link that MCPScope may replace
+	legacy  bool // a link that an old version made
+	tracked bool // Git shares the file
+	blocked bool // MCPScope must leave it alone, and the report says why if that matters
+}
+
+// look checks a place before anything is written. top is what a link can replace, and file
+// is the one with the servers, both below wt. part is what a link of an old version leads to.
+func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
+	file := agentFiles[v][0]
+	path := filepath.Join(wt, top)
+	if target, err := os.Readlink(path); err == nil {
+		at.link = true
+		at.legacy = part != "" && r.legacyTarget(path, target, part)
+		if !at.legacy && (r.clean || !r.Takeover) {
+			at.blocked = true
+			return at, r.leave(v, wt, path, "refused_foreign", "it is a link to "+target, r.takeoverCommand())
+		}
+	}
+	ask := top
+	if v == "codex" && !at.link {
+		ask = file // the owner may share other files in .codex
+	}
+	at.tracked, err = GitTracked(wt, ask)
+	if err == nil {
+		return at, nil
+	}
+	at.blocked = true
+	if _, e := gitrepo.Locate(wt); !errors.Is(e, gitrepo.ErrNotGit) && !errors.Is(e, os.ErrNotExist) {
+		return at, r.leave(v, wt, path, "refused_tracked", "Git did not say whether it shares this file ("+err.Error()+")", "")
+	}
+	if r.clean { // nothing is shared without Git
+		at.blocked = false
+		return at, nil
+	}
+	return at, r.refuse(v, path, "refused_no_git", "this folder is not a Git repository, so MCPScope cannot keep its access token out of Git", "")
+}
+
+// ownText finds entries of MCPScope in a file that MCPScope cannot or must not edit.
+var ownText = regexp.MustCompile(`//(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?/mcp/[rs]/|"stdio-shim"`)
+
+// leave refuses a place. While cleaning it does so only when entries of MCPScope stay there:
+// a file without them is none of its business.
+func (r *reconciler) leave(v, wt, path, status, reason, repair string) error {
+	if r.clean {
+		raw, err := os.ReadFile(filepath.Join(wt, agentFiles[v][0]))
+		if err != nil || !ownText.Match(raw) {
+			return nil
+		}
+		reason, repair = reason+", so the entries of MCPScope stay in it", ""
+	}
+	return r.refuse(v, path, status, reason, repair)
+}
+
+func (r *reconciler) attachClaude(wt string) error {
+	path := filepath.Join(wt, ".mcp.json")
+	at, err := r.look("claude", wt, ".mcp.json", "claude.mcp.json")
+	if err != nil {
+		return err
+	}
+	if at.blocked && !r.clean {
+		return nil
+	}
+	settings := at.tracked && r.repo.ClaudeLocalFallback && !r.clean
+	for _, path := range r.fallbackPaths(wt, settings) {
+		desired := map[string]any{}
+		if settings {
+			desired = r.servers(wt, "claude")
+		}
+		if err := r.fallback(path, wt, desired); err != nil {
+			return err
+		}
+	}
+	switch {
+	case at.blocked || settings:
+		return nil
+	case at.tracked:
+		return r.leave("claude", wt, path, "refused_tracked", trackedReason, r.adoptCommand("--claude-local-fallback"))
+	}
+	t := sharedJSON{
+		vendor: "claude", wt: wt, path: path, key: path, object: []string{"mcpServers"}, marker: marker,
+		first: [2]string{"_comment", ownNote}, note: true, removable: true, link: at.link,
+	}
+	if at.legacy {
+		t.whole = true
+		if t.passed, err = legacyPassthrough(path); err != nil {
+			return err
+		}
+	}
+	return r.reconcileShared(t, r.desired(wt, "claude"))
+}
+
+const trackedReason = "Git tracks this file, so MCPScope does not change it"
+
+func (r *reconciler) desired(wt, v string) map[string]any {
+	if r.clean {
+		return map[string]any{}
+	}
+	return r.servers(wt, v)
+}
+
+// fallbackPaths returns the files with Claude Code's own settings that need a look: the one of
+// today when the repository uses it or did so before, and while cleaning also an earlier one,
+// because CLAUDE_CONFIG_DIR can change.
+func (r *reconciler) fallbackPaths(wt string, wanted bool) []string {
+	today := ClaudeConfigPath(r.ClaudeConfigDir)
+	var paths []string
+	for _, key := range sortedKeys(r.files) {
+		if path, dir, ok := strings.Cut(key, "#"); ok && dir == wt && (r.clean || path == today) {
+			paths = append(paths, path)
+		}
+	}
+	if !slices.Contains(paths, today) && (wanted || r.clean && r.inClaudeSettings(wt)) {
+		paths = append(paths, today)
+	}
+	return paths
+}
+
+// fallback keeps the entries for one folder in Claude Code's own settings, for a repository
+// that shares its .mcp.json in Git.
+func (r *reconciler) fallback(path, wt string, desired map[string]any) error {
+	return r.reconcileShared(sharedJSON{
+		vendor: "claude", wt: wt, path: path, key: path + "#" + wt,
+		object: []string{"projects", wt, "mcpServers"}, marker: "projects.mcpServers",
+	}, desired)
+}
+
+func (r *reconciler) attachOpenCode(wt string) error {
+	path := filepath.Join(wt, OpenCodeConfigRel)
+	dir := filepath.Dir(path)
+	if ok, err := r.realFolder("opencode", wt, dir); !ok {
+		return err
+	}
+	at, err := r.look("opencode", wt, filepath.ToSlash(OpenCodeConfigRel), "")
+	if err != nil || at.blocked {
+		return err
+	}
+	if at.tracked {
+		return r.leave("opencode", wt, path, "refused_tracked", trackedReason, r.withoutCommand("opencode"))
+	}
+	before := len(r.report.Actions)
+	err = r.reconcileShared(sharedJSON{
+		vendor: "opencode", wt: wt, path: path, key: path, object: []string{"mcp", "servers"}, marker: marker,
+		first: [2]string{"$schema", "https://opencode.ai/config.json"}, removable: true, link: at.link,
+	}, r.desired(wt, "opencode"))
+	if removed := func(a Action) bool { return a.Status == "removed" }; err != nil || !slices.ContainsFunc(r.report.Actions[before:], removed) {
+		return err
+	}
+	return removeEmpty(dir)
+}
+
+// realFolder makes sure that a path is a folder of the repository itself and not a link that
+// leads somewhere else. A missing folder is fine.
+func (r *reconciler) realFolder(v, wt, path string) (bool, error) {
+	fi, err := os.Lstat(path)
+	if os.IsNotExist(err) || err == nil && fi.IsDir() {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return false, r.leave(v, wt, path, "refused_foreign", "it is not a folder of its own, and MCPScope does not write through a link", r.withoutCommand(v))
+}
+
+func (r *reconciler) attachAGY(wt string) error {
+	for _, parent := range []string{".agents", ".agents/plugins"} {
+		if ok, err := r.realFolder("agy", wt, filepath.Join(wt, parent)); !ok {
+			return err
+		}
+	}
+	dir := filepath.Join(wt, pluginDir)
+	b3Plugin := filepath.Join(wt, b3PluginDir)
+	_, err := os.Lstat(b3Plugin)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	replaced := err == nil && !r.clean
+	if replaced && !r.Takeover {
+		return r.refuse("agy", dir, "refused_foreign", "the plugin b3-repo-mcp of B3 already gives Antigravity its servers", r.takeoverCommand())
+	}
+	at, err := r.look("agy", wt, pluginDir, "agy/"+agyPluginName)
+	if err != nil || at.blocked {
+		return err
+	}
+	if at.tracked {
+		return r.leave("agy", wt, dir, "refused_tracked", trackedReason, r.withoutCommand("agy"))
+	}
+	config, meta := filepath.Join(dir, "mcp_config.json"), filepath.Join(dir, "plugin.json")
+	if at.link && r.clean { // an old version made it, and everything behind it
+		delete(r.files, config)
+		delete(r.files, meta)
+		return r.removeLink("agy", dir)
+	}
+	plugin, ok, err := r.lookAtPlugin(meta, at.link)
+	if err != nil || !ok {
+		return err
+	}
+	t := sharedJSON{
+		vendor: "agy", wt: wt, path: config, key: config, object: []string{"mcpServers"}, marker: marker,
+		first: [2]string{"_comment", ownNote}, note: true, removable: true, whole: at.legacy,
+	}
+	if at.link {
+		t.linkedDir = dir
+	}
+	if replaced {
+		if t.extra, err = pluginServers(b3Plugin); err != nil {
+			return err
+		}
+	}
+	before, desired := len(r.report.Actions), r.desired(wt, "agy")
+	if err := r.reconcileShared(t, desired); err != nil {
+		return err
+	}
+	if slices.ContainsFunc(r.report.Actions[before:], Action.refused) {
+		return nil
+	}
+	if r.clean {
+		return r.cleanPlugin(plugin, meta, config)
+	}
+	if len(desired) == 0 && r.files[config].SHA == "" {
+		return nil // no servers, so there is no plugin to load
+	}
+	next := plugin
+	if next == nil || !marked("agy", meta, plugin) {
+		next = encode(map[string]string{"name": agyPluginName, "version": "0.3.0-dev", "description": pluginNote})
+	}
+	rec := r.files[meta]
+	rec.Marker = agyPluginName
+	if err := r.apply("agy", meta, meta, plugin, next, rec, false, ""); err != nil || !replaced || r.DryRun || r.CheckOnly {
+		return err
+	}
+	return os.RemoveAll(b3Plugin)
+}
+
+// lookAtPlugin reads the file that makes Antigravity load the config beside it. It is not ok
+// when somebody else wrote that file. Behind a link that goes away, there is none yet.
+func (r *reconciler) lookAtPlugin(path string, link bool) (text []byte, ok bool, err error) {
+	if link {
+		return nil, true, nil
+	}
+	text, err = readFile(path)
+	sum := r.files[path].SHA
+	if err != nil || text == nil || marked("agy", path, text) || sum == digest(text) || r.Takeover || r.clean {
+		return text, err == nil, err
+	}
+	if sum != "" {
+		return nil, false, r.refuse("agy", path, "refused_drift", "somebody changed the file after MCPScope wrote it", r.takeoverCommand())
+	}
+	return nil, false, r.refuse("agy", path, "refused_foreign", "MCPScope did not write this file", r.takeoverCommand())
+}
+
+// cleanPlugin removes the plugin file, unless the owner's servers beside it still need it.
+func (r *reconciler) cleanPlugin(text []byte, path, config string) error {
+	rec := r.files[path]
+	delete(r.files, path)
+	if text != nil && (marked("agy", path, text) || rec.SHA == digest(text)) {
+		if left, err := readFile(config); err != nil {
+			return err
+		} else if left != nil && !r.DryRun && !r.CheckOnly {
+			return r.action("agy", path, "kept", "your own servers in "+filepath.Base(config)+" need it")
+		}
+		if err := r.apply("agy", path, path, text, nil, rec, false, ""); err != nil {
+			return err
+		}
+	}
+	dir := filepath.Dir(path)
+	if _, err := os.Lstat(dir); err != nil || r.DryRun || r.CheckOnly {
+		return nil
+	}
+	return removeEmpty(dir, filepath.Dir(dir), filepath.Dir(filepath.Dir(dir)))
+}
+
+func (r *reconciler) attachCodex(wt string) error {
+	dir := filepath.Join(wt, ".codex")
+	path := filepath.Join(dir, "config.toml")
+	at, err := r.look("codex", wt, ".codex", "codex")
+	if err != nil || at.blocked {
+		return err
+	}
+	if at.tracked {
+		return r.leave("codex", wt, path, "refused_tracked", trackedReason, r.withoutCommand("codex"))
+	}
+	if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
+		return r.leave("codex", wt, path, "refused_foreign", "it is not a regular file", r.withoutCommand("codex"))
+	}
+	old, err := readFile(path)
+	if err != nil {
+		return err
+	}
+	if old == nil && r.clean {
+		delete(r.files, path)
+		return nil
+	}
+	if scanner.DetectForeignManager(path, "", string(old)) == "b3" && !r.Takeover && !r.clean {
+		return r.refuse("codex", path, "refused_foreign", "B3 manages this file", r.takeoverCommand())
+	}
+	doc, err := parseCodex(string(old))
+	if err != nil {
+		return r.leave("codex", wt, path, "refused_foreign", "MCPScope cannot edit it safely ("+err.Error()+")", r.withoutCommand("codex"))
+	}
+	rec := r.files[path]
+	rec.Marker = codexOwnedMarkerPrefix
+	names, servers := enabledServersForVendor(r.m, r.repo, "codex")
+	changed, kept := r.claimTables(&doc, rec, names)
+	if len(changed) > 0 {
+		return r.refuse("codex", path, "refused_drift", changedReason(changed), r.takeoverCommand())
+	}
+	var next []byte
+	if r.clean {
+		if rest := doc.without(doc.owned); strings.TrimSpace(rest) != "" || !doc.marked && len(doc.owned) == 0 {
+			next = []byte(rest)
+		}
+	} else {
+		if foreign := doc.unowned(append(names, r.gatewayName()...)); len(foreign) > 0 {
+			return r.refuse("codex", path, "refused_foreign", foreignReason(foreign), r.takeoverCommand())
+		}
+		if len(names)+len(r.gatewayName())+len(doc.owned) == 0 && !doc.marked {
+			return r.action("codex", path, "unchanged", "") // nothing to add, nothing to take out
+		}
+		next = []byte(doc.render(r, wt, names, servers))
+		written, err := parseCodex(string(next))
+		if err != nil {
+			return err
+		}
+		rec.Servers = written.serverHashes(written.owned)
+		if err := r.hide(wt, "codex"); err != nil {
+			return err
+		}
+	}
+	if at.link {
+		if next == nil && r.clean {
+			delete(r.files, path)
+			return r.removeLink("codex", dir)
+		}
+		if err := r.unlink(dir); err != nil {
+			return err
+		}
+		old = nil
+	}
+	if err := r.apply("codex", path, path, old, next, rec, false, keptNote(kept)); err != nil || next != nil || r.DryRun || r.CheckOnly {
+		return err
+	}
+	return removeEmpty(dir)
+}
+
+// claimTables decides which tables of a Codex config are MCPScope's: those that its marker
+// line or its receipt names, and those that lead to MCPScope. It returns the ones that
+// somebody changed, so that MCPScope must not write them, and those that are somebody else's
+// now, because they no longer lead to MCPScope and it does not need them.
+func (r *reconciler) claimTables(d *tomlDoc, rec receipt, wanted []string) (changed, kept []string) {
+	hashes := d.serverHashes(nil)
+	for _, id := range sortedKeys(hashes) {
+		table, _ := CodexServerTables(d.tables(id)) // without an answer it is not MCPScope's
+		here := pointsHere(r.m, id, table[id])
+		take := r.Takeover && r.served("codex")[id]
+		hash, known := rec.Servers[id]
+		switch {
+		case !known || hash == hashes[id] || r.forAnother(id, table[id]):
+			d.owned[id] = d.owned[id] || known || here || take
+		case take, here && (r.clean || r.Takeover):
+			d.owned[id] = true
+		case !r.clean && (here || slices.Contains(wanted, id) || slices.Contains(r.gatewayName(), id)):
+			changed = append(changed, id)
+		default:
+			d.owned[id] = false
+			kept = append(kept, id)
+		}
+	}
+	maps.DeleteFunc(d.owned, func(_ string, own bool) bool { return !own })
+	if r.Takeover {
+		d.removeB3Markers()
+	}
+	return changed, kept
+}
+
+func (r *reconciler) gatewayName() []string {
+	if r.repo.GatewayEnabled() {
+		return []string{manifest.GatewayServerName}
+	}
+	return nil
+}
+
+// unlink removes a linked folder, so that a real one can take its place.
+func (r *reconciler) unlink(dir string) error {
+	if r.DryRun || r.CheckOnly {
+		return nil
+	}
+	return os.Remove(dir)
+}
+
+// removeLink removes a link that an old version made.
+func (r *reconciler) removeLink(v, path string) error {
+	if r.DryRun || r.CheckOnly {
+		return r.action(v, path, "would_update", "")
+	}
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	return r.action(v, path, "removed", "")
+}
+
+func readFile(path string) ([]byte, error) {
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	return raw, err
+}

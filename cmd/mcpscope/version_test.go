@@ -75,27 +75,6 @@ func TestVersionComparesTheParts(t *testing.T) {
 	}
 }
 
-func TestOtherBuild(t *testing.T) {
-	const commit = "0123456789ab"
-	for _, tc := range []struct {
-		what    string
-		service broker.DaemonInfo
-		commit  string // of this command
-		want    bool
-	}{
-		{"the same commit", broker.DaemonInfo{Version: version.Version, Commit: commit, Revision: 1}, commit, false},
-		{"another commit", broker.DaemonInfo{Version: version.Version, Commit: "ba9876543210", Revision: 1}, commit, true},
-		{"a service that knows no commit", broker.DaemonInfo{Version: version.Version, Revision: 1}, commit, true},
-		{"a service from before the revisions", broker.DaemonInfo{Version: version.Version, Commit: commit}, commit, true},
-		{"another version", broker.DaemonInfo{Version: "0.1.0", Commit: commit, Revision: 1}, commit, true},
-		{"a command that knows no commit", broker.DaemonInfo{Version: version.Version, Commit: commit, Revision: 1}, "", false},
-	} {
-		if got := otherBuild(&tc.service, tc.commit); got != tc.want {
-			t.Errorf("%s: another build %v, want %v", tc.what, got, tc.want)
-		}
-	}
-}
-
 func TestVersionWithoutAService(t *testing.T) {
 	testHome(t)
 	out, err := captureRun(t, "version", "--json")

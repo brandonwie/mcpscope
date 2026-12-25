@@ -315,8 +315,27 @@ func TestActivityNamesTheRepositoryAndTheDay(t *testing.T) {
 	fakeService(t, home, service.ServeHTTP)
 	out, err := captureRun(t, "activity")
 	want := "2026-01-02 03:04:05  web-app  linear  tools/call one            -  3 ms\n" +
-		now.Format(time.TimeOnly) + "             -        notion  tools/call two␛[2J␊three  -  4 ms  bad␛]0;x␇\n"
+		now.Format(time.TimeOnly) + "             -        notion  tools/call two␛[2J␊three  -  4 ms  bad\n"
 	if err != nil || out != want {
 		t.Errorf("%v\ngot:\n%q\nwant:\n%q", err, out, want)
+	}
+}
+
+// Red is for what failed. What MCPScope refuses because somebody chose it is yellow.
+func TestActivityNamesTheCause(t *testing.T) {
+	p := &term.Printer{Colour: true}
+	for _, tc := range []struct {
+		event broker.ActivityEvent
+		want  string
+	}{
+		{broker.ActivityEvent{StatusCode: 200}, ""},
+		{broker.ActivityEvent{StatusCode: 503, Blocked: "paused", Reason: "Linear is paused.", Error: "server is paused"}, p.Yellow("Linear is paused.")},
+		{broker.ActivityEvent{StatusCode: 502, Reason: "Linear cannot be reached.", Error: "dial tcp: no such host"}, p.Red("Linear cannot be reached.")},
+		{broker.ActivityEvent{StatusCode: 502, Error: `Post "https://mcp.linear.example/mcp?key=k-1234": EOF`}, p.Red("EOF")},
+		{broker.ActivityEvent{StatusCode: 404}, p.Red("HTTP 404")},
+	} {
+		if got := problem(p, tc.event); got != tc.want {
+			t.Errorf("%+v: got %q, want %q", tc.event, got, tc.want)
+		}
 	}
 }

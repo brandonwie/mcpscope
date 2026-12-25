@@ -2,13 +2,16 @@ package main
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/migrate"
 )
 
 // MCPScope writes into the main folder of a repository and into all its worktrees, so it takes
@@ -25,10 +28,11 @@ func TestConnectOnlyWholeRepositories(t *testing.T) {
 	addWorktree(t, "api-server", filepath.Join(home, "api-server-fix"))
 	for _, name := range []string{"adopt ", "add-repo "} {
 		refuses(t, name+"api-server/cmd", "~/api-server/cmd is only a part of the repository ~/api-server", "mcpscope adopt ~/api-server")
-		refuses(t, name+"api-server-fix", "is a linked worktree", "mcpscope adopt ~/api-server.", "--confirm worktree")
-		refuses(t, name+"plain", "~/plain is not a Git repository", "git init", "mcpscope adopt ~/plain --shadow")
+		refuses(t, name+"api-server-fix", "is a linked worktree", "add --confirm worktree\nTo connect the whole repository instead: mcpscope adopt ~/api-server")
+		refuses(t, name+"plain", "~/plain is not a Git repository", "git init", "--shadow")
 		refuses(t, name+"nothing-here", "~/nothing-here is not a folder")
 	}
+	refuses(t, "add-repo plain", "mcpscope adopt ~/plain --shadow")
 	if out := succeeds(t, "adopt api-server-fix --dry-run --json"); !strings.Contains(out, `"code": "worktree"`) {
 		t.Errorf("the dry run does not name what to confirm: %s", out)
 	}
@@ -36,6 +40,46 @@ func TestConnectOnlyWholeRepositories(t *testing.T) {
 	succeeds(t, "add-repo api-server-fix --confirm worktree --servers notion", "Connected api-server-fix")
 	if _, err := os.Stat("api-server/.mcp.json"); err == nil {
 		t.Error("a worktree with its own entry changed the main folder")
+	}
+}
+
+// Some people have their home folder in Git, for the settings in it. That makes it no repository
+// of the folders in it.
+func TestConnectBelowAHomeInGit(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	git(t, home, "init", "-q")
+	if err := os.MkdirAll("plain", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"adopt plain", "add-repo plain"} {
+		_, err := captureRun(t, strings.Fields(line)...)
+		if err == nil || !strings.Contains(err.Error(), "~/plain is not a Git repository") || strings.Contains(err.Error(), "adopt ~") {
+			t.Errorf("%s: %v", line, err)
+		}
+	}
+	succeeds(t, "adopt api-server", "Connected api-server.") // a repository of its own
+}
+
+// A worktree of a connected repository has its servers already. Only adopt can hand them over.
+func TestConnectAWorktreeOfAConnectedRepository(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Chdir(home)
+	addWorktree(t, "web-app", filepath.Join(home, "web-app-fix"))
+	succeeds(t, "render")
+	const own = "mcpscope adopt ~/web-app-fix --confirm worktree"
+	for _, line := range []string{"add-repo web-app-fix", "add-repo web-app-fix --confirm worktree"} {
+		refuses(t, line, "web-app-fix is a worktree of web-app, and MCPScope already keeps its config files up to date", own)
+	}
+	_, err := captureRun(t, "adopt", "web-app-fix")
+	if err == nil || !strings.Contains(err.Error(), "is a worktree of web-app") || strings.Contains(err.Error(), "instead: mcpscope adopt ~/web-app") {
+		t.Errorf("it advises to connect a connected repository: %v", err)
+	}
+	succeeds(t, strings.TrimPrefix(own, "mcpscope "), "through MCPScope: linear")
+	if got := readManifest(t, path).Repos["web-app-fix"]; !got.Servers["linear"].Enabled || got.Worktrees != "none" {
+		t.Errorf("%+v", got)
 	}
 }
 
@@ -58,6 +102,13 @@ func TestTwoFoldersWithOneName(t *testing.T) {
 	refuses(t, "adopt mobile-app --slug shop", "the name shop belongs to ~/one/shop")
 	refuses(t, "add-repo mobile-app --slug shop", "the name shop belongs to ~/one/shop")
 	refuses(t, "adopt one/shop --slug store", "~/one/shop is already connected as shop")
+
+	git(t, home, "init", "-q", "shop-7")
+	for _, line := range []string{"adopt two/shop", "adopt shop-7", "adopt api-server --slug shop-9"} {
+		if out := succeeds(t, line, "Connected"); strings.Contains(out, "its name is") {
+			t.Errorf("%s: this name is no surprise:\n%s", line, out)
+		}
+	}
 }
 
 // Connecting a repository again changes only what a flag names.
@@ -82,6 +133,58 @@ func TestConnectAgainKeepsTheChoices(t *testing.T) {
 	}
 }
 
+// A folder that somebody moved starts with the agents and the servers of its old entry.
+func TestAdoptAMovedFolder(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	succeeds(t, "render")
+	moved := filepath.Join(home, "work", "web-app")
+	if err := os.Mkdir(filepath.Dir(moved), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(home, "web-app"), moved); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"adopt --dry-run --json " + moved, "adopt --json " + moved} {
+		if rep := decode[migrate.AdoptReport](t, succeeds(t, line)); !slices.Equal(rep.Agents, []string{"claude", "codex"}) || !slices.Contains(rep.ServersOn, "linear") {
+			t.Errorf("%s: agents %v, servers %v", line, rep.Agents, rep.ServersOn)
+		}
+	}
+	if got := readManifest(t, path).Repos["web-app-2"]; !slices.Equal(got.Vendors, []string{"claude", "codex"}) || !got.Servers["linear"].Enabled {
+		t.Errorf("%+v", got)
+	}
+}
+
+// A server without its variables or headers would fail later, and nobody would know why.
+func TestAddRepoLeavesOutWhatItCannotCopy(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	m := readManifest(t, path)
+	m.Servers, m.Repos = map[string]manifest.ServerConfig{"linear": m.Servers["linear"]}, map[string]manifest.RepoConfig{}
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(home)
+	writeFile(t, "servers.json", `{"mcpServers":{
+		"postgres-local": {"command":"postgres-mcp","args":["--read-only"]},
+		"playwright": {"command":"npx","env":{"LOG_LEVEL":"debug"}},
+		"sentry": {"type":"http","url":"https://sentry.example.com/mcp","headers":{"X-Team":"web"}},
+		"linear": {"type":"http","url":"https://linear.example.com/mcp","headers":{"X-Team":"web"}},
+		"figma": {"command":"figma-mcp","env":{"FIGMA_API_KEY":"made-up-value"}}}}`)
+	out := succeeds(t, "add-repo web-app --from-config servers.json --json")
+	rep := decode[map[string]any](t, out)
+	for key, want := range map[string][]any{"imported_servers": {"postgres-local"}, "skipped_secret_servers": {"figma"}, "skipped_incomplete_servers": {"playwright", "sentry"}} {
+		if !reflect.DeepEqual(rep[key], want) {
+			t.Errorf("%s is %v, want %v", key, rep[key], want)
+		}
+	}
+	m = readManifest(t, path)
+	if on := slices.Sorted(maps.Keys(m.Repos["web-app"].Servers)); !slices.Equal(on, []string{"linear", "postgres-local"}) || len(m.Servers) != 2 {
+		t.Errorf("on: %v, servers: %v", on, m.Servers)
+	}
+	succeeds(t, "add-repo docs-site --from-config servers.json", "left out, because they need variables or headers that this command does not copy: playwright, sentry\n")
+}
+
 func TestReadOnlyStaysReadOnly(t *testing.T) {
 	home := testHome(t)
 	saveFixture(t, home)
@@ -103,20 +206,92 @@ func TestUnknownAgent(t *testing.T) {
 	}
 }
 
-// The usual first day: the repository has a config file of its own.
+// The usual first day: the repository has a config file, and MCPScope does not know its servers.
+// Only an entry that MCPScope takes over needs a question.
 func TestAdoptWithAFileOfTheUser(t *testing.T) {
-	home := testHome(t)
-	saveFixture(t, home)
-	t.Chdir(home)
-	for repo, server := range map[string]string{
-		"api-server": `{"command":"npx","args":["-y","@playwright/mcp"]}`,
-		"mobile-app": `{"url":"https://figma.example.com/mcp"}`,
+	for name, c := range map[string]struct {
+		entry string
+		says  string
+		asks  bool
+	}{
+		"remote":        {`{"type":"http","url":"https://figma.example.com/mcp"}`, "through MCPScope: own", true},
+		"local":         {`{"command":"npx","args":["-y","@playwright/mcp"]}`, "left as they are: own", false},
+		"holds a key":   {`{"type":"http","url":"https://figma.example.com/mcp","headers":{"X-Api-Key":"made-up-value"}}`, "left as they are, because they hold a key: own", false},
+		"other address": {`{"type":"http","url":"http://192.168.1.2/mcp"}`, "left as they are: own (MCPScope cannot use its name or address)", false},
 	} {
-		writeFile(t, repo+"/.mcp.json", `{"mcpServers":{"own":`+server+`}}`)
-		repair := "adopt ~/" + repo + " --takeover-foreign"
-		succeeds(t, "audit "+repo, "mcpscope "+repair)
-		refuses(t, "adopt "+repo, "MCPScope did not write", "--takeover-foreign", "--shadow")
-		succeeds(t, repair, "Connected "+repo)
+		t.Run(name, func(t *testing.T) {
+			home := testHome(t)
+			saveFixture(t, home)
+			t.Chdir(home)
+			const file = "api-server/.mcp.json"
+			writeFile(t, file, `{"mcpServers":{"own":`+c.entry+`}}`)
+			before := readFile(t, file)
+			line := "adopt api-server --vendors claude"
+			if c.asks {
+				refuses(t, line, "~/api-server/.mcp.json: it already has the entry own, and MCPScope did not write it", "--takeover-foreign", "--shadow")
+				line += " --takeover-foreign"
+			}
+			succeeds(t, line+" --dry-run", "Nothing was changed.", c.says, "writes in ~/api-server: .mcp.json\n")
+			if readFile(t, file) != before || readManifest(t, manifest.DefaultManifestPath()).Repos["api-server"].Path != "" {
+				t.Error("the dry run changed something")
+			}
+			succeeds(t, line, "Connected api-server.", c.says)
+			if kept := strings.Contains(readFile(t, file), `"own":`+c.entry); kept == c.asks {
+				t.Errorf("the config file has %s", readFile(t, file))
+			}
+		})
+	}
+}
+
+// Git shares .mcp.json here, so MCPScope can use Claude Code's own settings, and go back again.
+func TestAdoptWithTheClaudeFallback(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Chdir(home)
+	writeFile(t, "api-server/.mcp.json", `{"mcpServers":{}}`)
+	git(t, "api-server", "add", ".mcp.json")
+	const line = "adopt api-server --vendors claude --servers notion"
+	refuses(t, line, "~/api-server/.mcp.json: Git tracks this file", "mcpscope adopt ~/api-server --claude-local-fallback")
+	succeeds(t, line+" --claude-local-fallback --dry-run", "writes ~/.claude.json")
+	succeeds(t, line+" --claude-local-fallback", "Connected api-server.")
+	git(t, "api-server", "rm", "-q", "--cached", ".mcp.json")
+	uses := func() bool { return readManifest(t, path).Repos["api-server"].ClaudeLocalFallback }
+	succeeds(t, line)
+	if !uses() {
+		t.Error("connecting again forgot the choice")
+	}
+	for _, back := range []string{" --no-claude-local-fallback", " --claude-local-fallback=false"} {
+		succeeds(t, line+" --claude-local-fallback")
+		succeeds(t, line+back)
+		if uses() {
+			t.Errorf("%s changes nothing", back)
+		}
+	}
+	_, err := captureRun(t, strings.Fields(line+" --claude-local-fallback --no-claude-local-fallback")...)
+	var wrong *usageError
+	if !errors.As(err, &wrong) {
+		t.Errorf("both flags at once: %v", err)
+	}
+}
+
+// Agents that a repository no longer has lose the entries of MCPScope, and only these.
+func TestConnectWithFewerAgents(t *testing.T) {
+	for _, command := range []string{"adopt", "add-repo"} {
+		t.Run(command, func(t *testing.T) {
+			home := testHome(t)
+			saveFixture(t, home)
+			t.Chdir(home)
+			const file, own = "web-app/.codex/config.toml", "[mcp_servers.figma]\nurl = \"https://figma.example.com/mcp\"\n"
+			writeFile(t, file, own)
+			succeeds(t, "render")
+			if !strings.Contains(readFile(t, file), "linear") {
+				t.Fatal("Codex did not get linear")
+			}
+			succeeds(t, command+" web-app --vendors claude", "Connected web-app")
+			if got := readFile(t, file); strings.Contains(got, "linear") || !strings.Contains(got, own) {
+				t.Errorf("Codex has left, and its file is\n%s", got)
+			}
+		})
 	}
 }
 
@@ -129,14 +304,31 @@ func TestAdoptSaysWhatItDoes(t *testing.T) {
 		"writes in ~/web-app: .mcp.json, .codex/config.toml", "writes in ~/web-app-fix: .mcp.json, .codex/config.toml")
 	// linear is on already, so this run takes no server over.
 	succeeds(t, "adopt web-app", "Connected web-app.", "through MCPScope: linear", "New agent sessions use it.")
+	succeeds(t, "adopt web-app --dry-run", "no config file has to change")
 	succeeds(t, "adopt mobile-app", "No server goes through MCPScope yet. Turn one on with: mcpscope on <server> --repo mobile-app")
 	succeeds(t, "adopt docs-site --shadow --confirm untrack", "Connected docs-site read only", "servers: linear")
 	writeFile(t, "api-server/.codex/config.toml", "")
 	git(t, "api-server", "add", ".codex/config.toml")
-	succeeds(t, "adopt api-server --vendors codex", "MCPScope writes no config file there", "tracked by Git, so not changed: ~/api-server/.codex/config.toml")
+	refuses(t, "adopt api-server --vendors codex", "Git shares the config files of all these agents", "--shadow")
+	succeeds(t, "adopt api-server --vendors claude,codex", "Connected api-server.", "not for Codex: ~/api-server/.codex/config.toml: Git shares this file")
 }
 
-func TestRemoveRepoCleansEverythingOrNothing(t *testing.T) {
+// What leaves the global settings is named with its file.
+func TestAdoptNamesWhatLeavesTheGlobalSettings(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	const linear = `{"mcpServers":{"linear":{"type":"http","url":"https://linear.example.com/mcp"}}`
+	writeFile(t, ".claude.json", linear+`,"projects":{"`+home+`/web-app":`+linear+`}}}`)
+	const line = "adopt web-app --prune-global"
+	refuses(t, line, "This removes linear from ~/.claude.json", "--confirm prune")
+	succeeds(t, line+" --dry-run", "Accept it with: --confirm prune")
+	succeeds(t, line+" --confirm prune", "removed from your global settings: linear from ~/.claude.json for this folder, linear from ~/.claude.json")
+}
+
+// Disconnecting always goes through, because the person asked for it. What MCPScope may not clean
+// stays, and the report names it.
+func TestRemoveRepoNamesWhatStays(t *testing.T) {
 	home := testHome(t)
 	path := saveFixture(t, home)
 	t.Chdir(home)
@@ -145,8 +337,11 @@ func TestRemoveRepoCleansEverythingOrNothing(t *testing.T) {
 	for _, name := range []string{"web-app/.mcp.json", "web-app/.codex/config.toml"} {
 		files[name] = readFile(t, name)
 	}
-	unchanged := func(when string) {
+	connected := func(when string) {
 		t.Helper()
+		if _, ok := readManifest(t, path).Repos["web-app"]; !ok {
+			t.Errorf("%s: web-app is not connected", when)
+		}
 		for name, want := range files {
 			if raw, err := os.ReadFile(name); err != nil || string(raw) != want {
 				t.Errorf("%s: %s changed: %v", when, name, err)
@@ -154,18 +349,27 @@ func TestRemoveRepoCleansEverythingOrNothing(t *testing.T) {
 		}
 	}
 
-	git(t, "web-app", "add", "-f", ".mcp.json")
-	refuses(t, "remove-repo web-app --clean", "web-app is still connected", "~/web-app/.mcp.json: Git tracks it.", "mcpscope remove-repo web-app")
-	out, err := captureRun(t, "remove-repo", "web-app", "--clean", "--json")
-	got := decode[struct {
-		Removed *string
-		Cleaned *bool
-		Left    []leftFile
-	}](t, out)
-	if err == nil || got.Cleaned == nil || *got.Cleaned || *got.Removed != "" || len(got.Left) != 1 || got.Left[0].Path != filepath.Join(home, "web-app/.mcp.json") {
-		t.Errorf("%v: %s", err, out)
+	refuses(t, "remove-repo web-ap --clean", `Did you mean "web-app"?`)
+	if left, err := migrate.ListBackups(home); err != nil || len(left) > 0 {
+		t.Errorf("nothing was changed, but there are backups: %v %v", left, err)
 	}
-	unchanged("after the refusal")
+	git(t, "web-app", "add", "-f", ".mcp.json")
+	got := decode[migrate.DisconnectReport](t, succeeds(t, "remove-repo web-app --clean --json"))
+	if got.Removed != "web-app" || got.Cleaned || len(got.Left) != 1 || got.Left[0].Path != filepath.Join(home, "web-app/.mcp.json") {
+		t.Errorf("%+v", got)
+	}
+	if _, ok := readManifest(t, path).Repos["web-app"]; ok {
+		t.Error("web-app is still connected")
+	}
+	if _, err := os.Stat("web-app/.codex/config.toml"); err == nil || readFile(t, "web-app/.mcp.json") != files["web-app/.mcp.json"] {
+		t.Errorf("only the file in Git stays: %v", err)
+	}
+	succeeds(t, "restore "+got.BackupID, "Put web-app back")
+	connected("after the first restore")
+
+	out := succeeds(t, "remove-repo web-app --clean", "could not remove everything", "~/web-app/.mcp.json: Git tracks this file", "Take out by hand: linear")
+	succeeds(t, "restore "+restoreID(t, out), "Put web-app back")
+	connected("after the second restore")
 
 	git(t, "web-app", "rm", "-q", "--cached", ".mcp.json")
 	out = succeeds(t, "remove-repo web-app --clean", "Disconnected web-app and removed what MCPScope wrote into it.")
@@ -175,10 +379,20 @@ func TestRemoveRepoCleansEverythingOrNothing(t *testing.T) {
 		}
 	}
 	succeeds(t, "restore "+restoreID(t, out), "Put web-app back")
-	if _, back := readManifest(t, path).Repos["web-app"]; !back {
-		t.Error("the backup did not connect web-app again")
+	connected("after the last restore")
+}
+
+// The files of a worktree belong to its main repository again when its own entry goes.
+func TestRemoveRepoOfAWorktree(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	addWorktree(t, "web-app", filepath.Join(home, "web-app-fix"))
+	succeeds(t, "adopt web-app-fix --servers notion --confirm worktree")
+	succeeds(t, "remove-repo web-app-fix --clean", "It is a worktree of web-app, so its agents get the servers of web-app now.")
+	if got := readFile(t, "web-app-fix/.mcp.json"); !strings.Contains(got, "/web-app/") || strings.Contains(got, "/web-app-fix/") {
+		t.Errorf("the worktree does not have the servers of web-app: %s", got)
 	}
-	unchanged("after the restore")
 }
 
 func TestRemoveRepoWithoutFilesOfMCPScope(t *testing.T) {
@@ -196,7 +410,7 @@ func TestRemoveRepoWithoutFilesOfMCPScope(t *testing.T) {
 	if err := os.RemoveAll("web-app"); err != nil {
 		t.Fatal(err)
 	}
-	succeeds(t, "remove-repo web-app --clean", "Its folder is gone")
+	succeeds(t, "remove-repo web-app --clean", "Disconnected web-app", "folder", "is gone")
 	if m := readManifest(t, path); len(m.Repos) != 0 {
 		t.Errorf("still connected: %v", m.Repos)
 	}

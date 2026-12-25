@@ -4,12 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/brandonwie/mcpscope/internal/failure"
 )
 
 // This scope cannot collide with a valid catalog or broker ID.
@@ -66,36 +67,52 @@ func gatewayResult(w http.ResponseWriter, id json.RawMessage, data any) {
 	writeRPCResult(w, id, result)
 }
 
-func gatewayError(w http.ResponseWriter, id json.RawMessage, msg string) {
-	result, _ := json.Marshal(map[string]any{"isError": true, "content": []map[string]string{{"type": "text", "text": "MCPScope: " + msg}}})
-	writeRPCResult(w, id, result)
-}
+// mistake is a request that no server could answer.
+func mistake(text string) error { return &refused{words: failure.Words{Cause: text}} }
 
 // Resolve catalog names, never caller-supplied broker IDs. Snapshot the
 // assignment and its revocable grant together before doing any upstream I/O.
+// The key is right also when an error comes back.
 func (d *Daemon) gatewayTarget(slug, name string) (upstream, error) {
 	d.mu.RLock()
-	defer d.mu.RUnlock()
 	repo := d.manifest.Repos[slug]
 	t, assigned := repo.Servers[name]
-	srv := d.manifest.Servers[name]
-	key := scope{slug, srv.EffectiveBrokerID(name)}
-	g := d.grants[key]
-	if assigned && (t.EffectiveExposure() == "native" || g.exposure == "native") {
-		return upstream{}, fmt.Errorf("server %q is exposed natively on Plane A. Plane B cannot access Plane A servers", name)
+	srv, known := d.manifest.Servers[name]
+	u := upstream{key: scope{slug, srv.EffectiveBrokerID(name)}, srv: srv}
+	u.st, u.g = d.states[u.key.server], d.grants[u.key]
+	eligible := d.gateways[slug] && t.Enabled && (srv.UsesDaemonProxy() || (srv.Transport == "stdio" && srv.AllowDaemonStdio)) &&
+		u.st != nil && !d.kills[u.key.server] && u.g.enabled && u.g.exposure == "gateway" && u.g.ctx.Err() == nil
+	d.mu.RUnlock()
+	switch {
+	case !known:
+		return u, &refused{words: failure.Words{Cause: "MCPScope has no server with this name", Fix: "List the servers with the tool mcpscope_list"}}
+	case !assigned:
+		off := failure.Server{Name: name}.Blocked(failure.Off, slug)
+		off.Command = "mcpscope toggle " + slug + " " + name + " on --exposure gateway" // running agents get it at once
+		return u, &refused{failure.Off, off}
+	case t.EffectiveExposure() == "native" || u.g.exposure == "native":
+		return u, notLive(name, slug)
+	case slices.ContainsFunc(repo.Vendors, func(agent string) bool { return !srv.AllowsVendor(agent) }):
+		return u, mistake(name + " is only for some agents of " + slug + ", and all of them use the gateway")
+	case !eligible:
+		return u, d.blocked(u.key, srv, "gateway")
 	}
-	for _, rv := range repo.Vendors {
-		if !srv.AllowsVendor(rv) {
-			return upstream{}, fmt.Errorf("server %q restricts vendor %q and cannot be served via shared repo gateway", name, rv)
-		}
+	return u, nil
+}
+
+// attachGateway makes u ready for a request: its account is signed in, and a local server runs.
+func (d *Daemon) attachGateway(u *upstream, worktree string) (release func(), err error) {
+	if signedIn, _, _ := d.serverAuthState(u.key.server, u.srv); !signedIn {
+		return nil, d.blocked(u.key, u.srv, "gateway")
 	}
-	st := d.states[key.server]
-	eligible := d.gateways[slug] && assigned && t.Enabled && t.EffectiveExposure() == "gateway" &&
-		(srv.UsesDaemonProxy() || (srv.Transport == "stdio" && srv.AllowDaemonStdio))
-	if !eligible || st == nil || d.kills[key.server] || !g.enabled || g.exposure != "gateway" || g.ctx.Err() != nil {
-		return upstream{}, fmt.Errorf("server %q is unavailable in this gateway", name)
+	if u.srv.Transport != "stdio" {
+		return func() {}, nil
 	}
-	return upstream{key: key, srv: srv, st: st, g: g}, nil
+	release, err = d.attachStdio(u, worktree)
+	if err != nil && u.g.ctx.Err() != nil { // somebody turned the server off meanwhile
+		err = d.blocked(u.key, u.srv, "gateway")
+	}
+	return release, err
 }
 
 func (d *Daemon) gatewayNames(slug string) []string {
@@ -166,42 +183,31 @@ func (d *Daemon) gatewayCall(ctx context.Context, w http.ResponseWriter, slug, w
 		Name      string
 		Arguments json.RawMessage
 	}
-	record := func(server, tool, errMsg string) {
-		if server == "" {
-			server = "gateway:" + slug
-		}
-		d.recordActivity(ActivityEvent{
-			Server:      server,
-			Repo:        slug,
-			Method:      "gateway/" + call.Name,
-			Tool:        tool,
-			CacheStatus: "SKIP",
-			StatusCode:  http.StatusOK,
-			LatencyMS:   time.Since(started).Milliseconds(),
-			Error:       errMsg,
-		})
-	}
-	fail := func(server, tool, msg string) {
-		gatewayError(w, req.ID, msg)
-		record(server, tool, msg)
+	ev := ActivityEvent{Server: "gateway:" + slug, Repo: slug, Method: "gateway/", CacheStatus: "SKIP"}
+	fail := func(err error) {
+		words, blocked := d.inWords(ev.Server, err)
+		writeRPCResult(w, req.ID, toolError("MCPScope: "+words.String()))
+		ev.Error, ev.Reason, ev.Blocked = err.Error(), words.Cause, blocked
+		d.recordRPC(ev, started)
 	}
 	if json.Unmarshal(req.Params, &call) != nil {
-		fail("", "", "invalid tool parameters")
+		fail(mistake("invalid tool parameters"))
 		return
 	}
+	ev.Method += call.Name
 	rawArgs := bytes.TrimSpace(call.Arguments)
 	if len(rawArgs) == 0 || bytes.Equal(rawArgs, []byte("null")) {
 		rawArgs = json.RawMessage("{}")
 	}
 	decode := func(dst any) bool {
 		if rawArgs[0] != '{' {
-			fail("", "", "invalid arguments for "+call.Name)
+			fail(mistake("invalid arguments for " + call.Name))
 			return false
 		}
 		dec := json.NewDecoder(bytes.NewReader(rawArgs))
 		dec.DisallowUnknownFields()
 		if dec.Decode(dst) != nil || dec.Decode(&struct{}{}) != io.EOF {
-			fail("", "", "invalid arguments for "+call.Name)
+			fail(mistake("invalid arguments for " + call.Name))
 			return false
 		}
 		return true
@@ -210,7 +216,7 @@ func (d *Daemon) gatewayCall(ctx context.Context, w http.ResponseWriter, slug, w
 	case "mcpscope_list":
 		if decode(&struct{}{}) {
 			gatewayResult(w, req.ID, map[string]any{"servers": d.gatewayList(slug, worktree)})
-			record("", "", "")
+			d.recordRPC(ev, started)
 		}
 	case "mcpscope_search_tools":
 		var args struct {
@@ -222,17 +228,17 @@ func (d *Daemon) gatewayCall(ctx context.Context, w http.ResponseWriter, slug, w
 		if !decode(&args) {
 			return
 		}
-		targetSrv := ""
 		if args.Server != nil {
-			targetSrv = *args.Server
+			u, _ := d.gatewayTarget(slug, *args.Server)
+			ev.Server = u.key.server
 		}
 		result, err := d.gatewaySearch(ctx, slug, worktree, args.Server, strings.ToLower(args.Query), max(1, min(50, args.Limit)), bypass)
 		if err != nil {
-			fail(targetSrv, "", err.Error())
+			fail(err)
 			return
 		}
 		gatewayResult(w, req.ID, result)
-		record(targetSrv, "", "")
+		d.recordRPC(ev, started)
 	case "mcpscope_call_tool":
 		var args struct {
 			Server, Tool string
@@ -241,46 +247,63 @@ func (d *Daemon) gatewayCall(ctx context.Context, w http.ResponseWriter, slug, w
 		if !decode(&args) {
 			return
 		}
+		ev.Tool = args.Tool
 		if strings.TrimSpace(args.Server) == "" || strings.TrimSpace(args.Tool) == "" {
-			fail(args.Server, args.Tool, "server and tool are required")
+			fail(mistake("server and tool are required"))
 			return
 		}
+		u, err := d.gatewayTarget(slug, args.Server)
+		ev.Server = u.key.server
 		innerArgs := bytes.TrimSpace(args.Arguments)
 		if len(innerArgs) == 0 || bytes.Equal(innerArgs, []byte("null")) {
 			innerArgs = json.RawMessage("{}")
 		}
 		if innerArgs[0] != '{' {
-			fail(args.Server, args.Tool, "arguments must be an object")
+			fail(mistake("arguments must be an object"))
 			return
 		}
-		u, err := d.gatewayTarget(slug, args.Server)
+		release := func() {}
+		if err == nil {
+			release, err = d.attachGateway(&u, worktree)
+		}
 		if err != nil {
-			fail(args.Server, args.Tool, err.Error())
+			fail(err)
 			return
 		}
-		if auth, _, _ := d.serverAuthState(u.key.server, u.srv); !auth {
-			msg := "server requires sign-in"
-			if u.srv.EffectiveAuthTier() == "vaulted_header" {
-				msg = fmt.Sprintf("server %q is missing a vaulted header secret (run: mcpscope vault set-header)", args.Server)
-			}
-			fail(u.key.server, args.Tool, msg)
-			return
-		}
-		if u.srv.Transport == "stdio" {
-			release, err := d.attachStdio(&u, worktree)
-			if err != nil {
-				fail(u.key.server, args.Tool, err.Error())
-				return
-			}
-			defer release()
-		}
+		defer release()
 		req.Params, _ = json.Marshal(map[string]any{"name": args.Tool, "arguments": json.RawMessage(innerArgs)})
 		ctx, cancel := u.g.bind(ctx)
 		defer cancel()
 		d.callUpstreamTool(ctx, w, u, req, args.Tool, bypass, started)
 	default:
-		fail("", "", "unknown gateway tool")
+		fail(mistake("unknown gateway tool"))
 	}
+}
+
+type gatewayTool struct {
+	Name, Description string
+	InputSchema       json.RawMessage
+	Annotations       struct{ ReadOnlyHint bool }
+}
+
+// gatewayTools lists the tools of one server behind the gateway.
+func (d *Daemon) gatewayTools(ctx context.Context, u upstream, worktree string, bypass bool) ([]gatewayTool, error) {
+	release, err := d.attachGateway(&u, worktree)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	ctx, cancel := u.g.bind(ctx)
+	defer cancel()
+	raw, _, err := d.callUpstreamToolsList(ctx, u, rpcRequest{Method: "tools/list", Params: json.RawMessage("{}")}, bypass)
+	if err != nil && u.g.ctx.Err() != nil {
+		err = d.blocked(u.key, u.srv, "gateway")
+	}
+	var list struct{ Tools []gatewayTool }
+	if err == nil {
+		err = json.Unmarshal(raw, &list)
+	}
+	return list.Tools, err
 }
 
 func (d *Daemon) gatewaySearch(ctx context.Context, slug, worktree string, server *string, query string, limit int, bypass bool) (map[string]any, error) {
@@ -299,56 +322,23 @@ func (d *Daemon) gatewaySearch(ctx context.Context, slug, worktree string, serve
 			}
 			continue
 		}
-		if auth, _, _ := d.serverAuthState(u.key.server, u.srv); !auth {
-			if server != nil {
-				if u.srv.EffectiveAuthTier() == "vaulted_header" {
-					return nil, fmt.Errorf("server %q is missing a vaulted header secret (run: mcpscope vault set-header)", name)
-				}
-				return nil, fmt.Errorf("server %q requires sign-in", name)
-			}
+		if signedIn, _, _ := d.serverAuthState(u.key.server, u.srv); !signedIn && server == nil {
 			skipped = append(skipped, name)
 			continue
 		}
 		if len(tools) >= limit {
 			continue
 		}
-		release := func() {}
-		if u.srv.Transport == "stdio" {
-			release, err = d.attachStdio(&u, worktree)
-			if err != nil {
-				if server != nil {
-					return nil, err
-				}
-				skippedErrors[name] = err.Error()
-				continue
-			}
-		}
-		sctx, scancel := u.g.bind(ctx)
-		raw, _, err := d.callUpstreamToolsList(sctx, u, rpcRequest{Method: "tools/list", Params: json.RawMessage("{}")}, bypass)
-		scancel()
-		release()
+		found, err := d.gatewayTools(ctx, u, worktree, bypass)
 		if err != nil {
 			if server != nil {
 				return nil, err
 			}
-			skippedErrors[name] = err.Error()
+			words, _ := d.inWords(u.key.server, err)
+			skippedErrors[name] = words.String()
 			continue
 		}
-		var list struct {
-			Tools []struct {
-				Name, Description string
-				InputSchema       json.RawMessage
-				Annotations       struct{ ReadOnlyHint bool }
-			}
-		}
-		if err := json.Unmarshal(raw, &list); err != nil {
-			if server != nil {
-				return nil, err
-			}
-			skippedErrors[name] = err.Error()
-			continue
-		}
-		for _, t := range list.Tools {
+		for _, t := range found {
 			if !strings.Contains(strings.ToLower(t.Name), query) && !strings.Contains(strings.ToLower(t.Description), query) {
 				continue
 			}

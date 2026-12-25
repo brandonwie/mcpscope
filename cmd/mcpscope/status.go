@@ -28,11 +28,8 @@ func cmdStatus(args []string) error {
 	if errors.Is(err, os.ErrNotExist) {
 		return noManifest(*mPath)
 	}
-	if err != nil {
-		return err
-	}
 	slug := ""
-	if *repo != "" {
+	if *repo != "" && err == nil {
 		if slug, err = findRepo(m, *repo); err != nil {
 			return err
 		}
@@ -42,6 +39,11 @@ func cmdStatus(args []string) error {
 	defer cancel()
 	snap, err := status.Collect(ctx, *mPath)
 	if err != nil {
+		if snap != nil && *asJSON { // the settings are damaged, and the app shows what helps
+			if err := printJSON(snap); err != nil {
+				return err
+			}
+		}
 		return err
 	}
 	if slug != "" {
@@ -49,9 +51,6 @@ func cmdStatus(args []string) error {
 	}
 	if *asJSON {
 		return printJSON(snap)
-	}
-	if err := checkOldHome(*mPath); err != nil {
-		say("%s\n", sentence(err.Error()))
 	}
 	status.WriteText(term.New(os.Stdout), snap, slug)
 	return nil

@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -20,19 +21,29 @@ func TestAuditKnowsWhatIsConnected(t *testing.T) {
 	t.Chdir(home)
 	refuses(t, "audit web-ap", `Did you mean "web-app"?`)
 	refuses(t, "audit ./nothing-here", "~/nothing-here is not a folder")
-	succeeds(t, "audit api-server", "It has no MCP settings yet. Connect it: mcpscope adopt ~/api-server")
-	succeeds(t, "audit web-app", "Connected, but its config files do not have its servers. Write them with: mcpscope render --repo web-app")
+	succeeds(t, "audit api-server", "You can connect it.\n  Next: mcpscope adopt ~/api-server\n")
+	if out := succeeds(t, "audit web-app", "`mcpscope render --repo web-app`"); strings.Contains(out, "Next:") {
+		t.Errorf("it names two commands:\n%s", out)
+	}
 	succeeds(t, "render")
-	succeeds(t, "audit web-app", "Connected. Its servers go through MCPScope.")
+	succeeds(t, "audit web-app", "web-app is already connected.", "\n  Next: mcpscope verify web-app linear\n", "0 problems, ")
 	succeeds(t, "adopt mobile-app --shadow")
-	succeeds(t, "audit mobile-app", "Connected read only.")
+	succeeds(t, "audit mobile-app", "connected read only")
+
+	if err := os.MkdirAll("api-server/cmd", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	addWorktree(t, "api-server", "../api-server-fix")
+	for _, dir := range []string{"api-server/cmd", "api-server-fix"} {
+		succeeds(t, "audit "+dir, "Next: mcpscope adopt ~/api-server\n") // only whole repositories can be connected
+	}
 
 	writeFile(t, path, "{") // with these settings, nobody knows what is connected
 	refuses(t, "audit api-server", "manifest")
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	succeeds(t, "audit api-server", "Connect it: mcpscope adopt ~/api-server")
+	succeeds(t, "audit api-server", "Next: mcpscope adopt ~/api-server\n")
 }
 
 func TestAuditNamesTheFilesInTheWay(t *testing.T) {
@@ -40,9 +51,10 @@ func TestAuditNamesTheFilesInTheWay(t *testing.T) {
 	saveFixture(t, home)
 	t.Chdir(home)
 	succeeds(t, "render")
-	writeFile(t, "web-app/.mcp.json", `{"mcpServers":{}}`)
-	const file, repair = "~/web-app/.mcp.json: it changed after MCPScope wrote it.", "mcpscope adopt ~/web-app --takeover-foreign"
-	succeeds(t, "audit web-app", "fail  Claude Code  "+file, repair, "1 problem, ")
+	const path = "web-app/.mcp.json"
+	writeFile(t, path, strings.Replace(readFile(t, path), `"url": `, `"timeout": 5, "url": `, 1))
+	const file, repair = "~/web-app/.mcp.json: somebody changed the entry linear after MCPScope wrote it.", "mcpscope adopt ~/web-app --takeover-foreign"
+	succeeds(t, "audit web-app", "fail  Claude Code  "+file+"\n", repair+"\n", "1 problem, ")
 	found := decode[struct {
 		Repos []struct {
 			Conflicts []struct{ Code, Message, Remediation string }
@@ -55,10 +67,50 @@ func TestAuditNamesTheFilesInTheWay(t *testing.T) {
 	succeeds(t, "audit web-app", "0 problems, ")
 }
 
+// The scan names the folders that can be connected: a whole repository, and nothing below it.
+func TestScanGroupsByRepository(t *testing.T) {
+	home := testHome(t)
+	t.Chdir(home)
+	const file = `{"mcpServers":{"figma":{"type":"http","url":"https://figma.example.com/mcp"}}}`
+	git(t, home, "init", "-q", "dev/web-app")
+	addWorktree(t, "dev/web-app", "../web-app-fix")
+	writeFile(t, "dev/plain/.mcp.json", file)
+	succeeds(t, "scan dev", "~/dev/plain  not in Git\n  .mcp.json  Claude Code  figma\n", "MCPScope connects Git repositories.")
+	for _, dir := range []string{"web-app", "web-app/packages/shop", "web-app-fix"} {
+		writeFile(t, "dev/"+dir+"/.mcp.json", file)
+	}
+	succeeds(t, "scan dev", "Found 4 config files in 1 folder.", "\n~/dev/web-app\n", "\n  .mcp.json ", "\n  packages/shop/.mcp.json ", "\n  ~/dev/web-app-fix/.mcp.json ",
+		"\nConnect it with: mcpscope adopt ~/dev/web-app\n")
+	git(t, home, "init", "-q", "dev/api-server")
+	writeFile(t, "dev/api-server/.mcp.json", "{")
+	succeeds(t, "scan dev", "has a mistake: ", "Connect one of these repositories with: mcpscope adopt <folder>")
+}
+
+// The plan says for each server what an import does with it, and under which name.
+func TestOnboardSaysWhatHappensToEachServer(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	writeFile(t, home+"/.claude.json", `{"mcpServers":{
+		"Figma Design": {"type":"http","url":"https://figma.example.com/mcp"},
+		"linear": {"type":"http","url":"https://linear.example.com/mcp"},
+		"shop": {"type":"http","url":"https://shop.example.com/mcp","headers":{"X-Api-Key":"made-up-value"}}}}`)
+	out := succeeds(t, "onboard", "Found 3 servers", "figma-design  remote  Claude Code  Ready to import.", "Already in MCPScope", "--vault-headers", "Import 1 server with: mcpscope onboard --apply --plan-sha ")
+	sha := strings.Fields(out[strings.Index(out, "--plan-sha "):])[1]
+	succeeds(t, "onboard --apply --prune-global --plan-sha "+sha, "Imported 1 server.", "removed from: ~/.claude.json", "mcpscope restore ")
+	if m := readManifest(t, path); m.Servers["figma-design"].URL == "" {
+		t.Errorf("it is not in the settings: %+v", m.Servers)
+	}
+}
+
 func TestVerifyNeedsAServerThatIsOn(t *testing.T) {
 	home := testHome(t)
 	saveFixture(t, home)
 	t.Chdir(home)
+	refuses(t, "verify web-app linear", "the MCPScope service is not running. Start it with: mcpscope service install")
+	out, _ := captureRun(t, "verify", "web-app", "linear", "--json")
+	if rep := decode[migrate.VerifyReport](t, out); rep.OK || len(rep.VendorChecks) != 2 {
+		t.Errorf("without a service the JSON says %+v", rep)
+	}
 	service := &serviceState{}
 	fakeService(t, home, service.ServeHTTP)
 	refuses(t, "verify web-app notion --kill-test", "notion is off in web-app. Turn it on with: mcpscope on notion --repo web-app")
@@ -67,7 +119,7 @@ func TestVerifyNeedsAServerThatIsOn(t *testing.T) {
 	succeeds(t, "adopt mobile-app --shadow")
 	refuses(t, "verify mobile-app linear", "mobile-app is connected read only")
 
-	out, _ := captureRun(t, "verify", "web-app", "notion", "--json")
+	out, _ = captureRun(t, "verify", "web-app", "notion", "--json")
 	if rep := decode[migrate.VerifyReport](t, out); rep.OK || rep.RepoSlug != "web-app" || len(rep.Failures) != 1 || !strings.HasPrefix(rep.Failures[0], "notion is off in web-app.") {
 		t.Errorf("the JSON says %+v", rep)
 	}
@@ -90,6 +142,29 @@ func TestDoctorCountsAMissingService(t *testing.T) {
 			t.Errorf("the JSON says %+v, ok %v", c, report.OK)
 		}
 	}
+}
+
+// Settings that are gone or damaged are a finding with a way out, also in the JSON.
+func TestDoctorWithoutUsableSettings(t *testing.T) {
+	path := filepath.Join(testHome(t), "manifest.json")
+	check := func(message, repair string) {
+		t.Helper()
+		out, err := captureRun(t, "doctor")
+		if err == nil || !strings.Contains(out, "fail  settings  "+message) || !strings.Contains(out, "\n                "+repair) || !strings.Contains(out, "\n1 problem, ") {
+			t.Errorf("%v\n%s", err, out)
+		}
+		out, err = captureRun(t, "doctor", "--json")
+		rep := decode[struct {
+			OK     bool
+			Checks []struct{ Message, Remediation string }
+		}](t, out)
+		if err == nil || rep.OK || len(rep.Checks) != 1 || !strings.HasPrefix(rep.Checks[0].Message, message) || !strings.HasPrefix(rep.Checks[0].Remediation, repair) {
+			t.Errorf("the JSON says %+v, %v", rep, err)
+		}
+	}
+	check("There is no settings file yet at ~/manifest.json.", "Make one with: mcpscope init")
+	writeFile(t, path, "{\n\"servers\": oops")
+	check("MCPScope's settings file ~/manifest.json is damaged in line 2", "Correct the file.")
 }
 
 // Ctrl-C in the pause test must not leave the server paused in every repository.

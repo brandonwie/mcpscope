@@ -1,0 +1,172 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"math"
+	"os"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/brandonwie/mcpscope/internal/migrate"
+	"github.com/brandonwie/mcpscope/internal/term"
+)
+
+// listedBackup adds what only the list needs.
+type listedBackup struct {
+	migrate.BackupRecord
+	SizeBytes int64 `json:"size_bytes"`
+}
+
+func setupBackups(fs *flag.FlagSet) action {
+	stateDir := stateDirFlag(fs)
+	olderThan := fs.String("older-than", "", "with delete: all backups older than this `age`, such as 30d")
+	asJSON := jsonFlag(fs)
+	return func(args []string) error {
+		if len(args) > 0 && args[0] == "delete" {
+			return deleteBackups(*stateDir, args[1:], *olderThan, *asJSON)
+		}
+		if len(args) > 1 {
+			return usagef("unexpected argument %q", args[1])
+		}
+		if *olderThan != "" {
+			return usagef("--older-than is only for: mcpscope backups delete")
+		}
+		list, err := migrate.ListBackups(*stateDir)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			sized := make([]listedBackup, len(list))
+			for i, b := range list {
+				sized[i] = listedBackup{b, migrate.BackupSize(*stateDir, b.ID)}
+			}
+			return printJSON(sized)
+		}
+		printBackups(term.New(os.Stdout), list)
+		return nil
+	}
+}
+
+func printBackups(p *term.Printer, list []migrate.BackupRecord) {
+	if len(list) == 0 {
+		p.Printf("There are no backups. MCPScope makes one before it changes a config file.\n")
+		return
+	}
+	rows := make([][]string, len(list))
+	for i, b := range list {
+		note := ""
+		if b.RestoredAt != "" {
+			note = "restored " + localTime(b.RestoredAt)
+		}
+		rows[i] = []string{b.ID, localTime(b.CreatedAt), changeOf(b, list), p.Dim(note)}
+	}
+	p.Table("", rows)
+	p.Printf("Take one of these changes back with: mcpscope restore <backup-id>\nDelete old ones with: mcpscope backups delete --older-than 30d\n")
+}
+
+// deleteBackups deletes the named backups, or all that are older than age.
+func deleteBackups(stateDir string, ids []string, age string, asJSON bool) error {
+	switch {
+	case len(ids) == 0 && age == "":
+		return usagef("missing <backup-id>, or --older-than 30d for all old ones")
+	case len(ids) > 0 && age != "":
+		return usagef("name the backups or use --older-than, but not both")
+	}
+	list, err := migrate.ListBackups(stateDir)
+	if err != nil {
+		return err
+	}
+	if age != "" {
+		limit, err := parseAge(age)
+		if err != nil {
+			return err
+		}
+		before := time.Now().Add(-limit)
+		for _, b := range list {
+			if made, err := time.Parse(time.RFC3339, b.CreatedAt); err == nil && made.Before(before) {
+				ids = append(ids, b.ID)
+			}
+		}
+	}
+	for _, id := range ids {
+		if !slices.ContainsFunc(list, func(b migrate.BackupRecord) bool { return b.ID == id }) {
+			return unknownBackup(list, id)
+		}
+	}
+	deleted, err := migrate.DeleteBackups(stateDir, ids)
+	switch {
+	case asJSON: // also next to an error, because some can be gone by then
+		if e := printJSON(map[string]any{"deleted": deleted}); err == nil {
+			err = e
+		}
+	case len(ids) == 0:
+		say("No backup is that old.\n")
+	case len(deleted) > 0:
+		say("Deleted %s for good.\n", count(len(deleted), "backup", "backups"))
+	}
+	return err
+}
+
+// parseAge reads an age such as 30d, 4w or 12h.
+func parseAge(age string) (time.Duration, error) {
+	units := map[byte]time.Duration{'h': time.Hour, 'd': 24 * time.Hour, 'w': 7 * 24 * time.Hour}
+	last := len(age) - 1
+	n, err := strconv.ParseUint(age[:last], 10, 16)
+	// An age that is too large for a Duration would be negative, and then every backup is old.
+	if unit := units[age[last]]; err == nil && unit > 0 && time.Duration(n) <= math.MaxInt64/unit {
+		return time.Duration(n) * unit, nil
+	}
+	return 0, usagef("--older-than takes a number of days, weeks or hours, such as 30d, 4w or 12h, and not %q", age)
+}
+
+// changeWords say what MCPScope did after it made a backup, by the kind of the backup.
+var changeWords = map[string]string{
+	"connect": "connected", "read_only": "connected read only:", "disconnect": "disconnected", "restore": "restored",
+	"import": "imported servers", "move": "moved the files of version 0.2", "start_over": "started over",
+}
+
+// changeOf names the change that a restore of a backup takes back. all are the backups that there
+// are: the backup of a restore only names the one that it restored.
+func changeOf(b migrate.BackupRecord, all []migrate.BackupRecord) string {
+	words := changeWords[b.Kind]
+	if words == "" {
+		words = b.Kind
+	}
+	switch {
+	case b.RepoPath != "": // the other kinds are not about one repository
+		return words + " " + b.RepoSlug
+	case b.Kind != "restore":
+		return words
+	}
+	i := slices.IndexFunc(all, func(old migrate.BackupRecord) bool { return old.ID == b.RestoreOf })
+	switch {
+	case i < 0:
+		return "restored a backup"
+	case all[i].Kind == "restore":
+		return "took a restore back"
+	}
+	return "took back: " + changeOf(all[i], nil)
+}
+
+// localTime shows a stored UTC time as the clock on the wall shows it.
+func localTime(stamp string) string {
+	t, err := time.Parse(time.RFC3339, stamp)
+	if err != nil {
+		return stamp
+	}
+	return t.Local().Format("2006-01-02 15:04")
+}
+
+func unknownBackup(backups []migrate.BackupRecord, id string) error {
+	var ids []string
+	for _, b := range backups {
+		ids = append(ids, b.ID)
+	}
+	hint := didYouMean(id, ids)
+	if hint == "" {
+		hint = "."
+	}
+	return fmt.Errorf("there is no backup %q%s List them with: mcpscope backups", id, hint)
+}

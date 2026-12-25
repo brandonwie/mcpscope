@@ -17,6 +17,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/renderer"
+	"github.com/brandonwie/mcpscope/internal/words"
 )
 
 type ApplyOptions struct {
@@ -47,7 +48,7 @@ func Apply(o ApplyOptions) (*ApplyResult, error) {
 	if err := o.defaults(); err != nil {
 		return nil, err
 	}
-	r := &ApplyResult{DryRun: o.DryRun, ImportedServers: []string{}, VaultedServers: []string{}, SkippedServers: []string{}, PrunedGlobal: []string{}}
+	r := &ApplyResult{DryRun: o.DryRun, ImportedServers: []string{}, VaultedServers: []string{}, SkippedServers: []string{}, PrunedGlobal: []string{}, Warnings: []string{}}
 	var cfg manifest.BrokerConfig
 	apply := func() error {
 		i, err := inspect(o.Options)
@@ -55,7 +56,7 @@ func Apply(o ApplyOptions) (*ApplyResult, error) {
 			return err
 		}
 		if o.PlanSHA != "" && o.PlanSHA != i.plan.PlanSHA256 {
-			return errors.New("onboarding plan SHA mismatch; rescan before applying")
+			return errors.New("the list changed since you looked, so nothing was imported: check it and import again (onboarding plan SHA mismatch)")
 		}
 		r.PlanSHA256, r.Warnings = i.plan.PlanSHA256, i.plan.Warnings
 		changes, err := i.prepare(o, r)
@@ -69,12 +70,13 @@ func Apply(o ApplyOptions) (*ApplyResult, error) {
 		}
 		return store.WithWriteLock(func(w *oauth.Writer) error {
 			check := func() error {
-				fresh, err := Scan(o.Options)
+				fresh, err := inspect(o.Options)
 				if err != nil {
 					return err
 				}
-				if fresh.PlanSHA256 != r.PlanSHA256 {
-					return errors.New("onboarding sources changed before apply")
+				// An editor does not take the lock, and its change would get lost here.
+				if fresh.plan.PlanSHA256 != r.PlanSHA256 || !bytes.Equal(fresh.manifestRaw, i.manifestRaw) {
+					return errors.New("some settings changed just before the import: check the list and import again (onboarding sources changed before apply)")
 				}
 				return nil
 			}
@@ -93,7 +95,7 @@ func Apply(o ApplyOptions) (*ApplyResult, error) {
 						return err
 					}
 					if !bytes.Equal(current, i.files[path]) {
-						return errors.New("global config changed during apply")
+						return fmt.Errorf("an agent changed %s during the import: check the list and import again (global config changed during apply)", words.Path(path))
 					}
 					if err := migrate.WriteGlobalConfigVerified(path, i.targets[path], i.modes[path], changes.updated[path]); err != nil {
 						return err
@@ -154,7 +156,7 @@ func (i *inventory) prepare(o ApplyOptions, r *ApplyResult) (*changeSet, error) 
 				}
 				ref := HeaderRef(c.ID, k)
 				if refs[ref] || strings.ContainsAny(v, "\r\n") {
-					return nil, errors.New("invalid or conflicting header values")
+					return nil, fmt.Errorf("the headers of %s cannot be stored: two of them get the same name, or one has a line break", c.ID)
 				}
 				refs[ref] = true
 				ch.secrets = append(ch.secrets, header{ref, s.URL, v})
@@ -177,12 +179,13 @@ func (i *inventory) prepare(o ApplyOptions, r *ApplyResult) (*changeSet, error) 
 		}
 	}
 	if len(selected) > 0 {
-		return nil, errors.New("unknown onboarding candidate")
+		return nil, fmt.Errorf("your agents have no server that would be called %s (unknown onboarding candidate)", strings.Join(slices.Sorted(maps.Keys(selected)), " or "))
 	}
 	if err := i.catalog.Validate(); err != nil {
 		return nil, err
 	}
-	r.PrunedGlobal = slices.Sorted(maps.Keys(ch.prune))
+	// Not the plain result, which is nil without a file and would be null in JSON.
+	r.PrunedGlobal = append(r.PrunedGlobal, slices.Sorted(maps.Keys(ch.prune))...)
 	for _, path := range r.PrunedGlobal {
 		raw := i.files[path]
 		ids := ch.prune[path]
@@ -234,7 +237,7 @@ func pruneJSON(raw []byte, ids map[string]bool) ([]byte, error) {
 	}
 	for name := range ids {
 		if _, ok := servers[name]; !ok {
-			return nil, fmt.Errorf("missing global server %q", name)
+			return nil, fmt.Errorf("the server %s is not in the file any more", name)
 		}
 		delete(servers, name)
 	}

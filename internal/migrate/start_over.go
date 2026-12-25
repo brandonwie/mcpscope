@@ -1,0 +1,154 @@
+package migrate
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/renderer"
+)
+
+// startOver stands where other backups have the name of a repository: a start over replaces the
+// settings of all of them. The backup of its restore has it too, so that Undo knows both.
+const startOver = "start-over"
+
+// StartOver replaces the whole settings of MCPScope with new ones, after a backup of the old ones.
+// The config files, the keys and the sign-ins stay as they are. The caller holds the lock of the
+// settings.
+func StartOver(stateDir, path string, m *manifest.Manifest) (backupID string, err error) {
+	return withBackup(stateDir, BackupRecord{Kind: "start_over", RepoSlug: startOver, ManifestPath: path},
+		func(c *change) error { return c.save("manifest", "", path) },
+		func() error { return manifest.Save(path, m) })
+}
+
+// Undo takes back the change behind a backup, whatever it was. Restore does that for a change of
+// one repository, an import and a move. After a start over it would bring back only the servers,
+// so here all of the old settings come back, and work with the new ones stays beside them.
+func Undo(stateDir, backupID string) (*RestoreReport, error) {
+	if stateDir == "" {
+		stateDir = manifest.DefaultStateDir()
+	}
+	rec, err := readReceipt(stateDir, backupID)
+	if err != nil {
+		return nil, err
+	}
+	item := rec.item("manifest")
+	if rec.RepoSlug != startOver || rec.RepoPath != "" || item == nil {
+		return Restore(stateDir, backupID)
+	}
+	r := &restoration{
+		rec: rec, state: stateDir, bundle: filepath.Join(backupsRoot(stateDir), backupID),
+		rep:  &RestoreReport{BackupID: backupID, RestoredItems: []string{}, RemovedPaths: []string{}, Skipped: []string{}},
+		gone: map[string]manifest.ServerConfig{}, back: map[string]manifest.ServerConfig{},
+	}
+	if err := manifest.WithLock(item.OriginalPath, func() error { return r.undoStartOver(item) }); err != nil {
+		return nil, err
+	}
+	return r.rep, nil
+}
+
+func (r *restoration) undoStartOver(item *BackedUpItem) error {
+	if err := verifySnapshots(r.bundle, r.rec.Items); err != nil {
+		return err
+	}
+	if err := r.readAround(item); err != nil {
+		return err
+	}
+	now, _, err := describe(item.OriginalPath)
+	if err != nil {
+		return err
+	}
+	write := func() error { return item.putBack(r.bundle, now) } // word for word
+	if item.AfterRel != filepath.Join("objects", now.SHA256) {   // somebody worked with the new settings
+		if err := r.mergeSettings(); err != nil {
+			return err
+		}
+		write = func() error { return manifest.Save(item.OriginalPath, r.next) }
+		if now.EntryType == "file" && sameManifest(r.next, r.now) {
+			write = func() error { return nil }
+		}
+	}
+	undo := BackupRecord{Kind: "restore", RestoreOf: r.rec.ID, RepoSlug: startOver, ManifestPath: r.rec.ManifestPath}
+	r.rep.UndoBackupID, err = withBackup(r.state, undo, func(c *change) error {
+		return c.save("manifest", "", item.OriginalPath)
+	}, func() error { return errors.Join(write(), r.markRestored()) })
+	if err != nil {
+		return fmt.Errorf("the restore failed: %w", err)
+	}
+	if after, _, err := describe(item.OriginalPath); err == nil && !after.sameAs(now) {
+		r.rep.RestoredItems = append(r.rep.RestoredItems, item.OriginalPath)
+	}
+	return nil
+}
+
+// readAround reads the settings before and after the start over, and those of today.
+func (r *restoration) readAround(item *BackedUpItem) (err error) {
+	if r.before, r.after, err = r.rec.manifests(r.bundle); err != nil {
+		return err
+	}
+	if r.after == nil { // it was stopped in the middle, so all of today can be later work
+		r.after = emptyManifest(r.before.Broker)
+	}
+	r.now, err = manifest.Load(item.OriginalPath)
+	if errors.Is(err, os.ErrNotExist) {
+		r.now, err = cloneManifest(r.after), nil
+	}
+	if err != nil {
+		return fmt.Errorf("nothing was restored, because MCPScope cannot read its settings now. `mcpscope doctor` says how to repair them: %w", err)
+	}
+	return nil
+}
+
+// mergeSettings puts the old settings back into those of today. What came with the start over and
+// is still as it came goes away, unless a repository uses it.
+func (r *restoration) mergeSettings() error {
+	r.next = cloneManifest(r.now)
+	if sameJSON(r.now.Broker, r.after.Broker) {
+		r.next.Broker = r.before.Broker
+	}
+	if sameJSON(r.now.Cache, r.after.Cache) {
+		r.next.Cache = r.before.Cache
+	}
+	for slug, came := range r.after.Repos {
+		if sameJSON(r.now.Repos[slug], came) {
+			delete(r.next.Repos, slug)
+		}
+	}
+	for _, name := range sortedKeys(r.before.Servers) {
+		old, came := r.before.Servers[name], r.after.Servers[name]
+		if today, there := r.now.Servers[name]; !there || sameJSON(today, old) {
+			continue
+		} else if sameJSON(today, came) {
+			r.next.Servers[name] = old
+		} else {
+			r.skip("The server %s stays as it is, because its settings changed since then.", name)
+		}
+	}
+	for _, slug := range sortedKeys(r.before.Repos) {
+		r.repoBack(slug, r.before.Repos[slug])
+	}
+	r.serversBack()
+	if err := r.next.Validate(); err != nil {
+		return fmt.Errorf("nothing was restored, because the old settings do not fit to those of today: %w", err)
+	}
+	return nil
+}
+
+// repoBack gives a repository its old entry again. Its config files did not change, so it needs
+// its old name too: they have it in the addresses of the servers.
+func (r *restoration) repoBack(slug string, entry manifest.RepoConfig) {
+	folder := renderer.Tilde(repoFolder(entry))
+	if today := connectedAt(r.next, repoFolder(entry)); today != "" {
+		if !sameJSON(r.next.Repos[today], entry) {
+			r.skip("%s is connected again already, so it keeps the servers of today.", folder)
+		}
+		return
+	}
+	if other, taken := r.next.Repos[slug]; taken {
+		r.skip("%s did not come back, because the name %s belongs to %s now. Connect it again with: mcpscope adopt %s", folder, slug, renderer.Tilde(repoFolder(other)), renderer.ShellPath(repoFolder(entry)))
+		return
+	}
+	r.connect(slug, entry)
+}

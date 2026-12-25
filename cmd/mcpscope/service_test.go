@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -32,7 +31,7 @@ func (f *fakeServiceManager) call(args ...string) error {
 		if !f.loaded {
 			return errors.New("not loaded")
 		}
-	case "bootout":
+	case "bootout", "disable":
 		f.loaded = false
 		f.stop()
 	case "bootstrap", "restart":
@@ -59,7 +58,9 @@ func manageWith(t *testing.T, call func(args ...string) error) {
 	t.Cleanup(func() { launchctl, systemctl = oldLaunchctl, oldSystemctl })
 }
 
-func TestServiceInstall(t *testing.T) {
+func TestServiceInstall(t *testing.T) { onBoth(t, testServiceInstall) }
+
+func testServiceInstall(t *testing.T) {
 	home := testHome(t)
 	manager := &fakeServiceManager{t: t, home: home}
 	manageWith(t, manager.call)
@@ -84,6 +85,13 @@ func TestServiceInstall(t *testing.T) {
 			t.Errorf("%s: %v, want %s in\n%s", tc.what, err, tc.want, data)
 		}
 	}
+	if s := decode[serviceStatus](t, succeeds(t, "service status --json")); s.ServiceBinary != ownPath() || !s.RunsThisBinary || !s.CanInstall {
+		t.Errorf("after the install: %+v", s)
+	}
+	succeeds(t, "service uninstall", "Removed the service.\nThe service is not installed.")
+	if _, err := os.Stat(file); err == nil || manager.loaded {
+		t.Error("the service is still there")
+	}
 	t.Setenv("SHELL", filepath.Join(home, "no-shell"))
 	if got := pathForService(); got != "/usr/bin:/bin:/usr/sbin:/sbin" {
 		t.Errorf("without a login shell: %s", got)
@@ -91,7 +99,9 @@ func TestServiceInstall(t *testing.T) {
 }
 
 // The service manager is content as soon as the process started.
-func TestServiceThatDoesNotStart(t *testing.T) {
+func TestServiceThatDoesNotStart(t *testing.T) { onBoth(t, testServiceThatDoesNotStart) }
+
+func testServiceThatDoesNotStart(t *testing.T) {
 	home := testHome(t)
 	limit := startLimit
 	startLimit = 100 * time.Millisecond
@@ -114,8 +124,10 @@ func TestServiceThatDoesNotStart(t *testing.T) {
 	}
 
 	// The one of the app has the address, so an installed one could not start.
-	fakeService(t, home, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{"instance_id":"app"}`) })
-	if _, err := captureRun(t, "service", "install"); err == nil || !strings.Contains(err.Error(), "Stop it there") {
+	fakeService(t, home, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"instance_id":"app","pid":4711}`)
+	})
+	if _, err := captureRun(t, "service", "install"); err == nil || !strings.Contains(err.Error(), "the one that runs now (process 4711). First "+howToStop()+", then run: mcpscope service install") {
 		t.Errorf("next to the service of the app: %v", err)
 	}
 	if _, err := os.Stat(servicePath(home)); err == nil {
@@ -123,7 +135,9 @@ func TestServiceThatDoesNotStart(t *testing.T) {
 	}
 }
 
-func TestServiceRestart(t *testing.T) {
+func TestServiceRestart(t *testing.T) { onBoth(t, testServiceRestart) }
+
+func testServiceRestart(t *testing.T) {
 	home := testHome(t)
 	manager := &fakeServiceManager{t: t, home: home}
 	manageWith(t, manager.call)
@@ -144,7 +158,7 @@ func TestServiceRestart(t *testing.T) {
 		t.Errorf("after the restart: %+v", s)
 	}
 	stopAndStart := []string{"bootout", "bootstrap"}
-	if runtime.GOOS == "linux" {
+	if goos == "linux" {
 		stopAndStart = []string{"daemon-reload", "restart"}
 	}
 	manager.calls = slices.DeleteFunc(manager.calls, func(c string) bool { return !slices.Contains(stopAndStart, c) })
@@ -154,9 +168,7 @@ func TestServiceRestart(t *testing.T) {
 	if data, err := os.ReadFile(file); err != nil || strings.Contains(string(data), "/opt/old") || !strings.Contains(string(data), ownPath()) {
 		t.Errorf("the service still starts the old command: %s %v", data, err)
 	}
-	if text, err := captureRun(t, "service", "restart"); err != nil || !strings.Contains(text, "Restarted the service") {
-		t.Errorf("%q, %v", text, err)
-	}
+	succeeds(t, "service restart", "Restarted the service. It runs version 9.9.9.\nThe service is running.")
 
 	// The app started the service that runs, so the service manager cannot restart it.
 	launchctl = func(args ...string) error {

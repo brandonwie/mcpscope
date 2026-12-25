@@ -4,11 +4,11 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"regexp"
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/term"
+	"github.com/brandonwie/mcpscope/internal/words"
 )
 
 func setupHelp(*flag.FlagSet) action {
@@ -37,9 +37,9 @@ func printHelp() error {
 	}
 	for _, g := range groups {
 		p.Printf("\n%s\n", p.Bold(g.title))
-		rows := make([][]string, len(g.commands))
-		for i, c := range g.commands {
-			rows[i] = []string{fmt.Sprintf("%-*s", width, c.label()), c.summary}
+		var rows [][]string
+		for _, c := range g.listed() {
+			rows = append(rows, []string{fmt.Sprintf("%-*s", width, c.label()), c.summary})
 		}
 		p.Table("  ", rows)
 	}
@@ -56,6 +56,9 @@ func (c command) label() string {
 }
 
 func (c command) printHelp() error {
+	if c.app && goos != "darwin" {
+		return errNoApp
+	}
 	p := term.New(os.Stdout)
 	p.Printf("%s.\n", c.summary)
 	if c.about != "" {
@@ -99,12 +102,5 @@ func tildes(paths []string) (short []string) {
 	return short
 }
 
-var plainPath = regexp.MustCompile(`^[\w~/.,:@%+-]+$`)
-
 // shellPath is a path for a command that people copy into a shell.
-func shellPath(path string) string {
-	if short := tilde(path); plainPath.MatchString(short) {
-		return short
-	}
-	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
-}
+func shellPath(path string) string { return words.ShellPath(path) }

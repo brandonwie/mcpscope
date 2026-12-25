@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"os"
+	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
@@ -26,6 +27,7 @@ func setupRender(fs *flag.FlagSet) action {
 			}
 			if *repo != "" {
 				if *repo, err = findRepo(m, *repo); err != nil {
+					rep = &renderer.Report{Actions: []renderer.Action{}} // version 0.3 printed that, without an error
 					return err
 				}
 			}
@@ -38,25 +40,26 @@ func setupRender(fs *flag.FlagSet) action {
 		} else { // so that the files never go back to a manifest that is no longer the newest
 			err = manifest.WithLock(*path, work)
 		}
+		if *asJSON && rep != nil { // also next to an error: some files can be written by then
+			err = errors.Join(err, printJSON(rep))
+		}
 		if err != nil {
 			return err
 		}
-		if *asJSON {
-			if err := printJSON(rep); err != nil {
-				return err
-			}
-		} else {
+		if !*asJSON {
 			printRender(term.New(os.Stdout), rep)
 		}
-		switch {
-		case *check && rep.Drifted:
+		if err := rep.RefusedError(); err != nil {
+			return err
+		}
+		if *check && rep.Drifted {
 			return errors.New("some config files are out of date. Rewrite them with: mcpscope render")
-		case rep.Refused:
-			return refusal("MCPScope did not write these config files:", m, rep.Actions)
 		}
 		return nil
 	}
 }
+
+func refused(a renderer.Action) bool { return strings.HasPrefix(a.Status, "refused") }
 
 var renderWords = map[string]string{
 	"updated": "updated", "would_update": "would change", "drift": "out of date", "removed": "removed",

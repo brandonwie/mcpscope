@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/audit"
@@ -46,7 +48,7 @@ type KillTestResult struct {
 	ToolsWhileKilled  int    `json:"tools_while_killed"`
 	ToolsAfterRestore int    `json:"tools_after_restore"`
 	RestoredEnabled   bool   `json:"restored_enabled"`
-	Detail            string `json:"detail"`
+	Detail            string `json:"detail"` // the app looks for "failed to re-enable"
 }
 
 // VerifyReport is emitted by `mcpscope verify <repo> <server> [--kill-test] --json`.
@@ -259,13 +261,13 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 		fail(fmt.Sprintf("read local token: %v", tokenErr))
 		return rep, nil
 	}
-	probeLive := func() *broker.MCPProbeResult {
+	probeLive := func(ctx context.Context) *broker.MCPProbeResult {
 		if gateway {
 			return broker.ProbeGatewayMCPWithWorktree(ctx, renderedEndpoint, localToken, opts.Server, wantWorktree)
 		}
 		return broker.ProbeEndpointMCPWithWorktree(ctx, renderedEndpoint, localToken, wantWorktree)
 	}
-	probe := probeLive()
+	probe := probeLive(ctx)
 	rep.LiveProbe = probe
 	if probe.Error != "" {
 		fail(fmt.Sprintf("loopback MCP probe failed: %s", probe.Error))
@@ -284,77 +286,111 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 		fail("loopback endpoint returned 0 upstream tools")
 	}
 
-	// Stage 4: Optional self-restoring kill-switch falsification test.
+	// Stage 4: the optional pause test.
 	if opts.KillTest && rep.OK {
-		kt := &KillTestResult{
-			Attempted:       true,
-			ToolsBeforeKill: probe.UpstreamToolCount,
-		}
-		rep.KillTest = kt
-		// Always restore enabled state even on panic/timeout/error!
-		defer func() {
-			if kt.RestoredEnabled {
-				return
-			}
-			restoreCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			if err := bc.EnableServer(restoreCtx, brokerID); err == nil {
-				kt.RestoredEnabled = true
-			}
-		}()
-
-		if err := bc.DisableServer(ctx, brokerID); err != nil {
-			kt.Detail = fmt.Sprintf("failed to activate kill switch: %v", err)
-			fail(kt.Detail)
-			return rep, nil
-		}
-		killedProbe := probeLive()
-		kt.ToolsWhileKilled = killedProbe.UpstreamToolCount
-
-		restoreCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := bc.EnableServer(restoreCtx, brokerID); err != nil {
-			kt.Detail = fmt.Sprintf("CRITICAL: failed to re-enable %s (run `mcpscope kill %s off`): %v", brokerID, opts.Server, err)
-			fail(kt.Detail)
-			return rep, nil
-		}
-		kt.RestoredEnabled = true
-
-		// Poll up to 8s for upstream tools to come back after re-enabling.
-		deadline := time.Now().Add(8 * time.Second)
-		for time.Now().Before(deadline) {
-			afterProbe := probeLive()
-			kt.ToolsAfterRestore = afterProbe.UpstreamToolCount
-			if gateway {
-				if afterProbe.Error == "" && afterProbe.GatewayServerPresent && afterProbe.UpstreamToolCount > 0 {
-					kt.Passed = killedProbe.Error == "" && !killedProbe.GatewayServerPresent && kt.ToolsWhileKilled == 0
-					break
-				}
-			} else if afterProbe.UpstreamToolCount > 0 {
-				break
-			}
-			time.Sleep(400 * time.Millisecond)
-		}
-
-		if gateway {
-			if kt.Passed {
-				kt.Detail = fmt.Sprintf("kill switch cut gateway server tools %d -> 0 (omitted from mcpscope_list) and restored to %d", kt.ToolsBeforeKill, kt.ToolsAfterRestore)
-				rep.Verdict = "VERIFIED"
-			} else {
-				kt.Detail = fmt.Sprintf("gateway kill-switch falsification mismatch (before=%d, killed=%d, after=%d)", kt.ToolsBeforeKill, kt.ToolsWhileKilled, kt.ToolsAfterRestore)
-				fail(kt.Detail)
-			}
-		} else if kt.ToolsWhileKilled == 0 && kt.ToolsAfterRestore > 0 {
-			kt.Passed = true
-			kt.Detail = fmt.Sprintf("kill switch cut tools %d -> 0 and restored to %d", kt.ToolsBeforeKill, kt.ToolsAfterRestore)
+		t := pauseTest{client: bc, brokerID: brokerID, server: opts.Server, gateway: gateway}
+		rep.KillTest = t.run(ctx, probe, probeLive)
+		if rep.KillTest.Passed {
 			rep.Verdict = "VERIFIED"
 		} else {
-			kt.Detail = fmt.Sprintf("falsification mismatch (before=%d, killed=%d, after=%d)", kt.ToolsBeforeKill, kt.ToolsWhileKilled, kt.ToolsAfterRestore)
-			fail(kt.Detail)
+			fail(rep.KillTest.Detail)
 		}
 	}
 
 	return rep, nil
+}
+
+// pauseTest proves that a server really goes through MCPScope: when it is paused, its tools are
+// gone, and after that they come back.
+type pauseTest struct {
+	client           *broker.Client
+	brokerID, server string
+	gateway          bool
+}
+
+// run pauses the server for a moment. The pause is for every agent and repository, so it has to
+// end whatever happens: after an error, after the time limit of the caller, and also when
+// somebody stops the command. Then the signal only ends the test, and the command goes on to
+// its last step.
+func (t pauseTest) run(ctx context.Context, before *broker.MCPProbeResult, probe func(context.Context) *broker.MCPProbeResult) *KillTestResult {
+	ctx, release := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer release()
+	kt := &KillTestResult{Attempted: true, ToolsBeforeKill: before.UpstreamToolCount}
+	resumed := false
+	defer func() {
+		if !resumed { // a panic
+			_ = t.resume(ctx)
+		}
+	}()
+	err := t.client.DisableServer(ctx, t.brokerID)
+	var paused *broker.MCPProbeResult
+	if err == nil {
+		paused = probe(ctx)
+		kt.ToolsWhileKilled = paused.UpstreamToolCount
+	}
+	// Also after an error, because the service can have paused the server all the same.
+	resumed = true
+	if stuck := t.resume(ctx); stuck != nil {
+		kt.Detail = fmt.Sprintf("MCPScope failed to re-enable %s after the test, so it is still paused. Resume it with: mcpscope resume %s (%v)", t.server, t.server, stuck)
+		return kt
+	}
+	kt.RestoredEnabled = true
+	back := err == nil && t.toolsComeBack(ctx, kt, probe)
+	switch {
+	case ctx.Err() != nil:
+		kt.Detail = "the test was stopped. The server is on again"
+	case err != nil:
+		kt.Detail = fmt.Sprintf("MCPScope could not pause the server: %v", err)
+	default:
+		t.judge(kt, paused, back)
+	}
+	return kt
+}
+
+func (t pauseTest) resume(ctx context.Context) (err error) {
+	own, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	for range 3 {
+		if err = t.client.EnableServer(own, t.brokerID); err == nil {
+			return nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return err
+}
+
+// toolsComeBack looks for up to 8 seconds whether the server has its tools again.
+func (t pauseTest) toolsComeBack(ctx context.Context, kt *KillTestResult, probe func(context.Context) *broker.MCPProbeResult) bool {
+	for end := time.Now().Add(8 * time.Second); ctx.Err() == nil && time.Now().Before(end); {
+		after := probe(ctx)
+		kt.ToolsAfterRestore = after.UpstreamToolCount
+		if after.UpstreamToolCount > 0 && (!t.gateway || after.Error == "" && after.GatewayServerPresent) {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(400 * time.Millisecond):
+		}
+	}
+	return false
+}
+
+// judge compares what the probe saw. The gateway itself still has to answer during the pause,
+// only without the server.
+func (t pauseTest) judge(kt *KillTestResult, paused *broker.MCPProbeResult, back bool) {
+	switch {
+	case kt.ToolsWhileKilled > 0:
+		kt.Detail = fmt.Sprintf("the server still had %d tools while it was paused", kt.ToolsWhileKilled)
+	case t.gateway && paused.Error != "":
+		kt.Detail = "the gateway did not answer while the server was paused: " + paused.Error
+	case t.gateway && paused.GatewayServerPresent:
+		kt.Detail = "the gateway still listed the server while it was paused"
+	case !back:
+		kt.Detail = "the tools did not come back within 8 seconds after the pause"
+	default:
+		kt.Passed = true
+		kt.Detail = fmt.Sprintf("the pause took all tools away (%d), and they came back (%d)", kt.ToolsBeforeKill, kt.ToolsAfterRestore)
+	}
 }
 
 func resolveRepo(m *manifest.Manifest, ref string) (string, manifest.RepoConfig, string, error) {

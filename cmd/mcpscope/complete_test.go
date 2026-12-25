@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
 // completed returns the words that a shell gets for a line. A line that ends with a space
@@ -77,12 +79,56 @@ func TestCompletion(t *testing.T) {
 	}
 }
 
+// The shell shows the address of a server next to its name.
+func TestCompletionHidesKeysInAddresses(t *testing.T) {
+	path := saveFixture(t, testHome(t))
+	m := readManifest(t, path)
+	linear := m.Servers["linear"]
+	linear.URL += "?workspace=private-value"
+	m.Servers["linear"] = linear
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	out, err := captureRun(t, "__complete", "on", "")
+	if err != nil || !strings.Contains(out, "\nlinear\thttps://linear.example.com/mcp?workspace=") || strings.Contains(out, "private-value") {
+		t.Errorf("%v\n%s", err, out)
+	}
+}
+
+func TestCompletionOfBackups(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	first := restoreID(t, succeeds(t, "adopt "+home+"/web-app"))
+	second := restoreID(t, succeeds(t, "adopt "+home+"/docs-site"))
+	for line, want := range map[string]string{
+		"mcpscope backups ":                                "list delete",
+		"mcpscope backups list ":                           "",
+		"mcpscope backups delete ":                         second + " " + first,
+		"mcpscope backups delete " + second + " ":          first,
+		"mcpscope backups delete --older-than ":            "7d 30d 90d",
+		"mcpscope restore ":                                second + " " + first,
+		"mcpscope restore --state-dir ~/nothing-here ":     "",
+		"mcpscope restore --state-dir=" + home + " " + "2": second + " " + first,
+	} {
+		if got := strings.Join(completed(t, line), " "); got != want {
+			t.Errorf("%q gave %q, want %q", line, got, want)
+		}
+	}
+	if out := succeeds(t, "__complete restore"); strings.Contains(out, "web-app") {
+		t.Errorf("a command name completes to %s", out)
+	}
+	if out, _ := captureRun(t, "__complete", "restore", ""); !strings.Contains(out, first+"\t20") || !strings.Contains(out, ", connected web-app\n") {
+		t.Errorf("no word about the backup: %s", out)
+	}
+}
+
 // Every argument and every flag value either completes to something or is known to have
 // nothing to offer, so that a new command cannot miss its completion.
 func TestCompletionKnowsEveryPlaceholder(t *testing.T) {
 	home := testHome(t)
 	saveFixture(t, home)
-	nothing := []string{"header", "backup-id", "hash", "levels", "variable", "address", "host"}
+	succeeds(t, "adopt "+home+"/api-server") // for the list of backups
+	nothing := []string{"header", "hash", "levels", "variable", "address", "host"}
 	for _, c := range allCommands() {
 		fs, _ := c.flags()
 		line := commandLine{command: c, flags: fs, args: []string{"servers"}}

@@ -145,6 +145,10 @@ func TestWrongCommandLines(t *testing.T) {
 		{"broker login", "needs the name of a server"},
 		{"broker status notion", "takes no server"},
 		{"cache mode", "expected on or off"},
+		{"cache clear notion", "mcpscope cache clear --server notion"},
+		{"cache stats notion", "stats takes no name"},
+		{"stdio-shim --server playwright -- npx", "needs --repo and --server"},
+		{"stdio-shim --repo web-app -- npx", "needs --repo and --server"},
 		{"vault set-header docs", "needs a header name"},
 		{"scan", "missing <folder>"},
 	} {
@@ -171,8 +175,8 @@ func TestExitCodes(t *testing.T) {
 		{[]string{"--version"}, 0, ""},
 		{[]string{"doctor", "--bogus"}, 2, "Usage: mcpscope doctor [flags]"},
 		{[]string{"nonsense"}, 2, "unknown command"},
-		{[]string{"doctor"}, 1, "mcpscope init"},
-		{[]string{"doctor", "--manifest", "/nonexistent/manifest.json"}, 1, "there is no manifest at /nonexistent/manifest.json\n"},
+		{[]string{"render"}, 1, "mcpscope init"},
+		{[]string{"render", "--check", "--manifest", "/nonexistent/manifest.json"}, 1, "there is no manifest at /nonexistent/manifest.json\n"},
 	} {
 		cmd := commandProcess(tc.args...)
 		var stdout, stderr strings.Builder

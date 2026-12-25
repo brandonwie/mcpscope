@@ -5,8 +5,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -16,14 +18,17 @@ import (
 	"github.com/brandonwie/mcpscope/internal/doctor"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
-	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/scanner"
 	"github.com/brandonwie/mcpscope/internal/term"
 )
 
 func setupScan(fs *flag.FlagSet) action {
 	depth := fs.Int("depth", 4, "how many `levels` of folders to look into")
-	allowHome := fs.Bool("allow-home", false, "allow a scan of the whole home folder; macOS then asks for permissions")
+	allow := "allow a scan of the whole home folder"
+	if goos == "darwin" {
+		allow += "; macOS then asks for permissions"
+	}
+	allowHome := fs.Bool("allow-home", false, allow)
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
 		rep, err := scanner.ScanRoots(args, scanner.Options{MaxDepth: *depth, AllowHome: *allowHome})
@@ -33,35 +38,68 @@ func setupScan(fs *flag.FlagSet) action {
 		if *asJSON {
 			return printJSON(rep)
 		}
-		p := term.New(os.Stdout)
-		p.Printf("Found %s in %s.\n", count(len(rep.Configs), "config file", "config files"), count(len(rep.RootsScanned), "folder", "folders"))
-		rows := make([][]string, len(rep.Configs))
-		for i, c := range rep.Configs {
-			rows[i] = scanRow(p, c)
-		}
-		p.Table("  ", rows)
-		if len(rows) > 0 {
-			p.Printf("Connect a repository with: mcpscope adopt <folder>\n")
-		}
+		printScan(term.New(os.Stdout), rep)
 		return nil
 	}
 }
 
-func scanRow(p *term.Printer, c scanner.DiscoveredConfig) []string {
+// printScan shows the files below the folder to connect: MCPScope connects only whole
+// repositories, and their worktrees with them.
+func printScan(p *term.Printer, rep *scanner.ScanReport) {
+	p.Printf("Found %s in %s.\n", count(len(rep.Configs), "config file", "config files"), count(len(rep.RootsScanned), "folder", "folders"))
+	files, repos := map[string][][]string{}, []string{}
+	for _, c := range rep.Configs {
+		folder := c.MainWorktree
+		if folder == "" {
+			folder = c.RepoRoot
+		} else if files[folder] == nil {
+			repos = append(repos, folder)
+		}
+		files[folder] = append(files[folder], scanRow(p, folder, c))
+	}
+	for _, folder := range slices.Sorted(maps.Keys(files)) {
+		note := ""
+		if !slices.Contains(repos, folder) {
+			note = "  not in Git"
+		}
+		p.Printf("%s%s\n", p.Bold(tilde(folder)), p.Yellow(note))
+		p.Table("  ", files[folder])
+	}
+	for _, w := range rep.Warnings {
+		p.Printf("%s\n", w)
+	}
+	switch {
+	case len(repos) == 1:
+		p.Printf("Connect it with: mcpscope adopt %s\n", shellPath(repos[0]))
+	case len(repos) > 1:
+		p.Printf("Connect one of these repositories with: mcpscope adopt <folder>\n")
+	case len(files) > 0:
+		p.Printf("MCPScope connects Git repositories. Look at any other folder with: mcpscope adopt <folder> --shadow\n")
+	}
+}
+
+func scanRow(p *term.Printer, folder string, c scanner.DiscoveredConfig) []string {
+	file := tilde(c.ConfigPath) // a worktree can be outside of the main folder
+	if rel, below := strings.CutPrefix(c.ConfigPath, folder+string(filepath.Separator)); below {
+		file = rel
+	}
 	var servers, notes []string
 	for _, s := range c.Servers {
 		servers = append(servers, s.Name)
 	}
+	if c.ParseError != "" {
+		notes = append(notes, "has a mistake: "+c.ParseError)
+	}
 	if c.ForeignManager != "" {
-		notes = append(notes, "written by "+c.ForeignManager)
+		notes = append(notes, "written by "+map[string]string{"b3": "B3", "mcpscope": "MCPScope"}[c.ForeignManager])
 	}
 	if c.GitTracked {
-		notes = append(notes, "tracked by Git")
+		notes = append(notes, "shared in Git")
 	}
 	if c.ContainsSecrets {
 		notes = append(notes, "holds a key")
 	}
-	return []string{tilde(c.ConfigPath), agentName(c.Format), join(servers), p.Yellow(join(notes))}
+	return []string{file, agentName(c.Format), join(servers), p.Yellow(join(notes))}
 }
 
 func setupAudit(fs *flag.FlagSet) action {
@@ -86,9 +124,7 @@ func setupAudit(fs *flag.FlagSet) action {
 		if err != nil {
 			return err
 		}
-		if err := addBlockedFiles(rep, m); err != nil {
-			return err
-		}
+		audit.AddBlockedFiles(rep, m)
 		if *asJSON {
 			return printJSON(rep)
 		}
@@ -98,49 +134,22 @@ func setupAudit(fs *flag.FlagSet) action {
 			return nil
 		}
 		for _, r := range rep.Repos {
-			p.Printf("%s  %s\n", p.Bold(r.Slug), p.Dim(tilde(r.RepoPath)))
-			p.Printf("  %s\n", auditState(r, m.Repos[r.Slug]))
+			p.Printf("%s  %s\n  %s\n", p.Bold(r.Slug), p.Dim(tilde(r.RepoPath)), r.Explanation)
+			if next := nextStep(m, r); next != "" {
+				p.Printf("  Next: %s\n", next)
+			}
 			var rows [][]string
 			for _, c := range r.Conflicts {
-				text := c.Message
-				if c.Code == blockedFile {
-					text += " " + c.Remediation
+				rows = append(rows, []string{mark(p, map[string]string{"critical": "fail", "warning": "warn"}[c.Severity]), agentName(c.Vendor), c.Message})
+				if c.Remediation != "" {
+					rows = append(rows, []string{"", "", c.Remediation})
 				}
-				rows = append(rows, []string{mark(p, map[string]string{"critical": "fail", "warning": "warn"}[c.Severity]), agentName(c.Vendor), text})
 			}
 			p.Table("  ", rows)
 		}
 		p.Printf("%s, %s.\n", count(rep.Summary.CriticalCount, "problem", "problems"), count(rep.Summary.WarningCount, "warning", "warnings"))
 		return nil
 	}
-}
-
-const blockedFile = "blocked_file"
-
-// addBlockedFiles adds the config files of connected repositories that MCPScope may not write any
-// more, for example after a change by hand. They stop each switch that has to change them.
-func addBlockedFiles(rep *audit.Report, m *manifest.Manifest) error {
-	for i := range rep.Repos {
-		r := &rep.Repos[i]
-		if !r.InManifest || r.WorktreeOf != "" {
-			continue
-		}
-		plan, err := renderer.Render(m, renderer.Options{RepoFilter: r.Slug, DryRun: true})
-		if err != nil {
-			return err
-		}
-		for _, a := range plan.Actions {
-			if refused(a) {
-				reason, repair := explain(m, a)
-				r.Conflicts = append(r.Conflicts, audit.ShadowConflict{
-					Severity: "critical", Code: blockedFile, Vendor: a.Vendor, RepoPath: r.RepoPath, RepoConfigPath: a.Path,
-					Message: fmt.Sprintf("%s: %s.", tilde(a.Path), reason), Remediation: repair,
-				})
-				rep.Summary.CriticalCount++
-			}
-		}
-	}
-	return nil
 }
 
 // auditFolder returns the folder of a repository that a person named. It does not have to be
@@ -157,49 +166,41 @@ func auditFolder(m *manifest.Manifest, ref string) (string, error) {
 	return dir, err
 }
 
-// connectedState is for a repository that nobody has to connect any more.
-func connectedState(r audit.RepoAudit, repo manifest.RepoConfig) string {
-	if len(repo.Vendors) == 0 {
-		return "Connected read only. MCPScope shows its servers and never writes to it."
-	}
-	switch r.MigrationState {
-	case "proxied":
-		return "Connected. Its servers go through MCPScope."
-	case "shadowed":
-		return "Connected, but the settings of an agent hold the same servers, so a server can load twice."
-	case "clean":
-		return "Connected, but its config files do not have its servers. Write them with: mcpscope render --repo " + r.Slug
-	case "tracked_only":
-		return "Connected, but Git tracks its config files, so MCPScope does not change them."
-	}
-	return "Connected. Its agents also have servers that do not go through MCPScope."
-}
-
-// auditState says what the state means and what to do next.
-func auditState(r audit.RepoAudit, repo manifest.RepoConfig) string {
-	if r.WorktreeOf != "" {
-		return fmt.Sprintf("This is a worktree of %s. MCPScope already keeps its config files up to date.", r.WorktreeOf)
-	}
-	if r.InManifest {
-		return connectedState(r, repo)
-	}
+// nextStep is the command that a review leads to, or "" when the text says enough.
+func nextStep(m *manifest.Manifest, r audit.RepoAudit) string {
 	connect := "mcpscope adopt " + shellPath(r.RepoPath)
-	switch r.MigrationState {
-	case "proxied":
-		return "Its servers go through MCPScope, but MCPScope does not know it. Connect it: " + connect
-	case "shadowed":
-		return "The global settings of an agent hold the same servers, so a server can load twice. Connect it with a backup: " + connect
-	case "foreign_managed":
-		return "Another tool writes its config files. Connect it read only: " + connect + " --shadow"
-	case "tracked_only":
-		return "Git tracks its config files, so MCPScope does not change them. Connect it read only: " + connect + " --shadow"
-	case "unmanaged_direct":
-		return "Its agents call the servers directly. Connect it with a backup: " + connect + " --takeover-foreign"
+	main := r.MainWorktree
+	home, _ := os.UserHomeDir()
+	switch r.RecommendedAction {
+	case "adopt", "adopt_with_backup":
+		if r.RequiresTakeover {
+			connect += " --takeover-foreign"
+		}
+		return connect
+	case "track_only":
+		return connect + " --shadow"
+	case "verify":
+		if r.MigrationState != "proxied" || len(r.Conflicts) > 0 { // the text or the conflict names another step
+			return ""
+		}
+		for _, server := range slices.Sorted(maps.Keys(m.Repos[r.Slug].Servers)) {
+			if notOn(m, r.Slug, server) == nil {
+				return "mcpscope verify " + r.Slug + " " + server
+			}
+		}
+		return ""
 	}
-	if slices.ContainsFunc(r.Sources, func(s audit.ScopeSource) bool { return s.Scope == "repo" && len(s.Servers) > 0 }) {
-		return "It has only servers that MCPScope leaves as they are. Connect it with a backup: " + connect + " --takeover-foreign"
+	// It is a part of a repository or one of its worktrees.
+	if r.InManifest || r.WorktreeOf != "" || main == "" || main == r.RepoPath || sameFolder(main, home) {
+		return ""
 	}
-	return "It has no MCP settings yet. Connect it: " + connect
+	switch owner := connectedAt(m, main); {
+	case owner == "":
+		return "mcpscope adopt " + shellPath(main)
+	case r.GitRoot == r.RepoPath && len(m.Repos[owner].Vendors) > 0:
+		return connect + " --confirm worktree"
+	}
+	return ""
 }
 
 func setupVerify(fs *flag.FlagSet) action {
@@ -220,6 +221,11 @@ func setupVerify(fs *flag.FlagSet) action {
 				err = errors.Join(printJSON(failedVerify(m, slug, args[1], err)), err)
 			}
 			return err
+		}
+		if !*asJSON { // a person starts the service first; the JSON also has the config files then
+			if _, err := askService(*path); err != nil {
+				return err
+			}
 		}
 		// The pause test allows the server again before it returns, so a signal must not end the
 		// command at once. A second one does.
@@ -323,43 +329,44 @@ func setupDoctor(fs *flag.FlagSet) action {
 	path := manifestFlag(fs)
 	asJSON := jsonFlag(fs)
 	return func([]string) error {
-		m, err := loadManifest(*path)
-		if err != nil {
-			return err
-		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		rep := doctor.Run(ctx, m)
+		rep := doctor.RunFile(ctx, *path)
 		for i := range rep.Checks { // without the service, no agent reaches a server
 			if c := &rep.Checks[i]; c.Name == "broker.health" && c.Status != "ok" {
 				c.Status, rep.OK = "fail", false
 			}
 		}
 		if *asJSON {
-			err = printJSON(rep)
+			if err := printJSON(rep); err != nil {
+				return err
+			}
 		} else {
 			printHealth(term.New(os.Stdout), rep)
 		}
-		if err == nil && !rep.OK {
-			err = errors.New("the health check found a problem")
+		if !rep.OK {
+			return errors.New("the health check found a problem")
 		}
-		return err
+		return nil
 	}
 }
 
 var checkNames = map[string]string{
-	"manifest.validate": "manifest", "broker.config": "service", "broker.health": "service", "broker.servers": "servers",
+	"manifest.validate": "settings", "broker.config": "service", "broker.health": "service", "broker.servers": "servers",
 	"render.drift": "config files", "codex.trust": "Codex", "claude.needs_auth_cache": "Claude Code",
 }
 
 func printHealth(p *term.Printer, rep *doctor.Report) {
-	rows, counts := make([][]string, len(rep.Checks)), map[string]int{}
-	for i, c := range rep.Checks {
+	rows, counts := [][]string{}, map[string]int{}
+	for _, c := range rep.Checks {
 		name := checkNames[c.Name]
 		if name == "" {
 			name = strings.TrimPrefix(c.Name, "broker.server.")
 		}
-		rows[i] = []string{mark(p, c.Status), name, c.Detail}
+		rows = append(rows, []string{mark(p, c.Status), name, c.Message})
+		if c.Remediation != "" {
+			rows = append(rows, []string{"", "", c.Remediation})
+		}
 		counts[c.Status]++
 	}
 	p.Table("", rows)
@@ -368,43 +375,4 @@ func printHealth(p *term.Printer, rep *doctor.Report) {
 		return
 	}
 	p.Printf("%s, %s.\n", count(counts["fail"], "problem", "problems"), count(counts["warn"], "warning", "warnings"))
-}
-
-func setupBackups(fs *flag.FlagSet) action {
-	stateDir := stateDirFlag(fs)
-	asJSON := jsonFlag(fs)
-	return func([]string) error {
-		list, err := migrate.ListBackups(*stateDir)
-		if err != nil {
-			return err
-		}
-		if *asJSON {
-			return printJSON(list)
-		}
-		p := term.New(os.Stdout)
-		if len(list) == 0 {
-			p.Printf("There are no backups. MCPScope makes one before it changes a config file.\n")
-			return nil
-		}
-		rows := make([][]string, len(list))
-		for i, b := range list {
-			note := ""
-			if b.RestoredAt != "" {
-				note = "restored " + localTime(b.RestoredAt)
-			}
-			rows[i] = []string{b.ID, localTime(b.CreatedAt), aboutRepo(*stateDir, b), p.Dim(note)}
-		}
-		p.Table("", rows)
-		p.Printf("Put the files of one back with: mcpscope restore <backup-id>\n")
-		return nil
-	}
-}
-
-// localTime shows a stored UTC time as the clock on the wall shows it.
-func localTime(stamp string) string {
-	t, err := time.Parse(time.RFC3339, stamp)
-	if err != nil {
-		return stamp
-	}
-	return t.Local().Format("2006-01-02 15:04")
 }

@@ -5,11 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
@@ -73,82 +72,9 @@ func LoadForStatus(path string) (*manifest.Manifest, error) {
 	}
 	m, err = manifest.Load(manifest.LegacyManifestPath())
 	if errors.Is(err, os.ErrNotExist) {
-		return &manifest.Manifest{SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker(), Servers: map[string]manifest.ServerConfig{}, Repos: map[string]manifest.RepoConfig{}}, nil
+		return emptyManifest(manifest.DefaultBroker()), nil
 	}
 	return m, err
-}
-
-func (rec *BackupRecord) capture(bundle, kind, vendor, path string) error {
-	for _, item := range rec.Items {
-		if item.OriginalPath == path {
-			return nil
-		}
-	}
-	item, err := snapshotPath(bundle, kind, vendor, path)
-	if err != nil {
-		return err
-	}
-	rec.Items = append(rec.Items, item)
-	return nil
-}
-
-// Snapshot individual files, never a whole physical .codex directory.
-func snapshotRepo(bundle string, rec *BackupRecord, state, slug, root string, vendors []string, fallback bool, claudeDir string) error {
-	if err := rec.capture(bundle, "receipt", "", filepath.Join(manifest.ReceiptsDir(state), slug+".json")); err != nil {
-		return err
-	}
-	out, err := exec.Command("git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
-	if err != nil {
-		return err
-	}
-	if err := rec.capture(bundle, "exclude", "", filepath.Join(strings.TrimSpace(string(out)), "info", "exclude")); err != nil {
-		return err
-	}
-	for _, wt := range append([]string{root}, renderer.LinkedWorktrees(root)...) {
-		for _, vendor := range vendors {
-			rel := stubRelForVendor(vendor)
-			if rel == "" {
-				return fmt.Errorf("unsupported vendor %q", vendor)
-			}
-			path := filepath.Join(wt, rel)
-			if vendor == "claude" && fallback && renderer.IsGitTracked(wt, rel) {
-				if err := rec.capture(bundle, "global_config", vendor, renderer.ClaudeConfigPath(claudeDir)); err != nil {
-					return err
-				}
-				continue
-			}
-			if vendor == "agy" {
-				b3Plugin := filepath.Join(wt, ".agents", "plugins", "b3-repo-mcp")
-				if _, e := os.Lstat(b3Plugin); e == nil {
-					if err := rec.capture(bundle, "repo_stub", vendor, b3Plugin); err != nil {
-						return err
-					}
-				}
-			}
-			if vendor != "claude" {
-				dir := path
-				if vendor == "codex" {
-					dir = filepath.Dir(path)
-				}
-				if fi, e := os.Lstat(dir); e == nil && fi.Mode()&os.ModeSymlink != 0 {
-					if err := rec.capture(bundle, "repo_stub", vendor, dir); err != nil {
-						return err
-					}
-					continue
-				}
-			}
-			paths := []string{path}
-			if vendor == "agy" {
-				paths = []string{filepath.Join(path, "plugin.json"), filepath.Join(path, "mcp_config.json")}
-			}
-			for _, p := range paths {
-				if err := rec.capture(bundle, "repo_stub", vendor, p); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
 }
 
 func MigrateHome(path string, dry bool) (*HomeReport, error) {
@@ -176,8 +102,7 @@ func migrateHome(path string, dry bool) (*HomeReport, error) {
 			r.AlreadyMigrated = true
 			return r, nil
 		}
-		m = &manifest.Manifest{SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker(), Servers: map[string]manifest.ServerConfig{}, Repos: map[string]manifest.RepoConfig{}}
-		err = nil
+		m, err = emptyManifest(manifest.DefaultBroker()), nil
 	}
 	if err != nil {
 		return nil, err
@@ -290,10 +215,10 @@ func migrateHome(path string, dry bool) (*HomeReport, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := pre.RefusedError(); err != nil {
+		return nil, fmt.Errorf("nothing was moved, because %w", err)
+	}
 	for _, a := range pre.Actions {
-		if strings.HasPrefix(a.Status, "refused") {
-			return nil, fmt.Errorf("migration %s: %s (%s)", a.Status, a.Path, a.Detail)
-		}
 		if a.Status == "would_update" {
 			r.MigratedFiles = append(r.MigratedFiles, a.Path)
 		}
@@ -306,94 +231,80 @@ func migrateHome(path string, dry bool) (*HomeReport, error) {
 		return r, nil
 	}
 
-	r.BackupID = newBackupID("home")
-	bundle := filepath.Join(manifest.BackupsDir(state), r.BackupID)
-	if err := os.MkdirAll(bundle, 0700); err != nil {
-		return nil, err
-	}
-	rec := &BackupRecord{SchemaVersion: 1, ID: r.BackupID, CreatedAt: time.Now().UTC().Format(time.RFC3339), ManifestPath: path, RepoSlug: "home"}
-	if err := rec.capture(bundle, "manifest", "", path); err != nil {
-		return nil, err
-	}
-	if first {
-		if err := rec.capture(bundle, "source", "", manifest.LegacyManifestPath()); err != nil {
-			return nil, err
+	var backup *change
+	r.BackupID, err = withBackup(state, BackupRecord{Kind: "move", RepoSlug: "home", ManifestPath: path}, func(c *change) error {
+		backup = c
+		if err := c.save("manifest", "", path); err != nil {
+			return err
 		}
-	}
-	for dst, src := range copies {
-		if err := rec.capture(bundle, "source", "", src); err != nil {
-			return nil, err
-		}
-		if err := rec.capture(bundle, "destination", "", dst); err != nil {
-			return nil, err
-		}
-	}
-	for slug, root := range roots {
-		repo := m.Repos[slug]
-		if err := snapshotRepo(bundle, rec, state, slug, root, repo.Vendors, repo.ClaudeLocalFallback, ""); err != nil {
-			return nil, err
-		}
-		for p := range legacy[root] {
-			if err := rec.capture(bundle, "legacy", "", p); err != nil {
-				return nil, err
+		if first {
+			if err := c.save("source", "", manifest.LegacyManifestPath()); err != nil {
+				return err
 			}
 		}
-	}
-	if err := rec.prepare(bundle); err != nil {
-		return nil, err
-	}
-	rollback := func(e error) (*HomeReport, error) { return r, rollbackError(state, r.BackupID, e) }
-	for _, item := range rec.Items {
-		if item.Kind != "destination" {
-			continue
-		}
-		dst := item.OriginalPath
-		for _, src := range rec.Items {
-			if src.OriginalPath != copies[dst] {
-				continue
+		for _, dst := range sortedKeys(copies) {
+			if err := c.save("source", "", copies[dst]); err != nil {
+				return err
 			}
-			source := filepath.Join(bundle, src.SnapshotRel)
-			switch src.EntryType {
-			case "file":
-				data, e := os.ReadFile(source)
-				if e != nil {
-					return rollback(e)
-				}
-				if fmt.Sprintf("%x", sha256.Sum256(data)) != src.SHA256 {
-					return rollback(fmt.Errorf("invalid backup %s", source))
-				}
-				if e := writePrivateFile(dst, data, 0600); e != nil {
-					return rollback(e)
-				}
-			case "dir":
-				if e := copyDirPrivate(source, dst); e != nil {
-					return rollback(e)
-				}
-				if sum, e := treeDigest(dst); e != nil || sum != src.SHA256 {
-					return rollback(fmt.Errorf("invalid backup copy %s", dst))
-				}
-			default:
-				return rollback(fmt.Errorf("unsupported legacy source %s", src.OriginalPath))
+			if err := c.save("destination", "", dst); err != nil {
+				return err
 			}
 		}
-	}
-	if err := manifest.Save(path, m); err != nil {
-		return rollback(err)
-	}
-	rendered, err := renderer.Render(m, renderer.Options{EnsureExclude: true})
-	if err != nil {
-		return rollback(err)
-	}
-	if rendered.Refused {
-		return rollback(errors.New("attachment refused during migration"))
-	}
-	for root, files := range legacy {
-		if _, err := renderer.RemoveLegacy(root, files); err != nil {
-			return rollback(err)
+		for _, slug := range sortedKeys(roots) {
+			if err := c.savePlaces(m, slug, m.Repos[slug].Vendors, renderer.Options{StateDir: state}); err != nil {
+				return err
+			}
 		}
+		return nil
+	}, func() error {
+		for _, dst := range sortedKeys(copies) {
+			if err := backup.copyTo(dst, copies[dst]); err != nil {
+				return err
+			}
+		}
+		if err := manifest.Save(path, m); err != nil {
+			return err
+		}
+		rendered, err := renderer.Render(m, renderer.Options{EnsureExclude: true})
+		if err != nil {
+			return err
+		}
+		if err := rendered.RefusedError(); err != nil {
+			return err
+		}
+		for root, files := range legacy {
+			if _, err := renderer.RemoveLegacy(root, files); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return r, err
+}
+
+// copyTo writes the saved copy of one path to another path and checks the result.
+func (c *change) copyTo(dst, src string) error {
+	at := slices.IndexFunc(c.Items, func(item BackedUpItem) bool { return item.OriginalPath == src })
+	item := &c.Items[at]
+	saved := filepath.Join(c.bundle, item.SnapshotRel)
+	switch item.EntryType {
+	case "file":
+		raw, err := os.ReadFile(saved)
+		if err != nil {
+			return err
+		}
+		if digest(raw) != item.SHA256 {
+			return fmt.Errorf("invalid backup %s", saved)
+		}
+		return writePrivateFile(dst, raw, 0o600)
+	case "dir":
+		if err := copyDirPrivate(saved, dst); err != nil {
+			return err
+		}
+		if sum, err := treeDigest(dst); err != nil || sum != item.SHA256 {
+			return fmt.Errorf("invalid backup copy %s", dst)
+		}
+		return nil
 	}
-	if err := rec.complete(bundle); err != nil {
-		return rollback(err)
-	}
-	return r, nil
+	return fmt.Errorf("unsupported legacy source %s", src)
 }

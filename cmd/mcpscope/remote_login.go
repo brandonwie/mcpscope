@@ -1,11 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/url"
 	"os"
@@ -29,14 +29,18 @@ func loginOverSSH(host, server string, noBrowser, asJSON bool, poll time.Duratio
 	if strings.HasPrefix(host, "-") || !plainServerName.MatchString(server) {
 		return fmt.Errorf("invalid host %q or server %q", host, server)
 	}
-	remote := func(command string, stderr io.Writer, out any) error {
+	remote := func(command string, out any) error {
+		var said strings.Builder
 		cmd := exec.Command("ssh", host, `PATH="$HOME/.local/bin:$PATH" mcpscope `+command+" --json")
-		cmd.Stderr = stderr
+		cmd.Stderr = &said
 		raw, err := cmd.Output()
 		if err != nil {
-			return fmt.Errorf("mcpscope %s on %s: %w", command, host, err)
+			return remoteError(host, said.String(), err)
 		}
-		return json.Unmarshal(raw, out)
+		if json.Unmarshal(raw, out) != nil {
+			return fmt.Errorf("the answer of %s is not from mcpscope. Look what its shell prints with: ssh %s true", host, host)
+		}
+		return nil
 	}
 	id, names := remoteID(server, remote)
 	if !plainServerName.MatchString(id) {
@@ -47,11 +51,11 @@ func loginOverSSH(host, server string, noBrowser, asJSON bool, poll time.Duratio
 			Reachable bool                  `json:"reachable"`
 			Servers   []broker.ServerStatus `json:"servers"`
 		}
-		if err := remote("broker status", os.Stderr, &st); err != nil {
+		if err := remote("broker status", &st); err != nil {
 			return false, err
 		}
 		if !st.Reachable {
-			return false, fmt.Errorf("the MCPScope service on %s is not running", host)
+			return false, fmt.Errorf("the MCPScope service on %s is not running. See there how to start it with: mcpscope service status", host)
 		}
 		var ids []string
 		for _, s := range st.Servers {
@@ -72,7 +76,7 @@ func loginOverSSH(host, server string, noBrowser, asJSON bool, poll time.Duratio
 	}
 
 	var login oauth.LoginStartResult
-	if err := remote("broker login "+id+" --no-browser", os.Stderr, &login); err != nil {
+	if err := remote("broker login "+id+" --no-browser", &login); err != nil {
 		return err
 	}
 	callback, err := url.Parse(login.RedirectURI)
@@ -82,7 +86,7 @@ func loginOverSSH(host, server string, noBrowser, asJSON bool, poll time.Duratio
 	port := callback.Port()
 	probe, err := net.Listen("tcp", "127.0.0.1:"+port)
 	if err != nil {
-		return fmt.Errorf("port %s is in use on this computer: %w", port, err)
+		return fmt.Errorf("another program on this computer uses port %s, which the sign-in needs. Try again, or quit that program", port)
 	}
 	_ = probe.Close()
 
@@ -146,16 +150,35 @@ func loginOverSSH(host, server string, noBrowser, asJSON bool, poll time.Duratio
 	return errors.New("no sign-in within 5 minutes; run the command again")
 }
 
+// remoteError says why a command on another computer failed. ssh ends with 255 when it cannot connect,
+// and a shell with 127 when it does not find the command. A greeting can stand before the words of
+// mcpscope.
+func remoteError(host, said string, err error) error {
+	said = strings.TrimSpace(said)
+	var exit *exec.ExitError
+	switch _, words, ok := strings.Cut(said, "mcpscope: "); {
+	case !errors.As(err, &exit):
+		return fmt.Errorf("this computer could not run ssh: %w", err)
+	case exit.ExitCode() == 127:
+		return fmt.Errorf("%s has no mcpscope command. Install MCPScope there first", host)
+	case exit.ExitCode() == 255:
+		return fmt.Errorf("ssh could not connect to %s: %s\nTry it with: ssh %s", host, said, host)
+	case ok:
+		return fmt.Errorf("%s says: %s", host, words)
+	}
+	return fmt.Errorf("mcpscope failed on %s: %s", host, cmp.Or(said, err.Error()))
+}
+
 // remoteID asks another computer for the ID of a server, and for the names of all its servers.
 // An old version there may not answer that. Then the name has to be the ID.
-func remoteID(server string, remote func(command string, stderr io.Writer, out any) error) (id string, names []string) {
+func remoteID(server string, remote func(command string, out any) error) (id string, names []string) {
 	var st struct {
 		Catalog []struct {
 			Name     string `json:"name"`
 			BrokerID string `json:"broker_id"`
 		} `json:"catalog"`
 	}
-	if remote("status", io.Discard, &st) != nil {
+	if remote("status", &st) != nil {
 		return server, nil
 	}
 	id = server

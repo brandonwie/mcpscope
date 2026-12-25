@@ -33,12 +33,16 @@ func TestNoListIsNull(t *testing.T) {
 	t.Setenv("KEY", "private-value")
 	t.Chdir(home)
 	writeFile(t, "b3.json", `{"servers":{"linear":{"transport":"http","url":"https://linear.example.com/mcp"}}}`)
+	writeFile(t, ".claude.json", `{"mcpServers":{"figma":{"type":"http","url":"https://figma.example.com/mcp"}}}`)
 	service := &serviceState{}
 	fakeService(t, home, service.ServeHTTP)
 	objects := []string{"render", "clean", "cache"} // these are no lists, and null says that there is none
 	backup := ""
 	for _, line := range strings.Split(strings.TrimSpace(`
 backups
+onboard
+onboard --dry-run
+onboard --apply
 scan web-app
 audit
 audit api-server

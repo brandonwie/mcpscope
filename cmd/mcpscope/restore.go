@@ -5,90 +5,83 @@ import (
 	"flag"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
 )
 
-// restored is what restore prints as JSON.
-type restored struct {
-	*migrate.RestoreReport
-	UndoBackupID string `json:"undo_backup_id"` // a restore of this backup takes the restore back
-}
-
 func setupRestore(fs *flag.FlagSet) action {
 	stateDir := stateDirFlag(fs)
-	confirm := fs.String("confirm", "", "accept this `effect`: overwrite, when later work goes away too")
+	last := fs.Bool("last", false, "take back the newest change, without its ID")
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
+		switch {
+		case len(args) == 0 && !*last:
+			return usagef("missing <backup-id>, or --last for the newest change")
+		case len(args) > 0 && *last:
+			return usagef("name a backup or use --last, but not both")
+		}
 		backups, err := migrate.ListBackups(*stateDir)
 		if err != nil {
 			return err
 		}
-		i := slices.IndexFunc(backups, func(b migrate.BackupRecord) bool { return b.ID == args[0] })
-		if i < 0 {
-			return unknownBackup(backups, args[0])
+		var rec migrate.BackupRecord
+		if *last {
+			rec, err = lastChange(backups)
+		} else if i := slices.IndexFunc(backups, func(b migrate.BackupRecord) bool { return b.ID == args[0] }); i >= 0 {
+			rec = backups[i]
+		} else {
+			err = unknownBackup(backups, args[0])
 		}
-		rec := backups[i]
-		rec.RepoSlug = aboutRepo(*stateDir, rec)
-		if rec.ManifestPath == "" {
-			rec.ManifestPath = manifest.DefaultManifestPath()
-		}
-		if !slices.Contains(splitList(*confirm), "overwrite") {
-			lost, err := losses(*stateDir, rec, backups)
-			if err != nil {
-				return err
-			}
-			if len(lost) > 0 {
-				return fmt.Errorf("a restore of this backup takes more back than its own change. This would go away too:\n  %s\nTo do it anyway, with a new backup first: mcpscope restore %s --confirm overwrite", strings.Join(lost, "\n  "), rec.ID)
-			}
-		}
-		out := restored{}
-		if out.UndoBackupID, err = saveBeforeRestore(*stateDir, rec); err != nil {
+		if err != nil {
 			return err
 		}
-		if out.RestoreReport, err = migrate.Restore(*stateDir, rec.ID); err != nil {
-			_, back := migrate.Restore(*stateDir, out.UndoBackupID)
-			return errors.Join(fmt.Errorf("the restore failed, so everything went back to how it was: %w", err), back)
+		rep, err := migrate.Undo(*stateDir, rec.ID)
+		if err != nil {
+			return err
 		}
-		tellService(rec.ManifestPath, *stateDir)
+		path := rec.ManifestPath
+		if path == "" { // a very old backup
+			path = manifest.DefaultManifestPath()
+		}
+		tellService(path, *stateDir)
 		if *asJSON {
-			return printJSON(out)
+			return printJSON(rep)
 		}
-		out.print(rec)
+		printRestore(rep, rec, backups)
 		return nil
 	}
 }
 
-func unknownBackup(backups []migrate.BackupRecord, id string) error {
-	var ids []string
-	for _, b := range backups {
-		ids = append(ids, b.ID)
+// lastChange returns the backup of the newest change that is not a restore itself. Run twice, it
+// does not go on to the change before that: nobody who only wants to be sure expects this.
+func lastChange(backups []migrate.BackupRecord) (migrate.BackupRecord, error) {
+	i := slices.IndexFunc(backups, func(b migrate.BackupRecord) bool { return b.Kind != "restore" })
+	if i < 0 {
+		return migrate.BackupRecord{}, errors.New("there is no change to take back. MCPScope makes a backup before it changes a config file")
 	}
-	hint := didYouMean(id, ids)
-	if hint == "" {
-		hint = "."
+	if last := backups[i]; last.RestoredAt != "" {
+		return last, fmt.Errorf("the last change is taken back already (%s: %s). Take back an older one with mcpscope restore <backup-id>. List them with: mcpscope backups", localTime(last.CreatedAt), changeOf(last, backups))
 	}
-	return fmt.Errorf("there is no backup %q%s List them with: mcpscope backups", id, hint)
+	return backups[i], nil
 }
 
-func (r *restored) print(rec migrate.BackupRecord) {
-	what := rec.RepoSlug + " back to how it was"
-	if rec.RepoSlug == "" || rec.RepoSlug == "home" { // an import, or the move of the old data folders
-		what = "the settings back to how they were"
+func printRestore(rep *migrate.RestoreReport, rec migrate.BackupRecord, backups []migrate.BackupRecord) {
+	if rec.RepoPath != "" {
+		say("Put %s back to how it was before %s.\n", rec.RepoSlug, localTime(rec.CreatedAt))
+	} else {
+		say("Took back what MCPScope did at %s: %s.\n", localTime(rec.CreatedAt), changeOf(rec, backups))
 	}
-	say("Put %s before %s.\n", what, localTime(rec.CreatedAt))
 	for _, row := range []struct {
 		label string
 		paths []string
-	}{{"put back", r.RestoredItems}, {"removed, because it was not there", r.RemovedPaths}} {
+	}{{"put back", rep.RestoredItems}, {"removed, because it was not there", rep.RemovedPaths}} {
 		if paths := slices.Compact(slices.Sorted(slices.Values(tildes(row.paths)))); len(paths) > 0 {
 			say("  %s: %s\n", row.label, join(paths))
 		}
 	}
-	for _, note := range r.Skipped {
+	for _, note := range rep.Skipped {
 		say("  %s\n", note)
 	}
-	say("Undo with: mcpscope restore %s\n", r.UndoBackupID)
+	say("Undo with: mcpscope restore %s\n", rep.UndoBackupID)
 }

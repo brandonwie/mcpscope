@@ -7,13 +7,10 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
-	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/reporef"
 )
 
@@ -125,98 +122,16 @@ func connectedAt(m *manifest.Manifest, dir string) string {
 	return ""
 }
 
-// folder is a folder that a person wants to connect.
-type folder struct {
-	path  string
-	name  string // in MCPScope: its own one, or the one that it gets
-	known bool   // it is connected
-	main  string // for a linked worktree without an entry of its own: the folder to connect instead
-	taken string // the folder that has the name which this one would get otherwise
-}
-
-// checkFolder tells whether a folder can be connected and under which name. MCPScope writes its
-// files into the main folder of a repository and into all worktrees, so it takes only whole
-// repositories. Read only, it writes nothing, and the folder does not have to be in Git.
-func checkFolder(m *manifest.Manifest, dir, name string, readOnly bool) (folder, error) {
-	f := folder{path: dir, name: connectedAt(m, dir)}
-	f.known = f.name != ""
-	at, err := locate(dir)
-	switch {
-	case errors.Is(err, gitrepo.ErrNotGit) && !readOnly:
-		return f, fmt.Errorf("%s is not a Git repository. MCPScope needs Git to keep its access token out of your commits. Run `git init` there first, or connect it read only with: mcpscope adopt %s --shadow", tilde(dir), shellPath(dir))
-	case err != nil && !errors.Is(err, gitrepo.ErrNotGit):
-		return f, err
-	case err == nil && at.Top != dir:
-		return f, fmt.Errorf("%s is only a part of the repository %s. Connect the whole repository with: mcpscope adopt %s", tilde(dir), tilde(at.Main), shellPath(at.Main))
-	case err == nil && at.Linked() && !f.known:
-		f.main = at.Main
+// checkHome refuses a folder that is in Git only because the home folder is. To connect the home
+// folder instead would be wrong advice.
+func checkHome(dir string) error {
+	if _, err := gitrepo.Locate(dir); err != nil {
+		return nil // the package below says what is wrong
 	}
-	return f, f.chooseName(m, strings.TrimSpace(name))
-}
-
-// chooseName keeps the name of a connected folder. A new one gets the name of the folder, or the
-// next free one like it, because two folders can have the same name.
-func (f *folder) chooseName(m *manifest.Manifest, wanted string) error {
-	if wanted != "" {
-		wanted = slugFromPath(wanted)
-	}
-	switch other, taken := m.Repos[wanted]; {
-	case f.known && (wanted == "" || strings.EqualFold(wanted, f.name)):
-		return nil
-	case f.known:
-		return fmt.Errorf("%s is already connected as %s. To give it another name, disconnect it first with: mcpscope remove-repo %s", tilde(f.path), f.name, f.name)
-	case taken:
-		return fmt.Errorf("the name %s belongs to %s. Choose another one with --slug", wanted, tilde(other.Path))
-	case wanted != "":
-		f.name = wanted
+	if _, err := locate(dir); !errors.Is(err, gitrepo.ErrNotGit) {
 		return nil
 	}
-	base := slugFromPath(f.path)
-	f.name = base
-	for n := 2; ; n++ {
-		other, taken := m.Repos[f.name]
-		if !taken {
-			return nil
-		}
-		if f.taken == "" {
-			f.taken = other.Path
-		}
-		suffix := fmt.Sprintf("-%d", n)
-		f.name = base[:min(len(base), 64-len(suffix))] + suffix
-	}
-}
-
-// worktreeError says what is better than a linked worktree with an entry of its own.
-func (f folder) worktreeError(m *manifest.Manifest) error {
-	name, better := filepath.Base(f.path), fmt.Sprintf("Connect %s instead, and MCPScope keeps all its worktrees up to date: mcpscope adopt %s", tilde(f.main), shellPath(f.main))
-	if keeper := connectedAt(m, f.main); keeper != "" {
-		better = fmt.Sprintf("It belongs to %s, and MCPScope already keeps its config files up to date", keeper)
-	}
-	return fmt.Errorf("%s is a linked worktree. %s. To connect only this worktree, with its own switches, add --confirm worktree", name, better)
-}
-
-// addRisk puts what worktreeError asks for into the report of a dry run.
-func (f folder) addRisk(rep *migrate.AdoptReport) {
-	if f.main != "" && !slices.ContainsFunc(rep.Risks, func(r migrate.Risk) bool { return r.Code == "worktree" }) {
-		rep.Risks = append(rep.Risks, migrate.Risk{Code: "worktree", Message: fmt.Sprintf("This is a linked worktree of %s, and it would get its own switches.", tilde(f.main))})
-	}
-}
-
-// printName tells a person about a name that they did not expect.
-func (f folder) printName() {
-	if f.taken != "" {
-		say("  its name is %s, because %s has the other one. Choose another name with --slug\n", f.name, tilde(f.taken))
-	}
-}
-
-var nonSlugRe = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
-
-func slugFromPath(p string) string {
-	slug := strings.Trim(nonSlugRe.ReplaceAllString(filepath.Base(filepath.Clean(p)), "-"), "-._")
-	if slug == "" {
-		return "repo"
-	}
-	return strings.ToLower(slug[:min(len(slug), 64)])
+	return fmt.Errorf("%s is not a Git repository, only your home folder is. Run `git init` in %s first", tilde(dir), filepath.Base(dir))
 }
 
 // allAgents are the agents that MCPScope writes config files for.
@@ -226,21 +141,27 @@ func vendorsFlag(fs *flag.FlagSet) *string {
 	return fs.String("vendors", "", "`agents` to write config files for: "+join(allAgents)+" (default: all, or those that a connected repository has)")
 }
 
-// chosenAgents returns the agents of a --vendors flag. Without one, a connected repository keeps
-// its agents, and a new one gets all.
-func chosenAgents(flag string, current []string) ([]string, error) {
+// agentsOf returns the agents of a --vendors flag, or none.
+func agentsOf(flag string) ([]string, error) {
 	agents := splitList(flag)
 	for _, agent := range agents {
 		if !slices.Contains(allAgents, agent) {
 			return nil, usagef("--vendors does not know %q. It takes: %s", agent, join(allAgents))
 		}
 	}
-	if len(agents) == 0 {
-		agents = slices.Clone(current)
-	}
-	if len(agents) == 0 {
-		agents = slices.Clone(allAgents)
-	}
 	slices.Sort(agents)
 	return slices.Compact(agents), nil
+}
+
+// chosenAgents returns the agents of a --vendors flag. Without one, a connected repository keeps
+// its agents, and a new one gets all.
+func chosenAgents(flag string, current []string) ([]string, error) {
+	agents, err := agentsOf(flag)
+	if err != nil || len(agents) > 0 {
+		return agents, err
+	}
+	if len(current) == 0 {
+		current = allAgents
+	}
+	return slices.Sorted(slices.Values(current)), nil
 }

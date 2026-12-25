@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/failure"
 )
 
 func remote(name, signIn string) Server {
@@ -19,20 +21,20 @@ func repo(slug string, servers ...string) Repo {
 }
 
 func online(servers []Server, repos ...Repo) *Snapshot {
-	return &Snapshot{BrokerReachable: true, DaemonVersion: "0.4.0", CLIVersion: "0.4.0", Catalog: servers, Repos: repos}
+	return &Snapshot{BrokerReachable: true, DaemonVersion: "0.4.0", CLIVersion: "0.4.0", Catalog: servers, Repos: repos, installed: true}
 }
 
 func TestAttention(t *testing.T) {
 	last := func(lastError string, connected bool, tools int) []Server {
 		s := remote("linear", "authenticated")
-		s.LastError, s.Connected, s.ToolCount = clean(lastError), connected, tools
+		s.LastError, s.Connected, s.ToolCount = failure.Clean(lastError), connected, tools
 		return []Server{s}
 	}
 	const givenUp = `Post "https://mcp.example.com": context canceled`
 	paused := remote("sentry", "disabled")
 	paused.Killed = true
 	figma := remote("figma", "header_missing")
-	figma.keyHeaders = []string{"X-Api-Key", "X-App-Key"}
+	figma.toSave = []string{"X-Api-Key", "X-App-Key"}
 	readOnly, off, moved := repo("docs-site", "linear"), repo("web-app", "linear"), repo("mobile-app", "linear")
 	readOnly.TrackOnly, off.Servers[0].Enabled, moved.PathExists = true, false, false
 
@@ -51,14 +53,30 @@ func TestAttention(t *testing.T) {
 				"server_paused/info/sentry//resume/mcpscope resume sentry",
 			},
 		},
+		"settings that MCPScope cannot use": {
+			&Snapshot{damaged: "The file is damaged", oldData: true}, []string{"settings_damaged/critical////mcpscope doctor"},
+		},
+		"settings of an older version replace the missing service": {
+			&Snapshot{oldData: true, Catalog: []Server{paused}, Repos: []Repo{repo("web-app", "sentry")}},
+			[]string{"old_data/critical///move_data/mcpscope migrate-home", "server_paused/info/sentry//resume/mcpscope resume sentry"},
+		},
+		"a computer that cannot start the service by itself": {
+			&Snapshot{byHand: true}, []string{"service_offline/critical///start_service/mcpscope serve"},
+		},
 		"a service that hangs needs a restart": {
-			&Snapshot{stuck: true}, []string{"service_offline/critical///restart_service/mcpscope service restart"},
+			&Snapshot{stuck: true, installed: true}, []string{"service_offline/critical///restart_service/mcpscope service restart"},
+		},
+		"no command restarts a service that is not installed": {
+			&Snapshot{stuck: true}, []string{"service_offline/critical///restart_service/mcpscope service install"},
+		},
+		"without systemd, this command says how to restart it by hand": {
+			&Snapshot{stuck: true, byHand: true}, []string{"service_offline/critical///restart_service/mcpscope service restart"},
 		},
 		"this process may not ask the service": {
 			&Snapshot{blocked: true}, []string{"service_offline/warning////mcpscope status"},
 		},
 		"another build of the service": {
-			&Snapshot{BrokerReachable: true, DaemonOutdated: true, DaemonVersion: "0.3.2", CLIVersion: "0.4.0"},
+			&Snapshot{BrokerReachable: true, DaemonOutdated: true, DaemonVersion: "0.3.2", CLIVersion: "0.4.0", installed: true},
 			[]string{"service_outdated/warning///restart_service/mcpscope service restart"},
 		},
 		"only existing repos that have the server on count": {
@@ -86,6 +104,10 @@ func TestAttention(t *testing.T) {
 		"a failure after a good start": {
 			online(last("upstream linear HTTP 502", true, 5), repo("web-app", "linear")),
 			[]string{"server_error/warning/linear///mcpscope verify web-app linear"},
+		},
+		"a sign-in that the server refuses in another way": {
+			online(last("oauth discovery failed for https://mcp.example.com: HTTP 403", false, 0), repo("web-app", "linear")),
+			[]string{"server_error/warning/linear///mcpscope vault set-header linear <header> --value-stdin"},
 		},
 		"a server that refuses to start a session": {
 			online(last("upstream RPC error -32000: not ready", false, 0), repo("web-app", "linear")),
@@ -128,6 +150,19 @@ func TestAttention(t *testing.T) {
 				t.Errorf("got\n  %s\nwant\n  %s", strings.Join(have, "\n  "), strings.Join(tc.want, "\n  "))
 			}
 		})
+	}
+}
+
+// Two builds can have the same number.
+func TestWordsForAnotherBuild(t *testing.T) {
+	for service, want := range map[string]string{
+		"0.3.2": "It runs 0.3.2, not 0.4.0, so some features may not work until it restarts.",
+		"0.4.0": "It runs another build of 0.4.0, so some features may not work until it restarts.",
+	} {
+		got := attention(&Snapshot{BrokerReachable: true, DaemonOutdated: true, DaemonVersion: service, CLIVersion: "0.4.0"})
+		if len(got) != 1 || got[0].Detail != want {
+			t.Errorf("got %+v, want %q", got, want)
+		}
 	}
 }
 

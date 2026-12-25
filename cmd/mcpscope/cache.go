@@ -21,8 +21,13 @@ func setupCache(fs *flag.FlagSet) action {
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
 		verb := args[0]
-		if verb != "mode" && len(args) == 2 {
-			return usagef("%s takes no on or off", verb)
+		if len(args) == 2 {
+			switch verb {
+			case "stats":
+				return usagef("stats takes no name, because it counts the answers of all servers")
+			case "clear":
+				return usagef("clear takes no name. For one server use: mcpscope cache clear --server %s", args[1])
+			}
 		}
 		call := func(use func(ctx context.Context, bc *broker.Client, m *manifest.Manifest) error) error {
 			return callService(*path, 10*time.Second, use)

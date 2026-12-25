@@ -1,0 +1,111 @@
+package main
+
+import (
+	"errors"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/migrate"
+)
+
+// backupIDs returns the backups as `backups --json` has them, the newest first.
+func backupIDs(t *testing.T) (ids []string) {
+	t.Helper()
+	for _, b := range decode[[]struct {
+		ID        string
+		SizeBytes int64 `json:"size_bytes"`
+	}](t, succeeds(t, "backups --json")) {
+		if b.SizeBytes <= 0 {
+			t.Errorf("%s has %d bytes", b.ID, b.SizeBytes)
+		}
+		ids = append(ids, b.ID)
+	}
+	return ids
+}
+
+// ageBackup makes a backup older.
+func ageBackup(t *testing.T, id string, days int) {
+	t.Helper()
+	path := filepath.Join(manifest.BackupsDir(manifest.DefaultStateDir()), id, "receipt.json")
+	text := readFile(t, path)
+	now := decode[migrate.BackupRecord](t, text).CreatedAt
+	writeFile(t, path, strings.Replace(text, now, time.Now().UTC().AddDate(0, 0, -days).Format(time.RFC3339), 1))
+}
+
+func TestDeleteBackups(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	first := restoreID(t, succeeds(t, "adopt web-app"))
+	second := restoreID(t, succeeds(t, "adopt docs-site"))
+	third := restoreID(t, succeeds(t, "adopt api-server"))
+	last := restoreID(t, succeeds(t, "remove-repo api-server"))
+	all := []string{last, third, second, first}
+
+	for line, want := range map[string]string{
+		"backups delete":                                "missing <backup-id>, or --older-than 30d",
+		"backups delete --json":                         "missing <backup-id>",
+		"backups delete " + first + " --older-than 30d": "not both",
+		"backups delete --older-than soon":              `not "soon"`,
+		"backups delete --older-than d":                 `not "d"`,
+		"backups delete --older-than -3d":               `not "-3d"`,
+		"backups delete --older-than 65535w":            `not "65535w"`, // too large to count with
+		"backups --older-than 30d":                      "only for: mcpscope backups delete",
+		"backups list " + first:                         "unexpected argument",
+		"backups remove " + first:                       `"remove" is not one of list, delete`,
+	} {
+		out, err := captureRun(t, strings.Fields(line)...)
+		var wrong *usageError
+		if !errors.As(err, &wrong) || !strings.Contains(err.Error(), want) || out != "" {
+			t.Errorf("%s: %v %s", line, err, out)
+		}
+	}
+	refuses(t, "backups delete "+first+" nonsense", `there is no backup "nonsense"`, "mcpscope backups")
+	succeeds(t, "backups delete --older-than 30d", "No backup is that old.")
+	if got := decode[map[string]any](t, succeeds(t, "backups delete --older-than 30d --json"))["deleted"].([]any); len(got) != 0 {
+		t.Errorf("deleted %v", got)
+	}
+	if got := backupIDs(t); !slices.Equal(got, all) {
+		t.Fatalf("the backups are %v, want %v", got, all)
+	}
+
+	succeeds(t, "backups delete "+second+" "+first, "Deleted 2 backups for good.")
+	ageBackup(t, third, 31)
+	got := decode[struct{ Deleted []string }](t, succeeds(t, "backups delete --older-than 30d --json")).Deleted
+	if !slices.Equal(got, []string{third}) || !slices.Equal(backupIDs(t), []string{last}) {
+		t.Errorf("deleted %v, left %v", got, backupIDs(t))
+	}
+	succeeds(t, "restore "+last, "Put api-server back")
+}
+
+func TestRestoreTheLastChange(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Chdir(home)
+	for line, want := range map[string]string{"restore": "missing <backup-id>, or --last", "restore some-id --last": "not both"} {
+		_, err := captureRun(t, strings.Fields(line)...)
+		var wrong *usageError
+		if !errors.As(err, &wrong) || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", line, err)
+		}
+	}
+	refuses(t, "restore --last", "there is no change to take back")
+	succeeds(t, "adopt api-server")
+	id := restoreID(t, succeeds(t, "adopt mobile-app"))
+	rep := decode[migrate.RestoreReport](t, succeeds(t, "restore --last --json"))
+	if rep.BackupID != id || rep.UndoBackupID == "" {
+		t.Errorf("%+v", rep)
+	}
+	m := readManifest(t, path)
+	if _, there := m.Repos["mobile-app"]; there || m.Repos["api-server"].Path == "" {
+		t.Errorf("%+v", m.Repos)
+	}
+	// The newest backup is that of the restore now, and the change before it is taken back.
+	refuses(t, "restore --last", "taken back already", "connected mobile-app", "mcpscope restore <backup-id>")
+	succeeds(t, "restore "+rep.UndoBackupID, "Put mobile-app back")
+	succeeds(t, "restore --last", "Put mobile-app back") // it is there again, so this takes it back again
+}

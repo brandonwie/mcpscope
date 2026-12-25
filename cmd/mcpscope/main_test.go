@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -23,13 +22,19 @@ import (
 	"github.com/brandonwie/mcpscope/internal/version"
 )
 
+var realCanInstall func() bool // TestMain replaces it
+
 // TestMain keeps every test away from the settings and the service of this computer. With
 // MCPSCOPE_TEST_MAIN set it is the command itself, for tests that need a real process.
 func TestMain(m *testing.M) {
 	refuse := func(args ...string) error { return fmt.Errorf("a test called a tool of this computer: %v", args) }
 	launchctl, systemctl = refuse, refuse
-	openApp = refuse
+	openTool = "/no-open-in-tests"
 	appFolders = []string{"$HOME/Applications"} // HOME is a temporary folder
+	// Every test plays a Mac with a program that stays, unless it says something else.
+	realCanInstall = canInstall
+	goos, canInstall, temporaryFolders = "darwin", func() bool { return true }, nil
+	userHome = func() string { return os.Getenv("HOME") }
 	if os.Getenv("MCPSCOPE_TEST_MAIN") != "" {
 		main()
 	}
@@ -376,15 +381,15 @@ func TestServiceStatusAndPlist(t *testing.T) {
 	}
 	var status serviceStatus
 	var keys map[string]any
-	if json.Unmarshal([]byte(out), &status) != nil || json.Unmarshal([]byte(out), &keys) != nil || len(keys) != 7 || status.Label != serviceLabel || status.Platform != runtime.GOOS || status.BinaryPath == "" || status.PlistPath != servicePath(home) {
+	if json.Unmarshal([]byte(out), &status) != nil || json.Unmarshal([]byte(out), &keys) != nil || len(keys) != 10 || status.Label != serviceLabel || status.Platform != goos || status.BinaryPath == "" || status.PlistPath != servicePath(home) {
 		t.Fatal(out)
 	}
-	for _, field := range []string{"installed", "loaded", "socket_alive"} {
+	for _, field := range []string{"installed", "loaded", "socket_alive", "runs_this_binary", "can_install"} {
 		if _, ok := keys[field].(bool); !ok {
 			t.Error(field)
 		}
 	}
-	data := renderPlist("/Applications/A&B/mcpscope", "/state", "/config/manifest.json", "/opt/A&B/bin:/usr/bin")
+	data := renderPlist(serviceEntry{"/Applications/A&B/mcpscope", "/state", "/config/manifest.json"}, "/opt/A&B/bin:/usr/bin")
 	var doc struct {
 		Dict struct {
 			Keys   []string   `xml:"key"`
@@ -397,7 +402,7 @@ func TestServiceStatusAndPlist(t *testing.T) {
 	if err := xml.Unmarshal(data, &doc); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(doc.Dict.Keys, ",") != "Label,ProgramArguments,EnvironmentVariables,KeepAlive,RunAtLoad,StandardOutPath,StandardErrorPath" || len(doc.Dict.Flags) != 2 || strings.Join(doc.Dict.Env, ",") != "/opt/A&B/bin:/usr/bin" || strings.Join(doc.Dict.Values, ",") != serviceLabel+",/state/logs/daemon.log,/state/logs/daemon.log" || strings.Join(doc.Dict.Args, ",") != "/Applications/A&B/mcpscope,serve,--state-dir,/state,--manifest,/config/manifest.json" {
+	if strings.Join(doc.Dict.Keys, ",") != "Label,ProgramArguments,EnvironmentVariables,KeepAlive,RunAtLoad,ProcessType,StandardOutPath,StandardErrorPath" || len(doc.Dict.Flags) != 2 || strings.Join(doc.Dict.Env, ",") != "/opt/A&B/bin:/usr/bin" || strings.Join(doc.Dict.Values, ",") != serviceLabel+",Interactive,/state/logs/daemon.log,/state/logs/daemon.log" || strings.Join(doc.Dict.Args, ",") != "/Applications/A&B/mcpscope,serve,--state-dir,/state,--manifest,/config/manifest.json" {
 		t.Fatal(string(data))
 	}
 }
@@ -511,7 +516,7 @@ func TestToggleStdioApproval(t *testing.T) {
 }
 
 func TestSystemdUnitQuotesPaths(t *testing.T) {
-	unit := string(renderUnit("/opt/my tools/mcpscope", "/state%1", "/cfg/$x.json", "/usr/bin:/mnt/c/Program Files (x86)"))
+	unit := string(renderUnit(serviceEntry{"/opt/my tools/mcpscope", "/state%1", "/cfg/$x.json"}, "/usr/bin:/mnt/c/Program Files (x86)"))
 	for _, want := range []string{
 		`ExecStart="/opt/my tools/mcpscope" serve --state-dir "/state%%1" --manifest "/cfg/$$x.json"`,
 		`Environment="PATH=/usr/bin:/mnt/c/Program Files (x86)"`,
