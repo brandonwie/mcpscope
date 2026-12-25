@@ -382,6 +382,41 @@ func withSession(w http.ResponseWriter, id json.RawMessage) {
 	rpcAnswer(`"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}`)(w, id)
 }
 
+// A sign-out puts another state in the place of the old one. A question for the old state would end with
+// it, and the new one would ask the server again at once.
+func TestNobodyAsksDuringASignOut(t *testing.T) {
+	ctx := context.Background()
+	up := startOpenServer(t, answers{"": httpAnswer(401)})
+	d, client := startWith(t, up.url)
+	loop, stop := context.WithCancel(ctx)
+	defer stop()
+	lost := make(chan int, 1)
+	go func() { // like the loop that tries servers again, but without a pause
+		n := 0
+		for loop.Err() == nil {
+			if errors.Is(d.ask(ctx, "deepwiki"), context.Canceled) {
+				n++
+			}
+		}
+		lost <- n
+	}()
+	for i := range 20 {
+		if i%2 == 0 {
+			signInto(t, d, client, "deepwiki", up.url)
+		}
+		up.requests()
+		noErr(t, client.LogoutServer(ctx, "deepwiki"))
+		answered(t, client)
+		if got := up.requests(); got != "POST initialize" {
+			t.Errorf("sign-out %d: the server got %q", i+1, got)
+		}
+	}
+	stop()
+	if n := <-lost; n > 0 {
+		t.Errorf("%d questions were for a state that was about to go", n)
+	}
+}
+
 // An open server can want a sign-in later. Then it is signed out from the first request on that shows it,
 // and nobody asks it again. A refused call of a tool alone does not show it, see refused_call_test.go.
 func TestOpenServerCanClose(t *testing.T) {

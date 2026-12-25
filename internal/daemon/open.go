@@ -68,10 +68,11 @@ func (d *Daemon) askNewLocked() {
 }
 
 // askLocked returns the question that runs for server id, or starts one. It returns nil when there is
-// nothing to ask: the answer is known, or somebody paused or removed the server. It needs d.mu.
+// nothing to ask: the answer is known, or somebody paused or removed the server, or signs out there. It
+// needs d.mu.
 func (d *Daemon) askLocked(id string) *question {
 	st := d.states[id]
-	if st == nil || d.kills[id] {
+	if st == nil || st.leaving || d.kills[id] {
 		return nil
 	}
 	if _, unknown := d.withoutSignIn(id, st.srv); !unknown {
@@ -82,6 +83,23 @@ func (d *Daemon) askLocked(id string) *question {
 	}
 	srv := st.srv
 	return d.startLocked(st, func(ctx context.Context, q *question) { q.err = d.tryWithoutSignIn(ctx, id, srv, st) })
+}
+
+// holdQuestions lets nobody ask server id while a sign-out puts another state in the place of the old one.
+// A question for the old state would end with it, and the new one would ask the server again at once.
+func (d *Daemon) holdQuestions(id string) (release func()) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	st := d.states[id]
+	if st == nil {
+		return func() {}
+	}
+	st.leaving = true
+	return func() { // for a state that stays, because nothing was deleted
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		st.leaving = false
+	}
 }
 
 // startLocked puts a question to the server of st. ask finds the answer. It needs d.mu.

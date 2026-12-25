@@ -279,6 +279,7 @@ func (d *Daemon) refreshAuthLocked(account string) {
 func (d *Daemon) signOut(id string, srv manifest.ServerConfig) error {
 	d.reloadMu.Lock()
 	defer d.reloadMu.Unlock()
+	defer d.holdQuestions(id)()
 	before := d.authOf(id, srv)
 	var err error
 	if srv.EffectiveAuthTier() == "vaulted_header" {

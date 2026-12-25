@@ -73,6 +73,7 @@ type serverState struct {
 	connected       bool
 	connecting      bool
 	question        *question    // the last one whether the server needs a sign-in. Guarded by Daemon.mu
+	leaving         bool         // a sign-out puts another state in its place. Guarded by Daemon.mu
 	refused         *refusedCall // nil when the server is not open, or refused nothing
 	worked          string       // the last tool that gave an agent an answer
 	lastError       string
