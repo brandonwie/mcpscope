@@ -558,6 +558,36 @@ func TestRestoreSaysWhatItLeavesAlone(t *testing.T) {
 			t.Errorf("the newer entry changed: %s", got)
 		}
 	})
+	t.Run("agents of a server", func(t *testing.T) {
+		s := newSandbox(t)
+		m := catalog("notion", "figma")
+		figma := m.Servers["figma"]
+		figma.Vendors = []string{"claude"}
+		m.Servers["figma"] = figma
+		s.save(m)
+		agents := func(agents ...string) func(*AdoptOptions) { return func(o *AdoptOptions) { o.Vendors = agents } }
+		web, api, docs := s.newRepo("web-app"), s.newRepo("api-server"), s.newRepo("docs-site")
+		s.connect(api, with("figma"), agents("claude", "codex"))
+		s.connect(web, with("figma"), agents("claude"))
+		wants := "figma was not open to Codex and OpenCode. Now it is, also in api-server."
+		var rep *AdoptReport
+		for _, change := range []func(*AdoptOptions){dryRun, func(*AdoptOptions) {}} {
+			if rep = s.connect(web, agents("claude", "codex", "opencode"), change); !slices.Equal(rep.Notes, []string{wants}) {
+				t.Errorf("%s: %q", rep.Mode, rep.Notes)
+			}
+		}
+		back := s.restore(rep.BackupID) // api-server had Codex before, and did not get figma for it
+		if got := s.settings().Servers["figma"].Vendors; !slices.Equal(got, []string{"claude"}) || len(back.Skipped) != 0 {
+			t.Errorf("figma is open to %q: %q", got, back.Skipped)
+		}
+
+		rep = s.connect(web, agents("claude", "codex", "opencode"))
+		s.connect(docs, with("figma"), agents("opencode"))
+		s.says(s.restore(rep.BackupID), "figma stays open to OpenCode, because docs-site began to use it there")
+		if got := s.settings().Servers["figma"].Vendors; !slices.Equal(got, []string{"claude", "opencode"}) {
+			t.Errorf("figma is open to %q", got)
+		}
+	})
 	t.Run("files", func(t *testing.T) {
 		s := newSandbox(t)
 		s.save(catalog("notion"))

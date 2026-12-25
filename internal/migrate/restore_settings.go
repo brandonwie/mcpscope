@@ -148,23 +148,44 @@ func (r *restoration) serversBack() {
 			}
 			continue
 		}
-		if stayed && slices.Equal(srv.Vendors, after.Vendors) && !slices.Equal(old.Vendors, after.Vendors) && !r.agentsNeeded(name, old, after) {
-			srv.Vendors = old.Vendors
+		if stayed && slices.Equal(srv.Vendors, after.Vendors) && !slices.Equal(old.Vendors, after.Vendors) {
+			srv.Vendors = r.agentsBack(name, old, after)
 			r.next.Servers[name] = srv
 		}
 	}
 }
 
-// agentsNeeded reports whether another repository uses a server for an agent that the change
-// opened it to.
-func (r *restoration) agentsNeeded(name string, old, after manifest.ServerConfig) bool {
-	for _, slug := range usersOf(r.next, name) {
-		repo := r.next.Repos[slug]
-		if repoFolder(repo) != realPath(r.rec.RepoPath) && slices.ContainsFunc(repo.Vendors, func(v string) bool { return after.AllowsVendor(v) && !old.AllowsVendor(v) }) {
-			return true
+// agentsBack returns the agents that a server had before the change, together with those that another
+// repository came to need since then.
+func (r *restoration) agentsBack(name string, old, after manifest.ServerConfig) []string {
+	agents := slices.Clone(old.Vendors)
+	for _, agent := range renderer.Agents {
+		if old.AllowsVendor(agent) || !after.AllowsVendor(agent) {
+			continue
+		}
+		if users := r.agentUsers(name, agent); len(users) > 0 {
+			agents = append(agents, agent)
+			r.skip("%s stays open to %s, because %s began to use it there after this change.", name, agentNames[agent], inWords(users))
 		}
 	}
-	return false
+	return agents
+}
+
+// agentUsers returns the other repositories that need a server for an agent. One that had both before
+// the change does not need it: the server was closed to the agent then, and the change opened it there
+// by the way.
+func (r *restoration) agentUsers(name, agent string) (users []string) {
+	for _, slug := range usersOf(r.next, name) {
+		repo := r.next.Repos[slug]
+		if !slices.Contains(repo.Vendors, agent) || repoFolder(repo) == realPath(r.rec.RepoPath) {
+			continue
+		}
+		was := r.before.Repos[connectedAt(r.before, repoFolder(repo))]
+		if _, listed := was.Servers[name]; !listed || !slices.Contains(was.Vendors, agent) {
+			users = append(users, slug)
+		}
+	}
+	return users
 }
 
 // usersOf returns the repositories that have a server in their list, on or off.

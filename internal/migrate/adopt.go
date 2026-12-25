@@ -59,6 +59,7 @@ type AdoptReport struct {
 	SkippedAgents        []FileNote       `json:"skipped_agents"` // left out, because Git shares their file
 	BlockedFiles         []FileNote       `json:"blocked_files"`  // files that stop the change
 	LeftFiles            []FileNote       `json:"left_files"`     // of agents that left, but entries stay in them
+	Notes                []string         `json:"notes"`          // sentences about effects that the other fields do not show
 	AdoptedServers       []string         `json:"adopted_servers"`
 	ServersOn            []string         `json:"servers_on"` // all that are on in the repository now, not only new ones
 	PreservedDirect      []string         `json:"preserved_direct"`
@@ -143,7 +144,7 @@ func adopt(opts AdoptOptions) (*AdoptReport, error) {
 	c := &connection{AdoptOptions: opts, rep: &AdoptReport{
 		Agents: []string{}, SkippedAgents: []FileNote{}, BlockedFiles: []FileNote{}, LeftFiles: []FileNote{},
 		AdoptedServers: []string{}, ServersOn: []string{}, PreservedDirect: []string{}, SkippedSecretServers: []string{},
-		TrackedSkipped: []string{}, PrunedGlobal: []string{},
+		TrackedSkipped: []string{}, PrunedGlobal: []string{}, Notes: []string{},
 	}}
 	for _, step := range []func() error{c.review, c.pickAgents, c.pickServers, c.planPrune} {
 		if err := step(); errors.Is(err, ErrWrongFolder) && c.rep.UsePath != "" {
@@ -301,6 +302,8 @@ func (c *connection) checkFiles() error {
 		if strings.HasPrefix(a.Status, "refused") {
 			c.rep.BlockedFiles = append(c.rep.BlockedFiles, fileNote(a))
 			review = review || strings.HasSuffix(a.Repair, "--takeover-foreign")
+		} else if a.Detail != "" {
+			c.rep.Notes = append(c.rep.Notes, renderer.Tilde(a.Path)+": "+a.Detail+".")
 		}
 	}
 	err = rendered.RefusedError()
