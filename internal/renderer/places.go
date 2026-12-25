@@ -53,14 +53,16 @@ func Places(m *manifest.Manifest, slug string, agents []string, opts Options) ([
 	}
 	for _, key := range sortedKeys(r.files) { // also of worktrees that are gone
 		rec := r.files[key]
-		if r.foreign(key, rec) {
+		dir := rec.folder(key)
+		kept := slices.Contains(folders, dir)
+		if r.foreign(key, rec) || !kept && r.handedOver(key) {
 			continue
 		}
 		if rec.Vendor == "git" {
 			add("exclude", "", key)
 		} else if path, _, settings := rec.split(key); settings && slices.Contains(agents, "claude") {
 			add("global_config", "claude", path)
-		} else if dir := rec.folder(key); dir != "" && !settings && slices.Contains(agents, rec.Vendor) && !slices.Contains(folders, dir) {
+		} else if dir != "" && !settings && !kept && slices.Contains(agents, rec.Vendor) {
 			add("repo_stub", rec.Vendor, key)
 		}
 	}

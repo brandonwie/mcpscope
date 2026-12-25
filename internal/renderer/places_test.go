@@ -113,6 +113,34 @@ func TestTheMainFolderTakesAWorktreeBack(t *testing.T) {
 	}
 }
 
+// The receipts of the main folder still name the files of a worktree that has an entry of its own by now. Nothing that
+// the main folder does changes them.
+func TestPlacesWithoutAWorktreeOnItsOwn(t *testing.T) {
+	r := newSharedRepo(t)
+	worktree := filepath.Join(r.home, "web-app-login")
+	runGit(t, r.dir, "worktree", "add", "-q", "-b", "login", worktree)
+	r.render(Options{})
+	alone := r.m.Repos["web-app"]
+	alone.Path, alone.Worktrees = "$HOME/web-app-login", "none"
+	r.m.Repos["login"] = alone
+	r.render(Options{RepoFilter: "login"})
+	r.places("web-app", worktree)
+}
+
+// places fails when a backup of a change in a repository would hold files of some other folders.
+func (r *sharedRepo) places(slug string, others ...string) {
+	r.t.Helper()
+	places, err := Places(r.m, slug, Agents, Options{})
+	r.must(err)
+	for _, dir := range others {
+		for _, p := range places {
+			if strings.HasPrefix(p.Path, dir+"/") {
+				r.t.Errorf("%s has %s in its backup", slug, p.Path)
+			}
+		}
+	}
+}
+
 // The folder of a bare repository holds no files, so Git cannot tell what is shared there.
 func TestWorktreesOfABareRepository(t *testing.T) {
 	r := newSharedRepo(t)

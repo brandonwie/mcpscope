@@ -48,6 +48,7 @@ func TestABareRepositoryHasOneKeeper(t *testing.T) {
 			t.Errorf("%s belongs to %q", dir, got)
 		}
 	}
+	r.places("search", login, fix)
 	others := func() map[string]string {
 		files := r.files()
 		maps.DeleteFunc(files, func(path, _ string) bool { return strings.HasPrefix(path, search+"/") })

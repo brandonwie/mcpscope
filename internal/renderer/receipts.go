@@ -480,6 +480,17 @@ func (r *reconciler) ownEntry(dir string) string {
 	return ""
 }
 
+// handedOver reports whether a file belongs to another connected repository by now: its folder has an entry of its
+// own, or another worktree keeps it and wrote it since then. The receipts can still name it.
+func (r *reconciler) handedOver(key string) bool {
+	dir := r.files[key].folder(key)
+	if r.ownEntry(dir) != "" {
+		return true
+	}
+	keeper := Keeper(r.m, dir)
+	return keeper != "" && keeper != r.slug && !r.leadsHere(key)
+}
+
 // foreign reports whether a receipt is about another repository. Under one name there can be two of them: a
 // disconnect can leave the files of a folder together with their receipts, and up to version 0.3 a new folder
 // replaced one with the same name. Nothing in the other one is for this one to change, to save or to show to
@@ -560,12 +571,11 @@ func (r *reconciler) cleanRest(done []string) error {
 			}
 			continue
 		}
-		other, keeper := r.ownEntry(dir), Keeper(r.m, dir)
-		if (other != "" || keeper != "" && keeper != r.slug) && !r.leadsHere(key) { // that one wrote the file since then
+		if r.handedOver(key) && !r.leadsHere(key) {
 			delete(r.files, key)
 			continue
 		}
-		if other != "" {
+		if other := r.ownEntry(dir); other != "" {
 			r.report.Actions = append(r.report.Actions, Action{
 				Repo: r.slug, Vendor: rec.Vendor, Path: rec.Path, Status: "kept",
 				Detail: "its folder is connected as " + other + ", so the entries of MCPScope stay in it", Repair: "mcpscope remove-repo " + other + " --clean",

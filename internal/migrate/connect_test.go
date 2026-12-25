@@ -655,6 +655,31 @@ func TestASecondWorktreeOfABareRepository(t *testing.T) {
 	s.same("after the restores", s.tree(s.home), before)
 }
 
+// MCPScope still knew what the main folder had written into a worktree before that one got an entry of its own. A
+// change of the main folder put these files into its backup, and the restore told the worktree that they were its own.
+func TestAWorktreeKnowsOnlyItsOwnFiles(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	login := s.worktree(web, "web-app-login")
+	s.connect(web, with("notion"))
+	s.connect(login, func(o *AdoptOptions) { o.Vendors, o.Confirm = []string{"codex"}, []string{"worktree"} })
+	record := s.at(".mcpscope/state/receipts/web-app-login.json")
+	before, files := s.read(record), s.tree(login)
+
+	rep := s.connect(web, func(o *AdoptOptions) { o.Vendors = []string{"claude", "codex"} })
+	for _, item := range s.backup(rep.BackupID).Items {
+		if strings.HasPrefix(item.OriginalPath, login+"/") {
+			t.Errorf("the backup of the main folder has %s", item.OriginalPath)
+		}
+	}
+	s.restore(s.restore(rep.BackupID).UndoBackupID)
+	s.same("the worktree", s.tree(login), files)
+	if now := s.read(record); now != before {
+		t.Errorf("MCPScope remembers\n%s\nand before that\n%s", now, before)
+	}
+}
+
 // One file in the way ended with "renderer refused one or more target paths", or with an advice
 // that did not name the file.
 func TestConnectNamesTheFilesInTheWay(t *testing.T) {
