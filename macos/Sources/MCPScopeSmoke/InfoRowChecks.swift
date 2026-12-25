@@ -15,7 +15,7 @@ extension MCPScopeSmoke {
             ["code": "server_paused", "severity": "info", "title": "linear is paused", "server": "linear", "action": "resume", "command": "mcpscope resume linear"],
         ]
         let store = await makePageStore(cli)
-        let titles = ["Everything works", "linear is paused", "notion refused the tool \u{201C}private\u{201D} (HTTP 401)"]
+        let titles = ["Everything works except for 2 things", "linear is paused", "notion refused the tool \u{201C}private\u{201D} (HTTP 401)"]
         let lines = store.answer().lines
         try expect(lines.map(\.title) == titles && lines.map(\.glyph) == [.fine, .paused, .note] && lines[2].button == "Enter Key…"
             && lines[2].detail == "If it needs an API key, save one.", "no alarm and no pause, and it comes last: \(lines)")

@@ -92,8 +92,8 @@ extension AppStore {
 
     private func fine(_ scope: Answer.Scope, besides items: [AttentionItem]) -> Answer.Line {
         // The words of the command line tool. A pause alone is no exception, because its line says enough.
-        let leftOut = items.filter(\.isLeftOut).count, exceptions = leftOut + items.filter(\.isPause).count
-        let title = "Everything works" + (leftOut == 0 ? "" : " except for \(count(exceptions, "thing"))")
+        let hasNotice = items.contains(where: \.isNotice), exceptions = items.filter { $0.isNotice || $0.isPause }.count
+        let title = "Everything works" + (hasNotice ? " except for \(count(exceptions, "thing"))" : "")
         let detail: String
         switch scope {
         case .everything:
