@@ -1,50 +1,69 @@
 # Security
 
 MCPScope stands between your coding agents and your MCP servers, and it keeps the
-sign-ins for those servers. This page says what it stores, opens, runs and changes,
-so that you can decide whether to trust it.
+sign-ins for those servers. This page says what it reads, stores, opens, runs and
+changes, so that you can decide whether to trust it.
 
 ## What it stores
 
-Everything is in `~/.mcpscope/` (or the folder that `MCPSCOPE_HOME` names). Folders
-are `0700` and files are `0600`: only your user can read them.
+Its own data is in `~/.mcpscope/` (or the folder that `MCPSCOPE_HOME` names), except the
+view settings of the Mac app. The folders there are `0700`: only your user can open them.
 
 | Path | Holds |
 | --- | --- |
 | `manifest.json` | Servers, repositories and switches. Text that looks like a password or key is refused here |
-| `vault/tokens.enc` | OAuth tokens, and the header values that you gave to the vault. Encrypted with AES-256-GCM |
+| `vault/tokens.enc` | Your sign-ins, and the keys that you gave to the vault. Encrypted with AES-256-GCM |
 | `vault/vault.key` | The key for that file |
-| `run/local.token` | The password that your agents send to the local port |
-| `backups/` | Config files as they were before a change. If an old config held an API key, its backup holds it too |
+| `run/local.token` | The access token of MCPScope, which your agents send to the local port |
+| `state/` | Paused servers, refused sign-ins, and notes on the config files that MCPScope wrote. Some notes hold a copy of your own entries, with any key in them |
+| `backups/` | Settings and config files from before a change, with any key in them. The backup of an import also has a copy of `tokens.enc`, and that of a removed server its stored key. They stay until you delete them (`mcpscope backups delete <backup-id>`) |
 | `logs/` | Messages of the service and the error output of local servers that it started |
 
 The key lies next to the encrypted file. That protects a stray copy of
 `tokens.enc`, for example in a sync folder. It does not protect you from another
-program that runs as your user, because that program can read both files. The macOS
-Keychain is not used.
+program that runs as your user. The macOS Keychain is not used. A sign-in that you end
+stays in the backups of older imports.
 
-A token belongs to one server name and one address. If the address of a server
-changes, its old token is not sent to the new address.
+A sign-in or a key in the vault belongs to one server name and one address. If the
+address changes, MCPScope does not send it there. A header with `${NAME}` that you write
+into `manifest.json` has no such check: the service fills it in from its environment.
+You give a key in a hidden field, on standard input or in an environment variable, never
+as an argument.
 
-Recent requests (time, server, method, tool name, duration, error text) are kept in
-memory, the last 100 only. Arguments are not part of that list. Cached answers are
-in memory too. Both are gone when the service stops.
+To find your servers, MCPScope reads the global configs of Claude Code, Codex,
+Antigravity, Cursor, VS Code and Claude Desktop, which can hold keys. The app does this by
+itself, from its first start. An import copies keys into the vault only when you choose
+that (`--vault-headers`, or **Also store the keys** in the app). The old file keeps them,
+unless you let MCPScope remove the old entry.
+
+Recent requests (time, server, repository, method, tool name, duration, error text, but
+no arguments) are in memory only: the last 100 in the service and the last 500 in the
+app. Cached answers are in memory too.
 
 ## What it opens
 
 | Where | For | Checks |
 | --- | --- | --- |
-| Unix socket `run/mcpscope.sock`, `0600` | All control: switches, sign-in, status | Only your user can open it |
-| `127.0.0.1:8787` | The requests of your agents | Every request needs the local password and a loopback `Host`. A request with a browser `Origin` is refused. No control command exists here |
+| Unix socket `run/mcpscope.sock`, `0600` | All control: switches, sign-in, status. Also a live stream of changes and requests | Only your user can open it |
+| `127.0.0.1:8787` | The requests of your agents | Each needs the access token and a loopback `Host`. One with a browser `Origin` is refused. No control command exists here |
 | A port on the loopback address during a sign-in | The browser's way back | One use, random `state`, PKCE (S256), closed after five minutes at the latest |
+| `mcpscope://` links | A page of the Mac app | Any web page can open one. It changes nothing |
 
-The service refuses to listen on any other address. `GET /healthz` answers without
-the password and tells the version and a random instance number.
+`GET /healthz` on port 8787 needs no access token, but it also refuses another `Host` and a
+browser `Origin`. It tells the version, the commit, a random instance number and a counter of
+changes. `base_url` in `manifest.json` can set another port, but the service listens only on
+`127.0.0.1`, `localhost` or `::1`.
+
+One access token opens the servers of all repositories. To replace it, run
+`openssl rand -hex 32 > ~/.mcpscope/run/local.token` and then `mcpscope render`, and start
+your agent sessions again. If you only delete the file, the service puts the old one back.
 
 ## What it connects to
 
-- the MCP servers that you add, and the sign-in servers that they name;
-- your own `ssh`, only for `mcpscope broker login <server> --ssh <host>`.
+- the MCP servers that you add, and the sign-in servers that they name. The service also
+  connects by itself: when it starts, after a failure (with pauses of up to ten minutes),
+  and to hear about changed tools;
+- your own `ssh`, only for `mcpscope login <server> --ssh <host>`.
 
 There is no telemetry, no update check and no MCPScope account.
 
@@ -52,25 +71,37 @@ There is no telemetry, no update check and no MCPScope account.
 
 - **Local servers, started by the agent.** The agent runs `mcpscope stdio-shim`, which
   runs the command from your config, in the agent's folder and environment.
-- **Local servers, started by the service.** Only after you approve that server in the
-  app or with `--approve-stdio`. The approval is stored with the server in
-  `manifest.json`. A later edit of the command in that file keeps the approval, so
-  treat the file like a script.
-- `git` to read facts about a repository, `launchctl` or `systemctl --user` to manage
-  the background service, and `open` or `xdg-open` to show a sign-in page.
+- **Local servers, started by the service.** Only for **Live**, so that sessions that
+  already run can use the server, and only after you approve it in the app or with
+  `mcpscope toggle <repo> <server> on --exposure gateway --approve-stdio`.
+  `mcpscope disallow <server>` takes that back. A later edit of the command in
+  `manifest.json` keeps the approval, so treat the file like a script. The command gets
+  the `PATH` of the service. If that has only system folders, those of your login shell
+  come first.
+- `git` to read facts about a repository, your login shell to read its `PATH`,
+  `launchctl` or `systemctl --user` to manage the background service, `stty` to hide a
+  key that you type, and `open` or `xdg-open` to show a sign-in page or the app.
 
 ## What it changes, and how to undo it
 
-- **In a connected repository:** `.mcp.json`, `.codex/config.toml`,
+- **In a connected repository and its worktrees:** `.mcp.json`, `.codex/config.toml`,
   `.agents/plugins/mcpscope-repo/` or `.opencode/opencode.json`, depending on your
-  agents. These files hold the local password. They are `0600` and are listed in
+  agents. These files hold the access token. They are `0600` and are listed in
   `.git/info/exclude`, so Git does not add them. A file that Git tracks is left alone.
-- **In your home folder:** the global configs of your agents, only when you import
-  servers and ask to remove the old entries, or when you choose your private
-  `~/.claude.json` for a repository whose `.mcp.json` Git tracks.
+  Your own entries stay, unless you let MCPScope replace them. The service also updates
+  these files by itself, for example in a new worktree.
+- **In your home folder:** the link `~/.local/bin/mcpscope` and, if you turn it on, the
+  background service. It starts at each login, and again each time it ends. Its file is
+  `~/Library/LaunchAgents/dev.brandonwie.mcpscope.daemon.plist`, or on Linux
+  `~/.config/systemd/user/dev.brandonwie.mcpscope.daemon.service`. The global configs of
+  Claude Code, Codex and Antigravity change only when you ask to remove the old entries,
+  or when you choose your private `~/.claude.json` for a repository whose `.mcp.json` Git
+  tracks. That file then holds the access token too.
 
-Connecting and importing make a backup first. `mcpscope restore <backup-id>` puts
-everything back.
+Connecting, disconnecting, importing, removing and starting over make a backup first.
+`mcpscope backups` lists them with their IDs. `mcpscope restore <backup-id>`, or `--last`
+for the newest one, takes back only that change and keeps your later work. A deleted
+sign-in does not come back.
 
 ## What it cannot do for you
 
@@ -78,23 +109,28 @@ everything back.
   connect only servers that you trust.
 - A server says itself which of its tools only read. MCPScope uses that for caching,
   never as a permission.
-- Pausing a server stops its tools for your agents. It does not sign you out at the
-  provider.
+- Pausing, signing out and removing a server work only on this computer. To end the
+  access at the provider, remove MCPScope from the connected apps there.
 - The Mac app is built and signed on your own Mac. It is not notarized by Apple.
 
 ## Remove it
 
-```bash
-mcpscope service uninstall              # stop the background service
-mcpscope remove-repo --clean <repo>     # once for each connected repository
+First quit the Mac app, and take back the changes that replaced or removed your own
+entries. Then stop the background service, disconnect each repository, and delete the
+data, the program and the view settings of the Mac app:
+
+```sh
+mcpscope service uninstall
+mcpscope remove-repo web-app --clean
 rm -rf ~/.mcpscope ~/.local/bin/mcpscope /Applications/MCPScope.app
+defaults delete dev.brandonwie.mcpscope
 ```
 
-Then remove MCPScope from the connected apps of each provider, so that its tokens stop
-working there too.
+At the end, remove MCPScope from the connected apps of each provider.
 
 ## Versions and reports
 
 Fixes go to the newest version on `main`. Please report a problem in private: open the
-**Security** tab of the GitHub repository and choose **Report a vulnerability**. If that
-button is missing, open an issue that only asks for a private channel, without details.
+**Security and quality** tab of the GitHub repository and choose **Report a
+vulnerability**. If that button is missing, open an issue that only asks for a private
+channel, without details.
