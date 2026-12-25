@@ -429,6 +429,61 @@ func TestARemovalWhenTheKeyStoreCannotBeRead(t *testing.T) {
 	}
 }
 
+// Nobody signed in to this server, so its removal needs nothing of the key store, also when MCPScope may not write there. An
+// account that would stay is another matter.
+func TestARemovalWithoutTheRightToWriteKeys(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write everywhere")
+	}
+	for name, tc := range map[string]struct {
+		accounts []string // the servers that somebody signed in to
+		locked   string   // what nobody may write, in the folder of the key store
+	}{
+		"no account at all":          {nil, "."},
+		"the account of another one": {[]string{"notion"}, "vault.lock"},
+		"the account of this server": {[]string{"notion", "sentry"}, "vault.lock"},
+		"one of an older address":    {[]string{"notion", "sentry-old"}, "vault.lock"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.spread("sentry", sentry)
+			accounts := map[string]oauth.TokenRecord{
+				"notion":     {ServerID: "notion", UpstreamURL: s.settings().Servers["notion"].URL, AccessToken: "signed-in"},
+				"sentry":     {ServerID: "sentry", UpstreamURL: sentry.URL, AccessToken: "signed-in"},
+				"sentry-old": {ServerID: "sentry", UpstreamURL: "https://old.sentry.dev/mcp", AccessToken: "older"},
+			}
+			store := s.keys()
+			for _, account := range tc.accounts {
+				s.must(store.Put(accounts[account]))
+			}
+			path := filepath.Join(manifest.VaultDir(s.state), tc.locked)
+			info, err := os.Stat(path)
+			s.must(err)
+			s.must(os.Chmod(path, info.Mode().Perm()&0o500))
+			t.Cleanup(func() { _ = os.Chmod(path, info.Mode()) })
+			before := s.read(s.path)
+
+			rep, err := RemoveServer(RemoveOptions{ManifestPath: s.path, StateDir: s.state, Server: "sentry"})
+			if len(tc.accounts) > 1 {
+				if err == nil || !strings.Contains(err.Error(), "chmod -R u+rwX") || s.read(s.path) != before {
+					t.Errorf("an account of sentry stays, and the removal says %v", err)
+				}
+				return
+			}
+			s.must(err)
+			if _, known := s.settings().Servers["sentry"]; known || rep.SignedOut {
+				t.Errorf("sentry is still there: %v, %+v", known, rep)
+			}
+			if len(tc.accounts) == 0 { // the restore of a removal needs no key store then either
+				s.takeBack(rep.BackupID)
+				if s.read(s.path) != before {
+					t.Error("sentry did not come back")
+				}
+			}
+		})
+	}
+}
+
 // Two servers can use one key, and a server without a sign-in of MCPScope can have the ID of one.
 func TestARemovalLeavesTheAccountOfAnotherServer(t *testing.T) {
 	s := newSandbox(t)

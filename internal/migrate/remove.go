@@ -77,7 +77,15 @@ func RemoveServer(opts RemoveOptions) (*RemoveReport, error) {
 		if r.store == nil {
 			return r.save(nil)
 		}
-		return r.store.WithWriteLock(r.save) // the manifest lock comes first, as everywhere
+		locked := false
+		err := r.store.WithWriteLock(func(keys *oauth.Writer) error { // the manifest lock comes first, as everywhere
+			locked = true
+			return r.save(keys)
+		})
+		if !locked && errors.Is(err, os.ErrPermission) && !r.store.Has(r.own) {
+			return r.save(nil) // nobody can save an account there either, so there is nothing to forget
+		}
+		return err
 	}
 	var err error
 	if opts.DryRun { // the lock would create a file
@@ -149,7 +157,8 @@ func (r *removal) renderOptions() renderer.Options {
 
 // planAccount finds the sign-in and the keys that nobody needs without the server.
 func (r *removal) planAccount(srv manifest.ServerConfig) {
-	if srv.Transport != "http" || !hasKeyStore(r.StateDir) {
+	// The service makes the folder at its start, and the file with the first account, which can come at this moment.
+	if _, err := os.Stat(manifest.VaultDir(r.StateDir)); srv.Transport != "http" || err != nil && !hasKeyStore(r.StateDir) {
 		return
 	}
 	store, err := oauth.NewStore(r.StateDir)
@@ -208,16 +217,15 @@ func keyUsers(m *manifest.Manifest, ref, address string) (names []string) {
 	return names
 }
 
-// hasKeyStore tells whether there is a key store. To open one that is not there creates it. The service makes the
-// folder at its start, and the file with the first account.
+// hasKeyStore tells whether there is a key store. To open one that is not there creates it.
 func hasKeyStore(stateDir string) bool {
-	return slices.ContainsFunc([]string{manifest.VaultDir(stateDir), filepath.Join(stateDir, "tokens.enc")}, func(path string) bool {
-		_, err := os.Stat(path)
+	return slices.ContainsFunc([]string{manifest.VaultDir(stateDir), stateDir}, func(dir string) bool {
+		_, err := os.Stat(filepath.Join(dir, "tokens.enc"))
 		return !os.IsNotExist(err) // without the right to look, it is there
 	})
 }
 
-// save makes the change. The caller holds the locks. keys is nil without a key store.
+// save makes the change. The caller holds the locks. keys is nil when the key store stays as it is.
 func (r *removal) save(keys *oauth.Writer) error {
 	if keys != nil {
 		r.look(keys.Has) // the service can have saved an account while this waited for the lock
