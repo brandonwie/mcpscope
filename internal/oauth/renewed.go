@@ -20,7 +20,7 @@ const renewedLimit = 500 * time.Millisecond
 // changes nothing. The server may not accept the old tokens any more. So when the file cannot be
 // written now, the new ones stay in memory, where Get finds them, until SaveRenewed can write them.
 func (s *Store) replace(refreshToken string, rec TokenRecord) error {
-	rec.UpdatedAt = time.Now().UTC()
+	rec.SignedInAt, rec.UpdatedAt = rec.Since(), time.Now().UTC()
 	key := BindingKey(rec.ServerID, rec.UpstreamURL)
 	err := s.write(context.Background(), renewedLimit, func(*Writer) error {
 		if s.records[key].RefreshToken != refreshToken {

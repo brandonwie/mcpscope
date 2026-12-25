@@ -172,7 +172,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	enabled := g.enabled && g.exposure == "native" && g.ctx.Err() == nil
 	target := upstream{key: key, srv: srv, st: st, g: g}
 	authOK, _, _ := d.serverAuthState(serverID, srv)
-	target.account = d.credentialStamp(serverID, srv)
+	target.account = d.account(serverID, srv)
 	ev := ActivityEvent{Server: serverID, Repo: slug, Method: req.Method, CacheStatus: "SKIP"}
 
 	// Handle `initialize` directly so we always stamp serverInfo.name="mcpscope"
@@ -298,7 +298,7 @@ type upstream struct {
 	listing bool   // the request is a part of a list that the service reads, see learnList
 	writes  bool   // the request can change something at the server
 	tool    string // that the request calls, or empty
-	account int64  // the credentialStamp when the request came, so nobody gets an answer for another account
+	account int64  // the one that was signed in when the request came, so nobody gets an answer for another one
 	// epoch is the one of the cache when the service asked for a tool list, see trust.
 	epoch *uint64
 }

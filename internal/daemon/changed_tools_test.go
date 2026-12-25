@@ -464,6 +464,58 @@ func TestAnswersEndWithTheirProcess(t *testing.T) {
 	}
 }
 
+// Where an access token lives for a minute, the service renews the sign-in before each request. That is no other account, so the
+// cache works as for any other server. Only after a new sign-in, nothing from before counts.
+func TestCacheWithShortTokens(t *testing.T) {
+	for name, tc := range map[string]struct {
+		path       string
+		list, call [2]string
+	}{
+		"native": {"s/notion", [2]string{"tools/list", "{}"}, [2]string{"tools/call", `{"name":"get_page"}`}},
+		"through the gateway": {"gateway", [2]string{"tools/call", `{"name":"mcpscope_search_tools","arguments":{"server":"notion"}}`},
+			[2]string{"tools/call", `{"name":"mcpscope_call_tool","arguments":{"server":"notion","tool":"get_page"}}`}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			up, d, client := startChanging(t, remoteServer)
+			if tc.path == "gateway" {
+				noErr(t, edit(d, func(m *manifest.Manifest) {
+					m.Repos["web-app"].Servers["notion"] = manifest.ServerToggle{Enabled: true, Exposure: "gateway"}
+				}))
+				noErr(t, client.Reload(t.Context()))
+			}
+			var renewals, lists atomic.Int32
+			tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"access_token":"access-%[1]d","refresh_token":"refresh-%[1]d","token_type":"Bearer","expires_in":60}`, renewals.Add(1))
+			}))
+			t.Cleanup(tokens.Close)
+			up.change(func() {
+				up.during = func(req rpcRequest) string {
+					if req.Method == "tools/list" {
+						lists.Add(1)
+					}
+					return ""
+				}
+			})
+			for _, signIn := range []string{"the first sign-in", "the next one"} {
+				noErr(t, d.oauth.Store.Put(oauth.TokenRecord{ServerID: "notion", UpstreamURL: up.url, AccessToken: "access-0", RefreshToken: "refresh-0",
+					ClientID: "fake", TokenEndpoint: tokens.URL, ExpiresAt: time.Now().Add(time.Minute)}))
+				lists.Store(0)
+				var from []string
+				for _, request := range [][2]string{tc.list, tc.list, tc.list, tc.call, tc.call, tc.call} {
+					where, _, _ := strings.Cut(askAt(d, tc.path, request[0], request[1]), " ")
+					from = append(from, where)
+				}
+				if got, sent := strings.Join(from[3:], " "), lists.Load(); got != "MISS HIT HIT" || sent != 1 {
+					t.Errorf("%s: the calls are %s, and the server had to send its list %d times", signIn, got, sent)
+				}
+			}
+			if n := renewals.Load(); n < 4 {
+				t.Errorf("only %d renewals, so this test shows nothing", n)
+			}
+		})
+	}
+}
+
 // The answers of one account are not for another one. The service hears later of what another process did, and the browser
 // can show the end of a sign-in a moment before the service has done everything else.
 func TestAnswersBelongToOneAccount(t *testing.T) {
