@@ -139,21 +139,18 @@ func (r *reconciler) saveReceipts(path string, old []byte) error {
 	return nil
 }
 
-// PutReceiptsBack restores what MCPScope knows about the files of a repository after a backup put
-// them back. saved are the receipts of that time, back tells which files are in that state, and name
-// is what the repository is called from now on. The lines that hid the files from Git come back too,
-// because the files can hold the access token. Receipts for other folders are left out.
-func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved [][]byte, back func(path string) bool, opts Options) error {
+// PutReceiptsBack restores what MCPScope knows about the files of a repository when a backup puts them
+// back. saved are the receipts of that time, back tells which of them are right again, and name is what
+// the repository is called from now on. back gets the key of a receipt and the folder of the repository
+// or worktree that it is about, or an exclude file and "". The lines there come back too, because the
+// files that they hide can hold the access token.
+func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved [][]byte, back func(key, folder string) bool, opts Options) error {
 	r := &reconciler{Options: opts, m: m, slug: slug, repo: m.Repos[slug]}
 	path, old, err := r.loadReceipts()
 	if err != nil {
 		return err
 	}
-	maps.DeleteFunc(r.files, func(key string, rec receipt) bool { return rec.Vendor != "git" && back(key) })
-	folders := Folders(m, slug)
-	if dir, err := manifest.ExpandHome(r.repo.Path); err == nil && len(folders) == 0 {
-		folders = []string{dir} // it is gone, and its files come back together with it
-	}
+	maps.DeleteFunc(r.files, func(key string, rec receipt) bool { return rec.Vendor != "git" && back(key, rec.folder(key)) })
 	for _, text := range saved {
 		var was map[string]receipt
 		if err := json.Unmarshal(text, &was); err != nil {
@@ -161,13 +158,11 @@ func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved [][]byte, ba
 		}
 		for _, key := range sortedKeys(was) {
 			rec := was[key]
-			if rec.Vendor != "git" {
-				if back(key) && slices.Contains(folders, rec.folder(key)) {
-					r.files[key] = rec
-				}
+			if !back(key, rec.folder(key)) {
 				continue
 			}
-			if !slices.ContainsFunc(folders, func(dir string) bool { p, _, _ := ExcludeFile(dir, "claude"); return p == key }) {
+			if rec.Vendor != "git" {
+				r.files[key] = rec
 				continue
 			}
 			if _, err := AddExcludeLines(key, rec.Lines...); err != nil {
@@ -209,9 +204,13 @@ func TakeReceipts(m *manifest.Manifest, from, slug string, opts Options) error {
 	if raw == nil || err != nil {
 		return err
 	}
-	theyWrote := func(key string) bool { // when both know a file, the receipt of the last one fits better
+	folders := Folders(m, slug)
+	theyWrote := func(key, folder string) bool { // when both know a file, the receipt of the last one fits better
 		rec, known := theirs.files[key]
-		return known && rec.fit(key) >= ours.files[key].fit(key)
+		if rec.Vendor == "git" {
+			return slices.ContainsFunc(folders, func(dir string) bool { p, _, _ := ExcludeFile(dir, "claude"); return p == key })
+		}
+		return known && slices.Contains(folders, folder) && rec.fit(key) >= ours.files[key].fit(key)
 	}
 	for key, rec := range theirs.files {
 		if rec.Vendor == "git" { // a line that went away since then does not come back

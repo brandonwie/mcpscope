@@ -41,7 +41,7 @@ func (r *restoration) planSettings() error {
 			r.globals[item.OriginalPath] = takenEntries{item.Removed, item.Added}
 		}
 	}
-	if r.after == nil {
+	if r.guessed = r.after == nil; r.guessed {
 		if err := r.guess(); err != nil {
 			return err
 		}

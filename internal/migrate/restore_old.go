@@ -90,8 +90,8 @@ func (r *restoration) guessGlobals(dir string, served map[string]manifest.Server
 			_, changed := there[e.key()]
 			ownFolder := len(e.Object) == 1 || e.Object[1] == dir
 			switch {
-			case changed || !ownFolder || e.leadsToMCPScope():
-			case servedAs(served, e):
+			case changed || !ownFolder:
+			case e.leadsToMCPScope() || servedAs(served, e):
 				refs = append(refs, e.EntryRef)
 			default:
 				r.skip("%s was in %s before this change and is not there now. It did not come back, because nothing says that the change removed it.", e.Name, renderer.Tilde(item.OriginalPath))

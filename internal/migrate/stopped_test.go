@@ -175,7 +175,7 @@ func TestARollbackThatStopsCanBeTakenBack(t *testing.T) {
 		id := s.connect(web, with("notion")).BackupID
 		before := s.work()
 		stopped = s.stopAt(step, func() {
-			err := s.failAt(9, func() error { _, err := Restore(s.state, id); return err }) // its last step
+			err := s.failAt(13, func() error { _, err := Restore(s.state, id); return err }) // its last step
 			s.mentions(err, "nothing was changed", "the disk is full")
 		})
 		s.hidden("after the stop", web)

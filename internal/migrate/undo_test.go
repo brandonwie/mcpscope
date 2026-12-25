@@ -2,6 +2,7 @@ package migrate
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -190,7 +191,11 @@ func TestARestoreRemembersEntriesWithoutARepository(t *testing.T) {
 	last := slices.IndexFunc(list, func(rec BackupRecord) bool { return rec.Kind == "disconnect" })
 	undo = s.restore(list[last].ID).UndoBackupID
 	s.restore(undo)
-	s.same("after the second undo", s.tree(s.home), before)
+	maps.DeleteFunc(before, func(path, _ string) bool { return strings.Contains(path, "/receipts") })
+	s.same("after the second undo", s.files(), before)
+	s.git(web, "rm", "-q", "--cached", ".mcp.json")
+	s.must(os.Remove(filepath.Join(web, ".mcp.json")))
+	s.knowsItsOwn(web)
 }
 
 // Without ~/.claude.json, a connect makes one for the entries of its folder. The restore left it there, and

@@ -104,6 +104,7 @@ type restoration struct {
 	asLeft  []string            // paths of files that are still as the change left them
 	rest    map[string][]byte   // the text of files that nobody changed since the change or since the backup, by path
 	cleaned map[string][]string // keys of the entries that this restore took out of the config files at first, by path
+	guessed bool                // the backup does not say what the change did
 	inPlace []string            // paths that have what the backup has
 	notes   map[string]string   // sentences for the report, by path
 	covered []string            // later work in a place that is a link again: only the undo has it
@@ -116,6 +117,7 @@ type restoredRepo struct {
 	keeper   string             // the repository that keeps this worktree up to date now, or ""
 	clean    bool               // the entries of MCPScope go out of its files first: see cleans
 	entry    string             // its name after the restore when its entry is written again
+	folders  []string           // with the files that go back
 }
 
 // Restore takes back the change behind a backup, as the table above says. Everything goes back or
@@ -292,12 +294,13 @@ func (r *restoration) planGlobals(c *change) error {
 }
 
 // apply makes the restore. The files can have the access token, so the lines that hide them from Git
-// come before them and go after them.
+// come before them and go after them. The records of what MCPScope wrote change while its entries are out of
+// the files. So at each moment, all of its entries that are there are known.
 func (r *restoration) apply() error {
-	return inOrder(
-		r.cleanRepos, r.hideFiles, r.putFilesBack, r.putReceiptsBack, r.putGlobalsBack, r.putKeysBack,
-		r.saveSettings, r.writeEntries, r.showFiles, r.markRestored,
-	)
+	return inOrder(slices.Concat(
+		[]func() error{r.cleanRepos, r.hideFiles, r.putReceiptsBack}, r.fileSteps(),
+		[]func() error{r.putGlobalsBack, r.putKeysBack, r.saveSettings, r.writeEntries, r.showFiles, r.markRestored},
+	)...)
 }
 
 // planRepos finds the repositories whose files go back. A connect, a disconnect and their undo
@@ -312,7 +315,7 @@ func (r *restoration) planRepos() {
 			if slices.ContainsFunc(r.rec.Items, func(item BackedUpItem) bool {
 				return item.Kind == "repo_stub" && slices.Contains(folders, item.folder())
 			}) {
-				r.repos = append(r.repos, restoredRepo{settings: r.now, slug: slug, clean: true})
+				r.repos = append(r.repos, restoredRepo{settings: r.now, slug: slug, clean: true, folders: folders})
 				r.folders = append(r.folders, folders...)
 			}
 		}
@@ -327,9 +330,9 @@ func (r *restoration) planRepos() {
 		old := r.after.Repos[connectedAt(r.after, dir)]
 		repo.settings.Repos[repo.slug] = manifest.RepoConfig{Path: manifest.ContractHome(dir), Worktrees: old.Worktrees, Vendors: renderer.Agents}
 	}
+	repo.folders = renderer.Folders(repo.settings, repo.slug)
 	r.repos = append(r.repos, repo)
-	r.folders = append(r.folders, dir)
-	r.folders = append(r.folders, renderer.Folders(repo.settings, repo.slug)...)
+	r.folders = append(append(r.folders, dir), repo.folders...)
 	var others []string // the change wrote into these too, because a server opened there for an agent
 	for i := range r.rec.Items {
 		if item := &r.rec.Items[i]; item.Kind == "repo_stub" {
@@ -340,7 +343,7 @@ func (r *restoration) planRepos() {
 	for _, slug := range sortedKeys(r.next.Repos) {
 		lost := connectedAt(r.now, repoFolder(r.next.Repos[slug])) == ""
 		if slug != repo.entry && (lost || slices.Contains(others, slug) || r.agentsDiffer(slug)) {
-			r.repos = append(r.repos, restoredRepo{settings: r.next, slug: slug, entry: slug})
+			r.repos = append(r.repos, restoredRepo{settings: r.next, slug: slug, entry: slug, folders: renderer.Folders(r.next, slug)})
 		}
 	}
 }
@@ -422,22 +425,34 @@ func (r *restoration) putReceiptsBack() error {
 			saved = append(saved, raw)
 		}
 	}
-	back := func(path string) bool {
-		if _, dir, settings := strings.Cut(path, "#"); settings { // Claude Code's own settings for a folder
-			return r.next != nil && !r.usesClaudeSettings(dir)
-		}
-		return slices.ContainsFunc(r.inPlace, func(p string) bool { return path == p || strings.HasPrefix(path, p+"/") })
-	}
-	for _, repo := range r.repos {
+	for n, repo := range r.repos {
 		name := repo.slug
 		if repo.entry != "" {
 			name = repo.entry
+		}
+		back := func(key, folder string) bool {
+			if folder == "" { // the lines that hide the files
+				return slices.ContainsFunc(repo.folders, func(dir string) bool { p, _, _ := renderer.ExcludeFile(dir, "claude"); return p == key })
+			}
+			owner := slices.IndexFunc(r.repos, func(repo restoredRepo) bool { return slices.Contains(repo.folders, folder) })
+			return n == max(owner, 0) && r.recordGoesBack(key, folder) // of a folder that is gone, the first one knows it
 		}
 		if err := renderer.PutReceiptsBack(repo.settings, repo.slug, name, saved, back, renderer.Options{StateDir: r.state}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// recordGoesBack reports whether a saved record about a folder is right again after the restore, because
+// the entries that it is about come back.
+func (r *restoration) recordGoesBack(key, folder string) bool {
+	if !within([]string{folder}, key) { // it is about Claude Code's own settings
+		return len(r.globals) > 0 && r.cleans(folder, "claude")
+	}
+	return slices.ContainsFunc(r.files, func(item *BackedUpItem) bool {
+		return key == item.OriginalPath || within([]string{item.OriginalPath}, key)
+	})
 }
 
 // writer returns the repository that writes the config of an agent in a folder after the restore,
@@ -455,12 +470,6 @@ func (r *restoration) writer(dir, agent string) string {
 		}
 	}
 	return ""
-}
-
-// usesClaudeSettings reports whether a repository writes its entries for a folder into Claude
-// Code's own settings after the restore.
-func (r *restoration) usesClaudeSettings(dir string) bool {
-	return renderer.UsesClaudeSettings(r.next.Repos[r.writer(dir, "claude")], dir)
 }
 
 func (r *restoration) putGlobalsBack() error {
@@ -515,13 +524,22 @@ func (r *restoration) writeEntries() error {
 }
 
 // hideFiles brings back the lines of .git/info/exclude that hid MCPScope's files from Git and that are
-// gone since then.
+// gone since then. No file comes back with the access token before its line is there.
 func (r *restoration) hideFiles() error {
-	return r.eachExclude(func(item *BackedUpItem, had, ours []string, _ string) error {
+	err := r.eachExclude(func(item *BackedUpItem, had, ours []string, _ string) error {
 		lost := slices.DeleteFunc(ours, func(line string) bool { return !slices.Contains(had, line) })
 		_, err := renderer.AddExcludeLines(item.OriginalPath, lost...)
 		return err
 	})
+	for _, item := range r.files {
+		if saved, _ := item.content(r.bundle); err == nil && item.isConfig() && renderer.HasToken(saved) {
+			var path, line string
+			if path, line, err = renderer.ExcludeFile(item.folder(), item.Vendor); err == nil {
+				_, err = renderer.AddExcludeLines(path, line)
+			}
+		}
+	}
+	return err
 }
 
 // showFiles removes the lines that the change added, unless something still needs them.
@@ -558,7 +576,7 @@ func (r *restoration) eachExclude(do func(item *BackedUpItem, had, ours []string
 		var ours []string
 		root := ""
 		for _, repo := range r.repos {
-			for _, dir := range renderer.Folders(repo.settings, repo.slug) {
+			for _, dir := range repo.folders {
 				for _, agent := range renderer.Agents {
 					if path, line, err := renderer.ExcludeFile(dir, agent); err == nil && path == item.OriginalPath {
 						ours, root = append(ours, line), dir

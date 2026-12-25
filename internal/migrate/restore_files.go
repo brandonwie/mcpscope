@@ -51,6 +51,12 @@ func (r *restoration) planFiles() {
 		}
 	}
 	slices.SortStableFunc(r.files, foldersFirst)
+	for _, item := range r.files { // version 0.3 wrote into the main folder of a worktree too, and no entry lists that
+		dir := item.folder()
+		if item.isConfig() && !slices.ContainsFunc(r.repos, func(repo restoredRepo) bool { return slices.Contains(repo.folders, dir) }) && len(r.repos) > 0 {
+			r.repos[0].folders = append(r.repos[0].folders, dir)
+		}
+	}
 }
 
 // goesBack reports whether the restore puts a file of a repository back. A file that stays gets
@@ -140,7 +146,7 @@ func (r *restoration) obstacle(item *BackedUpItem, now BackedUpItem, text []byte
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 		return dir, renderer.Tilde(dir) + " is gone, so its files did not come back."
 	}
-	if owner := connectedAt(r.now, dir); owner != "" && r.rec.RepoPath != "" && dir != realPath(r.rec.RepoPath) {
+	if r.hasOwnEntry(dir) {
 		return dir, fmt.Sprintf("%s has an entry of its own now, so its files stay as they are.", renderer.Tilde(dir))
 	}
 	if r.rec.RepoPath == "" && !slices.Contains(r.folders, dir) {
@@ -174,6 +180,9 @@ func (r *restoration) obstacle(item *BackedUpItem, now BackedUpItem, text []byte
 		saved, _ := item.content(r.bundle)
 		if why := renderer.Exposes(dir, item.Vendor, saved); why != "" {
 			return path, fmt.Sprintf("%s did not come back, because it has the access token of MCPScope in it, and Git would see that: %s.", renderer.Tilde(path), why)
+		}
+		if _, _, err := renderer.ExcludeFile(dir, item.Vendor); err != nil && renderer.HasToken(saved) {
+			return path, fmt.Sprintf("%s did not come back, because it has the access token of MCPScope in it, and MCPScope cannot hide that from Git there: %v.", renderer.Tilde(path), err)
 		}
 	}
 	if item.isConfig() && now.EntryType == "file" && !slices.Contains(r.asLeft, path) {
@@ -210,6 +219,11 @@ func (r *restoration) otherOwner(dir string) string {
 		return folder
 	}
 	return ""
+}
+
+// hasOwnEntry reports whether a folder is connected on its own now, and is not the one that the change was about.
+func (r *restoration) hasOwnEntry(dir string) bool {
+	return r.rec.RepoPath != "" && dir != realPath(r.rec.RepoPath) && connectedAt(r.now, dir) != ""
 }
 
 // linkGoesAway reports whether the backup has a real folder where a link is now.
@@ -261,18 +275,22 @@ func (r *restoration) noteCleaned(f configFile, before []byte) {
 // sameText reports whether two files are the same. nil is no file, and that is not an empty one.
 func sameText(a, b []byte) bool { return bytes.Equal(a, b) && (a == nil) == (b == nil) }
 
-func (r *restoration) putFilesBack() error {
+// fileSteps returns a step for each file that goes back.
+func (r *restoration) fileSteps() (steps []func() error) {
 	for _, item := range r.files {
-		if err := r.putFileBack(item); err != nil {
-			return renderer.FileError(item.OriginalPath, err)
-		}
+		steps = append(steps, func() error { return r.putFileBack(item) })
 	}
-	return nil
+	return steps
 }
 
 // putFileBack makes one path what it has to be after the restore.
-func (r *restoration) putFileBack(item *BackedUpItem) error {
+func (r *restoration) putFileBack(item *BackedUpItem) (err error) {
 	path := item.OriginalPath
+	defer func() {
+		if err != nil {
+			err = renderer.FileError(path, err)
+		}
+	}()
 	now, _, err := describe(path)
 	if err != nil {
 		return err
@@ -436,19 +454,20 @@ func (r *restoration) textBack(item *BackedUpItem, f configFile, taken takenEntr
 }
 
 // missing returns the entries of a saved file that have to come back: those that the change took out, and
-// those that this restore cleaned away. When nobody noted what the change did to a file of a repository,
-// all of them do. A repository that writes its entries into the settings of Claude Code does so by itself.
-// But without one, such as after a disconnect that left the files alone, also the entries of MCPScope come
-// back there.
+// those that this restore cleaned away. When nobody noted what the change did to a file of a repository, or
+// to the entries for its folder in the settings of Claude Code, all of them do.
 func (r *restoration) missing(item *BackedUpItem, f configFile, taken takenEntries, saved, now []byte) (refs []EntryRef) {
 	gone, _, _ := f.compare(saved, now)
 	for _, e := range gone {
-		cleaned := slices.Contains(r.cleaned[f.path], e.key())
-		if own := cleaned || e.leadsToMCPScope(); own && len(e.Object) > 1 && r.usesClaudeSettings(e.Object[1]) {
-			continue
+		unknown := f.whole && !item.ByEntry
+		if len(e.Object) > 1 && !f.whole {
+			if r.hasOwnEntry(e.Object[1]) {
+				continue
+			}
+			unknown = item.AfterSHA256 == "" && !r.guessed && slices.Contains(r.folders, e.Object[1])
 		}
 		took := slices.ContainsFunc(taken.removed, func(ref EntryRef) bool { return ref.key() == e.key() })
-		if cleaned || took || f.whole && !item.ByEntry {
+		if unknown || took || slices.Contains(r.cleaned[f.path], e.key()) {
 			refs = append(refs, e.EntryRef)
 		}
 	}
