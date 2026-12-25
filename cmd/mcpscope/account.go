@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -81,6 +82,10 @@ func login(path, id string, noBrowser, asJSON bool) error {
 		if asJSON {
 			return printJSON(res)
 		}
+		if res["sign_in"] == "not_needed" {
+			say("%s needs no sign-in. %s\n", name, cmp.Or(blocker(path, name), "Agents can use it already."))
+			return nil
+		}
 		if opened, _ := res["browser_opened"].(bool); !opened {
 			say("Open this link to sign in to %s:\n%s\n", name, fmt.Sprint(res["auth_url"]))
 			return nil
@@ -103,14 +108,25 @@ func signInFailed(id, name, url, reason string, asJSON bool) error {
 
 func logout(path, id string, asJSON bool) error {
 	return callService(path, serviceTimeout, func(ctx context.Context, bc *broker.Client, m *manifest.Manifest) error {
-		if err := bc.LogoutServer(ctx, id); err != nil {
+		before, err := stateOf(ctx, bc, id)
+		if err != nil {
 			return err
 		}
-		if asJSON {
-			return printJSON(map[string]any{"server": id, "logged_out": true})
+		if err := bc.LogoutServer(ctx, id); err != nil { // it also ends a sign-in that waits for its person
+			return err
 		}
-		name := catalogName(m, id)
-		say("Signed out of %s. No agent can use it until you sign in again with: mcpscope login %s\n", name, name)
+		none := before.AccountStatus == "none"
+		if asJSON {
+			return printJSON(map[string]any{"server": id, "logged_out": !none})
+		}
+		switch name := catalogName(m, id); {
+		case none:
+			say("%s has no sign-in here.\n", name)
+		case answerOf(ctx, bc, id).AccountStatus == "none":
+			say("Signed out of %s. It also works without a sign-in, so agents can still use it.\n", name)
+		default:
+			say("Signed out of %s. No agent can use it until you sign in again with: mcpscope login %s\n", name, name)
+		}
 		return nil
 	})
 }

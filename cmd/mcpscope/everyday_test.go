@@ -138,6 +138,7 @@ func TestTextDoesNotRepeatItself(t *testing.T) {
 type serviceState struct {
 	paused, signedOut bool
 	calls             []string
+	deepwiki          []broker.ServerStatus // what it says about that server, one after the other
 }
 
 func (s *serviceState) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -154,9 +155,16 @@ func (s *serviceState) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if s.signedOut {
 			status = "sign_in_required"
 		}
-		reply(map[string]any{"servers": []broker.ServerStatus{{ID: "linear-team", Name: "linear-team", Enabled: !s.paused, OAuthStatus: status}}})
+		servers := []broker.ServerStatus{{ID: "linear-team", Name: "linear-team", Enabled: !s.paused, OAuthStatus: status}}
+		if len(s.deepwiki) > 0 {
+			servers = append(servers, s.deepwiki[0])
+			s.deepwiki = s.deepwiki[min(1, len(s.deepwiki)-1):]
+		}
+		reply(map[string]any{"servers": servers})
 	case "/api/v1/servers/linear-team/login":
 		reply(map[string]any{"auth_url": "https://login.example.com/x", "browser_opened": false})
+	case "/api/v1/servers/deepwiki/login":
+		reply(map[string]any{"server": "deepwiki", "sign_in": "not_needed"})
 	default:
 		reply(map[string]any{})
 	}

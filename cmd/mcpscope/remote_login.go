@@ -123,9 +123,19 @@ func loginOverSSH(host, server string, noBrowser, asJSON bool, poll time.Duratio
 		return fmt.Errorf("%s is already signed in to %s", host, server)
 	}
 
-	var login oauth.LoginStartResult
+	var login struct {
+		oauth.LoginStartResult
+		SignIn string `json:"sign_in,omitempty"`
+	}
 	if err := remote("broker login "+id+" --no-browser", &login); err != nil {
 		return err
+	}
+	if login.SignIn == "not_needed" {
+		if asJSON {
+			return printJSON(map[string]string{"server": id, "sign_in": login.SignIn})
+		}
+		say("%s needs no sign-in. Agents on %s can use it already.\n", server, host)
+		return nil
 	}
 	callback, err := url.Parse(login.RedirectURI)
 	if err != nil || callback.Port() == "" || !strings.HasPrefix(login.AuthURL, "https://") {

@@ -146,22 +146,18 @@ func blocker(path, name string) (words string) {
 	if m, err := loadManifest(path); err == nil && pausedOnDisk(m.Servers[name].EffectiveBrokerID(name)) {
 		return "It is paused everywhere. Allow it again with: mcpscope resume " + name
 	}
-	_ = callService(path, 3*time.Second, func(ctx context.Context, bc *broker.Client, m *manifest.Manifest) error {
-		list, err := bc.ListServers(ctx)
-		for _, st := range list {
-			if st.ID != m.Servers[name].EffectiveBrokerID(name) {
-				continue
-			}
-			switch state := st.EffectiveOAuthStatus(); {
-			case !st.Enabled:
-				words = "It is paused everywhere. Allow it again with: mcpscope resume " + name
-			case state == "sign_in_required":
-				words = "Agents cannot use it until you sign in: mcpscope login " + name
-			case state == "header_missing":
-				words = "Agents cannot use it until you store its key: mcpscope vault set-header " + name + " <header> --value-stdin"
-			}
+	_ = callService(path, serviceTimeout, func(ctx context.Context, bc *broker.Client, m *manifest.Manifest) error {
+		st := answerOf(ctx, bc, m.Servers[name].EffectiveBrokerID(name))
+		switch state := st.EffectiveOAuthStatus(); {
+		case st.ID == "":
+		case !st.Enabled:
+			words = "It is paused everywhere. Allow it again with: mcpscope resume " + name
+		case state == "sign_in_required":
+			words = "Agents cannot use it until you sign in: mcpscope login " + name
+		case state == "header_missing":
+			words = "Agents cannot use it until you store its key: mcpscope vault set-header " + name + " <header> --value-stdin"
 		}
-		return err
+		return nil
 	})
 	return words
 }
