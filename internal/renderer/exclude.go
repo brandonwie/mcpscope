@@ -320,6 +320,10 @@ func (r *reconciler) unhide() error {
 	if path, _, err := ExcludeFile(r.root, "claude"); err == nil {
 		r.note(path) // the lines of the agents can all be the owner's, but TempLine is not
 	}
+	last := true // no config file of the repository is left on record
+	for key, rec := range r.files {
+		last = last && (rec.Vendor == "git" || r.foreign(key, rec))
+	}
 	rest, repo := *r.m, r.repo
 	repo.Vendors = slices.DeleteFunc(slices.Clone(repo.Vendors), func(v string) bool { return slices.Contains(r.agents, v) })
 	rest.Repos = maps.Clone(r.m.Repos)
@@ -341,7 +345,7 @@ func (r *reconciler) unhide() error {
 		}
 		// A line that stays for a file keeps its record too, so that a later clean can take it back.
 		rec.Lines = slices.DeleteFunc(rec.Lines, func(line string) bool { return slices.Contains(gone, line) && !slices.Contains(left, line) })
-		if r.files[path] = rec; len(rec.Lines) == 0 && len(r.agents) == len(Agents) {
+		if r.files[path] = rec; len(rec.Lines) == 0 && last {
 			delete(r.files, path) // else it still says that the other lines are the owner's
 		}
 	}
@@ -416,7 +420,11 @@ func DropExcludeLines(m *manifest.Manifest, path, root string, lines []string, s
 			continue
 		}
 		for _, v := range repo.Vendors {
-			if p, line, err := ExcludeFile(dir, v); err == nil && p == path {
+			p, line, err := ExcludeFile(dir, v)
+			if err != nil || p != path {
+				continue
+			}
+			if shared, _ := GitTracked(dir, agentFiles[v][0]); !shared { // else MCPScope does not write it
 				needed[line] = true
 			}
 		}
