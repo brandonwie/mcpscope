@@ -133,6 +133,28 @@ func (d *Daemon) mayHang(u upstream, limit time.Duration) bool {
 	return last != nil && (asked.inVain(limit) || d.proxy.last(u).latePrompts)
 }
 
+// prompts asks server u for its prompts and waits only that long for them. An agent that does not wait for
+// the tools gets the last prompts with the last tools.
+func (d *Daemon) prompts(ctx context.Context, u upstream, session string, wait time.Duration, ask func(context.Context) reply) reply {
+	answer, late := u.g.goOn(ctx, requestLimit, ask), time.After(wait)
+	for quiet := d.mayHang(u, moment); !quiet; quiet = d.hub.owes(session) && d.mayHang(u, moment) {
+		select {
+		case got := <-answer:
+			return got
+		case <-late:
+			d.keepPrompts(u, nil, true) // so the next agent does not wait for them
+			return reply{status: "MISS", err: context.DeadlineExceeded}
+		case <-ctx.Done():
+			return reply{status: "MISS", err: ctx.Err()}
+		case <-time.After(moment / 10): // the agent can have the last tools by now
+		}
+	}
+	if d.mayHang(u, d.agentLimit()) {
+		return reply{status: "MISS", err: context.DeadlineExceeded}
+	}
+	return reply{raw: d.lastPrompts(u), status: "COALESCED"}
+}
+
 // share is inTime for the question that every agent has at the start of a chat. The server gets it only
 // once at a time, and its answer is for all agents that wait.
 func (d *Daemon) share(ctx context.Context, u upstream, list bool, wait, limit time.Duration, ask func(context.Context) reply) reply {

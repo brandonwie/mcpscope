@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -100,19 +99,12 @@ func (d *Daemon) answerList(ctx context.Context, w http.ResponseWriter, u upstre
 	var got reply
 	wait, tools := d.hub.patience(session, d.agentLimit()), req.Method == "tools/list"
 	switch cached := d.cache.Has(u.cacheKey(req.Method, req.Params)); {
-	case tools && !cached:
-		got = d.share(ctx, u, true, wait, requestLimit, ask)
-	case !cached && d.mayHang(u, moment):
-		u.g.goOn(ctx, requestLimit, ask) // for the next agent
-		got = reply{raw: d.lastPrompts(u), status: "COALESCED"}
-		if d.mayHang(u, d.agentLimit()) {
-			got = reply{status: "MISS", err: context.DeadlineExceeded}
-		}
-	default:
+	case cached:
 		got = u.g.inTime(ctx, wait, requestLimit, ask)
-		if errors.Is(got.err, context.DeadlineExceeded) { // so the next agent does not wait for them
-			d.keepPrompts(u, nil, true)
-		}
+	case tools:
+		got = d.share(ctx, u, true, wait, requestLimit, ask)
+	default:
+		got = d.prompts(ctx, u, session, wait, ask)
 	}
 	switch {
 	case tools && (got.err != nil || got.raw == nil):
@@ -263,6 +255,14 @@ func (h *sessionHub) owe(id string, list *wholeList) {
 	if s := h.sessions[id]; s != nil {
 		s.lists.owed, s.lists.told = list, s.lists.told && list != nil
 	}
+}
+
+// owes reports whether the agent of session id still has another list than a fresh one.
+func (h *sessionHub) owes(id string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s := h.sessions[id]
+	return s != nil && s.lists.owed != nil
 }
 
 // renew tells each agent that got something else than list, which just came from its server. key has no

@@ -393,6 +393,54 @@ func TestThePromptsOfAServerThatMayHang(t *testing.T) {
 	waitFor(t, "the answer", func() bool { return agent.prompts() == "review" })
 }
 
+// An agent that gets the last tools while another one waits for the answer gets the last prompts with them.
+// The other one waits for its prompts as long as for its tools, and after the answer everybody does.
+func TestThePromptsComeWithTheTools(t *testing.T) {
+	url, now, _ := scriptedServer(t, answers{"prompts/list": rpcAnswer(onePrompt, "summary")})
+	hang, requests := hold(t)
+	hangsToo, promptRequests := hold(t)
+	d, _ := startQuiet(t, time.Hour, twoRepos(keyServer(url)))
+	agent, other := openChat(t, d, "web-app", "notion"), openChat(t, d, "api-server", "notion")
+	agent.tools()
+	agent.prompts()
+	now.Store(&answers{"tools/list": hang, "prompts/list": hangsToo})
+	d.cache.InvalidateServer("notion")
+	go agent.tools()
+	question := only(t, requests)
+	timePasses(d, "notion", -time.Hour) // so both ask for the prompts before the moment is over
+	ask := func(c *chat) (prompts chan string, request held) {
+		prompts = make(chan string, 1)
+		go func() { prompts <- c.prompts() }()
+		return prompts, only(t, promptRequests)
+	}
+	waits := func(who string, prompts chan string, request held) {
+		t.Helper()
+		select {
+		case got := <-prompts:
+			t.Errorf("%s does not wait for the prompts, and gets %q", who, got)
+		case <-time.After(200 * time.Millisecond):
+			request <- rpcAnswer(onePrompt, "review")
+			if got := <-prompts; got != "review" {
+				t.Errorf("%s gets the prompts %q", who, got)
+			}
+		}
+	}
+	first, itsRequest := ask(agent)
+	second, _ := ask(other)
+	timePasses(d, "notion", time.Hour+moment)
+	other.tools()
+	if got := <-second; got != "summary" {
+		t.Errorf("the agent with the last tools gets the prompts %q", got)
+	}
+	waits("the agent that waits for its tools", first, itsRequest)
+
+	question <- rpcAnswer("%s", page("", "add_page"))
+	noQuestion(t, d, "notion")
+	d.cache.InvalidateServer("notion")
+	second, itsRequest = ask(other)
+	waits("after the answer, an agent", second, itsRequest)
+}
+
 // A server can also hang only for its prompts. One agent waits for them, and the next ones do not until the
 // server answers in time.
 func TestAServerThatHangsOnlyForItsPrompts(t *testing.T) {
