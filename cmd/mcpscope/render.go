@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"strings"
 
@@ -57,6 +58,11 @@ func setupRender(fs *flag.FlagSet) action {
 		}
 		return nil
 	}
+}
+
+// outdated says what is true when the settings changed and a config file could not follow.
+func outdated(err error) error {
+	return fmt.Errorf("the settings changed, but not every config file did: %w. Try the rest again with: mcpscope render", err)
 }
 
 func refused(a renderer.Action) bool { return strings.HasPrefix(a.Status, "refused") }

@@ -695,7 +695,7 @@ func (d *Daemon) lookupServer(id string) (manifest.ServerConfig, *serverState, b
 	defer d.mu.RUnlock()
 	st := d.states[id]
 	if st == nil {
-		return manifest.ServerConfig{}, nil, false, false
+		return manifest.ServerConfig{}, nil, !d.kills[id], false
 	}
 	return st.srv, st, !d.kills[id], true
 }
@@ -948,8 +948,9 @@ func (d *Daemon) handleServerAction(w http.ResponseWriter, r *http.Request) {
 	}
 	action := parts[1]
 
-	srv, _, _, ok := d.lookupServer(id)
-	if !ok {
+	srv, _, allowed, ok := d.lookupServer(id)
+	// The pause of a server that is gone can end too: `mcpscope add` gives its name to another one.
+	if !ok && (allowed || action != "enable") {
 		writeAPIError(w, http.StatusNotFound, fmt.Sprintf("unknown broker server %q", id))
 		return
 	}

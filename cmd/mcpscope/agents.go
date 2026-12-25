@@ -35,9 +35,6 @@ func setupAgents(fs *flag.FlagSet) action {
 		if err != nil {
 			return err
 		}
-		if err := checkRepoFlag(fs); err != nil {
-			return err
-		}
 		m, err := loadManifest(*path)
 		if err != nil {
 			return err

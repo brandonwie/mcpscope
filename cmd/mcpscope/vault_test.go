@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -144,6 +145,60 @@ func TestClearTheKeysOfAServerThatCameWithOne(t *testing.T) {
 	succeeds(t, "vault clear-headers sentry", "It needs new ones:\n  mcpscope vault set-header sentry X-Api-Key --value-stdin\n  mcpscope vault set-header sentry X-Org-Key --value-stdin\nIf it has")
 	if srv := readManifest(t, path).Servers["sentry"]; len(srv.Headers) != 2 || srv.BeforeKey != nil || hasKey(keyStore(t, home), srv) {
 		t.Errorf("without the keys: %+v", srv)
+	}
+}
+
+// The settings and the keys are in two files. When one of them cannot change, the other one stays as it is.
+func TestTheSettingsAndTheKeysChangeTogether(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Setenv("KEY", "another-value")
+	t.Setenv("CLAUDE_CONFIG_DIR", home)
+	writeFile(t, filepath.Join(home, ".claude.json"), `{"mcpServers":{"figma":{"url":"https://figma.example.com/mcp","headers":{"X-Api-Key":"private-value"}}}}`)
+	if err := keyStore(t, home).PutHeader(onboard.HeaderRef("sentry", "X-Api-Key"), "https://sentry.example.com/mcp", "private-value"); err != nil {
+		t.Fatal(err)
+	}
+	keys := func() (found []string) {
+		store := keyStore(t, home)
+		for _, name := range []string{"figma", "notion", "sentry"} {
+			key, _ := store.GetHeader(onboard.HeaderRef(name, "X-Api-Key"), "https://"+name+".example.com/mcp")
+			found = append(found, key)
+		}
+		return found
+	}
+	before := keys()
+	for _, folder := range []string{linkSettings(t, path), filepath.Join(home, "vault")} {
+		restore := readOnly(t, folder)
+		for _, line := range []string{
+			"vault set-header sentry X-Api-Key --from-env KEY",
+			"vault set-header notion X-Api-Key --from-env KEY",
+			"vault clear-headers sentry --sign-in",
+			"add figma https://figma.example.com/mcp --key-header X-Api-Key --value-stdin",
+			"onboard --apply --vault-headers",
+			"remove sentry",
+		} {
+			input(t, "another-value\n")
+			refuses(t, line)
+			if now := keys(); !slices.Equal(now, before) {
+				t.Errorf("%s: without the right to write into %s, the keys changed from %q to %q", line, tilde(folder), before, now)
+				before = now
+			}
+		}
+		restore()
+	}
+}
+
+// Only clear-headers takes keys away. A change without the name of a header is no other way to do that.
+func TestAKeyWithoutAHeaderNameTakesNoKeyAway(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	sentry := readManifest(t, path).Servers["sentry"]
+	if err := keyStore(t, home).PutHeader(onboard.HeaderRef("sentry", "X-Api-Key"), sentry.URL, "private-value"); err != nil {
+		t.Fatal(err)
+	}
+	text, err := keyChange{path: path, state: home, server: "sentry"}.run("another-value")
+	if err == nil || !hasKey(keyStore(t, home), sentry) {
+		t.Errorf("it said %q (%v), and the key is there: %v", text, err, hasKey(keyStore(t, home), sentry))
 	}
 }
 

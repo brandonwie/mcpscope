@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -212,5 +213,78 @@ func TestAddAServerWithThePauseOfAnOldOne(t *testing.T) {
 	fakeService(t, home, service.ServeHTTP)
 	if out := succeeds(t, "add docs https://docs.example.com/mcp"); strings.Contains(out, "paused") || !slices.Contains(service.calls, "/api/v1/servers/docs/enable ") {
 		t.Errorf("the service got %q, and add said:\n%s", service.calls, out)
+	}
+}
+
+// Everybody can pause the new server from the moment that the settings have it. So add ends an old pause before
+// that, and it leaves a newer one alone.
+func TestAddLeavesANewerPauseAlone(t *testing.T) {
+	for _, line := range []string{"add figma https://figma.example.com/mcp", "add figma https://figma.example.com/mcp --key-header X-Api-Key --value-stdin"} {
+		for old, want := range map[string][]string{
+			`{}`:             {"/api/v1/reload "},
+			`{"figma":true}`: {"/api/v1/servers/figma/enable ", "/api/v1/reload "},
+		} {
+			home := testHome(t)
+			path, pauses := saveFixture(t, home), filepath.Join(home, "state", "kills.json")
+			writeFile(t, pauses, old)
+			input(t, "private-value\n")
+			service := &serviceState{}
+			fakeService(t, home, func(w http.ResponseWriter, r *http.Request) {
+				var err error
+				switch r.URL.Path {
+				case "/api/v1/servers/figma/enable":
+					if m, err := manifest.Load(path); err != nil || m.Servers["figma"].URL != "" {
+						t.Errorf("the settings have the new server before the old pause ends (%v)", err)
+					}
+					err = os.WriteFile(pauses, []byte(`{}`), 0o600)
+				case "/api/v1/reload": // the app sees the new server, and somebody pauses it
+					err = os.WriteFile(pauses, []byte(`{"figma":true}`), 0o600)
+				}
+				if err != nil {
+					t.Error(err)
+				}
+				service.ServeHTTP(w, r)
+			})
+			out := succeeds(t, line, "Added figma")
+			if !slices.Equal(service.calls, want) || strings.Contains(out, "paused") {
+				t.Errorf("%s with the pauses %s: the service got %q, and add said:\n%s", line, old, service.calls, out)
+			}
+			if got := readFile(t, pauses); got != `{"figma":true}` {
+				t.Errorf("%s with the pauses %s: the newer pause is gone: %s", line, old, got)
+			}
+		}
+	}
+}
+
+// The service ends the pause of a server that it does not have any more.
+func TestAddEndsAnOldPauseInTheService(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	pauses := filepath.Join(home, "state", "kills.json")
+	writeFile(t, pauses, `{"figma":true}`)
+	realService(t, home)
+	if out := succeeds(t, "add figma https://figma.example.com/mcp"); strings.Contains(out, "paused") {
+		t.Errorf("the new server is paused:\n%s", out)
+	}
+	if got := strings.TrimSpace(readFile(t, pauses)); got != "{}" {
+		t.Errorf("the pauses are %s", got)
+	}
+}
+
+// When the server cannot come after all, its old pause is gone, and only a person knows if that one still counts.
+func TestAddThatCannotSaveNamesAnOldPause(t *testing.T) {
+	home := testHome(t)
+	folder := linkSettings(t, saveFixture(t, home))
+	writeFile(t, filepath.Join(home, "state", "kills.json"), `{"figma":true}`)
+	readOnly(t, folder)
+	const line, gone = "add figma https://figma.example.com/mcp", "The pause of an earlier server named figma is gone now. If you bring that server back, pause it again with: mcpscope pause figma"
+	if _, err := captureRun(t, strings.Fields(line)...); err == nil || strings.Contains(err.Error(), gone) {
+		t.Errorf("without the service the pause stays, but add said: %v", err)
+	}
+	service := &serviceState{}
+	fakeService(t, home, service.ServeHTTP)
+	refuses(t, line, "dotfiles", gone)
+	if !slices.Equal(service.calls, []string{"/api/v1/servers/figma/enable "}) {
+		t.Errorf("the service got %q", service.calls)
 	}
 }

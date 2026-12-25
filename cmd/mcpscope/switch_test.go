@@ -90,6 +90,28 @@ func TestOffWithAFileInTheWay(t *testing.T) {
 	}
 }
 
+// The settings come first. When a config file cannot follow, the words say what is true now and what helps.
+func TestASwitchWithAFolderThatCannotChange(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	folder := filepath.Join(home, "web-app", ".codex")
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	restore := readOnly(t, folder)
+	_, err := captureRun(t, "on", "notion", "--repo", "web-app")
+	for _, want := range []string{"the settings changed, but not every config file did: ", "~/web-app/.codex", "mcpscope render"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("it does not say %q: %v", want, err)
+		}
+	}
+	if !readManifest(t, path).Repos["web-app"].Servers["notion"].Enabled {
+		t.Error("the settings did not change")
+	}
+	restore()
+	succeeds(t, "render", "~/web-app/.codex/config.toml")
+}
+
 func TestARefusedRemovalFromTheListSaysSo(t *testing.T) {
 	home := testHome(t)
 	path := saveFixture(t, home)
