@@ -126,6 +126,10 @@ func (r serverRestore) plan() (err error) {
 			return err
 		}
 	}
+	_, had := r.before.Servers[r.name]
+	if _, came := r.after.Servers[r.name]; !had && (!came || r.rec.Kind == "remove") {
+		return fmt.Errorf("nothing was restored, because the backup %s does not have %s", r.rec.ID, r.name)
+	}
 	r.next = cloneManifest(r.now)
 	if err := r.planServer(); err != nil {
 		return err
@@ -185,6 +189,7 @@ func (r serverRestore) planServer() error {
 		if other := sameBrokerID(r.now, r.name, old); other != "" && !r.fits(old) {
 			return r.taken(other, other+" has the address of "+r.name+" in MCPScope now")
 		}
+		r.next.Servers[r.name] = old
 	}
 	for _, slug := range usersOf(r.after, r.name) {
 		if _, kept := r.before.Repos[slug].Servers[r.name]; !kept {

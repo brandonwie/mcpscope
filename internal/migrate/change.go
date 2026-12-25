@@ -224,8 +224,12 @@ func (rec *BackupRecord) manifests(bundle string) (before, after *manifest.Manif
 	if item == nil {
 		return nil, nil, nil
 	}
-	if item.SnapshotRel != "" {
-		if before, err = manifest.Load(filepath.Join(bundle, item.SnapshotRel)); err != nil {
+	saved := item
+	if item.Referent != nil { // the settings are a link to a file somewhere else
+		saved = item.Referent
+	}
+	if saved.SnapshotRel != "" {
+		if before, err = manifest.Load(filepath.Join(bundle, saved.SnapshotRel)); err != nil {
 			return nil, nil, err
 		}
 	} else {

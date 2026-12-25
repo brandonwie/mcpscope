@@ -641,6 +641,74 @@ func TestRestoreOfARemovalThatWasStopped(t *testing.T) {
 	}
 }
 
+// Some people keep manifest.json with their dotfiles and link it into the folder of MCPScope. A backup
+// then has the settings behind the link. A restore took them for empty ones, and servers were gone.
+func TestRestoreWithLinkedSettings(t *testing.T) {
+	for name, change := range map[string]func(s *sandbox) (id string){
+		"a removal":    func(s *sandbox) string { return s.remove("sentry").BackupID },
+		"a disconnect": func(s *sandbox) string { return s.disconnect("web-app", true).BackupID },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.spread("sentry", sentry)
+			dotfiles := s.at("dotfiles/manifest.json")
+			s.must(os.MkdirAll(filepath.Dir(dotfiles), 0o755))
+			s.must(os.Rename(s.path, dotfiles))
+			s.must(os.Symlink(dotfiles, s.path))
+			before, files := s.settings(), s.tree(s.at("web-app"))
+
+			id := change(s)
+			after := s.settings()
+			first := s.takeBack(id)
+			if now := s.settings(); !sameManifest(now, before) || len(first.Skipped) > 0 {
+				t.Errorf("servers %v, repositories %v, %q", sortedKeys(now.Servers), sortedKeys(now.Repos), first.Skipped)
+			}
+			s.same("after the restore", s.tree(s.at("web-app")), files)
+			if s.takeBack(first.UndoBackupID); !sameManifest(s.settings(), after) {
+				t.Errorf("after the undo: %+v", s.settings())
+			}
+		})
+	}
+}
+
+// A restore that cannot bring its server back says so and changes nothing.
+func TestRestoreOfARemovalWithoutItsServer(t *testing.T) {
+	s := newSandbox(t)
+	s.spread("sentry", sentry)
+	id := s.remove("sentry").BackupID
+	rec := s.backup(id)
+	saved := filepath.Join(s.state, "backups", id, rec.item("manifest").SnapshotRel)
+	s.write(saved, strings.ReplaceAll(s.read(saved), "sentry", "figma"))
+	s.editBackup(id, func(_ map[string]any, items []map[string]any) {
+		for _, item := range items {
+			if item["kind"] == "manifest" {
+				item["sha256"] = digest([]byte(s.read(saved)))
+			}
+		}
+	})
+	before := s.tree(s.home)
+	if _, err := RestoreBackup(s.state, id); err == nil || !strings.Contains(err.Error(), "nothing was restored") || !strings.Contains(err.Error(), "does not have sentry") {
+		t.Errorf("%v", err)
+	}
+	s.same("after the refusal", s.tree(s.home), before)
+}
+
+// Another server can have the ID of one that agents start, and both can be there.
+func TestRestoreOfARemovalBesideAServerWithItsID(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	github := manifest.ServerConfig{Transport: "http", URL: "https://api.github.com/mcp", AuthTier: "vendor_managed"}
+	s.change(func(m *manifest.Manifest) { m.Servers["github"] = github })
+	id := s.remove("github").BackupID
+	s.change(func(m *manifest.Manifest) {
+		m.Servers["github-work"] = manifest.ServerConfig{Transport: "http", URL: "https://github.example.com/mcp", BrokerID: "github"}
+	})
+	s.takeBack(id)
+	if srv := s.settings().Servers["github"]; !sameJSON(srv, github) {
+		t.Errorf("the restore said nothing, but the server is not back: %+v", srv)
+	}
+}
+
 // The other kinds of backups take the way that they had before.
 func TestRestoreBackupTakesEveryKind(t *testing.T) {
 	s := newSandbox(t)
