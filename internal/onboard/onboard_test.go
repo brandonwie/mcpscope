@@ -269,6 +269,26 @@ DSN = "secret:/staging/db"
 	}
 }
 
+// The file belongs to the owner: the order of its fields and their form stay.
+func TestPruningKeepsTheRestOfTheFile(t *testing.T) {
+	const before = `{
+	"zeta": {"big": 12345678901234567890, "b": 1,   "a": "x < y"},
+	"mcpServers": {
+		"notion": {"url": "https://mcp.example.com/notion"},
+		"mine": {"command": "my-tool", "args": ["--a", "--b"]}
+	},
+	"alpha": [1, 2,3]
+}
+`
+	want := strings.Replace(before, "\t\t\"notion\": {\"url\": \"https://mcp.example.com/notion\"},\n", "", 1)
+	if after, err := pruneJSON([]byte(before), map[string]bool{"notion": true}); err != nil || string(after) != want {
+		t.Errorf("%v\n%s", err, after)
+	}
+	if _, err := pruneJSON([]byte(before), map[string]bool{"linear": true}); err == nil {
+		t.Error("a server that is not there")
+	}
+}
+
 func TestPlanHashTracksOnlyMCPEntries(t *testing.T) {
 	home := t.TempDir()
 	o := Options{HomeDir: home, AppSupportDir: filepath.Join(home, "apps")}

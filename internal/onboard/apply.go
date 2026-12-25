@@ -3,7 +3,6 @@ package onboard
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -206,45 +205,20 @@ func (i *inventory) prepare(o ApplyOptions, r *ApplyResult) (*changeSet, error) 
 	return ch, nil
 }
 
-func marshalNoEscape(v any, indent bool) ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if indent {
-		enc.SetIndent("", "  ")
-	}
-	if err := enc.Encode(v); err != nil {
-		return nil, err
-	}
-	out := buf.Bytes()
-	if !indent {
-		out = bytes.TrimSuffix(out, []byte("\n"))
-	}
-	return out, nil
-}
-
+// pruneJSON takes servers out of a file of the owner. Everything else in it stays as it is.
 func pruneJSON(raw []byte, ids map[string]bool) ([]byte, error) {
-	var root, servers map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &root); err != nil {
-		return nil, err
-	}
-	key := "mcpServers"
-	if trimmed := bytes.TrimSpace(root[key]); len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		key = "servers"
-	}
-	if err := json.Unmarshal(root[key], &servers); err != nil {
-		return nil, err
-	}
-	for name := range ids {
-		if _, ok := servers[name]; !ok {
-			return nil, fmt.Errorf("the server %s is not in the file any more", name)
-		}
-		delete(servers, name)
-	}
-	data, err := marshalNoEscape(servers, false)
+	doc, err := renderer.ParseJSON(raw)
 	if err != nil {
 		return nil, err
 	}
-	root[key] = data
-	return marshalNoEscape(root, true)
+	key := "mcpServers"
+	if names, _, err := doc.Entries(key); err != nil || len(names) == 0 {
+		key = "servers"
+	}
+	for name := range ids {
+		if !doc.Drop([]string{key}, name) {
+			return nil, fmt.Errorf("the server %s is not in the file any more", name)
+		}
+	}
+	return doc.Bytes(), nil
 }
