@@ -97,6 +97,15 @@ private func window(for scene: Scene, store: AppStore, _ options: Options) -> NS
     return window
 }
 
+/// All windows are made before the first picture, and that takes longer than a notice stays or a service starts. Here
+/// neither of them ends.
+private let endless: AppStore.Timing = {
+    var timing = AppStore.Timing()
+    let hour = Duration.seconds(3600)
+    (timing.success, timing.info, timing.warning, timing.undo, timing.serviceStart) = (hour, hour, hour, hour, hour)
+    return timing
+}()
+
 @MainActor
 private func render(to folder: String, _ options: Options) async {
     let scenes = Scene.all.filter { scene in options.names.isEmpty || options.names.contains { scene.name.hasPrefix($0) } }
@@ -109,7 +118,7 @@ private func render(to folder: String, _ options: Options) async {
             let backend = scene.sample(scene.mood)
             if let sample = backend as? Sample { scene.setUp(sample) }
             let store = AppStore(backend: backend, daemon: SampleDaemon(),
-                                 preferences: AppPreferences(defaults: UserDefaults(suiteName: "mcpscope-snapshots")!))
+                                 preferences: AppPreferences(defaults: UserDefaults(suiteName: "mcpscope-snapshots")!), timing: endless)
             if case let .window(route) = scene.surface { store.route = route }
             await store.refresh().value
             await store.loadActivity().value
