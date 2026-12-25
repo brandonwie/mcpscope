@@ -146,6 +146,7 @@ func TestEveryAdviceWorks(t *testing.T) {
 		{"a shared file", files(map[string]string{"web-app/.mcp.json": mcpJSON(notionEntry)}, share(".mcp.json")), 2, "git_tracked_team_config"},
 		{"a shared file next to an own one", files(map[string]string{"web-app/.mcp.json": mcpJSON(notionEntry), "web-app/.codex/config.toml": codexRemote}, share(".mcp.json")), 2, ""},
 		{"a file of B3", files(map[string]string{"web-app/.codex/config.toml": "# b3-managed-mcp-ids-v1: notion\n[mcp_servers.notion]\nurl = \"https://mcp.notion.com/mcp\"\n"}), 1, "foreign_managed_stub"},
+		{"a file of B3 in another folder of Antigravity", files(map[string]string{"web-app/_agents/plugins/b3-repo-mcp/mcp_config.json": `{"mcpServers":{"notion":{"serverUrl":"https://mcp.notion.com/mcp"}}}`}), 0, ""},
 		{"a linked folder", files(nil, link("mine", ".agents")), 1, ""},
 		{"a server that would stop Codex", files(map[string]string{"web-app/.mcp.json": mcpJSON(notionEntry), ".codex/config.toml": "[mcp_servers.notion]\ncommand = \"notion-mcp\"\n"}), 1, ""},
 		{"a shared file in a worktree", files(nil, func(repo string) error { return inWorktree(t, ".codex/config.toml", codexLocal, share(".codex"))(repo) }), 1, ""},

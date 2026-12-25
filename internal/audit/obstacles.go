@@ -103,8 +103,13 @@ func (f *folder) codexClash() string {
 			toggle, listed := f.repo.Servers[own.Name]
 			hasCommand, getsCommand := own.Transport == "stdio", srv.Transport == "stdio" && !srv.UsesDaemonStdio()
 			// A server that is off has its entry too, because the service does the switching.
+			written := f.replaces(own.Name, "codex")
+			if own.Name == manifest.GatewayServerName { // MCPScope writes its own address under this name
+				listed = true
+				written = slices.Contains(f.agents(), "codex") && (f.repo.Gateway == nil || *f.repo.Gateway)
+			}
 			if s.Vendor != "codex" || listed && f.InManifest || toggle.EffectiveExposure() != "native" ||
-				!f.replaces(own.Name, "codex") || hasCommand == getsCommand {
+				!written || hasCommand == getsCommand {
 				continue
 			}
 			has, gets := "an address", "a command"

@@ -297,7 +297,7 @@ func (f *folder) addUntrusted(dir string) {
 func needed(s ScopeSource) bool {
 	return slices.ContainsFunc(ownFiles, func(own struct{ agent, rel, link string }) bool {
 		return s.Vendor == own.agent && strings.HasSuffix(s.ConfigPath, "/"+own.rel)
-	}) || s.Vendor == "agy" && filepath.Base(filepath.Dir(s.ConfigPath)) == "b3-repo-mcp" // MCPScope replaces it
+	}) || s.Vendor == "agy" && strings.HasSuffix(s.ConfigPath, "/.agents/plugins/b3-repo-mcp/mcp_config.json") // MCPScope replaces it
 }
 
 // inFolder shortens a path below the reviewed folder.

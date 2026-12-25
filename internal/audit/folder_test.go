@@ -238,6 +238,10 @@ func TestReviewNamesAServerThatWouldStopCodex(t *testing.T) {
 		{"a server that is on the list already", fmt.Sprintf(command, "notion"), &manifest.RepoConfig{Vendors: []string{"claude", "codex"}, Servers: on}, ""},
 		{"a folder without Codex", fmt.Sprintf(command, "notion"), &manifest.RepoConfig{Vendors: []string{"claude"}}, ""},
 		{"a moved folder", fmt.Sprintf(command, "notion"), &manifest.RepoConfig{Path: "/srv/web-app", Vendors: []string{"claude", "codex"}, Servers: on}, "MCPScope cannot connect this folder yet. " + notion + "claude`."},
+		{"a command with the name of MCPScope", fmt.Sprintf(command, "mcpscope"), nil, "MCPScope cannot connect this folder yet. " + fmt.Sprintf(clash, "a command", "mcpscope", "an address") + "agy,claude,opencode`."},
+		{"an address with the name of MCPScope", fmt.Sprintf(address, "mcpscope"), nil, ""},
+		{"the name of MCPScope in a connected folder", fmt.Sprintf(command, "mcpscope"), &manifest.RepoConfig{Vendors: []string{"claude", "codex"}, Servers: on}, ""},
+		{"the name of MCPScope in a moved folder without the gateway", fmt.Sprintf(command, "mcpscope"), &manifest.RepoConfig{Path: "/srv/web-app", Vendors: []string{"claude", "codex"}, Servers: on, Gateway: new(bool)}, ""},
 		{"a moved folder where Codex asks the gateway", fmt.Sprintf(command, "notion"), &manifest.RepoConfig{Path: "/srv/web-app", Vendors: []string{"claude", "codex"}, Servers: gateway}, ""},
 	} {
 		write(t, filepath.Join(home, ".codex", "config.toml"), tc.settings)
