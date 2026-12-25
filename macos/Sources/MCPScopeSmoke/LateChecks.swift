@@ -7,7 +7,7 @@ import MCPScopeUI
 @MainActor
 extension MCPScopeSmoke {
     static func checkLateAnswers() async throws {
-        let checks: [@MainActor () async throws -> Void] = [checkUnknownService, checkSeveralQuestions, checkOldPlan]
+        let checks: [@MainActor () async throws -> Void] = [checkUnknownService, checkSeveralQuestions, checkOldPlan, checkLastPause]
         for check in checks { try await check() }
     }
 
@@ -101,5 +101,26 @@ extension MCPScopeSmoke {
         cli.calls = []
         await store.connect(try found()).value
         try expect(cli.calls.contains { $0.hasPrefix("adopt mobile-app") && !$0.contains("dry-run") }, "a connection with the plan on the page: \(cli.calls)")
+    }
+
+    /// The pointer is over the panel, so the lines keep their places. The last server that worked gets a pause there.
+    private static func checkLastPause() async throws {
+        let cli = FakeBackend()
+        (cli.signedOut, cli.on) = ([], ["web-app": ["notion": true, "linear": false]])
+        let store = await store(cli), panel = PanelModel(store: store, query: "")
+        func titles() -> [String] { panel.lines.map(\.line.title) }
+        panel.holdRows()
+        panel.remember(panel.lines)
+        try expect(titles() == ["Everything works"], "one server that works: \(titles())")
+
+        panel.isPointerInside = true
+        await store.setPaused(true, server: "notion").value
+        try expect(titles() == ["notion is paused"], "nothing works any more: \(titles())")
+        panel.remember(panel.lines)
+        await store.setPaused(false, server: "notion").value
+        try expect(titles() == ["notion works again"], "the line stays below the pointer: \(titles())")
+        panel.remember(panel.lines)
+        panel.isPointerInside = false
+        try expect(titles() == ["Everything works"], "the header after the pointer has left: \(titles())")
     }
 }
