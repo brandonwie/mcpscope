@@ -1,4 +1,5 @@
 import Foundation
+import MCPScopeCore
 import MCPScopeUI
 import SwiftUI
 
@@ -8,6 +9,8 @@ struct Scene {
         case panel
         case window(Route)
         case settings
+        /// A form alone, because the picture of a window has no sheets.
+        case form(AnyView)
     }
 
     let name: String
@@ -15,6 +18,10 @@ struct Scene {
     let mood: Sample.Mood
     /// Loads or opens what the picture shows, as a user would.
     var prepare: @MainActor (AppStore) async -> Void = { _ in }
+    /// Other made-up data than that of the mood.
+    var sample: @MainActor (Sample.Mood) -> any Backend = { Sample($0) }
+    /// What the user does in the open window.
+    var act: @MainActor (AppStore, NSWindow) async -> Void = { _, _ in }
 
     @MainActor static let all: [Scene] = [
         Scene(name: "panel-ok", surface: .panel, mood: .fine),
@@ -48,5 +55,5 @@ struct Scene {
         Scene(name: "window-backups-failed", surface: .window(.backups("backup-6")), mood: .fine) { await $0.loadBackups().value },
         Scene(name: "window-backups-empty", surface: .window(.backups()), mood: .empty) { await $0.loadBackups().value },
         Scene(name: "settings", surface: .settings, mood: .fine) { await $0.loadVersions().value },
-    ]
+    ] + overview + health + backups
 }
