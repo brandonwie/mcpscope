@@ -268,11 +268,21 @@ extension MCPScopeSmoke {
         try expect(!store.isSigningIn(to: "linear") && store.notices.last?.text == "Signed in to linear." && store.overall == .fine, "a finished sign-in")
         try await eventually("no notice after its time") { store.notices.isEmpty }
 
-        (cli.signedOut, cli.signInPage, host.opened) = (["linear"], "file:///tmp/app", [])
+        // The address comes from a remote server. macOS would open anything.
+        (cli.signedOut, host.opened) = (["linear"], [])
+        for page in ["file:///Applications/Calculator.app", "x-apple.systempreferences:", "https:", ""] {
+            cli.signInPage = page
+            let careful = makeStore(cli, host: host)
+            await careful.refresh().value
+            await careful.signIn(to: "linear").value
+            try expect(host.opened.isEmpty && !careful.isSigningIn(to: "linear") && careful.notices.map(\.kind) == [.error]
+                && careful.notices[0].detail == "The address of the sign-in page is not a web address.", "nothing opens for “\(page)”: \(careful.notices)")
+        }
+        cli.signInPage = "HTTPS://example.com/"
         let impatient = makeStore(cli, host: host, signIn: .milliseconds(100))
         await impatient.refresh().value
         await impatient.signIn(to: "linear").value
-        try expect(host.opened.isEmpty, "no file from a remote server")
+        try expect(host.opened == ["HTTPS://example.com/"], "a web page: \(host.opened)")
         try await eventually("no endless wait for the browser") { !impatient.isSigningIn(to: "linear") }
     }
 

@@ -253,14 +253,22 @@ extension AppStore {
     public func signIn(to server: String) -> Task<Void, Never> {
         change(.server(server), failure: "Could not start the sign-in to \(server)") { [self] in
             let start = try await backend.loginBroker(server: self.server(server)?.brokerKey ?? server)
-            // The address comes from the remote server, so it must open nothing but the browser.
-            if start.browserOpened == false, let page = start.authURL.flatMap(URL.init(string:)),
-               ["https", "http"].contains(page.scheme?.lowercased()) {
-                host?.open(page)
-            }
+            if start.browserOpened == false { host?.open(try signInPage(start.authURL)) }
             waitForSignIn(to: server)
             post(.info, "Finish the sign-in to \(server) in your browser.", about: .server(server))
         }
+    }
+
+    /// The address comes from the service, and in the end from the remote server. macOS would also open a file, a program
+    /// or a page of System Settings, so nothing but a web page may go to the browser.
+    private func signInPage(_ address: String?) throws -> URL {
+        guard let page = address.flatMap(URL.init(string:)), ["https", "http"].contains(page.scheme?.lowercased()),
+              page.host()?.isEmpty == false else { throw NoWebPage() }
+        return page
+    }
+
+    private struct NoWebPage: LocalizedError {
+        var errorDescription: String? { "The address of the sign-in page is not a web address." }
     }
 
     /// The user has a sign-in page for this server open. Show "Waiting for your browser" and let them
