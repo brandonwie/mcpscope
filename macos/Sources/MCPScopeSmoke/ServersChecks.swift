@@ -1,0 +1,287 @@
+import Foundation
+import MCPScopeCore
+import MCPScopeUI
+
+// What the Servers page says, sorts and offers.
+@MainActor
+extension MCPScopeSmoke {
+    static func checkServersAndActivity() async throws {
+        let checks: [@MainActor () async throws -> Void] = [
+            checkServerRows, checkServerListing, checkServerControls, checkServerKinds, checkPauseQuestion, checkServerStanding, checkServerAccount,
+            checkKeyRemoval, checkServiceProblem, checkKeyEntries, checkServerColumns, checkShortNames, checkServerTestWords, checkServerTests, checkActivityPage,
+        ]
+        for check in checks { try await check() }
+    }
+
+    static func server(_ store: AppStore, _ name: String) throws -> CatalogServerRow {
+        guard let server = store.server(name) else { throw Failure(description: "no server \(name)") }
+        return server
+    }
+
+    private static func row(_ store: AppStore, _ name: String) throws -> ServerRow {
+        guard let row = store.serverRows.first(where: { $0.name == name }) else { throw Failure(description: "no row for \(name)") }
+        return row
+    }
+
+    private static func checkServerRows() async throws {
+        let shelf = Shelf()
+        let store = await shelf.open()
+        let states = Dictionary(uniqueKeysWithValues: store.serverRows.map { ($0.name, $0.state?.word) })
+        try expect(states["notion"] == .some(nil) && states["linear"] == "Signed out" && states["sentry"] == "Paused" && states["figma"] == "Key missing",
+                   "a word only for a server that needs one: \(states)")
+        try expect(["slack", "zapier", "vercel"].allSatisfy { states[$0] == "Signs in inside each agent" }, "every remote server without MCPScope in between")
+        try expect(try row(store, "slack").shortState == "Own sign-in" && row(store, "linear").shortState == nil, "a shorter word only for a long one")
+        let notion = try row(store, "notion"), playwright = try row(store, "playwright")
+        try expect(notion.type == "Remote" && notion.target == "https://mcp.notion.example/mcp" && notion.toolCount == 14
+                   && notion.usedBy == ["api-server", "docs-site", "mobile-app", "web-app"], "a remote server: \(notion.usedBy)")
+        try expect(playwright.type == "Local" && playwright.target == "npx playwright" && playwright.toolCount == nil, "a local server without a number of tools")
+        try expect(try row(store, "linear").needsAttention && !row(store, "sentry").needsAttention && !row(store, "slack").needsAttention,
+                   "a pause and an own sign-in are no problem")
+        let order = try ["linear", "sentry", "slack", "notion"].map { try row(store, $0).urgency }
+        try expect(order == order.sorted() && Set(order).count == 4, "problem, pause, own sign-in, then what works")
+        try expect(notion[rankIn: "docs-site"] == 0 && playwright[rankIn: "docs-site"] == 1 && (try row(store, "slack"))[rankIn: "web-app"] == 2,
+                   "on, off, and at last a server without a checkbox")
+
+        try expect(store.users(of: notion) == "All repositories" && store.users(of: playwright) == "web-app", "who uses a server")
+        // Three of four repositories: the one that MCPScope only reads is among them, and another one is not.
+        shelf.repos[2]["servers"] = [[String: Any]]()
+        await store.refresh().value
+        try expect(try store.users(of: row(store, "notion")) == "api-server, docs-site, web-app", "not all repositories")
+        shelf.repos[1]["servers"] = [[String: Any]]()
+        shelf.repos[2]["servers"] = [Shelf.use("notion", on: true)]
+        await store.refresh().value
+        try expect(try store.users(of: row(store, "notion")) == "api-server, mobile-app, web-app", "off where MCPScope only reads")
+
+        // No agent misses a server that is on only where MCPScope reads.
+        shelf.repos = [["slug": "docs-site", "track_only": true, "servers": [Shelf.use("linear", on: true)]]]
+        await store.refresh().value
+        let linear = try row(store, "linear")
+        try expect(linear.state?.word == "Signed out" && linear.state?.glyph == nil && !linear.needsAttention, "trouble without an alarm: \(linear)")
+    }
+
+    private static func checkServerListing() async throws {
+        let shelf = Shelf()
+        let store = await shelf.open(), listing = ServerListing()
+        var query = ServerQuery()
+        func names() -> [String] { listing.rows(of: store.serverRows, for: query).map(\.name) }
+
+        shelf.catalog += [Shelf.remote("db10"), Shelf.remote("db2")]
+        await store.refresh().value
+        try expect(names().prefix(3) == ["db2", "db10", "figma"], "names in the order of people: \(names())")
+
+        query.search = "PLAY npx"
+        try expect(names() == ["playwright"], "each word in the name or the command")
+        query.search = "signed"
+        try expect(names() == ["linear"], "the word of the state")
+        query.search = "own sign"
+        try expect(names() == ["slack", "vercel", "zapier"], "the short word of the state")
+        query.search = "api-ser"
+        try expect(names() == ["notion"], "the servers that are on in a repository")
+        query.search = ""
+        query.filter = .needsAttention
+        try expect(names() == ["figma", "linear"], "the servers that need the user")
+        query.filter = .inUse
+        try expect(!names().contains("db2") && names().contains("slack"), "the servers of any repository")
+
+        // Another account for linear, a switch, and a removed server.
+        query.filter = .needsAttention
+        _ = names()
+        shelf.set("linear", ["oauth_status": "authenticated"])
+        shelf.catalog.removeAll { $0["name"] as? String == "figma" }
+        shelf.set("db2", ["oauth_status": "header_missing", "auth_tier": "vaulted_header"])
+        shelf.repos[0]["servers"] = [Shelf.use("notion", on: true), Shelf.use("db2", on: true)]
+        await store.refresh().value
+        try expect(names() == ["db2", "linear"], "a row that keeps its place, a new one at its place, and none for a server that is gone: \(names())")
+        query.search = " "
+        try expect(names() == ["db2"], "a new list after another question")
+
+        // The order of a repository: a switch must not move its row away from the pointer.
+        query = ServerQuery()
+        query.order = [KeyPathComparator(\.[rankIn: "api-server"])]
+        let before = names()
+        try expect(before.first == "db2", "the servers of the repository first")
+        shelf.repos[0]["servers"] = [Shelf.use("db2", on: false), Shelf.use("github", on: true)]
+        await store.refresh().value
+        try expect(names() == before, "the same places after a switch")
+        query.order = [KeyPathComparator(\.[rankIn: "api-server"], order: .reverse)]
+        _ = names()
+        query.order = [KeyPathComparator(\.[rankIn: "api-server"])]
+        try expect(names().first == "github", "the new order when the user asks again")
+    }
+
+    private static func checkServerControls() async throws {
+        let shelf = Shelf()
+        let store = await shelf.open()
+        func controls(_ name: String) throws -> ServerControls { store.controls(of: try server(store, name)) }
+
+        let notion = try controls("notion")
+        try expect(notion.canPause && notion.canTest && notion.testObstacle == nil && notion.key == nil, "a remote server: \(notion)")
+        try expect(notion.testRepos == ["api-server", "web-app"], "no test in a read-only repository or without a folder: \(notion.testRepos)")
+        try expect(try controls("linear").testObstacle == "It is signed out" && controls("sentry").testObstacle == "It is paused"
+                   && controls("figma").testObstacle == "Its key is missing" && controls("github").testRepos == ["web-app"], "why a test cannot pass")
+        try expect(try controls("github").key == .replace && controls("figma").key == .enter, "the form for a key")
+
+        for name in ["slack", "zapier", "vercel"] {
+            let can = try controls(name)
+            try expect(!can.canPause && !can.canTest && can.testRepos.isEmpty && can.key == nil && !can.canWithdrawPermission && can.permissionRepos.isEmpty,
+                       "nothing to control for \(name): \(can)")
+            try expect(store.server(name)?.signIn == .byAgent && store.repo("web-app").map { repo in
+                repo.servers.first { $0.name == name }.map { store.hasSwitch($0, in: repo) }
+            } == false, "no switch for \(name)")
+        }
+
+        let playwright = try controls("playwright"), postgres = try controls("postgres-local"), files = try controls("files")
+        try expect(playwright.canPause && !playwright.canTest && !playwright.canWithdrawPermission && playwright.permissionRepos == ["api-server", "web-app"],
+                   "a command that MCPScope may not run yet: \(playwright)")
+        try expect(postgres.canTest && postgres.testRepos == ["web-app"] && postgres.canWithdrawPermission && postgres.permissionRepos.isEmpty,
+                   "a command that MCPScope runs: \(postgres)")
+        try expect(!files.canPause && !files.canTest, "a command that only the agents run")
+
+        shelf.isRunning = false
+        await store.refresh().value
+        let stopped = try controls("notion")
+        try expect(stopped.serviceObstacle == "The service is not running" && stopped.testObstacle == stopped.serviceObstacle && stopped.canPause,
+                   "the reason of a stopped service, and still the control")
+        try expect(try controls("github").key == .enter, "a key can be entered without the service")
+
+        shelf.isRunning = true
+        shelf.repos = shelf.repos.filter { $0["slug"] as? String == "docs-site" }
+        await store.refresh().value
+        try expect(try controls("notion").testObstacle == "No agent gets it from MCPScope" && controls("github").testObstacle == "It is off in every repository",
+                   "on only where MCPScope reads, and off")
+    }
+
+    private static func checkServerKinds() async throws {
+        let shelf = Shelf()
+        let store = await shelf.open()
+        func kind(_ name: String) -> String? { store.server(name).map(store.kind) }
+        try expect(kind("notion") == "Remote" && kind("playwright") == "Local, each agent starts it" && kind("memory") == "Local, MCPScope starts it"
+                   && kind("postgres-local") == "Local, MCPScope starts it" && kind("files") == "Local, not controlled by MCPScope", "who starts a server")
+        shelf.repos[0]["servers"] = [Shelf.use("postgres-local", on: true)]
+        await store.refresh().value
+        try expect(kind("postgres-local") == "Local, MCPScope starts it where it is live", "live in one repository only")
+    }
+
+    private static func checkPauseQuestion() async throws {
+        let shelf = Shelf()
+        let store = await shelf.open()
+        store.askToTestPause(of: "notion", in: "web-app")
+        guard let question = store.confirmation else { throw Failure(description: "no question before the pause test") }
+        try expect(question.title == "Test the pause of notion?" && question.button == "Run Test" && !question.isDestructive
+                   && question.message == "MCPScope pauses notion in every repository for a few seconds and then turns it on again. "
+                       + "Agents that use it at that moment get an error.", "the question: \(question.message)")
+        store.cancelConfirmation()
+        try expect(store.confirmation == nil && shelf.calls.isEmpty, "no test without an answer")
+        store.askToTestPause(of: "notion", in: "web-app")
+        store.confirmation.map(store.accept)
+        try await eventually("the pause test") { shelf.calls == ["verify web-app notion pause"] && !store.connectionTest(of: "notion", in: "web-app").isLoading }
+        try expect(store.connectionTest(of: "notion", in: "web-app").loadedAt != nil, "the time of the test")
+    }
+
+    /// The first line about a server. The green check stands only where somebody knows that the server works.
+    private static func checkServerStanding() async throws {
+        let shelf = Shelf()
+        let store = await shelf.open()
+        func lines(_ name: String) -> [Answer.Line] { store.answer(for: .server(name)).lines }
+        func says(_ name: String, _ title: String, _ detail: String, _ glyph: StateGlyph?) throws {
+            let line = lines(name)[0]
+            try expect(line.title == title && line.detail == detail && line.showsGlyph == (glyph != nil) && (glyph == nil || line.glyph == glyph), "\(name): \(line)")
+        }
+        try expect(lines("sentry").map(\.title) == ["sentry is paused everywhere"], "a paused server does not also work")
+        try says("notion", "Works", "On in api-server and web-app", .fine)
+        try says("linear", "Signed out", "On in web-app", .problem)
+        try says("github", "On in web-app", "MCPScope has not connected to it yet.", nil)
+        try says("memory", "On in web-app", "MCPScope starts it when an agent needs it.", nil)
+        try says("playwright", "On in web-app", "Each agent starts it, so MCPScope cannot tell if it works.", nil)
+
+        // The list of problems is only about servers that an agent misses. Silence there does not mean "works".
+        shelf.attention = []
+        shelf.repos.removeLast()
+        shelf.repos[0]["servers"] = [[String: Any]]()
+        shelf.repos[1]["servers"] = [Shelf.use("notion", on: true), Shelf.use("sentry", on: true)]
+        await store.refresh().value
+        try says("notion", "On only in docs-site (read only) and mobile-app (folder missing)", "No agent gets it from MCPScope.", nil)
+        try says("sentry", "Paused", "On only in docs-site (read only), so no agent misses it.", .paused)
+        try says("linear", "Signed out", "Off in every repository, so no agent misses it.", nil)
+        try says("github", "Not in use", "Off in every repository.", nil)
+    }
+
+    private static func checkServerAccount() async throws {
+        let shelf = Shelf()
+        shelf.set("notion", ["oauth_status": "unregistered"])
+        shelf.warn("notion", "restart_service")
+        shelf.set("linear", ["oauth_status": "expired_somehow"])
+        let store = await shelf.open()
+        func why(_ name: String) throws -> String { store.whyNoAccount(of: try server(store, name)) }
+        try expect(try why("notion") == "The service does not know this server yet." && !store.canSignIn(to: "notion"),
+                   "no sign-in at a service that does not know the server")
+        try expect(store.firstLinesOffer(.restartService, for: "notion") && !store.firstLinesOffer(.restartService, for: "linear"), "one button for a restart")
+        try expect(try why("linear") == "Unknown state: expired_somehow", "a state of a newer service")
+
+        shelf.isSlow = true
+        let restart = store.restartService()
+        try expect(try why("notion") == "The service is starting." && store.controls(of: server(store, "notion")).testObstacle == "The service is starting"
+                   && store.whyNoRequests(to: server(store, "notion")) == "The service is starting.", "a start is not a stopped service")
+        shelf.isSlow = false
+        await restart.value
+        shelf.isRunning = false
+        await store.refresh().value
+        try expect(try why("notion") == "Start the service to see more.", "a stopped service")
+    }
+
+    private static func checkKeyRemoval() async throws {
+        let shelf = Shelf()
+        let store = await shelf.open()
+        store.askToSignOut(of: "github")
+        try expect(store.confirmation?.title == "Remove the saved key for github?" && store.confirmation?.button == "Remove Key"
+                   && store.confirmation?.isDestructive == true, "the question before a key is gone")
+        store.confirmation.map(store.accept)
+        try await eventually("a removed key") { shelf.calls == ["logout github"] && store.notices.last?.text == "Removed the key for github." }
+        store.askToSignOut(of: "notion")
+        try expect(store.confirmation?.title == "Sign out of notion?" && store.confirmation?.button == "Sign Out", "the question before a sign-out")
+    }
+
+    private static func checkServiceProblem() async throws {
+        let shelf = Shelf()
+        let store = await shelf.open()
+        try expect(store.serviceProblem == nil && store.problemHidingServers == nil, "a pause is no problem of the service")
+        func show(_ code: String, _ action: String) async {
+            shelf.attention = [["code": "server_error", "severity": "critical", "title": "t", "server": "linear", "action": "", "command": ""],
+                               ["code": code, "severity": "critical", "title": "t", "action": action, "command": ""]]
+            await store.refresh().value
+        }
+        await show("settings_damaged", "")
+        try expect(store.serviceProblem?.code == "settings_damaged" && store.problemHidingServers == nil, "servers that are there are not hidden")
+        shelf.catalog = []
+        await show("settings_damaged", "")
+        try expect(store.problemHidingServers?.code == "settings_damaged", "why there seems to be no server")
+        await show("old_data", "move_data")
+        try expect(store.problemHidingServers?.buttonTitle == "Move Data…", "the servers wait in the old folder")
+        for action in ["start_service", "restart_service"] {
+            await show("service_offline", action)
+            try expect(store.serviceProblem?.code == "service_offline" && store.problemHidingServers == nil, "a stopped service hides no servers")
+        }
+    }
+
+    private static func checkKeyEntries() throws {
+        var one = KeyEntries(headers: [])
+        try expect(one.missing == "Enter the key." && one.fields.count == 1, "a header that the user can name")
+        one[""] = " abc\n"
+        try expect(one.hint != nil && one.missing == nil, "a hint for a key without Bearer")
+        one.newHeader = " X-API-Key "
+        let first = one.takeNext()
+        try expect(first?.header == "X-API-Key" && first?.key == "abc" && one[""].isEmpty && one.takeNext() == nil, "a key without its spaces, only once")
+        one.newHeader = " "
+        try expect(one.missing == "Enter the name of the header.", "no key without a header")
+
+        var two = KeyEntries(headers: ["DD-API-KEY", "DD-APPLICATION-KEY"])
+        try expect(two.missing == "Enter a key.", "at least one of two keys")
+        two["DD-APPLICATION-KEY"] = "second"
+        try expect(two.missing == nil && two.takeNext()?.header == "DD-APPLICATION-KEY", "an empty field changes nothing")
+        (two["DD-API-KEY"], two["DD-APPLICATION-KEY"]) = ("a", "b")
+        try expect(two.takeNext()?.key == "a" && two["DD-APPLICATION-KEY"] == "b", "the second key waits until the first is saved")
+
+        try expect(KeyHint.text(header: "authorization ", key: "abc") != nil && KeyHint.text(header: "Authorization", key: "Bearer abc") == nil
+                   && KeyHint.text(header: "X-API-Key", key: "abc") == nil && KeyHint.text(header: "Authorization", key: "") == nil, "a hint only when it can help")
+    }
+}

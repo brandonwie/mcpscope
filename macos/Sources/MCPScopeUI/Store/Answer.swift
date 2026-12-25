@@ -18,6 +18,8 @@ public struct Answer: Equatable, Sendable {
         public var problem: AttentionItem?
         /// The title of the button that repairs it.
         public var button: String?
+        /// False when nobody can say whether it works. Then the line has no symbol.
+        public var showsGlyph = true
     }
 
     /// The headline, then one line for each further problem, then one for each pause. Never empty.
@@ -99,9 +101,7 @@ extension AppStore {
             title = "Everything works"
             detail = repo(slug).map(whatIsReady) ?? ""
         case let .server(name):
-            let usedBy = server(name)?.usedBy ?? []
-            title = usedBy.isEmpty ? "Not in use" : "Works"
-            detail = usedBy.isEmpty ? "It is off in every repository." : "On in \(usedBy.formatted())"
+            return standing(of: name)
         }
         return .init(id: "fine", glyph: .fine, title: title, detail: detail)
     }

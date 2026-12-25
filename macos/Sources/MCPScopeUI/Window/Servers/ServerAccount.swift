@@ -1,0 +1,89 @@
+import MCPScopeCore
+import SwiftUI
+
+/// The account or the key that a remote server uses. One sign-in serves every repository and every agent.
+struct ServerAccount: View {
+    @Environment(AppStore.self) private var store
+    let server: CatalogServerRow
+
+    var body: some View {
+        PageSection("Account") {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(state)
+                if let detail { Text(detail).font(.detail).foregroundStyle(.detail) }
+                buttons.padding(.top, 4)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var usesKey: Bool { server.authTier == "vaulted_header" }
+
+    private var state: String {
+        switch server.signIn {
+        case .signedIn: return "Signed in"
+        case .required: return "Signed out"
+        case .secretStored: return "Key saved"
+        case .secretMissing: return "Key missing"
+        case .unknown, .notNeeded, .byAgent: return usesKey ? "Uses a key" : "Uses an account"
+        }
+    }
+
+    private var detail: String? {
+        switch server.signIn {
+        case .signedIn:
+            guard let date = server.tokenExpiryDate else { return "One sign-in for every agent" }
+            // A sign-in that is still there after its date can only be one that MCPScope renews.
+            return date < .now ? "Renews automatically" : "Valid until \(date.formatted(date: .long, time: .omitted)), then MCPScope tries to renew it."
+        case .secretStored, .secretMissing:
+            return server.keyHeaders.isEmpty ? nil : "Sent in \(server.keyHeaders.formatted())"
+        case .unknown:
+            return store.whyNoAccount(of: server)
+        case .required:
+            return "One sign-in for every agent"
+        case .notNeeded, .byAgent:
+            return nil
+        }
+    }
+
+    @ViewBuilder
+    private var buttons: some View {
+        if server.isUnknownToService {
+            if !store.firstLinesOffer(.restartService, for: server.name) {
+                Button("Restart Service") { store.restartService() }.disabled(store.isPending(.global(.service)))
+            }
+        } else {
+            signInOrKey
+        }
+    }
+
+    @ViewBuilder
+    private var signInOrKey: some View {
+        switch store.controls(of: server).key {
+        case .replace?:
+            HStack {
+                Button("Replace Key…") { store.keyRequest = server.name }
+                Button("Remove Key…") { store.askToSignOut(of: server.name) }
+            }
+        case .enter? where !store.firstLinesOffer(.setHeader, for: server.name):
+            Button("Enter Key…") { store.keyRequest = server.name }
+        case .enter?, nil:
+            if server.signIn == .signedIn {
+                Button("Sign Out…") { store.askToSignOut(of: server.name) }
+            } else if store.canSignIn(to: server.name), !store.firstLinesOffer(.signIn, for: server.name) {
+                Button(store.isSigningIn(to: server.name) ? "Open Again" : "Sign In") { store.signIn(to: server.name) }
+                    .disabled(store.isPending(.server(server.name)) || store.isServiceStarting)
+            }
+        }
+    }
+}
+
+extension AppStore {
+    /// Why nobody can say now if a server has its account or its key.
+    public func whyNoAccount(of server: CatalogServerRow) -> String {
+        if isServiceStarting { return "The service is starting." }
+        guard snapshot?.brokerReachable == true else { return "Start the service to see more." }
+        if server.isPaused { return "Resume the server to see more." }
+        return server.isUnknownToService ? "The service does not know this server yet." : "Unknown state: \(server.oauthStatus ?? "none")"
+    }
+}

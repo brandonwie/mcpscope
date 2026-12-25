@@ -10,7 +10,6 @@ extension View {
 /// One quiet bar. An error stays until the user closes it. Everything else leaves by itself.
 private struct NoticeBar: View {
     let store: AppStore
-    @State private var hiddenSwitch: SwitchUndo.ID?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -33,11 +32,11 @@ private struct NoticeBar: View {
             } else if let undo = visibleSwitch {
                 bar(glyph: nil, text: undo.text + ".", detail: nil) {
                     Button("Undo") { store.undoLastSwitch() }
-                } close: { hiddenSwitch = undo.id }
+                } close: { store.seenSwitch = undo.id }
                 .id(undo.id)
                 .task(id: undo.id) {
                     try? await Task.sleep(for: .seconds(8))
-                    if !Task.isCancelled { hiddenSwitch = undo.id }
+                    if !Task.isCancelled { store.seenSwitch = undo.id }
                 }
             }
         }
@@ -46,7 +45,7 @@ private struct NoticeBar: View {
     }
 
     private var visibleSwitch: SwitchUndo? {
-        store.lastSwitch.flatMap { $0.id == hiddenSwitch ? nil : $0 }
+        store.lastSwitch.flatMap { $0.id == store.seenSwitch ? nil : $0 }
     }
 
     /// The newest notice, unless the user has flipped a switch after it.
@@ -68,6 +67,9 @@ private struct NoticeBar: View {
                         Text(detail).font(.detail).foregroundStyle(.detail).textSelection(.enabled).lineLimit(6)
                     }
                 }
+                // The window asks for the least height too. Without a least width the text would answer with one
+                // letter in each line, and the whole window would slide up. Beside an inspector there is not much more.
+                .frame(minWidth: 160, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 12)
                 buttons()

@@ -23,9 +23,11 @@ extension AppStore {
         return isLate ? ServerState("From the next session") : nil
     }
 
-    /// The state of a server for all repos. Nil while nothing is wrong with it.
+    /// The state of a server for all repos. Nil while nothing is wrong with it. When no agent misses the server, its
+    /// trouble is no alarm, so the word stands alone.
     public func state(of server: CatalogServerRow) -> ServerState? {
-        trouble(with: server)
+        let state = trouble(with: server)
+        return state?.glyph == .problem && use(of: server.name).active.isEmpty ? state.map { ServerState($0.word) } : state
     }
 
     /// Whether the server has a switch at all. Agents sign in to some servers on their own, and then

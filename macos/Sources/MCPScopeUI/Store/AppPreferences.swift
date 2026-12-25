@@ -27,6 +27,7 @@ public final class AppPreferences {
         public static let showsRepositories = "sidebar.showsRepositories"
         public static let lastOpenedServer = "lastOpenedServer"
         public static let windowSection = "window.section"
+        public static let showsInspector = "window.showsInspector"
     }
 
     /// The menu bar icon is there. On by default. Without it, only the app icon opens the window.
@@ -53,6 +54,11 @@ public final class AppPreferences {
         didSet { defaults.set(windowSection.rawValue, forKey: Key.windowSection) }
     }
 
+    /// The details of the selected server stand at the right of the table. On by default.
+    public var showsInspector: Bool {
+        didSet { defaults.set(showsInspector, forKey: Key.showsInspector) }
+    }
+
     @ObservationIgnored private let defaults: UserDefaults
 
     /// Tests pass their own suite, so that they never touch the settings of the user.
@@ -64,6 +70,7 @@ public final class AppPreferences {
         showsRepositories = defaults.object(forKey: Key.showsRepositories) as? Bool ?? true
         lastOpenedServer = defaults.string(forKey: Key.lastOpenedServer)
         windowSection = defaults.string(forKey: Key.windowSection).flatMap(Route.Section.init) ?? .overview
+        showsInspector = defaults.object(forKey: Key.showsInspector) as? Bool ?? true
     }
 
     /// Where the user was last in this section.
