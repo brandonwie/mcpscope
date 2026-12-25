@@ -494,14 +494,14 @@ func (d *Daemon) warmUpstreamTools(ctx context.Context, serverID string) error {
 	if !ok || !enabled || !srv.UsesDaemonProxy() {
 		return nil
 	}
-	ctx, done := st.connects(ctx)
-	defer done()
 	if _, unknown := d.withoutSignIn(serverID, srv); unknown {
-		return d.ask(ctx, serverID, srv, st)
+		return d.ask(ctx, serverID)
 	}
 	if signedIn, _, _ := d.serverAuthState(serverID, srv); !signedIn {
 		return nil
 	}
+	ctx, done := st.connects(ctx)
+	defer done()
 	_, err := d.readServer(ctx, serverID, srv, st)
 	return err
 }
@@ -686,6 +686,12 @@ type statusError struct {
 }
 
 func (e *statusError) Error() string { return fmt.Sprintf("upstream %s HTTP %d", e.server, e.status) }
+
+// passes reports that the server had no time for the request or has a problem. The same request can get
+// another answer soon.
+func (e *statusError) passes() bool {
+	return e.status >= 500 || slices.Contains([]int{http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests}, e.status)
+}
 
 // busyRest is for a server that got too many requests and does not say how long it needs.
 const busyRest = 5 * time.Minute
@@ -1098,7 +1104,7 @@ func vaultRejected(id string) error {
 func (d *Daemon) applyUpstreamAuth(req *http.Request, serverID string, srv manifest.ServerConfig, forceRefresh bool) error {
 	broker := srv.EffectiveAuthTier() == "broker"
 	open, _ := d.withoutSignIn(serverID, srv)
-	if broker && !open && req.Context().Value(question{}) == nil {
+	if broker && !open && req.Context().Value(asStranger{}) == nil {
 		renewal, done, err := d.renewal(renewalGrace)
 		if err != nil {
 			return err

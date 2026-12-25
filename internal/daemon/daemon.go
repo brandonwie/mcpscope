@@ -69,7 +69,7 @@ type serverState struct {
 	accountGen      uint64
 	connected       bool
 	connecting      bool
-	asked           bool // whether the server needs a sign-in, see open.go. Guarded by Daemon.mu
+	question        *question // the last one whether the server needs a sign-in. Guarded by Daemon.mu
 	lastError       string
 	upstreamSession string
 	upstreamProto   string

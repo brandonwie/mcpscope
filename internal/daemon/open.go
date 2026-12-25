@@ -38,39 +38,88 @@ func (d *Daemon) forgetAnswer(id string) {
 	d.proxy.open.set(openPath(d.opts.StateDir), id, openAnswer{})
 }
 
+// question asks a server whether it needs a sign-in. There is one at a time for each server, and whoever
+// wants to know the answer waits for its end.
+type question struct {
+	done chan struct{} // closed at the end
+	err  error         // of the last request, valid after the end
+}
+
+func (q *question) over() bool {
+	select {
+	case <-q.done:
+		return true
+	default:
+		return false
+	}
+}
+
 // askNewLocked asks every server once that nobody knows. The ones that do not answer are asked again
 // like every server that failed, see retry.go. It needs d.mu.
 func (d *Daemon) askNewLocked() {
 	for id, st := range d.states {
-		if st.asked || d.kills[id] {
-			continue
+		if st.question == nil {
+			d.askLocked(id)
 		}
-		srv := st.srv
-		if _, unknown := d.withoutSignIn(id, srv); !unknown {
-			continue
-		}
-		st.asked = true
-		ctx, done := st.connects(d.root) // at once, so whoever changed the settings can wait for the answer
-		go func() {
-			defer done()
-			_ = d.ask(ctx, id, srv, st)
-		}()
 	}
 }
 
-// question marks the context of the requests of ask. They go out without a sign-in, also when the
-// vault has one by then.
-type question struct{}
+// askLocked returns the question that runs for server id, or starts one. It returns nil when there is
+// nothing to ask: the answer is known, or somebody paused or removed the server. It needs d.mu.
+func (d *Daemon) askLocked(id string) *question {
+	st := d.states[id]
+	if st == nil || d.kills[id] {
+		return nil
+	}
+	if _, unknown := d.withoutSignIn(id, st.srv); !unknown {
+		return nil
+	}
+	if st.question == nil || st.question.over() {
+		q := &question{done: make(chan struct{})}
+		st.question = q
+		srv := st.srv
+		ctx, done := st.connects(d.root) // at once, so whoever changed the settings can wait for the answer
+		go func() {
+			q.err = d.tryWithoutSignIn(ctx, id, srv, st)
+			d.mu.Lock() // so whoever sees that the service does not wait any more can ask again
+			defer d.mu.Unlock()
+			done()
+			close(q.done)
+		}()
+	}
+	return st.question
+}
 
-// ask connects to server id without a sign-in and reads its tools. The connection has a state of its
-// own, so nobody sees the errors of a server that nobody could use so far. Only when the server is
-// open, this state takes the place of old.
-func (d *Daemon) ask(ctx context.Context, id string, srv manifest.ServerConfig, old *serverState) error {
+// ask finds out whether server id needs a sign-in, when nobody knows. It returns the error of the server.
+func (d *Daemon) ask(ctx context.Context, id string) error {
+	d.mu.Lock()
+	q := d.askLocked(id)
+	d.mu.Unlock()
+	if q == nil {
+		return nil
+	}
+	select {
+	case <-q.done:
+		return q.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// asStranger marks the context of requests that go out without a sign-in, also when the vault has one by
+// then.
+type asStranger struct{}
+
+// tryWithoutSignIn connects to server id and reads its tools. The connection has a state of its own, so
+// nobody sees the errors of a server that nobody could use so far. Only when the server is open, this
+// state takes the place of old.
+func (d *Daemon) tryWithoutSignIn(ctx context.Context, id string, srv manifest.ServerConfig, old *serverState) error {
 	d.mu.Lock()
 	st := d.newStateLocked(srv)
 	d.mu.Unlock()
-	tools, err := d.readServer(context.WithValue(ctx, question{}, true), id, srv, st)
+	tools, err := d.readServer(context.WithValue(ctx, asStranger{}, true), id, srv, st)
 	refused := errors.Is(err, oauth.ErrAuthRequired)
+	var status *statusError
 	switch {
 	case tools != nil && !refused:
 		if d.settle(id, srv, old, st) {
@@ -79,6 +128,7 @@ func (d *Daemon) ask(ctx context.Context, id string, srv manifest.ServerConfig, 
 			d.listen(id, srv, st)
 			return err
 		}
+	case errors.As(err, &status) && status.passes(): // so it says nothing about a sign-in
 	case refused || err == nil || isAnswer(err):
 		d.settle(id, srv, old, nil)
 	}
@@ -94,7 +144,7 @@ func (d *Daemon) needsNoSignIn(ctx context.Context, id string, srv manifest.Serv
 		return open
 	}
 	d.forgetAnswer(id)
-	_ = d.warmUpstreamTools(ctx, id)
+	_ = d.ask(ctx, id)
 	open, _ = d.withoutSignIn(id, srv)
 	return open
 }

@@ -74,11 +74,11 @@ func deepwiki(url string) map[string]manifest.ServerConfig {
 	return map[string]manifest.ServerConfig{"deepwiki": remoteServer(url)}
 }
 
-// rounds counts how often somebody asked, since the last call of requests.
-func (s *openServer) rounds() int {
+// count tells how many of these requests the server got since the last call of requests.
+func (s *openServer) count(request string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return strings.Count(strings.Join(s.asked, " "), "POST initialize")
+	return strings.Count(strings.Join(s.asked, " "), request)
 }
 
 // startWith starts a daemon that has deepwiki on in web-app, and waits for the answer of that server.
@@ -159,9 +159,7 @@ func TestClosedServerIsAskedOnce(t *testing.T) {
 		"forbids more":                {answers{"notifications/initialized": httpAnswer(403)}, session},
 		"wants a sign-in for a list":  {answers{"tools/list": httpAnswer(401)}, oneRound},
 		"forbids a list":              {answers{"tools/list": httpAnswer(403)}, oneRound},
-		"has a problem":               {answers{"": httpAnswer(503)}, handshake},
 		"has nothing there":           {answers{"": httpAnswer(404)}, handshake},
-		"gets too many requests":      {answers{"": httpAnswer(429)}, handshake},
 		"is a web page":               {answers{"": text("<html>")}, handshake},
 		"says nothing":                {answers{"": text("")}, handshake},
 		"answers somebody else":       {answers{"": text(`{"jsonrpc":"2.0","id":-1,"result":{}}`)}, handshake},
@@ -235,7 +233,7 @@ func TestSilentServerIsAskedAgain(t *testing.T) {
 			setPauses(d, 10*time.Millisecond, 40*time.Millisecond)
 			d.proxy.retries.limit = 100 * time.Millisecond
 			client := start(t, d)
-			thirdTry := func() bool { return up.rounds() >= 3 }
+			thirdTry := func() bool { return up.count("POST initialize") >= 3 }
 			waitFor(t, "the third try", thirdTry)
 			signedOut(t, client)
 			if got := revision(t, client); got != 1 {
@@ -251,6 +249,100 @@ func TestSilentServerIsAskedAgain(t *testing.T) {
 			waitFor(t, "the server that answers", func() bool { return serverStatus(t, client, "deepwiki").Status == "ready" })
 			waitFor(t, "the end of the plan", func() bool { return len(planned(d)) == 0 })
 		})
+	}
+}
+
+// A server that is busy or has a problem just now does not say whether it needs a sign-in. When that is
+// over, it is open without anybody's help.
+func TestRefusalThatPasses(t *testing.T) {
+	for _, status := range []int{408, 425, 429, 500, 503} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			up := startOpenServer(t, answers{"": func(w http.ResponseWriter, _ json.RawMessage) {
+				if status == http.StatusTooManyRequests { // else the service waits some minutes
+					w.Header().Set("Retry-After", "1")
+				}
+				w.WriteHeader(status)
+			}})
+			_, client := startWith(t, up.url)
+			signedOut(t, client)
+			if got := revision(t, client); got != 1 {
+				t.Errorf("%d changes that nobody can see", got-1)
+			}
+			up.now.Store(&answers{})
+			waitFor(t, "the server that answers", func() bool { return serverStatus(t, client, "deepwiki").Status == "ready" })
+		})
+	}
+}
+
+// Such a server gets few requests until then. The pauses add up to the clock of this test, and the server
+// is off everywhere, so nobody else tries.
+func TestFirstTenMinutesOfARefusal(t *testing.T) {
+	for status, want := range map[int]struct{ least, most int }{503: {7, 8}, 429: {2, 3}} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			up := startOpenServer(t, answers{"": httpAnswer(status)})
+			m := webApp(deepwiki(up.url))
+			m.Repos["web-app"].Servers["deepwiki"] = manifest.ServerToggle{}
+			d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, m)
+			answered(t, client)
+			asked := []string{"POST initialize"}
+			for clock := time.Duration(0); ; asked = append(asked, "POST initialize") {
+				p := planned(d)["deepwiki"]
+				if clock += p.due.Sub(p.last); clock > 10*time.Minute {
+					break
+				}
+				tryNow(t, d, "deepwiki")
+			}
+			if got := up.requests(); got != strings.Join(asked, ", ") || len(asked) < want.least || len(asked) > want.most {
+				t.Errorf("the server got %q, want %d to %d requests", got, want.least, want.most)
+			}
+		})
+	}
+}
+
+// A sign-out, the plan of an earlier failure and somebody who wants to sign in all need the same answer.
+// The server gets one question for all of them.
+func TestOneQuestionAtATime(t *testing.T) {
+	up := startOpenServer(t, answers{"": httpAnswer(500)})
+	d := newEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(deepwiki(up.url)))
+	setPauses(d, time.Hour, time.Hour)
+	client := start(t, d)
+	answered(t, client)
+	signInto(t, d, client, "deepwiki", up.url)
+	d.warm("deepwiki") // it fails, so there is a plan for the next try
+	d.proxy.retries.mu.Lock()
+	p := d.proxy.retries.plans["deepwiki"]
+	d.proxy.retries.mu.Unlock()
+	asked, end := make(chan struct{}, 9), make(chan struct{})
+	up.now.Store(&answers{"tools/list": func(w http.ResponseWriter, id json.RawMessage) {
+		asked <- struct{}{}
+		<-end
+		rpcAnswer(twoTools)(w, id)
+	}})
+	up.requests()
+
+	noErr(t, client.LogoutServer(context.Background(), "deepwiki"))
+	<-asked
+	tried, signedIn := make(chan struct{}), make(chan map[string]any)
+	go func() { d.try("deepwiki", p); close(tried) }()
+	go func() {
+		res, err := client.LoginServer(context.Background(), "deepwiki", true)
+		if err != nil {
+			t.Error(err)
+		}
+		signedIn <- res
+	}()
+	const search = "POST initialize, GET, GET, GET" // for a page where somebody can sign in
+	waitFor(t, "the end of the search", func() bool { return up.count("GET") == 3 })
+	close(end)
+	<-tried
+	if res := <-signedIn; res["sign_in"] != "not_needed" {
+		t.Errorf("the sign-in got %v", res)
+	}
+	if got := up.requests(); got != oneRound+", "+search {
+		t.Errorf("the server got %q", got)
+	}
+	if s := answered(t, client); s.OAuthStatus != "none" || s.ToolCount != 2 {
+		t.Errorf("after the question: %+v", s)
 	}
 }
 
