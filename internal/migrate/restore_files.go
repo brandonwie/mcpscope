@@ -90,7 +90,7 @@ func (r *restoration) goesBack(item *BackedUpItem) bool {
 		_, gone := os.Stat(item.folder()) // then MCPScope still has to know what it wrote there
 		return gone == nil
 	}
-	if !item.touched() {
+	if r.rec.Finished() && !item.touched() { // a change that stopped can have cleaned a file that it was going to leave as it was
 		return false // so what is there now is later work
 	}
 	if err == nil && r.madeAgain(item, now) {
