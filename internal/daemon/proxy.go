@@ -470,14 +470,14 @@ func (d *Daemon) callUpstreamTool(ctx context.Context, w http.ResponseWriter, u 
 		ev.Method = "gateway/tools/call"
 	}
 	// Hints affect caching only. Unknown tools also pass through the write barrier.
-	u.tool, u.writes = tool, !d.onlyReads(u.st, tool)
+	u.tool, u.writes = tool, !d.onlyReads(u, tool)
 	var raw json.RawMessage
 	var err error
 	sent := false
 	if !u.writes {
 		raw, ev.CacheStatus, sent, err = d.readTool(ctx, u, req, bypass)
 		// The tools can change meanwhile, and then the answer to another call is not enough.
-		u.writes = u.g.ctx.Err() == nil && !d.onlyReads(u.st, tool)
+		u.writes = u.g.ctx.Err() == nil && !d.onlyReads(u, tool)
 	}
 	if u.writes {
 		d.cache.InvalidateServerTier2(u.key.server)
@@ -550,7 +550,7 @@ func (st *serverState) connects(ctx context.Context) (_ context.Context, done fu
 // readServer connects to a server and reads its tools. Only the server knows how many pages its list
 // has. So each answer has its own limit, and the whole list has the one of allTools.
 func (d *Daemon) readServer(ctx context.Context, serverID string, srv manifest.ServerConfig, st *serverState) ([]gatewayTool, error) {
-	u := upstream{key: scope{server: serverID}, srv: srv, st: st, g: grant{ctx: st.ctx}, check: true, listing: true}
+	u := upstream{key: scope{server: serverID}, srv: srv, st: st, g: grant{ctx: st.ctx}, check: true, listing: true, account: d.account(serverID, srv)}
 	first, cancel := context.WithTimeout(ctx, d.checkTime())
 	defer cancel()
 	if err := d.ensureUpstreamSession(first, u); err != nil {

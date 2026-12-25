@@ -516,8 +516,9 @@ func TestCacheWithShortTokens(t *testing.T) {
 	}
 }
 
-// The answers of one account are not for another one. The service hears later of what another process did, and the browser
-// can show the end of a sign-in a moment before the service has done everything else.
+// The answers of one account are not for another one, and what its tools do says nothing about the ones of another. The service
+// hears later of what another process did, and the browser can show the end of a sign-in a moment before the service has done
+// everything else.
 func TestAnswersBelongToOneAccount(t *testing.T) {
 	signIn := func(store *oauth.Store, url, account string) error {
 		return store.Put(oauth.TokenRecord{ServerID: "notion", UpstreamURL: url, AccessToken: account})
@@ -552,11 +553,15 @@ func TestAnswersBelongToOneAccount(t *testing.T) {
 				}
 			}
 			noErr(t, tc.use(otherProcess, up.url, "account-2"))
-			if answer := askAt(d, tc.path, tc.call[0], tc.call[1]); !strings.HasPrefix(answer, "MISS") || !strings.Contains(answer, "account-2") {
-				t.Errorf("the second account gets %s", answer)
-			}
-			if again := askAt(d, tc.path, tc.list[0], tc.list[1]); again != list {
-				t.Errorf("the second account gets another list, or the one of the first: %s", again)
+			for _, want := range []string{"BYPASS", "BYPASS", "MISS", "HIT"} {
+				if want == "MISS" { // nobody knew before what the tools do for this account
+					if again := askAt(d, tc.path, tc.list[0], tc.list[1]); again != list {
+						t.Errorf("the second account gets another list, or the one of the first: %s", again)
+					}
+				}
+				if answer := askAt(d, tc.path, tc.call[0], tc.call[1]); !strings.HasPrefix(answer, want) || !strings.Contains(answer, "account-2") {
+					t.Errorf("the second account gets %s, want a %s", answer, want)
+				}
 			}
 		})
 	}

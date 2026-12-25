@@ -195,7 +195,8 @@ func TestToolThatWritesNowCountsAtOnce(t *testing.T) {
 		t.Fatalf("%+v", s)
 	}
 	st := d.states["notion"]
-	if st.readOnlyTools["get_page"] || !st.readOnlyTools["get_user"] || d.onlyReads(st, "get_page") || !d.onlyReads(st, "get_user") {
+	u := upstream{st: st, account: d.account("notion", st.srv)}
+	if st.readOnlyTools["get_page"] || !st.readOnlyTools["get_user"] || d.onlyReads(u, "get_page") || !d.onlyReads(u, "get_user") {
 		t.Fatalf("tools that only read: %v and %v", st.readOnlyTools, d.proxy.lists[st].sure)
 	}
 	// Some servers have new names all the time, so the service forgets the old ones.
