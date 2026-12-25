@@ -24,6 +24,7 @@ final class PanelController: NSObject {
     private var contentHeight: CGFloat = 0
     private var topLeft = NSPoint.zero
     private let visit = PanelVisit()
+    private var editedFields: EditedFields?
     private lazy var rules = ClosingRules(panel: panel, statusItem: statusItem) { [weak self] in self?.close($0) }
     private var lastClose = (time: -TimeInterval.infinity, reason: ClosingRules.Reason.program)
 
@@ -57,6 +58,7 @@ final class PanelController: NSObject {
             MenuBarSession.end(on: statusItem)
             return onQuestion(question)
         }
+        editedFields = EditedFields()
         let place = PanelPlacement.place(under: icon, on: screen, width: width)
         topLeft = place.topLeft
         visit.maxHeight = min(maxHeight, place.maxHeight)
@@ -76,6 +78,8 @@ final class PanelController: NSObject {
         log.debug("closed: \(reason.rawValue, privacy: .public)")
         rules.stop()
         panel.orderOut(nil)
+        editedFields?.resume()
+        editedFields = nil
         statusItem.button?.highlight(false)
         MenuBarSession.end(on: statusItem)
         onClose()
