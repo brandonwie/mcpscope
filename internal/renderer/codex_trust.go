@@ -11,7 +11,7 @@ import (
 )
 
 // errTrustForm reports settings of Codex that name the folders in another way than Codex does.
-var errTrustForm = errors.New("it lists the folders in a form that MCPScope does not change")
+var errTrustForm = errors.New("it lists the folders in another form than Codex does")
 
 // SetCodexTrust writes how much Codex trusts a folder into the text of its global settings, or takes
 // that out when level is empty. Every other byte stays. Codex does not start with a mistake in this

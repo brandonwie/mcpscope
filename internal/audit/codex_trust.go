@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
+	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/toml"
 )
 
@@ -76,6 +77,26 @@ func (t *CodexTrust) In(dir string) string {
 		return Refused
 	}
 	return NotTrusted
+}
+
+// Of is In for a connected repository. It is empty when MCPScope gives Codex nothing there.
+func (t *CodexTrust) Of(repo manifest.RepoConfig) string {
+	if !slices.Contains(repo.Vendors, "codex") {
+		return ""
+	}
+	dir, err := manifest.ExpandHome(repo.Path)
+	if err != nil {
+		return Unknown
+	}
+	return t.In(dir)
+}
+
+// Level returns the word that the settings have for a folder with exactly this name, or "".
+func (t *CodexTrust) Level(folder string) string {
+	if t == nil {
+		return ""
+	}
+	return t.levels[folder]
 }
 
 // FolderOf returns the folder whose level counts for dir, with the name that Codex looks for. A linked
