@@ -19,13 +19,7 @@ extension AppStore {
 
     /// Asks if a server should leave the catalog and every repo.
     public func askToRemoveServer(_ name: String) {
-        let usedBy = server(name)?.usedBy ?? []
-        var lines = [usedBy.isEmpty ? "No repository uses it." : "It is on in \(usedBy.inWords). Agents there lose it."]
-        let isKey = server(name)?.signIn == .secretStored
-        if canSignOut(of: name) { lines.append("MCPScope deletes its \(isKey ? "key" : "sign-in") from this Mac.") }
-        lines.append("MCPScope makes a backup first, so you can take this back."
-            + (canSignOut(of: name) ? " You then \(isKey ? "enter the key" : "sign in") again." : ""))
-        ask("Remove \(name) from MCPScope?", lines.joined(separator: " "), button: "Remove", isDestructive: true, about: .server(name)) { [self] in
+        ask("Remove \(name) from MCPScope?", lossOfRemoval(of: name), button: "Remove", isDestructive: true, about: .server(name)) { [self] in
             change(.server(name), failure: "Could not remove \(name)") { [self] in
                 let result = try await backend.removeServer(name: name)
                 if preferences.lastOpenedServer == name { preferences.lastOpenedServer = nil }
@@ -33,6 +27,23 @@ extension AppStore {
                 connectionTests = connectionTests.filter { $0.key.server != name }
                 post(.success, "Removed \(name).", about: .server(name), backupID: result.backupID)
             }
+        }
+    }
+
+    /// Who loses what with a server, and what a restore brings back.
+    private func lossOfRemoval(of name: String) -> String {
+        let use = use(of: name), signIn = server(name)?.signIn, undo = "MCPScope makes a backup first, so you can take this back."
+        let loss: String
+        if signIn == .byAgent {
+            loss = "Each agent connects to it by itself, and MCPScope does not change that."
+        } else {
+            loss = use.active.isEmpty ? "\(use.sentence), so no agent loses it." : "It is on in \(use.active.inWords). Agents there lose it."
+        }
+        switch signIn {
+        case .signedIn: return "\(loss) MCPScope deletes its sign-in from this Mac. \(undo) You then sign in again."
+        // The backup has the key, but it never has a sign-in.
+        case .secretStored: return "\(loss) MCPScope deletes its key from this Mac. \(undo) The backup keeps the key, encrypted."
+        default: return "\(loss) \(undo)"
         }
     }
 

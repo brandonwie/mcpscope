@@ -20,8 +20,8 @@ public struct ConfigFile: Codable, Equatable, Identifiable, Sendable {
         case changedByHand
         /// The user or another tool made it.
         case foreign
-        /// It is in Git, so a team shares it.
-        case sharedInGit
+        /// Git shares it, or would see the access token of MCPScope in it, or is busy with its folder. `detail` says which.
+        case inGit
         /// The folder of the repo is gone.
         case missingFolder
     }
@@ -42,7 +42,7 @@ public struct ConfigFile: Codable, Equatable, Identifiable, Sendable {
         switch status {
         case "drift", "would_update": return .outOfDate
         case "refused_drift": return .changedByHand
-        case "refused_tracked": return .sharedInGit
+        case "refused_tracked": return .inGit
         case "skipped_missing": return .missingFolder
         // A newer CLI can refuse a file for a reason that this app does not know.
         default: return status.hasPrefix("refused") ? .foreign : .upToDate
@@ -50,7 +50,7 @@ public struct ConfigFile: Codable, Equatable, Identifiable, Sendable {
     }
 
     /// MCPScope does not write this file until the user has decided about it.
-    public var isLeftAlone: Bool { [.changedByHand, .foreign, .sharedInGit].contains(state) }
+    public var isLeftAlone: Bool { [.changedByHand, .foreign, .inGit].contains(state) }
 }
 
 extension CLIRunner {

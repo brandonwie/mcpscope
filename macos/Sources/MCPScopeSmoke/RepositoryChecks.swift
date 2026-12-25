@@ -581,12 +581,15 @@ extension MCPScopeSmoke {
         store.repair(problems[0], in: "web-app")
         try expect(store.route == .connect && host.opened == ["window"], "Review opens Connect")
 
-        cli.files = [file("web-app", "claude", "refused_foreign", "unmanaged file"), file("web-app", "codex", "refused_tracked"),
-                     file("web-app", "agy", "refused_tracked")]
+        let tracked = "Git tracks this file, so MCPScope does not change it"
+        let rule = "Git sees this file, because .gitignore has the rule !.opencode/** in line 2, so MCPScope does not write its access token into it"
+        cli.files = [file("web-app", "claude", "refused_foreign", "unmanaged file"), file("web-app", "codex", "refused_tracked", tracked),
+                     file("web-app", "agy", "refused_tracked", tracked), file("web-app", "opencode", "refused_tracked", rule)]
         await store.rewriteConfigFiles(of: "web-app").value
         let two = "Codex and Antigravity"
         try expect(store.notices.last?.detail == "MCPScope does not write over the Claude Code settings of web-app: unmanaged file. "
-            + "MCPScope does not change the \(two) settings of web-app, because Git tracks them.",
+            + "MCPScope does not write the \(two) settings of web-app. Git tracks these files, so MCPScope does not change them. "
+            + "MCPScope does not write the OpenCode settings of web-app. \(rule).",
                    "a sentence for each reason: \(store.notices.last?.detail ?? "")")
 
         // Another error is no refusal, and new files end one.

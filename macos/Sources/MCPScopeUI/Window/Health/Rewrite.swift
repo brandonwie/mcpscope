@@ -24,11 +24,7 @@ public struct Rewrite: Equatable, Sendable {
 
     private static func reason(_ file: ConfigFile) -> String {
         let path = (file.path as NSString).abbreviatingWithTildeInPath
-        switch file.state {
-        case .changedByHand: return "\(path) was changed by hand."
-        case .sharedInGit: return "\(path) is shared in Git."
-        default: return "\(path): \(file.detail ?? "MCPScope did not make it")."
-        }
+        return file.state == .changedByHand ? "\(path) was changed by hand." : "\(path): \(file.detail ?? "MCPScope did not make it")."
     }
 }
 

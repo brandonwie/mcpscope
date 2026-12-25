@@ -25,7 +25,7 @@ extension AppStore {
                           detail: "MCPScope does not write over \(files.count == 1 ? "it" : "them"), so switches of this repository can be blocked.",
                           places: files.map(place), repair: review(repo), command: files.lazy.compactMap(\.repair).first)
         }
-        found += byRepo(files.filter { [.foreign, .sharedInGit].contains($0.state) }) { repo, files in
+        found += byRepo(files.filter { [.foreign, .inGit].contains($0.state) }) { repo, files in
             HealthFinding(id: "files.refused \(repo)", glyph: .problem,
                           title: "MCPScope does not write \(files.count == 1 ? "a config file" : "some config files") of \(repo)",
                           detail: "The agents that read \(files.count == 1 ? "it" : "them") do not follow the switches.",

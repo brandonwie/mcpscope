@@ -259,7 +259,7 @@ extension MCPScopeSmoke {
             Rewrite(try cli.report(states.enumerated().map { ("a", "claude", "\($0)", $1, "a link") }))
         }
         let refused = try words(["refused_tracked", "refused_foreign", "unchanged"])
-        try expect(refused.title == "2 config files stay as they are." && refused.detail == "/tmp/a/0 is shared in Git.\n/tmp/a/1: a link.", "no new file at all: \(refused)")
+        try expect(refused.title == "2 config files stay as they are." && refused.detail == "/tmp/a/0: a link.\n/tmp/a/1: a link.", "no new file at all: \(refused)")
         try expect(try words(["updated", "refused_drift", "refused_drift"]).title == "Rewrote 1 config file. 2 stay as they are.", "one new file")
     }
 

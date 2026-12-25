@@ -8,7 +8,7 @@ extension MCPScopeSmoke {
     static func checkServersAndActivity() async throws {
         let checks: [@MainActor () async throws -> Void] = [
             checkServerRows, checkServerListing, checkServerControls, checkServerKinds, checkPauseQuestion, checkServerStanding, checkServerAccount,
-            checkKeyRemoval, checkServiceProblem, checkKeyEntries, checkServerColumns, checkShortNames, checkServerTests, checkActivityPage,
+            checkKeyRemoval, checkRemovalQuestion, checkServiceProblem, checkKeyEntries, checkServerColumns, checkShortNames, checkServerTests, checkActivityPage,
         ]
         for check in checks { try await check() }
     }
@@ -239,6 +239,28 @@ extension MCPScopeSmoke {
         try await eventually("a removed key") { shelf.calls == ["logout github"] && store.notices.last?.text == "Removed the key for github." }
         store.askToSignOut(of: "notion")
         try expect(store.confirmation?.title == "Sign out of notion?" && store.confirmation?.button == "Sign Out", "the question before a sign-out")
+    }
+
+    /// What agents lose with a server, and what a restore brings back: the key, but never a sign-in.
+    private static func checkRemovalQuestion() async throws {
+        let shelf = Shelf()
+        let store = await shelf.open()
+        func asks(_ name: String, _ message: String) throws {
+            store.askToRemoveServer(name)
+            try expect(store.confirmation?.title == "Remove \(name) from MCPScope?" && store.confirmation?.message == message,
+                       "\(name): \(store.confirmation?.message ?? "no question")")
+        }
+        let backup = "MCPScope makes a backup first, so you can take this back."
+        try asks("notion", "It is on in api-server and web-app. Agents there lose it. MCPScope deletes its sign-in from this Mac. \(backup) You then sign in again.")
+        try asks("github", "It is on in web-app. Agents there lose it. MCPScope deletes its key from this Mac. \(backup) The backup keeps the key, encrypted.")
+        try asks("slack", "Each agent connects to it by itself, and MCPScope does not change that. \(backup)")
+        try asks("playwright", "It is on in web-app. Agents there lose it. \(backup)")
+        shelf.repos.removeLast()
+        shelf.repos.removeFirst()
+        await store.refresh().value
+        try asks("playwright", "Off in every repository, so no agent loses it. \(backup)")
+        try asks("notion", "On only in docs-site (read only) and mobile-app (folder missing), so no agent loses it. MCPScope deletes its sign-in from "
+            + "this Mac. \(backup) You then sign in again.")
     }
 
     private static func checkServiceProblem() async throws {

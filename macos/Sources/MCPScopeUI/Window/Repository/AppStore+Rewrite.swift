@@ -30,7 +30,7 @@ extension ConfigFile {
     fileprivate var refusal: String {
         switch state {
         case .changedByHand: return "Somebody changed %@ after MCPScope wrote them."
-        case .sharedInGit: return "MCPScope does not change %@, because Git tracks them."
+        case .inGit: return "MCPScope does not write %@. \(detail ?? "Git tracks this file")."
         default: return "MCPScope does not write over %@" + (detail.map { ": \($0)." } ?? ".")
         }
     }
@@ -41,7 +41,9 @@ extension [ConfigFile] {
     var whyRefused: String {
         map(\.refusal).unique.map { refusal in
             let agents = filter { $0.refusal == refusal }.map { Agent.name(of: $0.vendor) }.unique
-            return refusal.replacing("%@", with: "the \(agents.inWords) settings of \(self[0].repo)")
+            let words = refusal.replacing("%@", with: "the \(agents.inWords) settings of \(self[0].repo)")
+            return agents.count == 1 ? words : words.replacing("tracks this file, so MCPScope does not change it",
+                                                               with: "tracks these files, so MCPScope does not change them")
         }.joined(separator: " ")
     }
 }
