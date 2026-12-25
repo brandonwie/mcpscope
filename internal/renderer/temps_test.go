@@ -146,3 +146,22 @@ func TestAWriteRemovesOldTemps(t *testing.T) {
 	r.must(ReplaceFile(path, nil, []byte("{}"), 0o600))
 	check("after a write", other, mine, path)
 }
+
+// A restore that puts a whole folder in the place of a link completes it beside the link. When it was stopped, nobody
+// looked there for what it left, because the config of the agent is behind the link.
+func TestALeftoverBesideALinkGoes(t *testing.T) {
+	r := newSharedRepo(t)
+	plugins, shared := filepath.Join(r.dir, ".agents", "plugins"), filepath.Join(r.home, "shared")
+	left, mine := filepath.Join(plugins, ".mcpscope-bk-4.tmp"), filepath.Join(shared, ".mcpscope-bk-4.tmp")
+	r.must(os.RemoveAll(filepath.Join(r.dir, pluginDir)))
+	r.must(os.MkdirAll(left, 0o755))
+	r.must(os.MkdirAll(mine, 0o755))
+	r.must(os.Symlink(shared, filepath.Join(r.dir, pluginDir)))
+	RemoveTemps(Options{}, r.dir)
+	if _, err := os.Lstat(left); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("%v", err)
+	}
+	if _, err := os.Lstat(mine); err != nil { // that folder belongs to the owner
+		t.Error(err)
+	}
+}

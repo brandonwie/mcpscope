@@ -37,11 +37,10 @@ func tempsIn(dirs ...string) (paths []string) {
 func writtenIn(dir string) []string {
 	places := []string{dir}
 	for _, v := range Agents {
-		if link, _ := above(dir, agentFiles[v][0]); link {
-			continue
-		}
-		for up := filepath.Dir(agentFiles[v][0]); up != "."; up = filepath.Dir(up) {
-			places = append(places, filepath.Join(dir, up))
+		for file := agentFiles[v][0]; filepath.Dir(file) != "."; file = filepath.Dir(file) {
+			if link, _ := above(dir, file); !link {
+				places = append(places, filepath.Join(dir, filepath.Dir(file)))
+			}
 		}
 	}
 	return places
