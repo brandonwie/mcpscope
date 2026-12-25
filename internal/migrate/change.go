@@ -347,7 +347,7 @@ func (c *change) rollback() error {
 			continue
 		}
 		note := renderer.Tilde(item.OriginalPath) + ": " + errOthers.Error() + ", so it stays as it is now"
-		if reason := reasons[i]; reason != nil && !errors.Is(reason, errOthers) {
+		if reason := reasons[i]; reason != nil && !errors.Is(reason, errOthers) && !errors.Is(reason, errNoGlobal) {
 			note = renderer.FileError(item.OriginalPath, reason).Error()
 		}
 		if rel := was.target().SnapshotRel; rel != "" {

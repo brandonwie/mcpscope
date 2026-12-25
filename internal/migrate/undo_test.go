@@ -458,6 +458,37 @@ func TestBackupsOfVersion03FollowTheSameRules(t *testing.T) {
 			t.Errorf("the plugin did not come back: %q", rep.Skipped)
 		}
 	})
+	t.Run("connect over files that lost a server since then", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web := s.newRepo("web-app")
+		claude, codex, opencode := filepath.Join(web, ".mcp.json"), filepath.Join(web, ".codex", "config.toml"), filepath.Join(web, ".opencode", "opencode.json")
+		postgres := "[mcp_servers.postgres-local]\ncommand = \"postgres-mcp\"\n"
+		s.write(claude, `{"inputs": [], "mcpServers": {`+postgresEntry+`, `+notionEntry+`}}`)
+		s.write(codex, postgres+"[mcp_servers.notion]\nurl = \"https://mcp.notion.com/mcp\"\n")
+		s.write(opencode, `{"mcp": {"servers": {"postgres-local": {"type": "local", "command": ["postgres-mcp"]}, "notion": {"type": "remote", "url": "https://mcp.notion.com/mcp"}}}}`)
+		id := s.connect(web, takeover).BackupID
+		s.asVersion03(id)
+		for file, group := range map[string][]string{claude: {"mcpServers"}, opencode: {"mcp", "servers"}} {
+			doc, err := renderer.ParseJSON([]byte(s.read(file)))
+			s.must(err)
+			doc.Drop(group, "postgres-local")
+			doc.Drop(nil, "inputs") // version 0.3 took out such a key, so it comes back
+			s.write(file, string(doc.Bytes()))
+		}
+		s.edit("web-app/.codex/config.toml", postgres, "")
+		rep := s.restore(id)
+		var want []string
+		for _, file := range []string{claude, codex, opencode} {
+			want = append(want, "postgres-local was in "+renderer.Tilde(file)+" before this change and is not there now. It did not come back, because nothing says that the change removed it.")
+			if text := s.read(file); strings.Contains(text, "postgres") || !strings.Contains(text, "https://mcp.notion.com/mcp") || file == claude && !strings.Contains(text, `"inputs": []`) {
+				t.Errorf("%s: %s", file, text)
+			}
+		}
+		if slices.Sort(want); !slices.Equal(slices.Sorted(slices.Values(rep.Skipped)), want) {
+			t.Errorf("%q, want %q", rep.Skipped, want)
+		}
+	})
 	for name, since := range map[string]bool{"connect over another folder with the same name": false, "and that folder was disconnected since then": true} {
 		t.Run(name, func(t *testing.T) {
 			s := newSandbox(t)
@@ -796,5 +827,87 @@ func TestRestoreWithDamagedSettings(t *testing.T) {
 	s.restore(id)
 	if _, err := manifest.Load(s.path); err != nil {
 		t.Error(err)
+	}
+}
+
+// asPreview leaves in a backup only what the last version before 0.4 wrote down: at the end of a change, how the files of
+// the repository were then, and which servers had left a global config. A change that was stopped has only its plan.
+func (s *sandbox) asPreview(id string, stopped bool) {
+	s.Helper()
+	s.editBackup(id, func(rec map[string]any, items []map[string]any) {
+		if stopped {
+			delete(rec, "completed_at")
+		}
+		for _, item := range items {
+			for _, key := range []string{"real_dir", "after_mode", "by_entry", "moved"} {
+				delete(item, key)
+			}
+			file, global := slices.Contains([]any{"repo_stub", "legacy", "vault"}, item["kind"]), item["kind"] == "global_config"
+			if !file || stopped {
+				delete(item, "after_sha256")
+			}
+			if !global {
+				delete(item, "removed_entries")
+			}
+			if added, _ := item["added_entries"].([]any); file && !stopped || global {
+				item["added_entries"] = slices.DeleteFunc(added, func(entry any) bool { // it did not note its own ones
+					return slices.Contains([]any{"mcpscope", "notion", "linear"}, entry.(map[string]any)["name"])
+				})
+			} else {
+				delete(item, "added_entries")
+			}
+		}
+	})
+	s.must(os.RemoveAll(filepath.Join(backupsRoot(s.state), id, notesFile)))
+}
+
+// The last version before 0.4 is installed on real computers, and its backups still work.
+func TestBackupsOfThePreview(t *testing.T) {
+	for name, stopped := range map[string]bool{"finished": false, "stopped at its end": true} {
+		t.Run(name+" connect", func(t *testing.T) {
+			s, web, connect := ownWork(t)
+			if stopped { // nothing would say whose the server in the plugin of B3 was
+				s.must(os.RemoveAll(filepath.Join(web, ".agents")))
+			}
+			before := s.work()
+			id := connect().BackupID
+			s.asPreview(id, stopped)
+			connected := s.work()
+			rep := s.restore(id)
+			if s.same("after the restore", s.work(), before); len(rep.Skipped) != 0 {
+				t.Errorf("%q", rep.Skipped)
+			}
+			s.restore(rep.UndoBackupID)
+			s.same("after the undo", s.work(), connected)
+		})
+		t.Run(name+" connect with a shared Claude file", func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {}}`)
+			s.git(web, "add", ".mcp.json")
+			s.write(s.at(".claude.json"), `{"numStartups": 1, "projects": {"`+web+`": {"mcpServers": {`+notionEntry+`, `+postgresEntry+`}}}}`)
+			before := s.work()
+			id := s.connect(web, takeover, func(o *AdoptOptions) { o.ClaudeLocalFallback = true }).BackupID
+			s.asPreview(id, stopped)
+			connected := s.work()
+			rep := s.restore(id)
+			if s.same("after the restore", s.work(), before); len(rep.Skipped) != 0 {
+				t.Errorf("%q", rep.Skipped)
+			}
+			s.restore(rep.UndoBackupID)
+			s.same("after the undo", s.work(), connected)
+		})
+		t.Run(name+" disconnect", func(t *testing.T) {
+			s, _, connect := ownWork(t)
+			connect()
+			connected := s.work()
+			id := s.disconnect("web-app", true).BackupID
+			s.asPreview(id, stopped)
+			if rep := s.restore(id); len(rep.Skipped) != 0 {
+				t.Errorf("%q", rep.Skipped)
+			}
+			s.same("after the restore", s.work(), connected)
+		})
 	}
 }

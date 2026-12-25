@@ -33,6 +33,37 @@ func (s *sandbox) stopAt(step int, change func()) (stopped bool) {
 	return false
 }
 
+// A change can also stop between the note about a write and the write itself, or right after the write. The notes end in the
+// middle then, and the file has to tell which of the two it was.
+func TestAStopInTheMiddleOfAWrite(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	file := filepath.Join(web, ".mcp.json")
+	before := s.work()
+	s.stopAt(4, func() { s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"claude"} }) })
+	id := s.last().ID
+	notes := filepath.Join(backupsRoot(s.state), id, notesFile)
+	whole, wrote := strings.TrimSuffix(s.read(notes), "\n"), s.read(file)
+	touched := func(when string, want bool) {
+		t.Helper()
+		rec, err := readReceipt(s.state, id)
+		if s.must(err); rec.at(file).touched() != want {
+			t.Errorf("%s: %+v", when, rec.at(file))
+		}
+	}
+	s.write(notes, whole)
+	touched("the write came", true)
+	s.must(os.Remove(file))
+	touched("it did not come", false)
+	s.write(notes, whole[:len(whole)-9])
+	s.write(file, wrote)
+	touched("the disk did not get the whole line, so the write did not begin", false)
+	s.write(notes, whole)
+	s.restore(id)
+	s.same("after the restore", s.work(), before)
+}
+
 // failAt makes a step of a change fail. The change that has no such step works. The steps of the
 // rollback go on as the last atStep says.
 func (s *sandbox) failAt(step int, change func() error) error {

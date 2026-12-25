@@ -74,9 +74,9 @@ There is no telemetry, no update check and no MCPScope account.
   use the settings of a repository with `mcpscope trust`.
 
 Connecting and importing make a backup first. `mcpscope restore <backup-id>` takes that
-change back, and what you changed since then stays. When somebody stops a change in the
-middle, the next one in that repository takes it back first, or it names what is gone and
-the backup that has it.
+change back, and what you or an agent wrote since then stays, also what came while
+MCPScope was at work. When somebody stops a change in the middle, the next one in that
+repository takes it back first, or it names what is gone and the backup that has it.
 
 Git replaces and deletes a file that it ignores without a question. A pull, a checkout or
 the end of a worktree is enough. So when you have servers of your own in one of these

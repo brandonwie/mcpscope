@@ -68,6 +68,7 @@ func (r *restoration) entryBack() error {
 	was, is, now := connectedAt(r.before, dir), connectedAt(r.after, dir), connectedAt(r.next, dir)
 	entry := r.before.Repos[was]
 	switch moved := r.moved(dir); {
+	case was == "" && is == "" && !r.guessed: // such as the restore of a connect after a disconnect
 	case was == "":
 		delete(r.next.Repos, now)
 	case is != "" && now == "":
@@ -88,7 +89,7 @@ func (r *restoration) entryBack() error {
 	// Up to version 0.3, a change could take away the entry of another folder too: see guess. After a later change of
 	// that folder it stays as it is.
 	other, ok := r.before.Repos[r.rec.RepoSlug]
-	if dir = repoFolder(other); !ok || connectedAt(r.after, dir) != "" || connectedAt(r.next, dir) != "" {
+	if dir = repoFolder(other); !ok || !r.guessed || connectedAt(r.after, dir) != "" || connectedAt(r.next, dir) != "" {
 		return nil
 	}
 	list, err := ListBackups(r.state)
@@ -111,7 +112,8 @@ func (r *restoration) entryWithout(before, after, now manifest.RepoConfig) manif
 		r.skip("The agents of %s stay as they are, because somebody chose others since then.", renderer.Tilde(repoFolder(now)))
 		entry.Vendors = now.Vendors
 	}
-	entry.Servers = maps.Clone(now.Servers)
+	entry.Servers = map[string]manifest.ServerToggle{}
+	maps.Copy(entry.Servers, now.Servers)
 	for name, came := range after.Servers {
 		old, had := before.Servers[name]
 		if today, there := now.Servers[name]; there && had {

@@ -4,8 +4,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 // failingLast makes the last step of a change fail, and calls later before each step of the rollback.
@@ -101,4 +104,273 @@ func TestARollbackNeverWritesThroughANewLink(t *testing.T) {
 	})
 	s.mentions(err, "the disk is full", "~/web-app/.opencode/opencode.json")
 	s.same("the folder of the owner", s.tree(mine), shared)
+}
+
+// meanwhile lets somebody else work right before one step of a change.
+func (s *sandbox) meanwhile(step int, work func(), change func()) {
+	s.Helper()
+	old, worked := atStep, false
+	defer func() { atStep = old }()
+	atStep = func(n int) error {
+		if n == step && !worked {
+			worked = true
+			work()
+		}
+		return old(n)
+	}
+	change()
+	if !worked {
+		s.Fatalf("the change has no step %d", step)
+	}
+}
+
+// lastStep makes a change and returns the number of its last step.
+func (s *sandbox) lastStep(change func()) (last int) {
+	old := atStep
+	defer func() { atStep = old }()
+	atStep = func(n int) error { last = max(last, n); return nil }
+	change()
+	return last
+}
+
+// failingAfter makes a change fail behind its last step, because nobody can save its backup. later comes right before
+// the rollback.
+func (s *sandbox) failingAfter(last int, later func(), change func() error) error {
+	s.Helper()
+	if os.Geteuid() == 0 {
+		s.Skip("root can write everywhere")
+	}
+	old := atStep
+	defer func() { atStep = old }()
+	atStep = func(n int) error {
+		if n != last {
+			return old(n)
+		}
+		bundle := filepath.Join(backupsRoot(s.state), s.last().ID)
+		s.must(os.Chmod(bundle, 0o500))
+		atStep = func(n int) error {
+			atStep = old
+			s.must(os.Chmod(bundle, 0o700))
+			later()
+			return old(n)
+		}
+		return nil
+	}
+	return change()
+}
+
+// busy is a repository with files in which somebody else works at the same time as MCPScope. connect changes each of them,
+// and so does work. files are those where a person has to look at it.
+func busy(t *testing.T) (s *sandbox, connect func() (*AdoptReport, error), work func(), files map[string]string) {
+	t.Helper()
+	s = newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	mcp, codex, claude, exclude := ".mcp.json", ".codex/config.toml", ".claude.json", ".git/info/exclude"
+	s.write(filepath.Join(web, mcp), "{\n  \"mcpServers\": {\n    "+postgresEntry+",\n    "+notionEntry+"\n  }\n}\n")
+	s.write(filepath.Join(web, codex), "# mine\nmodel = \"o3\"\n\n[mcp_servers.notion]\nurl = \"https://mcp.notion.com/mcp\"\n")
+	s.write(s.at("dotfiles/claude.json"), "{\n  \"numStartups\": 1,\n  \"mcpServers\": {\n    "+notionEntry+"\n  }\n}\n")
+	s.must(os.Symlink(s.at("dotfiles/claude.json"), s.at(claude)))
+	s.write(s.at(codex), "[mcp_servers.notion]\nurl = \"https://mcp.notion.com/mcp\"\n")
+	s.write(filepath.Join(web, exclude), "*.log\n!important.log\n")
+	connect = func() (*AdoptReport, error) {
+		return Adopt(s.options(web, takeover, func(o *AdoptOptions) { o.PruneGlobal, o.Confirm = true, []string{"prune"} }))
+	}
+	work = func() {
+		s.edit("web-app/"+mcp, "{\n", "{\n  \"inputs\": [\"mine\"],\n")
+		s.edit("web-app/"+codex, `model = "o3"`, `model = "o4"`)
+		s.edit(claude, `"numStartups": 1`, `"numStartups": 2`)
+		s.write(s.at(codex), "[mcp_servers.playwright]\ncommand = \"playwright-mcp\"\n\n"+s.read(s.at(codex)))
+		s.edit("web-app/"+exclude, "*.log\n", "*.log\n*.mine\n")
+	}
+	files = map[string]string{} // Claude Code counts its starts all day, and that is not worth a word
+	for _, rel := range []string{"web-app/" + mcp, "web-app/" + codex, codex, "web-app/" + exclude} {
+		files[s.at(rel)] = "~/" + rel
+	}
+	return s, connect, work, files
+}
+
+// theirs returns how all files are when only somebody else works in them, and puts them back.
+func (s *sandbox) theirs(work func()) map[string]string {
+	s.Helper()
+	old := s.work()
+	work()
+	now := s.work()
+	for path, text := range old {
+		if _, text, _ = strings.Cut(text, " "); now[path] != old[path] {
+			s.write(path, text)
+		}
+	}
+	return now
+}
+
+// Somebody else can write into a file while MCPScope changes it. A rollback put the old text over that, the backup went
+// away, and the error said that nothing was changed.
+func TestARollbackKeepsTheWorkOfOthers(t *testing.T) {
+	for when, early := range map[string]bool{"before MCPScope wrote": true, "after it": false} {
+		t.Run(when, func(t *testing.T) {
+			s, connect, work, files := busy(t)
+			before, want := s.work(), s.theirs(work)
+			fail := func(later func()) error {
+				return s.failingAfter(4, later, func() error { _, err := connect(); return err })
+			}
+			var err error
+			if early {
+				s.meanwhile(2, work, func() { err = fail(func() {}) })
+			} else {
+				err = fail(work)
+			}
+			id := s.last().ID
+			s.mentions(err, "permission denied", "not everything is as it was before the change")
+			if text := err.Error(); strings.Contains(text, "nothing was changed") || strings.Contains(text, "mcpscope restore") || strings.Count(text, "somebody else") != len(files) {
+				t.Errorf("the error is not exact: %v", err)
+			}
+			for path, file := range files {
+				says := file + ": somebody else changed it at the same time, so it stays as it is now. What was there before is in ~"
+				_, rest, _ := strings.Cut(err.Error(), says)
+				copied, _, _ := strings.Cut(rest, "\n")
+				if text := s.read(s.home + copied); !strings.HasPrefix(copied, "/.mcpscope/backups/"+id+"/objects/") || !strings.HasSuffix(before[path], text) || text == "" {
+					t.Errorf("the error does not say %q: %v", says, err)
+				}
+			}
+			s.same("after the rollback", s.work(), want)
+			if rep := s.restore(id); len(rep.Skipped) != 0 { // nothing of the change is left to take back
+				t.Errorf("%q", rep.Skipped)
+			}
+			s.same("after a restore of its backup", s.work(), want)
+		})
+	}
+}
+
+// A file that comes at the wrong moment can stop a change too. Its owner lost it.
+func TestARefusalLeavesTheFileThatIsInTheWay(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	file := filepath.Join(web, ".mcp.json")
+	before, mine := s.work(), `{"mcpServers": {"notion": {"command": "my-notion"}}}`
+	s.meanwhile(2, func() { s.write(file, mine) }, func() {
+		_, err := Adopt(s.options(web, with("notion")))
+		s.mentions(err, "mcpscope adopt ~/web-app --takeover-foreign", "~/web-app/.mcp.json: somebody else changed it at the same time")
+		if text := err.Error(); strings.Contains(text, "nothing was changed") || strings.Contains(text, "What was there before") {
+			t.Errorf("the error is not exact: %v", err)
+		}
+	})
+	if s.read(file) != mine {
+		t.Errorf("the file of the owner is %q", s.read(file))
+	}
+	s.must(os.Remove(file))
+	s.same("the rest", s.work(), before)
+}
+
+// What nobody can take apart stays as somebody else left it: a file that is gone, one that is no config any more, and a
+// folder where a link was.
+func TestARollbackLeavesWhatItCannotTakeApart(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	claude, codex, opencode := filepath.Join(web, ".mcp.json"), filepath.Join(web, ".codex"), filepath.Join(web, ".opencode", "opencode.json")
+	s.write(claude, `{"mcpServers": {`+postgresEntry+`}}`)
+	s.write(s.at("dotfiles/codex/config.toml"), "model = \"o3\"\n")
+	s.must(os.Symlink(s.at("dotfiles/codex"), codex))
+	s.write(opencode, `{"theme": "dark"}`)
+	var theirs map[string]string
+	err := s.failingLast(4, func() {
+		s.must(os.Remove(claude))
+		s.write(filepath.Join(codex, "prompts", "review.md"), "mine\n")
+		s.write(opencode, "{\n  // mine\n}\n")
+		theirs = s.tree(web)
+	}, func(int) {}, func() error {
+		_, err := Adopt(s.options(web, with("notion"), takeover))
+		return err
+	})
+	s.mentions(err, "~/web-app/.mcp.json: somebody else", "~/web-app/.codex: somebody else", "~/web-app/.opencode/opencode.json: somebody else", "mcpscope restore "+s.last().ID)
+	now := s.tree(web)
+	for _, path := range []string{claude, filepath.Join(codex, "config.toml"), filepath.Join(codex, "prompts", "review.md"), opencode} {
+		if now[path] != theirs[path] {
+			t.Errorf("%s\n got  %q\n want %q", path, now[path], theirs[path])
+		}
+	}
+}
+
+// Somebody can make a worktree in the middle of a change. It gets its files too, and a rollback left them there, because the
+// backup did not have the new folder.
+func TestAWorktreeThatComesDuringAChange(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web, login := s.newRepo("web-app"), s.at("web-app-login")
+	var before, connected map[string]string
+	err := s.failingLast(4, func() { connected = s.tree(login) }, func(int) {}, func() (err error) {
+		s.meanwhile(2, func() {
+			s.worktree(web, "web-app-login")
+			before = s.tree(login)
+		}, func() { _, err = Adopt(s.options(web, with("notion"))) })
+		return err
+	})
+	s.mentions(err, "nothing was changed", "the disk is full")
+	if s.same("after the rollback", s.tree(login), before); len(connected) <= len(before) {
+		t.Errorf("the worktree got no files: %q", connected)
+	}
+}
+
+// The renderer can put a link back that a command took away before somebody killed it. That is a write of the change too.
+func TestALinkThatAChangeMakesGoesBack(t *testing.T) {
+	s := newSandbox(t)
+	link := s.at("web-app/.codex")
+	s.must(os.MkdirAll(s.at("web-app"), 0o755))
+	before := s.tree(s.at("web-app"))
+	_, err := withBackup(s.state, BackupRecord{}, func(c *change) error { return c.save("repo_stub", "codex", link) }, func(c *change) error {
+		s.must(c.writing(renderer.Write{Agent: "codex", Path: link, Link: "dotfiles"}, func() error { return os.Symlink("dotfiles", link) }))
+		return errors.New("the disk is full")
+	})
+	s.mentions(err, "nothing was changed")
+	s.same("after the rollback", s.tree(s.at("web-app")), before)
+}
+
+// The end of a restore can fail too, and then everything goes back. The list of backups said all the same that this one is
+// restored, so the next connect did not take back the change that was stopped.
+func TestARestoreThatFailsAtItsEndLeavesNoMark(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+notionEntry+`}}`)
+	before := s.work()
+	if !s.stopAt(3, func() { s.connect(web, takeover) }) {
+		t.Fatal("it was not stopped")
+	}
+	id, half := s.last().ID, s.work()
+	var undo string
+	last := s.lastStep(func() { undo = s.restore(id).UndoBackupID })
+	s.restore(undo)
+	s.same("after the undo", s.work(), half)
+
+	newest := s.last().ID
+	err := s.failingAfter(last, func() {}, func() error { _, err := Restore(s.state, id); return err })
+	s.mentions(err, "the restore failed: nothing was changed", "permission denied")
+	s.same("after the error", s.work(), half)
+	if s.backup(id).RestoredAt != "" || s.last().ID != newest {
+		t.Errorf("%+v", s.backup(id))
+	}
+	rep := s.connect(web, takeover)
+	if !slices.Contains(rep.Notes, tookBack) {
+		t.Errorf("%q", rep.Notes)
+	}
+	s.restore(rep.BackupID)
+	s.same("after one restore", s.work(), before)
+}
+
+// The undo of a restore takes the mark away. When it fails, the first change is still restored.
+func TestAnUndoThatFailsAtItsEndLeavesTheMark(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	id := s.connect(s.newRepo("web-app"), with("notion")).BackupID
+	undo := s.restore(id).UndoBackupID
+	last := s.lastStep(func() { s.restore(undo) })
+	undo = s.restore(id).UndoBackupID
+	marked := s.backup(id).RestoredAt
+	err := s.failingAfter(last, func() {}, func() error { _, err := Restore(s.state, undo); return err })
+	s.mentions(err, "the restore failed: nothing was changed", "permission denied")
+	if got := s.backup(id).RestoredAt; got == "" || got != marked || s.backup(undo).RestoredAt != "" {
+		t.Errorf("%q, want %q: %+v", got, marked, s.backup(undo))
+	}
 }

@@ -264,7 +264,8 @@ func (r *restoration) otherOwner(dir string) string {
 }
 
 // moved says where a folder belongs when that is not the repository of the change any more: somebody removed the
-// worktree, and put something else in its place. It is "" when nobody did, or when the backup does not tell.
+// worktree, and put something else in its place. It is "" when nobody did, when the folder is gone, or when the backup
+// does not tell.
 func (r *restoration) moved(dir string) string {
 	was := []string{r.rec.GitFolder}
 	for _, item := range r.rec.Items {
@@ -276,8 +277,9 @@ func (r *restoration) moved(dir string) string {
 	same := func(folder string) bool {
 		return folder != "" && place.Common != "" && renderer.SameFolder(folder, place.Common)
 	}
+	_, gone := os.Stat(dir)
 	switch {
-	case len(was) == 1 && was[0] == "" || slices.ContainsFunc(was, same):
+	case gone != nil, len(was) == 1 && was[0] == "", slices.ContainsFunc(was, same):
 		return ""
 	case place.Common == "" && realPath(dir) == realPath(r.rec.RepoPath): // it can be without Git for a while
 		return ""
@@ -502,8 +504,9 @@ func (r *restoration) wentAway(item *BackedUpItem) bool {
 }
 
 // missing returns the entries of a saved file that have to come back: those that the change took out, and
-// those that this restore cleaned away. When nobody noted what the change did to a file of a repository, those come
-// back that it can have replaced, and notes names the others. In the settings of Claude Code, all of its folder do.
+// those that this restore cleaned away. When nobody noted what the change did to a file of a repository, or to the
+// entries for its folder in the settings of Claude Code, those come back that it can have replaced. notes names the
+// others.
 func (r *restoration) missing(item *BackedUpItem, taken takenEntries, saved, now []byte) (refs []EntryRef, notes []string) {
 	f := item.config()
 	gone, _, _ := f.compare(saved, now)

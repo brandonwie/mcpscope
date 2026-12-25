@@ -431,3 +431,47 @@ func TestLaterWorkAfterAStop(t *testing.T) {
 		})
 	}
 }
+
+// After a stop, the owner works on. What he takes away then is no work of the change, so it has to stay away. The next
+// connect takes the change back first, and that brought it back without a word, and so did a restore.
+func TestWhatIsGoneAfterAStopStaysAway(t *testing.T) {
+	for what, work := range map[string]func(s *sandbox){
+		"the file ~/web-app/.mcp.json":                     func(s *sandbox) { s.must(os.Remove(s.at("web-app/.mcp.json"))) },
+		"the server postgres-local in ~/web-app/.mcp.json": func(s *sandbox) { s.edit("web-app/.mcp.json", "postgres-local", "postgres-mine") },
+		"the server linear in ~/.claude.json":              func(s *sandbox) { s.edit(".claude.json", linearEntry+", ", "") },
+		"the file ~/.codex/config.toml":                    func(s *sandbox) { s.must(os.Remove(s.at(".codex/config.toml"))) },
+	} {
+		for step, again := range map[int]bool{2: false, 4: true} { // before the files change, and before the global configs do
+			s, web, connect := ownWork(t)
+			want := s.theirs(func() { work(s) })
+			if !s.stopAt(step, func() { connect() }) {
+				t.Fatalf("no step %d", step)
+			}
+			stopped := s.last().ID
+			work(s)
+			sentence := "This is gone since then, and MCPScope did not take it away, so it stays away: " + what + ". The backup has a copy in ~/.mcpscope/backups/" + stopped + "/objects/"
+			if again {
+				rep := connect()
+				said := strings.Join(rep.Notes, " ")
+				if strings.Contains(what, "postgres") { // that is new work in the file, so nothing goes back first
+					if strings.Contains(said, tookBack) || strings.Contains(s.read(s.at("web-app/.mcp.json")), "postgres-local") {
+						t.Errorf("%q", said)
+					}
+					continue
+				}
+				if !strings.Contains(said, tookBack+" "+sentence) {
+					t.Errorf("the report does not say %q: %q", sentence, said)
+				}
+				s.hidden("connected again", web)
+				s.restore(rep.BackupID)
+			} else if rep := s.restore(stopped); !slices.ContainsFunc(rep.Skipped, func(note string) bool { return strings.HasPrefix(note, sentence) }) {
+				t.Errorf("the report does not say %q: %q", sentence, rep.Skipped)
+			}
+			now, file := s.work(), s.at("web-app/.mcp.json")
+			now[file], want[file] = strings.ReplaceAll(now[file], ", ", ","), strings.ReplaceAll(want[file], ", ", ",") // the layout is MCPScope's
+			if s.same("after the restore", now, want); t.Failed() {
+				t.Fatalf("%s, stopped before step %d", what, step)
+			}
+		}
+	}
+}

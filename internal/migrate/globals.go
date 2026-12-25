@@ -151,10 +151,25 @@ func (g *globalConfig) twice(e EntryRef) bool {
 	return g.doc != nil && slices.Contains(g.doc.Twice(e.Object...), e.Name)
 }
 
+// covers reports whether an entry is in a JSON config above another one with its name. Its agent does not use it, but it
+// belongs to the owner.
+func (g *globalConfig) covers(e EntryRef) bool {
+	if g.doc == nil {
+		return false
+	}
+	doc := *g.doc
+	for doc.Drop(e.Object, e.Name) {
+		if _, values, _ := doc.Entries(e.Object...); values[e.Name] != nil && entrySum(values[e.Name]) == e.SHA256 {
+			return true
+		}
+	}
+	return false
+}
+
 // drop takes an entry out. When there is another one with its name, that one stays.
 func (g *globalConfig) drop(e EntryRef) error {
 	if g.doc != nil {
-		g.doc.DropLast(e.Object, e.Name)
+		g.doc.Drop(e.Object, e.Name)
 		return nil
 	}
 	if len(e.Object) == 0 {
@@ -166,6 +181,15 @@ func (g *globalConfig) drop(e EntryRef) error {
 		g.toml = text
 	}
 	return err
+}
+
+// dropGroups takes out the empty groups that came with an entry, because an old text does not have them.
+func (g *globalConfig) dropGroups(e EntryRef, old *globalConfig) {
+	if g.doc != nil {
+		doc := *old.doc
+		made, _ := doc.Set(e.Object, e.Name, nil)
+		g.doc.DropEmpty(e.Object, made)
+	}
 }
 
 // put adds an entry that is not there, behind those that came before it in the order.
@@ -191,7 +215,9 @@ func (g *globalConfig) same(o *globalConfig, taken takenEntries) bool {
 	if g.doc == nil || o.doc == nil {
 		return g.marks == o.marks && strings.TrimSpace(g.toml) == strings.TrimSpace(o.toml)
 	}
-	return reflect.DeepEqual(g.content(taken), o.content(taken))
+	says, words := g.content(taken)
+	other, count := o.content(taken)
+	return words == count && reflect.DeepEqual(says, other)
 }
 
 // empty reports whether nothing is in a config but the empty groups that a change can leave.
@@ -199,26 +225,20 @@ func (g *globalConfig) empty(taken takenEntries) bool {
 	if g.doc == nil {
 		return g.marks == "" && strings.TrimSpace(g.toml) == ""
 	}
-	return len(g.content(taken)) == 0
+	_, words := g.content(taken)
+	return words == len("{}")
 }
 
-// content returns what a JSON config says. An empty group says something too, except where the entries of the change
-// are, or were.
-func (g *globalConfig) content(taken takenEntries) map[string]any {
-	top, _ := decodeJSON(g.doc.Bytes()).(map[string]any)
+// content returns what a JSON config says, and in how many words: a name that is there twice says nothing new, but it is
+// not from the change. An empty group says something too, except where the entries of the change are, or were.
+func (g *globalConfig) content(taken takenEntries) (says any, words int) {
+	doc := *g.doc
 	for _, e := range slices.Concat(taken.removed, taken.added) {
-		dropEmpty(top, e.Object)
+		doc.DropEmpty(e.Object, len(e.Object))
 	}
-	return top
-}
-
-func dropEmpty(group map[string]any, path []string) {
-	if len(path) == 0 {
-		return
-	}
-	if inner, ok := group[path[0]].(map[string]any); ok {
-		if dropEmpty(inner, path[1:]); len(inner) == 0 {
-			delete(group, path[0])
+	for dec := json.NewDecoder(bytes.NewReader(doc.Bytes())); ; words++ {
+		if _, err := dec.Token(); err != nil {
+			return decodeJSON(doc.Bytes()), words
 		}
 	}
 }
@@ -308,7 +328,7 @@ func (f configFile) takeBack(saved, now []byte, taken takenEntries) (text []byte
 	for _, e := range taken.added {
 		there, ok := is[e.key()]
 		switch _, had := was[e.key()]; {
-		case !ok:
+		case !ok, old.covers(e): // it only looks as if it came, because the change took out the one below it
 		case there.SHA256 != e.SHA256 && g.twice(e):
 			notes = append(notes, fmt.Sprintf("%s: %s.", renderer.Tilde(f.path), renderer.TwiceReason([]string{e.Name})))
 		case there.SHA256 != e.SHA256 && had: // the next loop says it
@@ -318,6 +338,7 @@ func (f configFile) takeBack(saved, now []byte, taken takenEntries) (text []byte
 			if err := g.drop(e); err != nil {
 				return nil, nil, err
 			}
+			g.dropGroups(e, old)
 			is = g.byKey() // its owner can have another one with this name
 		}
 	}

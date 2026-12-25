@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -411,5 +412,84 @@ func TestRestoreRefusesABackupOfVersion02(t *testing.T) {
 	}
 	if deleted, err := DeleteBackups(s.state, []string{id}); err != nil || len(deleted) != 1 {
 		t.Errorf("%v %v", deleted, err)
+	}
+}
+
+// A file of an old version of MCPScope is saved with each connect, also when nothing changes it. A restore put the old text
+// over what its owner had there by then, also when Git shared the file.
+func TestARestoreTreatsAnOldFileLikeEveryOther(t *testing.T) {
+	const rel = ".local/mcpscope/claude.mcp.json"
+	const old = `{"_comment": "mcpscope-generated: old", "mcpServers": {` + postgresEntry + `}}`
+	mine := `{"mcpServers": {` + linearEntry + `}}`
+	for name, c := range map[string]struct {
+		took  bool // a disconnect takes it away, and a connect leaves it
+		later func(s *sandbox, web, file string)
+		want  string
+		says  []string
+	}{
+		"the change did not touch it and it has other text now": {false, func(s *sandbox, web, file string) { s.write(file, mine) }, mine, nil},
+		"the same and Git shares it": {false, func(s *sandbox, web, file string) {
+			s.write(file, mine)
+			s.git(web, "add", "-f", rel)
+		}, mine, nil},
+		"the change did not touch it and it is gone": {false, func(s *sandbox, web, file string) { s.must(os.Remove(file)) }, "", nil},
+		"the change took it":                         {true, func(*sandbox, string, string) {}, old, nil},
+		"the change took it and there is another one": {true, func(s *sandbox, web, file string) { s.write(file, mine) }, mine, []string{
+			"~/web-app/" + rel + " did not come back, because it has other content now."}},
+		"the change took it and Git shares another one": {true, func(s *sandbox, web, file string) {
+			s.write(file, mine)
+			s.git(web, "add", "-f", rel)
+		}, mine, []string{"~/web-app/" + rel + " stays as it is, because Git shares it now."}},
+		"the change took it and Git shares another one that is gone": {true, func(s *sandbox, web, file string) {
+			s.write(file, mine)
+			s.git(web, "add", "-f", rel)
+			s.must(os.Remove(file))
+		}, "", []string{"~/web-app/" + rel + " did not come back, because Git shares it now."}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			file := filepath.Join(web, rel)
+			s.write(file, old)
+			id := s.connect(web, with("notion")).BackupID
+			if c.took {
+				id = s.disconnect("web-app", true).BackupID
+			}
+			if gone := s.read(file) == ""; gone != c.took {
+				t.Fatalf("wrong start: %s", s.read(file))
+			}
+			c.later(s, web, file)
+			before := s.work()
+			rep := s.restore(id)
+			if s.read(file) != c.want || !slices.Equal(rep.Skipped, c.says) {
+				t.Errorf("%q\n got  %s\n want %s", rep.Skipped, s.read(file), c.want)
+			}
+			s.restore(rep.UndoBackupID)
+			s.same("after the undo", s.work(), before)
+		})
+	}
+}
+
+// A move of the old data also puts real files where an old version had links. Its restore brought the links back, and then it
+// took the entries of MCPScope out of the files behind them.
+func TestARestoreOfAMoveLeavesTheEntriesBehindTheLinks(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	file, old := filepath.Join(web, ".mcp.json"), filepath.Join(web, ".local", "mcpscope", "claude.mcp.json")
+	s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"claude"} })
+	s.must(os.MkdirAll(filepath.Dir(old), 0o755))
+	s.must(os.Rename(file, old))
+	s.must(os.Symlink(old, file))
+	before := s.work()
+	moved, err := MigrateHome(s.path, false)
+	s.must(err)
+	if fi, err := os.Lstat(file); err != nil || !fi.Mode().IsRegular() {
+		t.Fatalf("%v %v", fi, err)
+	}
+	rep := s.restore(moved.BackupID)
+	if s.same("after the restore", s.work(), before); len(rep.Skipped) != 0 {
+		t.Errorf("%q", rep.Skipped)
 	}
 }

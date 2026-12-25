@@ -270,7 +270,7 @@ func (r *restoration) capture(c *change) error {
 	}
 	for i := range r.rec.Items {
 		item := &r.rec.Items[i]
-		if item.Kind == "exclude" || item.Kind == "receipt" || r.globals[item.OriginalPath].any() {
+		if _, global := r.globals[item.OriginalPath]; global || item.Kind == "exclude" || item.Kind == "receipt" {
 			if err := c.save(item.Kind, item.Vendor, item.OriginalPath); err != nil {
 				return err
 			}
@@ -374,6 +374,9 @@ func (r *restoration) planRepos() {
 // again stay, and so does what was there before the change. Behind a link of the owner nobody could write
 // them again, so there they stay as long as the folder is connected.
 func (r *restoration) cleans(dir, agent string) bool {
+	if connectedAt(r.now, dir) == "" && r.moved(dir) != "" { // nothing there is of this change
+		return false
+	}
 	if slices.ContainsFunc(r.rec.Items, func(item BackedUpItem) bool { return item.holds(dir, agent) && item.touched() }) {
 		return r.next == nil || realPath(renderer.ConfigFile(dir, agent)) == renderer.ConfigFile(dir, agent) || r.writer(dir, agent) == ""
 	}
@@ -389,12 +392,18 @@ func (r *restoration) cleans(dir, agent string) bool {
 	})
 }
 
+// clean takes the entries of MCPScope out of the files of a repository, as far as cleans says so.
+func (r *restoration) clean(repo restoredRepo) (*renderer.Report, error) {
+	opts := r.options(repo.slug)
+	opts.Leave = func(dir, agent string) bool { return !r.cleans(dir, agent) }
+	return renderer.CleanAgents(repo.settings, repo.slug, renderer.Agents, opts)
+}
+
 // cleanRepos takes out what MCPScope has in the files now.
 func (r *restoration) cleanRepos() error {
 	for _, repo := range r.repos {
-		opts := r.options(repo.slug)
 		if repo.keeper != "" {
-			if err := renderer.TakeReceipts(repo.settings, repo.keeper, repo.slug, opts); err != nil {
+			if err := renderer.TakeReceipts(repo.settings, repo.keeper, repo.slug, r.options(repo.slug)); err != nil {
 				return err
 			}
 		}
@@ -408,8 +417,7 @@ func (r *restoration) cleanRepos() error {
 				moved[realPath(path)] = path
 			}
 		}
-		opts.Leave = func(dir, agent string) bool { return !r.cleans(dir, agent) }
-		rep, err := renderer.CleanAgents(repo.settings, repo.slug, renderer.Agents, opts)
+		rep, err := r.clean(repo)
 		if err != nil {
 			return err
 		}
@@ -554,8 +562,8 @@ func (r *restoration) saveSettings() error {
 func (r *restoration) writeEntries() error {
 	for _, repo := range r.repos {
 		if repo.entry == "" {
-			if repo.clean && r.before != nil && connectedAt(r.before, repoFolder(repo.settings.Repos[repo.slug])) != "" {
-				if _, err := renderer.CleanAgents(repo.settings, repo.slug, renderer.Agents, r.options(repo.slug)); err != nil {
+			if repo.clean && r.next != nil && connectedAt(r.before, repoFolder(repo.settings.Repos[repo.slug])) != "" {
+				if _, err := r.clean(repo); err != nil {
 					return err
 				}
 			}
@@ -638,7 +646,7 @@ func (r *restoration) eachExclude(do func(item *BackedUpItem, removed, added []s
 		if err != nil {
 			return err
 		}
-		root, removed, added := "", namesIn(item.Removed), namesIn(item.Added)
+		root, lines := "", []string{}
 		for _, repo := range r.repos {
 			for _, dir := range repo.folders {
 				for _, agent := range renderer.Agents {
@@ -646,22 +654,20 @@ func (r *restoration) eachExclude(do func(item *BackedUpItem, removed, added []s
 					if err != nil || path != item.OriginalPath {
 						continue
 					}
-					root = dir
-					if item.AfterSHA256 != "" || !slices.ContainsFunc(r.rec.Items, func(i BackedUpItem) bool { return i.Vendor == agent }) {
-						continue
-					}
-					for _, line := range []string{line, renderer.TempLine} {
-						if slices.Contains(lineSet(saved), line) {
-							removed = append(removed, line)
-						} else {
-							added = append(added, line)
-						}
+					if root = dir; slices.ContainsFunc(r.rec.Items, func(i BackedUpItem) bool { return i.Vendor == agent }) {
+						lines = append(lines, line, renderer.TempLine)
 					}
 				}
 			}
 		}
 		if root == "" { // the repository is gone, or its folder
 			continue
+		}
+		removed, added := namesIn(item.Removed), namesIn(item.Added)
+		if item.AfterSHA256 == "" {
+			removed = namesIn(linesOnlyIn(saved, nil)) // in their order
+			added = slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return slices.Contains(removed, line) })
+			removed = slices.DeleteFunc(removed, func(line string) bool { return !slices.Contains(lines, line) })
 		}
 		if err := do(item, removed, added, root); err != nil {
 			return err
