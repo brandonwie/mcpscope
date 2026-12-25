@@ -71,6 +71,9 @@ func TestLinuxWithoutSystemd(t *testing.T) {
 		t.Error("a refused command left a unit file")
 	}
 	file := installServiceFile(t) // from the time before the container
+	if out := succeeds(t, "service status", "The service is running. "+byHand+"\n"); strings.Contains(out, "by itself") {
+		t.Errorf("with a file that nobody reads:\n%s", out)
+	}
 	fails("uninstall", "this host has no systemd user services that could stop the service. If none runs, delete this file: ~/.config/systemd/user/dev.brandonwie.mcpscope.daemon.service")
 	if _, err := os.Stat(file); err != nil {
 		t.Error("the refused command deleted the file")

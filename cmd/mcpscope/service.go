@@ -18,6 +18,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/status"
 	"github.com/brandonwie/mcpscope/internal/term"
 )
@@ -188,7 +189,7 @@ func manageSystemd(s serviceStatus, install bool) error {
 	}
 	if !install {
 		if err := systemctl("disable", "--now", unit); err != nil {
-			return err
+			return notStopped(err)
 		}
 		if err := os.Remove(s.PlistPath); err != nil {
 			return err
@@ -205,10 +206,7 @@ func manageSystemd(s serviceStatus, install bool) error {
 			return err
 		}
 	}
-	apply := func(data []byte, steps ...[]string) error {
-		if err := writePlist(s.PlistPath, data); err != nil {
-			return err
-		}
+	run := func(steps ...[]string) error {
 		for _, step := range steps {
 			if err := systemctl(step...); err != nil {
 				return err
@@ -216,19 +214,59 @@ func manageSystemd(s serviceStatus, install bool) error {
 		}
 		return nil
 	}
+	if err := writePlist(s.PlistPath, renderUnit(ownEntry(s.BinaryPath), pathForService())); err != nil {
+		return renderer.FileError(s.PlistPath, err) // nothing is changed yet
+	}
 	reload, enable, restart := []string{"daemon-reload"}, []string{"enable", unit}, []string{"restart", unit}
-	err := apply(renderUnit(ownEntry(s.BinaryPath), pathForService()), reload, enable, restart)
+	err := run(reload, enable, restart)
 	if err == nil {
 		waitServiceSocketAlive()
 		return nil
 	}
-	if !s.Installed {
-		return errors.Join(err, systemctl("disable", "--now", unit), os.Remove(s.PlistPath), systemctl("daemon-reload"))
+	switch {
+	case !s.Installed:
+		err = alsoSay(err, run([]string{"disable", "--now", unit}), os.Remove(s.PlistPath), run(reload))
+	case s.Loaded:
+		again := errors.Join(writePlist(s.PlistPath, old), run(reload, restart))
+		if again == nil {
+			waitServiceSocketAlive()
+		}
+		err = alsoSay(err, again)
+	default:
+		err = alsoSay(err, writePlist(s.PlistPath, old), run(reload))
 	}
-	if s.Loaded {
-		return errors.Join(err, apply(old, reload, restart))
+	return notStarted(err)
+}
+
+// systemName is who starts and stops the service.
+func systemName() string {
+	if goos == "darwin" {
+		return "macOS"
 	}
-	return errors.Join(err, apply(old, reload))
+	return "systemd"
+}
+
+// notStarted says first what runs now, after everything went back. The words of launchctl or systemctl come
+// last, because they help few people.
+func notStarted(cause error) error {
+	if serviceAnswers() {
+		return fmt.Errorf("%s could not start the new service, so the one from before runs again.\n%w", systemName(), cause)
+	}
+	return fmt.Errorf("%s could not start the service, and none runs now. Try again with: mcpscope service install\n%w", systemName(), cause)
+}
+
+func notStopped(cause error) error {
+	return fmt.Errorf("%s could not stop the service, so nothing was changed.\n%w", systemName(), cause)
+}
+
+// alsoSay adds more errors to err. The second try to start a service often fails with the same words.
+func alsoSay(err error, more ...error) error {
+	for _, next := range more {
+		if next != nil && !strings.Contains(err.Error(), next.Error()) {
+			err = errors.Join(err, next)
+		}
+	}
+	return err
 }
 
 func serviceDomain() string { return fmt.Sprintf("gui/%d", os.Getuid()) }
@@ -307,14 +345,15 @@ func writePlist(path string, data []byte) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-func waitServiceStopped(domain string) {
+func waitServiceStopped(domain string) (stopped bool) {
 	deadline := time.Now().Add(6 * time.Second)
 	for time.Now().Before(deadline) {
 		if launchctl("print", domain+"/"+serviceLabel) != nil && !serviceAnswers() {
-			return
+			return true
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
+	return false
 }
 
 // startLimit is generous, because macOS checks a new program before its first start. It is a
@@ -346,11 +385,26 @@ func manageService(s serviceStatus, install bool) error {
 			return err
 		}
 	}
+	back := func() error {
+		if s.Installed {
+			return writePlist(s.PlistPath, old)
+		}
+		return os.Remove(s.PlistPath)
+	}
+	if install { // first, because this can fail, and then the service that runs must not be stopped
+		if err := writePlist(s.PlistPath, renderPlist(ownEntry(s.BinaryPath), pathForService())); err != nil {
+			return renderer.FileError(s.PlistPath, err)
+		}
+	}
+	stopped := true
 	if s.Loaded {
 		if err := launchctl("bootout", domain+"/"+serviceLabel); err != nil {
-			return err
+			if install {
+				err = alsoSay(err, back())
+			}
+			return notStopped(err)
 		}
-		waitServiceStopped(domain)
+		stopped = waitServiceStopped(domain)
 	}
 	if !install {
 		if s.Installed {
@@ -358,25 +412,22 @@ func manageService(s serviceStatus, install bool) error {
 		}
 		return nil
 	}
-	data := renderPlist(ownEntry(s.BinaryPath), pathForService())
-	err = writePlist(s.PlistPath, data)
-	if err == nil {
-		err = launchctl("bootstrap", domain, s.PlistPath)
-		if err == nil {
-			waitServiceSocketAlive()
-			return nil
-		}
-		if s.Installed {
-			err = errors.Join(err, writePlist(s.PlistPath, old))
-		} else {
-			err = errors.Join(err, os.Remove(s.PlistPath))
-		}
+	start := func() error { return launchctl("bootstrap", domain, s.PlistPath) }
+	err = start()
+	if err == nil || stopped && launchctl("print", domain+"/"+serviceLabel) == nil { // another program was faster, so the file is its own
+		waitServiceSocketAlive()
+		return nil
 	}
+	err = alsoSay(err, back())
 	if s.Loaded && s.Installed {
 		waitServiceStopped(domain)
-		err = errors.Join(err, launchctl("bootstrap", domain, s.PlistPath))
+		again := start()
+		if again == nil {
+			waitServiceSocketAlive()
+		}
+		err = alsoSay(err, again)
 	}
-	return err
+	return notStarted(err)
 }
 
 // installedHere reports whether this computer starts the service of these settings by itself.
@@ -419,25 +470,36 @@ func setupService(fs *flag.FlagSet) action {
 	}
 }
 
-// changeService installs, restarts or removes the service. After a start it also returns who answers.
-func changeService(s serviceStatus, verb string) (serviceStatus, *broker.DaemonInfo, error) {
+// changeService installs, restarts or removes the service. After a start it also returns who answers. One
+// command at a time does that: of two at once, the slower one would take back what the other one did.
+func changeService(s serviceStatus, verb string) (after serviceStatus, now *broker.DaemonInfo, err error) {
 	if err := s.mayChange(verb); err != nil {
 		return s, nil, err
 	}
-	manage := manageService
-	if goos != "darwin" {
-		manage = manageSystemd
-	}
-	before, _ := askService(manifest.DefaultManifestPath())
-	err := manage(s, verb != "uninstall")
-	if after, e := getServiceStatus(); e == nil {
-		s = after
-	}
-	if err != nil || verb == "uninstall" {
-		return s, nil, err
-	}
-	now, err := startedService(before)
-	return s, now, err
+	err = manifest.WithLock(filepath.Join(manifest.DefaultStateDir(), "service"), func() (err error) {
+		if s, err = getServiceStatus(); err != nil { // the one before can have changed it
+			return err
+		}
+		after = s
+		if err := s.mayChange(verb); err != nil {
+			return err
+		}
+		manage := manageService
+		if goos != "darwin" {
+			manage = manageSystemd
+		}
+		before, _ := askService(manifest.DefaultManifestPath())
+		err = manage(s, verb != "uninstall")
+		if fresh, e := getServiceStatus(); e == nil {
+			after = fresh
+		}
+		if err != nil || verb == "uninstall" {
+			return err
+		}
+		now, err = startedService(before)
+		return err
+	})
+	return after, now, err
 }
 
 // mayChange refuses what cannot work or would harm, while nothing is changed yet.
@@ -450,6 +512,8 @@ func (s serviceStatus) mayChange(verb string) error {
 	switch {
 	case s.Reason != "":
 		return s.keptAway(verb)
+	case s.translocated() && verb != "uninstall":
+		return errors.New("macOS runs this program from a temporary place, and a service would lose it there. " + s.lastingPlace())
 	case verb == "uninstall" && s.Installed && !s.CanInstall:
 		return fmt.Errorf("this host has no systemd user services that could stop the service. If none runs, delete this file: %s", tilde(s.PlistPath))
 	case verb == "uninstall":
@@ -467,7 +531,34 @@ func (s serviceStatus) mayChange(verb string) error {
 	case !s.Installed && verb == "restart":
 		return errors.New("the service is not installed. Install and start it with: mcpscope service install")
 	}
-	return nil
+	return s.settingsWork()
+}
+
+// settingsWork refuses to start a service that would end at once. One that runs has read its settings before,
+// so it still works.
+func (s serviceStatus) settingsWork() error {
+	_, err := manifest.Load(manifest.DefaultManifestPath())
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	text := "MCPScope cannot read its settings, so a new service could not start"
+	if s.SocketAlive {
+		text += ". The one that runs now still works with the settings from before, so it stays"
+	}
+	return errors.New(text + ". Find out more with: mcpscope doctor")
+}
+
+// translocated reports that macOS runs a downloaded app from a place that only this start has. That ends when
+// a person moves the app.
+func (s serviceStatus) translocated() bool {
+	return strings.Contains(s.BinaryPath, "/AppTranslocation/")
+}
+
+func (s serviceStatus) lastingPlace() string {
+	if s.translocated() {
+		return "Move MCPScope to Applications first."
+	}
+	return "Move it to a lasting one first, such as ~/.local/bin"
 }
 
 // keptAway says why the installed service stays as it is, and which command changes it.
@@ -486,7 +577,7 @@ func (s serviceStatus) keptAway(verb string) error {
 	}
 	text := "this program is in a temporary folder, " + filepath.Dir(s.BinaryPath) + ", so it does not change the installed service. "
 	if _, err := os.Stat(s.installed.program); err != nil {
-		return errors.New(text + "Move it to a lasting one first, such as ~/.local/bin")
+		return errors.New(text + s.lastingPlace())
 	}
 	return errors.New(text + "Use the program of that service: " + shellPath(s.installed.program) + " service " + verb)
 }
@@ -553,8 +644,15 @@ func serviceLog() string {
 func (s serviceStatus) print(p *term.Printer) {
 	const byHand = "This computer has no systemd for your user, so your own start-up script must keep `mcpscope serve` running."
 	here := s.Installed && s.Reason != otherSetup
+	_, err := os.Stat(s.ServiceBinary)
+	gone := here && s.CanInstall && s.ServiceBinary != "" && errors.Is(err, os.ErrNotExist)
 	switch {
-	case here && s.SocketAlive:
+	case gone && s.SocketAlive:
+		p.Printf("The service is %s. It does not start again after a restart of this computer, because its program is %s: %s\nRepair it with: mcpscope service install\n",
+			p.Green("running"), p.Red("gone"), tilde(s.ServiceBinary))
+	case gone:
+		p.Printf("The service is installed, but it %s, because its program is gone: %s\nRepair it with: mcpscope service install\n", p.Red("does not answer"), tilde(s.ServiceBinary))
+	case here && s.CanInstall && s.SocketAlive:
 		p.Printf("The service is %s. It starts by itself when you log in.\n", p.Green("running"))
 	case here && s.CanInstall:
 		p.Printf("The service is installed, but it %s. Read %s, then run: mcpscope service restart\n", p.Red("does not answer"), tilde(serviceLog()))
@@ -577,7 +675,7 @@ func (s serviceStatus) print(p *term.Printer) {
 	if s.Installed {
 		p.Printf("  file: %s\n", tilde(s.PlistPath))
 	}
-	if s.ServiceBinary != "" && !s.RunsThisBinary {
+	if s.ServiceBinary != "" && !s.RunsThisBinary && !gone {
 		p.Printf("  program: %s (this command is another one)\n", tilde(s.ServiceBinary))
 	}
 }
