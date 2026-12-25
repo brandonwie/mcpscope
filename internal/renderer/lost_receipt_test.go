@@ -57,6 +57,41 @@ func TestRenderAfterItsReceiptWasLost(t *testing.T) {
 	}
 }
 
+// What somebody added to an entry of MCPScope has to stay, also when no record tells that MCPScope wrote the entry. In
+// the file of Codex the next render wrote over it without a word.
+func TestAnAdditionWithoutARecord(t *testing.T) {
+	for what, edit := range map[string]*strings.Replacer{
+		"a timeout": strings.NewReplacer(`"headers": {`, `"timeout": 60000, "headers": {`, `http_headers =`, "tool_timeout_sec = 60\nhttp_headers ="),
+		"a header":  strings.NewReplacer(`"Authorization": `, `"X-Team": "web", "Authorization": `, `"Authorization" = `, `"X-Team" = "web", "Authorization" = `),
+	} {
+		t.Run(what, func(t *testing.T) {
+			r := newSharedRepo(t)
+			r.render(Options{})
+			r.must(os.Remove(filepath.Join(manifest.ReceiptsDir(manifest.DefaultStateDir()), "web-app.json")))
+			written := map[string]string{}
+			for _, rel := range r.configs {
+				written[rel] = r.read(rel)
+				r.write(rel, edit.Replace(written[rel]))
+			}
+
+			rep, err := Render(r.m, r.opts)
+			r.must(err)
+			for rel, text := range written {
+				a := r.about(rep, rel)
+				if a.Status != "refused_drift" || a.Detail != changedReason([]string{"mcpscope", "notion"}) || r.read(rel) != edit.Replace(text) {
+					t.Errorf("%+v\n%s", a, r.read(rel))
+				}
+			}
+			r.render(Options{Takeover: true})
+			for rel, text := range written {
+				if got := r.read(rel); got != text {
+					t.Errorf("%s after a takeover:\n%s", rel, got)
+				}
+			}
+		})
+	}
+}
+
 // MCPScope could not go on with a damaged record of the files that it wrote, and only named the file.
 func TestADamagedRecordHasARepair(t *testing.T) {
 	for _, text := range []string{"", "null", "{\"/web-app/.mcp"} {

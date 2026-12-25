@@ -547,13 +547,18 @@ func (r *reconciler) claimTables(d *tomlDoc, rec receipt, wt string, wanted []st
 	}
 	next, _ := parseCodex(own.render(r, wt, wanted, servers))
 	newer := next.serverHashes(nil)
+	file := sharedJSON{vendor: "codex", wt: wt}
 	for _, id := range sortedKeys(hashes) {
-		table, _ := CodexServerTables(d.tables(id)) // without an address it is not MCPScope's
+		table, _ := codexTables(d.tables(id), true) // without an address it is not MCPScope's
 		here := pointsHere(r.m, id, table[id]) || r.clean && leadsHere(table[id])
 		take := r.Takeover && r.served("codex")[id]
 		hash, known := rec.Servers[id]
+		same := hash == hashes[id] || newer[id] == hashes[id]
+		if !known { // only the text tells whose it is, and what somebody added has to stay
+			same = !here || entryHash(r.ownPart(file, rec, id, table[id])) == entryHash(table[id])
+		}
 		switch {
-		case !known || hash == hashes[id] || newer[id] == hashes[id] || r.forAnother(id, table[id]):
+		case same || r.forAnother(id, table[id]):
 			d.owned[id] = d.owned[id] || known || here || take
 		case take, here && (r.clean || r.Takeover):
 			d.owned[id] = true
