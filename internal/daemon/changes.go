@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"os"
 	"reflect"
@@ -287,8 +288,11 @@ func (d *Daemon) signOut(id string, srv manifest.ServerConfig) error {
 	} else {
 		err = d.oauth.Logout(id, srv.URL)
 	}
-	if err != nil || before.status == "none" {
-		return err
+	if err != nil {
+		return fmt.Errorf("MCPScope could not sign out of %s: %w", d.describe(id).Name, err)
+	}
+	if before.status == "none" {
+		return nil
 	}
 	d.forgetAnswer(id)
 	// The last look can be older than a sign-in that status has already shown. Then compare

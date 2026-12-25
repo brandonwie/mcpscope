@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -265,12 +266,28 @@ func TestADamagedKeyStoreIsNamed(t *testing.T) {
 	if strings.Contains(out, "service install") {
 		t.Errorf("the advice does not help here:\n%s", out)
 	}
-	refuses(t, "serve", why, repair) // these words are in the log, and "service status" shows them
+	_, err = captureRun(t, "serve")
+	if fmt.Sprint(err) != damagedStore {
+		t.Errorf("serve\ngot  %v\nwant %s", err, damagedStore)
+	}
 	if err := os.Rename(filepath.Dir(store), filepath.Dir(store)+"-damaged"); err != nil {
 		t.Fatal(err)
 	}
 	if out, _ := captureRun(t, "doctor"); !strings.Contains(out, "\nok    key store     MCPScope can open its key store.\n") {
 		t.Errorf("after the repair:\n%s", out)
+	}
+	// The last words of the service are still in its log then, until somebody starts it.
+	log := filepath.Join(home, "logs", "daemon.log")
+	for _, why := range []string{damagedStore, diskAway, "MCPScope may not read its key store in ~/vault. Give your user the right to do that, and then restart the service: chmod -R u+rwX ~/vault/"} {
+		writeFile(t, log, "mcpscope: "+why+"\n")
+		installServiceFile(t)
+		out, _ := captureRun(t, "doctor")
+		for _, line := range []string{"status", "service status"} {
+			out += succeeds(t, line)
+		}
+		if strings.Contains(out, "ended with this error") || strings.Contains(out, "~/vault") {
+			t.Errorf("all is well again, but that says\n%s", out)
+		}
 	}
 }
 

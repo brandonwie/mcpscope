@@ -31,6 +31,9 @@ const (
 	Info     = "info"     // nothing is broken: a person chose this, or can still choose
 )
 
+// GoesOn says what a service still does when its key store does not open any more.
+const GoesOn = "The service goes on with the sign-ins and keys that it has in memory, but it cannot save new ones or start again."
+
 var severities = []string{Critical, Warning, Info}
 
 // A subject is one thing that can have a problem: the service, a server, or a repo. Two more are about
@@ -73,12 +76,19 @@ var rules = []struct {
 		command: "mcpscope migrate-home",
 	},
 	{
+		applies: func(s subject) bool { return s.service != nil && s.service.keys.Err != nil && s.service.opens },
+		code:    "key_store_damaged", severity: Warning,
+		title:   "MCPScope cannot save into its key store",
+		detail:  "{why}. The service works, but it saves no new sign-in and no key, and a sign-in that it renews is lost when it ends. {way}.",
+		command: "{repair}",
+	},
+	{
 		applies: func(s subject) bool {
 			return s.service != nil && s.service.keys.Err != nil && s.service.BrokerReachable
 		},
 		code: "key_store_damaged", severity: Warning,
 		title:   "MCPScope cannot open its key store",
-		detail:  "{why}. The service goes on with the sign-ins and keys that it has in memory, but it cannot save new ones or start again. {way}.",
+		detail:  "{why}. " + GoesOn + " {way}.",
 		command: "{repair}",
 	},
 	{

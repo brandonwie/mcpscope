@@ -17,8 +17,8 @@ import (
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/broker"
-	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/status"
 	"github.com/brandonwie/mcpscope/internal/term"
@@ -525,6 +525,11 @@ func (s serviceStatus) mayChange(verb string) error {
 		return fmt.Errorf("this host has no systemd user services that could stop the service. If none runs, delete this file: %s", tilde(s.PlistPath))
 	case verb == "uninstall":
 		return nil
+	}
+	if err := s.canStart(); err != nil { // before any advice to end the one that runs
+		return err
+	}
+	switch {
 	case !s.CanInstall && s.SocketAlive && verb == "restart":
 		return restartByHand()
 	case !s.CanInstall:
@@ -538,21 +543,31 @@ func (s serviceStatus) mayChange(verb string) error {
 	case !s.Installed && verb == "restart":
 		return errors.New("the service is not installed. Install and start it with: mcpscope service install")
 	}
-	return s.settingsWork()
+	return nil
 }
 
-// settingsWork refuses to start a service that would end at once. One that runs has read its settings before,
-// so it still works.
-func (s serviceStatus) settingsWork() error {
-	_, err := manifest.Load(manifest.DefaultManifestPath())
-	if err == nil || errors.Is(err, os.ErrNotExist) {
-		return nil
+// canStart refuses to start a service that would end at once, or that would miss something. One that runs has read its
+// settings and its key store before, so it still works, and what it cannot save is only in its memory.
+func (s serviceStatus) canStart() error {
+	misses, has, fix := "read its settings", "the settings from before", "Find out more with: mcpscope doctor"
+	if _, err := manifest.Load(manifest.DefaultManifestPath()); err == nil || errors.Is(err, os.ErrNotExist) {
+		keys := oauth.FindDamage("")
+		if keys.Hidden {
+			return fmt.Errorf("MCPScope cannot tell whether a new service could start, so nothing was changed. %w", keys)
+		}
+		if keys.Err == nil {
+			if keys = oauth.CannotSave(""); keys.Err == nil || !s.SocketAlive {
+				return nil
+			}
+			return fmt.Errorf("The service that runs now can have sign-ins that a new one would miss, so it stays. %w", keys)
+		}
+		misses, has, fix = "open its key store", "the sign-ins and keys in its memory", keys.Error()
 	}
-	text := "MCPScope cannot read its settings, so a new service could not start"
+	text := "MCPScope cannot " + misses + ", so a new service could not start"
 	if s.SocketAlive {
-		text += ". The one that runs now still works with the settings from before, so it stays"
+		text += ". The one that runs now still works with " + has + ", so it stays"
 	}
-	return errors.New(text + ". Find out more with: mcpscope doctor")
+	return errors.New(text + ". " + fix)
 }
 
 // translocated reports that macOS runs a downloaded app from a place that only this start has. That ends when
@@ -646,7 +661,7 @@ func startedService(before *broker.DaemonInfo) (*broker.DaemonInfo, error) {
 
 // whyNoAnswer names the error with which an installed service ended, or the file where it is.
 func whyNoAnswer() string {
-	if last := failure.LastWords(status.ServiceLog()); last != "" {
+	if last := status.LastWords(); last != "" {
 		return "It ended with this error: " + last
 	}
 	return "Its log says why: " + tilde(status.ServiceLog())
@@ -661,8 +676,13 @@ func (s serviceStatus) lostProgram() bool {
 func (s serviceStatus) print(p *term.Printer) {
 	const byHand = "This computer has no systemd for your user, so your own start-up script must keep `mcpscope serve` running."
 	here := s.Installed && s.Reason != otherSetup
-	gone := s.lostProgram()
+	gone, obstacle := s.lostProgram(), s.canStart()
+	if keys := (oauth.Damage{}); errors.As(obstacle, &keys) && keys.Hidden { // from this program, and not from the service
+		obstacle = nil
+	}
 	switch {
+	case obstacle != nil && !s.SocketAlive:
+		p.Printf("The service is %s. %s\n", p.Red("not running"), obstacle)
 	case gone && s.SocketAlive:
 		p.Printf("The service is %s. It does not start again after a restart of this computer, because its program is %s: %s\nRepair it with: mcpscope service install\n",
 			p.Green("running"), p.Red("gone"), tilde(s.ServiceBinary))
@@ -687,6 +707,9 @@ func (s serviceStatus) print(p *term.Printer) {
 		p.Printf("The service is %s. Start it with: mcpscope service install\n", p.Yellow("not installed"))
 	default:
 		p.Printf("The service is %s. Start it with: mcpscope serve\n"+byHand+"\n", p.Yellow("not running"))
+	}
+	if obstacle != nil && s.SocketAlive {
+		p.Printf("%s\n", obstacle)
 	}
 	if s.Reason == otherSetup {
 		p.Printf("%s.\n", sentence(s.difference()))

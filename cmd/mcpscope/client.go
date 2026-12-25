@@ -16,6 +16,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/onboard"
 )
 
@@ -245,7 +246,11 @@ func restartHint() string {
 func outage(err error) (reason, fix string) {
 	switch {
 	case notRunning(err):
-		return "the MCPScope service is not running", ". Start it with: " + startCommand()
+		fix = ". Start it with: " + startCommand()
+		if keys := oauth.FindDamage(""); keys.Err != nil && !keys.Hidden {
+			fix = ". It cannot start now. " + keys.Error()
+		}
+		return "the MCPScope service is not running", fix
 	case errors.Is(err, context.DeadlineExceeded):
 		return "the MCPScope service does not answer", restartHint()
 	case cutOff(err):

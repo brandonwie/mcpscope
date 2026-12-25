@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -149,7 +148,7 @@ func (r *removal) renderOptions() renderer.Options {
 
 // planAccount finds the sign-in and the keys that nobody needs without the server.
 func (r *removal) planAccount(srv manifest.ServerConfig) {
-	if srv.Transport != "http" || !hasKeyStore(r.StateDir) {
+	if srv.Transport != "http" || !oauth.HasStore(r.StateDir) {
 		return
 	}
 	store, err := oauth.NewStore(r.StateDir)
@@ -197,14 +196,6 @@ func keyUsers(m *manifest.Manifest, ref, address string) (names []string) {
 		}
 	}
 	return names
-}
-
-// hasKeyStore tells whether there is a key store. To open one that is not there creates it.
-func hasKeyStore(stateDir string) bool {
-	return slices.ContainsFunc([]string{manifest.VaultDir(stateDir), stateDir}, func(dir string) bool {
-		_, err := os.Stat(filepath.Join(dir, "tokens.enc"))
-		return err == nil
-	})
 }
 
 // save makes the change. The caller holds the locks. keys is nil when nothing of the server is in

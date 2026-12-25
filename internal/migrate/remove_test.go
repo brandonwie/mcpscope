@@ -330,14 +330,29 @@ func TestARemovalWhenTheKeyStoreCannotBeRead(t *testing.T) {
 	s := newSandbox(t)
 	s.spread("sentry", sentry)
 	s.must(s.keys().Put(oauth.TokenRecord{ServerID: "sentry", UpstreamURL: sentry.URL, AccessToken: "signed-in"}))
-	key, away := filepath.Join(manifest.VaultDir(s.state), "vault.key"), s.at("vault.key")
-	s.must(os.Rename(key, away))
-	for _, dry := range []bool{true, false} {
+	vault := manifest.VaultDir(s.state)
+	key, away := filepath.Join(vault, "vault.key"), s.at("vault.key")
+	remove := func(dry bool, why string) {
+		t.Helper()
 		rep, err := RemoveServer(RemoveOptions{ManifestPath: s.path, StateDir: s.state, Server: "sentry", DryRun: dry})
 		s.must(err)
-		if rep.SignedOut || len(rep.Skipped) != 1 || !strings.Contains(rep.Skipped[0], "MCPScope cannot read its key store, so a sign-in or a key of sentry stays in it") {
+		if rep.SignedOut || len(rep.Skipped) != 1 || !strings.HasPrefix(rep.Skipped[0], "MCPScope cannot read its key store, so a sign-in or a key of sentry stays in it: "+why) {
 			t.Errorf("dry run %v: %+v", dry, rep)
 		}
+	}
+	if os.Geteuid() != 0 { // root can read everything
+		s.must(os.Chmod(vault, 0))
+		remove(true, "MCPScope may not read its key store in ~/.mcpscope/vault. ")
+		s.must(os.Chmod(vault, 0o700))
+	}
+	disk := s.at("disk")
+	s.must(os.Rename(vault, disk+"-away"))
+	s.must(os.Symlink(disk, vault))
+	remove(true, "MCPScope cannot find its key store: ~/.mcpscope/vault is a link to ~/disk, and nothing is there now. ")
+	s.must(os.Rename(disk+"-away", disk))
+	s.must(os.Rename(key, away))
+	for _, dry := range []bool{true, false} {
+		remove(dry, "The key store in ~/.mcpscope/vault is damaged, ")
 	}
 	if _, known := s.settings().Servers["sentry"]; known {
 		t.Error("the server is still there")
