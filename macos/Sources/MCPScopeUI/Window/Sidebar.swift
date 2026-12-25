@@ -74,15 +74,30 @@ struct Sidebar: View {
 
 private extension View {
     /// A row that opens this place, and that the list can scroll to.
-    func isPlace(_ item: Sidebar.Item) -> some View { tag(item).id(item) }
+    func isPlace(_ item: Sidebar.Item) -> some View { labelStyle(PlaceStyle()).tag(item).id(item) }
 }
 
 /// The colour of all text here that is no name of a place. The system's own colour for titles is hard to read.
 private struct SidebarDetail: ShapeStyle {
     func resolve(in environment: EnvironmentValues) -> Color {
-        if environment.backgroundProminence == .increased { return .white }
         // In a window behind another one the names are dim, and nothing beside them should be brighter.
-        return environment.appearsActive ? .detail : .secondary
+        environment.appearsActive ? DetailStyle().resolve(in: environment) : .secondary
+    }
+}
+
+/// The name and the icon of a place. With Increase Contrast in dark mode the system writes the name of the selected place
+/// in a light blue on blue, so there it is white.
+private struct PlaceStyle: LabelStyle {
+    @Environment(\.backgroundProminence) private var prominence
+
+    func makeBody(configuration: Configuration) -> some View {
+        Label { inWhite(configuration.title) } icon: { inWhite(configuration.icon) }
+    }
+
+    /// All other rows keep the colours of the system: a blue icon, and dim names in a window behind another one.
+    @ViewBuilder
+    private func inWhite(_ part: some View) -> some View {
+        if prominence == .increased { part.foregroundStyle(.white) } else { part }
     }
 }
 

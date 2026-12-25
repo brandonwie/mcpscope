@@ -37,22 +37,15 @@ struct BackupsView: View {
     @ViewBuilder
     private var withoutList: some View {
         if store.backups.hasEnded {
-            // The colours that the system gives these words are too weak in light mode.
-            ContentUnavailableView {
-                Label {
-                    Text(store.backups.error == nil ? "No Backups Yet" : "The Backups Could Not Be Read").foregroundStyle(.primary)
-                } icon: {
-                    Image(systemName: "clock.arrow.circlepath")
-                }
-            } description: {
-                Text(store.backups.error ?? BackupsView.explanation).foregroundStyle(.detail)
-            } actions: {
+            EmptyPage(store.backups.error == nil ? "No Backups Yet" : "The Backups Could Not Be Read", symbol: "clock.arrow.circlepath",
+                      text: store.backups.error ?? BackupsView.explanation) {
                 if store.backups.error != nil {
                     Button("Try Again") { store.loadBackups() }
                 } else if store.isFirstStart {
                     Button("Connect Repository…") { store.chooseFolder() }
                 }
             }
+            .asPage()
         } else {
             LateProgress(isActive: true).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -112,7 +105,7 @@ private struct BackupRow: View {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: Theme.gap) {
                     title
-                    if let note = backup.note { Text(note).foregroundStyle(RowDetail()).lineLimit(1) }
+                    if let note = backup.note { Text(note).foregroundStyle(.detail).lineLimit(1) }
                 }
                 title
             }
@@ -136,14 +129,7 @@ private struct BackupRow: View {
 
     /// The numbers stand below each other. A longer text, such as the time in another language, is never cut.
     private func column(_ text: String?, width: CGFloat) -> some View {
-        Text(text ?? "").monospacedDigit().foregroundStyle(RowDetail()).frame(minWidth: width, alignment: .trailing).fixedSize()
-    }
-}
-
-/// The second-level words of a row. On the blue of a selected row they need the full strength of the title.
-private struct RowDetail: ShapeStyle {
-    func resolve(in environment: EnvironmentValues) -> AnyShapeStyle {
-        environment.backgroundProminence == .increased ? AnyShapeStyle(Color.primary) : AnyShapeStyle(.detail)
+        Text(text ?? "").monospacedDigit().foregroundStyle(.detail).frame(minWidth: width, alignment: .trailing).fixedSize()
     }
 }
 
