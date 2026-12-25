@@ -177,17 +177,18 @@ func nextStep(m *manifest.Manifest, r audit.RepoAudit) string {
 	switch r.RecommendedAction {
 	case "adopt", "adopt_with_backup":
 		if r.RequiresTakeover {
-			connect += " --takeover-foreign"
+			return r.Again
 		}
 		return connect
 	case "track_only":
 		return connect + " --shadow"
 	case "verify":
-		if r.MigrationState != "proxied" || len(r.Conflicts) > 0 { // the text or the conflict names another step
+		if len(r.Conflicts) > 0 { // each one names its own step
 			return ""
 		}
-		for _, server := range slices.Sorted(maps.Keys(m.Repos[r.Slug].Servers)) {
-			if notOn(m, r.Slug, server) == nil {
+		servers := m.Repos[r.Slug].Servers
+		for _, server := range slices.Sorted(maps.Keys(servers)) {
+			if notOn(m, r.Slug, server) == nil && migrate.CanVerify(m.Servers[server], servers[server]) {
 				return "mcpscope verify " + r.Slug + " " + server
 			}
 		}

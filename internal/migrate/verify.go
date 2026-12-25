@@ -68,6 +68,13 @@ type VerifyReport struct {
 	Warnings         []string               `json:"warnings"`
 }
 
+// CanVerify reports whether the service answers for this server in a repository. An agent starts the
+// other ones by itself, so there is nothing to ask.
+func CanVerify(srv manifest.ServerConfig, t manifest.ServerToggle) bool {
+	return srv.UsesDaemonProxy() || srv.UsesDaemonStdio() ||
+		srv.Transport == "stdio" && t.EffectiveExposure() == "gateway" && srv.AllowDaemonStdio
+}
+
 // Verify proves that a repository's server is routed cleanly through MCPScope's local daemon:
 // 1. Rendered repo config matches expected repo-scoped endpoint and zero global/direct shadows exist.
 // 2. Daemon REST API reports server enabled, authenticated, connected.
@@ -92,7 +99,7 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 	}
 
 	gateway := repoCfg.Servers[opts.Server].EffectiveExposure() == "gateway"
-	daemonStdio := sc.UsesDaemonStdio() || (gateway && sc.Transport == "stdio" && sc.AllowDaemonStdio)
+	daemonStdio := !sc.UsesDaemonProxy() && CanVerify(sc, repoCfg.Servers[opts.Server])
 	if !sc.UsesDaemonProxy() && !daemonStdio {
 		if sc.Transport == "stdio" && gateway && !sc.AllowDaemonStdio {
 			return nil, fmt.Errorf("server %q is stdio on gateway without allow_daemon_stdio approval", opts.Server)

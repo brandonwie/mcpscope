@@ -46,6 +46,43 @@ func TestAuditKnowsWhatIsConnected(t *testing.T) {
 	succeeds(t, "audit api-server", "Next: mcpscope adopt ~/api-server\n")
 }
 
+// The review names one command, and people copy it. So it has to work.
+func TestTheNextCommandOfAnAuditWorks(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Chdir(home)
+	m, err := manifest.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Servers["figma-local"] = manifest.ServerConfig{Transport: "stdio", StdioMode: "direct", Command: "figma-mcp"}
+	m.Repos["web-app"].Servers["figma-local"] = manifest.ServerToggle{Enabled: true} // the agents start it, so there is nothing to check
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	succeeds(t, "render")
+	next := func(repo string) string {
+		t.Helper()
+		_, command, _ := strings.Cut(succeeds(t, "audit "+repo), "\n  Next: mcpscope ")
+		command, _, _ = strings.Cut(command, "\n")
+		return command
+	}
+	if got := next("web-app"); got != "verify web-app linear" {
+		t.Errorf("next is %q", got)
+	}
+	succeeds(t, "off linear --repo web-app")
+	if got := next("web-app"); got != "" {
+		t.Errorf("next is %q", got)
+	}
+
+	writeFile(t, "api-server/.mcp.json", `{"mcpServers":{"figma":{"type":"http","url":"https://figma.example.com/mcp"}}}`)
+	command := next("api-server")
+	if command != "adopt ~/api-server --takeover-foreign" {
+		t.Fatalf("next is %q", command)
+	}
+	succeeds(t, command)
+}
+
 func TestAuditNamesTheFilesInTheWay(t *testing.T) {
 	home := testHome(t)
 	saveFixture(t, home)
