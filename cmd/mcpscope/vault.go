@@ -232,11 +232,20 @@ func (c keyChange) clear(m *manifest.Manifest, store *oauth.Store) (string, erro
 		}
 		done = c.server + " had no stored key"
 	}
+	m.Servers[c.server] = srv
+	for _, repo := range m.Repos {
+		if t := repo.Servers[c.server]; t.EffectiveExposure() == "gateway" && !srv.UsesDaemonProxy() {
+			t.Exposure = "" // the service has nothing to offer there any more
+			repo.Servers[c.server] = t
+		}
+	}
+	if err := m.Validate(); err != nil { // a key is gone for good, so look first
+		return "", err
+	}
 	if err := store.ClearHeaders(old); err != nil {
 		return "", err
 	}
 	if changed {
-		m.Servers[c.server] = srv
 		if err := manifest.Save(c.path, m); err != nil {
 			return "", err
 		}

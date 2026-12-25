@@ -105,8 +105,13 @@ func TestAKeyForAServerOfTheAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	succeeds(t, "vault set-header github X-Api-Key --from-env KEY", "Agents use it after: mcpscope render")
+	succeeds(t, "toggle web-app github on --exposure gateway --no-render")
 	succeeds(t, "vault clear-headers github", "Each agent connects to it by itself again", "mcpscope render")
-	if after := readManifest(t, path).Servers["github"]; !reflect.DeepEqual(after, before) {
+	m = readManifest(t, path)
+	if after := m.Servers["github"]; !reflect.DeepEqual(after, before) {
 		t.Errorf("without the key: %+v, want %+v", after, before)
+	}
+	if toggle := m.Repos["web-app"].Servers["github"]; !toggle.Enabled || toggle.EffectiveExposure() != "native" {
+		t.Errorf("without the key: %+v", toggle)
 	}
 }
