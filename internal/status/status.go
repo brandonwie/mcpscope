@@ -23,6 +23,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/stdio"
 	"github.com/brandonwie/mcpscope/internal/t3code"
 	"github.com/brandonwie/mcpscope/internal/version"
@@ -124,6 +125,8 @@ type Repo struct {
 
 	unwritten broker.Unwritten // the config files that the daemon cannot write
 	trust     string           // whether Codex uses its config files, in the words of audit.CodexTrust.Of
+	clashes   []renderer.CodexClash
+	leftOut   []string // the servers that are on, and off in the own settings of Codex
 }
 
 // Collect reads the manifest, the repo folders and the daemon. When no daemon answers
@@ -397,6 +400,8 @@ func (s *Snapshot) addRepos(m *manifest.Manifest) {
 		row.Worktrees = worktrees(row.AbsPath)
 		if row.PathExists {
 			row.trust = trust.Of(r)
+			row.clashes = trust.Servers().Clashes(m, slug, row.AbsPath)
+			row.leftOut = trust.Servers().LeftOut(m, slug, row.AbsPath)
 		}
 		if i := slices.IndexFunc(s.unwritten, func(u broker.Unwritten) bool { return u.Repo == slug }); i >= 0 {
 			row.unwritten = s.unwritten[i]

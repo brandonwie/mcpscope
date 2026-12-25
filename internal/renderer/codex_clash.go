@@ -23,7 +23,7 @@ func CodexClashes(before, after *manifest.Manifest, slug string, opts Options) [
 		clashes = append(clashes, Action{
 			Repo: slug, Vendor: "codex", Path: path, Status: "refused_foreign",
 			Detail: "it has " + c.Own + " for " + c.Server + ", and MCPScope has " + c.Ours + " for it. Codex does not start in a folder with both",
-			Repair: "codex mcp remove " + c.Server,
+			Repair: RemoveFromCodex(c),
 		})
 	}
 	return clashes

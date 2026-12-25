@@ -8,6 +8,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/toml"
 )
 
@@ -22,8 +23,9 @@ const (
 // CodexTrust is what the global settings of Codex say about folders. Codex ignores the settings in a
 // folder that it does not trust. It is nil when MCPScope cannot read them.
 type CodexTrust struct {
-	levels map[string]string
-	itself bool // Codex trusts a folder without a level by itself, as soon as a chat starts there
+	levels  map[string]string
+	itself  bool                  // Codex trusts a folder without a level by itself, as soon as a chat starts there
+	servers renderer.CodexServers // what the person has there for servers
 }
 
 // CodexSettings returns the path of the global settings of Codex.
@@ -55,7 +57,7 @@ func ReadCodexTrust(settings string) (*CodexTrust, error) {
 	// Codex does not ask a person who lets it change files in every folder. A profile of permissions
 	// with a name of its own can allow that too, so MCPScope says nothing then.
 	sandbox, permissions := doc["sandbox_mode"], doc["default_permissions"]
-	trust := &CodexTrust{levels: map[string]string{}}
+	trust := &CodexTrust{levels: map[string]string{}, servers: renderer.CodexServersIn(doc)}
 	trust.itself = sandbox == "workspace-write" || sandbox == "danger-full-access" || permissions != nil && permissions != ":read-only"
 	projects, _ := doc["projects"].(map[string]any)
 	for dir, entry := range projects {
@@ -89,6 +91,15 @@ func (t *CodexTrust) Of(repo manifest.RepoConfig) string {
 		return Unknown
 	}
 	return t.In(dir)
+}
+
+// Servers returns what the same settings have for servers. A folder that Codex does not trust hides what they
+// do to the ones of MCPScope there.
+func (t *CodexTrust) Servers() renderer.CodexServers {
+	if t == nil {
+		return nil
+	}
+	return t.servers
 }
 
 // Level returns the word that the settings have for a folder with exactly this name, or "".

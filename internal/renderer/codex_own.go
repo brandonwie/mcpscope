@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/toml"
@@ -42,6 +43,20 @@ type CodexClash struct {
 	Ours   string // what MCPScope has for it
 }
 
+// ClashingServers names the servers.
+func ClashingServers(clashes []CodexClash) []string {
+	names := make([]string, len(clashes))
+	for i, c := range clashes {
+		names[i] = c.Server
+	}
+	return names
+}
+
+// RemoveFromCodex returns the command that takes these servers out of the settings of the person.
+func RemoveFromCodex(clashes ...CodexClash) string {
+	return "codex mcp remove " + strings.Join(ClashingServers(clashes), " && codex mcp remove ")
+}
+
 // against returns the servers that these settings reach in another way than the tables of MCPScope do.
 func (s CodexServers) against(ours map[string]string) (clashes []CodexClash) {
 	for _, name := range sortedKeys(ours) {
@@ -65,7 +80,8 @@ func (s CodexServers) Clashes(m *manifest.Manifest, slug, dir string) []CodexCla
 }
 
 // LeftOut returns the servers that are on in a repository and that Codex leaves out in a folder of it. These
-// settings turn them off, and the file there does not say yet that they are on: see turnOn.
+// settings turn them off, and the file there does not say yet that they are on: see turnOn. One that stops
+// Codex is not among them.
 func (s CodexServers) LeftOut(m *manifest.Manifest, slug, dir string) []string {
 	names := slices.DeleteFunc(sortedKeys(onInCodex(m, slug)), func(name string) bool { return !s.turnsOff(name) })
 	if len(names) == 0 {
@@ -74,7 +90,8 @@ func (s CodexServers) LeftOut(m *manifest.Manifest, slug, dir string) []string {
 	there := codexServers(filepath.Join(dir, agentFiles["codex"][0]))
 	return slices.DeleteFunc(names, func(name string) bool {
 		table, _ := there[name].(map[string]any)
-		return codexForm(table) == "" || table["enabled"] == true
+		form, own := codexForm(table), codexForm(s[name])
+		return form == "" || own != "" && own != form || table["enabled"] == true
 	})
 }
 

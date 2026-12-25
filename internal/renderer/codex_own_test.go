@@ -320,7 +320,8 @@ func TestLeftOutUntilTheFileSaysIt(t *testing.T) {
 	}
 	r.ownCodex("")
 	r.render(Options{})
-	r.ownCodex(notionOff + "[mcp_servers.mcpscope]\nenabled = false\n[mcp_servers.linear]\nenabled = false\n[mcp_servers.sentry]\nenabled = false\n")
+	r.ownCodex(notionOff + "[mcp_servers.mcpscope]\nenabled = false\n[mcp_servers.linear]\nenabled = false\n[mcp_servers.sentry]\nenabled = false\n" +
+		"[mcp_servers.postgres-local]\nenabled = false\nurl = \"http://127.0.0.1:5432/mcp\"\n") // this one stops Codex
 	if got := left(); !reflect.DeepEqual(got, []string{"mcpscope", "notion"}) {
 		t.Errorf("Codex leaves out %v", got)
 	}

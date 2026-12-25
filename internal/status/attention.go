@@ -8,6 +8,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/failure"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 // Attention is one real problem, in words for a person, with the command that fixes it.
@@ -33,12 +34,13 @@ const (
 
 var severities = []string{Critical, Warning, Info}
 
-// A subject is one thing that can have a problem: the service, a server, or a repo. Two more are about
+// A subject is one thing that can have a problem: the service, a server, or a repo. Three more are about
 // what other apps do with them.
 type subject struct {
 	service *Snapshot
 	server  *Server
 	repo    *Repo
+	inCodex *codexServer
 	usedBy  []string  // the repos in which agents notice the problem
 	t3      *t3Server // a server in T3 Code
 	codex   *Repo     // a repo whose servers Codex ignores
@@ -210,6 +212,27 @@ var rules = []struct {
 		detail: "{users} that one{where}, so the switches of MCPScope do not count there. Take it out or rename it in T3 Code: Settings > Tools.",
 	},
 	{
+		applies: func(s subject) bool { return s.inCodex != nil && s.inCodex.clash.Server != "" },
+		code:    "codex_does_not_start", severity: Warning,
+		title:   "{server} keeps Codex from starting",
+		detail:  "Codex does not start in {repos}, because its own settings have {own} for {server} and MCPScope has {ours} for it.",
+		command: "codex mcp remove {server}",
+	},
+	{
+		applies: func(s subject) bool { return s.inCodex != nil },
+		code:    "off_in_codex", severity: Warning,
+		title:   "{server} is turned off in Codex",
+		detail:  "The settings of Codex turn it off, so Codex leaves it out in {repos}. MCPScope turns it on there when it writes the config files again.",
+		command: "mcpscope render",
+	},
+	{
+		applies: func(s subject) bool { return s.codex != nil && len(s.codex.clashes) > 0 },
+		code:    "codex_not_trusted", severity: Info,
+		title:   "Codex does not use the servers of {repo}",
+		detail:  "{ignores} Before you change that, take {servers} out of the settings of Codex, or it will not start there.",
+		command: "{remove} && mcpscope trust {repo}",
+	},
+	{
 		applies: func(s subject) bool { return s.codex != nil && s.codex.trust == audit.Refused },
 		code:    "codex_not_trusted", severity: Info,
 		title:   "Codex does not use the servers of {repo}",
@@ -234,6 +257,7 @@ func attention(s *Snapshot) []Attention {
 			subjects = append(subjects, subject{server: &s.Catalog[i], usedBy: repos})
 		}
 	}
+	subjects = append(subjects, s.inCodex()...)
 	subjects = append(subjects, s.inT3Code()...)
 	such := ""
 	if s.hasT3 {
@@ -259,6 +283,9 @@ func attention(s *Snapshot) []Attention {
 			}
 			if sub.t3 != nil {
 				item.Server = sub.t3.name
+			}
+			if sub.inCodex != nil {
+				item.Server = sub.inCodex.name
 			}
 			if repo := cmp.Or(sub.repo, sub.codex); repo != nil {
 				item.Repo = repo.Slug
@@ -344,8 +371,16 @@ func (s subject) words() *strings.Replacer {
 			"{header}", header, "{headers}", headers, "{cause}", why.Cause, "{fix}", why.Fix, "{help}", help)
 	case s.t3 != nil:
 		return strings.NewReplacer("{server}", s.t3.name, "{alias}", s.t3.alias, "{users}", s.t3.users, "{where}", s.t3.where)
+	case s.inCodex != nil:
+		c := s.inCodex.clash
+		return strings.NewReplacer("{server}", s.inCodex.name, "{repos}", list(s.inCodex.repos), "{own}", c.Own, "{ours}", c.Ours)
 	case s.codex != nil:
-		return strings.NewReplacer("{repo}", s.codex.Slug, "{such}", s.such)
+		ignores := "It ignores the settings of a folder that it does not trust."
+		if s.codex.trust == audit.Refused {
+			ignores = "You told Codex not to trust the folder, so it ignores the settings in it."
+		}
+		return strings.NewReplacer("{repo}", s.codex.Slug, "{such}", s.such, "{ignores}", ignores,
+			"{servers}", list(renderer.ClashingServers(s.codex.clashes)), "{remove}", renderer.RemoveFromCodex(s.codex.clashes...))
 	default:
 		files, folders := s.repo.unwritten, "that folder"
 		if files.Folders > 1 {
