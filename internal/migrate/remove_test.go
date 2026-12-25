@@ -345,6 +345,11 @@ func TestARemovalWhenTheKeyStoreCannotBeRead(t *testing.T) {
 		remove(true, "MCPScope may not read its key store in ~/.mcpscope/vault. ")
 		s.must(os.Chmod(vault, 0o700))
 	}
+	disk := s.at("disk")
+	s.must(os.Rename(vault, disk+"-away"))
+	s.must(os.Symlink(disk, vault))
+	remove(true, "MCPScope cannot find its key store: ~/.mcpscope/vault is a link to ~/disk, and nothing is there now. ")
+	s.must(os.Rename(disk+"-away", disk))
 	s.must(os.Rename(key, away))
 	for _, dry := range []bool{true, false} {
 		remove(dry, "The key store in ~/.mcpscope/vault is damaged, ")

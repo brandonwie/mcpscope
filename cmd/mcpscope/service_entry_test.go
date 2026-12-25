@@ -170,6 +170,6 @@ func testOnlyTheOwnServiceChanges(t *testing.T) {
 		}
 		succeeds(t, "service status", "Start it with: mcpscope serve", "The installed service uses the folder /real/state")
 		breakKeyStore(t, home)
-		succeeds(t, "service status", "MCPScope cannot open its key store, so a new service could not start. "+damagedStore, "The installed service uses the folder /real/state")
+		succeeds(t, "service status", cannotStart+damagedStore, "The installed service uses the folder /real/state")
 	})
 }

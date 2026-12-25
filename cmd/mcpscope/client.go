@@ -247,7 +247,7 @@ func outage(err error) (reason, fix string) {
 	switch {
 	case notRunning(err):
 		fix = ". Start it with: " + startCommand()
-		if keys := oauth.FindDamage(""); keys.Err != nil {
+		if keys := oauth.FindDamage(""); keys.Err != nil && !keys.Hidden {
 			fix = ". It cannot start now. " + keys.Error()
 		}
 		return "the MCPScope service is not running", fix

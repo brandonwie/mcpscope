@@ -3,6 +3,7 @@ package oauth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -121,6 +123,15 @@ func TestFindDamage(t *testing.T) {
 		t.Errorf("%s: %v %s", d.Command, err, out)
 	}
 	none("after " + d.Command)
+
+	// A folder that nobody can make is no folder that a sandbox hides.
+	if err := errors.Join(os.Rename(vault, vault+"-away"), os.Chmod(state, 0o500)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(state, 0o700) })
+	if err := store.CanSave(); !errors.Is(err, os.ErrPermission) || errors.As(err, new(Damage)) {
+		t.Errorf("no right to make the folder: %v", err)
+	}
 }
 
 // The words for a key store in ~/.mcpscope that nobody can open, read or change.
@@ -128,35 +139,83 @@ const (
 	damagedStore = "The key store in ~/.mcpscope/vault is damaged, or the key beside it is another one. Put back a copy of it if you have one. " +
 		"If not, move it away, restart the service, and sign in to your servers again: mv ~/.mcpscope/vault ~/.mcpscope/vault-damaged"
 	noRightToRead = "MCPScope may not read its key store in ~/.mcpscope/vault. " +
-		"Give your user the right to do that, and then restart the service: chmod -R u+rwX ~/.mcpscope/vault"
-	noRightToWrite = "MCPScope may not write into its key store in ~/.mcpscope/vault. Give your user the right to do that: chmod -R u+rwX ~/.mcpscope/vault"
+		"Give your user the right to do that, and then restart the service: chmod -R u+rwX ~/.mcpscope/vault/"
+	noRightToWrite = "MCPScope may not write into its key store in ~/.mcpscope/vault. Give your user the right to do that: chmod -R u+rwX ~/.mcpscope/vault/"
+	ofSomebodyElse = "MCPScope may not read its key store in ~/.mcpscope/vault. " +
+		"Give your user the right to do that, and then restart the service: sudo chown -R \"$(id -un)\" ~/.mcpscope/vault/"
+	keptAway = "The system keeps this program away from the key store in ~/.mcpscope/vault, as it does in a sandbox or for a locked folder. " +
+		"The key store itself can be fine. Unlock the folder if it is locked, or look in a normal terminal: mcpscope doctor"
+	diskAway = "MCPScope cannot find its key store: ~/.mcpscope/vault is a link to ~/disk, and nothing is there now. " +
+		"Connect the disk that it is on, or put it back. Then look again: mcpscope status"
 )
 
 // The commands and the service show the errors of the store as they are, so each of them says why and what helps.
 // The store can be the only copy: nothing writes into it, and whoever has it open goes on with what it had.
 func TestEachErrorOfTheStoreSaysWhatHelps(t *testing.T) {
+	// disk puts a folder or a file on a disk, with a link in its place.
+	disk := func(path string) (string, error) {
+		on := filepath.Join(os.Getenv("HOME"), "disk")
+		link, err := filepath.Rel(filepath.Dir(path), on)
+		return on, errors.Join(err, os.Rename(path, on), os.Symlink(link, path))
+	}
+	takeAway := func(path string) error {
+		on, err := disk(path)
+		return errors.Join(err, os.Rename(on, on+"-away"))
+	}
+	connect := func(st *Store) error {
+		on := filepath.Join(os.Getenv("HOME"), "disk")
+		return os.Rename(on+"-away", on)
+	}
+	hide := func(path string) error {
+		return errors.Join(os.Rename(path, path+"-hidden"), os.Symlink(os.DevNull, path))
+	}
+	show := func(path string) error { return os.Rename(path+"-hidden", path) }
 	for name, tc := range map[string]struct {
 		hurt         func(st *Store) error
-		open, change string // the errors of somebody who opens the store, and of somebody who changes something in it
+		open, change string                // the errors of somebody who opens the store, and of somebody who changes something in it
+		repair       func(st *Store) error // when it is not the command in the error
 	}{
-		"no key":                  {func(st *Store) error { return os.Remove(st.keyPath) }, damagedStore, damagedStore},
-		"a key that is none":      {func(st *Store) error { return os.WriteFile(st.keyPath, []byte("made up"), 0o600) }, damagedStore, damagedStore},
-		"another key":             {func(st *Store) error { return os.WriteFile(st.keyPath, []byte(strings.Repeat("ab", 32)), 0o600) }, damagedStore, damagedStore},
-		"half a file":             {func(st *Store) error { return os.Truncate(st.encPath, 40) }, damagedStore, damagedStore},
-		"nothing in the file":     {func(st *Store) error { return os.Truncate(st.encPath, 0) }, damagedStore, damagedStore},
-		"a folder in its place":   {func(st *Store) error { return errors.Join(os.Remove(st.encPath), os.Mkdir(st.encPath, 0o700)) }, damagedStore, damagedStore},
-		"no right for the folder": {func(st *Store) error { return os.Chmod(st.dir, 0) }, noRightToRead, noRightToWrite},
-		"no right for the file":   {func(st *Store) error { return os.Chmod(st.encPath, 0) }, noRightToRead, noRightToRead},
-		"no right for the key":    {func(st *Store) error { return os.Chmod(st.keyPath, 0) }, noRightToRead, noRightToRead},
-		"no right to write":       {func(st *Store) error { return os.Chmod(st.dir, 0o500) }, "", noRightToWrite},
+		"no key":                  {func(st *Store) error { return os.Remove(st.keyPath) }, damagedStore, damagedStore, nil},
+		"a key that is none":      {func(st *Store) error { return os.WriteFile(st.keyPath, []byte("made up"), 0o600) }, damagedStore, damagedStore, nil},
+		"another key":             {func(st *Store) error { return os.WriteFile(st.keyPath, []byte(strings.Repeat("ab", 32)), 0o600) }, damagedStore, damagedStore, nil},
+		"half a file":             {func(st *Store) error { return os.Truncate(st.encPath, 40) }, damagedStore, damagedStore, nil},
+		"nothing in the file":     {func(st *Store) error { return os.Truncate(st.encPath, 0) }, damagedStore, damagedStore, nil},
+		"a folder in its place":   {func(st *Store) error { return errors.Join(os.Remove(st.encPath), os.Mkdir(st.encPath, 0o700)) }, damagedStore, damagedStore, nil},
+		"no right for the folder": {func(st *Store) error { return os.Chmod(st.dir, 0) }, noRightToRead, noRightToWrite, nil},
+		"no right for the file":   {func(st *Store) error { return os.Chmod(st.encPath, 0) }, noRightToRead, noRightToRead, nil},
+		"no right for the key":    {func(st *Store) error { return os.Chmod(st.keyPath, 0) }, noRightToRead, noRightToRead, nil},
+		"no right to write":       {func(st *Store) error { return os.Chmod(st.dir, 0o500) }, "", noRightToWrite, nil},
+		"no right for the lock":   {func(st *Store) error { return os.Chmod(filepath.Join(st.dir, "vault.lock"), 0o400) }, "", noRightToWrite, nil},
+		"no right behind a link": {func(st *Store) error {
+			on, err := disk(st.dir)
+			return errors.Join(err, os.Chmod(on, 0o500))
+		}, "", noRightToWrite, nil},
+		"no right, because it belongs to somebody else": {func(st *Store) error {
+			userID = func() int { return os.Getuid() + 1 }
+			return os.Chmod(st.encPath, 0)
+		}, ofSomebodyElse, ofSomebodyElse, func(st *Store) error { return os.Chmod(st.encPath, 0o600) }},
 		"only a key that is none": {func(st *Store) error {
 			return errors.Join(os.Remove(st.encPath), os.WriteFile(st.keyPath, []byte("made up"), 0o600))
-		}, "", damagedStore},
+		}, "", damagedStore, nil},
+		// Some sandboxes show an empty device in the place of a file, and macOS also locks a folder in the Finder.
+		"a file that a sandbox hides": {func(st *Store) error { return hide(st.encPath) }, keptAway, keptAway, func(st *Store) error { return show(st.encPath) }},
+		"a key that a sandbox hides":  {func(st *Store) error { return hide(st.keyPath) }, keptAway, keptAway, func(st *Store) error { return show(st.keyPath) }},
+		"a locked folder": {func(st *Store) error { return exec.Command("chflags", "uchg", st.dir).Run() }, "", keptAway,
+			func(st *Store) error { return exec.Command("chflags", "nouchg", st.dir).Run() }},
+		"its disk is away": {func(st *Store) error { return takeAway(st.dir) }, diskAway, diskAway, connect},
+		"the disk of everything is away": {func(st *Store) error { return takeAway(filepath.Dir(st.dir)) },
+			strings.Replace(diskAway, "/vault", "", 1), strings.Replace(diskAway, "/vault", "", 1), connect},
+		"the disk of the key is away": {func(st *Store) error { return takeAway(st.keyPath) },
+			strings.Replace(diskAway, "/vault", "/vault/vault.key", 1), strings.Replace(diskAway, "/vault", "/vault/vault.key", 1), connect},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if strings.HasPrefix(name, "no right") && os.Geteuid() == 0 {
 				t.Skip("root may do everything")
 			}
+			if name == "a locked folder" && runtime.GOOS != "darwin" {
+				t.Skip("only macOS locks a folder without root")
+			}
+			t.Cleanup(func() { userID = os.Getuid })
 			home, err := filepath.EvalSymlinks(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
@@ -173,13 +232,28 @@ func TestEachErrorOfTheStoreSaysWhatHelps(t *testing.T) {
 			if err := errors.Join(st.Put(signIn), setKey("key-0")); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = os.Chmod(st.dir, 0o700) })
+			none := func(when string) {
+				t.Helper()
+				if d := CannotSave(state); d != (Damage{}) {
+					t.Errorf("%s: %+v", when, d)
+				}
+			}
+			none("a good store")
+			t.Cleanup(func() {
+				if tc.repair != nil {
+					_ = tc.repair(st)
+				}
+				_ = os.Chmod(st.dir, 0o700)
+			})
 			before := filesIn(st.dir)
 			if err := tc.hurt(st); err != nil {
 				t.Fatal(err)
 			}
-			if now := filesIn(st.dir); now != nil {
+			if now := filesIn(st.dir); now != nil && tc.repair == nil {
 				before = now
+			}
+			if d := CannotSave(state); tc.open == "" && text(d) != tc.change {
+				t.Errorf("nobody can save, but that says %+v", d)
 			}
 
 			for what, tries := range map[string]struct {
@@ -201,9 +275,16 @@ func TestEachErrorOfTheStoreSaysWhatHelps(t *testing.T) {
 			}
 
 			_, command, _ := strings.Cut(tc.change, ": ")
-			if out, err := exec.Command("sh", "-c", command).CombinedOutput(); err != nil {
-				t.Fatalf("%s: %v %s", command, err, out)
+			if tc.repair != nil {
+				command = "the repair"
+				err = tc.repair(st)
+			} else if out, e := exec.Command("sh", "-c", command).CombinedOutput(); e != nil {
+				err = fmt.Errorf("%w %s", e, out)
 			}
+			if err != nil {
+				t.Fatalf("%s: %v", command, err)
+			}
+			none("after " + command)
 			left := st.dir
 			if _, moved, ok := strings.Cut(command, "mv ~/.mcpscope/vault ~/"); ok {
 				left = filepath.Join(home, moved)
@@ -218,6 +299,47 @@ func TestEachErrorOfTheStoreSaysWhatHelps(t *testing.T) {
 				t.Errorf("after %s: %v", command, err)
 			}
 		})
+	}
+}
+
+// An old version had the store beside everything else. A person moves only its file away then, and the key that stays
+// can be the bad one.
+func TestDamagedKeyInTheOldPlace(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	state := filepath.Join(home, ".mcpscope")
+	st, err := NewStore(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Put(TokenRecord{ServerID: "notion", UpstreamURL: notionURL, AccessToken: "access-0"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"tokens.enc", "vault.key"} {
+		if err := os.Rename(filepath.Join(st.dir, name), filepath.Join(state, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if st, err = NewStore(state); err != nil || st.dir != state {
+		t.Fatalf("%s: %v", st.dir, err)
+	}
+	if err := os.WriteFile(st.keyPath, []byte("made up"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"tokens.enc", "vault.key"} {
+		_, command, _ := strings.Cut(text(st.CanSave()), "servers again: ")
+		if want := "mv ~/.mcpscope/" + name + " ~/.mcpscope/" + name + "-damaged"; command != want {
+			t.Fatalf("got  %s\nwant %s", command, want)
+		}
+		if out, err := exec.Command("sh", "-c", command).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v %s", command, err, out)
+		}
+	}
+	if err := st.CanSave(); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -296,7 +418,12 @@ func TestSignInThatNobodyCouldSave(t *testing.T) {
 			t.Errorf("%d new clients, and %v", clients, err)
 		}
 	}
-	if code, page := finish(waits); code != http.StatusInternalServerError || page != "MCPScope could not save this sign-in: "+damagedStore {
+	// The browser can be on another computer, where the command in this text would do harm.
+	computer, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, page := finish(waits); code != http.StatusInternalServerError || page != "MCPScope on "+computer+" could not save this sign-in: "+damagedStore {
 		t.Errorf("HTTP %d: %s", code, page)
 	}
 
@@ -326,7 +453,7 @@ func text(err error) string {
 // filesIn returns the names and the contents of the files of a folder, or nil when nobody may read them.
 func filesIn(dir string) map[string]string {
 	files := map[string]string{}
-	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+	err := filepath.WalkDir(dir+"/", func(path string, d os.DirEntry, err error) error { // the slash follows a link
 		if err != nil || d.IsDir() {
 			return err
 		}

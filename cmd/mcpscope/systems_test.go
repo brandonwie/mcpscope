@@ -61,8 +61,7 @@ func TestLinuxWithoutSystemd(t *testing.T) {
 	fails("restart", "MCPScope did not start the service that runs now (process 4711), so it cannot restart it. End it with: kill 4711. "+
 		"Then start `mcpscope serve` as before, if your start-up script does not do that.")
 	breakKeyStore(t, home) // then whoever ends it by hand has none any more
-	fails("restart", "MCPScope cannot open its key store, so a new service could not start. "+
-		"The one that runs now still works with the sign-ins and keys in its memory, so it stays. "+damagedStore)
+	fails("restart", cannotStart+goesOn+damagedStore)
 	if err := os.Rename(manifest.VaultDir(home), manifest.VaultDir(home)+"-damaged"); err != nil {
 		t.Fatal(err)
 	}

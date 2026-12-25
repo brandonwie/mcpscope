@@ -292,7 +292,7 @@ func testServiceWithADamagedKeyStore(t *testing.T) {
 			}
 		}
 		succeeds(t, "service status", want+"\n")
-		_, command, _ := strings.Cut(want, "servers again: ")
+		command := want[strings.LastIndex(want, ": ")+2:]
 		if out, err := exec.Command("sh", "-c", command).CombinedOutput(); err != nil {
 			t.Fatalf("%s: %v %s", command, err, out)
 		}
@@ -301,12 +301,28 @@ func testServiceWithADamagedKeyStore(t *testing.T) {
 			t.Errorf("after the repair: %s", out)
 		}
 	}
+	if os.Geteuid() != 0 { // root may write everywhere
+		keyStore(t, home)
+		noRight := func() {
+			t.Helper()
+			if err := os.Chmod(manifest.VaultDir(home), 0o500); err != nil {
+				t.Fatal(err)
+			}
+		}
+		noRight()
+		refused(wouldMiss + noRightToWrite)
+		noRight()
+		manager.end() // then there is nothing that a new one could miss
+		succeeds(t, "service restart", "Restarted the service.")
+		if err := os.Chmod(manifest.VaultDir(home), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	breakKeyStore(t, home)
-	refused("MCPScope cannot open its key store, so a new service could not start. " +
-		"The one that runs now still works with the sign-ins and keys in its memory, so it stays. " + damagedStore)
+	refused(cannotStart + goesOn + damagedStore)
 	breakKeyStore(t, home)
 	manager.end()
-	refused("MCPScope cannot open its key store, so a new service could not start. " + damagedStore + "-2")
+	refused(cannotStart + damagedStore + "-2")
 	succeeds(t, "service uninstall", "Removed the service.")
 
 	// To end the one of the app first would leave none.

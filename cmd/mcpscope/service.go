@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/broker"
-	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/renderer"
@@ -547,14 +546,20 @@ func (s serviceStatus) mayChange(verb string) error {
 	return nil
 }
 
-// canStart refuses to start a service that would end at once. One that runs has read its settings and its key store
-// before, so it still works.
+// canStart refuses to start a service that would end at once, or that would miss something. One that runs has read its
+// settings and its key store before, so it still works, and what it cannot save is only in its memory.
 func (s serviceStatus) canStart() error {
 	misses, has, fix := "read its settings", "the settings from before", "Find out more with: mcpscope doctor"
 	if _, err := manifest.Load(manifest.DefaultManifestPath()); err == nil || errors.Is(err, os.ErrNotExist) {
 		keys := oauth.FindDamage("")
+		if keys.Hidden {
+			return fmt.Errorf("MCPScope cannot tell whether a new service could start, so nothing was changed. %w", keys)
+		}
 		if keys.Err == nil {
-			return nil
+			if keys = oauth.CannotSave(""); keys.Err == nil || !s.SocketAlive {
+				return nil
+			}
+			return fmt.Errorf("The service that runs now can have sign-ins that a new one would miss, so it stays. %w", keys)
 		}
 		misses, has, fix = "open its key store", "the sign-ins and keys in its memory", keys.Error()
 	}
@@ -656,7 +661,7 @@ func startedService(before *broker.DaemonInfo) (*broker.DaemonInfo, error) {
 
 // whyNoAnswer names the error with which an installed service ended, or the file where it is.
 func whyNoAnswer() string {
-	if last := failure.LastWords(status.ServiceLog()); last != "" {
+	if last := status.LastWords(); last != "" {
 		return "It ended with this error: " + last
 	}
 	return "Its log says why: " + tilde(status.ServiceLog())
@@ -672,6 +677,9 @@ func (s serviceStatus) print(p *term.Printer) {
 	const byHand = "This computer has no systemd for your user, so your own start-up script must keep `mcpscope serve` running."
 	here := s.Installed && s.Reason != otherSetup
 	gone, obstacle := s.lostProgram(), s.canStart()
+	if keys := (oauth.Damage{}); errors.As(obstacle, &keys) && keys.Hidden { // from this program, and not from the service
+		obstacle = nil
+	}
 	switch {
 	case obstacle != nil && !s.SocketAlive:
 		p.Printf("The service is %s. %s\n", p.Red("not running"), obstacle)

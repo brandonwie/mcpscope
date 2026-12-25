@@ -66,7 +66,6 @@ func Run(ctx context.Context, m *manifest.Manifest) *Report {
 	}
 	counts := fmt.Sprintf("%d servers, %d repos", len(m.Servers), len(m.Repos))
 	rep.add(CheckResult{"manifest.validate", "ok", counts, fmt.Sprintf("The settings file is fine. Servers: %d, repositories: %d.", len(m.Servers), len(m.Repos)), ""})
-	rep.checkKeyStore()
 	rep.checkService(ctx, m)
 	rep.checkFiles(m)
 	rep.checkCodexTrust(m)
@@ -75,13 +74,29 @@ func Run(ctx context.Context, m *manifest.Manifest) *Report {
 	return rep
 }
 
-// checkKeyStore finds out why a service does not start, which only its log says.
-func (r *Report) checkKeyStore() {
-	if d := oauth.FindDamage(""); d.Err != nil {
-		r.add(CheckResult{"vault.open", "fail", d.Err.Error(), d.Why + ", so the service does not start.", d.Way + ": " + d.Command})
-		return
+// checkKeyStore finds out why a service does not start, which only its log says, or why it saves nothing. It
+// reports whether a service can start with this key store.
+func (r *Report) checkKeyStore(running bool) bool {
+	d := oauth.FindDamage("")
+	found := func(name, result, effect string) {
+		if d.Hidden { // from this program, and not from the service
+			result, effect = "warn", "."
+		}
+		r.add(CheckResult{name, result, d.Err.Error(), d.Why + effect, d.Way + ": " + d.Command})
 	}
-	r.add(CheckResult{"vault.open", "ok", "the encrypted store opens", "MCPScope can open its key store.", ""})
+	switch {
+	case d.Err != nil && running:
+		found("vault.open", "fail", ". "+status.GoesOn)
+	case d.Err != nil:
+		found("vault.open", "fail", ", so the service does not start.")
+	default:
+		r.add(CheckResult{"vault.open", "ok", "the encrypted store opens", "MCPScope can open its key store.", ""})
+		if d = oauth.CannotSave(""); d.Err != nil {
+			found("vault.save", "warn", ", so nobody can sign in or save a key.")
+		}
+		return true
+	}
+	return d.Hidden
 }
 
 // badSettings says why MCPScope cannot use its settings file, and the way back.

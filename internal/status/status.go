@@ -54,6 +54,7 @@ type Snapshot struct {
 	newer     bool   // a newer MCPScope wrote the manifest, so nothing in it is wrong
 	oldData   bool   // the folders of an older version wait for migrate-home
 	keys      oauth.Damage
+	opens     bool   // the key store opens, and keys says why nobody can save into it
 	stuck     bool   // the daemon runs but does not answer
 	lastWords string // the error with which it ended
 	blocked   bool   // the system does not let this process connect to the daemon
@@ -186,6 +187,11 @@ func snapshot(ctx context.Context, manifestPath string) (*Snapshot, error) {
 	}
 	if !s.BrokerReachable {
 		s.lastWords = WhyItEnded(context.WithoutCancel(ctx))
+	} else if s.keys.Err == nil {
+		s.keys, s.opens = oauth.CannotSave(""), true
+	}
+	if s.keys.Hidden { // from this program, and not from the service
+		s.keys = oauth.Damage{}
 	}
 	s.addServers(m, live)
 	s.addRepos(m)

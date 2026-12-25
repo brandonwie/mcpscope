@@ -163,7 +163,7 @@ func TestExplain(t *testing.T) {
 		log     = ". Read its messages in ~/.mcpscope/logs/stdio-linear.log"
 
 		keyStore = "MCPScope did not start this sign-in, because it could not save it: MCPScope may not write into its key store in ~/.mcpscope/vault. " +
-			"Give your user the right to do that: chmod -R u+rwX ~/.mcpscope/vault"
+			"Give your user the right to do that: chmod -R u+rwX ~/.mcpscope/vault/"
 	)
 	onLinux(t)
 	for _, tc := range []struct{ what, raw, want string }{

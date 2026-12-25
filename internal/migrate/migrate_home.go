@@ -132,11 +132,16 @@ func migrateHome(path string, dry bool) (*HomeReport, error) {
 		} else if !os.IsNotExist(e) {
 			return nil, e
 		}
+		if raw, e := os.ReadFile(src); e == nil && name == "vault.key" && oauth.ParseKey(raw) == nil { // it would stop the next sign-in
+			r.Skipped = append(r.Skipped, src)
+			continue
+		}
 		copies[dst] = src
 	}
 	// Never pair a legacy ciphertext with a different destination key.
 	if _, ok := copies[filepath.Join(manifest.VaultDir(state), "tokens.enc")]; ok {
 		if keys := oauth.FindDamage(old); keys.Err != nil {
+			keys.Way = strings.Replace(keys.Way, "restart the service", "run `mcpscope migrate-home` again", 1) // that comes first
 			return nil, fmt.Errorf("nothing was moved: %w", keys)
 		}
 		srcKey, e := os.ReadFile(filepath.Join(old, "vault.key"))

@@ -12,6 +12,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/version"
 )
 
@@ -69,5 +70,15 @@ func WhyItEnded(ctx context.Context) string {
 	if !ServiceInstalled() && CanInstallService(ctx) {
 		return ""
 	}
-	return failure.LastWords(ServiceLog())
+	return LastWords()
+}
+
+// LastWords returns the error at the end of the log of the service, but not the one about a key store that somebody
+// repaired since: its command would move the good one away.
+func LastWords() string {
+	last := failure.LastWords(ServiceLog())
+	if oauth.Repaired(last) {
+		return ""
+	}
+	return last
 }

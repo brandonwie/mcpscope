@@ -219,7 +219,7 @@ func TestRestoreStopsAtABusyKeyStore(t *testing.T) {
 // A restore leaves a key store alone that nobody can read. The rest goes back, and the report says why and what
 // helps. When the user only may not write there, a chmod is enough, so nothing goes back before that.
 func TestRestoreWithADamagedKeyStore(t *testing.T) {
-	const noRight = "MCPScope may not write into its key store in ~/.mcpscope/vault. Give your user the right to do that: chmod -R u+rwX ~/.mcpscope/vault"
+	const noRight = "MCPScope may not write into its key store in ~/.mcpscope/vault. Give your user the right to do that: chmod -R u+rwX ~/.mcpscope/vault/"
 	for name, prepare := range map[string]func(s *sandbox, global string) (id string){
 		"an import": func(s *sandbox, global string) string { return s.importSentry(global) },
 		"a removal": func(s *sandbox, global string) string { s.importSentry(global); return s.remove("sentry").BackupID },

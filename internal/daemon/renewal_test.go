@@ -190,7 +190,8 @@ func TestRenewalWithoutTheVault(t *testing.T) {
 	}
 }
 
-// A damaged key store does not get better by itself. So the row about it says what a person can do.
+// A damaged key store does not get better by itself. So the row about it says what a person can do, and that the
+// sign-in is lost when the service stops before that.
 func TestRenewalWithADamagedVault(t *testing.T) {
 	r := startRenewal(t, false)
 	r.d.proxy.saver.notice = time.Millisecond
@@ -202,7 +203,8 @@ func TestRenewalWithADamagedVault(t *testing.T) {
 		row = lastActivity(t, r.client)
 		return row.Method == "sign-in/save"
 	})
-	if want := "The service could not save the new sign-in of notion yet: " + words; row.Server != "notion" || row.StatusCode != 500 || row.Reason != want {
+	if want := "The service could not save the new sign-in of notion yet: " + words + ". " +
+		"If the service stops before that works, sign in again with: mcpscope login notion"; row.Server != "notion" || row.StatusCode != 500 || row.Reason != want {
 		t.Errorf("the row is %+v\nwant %s", row, want)
 	}
 	if got := asAgent(t, r.d, "notion", "tools/list", "{}"); !strings.Contains(got, `"search"`) {

@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"regexp"
 	"runtime"
@@ -418,7 +419,12 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 			return
 		}
 		if saveErr := m.Store.Put(*rec); saveErr != nil {
-			http.Error(w, fmt.Sprintf("MCPScope could not save this sign-in: %v", saveErr), http.StatusInternalServerError)
+			// With `login --ssh`, the browser is on another computer, where the command in this text would do harm.
+			at := ""
+			if name, err := os.Hostname(); err == nil {
+				at = " on " + name
+			}
+			http.Error(w, fmt.Sprintf("MCPScope%s could not save this sign-in: %v", at, saveErr), http.StatusInternalServerError)
 			go m.CancelLogin(serverID)
 			return
 		}

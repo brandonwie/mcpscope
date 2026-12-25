@@ -454,9 +454,9 @@ func TestMigrateHomeLegacyAndRestore(t *testing.T) {
 func TestMoveWithoutAGoodKeyStore(t *testing.T) {
 	const (
 		damaged = "nothing was moved: The key store in ~/.local/state/mcpscope is damaged, or the key beside it is another one. Put back a copy of it if you have one. " +
-			"If not, move it away, restart the service, and sign in to your servers again: mv ~/.local/state/mcpscope/tokens.enc ~/.local/state/mcpscope/tokens.enc-damaged"
+			"If not, move it away, run `mcpscope migrate-home` again, and sign in to your servers again: mv ~/.local/state/mcpscope/tokens.enc ~/.local/state/mcpscope/tokens.enc-damaged"
 		noRight = "nothing was moved: MCPScope may not read its key store in ~/.local/state/mcpscope. " +
-			"Give your user the right to do that, and then restart the service: chmod -R u+rwX ~/.local/state/mcpscope"
+			"Give your user the right to do that, and then run `mcpscope migrate-home` again: chmod -R u+rwX ~/.local/state/mcpscope/"
 		otherKey = "nothing was moved, because ~/.mcpscope/vault has the key of another key store. Move it away first: mv ~/.mcpscope/vault ~/.mcpscope/vault-before"
 	)
 	for name, tc := range map[string]struct {
@@ -464,6 +464,9 @@ func TestMoveWithoutAGoodKeyStore(t *testing.T) {
 		want string
 	}{
 		"no key": {func(old, _ string) error { return os.Remove(filepath.Join(old, "vault.key")) }, damaged},
+		"a key that is none": {func(old, _ string) error {
+			return os.WriteFile(filepath.Join(old, "vault.key"), []byte("made up"), 0o600)
+		}, damaged},
 		"another key": {func(old, _ string) error {
 			return os.WriteFile(filepath.Join(old, "vault.key"), []byte(strings.Repeat("ab", 32)), 0o600)
 		}, damaged},
@@ -505,12 +508,17 @@ func TestMoveWithoutAGoodKeyStore(t *testing.T) {
 			if out, err := exec.Command("sh", "-c", command).CombinedOutput(); err != nil {
 				t.Fatalf("%s: %v %s", command, err, out)
 			}
-			if _, err := MigrateHome(s.path, false); err != nil {
+			rep, err := MigrateHome(s.path, false)
+			if err != nil {
 				t.Fatalf("after %s: %v", command, err)
 			}
 			if _, there := s.keys().Get("notion", "https://mcp.notion.com/mcp"); there != (tc.want != damaged) {
 				t.Errorf("after the move, the sign-in is there: %v", there)
 			}
+			if left := slices.Contains(rep.Skipped, filepath.Join(old, "vault.key")); left != (name == "a key that is none") {
+				t.Errorf("the key stays where it was: %v", left)
+			}
+			s.must(s.keys().CanSave()) // a bad key would stop the next sign-in
 		})
 	}
 }

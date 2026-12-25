@@ -21,19 +21,25 @@ import (
 
 const restartService = "Restart it with: mcpscope service restart"
 
-// checkService asks the service how it is, and how each server is that goes through it.
+// checkService asks the service how it is, and how each server is that goes through it. While the service runs, it can
+// do without the key store, so the check of that one belongs to this.
 func (r *Report) checkService(ctx context.Context, m *manifest.Manifest) {
 	client, err := broker.NewClient(m.Broker)
 	if err != nil {
+		r.checkKeyStore(false)
 		r.add(CheckResult{"broker.config", "fail", err.Error(), "The address of the service in the settings file is wrong.", "Correct the part \"broker\" of the settings file."})
 		return
 	}
-	if err := client.Health(ctx); err != nil {
+	err = client.Health(ctx)
+	opens := r.checkKeyStore(err == nil)
+	if err != nil {
 		c := CheckResult{"broker.health", "warn", fmt.Sprintf("mcpscope daemon not reachable (%s): %v", client.Transport, err), "The service does not answer.", restartService}
 		var dial *net.OpError
 		switch {
 		case errors.Is(err, fs.ErrPermission): // it can still run
 			c.Message, c.Remediation = "The system blocks the connection to the service, as it does in a sandbox.", "Run `mcpscope doctor` in a normal terminal."
+		case errors.As(err, &dial) && dial.Op == "dial" && !dial.Timeout() && !opens:
+			c.Message, c.Remediation = "The service cannot start without its key store.", "Repair the key store first."
 		case errors.As(err, &dial) && dial.Op == "dial" && !dial.Timeout():
 			c.Message, c.Remediation = "The service is not running.", startService()
 			if last := status.WhyItEnded(context.WithoutCancel(ctx)); last != "" {
