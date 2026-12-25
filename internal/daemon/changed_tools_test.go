@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -23,62 +24,89 @@ const listChanged = `{"jsonrpc":"2.0","method":"notifications/tools/list_changed
 // changingServer is a remote server with one tool. It counts the calls that reach it, and tells who asked.
 type changingServer struct {
 	url  string
-	news chan struct{} // each one sends a notification to whoever listens
+	news chan string // each one goes out to whoever listens, and an empty one ends the stream
 
-	mu     sync.Mutex
-	tool   string // in the list, see page
-	calls  int
-	during func(req rpcRequest) (extra string) // runs before an answer, and returns what goes out in front of it
-	gone   bool                                // it does not know its session any more
+	mu      sync.Mutex
+	tool    string // in the list, see page
+	calls   int
+	during  func(req rpcRequest) (extra string) // runs before an answer, and returns what goes out in front of it
+	gone    bool                                // it does not know its session any more
+	away    bool                                // it takes no new session
+	refuses int                                 // the status for whoever wants to listen, or zero
+	session string                              // stands in every answer. Without it, only a new session has a name
 }
 
 // startChanging starts the server and an agent service that may keep the answers of its tools.
 func startChanging(t *testing.T, srv func(url string) manifest.ServerConfig) (*changingServer, *Daemon, *broker.Client) {
 	t.Helper()
-	up := &changingServer{news: make(chan struct{}), tool: page("", "get_page")}
+	up := &changingServer{news: make(chan string), tool: page("", "get_page")}
 	server := httptest.NewServer(wantsSignIn(up))
 	t.Cleanup(server.Close)
 	up.url = server.URL
 	m := webApp(map[string]manifest.ServerConfig{"notion": srv(up.url)})
 	m.Cache.Tier2ReadOnly = true
 	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, m)
+	setPauses(d, time.Hour, time.Hour) // only the test asks the server
 	signInto(t, d, client, "notion", up.url)
 	return up, d, client
 }
 
 func (s *changingServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodGet {
-		w.Header().Set("Content-Type", "text/event-stream")
-		_ = http.NewResponseController(w).Flush()
-		select {
-		case <-s.news:
-			fmt.Fprintf(w, "data: %s\n\n", listChanged)
-		case <-r.Context().Done():
-		}
-		return
-	}
 	var req rpcRequest
 	_ = json.NewDecoder(r.Body).Decode(&req)
+	known, begins := r.Header.Get("Mcp-Session-Id") != "", req.Method == "initialize"
 	s.mu.Lock()
-	during, tool, gone := s.during, s.tool, s.gone && r.Header.Get("Mcp-Session-Id") != ""
-	if s.gone = s.gone && !gone; !gone && req.Method == "tools/call" {
+	during, tool, gone, away, refuses, session := s.during, s.tool, s.gone && known, s.away, s.refuses, s.session
+	if r.Method == http.MethodPost {
+		s.gone = s.gone && !gone
+	}
+	if known && !gone && req.Method == "tools/call" {
 		s.calls++
 	}
-	answer := map[string]string{
-		"initialize": `"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{"listChanged":true}}}`,
-		"tools/list": tool,
-		"tools/call": fmt.Sprintf(`"result":{"content":[{"type":"text","text":"call %d of %s"}]}`, s.calls, r.Header.Get("Authorization")+r.Header.Get("X-Api-Key")),
+	answer, ok := map[string]string{
+		"initialize":     `"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{"listChanged":true}}}`,
+		"tools/list":     tool,
+		"tools/call":     fmt.Sprintf(`"result":{"content":[{"type":"text","text":"call %d of %s"}]}`, s.calls, r.Header.Get("Authorization")+r.Header.Get("X-Api-Key")),
+		"resources/read": `"result":{"contents":[]}`,
 	}[req.Method]
 	s.mu.Unlock()
+	if !ok {
+		answer = `"error":{"code":-32601,"message":"method not found"}`
+	}
+	if session != "" || begins {
+		w.Header().Set("Mcp-Session-Id", cmp.Or(session, "session-1"))
+	}
 	switch {
+	case r.Method == http.MethodGet && refuses != 0:
+		w.WriteHeader(refuses)
+		return
+	case r.Method == http.MethodGet:
+		w.Header().Set("Content-Type", "text/event-stream")
+		for {
+			_ = http.NewResponseController(w).Flush()
+			select {
+			case event := <-s.news:
+				if event == "" {
+					return
+				}
+				fmt.Fprintf(w, "data: %s\n\n", event)
+			case <-r.Context().Done():
+				return
+			}
+		}
 	case gone:
 		http.Error(w, "no such session", http.StatusNotFound)
+		return
+	case begins && away:
+		http.Error(w, "still starting", http.StatusServiceUnavailable)
+		return
+	case !begins && !known:
+		http.Error(w, "a session is missing", http.StatusBadRequest)
 		return
 	case len(req.ID) == 0:
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
-	w.Header().Set("Mcp-Session-Id", "session-1")
 	extra := ""
 	if during != nil {
 		extra = during(req)
@@ -151,7 +179,7 @@ func (s *changingServer) getPage(d *Daemon, times int) (string, int) {
 // reach the server, whoever brings the news and also while nobody has read the new list. The status stays as it is until then.
 func TestToolThatWritesAfterAChange(t *testing.T) {
 	for name, tell := range map[string]func(up *changingServer, d *Daemon){
-		"in the stream of events": func(up *changingServer, _ *Daemon) { up.news <- struct{}{} },
+		"in the stream of events": func(up *changingServer, _ *Daemon) { up.news <- listChanged },
 		"in front of an answer": func(up *changingServer, d *Daemon) {
 			up.change(func() { up.during = func(rpcRequest) string { return listChanged } })
 			ask(d, "resources/read", `{"uri":"page:7"}`)
@@ -255,6 +283,30 @@ func TestToolsOfAServerThatBeginsAgain(t *testing.T) {
 	ask(d, "resources/read", `{"uri":"page:7"}`) // the service hears that its session is gone, and gets another one
 	if from, calls := up.getPage(d, 2); from != "BYPASS BYPASS" || calls != 2 {
 		t.Errorf("after the new session: %s, and only %d calls reached the server", from, calls)
+	}
+}
+
+// The answer to a slow request can come from a session that the server does not know any more, while it takes no new one yet. The
+// service is not connected then: the server would refuse everything that comes without a session.
+func TestLateAnswerFromTheSessionBefore(t *testing.T) {
+	for name, method := range map[string]string{"an answer": "resources/read", "a refusal": "prompts/get"} {
+		t.Run(name, func(t *testing.T) {
+			up, d, _ := startChanging(t, remoteServer)
+			there, goOn := up.holdFirst(t, method)
+			late := make(chan string, 1)
+			go func() { late <- ask(d, method, "{}") }()
+			reached(t, there, late)
+			up.change(func() { up.gone, up.away = true, true })
+			if _, calls := up.getPage(d, 1); calls != 0 {
+				t.Fatal("the server knows the session")
+			}
+			up.change(func() { up.away = false })
+			goOn()
+			<-late
+			if answer := ask(d, "tools/call", `{"name":"get_page"}`); !strings.Contains(answer, "call 1 of") {
+				t.Errorf("the server is back, and an agent gets %s", answer)
+			}
+		})
 	}
 }
 

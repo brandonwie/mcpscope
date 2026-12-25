@@ -665,7 +665,6 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 	}
 	var refusal *upstreamRPCError
 	if errors.As(err, &refusal) && refusal.aboutTheRequest() {
-		d.changeServer(serverID, st, func() { st.connected = true })
 		return nil, err
 	}
 	var stranger *strangerRefused
@@ -687,7 +686,6 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 		if newSess != "" {
 			st.upstreamSession = newSess
 		}
-		st.connected = true
 		st.callWorks(req.Method, u.tool)
 	})
 	if !u.listing {
