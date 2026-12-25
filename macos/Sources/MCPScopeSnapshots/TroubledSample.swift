@@ -20,8 +20,7 @@ final class TroubledSample: PartialBackend {
         try changed(await sample.status()) { json in
             if hasDamagedSettings {
                 (json["catalog"], json["repos"]) = ([], [])
-                json["attention"] = [["code": "settings_damaged", "severity": "critical", "title": "The settings file is damaged",
-                                      "detail": "manifest.json, line 12: a comma is missing after \"linear\".", "action": "", "command": "mcpscope doctor"]]
+                json["attention"] = [Sample.damagedSettings]
                 return
             }
             json["catalog"] = Self.rows(json["catalog"]).map(trouble)

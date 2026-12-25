@@ -7,7 +7,7 @@ struct OverviewFirstSteps: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Step(symbol: "folder.badge.plus", title: "Connect a repository",
-                 text: "Choose its servers and the agents that get them. MCPScope makes a backup before it changes a file.") {
+                 text: "You see what changes there before anything changes, and MCPScope makes a backup first.") {
                 // The answer above has the one prominent button when something is wrong.
                 if store.overviewAnswer.headline.button == nil {
                     connect.buttonStyle(.borderedProminent)

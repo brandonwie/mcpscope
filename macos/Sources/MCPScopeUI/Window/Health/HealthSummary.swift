@@ -105,13 +105,14 @@ extension AppStore {
         switch check.name {
         case "manifest.validate" where hasLegacyHome:
             return [HealthFinding(check, glyph: .critical, repair: .moveData)]
+        // The status says these two in the same words. An older one does not look at the key store.
         case "manifest.validate":
             // A restore of a backup needs settings that MCPScope can read, so the user has to repair the file.
-            return [HealthFinding(check, glyph: .critical, help: check.remediation, repair: settingsFile)]
+            return [HealthFinding(id: "settings", glyph: .critical, title: "MCPScope cannot use its settings file", detail: check.wholeText,
+                                  repair: settingsFile, command: check.advisedCommand)]
         case "vault.open":
-            // The status says this too, in the same words. An older one does not look at the key store.
-            return [HealthFinding(id: "key store", glyph: .critical, title: "MCPScope cannot open its key store",
-                                  detail: [check.message, check.remediation].compactMap { $0 }.joined(separator: "\n"), command: check.advisedCommand)]
+            return [HealthFinding(id: "key store", glyph: .critical, title: "MCPScope cannot open its key store", detail: check.wholeText,
+                                  command: check.advisedCommand)]
         // The service has started since the check. While it does not run, the status says so, with the right button, or it
         // says what has to be repaired first.
         case "broker.health" where snapshot?.brokerReachable == true || startObstacle != nil:

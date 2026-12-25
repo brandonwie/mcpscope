@@ -31,7 +31,7 @@ private struct OldData: View {
     var body: some View {
         Section {
             HStack(spacing: Theme.gap) {
-                GlyphView(glyph: .problem, size: 26).frame(width: 32)
+                GlyphView(glyph: .critical, size: 26).frame(width: 32)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Your data must move once").font(.pageHeadline).accessibilityAddTraits(.isHeader)
                     Text("Then the service can start, and you can connect repositories.").font(.callout).foregroundStyle(.detail)

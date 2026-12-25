@@ -33,7 +33,7 @@ struct FormSheet<Fields: View>: View {
             // The menu with the saved passwords of macOS opens below a key field and would cover it there.
             if let failure {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.gap) {
-                    GlyphView(glyph: .critical, size: 13)
+                    GlyphView(glyph: .problem, size: 13)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(failure.text)
                         if let detail = failure.detail { ErrorText(detail) }

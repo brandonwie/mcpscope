@@ -36,10 +36,8 @@ extension AppStore {
     public var overviewFacts: [OverviewFact] { [serviceFact, signInFact, configFilesFact, commandLineToolFact, lastBackupFact] }
 
     private var serviceFact: OverviewFact {
-        let state = serviceState
-        // The answer above says that nobody knows the state, and why.
-        let hasGlyph = state != .unknown && [.critical, .problem].contains(state.glyph)
-        return OverviewFact(kind: .service, value: state.fact, glyph: hasGlyph ? state.glyph : nil, place: .health, help: "Open Health")
+        let state = serviceState, needsUser = [.critical, .problem].contains(state.glyph)
+        return OverviewFact(kind: .service, value: state.fact, glyph: needsUser ? state.glyph : nil, place: .health, help: "Open Health")
     }
 
     /// Counts the servers that agents use now and that need an account or a key. A paused server is a choice,

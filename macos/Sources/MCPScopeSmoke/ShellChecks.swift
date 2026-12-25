@@ -47,10 +47,10 @@ extension MCPScopeSmoke {
         try expectIcon(.stopped, ["MCPScope: the service is not running"], "the stopped service")
         let missing = item("warning", "The folder of docs-site is missing", ["code": "repo_missing", "repo": "docs-site", "action": "remove_repo"])
         for (service, line, shape) in [
-            (item("critical", "x", ["code": "service_offline", "action": "restart_service"]), "the service does not answer", .stopped),
-            (item("critical", "x", ["code": "key_store_damaged"]), "the key store does not open", .stopped),
+            (item("critical", "The MCPScope service does not answer", ["code": "service_offline", "action": "restart_service"]), "the service does not answer", .stopped),
+            (item("critical", "The key store is damaged", ["code": "key_store_damaged"]), "the key store is damaged", .stopped),
             // The system does not let MCPScope ask it. It may well run.
-            (item("warning", "The service cannot be asked", ["code": "service_offline"]), "the service cannot be asked", .needsUser),
+            (item("warning", "The MCPScope service cannot be asked from here", ["code": "service_offline"]), "the service cannot be asked from here", .needsUser),
         ] as [([String: Any], String, MenuBarState.Shape)] {
             cli.attention = [service, missing]
             await store.refresh().value

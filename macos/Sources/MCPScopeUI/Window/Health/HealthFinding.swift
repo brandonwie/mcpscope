@@ -100,6 +100,9 @@ extension AttentionItem {
 }
 
 extension DoctorCheck {
+    /// What is wrong, and below it what the user can do.
+    var wholeText: String { [message, remediation].compactMap { $0 }.joined(separator: "\n") }
+
     /// The command at the end of the advice, for Copy Command. Nil when there is none, or a list of several.
     var advisedCommand: String? {
         guard let command = remediation?.firstMatch(of: #/: ((?:mcpscope|cp|mv|chmod) .+)$/#)?.1 else { return nil }

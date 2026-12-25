@@ -7,7 +7,7 @@ struct ServiceProblem: View {
     let problem: AttentionItem
 
     var body: some View {
-        EmptyPage(problem.title, symbol: "exclamationmark.octagon", text: problem.detail) {
+        EmptyPage(problem.heading, symbol: "exclamationmark.octagon", text: problem.explanation) {
             Button(problem.buttonTitle) { store.fix(problem) }
                 .buttonStyle(.borderedProminent)
                 .disabled(store.isFixing(problem))

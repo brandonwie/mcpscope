@@ -90,8 +90,7 @@ extension Notice.Kind {
         switch self {
         case .success: return .fine
         case .info: return nil
-        case .warning: return .problem
-        case .error: return .critical
+        case .warning, .error: return .problem
         }
     }
 }

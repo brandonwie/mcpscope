@@ -267,8 +267,9 @@ extension MCPScopeSmoke {
         await store.refresh().value
         await loadChecks(store)
         let damaged = store.healthSummary.findings
-        try expect(damaged.map(\.title) == ["MCPScope's settings file ~/.mcpscope/manifest.json is damaged in line 3"] && damaged[0].glyph == .critical
-            && damaged[0].detail == "unexpected end\nCorrect the file, or put back the copy from today (later changes are lost): cp ~/a ~/b"
+        try expect(damaged.map(\.title) == ["MCPScope cannot use its settings file"] && damaged[0].glyph == .critical
+            && damaged[0].detail == "MCPScope's settings file ~/.mcpscope/manifest.json is damaged in line 3: unexpected end.\n"
+                + "Correct the file, or put back the copy from today (later changes are lost): cp ~/a ~/b"
             && damaged[0].button == "Show in Finder" && damaged[0].command == "cp ~/a ~/b", "one reason, and the way back: \(damaged)")
 
         cli.checks[0] = ("manifest.validate", "fail", "x", "The settings are still in the folders of an older version.", "Move them with: mcpscope migrate-home")
@@ -286,7 +287,7 @@ extension MCPScopeSmoke {
         try expect(blind.healthSummary.findings.map(\.button) == ["Try Again"], "a way out while nobody knows more: \(blind.healthSummary)")
         await loadChecks(blind)
         try expect(blind.answer().headline.title == "MCPScope cannot read its state"
-            && blind.healthSummary.findings.map(\.title) == ["The settings are still in the folders of an older version"],
+            && blind.healthSummary.findings.map(\.title) == ["MCPScope cannot use its settings file"],
             "the reason only once: \(blind.healthSummary)")
 
         cli.state.hasManifest = true
