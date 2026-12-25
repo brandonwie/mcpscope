@@ -14,6 +14,17 @@ struct MCPScopeSmoke {
         }
     }
 
+    /// The app looks for another copy when it does not find the tool that MCPSCOPE_BIN names, and so would these checks.
+    /// Then they would pass with an old tool that is installed on this computer.
+    static func checkNamedTool(_ environment: [String: String]) throws {
+        guard let path = environment["MCPSCOPE_BIN"], !path.isEmpty else { return }
+        var isFolder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isFolder), !isFolder.boolValue,
+              FileManager.default.isExecutableFile(atPath: path) else {
+            throw Failure(description: "MCPSCOPE_BIN names \(path), and there is no program. Build it with: go build -o \(path) ./cmd/mcpscope")
+        }
+    }
+
     static func checkServiceStatus(_ runner: CLIRunner) async throws {
         let fixture = """
         {
@@ -217,6 +228,7 @@ struct MCPScopeSmoke {
     }
 
     static func run() async throws {
+        try checkNamedTool(ProcessInfo.processInfo.environment)
         try checkGatewayExposure()
         try checkOnboardModels()
         try checkStdioModels()
