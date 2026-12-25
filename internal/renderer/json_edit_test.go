@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/scanner"
 )
 
 func mustParse(t *testing.T, src string) *JSONDoc {
@@ -113,7 +115,7 @@ func TestJSONEditPutsAnEntryBackInItsPlace(t *testing.T) {
 }
 
 func TestJSONEditRefusesWhatItCannotEdit(t *testing.T) {
-	for _, src := range []string{"{\n // note\n}", "[1]", `{"a":1,}`, "nothing", "\ufeff{}"} {
+	for _, src := range []string{"{\n // note\n}", "[1]", `{"a":1,}`, "nothing"} {
 		if _, err := ParseJSON([]byte(src)); err == nil {
 			t.Errorf("accepted %q", src)
 		}
@@ -269,4 +271,41 @@ func (r *sharedRepo) leftIn(rep *Report, rel string) string {
 		}
 	}
 	return ""
+}
+
+// Some programs on Windows put a byte order mark in front of a text. MCPScope refused such a file.
+func TestAByteOrderMarkStaysInItsPlace(t *testing.T) {
+	r := newSharedRepo(t)
+	files := map[string]string{
+		".mcp.json":          `{"mcpServers": {"figma": {"command": "my-figma"}}}`,
+		".codex/config.toml": "model = \"gpt\"\r\n",
+		agyConfig:            `{"mcpServers": {"figma": {"command": "my-figma"}}}`,
+		OpenCodeConfigRel:    "",
+	}
+	for rel, text := range files {
+		files[rel] = "\ufeff" + text
+		r.write(rel, files[rel])
+	}
+	r.render(Options{})
+	for rel, own := range files {
+		text := r.read(rel)
+		if !strings.HasPrefix(text, "\ufeff") || strings.Count(text, "\ufeff") != 1 || !strings.Contains(text, "/s/notion") || strings.Contains(own, "figma") && !strings.Contains(text, "my-figma") {
+			t.Errorf("%s: %q", rel, text)
+		}
+		if entries, err := scanner.Entries(map[string]string{".codex/config.toml": "codex", OpenCodeConfigRel: "opencode"}[rel], []byte(text)); err != nil || entries["notion"] == nil {
+			t.Errorf("%s: the scan finds %v, %v", rel, entries, err)
+		}
+	}
+	if rep := r.render(Options{CheckOnly: true}); rep.Drifted {
+		t.Errorf("not in its final state: %+v", rep)
+	}
+	r.clean()
+	for rel, own := range files {
+		if text := r.read(rel); text != own && !(own == "\ufeff" && text == "\ufeff{}\n") {
+			t.Errorf("%s after the clean: %q, want %q", rel, text, own)
+		}
+	}
+	if text, err := SetCodexTrust("\ufeffmodel = \"gpt\"\n", "/web-app", "trusted"); err != nil || !strings.HasPrefix(text, "\ufeffmodel = \"gpt\"\n") || !strings.Contains(text, `[projects."/web-app"]`) {
+		t.Errorf("the settings of Codex: %q %v", text, err)
+	}
 }

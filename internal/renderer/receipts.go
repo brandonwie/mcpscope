@@ -18,6 +18,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/scanner"
 )
 
 // receipt says what MCPScope wrote into one file. Servers has a hash of each entry that is
@@ -792,7 +793,7 @@ func marked(v, p string, raw []byte) bool {
 		Comment           string `json:"_comment"`
 		Name, Description string
 	}
-	if json.Unmarshal(raw, &doc) != nil {
+	if json.Unmarshal(scanner.WithoutMark(raw), &doc) != nil {
 		return false
 	}
 	if filepath.Base(p) == "plugin.json" {

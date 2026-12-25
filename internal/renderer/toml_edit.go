@@ -17,7 +17,11 @@ import (
 
 // Consume one logical TOML statement. A bracket inside a quoted value,
 // comment, array or multiline string can never introduce a new table.
+// A byte order mark says nothing, as a comment does.
 func statement(src string) (raw, code string, err error) {
+	if strings.HasPrefix(src, scanner.ByteOrderMark) {
+		return scanner.ByteOrderMark, "", nil
+	}
 	var quote byte
 	var stack []byte
 	multi := false

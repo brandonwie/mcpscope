@@ -175,7 +175,7 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 					} `json:"mcpServers"`
 				}
 			}
-			if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &doc) == nil {
+			if data, err := os.ReadFile(path); err == nil && json.Unmarshal(scanner.WithoutMark(data), &doc) == nil {
 				entry := doc.Projects[repoAbs].Servers[entryName]
 				chk.RenderedURL = entry.URL
 				if chk.RenderedURL == expectedURL || (legacyURL != "" && chk.RenderedURL == legacyURL) {
@@ -539,7 +539,7 @@ func renderedHasHeader(cfgPath, format, serverName, headerName, want string) boo
 			Servers entries `json:"servers"`
 		} `json:"mcp"`
 	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	if err := json.Unmarshal(scanner.WithoutMark(raw), &doc); err != nil {
 		return false
 	}
 	servers := doc.MCPServers

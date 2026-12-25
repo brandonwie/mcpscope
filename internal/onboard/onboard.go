@@ -280,7 +280,7 @@ func (i *inventory) addProjects(loc location, raw []byte) {
 	var root map[string]any
 	switch loc.vendor {
 	case "claude":
-		_ = json.Unmarshal(raw, &root) // the servers in it could be read already
+		_ = json.Unmarshal(scanner.WithoutMark(raw), &root) // the servers in it could be read already
 	case "codex":
 		root, _ = toml.Parse(string(raw))
 	}
