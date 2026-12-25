@@ -48,7 +48,7 @@ extension ConnectReview {
     private static func inApp(_ reason: String) -> String {
         reason.replacing(#/connect without ([^:`]+): `mcpscope [^`]+`/#) { "leave \($0.1) out" }
             .replacing(#/connect read only: `mcpscope [^`]+`/#) { _ in "connect read only" }
-            .replacing(#/`([^`]+)`/#) { "\u{201C}\($0.1)\u{201D}" }
+            .withoutBackticks
     }
 
     private var reasonOfCheck: String? {

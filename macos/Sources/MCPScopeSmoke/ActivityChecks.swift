@@ -116,6 +116,11 @@ extension MCPScopeSmoke {
         let own = "MCPScope: The service stopped or restarted during the request. Try again"
         let stopped = try request(["error": own, "reason": "The service stopped or restarted during the request"])
         try expect(stopped.result == "The service stopped or restarted during the request" && stopped.error == own, "the text of MCPScope has the words: \(stopped)")
+        // The column beside it has the name of the tool.
+        let refusal = "notion refused the tool `search` (HTTP 401)", refused = try request(["tool": "search", "error": "MCPScope: \(refusal). Its other tools work", "reason": refusal])
+        try expect(refused.result == "Refused (HTTP 401)" && refused.error == "MCPScope: \(refusal). Its other tools work", "one call that failed: \(refused)")
+        let prompt = try request(["method": "prompts/get", "error": "MCPScope: x", "reason": "notion refused the prompt `plan` (HTTP 403)"])
+        try expect(prompt.result == "Refused the prompt \u{201C}plan\u{201D} (HTTP 403)", "no backticks: \(prompt)")
     }
 
     private static func checkRequestTimes() throws {

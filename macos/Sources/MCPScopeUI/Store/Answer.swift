@@ -86,7 +86,7 @@ extension AppStore {
         case .warning: glyph = .problem
         case .info: glyph = item.isPause ? .paused : .note
         }
-        return .init(id: item.id, glyph: glyph, title: item.title, detail: item.detail.isEmpty ? nil : item.detail,
+        return .init(id: item.id, glyph: glyph, title: item.title.withoutBackticks, detail: item.detail.isEmpty ? nil : item.detail.withoutBackticks,
                      problem: item, button: item.buttonTitle)
     }
 
