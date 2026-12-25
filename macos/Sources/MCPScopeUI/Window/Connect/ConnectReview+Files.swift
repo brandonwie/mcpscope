@@ -74,7 +74,7 @@ extension ConnectReview {
         return !audit.sources.contains { $0.scope != "worktree" && $0.servers.contains(where: \.routesThroughProxy) }
     }
 
-    /// Servers that agents also get from somewhere else. That is no error, but a pause does not reach those.
+    /// Servers that agents also get from somewhere else, where a switch or a pause does not reach them.
     var copies: String {
         let global = conflicts("global_direct_shadows_or_duplicates"), own = conflicts("claude_project_entry_shadows")
         let names = Self.servers(global + own), them = names.count == 1 ? "it" : "them"

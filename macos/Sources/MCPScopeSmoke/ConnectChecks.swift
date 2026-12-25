@@ -625,7 +625,8 @@ extension MCPScopeSmoke {
             FolderBackend.conflict(global, "claude", server: "notion"), FolderBackend.conflict(global, "cursor", server: "notion"),
         ]]
         var review = try await review("web-app", store)
-        try expect(review.glyph == .fine && !review.isOpen && review.removal == "Also remove notion from my global settings"
+        try expect(review.glyph == .problem && review.title == "Connected, with a problem" && !review.isOpen
+            && review.removal == "Also remove notion from my global settings"
             && review.text == "notion is also in the global settings of Claude Code and Cursor. Agents could load it twice or go around MCPScope. "
                 + "Connect Again can remove it from the settings of Claude Code.", "copies that MCPScope can remove")
         review = try await choose(store) { $0.removesGlobalEntries = true }
@@ -668,7 +669,7 @@ extension MCPScopeSmoke {
             FolderBackend.conflict("global_direct_shadows_or_duplicates", "claude", server: "sentry"),
         ]]
         review = try await self.review("web-app", store)
-        try expect(review.glyph == .fine && review.text == "sentry is in the global settings of Claude Code. Agents reach it here without MCPScope. "
+        try expect(review.glyph == .problem && review.text == "sentry is in the global settings of Claude Code. Agents reach it here without MCPScope. "
             + "Remove it there if no other repository needs it.", "no second copy of a server that is not here")
     }
 

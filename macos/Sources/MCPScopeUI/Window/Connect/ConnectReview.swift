@@ -32,15 +32,19 @@ public struct ConnectReview: Equatable, Sendable {
     /// Nil for a new repo that can be connected. Read only always works.
     public var glyph: StateGlyph? {
         if row?.isReadOnly == true { return .fine }
-        return isBlocked || needsRepair ? .problem : row == nil ? nil : .fine
+        return isBlocked || isTroubled ? .problem : row == nil ? nil : .fine
     }
+
+    /// A connected repo needs a repair, or its agents get servers from the global settings too, where no switch reaches them.
+    /// Health and a connection test call these copies a problem as well.
+    private var isTroubled: Bool { needsRepair || row != nil && repo.state == .overlapsGlobalConfig }
 
     /// What the folder is, in a few words.
     public var title: String {
         if repo.checkError != nil { return "Could not be checked" }
         if row?.isReadOnly == true { return "Connected read only" }
         if !repo.isInGit { return "Not a Git repository" }
-        if row != nil { return obstacle != nil || needsRepair ? "Connected, with a problem" : "Connected" }
+        if row != nil { return obstacle != nil || isTroubled ? "Connected, with a problem" : "Connected" }
         if obstacle != nil { return "Cannot be connected yet" }
         switch state {
         case .clean: return "Ready"
