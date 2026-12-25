@@ -14,11 +14,12 @@ import (
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/audit"
-	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/renderer"
+	"github.com/brandonwie/mcpscope/internal/status"
+	"github.com/brandonwie/mcpscope/internal/t3code"
 	"github.com/brandonwie/mcpscope/internal/words"
 )
 
@@ -56,7 +57,7 @@ func RunFile(ctx context.Context, path string) *Report {
 }
 
 // Run checks the settings, the service and its servers, the config files in the repositories, and
-// what Codex and Claude Code remember about them.
+// what Codex, Claude Code and T3 Code have set for them.
 func Run(ctx context.Context, m *manifest.Manifest) *Report {
 	rep := &Report{OK: true, Checks: []CheckResult{}}
 	if err := m.Validate(); err != nil {
@@ -70,6 +71,7 @@ func Run(ctx context.Context, m *manifest.Manifest) *Report {
 	rep.checkFiles(m)
 	rep.checkCodexTrust(m)
 	rep.checkClaudeCache()
+	rep.checkT3Code(m)
 	return rep
 }
 
@@ -216,7 +218,7 @@ func (f *found) add(name, command string) {
 
 // checkCodexTrust finds the connected folders whose settings Codex ignores.
 func (r *Report) checkCodexTrust(m *manifest.Manifest) {
-	config := filepath.Join(agentDir("CODEX_HOME", ".codex"), "config.toml")
+	config := audit.CodexSettings()
 	raw, err := os.ReadFile(config)
 	trust, mistake := audit.ReadCodexTrust(string(raw))
 	var used bool
@@ -231,22 +233,18 @@ func (r *Report) checkCodexTrust(m *manifest.Manifest) {
 		if !ok {
 			continue
 		}
-		main := root
-		if place, err := gitrepo.Locate(root); err == nil {
-			main = place.Main
-		}
 		for _, dir := range append([]string{root}, audit.CoveredWorktrees(m, root, repo)...) {
-			if trust.Trusts(main, dir) {
+			if trust.In(dir) == audit.Trusted {
 				continue
 			}
 			untrusted = append(untrusted, dir)
 			// A worktree follows its main folder, so accepting that one is enough.
-			if dir == root || trust.Trusts(main, root) {
+			if dir == root || trust.In(root) == audit.Trusted {
 				open = append(open, words.Path(dir))
 			}
 		}
 	}
-	c := CheckResult{"codex.trust", "warn", "", "", "Open Codex once in each of these folders and accept its question."}
+	c := CheckResult{"codex.trust", "warn", "", "", "Open Codex once in each of these folders and accept its question, or run there: mcpscope trust"}
 	switch {
 	case !used:
 		c = CheckResult{c.Name, "ok", "no managed repo uses Codex", "No connected repository uses Codex.", ""}
@@ -301,4 +299,19 @@ func (r *Report) checkClaudeCache() {
 			"Claude Code remembers old sign-in problems and may skip servers.", "Delete " + words.Path(path) + "."}
 	}
 	r.add(c)
+}
+
+// checkT3Code finds servers that agents in T3 Code do not get as MCPScope gives them, in the words of
+// mcpscope status. Nobody without T3 Code reads about it.
+func (r *Report) checkT3Code(m *manifest.Manifest) {
+	if t3code.Read() == nil {
+		return
+	}
+	rows := status.InT3Code(m)
+	for _, a := range rows {
+		r.add(CheckResult{"t3code.servers", "warn", a.Code + ": " + a.Server, a.Title + ".", a.Detail})
+	}
+	if len(rows) == 0 {
+		r.add(CheckResult{"t3code.servers", "ok", "no server is off or has a namesake there", "T3 Code leaves your servers as they are.", ""})
+	}
 }

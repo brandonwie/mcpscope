@@ -30,7 +30,9 @@ func WriteText(p *term.Printer, s *Snapshot, repo string) {
 		for _, line := range wrap(a.Detail+" "+a.first, lineWidth-4) {
 			p.Printf("    %s\n", line)
 		}
-		p.Printf("    %s\n", p.Cyan(a.Command))
+		if a.Command != "" {
+			p.Printf("    %s\n", p.Cyan(a.Command))
+		}
 	}
 	tables := s.tables(p, items)
 	for i, r := range s.Repos {
@@ -131,7 +133,9 @@ func (s *Snapshot) tables(p *term.Printer, items []Attention) [][][]string {
 		digits = max(digits, len(strconv.Itoa(row.ToolCount)))
 	}
 	for _, a := range items {
-		problems[a.Server] = a.Code
+		if !a.aboutT3Code() {
+			problems[a.Server] = a.Code
+		}
 	}
 	tables := make([][][]string, len(s.Repos))
 	for i, r := range s.Repos {
