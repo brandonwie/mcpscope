@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -296,7 +297,7 @@ func (item *BackedUpItem) content(bundle string) ([]byte, error) {
 }
 
 // rollbackError undoes a change that failed with cause. Its caller holds the locks, which
-// Restore would wait for.
+// Restore would wait for. The backup goes away only when everything is as it was before.
 func rollbackError(stateDir, id string, cause error) error {
 	rec, err := readReceipt(stateDir, id)
 	if err == nil {
@@ -310,13 +311,15 @@ func rollbackError(stateDir, id string, cause error) error {
 
 // rollback puts everything back that the backup holds. Unlike a restore it is exact, because the
 // change was stopped a moment ago and there is no later work yet. It goes on after an error, so
-// that as much as possible comes back.
+// that as much as possible comes back. At the end it looks at everything, and names what is not as
+// it was: a write that reports no error can still have gone to another place.
 func (rec *BackupRecord) rollback(bundle string) error {
 	items := rec.restoreItems(false)
 	if err := verifySnapshots(bundle, items); err != nil {
 		return err
 	}
-	var failed error
+	slices.Reverse(items) // the settings go back last
+	slices.SortStableFunc(items, func(a, b BackedUpItem) int { return foldersFirst(&a, &b) })
 	steps := []func() error{func() error { // the files that come back can have the access token
 		for _, item := range items {
 			if item.Kind == "exclude" {
@@ -326,54 +329,94 @@ func (rec *BackupRecord) rollback(bundle string) error {
 		}
 		return nil
 	}}
-	for _, item := range slices.Backward(items) {
-		steps = append(steps, func() error {
-			if err := item.goBack(bundle); err != nil {
-				failed = errors.Join(failed, renderer.FileError(item.OriginalPath, err))
-			}
-			return nil
-		})
+	reasons := make([]error, len(items))
+	for i := range items {
+		steps = append(steps, func() error { reasons[i] = items[i].goBack(bundle); return nil })
 	}
-	return errors.Join(inOrder(steps...), failed)
+	if err := inOrder(steps...); err != nil {
+		return err
+	}
+	var left []string
+	for i, item := range items {
+		if item.isBack(bundle) { // then an error in between does not matter
+			continue
+		}
+		note := renderer.Tilde(item.OriginalPath) + " is different"
+		if reasons[i] != nil {
+			note = renderer.FileError(item.OriginalPath, reasons[i]).Error()
+		}
+		left = append(left, note)
+	}
+	if len(left) == 0 {
+		return nil
+	}
+	return fmt.Errorf("not everything is as it was before the change:\n  %s\nThe backup has these files as they were. When nothing is in the way any more, put them back with: mcpscope restore %s", strings.Join(left, "\n  "), rec.ID)
+}
+
+// foldersFirst is the order in which things go back. Folders and links come first, because files belong
+// into them. While a link stands where a folder was, a file would go to the owner of another folder.
+func foldersFirst(a, b *BackedUpItem) int { return a.rank() - b.rank() }
+
+func (item *BackedUpItem) rank() int {
+	_, err := os.Readlink(item.OriginalPath)
+	switch {
+	case item.EntryType == "dir":
+		return -2
+	case item.EntryType == "symlink", err == nil:
+		return -1
+	}
+	return 0
 }
 
 // goBack makes a path what it was before the change.
 func (item *BackedUpItem) goBack(bundle string) error {
 	now, _, err := describe(item.OriginalPath)
-	if err != nil || item.sameAs(now) {
+	switch {
+	case err != nil || item.sameAs(now):
 		return err
-	}
-	if item.EntryType == "absent" && item.Kind != "destination" && now.EntryType == "dir" && now.sum() != item.AfterSHA256 {
+	case item.Kind == "referent" && now.EntryType != "absent":
+		return nil // it is behind a link of the owner, and no change writes there
+	case item.RealDir != "" && realPath(filepath.Dir(item.OriginalPath)) != item.RealDir:
+		return errors.New("its folder is a link to another one now")
+	case item.Kind == "global_config":
+		return item.putGlobalBack(bundle)
+	case item.EntryType == "absent" && item.Kind != "destination" && now.EntryType == "dir" && now.sum() != item.AfterSHA256:
 		return errors.New("there is a folder now that has other files") // see restoration.capture
 	}
-	if err = item.putGlobalBack(bundle); errors.Is(err, errNoGlobal) {
-		err = item.putBack(bundle, now)
-	}
-	return err
+	return item.putBack(bundle, now)
 }
 
 // putGlobalBack takes back what a change did to a global agent config, which the agent can have
-// written in the same moment. It is errNoGlobal when it is not such a file.
+// written in the same moment. The file behind a link has an item of its own.
 func (item *BackedUpItem) putGlobalBack(bundle string) error {
-	if item.Kind != "global_config" || item.EntryType != "file" {
-		return errNoGlobal
-	}
 	saved, err := item.content(bundle)
-	if err != nil {
+	if err != nil || item.EntryType == "symlink" {
 		return err
 	}
-	return editGlobal(item.OriginalPath, func(now []byte) ([]byte, error) {
-		var removed, added []EntryRef
-		out, in := compareGlobals(item.OriginalPath, saved, now)
-		for _, e := range out {
-			removed = append(removed, e.EntryRef)
+	return editFile(item.OriginalPath, os.FileMode(item.Mode), func(now []byte) ([]byte, error) {
+		if now == nil {
+			return saved, nil
 		}
-		for _, e := range in {
-			added = append(added, e.EntryRef)
-		}
-		text, _, err := takeBack(item.OriginalPath, saved, now, removed, added)
+		removed, added := compareGlobals(item.OriginalPath, saved, now)
+		text, _, err := takeBack(item.OriginalPath, saved, now, refsOf(removed), refsOf(added))
 		return text, err
 	})
+}
+
+// isBack reports whether a path is as the backup has it. Of a global agent config only the servers count,
+// because its agent can have changed the rest in the meantime.
+func (item *BackedUpItem) isBack(bundle string) bool {
+	now, text, err := describe(item.OriginalPath)
+	if err != nil || item.sameAs(now) {
+		return err == nil
+	}
+	saved, err := item.content(bundle)
+	if err != nil || item.Kind != "global_config" || item.EntryType == "symlink" || now.EntryType != "file" {
+		return false
+	}
+	_, err = parseGlobal(item.OriginalPath, text)
+	removed, added := compareGlobals(item.OriginalPath, saved, text)
+	return err == nil && len(removed)+len(added) == 0
 }
 
 // putBack makes a path what it was. now says what is there.

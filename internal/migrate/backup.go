@@ -31,6 +31,7 @@ type BackedUpItem struct {
 	SymlinkTarget string        `json:"symlink_target,omitempty"`
 	SnapshotRel   string        `json:"snapshot_rel,omitempty"`
 	SHA256        string        `json:"sha256,omitempty"`
+	RealDir       string        `json:"real_dir,omitempty"` // the folder that it is in, without links
 	PrunedServers []string      `json:"pruned_servers,omitempty"`
 
 	// What the change made of it, since version 0.4. A restore needs that to tell the change
@@ -176,7 +177,7 @@ func (item *BackedUpItem) sum() string {
 // snapshotPath captures the exact pre-change state of origPath into bundleDir/objects/.
 func snapshotPath(bundleDir, kind, vendor, origPath string) (BackedUpItem, error) {
 	item, raw, err := describe(origPath)
-	item.Kind, item.Vendor = kind, vendor
+	item.Kind, item.Vendor, item.RealDir = kind, vendor, realPath(filepath.Dir(origPath))
 	var file *os.PathError
 	if errors.Is(err, os.ErrPermission) && errors.As(err, &file) {
 		err = fmt.Errorf("nothing was changed, because MCPScope may not read %s for the backup. Repair it with: %s", renderer.Tilde(file.Path), renderer.OpenCommand(file.Path))
@@ -442,8 +443,8 @@ func (rec *BackupRecord) restoreItems(includeSources bool) []BackedUpItem {
 		items = append(items, it)
 		if it.Referent != nil {
 			behind := *it.Referent
-			if it.Kind == "global_config" {
-				behind.Kind = it.Kind
+			if !slices.Contains([]string{"repo_stub", "foreign_plugin", "legacy"}, it.Kind) {
+				behind.Kind = it.Kind // such a file changes behind its link
 			}
 			items = append(items, behind)
 		}

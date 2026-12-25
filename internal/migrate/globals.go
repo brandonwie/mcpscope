@@ -157,6 +157,14 @@ func compareGlobals(path string, before, after []byte) (removed, added []globalE
 	return missing(old, now), missing(now, old)
 }
 
+// refsOf returns the entries without their text.
+func refsOf(entries []globalEntry) (refs []EntryRef) {
+	for _, e := range entries {
+		refs = append(refs, e.EntryRef)
+	}
+	return refs
+}
+
 // server describes an entry. It has no transport when the entry is not a server.
 func (e globalEntry) server() (s scanner.DiscoveredServer) {
 	value := any(nil)
@@ -179,7 +187,8 @@ func (e globalEntry) leadsToMCPScope() bool { return len(e.Object) > 1 && e.serv
 
 // takeBack returns the text of a global config without a change that MCPScope made: servers that
 // went out come back, and servers that came in go away. All other changes since then stay. notes
-// has a sentence for each server that it left alone.
+// has a sentence for each server that it left alone. saved is nil when there was no file, and then
+// the text is nil too when nothing else is in it.
 func takeBack(path string, saved, now []byte, removed, added []EntryRef) (text []byte, notes []string, err error) {
 	old, err := parseGlobal(path, saved)
 	if err != nil {
@@ -220,7 +229,26 @@ func takeBack(path string, saved, now []byte, removed, added []EntryRef) (text [
 			}
 		}
 	}
+	if saved == nil && g.empty() {
+		return nil, notes, nil
+	}
 	return g.bytes(), notes, nil
+}
+
+// empty reports whether nothing is in a config but the groups around its servers.
+func (g *globalConfig) empty() bool {
+	if g.doc == nil {
+		return strings.TrimSpace(g.toml) == ""
+	}
+	return emptyGroup(decodeJSON(g.doc.Bytes()))
+}
+
+func emptyGroup(value any) bool {
+	members, group := value.(map[string]any)
+	for _, member := range members {
+		group = group && emptyGroup(member)
+	}
+	return group
 }
 
 // replayed makes the change once more in the saved text.
@@ -240,31 +268,53 @@ func replayed(path string, saved []byte, removed, added []EntryRef, now map[stri
 // errNoGlobal reports a global config that is gone, or that MCPScope cannot edit.
 var errNoGlobal = errors.New("the file cannot be changed")
 
-// editGlobal changes the servers in a global config. Its agent can write the file at the same
-// time, and then the edit starts again from the new text.
+// editGlobal changes the servers in a global config that is there.
 func editGlobal(path string, edit func(now []byte) ([]byte, error)) error {
+	return editFile(path, 0, func(now []byte) ([]byte, error) {
+		if now == nil {
+			return nil, fmt.Errorf("%w: it is gone", errNoGlobal)
+		}
+		return edit(now)
+	})
+}
+
+// editFile changes a config file in one write. The agent can write the file at the same time, and then
+// the edit starts again from the new text. The text is nil without a file: edit can make one, which gets
+// the given mode, and it can take one away.
+func editFile(path string, mode os.FileMode, edit func(now []byte) ([]byte, error)) error {
 	for try := 1; ; try++ {
 		target := realPath(path) // a write must not replace a link of the owner
 		file, now, err := describe(target)
 		if err != nil {
 			return err
 		}
-		if file.EntryType != "file" {
-			return fmt.Errorf("%w: it is gone", errNoGlobal)
+		if file.EntryType == "file" {
+			mode = os.FileMode(file.Mode)
+		} else if file.EntryType != "absent" {
+			return fmt.Errorf("%w: a folder is in its place", errNoGlobal)
 		}
 		next, err := edit(now)
-		if err != nil || bytes.Equal(now, next) {
+		if err != nil || bytes.Equal(now, next) && (now == nil) == (next == nil) {
 			return err
 		}
-		mode := os.FileMode(file.Mode)
-		if renderer.HasToken(next) {
-			mode = 0o600 // only the owner may read it
-		}
-		if err = renderer.ReplaceFile(target, now, next, mode); !errors.Is(err, renderer.ErrFileChanged) || try == renderer.FileTries {
+		if err = replaceFile(target, now, next, mode); !errors.Is(err, renderer.ErrFileChanged) || try == renderer.FileTries {
 			return err
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+func replaceFile(path string, now, next []byte, mode os.FileMode) error {
+	if renderer.HasToken(next) {
+		mode = 0o600 // only the owner may read it
+	}
+	if next != nil {
+		return renderer.ReplaceFile(path, now, next, mode)
+	}
+	if last, err := readFile(path); err != nil || !bytes.Equal(last, now) {
+		return errors.Join(err, renderer.ErrFileChanged)
+	}
+	return os.Remove(path)
 }
 
 // WriteGlobalConfigVerified writes a global config whose text is still old. It verifies that the resolved

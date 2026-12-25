@@ -2,6 +2,7 @@ package migrate
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -97,9 +98,30 @@ func TestAConnectThatStopsLosesNothing(t *testing.T) {
 	}
 }
 
+// shareFiles puts links to a folder of the owner where the agents have their config files. Several
+// repositories can use such a folder.
+func (s *sandbox) shareFiles(web string) (shared string) {
+	s.Helper()
+	shared = filepath.Join(s.home, "shared")
+	s.write(filepath.Join(shared, "web-app.mcp.json"), `{"mcpServers": {`+postgresEntry+`}}`)
+	s.write(filepath.Join(shared, "codex", "config.toml"), "model = \"o3\"\n\n[mcp_servers.playwright]\ncommand = \"playwright-mcp\"\n")
+	s.write(filepath.Join(shared, "plugin", "plugin.json"), `{"name": "mine"}`)
+	s.write(filepath.Join(shared, "plugin", "mcp_config.json"), `{"mcpServers": {`+postgresEntry+`}}`)
+	for path, target := range map[string]string{".mcp.json": "web-app.mcp.json", ".codex": "codex", ".agents/plugins/mcpscope-repo": "plugin"} {
+		link := filepath.Join(web, path)
+		s.must(os.MkdirAll(filepath.Dir(link), 0o755))
+		s.must(os.Symlink(filepath.Join(shared, target), link))
+	}
+	return shared
+}
+
 // restorable are changes with a restore that writes many files. Some have the access token in them,
-// and one is a whole folder.
+// one is a whole folder, and in one world links lead to files that are not only for this repository.
 var restorable = map[string]func(s *sandbox, web string) (id string){
+	"connect over links": func(s *sandbox, web string) string {
+		s.shareFiles(web)
+		return s.connect(web, with("notion"), takeover).BackupID
+	},
 	"connect over the plugin of B3": func(s *sandbox, web string) string {
 		s.write(filepath.Join(web, b3Plugin, "mcp_config.json"), `{"mcpServers": {"figma": {"serverUrl": "https://mcp.figma.com/mcp"}}}`)
 		s.write(filepath.Join(web, b3Plugin, "skills", "deploy", "SKILL.md"), "# Deploy\n")
@@ -170,27 +192,29 @@ func TestARollbackThatStopsCanBeTakenBack(t *testing.T) {
 // After an error everything goes back. The backup of the change stayed in the list, and a restore of it
 // took back later work.
 func TestAChangeThatFailsLeavesNothing(t *testing.T) {
-	t.Run("restore", func(t *testing.T) {
-		for step := 0; ; step++ {
-			s := newSandbox(t)
-			s.save(catalog("notion"))
-			web := s.newRepo("web-app")
-			id := restorable["connect over the plugin of B3"](s, web)
-			before := s.work()
-			err := s.failAt(step, func() error { _, err := Restore(s.state, id); return err })
-			if err == nil {
-				break
+	for name, change := range restorable {
+		t.Run("restore of a "+name, func(t *testing.T) {
+			for step := 0; ; step++ {
+				s := newSandbox(t)
+				s.save(catalog("notion"))
+				web := s.newRepo("web-app")
+				id := change(s, web)
+				before := s.work()
+				err := s.failAt(step, func() error { _, err := Restore(s.state, id); return err })
+				if err == nil {
+					break
+				}
+				s.mentions(err, "nothing was changed", "the disk is full")
+				s.same("after the error", s.work(), before)
+				if s.last().ID != id {
+					t.Errorf("the restore failed, but its backup is in the list: %+v", s.last())
+				}
+				if t.Failed() {
+					t.Fatalf("step %d failed", step)
+				}
 			}
-			s.mentions(err, "nothing was changed", "the disk is full")
-			s.same("after the error", s.work(), before)
-			if s.last().ID != id {
-				t.Errorf("the restore failed, but its backup is in the list: %+v", s.last())
-			}
-			if t.Failed() {
-				t.Fatalf("step %d failed", step)
-			}
-		}
-	})
+		})
+	}
 	t.Run("connect", func(t *testing.T) {
 		s := newSandbox(t)
 		s.save(catalog("notion"))

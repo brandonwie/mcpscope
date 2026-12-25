@@ -249,9 +249,13 @@ func (s *sandbox) hidden(when string, dirs ...string) {
 	for _, dir := range dirs {
 		out, err := exec.Command("git", "-C", dir, "ls-files", "-z", "--others", "--exclude-standard").Output()
 		s.must(err)
-		for _, rel := range strings.Split(string(out), "\x00") {
-			if rel != "" && strings.Contains(s.read(filepath.Join(dir, rel)), token) {
-				s.Errorf("%s: Git sees %s with the access token", when, filepath.Join(dir, rel))
+		for _, rel := range strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+			path := filepath.Join(dir, rel)
+			if _, err := os.Readlink(path); err == nil {
+				continue // Git keeps only the target of a link
+			}
+			if rel != "" && strings.Contains(s.read(path), token) {
+				s.Errorf("%s: Git sees %s with the access token", when, path)
 			}
 		}
 	}

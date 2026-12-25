@@ -578,8 +578,7 @@ func (r *restoration) planFiles() {
 			}
 		}
 	}
-	rank := map[string]int{"dir": -2, "symlink": -1}
-	slices.SortStableFunc(r.files, func(a, b *BackedUpItem) int { return rank[a.EntryType] - rank[b.EntryType] })
+	slices.SortStableFunc(r.files, foldersFirst)
 }
 
 func (r *restoration) putFilesBack() error {
