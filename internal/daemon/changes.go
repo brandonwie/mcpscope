@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 )
@@ -19,10 +20,10 @@ import (
 // the repositories.
 //
 // Lock order: the lock of manifest.json, serverState.initMu, Daemon.reloadMu or
-// Daemon.folderMu, then Daemon.mu, then one of serverState.mu, sessionHub.mu, the cache and
-// the vault. eventHub.mu is always the last one, also after actMu: its holder takes no other
-// lock. A command can keep the lock of manifest.json for seconds, so nobody waits for it with
-// a lock of the daemon in hand.
+// Daemon.folderMu, then Daemon.mu, then one of serverState.mu, sessionHub.mu, learned.mu,
+// listEvents.mu, the cache and the vault. eventHub.mu is always the last one, also after actMu: its
+// holder takes no other lock. A command can keep the lock of manifest.json for seconds, so nobody waits for it
+// with a lock of the daemon in hand.
 
 // statusView holds the values of `mcpscope status --json` that this daemon can move.
 type statusView struct {
@@ -44,6 +45,7 @@ type runtimeView struct {
 	paused, connected    bool
 	lastError            string
 	tools, readOnlyTools int
+	refused              failure.RefusedCall
 }
 
 // authView is what status shows about the sign-in of one server. The stamp also moves
@@ -64,6 +66,7 @@ func (d *Daemon) changeState(fn func() error) error {
 	before := d.viewLocked()
 	err := fn()
 	d.events.publish(before.changed(d.viewLocked()))
+	d.askNewLocked()
 	return err
 }
 
@@ -211,6 +214,9 @@ func (v *runtimeView) add(st *serverState) {
 	if st.lastError != "" && (v.lastError == "" || st.lastError < v.lastError) {
 		v.lastError = st.lastError
 	}
+	if st.refused != nil && !st.refused.old {
+		v.refused = st.refused.RefusedCall
+	}
 }
 
 // refresh looks for everything that changes without a request to this daemon.
@@ -219,6 +225,7 @@ func (d *Daemon) refresh() {
 	d.maybeReloadManifest()
 	d.refreshAuth("")
 	d.refreshFolders()
+	d.ageRefusedCalls()
 }
 
 // keepToken puts the file of the local token back when it is gone, and takes over a token that
@@ -267,10 +274,12 @@ func (d *Daemon) refreshAuthLocked(account string) {
 	})
 }
 
-// signOut deletes the credentials of server id.
+// signOut deletes the credentials of server id. An open server without any goes on as before, and the
+// others are asked again whether they need some.
 func (d *Daemon) signOut(id string, srv manifest.ServerConfig) error {
 	d.reloadMu.Lock()
 	defer d.reloadMu.Unlock()
+	defer d.holdQuestions(id)()
 	before := d.authOf(id, srv)
 	var err error
 	if srv.EffectiveAuthTier() == "vaulted_header" {
@@ -278,9 +287,10 @@ func (d *Daemon) signOut(id string, srv manifest.ServerConfig) error {
 	} else {
 		err = d.oauth.Logout(id, srv.URL)
 	}
-	if err != nil {
+	if err != nil || before.status == "none" {
 		return err
 	}
+	d.forgetAnswer(id)
 	// The last look can be older than a sign-in that status has already shown. Then compare
 	// with the state right before the sign-out. When that was signed out already, the last look
 	// is the older one, and what happened in between still has to be told.
@@ -335,12 +345,16 @@ func (d *Daemon) credentialStamp(id string, srv manifest.ServerConfig) int64 {
 
 // setAuthLocked stores a new look at the vault. The connection and the cached results of a
 // server belong to one account, so they go when the account or a vaulted header changed. A
-// rotated header can leave every manifest field unchanged.
+// rotated header can leave every manifest field unchanged. An open server that gets a sign-in has a
+// connection without an account.
 func (d *Daemon) setAuthLocked(auth map[string]authView, account string) {
 	for id, st := range d.states {
 		old, known := d.auth[id]
-		rotated := known && st.srv.EffectiveAuthTier() == "vaulted_header" && old.stamp != auth[id].stamp
-		if rotated || id == account {
+		changed := known && old.stamp != auth[id].stamp && (st.srv.EffectiveAuthTier() == "vaulted_header" || old.status == "none")
+		if auth[id].stamp != 0 {
+			d.forgetAnswer(id) // after the sign-out the server is asked again
+		}
+		if changed || id == account {
 			d.resetServerLocked(id, st.srv)
 		}
 	}
@@ -354,12 +368,13 @@ const folderWait = 500 * time.Millisecond
 // repoFolder is what the daemon knows about the folder of a repository. Whoever reads that
 // folder can wait for good, for example for a network drive that is gone.
 type repoFolder struct {
-	shown     string        // what status shows about it, empty before the first look
-	worktrees string        // the other checkouts, which need the same config files
-	look      chan struct{} // closed at the end of the look that runs now, nil without one
-	since     time.Time     // the start of that look
-	next      chan struct{} // closed at the end of the look that follows, nil when nobody needs one
-	writing   bool          // the daemon writes config files there
+	folderView               // what the last look found
+	look       chan struct{} // closed at the end of the look that runs now, nil without one
+	since      time.Time     // the start of that look
+	next       chan struct{} // closed at the end of the look that follows, nil when nobody needs one
+	writing    bool          // the daemon writes config files there
+	heard      bool          // an event came that no look has followed yet
+	followed   bool          // follow runs
 }
 
 // silent reports whether the folder has not answered for that long. It needs Daemon.folderMu.
@@ -406,6 +421,7 @@ func (d *Daemon) lookAtFolders() []chan struct{} {
 		case wanted[path]:
 		case f.look == nil && !f.writing:
 			delete(d.folders, path)
+			d.lists.forget(path)
 		default: // Somebody still waits for this folder.
 			f.shown = ""
 		}
@@ -444,15 +460,20 @@ func (d *Daemon) lookLocked(path string, f *repoFolder) chan struct{} {
 
 // lookOnce reports whether one more look has to follow.
 func (d *Daemon) lookOnce(path string, f *repoFolder) bool {
-	shown, worktrees := readFolder(path)
+	view := readFolder(path, func(folder string) bool { return d.lists.watch(path, folder) })
 	d.folderMu.Lock()
 	defer d.folderMu.Unlock()
 	// The first look is no news for a client that waited for it, because the client read the
 	// folder after that. A client that did not wait can have read something older.
-	if shown != f.shown && (f.shown != "" || f.silent(folderWait)) {
+	if view.shown != f.shown && (f.shown != "" || f.silent(folderWait)) {
 		d.folderNews = true
 	}
-	f.shown, f.worktrees = shown, worktrees
+	if f.shown != "" && !view.sameWorktrees(f.folderView) { // After first looks the watcher starts anyway.
+		tell(d.changed)
+	}
+	if f.folderView = view; len(view.making) > 0 {
+		d.followLocked(path, f)
+	}
 	close(f.look)
 	f.look, f.since, f.next = f.next, time.Now(), nil
 	return f.look != nil

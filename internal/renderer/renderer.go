@@ -37,6 +37,12 @@ type Options struct {
 	// receipts name every file that is written by then, so a later Render can go on. Only after
 	// ErrGivenUp they stay as they are too.
 	Stopped func() error
+	// Missing is asked before a config file comes back that MCPScope wrote and that is gone. An error of it ends
+	// the work in the folder.
+	Missing func() error
+	// New are worktrees that Git has just made, as Git names them. The other worktrees are left out then, and the
+	// agent that comes first in each of them gets its file before all others.
+	New []string
 	// Takeover is set only by adoption after a verified backup. It replaces entries under the
 	// names that MCPScope answers for, and keeps every other entry.
 	Takeover bool
@@ -226,7 +232,7 @@ const FileTries = 10
 // the new text is complete on the disk. That takes some time, and Claude Code writes its settings all
 // day: a change in between would be gone without a word.
 func ReplaceFile(path string, old, data []byte, mode os.FileMode) error {
-	return writeFile(path, data, mode, func() error { return unchanged(path, old) })
+	return writeFile(path, data, mode, true, func() error { return unchanged(path, old) })
 }
 
 func unchanged(path string, old []byte) error {
@@ -238,12 +244,13 @@ func unchanged(path string, old []byte) error {
 }
 
 func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
-	return writeFile(path, data, mode, func() error { return nil })
+	return writeFile(path, data, mode, true, func() error { return nil })
 }
 
 // writeFile writes a file in one step, so that nobody can read a part of it. ready gets its turn right
-// before that, and its error leaves everything as it is.
-func writeFile(path string, data []byte, mode os.FileMode, ready func() error) (err error) {
+// before that, and its error leaves everything as it is. With flush the disk has the new text before that,
+// so not even a power failure takes the old one away.
+func writeFile(path string, data []byte, mode os.FileMode, flush bool, ready func() error) (err error) {
 	defer func() {
 		if err != nil {
 			err = FileError(path, err)
@@ -277,9 +284,11 @@ func writeFile(path string, data []byte, mode os.FileMode, ready func() error) (
 		_ = tmp.Close()
 		return err
 	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
+	if flush {
+		if err := writeOut(tmp); err != nil {
+			_ = tmp.Close()
+			return err
+		}
 	}
 	if err := tmp.Close(); err != nil {
 		return err

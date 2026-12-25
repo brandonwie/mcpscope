@@ -151,6 +151,39 @@ func callService(manifestPath string, limit time.Duration, call func(ctx context
 	return serviceError(tooSlow(bc, "the MCPScope service", call(ctx, bc, m)))
 }
 
+// stateOf returns what the service says about server id, or nothing when it does not know that server.
+func stateOf(ctx context.Context, bc *broker.Client, id string) (broker.ServerStatus, error) {
+	list, err := bc.ListServers(ctx)
+	for _, st := range list {
+		if st.ID == id {
+			return st, nil
+		}
+	}
+	return broker.ServerStatus{}, err
+}
+
+// answerPatience is how long a command waits for the answer of a new server. It is a variable for the
+// tests.
+var answerPatience = 3 * time.Second
+
+// answerOf is stateOf for a server that can be new. The service asks such a server first whether it
+// needs a sign-in, and this waits a moment for the answer.
+func answerOf(ctx context.Context, bc *broker.Client, id string) broker.ServerStatus {
+	ctx, cancel := context.WithTimeout(ctx, answerPatience)
+	defer cancel()
+	for {
+		st, _ := stateOf(ctx, bc, id)
+		if !st.Connecting || st.OAuthStatus != "sign_in_required" {
+			return st
+		}
+		select {
+		case <-ctx.Done():
+			return st
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
 // signOfLife asks the service for the one answer that it always has at once.
 func signOfLife(bc *broker.Client) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

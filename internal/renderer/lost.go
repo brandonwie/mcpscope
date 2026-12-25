@@ -109,8 +109,8 @@ func (r *reconciler) lost(dirs ...string) (files []LostFile, receipts map[string
 		maps.DeleteFunc(rec.Passthrough, func(name string, _ json.RawMessage) bool { return gone[name] != nil })
 		receipts[key] = rec
 		if _, err := os.Stat(dir); err != nil { // no agent works there any more, so only the text of a server counts
-			others := r.folders()
-			if r.root == "" { // it was the folder of the repository
+			others := Folders(r.m, r.slug) // also those that the caller leaves out: see Options.New
+			if r.root == "" {              // it was the folder of the repository
 				others = LinkedWorktrees(r.gitFolder())
 			}
 			for _, other := range others {

@@ -417,6 +417,11 @@ func (item *BackedUpItem) goBack(bundle string) error {
 			err = item.putBack(bundle, now)
 		}
 		return err
+	case item.Kind == "codex_trust":
+		return editGlobal(item.OriginalPath, func(now []byte) ([]byte, error) {
+			text, err := item.trustBack(bundle, string(now))
+			return []byte(text), err
+		})
 	case item.EntryType == "absent" && item.Kind != "destination" && now.EntryType == "dir" && now.sum() != item.AfterSHA256:
 		return errors.New("there is a folder now that has other files") // see restoration.capture
 	}
@@ -441,12 +446,16 @@ func (item *BackedUpItem) putGlobalBack(bundle string) error {
 	})
 }
 
-// isBack reports whether a path is as the backup has it. Of a global agent config only the servers count,
-// because its agent can have changed the rest in the meantime.
+// isBack reports whether a path is as the backup has it. Of a global agent config only the servers count, or how
+// much Codex trusts a folder, because its agent can have changed the rest in the meantime.
 func (item *BackedUpItem) isBack(bundle string) bool {
 	now, text, err := describe(item.OriginalPath)
 	if err != nil || item.sameAs(now) {
 		return err == nil
+	}
+	if item.Kind == "codex_trust" {
+		back, err := item.trustBack(bundle, string(text))
+		return err == nil && back == string(text)
 	}
 	saved, err := item.content(bundle)
 	if err != nil || item.Kind != "global_config" || item.EntryType == "symlink" || now.EntryType != "file" {

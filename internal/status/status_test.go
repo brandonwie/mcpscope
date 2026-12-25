@@ -36,7 +36,9 @@ func fixture(t *testing.T, m *manifest.Manifest) (home, path string) {
 	t.Setenv("HOME", home)
 	t.Setenv("MCPSCOPE_HOME", home)
 	t.Setenv("MCPSCOPE_STATE_DIR", home)
-	t.Setenv("XDG_CONFIG_HOME", "")
+	for _, name := range []string{"XDG_CONFIG_HOME", "CODEX_HOME", "T3CODE_HOME"} {
+		t.Setenv(name, "")
+	}
 	withoutSystemd(t)
 	m.SchemaVersion = manifest.SchemaVersion
 	m.Broker = manifest.BrokerConfig{BaseURL: "http://127.0.0.1:0", SocketPath: manifest.DefaultBroker().SocketPath}

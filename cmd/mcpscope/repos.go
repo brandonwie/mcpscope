@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/renderer"
@@ -164,6 +165,7 @@ func printAdoption(p *term.Printer, o migrate.AdoptOptions, rep *migrate.AdoptRe
 		p.Printf("No server goes through MCPScope yet. Turn one on with: mcpscope on <server> --repo %s\n", rep.Slug)
 	default:
 		p.Printf("New agent sessions use it.\n")
+		sayTrust(rep.Slug, rep.CodexTrust)
 	}
 	if rep.BackupID != "" {
 		p.Printf("Undo with: mcpscope restore %s\n", rep.BackupID)
@@ -249,6 +251,7 @@ type newRepo struct {
 
 	before, after    *manifest.Manifest
 	backup           string
+	trust            string // whether Codex uses its config files, in the words of audit.CodexTrust.Of
 	empty            string // the file of fromConfig when it has no servers
 	imported, secret []string
 	partial          []string           // servers with variables or headers that it cannot copy
@@ -283,6 +286,7 @@ func setupAddRepo(fs *flag.FlagSet) action {
 				"slug": r.slug, "path": manifest.ContractHome(dir), "imported_servers": r.imported,
 				"skipped_secret_servers": r.secret, "skipped_incomplete_servers": r.partial, "render": rendered,
 				"skipped_different_servers": r.different, "skipped_unusable_servers": r.unusable, "notes": r.notes, "backup_id": r.backup,
+				"codex_trust": r.trust,
 			}); err == nil {
 				err = e
 			}
@@ -345,6 +349,7 @@ func (r *newRepo) print() {
 		say("No server goes through MCPScope yet. Turn one on with: mcpscope on <server> --repo %s\n", r.slug)
 	default:
 		say("New agent sessions use it.\n")
+		sayTrust(r.slug, r.trust)
 	}
 	say("Undo with: mcpscope restore %s\n", r.backup)
 }
@@ -502,7 +507,7 @@ func (r *newRepo) apply(m *manifest.Manifest) error {
 		}
 		turnOn(repo, name)
 	}
-	m.Repos[r.slug] = repo
+	m.Repos[r.slug], r.trust = repo, audit.LoadCodexTrust().Of(repo)
 	return nil
 }
 

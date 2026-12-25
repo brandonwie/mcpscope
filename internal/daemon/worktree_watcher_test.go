@@ -67,7 +67,7 @@ func TestWorktreeWatcherAutoPropagatesNewWorktrees(t *testing.T) {
 		SchemaVersion: manifest.SchemaVersion,
 		Broker:        manifest.BrokerConfig{BaseURL: "http://127.0.0.1:0", SocketPath: sockPath},
 		Servers: map[string]manifest.ServerConfig{
-			"notion": {Transport: "http", URL: "https://mcp.notion.com/mcp", BrokerID: "notion", AuthTier: "broker"},
+			"notion": {Transport: "http", URL: "https://notion.invalid/mcp", BrokerID: "notion", AuthTier: "broker"},
 		},
 		Repos: map[string]manifest.RepoConfig{
 			"managed": {
@@ -244,21 +244,41 @@ func configFiles(folder string) []string {
 
 func hasFiles(folder string) func() bool { return func() bool { return len(configFiles(folder)) == 2 } }
 
-// holdGit makes each Git command that asks about a file in one folder wait at a named pipe, until
-// the test removes it. Without a file it is each command there.
-func holdGit(t *testing.T, folder, file string) string {
+// holdGit makes the first Git command in one folder wait at a named pipe. Only that one: two commands can run
+// at the same time, and a Mac often does not tell the second reader of a pipe about its end.
+func holdGit(t *testing.T, folder string) string {
 	t.Helper()
 	git, err := exec.LookPath("git")
 	noErr(t, err)
 	dir := t.TempDir()
 	pipe := makePipe(t, filepath.Join(dir, "pipe"))
-	script := fmt.Sprintf("#!/bin/sh\ncase \" $* \" in *' -C %s '*'%s '*) [ -p '%s' ] && cat '%s' >/dev/null ;; esac\nexec '%s' \"$@\"\n", folder, file, pipe, pipe, git)
+	script := fmt.Sprintf("#!/bin/sh\ncase \" $* \" in *' -C %s '*) mkdir '%s.held' 2>/dev/null && cat '%s' >/dev/null ;; esac\nexec '%s' \"$@\"\n", folder, pipe, pipe, git)
 	noErr(t, os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return pipe
 }
 
-// letGo ends the wait at the pipe of holdGit for good.
+// holdFile makes the watcher wait when it reads the file of OpenCode in a folder.
+func holdFile(t *testing.T, folder string) string {
+	t.Helper()
+	return makePipe(t, filepath.Join(folder, renderer.OpenCodeConfigRel))
+}
+
+// holdBetween waits until the watcher is at the pipe of holdFile and Claude Code has its file in that folder. A
+// reader that comes before that finds an empty file.
+func holdBetween(t *testing.T, folder, pipe string) *os.File {
+	t.Helper()
+	for {
+		held := holdReader(t, pipe)
+		if _, err := os.Stat(filepath.Join(folder, ".mcp.json")); err == nil {
+			return held
+		}
+		_, _ = held.WriteString("\n") // The reader can be gone already.
+		_ = held.Close()
+	}
+}
+
+// letGo ends the wait at the pipe of holdGit or holdFile for good.
 func letGo(t *testing.T, held *os.File) {
 	t.Helper()
 	noErr(t, os.Remove(held.Name()))
@@ -406,9 +426,9 @@ func TestShutdownDoesNotWaitForACommand(t *testing.T) {
 func TestShutdownBetweenTwoFiles(t *testing.T) {
 	folders := realRepo(t, "a", "b", "c")
 	d := newEventDaemon(t, Options{WorktreeWatchInterval: 20 * time.Millisecond}, watched(folders[0]))
-	pipe := holdGit(t, folders[2], renderer.OpenCodeConfigRel)
+	pipe := holdFile(t, folders[2])
 	start(t, d)
-	held := holdReader(t, pipe)
+	held := holdBetween(t, folders[2], pipe)
 	ended := make(chan error, 1)
 	go func() {
 		limit, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
@@ -465,7 +485,7 @@ func TestCommandGetsTheLockBetweenTwoFolders(t *testing.T) {
 	folders := realRepo(t, "a", "b", "c")
 	d := newEventDaemon(t, Options{WorktreeWatchInterval: 20 * time.Millisecond}, watched(folders[0]))
 	d.lockTurn = 0
-	pipe := holdGit(t, folders[0], "")
+	pipe := holdGit(t, folders[0])
 	start(t, d)
 	held := holdReader(t, pipe)
 	if unlock, ok := tryLock(t, d); ok {
@@ -635,7 +655,7 @@ func TestPausesBetweenTwoTries(t *testing.T) {
 func TestWorktreeGoesDuringASync(t *testing.T) {
 	folders := realRepo(t, "a", "b")
 	d := newEventDaemon(t, Options{WorktreeWatchInterval: 20 * time.Millisecond}, watched(folders[0]))
-	pipe := holdGit(t, folders[1], "")
+	pipe := holdGit(t, folders[1])
 	start(t, d)
 	held := holdReader(t, pipe)
 	runGitCmd(t, folders[0], "worktree", "remove", "--force", folders[2])
@@ -692,10 +712,12 @@ func TestSyncRunsOncePerChange(t *testing.T) {
 	d, _ := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{Repos: map[string]manifest.RepoConfig{
 		"web-app": managed(root), "docs-site": optedOut,
 	}})
-	all := map[string]*repoSync{}
-	// sync looks once, and reports whether the watcher wrote the files. A missing file shows that.
+	d.quiet = time.Hour
+	all, longAgo := map[string]*repoSync{}, time.Now().Add(-2*time.Hour)
+	// sync looks once, and reports whether the watcher wrote the file of the repository itself. A missing file
+	// shows that.
 	sync := func() bool {
-		_ = os.Remove(file)
+		_, _ = os.Remove(file), os.Chtimes(root, longAgo, longAgo)
 		d.refreshFolders()
 		d.syncWorktrees(all)
 		_, err := os.Stat(file)
@@ -719,41 +741,45 @@ func TestSyncRunsOncePerChange(t *testing.T) {
 		t.Fatal("a damaged manifest: the watcher wrote files")
 	}
 	noErr(t, os.WriteFile(d.opts.ManifestPath, good, 0o600))
+	quiet := func() error { all["web-app"].repair = time.Now(); return nil }
 	for _, step := range []struct {
 		name   string
 		change func() error
-		writes int // the files that the watcher writes: that of the repository and the missing ones
+		writes int  // the files that the watcher writes
+		own    bool // one of them is that of the repository itself
 	}{
-		{"the first look", func() error { return nil }, 2},
-		{"no change", func() error { return nil }, 0},
+		{"the first look", func() error { return nil }, 2, true},
+		{"no change", func() error { return nil }, 0, false},
 		{"a new worktree", func() error {
 			runGitCmd(t, root, "worktree", "add", "--detach", root+"-b")
 			return nil
-		}, 2},
+		}, 1, false},
 		{"a worktree is made again at its old place", func() error {
 			runGitCmd(t, root, "worktree", "remove", "--force", root+"-b")
 			runGitCmd(t, root, "worktree", "add", "--detach", root+"-b")
 			return nil
-		}, 2},
-		{"still no change", func() error { return nil }, 0},
+		}, 1, false},
+		{"still no change", func() error { return nil }, 0, false},
+		{"nothing changed for some time", quiet, 1, true},
 		{"somebody removes the repository", func() error {
 			return errors.Join(edit(d, func(m *manifest.Manifest) { delete(m.Repos, "web-app") }), d.reloadManifest())
-		}, 0},
+		}, 0, false},
 		{"somebody connects it again", func() error {
 			return errors.Join(os.WriteFile(d.opts.ManifestPath, good, 0o600), d.reloadManifest())
-		}, 1},
+		}, 1, true},
 		{"its worktrees go", func() error {
 			runGitCmd(t, root, "worktree", "remove", "--force", folders[1])
 			runGitCmd(t, root, "worktree", "remove", "--force", root+"-b")
 			return nil
-		}, 1},
-		{"the repository is gone", func() error { return os.Rename(root, root+"-gone") }, 0},
-		{"the repository is back", func() error { return os.Rename(root+"-gone", root) }, 1},
+		}, 0, false},
+		{"and then nothing changes for some time", quiet, 1, true},
+		{"the repository is gone", func() error { return os.Rename(root, root+"-gone") }, 0, false},
+		{"the repository is back", func() error { return os.Rename(root+"-gone", root) }, 1, true},
 	} {
 		before := syncs(d, "web-app")
 		noErr(t, step.change())
-		if wrote, want := sync(), step.writes > 0; wrote != want || syncs(d, "web-app") > before != want {
-			t.Fatalf("%s: wrote files: %v, want %v: %+v", step.name, wrote, want, d.activity)
+		if own := sync(); own != step.own || syncs(d, "web-app") > before != (step.writes > 0) {
+			t.Fatalf("%s: the repository got its own file: %v, want %v: %+v", step.name, own, step.own, d.activity)
 		}
 		if step.writes == 0 {
 			continue
@@ -990,9 +1016,9 @@ func TestNoFilesForALostFolderThatWasRemoved(t *testing.T) {
 	gitdir := filepath.Join(folders[0], ".git", "worktrees", "a", "gitdir")
 	content, err := os.ReadFile(gitdir)
 	noErr(t, err)
-	pipe := holdGit(t, folders[0], renderer.OpenCodeConfigRel)
+	pipe := holdFile(t, folders[0])
 	start(t, d)
-	write := holdReader(t, pipe)
+	write := holdBetween(t, folders[0], pipe)
 	makePipe(t, gitdir)
 	look := holdReader(t, gitdir)
 	noErr(t, edit(d, func(m *manifest.Manifest) { // as `mcpscope remove-repo --clean` does
@@ -1003,7 +1029,7 @@ func TestNoFilesForALostFolderThatWasRemoved(t *testing.T) {
 	}))
 	noErr(t, errors.Join(os.Remove(gitdir), os.WriteFile(gitdir, content, 0o644)))
 	release(t, look, string(content))
-	letGo(t, write)
+	release(t, write, "{}")
 	waitFor(t, "the end of the sync", idle(d, folders[0]))
 	if files := written(); len(files) > 0 {
 		t.Errorf("these files came after the removal: %v", files)

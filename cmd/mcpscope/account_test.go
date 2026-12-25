@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 )
 
@@ -42,6 +43,32 @@ func TestServersByNameOrID(t *testing.T) {
 		}
 		refuses(t, fmt.Sprintf(tc.line, "linea"), `Did you mean "linear"?`)
 	}
+}
+
+// A sign-in is not all that an agent needs. So the words at its start promise only what comes true.
+func TestWhoCanUseAServerAfterTheSignIn(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	service := &serviceState{signedOut: true, browser: true}
+	fakeService(t, home, service.ServeHTTP)
+	says := func(words string) {
+		t.Helper()
+		if out := succeeds(t, "login linear"); out != "Finish the sign-in to linear in your browser. "+words+"\n" {
+			t.Errorf("printed %q, want %q", out, words)
+		}
+	}
+	says("After that, every agent can use it.")
+	service.paused = true
+	says("It is paused everywhere. Allow it again with: mcpscope resume linear")
+	service.paused = false
+	m := readManifest(t, path)
+	for _, repo := range m.Repos {
+		repo.Servers["linear"] = manifest.ServerToggle{}
+	}
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	says("Turn it on in a repository with: mcpscope on linear")
 }
 
 func TestLoginOverSSH(t *testing.T) {

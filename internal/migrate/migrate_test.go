@@ -14,12 +14,15 @@ import (
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/audit"
+	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/daemon"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/renderer"
-	_ "github.com/brandonwie/mcpscope/internal/testenv"
+	"github.com/brandonwie/mcpscope/internal/testenv"
 )
+
+func init() { daemon.Dial = testenv.Dial }
 
 func initGitRepo(t *testing.T, dir string) {
 	t.Helper()
@@ -319,10 +322,23 @@ func TestVerifyEndToEndWithKillSwitchFalsification(t *testing.T) {
 	if err != nil || !gw.OK || gw.ExpectedEndpoint != m2.BrokerGatewayEndpointURL(vrep.RepoSlug) || len(gw.VendorChecks) != 3 || gw.LiveProbe == nil || gw.LiveProbe.UpstreamToolCount != 1 || gw.KillTest == nil || !gw.KillTest.Passed || gw.KillTest.ToolsWhileKilled != 0 || gw.KillTest.ToolsAfterRestore != 1 || !gw.KillTest.RestoredEnabled {
 		t.Fatalf("gateway verification: %+v %v", gw, err)
 	}
+	// This server lets everybody in, so it is as good without the account.
+	opts.KillTest = false
+	bc, err := broker.NewClient(m2.Broker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bc.LogoutServer(context.Background(), "notion"); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); err != nil || !gw.OK || gw.BrokerStatus.OAuthStatus != "none"; gw, err = Verify(context.Background(), opts) {
+		if time.Now().After(deadline) {
+			t.Fatalf("a server that needs no sign-in: %+v %v", gw, err)
+		}
+	}
 	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	opts.KillTest = false
 	gw, err = Verify(context.Background(), opts)
 	if err != nil || gw.OK || !strings.Contains(strings.Join(gw.Failures, " "), "next to the one for all servers") {
 		t.Fatalf("missed duplicate: %+v %v", gw, err)

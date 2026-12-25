@@ -441,7 +441,7 @@ if [ "$INSTALL" -eq 1 ]; then
   echo "$NEXT"
   case "$("$CLI_TARGET" service status --json 2>/dev/null || true)" in
     *'"loaded": true'*)
-      echo "note: the background service still runs the old build. When no agent session needs it, run: mcpscope service install"
+      echo "note: the background service still runs the old build. Agents can go on with their work when you run: mcpscope service install"
       ;;
   esac
   if [ -n "$BACKUP_PATH" ]; then

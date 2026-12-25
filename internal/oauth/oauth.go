@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -69,9 +70,12 @@ type LoginOptions struct {
 }
 
 type pendingLogin struct {
-	cancel  context.CancelFunc
-	servers []*http.Server
+	cancel    context.CancelFunc
+	listeners []net.Listener
 }
+
+// lastAnswer is how long the browser has to load the page that says what came of a sign-in.
+const lastAnswer = 2 * time.Second
 
 // Manager coordinates OAuth 2.1 discovery, PKCE browser login, and singleflight token refresh.
 type Manager struct {
@@ -180,8 +184,8 @@ func (m *Manager) Discover(ctx context.Context, upstreamURL string) (*ASMetadata
 			meta.Resource = resourceVal
 			meta.ResourceScopesSupported = prmScopes
 			return &meta, nil
-		} else {
-			lastErr = err
+		} else if lastErr = err; err == nil {
+			lastErr = fmt.Errorf("HTTP 200 from %s: no addresses for a sign-in", cand)
 		}
 	}
 	return nil, fmt.Errorf("oauth discovery failed for %s: %w", upstreamURL, lastErr)
@@ -250,7 +254,14 @@ func (m *Manager) getJSON(ctx context.Context, target string, out any) error {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("HTTP %d from %s", resp.StatusCode, target)
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(raw, out); err != nil { // such as a web page
+		return fmt.Errorf("HTTP %d from %s: %w", resp.StatusCode, target, err)
+	}
+	return nil
 }
 
 // StartLogin initiates an OAuth 2.1 PKCE S256 browser login (using either RFC 7591
@@ -433,7 +444,7 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 	for range listeners {
 		servers = append(servers, &http.Server{Handler: mux})
 	}
-	pl := &pendingLogin{cancel: cancel, servers: servers}
+	pl := &pendingLogin{cancel: cancel, listeners: listeners}
 	m.mu.Lock()
 	m.activeLogins[serverID] = pl
 	m.mu.Unlock()
@@ -447,14 +458,18 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 	}
 	go func() {
 		<-loginCtx.Done()
-		for _, srv := range servers {
-			_ = srv.Close()
-		}
 		m.mu.Lock()
 		if cur, ok := m.activeLogins[serverID]; ok && cur == pl {
 			delete(m.activeLogins, serverID)
 		}
 		m.mu.Unlock()
+		ctx, done := context.WithTimeout(context.Background(), lastAnswer)
+		defer done()
+		for _, srv := range servers {
+			if srv.Shutdown(ctx) != nil {
+				_ = srv.Close()
+			}
+		}
 	}()
 
 	browserOpened := false
@@ -480,10 +495,10 @@ func (m *Manager) CancelLogin(serverID string) {
 	delete(m.activeLogins, serverID)
 	m.mu.Unlock()
 	if ok && pl != nil {
-		pl.cancel()
-		for _, srv := range pl.servers {
-			_ = srv.Close()
+		for _, l := range pl.listeners {
+			_ = l.Close() // The next sign-in can need the same port at once.
 		}
+		pl.cancel()
 	}
 }
 
@@ -521,30 +536,42 @@ func (m *Manager) registerClient(ctx context.Context, regEndpoint, redirectURI s
 }
 
 type tokenResponse struct {
-	OK               *bool  `json:"ok,omitempty"`
-	Error            string `json:"error,omitempty"`
-	ErrorDescription string `json:"error_description,omitempty"`
-	AccessToken      string `json:"access_token"`
-	RefreshToken     string `json:"refresh_token"`
-	TokenType        string `json:"token_type"`
-	ExpiresIn        int64  `json:"expires_in"`
-	Scope            string `json:"scope"`
+	OK               *bool   `json:"ok,omitempty"`
+	Error            string  `json:"error,omitempty"`
+	ErrorDescription string  `json:"error_description,omitempty"`
+	AccessToken      string  `json:"access_token"`
+	RefreshToken     string  `json:"refresh_token"`
+	TokenType        string  `json:"token_type"`
+	ExpiresIn        seconds `json:"expires_in"`
+	Scope            string  `json:"scope"`
 	AuthedUser       *struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-		TokenType    string `json:"token_type"`
-		ExpiresIn    int64  `json:"expires_in"`
-		Scope        string `json:"scope"`
+		AccessToken  string  `json:"access_token"`
+		RefreshToken string  `json:"refresh_token"`
+		TokenType    string  `json:"token_type"`
+		ExpiresIn    seconds `json:"expires_in"`
+		Scope        string  `json:"scope"`
 	} `json:"authed_user,omitempty"`
+}
+
+// seconds is how long an access token is good, or zero when the server does not tell it. Some servers
+// write the number as text or with a fraction.
+type seconds int64
+
+// UnmarshalJSON never fails, because an odd number is no reason to lose the tokens next to it.
+func (s *seconds) UnmarshalJSON(raw []byte) error {
+	const century = 100 * 365 * 24 * 60 * 60 // many more seconds do not fit into a time.Duration
+	if n, err := strconv.ParseFloat(strings.Trim(string(raw), `" `), 64); err == nil && n > 0 {
+		*s = seconds(min(n, century))
+	}
+	return nil
 }
 
 // expiry is the end of the new access token, or zero when the server does not tell it.
 func (tr *tokenResponse) expiry() time.Time {
-	const century = 100 * 365 * 24 * 60 * 60 // many more seconds do not fit into a time.Duration
-	if tr.ExpiresIn <= 0 {
+	if tr.ExpiresIn == 0 {
 		return time.Time{}
 	}
-	return time.Now().UTC().Add(time.Duration(min(tr.ExpiresIn, century)) * time.Second)
+	return time.Now().UTC().Add(time.Duration(tr.ExpiresIn) * time.Second)
 }
 
 func (m *Manager) exchangeCode(ctx context.Context, meta *ASMetadata, serverID, upstreamURL, clientID, redirectURI, code, verifier string) (*TokenRecord, error) {
@@ -702,12 +729,16 @@ func (m *Manager) sendTokenForm(ctx context.Context, endpoint string, form url.V
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, cut := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("token endpoint HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	var tr tokenResponse
-	if err := json.Unmarshal(raw, &tr); err != nil {
+	var odd *json.UnmarshalTypeError // such as a list of scopes, which does not matter while the tokens are there
+	if err := json.Unmarshal(raw, &tr); err != nil && !errors.As(err, &odd) {
+		if cut != nil { // which says nothing about the sign-in
+			return nil, fmt.Errorf("reading the token response: %w", cut)
+		}
 		return nil, fmt.Errorf("parse token response: %w", err)
 	}
 	if tr.OK != nil && !*tr.OK {

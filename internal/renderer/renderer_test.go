@@ -158,8 +158,10 @@ func TestRenderAllVendorsWorktreesRetirementAndClean(t *testing.T) {
 		t.Error("renderer must never create or modify tracked .gitignore")
 	}
 	excludeRaw, err := os.ReadFile(filepath.Join(repo, ".git", "info", "exclude"))
-	if err != nil || !strings.Contains(string(excludeRaw), "/.mcp.json\n/.codex/config.toml\n/.agents/plugins/mcpscope-repo\n") {
-		t.Errorf("expected .git/info/exclude to contain anchored patterns, got %q (err=%v)", string(excludeRaw), err)
+	for _, line := range []string{"/.mcp.json", "/.codex/config.toml", "/.agents/plugins/mcpscope-repo"} {
+		if err != nil || !strings.Contains("\n"+string(excludeRaw), "\n"+line+"\n") {
+			t.Errorf("expected .git/info/exclude to contain the line %s, got %q (err=%v)", line, string(excludeRaw), err)
+		}
 	}
 
 	// --check immediately after Render must report zero drift

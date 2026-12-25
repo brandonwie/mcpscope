@@ -83,23 +83,22 @@ func (rec receipt) object(dir string) []string {
 
 type reconciler struct {
 	Options
-	noReceipts bool              // nothing tells what MCPScope wrote for the repository
-	traces     bool              // a file in the folder at hand shows that MCPScope wrote it
-	emptied    string            // the last file that lost everything, or would lose it
-	seenIn     string            // the folder that seen is about
-	seen       map[string]string // see seenByGit
+	noReceipts bool                   // nothing tells what MCPScope wrote for the repository
+	traces     bool                   // a file in the folder at hand shows that MCPScope wrote it
+	emptied    string                 // the last file that lost everything, or would lose it
+	git        map[string]*gitAnswers // the answers of Git about each folder
 
 	m                 *manifest.Manifest
 	slug, root, token string
 	repo              manifest.RepoConfig
 	report            *Report
 	files             map[string]receipt
-	save              func() error // writes files down
-	settings          *JSONDoc     // Claude Code's own, as they were at first
-	lock              string       // of a Git command that still changes the folder
-	unlinked          bool         // an old link is gone, and the files in its place have to come
-	seenNow           []string     // files of the owner that Git saw before hide added its first line
-	exposed           []string     // those that are hidden now
+	save              func() error    // writes files down
+	settings          *JSONDoc        // Claude Code's own, as they were at first
+	lock              string          // of a Git command that still changes the folder
+	unlinked          bool            // an old link is gone, and the files in its place have to come
+	seenNow           []string        // files of the owner that Git saw before hide added its first line
+	exposed           map[string]bool // those that are hidden now
 }
 
 const pluginDir = ".agents/plugins/" + agyPluginName
@@ -163,6 +162,9 @@ func (r *reconciler) run() (retErr error) {
 	if err := r.keepLost(r.removedFolders()...); err != nil {
 		return err
 	}
+	if r.New != nil {
+		r.beginAll(folders[1:], agents)
+	}
 	for _, dir := range folders {
 		write := func() ([]Action, error) { return r.attachAll(dir, agents) }
 		if r.EachFolder == nil {
@@ -177,8 +179,8 @@ func (r *reconciler) run() (retErr error) {
 			return err
 		}
 	}
-	if len(r.exposed) > 0 {
-		_ = r.action("all", r.root, "hidden", exposedNote(r.exposed))
+	if exposed := slices.DeleteFunc(r.seenNow, func(path string) bool { return !r.exposed[path] }); len(exposed) > 0 {
+		_ = r.action("all", r.root, "hidden", exposedNote(exposed))
 	}
 	if !r.clean {
 		return nil
@@ -200,40 +202,96 @@ func (r *reconciler) run() (retErr error) {
 
 func (r *reconciler) leaves(dir, v string) bool { return r.Leave != nil && r.Leave(dir, v) }
 
-// attachAll does the work in one folder, and returns what it did there. It saves the receipts after each change, so
-// that after a kill only the last file has to tell what came of it.
+// beginAll gives the new worktrees their files, one agent after the other, so that no agent waits for a file
+// that is not its own. Git gets its questions about the next folders in the meantime. The visit of each folder
+// follows, and it tells what went wrong.
+func (r *reconciler) beginAll(folders, agents []string) {
+	busy := func(dir string) bool { return gitrepo.Settled(dir, 0) != "" }
+	for n, v := range slices.SortedStableFunc(slices.Values(agents), byPlaceIn(soonest)) {
+		for i, dir := range folders {
+			for _, next := range folders[i:min(i+4, len(folders))] {
+				if !busy(next) {
+					r.askGit(next)
+				}
+			}
+			_, err := os.Stat(filepath.Join(dir, agentFiles[v][0]))
+			if err != nil && (n == 0 || !busy(dir)) { // The first agent has waited for Git long enough.
+				_, _ = r.attachAll(dir, []string{v})
+			}
+		}
+	}
+}
+
+// attachAll does the work in one folder, and returns what it did there, in the order of the agents.
 func (r *reconciler) attachAll(dir string, agents []string) ([]Action, error) {
 	before := len(r.report.Actions)
+	err := r.attachEach(dir, agents)
+	actions := r.report.Actions[before:]
+	slices.SortStableFunc(actions, func(a, b Action) int { return byPlaceIn(agents)(a.Vendor, b.Vendor) })
+	return actions, err
+}
+
+// attachEach saves the receipts after each change, so that after a kill only the last file has to tell what
+// came of it. Somebody can remove a worktree at any moment, and it must not come back.
+func (r *reconciler) attachEach(dir string, agents []string) error {
+	gone := func() bool { _, err := os.Stat(dir); return errors.Is(err, fs.ErrNotExist) }
 	if !r.CheckOnly && !r.DryRun {
 		r.lock = gitrepo.Settled(dir, time.Second)
 	}
+	if gone() {
+		return nil
+	}
+	if err := r.askMissing(dir, agents); err != nil {
+		return err
+	}
 	if err := r.removeTemps(writtenIn(dir)...); err != nil {
-		return r.report.Actions[before:], err
+		return err
 	}
 	if r.lock == "" { // else Git is just about to replace the files
 		if err := r.keepLost(dir); err != nil {
-			return r.report.Actions[before:], err
+			return err
 		}
 	}
 	r.traces = tracesIn(dir) // now, because cleaning takes them away
-	for _, v := range agents {
+	for _, v := range slices.SortedStableFunc(slices.Values(agents), byPlaceIn(soonest)) {
 		if r.leaves(dir, v) {
 			continue
 		}
 		r.unlinked = false
-		err := r.stopped()
-		if err == nil {
-			done := len(r.report.Actions)
-			err = r.attach(dir, v)
-			if slices.ContainsFunc(r.report.Actions[done:], Action.changed) {
-				_ = r.save() // When this does not work, the last one tells it.
-			}
+		if err := r.stopped(); err != nil || gone() {
+			return err
+		}
+		done := len(r.report.Actions)
+		err := r.attach(dir, v)
+		if slices.ContainsFunc(r.report.Actions[done:], Action.changed) {
+			_ = r.save() // When this does not work, the last one tells it.
 		}
 		if err != nil {
-			return r.report.Actions[before:], err
+			return err
 		}
 	}
-	return r.report.Actions[before:], nil
+	return nil
+}
+
+// soonest are the agents in the order in which they read their files in a new worktree. A Codex that
+// runs already does it at once, and Claude Code has to start before that.
+var soonest = []string{"codex", "claude", "opencode", "agy"}
+
+func byPlaceIn(list []string) func(a, b string) int {
+	return func(a, b string) int { return slices.Index(list, a) - slices.Index(list, b) }
+}
+
+// askMissing asks the caller before the work in a folder where a config file is gone that MCPScope wrote. Somebody
+// can be about to remove the whole folder, and then the servers in that file are not lost.
+func (r *reconciler) askMissing(dir string, agents []string) error {
+	gone := func(v string) bool {
+		_, err := os.Stat(ConfigFile(dir, v))
+		return r.files[ConfigFile(dir, v)].SHA != "" && errors.Is(err, fs.ErrNotExist)
+	}
+	if r.Missing == nil || !slices.ContainsFunc(agents, gone) {
+		return nil
+	}
+	return r.Missing()
 }
 
 // stopped asks the caller, except when an old link is gone already: the new file has the
@@ -465,7 +523,8 @@ func lookAt(m *manifest.Manifest, slug string, opts Options) *reconciler {
 }
 
 // folders returns the folders that hold the config files of the repository: its own one, and the linked
-// worktrees when it is their keeper. A worktree that has an entry of its own belongs to that one alone.
+// worktrees when it is their keeper. A worktree that has an entry of its own belongs to that one alone, and one
+// that somebody still makes is not among them.
 func (r *reconciler) folders() []string {
 	if r.root == "" { // the folder is gone
 		return nil
@@ -475,12 +534,17 @@ func (r *reconciler) folders() []string {
 	if keeper := Keeper(r.m, r.root); err != nil || place.Main != r.root || r.repo.Worktrees == "none" || keeper != "" && keeper != r.slug {
 		return folders
 	}
-	for _, wt := range LinkedWorktrees(r.root) {
-		// Git also lists the folder of a bare repository, which has no files to work with.
-		if _, linked := gitrepo.CommonDir(wt); linked && r.ownEntry(wt) == "" {
-			folders = append(folders, wt)
+	common, _ := gitrepo.CommonDir(r.root)
+	for _, wt := range gitrepo.Worktrees(common) {
+		if r.New != nil && !slices.Contains(r.New, wt.Folder) || wt.Folder == "" || wt.BeingMade() {
+			continue // The service writes there as soon as it is complete.
+		}
+		dir, err := filepath.EvalSymlinks(wt.Folder)
+		if _, linked := gitrepo.CommonDir(dir); err == nil && linked && dir != r.root && r.ownEntry(dir) == "" {
+			folders = append(folders, dir)
 		}
 	}
+	slices.Sort(folders[1:])
 	return folders
 }
 
@@ -745,6 +809,9 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 	status := "unchanged"
 	if force || !bytes.Equal(old, next) || (old == nil) != (next == nil) {
 		err := r.stopped()
+		if err == nil && old == nil && r.files[key].SHA != "" && r.Missing != nil {
+			err = r.Missing()
+		}
 		if err == nil && !r.clean {
 			err = r.announce(key, rec, old)
 		}
@@ -804,7 +871,10 @@ func (r *reconciler) write(p string, old, next []byte, mode os.FileMode) (status
 	case r.DryRun:
 		return "would_update", nil
 	case next != nil:
-		return "updated", writeFile(p, next, mode, func() error { return r.ready(p, old) })
+		// The disk needs a hundredth of a second right after a checkout, and an agent can wait for a new file.
+		// Nothing gets lost with such a file: when it is empty after a power failure, the next pass fills it. But
+		// one that takes the place of a link has the servers that were behind it.
+		return "updated", writeFile(p, next, mode, old != nil || r.unlinked, func() error { return r.ready(p, old) })
 	}
 	if err = r.ready(p, old); err == nil {
 		err = os.Remove(p)

@@ -2,6 +2,7 @@ package gitrepo
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -93,6 +94,20 @@ func hasIndex(dir string) bool {
 	return !errors.Is(err, os.ErrNotExist)
 }
 
+// IndexState changes when Git writes the index of the working tree that holds dir, so it tells whether an
+// older answer of Shared still counts. It is "" without an index.
+func IndexState(dir string) string {
+	place, err := Locate(dir)
+	if err != nil {
+		return ""
+	}
+	fi, err := os.Stat(filepath.Join(gitDir(place.Top), "index"))
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprint(fi.ModTime().UnixNano(), fi.Size())
+}
+
 // Settled waits until Git has finished a change of the working tree that holds dir, for example
 // a switch to another branch. It returns the lock file that is still there after the time, or "".
 // A new working tree without an index counts as finished: Shared asks the commit there.
@@ -102,7 +117,7 @@ func Settled(dir string, wait time.Duration) (lock string) {
 		return ""
 	}
 	lock = filepath.Join(gitDir(place.Top), "index.lock")
-	for end := time.Now().Add(wait); ; time.Sleep(20 * time.Millisecond) {
+	for end := time.Now().Add(wait); ; time.Sleep(5 * time.Millisecond) {
 		if _, err := os.Stat(lock); err != nil {
 			return ""
 		}

@@ -15,6 +15,14 @@ func remote(name, signIn string) Server {
 	return Server{ServerInfo: ServerInfo{Name: name, Transport: "http", AuthTier: "broker", OAuthStatus: signIn}, Connected: true}
 }
 
+// refused is a server that shows its tools to everybody and refused a call of an agent.
+func refused(name string, offersSignIn bool) Server {
+	s := remote(name, "none")
+	s.ToolCount = 3
+	s.RefusedCall = &failure.RefusedCall{Method: "tools/call", Tool: "private", HTTPStatus: 401, OffersSignIn: offersSignIn}
+	return s
+}
+
 func repo(slug string, servers ...string) Repo {
 	r := Repo{Slug: slug, AbsPath: "/code/" + slug, PathExists: true, Vendors: []string{"claude"}}
 	for _, name := range servers {
@@ -43,6 +51,13 @@ func TestAttention(t *testing.T) {
 	const givenUp = `Post "https://mcp.example.com": context canceled`
 	paused := remote("sentry", "disabled")
 	paused.Killed = true
+	atWork := online([]Server{remote("linear", "authenticated")}, repo("web-app", "linear"))
+	atWork.keys = oauth.Damage{Err: errors.New("no"), Why: "It is damaged", Way: "Move it away", Command: "mv vault vault-damaged"}
+	wiki := func(offersSignIn bool, lastError string) *Snapshot {
+		s := refused("deepwiki", offersSignIn)
+		s.LastError = lastError
+		return online([]Server{paused, s}, repo("web-app", "deepwiki", "sentry"))
+	}
 	figma := remote("figma", "header_missing")
 	figma.toSave = []string{"X-Api-Key", "X-App-Key"}
 	readOnly, off, moved := repo("docs-site", "linear"), repo("web-app", "linear"), repo("mobile-app", "linear")
@@ -54,6 +69,24 @@ func TestAttention(t *testing.T) {
 	}{
 		"everything works": {
 			online([]Server{remote("linear", "authenticated")}, repo("web-app", "linear")), nil,
+		},
+		"a server that needs no sign-in": {
+			online([]Server{remote("deepwiki", "none")}, repo("web-app", "deepwiki")), nil,
+		},
+		"a call that such a server refused": {
+			wiki(false, ""),
+			[]string{
+				"call_refused/info/deepwiki//set_header/mcpscope vault set-header deepwiki <header> --value-stdin",
+				"server_paused/info/sentry//resume/mcpscope resume sentry",
+			},
+		},
+		"a refused call where somebody can sign in": {
+			wiki(true, ""),
+			[]string{"call_refused/info/deepwiki//sign_in/mcpscope login deepwiki", "server_paused/info/sentry//resume/mcpscope resume sentry"},
+		},
+		"a problem counts more than a refused call": {
+			wiki(true, "upstream deepwiki HTTP 502"),
+			[]string{"server_error/warning/deepwiki///mcpscope verify web-app deepwiki", "server_paused/info/sentry//resume/mcpscope resume sentry"},
 		},
 		"no service hides what only the service knows": {
 			&Snapshot{Catalog: []Server{remote("linear", "daemon_offline"), paused}, Repos: []Repo{repo("web-app", "linear", "sentry"), moved}},
@@ -75,8 +108,10 @@ func TestAttention(t *testing.T) {
 			&Snapshot{damaged: "The file is damaged", oldData: true}, []string{"settings_damaged/critical////mcpscope doctor"},
 		},
 		"a key store that nobody can open is why the service does not start": {
-			&Snapshot{keys: oauth.Damage{Err: errors.New("no"), Why: "It is damaged", Way: "Move it away", Command: "mv vault vault-damaged"}},
-			[]string{"key_store_damaged/critical////mv vault vault-damaged"},
+			&Snapshot{keys: atWork.keys}, []string{"key_store_damaged/critical////mv vault vault-damaged"},
+		},
+		"a service that runs works without its key store": {
+			atWork, []string{"key_store_damaged/warning////mv vault vault-damaged"},
 		},
 		"settings of an older version replace the missing service": {
 			&Snapshot{oldData: true, Catalog: []Server{paused}, Repos: []Repo{repo("web-app", "sentry")}},

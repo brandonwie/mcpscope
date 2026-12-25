@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/failure"
 )
 
 // signInServer answers like a server with a sign-in. change can replace what it says about itself.
@@ -169,11 +171,89 @@ func TestASignInPageOfAnotherServer(t *testing.T) {
 	}
 }
 
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Somebody ends a sign-in while the browser loads its last page. The browser gets a page that says why, and
+// not a connection that breaks off.
+func TestEndedSignInStillAnswers(t *testing.T) {
+	m, own := signInServer(t, false, nil)
+	web, asked := m.HTTPClient.Transport, make(chan struct{})
+	m.HTTPClient.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/token" {
+			return web.RoundTrip(r)
+		}
+		close(asked)
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})
+	start, err := m.StartLogin(context.Background(), "notion", own+"/mcp", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := url.Parse(start.AuthURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		<-asked
+		m.CancelLogin("notion")
+	}()
+	resp, err := http.Get(start.RedirectURI + "?" + url.Values{"code": {"code-1"}, "state": {page.Query().Get("state")}}.Encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if text, err := io.ReadAll(resp.Body); err != nil || resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(text), "Token exchange failed") {
+		t.Errorf("HTTP %d, error %v: %s", resp.StatusCode, err, text)
+	}
+}
+
 // TestOpenBrowserOpensOnlyWebPages uses addresses for which nothing would happen without the check.
 func TestOpenBrowserOpensOnlyWebPages(t *testing.T) {
 	for _, address := range []string{"no-such-program://x", "/no/such/file", "-no-such-option"} {
 		if err := OpenBrowser(address); err == nil {
 			t.Errorf("%q was opened", address)
 		}
+	}
+}
+
+// A server that has no sign-in says so in more than one way. The one that has a problem, or that breaks off,
+// says nothing about it.
+func TestServerWithoutASignIn(t *testing.T) {
+	answers := func(code int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(code)
+			_, _ = io.WriteString(w, body)
+		}
+	}
+	for name, tc := range map[string]struct {
+		server   http.HandlerFunc
+		err      string
+		noSignIn bool
+	}{
+		"nothing there":   {answers(404, "not found"), "HTTP 404 from ", true},
+		"no such request": {answers(405, ""), "HTTP 405 from ", true},
+		"a web page":      {answers(200, "<!doctype html>"), "HTTP 200 from ", true},
+		"an empty page":   {answers(200, ""), "HTTP 200 from ", true},
+		"no addresses":    {answers(200, `{"issuer":"deepwiki"}`), "HTTP 200 from ", true},
+		"a problem":       {answers(503, ""), "HTTP 503 from ", false},
+		"half an answer": {func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			_, _ = io.WriteString(w, `{"issuer":`)
+		}, "unexpected EOF", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(tc.server)
+			defer srv.Close()
+			_, err := NewManager(nil).Discover(context.Background(), srv.URL+"/mcp")
+			if err == nil || !strings.Contains(err.Error(), tc.err) || strings.Contains(err.Error(), "%!") {
+				t.Fatalf("got the error %v, want %q", err, tc.err)
+			}
+			if got := failure.NoSignIn(err.Error()); got != tc.noSignIn {
+				t.Errorf("NoSignIn(%q) = %v", err, got)
+			}
+		})
 	}
 }

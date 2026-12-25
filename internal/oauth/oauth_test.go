@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/brandonwie/mcpscope/internal/failure"
 )
 
 func TestEncryptedStoreRoundTripAndURLBindingIsolation(t *testing.T) {
@@ -372,5 +375,66 @@ func TestRefusalOfOldTokens(t *testing.T) {
 				t.Errorf("got %v, want %v", err, tc.want)
 			}
 		})
+	}
+}
+
+// The tokens of an answer come only once. So nothing odd that stands next to them may cost them, and
+// many token servers write the seconds in their own way.
+func TestOddTokenAnswers(t *testing.T) {
+	const hour, century = time.Hour, 100 * 365 * 24 * time.Hour
+	var answer string
+	tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(answer)) }))
+	defer tokens.Close()
+	st, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rest, want := range map[string]time.Duration{
+		`"expires_in":3600`: hour, `"expires_in":3600.0`: hour, `"expires_in":3.6e3`: hour, `"expires_in":"3600"`: hour, `"expires_in":" 3600.0 "`: hour,
+		`"expires_in":9223372036854775807`: century, `"expires_in":1e300`: century, `"expires_in":"99999999999999999999"`: century, `"expires_in":"Infinity"`: century,
+		`"expires_in":0`: 0, `"expires_in":-5`: 0, `"expires_in":null`: 0, `"expires_in":""`: 0, `"expires_in":"soon"`: 0, `"expires_in":[]`: 0, `"expires_in":{}`: 0, `"expires_in":true`: 0, `"expires_in":"NaN"`: 0,
+		`"scope":["read","write"],"expires_in":3600`: hour, `"token_type":5,"expires_in":"3600"`: hour, `"error":{}`: 0,
+	} {
+		for _, form := range []string{`{"access_token":"access-1","refresh_token":"refresh-1",%s}`, `{"ok":true,"authed_user":{"access_token":"access-1","refresh_token":"refresh-1",%s}}`} {
+			answer = fmt.Sprintf(form, rest)
+			started := time.Now()
+			got, err := NewManager(st).postTokenForm(context.Background(), tokens.URL, url.Values{})
+			if err != nil || got.AccessToken != "access-1" || got.RefreshToken != "refresh-1" {
+				t.Errorf("%s: %v", answer, err)
+				continue
+			}
+			end := got.expiry()
+			if want == 0 && !end.IsZero() || want > 0 && (end.Before(started.Add(want)) || end.After(time.Now().Add(want))) {
+				t.Errorf("%s ends %s, want after %s", answer, end, want)
+			}
+		}
+	}
+	for text, want := range map[string]string{
+		`<html>`: "parse token response", `{"access_token":5}`: "missing access_token", `["access-1"]`: "missing access_token",
+		`{"ok":false,"error":"invalid_grant","expires_in":"soon"}`: "invalid_grant",
+	} {
+		answer = text
+		if _, err := NewManager(st).postTokenForm(context.Background(), tokens.URL, url.Values{}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", text, err, want)
+		}
+	}
+}
+
+// A connection that breaks says nothing about the sign-in. A whole answer counts all the same.
+func TestTokenAnswerThatBreaksOff(t *testing.T) {
+	for answer, works := range map[string]bool{`{"access_token":"acc`: false, `{"access_token":"access-1","refresh_token":"refresh-1"}`: true} {
+		tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "1000")
+			_, _ = w.Write([]byte(answer))
+		}))
+		st := signedIn(t, tokens.URL)
+		token, err := NewManager(st).GetValidToken(context.Background(), "notion", notionURL, false)
+		tokens.Close()
+		if works && (err != nil || token != "access-1") {
+			t.Errorf("all of the answer came, but %v", err)
+		}
+		if !works && (err == nil || failure.Server{Name: "notion"}.Explain(err.Error()).Cause != "notion closed the connection") {
+			t.Errorf("half of the answer came, and the error is %v", err)
+		}
 	}
 }

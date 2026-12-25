@@ -51,7 +51,7 @@ func setupBackups(fs *flag.FlagSet) action {
 
 // backupMakers says which changes can be restored. A switch has no backup, and who does not know that
 // would take back more than the switch.
-const backupMakers = "Connecting, disconnecting, importing, moving, removing and starting over make one. Take a switch back with mcpscope on or off."
+const backupMakers = "Connecting, disconnecting, importing, moving, removing, starting over and mcpscope trust make one. Take a switch back with mcpscope on or off."
 
 func printBackups(p *term.Printer, list []migrate.BackupRecord) {
 	if len(list) == 0 {
@@ -134,7 +134,7 @@ func parseAge(age string) (time.Duration, error) {
 var changeWords = map[string]string{
 	"connect": "connected", "read_only": "connected read only:", "disconnect": "disconnected", "restore": "restored",
 	"import": "imported servers", "move": "moved the files of version 0.2", "start_over": "started over", "remove": "removed",
-	"agents": "changed the agents of", "lost": "kept lost servers of",
+	"agents": "changed the agents of", "trust": "let Codex trust", "lost": "kept lost servers of",
 }
 
 // changeOf names the change that a restore of a backup takes back. all are the backups that there
@@ -145,7 +145,7 @@ func changeOf(b migrate.BackupRecord, all []migrate.BackupRecord) string {
 		words = b.Kind
 	}
 	switch {
-	case b.RepoPath != "": // the other kinds are not about one repository
+	case b.RepoPath != "", b.Kind == "trust": // the other kinds are not about one repository
 		return words + " " + b.RepoSlug
 	case b.Server != "":
 		return words + " " + b.Server

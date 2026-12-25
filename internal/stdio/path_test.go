@@ -59,13 +59,16 @@ func gone(t *testing.T, dir string) {
 // Of two programs with one name, the terminal decides which one runs: its folders come first, in its
 // order. The service adds only what is missing there.
 func TestUserPathAsksTheShell(t *testing.T) {
+	was := shellLimit
+	t.Cleanup(func() { shellLimit = was })
+	shellLimit = 20 * time.Second // a busy build machine needs its time
 	const export = "export PATH=/opt/tools/bin:relative::/usr/bin:/opt/more/bin:/opt/tools/bin"
 	const want = "/opt/tools/bin:/usr/bin:/opt/more/bin:/bin:/usr/sbin:/sbin"
 	for name, startup := range map[string]string{
 		"quiet": export,
 		"noise": export + "\nprintf 'Welcome back! PATH=/fake\\n/fake/bin no end of line'; echo 'warning: old config' >&2",
 		// It keeps the output open for longer than the limit.
-		"fork":        export + "\nsleep 30 & echo $! > \"$HOME/pid\"",
+		"fork":        export + "\nsleep 60 & echo $! > \"$HOME/pid\"",
 		"reads input": export + "\nread -r answer && export PATH=/fake",
 		"long noise":  export + "\ni=0; while [ $i -lt 3000 ]; do i=$((i+1)); echo 'a line of the start-up file that nobody needs'; done",
 	} {

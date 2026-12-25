@@ -5,11 +5,13 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
@@ -37,6 +39,7 @@ type switchResult struct {
 	Removed  bool             `json:"removed,omitempty"` // the server is off the list, with `off --remove`
 
 	agents   []string // that can use the server in this repository
+	trust    string   // whether Codex uses its config files there, in the words of audit.CodexTrust.Of
 	unlisted bool     // it was not on the list before
 	unseen   error    // why no agent gets the server from MCPScope
 	problem  string   // why the service does not have the switch yet, and what to do
@@ -144,27 +147,48 @@ func (s serverSwitch) run(asJSON bool) error {
 	return nil
 }
 
+// isOn reports whether agents get a server from MCPScope anywhere. In a read-only repository they do not.
+func isOn(m *manifest.Manifest, name string) bool {
+	return slices.ContainsFunc(slices.Collect(maps.Values(m.Repos)), func(r manifest.RepoConfig) bool {
+		return r.Servers[name].Enabled && len(r.Vendors) > 0
+	})
+}
+
+// unused says why no agent can use a server whose account is fine, and how to change that. It is empty
+// when agents can. where is empty, or " on <host>" for another computer.
+func unused(name, where string, paused, on bool) string {
+	switch {
+	case paused:
+		return endPause(name, where)
+	case !on:
+		return "Turn it on in a repository" + where + " with: mcpscope on " + name
+	}
+	return ""
+}
+
+func endPause(name, where string) string {
+	return "It is paused everywhere. Allow it again" + where + " with: mcpscope resume " + name
+}
+
 // blocker says what still keeps agents from a server that is on, and how to change that.
 func blocker(path, name string) (words string) {
 	if m, err := loadManifest(path); err == nil && pausedOnDisk(m.Servers[name].EffectiveBrokerID(name)) {
-		return "It is paused everywhere. Allow it again with: mcpscope resume " + name
+		return endPause(name, "")
 	}
-	_ = callService(path, 3*time.Second, func(ctx context.Context, bc *broker.Client, m *manifest.Manifest) error {
-		list, err := bc.ListServers(ctx)
-		for _, st := range list {
-			if st.ID != m.Servers[name].EffectiveBrokerID(name) {
-				continue
-			}
-			switch state := st.EffectiveOAuthStatus(); {
-			case !st.Enabled:
-				words = "It is paused everywhere. Allow it again with: mcpscope resume " + name
-			case state == "sign_in_required":
-				words = "Agents cannot use it until you sign in: mcpscope login " + name
-			case state == "header_missing":
-				words = "Agents cannot use it until you store its key: mcpscope vault set-header " + name + " <header> --value-stdin"
-			}
+	_ = callService(path, serviceTimeout, func(ctx context.Context, bc *broker.Client, m *manifest.Manifest) error {
+		st := answerOf(ctx, bc, m.Servers[name].EffectiveBrokerID(name))
+		switch state := st.EffectiveOAuthStatus(); {
+		case st.ID == "":
+		case !st.Enabled:
+			words = endPause(name, "")
+		case state == "sign_in_required" && st.SignInUnknown:
+			words = "It did not answer yet, so agents cannot use it. If it needs a sign-in: mcpscope login " + name
+		case state == "sign_in_required":
+			words = "Agents cannot use it until you sign in: mcpscope login " + name
+		case state == "header_missing":
+			words = "Agents cannot use it until you store its key: mcpscope vault set-header " + name + " <header> --value-stdin"
 		}
-		return err
+		return nil
 	})
 	return words
 }
@@ -195,6 +219,9 @@ func (r *switchResult) print(p *term.Printer, blocked string) {
 	default:
 		p.Printf("It applies to new agent sessions.\n")
 	}
+	if r.Enabled && r.unseen == nil && slices.Contains(r.agents, "codex") {
+		sayTrust(r.Repo, r.trust)
+	}
 }
 
 // noticed says when the agents notice a switch that works at once. Codex asks for the tools of a server
@@ -211,8 +238,8 @@ func (r *switchResult) noticed() string {
 	if soon := except(r.agents, []string{"codex"}); len(soon) > 0 {
 		words = append(words, fmt.Sprintf("%s %s it with the next message.", agentsInWords(soon), oneOrMany(soon, "has", "have")))
 	}
-	if slices.Contains(r.agents, "codex") {
-		words = append(words, "Codex has it in the next chat.")
+	if slices.Contains(r.agents, "codex") && noTrust[r.trust] == "" {
+		words = append(words, "Codex has it in the next chat."+inT3Code("it"))
 	}
 	return strings.Join(words, " ")
 }
@@ -238,6 +265,7 @@ func (s serverSwitch) apply() (*switchResult, error) {
 			return unknownServer(m, s.server)
 		}
 		res.agents = slices.DeleteFunc(slices.Clone(repo.Vendors), func(agent string) bool { return !m.Servers[s.server].AllowsVendor(agent) })
+		res.trust = audit.LoadCodexTrust().Of(repo)
 		// The list itself can change everywhere but in a repository that is connected read only.
 		tolerant := s.useless || s.remove && len(repo.Vendors) > 0
 		if res.unseen = notServed(m, s.repo, s.server); res.unseen != nil && !tolerant {

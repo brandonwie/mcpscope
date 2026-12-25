@@ -1,6 +1,7 @@
 package renderer
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -290,6 +291,13 @@ func TestLostServersThatNoBackupHasYet(t *testing.T) {
 	t.Run("the caller gives up", func(t *testing.T) {
 		r, kept := lost(t), keeps(t)
 		if _, err := Render(r.m, Options{Stopped: func() error { return ErrGivenUp }}); len(kept) != 0 {
+			t.Errorf("%v, kept %q", err, kept)
+		}
+		next(r, kept)
+	})
+	t.Run("the caller waits, because somebody can be about to remove the folder", func(t *testing.T) {
+		r, kept, wait := lost(t), keeps(t), errors.New("wait")
+		if _, err := Render(r.m, Options{Missing: func() error { return wait }}); !errors.Is(err, wait) || len(kept) != 0 {
 			t.Errorf("%v, kept %q", err, kept)
 		}
 		next(r, kept)

@@ -23,7 +23,7 @@ type computer struct {
 	globals   []ScopeSource
 	claude    []claudeSettings
 	codexHome string
-	trust     CodexTrust
+	trust     *CodexTrust
 }
 
 // claudeSettings is a settings file of Claude Code. It also keeps servers for single folders.

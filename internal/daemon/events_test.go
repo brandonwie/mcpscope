@@ -25,8 +25,11 @@ import (
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/testenv"
 	"github.com/brandonwie/mcpscope/internal/version"
 )
+
+func init() { Dial = testenv.Dial }
 
 const sentryRef = manifest.VaultedHeaderPrefix + "sentry/key"
 
@@ -452,7 +455,7 @@ func TestEventStreamIsAdminOnly(t *testing.T) {
 	})
 	req, err := http.NewRequest(http.MethodGet, d.ListenURL()+"/api/v1/events", nil)
 	noErr(t, err)
-	req.Header.Set("Authorization", "Bearer "+d.localToken)
+	req.Header.Set("Authorization", "Bearer "+d.ownToken())
 	resp, err := http.DefaultClient.Do(req)
 	noErr(t, err)
 	resp.Body.Close()
@@ -630,13 +633,21 @@ type fakeUpstream struct {
 	url     string
 	tools   atomic.Int32
 	down    atomic.Bool
+	open    atomic.Bool   // it needs no sign-in
 	expired atomic.Bool   // the session is gone
 	renew   chan struct{} // an agent gets a new session when the test closes this
 }
 
 func startUpstream(t *testing.T) *fakeUpstream {
 	u := &fakeUpstream{renew: make(chan struct{})}
-	srv := httptest.NewServer(u)
+	closed := wantsSignIn(u)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if u.open.Load() {
+			u.ServeHTTP(w, r)
+			return
+		}
+		closed.ServeHTTP(w, r)
+	}))
 	t.Cleanup(srv.Close)
 	u.url = srv.URL
 	return u
@@ -1128,13 +1139,13 @@ func holdReader(t *testing.T, path string) *os.File {
 	return pipe
 }
 
-// addWorktree makes a linked worktree without a branch: its folder and what Git notes about
-// it. It returns the file that names the folder.
+// addWorktree makes a complete linked worktree without a branch: its folder and what Git notes
+// about it. It returns the file that names the folder.
 func addWorktree(t *testing.T, root, folder string) string {
 	t.Helper()
 	meta := filepath.Join(root, ".git", "worktrees", filepath.Base(folder))
 	gitdir, head := filepath.Join(meta, "gitdir"), filepath.Join(root, ".git", "HEAD")
-	noErr(t, errors.Join(os.MkdirAll(meta, 0o755), os.Mkdir(folder, 0o755), os.WriteFile(gitdir, []byte(folder+"/.git\n"), 0o644)))
+	noErr(t, errors.Join(os.MkdirAll(meta, 0o755), os.Mkdir(folder, 0o755), os.WriteFile(filepath.Join(meta, "index"), nil, 0o644), os.WriteFile(gitdir, []byte(folder+"/.git\n"), 0o644)))
 	if _, err := os.Stat(head); err != nil {
 		noErr(t, os.WriteFile(head, []byte("ref: refs/heads/main\n"), 0o644))
 	}
@@ -1235,7 +1246,7 @@ func TestEditCountsWithoutItsTokenFile(t *testing.T) {
 		},
 	}
 	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, m)
-	old := d.localToken
+	old := d.ownToken()
 	accepts := func(token string) bool {
 		t.Helper()
 		req, err := http.NewRequest(http.MethodPost, d.ListenURL()+"/mcp/r/web-app/s/notion", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))

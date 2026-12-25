@@ -176,8 +176,8 @@ func (r *reconciler) hide(wt, v string) error {
 // lines, so the first one that is missing is the last moment to ask Git about all of them.
 func (r *reconciler) expose(path string, hidden bool) {
 	if !hidden && r.seenNow == nil {
-		r.seenNow = []string{}
-		for _, dir := range r.folders() {
+		r.seenNow, r.exposed = []string{}, map[string]bool{}
+		for _, dir := range Folders(r.m, r.slug) { // also those that the caller leaves out: see Options.New
 			var own []string
 			for _, v := range Agents {
 				rec := r.files[filepath.Join(dir, agentFiles[v][0])]
@@ -190,13 +190,15 @@ func (r *reconciler) expose(path string, hidden bool) {
 				continue
 			}
 			seen, _ := gitrepo.Untracked(dir, own...)
-			for _, rel := range seen {
-				r.seenNow = append(r.seenNow, filepath.Join(dir, rel))
+			for _, rel := range own {
+				if slices.Contains(seen, rel) {
+					r.seenNow = append(r.seenNow, filepath.Join(dir, rel))
+				}
 			}
 		}
 	}
-	if slices.Contains(r.seenNow, path) && !slices.Contains(r.exposed, path) {
-		r.exposed = append(r.exposed, path)
+	if slices.Contains(r.seenNow, path) {
+		r.exposed[path] = true
 	}
 }
 
@@ -220,6 +222,7 @@ func (r *reconciler) note(path string, lines ...string) {
 			rec.Lines = append(rec.Lines, line)
 		}
 	}
+	slices.Sort(rec.Lines) // The text is the same, whichever agent came first.
 	r.files[path] = rec
 }
 
@@ -358,11 +361,9 @@ func awayWorktrees(common string) (folders []string) {
 	if common == "" {
 		return nil
 	}
-	names, _ := os.ReadDir(filepath.Join(common, "worktrees"))
-	for _, name := range names {
-		wt := filepath.Dir(gitrepo.ReadPath(filepath.Join(common, "worktrees", name.Name(), "gitdir"), ""))
-		if _, err := os.Stat(wt); err != nil {
-			folders = append(folders, wt)
+	for _, wt := range gitrepo.Worktrees(common) {
+		if _, err := os.Stat(wt.Folder); err != nil && wt.Folder != "" {
+			folders = append(folders, wt.Folder)
 		}
 	}
 	return folders

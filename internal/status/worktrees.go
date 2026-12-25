@@ -38,11 +38,9 @@ func worktrees(root string) []Worktree {
 			add(filepath.Dir(common), filepath.Join(common, "HEAD"))
 		}
 	}
-	entries, _ := os.ReadDir(filepath.Join(common, "worktrees"))
-	for _, e := range entries {
-		meta := filepath.Join(common, "worktrees", e.Name())
-		if dotGit := gitrepo.ReadPath(filepath.Join(meta, "gitdir"), ""); dotGit != "" {
-			add(filepath.Dir(dotGit), filepath.Join(meta, "HEAD"))
+	for _, w := range gitrepo.Worktrees(common) {
+		if w.Folder != "" {
+			add(w.Folder, filepath.Join(w.Meta, "HEAD"))
 		}
 	}
 	slices.SortFunc(list, func(a, b Worktree) int { return strings.Compare(a.Path, b.Path) })

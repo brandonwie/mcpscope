@@ -70,6 +70,7 @@ When installed by dragging `MCPScope.app` to `/Applications`, first launch autom
 | `mcpscope scan [--depth N] [--json] <root>...` | Read-only TCC-safe recursive MCP config discovery |
 | `mcpscope audit [--repo PATH] [--json]` | Cross-scope global + repo collision & ownership audit |
 | `mcpscope adopt [--plan-sha SHA] [--claude-local-fallback] [--takeover-foreign] [--prune-global] [--shadow] [--confirm RISKS] <repo>` | Safe backed-up migration preserving all unadopted servers. It refuses a risky effect (`worktree`, `untrack`, `prune`) until `--confirm` names it; `--dry-run` lists them |
+| `mcpscope trust [repo] [--yes] [--json]` | Let Codex use the settings of a repository. Codex ignores the settings of a folder that it does not trust, and other programs that start it do not ask |
 | `mcpscope migrate-home [--dry-run] [--json]` | Backed-up migration from legacy `~/.config/mcpscope`, `~/.local/state/mcpscope`, and `.local/mcpscope` into `~/.mcpscope/` |
 | `mcpscope restore <backup-id>` | Take one change back: what it did to config files, links and settings goes away, and what you changed since then stays. The report names everything that did not come back. A restore has a backup of its own, so you can take it back too |
 | `mcpscope verify [--kill-test] <repo> <server>` | 4-stage live proxy proof + opt-in self-restoring kill-switch falsification |
