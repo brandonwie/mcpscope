@@ -22,14 +22,19 @@ import (
 // chat is an agent as the real ones are: it has a session, its lists can come from the cache, and it
 // hears that a list changed.
 type chat struct {
-	d            *Daemon
-	url, session string
-	told         atomic.Int32 // how often it heard of a changed list
+	d                      *Daemon
+	url, worktree, session string
+	told                   atomic.Int32 // how often it heard of a changed list
 }
 
 func openChat(t *testing.T, d *Daemon, repo, server string) *chat {
 	t.Helper()
-	c := &chat{d: d, url: d.ListenURL() + "/mcp/r/" + repo + "/s/" + server}
+	return openChatIn(t, d, repo, "", server)
+}
+
+func openChatIn(t *testing.T, d *Daemon, repo, worktree, server string) *chat {
+	t.Helper()
+	c := &chat{d: d, url: d.ListenURL() + "/mcp/r/" + repo + "/s/" + server, worktree: worktree}
 	first, err := c.send(t.Context(), http.MethodPost, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}`)
 	noErr(t, err)
 	first.Body.Close()
@@ -57,6 +62,9 @@ func (c *chat) send(ctx context.Context, method, body string) (*http.Response, e
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.d.ownToken())
+	if c.worktree != "" {
+		req.Header.Set(worktreeHeader, c.worktree)
+	}
 	if c.session != "" {
 		req.Header.Set("Mcp-Session-Id", c.session)
 	}
@@ -386,21 +394,64 @@ func TestTheStartOfAChatHasOneLimit(t *testing.T) {
 	}
 }
 
-// The agent of a server that hangs has an answer, so nothing else tells the service about the problem.
+// The agent of a server that hangs has an answer, so only the end of its patience tells the status about
+// the problem. The next answer of the server counts, however late it is, and nothing else stays.
 func TestTheStatusNamesAServerThatHangs(t *testing.T) {
-	end := make(chan struct{})
-	defer close(end)
-	url, _, _ := scriptedServer(t, answers{"tools/list": func(http.ResponseWriter, json.RawMessage) { <-end }})
+	for name, tc := range map[string]struct {
+		hangs   string
+		answer  func(http.ResponseWriter, json.RawMessage)
+		problem string // after the answer
+	}{
+		"a late connection": {"initialize", rpcAnswer(`"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}`), ""},
+		"a late list":       {"tools/list", rpcAnswer(twoTools), ""},
+		"a late refusal":    {"tools/list", rpcAnswer(`"error":{"code":-32601,"message":"no such method"}`), ""},
+		"a late error":      {"tools/list", httpAnswer(http.StatusInternalServerError), "upstream notion HTTP 500"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			url, now, _ := scriptedServer(t, answers{})
+			hang, requests := hold(t)
+			d, client := startQuiet(t, 20*time.Millisecond, webApp(notion(url)))
+			log := readEvents(t, d)
+			log.next("hello")
+			now.Store(&answers{tc.hangs: hang})
+			if got := openChat(t, d, "web-app", "notion").tools(); got != "" {
+				t.Errorf("the agent got %q", got)
+			}
+			waitFor(t, "the problem in the status", func() bool {
+				return serverStatus(t, client, "notion").LastError == "context deadline exceeded"
+			})
+			if got := log.catchUp(client); got != "servers" {
+				t.Errorf("after the wait the topics are %q", got)
+			}
+			now.Store(&answers{})
+			only(t, requests) <- tc.answer
+			noQuestion(t, d, "notion")
+			if s := serverStatus(t, client, "notion"); s.LastError != tc.problem {
+				t.Errorf("after the answer the status says %+v", s)
+			}
+			if got := log.catchUp(client); got != "servers" {
+				t.Errorf("after the answer the topics are %q", got)
+			}
+		})
+	}
+}
+
+// Without another chat nobody would find out that such a server works again.
+func TestAServerThatHangsIsAskedAgain(t *testing.T) {
+	url, now, _ := scriptedServer(t, answers{})
+	hang, requests := hold(t)
 	d, client := startQuiet(t, 20*time.Millisecond, webApp(notion(url)))
 	setPauses(d, 20*time.Millisecond, time.Hour)
 	d.proxy.retries.mu.Lock()
-	d.proxy.retries.limit = 50 * time.Millisecond
+	d.proxy.retries.limit = time.Second // the first check can come before the server works
 	d.proxy.retries.mu.Unlock()
-	if got := openChat(t, d, "web-app", "notion").tools(); got != "" {
-		t.Errorf("the agent got %q", got)
-	}
-	waitFor(t, "the reason in the status", func() bool {
-		return serverStatus(t, client, "notion").LastError == "context deadline exceeded"
+	now.Store(&answers{"tools/list": hang})
+	openChat(t, d, "web-app", "notion").tools()
+	<-requests
+	now.Store(&answers{})
+	waitFor(t, "a good check", func() bool {
+		s := serverStatus(t, client, "notion")
+		return s.LastError == "" && s.ToolCount == 2
 	})
 }
 

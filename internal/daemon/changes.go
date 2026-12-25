@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 )
@@ -195,6 +196,12 @@ func (d *Daemon) runtimeLocked(id string) runtimeView {
 			if key.server == id {
 				v.add(b.state)
 			}
+		}
+	}
+	for _, asked := range d.proxy.questions[st] {
+		// The request goes on, so it is no error yet.
+		if asked.now != nil && asked.now.late && !failure.Matters(v.lastError, v.connected, v.tools) {
+			v.lastError = context.DeadlineExceeded.Error()
 		}
 	}
 	v.connected = v.connected && !v.paused

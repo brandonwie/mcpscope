@@ -7,10 +7,14 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
 // asksAndLeaves is an agent whose person closes the chat before the server answers. It returns when that is
@@ -315,6 +319,48 @@ func TestAnAgentGetsTheAnswerToAnotherOne(t *testing.T) {
 	}
 }
 
+// A server can need more time for its tools than an agent has, each time. Only the first agent waits for
+// it, the fresh list still reaches the cache, and the status says nothing while the answers come.
+func TestAServerThatIsSlowEachTime(t *testing.T) {
+	url, now, _ := scriptedServer(t, answers{})
+	hang, requests := hold(t)
+	d, client := startQuiet(t, time.Hour, twoRepos(keyServer(url)))
+	agent, other := openChat(t, d, "web-app", "notion"), openChat(t, d, "api-server", "notion")
+	agent.tools()
+	now.Store(&answers{"tools/list": hang})
+	d.cache.InvalidateServer("notion")
+	answer := func(question held, tool string) {
+		t.Helper()
+		waitInVain(d, "notion")
+		if s := serverStatus(t, client, "notion"); s.LastError != "context deadline exceeded" {
+			t.Errorf("the status hides that an agent waited: %+v", s)
+		}
+		question <- rpcAnswer("%s", page("", tool))
+		noQuestion(t, d, "notion")
+		if s := serverStatus(t, client, "notion"); s.LastError != "" || s.ToolCount != 1 {
+			t.Errorf("the answer leaves a trace in the status: %+v", s)
+		}
+	}
+	answer(agent.asksAndLeaves(t, "tools/list", requests), "add_page")
+	if got := agent.tools(); got != "add_page" {
+		t.Errorf("the fresh list is not in the cache: %q", got)
+	}
+	if got := other.tools(); got != "add_page" {
+		t.Errorf("the next agent gets %q", got)
+	}
+	if s := serverStatus(t, client, "notion"); s.LastError != "" {
+		t.Errorf("no agent waits yet, but the status says %+v", s)
+	}
+	answer(only(t, requests), "get_page")
+	waitFor(t, "the notice", func() bool { return other.told.Load() == 1 })
+	if got := other.tools(); got != "get_page" {
+		t.Errorf("after the notice the agent gets %q", got)
+	}
+	if ev := lastActivity(t, client); ev.CacheStatus != "HIT" || ev.Error != "" {
+		t.Errorf("the list is in the cache, but the activity says %+v", ev)
+	}
+}
+
 // An agent also gets the last prompts at once when a server may hang, and the activity says so when it does.
 // The question for them still goes out, because a server can need that long only for its tools.
 func TestThePromptsOfAServerThatMayHang(t *testing.T) {
@@ -390,6 +436,34 @@ func TestAServerThatHangsOnlyForItsPrompts(t *testing.T) {
 			}
 			if prompts := <-got; prompts != tc.next {
 				t.Errorf("after the answer the next agent gets %q", prompts)
+			}
+		})
+	}
+}
+
+// Another request can have failed before. The status then tells that problem, but a refusal that does no harm
+// must not hide that the server hangs.
+func TestAServerThatHangsAndAnOlderProblem(t *testing.T) {
+	for want, answer := range map[string]func(http.ResponseWriter, json.RawMessage){
+		"context deadline exceeded": rpcAnswer(refuses),
+		"HTTP 401":                  httpAnswer(http.StatusUnauthorized),
+	} {
+		t.Run(want, func(t *testing.T) {
+			url, now, _ := scriptedServer(t, answers{"tools/call": answer})
+			hang, requests := hold(t)
+			d, client := startQuiet(t, time.Hour, webApp(notion(url)))
+			agent := openChat(t, d, "web-app", "notion")
+			agent.tools()
+			asAgent(t, d, "notion", "tools/call", `{"name":"search"}`)
+			if s := serverStatus(t, client, "notion"); s.LastError == "" {
+				t.Fatalf("the status after the call: %+v", s)
+			}
+			now.Store(&answers{"tools/list": hang})
+			d.cache.InvalidateServer("notion")
+			agent.asksAndLeaves(t, "tools/list", requests)
+			waitInVain(d, "notion")
+			if s := serverStatus(t, client, "notion"); !strings.Contains(s.LastError, want) {
+				t.Errorf("the status says %+v", s)
 			}
 		})
 	}
@@ -543,5 +617,83 @@ func TestAServerThatHangsAndTheCache(t *testing.T) {
 	now.Store(&answers{"tools/list": httpAnswer(http.StatusServiceUnavailable)})
 	if got := asAgent(t, d, "notion", "tools/list", "{}"); !strings.Contains(got, "HTTP 503") {
 		t.Errorf("a command that checks the server gets %s", got)
+	}
+}
+
+// Each worktree has its own process of a local server. When one of them hangs, the next agents of the
+// repository get the last tools. But while it may still answer, an agent in another worktree asks its own.
+func TestALocalServerThatHangs(t *testing.T) {
+	const script = `
+while read -r line; do
+  id=${line#*\"id\":}
+  id=${id%%,*}
+  case "$line" in
+    *notifications/initialized*) continue;;
+    *initialize*) answer='"result":{}';;
+    *tools/call*) answer='` + refuses + `';;
+    *)
+      touch asked
+      while test -e hangs; do sleep 0.05; done
+      answer='"result":{"tools":[{"name":"'"${PWD##*/}"'"}]}';;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$id" "$answer"
+done
+`
+	folder, err := filepath.EvalSymlinks(t.TempDir())
+	noErr(t, err)
+	root, worktree := filepath.Join(folder, "web-app"), filepath.Join(folder, "fix-login")
+	initTestRepo(t, root)
+	runGitCmd(t, root, "worktree", "add", "--detach", worktree)
+	m := webApp(map[string]manifest.ServerConfig{"postgres-local": {
+		Transport: "stdio", Command: "sh", Args: []string{"-c", script}, StdioMode: "daemon_managed", AllowDaemonStdio: true,
+	}})
+	m.Repos["web-app"] = manifest.RepoConfig{Path: root, Vendors: []string{"claude"}, Servers: m.Repos["web-app"].Servers}
+	d, client := startQuiet(t, time.Hour, m)
+	agent, other := openChat(t, d, "web-app", "postgres-local"), openChatIn(t, d, "web-app", worktree, "postgres-local")
+	if got := agent.tools(); got != "web-app" {
+		t.Fatalf("a local server that works: %q", got)
+	}
+	asAgent(t, d, "postgres-local", "tools/call", `{"name":"web-app"}`)
+	if s := serverStatus(t, client, "postgres-local"); s.LastError == "" {
+		t.Fatalf("the status after the call: %+v", s)
+	}
+	asked, hangs := filepath.Join(root, "asked"), filepath.Join(root, "hangs")
+	byAgent := func(ctx context.Context) { agent.list(ctx, "tools/list", "{}") }
+	byCommand := func(ctx context.Context) { _, _ = agentAsks(ctx, d, "postgres-local", "tools/list", "{}") }
+	question := func(ask func(context.Context)) (answer func()) { // of the process in the main folder
+		t.Helper()
+		noErr(t, os.WriteFile(hangs, nil, 0o600))
+		noErr(t, os.Remove(asked))
+		d.cache.InvalidateServer("postgres-local")
+		done := make(chan struct{})
+		go func() { defer close(done); ask(t.Context()) }()
+		waitFor(t, "the question", func() bool { _, err := os.Stat(asked); return err == nil })
+		return func() { noErr(t, os.Remove(hangs)); <-done }
+	}
+	answer := question(byAgent)
+	waitInVain(d, "postgres-local")
+	for _, c := range []*chat{agent, other} {
+		if got := c.tools(); got != "web-app" {
+			t.Errorf("a local server that hangs: %q", got)
+		}
+	}
+	if s := serverStatus(t, client, "postgres-local"); s.LastError != "context deadline exceeded" {
+		t.Errorf("the status hides the problem: %+v", s)
+	}
+	answer()
+	if s := serverStatus(t, client, "postgres-local"); s.LastError != "" {
+		t.Errorf("the answer leaves a trace in the status: %+v", s)
+	}
+	if got := other.tools(); got != "web-app" {
+		t.Errorf("after an answer that took too long: %q", got)
+	}
+	waitFor(t, "the notice", func() bool { return other.told.Load() == 1 })
+	for _, ask := range []func(context.Context){byAgent, byCommand} {
+		answer = question(ask)
+		timePasses(d, "postgres-local", moment)
+		if got := other.tools(); got != "fix-login" {
+			t.Errorf("while another process may still answer: %q", got)
+		}
+		answer()
 	}
 }

@@ -379,6 +379,11 @@ func (d *Daemon) works(u upstream) {
 		if !u.check || !d.proxy.kept[st] {
 			st.lastError = ""
 		}
+		for _, asked := range d.proxy.questions[st] {
+			if asked.now != nil {
+				asked.now.late = false
+			}
+		}
 	})
 	d.proxy.retries.answered(u.key.server)
 }
