@@ -25,7 +25,7 @@ extension Loadable: Equatable where Value: Equatable {}
 extension Loadable: Sendable where Value: Sendable {}
 
 /// A place where the user sees the store: the menu bar panel, the main window, the settings window.
-public enum Surface: Hashable, Sendable {
+public enum Surface: String, Sendable {
     case panel, window, settings
 }
 

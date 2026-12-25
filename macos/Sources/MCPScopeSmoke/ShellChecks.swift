@@ -115,8 +115,21 @@ extension MCPScopeSmoke {
         try expect(store.undoStep(text: nil) == .lastSwitch && store.undoStep(text: before) == .lastSwitch, "the switch after the typing")
         try expect(store.undoStep(text: after) == .typing, "the typing after the switch")
         try expect(store.undoStep(text: TypedText(date: date + 5, isEmpty: true)) == .lastSwitch, "the switch, not a search that is cleared")
-        try expect(store.undoStep(text: before, isInForm: true) == .typing && store.undoStep(text: nil, isInForm: true) == nil,
+        try expect(store.undoStep(text: before, showsSwitches: false) == .typing && store.undoStep(text: nil, showsSwitches: false) == nil,
                    "nothing that is behind a form")
+
+        // The offer in the panel has the keys only while they do what it says.
+        let panel = PanelModel(store: store)
+        try expect(panel.undoesSwitch, "the switch in a panel that has just opened")
+        panel.query = "fig"
+        try expect(!panel.undoesSwitch, "the typing in the panel after the switch")
+        panel.query = ""
+        try expect(panel.undoesSwitch, "the switch after the search is cleared")
+        panel.query = "fig"
+        await store.setServer("linear", in: "web-app", on: false).value
+        try expect(panel.undoesSwitch, "the switch that Return has turned")
+        store.undoLastSwitch()
+        try expect(!panel.undoesSwitch, "no second time")
     }
 
     static func checkOpenForm() async throws {

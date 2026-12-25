@@ -14,8 +14,16 @@ package enum PanelRow: Hashable {
 package final class PanelModel {
     /// The text in the search field, also letters that an input method has not finished yet.
     package var query: String {
-        didSet { if query != oldValue { highlight = nil } }
+        didSet {
+            guard query != oldValue else { return }
+            highlight = nil
+            lastTyping = TypedText(date: .now, isEmpty: query.isEmpty)
+        }
     }
+    /// Nil while the search is as it was when the panel opened.
+    private var lastTyping: TypedText?
+    /// The keys for Undo take back the last switch. Typing that is newer goes first, and that is the work of the main menu.
+    package var undoesSwitch: Bool { store.undoStep(text: lastTyping) == .lastSwitch }
     package var isPointerInside = false
     /// A button has the keyboard, and not the search field. With "Keyboard navigation" on in the System Settings, the
     /// Tab key brings it there.

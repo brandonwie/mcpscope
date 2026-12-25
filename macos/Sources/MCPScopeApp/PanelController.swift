@@ -89,6 +89,7 @@ final class PanelController: NSObject {
 
     private func setUpPanel(name: String, content: some View) {
         panel.title = name
+        panel.surface = .panel
         panel.level = .popUpMenu
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .canJoinAllApplications, .transient, .ignoresCycle]
         panel.isOpaque = false

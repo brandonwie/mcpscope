@@ -22,6 +22,7 @@ final class WindowController: NSObject, NSWindowDelegate {
         if let window { return window }
         let window = make()
         window.delegate = self
+        window.surface = surface
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         window.tabbingMode = .disallowed
@@ -45,6 +46,12 @@ final class WindowController: NSObject, NSWindowDelegate {
 }
 
 extension NSWindow {
+    /// What the store calls this window. Nil for a form, a question and the windows of macOS, such as the one about this app.
+    var surface: Surface? {
+        get { identifier.flatMap { Surface(rawValue: $0.rawValue) } }
+        set { identifier = newValue.map { NSUserInterfaceItemIdentifier($0.rawValue) } }
+    }
+
     static func main(store: AppStore) -> NSWindow {
         // The hosting controller replaces the smallest size of the window with the one of its view, so the view
         // has to say it: 900 by 560, without the 52 points of the title bar. Above that, the user decides how

@@ -146,7 +146,7 @@ final class MainMenu: NSObject, NSMenuItemValidation {
     /// What Undo does now, and what the menu says about it. Nil when there is nothing to take back.
     private var undo: (title: String, help: String?, action: () -> Void)? {
         let field = typing.undoable
-        switch store.undoStep(text: field?.text, isInForm: isInForm) {
+        switch store.undoStep(text: field?.text, showsSwitches: showsSwitches) {
         case .typing?: return field.map { ($0.undoManager.undoMenuItemTitle, nil, $0.undoManager.undo) }
         case .lastSwitch?: return ("Undo Last Switch", store.lastSwitch?.text, store.undoLastSwitch)
         case nil: return nil
@@ -178,6 +178,9 @@ final class MainMenu: NSObject, NSMenuItemValidation {
 
     /// A form or a question has the keyboard. The page behind it must not change.
     private var isInForm: Bool { NSApp.keyWindow?.isSheet == true }
+
+    /// Not the settings, nor any form or question.
+    private var showsSwitches: Bool { [.panel, .window].contains(NSApp.keyWindow?.surface) }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {

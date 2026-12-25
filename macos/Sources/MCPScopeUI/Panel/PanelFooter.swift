@@ -73,6 +73,7 @@ struct PanelUndo: View {
     static let height: CGFloat = 1 + 6 + Theme.panelRow + 6
 
     @Environment(AppStore.self) private var store
+    @Environment(PanelModel.self) private var panel
     let undo: SwitchUndo
 
     var body: some View {
@@ -83,13 +84,14 @@ struct PanelUndo: View {
                     Text(undo.text).font(.detail).foregroundStyle(.detail).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: Theme.gap)
                     Text("Undo").font(.panelBody).fixedSize().padding(.trailing, Theme.gap)
-                    ShortcutHint("⌘Z")
+                    // It leaves its room free, so that no word moves while somebody types.
+                    ShortcutHint("⌘Z").opacity(panel.undoesSwitch ? 1 : 0)
                 }
                 .padding(.leading, Theme.gutter + Theme.gap)
                 .frame(height: Theme.panelRow)
             }
             .buttonStyle(PanelRowStyle())
-            .keyboardShortcut("z")
+            .keyboardShortcut(panel.undoesSwitch ? KeyboardShortcut("z") : nil)
             .accessibilityLabel("Undo: \(undo.text)")
         }
         .frame(height: Self.height, alignment: .top)
