@@ -235,6 +235,7 @@ func (d *Daemon) refresh() {
 	d.refreshAuth("")
 	d.refreshFolders()
 	d.ageRefusedCalls()
+	d.ageOldKeys()
 }
 
 // keepToken puts the file of the local token back when it is gone, and takes over a token that
