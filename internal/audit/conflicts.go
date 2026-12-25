@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/words"
 )
 
@@ -51,7 +52,8 @@ func (f *folder) conflict(severity, code, agent, server, message, remediation st
 }
 
 // localFallback returns the entries of Claude Code's own settings that replace a server of a
-// .mcp.json that is shared in Git. Other entries there still deserve a warning.
+// .mcp.json that MCPScope does not write, because Git shares the file or would see it. Other
+// entries there still deserve a warning.
 func (f *folder) localFallback() map[overrideKey]bool {
 	overrides := map[overrideKey]bool{}
 	if !f.repo.ClaudeLocalFallback {
@@ -126,7 +128,7 @@ func (f *folder) addOwner(s ScopeSource) {
 			remediation = f.chooseForClaude()
 		}
 		f.conflict(severity, "git_tracked_team_config", s.Vendor, "", file+" is shared in Git, so MCPScope does not change it.", remediation).RepoConfigPath = s.ConfigPath
-	case needed && f.uses(s.Vendor) && !s.GitTracked:
+	case needed && f.uses(s.Vendor) && !s.GitTracked && !(s.Vendor == "claude" && f.repo.ClaudeLocalFallback):
 		f.own = f.own || s.Vendor == "claude" && s.Owner == "user" || slices.ContainsFunc(s.Servers, func(srv AuditedServer) bool {
 			return !srv.RoutesThroughSelf && f.replaces(srv.Name, s.Vendor)
 		})
@@ -147,7 +149,7 @@ func (f *folder) addDirectEntries(s ScopeSource, overrides map[overrideKey]bool)
 			continue
 		}
 		dir := filepath.Dir(s.ConfigPath)
-		if s.Vendor == "claude" && s.GitTracked && (overrides[overrideKey{dir, srv.Name}] || overrides[overrideKey{f.RepoPath, srv.Name}]) {
+		if s.Vendor == "claude" && (overrides[overrideKey{dir, srv.Name}] || overrides[overrideKey{f.RepoPath, srv.Name}]) {
 			f.proxied = true
 			continue
 		}
@@ -267,7 +269,9 @@ func (f *folder) findLost() {
 			fine := slices.ContainsFunc(f.Sources, func(s ScopeSource) bool {
 				return s.ConfigPath == path && (s.ParseError != "" || slices.ContainsFunc(s.Servers, func(srv AuditedServer) bool { return srv.RoutesThroughSelf }))
 			})
-			if !fine && !r.git.Shares(own.rel) {
+			// Claude Code can have them in its own settings, because Git would see this file.
+			elsewhere := own.agent == "claude" && renderer.UsesClaudeSettings(f.repo, r.dir)
+			if !fine && !elsewhere && !r.git.Shares(own.rel) {
 				f.lost = append(f.lost, inFolder(f.RepoPath, path))
 			}
 		}
