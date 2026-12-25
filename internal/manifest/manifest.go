@@ -434,6 +434,9 @@ func Save(path string, m *Manifest) error {
 	if err := CheckNoSecrets(string(encoded)); err != nil {
 		return fmt.Errorf("refusing to write manifest containing secret pattern: %w", err)
 	}
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real // the settings can be a link into a folder that the user keeps in Git, and it stays one
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err

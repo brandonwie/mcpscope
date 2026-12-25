@@ -810,6 +810,9 @@ func TestRestoreWithLinkedSettings(t *testing.T) {
 			if s.takeBack(first.UndoBackupID); !sameManifest(s.settings(), after) {
 				t.Errorf("after the undo: %+v", s.settings())
 			}
+			if target, err := os.Readlink(s.path); target != dotfiles {
+				t.Errorf("the settings are no link any more: %v", err)
+			}
 		})
 	}
 }
