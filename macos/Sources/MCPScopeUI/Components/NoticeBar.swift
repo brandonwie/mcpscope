@@ -60,7 +60,7 @@ private struct NoticeBar: View {
         VStack(spacing: 0) {
             Divider()
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                if let glyph { GlyphView(glyph: glyph, size: 14) }
+                if let glyph { GlyphView(glyph: glyph, size: 14).frame(width: 16) }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(text)
                     if let detail, !detail.isEmpty {

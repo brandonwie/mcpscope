@@ -16,8 +16,8 @@ struct ImportSection: View {
                 }
             } else {
                 HStack(spacing: Theme.gap) {
-                    Text("Reading the settings of your agents…").foregroundStyle(.detail)
-                    LateProgress(isActive: true)
+                    ProgressView().controlSize(.small)
+                    Text("Reading the settings of your agents…")
                 }
             }
         } header: {
