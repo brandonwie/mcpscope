@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/onboard"
@@ -25,9 +26,10 @@ import (
 type keyChange struct {
 	path, state    string
 	server, header string
-	confirmed      bool // the key may take the place of a sign-in
-	clears         bool // the keys go away, and there is no header
-	signIn         bool // without its keys, the server uses a sign-in
+	asked          manifest.ServerConfig // the server for which a person typed the key
+	confirmed      bool                  // the key may take the place of a sign-in
+	clears         bool                  // the keys go away, and there is no header
+	signIn         bool                  // without its keys, the server uses a sign-in
 }
 
 func setupVault(fs *flag.FlagSet) action {
@@ -49,12 +51,12 @@ func setupVault(fs *flag.FlagSet) action {
 			return usagef("clear-headers needs only the name of the server")
 		}
 		// Look first, so that nobody types a key for a server that cannot take it.
-		if _, _, err := c.load(); err != nil {
+		m, _, err := c.load()
+		if err != nil {
 			return err
 		}
 		value := ""
-		if !c.clears {
-			var err error
+		if c.asked = m.Servers[c.server]; !c.clears {
 			if value, err = readKey(*stdin, *env, fmt.Sprintf("Key for the header %s of %s (it stays hidden): ", c.header, c.server)); err != nil {
 				return err
 			}
@@ -193,6 +195,11 @@ func (c keyChange) run(value string) (text string, err error) {
 
 func (c keyChange) set(m *manifest.Manifest, store *oauth.Store, value string) (string, error) {
 	old, ref := m.Servers[c.server], onboard.HeaderRef(c.server, c.header)
+	// Another program can put another server in this place while the question is open. The key is not for that one.
+	if !sameServer(old, c.asked) {
+		return "", fmt.Errorf("%s got another address in the meantime, %s in place of %s, so nothing changed. If the key is for the new one, run the command again",
+			c.server, failure.Address(old.URL), failure.Address(c.asked.URL))
+	}
 	srv := old
 	// A server that came with a key has nothing from before it, and all its headers belong together.
 	if old.EffectiveAuthTier() != "vaulted_header" || old.BeforeKey == nil && !hasKey(store, old) {
