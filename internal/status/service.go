@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/version"
 )
@@ -60,4 +61,13 @@ func CanInstallService(ctx context.Context) bool {
 // ServiceLog returns the file for what the service prints.
 func ServiceLog() string {
 	return filepath.Join(manifest.LogsDir(manifest.DefaultStateDir()), "daemon.log")
+}
+
+// WhyItEnded returns the error with which the service ended. It is "" when the log is an old one: nobody
+// starts the service, although this computer could.
+func WhyItEnded(ctx context.Context) string {
+	if !ServiceInstalled() && CanInstallService(ctx) {
+		return ""
+	}
+	return failure.LastWords(ServiceLog())
 }

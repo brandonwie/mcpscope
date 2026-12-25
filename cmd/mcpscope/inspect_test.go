@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
+	"github.com/brandonwie/mcpscope/internal/status"
 	"github.com/brandonwie/mcpscope/internal/term"
 )
 
@@ -236,7 +238,8 @@ func TestAServiceThatCannotStartSaysWhy(t *testing.T) {
 			}
 		}
 	}
-	shows(false) // no service is installed, so the log is an old one
+	// Where nobody can install it, a script of the owner starts it. Elsewhere the log is an old one.
+	shows(!status.CanInstallService(context.Background()))
 	for _, file := range []string{"Library/LaunchAgents/dev.brandonwie.mcpscope.daemon.plist", ".config/systemd/user/dev.brandonwie.mcpscope.daemon.service"} {
 		writeFile(t, filepath.Join(home, file), "")
 	}

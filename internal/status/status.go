@@ -170,8 +170,8 @@ func snapshot(ctx context.Context, manifestPath string) (*Snapshot, error) {
 		// A daemon that hangs has used up the time of ctx.
 		s.byHand = !CanInstallService(context.WithoutCancel(ctx))
 	}
-	if s.installed || s.byHand { // else an old log says nothing about now
-		s.lastWords = failure.LastWords(ServiceLog())
+	if !s.BrokerReachable {
+		s.lastWords = WhyItEnded(context.WithoutCancel(ctx))
 	}
 	s.addServers(m, live)
 	s.addRepos(m)
