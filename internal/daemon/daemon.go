@@ -122,6 +122,7 @@ type Daemon struct {
 	manifestFile  os.FileInfo // the version of manifest.json that was read last, nil without a file
 	manifestAgain bool        // something outside that file was in the way, so read it again
 	unwritten     []broker.Unwritten
+	oldKeys       map[string]time.Time // the last request with an old key, by repository, see oldkey.go
 	states        map[string]*serverState
 	auth          map[string]authView // written under reloadMu and mu
 
@@ -507,6 +508,7 @@ func (d *Daemon) reloadManifest() error {
 			}
 		}
 		d.manifest, d.manifestErr = m, problem
+		maps.DeleteFunc(d.oldKeys, func(slug string, _ time.Time) bool { _, known := m.Repos[slug]; return !known })
 		d.syncStatesLocked(m)
 		d.setAuthLocked(auth, "")
 		d.cache.UpdateConfig(cacheConfig(m))
@@ -731,7 +733,9 @@ func (d *Daemon) secureProxy(w http.ResponseWriter, r *http.Request) {
 	d.mu.RLock()
 	token := d.localToken
 	d.mu.RUnlock()
-	if len(r.Header.Values("Authorization")) != 1 || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
+	right := len(r.Header.Values("Authorization")) == 1 && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) == 1
+	d.noteKey(r, right)
+	if !right {
 		http.Error(w, "unauthorized", 401)
 		return
 	}
@@ -783,7 +787,7 @@ func (d *Daemon) health(admin bool) map[string]any {
 	if admin {
 		reply["pid"] = os.Getpid()
 		d.mu.RLock()
-		reply["unwritten"] = append([]broker.Unwritten{}, d.unwritten...)
+		reply["unwritten"], reply["old_keys"] = append([]broker.Unwritten{}, d.unwritten...), d.oldKeysLocked()
 		d.mu.RUnlock()
 	}
 	return reply

@@ -57,7 +57,7 @@ func (d *Daemon) handleGatewayMCP(w http.ResponseWriter, r *http.Request, slug s
 	case "tools/call":
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 		defer cancel()
-		bypass := strings.EqualFold(r.Header.Get("X-MCPScope-Cache"), "bypass")
+		bypass := bypassed(r)
 		d.gatewayCall(ctx, w, slug, r.Header.Get(worktreeHeader), req, bypass, started)
 	default:
 		writeRPCError(w, req.ID, -32601, "method not found")

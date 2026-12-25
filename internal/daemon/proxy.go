@@ -207,7 +207,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	bypass, worktree := strings.EqualFold(r.Header.Get("X-MCPScope-Cache"), "bypass"), r.Header.Get(worktreeHeader)
+	bypass, worktree := bypassed(r), r.Header.Get(worktreeHeader)
 	if atStart(req) && !bypass {
 		d.answerList(ctx, w, target, r.Header.Get("Mcp-Session-Id"), worktree, req, ev, started)
 		return
@@ -234,6 +234,12 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 		raw, err = d.forwardGranted(ctx, target, req)
 	}
 	d.finishRPC(w, target, req, ev, started, raw, err)
+}
+
+// bypassed reports whether a command of MCPScope checks a server and wants the answer of the server
+// itself, not one from the cache.
+func bypassed(r *http.Request) bool {
+	return strings.EqualFold(r.Header.Get("X-MCPScope-Cache"), "bypass")
 }
 
 func (d *Daemon) initializeMCP(w http.ResponseWriter, key scope, req rpcRequest, started time.Time, instructions string, hasResources, hasPrompts bool) {

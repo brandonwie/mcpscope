@@ -594,6 +594,7 @@ func probeEndpoint(ctx context.Context, endpointURL, localToken, server, worktre
 				return
 			}
 			req.Header.Set("Mcp-Session-Id", res.SessionID)
+			req.Header.Set("X-MCPScope-Cache", "bypass") // the service knows a check by it
 			if localToken != "" {
 				req.Header.Set("Authorization", "Bearer "+localToken)
 			}

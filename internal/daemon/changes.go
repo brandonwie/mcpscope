@@ -14,9 +14,9 @@ import (
 
 // This file decides what counts as a change. Code that can move a value of
 // `mcpscope status --json` runs inside changeState or changeServer. Both compare what
-// status shows before and after, so an action without a visible effect stays silent. Two
-// things have their own comparison: handleCacheClear, and refreshFolders for the folders of
-// the repositories.
+// status shows before and after, so an action without a visible effect stays silent. Some
+// things have their own comparison: handleCacheClear, refreshFolders for the folders of the
+// repositories, tellUnwritten for their config files, and noteKey for the keys of their agents.
 //
 // Lock order: the lock of manifest.json, serverState.initMu, Daemon.reloadMu or
 // Daemon.folderMu, then Daemon.mu, then one of serverState.mu, sessionHub.mu, learned.mu, the

@@ -21,6 +21,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/version"
 )
 
@@ -328,6 +329,46 @@ func TestFilesThatTheServiceCannotWrite(t *testing.T) {
 	}}
 	if got := collect(t, path).Attention; !slices.Equal(got, want) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
+	}
+}
+
+// Only the service hears of an agent with an old key. The files of its repository can have that key too,
+// and then it does not help to start the agent again.
+func TestAnAgentWithAnOldKey(t *testing.T) {
+	folder := func() manifest.RepoConfig {
+		dir := t.TempDir()
+		gitRepo(t, dir)
+		return manifest.RepoConfig{Path: dir, Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}}}
+	}
+	home, path := fixture(t, &manifest.Manifest{
+		Servers: map[string]manifest.ServerConfig{"notion": {Transport: "http", URL: "https://notion.invalid/mcp"}},
+		Repos:   map[string]manifest.RepoConfig{"api-server": folder(), "web-app": folder()},
+	})
+	stub(t, home, map[string]http.HandlerFunc{
+		"/healthz": reply(strings.TrimSuffix(upToDate, "}") + `,"old_keys":[
+			{"repo":"gone","last":"2026-12-25T10:00:00Z"},{"repo":"web-app","last":"2026-12-25T10:00:00Z"}]}`),
+		"/api/v1/servers": reply(`{"success":true,"data":{"servers":[{"id":"notion","name":"notion","enabled":true,"authenticated":true,"connected":true}]}}`),
+	})
+	m, err := manifest.Load(path)
+	if err == nil {
+		_, err = renderer.Render(m, renderer.Options{})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Attention{
+		Code: "old_local_key", Severity: Warning, Repo: "web-app",
+		Title: "An agent in web-app uses an old key", Detail: "It gets no servers. Close and start it again.",
+	}
+	if got := collect(t, path).Attention; !slices.Equal(got, []Attention{want}) {
+		t.Errorf("got %+v\nwant %+v", got, want)
+	}
+	if err := os.WriteFile(manifest.LocalTokenPath(home), []byte("another-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want.Detail, want.Command = "It gets no servers. Write its config files again, then close and start it.", "mcpscope render --repo web-app"
+	if got := collect(t, path).Attention; !slices.Equal(got, []Attention{want}) {
+		t.Errorf("got %+v\nwant %+v", got, want)
 	}
 }
 

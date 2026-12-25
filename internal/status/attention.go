@@ -9,7 +9,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/failure"
 )
 
-// Attention is one real problem, in words for a person, with the command that fixes it.
+// Attention is one real problem, in words for a person, with the command that fixes it, if one does.
 type Attention struct {
 	Code     string `json:"code"`
 	Severity string `json:"severity"`
@@ -166,6 +166,19 @@ var rules = []struct {
 		title:   "MCPScope could not write all config files of {repo}",
 		detail:  "{problem}. Agents in {folders} may miss servers.",
 		command: "{repair}",
+	},
+	{
+		applies: func(s subject) bool { return s.repo != nil && s.repo.oldKey && s.repo.outdated },
+		code:    "old_local_key", severity: Warning,
+		title:   "An agent in {repo} uses an old key",
+		detail:  "It gets no servers. Write its config files again, then close and start it.",
+		command: "mcpscope render --repo {repo}",
+	},
+	{
+		applies: func(s subject) bool { return s.repo != nil && s.repo.oldKey },
+		code:    "old_local_key", severity: Warning,
+		title:  "An agent in {repo} uses an old key",
+		detail: "It gets no servers. Close and start it again.",
 	},
 }
 

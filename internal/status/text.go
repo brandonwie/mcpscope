@@ -30,7 +30,9 @@ func WriteText(p *term.Printer, s *Snapshot, repo string) {
 		for _, line := range wrap(a.Detail+" "+a.first, lineWidth-4) {
 			p.Printf("    %s\n", line)
 		}
-		p.Printf("    %s\n", p.Cyan(a.Command))
+		if a.Command != "" {
+			p.Printf("    %s\n", p.Cyan(a.Command))
+		}
 	}
 	tables := s.tables(p, items)
 	for i, r := range s.Repos {
