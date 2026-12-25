@@ -31,9 +31,11 @@ type sharedJSON struct {
 
 	link      bool           // the path is a link that the file replaces
 	linkedDir string         // the folder of the file is a link that a real one replaces
+	target    string         // where that link of the owner leads
 	whole     bool           // an old version wrote everything except passed
 	passed    map[string]any // see receipt.Passthrough
 	extra     map[string]any // entries of a plugin that this file replaces
+	effect    string         // what else goes away, for the report
 }
 
 func (r *reconciler) reconcileShared(t sharedJSON, desired map[string]any) error {
@@ -55,8 +57,9 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 		return err
 	}
 	if old == nil && len(desired) == 0 && t.linkedDir == "" {
+		rec := r.files[t.key]
 		if delete(r.files, t.key); r.clean {
-			return nil
+			return r.reportLink(t.vendor, t.path, rec.Link)
 		}
 		return r.action(t.vendor, t.path, "unchanged", "")
 	}
@@ -145,13 +148,16 @@ func (r *reconciler) applyShared(t sharedJSON, old, next []byte, rec receipt, pl
 		}
 		old = nil
 	}
-	if err := r.apply(t.vendor, t.key, t.path, old, next, rec, t.link, keptNote(plan.kept)); err != nil {
+	if t.target != "" {
+		rec.Link = t.target
+	}
+	if err := r.apply(t.vendor, t.key, t.path, old, next, rec, t.link, sentence(keptNote(plan.kept), r.lostNote(plan.drop), t.effect)); err != nil {
 		return err
 	}
 	if len(desired) == 0 && !t.removable {
 		delete(r.files, t.key) // nothing of MCPScope is left in the settings
 	}
-	return nil
+	return r.reportLink(t.vendor, t.path, rec.Link)
 }
 
 // leaveText refuses a file that MCPScope cannot edit. While cleaning it does so only when

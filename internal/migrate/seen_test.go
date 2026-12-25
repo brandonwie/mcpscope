@@ -119,3 +119,34 @@ func TestAWorktreeThatIsAwayIsNamed(t *testing.T) {
 		})
 	}
 }
+
+// Git can share the plugin of B3 that Antigravity has. Connecting deleted its folder for everybody, with
+// other files in it. When Git does not share it, the review has to name what goes away.
+func TestThePluginOfB3IsNotTakenFromGit(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	plugin := filepath.Join(web, b3Plugin)
+	s.write(filepath.Join(plugin, "mcp_config.json"), `{"mcpServers": {"figma": {"serverUrl": "https://mcp.figma.com/mcp"}}}`)
+	s.write(filepath.Join(plugin, "skills", "deploy", "SKILL.md"), "# Deploy\n")
+	s.git(web, "add", "-f", b3Plugin)
+	shared := s.tree(plugin)
+	for _, change := range []func(*AdoptOptions){dryRun, func(*AdoptOptions) {}} {
+		rep := s.connect(web, with("notion"), takeover, change)
+		if len(rep.SkippedAgents) != 1 || rep.SkippedAgents[0].Agent != "agy" || rep.SkippedAgents[0].Path != plugin || !strings.Contains(rep.SkippedAgents[0].Reason, "Git shares the plugin b3-repo-mcp") {
+			t.Errorf("%+v", rep.SkippedAgents)
+		}
+	}
+	s.same("the shared plugin", s.tree(plugin), shared)
+
+	s.git(web, "rm", "-q", "-r", "--cached", b3Plugin)
+	all := func(o *AdoptOptions) { o.Vendors = renderer.Agents }
+	note := "~/web-app/.agents/plugins/mcpscope-repo/mcp_config.json: it takes the place of the plugin b3-repo-mcp of B3, a folder that goes away with its other files: skills."
+	for _, change := range []func(*AdoptOptions){dryRun, func(*AdoptOptions) {}} {
+		if rep := s.connect(web, takeover, all, change); !slices.Contains(rep.Notes, note) {
+			t.Errorf("%q", rep.Notes)
+		}
+	}
+	s.restore(s.last().ID)
+	s.same("the plugin after a restore", s.tree(plugin), shared)
+}

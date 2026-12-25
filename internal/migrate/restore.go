@@ -428,7 +428,7 @@ func (r *restoration) obstacle(item *BackedUpItem) (about, reason string) {
 		entries, _ := os.ReadDir(path)
 		for _, e := range entries {
 			if !slices.Contains(ownFiles[item.Vendor], e.Name()) {
-				return path, fmt.Sprintf("%s stays as it is, because there are other files in it now.", renderer.Tilde(path))
+				return path, fmt.Sprintf("%s did not become a link to %s again, because there are other files in it now.", renderer.Tilde(path), renderer.Tilde(item.SymlinkTarget))
 			}
 		}
 	}
@@ -470,6 +470,7 @@ func (r *restoration) cleanRepos() error {
 		}
 		for _, a := range rep.Actions {
 			switch {
+			case a.Status == "replaced_link": // this restore puts the link back itself, if it was there before the change
 			case a.Status == "removed":
 				r.rep.RemovedPaths = append(r.rep.RemovedPaths, a.Path)
 			case a.Status == "skipped_missing":

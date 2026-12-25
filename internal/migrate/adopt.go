@@ -435,11 +435,11 @@ func (c *connection) cleanFiles() error {
 	return nil
 }
 
-// leftFiles lists the files that cleaning could not free of MCPScope.
+// leftFiles lists what cleaning does not bring back to the way it was before MCPScope.
 func leftFiles(rep *renderer.Report) []FileNote {
 	left := []FileNote{}
 	for _, a := range rep.Actions {
-		if a.Status == "kept" || a.Status == "skipped_missing" || strings.HasPrefix(a.Status, "refused") {
+		if slices.Contains([]string{"kept", "replaced_link", "skipped_missing"}, a.Status) || strings.HasPrefix(a.Status, "refused") {
 			left = append(left, fileNote(a))
 		}
 	}

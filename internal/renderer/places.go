@@ -112,6 +112,13 @@ func SharedInGit(dir, agent string) (path, why string) {
 	if tracked, _ := GitTracked(dir, rel); tracked {
 		return filepath.Join(dir, rel), "Git shares this file, so MCPScope does not change it"
 	}
+	if plugin := filepath.Join(dir, b3PluginDir); agent == "agy" {
+		if _, err := os.Lstat(plugin); err == nil {
+			if tracked, _ := GitTracked(dir, b3PluginDir); tracked {
+				return plugin, sharedPluginReason
+			}
+		}
+	}
 	if seen, _ := seenByGit(dir); seen[agent] != "" {
 		return filepath.Join(dir, rel), seenReason(seen[agent])
 	}

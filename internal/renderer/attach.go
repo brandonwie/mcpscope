@@ -178,6 +178,8 @@ func (r *reconciler) attachClaude(wt string) error {
 		if t.passed, err = legacyPassthrough(path); err != nil {
 			return err
 		}
+	} else if at.link {
+		t.target, t.effect = linkNote(path)
 	}
 	if settings { // Git sees this file too, so nothing of MCPScope may be in it any more
 		out := *r
@@ -187,7 +189,10 @@ func (r *reconciler) attachClaude(wt string) error {
 	return r.reconcileShared(t, r.desired(wt, "claude"))
 }
 
-const trackedReason = "Git tracks this file, so MCPScope does not change it"
+const (
+	trackedReason      = "Git tracks this file, so MCPScope does not change it"
+	sharedPluginReason = "Git shares the plugin b3-repo-mcp of B3, which already gives Antigravity its servers, so MCPScope does not take its place"
+)
 
 func (r *reconciler) desired(wt, v string) map[string]any {
 	if r.clean {
@@ -236,10 +241,14 @@ func (r *reconciler) attachOpenCode(wt string) error {
 		return r.leave("opencode", wt, path, "refused_tracked", at.seen, r.withoutCommand("opencode"))
 	}
 	before := len(r.report.Actions)
-	err = r.reconcileShared(sharedJSON{
+	t := sharedJSON{
 		vendor: "opencode", wt: wt, path: path, key: path, object: []string{"mcp", "servers"}, marker: marker,
 		first: [2]string{"$schema", "https://opencode.ai/config.json"}, removable: true, link: at.link,
-	}, r.desired(wt, "opencode"))
+	}
+	if at.link {
+		t.target, t.effect = linkNote(path)
+	}
+	err = r.reconcileShared(t, r.desired(wt, "opencode"))
 	if removed := func(a Action) bool { return a.Status == "removed" }; err != nil || !slices.ContainsFunc(r.report.Actions[before:], removed) {
 		return err
 	}
@@ -266,21 +275,23 @@ func (r *reconciler) attachAGY(wt string) error {
 		}
 	}
 	dir := filepath.Join(wt, pluginDir)
-	b3Plugin := filepath.Join(wt, b3PluginDir)
-	_, err := os.Lstat(b3Plugin)
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	replaced := err == nil && !r.clean
-	if replaced && !r.Takeover {
-		return r.refuse("agy", dir, "refused_foreign", "the plugin b3-repo-mcp of B3 already gives Antigravity its servers", r.takeoverCommand())
-	}
 	at, err := r.look("agy", wt, pluginDir, "agy/"+agyPluginName)
 	if err != nil || at.blocked {
 		return err
 	}
 	if at.seen != "" {
 		return r.leave("agy", wt, dir, "refused_tracked", at.seen, r.withoutCommand("agy"))
+	}
+	b3Plugin := filepath.Join(wt, b3PluginDir)
+	_, err = os.Lstat(b3Plugin)
+	replaced := err == nil && !r.clean
+	switch {
+	case err != nil && !os.IsNotExist(err):
+		return err
+	case replaced && IsGitTracked(wt, b3PluginDir):
+		return r.refuse("agy", b3Plugin, "refused_tracked", sharedPluginReason, r.withoutCommand("agy"))
+	case replaced && !r.Takeover:
+		return r.refuse("agy", dir, "refused_foreign", "the plugin b3-repo-mcp of B3 already gives Antigravity its servers", r.takeoverCommand())
 	}
 	config, meta := filepath.Join(dir, "mcp_config.json"), filepath.Join(dir, "plugin.json")
 	if at.link && r.clean { // an old version made it, and everything behind it
@@ -297,12 +308,15 @@ func (r *reconciler) attachAGY(wt string) error {
 		first: [2]string{"_comment", ownNote}, note: true, removable: true, whole: at.legacy,
 	}
 	if at.link {
-		t.linkedDir = dir
+		if t.linkedDir = dir; !at.legacy {
+			t.target, t.effect = linkNote(dir, "mcp_config.json", "plugin.json")
+		}
 	}
 	if replaced {
 		if t.extra, err = pluginServers(b3Plugin); err != nil {
 			return err
 		}
+		t.effect = sentence(t.effect, replacedPlugin(b3Plugin))
 	}
 	before, desired := len(r.report.Actions), r.desired(wt, "agy")
 	if err := r.reconcileShared(t, desired); err != nil {
@@ -327,6 +341,18 @@ func (r *reconciler) attachAGY(wt string) error {
 		return err
 	}
 	return os.RemoveAll(b3Plugin)
+}
+
+// replacedPlugin says what goes away with the plugin of B3.
+func replacedPlugin(dir string) string {
+	note := "it takes the place of the plugin b3-repo-mcp of B3, "
+	if target, err := os.Readlink(dir); err == nil {
+		return note + "a link to " + Tilde(target) + " that goes away"
+	}
+	if others := otherFiles(dir, "mcp_config.json", "plugin.json"); others != "" {
+		return note + "a folder that goes away with its other files: " + others
+	}
+	return note + "a folder that goes away"
 }
 
 // lookAtPlugin reads the file that makes Antigravity load the config beside it. It is not ok
@@ -385,8 +411,9 @@ func (r *reconciler) attachCodex(wt string) error {
 		return err
 	}
 	if old == nil && r.clean {
+		rec := r.files[path]
 		delete(r.files, path)
-		return nil
+		return r.reportLink("codex", path, rec.Link)
 	}
 	if scanner.DetectForeignManager(path, "", string(old)) == "b3" && !r.Takeover && !r.clean {
 		return r.refuse("codex", path, "refused_foreign", "B3 manages this file", r.takeoverCommand())
@@ -401,6 +428,11 @@ func (r *reconciler) attachCodex(wt string) error {
 	changed, kept := r.claimTables(&doc, rec, names)
 	if len(changed) > 0 {
 		return r.refuse("codex", path, "refused_drift", changedReason(changed), r.takeoverCommand())
+	}
+	note := sentence(keptNote(kept), r.lostNote(sortedKeys(doc.serverHashes(doc.owned))))
+	if at.link && !at.legacy {
+		target, effect := linkNote(dir, "config.toml")
+		rec.Link, note = target, sentence(note, effect)
 	}
 	var next []byte
 	if r.clean {
@@ -438,10 +470,15 @@ func (r *reconciler) attachCodex(wt string) error {
 		}
 		old = nil
 	}
-	if err := r.apply("codex", path, path, old, next, rec, false, keptNote(kept)); err != nil || next != nil || r.DryRun || r.CheckOnly {
+	if err := r.apply("codex", path, path, old, next, rec, false, note); err != nil {
 		return err
 	}
-	return removeEmpty(dir)
+	if next == nil && !r.DryRun && !r.CheckOnly {
+		if err := removeEmpty(dir); err != nil {
+			return err
+		}
+	}
+	return r.reportLink("codex", path, rec.Link)
 }
 
 // claimTables decides which tables of a Codex config are MCPScope's: those that its marker

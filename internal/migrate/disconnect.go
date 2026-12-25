@@ -19,10 +19,10 @@ type DisconnectOptions struct {
 // DisconnectReport says what a disconnect did.
 type DisconnectReport struct {
 	Removed    string           `json:"removed"`     // the name of the repository
-	Cleaned    bool             `json:"cleaned"`     // all its entries are out of the files
+	Cleaned    bool             `json:"cleaned"`     // nothing of MCPScope is left there, so Left is empty
 	Clean      *renderer.Report `json:"clean"`       // null without Clean
 	BackupID   string           `json:"backup_id"`   // a restore of it connects the repository again
-	Left       []FileNote       `json:"left"`        // files that still have such entries
+	Left       []FileNote       `json:"left"`        // files that still have its entries, worktrees that are away, and links that it replaced
 	WorktreeOf string           `json:"worktree_of"` // the repository that keeps this worktree up to date now, or ""
 }
 

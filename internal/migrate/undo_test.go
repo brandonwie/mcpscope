@@ -641,6 +641,23 @@ func TestRestoreSaysWhatItLeavesAlone(t *testing.T) {
 			t.Error("the worktree is not connected any more")
 		}
 	})
+	t.Run("a folder where a link was", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web := s.newRepo("web-app")
+		s.write(filepath.Join(s.home, "shared", "codex", "config.toml"), "model = \"o3\"\n")
+		s.must(os.Symlink(filepath.Join(s.home, "shared", "codex"), filepath.Join(web, ".codex")))
+		id := s.connect(web, with("notion"), takeover).BackupID
+		later := s.connect(web, func(o *AdoptOptions) { o.Vendors = []string{"claude"} }).BackupID
+		if rep := s.restore(later); len(rep.Skipped) != 0 { // the link was gone before that change
+			t.Errorf("%q", rep.Skipped)
+		}
+		s.write(filepath.Join(web, ".codex", "prompts", "review.md"), "later\n")
+		want := []string{"~/web-app/.codex did not become a link to ~/shared/codex again, because there are other files in it now."}
+		if rep := s.restore(id); !slices.Equal(rep.Skipped, want) {
+			t.Errorf("%q", rep.Skipped)
+		}
+	})
 	t.Run("a folder that is gone", func(t *testing.T) {
 		s := newSandbox(t)
 		s.save(catalog("notion"))

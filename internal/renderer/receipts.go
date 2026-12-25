@@ -33,6 +33,7 @@ type receipt struct {
 	Marker      string            `json:"managed_marker"`
 	Preimage    string            `json:"preimage_sha256,omitempty"` // empty when MCPScope made the file
 	Mode        uint32            `json:"mode,omitempty"`            // of the file before MCPScope wrote its access token into it
+	Link        string            `json:"link,omitempty"`            // where a link led that the file, or its folder, replaced
 	Passthrough map[string]any    `json:"passthrough,omitempty"`
 	Servers     map[string]string `json:"server_hashes,omitempty"`
 	ByEntry     bool              `json:"by_entry,omitempty"`      // Servers is complete, also when it is empty
@@ -461,6 +462,17 @@ func (r *reconciler) write(p string, old, next []byte, mode os.FileMode) (status
 		return "", FileError(p, err)
 	}
 	return "removed", nil
+}
+
+// reportLink says what cleaning cannot take back: MCPScope put a file or a folder where a link was.
+func (r *reconciler) reportLink(v, path, target string) error {
+	if !r.clean || target == "" {
+		return nil
+	}
+	if v == "codex" || v == "agy" {
+		path = filepath.Dir(path)
+	}
+	return r.action(v, path, "replaced_link", "MCPScope replaced a link to "+Tilde(target)+" here, and only a restore of that change brings it back")
 }
 
 // mode returns the permissions for a file. Only its owner may read it while the access token is in it,

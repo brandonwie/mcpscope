@@ -43,8 +43,8 @@ type Action struct {
 	Repo   string `json:"repo"`
 	Vendor string `json:"vendor"`
 	Path   string `json:"path"`
-	// "unchanged" | "updated" | "removed" | "kept" | "would_update" | "drift" | "skipped_missing" |
-	// "refused_foreign" | "refused_drift" | "refused_tracked" | "refused_no_git"
+	// "unchanged" | "updated" | "removed" | "kept" | "replaced_link" | "would_update" | "drift" |
+	// "skipped_missing" | "refused_foreign" | "refused_drift" | "refused_tracked" | "refused_no_git"
 	Status string `json:"status"`
 	Detail string `json:"detail,omitempty"` // the reason in plain words
 	Repair string `json:"repair,omitempty"` // the command that lets MCPScope write the file
