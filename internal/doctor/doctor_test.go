@@ -341,6 +341,9 @@ func TestHealthNamesTheFoldersToOpenInCodex(t *testing.T) {
 		if c.Status != status || !strings.Contains(c.Detail, detail) || !strings.HasSuffix(c.Message, message) {
 			t.Errorf("%+v", c)
 		}
+		if unread := strings.Contains(detail, "could not"); !unread && (status == "warn") != strings.HasSuffix(c.Remediation, "accept its question, or run there: mcpscope trust") {
+			t.Errorf("the advice is %q", c.Remediation)
+		}
 	}
 	connect(m, "web-app", webApp, "claude")
 	check("ok", "uses Codex", "No connected repository uses Codex.")
@@ -357,6 +360,8 @@ func TestHealthNamesTheFoldersToOpenInCodex(t *testing.T) {
 	}
 	write(t, config, "")
 	check("warn", webApp+", "+worktree, "their settings: ~/web-app.")
+	write(t, config, "sandbox_mode = \"workspace-write\"\n") // Codex asks nobody then, and trusts them itself
+	check("ok", "trusts every", "Codex trusts all your repositories.")
 	write(t, config, "[projects.\""+webApp+"\"\ntrust_level = \"trusted\"\n")
 	check("warn", "could not parse", "MCPScope cannot read ~/.codex/config.toml: line 1: the name of a group is not complete, or has no ] at its end. So it does not know which folders Codex trusts.")
 	write(t, config, "[projects.\""+webApp+"\"]\ntrust_level = \"trusted\"\n")

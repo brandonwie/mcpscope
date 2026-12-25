@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/audit"
-	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/oauth"
@@ -216,7 +215,7 @@ func (f *found) add(name, command string) {
 
 // checkCodexTrust finds the connected folders whose settings Codex ignores.
 func (r *Report) checkCodexTrust(m *manifest.Manifest) {
-	config := filepath.Join(agentDir("CODEX_HOME", ".codex"), "config.toml")
+	config := audit.CodexSettings()
 	raw, err := os.ReadFile(config)
 	trust, mistake := audit.ReadCodexTrust(string(raw))
 	var used bool
@@ -231,22 +230,18 @@ func (r *Report) checkCodexTrust(m *manifest.Manifest) {
 		if !ok {
 			continue
 		}
-		main := root
-		if place, err := gitrepo.Locate(root); err == nil {
-			main = place.Main
-		}
 		for _, dir := range append([]string{root}, audit.CoveredWorktrees(m, root, repo)...) {
-			if trust.Trusts(main, dir) {
+			if trust.In(dir) == audit.Trusted {
 				continue
 			}
 			untrusted = append(untrusted, dir)
 			// A worktree follows its main folder, so accepting that one is enough.
-			if dir == root || trust.Trusts(main, root) {
+			if dir == root || trust.In(root) == audit.Trusted {
 				open = append(open, words.Path(dir))
 			}
 		}
 	}
-	c := CheckResult{"codex.trust", "warn", "", "", "Open Codex once in each of these folders and accept its question."}
+	c := CheckResult{"codex.trust", "warn", "", "", "Open Codex once in each of these folders and accept its question, or run there: mcpscope trust"}
 	switch {
 	case !used:
 		c = CheckResult{c.Name, "ok", "no managed repo uses Codex", "No connected repository uses Codex.", ""}
