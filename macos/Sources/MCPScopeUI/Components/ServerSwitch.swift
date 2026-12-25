@@ -10,17 +10,26 @@ struct ServerSwitch: View {
     var label: String?
 
     var body: some View {
+        let isOn = Binding { server.enabled } set: { store.setServer(server.name, in: repo.slug, on: $0) }
         HStack(spacing: 6) {
             LateProgress(isActive: store.isPending(.serverInRepo(server: server.name, repo: repo.slug)))
-            Toggle(label ?? server.name, isOn: Binding(
-                get: { server.enabled },
-                set: { store.setServer(server.name, in: repo.slug, on: $0) }
-            ))
-            .toggleStyle(.switch)
-            .labelsHidden()
-            // In a form of macOS 27, a switch without a visible label has no action for VoiceOver.
-            .accessibilityAction { store.setServer(server.name, in: repo.slug, on: !server.enabled) }
+            Toggle(label ?? server.name, isOn: isOn).toggleStyle(.switch).hidesLabel(isOn: isOn)
         }
+    }
+}
+
+extension View {
+    /// Hides the label of a switch that has its name beside it, and lets VoiceOver press the switch: in a form of macOS 27, a
+    /// switch without a visible label has no action of its own.
+    func hidesLabel(isOn: Binding<Bool>) -> some View { modifier(HiddenLabel(isOn: isOn)) }
+}
+
+private struct HiddenLabel: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+    @Binding var isOn: Bool
+
+    func body(content: Content) -> some View {
+        content.labelsHidden().accessibilityAction { if isEnabled { isOn.toggle() } }
     }
 }
 

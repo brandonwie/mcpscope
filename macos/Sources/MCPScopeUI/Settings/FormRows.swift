@@ -25,7 +25,7 @@ struct FactRow<Buttons: View>: View {
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: .combine).accessibilityAddTraits(.isStaticText)
             Spacer(minLength: Theme.gap)
             buttons
         }
@@ -52,7 +52,7 @@ struct OptionRow: View {
             label.fixedSize(horizontal: false, vertical: true).accessibilityHidden(true)
             Spacer(minLength: Theme.gap)
             LateProgress(isActive: isPending)
-            Toggle(isOn: $isOn) { label }.labelsHidden().toggleStyle(.switch).controlSize(.small)
+            Toggle(isOn: $isOn) { label }.toggleStyle(.switch).controlSize(.small).hidesLabel(isOn: $isOn)
         }
     }
 

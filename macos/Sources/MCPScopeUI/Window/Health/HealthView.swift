@@ -55,6 +55,7 @@ private struct FineChecks: View {
     @State private var isOpen = false
 
     var body: some View {
+        let toggle = { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { isOpen.toggle() } }
         DisclosureGroup(isExpanded: $isOpen) {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(sentences, id: \.self) { Text($0) }
@@ -71,9 +72,11 @@ private struct FineChecks: View {
                 Spacer(minLength: 0)
             }
             .accessibilityElement(children: .combine)
-            // The system opens the list only from the triangle. The words look just as much like a button.
+            // The system opens the list only from the triangle, and on macOS 27 not at all for VoiceOver. The words look just as
+            // much like a button.
             .contentShape(Rectangle())
-            .onTapGesture { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { isOpen.toggle() } }
+            .onTapGesture(perform: toggle)
+            .accessibilityAction(.default, toggle)
         }
     }
 

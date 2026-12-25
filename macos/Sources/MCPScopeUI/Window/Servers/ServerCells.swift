@@ -46,6 +46,7 @@ struct StateLabel: View {
                 Text(short ?? state.word).lineLimit(1)
             }
             .accessibilityElement()
+            .accessibilityAddTraits(.isStaticText)
             .accessibilityLabel(state.word)
         }
         .help(state.word)
