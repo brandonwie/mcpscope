@@ -22,10 +22,14 @@ struct RepositoryToolbar: ToolbarContent {
                     .disabled(repo.servers.isEmpty)
                 }
                 Divider()
-                Button("Disconnect…") { store.askToDisconnect(repo.slug, removingFiles: false) }
-                if !repo.isReadOnly, !repo.isMissing {
-                    Button("Disconnect and Remove Entries…") { store.askToDisconnect(repo.slug, removingFiles: true) }
+                Group {
+                    Button("Disconnect…") { store.askToDisconnect(repo.slug, removingFiles: false) }
+                    if !repo.isReadOnly, !repo.isMissing {
+                        Button("Disconnect and Remove Entries…") { store.askToDisconnect(repo.slug, removingFiles: true) }
+                    }
                 }
+                // It works only once, and the error of the second time would take the place of Undo.
+                .disabled(store.isPending(.repo(repo.slug)))
             } label: {
                 MoreLabel()
             }

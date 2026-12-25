@@ -20,7 +20,7 @@ struct ServerMenuItems: View {
         if hasMain || can.canTest, hasMore { Divider() }
         if hasMore { more(can) }
         if hasMain || can.canTest || hasMore { Divider() }
-        Button("Remove Server…", role: .destructive) { store.askToRemoveServer(server.name) }
+        Button("Remove Server…", role: .destructive) { store.askToRemoveServer(server.name) }.disabled(store.isPending(.server(server.name)))
     }
 
     @ViewBuilder

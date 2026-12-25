@@ -33,7 +33,7 @@ struct ServersTable: View {
             } primaryAction: { _ in
                 store.preferences.showsInspector = true
             }
-            .onDeleteCommand { if let selection { store.askToRemoveServer(selection) } }
+            .onDeleteCommand { if let selection, !store.isPending(.server(selection)) { store.askToRemoveServer(selection) } }
             .accessibilityLabel("Servers")
     }
 
