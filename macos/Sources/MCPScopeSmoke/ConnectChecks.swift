@@ -661,6 +661,12 @@ extension MCPScopeSmoke {
         var review = try await review("web-app", store)
         try expect(review.glyph == .fine && !review.isOpen && review.handled.isEmpty
             && review.notes == ["notion goes to its server directly here, not through MCPScope (Cursor)."], "files that MCPScope never changes")
+        let preferred = ["repo_config_path": FolderBackend.path("web-app/.opencode/opencode.jsonc")]
+        cli.facts["web-app"]?["conflicts"] = [FolderBackend.conflict("direct_url_bypassing_broker", "opencode", server: "notion").merging(preferred) { $1 }]
+        review = try await self.review("web-app", store)
+        try expect(review.glyph == .problem && review.title == "Connected, with a problem" && review.notes.isEmpty
+            && review.text == "notion goes to its server directly, not through MCPScope. OpenCode prefers .opencode/opencode.jsonc, so remove the entry there by hand.",
+            "an agent that MCPScope serves, told where everybody sees it")
         cli.connect("web-app", agents: [])
         try expect(try await self.review("web-app", store).notes.isEmpty, "nothing about it for read only, because every server is like that")
         cli.connect("web-app", agents: ["claude", "agy", "opencode"])

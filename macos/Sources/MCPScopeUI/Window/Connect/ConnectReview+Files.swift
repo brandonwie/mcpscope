@@ -105,6 +105,15 @@ extension ConnectReview {
             + (owners == Self.agents(global + own) ? "there." : "from the settings of \(owners).")
     }
 
+    /// Servers that an agent reaches directly although MCPScope serves it here, in files that connecting again does not change.
+    /// Nobody would find that in the notes of a review that is closed. A repair comes first, and then they are notes.
+    var detours: [String] {
+        guard let row, !needsRepair else { return [] }
+        let direct = conflicts("direct_url_bypassing_broker")
+        let servers = Set(direct.filter { row.vendors.contains($0.vendor) }.map(Self.server)).sorted()
+        return servers.compactMap { server in direct.first { Self.server($0) == server }.map { note(about: $0) } }
+    }
+
     // MARK: Notes
 
     /// What else the user should know before connecting it.
@@ -165,11 +174,16 @@ extension ConnectReview {
             if conflict.code == "blocked_file", obstacle?.contains(file(of: conflict)) == true { continue }
             // In a repo that MCPScope only watches, every server is reached directly.
             if conflict.code == "direct_url_bypassing_broker", row?.isReadOnly == true || handled.contains(Self.server(conflict)) { continue }
-            let same = conflicts(conflict.code).filter { $0.server == conflict.server }
-            let note = words(for: conflict, agents: Self.agents(same), place: place(of: same))
-            if !notes.contains(note) { notes.append(note) }
+            let words = note(about: conflict)
+            if !notes.contains(words), !detours.contains(words) { notes.append(words) }
         }
         return notes
+    }
+
+    /// One sentence for all agents with the same conflict.
+    private func note(about conflict: ShadowConflict) -> String {
+        let same = conflicts(conflict.code).filter { $0.server == conflict.server }
+        return words(for: conflict, agents: Self.agents(same), place: place(of: same))
     }
 
     private func words(for conflict: ShadowConflict, agents: String, place: String) -> String {
