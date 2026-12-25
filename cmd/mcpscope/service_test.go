@@ -296,22 +296,33 @@ func testTwoInstallsAtOnce(t *testing.T) {
 	}
 }
 
-// What starts by itself is what a person relies on after the next login.
-func TestServiceStatusOfALostProgram(t *testing.T) { onBoth(t, testServiceStatusOfALostProgram) }
+// Without its program or its file, a service does not start at the next login, although it runs now.
+func TestServiceStatusOfALostService(t *testing.T) { onBoth(t, testServiceStatusOfALostService) }
 
-func testServiceStatusOfALostProgram(t *testing.T) {
+func testServiceStatusOfALostService(t *testing.T) {
 	home := testHome(t)
 	manager := &fakeServiceManager{t: t, home: home}
 	manageWith(t, manager.call)
-	const repair = "because its program is gone: /opt/old/mcpscope\nRepair it with: mcpscope service install\n"
-	file := tilde(installServiceFile(t))
-	if out := succeeds(t, "service status"); out != "The service is installed, but it does not answer, "+repair+"  file: "+file+"\n" {
-		t.Error(out)
+	const runs, repair = "The service is running. It does not start again after a restart of this computer, because its ", "\nRepair it with: mcpscope service install\n"
+	says := func(want string) {
+		t.Helper()
+		if out := succeeds(t, "service status"); out != want {
+			t.Errorf("got  %swant %s", out, want)
+		}
 	}
+	file := installServiceFile(t)
+	const program = "program is gone: /opt/old/mcpscope" + repair
+	says("The service is installed, but it does not answer, because its " + program + "  file: " + tilde(file) + "\n")
 	manager.start()
-	if out := succeeds(t, "service status"); out != "The service is running. It does not start again after a restart of this computer, "+repair+"  file: "+file+"\n" {
-		t.Error(out)
+	says(runs + program + "  file: " + tilde(file) + "\n")
+	succeeds(t, "service install", "The service is running. It starts by itself when you log in.\n")
+	if goos == "linux" { // systemd is asked only for a unit that is there
+		return
 	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	says(runs + "file is gone: " + tilde(file) + repair)
 	succeeds(t, "service install", "The service is running. It starts by itself when you log in.\n")
 }
 

@@ -660,6 +660,9 @@ func (s serviceStatus) print(p *term.Printer) {
 		p.Printf("The service is %s. It stops with the program that started it.\n", p.Green("running"))
 	case s.Reason == otherSetup:
 		p.Printf("The service is %s. Start it with: mcpscope serve\n", p.Yellow("not running"))
+	case s.SocketAlive && s.Loaded && !s.Installed: // macOS keeps a service without its file until the next login
+		p.Printf("The service is %s. It does not start again after a restart of this computer, because its file is %s: %s\nRepair it with: mcpscope service install\n",
+			p.Green("running"), p.Red("gone"), tilde(s.PlistPath))
 	case s.SocketAlive && s.CanInstall:
 		p.Printf("The service is %s, but it is not installed. It stops with the program that started it.\nTo keep it running, first %s, then run: mcpscope service install\n", p.Green("running"), howToStop())
 	case s.SocketAlive:
