@@ -55,13 +55,37 @@ extension MCPScopeSmoke {
         func result(of error: String) throws -> String? { try request(search + #", "status_code": 502, "error": "\#(error)""#).result }
         try expect(try result(of: "context deadline exceeded") == "No answer in time" && result(of: "upstream HTTP 401") == "Not allowed (HTTP 401)"
             && result(of: "upstream HTTP 429: slow down") == "Too many requests (HTTP 429)" && result(of: "") == "Failed (HTTP 502)", "failures in words")
+        try expect(try result(of: "upstream notion HTTP 502: lost on its way through the gateway") == "Failed (HTTP 502)", "a failure of the server")
         let long = String(repeating: "word ", count: 60)
         try expect(try result(of: long)?.hasPrefix("word word") == true, "an unknown error as it is")
+        try checkReasons()
 
         let gateway = try request(#""server": "gateway:docs-site", "method": "gateway/mcpscope_list""#)
         try expect(gateway.server == "Gateway" && gateway.repo == "docs-site" && gateway.request == "List of live servers", "the gateway: \(gateway)")
         let sync = try request(#""server": "web-app", "method": "worktree/sync""#)
         try expect(sync.server == "MCPScope" && sync.repo == "web-app" && sync.request == "Update of worktree files", "own work: \(sync)")
+    }
+
+    /// A newer service also has words for a person. They are better than a text that this app does not know.
+    private static func checkReasons() throws {
+        func failure(_ error: String, _ reason: String) throws -> LastRequest {
+            try request(search + #", "status_code": 200, "error": "\#(error)", "reason": "\#(reason)""#)
+        }
+        let late = try failure("context deadline exceeded", "notion did not answer in time")
+        try expect(late.result == "No answer in time" && late.error == "notion did not answer in time\ncontext deadline exceeded",
+                   "short words in the row, and everything in the tooltip: \(late)")
+        let answered = try failure("upstream RPC error -32602: the timeout must be a number", "notion answered 'the timeout must be a number'")
+        try expect(answered.result == "Answered 'the timeout must be a number'", "the server has answered in time: \(answered)")
+        let ended = try failure("the command ended at once (exit status 1)", "The command of notion ended at once (exit status 1)")
+        try expect(ended.result == "The command ended at once (exit status 1)" && ended.error?.hasPrefix("The command of notion") == true,
+                   "the name of the server only once in the row: \(ended)")
+        let unknown = try failure("the disk is full", "The request to notion failed with 'the disk is full'")
+        try expect(unknown.result == "the disk is full", "the text itself says more in a narrow column: \(unknown)")
+        // MCPScope has refused this one too, but for none of the reasons that have a code.
+        let stopped = try failure("MCPScope: The service stopped or restarted during the request. Try again",
+                                  "The service stopped or restarted during the request")
+        try expect(stopped.result == "The service stopped or restarted during the request" && stopped.glyph == .problem
+            && stopped.error == "MCPScope: The service stopped or restarted during the request. Try again", "nothing twice: \(stopped)")
     }
 
     /// MCPScope has refused these requests, so none of them is a failure of the server.

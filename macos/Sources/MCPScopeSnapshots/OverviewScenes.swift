@@ -120,7 +120,8 @@ extension Scene {
                     + "tool mcpscope_call_tool of the server mcpscope."]),
             request(12, "gateway:web-app", "web-app", "linear/list_issues", 320, ["method": "gateway/mcpscope_call_tool"]),
             request(40, "github", "web-app", nil, 0, ["blocked": "off", "error": "MCPScope: github is off in web-app. Turn it on in the MCPScope app."]),
-            request(75, "sentry", "mobile-app", "search_issues", 0, status: 503, ["blocked": "paused", "error": "MCPScope: sentry is paused."]),
+            request(75, "playwright", "mobile-app", "browser_navigate", 640, ["error": "the command ended at once (exit status 1)",
+                                                                              "reason": "The command of playwright ended at once (exit status 1)"]),
             request(90, "linear", "api-server", "list_issues", 0, status: 401, ["blocked": "signed_out", "error": "MCPScope: linear requires sign-in."]),
             request(130, "github", "api-server", "list_pull_requests", 0, status: 401, ["blocked": "key_missing", "error": "MCPScope: github has no key."]),
             // An older service has no field for a request that it has refused.

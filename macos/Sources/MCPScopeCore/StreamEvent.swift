@@ -17,6 +17,8 @@ public struct ActivityEvent: Decodable, Equatable, Identifiable, Sendable {
     public let statusCode: Int
     public let latencyMS: Int64
     public let error: String?
+    /// The error in words for a person. Nil from a service that has none.
+    public let reason: String?
     /// Why MCPScope itself refused the request: `paused`, `off`, `signed_out` or `key_missing`. Nil when it
     /// went on to the server.
     public let blocked: String?
@@ -25,7 +27,7 @@ public struct ActivityEvent: Decodable, Equatable, Identifiable, Sendable {
     public var failed: Bool { statusCode >= 400 || !(error ?? "").isEmpty }
 
     enum CodingKeys: String, CodingKey {
-        case server, repo, method, tool, error, blocked
+        case server, repo, method, tool, error, reason, blocked
         case time = "timestamp"
         case cacheStatus = "cache_status"
         case statusCode = "status_code"
@@ -47,6 +49,7 @@ public struct ActivityEvent: Decodable, Equatable, Identifiable, Sendable {
         statusCode = try c.decodeIfPresent(Int.self, forKey: .statusCode) ?? 0
         latencyMS = try c.decodeIfPresent(Int64.self, forKey: .latencyMS) ?? 0
         error = try c.decodeIfPresent(String.self, forKey: .error)
+        reason = try c.decodeIfPresent(String.self, forKey: .reason).flatMap { $0.isEmpty ? nil : $0 }
         blocked = try c.decodeIfPresent(String.self, forKey: .blocked).flatMap { $0.isEmpty ? nil : $0 }
         id = [timestamp, server, method, tool ?? "", String(latencyMS)].joined(separator: "|")
     }

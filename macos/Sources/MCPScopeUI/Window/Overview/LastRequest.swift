@@ -31,9 +31,9 @@ public struct LastRequest: Identifiable, Equatable, Sendable {
         }
         request = LastRequest.words(for: event)
         let refusal = LastRequest.refusal(of: event)
-        (result, glyph) = refusal ?? LastRequest.ending(of: event)
+        (result, glyph) = refusal ?? LastRequest.ending(of: event, server: server)
         duration = refusal == nil ? LastRequest.duration(event.latencyMS) : nil
-        error = event.error.flatMap { $0.isEmpty ? nil : $0 }
+        error = LastRequest.wholeError(of: event)
     }
 
     /// The time, with the day when it was not today.
@@ -67,8 +67,8 @@ extension LastRequest {
         }
     }
 
-    private static func ending(of event: ActivityEvent) -> (String?, StateGlyph?) {
-        if event.failed { return (shortError(of: event), .problem) }
+    private static func ending(of event: ActivityEvent, server: String) -> (String?, StateGlyph?) {
+        if event.failed { return (shortError(of: event, server: server), .problem) }
         if event.isCacheHit { return ("From cache", nil) }
         return (event.cacheStatus == "COALESCED" ? "Shared answer" : nil, nil)
     }
@@ -76,6 +76,7 @@ extension LastRequest {
     /// Why MCPScope has answered in the place of the server. Nil when the request went through.
     private static func refusal(of event: ActivityEvent) -> (String?, StateGlyph?)? {
         let error = event.error ?? ""
+        guard event.blocked != nil || error.hasPrefix("MCPScope: ") else { return nil }
         // An agent also asks the own entry of a server that is live, and gets its tools through the gateway. This is
         // no failure, and the server is not off either.
         if error.contains("through the gateway") || error.contains("Plane B gateway") { return ("Live through the gateway", nil) }
@@ -95,16 +96,34 @@ extension LastRequest {
         return error.contains("disabled or revoked while calling") ? ("Turned off meanwhile", nil) : nil
     }
 
-    private static func shortError(of event: ActivityEvent) -> String {
+    /// The words for a person, and below them the text of the error. MCPScope's own texts have the words already.
+    private static func wholeError(of event: ActivityEvent) -> String? {
+        guard let error = event.error, !error.isEmpty else { return nil }
+        guard let reason = event.reason, !error.contains(reason) else { return error }
+        return "\(reason)\n\(error)"
+    }
+
+    /// The words for a person, without the name of the server, which stands in the same row. Nil when they only quote
+    /// the error.
+    private static func reason(of event: ActivityEvent, server: String) -> String? {
+        guard let reason = event.reason, !reason.hasPrefix("The request to ") else { return nil }
+        let words = reason.hasPrefix(server + " ") ? String(reason.dropFirst(server.count + 1))
+            : reason.replacingOccurrences(of: " of \(server)", with: "")
+        return words.prefix(1).uppercased() + words.dropFirst()
+    }
+
+    private static func shortError(of event: ActivityEvent, server: String) -> String {
         let error = (event.error ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
         func has(_ pattern: some RegexComponent) -> Bool { error.firstMatch(of: pattern) != nil }
+        // The server has written the rest of this text, so a word such as "timeout" says nothing about the connection.
+        if error.hasPrefix("upstream RPC error") { return reason(of: event, server: server) ?? error }
         if has(#/context canceled$/#) { return "Cancelled by the agent" }
         if has(#/sign-in required|requires sign-in|rejected OAuth token/#) { return "Signed out" }
         if has(#/missing (a )?vaulted header/#) { return "Key missing" }
         if has(#/rejected vaulted header/#) { return "Key not accepted" }
         if has(#/deadline exceeded|timed? ?out/#.ignoresCase()) { return "No answer in time" }
         if has(#/no such host|connection re(fused|set)|no route to host|network is (unreachable|down)|EOF$/#) { return "Not reachable" }
-        guard error.isEmpty || has(#/HTTP [1-5]\d\d/#) else { return error }
+        guard error.isEmpty || has(#/HTTP [1-5]\d\d/#) else { return reason(of: event, server: server) ?? error }
         let code = error.firstMatch(of: #/HTTP ([1-5]\d\d)/#).map { String($0.1) } ?? String(event.statusCode)
         switch code {
         case "401", "403": return "Not allowed (HTTP \(code))"
