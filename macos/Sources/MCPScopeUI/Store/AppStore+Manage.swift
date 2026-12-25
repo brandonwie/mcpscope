@@ -77,9 +77,9 @@ extension AppStore {
     @discardableResult
     public func disallowCommand(of server: String) -> Task<Void, Never> {
         change(.server(server), failure: "Could not take back the permission of \(server)") { [self] in
-            let repos = try await backend.disallow(server: server).changedRepos
-            post(.success, "MCPScope no longer runs the command of \(server).",
-                 detail: repos.isEmpty ? nil : "Agents in \(repos.inWords) start it themselves, in new sessions.", about: .server(server))
+            let result = try await backend.disallow(server: server)
+            post(result.isIncomplete ? .warning : .success, "MCPScope no longer runs the command of \(server).",
+                 detail: noticeDetail(result.lines), about: .server(server))
         }
     }
 

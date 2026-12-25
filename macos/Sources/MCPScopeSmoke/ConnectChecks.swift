@@ -441,13 +441,19 @@ extension MCPScopeSmoke {
         try expect(review.title == "Connected" && review.row?.vendors == ["claude", "agy", "opencode"] && !review.isOpen
             && !store.isPending(.repo(review.repo.root)), "a review that closes when its work is done")
 
-        // The agents that leave lose their entries, and the notice names a file that MCPScope could not clean.
+        // The agents that leave lose their entries, and the notice names a file that MCPScope could not clean. It does not say
+        // again what the page said before.
+        cli.plans["web-app"] = ["notes": ["linear had a time limit."]]
         let fewer = try await choose(store) { $0.setAgent("opencode", on: false) }
         try expect(fewer.isWorthwhile && fewer.effect(dataFolder: "").contains("It removes its entries for OpenCode."), "what an agent loses that leaves")
-        cli.plans["web-app"] = ["left_files": [["agent": "opencode", "path": "/tmp/opencode.json", "reason": "somebody changed it"]], "preserved_direct": ["files"]]
+        cli.plans["web-app"] = ["left_files": [["agent": "opencode", "path": "/tmp/opencode.json", "reason": "somebody changed it"]], "preserved_direct": ["files"],
+                                "notes": ["linear had a time limit.", "The last change was stopped, and since then `github` is gone."]]
         await store.connect(fewer.repo).value
-        try expect(store.notices.last?.kind == .warning && store.notices.last?.detail == "1 server stays as before.\n/tmp/opencode.json: somebody changed it.",
-                   "a file that still has entries")
+        try expect(store.notices.last?.kind == .warning && store.notices.last?.detail == """
+            1 server stays as before.
+            The last change was stopped, and since then \u{201C}github\u{201D} is gone.
+            /tmp/opencode.json: somebody changed it.
+            """, "what is new, and a file that still has entries: \(store.notices.last?.detail ?? "")")
 
         // Read only ends the work for the agents, so there is a backup.
         cli.plans["web-app"] = ["backup_id": "before"]

@@ -39,7 +39,7 @@ extension AppStore {
                 // The list of connected repos comes first. The other way round, the found repo would say for a
                 // moment that it is connected, and nobody would know how.
                 await reload().value
-                postConnected(result, item)
+                postConnected(result, told: repo.plan?.notes ?? [], item)
                 self[found: repo.root]?.options.removesGlobalEntries = false
                 await checkAgain(repo.root)
                 if imports.value != nil { loadImports() }
@@ -68,7 +68,8 @@ extension AppStore {
         )
     }
 
-    private func postConnected(_ result: AdoptResult, _ item: PendingItem) {
+    /// `told` is what the user could read before he connected it.
+    private func postConnected(_ result: AdoptResult, told: [String], _ item: PendingItem) {
         guard result.mode != "track_only" else {
             post(.success, "\(result.slug) is connected read only.", detail: "MCPScope changed no file in it.", about: item,
                  backupID: result.backupID)
@@ -76,9 +77,10 @@ extension AppStore {
         }
         // The result names only the servers that are new in this repo.
         let count = repo(result.slug).map { row in row.servers.filter { $0.enabled && hasSwitch($0, in: row) }.count } ?? result.adoptedServers.count
-        let direct = result.preservedDirect?.count ?? 0, left = result.leftFiles ?? []
-        let lines = (direct == 0 ? [] : ["\(direct) \(direct == 1 ? "server stays" : "servers stay") as before."]) + left.map { $0.line() }
-        post(left.isEmpty ? .success : .warning, "\(result.slug) is connected. " + (count == 0 ? "None of its servers is on yet."
+        let direct = result.preservedDirect?.count ?? 0
+        let news = (result.notes ?? []).filter { !told.contains($0) } + (result.leftFiles ?? []).map { $0.line() }
+        let lines = (direct == 0 ? [] : ["\(direct) \(direct == 1 ? "server stays" : "servers stay") as before."]) + news
+        post(news.isEmpty ? .success : .warning, "\(result.slug) is connected. " + (count == 0 ? "None of its servers is on yet."
                  : "\(count) \(count == 1 ? "server goes" : "servers go") through MCPScope."),
              detail: noticeDetail(lines), about: item, backupID: result.backupID)
     }
@@ -108,7 +110,7 @@ extension AppStore {
                 connectionTests = connectionTests.filter { $0.key.repo != slug }
                 if preferences.lastOpenedRepo == slug { preferences.lastOpenedRepo = nil }
                 if route == .repos(slug) { route = .repos() }
-                post(result.left?.isEmpty == false ? .warning : .success, "\(slug) is disconnected.", detail: noticeDetail(result.lines),
+                post(result.isIncomplete ? .warning : .success, "\(slug) is disconnected.", detail: noticeDetail(result.lines),
                      about: .repo(slug), backupID: result.backupID)
                 if let root = scan.value?.repos.first(where: { $0.connectedSlug == slug })?.root { await checkAgain(root) }
                 if imports.value != nil { loadImports() }

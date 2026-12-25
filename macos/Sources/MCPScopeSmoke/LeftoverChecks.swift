@@ -8,6 +8,7 @@ extension MCPScopeSmoke {
     static func checkLeftovers() async throws {
         try await checkDisconnectNotice()
         try await checkRemovalNotice()
+        try await checkPermissionNotice()
         try await checkAgentsNotice()
         try await checkReviewOfRefusal()
     }
@@ -49,6 +50,35 @@ extension MCPScopeSmoke {
             ~/web-app/.mcp.json: \(tracked), so the entries of MCPScope stay in it.
             /tmp/web-app-login: this worktree is not there now. Repair it with: mcpscope adopt /tmp/web-app
             """, "each file that stays, with its reason: \(notice.detail ?? "")")
+
+        // The words about a change that somebody stopped, and a worktree whose files could not get the servers of its repo.
+        let other = FakeBackend(), next = await self.store(other)
+        other.worktreeOf = "web-app"
+        other.blocked = [file("claude", "/tmp/web-app-login/.mcp.json", tracked), file("", "/tmp/web-app-login", "permission denied")]
+        other.notes = ["The last change of this folder was stopped in the middle. After an undo of this change, `mcpscope restore 1` brings it back."]
+        next.askToDisconnect("docs-site", removingFiles: true)
+        notice = try await accept(next, "docs-site is disconnected.")
+        try expect(notice.kind == .warning && notice.detail == """
+            It is a worktree of web-app, so its agents get the servers of web-app now.
+            /tmp/web-app-login/.mcp.json is out of date, so Claude Code does not get them there: \(tracked).
+            /tmp/web-app-login is out of date, so its agents do not get them there: permission denied.
+            The last change of this folder was stopped in the middle. After an undo of this change, \u{201C}mcpscope restore 1\u{201D} brings it back.
+            """, "who gets no servers, and what else happened: \(notice.detail ?? "")")
+    }
+
+    /// Where a file could not change, nobody starts the server.
+    private static func checkPermissionNotice() async throws {
+        let cli = FakeBackend(), store = await store(cli)
+        await store.disallowCommand(of: "linear").value
+        try expect(store.notices.last?.kind == .success && store.notices.last?.text == "MCPScope no longer runs the command of linear."
+            && store.notices.last?.detail == "Agents in web-app start it themselves, in new sessions.", "who starts it now: \(store.notices)")
+        cli.left = [file("claude", "/tmp/web-app/.mcp.json", tracked, "mcpscope adopt /tmp/web-app --claude-local-fallback")]
+        await store.disallowCommand(of: "linear").value
+        try expect(store.notices.last?.kind == .warning && store.notices.last?.detail == """
+            Agents in web-app start it themselves, in new sessions.
+            /tmp/web-app/.mcp.json is out of date, so Claude Code does not get linear there: \(tracked). \
+            Repair it with: mcpscope adopt /tmp/web-app --claude-local-fallback
+            """, "an agent that has it no longer: \(store.notices.last?.detail ?? "")")
     }
 
     private static func checkRemovalNotice() async throws {

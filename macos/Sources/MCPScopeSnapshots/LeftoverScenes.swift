@@ -15,6 +15,7 @@ extension Scene {
             await accept(in: store)
         },
         page("servers-removal", .servers("github")) { $0.askToRemoveServer("github") },
+        page("servers-disallowed", .servers("playwright")) { await $0.disallowCommand(of: "playwright").value },
         page("repository-agents-changed", .repos("web-app")) { await $0.setAgents(["claude"], of: "web-app").value },
         page("repository-agents-refused", .repos("docs-site")) { await $0.setAgents(Agent.connectable, of: "docs-site").value },
     ]
@@ -60,6 +61,12 @@ private final class LeftoverSample: PartialBackend {
         return try decode(["server": name, "repos": ["web-app"], "backup_id": "backup-1", "left": [
             note("claude", "web-app/.mcp.json", "somebody changed the entry \(name) after MCPScope wrote it", "mcpscope adopt ~/dev/web-app --takeover-foreign"),
             note("codex", "web-app/.codex/config.toml", tracked),
+        ]])
+    }
+
+    func disallow(server: String) async throws -> DisallowResult {
+        try decode(["server": server, "changed_repos": ["docs-site", "web-app"], "left": [
+            note("claude", "web-app/.mcp.json", tracked, "mcpscope adopt ~/dev/web-app --claude-local-fallback"),
         ]])
     }
 

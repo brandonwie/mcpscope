@@ -29,7 +29,7 @@ extension AppStore {
               backupID: String? = nil, review: String? = nil) {
         removeNotices(about: item)
         let undo = backupID.flatMap { $0.isEmpty ? nil : $0 }
-        let notice = Notice(kind: kind, text: text, detail: detail, item: item, backupID: undo, review: review)
+        let notice = Notice(kind: kind, text: text, detail: detail?.withoutBackticks, item: item, backupID: undo, review: review)
         notices.append(notice)
         // An error waits for the user, so an older message of another kind goes first.
         if notices.count > 4 { notices.remove(at: notices.dropLast().firstIndex { $0.kind != .error } ?? 0) }

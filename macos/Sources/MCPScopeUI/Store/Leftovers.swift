@@ -15,17 +15,36 @@ extension FileNote {
     var offersOwnClaudeSettings: Bool { repair?.hasSuffix("--claude-local-fallback") == true }
 
     /// The file, why it stays, and what helps.
-    func line(byHand: String? = nil) -> String {
+    func line(byHand: String? = nil) -> String { line(place, byHand) }
+
+    /// The same about a file that could not get these servers.
+    func line(without servers: String) -> String {
+        line("\(place) is out of date, so \(agent.isEmpty ? "its agents do" : "\(Agent.name(of: agent)) does") not get \(servers) there", nil)
+    }
+
+    private var place: String { (path as NSString).abbreviatingWithTildeInPath }
+    private func line(_ what: String, _ byHand: String?) -> String {
         let help = repair.flatMap { $0.isEmpty ? nil : repairWords + $0 } ?? byHand
-        return "\((path as NSString).abbreviatingWithTildeInPath): \(reason)." + (help.map { " \($0)" } ?? "")
+        return "\(what): \(reason)." + (help.map { " \($0)" } ?? "")
     }
 }
 
 extension RemoveRepoResult {
     var lines: [String] {
         let main = worktreeOf ?? ""
-        return (main.isEmpty ? [] : ["It is a worktree of \(main), so its agents get the servers of \(main) now."]) + (left ?? []).map { $0.line() }
+        return (main.isEmpty ? [] : ["It is a worktree of \(main), so its agents get the servers of \(main) now."])
+            + (blockedFiles ?? []).map { $0.line(without: "them") } + (notes ?? []) + (left ?? []).map { $0.line() }
     }
+    /// Not everything went as one expects.
+    var isIncomplete: Bool { ![blockedFiles ?? [], left ?? []].allSatisfy(\.isEmpty) || notes?.isEmpty == false }
+}
+
+extension DisallowResult {
+    var lines: [String] {
+        (changedRepos.isEmpty ? [] : ["Agents in \(changedRepos.inWords) start it themselves, in new sessions."])
+            + (left ?? []).map { $0.line(without: server) } + (notes ?? [])
+    }
+    var isIncomplete: Bool { left?.isEmpty == false || notes?.isEmpty == false }
 }
 
 extension RemoveServerResult {

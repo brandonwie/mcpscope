@@ -38,6 +38,8 @@ final class FakeBackend: PartialBackend {
 
     /// What the next change leaves behind: files, sentences, and the files that agents had.
     var left: [[String: Any]] = [], skipped: [String] = [], files: [[String: Any]] = []
+    /// What else it says, and the files of a worktree that could not get the servers of its repo.
+    var notes: [String] = [], blocked: [[String: Any]] = []
     /// The repo that the next one that leaves is a worktree of.
     var worktreeOf = ""
 
@@ -232,13 +234,20 @@ final class FakeBackend: PartialBackend {
         if !dryRun { on[slug] = ["linear": true] }
         return try answer(["mode": shadowOnly ? "track_only" : "adopted", "slug": slug, "repo_path": repoPath, "plan_sha256": self.planSHA,
                            "backup_id": dryRun || shadowOnly ? "" : "backup-1", "adopted_servers": ["linear"], "preserved_direct": ["figma"],
-                           "risks": risks.map { ["code": $0, "message": "This affects \($0)."] }] as [String: Any])
+                           "risks": risks.map { ["code": $0, "message": "This affects \($0)."] }, "notes": dryRun ? [] : notes] as [String: Any])
     }
 
     func removeRepo(slug: String, clean: Bool) async throws -> RemoveRepoResult {
         try await run("remove-repo \(slug)" + (clean ? " clean" : ""))
         on[slug] = nil
-        return try answer(["removed": slug, "cleaned": clean, "backup_id": "backup-4", "left": left, "worktree_of": worktreeOf] as [String: Any])
+        return try answer(["removed": slug, "cleaned": clean, "backup_id": "backup-4", "left": left, "worktree_of": worktreeOf,
+                           "blocked_files": blocked, "notes": notes] as [String: Any])
+    }
+
+    /// Without `notes`, as in the versions that do not have them.
+    func disallow(server: String) async throws -> DisallowResult {
+        try await run("disallow \(server)")
+        return try answer(["server": server, "allowed": false, "changed_repos": on.keys.filter { on[$0]?[server] == true }.sorted(), "left": left] as [String: Any])
     }
 
     func removeServer(name: String) async throws -> RemoveServerResult {

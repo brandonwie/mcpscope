@@ -44,11 +44,16 @@ public struct RemoveRepoResult: Codable, Equatable, Sendable {
     public let left: [FileNote]?
     /// The repo that this one is a worktree of. Its agents get the servers of that repo now. Empty for any other.
     public let worktreeOf: String?
+    /// The files that could not get the servers of that repo.
+    public let blockedFiles: [FileNote]?
+    /// What else MCPScope found, in a sentence each, such as an earlier change that somebody stopped in the middle.
+    public let notes: [String]?
 
     enum CodingKeys: String, CodingKey {
-        case removed, left
+        case removed, left, notes
         case backupID = "backup_id"
         case worktreeOf = "worktree_of"
+        case blockedFiles = "blocked_files"
     }
 }
 
@@ -71,9 +76,13 @@ public struct DisallowResult: Codable, Equatable, Sendable {
     public let server: String
     /// The repos where the server was live and is now for new sessions.
     public let changedRepos: [String]
+    /// The files that could not get the server, so their agents have it no longer.
+    public let left: [FileNote]?
+    /// What else MCPScope found, in a sentence each.
+    public let notes: [String]?
 
     enum CodingKeys: String, CodingKey {
-        case server
+        case server, left, notes
         case changedRepos = "changed_repos"
     }
 }

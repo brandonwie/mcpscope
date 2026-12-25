@@ -117,7 +117,7 @@ extension ConnectReview {
     /// What else connecting it does, and the files that do not go back when an agent leaves.
     private var planNotes: [String] {
         let folder = (repo.root as NSString).abbreviatingWithTildeInPath + "/"
-        return (repo.plan?.notes ?? []).map { $0.replacing(folder, with: "") } + (repo.plan?.leftFiles ?? []).map(line)
+        return (repo.plan?.notes ?? []).map { $0.replacing(folder, with: "").withoutBackticks } + (repo.plan?.leftFiles ?? []).map(line)
     }
 
     /// The files that MCPScope could not read, unless the text is about them already.
