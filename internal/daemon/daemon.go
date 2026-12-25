@@ -56,7 +56,8 @@ type ServerRuntimeView struct {
 	TokenExpiresAt    *time.Time `json:"token_expires_at,omitempty"`
 	CacheMode         string     `json:"cache_mode"`
 
-	RefusedCall *failure.RefusedCall `json:"refused_call,omitempty"` // for an hour, see refused_call.go
+	RefusedCall   *failure.RefusedCall `json:"refused_call,omitempty"` // for an hour, see refused_call.go
+	SignInUnknown bool                 `json:"sign_in_unknown"`        // whether the server needs one, see withoutSignIn
 }
 
 // serverState is the connection to one upstream server. Write to it through
@@ -900,6 +901,7 @@ func (d *Daemon) listServerViews() []ServerRuntimeView {
 			TokenExpiresAt:    exp,
 			CacheMode:         cm,
 		}
+		_, view.SignInUnknown = d.withoutSignIn(p.bid, p.srv)
 		if rt.refused != (failure.RefusedCall{}) {
 			view.RefusedCall = &rt.refused
 		}
@@ -964,6 +966,7 @@ func (d *Daemon) handleServerAction(w http.ResponseWriter, r *http.Request) {
 		if err != nil && failure.NoSignIn(err.Error()) && d.needsNoSignIn(r.Context(), id, srv) {
 			data := map[string]any{"server": id, "sign_in": "not_needed"}
 			if call := d.lastRefused(id); call != nil {
+				call.OffersSignIn = false // it had a page to sign in then
 				data["refused_call"] = call
 			}
 			writeAPIJSON(w, http.StatusOK, map[string]any{"success": true, "data": data})

@@ -63,7 +63,8 @@ type ServerStatus struct {
 	Health            *ServerHealth `json:"health,omitempty"`
 	TokenExpiresAt    *time.Time    `json:"token_expires_at,omitempty"`
 
-	RefusedCall *failure.RefusedCall `json:"refused_call,omitempty"` // of the last hour, at a server that needs no sign-in
+	RefusedCall   *failure.RefusedCall `json:"refused_call,omitempty"` // of the last hour, at a server that needs no sign-in
+	SignInUnknown bool                 `json:"sign_in_unknown"`        // nobody knows yet whether it needs one
 }
 
 // EffectiveOAuthStatus normalizes OAuth/connection state cleanly.

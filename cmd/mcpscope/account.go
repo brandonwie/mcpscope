@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -82,17 +83,34 @@ func login(path, id string, noBrowser, asJSON bool) error {
 		if asJSON {
 			return printJSON(res)
 		}
+		st, _ := stateOf(ctx, bc, id)
+		idle := unused(name, "", st.ID != "" && !st.Enabled, isOn(m, name))
 		if res["sign_in"] == "not_needed" {
-			say("%s needs no sign-in. %s\n", name, cmp.Or(blocker(path, name), "Agents can use it already."))
+			var refused *failure.RefusedCall
+			raw, _ := json.Marshal(res["refused_call"])
+			_ = json.Unmarshal(raw, &refused)
+			say("%s\n", signInNotNeeded(name, "", refused, idle))
 			return nil
 		}
 		if opened, _ := res["browser_opened"].(bool); !opened {
 			say("Open this link to sign in to %s:\n%s\n", name, fmt.Sprint(res["auth_url"]))
 			return nil
 		}
-		say("Finish the sign-in to %s in your browser. After that, every agent can use it.\n", name)
+		say("Finish the sign-in to %s in your browser. %s\n", name, cmp.Or(idle, "After that, every agent can use it."))
 		return nil
 	})
+}
+
+// signInNotNeeded is for somebody who wants to sign in at a server that offers no sign-in and works
+// without one. where is empty, or " on <host>" for another computer. idle is from unused.
+func signInNotNeeded(name, where string, refused *failure.RefusedCall, idle string) string {
+	if refused == nil {
+		return name + " needs no sign-in. " + cmp.Or(idle, "Agents"+where+" can use it already.")
+	}
+	words := failure.Server{Name: name}.Refused(*refused)
+	words.Cause = name + " shows its tools to everybody, but it " + refused.String()
+	words.Fix += where
+	return words.String()
 }
 
 // signInFailed says in words why a sign-in could not start, and what helps. The JSON has the raw text.
@@ -119,14 +137,23 @@ func logout(path, id string, asJSON bool) error {
 		if asJSON {
 			return printJSON(map[string]any{"server": id, "logged_out": !none})
 		}
-		switch name := catalogName(m, id); {
-		case none:
+		name := catalogName(m, id)
+		if none {
 			say("%s has no sign-in here.\n", name)
-		case answerOf(ctx, bc, id).AccountStatus == "none":
-			say("Signed out of %s. It also works without a sign-in, so agents can still use it.\n", name)
-		default:
-			say("Signed out of %s. No agent can use it until you sign in again with: mcpscope login %s\n", name, name)
+			return nil
 		}
+		words := "No agent can use it until you sign in again with: mcpscope login " + name
+		switch st := answerOf(ctx, bc, id); {
+		case st.AccountStatus == "none" && isOn(m, name):
+			words = "It also works without a sign-in, so agents can still use it."
+		case st.AccountStatus == "none":
+			words = "It also works without a sign-in."
+		case st.SignInUnknown && !st.Enabled:
+			words = "It is still paused. After that it may also work without a sign-in, and MCPScope will ask it."
+		case st.SignInUnknown:
+			words = "It may also work without a sign-in, and MCPScope will ask it. To keep agents away from it: mcpscope pause " + name
+		}
+		say("Signed out of %s. %s\n", name, words)
 		return nil
 	})
 }

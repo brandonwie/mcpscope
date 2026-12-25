@@ -105,7 +105,8 @@ func (d *Daemon) lastRefused(id string) *failure.RefusedCall {
 	if st.refused == nil {
 		return nil
 	}
-	return &st.refused.RefusedCall
+	call := st.refused.RefusedCall
+	return &call
 }
 
 // ageRefusedCalls ends the news of refused calls.

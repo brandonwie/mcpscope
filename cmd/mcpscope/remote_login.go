@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 )
 
@@ -90,7 +91,8 @@ func loginOverSSH(host, server string, noBrowser, asJSON bool, poll time.Duratio
 		}
 		return nil
 	}
-	id, names := remoteID(server, remote)
+	there, names := remoteStatus(server, remote)
+	id := there.ID
 	if !plainServerName.MatchString(id) {
 		return fmt.Errorf("%s has the ID %q for %s, which is not a plain name", host, id, server)
 	}
@@ -125,16 +127,22 @@ func loginOverSSH(host, server string, noBrowser, asJSON bool, poll time.Duratio
 
 	var login struct {
 		oauth.LoginStartResult
-		SignIn string `json:"sign_in,omitempty"`
+		SignIn      string               `json:"sign_in,omitempty"`
+		RefusedCall *failure.RefusedCall `json:"refused_call,omitempty"`
 	}
 	if err := remote("broker login "+id+" --no-browser", &login); err != nil {
 		return err
 	}
 	if login.SignIn == "not_needed" {
 		if asJSON {
-			return printJSON(map[string]string{"server": id, "sign_in": login.SignIn})
+			return printJSON(struct {
+				Server      string               `json:"server"`
+				SignIn      string               `json:"sign_in"`
+				RefusedCall *failure.RefusedCall `json:"refused_call,omitempty"`
+			}{id, login.SignIn, login.RefusedCall})
 		}
-		say("%s needs no sign-in. Agents on %s can use it already.\n", server, host)
+		where := " on " + host
+		say("%s\n", signInNotNeeded(server, where, login.RefusedCall, unused(server, where, there.Paused, len(there.UsedBy) > 0)))
 		return nil
 	}
 	callback, err := url.Parse(login.RedirectURI)
@@ -232,23 +240,27 @@ func remoteError(host, said string, err error) error {
 	return fmt.Errorf("mcpscope failed on %s: %s", host, cmp.Or(said, err.Error()))
 }
 
-// remoteID asks another computer for the ID of a server, and for the names of all its servers.
+// serverThere is what the status of another computer says about a server.
+type serverThere struct {
+	Name   string   `json:"name"`
+	ID     string   `json:"broker_id"`
+	Paused bool     `json:"killed"`
+	UsedBy []string `json:"used_by"`
+}
+
+// remoteStatus asks another computer for a server, and for the names of all its servers.
 // An old version there may not answer that. Then the name has to be the ID.
-func remoteID(server string, remote func(command string, out any) error) (id string, names []string) {
+func remoteStatus(server string, remote func(command string, out any) error) (there serverThere, names []string) {
 	var st struct {
-		Catalog []struct {
-			Name     string `json:"name"`
-			BrokerID string `json:"broker_id"`
-		} `json:"catalog"`
+		Catalog []serverThere `json:"catalog"`
 	}
-	if remote("status", &st) != nil {
-		return server, nil
-	}
-	id = server
-	for _, s := range st.Catalog {
-		if names = append(names, s.Name); s.Name == server && s.BrokerID != "" {
-			id = s.BrokerID
+	if remote("status", &st) == nil {
+		for _, s := range st.Catalog {
+			if names = append(names, s.Name); s.Name == server {
+				there = s
+			}
 		}
 	}
-	return id, names
+	there.ID = cmp.Or(there.ID, server)
+	return there, names
 }

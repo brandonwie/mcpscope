@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/failure"
 )
 
 func decode[T any](t *testing.T, out string) T {
@@ -137,8 +138,10 @@ func TestTextDoesNotRepeatItself(t *testing.T) {
 // serviceState is a service that knows linear under another ID than its name.
 type serviceState struct {
 	paused, signedOut bool
+	browser           bool // a sign-in opens it
 	calls             []string
 	deepwiki          []broker.ServerStatus // what it says about that server, one after the other
+	refused           *failure.RefusedCall  // what deepwiki refused to an agent
 }
 
 func (s *serviceState) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -162,9 +165,13 @@ func (s *serviceState) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(map[string]any{"servers": servers})
 	case "/api/v1/servers/linear-team/login":
-		reply(map[string]any{"auth_url": "https://login.example.com/x", "browser_opened": false})
+		reply(map[string]any{"auth_url": "https://login.example.com/x", "browser_opened": s.browser})
 	case "/api/v1/servers/deepwiki/login":
-		reply(map[string]any{"server": "deepwiki", "sign_in": "not_needed"})
+		answer := map[string]any{"server": "deepwiki", "sign_in": "not_needed"}
+		if s.refused != nil {
+			answer["refused_call"] = s.refused
+		}
+		reply(answer)
 	default:
 		reply(map[string]any{})
 	}

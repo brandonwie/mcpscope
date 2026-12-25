@@ -91,6 +91,14 @@ func startWith(t *testing.T, url string) (*Daemon, *broker.Client) {
 	return d, client
 }
 
+// nobodyKnows checks that the service says so.
+func nobodyKnows(t *testing.T, client *broker.Client, want bool) {
+	t.Helper()
+	if got := serverStatus(t, client, "deepwiki").SignInUnknown; got != want {
+		t.Errorf("sign_in_unknown is %v, want %v", got, want)
+	}
+}
+
 // answered waits until the service has its answer from deepwiki, or gives up.
 func answered(t *testing.T, client *broker.Client) broker.ServerStatus {
 	t.Helper()
@@ -177,6 +185,7 @@ func TestClosedServerIsAskedOnce(t *testing.T) {
 				t.Errorf("the service asked %q, want %q", got, tc.gets)
 			}
 			signedOut(t, client)
+			nobodyKnows(t, client, false)
 			if got := revision(t, client); got != 1 {
 				t.Errorf("%d changes that nobody can see", got-1)
 			}
@@ -236,6 +245,7 @@ func TestSilentServerIsAskedAgain(t *testing.T) {
 			thirdTry := func() bool { return up.count("POST initialize") >= 3 }
 			waitFor(t, "the third try", thirdTry)
 			signedOut(t, client)
+			nobodyKnows(t, client, true)
 			if got := revision(t, client); got != 1 {
 				t.Errorf("%d changes that nobody can see", got-1)
 			}
@@ -247,6 +257,7 @@ func TestSilentServerIsAskedAgain(t *testing.T) {
 			d.proxy.retries.mu.Unlock()
 			up.now.Store(&answers{})
 			waitFor(t, "the server that answers", func() bool { return serverStatus(t, client, "deepwiki").Status == "ready" })
+			nobodyKnows(t, client, false)
 			waitFor(t, "the end of the plan", func() bool { return len(planned(d)) == 0 })
 		})
 	}
@@ -457,6 +468,7 @@ func TestStoredSignInWins(t *testing.T) {
 	} {
 		up.requests()
 		signInto(t, d, client, "deepwiki", up.url)
+		nobodyKnows(t, client, false) // the sign-in counts
 		if s := serverStatus(t, client, "deepwiki"); s.OAuthStatus != "authenticated" || !s.Authenticated {
 			t.Fatalf("signed in: %+v", s)
 		}
@@ -730,6 +742,7 @@ func TestPausedServerIsNotAsked(t *testing.T) {
 	if s, got := answered(t, client), up.requests(); s.OAuthStatus != "disabled" || got != "" {
 		t.Errorf("a paused server got %q: %+v", got, s)
 	}
+	nobodyKnows(t, client, true)
 	noErr(t, client.EnableServer(ctx, "deepwiki"))
 	if s, got := answered(t, client), up.requests(); s.OAuthStatus != "none" || got != oneRound {
 		t.Errorf("after the pause the server got %q: %+v", got, s)

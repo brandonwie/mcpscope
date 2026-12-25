@@ -214,8 +214,8 @@ func (c keyChange) set(m *manifest.Manifest, store *oauth.Store, value string) (
 		return nil
 	})
 	next := "Agents use it from now on."
-	if on := slices.ContainsFunc(slices.Collect(maps.Values(m.Repos)), func(r manifest.RepoConfig) bool { return r.Servers[c.server].Enabled }); !on {
-		next = "Turn the server on in a repository with: mcpscope on " + c.server
+	if idle := unused(c.server, "", pausedOnDisk(srv.EffectiveBrokerID(c.server)), isOn(m, c.server)); idle != "" {
+		next = idle
 	} else if !old.UsesDaemonProxy() { // so far, each agent connected to it by itself
 		next = "Agents use it after: mcpscope render"
 	}
