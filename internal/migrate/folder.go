@@ -39,7 +39,12 @@ func CheckFolder(m *manifest.Manifest, path, name string, readOnly bool) (Folder
 		f.Known, f.Path = true, repoFolder(m.Repos[f.Name]) // as MCPScope spells it
 	}
 	place, err := gitrepo.Locate(f.Path)
+	if err == nil && isHome(place.Top) && !isHome(f.Path) { // somebody keeps the settings of the home folder in Git
+		err = gitrepo.ErrNotGit
+	}
 	switch {
+	case isHome(f.Path) && !f.Known && !readOnly:
+		return f, fmt.Errorf("%w: %s is your home folder. Agents use the files there for all your work, so connect the repositories in it one by one", ErrWrongFolder, renderer.Tilde(f.Path))
 	case errors.Is(err, gitrepo.ErrNotGit) && !readOnly:
 		return f, fmt.Errorf("%w: %s is not a Git repository. MCPScope needs Git to keep its access token out of your commits. Run `git init` there first, or connect it read only with --shadow", ErrWrongFolder, renderer.Tilde(f.Path))
 	case err != nil && !errors.Is(err, gitrepo.ErrNotGit):
@@ -59,6 +64,14 @@ func CheckFolder(m *manifest.Manifest, path, name string, readOnly bool) (Folder
 		return f, err
 	}
 	return f, nil
+}
+
+// isHome compares the folders and not their names, which can differ in the letter case on a Mac.
+func isHome(path string) bool {
+	home, _ := os.UserHomeDir()
+	one, errOne := os.Stat(home)
+	other, errOther := os.Stat(path)
+	return errOne == nil && errOther == nil && os.SameFile(one, other)
 }
 
 func (f Folder) worktreeRisk() *Risk {

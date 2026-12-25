@@ -2,8 +2,10 @@ package migrate
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -73,4 +75,31 @@ func TestConfirmAFolder(t *testing.T) {
 	f, err := CheckFolder(m, fix, "", false)
 	s.must(err)
 	s.must(f.Confirm(nil)) // it is connected already
+}
+
+// Some people keep the settings in their home folder in Git. It is no project all the same: its
+// .codex/config.toml counts for all of them.
+func TestTheHomeFolderIsNoRepositoryToConnect(t *testing.T) {
+	s := newSandbox(t)
+	initGitRepo(t, s.home)
+	s.write(filepath.Join(s.home, ".codex", "config.toml"), "model = \"mine\"\n")
+	notes := filepath.Join(s.home, "notes")
+	s.must(os.MkdirAll(notes, 0o755))
+	for dir, says := range map[string]string{s.home: "one by one", notes: "Run `git init` there first"} {
+		if _, err := CheckFolder(catalog(), dir, "", false); !errors.Is(err, ErrWrongFolder) || !strings.Contains(err.Error(), says) {
+			t.Errorf("%s: %v", dir, err)
+		}
+		if _, err := Adopt(AdoptOptions{ManifestPath: s.path, StateDir: s.state, RepoPath: dir}); !errors.Is(err, ErrWrongFolder) {
+			t.Errorf("connect %s: %v", dir, err)
+		}
+		_, err := CheckFolder(catalog(), dir, "", true) // read only it writes nothing
+		s.must(err)
+	}
+	web := s.newRepo("web-app")
+	if _, err := CheckFolder(catalog(), web, "", false); err != nil {
+		t.Errorf("a repository below it: %v", err)
+	}
+	if text := s.read(filepath.Join(s.home, ".codex", "config.toml")); text != "model = \"mine\"\n" {
+		t.Errorf("the global settings changed:\n%s", text)
+	}
 }
