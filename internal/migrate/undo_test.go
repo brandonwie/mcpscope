@@ -420,6 +420,27 @@ func TestAWorktreeGetsNoEntriesOfAMainFolderThatLeft(t *testing.T) {
 	s.same("after the undo", s.files(), before)
 }
 
+// A main folder that leaves with a restore takes its entries out of a worktree that came back to it since then. It
+// still knew what it had written there before that worktree got an entry of its own. The restore took this for what was
+// there before the change, so the entries stayed, with the access token, and nobody kept them.
+func TestARestoreCleansAWorktreeThatCameBack(t *testing.T) {
+	s := newSandbox(t)
+	s.save(withDirect())
+	web := s.newRepo("web-app")
+	login := s.worktree(web, "web-app-login")
+	clean := s.tree(login)
+	s.connect(web, with("notion", "postgres-local"))
+	s.connect(login, func(o *AdoptOptions) { o.Confirm = []string{"worktree"} })
+	id := s.restore(s.disconnect("web-app", false).BackupID).UndoBackupID
+	s.disconnect("web-app-login", true)
+	before := s.files()
+
+	rep := s.restore(id)
+	s.same("after the restore", s.tree(login), clean)
+	s.restore(rep.UndoBackupID)
+	s.same("after the undo", s.files(), before)
+}
+
 // A main folder still knows what it wrote into a worktree before that one got an entry of its own. A restore gave
 // this old record to the worktree, and then MCPScope did not know its own plain command there any more.
 func TestAnOldRecordStaysWithTheMainFolder(t *testing.T) {
