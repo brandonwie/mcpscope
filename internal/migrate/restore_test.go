@@ -172,14 +172,14 @@ func (s *sandbox) importSentry(global string) (backupID string) {
 			Headers: map[string]string{"X-Api-Key": sentryRef},
 		}
 		return store.WithWriteLock(func(w *oauth.Writer) error {
-			backupID, err = OnboardTransaction(s.state, s.path, w.Path(), "sha", []string{global}, func() error { return nil }, func() error {
-				if err := w.PutHeader(sentryRef, "https://mcp.sentry.dev/mcp", "key-1"); err != nil {
-					return err
-				}
-				if err := manifest.Save(s.path, m); err != nil {
-					return err
-				}
-				return os.WriteFile(global, []byte(`{"mcpServers": {}}`), 0o600)
+			pruned := []byte(`{"mcpServers": {}}`)
+			backupID, err = OnboardTransaction(s.state, s.path, w.Path(), "sha", m, map[string][]byte{global: pruned}, func() error { return nil }, func() error {
+				return inOrder(
+					func() error { return w.PutHeader(sentryRef, "https://mcp.sentry.dev/mcp", "key-1") },
+					func() error { return manifest.Save(s.path, m) },
+					func() error { return os.WriteFile(global, pruned, 0o600) },
+					func() error { return nil },
+				)
 			})
 			return err
 		})

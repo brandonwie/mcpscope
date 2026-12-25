@@ -68,11 +68,10 @@ import (
 // restore back, so the entry, the files, the servers and the keys come again.
 //
 // A change notes its plan in the backup before it starts, so a restore also takes back one that was
-// stopped in the middle. Backups up to version 0.3 say only how things were before, not what the
-// change did, and so does one of an import that was stopped. guess finds it out: a server came with
-// the change if it was not in the old settings and is in one of the config files that the change
-// read. A server left a global config if it was in the saved text, is missing now, and is one of
-// those that MCPScope could answer for then.
+// stopped in the middle. Backups up to version 0.3 say only how things were before, and not what the
+// change did. guess finds it out: a server came with the change if it was not in the old settings and
+// is in one of the config files that the change read. A server left a global config if it was in the
+// saved text, is missing now, and is one of those that MCPScope could answer for then.
 
 // RestoreReport summarizes a `mcpscope restore <id>` invocation.
 type RestoreReport struct {

@@ -98,6 +98,23 @@ func TestAConnectThatStopsLosesNothing(t *testing.T) {
 	}
 }
 
+// The restore of an import that was stopped left out the servers that MCPScope had before. It only guessed what
+// the import had taken out of the global settings.
+func TestAnImportThatStopsCanBeTakenBack(t *testing.T) {
+	for step, stopped := 0, true; stopped; step++ {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		claude := filepath.Join(s.home, ".claude.json")
+		s.write(claude, `{"mcpServers": {`+notionEntry+`, "sentry": {"type": "http", "url": "https://mcp.sentry.dev/mcp", "headers": {"X-Api-Key": "key-1"}}}}`)
+		before, settings := s.read(claude), s.read(s.path)
+		stopped = s.stopAt(step, func() { s.importSentry(claude) })
+		rep := s.restore(s.last().ID)
+		if len(rep.Skipped) != 0 || s.read(claude) != before || s.read(s.path) != settings {
+			t.Fatalf("stopped before step %d: %q\n%s\n%s", step, rep.Skipped, s.read(claude), s.read(s.path))
+		}
+	}
+}
+
 // shareFiles puts links to a folder of the owner where the agents have their config files. Several
 // repositories can use such a folder.
 func (s *sandbox) shareFiles(web string) (shared string) {
