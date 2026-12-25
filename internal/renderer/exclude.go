@@ -423,7 +423,7 @@ func DropExcludeLines(m *manifest.Manifest, path, root string, lines []string, s
 			if err != nil || p != path {
 				continue
 			}
-			if shared, _ := GitTracked(dir, agentFiles[v][0]); !shared { // else MCPScope does not write it
+			if _, shared := SharedInGit(dir, v); shared == "" { // else MCPScope does not write it
 				needed[line] = true
 			}
 		}

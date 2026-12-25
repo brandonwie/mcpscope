@@ -42,20 +42,22 @@ func TestExcludeFileKeepsItsPermissions(t *testing.T) {
 // The folders of a repository share the hiding lines. A connected one needs none for a file that Git shares there,
 // because MCPScope does not write it. Another folder can have a file of its owner in that place.
 func TestALineForASharedFileGoes(t *testing.T) {
-	r := newSharedRepo(t)
-	worktree := filepath.Join(r.home, "web-app-login")
-	runGit(t, r.dir, "worktree", "add", "-q", "-b", "login", worktree)
-	r.must(os.WriteFile(filepath.Join(worktree, ".mcp.json"), []byte("{}"), 0o644))
-	runGit(t, worktree, "add", ".mcp.json")
-	m := &manifest.Manifest{Repos: map[string]manifest.RepoConfig{"login": {Path: worktree, Vendors: []string{"claude", "codex"}, Worktrees: "none"}}}
-	path, _, err := ExcludeFile(r.dir, "claude")
-	r.must(err)
-	lines, err := AddExcludeLines(path, "/.mcp.json", "/.codex/config.toml", "/.opencode/opencode.json")
-	r.must(err)
-	left, err := DropExcludeLines(m, path, r.dir, append(lines, TempLine), t.TempDir())
-	r.must(err)
-	if now := linesIn(path, append(lines, TempLine)); len(left) != 0 || !slices.Equal(now, []string{"/.codex/config.toml", TempLine}) {
-		t.Errorf("left %v, and in the file: %v", left, now)
+	for name, text := range map[string]string{".mcp.json": "{}", ".gitignore": "!.mcp.json\n"} { // Git has the file, or a rule shows it
+		r := newSharedRepo(t)
+		worktree := filepath.Join(r.home, "web-app-login")
+		runGit(t, r.dir, "worktree", "add", "-q", "-b", "login", worktree)
+		r.must(os.WriteFile(filepath.Join(worktree, name), []byte(text), 0o644))
+		runGit(t, worktree, "add", name)
+		m := &manifest.Manifest{Repos: map[string]manifest.RepoConfig{"login": {Path: worktree, Vendors: []string{"claude", "codex"}, Worktrees: "none"}}}
+		path, _, err := ExcludeFile(r.dir, "claude")
+		r.must(err)
+		lines, err := AddExcludeLines(path, "/.mcp.json", "/.codex/config.toml", "/.opencode/opencode.json")
+		r.must(err)
+		left, err := DropExcludeLines(m, path, r.dir, append(lines, TempLine), t.TempDir())
+		r.must(err)
+		if now := linesIn(path, append(lines, TempLine)); len(left) != 0 || !slices.Equal(now, []string{"/.codex/config.toml", TempLine}) {
+			t.Errorf("with %s: left %v, and in the file: %v", name, left, now)
+		}
 	}
 }
 
