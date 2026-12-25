@@ -231,7 +231,7 @@ func (c keyChange) set(m *manifest.Manifest, store *oauth.Store, value string) (
 		return nil
 	})
 	next := "Agents use it from now on."
-	if idle := unused(c.server, "", pausedOnDisk(srv.EffectiveBrokerID(c.server)), isOn(m, c.server)); idle != "" {
+	if idle := unused(c.server, "", pausedOnDisk(c.state, srv.EffectiveBrokerID(c.server)), isOn(m, c.server)); idle != "" {
 		next = idle
 	} else if !old.UsesDaemonProxy() { // so far, each agent connected to it by itself
 		next = "Agents use it after: mcpscope render"

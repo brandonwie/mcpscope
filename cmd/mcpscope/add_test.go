@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/onboard"
@@ -206,13 +207,78 @@ func TestAddRefuses(t *testing.T) {
 // The service remembers a pause by the name of the server.
 func TestAddAServerWithThePauseOfAnOldOne(t *testing.T) {
 	home := testHome(t)
-	saveFixture(t, home)
+	path := saveFixture(t, home)
 	writeFile(t, filepath.Join(home, "state", "kills.json"), `{"figma":true,"docs":true}`)
-	succeeds(t, "add figma https://figma.example.com/mcp", "It is paused, as an earlier server with this name was. Allow it with: mcpscope resume figma")
+	succeeds(t, "add figma https://figma.example.com/mcp", stillPaused)
 	service := &serviceState{}
 	fakeService(t, home, service.ServeHTTP)
-	if out := succeeds(t, "add docs https://docs.example.com/mcp"); strings.Contains(out, "paused") || !slices.Contains(service.calls, "/api/v1/servers/docs/enable ") {
-		t.Errorf("the service got %q, and add said:\n%s", service.calls, out)
+	for _, settings := range []string{"there", "gone"} {
+		if settings == "gone" { // somebody starts again, and the service runs on
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		service.calls = nil
+		if out := succeeds(t, "add docs https://docs.example.com/mcp"); strings.Contains(out, "paused") || !slices.Contains(service.calls, "/api/v1/servers/docs/enable ") {
+			t.Errorf("the settings are %s: the service got %q, and add said:\n%s", settings, service.calls, out)
+		}
+		succeeds(t, "remove docs")
+	}
+}
+
+// stillPaused is about figma. Without the service, nobody knows whose pause it is.
+const stillPaused = "It is paused, because MCPScope remembers a pause for this name. Allow it with: mcpscope resume figma"
+
+// The service can use other settings, such as while somebody tries something with a second file. A server that has the
+// name of the new one there is alive, and it keeps its pause.
+func TestAddLeavesThePauseOfOtherSettingsAlone(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	setPatience(t, 50*time.Millisecond)
+	realService(t, home)
+	const line = "add figma https://figma.example.com/mcp"
+	succeeds(t, line)
+	succeeds(t, "pause figma")
+	second := func(name string) string { return filepath.Join(home, name, "manifest.json") }
+	if err := manifest.Save(second("there"), newManifest()); err != nil {
+		t.Fatal(err)
+	}
+	for name, flags := range map[string]string{
+		"a new file":                " --manifest " + second("new"),
+		"a file":                    " --manifest " + second("there"),
+		"a file from a script":      "",
+		"a state folder of its own": " --manifest " + second("apart") + " --state-dir " + filepath.Join(home, "apart"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if flags == "" {
+				t.Setenv("MCPSCOPE_MANIFEST", second("script"))
+			}
+			if out := succeeds(t, line+flags, "Added figma"); strings.Contains(out, "paused") {
+				t.Errorf("add speaks about the pause of the other server:\n%s", out)
+			}
+			if pauses := strings.Join(strings.Fields(readFile(t, filepath.Join(home, "state", "kills.json"))), ""); pauses != `{"figma":true}` {
+				t.Errorf("the pauses are %s", pauses)
+			}
+		})
+	}
+}
+
+// A service that hangs would end the pause when it goes on, after add said that the server is paused.
+func TestAddAsksNothingOfAServiceThatHangs(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	writeFile(t, filepath.Join(home, "state", "kills.json"), `{"figma":true}`)
+	setPatience(t, 50*time.Millisecond)
+	calls := make(chan string, 20)
+	fakeService(t, home, func(_ http.ResponseWriter, r *http.Request) {
+		calls <- r.URL.Path
+		<-r.Context().Done() // until add gives up
+	})
+	succeeds(t, "add figma https://figma.example.com/mcp", stillPaused)
+	for len(calls) > 0 {
+		if call := <-calls; strings.HasSuffix(call, "/enable") {
+			t.Errorf("the service got %s", call)
+		}
 	}
 }
 

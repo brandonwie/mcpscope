@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/onboard"
@@ -26,7 +25,7 @@ type addition struct {
 	name        string
 	header      string // a remote server uses a key in this header
 	srv         manifest.ServerConfig
-	paused      bool // an earlier server had this name, and its pause did not end
+	paused      bool // it gets a pause that MCPScope remembers for this name
 }
 
 const addForm = "add takes a name and an address, or a name, two dashes and a command"
@@ -257,15 +256,34 @@ func (a *addition) save(key string) error {
 // publish saves the new server. The service remembers a pause by the name of the server, so the pause of an
 // earlier one with this name ends first. From then on, everybody can see the new one and pause it.
 func (a *addition) publish(save func() error) error {
-	old := pausedOnDisk(a.name)
-	a.paused = old && callService(a.path, 5*time.Second, func(ctx context.Context, bc *broker.Client, _ *manifest.Manifest) error {
-		return bc.EnableServer(ctx, a.name)
-	}) != nil
+	ended := false
+	if pausedOnDisk(a.state, a.name) {
+		ended, a.paused = a.endOldPause()
+	}
 	err := save()
-	if err != nil && old && !a.paused {
+	if err != nil && ended {
 		err = fmt.Errorf("%w. The pause of an earlier server named %s is gone now. If you bring that server back, pause it again with: mcpscope pause %s", err, a.name, a.name)
 	}
 	return err
+}
+
+// endOldPause reports whether the pause ended, and else whether the new server gets it. The service can use other
+// settings than these, and a server that it has there under this name is alive. Such a one keeps its pause.
+func (a addition) endOldPause() (ended, stays bool) {
+	bc, err := serviceOf(a.path, a.state)
+	if err != nil || signOfLife(bc) != nil { // one that hangs would end the pause later, and nobody would know
+		return false, true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	alive, err := stateOf(ctx, bc, a.name)
+	if alive.ID != "" {
+		return false, false
+	}
+	if err == nil {
+		err = bc.EnableServer(ctx, a.name)
+	}
+	return err == nil, err != nil
 }
 
 func (a addition) print(key string) {
@@ -289,7 +307,7 @@ func (a addition) print(key string) {
 		say("  %s %s not set in this shell. %s needs %s where your agents start.\n", inWords(unset), oneOrMany(unset, "is", "are"), a.name, oneOrMany(unset, "it", "them"))
 	}
 	if a.paused {
-		say("  It is paused, as an earlier server with this name was. Allow it with: mcpscope resume %s\n", a.name)
+		say("  It is paused, because MCPScope remembers a pause for this name. Allow it with: mcpscope resume %s\n", a.name)
 	}
 	if a.srv.EffectiveAuthTier() == "broker" {
 		if !a.needsNoSignIn() {
@@ -301,11 +319,13 @@ func (a addition) print(key string) {
 	say("Turn it on in a repository with: mcpscope on %s\n", a.name)
 }
 
-// needsNoSignIn reports that the service got the tools of the new server without one.
-func (a addition) needsNoSignIn() (open bool) {
-	_ = callService(a.path, serviceTimeout, func(ctx context.Context, bc *broker.Client, _ *manifest.Manifest) error {
-		open = answerOf(ctx, bc, a.name).AccountStatus == "none"
-		return nil
-	})
-	return open
+// needsNoSignIn reports that the service got the tools of the new server without one. In other settings, the service
+// can have another server under this name.
+func (a addition) needsNoSignIn() bool {
+	bc, err := serviceOf(a.path, a.state)
+	if err != nil {
+		return false
+	}
+	st := answerOf(context.Background(), bc, a.name)
+	return st.AccountStatus == "none" && sameServer(manifest.ServerConfig{Transport: "http", URL: st.URL}, a.srv)
 }
