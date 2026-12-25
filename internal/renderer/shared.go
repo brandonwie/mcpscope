@@ -3,7 +3,6 @@ package renderer
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -86,7 +85,7 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 		_, _ = doc.Set(nil, t.first[0], t.first[1])
 	}
 	for _, name := range plan.drop {
-		doc.DropLast(t.object, name) // the user can have the same name above it, and that one stays
+		doc.Drop(t.object, name)
 	}
 	for _, name := range plan.set {
 		made, err := doc.Set(t.object, name, desired[name])
@@ -522,7 +521,7 @@ func (r *reconciler) takeOver(v, path string, object ...string) (servers map[str
 	if err != nil {
 		err = fmt.Errorf("it is %w", err)
 	} else if twice := doc.Twice(object...); len(twice) > 0 {
-		err = errors.New(TwiceReason(twice))
+		err = fmt.Errorf("it has %s twice", entryList(twice))
 	} else {
 		_, servers, err = doc.Entries(object...)
 	}

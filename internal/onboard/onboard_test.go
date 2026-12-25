@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -289,6 +290,27 @@ func TestPruningKeepsTheRestOfTheFile(t *testing.T) {
 	}
 	if _, _, err := pruneFile("claude.json", []byte(before), map[string]bool{"linear": true}); err == nil {
 		t.Error("a server that is not there")
+	}
+}
+
+// A name can be in the file twice, such as after a merge by hand. Only its owner knows which one counts for him, and the
+// import took both.
+func TestPruningLeavesAServerThatIsThereTwice(t *testing.T) {
+	const docs = `"docs":{"command":"my-docs"},"docs":{"url":"https://docs.example/mcp"}`
+	o := newOptions(t, map[string]string{".claude.json": `{"mcpServers":{` + docs + `,"figma":{"url":"https://figma.example/mcp"}}}`}, map[string]manifest.ServerConfig{})
+	claude := filepath.Join(o.HomeDir, ".claude.json")
+	for _, pruned := range [][]string{{claude}, {}} { // the second time nothing is left to do
+		r, err := Apply(ApplyOptions{Options: o, PruneGlobal: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text, err := os.ReadFile(claude); err != nil || string(text) != `{"mcpServers":{`+docs+`}}` {
+			t.Errorf("%s %v", text, err)
+		}
+		says := "~/.claude.json: the file has the entry docs twice, and MCPScope does not know which one counts for you. Delete the other one. Until then they stay."
+		if !slices.Equal(r.PrunedGlobal, pruned) || !slices.Equal(r.Warnings, []string{says}) {
+			t.Errorf("%+v", r)
+		}
 	}
 }
 

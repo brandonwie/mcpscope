@@ -254,18 +254,9 @@ func (d *JSONDoc) Set(path []string, key string, value any, order ...string) (ma
 	return len(missing), nil
 }
 
-// Drop removes an entry, also when it is there twice, and reports whether it was there.
+// Drop removes an entry and reports whether it was there. When it is there twice, the last one leaves, because
+// that is the one that counts. The user can have made the other one.
 func (d *JSONDoc) Drop(path []string, key string) bool {
-	found := false
-	for d.DropLast(path, key) {
-		found = true
-	}
-	return found
-}
-
-// DropLast removes one entry and reports whether it was there. When it is there twice, the last one
-// leaves, because that is the one that counts.
-func (d *JSONDoc) DropLast(path []string, key string) bool {
 	lv, missing, err := d.object(path)
 	if err != nil || len(missing) > 0 {
 		return false
@@ -289,15 +280,17 @@ func (d *JSONDoc) DropLast(path []string, key string) bool {
 }
 
 // DropEmpty removes the innermost n objects of path, from the inside, as long as they are
-// empty. It takes back what Set made.
+// empty. It takes back what Set made. One of them can be gone already.
 func (d *JSONDoc) DropEmpty(path []string, n int) {
 	for ; n > 0 && len(path) > 0; n-- {
 		lv, missing, err := d.object(path)
-		if err != nil || len(missing) > 0 || len(d.members(lv.at)) > 0 {
+		if err != nil || len(missing) == 0 && len(d.members(lv.at)) > 0 {
 			return
 		}
-		d.Drop(path[:len(path)-1], path[len(path)-1])
-		path = path[:len(path)-1]
+		name := path[len(path)-1]
+		if path = path[:len(path)-1]; len(missing) == 0 {
+			d.Drop(path, name)
+		}
 	}
 }
 
