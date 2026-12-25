@@ -208,6 +208,22 @@ func (d *tomlDoc) removeB3Markers() {
 	}
 }
 
+// giveBack takes the first settings of the owner, such as the model, out of the tables of MCPScope. Version 0.2 wrote
+// its tables first and the text of the owner behind them, after an empty line, so its last table had them.
+func (d *tomlDoc) giveBack() {
+	apart := false
+	for i, p := range d.parts {
+		switch {
+		case strings.HasPrefix(p.raw, "["):
+			apart = false
+		case p.id == "":
+			apart = true
+		case apart && d.owned[p.id]:
+			d.parts[i].id = ""
+		}
+	}
+}
+
 func (d tomlDoc) without(ids map[string]bool) string {
 	var b strings.Builder
 	for _, p := range d.parts {
