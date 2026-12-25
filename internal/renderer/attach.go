@@ -554,11 +554,15 @@ func (r *reconciler) unlink(v, wt, dir string) (ok bool, err error) {
 	}
 	target, err := os.Readlink(dir)
 	if err == nil {
+		err = r.stopped()
+	}
+	if err == nil {
 		err = os.Remove(dir)
 	}
 	if err != nil {
 		return false, err
 	}
+	r.unlinked = true
 	seen, err := seenByGit(wt)
 	if err == nil && seen[v] == "" {
 		return true, nil

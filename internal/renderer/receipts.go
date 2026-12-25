@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -55,6 +56,7 @@ type reconciler struct {
 	files             map[string]receipt
 	settings          *JSONDoc // Claude Code's own, as they were at first
 	lock              string   // of a Git command that still changes the folder
+	unlinked          bool     // an old link is gone, and the files in its place have to come
 }
 
 const pluginDir = ".agents/plugins/" + agyPluginName
@@ -76,10 +78,18 @@ func (r *reconciler) run() (retErr error) {
 	if err != nil {
 		return err
 	}
-	if !r.CheckOnly && !r.DryRun {
-		// Also after an error, because some files are written by then.
-		defer func() { retErr = errors.Join(retErr, r.saveReceipts(path, old)) }()
+	save := func() error {
+		if r.CheckOnly || r.DryRun || errors.Is(r.stopped(), ErrGivenUp) {
+			return nil
+		}
+		now, err := r.saveReceipts(path, old)
+		if err == nil {
+			old = now
+		}
+		return err
 	}
+	// Also after an error, because some files are written by then.
+	defer func() { retErr = errors.Join(retErr, save()) }()
 	r.noReceipts = old == nil
 	agents := r.agents
 	if agents == nil {
@@ -95,13 +105,17 @@ func (r *reconciler) run() (retErr error) {
 	folders := r.folders()
 	r.noteOldLines(folders)
 	for _, dir := range folders {
-		if !r.CheckOnly && !r.DryRun {
-			r.lock = gitrepo.Settled(dir, time.Second)
+		write := func() ([]Action, error) { return r.attachAll(dir, agents, save) }
+		if r.EachFolder == nil {
+			_, err = write()
+		} else {
+			err = r.EachFolder(dir, write)
 		}
-		for _, v := range agents {
-			if err := r.attach(dir, v); err != nil {
-				return err
-			}
+		if errors.Is(err, fs.SkipAll) {
+			break
+		}
+		if err != nil {
+			return err
 		}
 	}
 	if !r.clean {
@@ -118,17 +132,54 @@ func (r *reconciler) run() (retErr error) {
 	return r.unhide()
 }
 
-func (r *reconciler) saveReceipts(path string, old []byte) error {
+// attachAll does the work in one folder, and returns what it did there. It saves the receipts
+// after each change: somebody can kill the program, or a drive can stop to answer, and then a
+// file that they do not name looks like the file of another tool.
+func (r *reconciler) attachAll(dir string, agents []string, save func() error) ([]Action, error) {
+	before := len(r.report.Actions)
+	if !r.CheckOnly && !r.DryRun {
+		r.lock = gitrepo.Settled(dir, time.Second)
+	}
+	for _, v := range agents {
+		r.unlinked = false
+		err := r.stopped()
+		if err == nil {
+			done := len(r.report.Actions)
+			err = r.attach(dir, v)
+			if slices.ContainsFunc(r.report.Actions[done:], Action.changed) {
+				_ = save() // When this does not work, the last one tells it.
+			}
+		}
+		if err != nil {
+			return r.report.Actions[before:], err
+		}
+	}
+	return r.report.Actions[before:], nil
+}
+
+// stopped asks the caller, except when an old link is gone already: the new file has the
+// servers of the user that were behind it.
+func (r *reconciler) stopped() error {
+	if r.Stopped == nil || r.unlinked {
+		return nil
+	}
+	return r.Stopped()
+}
+
+// saveReceipts makes a file of the receipts when old, which is what the file has, differs. It
+// returns the new text of the file.
+func (r *reconciler) saveReceipts(path string, old []byte) ([]byte, error) {
 	if len(r.files) == 0 {
 		if old == nil {
-			return nil
+			return nil, nil
 		}
-		return os.Remove(path)
+		return nil, os.Remove(path)
 	}
-	if data := encode(r.files); !bytes.Equal(old, data) {
-		return atomicWriteFile(path, data, 0600)
+	data := encode(r.files)
+	if bytes.Equal(old, data) {
+		return old, nil
 	}
-	return nil
+	return data, atomicWriteFile(path, data, 0600)
 }
 
 // PutReceiptsBack restores what MCPScope knows about the files of a repository after a backup put
@@ -174,7 +225,8 @@ func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved [][]byte, ba
 		}
 		path, old = filepath.Join(manifest.ReceiptsDir(opts.StateDir), name+".json"), nil
 	}
-	return r.saveReceipts(path, old)
+	_, err = r.saveReceipts(path, old)
+	return err
 }
 
 // TakeReceipts tells a repository what MCPScope wrote into its files while they belonged to another
@@ -428,7 +480,10 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 	}
 	status := "unchanged"
 	if force || !bytes.Equal(old, next) || (old == nil) != (next == nil) {
-		var err error
+		err := r.stopped()
+		if err != nil {
+			return err
+		}
 		if status, err = r.write(p, old, next, r.mode(rec, next)); err != nil {
 			return err
 		}
@@ -457,15 +512,24 @@ func (r *reconciler) write(p string, old, next []byte, mode os.FileMode) (status
 	case r.DryRun:
 		return "would_update", nil
 	case next != nil:
-		return "updated", ReplaceFile(p, old, next, mode)
+		return "updated", writeFile(p, next, mode, func() error { return r.ready(p, old) })
 	}
-	if err = unchanged(p, old); err == nil {
+	if err = r.ready(p, old); err == nil {
 		err = os.Remove(p)
 	}
 	if err != nil {
 		return "", FileError(p, err)
 	}
 	return "removed", nil
+}
+
+// ready has the last word before a change. It asks the caller last, because a drive that does not
+// answer can hold up everything before that.
+func (r *reconciler) ready(p string, old []byte) error {
+	if err := unchanged(p, old); err != nil {
+		return err
+	}
+	return r.stopped()
 }
 
 // forgot reports whether a repository gets clean although nothing tells any more what MCPScope wrote for
