@@ -358,6 +358,12 @@ final class Sample: PartialBackend {
                 "remediation": "Correct the file, or put back the copy from 2026-06-12 09:12 (later changes are lost): cp \(copy) ~/.mcpscope/manifest.json",
             ]]] as [String: Any])
         }
+        guard mood != .oldData else {
+            return try answer(["ok": false, "checks": [[
+                "name": "manifest.validate", "status": "fail", "detail": "open ~/.mcpscope/manifest.json: no such file or directory",
+                "message": "The settings are still in the folders of an older version.", "remediation": "Move them with: mcpscope migrate-home",
+            ]]] as [String: Any])
+        }
         var checks: [Check] = [
             ("manifest.validate", "ok", "\(servers.count) servers, \(repos.count) repos",
              "The settings file is fine. Servers: \(servers.count), repositories: \(repos.count).", ""),
@@ -410,9 +416,13 @@ final class Sample: PartialBackend {
         ("agy", ".agents/plugins/mcpscope-repo/mcp_config.json"), ("opencode", ".opencode/opencode.json"),
     ]
 
-    /// No command works without settings.
-    private func readSettings() throws {
+    /// No command works with a damaged settings file, and most of them do not want one that still is in an old folder.
+    private func readSettings(orOldOnes: Bool = false) throws {
         if mood == .damagedSettings { throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: the settings file is damaged") }
+        if mood == .oldData, !orOldOnes {
+            throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: your settings are still in the folders of MCPScope 0.2. "
+                + "Move them first with: mcpscope migrate-home")
+        }
     }
 
     func checkConfigFiles() async throws -> ConfigFilesReport {
@@ -443,7 +453,6 @@ final class Sample: PartialBackend {
     /// The review of all connected repositories: two servers are also in the global settings of an agent, and one in those of
     /// an agent that MCPScope does not serve.
     private func auditOfAll() throws -> AuditReport {
-        try readSettings()
         let copies = mood == .many ? [("figma", "claude"), ("notion", "claude"), ("notion", "cursor")] : []
         let conflicts: [[String: Any]] = copies.map { server, agent in
             ["severity": "critical", "code": "global_direct_shadows_or_duplicates", "vendor": agent, "server": server,
@@ -543,6 +552,7 @@ final class Sample: PartialBackend {
     }
 
     func audit(repoPath: String?) async throws -> AuditReport {
+        try readSettings(orOldOnes: true)
         guard let path = repoPath else { return try auditOfAll() }
         let name = key(path)
         let folder = SampleFolder.all[name]
@@ -604,6 +614,7 @@ final class Sample: PartialBackend {
     }
 
     func onboardPlan() async throws -> OnboardPlan {
+        try readSettings()
         if importsHang { try await Task.sleep(for: .seconds(3600)) }
         importsRead += 1
         if importsFailLater, importsRead > 1 { throw CLIRunnerError.executionFailed(code: 1, stderr: "~/.claude.json cannot be read: permission denied.") }

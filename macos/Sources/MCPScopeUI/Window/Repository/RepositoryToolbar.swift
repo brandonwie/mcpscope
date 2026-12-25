@@ -12,7 +12,7 @@ struct RepositoryToolbar: ToolbarContent {
                 RepositoryFolderItems(store: store, repo: repo)
                 if !repo.isReadOnly, !repo.isMissing {
                     Button("Rewrite Config Files") { store.rewriteConfigFiles(of: repo.slug) }
-                        .disabled(store.isPending(.global(.configFiles)))
+                        .disabled(store.isPending(.global(.configFiles)) || !store.canUseSettings)
                     // The menu of a row has this too, but the keyboard does not reach that one.
                     Menu("Remove a Server") {
                         ForEach(repo.servers) { server in

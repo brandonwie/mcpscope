@@ -34,10 +34,15 @@ extension AppStore {
         attention.first { $0.severity == .critical && $0.server == nil && $0.repo == nil }
     }
 
+    /// MCPScope cannot use its settings: the file is damaged or from a newer version, or it waits in an old folder. Nothing can be
+    /// changed then, and Connect cannot check a folder.
+    public var settingsProblem: AttentionItem? { serviceProblem.flatMap { $0.leavesSettings ? nil : $0 } }
+
     /// The problem that hides the servers of the user.
-    public var problemHidingServers: AttentionItem? {
-        servers.isEmpty ? serviceProblem.flatMap { $0.leavesSettings ? nil : $0 } : nil
-    }
+    public var problemHidingServers: AttentionItem? { servers.isEmpty ? settingsProblem : nil }
+
+    /// False while MCPScope could not connect a repository, import a server or write a config file.
+    public var canUseSettings: Bool { !hasLegacyHome && settingsProblem == nil }
 
     /// What the user has to repair before the service can start. A button that starts it would only fail. The service can still
     /// run, with what it has in its memory. Then a restart would end it for good.

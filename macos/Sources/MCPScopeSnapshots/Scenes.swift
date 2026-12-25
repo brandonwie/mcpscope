@@ -128,6 +128,7 @@ struct Scene {
         Scene(name: "window-connect-old-list", surface: .window(.connect), mood: .fine, prepare: { await $0.loadImports().value },
               setUp: { $0.importsFailLater = true }),
         Scene(name: "window-connect-old-data", surface: .window(.connect), mood: .oldData),
+        Scene(name: "window-connect-damaged", surface: .window(.connect), mood: .damagedSettings),
         Scene(name: "window-connect-removal", surface: .window(.connect), mood: .fine) {
             await $0.loadImports().value
             $0.setImportRemovesGlobalEntries(true)
