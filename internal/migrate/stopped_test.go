@@ -219,8 +219,19 @@ func TestARestoreRemovesWhatAStoppedOneLeft(t *testing.T) {
 	id := s.connect(web, with("notion"), takeover).BackupID
 	s.write(filepath.Join(web, ".codex", ".mcpscope-17.tmp"), "Bearer 1")
 	s.write(filepath.Join(web, ".agents", "plugins", ".mcpscope-bk-4.tmp", "mcpscope-repo", "mcp_config.json"), "Bearer 1")
+	s.write(filepath.Join(web, ".git", "info", ".mcpscope-5.tmp"), "/.mcp.json\n")
 	if rep := s.restore(id); len(rep.Skipped) != 0 {
 		t.Errorf("%q", rep.Skipped)
 	}
 	s.same("after the restore", s.work(), before)
+
+	// An import is about no repository, and it writes the settings that the agents use for all work.
+	global, left := s.at(".gemini/config/mcp_config.json"), s.at(".gemini/config/.mcpscope-17.tmp")
+	s.write(global, `{"mcpServers": {`+notionEntry+`}}`)
+	id = s.importSentry(global)
+	s.write(left, `{"mcpServers": {}}`)
+	s.restore(id)
+	if _, err := os.Lstat(left); !os.IsNotExist(err) || !strings.Contains(s.read(global), "notion") {
+		t.Errorf("after the restore of an import: %v %s", err, s.read(global))
+	}
 }

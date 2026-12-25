@@ -138,7 +138,7 @@ func (r *reconciler) run() (retErr error) {
 			retErr = errors.Join(retErr, err)
 		}
 	}()
-	if err := r.removeTemps(filepath.Dir(path), filepath.Dir(realFile(ClaudeConfigPath(r.ClaudeConfigDir)))); err != nil {
+	if err := r.removeTemps(r.writtenOutside(r.root)...); err != nil {
 		return err
 	}
 	agents := r.agents

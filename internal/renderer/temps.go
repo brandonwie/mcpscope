@@ -1,9 +1,14 @@
 package renderer
 
 import (
+	"cmp"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/scanner"
 )
 
 // TempLine hides the files and folders that MCPScope completes before they get their own name. The access token
@@ -42,10 +47,34 @@ func writtenIn(dir string) []string {
 	return places
 }
 
-// RemoveTemps removes what stopped commands left in a repository or worktree. The caller has the lock of the
-// manifest.
-func RemoveTemps(dir string) {
-	for _, path := range tempsIn(writtenIn(dir)...) {
+// writtenOutside returns the other folders: those of MCPScope itself, the ones with the lines that hide the files of
+// some repositories, and those with the settings of an agent for all work. A connect or an import can take servers
+// out of these.
+func (o Options) writtenOutside(repos ...string) []string {
+	home, _ := os.UserHomeDir()
+	files := append(scanner.GlobalAGYPaths(home), ClaudeConfigPath(o.ClaudeConfigDir), o.forAllWork("codex"))
+	for _, dir := range repos {
+		if common := commonDir(dir); common != "" {
+			files = append(files, filepath.Join(common, "info", "exclude"))
+		}
+	}
+	state := cmp.Or(o.StateDir, manifest.DefaultStateDir())
+	places := []string{state, manifest.ReceiptsDir(state)}
+	for _, file := range files {
+		places = append(places, filepath.Dir(realFile(file)))
+	}
+	slices.Sort(places)
+	return slices.Compact(places)
+}
+
+// RemoveTemps removes what stopped commands left in some repositories or worktrees, and outside of them. The caller
+// has the lock of the manifest.
+func RemoveTemps(opts Options, dirs ...string) {
+	places := opts.writtenOutside(dirs...)
+	for _, dir := range dirs {
+		places = append(places, writtenIn(dir)...)
+	}
+	for _, path := range tempsIn(places...) {
 		_ = os.RemoveAll(path)
 	}
 }

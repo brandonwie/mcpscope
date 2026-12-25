@@ -12,10 +12,11 @@ import (
 )
 
 // left makes what commands leave that end in the middle of a write: files, and folders of a restore. Some are
-// beside the settings of Claude Code and the receipts.
+// beside the settings of an agent for all work, the hiding lines, the receipts and the settings of MCPScope.
 func (r *sharedRepo) left(repos ...string) (paths []string) {
 	r.t.Helper()
-	places := []string{r.home, manifest.ReceiptsDir(manifest.DefaultStateDir())}
+	state := manifest.DefaultStateDir()
+	places := []string{r.home, filepath.Join(r.home, ".codex"), filepath.Join(r.home, ".gemini", "config"), filepath.Join(r.dir, ".git", "info"), state, manifest.ReceiptsDir(state)}
 	for _, dir := range repos {
 		for _, place := range []string{"", ".codex", ".opencode", ".agents/plugins", pluginDir} {
 			places = append(places, filepath.Join(dir, place))

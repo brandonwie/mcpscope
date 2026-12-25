@@ -197,9 +197,7 @@ func (r *restoration) run() error {
 		return err
 	}
 	r.planRepos()
-	for _, dir := range r.folders {
-		renderer.RemoveTemps(dir) // else they look like files of the owner
-	}
+	renderer.RemoveTemps(renderer.Options{StateDir: r.state}, r.folders...) // else they look like files of the owner
 	r.planFiles()
 	undo := BackupRecord{Kind: "restore", RestoreOf: r.rec.ID, RepoSlug: r.rec.RepoSlug, RepoPath: r.rec.RepoPath, ManifestPath: r.rec.ManifestPath}
 	id, err := withBackup(r.state, undo, r.capture, r.apply)
