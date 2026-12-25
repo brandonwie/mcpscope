@@ -37,8 +37,3 @@ struct PageForm<Content: View>: View {
         }
     }
 }
-
-extension Loadable {
-    /// The first load runs, so there is nothing to show yet. Later loads never hide what is there.
-    var isFirstLoad: Bool { value == nil && isLoading }
-}
