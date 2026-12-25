@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -213,6 +214,50 @@ func TestRestoreStopsAtABusyKeyStore(t *testing.T) {
 		t.Errorf("%+v %v", rep, err)
 	}
 	s.same("after a restore that did not start", s.tree(s.home), before)
+}
+
+// A restore leaves a key store alone that nobody can read. The rest goes back, and the report says why and what
+// helps. When the user only may not write there, a chmod is enough, so nothing goes back before that.
+func TestRestoreWithADamagedKeyStore(t *testing.T) {
+	const noRight = "MCPScope may not write into its key store in ~/.mcpscope/vault. Give your user the right to do that: chmod -R u+rwX ~/.mcpscope/vault"
+	for name, prepare := range map[string]func(s *sandbox, global string) (id string){
+		"an import": func(s *sandbox, global string) string { return s.importSentry(global) },
+		"a removal": func(s *sandbox, global string) string { s.importSentry(global); return s.remove("sentry").BackupID },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			global := s.at(".claude.json")
+			s.write(global, `{"mcpServers": {`+notionEntry+`}}`)
+			id := prepare(s, global)
+			vault := manifest.VaultDir(s.state)
+
+			if os.Geteuid() != 0 { // root may write everywhere
+				before := s.tree(s.home)
+				s.must(os.Chmod(vault, 0o500))
+				rep, err := RestoreBackup(s.state, id)
+				s.must(os.Chmod(vault, 0o700))
+				if err == nil || !strings.HasSuffix(err.Error(), ": "+noRight) {
+					t.Errorf("%+v %v", rep, err)
+				}
+				s.same("after a refused restore", s.tree(s.home), before)
+			}
+
+			key := filepath.Join(vault, "vault.key")
+			s.must(os.WriteFile(key, []byte("made up"), 0o600))
+			store := s.read(filepath.Join(vault, "tokens.enc"))
+			if want, skipped := "MCPScope cannot read its key store, so all keys stay in it: The key store in ~/.mcpscope/vault is damaged, or the key beside it is another one. Put back a copy of it if you have one. "+
+				"If not, move it away, restart the service, and sign in to your servers again: mv ~/.mcpscope/vault ~/.mcpscope/vault-damaged", s.takeBack(id).Skipped; !slices.Contains(skipped, want) {
+				t.Errorf("the restore says %q", skipped)
+			}
+			if _, back := s.settings().Servers["sentry"]; back != (name == "a removal") {
+				t.Errorf("after the restore, sentry is there: %v", back)
+			}
+			if s.read(key) != "made up" || s.read(filepath.Join(vault, "tokens.enc")) != store {
+				t.Error("the restore wrote into a store that nobody can read")
+			}
+		})
+	}
 }
 
 // A restore that stops in the middle left a mix of old and new files.

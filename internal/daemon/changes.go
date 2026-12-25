@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"os"
 	"reflect"
@@ -21,9 +22,10 @@ import (
 //
 // Lock order: the lock of manifest.json, serverState.initMu, Daemon.reloadMu or
 // Daemon.folderMu, then Daemon.mu, then one of serverState.mu, sessionHub.mu, learned.mu,
-// listEvents.mu, the cache and the vault. eventHub.mu is always the last one, also after actMu: its
-// holder takes no other lock. A command can keep the lock of manifest.json for seconds, so nobody waits for it
-// with a lock of the daemon in hand.
+// listEvents.mu, the cache and the vault, which comes before the lock of a pending sign-in.
+// eventHub.mu is always the last one, also after actMu: its holder takes no other lock. A command
+// can keep the lock of manifest.json for seconds, so nobody waits for it with a lock of the daemon
+// in hand.
 
 // statusView holds the values of `mcpscope status --json` that this daemon can move.
 type statusView struct {
@@ -293,8 +295,11 @@ func (d *Daemon) signOut(id string, srv manifest.ServerConfig) error {
 	} else {
 		err = d.oauth.Logout(id, srv.URL)
 	}
-	if err != nil || before.status == "none" {
-		return err
+	if err != nil {
+		return fmt.Errorf("MCPScope could not sign out of %s: %w", d.describe(id).Name, err)
+	}
+	if before.status == "none" {
+		return nil
 	}
 	d.forgetAnswer(id)
 	// The last look can be older than a sign-in that status has already shown. Then compare

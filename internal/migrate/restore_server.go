@@ -61,7 +61,7 @@ func (r serverRestore) withKeys() (err error) {
 	}
 	if r.live, err = oauth.NewStore(r.state); err != nil {
 		r.live = nil
-		r.skip("MCPScope cannot read its key store, so all keys stay in it.")
+		r.skip("MCPScope cannot read its key store, so all keys stay in it: %v", err)
 		return r.run()
 	}
 	store, err := oauth.NewStore(r.state)

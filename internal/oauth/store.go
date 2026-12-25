@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -51,6 +52,7 @@ func (r TokenRecord) IsExpired(skew time.Duration) bool {
 type Store struct {
 	mu      sync.Mutex
 	dir     string
+	away    string // see findStore
 	keyPath string
 	encPath string
 	records map[string]TokenRecord
@@ -63,29 +65,29 @@ func NewStore(stateDir string) (*Store, error) {
 	if stateDir == "" {
 		stateDir = manifest.DefaultStateDir()
 	}
-	vault := manifest.VaultDir(stateDir)
-	if _, err := os.Stat(filepath.Join(vault, "tokens.enc")); errors.Is(err, os.ErrNotExist) {
-		if _, err := os.Stat(filepath.Join(stateDir, "tokens.enc")); err == nil {
-			vault = stateDir
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
-	}
-	stateDir = vault
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		return nil, fmt.Errorf("create state dir %s: %w", stateDir, err)
+	dir, away, there := findStore(stateDir)
+	err := os.MkdirAll(dir, 0o700)
+	switch {
+	case err != nil && there: // such as a file in the place of the folder
+		return nil, unreadable(dir, away, err)
+	case err != nil:
+		return nil, fmt.Errorf("create state dir %s: %w", dir, err)
 	}
 	s := &Store{
-		dir:     stateDir,
-		keyPath: filepath.Join(stateDir, "vault.key"),
-		encPath: filepath.Join(stateDir, "tokens.enc"),
+		dir:     dir,
+		away:    away,
+		keyPath: filepath.Join(dir, "vault.key"),
+		encPath: filepath.Join(dir, "tokens.enc"),
 		records: map[string]TokenRecord{},
 		renewed: map[string]renewedSignIn{},
 	}
-	if err := s.load(); err != nil {
-		return nil, err
+	for try := range 3 {
+		time.Sleep(time.Duration(try) * 50 * time.Millisecond) // somebody can put the store and its key back one after the other
+		if err = s.load(); err == nil {
+			return s, nil
+		}
 	}
-	return s, nil
+	return nil, s.damage(err)
 }
 
 // BindingKey binds credentials to both serverID and canonical upstream URL so
@@ -118,21 +120,26 @@ func (s *Store) Get(serverID, upstreamURL string) (TokenRecord, bool) {
 func (s *Store) Check() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.reloadIfChangedLocked()
+	return s.damage(s.reloadIfChangedLocked())
 }
+
+// CanSave says why a new sign-in could not be saved now. It changes nothing.
+func (s *Store) CanSave() error { return s.WithWriteLock((*Writer).CanSave) }
 
 // WithWriteLock serializes read-modify-write transactions across daemon and CLI
 // processes. The callback must use the supplied writer, never reenter Store.
-func (s *Store) WithWriteLock(fn func(*Writer) error) error { return s.write(lockLimit, fn) }
+func (s *Store) WithWriteLock(fn func(*Writer) error) error {
+	return s.write(context.Background(), lockLimit, fn)
+}
 
 // write takes the mutex only when it has the lock. Another process can keep the lock for long, and
 // Get, which needs the mutex, must not wait for that.
-func (s *Store) write(limit time.Duration, fn func(*Writer) error) error {
-	return withVaultLock(s.dir, limit, func() error {
+func (s *Store) write(ctx context.Context, limit time.Duration, fn func(*Writer) error) error {
+	return withVaultLock(ctx, s.dir, limit, func() error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if err := s.loadLocked(); err != nil {
-			return err
+			return s.damage(err)
 		}
 		defer func() { s.file = nil }() // Reload after a failed write or external rollback.
 		return fn(&Writer{s})
@@ -147,27 +154,31 @@ var ErrBusy = errors.New("another mcpscope command uses the key store, so nothin
 var lockLimit = 2 * time.Second
 
 // WithVaultLock also protects restore, which may need to replace an unreadable vault.
-func WithVaultLock(dir string, fn func() error) error { return withVaultLock(dir, lockLimit, fn) }
+func WithVaultLock(dir string, fn func() error) error {
+	return withVaultLock(context.Background(), dir, lockLimit, fn)
+}
 
-func withVaultLock(dir string, limit time.Duration, fn func() error) error {
+func withVaultLock(ctx context.Context, dir string, limit time.Duration, fn func() error) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
 	f, err := os.OpenFile(filepath.Join(dir, "vault.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
-		return err
+		return unwritable(dir, err)
 	}
 	defer f.Close()
-	if err = waitForLock(int(f.Fd()), limit); err != nil {
+	ctx, done := context.WithTimeoutCause(ctx, limit, ErrBusy)
+	defer done()
+	if err = waitForLock(ctx, int(f.Fd())); err != nil {
 		return err
 	}
 	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 	return fn()
 }
 
-// waitForLock tries at least once.
-func waitForLock(fd int, limit time.Duration) error {
-	for start := time.Now(); ; time.Sleep(25 * time.Millisecond) {
+// waitForLock tries at least once, and then until the end of ctx.
+func waitForLock(ctx context.Context, fd int) error {
+	for {
 		err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
 			return nil
@@ -175,8 +186,10 @@ func waitForLock(fd int, limit time.Duration) error {
 		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
 			return fmt.Errorf("lock the key store: %w", err)
 		}
-		if time.Since(start) >= limit {
-			return ErrBusy
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-time.After(25 * time.Millisecond):
 		}
 	}
 }
@@ -184,16 +197,33 @@ func waitForLock(fd int, limit time.Duration) error {
 type Writer struct{ s *Store }
 
 func (w *Writer) Path() string { return w.s.encPath }
+
+// CanSave is for somebody who has to know it before the first change.
+func (w *Writer) CanSave() error {
+	if _, err := w.s.loadKey(false); err != nil && !errors.Is(err, os.ErrNotExist) { // without a file, nobody looked at the key
+		return w.s.damage(err)
+	}
+	probe, err := os.CreateTemp(w.s.dir, ".vault-*.tmp")
+	if err != nil {
+		return unwritable(w.s.dir, err)
+	}
+	return errors.Join(probe.Close(), os.Remove(probe.Name()))
+}
+
 func (w *Writer) put(rec TokenRecord) error {
 	rec.UpdatedAt = time.Now().UTC()
 	w.s.records[BindingKey(rec.ServerID, rec.UpstreamURL)] = rec
 	return w.s.saveLocked()
 }
 
-// Put has more patience than other writers: a sign-in in the browser gives these tokens only once, and
-// nobody waits behind it.
+// newSignIn has more patience than other writers: a sign-in in the browser gives its tokens only once, and
+// nobody waits behind it. The end of ctx ends the wait.
+func (s *Store) newSignIn(ctx context.Context, save func(*Writer) error) error {
+	return s.write(ctx, 5*lockLimit, save)
+}
+
 func (s *Store) Put(rec TokenRecord) error {
-	return s.write(5*lockLimit, func(w *Writer) error { return w.put(rec) })
+	return s.newSignIn(context.Background(), func(w *Writer) error { return w.put(rec) })
 }
 
 func (s *Store) Delete(serverID, upstreamURL string) error {
@@ -336,10 +366,6 @@ func (s *Store) readLocked() (err error) {
 		}
 		return err
 	}
-	if len(blob) == 0 {
-		s.file = fi
-		return nil
-	}
 	key, err := s.loadKey(false)
 	if err != nil {
 		return err
@@ -374,7 +400,7 @@ func (s *Store) readLocked() (err error) {
 func (s *Store) saveLocked() error {
 	key, err := s.loadKey(true)
 	if err != nil {
-		return err
+		return s.damage(err)
 	}
 	plain, err := json.Marshal(s.records)
 	if err != nil {
@@ -410,7 +436,7 @@ func atomicWrite(path string, data []byte, mode os.FileMode) error {
 	}
 	tmp, err := os.CreateTemp(dir, ".vault-*.tmp")
 	if err != nil {
-		return err
+		return unwritable(dir, err)
 	}
 	tmpName := tmp.Name()
 	defer func() {

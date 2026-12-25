@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
@@ -217,6 +218,33 @@ func TestARemovalForgetsTheSignIn(t *testing.T) {
 	}
 }
 
+// The service can save a sign-in while the command takes the server out of the settings. Nobody would know of that account
+// afterwards, so it goes too.
+func TestARemovalDuringTheEndOfASignIn(t *testing.T) {
+	s := newSandbox(t)
+	s.spread("sentry", sentry)
+	store := s.keys()
+	locked, removed, saved := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		saved <- store.WithWriteLock(func(w *oauth.Writer) error {
+			close(locked)
+			select {
+			case <-removed:
+			case <-time.After(200 * time.Millisecond): // the removal waits for this
+			}
+			none := func(oauth.TokenRecord) bool { return false }
+			return w.Swap(none, []oauth.TokenRecord{{ServerID: "sentry", UpstreamURL: sentry.URL, AccessToken: "signed-in"}})
+		})
+	}()
+	<-locked
+	s.remove("sentry")
+	close(removed)
+	s.must(<-saved)
+	if _, there := s.keys().Get("sentry", sentry.URL); there {
+		t.Error("the server is gone, and its sign-in is still there")
+	}
+}
+
 // Somebody typed the key, and many services show a key only once. So the backup has it.
 func TestARemovalKeepsTheKeyInTheBackup(t *testing.T) {
 	s := newSandbox(t)
@@ -330,14 +358,24 @@ func TestARemovalWhenTheKeyStoreCannotBeRead(t *testing.T) {
 	s := newSandbox(t)
 	s.spread("sentry", sentry)
 	s.must(s.keys().Put(oauth.TokenRecord{ServerID: "sentry", UpstreamURL: sentry.URL, AccessToken: "signed-in"}))
-	key, away := filepath.Join(manifest.VaultDir(s.state), "vault.key"), s.at("vault.key")
-	s.must(os.Rename(key, away))
-	for _, dry := range []bool{true, false} {
+	vault := manifest.VaultDir(s.state)
+	key, away := filepath.Join(vault, "vault.key"), s.at("vault.key")
+	remove := func(dry bool, why string) {
+		t.Helper()
 		rep, err := RemoveServer(RemoveOptions{ManifestPath: s.path, StateDir: s.state, Server: "sentry", DryRun: dry})
 		s.must(err)
-		if rep.SignedOut || len(rep.Skipped) != 1 || !strings.Contains(rep.Skipped[0], "MCPScope cannot read its key store, so a sign-in or a key of sentry stays in it") {
+		if rep.SignedOut || len(rep.Skipped) != 1 || !strings.HasPrefix(rep.Skipped[0], "MCPScope cannot read its key store, so a sign-in or a key of sentry stays in it: "+why) {
 			t.Errorf("dry run %v: %+v", dry, rep)
 		}
+	}
+	if os.Geteuid() != 0 { // root can read everything
+		s.must(os.Chmod(vault, 0))
+		remove(true, "MCPScope may not read its key store in ~/.mcpscope/vault. ")
+		s.must(os.Chmod(vault, 0o700))
+	}
+	s.must(os.Rename(key, away))
+	for _, dry := range []bool{true, false} {
+		remove(dry, "The key store in ~/.mcpscope/vault is damaged, ")
 	}
 	if _, known := s.settings().Servers["sentry"]; known {
 		t.Error("the server is still there")

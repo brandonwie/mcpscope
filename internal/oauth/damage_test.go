@@ -1,12 +1,18 @@
 package oauth
 
 import (
+	"context"
 	"errors"
+	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
 // The service does not start with a key store that it cannot open. Only its log said why, and every
@@ -87,6 +93,16 @@ func TestFindDamage(t *testing.T) {
 		save("notion")
 		none("a new sign-in")
 	}
+	if err := errors.Join(os.Rename(vault, vault+"-away"), os.WriteFile(vault, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	const inItsPlace = "mv ~/.mcpscope/vault ~/.mcpscope/vault-damaged-3"
+	if _, err := NewStore(state); err == nil || !strings.HasSuffix(err.Error(), inItsPlace) || FindDamage(state).Command != inItsPlace {
+		t.Errorf("a file in the place of the folder: %v", err)
+	}
+	if err := errors.Join(os.Remove(vault), os.Rename(vault+"-away", vault)); err != nil {
+		t.Fatal(err)
+	}
 
 	if os.Geteuid() == 0 {
 		return // root can read everything
@@ -103,4 +119,202 @@ func TestFindDamage(t *testing.T) {
 		t.Errorf("%s: %v %s", d.Command, err, out)
 	}
 	none("after " + d.Command)
+}
+
+// The words for a key store in ~/.mcpscope that nobody can open, read or change.
+const (
+	damagedStore = "The key store in ~/.mcpscope/vault is damaged, or the key beside it is another one. Put back a copy of it if you have one. " +
+		"If not, move it away, restart the service, and sign in to your servers again: mv ~/.mcpscope/vault ~/.mcpscope/vault-damaged"
+	noRightToRead = "MCPScope may not read its key store in ~/.mcpscope/vault. " +
+		"Give your user the right to do that, and then restart the service: chmod -R u+rwX ~/.mcpscope/vault"
+	noRightToWrite = "MCPScope may not write into its key store in ~/.mcpscope/vault. Give your user the right to do that: chmod -R u+rwX ~/.mcpscope/vault"
+)
+
+// The commands and the service show the errors of the store as they are, so each of them says why and what helps.
+// The store can be the only copy: nothing writes into it, and whoever has it open goes on with what it had.
+func TestEachErrorOfTheStoreSaysWhatHelps(t *testing.T) {
+	for name, tc := range map[string]struct {
+		hurt         func(st *Store) error
+		open, change string // the errors of somebody who opens the store, and of somebody who changes something in it
+	}{
+		"no key":                  {func(st *Store) error { return os.Remove(st.keyPath) }, damagedStore, damagedStore},
+		"a key that is none":      {func(st *Store) error { return os.WriteFile(st.keyPath, []byte("made up"), 0o600) }, damagedStore, damagedStore},
+		"another key":             {func(st *Store) error { return os.WriteFile(st.keyPath, []byte(strings.Repeat("ab", 32)), 0o600) }, damagedStore, damagedStore},
+		"half a file":             {func(st *Store) error { return os.Truncate(st.encPath, 40) }, damagedStore, damagedStore},
+		"nothing in the file":     {func(st *Store) error { return os.Truncate(st.encPath, 0) }, damagedStore, damagedStore},
+		"a folder in its place":   {func(st *Store) error { return errors.Join(os.Remove(st.encPath), os.Mkdir(st.encPath, 0o700)) }, damagedStore, damagedStore},
+		"no right for the folder": {func(st *Store) error { return os.Chmod(st.dir, 0) }, noRightToRead, noRightToWrite},
+		"no right for the file":   {func(st *Store) error { return os.Chmod(st.encPath, 0) }, noRightToRead, noRightToRead},
+		"no right for the key":    {func(st *Store) error { return os.Chmod(st.keyPath, 0) }, noRightToRead, noRightToRead},
+		"no right to write":       {func(st *Store) error { return os.Chmod(st.dir, 0o500) }, "", noRightToWrite},
+		"only a key that is none": {func(st *Store) error {
+			return errors.Join(os.Remove(st.encPath), os.WriteFile(st.keyPath, []byte("made up"), 0o600))
+		}, "", damagedStore},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if strings.HasPrefix(name, "no right") && os.Geteuid() == 0 {
+				t.Skip("root may do everything")
+			}
+			home, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HOME", home)
+			state := filepath.Join(home, ".mcpscope")
+			st, err := NewStore(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			signIn := TokenRecord{ServerID: "notion", UpstreamURL: notionURL, AccessToken: "access-0"}
+			sentry := manifest.ServerConfig{URL: "https://sentry.invalid/mcp", Headers: map[string]string{"X-Api-Key": manifest.VaultedHeaderPrefix + "sentry/x-api-key"}}
+			setKey := func(value string) error { return st.PutHeader(sentry.Headers["X-Api-Key"], sentry.URL, value) }
+			if err := errors.Join(st.Put(signIn), setKey("key-0")); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(st.dir, 0o700) })
+			before := filesIn(st.dir)
+			if err := tc.hurt(st); err != nil {
+				t.Fatal(err)
+			}
+			if now := filesIn(st.dir); now != nil {
+				before = now
+			}
+
+			for what, tries := range map[string]struct {
+				err  error
+				want string
+			}{
+				"to open it":        {func() error { _, err := NewStore(state); return err }(), tc.open},
+				"a new sign-in":     {st.Put(signIn), tc.change},
+				"a sign-out":        {st.Delete("notion", notionURL), tc.change},
+				"a new key":         {setKey("key-1"), tc.change},
+				"to clear the keys": {st.ClearHeaders(sentry), tc.change},
+			} {
+				if got := text(tries.err); got != tries.want {
+					t.Errorf("%s\ngot  %s\nwant %s", what, got, tries.want)
+				}
+			}
+			if name != "only a key that is none" { // else somebody moved the file away
+				expect(t, st, "access-0")
+			}
+
+			_, command, _ := strings.Cut(tc.change, ": ")
+			if out, err := exec.Command("sh", "-c", command).CombinedOutput(); err != nil {
+				t.Fatalf("%s: %v %s", command, err, out)
+			}
+			left := st.dir
+			if _, moved, ok := strings.Cut(command, "mv ~/.mcpscope/vault ~/"); ok {
+				left = filepath.Join(home, moved)
+			}
+			if now := filesIn(left); !maps.Equal(now, before) {
+				t.Errorf("the store changed: %d files, and before that %d", len(now), len(before))
+			}
+			if st, err = NewStore(state); err != nil {
+				t.Fatalf("after %s: %v", command, err)
+			}
+			if err := errors.Join(st.Put(signIn), setKey("key-2")); err != nil {
+				t.Errorf("after %s: %v", command, err)
+			}
+		})
+	}
+}
+
+// A sign-in in the browser ended with an error when nobody could save it. So MCPScope looks before it starts one: the
+// server hears of no new client, and a sign-in that waits already goes on, because somebody can repair the store meanwhile.
+func TestSignInThatNobodyCouldSave(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	m, own := signInServer(t, false, nil)
+	if m.Store, err = NewStore(filepath.Join(home, ".mcpscope")); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Store.Put(TokenRecord{ServerID: "notion", UpstreamURL: notionURL, AccessToken: "access-0"}); err != nil {
+		t.Fatal(err)
+	}
+	web, clients := m.HTTPClient.Transport, 0
+	m.HTTPClient.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/register" {
+			clients++
+		}
+		return web.RoundTrip(r)
+	})
+	start := func() (*LoginStartResult, error) {
+		return m.StartLogin(context.Background(), "linear", own+"/mcp", true)
+	}
+	defer m.CancelLogin("linear")
+	waits, err := start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	setPatience(t, 50*time.Millisecond)
+	release := holdLock(t, m.Store) // another command hangs
+	if _, err := start(); !errors.Is(err, ErrBusy) || clients != 1 {
+		t.Errorf("%d clients, and one of them waits already: %v", clients, err)
+	}
+	release()
+
+	damages := []struct {
+		hurt func() error
+		want string
+	}{
+		{func() error { return os.Chmod(m.Store.dir, 0o500) }, noRightToWrite},
+		{func() error { return errors.Join(os.Chmod(m.Store.dir, 0o700), os.Remove(m.Store.keyPath)) }, damagedStore},
+	}
+	if os.Geteuid() == 0 { // root may write everywhere
+		damages = damages[1:]
+	}
+	for _, tc := range damages {
+		if err := tc.hurt(); err != nil {
+			t.Fatal(err)
+		}
+		clients = 0
+		if _, err := start(); text(err) != "MCPScope did not start this sign-in, because it could not save it: "+tc.want || clients != 0 {
+			t.Errorf("%d new clients, and %v", clients, err)
+		}
+	}
+	if code, page := lastPage(waits); code != http.StatusInternalServerError || page != "MCPScope could not save this sign-in: "+damagedStore {
+		t.Errorf("HTTP %d: %s", code, page)
+	}
+
+	if err := os.Rename(m.Store.dir, m.Store.dir+"-damaged"); err != nil {
+		t.Fatal(err)
+	}
+	again, err := start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, page := lastPage(again); code != http.StatusOK {
+		t.Errorf("HTTP %d: %s", code, page)
+	}
+	if rec, ok := m.Store.Get("linear", own+"/mcp"); !ok || rec.AccessToken != "made-up" {
+		t.Error("the sign-in after the repair is not in the store")
+	}
+}
+
+// text is empty without an error.
+func text(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+// filesIn returns the names and the contents of the files of a folder, or nil when nobody may read them.
+func filesIn(dir string) map[string]string {
+	files := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		files[path[len(dir):]] = string(raw)
+		return err
+	})
+	if err != nil {
+		return nil
+	}
+	return files
 }

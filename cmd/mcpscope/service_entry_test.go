@@ -160,7 +160,7 @@ func testOnlyTheOwnServiceChanges(t *testing.T) {
 	})
 
 	t.Run("refused, and nothing runs", func(t *testing.T) {
-		setUp(t)
+		home, _ := setUp(t)
 		installEntry(t, serviceEntry{"/opt/old/mcpscope", "/real/state", "/real/manifest.json"})
 		for verb, wantsOne := range map[string]bool{"install": true, "restart": true, "uninstall": false} {
 			_, err := captureRun(t, "service", verb)
@@ -168,5 +168,8 @@ func testOnlyTheOwnServiceChanges(t *testing.T) {
 				t.Errorf("%s: %v", verb, err)
 			}
 		}
+		succeeds(t, "service status", "Start it with: mcpscope serve", "The installed service uses the folder /real/state")
+		breakKeyStore(t, home)
+		succeeds(t, "service status", "MCPScope cannot open its key store, so a new service could not start. "+damagedStore, "The installed service uses the folder /real/state")
 	})
 }

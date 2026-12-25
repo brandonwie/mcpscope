@@ -214,8 +214,14 @@ func (a addition) run(stdin, asJSON bool) error {
 	}
 	key := ""
 	if a.header != "" {
-		var err error
-		if key, err = readKey(stdin, "", fmt.Sprintf("Key for the header %s of %s (it stays hidden): ", a.header, a.name)); err != nil {
+		store, err := openKeyStore(a.state)
+		if err == nil {
+			err = store.CanSave()
+		}
+		if err == nil {
+			key, err = readKey(stdin, "", fmt.Sprintf("Key for the header %s of %s (it stays hidden): ", a.header, a.name))
+		}
+		if err != nil {
 			return err
 		}
 	}
