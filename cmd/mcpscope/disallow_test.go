@@ -77,7 +77,7 @@ func TestDisallowEndsTheCommand(t *testing.T) {
 		}
 	}
 	for _, mode := range []string{"live", "daemon_managed"} {
-		succeeds(t, "toggle web-app playwright on --exposure gateway --approve-stdio", "Running agents see it now.")
+		succeeds(t, "toggle web-app playwright on --exposure gateway --approve-stdio", "Agents reach it through the gateway at once")
 		if mode == "daemon_managed" {
 			m := readManifest(t, path)
 			srv := m.Servers["playwright"]

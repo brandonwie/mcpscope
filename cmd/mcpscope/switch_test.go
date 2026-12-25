@@ -151,8 +151,8 @@ func TestASwitchOfALocalServerWithoutTheService(t *testing.T) {
 	home := testHome(t)
 	saveFixture(t, home)
 	succeeds(t, "on playwright --repo web-app", "It applies to new agent sessions.") // no agent has it yet
-	succeeds(t, "off playwright --repo web-app", "Turned playwright off in web-app. Running agents see it now.\n")
-	succeeds(t, "on playwright --repo web-app", "Turned playwright on in web-app. Running agents see it now.\n")
+	succeeds(t, "off playwright --repo web-app", "Turned playwright off in web-app. Its tools stop working at once, also in running chats.\n")
+	succeeds(t, "on playwright --repo web-app", "Turned playwright on in web-app. Claude Code has it with the next message. Codex has it in the next chat.\n")
 	if res := decode[switchResult](t, succeeds(t, "off playwright --repo web-app --json")); res.Applies != "live" {
 		t.Errorf("the report is %+v", res)
 	}
@@ -166,6 +166,32 @@ func TestASwitchOfALocalServerWithoutTheService(t *testing.T) {
 	switchTimeout = 50 * time.Millisecond
 	fakeService(t, home, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 	succeeds(t, "off playwright --repo web-app", "Agents do not see it yet, because the MCPScope service does not answer.")
+}
+
+// Each agent notices a server that comes back at another time, so the text names only those that can
+// use it here.
+func TestOnNamesTheAgentsThatNoticeIt(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	service := &serviceState{}
+	fakeService(t, home, service.ServeHTTP)
+	succeeds(t, "on playwright --repo web-app")
+	for _, tc := range []struct{ agents, only, want string }{
+		{"claude,codex,agy,opencode", "", "Claude Code, Antigravity and OpenCode have it with the next message. Codex has it in the next chat."},
+		{"claude,codex,opencode", "codex,agy", "Codex has it in the next chat."},
+		{"codex,opencode", "claude,opencode", "OpenCode has it with the next message."},
+	} {
+		m := readManifest(t, path)
+		repo, srv := m.Repos["web-app"], m.Servers["playwright"]
+		repo.Vendors, srv.Vendors = splitList(tc.agents), splitList(tc.only)
+		m.Repos["web-app"], m.Servers["playwright"] = repo, srv
+		if err := manifest.Save(path, m); err != nil {
+			t.Fatal(err)
+		}
+		succeeds(t, "render")
+		succeeds(t, "on playwright --repo web-app", "Turned playwright on in web-app. "+tc.want+"\n")
+	}
+	succeeds(t, "toggle docs-site playwright on --exposure gateway --approve-stdio", "Agents reach it through the gateway at once, also in running chats.\n")
 }
 
 func TestOffTakesAServerOffTheList(t *testing.T) {
@@ -184,7 +210,7 @@ func TestOffTakesAServerOffTheList(t *testing.T) {
 	}
 	service := &serviceState{}
 	fakeService(t, home, service.ServeHTTP)
-	succeeds(t, "off linear --remove", "Took linear off the list of web-app. Running agents see it now.\n")
+	succeeds(t, "off linear --remove", "Took linear off the list of web-app. Its tools stop working at once, also in running chats.\n")
 	succeeds(t, "off linear --remove", "linear is not on the list of web-app, so nothing changed.\n")
 	if res := decode[map[string]any](t, succeeds(t, "off linear --remove --json")); res["removed"] != nil || res["applies_to"] != "live" || res["enabled"] != false {
 		t.Errorf("nothing was removed, but the report is %v", res)

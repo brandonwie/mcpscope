@@ -221,7 +221,7 @@ func TestOnSaysWhatIsStillMissing(t *testing.T) {
 		paused, signedOut bool
 		want              string
 	}{
-		{false, false, "Turned linear on in web-app. Running agents see it now."},
+		{false, false, "Turned linear on in web-app. Claude Code has it with the next message. Codex has it in the next chat.\n"},
 		{true, true, "mcpscope resume linear"},
 		{false, true, "mcpscope login linear"},
 	} {

@@ -36,10 +36,11 @@ type switchResult struct {
 	Render   *renderer.Report `json:"render"`
 	Removed  bool             `json:"removed,omitempty"` // the server is off the list, with `off --remove`
 
-	unlisted bool   // it was not on the list before
-	unseen   error  // why no agent gets the server from MCPScope
-	problem  string // why the service does not have the switch yet, and what to do
-	stale    error  // the config files that still say something else
+	agents   []string // that can use the server in this repository
+	unlisted bool     // it was not on the list before
+	unseen   error    // why no agent gets the server from MCPScope
+	problem  string   // why the service does not have the switch yet, and what to do
+	stale    error    // the config files that still say something else
 }
 
 func setupToggle(fs *flag.FlagSet) action {
@@ -185,12 +186,32 @@ func (r *switchResult) print(p *term.Printer, blocked string) {
 	case blocked != "":
 		p.Printf("%s\n", blocked)
 	case r.Applies == "live":
-		p.Printf("Running agents see it now.\n")
+		p.Printf("%s\n", r.noticed())
 	case r.problem != "":
 		p.Printf("Agents do not see it yet, because %s\n", r.problem)
 	default:
 		p.Printf("It applies to new agent sessions.\n")
 	}
+}
+
+// noticed says when the agents notice a switch that works at once. Codex asks for the tools of a server
+// only at the start of a chat. After a server goes off, Claude Code and Codex still list its tools in a
+// running chat, but MCPScope refuses every call.
+func (r *switchResult) noticed() string {
+	switch {
+	case !r.Enabled:
+		return "Its tools stop working at once, also in running chats."
+	case r.Exposure == "gateway":
+		return "Agents reach it through the gateway at once, also in running chats."
+	}
+	var words []string
+	if soon := except(r.agents, []string{"codex"}); len(soon) > 0 {
+		words = append(words, fmt.Sprintf("%s %s it with the next message.", agentsInWords(soon), oneOrMany(soon, "has", "have")))
+	}
+	if slices.Contains(r.agents, "codex") {
+		words = append(words, "Codex has it in the next chat.")
+	}
+	return strings.Join(words, " ")
 }
 
 // apply saves the switch and tells the running service. The result is not nil after an
@@ -214,6 +235,7 @@ func (s serverSwitch) apply() (*switchResult, error) {
 		if _, ok := m.Servers[s.server]; !ok {
 			return unknownServer(m, s.server)
 		}
+		res.agents = slices.DeleteFunc(slices.Clone(repo.Vendors), func(agent string) bool { return !m.Servers[s.server].AllowsVendor(agent) })
 		// The list itself can change everywhere but in a repository that is connected read only.
 		tolerant := s.useless || s.remove && len(repo.Vendors) > 0
 		if res.unseen = notServed(m, s.repo, s.server); res.unseen != nil && !tolerant {
