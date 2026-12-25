@@ -29,27 +29,19 @@ func StartOver(stateDir, path string, m *manifest.Manifest) (backupID string, er
 // old settings come back, and work with the new ones stays beside them. undoTrust takes back what
 // TrustCodex did.
 func Undo(stateDir, backupID string) (*RestoreReport, error) {
-	if stateDir == "" {
-		stateDir = manifest.DefaultStateDir()
-	}
-	rec, err := readReceipt(stateDir, backupID)
+	r, err := newRestoration(stateDir, backupID)
 	if err != nil {
 		return nil, err
 	}
-	item, trust := rec.item("manifest"), rec.item("codex_trust")
-	if trust == nil && (rec.RepoSlug != startOver || rec.RepoPath != "" || item == nil) {
+	item, trust := r.rec.item("manifest"), r.rec.item("codex_trust")
+	if trust == nil && (r.rec.RepoSlug != startOver || r.rec.RepoPath != "" || item == nil) {
 		return RestoreBackup(stateDir, backupID)
-	}
-	r := &restoration{
-		rec: rec, state: stateDir, bundle: filepath.Join(backupsRoot(stateDir), backupID),
-		rep:  &RestoreReport{BackupID: backupID, RestoredItems: []string{}, RemovedPaths: []string{}, Skipped: []string{}},
-		gone: map[string]manifest.ServerConfig{}, back: map[string]manifest.ServerConfig{},
 	}
 	undo := func() error { return r.undoStartOver(item) }
 	if trust != nil {
 		undo = func() error { return r.undoTrust(trust) }
 	}
-	if err := manifest.WithLock(rec.ManifestPath, undo); err != nil {
+	if err := manifest.WithLock(r.rec.ManifestPath, undo); err != nil {
 		return nil, err
 	}
 	return r.rep, nil

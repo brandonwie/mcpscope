@@ -166,6 +166,20 @@ func TestNewWorktreesBeginTogether(t *testing.T) {
 	}
 }
 
+// The folder of a repository can go away while the service looks at a new worktree of it.
+func TestANewWorktreeWithoutItsRepository(t *testing.T) {
+	root, m := repoWithServer(t)
+	folder := filepath.Join(filepath.Dir(root), "new")
+	runGit(t, root, "worktree", "add", "--detach", folder)
+	if err := os.Rename(root, root+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Render(m, Options{StateDir: t.TempDir(), EnsureExclude: true, New: []string{folder}})
+	if err != nil || len(rep.Actions) != 1 || rep.Actions[0].Status != "skipped_missing" {
+		t.Errorf("%+v, %v", rep, err)
+	}
+}
+
 // Git has said that the branch of a new worktree shares no config file, and then somebody changes to one that does.
 func TestAsksGitAgainAfterASwitch(t *testing.T) {
 	root, m := repoWithServer(t)

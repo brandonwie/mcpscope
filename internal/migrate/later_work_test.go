@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -58,6 +59,28 @@ func TestARestoreKeepsAllLaterWork(t *testing.T) {
 		t.Errorf("%q", rep.Skipped)
 	}
 	s.same("after the undo", s.files(), before)
+}
+
+// Version 0.3 wrote the whole file again, with the keys of each server in another order. A restore took that for
+// work of the owner: the old layout did not come back, and the report named servers that nobody had touched.
+func TestARestoreOfVersion03BringsTheOldLayoutBack(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	file := filepath.Join(web, ".mcp.json")
+	s.write(file, `{"mcpServers": {"postgres-local": {"command": "postgres-mcp", "args": ["--url", "a&b"]}, `+notionEntry+`}, "inputs": []}`)
+	before := s.work()
+	id := s.connect(web, takeover).BackupID
+	s.asVersion03(id)
+	var doc any
+	s.must(json.Unmarshal([]byte(s.read(file)), &doc))
+	raw, err := json.MarshalIndent(doc, "", "  ")
+	s.must(err)
+	s.write(file, string(raw))
+	if rep := s.restore(id); len(rep.Skipped) != 0 {
+		t.Errorf("%q", rep.Skipped)
+	}
+	s.same("after the restore", s.work(), before)
 }
 
 // The owner deleted the config files, or a restore stopped behind that, and MCPScope wrote them again with

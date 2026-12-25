@@ -111,9 +111,7 @@ func (g *globalConfig) entries() []globalEntry {
 			if len(object) == 0 && slices.Contains(serverGroups, name) {
 				continue
 			}
-			var text bytes.Buffer
-			_ = json.Compact(&text, values[name])
-			out = append(out, globalEntry{EntryRef{object, name, digest(text.Bytes())}, string(values[name])})
+			out = append(out, globalEntry{EntryRef{object, name, entrySum(values[name])}, string(values[name])})
 		}
 	}
 	if g.atRoot {
@@ -129,6 +127,16 @@ func (g *globalConfig) entries() []globalEntry {
 		}
 	}
 	return out
+}
+
+// entrySum is the digest of what an entry in JSON says. Its layout and the order of its keys say nothing: version
+// 0.3 gave the entries of the owner new ones.
+func entrySum(text []byte) string {
+	var said bytes.Buffer
+	enc := json.NewEncoder(&said)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(decodeJSON(text))
+	return digest(bytes.TrimSpace(said.Bytes()))
 }
 
 func (g *globalConfig) byKey() map[string]globalEntry {
