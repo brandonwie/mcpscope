@@ -29,19 +29,20 @@ type Options struct {
 
 // AuditedServer describes one discovered server entry with routing and secret classification.
 type AuditedServer struct {
-	Name              string `json:"name"`
-	Transport         string `json:"transport"`
-	URL               string `json:"url,omitempty"`
-	CanonicalURL      string `json:"canonical_url,omitempty"`
-	RoutesThroughSelf bool   `json:"routes_through_proxy"`
-	Disabled          bool   `json:"disabled,omitempty"`
-	HasInlineSecrets  bool   `json:"has_inline_secrets"`
-	HasSecretRefs     bool   `json:"has_secret_refs,omitempty"`
-	SuggestedAuthTier string `json:"suggested_auth_tier"`
-	Overridden        bool   `json:"overridden,omitempty"` // a stronger OpenCode file replaces this entry
-	OwnAccess         string `json:"-"`                    // see scanner.DiscoveredServer
-	ShimRepo          string `json:"-"`
-	ShimServer        string `json:"-"`
+	Name              string   `json:"name"`
+	Transport         string   `json:"transport"`
+	URL               string   `json:"url,omitempty"`
+	CanonicalURL      string   `json:"canonical_url,omitempty"`
+	RoutesThroughSelf bool     `json:"routes_through_proxy"`
+	Disabled          bool     `json:"disabled,omitempty"`
+	HasInlineSecrets  bool     `json:"has_inline_secrets"`
+	HasSecretRefs     bool     `json:"has_secret_refs,omitempty"`
+	SuggestedAuthTier string   `json:"suggested_auth_tier"`
+	Overridden        bool     `json:"overridden,omitempty"` // a stronger OpenCode file replaces this entry
+	OwnAccess         string   `json:"-"`                    // see scanner.DiscoveredServer
+	Options           []string `json:"-"`
+	ShimRepo          string   `json:"-"`
+	ShimServer        string   `json:"-"`
 }
 
 // ScopeSource describes one global, repo, or worktree configuration file inspected read-only.
@@ -295,6 +296,7 @@ func toScopeSource(scope, vendor string, cfg *scanner.DiscoveredConfig, m *manif
 			HasSecretRefs:     s.HasSecretRefs,
 			SuggestedAuthTier: s.SuggestedAuthTier,
 			OwnAccess:         s.OwnAccess,
+			Options:           s.Options,
 		}
 		if s.Transport == "stdio" {
 			if shimRepo, shimSrv, ok := scanner.ParseStdioShimArgs(s.Command, s.Args); ok && shimSrv == s.Name {

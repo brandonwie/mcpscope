@@ -40,6 +40,7 @@ type DiscoveredServer struct {
 	HeaderKeys        []string `json:"header_keys,omitempty"`
 	SuggestedAuthTier string   `json:"suggested_auth_tier"`
 	OwnAccess         string   `json:"-"` // why MCPScope leaves a remote server to the agent, or ""
+	Options           []string `json:"-"` // its settings that MCPScope does not have, such as a list of allowed tools
 }
 
 // DiscoveredConfig represents one MCP config file found inside a workspace.

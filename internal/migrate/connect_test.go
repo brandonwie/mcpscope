@@ -44,6 +44,41 @@ func (s *sandbox) answer(rep *AdoptReport) (fields map[string]any) {
 	return fields
 }
 
+// An entry can say more than where its server is. Codex can have a list of the tools that it may use, and
+// after a connect it could use all of them, without a word.
+func TestConnectNamesTheSettingsThatGo(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	table := "[mcp_servers.notion]\nurl = \"https://mcp.notion.com/mcp\"\nenabled_tools = [\"search\"]\ntool_timeout_sec = 90\n"
+	s.write(filepath.Join(web, ".codex", "config.toml"), table+"\n[mcp_servers.postgres]\ncommand = \"postgres-local\"\ncwd = \"/srv\"\n")
+	s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {"notion": {"type": "http", "url": "https://mcp.notion.com/mcp", "timeout": 5000}}}`)
+	s.write(filepath.Join(s.home, ".codex", "config.toml"), table)
+	const claude = "MCPScope does not keep timeout of notion in ~/web-app/.mcp.json."
+	const codex = "MCPScope does not keep enabled_tools and tool_timeout_sec of notion in ~/web-app/.codex/config.toml."
+	const global = "MCPScope does not keep enabled_tools and tool_timeout_sec of notion in ~/.codex/config.toml."
+	prune := func(o *AdoptOptions) { o.PruneGlobal, o.Confirm = true, []string{"prune"} }
+	agents := func(names ...string) func(*AdoptOptions) { return func(o *AdoptOptions) { o.Vendors = names } }
+	for _, c := range []struct {
+		change func(*AdoptOptions)
+		want   []string
+	}{
+		{agents("claude"), []string{claude}},
+		{agents("claude", "codex"), []string{claude, codex}},
+		{prune, []string{claude, codex, global}},
+	} {
+		for _, mode := range []func(*AdoptOptions){dryRun, func(o *AdoptOptions) {}} {
+			rep := s.connect(web, takeover, c.change, mode)
+			if notes := slices.Sorted(slices.Values(rep.Notes)); !slices.Equal(notes, slices.Sorted(slices.Values(c.want))) {
+				t.Errorf("%s: %q, want %q", rep.Mode, notes, c.want)
+			}
+			if rep.BackupID != "" {
+				s.restore(rep.BackupID)
+			}
+		}
+	}
+}
+
 // Two folders can have the same name. The second one took the entry of the first, without a word.
 func TestASecondFolderWithTheSameName(t *testing.T) {
 	s := newSandbox(t)
@@ -318,7 +353,7 @@ func TestADryRunNamesTheFilesThatStay(t *testing.T) {
 	plugin := filepath.Join(web, ".agents", "plugins", "mcpscope-repo")
 	config := filepath.Join(plugin, "mcp_config.json")
 	s.write(config, strings.Replace(s.read(config), `"mcpServers": {`, `"mcpServers": { `+postgresEntry+`,`, 1))
-	want := []FileNote{{Agent: "agy", Path: filepath.Join(plugin, "plugin.json"), Reason: "your own servers in mcp_config.json need it"}}
+	want := []FileNote{{Agent: "agy", Path: filepath.Join(plugin, "plugin.json"), Reason: "your own servers in mcp_config.json need it", Status: "kept"}}
 	for _, change := range []func(*AdoptOptions){dryRun, func(*AdoptOptions) {}} {
 		rep := s.connect(web, change, func(o *AdoptOptions) { o.Vendors = []string{"claude", "codex"} })
 		if !slices.Equal(rep.LeftFiles, want) {

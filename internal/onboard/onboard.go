@@ -564,6 +564,9 @@ func (i *inventory) add(home string, src Source, obj map[string]any) {
 			c.Command, c.Args, c.Importable = s.Command, s.Args, true
 		}
 	}
+	if len(ds.Options) > 0 && (c.Importable || c.VaultImportable) {
+		i.warn("%s", words.LostSettings(src.ServerName, src.ConfigPath, ds.Options))
+	}
 	key := groupKey(s)
 	if idx, ok := i.groups[key]; ok {
 		prev := &i.plan.Candidates[idx]

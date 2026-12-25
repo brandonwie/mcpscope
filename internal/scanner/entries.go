@@ -208,9 +208,22 @@ func describe(name string, entry map[string]any) DiscoveredServer {
 		}
 		ds.HasSecretRefs = ds.HasSecretRefs || ds.OwnAccess == OwnReference
 	}
+	for key := range entry {
+		if !slices.Contains(ownSettings, key) && !ds.AlreadyBrokered {
+			ds.Options = append(ds.Options, key)
+		}
+	}
 	slices.Sort(ds.EnvKeys)
 	slices.Sort(ds.HeaderKeys)
+	slices.Sort(ds.Options)
 	return ds
+}
+
+// ownSettings are the settings of an entry that MCPScope knows: how to reach the server, the access, and
+// the switch.
+var ownSettings = []string{
+	"type", "url", "serverUrl", "command", "args", "env", "environment", "enabled", "disabled",
+	"headers", "http_headers", "env_http_headers", "bearer_token", "bearer_token_env_var", "oauth",
 }
 
 func stringItems(list any) []string {

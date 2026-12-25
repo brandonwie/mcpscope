@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -211,6 +212,25 @@ func TestAServerNameCannotRewriteAWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(plan.Warnings) != 1 || !strings.Contains(plan.Warnings[0], "notion") || strings.Contains(plan.Warnings[0], "\x1b") {
+		t.Errorf("%q", plan.Warnings)
+	}
+}
+
+// An import copies the address and the access of a server. What else an entry says stays behind.
+func TestTheImportNamesTheSettingsThatItDoesNotCopy(t *testing.T) {
+	o := newOptions(t, map[string]string{
+		".codex/config.toml": "[mcp_servers.linear]\nurl = \"https://linear.example.com/mcp\"\nenabled_tools = [\"search\"]\n\n[mcp_servers.playwright]\ncommand = \"npx\"\nargs = [\"playwright-mcp\"]\ncwd = \"/srv\"\nstartup_timeout_sec = 20\n",
+		".claude.json":       `{"mcpServers":{"notion":{"type":"http","url":"https://mcp.notion.com/mcp"}}}`,
+	}, map[string]manifest.ServerConfig{})
+	plan, err := Scan(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"MCPScope does not keep enabled_tools of linear in ~/.codex/config.toml.",
+		"MCPScope does not keep cwd and startup_timeout_sec of playwright in ~/.codex/config.toml.",
+	}
+	if !slices.Equal(plan.Warnings, want) {
 		t.Errorf("%q", plan.Warnings)
 	}
 }

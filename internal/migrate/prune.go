@@ -8,6 +8,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
+	"github.com/brandonwie/mcpscope/internal/words"
 )
 
 // pruning is what --prune-global takes out of one global agent config.
@@ -49,6 +50,9 @@ func (c *connection) planPrune() error {
 			}
 			p.entries = append(p.entries, e.EntryRef)
 			c.rep.PrunedGlobal = append(c.rep.PrunedGlobal, p.label(e.EntryRef))
+			if options := e.server().Options; len(options) > 0 {
+				c.rep.Notes = append(c.rep.Notes, words.LostSettings(e.Name, src.ConfigPath, options))
+			}
 			if len(e.Object) == 1 {
 				p.losers = append(p.losers, c.losers(e, src.Vendor)...)
 			}

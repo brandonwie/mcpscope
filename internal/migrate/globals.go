@@ -161,7 +161,7 @@ func compareGlobals(path string, before, after []byte) (removed, added []globalE
 func (e globalEntry) server() (s scanner.DiscoveredServer) {
 	value := any(nil)
 	if len(e.Object) == 1 && e.Object[0] == "mcp_servers" {
-		if tables, err := renderer.CodexServerTables(e.text); err == nil {
+		if tables, err := scanner.Entries("codex", []byte(e.text)); err == nil {
 			value = tables[e.Name]
 		}
 	} else {

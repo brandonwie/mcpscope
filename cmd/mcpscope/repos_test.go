@@ -479,3 +479,17 @@ func TestOutsideOfGit(t *testing.T) {
 	t.Chdir("plain")
 	check("on notion", "~/plain is not in a Git repository"+orName)
 }
+
+// A server from a config file comes without the settings that only its agent knows.
+func TestAddRepoNamesTheSettingsThatItDoesNotCopy(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	writeFile(t, "servers.toml", "[mcp_servers.stripe]\nurl = \"https://stripe.example.com/mcp\"\nenabled_tools = [\"search\"]\n")
+	const note = "MCPScope does not keep enabled_tools of stripe in ~/servers.toml."
+	succeeds(t, "add-repo mobile-app --from-config servers.toml", "new servers in MCPScope: stripe\n", "  note: "+note+"\n")
+	rep := decode[struct{ Notes []string }](t, succeeds(t, "add-repo api-server --from-config servers.toml --json"))
+	if rep.Notes == nil || len(rep.Notes) != 0 { // MCPScope has this server already
+		t.Errorf("%q", rep.Notes)
+	}
+}

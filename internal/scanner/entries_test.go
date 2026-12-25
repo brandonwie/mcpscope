@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -107,5 +108,35 @@ func TestScanNamesWhatItMayNotRead(t *testing.T) {
 	text, configs := scanJSON(t, root)
 	if configs[".mcp.json"]["parse_error"] != "your user may not read it" || !strings.Contains(text, "api-server: your user may not read it.") {
 		t.Errorf("%s", text)
+	}
+}
+
+// MCPScope takes over the address and the access of a server. Everything else in an entry would go away
+// without a word, for example a list of the tools that Codex may use.
+func TestScanFindsTheSettingsThatOnlyTheAgentHas(t *testing.T) {
+	entries, err := Entries("codex", []byte(`
+[mcp_servers.linear]
+url = "https://linear.example.com/mcp"
+enabled = true
+enabled_tools = ["search"]
+tool_timeout_sec = 90
+[mcp_servers.linear.tools.search]
+approval_mode = "approve"
+[mcp_servers.playwright]
+command = "npx"
+args = ["playwright-mcp"]
+cwd = "/srv"
+[mcp_servers.notion]
+url = "http://127.0.0.1:8787/mcp/r/web-app/s/notion"
+startup_timeout_sec = 20
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{"linear": {"enabled_tools", "tool_timeout_sec", "tools"}, "playwright": {"cwd"}, "notion": nil}
+	for _, s := range ExtractJSONServerMap(entries) {
+		if !slices.Equal(s.Options, want[s.Name]) {
+			t.Errorf("%s: %q", s.Name, s.Options)
+		}
 	}
 }

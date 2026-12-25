@@ -10,6 +10,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
+	"github.com/brandonwie/mcpscope/internal/words"
 )
 
 // keptServer is a server in a config file that connecting does not take over.
@@ -138,6 +139,9 @@ func (c *connection) pickServers() error {
 			}
 			adopted[s.Name] = true
 			foundIn[s.Name] = append(foundIn[s.Name], src.Vendor)
+			if len(s.Options) > 0 && slices.Contains(c.repo.Vendors, src.Vendor) {
+				c.rep.Notes = append(c.rep.Notes, words.LostSettings(s.Name, src.ConfigPath, s.Options))
+			}
 		}
 	}
 	if !c.ShadowOnly {

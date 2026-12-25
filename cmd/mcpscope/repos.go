@@ -16,6 +16,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/scanner"
 	"github.com/brandonwie/mcpscope/internal/term"
+	"github.com/brandonwie/mcpscope/internal/words"
 )
 
 func unknownServer(m *manifest.Manifest, name string) error {
@@ -254,6 +255,7 @@ type newRepo struct {
 	different        []string           // servers that MCPScope has too, with another address or command
 	unusable         []string           // servers whose name or address MCPScope does not take
 	left             []migrate.FileNote // files that MCPScope could not clean, of agents that left
+	notes            []string           // sentences about settings that the import does not copy
 }
 
 func setupAddRepo(fs *flag.FlagSet) action {
@@ -273,14 +275,14 @@ func setupAddRepo(fs *flag.FlagSet) action {
 		r := newRepo{
 			dir: dir, slug: *slug, agents: *vendors, fromConfig: strings.TrimSpace(*fromConfig),
 			servers: splitList(*servers), confirm: splitList(*confirm),
-			render: !*noRender, imported: []string{}, secret: []string{}, partial: []string{}, different: []string{}, unusable: []string{},
+			render: !*noRender, imported: []string{}, secret: []string{}, partial: []string{}, different: []string{}, unusable: []string{}, notes: []string{},
 		}
 		rendered, err := r.add(*path)
 		if *asJSON && (err == nil || rendered != nil) {
 			if e := printJSON(map[string]any{
 				"slug": r.slug, "path": manifest.ContractHome(dir), "imported_servers": r.imported,
 				"skipped_secret_servers": r.secret, "skipped_incomplete_servers": r.partial, "render": rendered,
-				"skipped_different_servers": r.different, "skipped_unusable_servers": r.unusable, "backup_id": r.backup,
+				"skipped_different_servers": r.different, "skipped_unusable_servers": r.unusable, "notes": r.notes, "backup_id": r.backup,
 			}); err == nil {
 				err = e
 			}
@@ -330,6 +332,9 @@ func (r *newRepo) print() {
 	}
 	for _, reason := range reasons {
 		say("  %s.\n", reason)
+	}
+	for _, note := range r.notes {
+		say("  note: %s\n", note)
 	}
 	if len(r.left) > 0 {
 		say(notAsBefore)
@@ -537,6 +542,9 @@ func (r *newRepo) importServers(m *manifest.Manifest, repo manifest.RepoConfig) 
 		default:
 			r.imported = append(r.imported, s.Name)
 			turnOn(repo, s.Name)
+			if len(s.Options) > 0 {
+				r.notes = append(r.notes, words.LostSettings(s.Name, file, s.Options))
+			}
 		}
 	}
 	return nil
@@ -581,7 +589,7 @@ func catalogEntry(s scanner.DiscoveredServer) manifest.ServerConfig {
 func configFormat(path string) string {
 	base := filepath.Base(path)
 	switch {
-	case base == "config.toml":
+	case filepath.Ext(base) == ".toml":
 		return "codex"
 	case base == "opencode.json" || base == "opencode.jsonc":
 		return "opencode"

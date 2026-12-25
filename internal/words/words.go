@@ -34,6 +34,16 @@ func List(names []string) string {
 	return strings.Join(names[:last], ", ") + " and " + names[last]
 }
 
+// LostSettings names the settings in the entry of an agent that go away when MCPScope takes over its server.
+func LostSettings(server, path string, settings []string) string {
+	last := len(settings) - 1
+	names := settings[last]
+	if last > 0 {
+		names = strings.Join(settings[:last], ", ") + " and " + names
+	}
+	return "MCPScope does not keep " + names + " of " + server + " in " + Path(path) + "."
+}
+
 // Some is List for many names. It shows the first three: a repository can have a hundred worktrees.
 func Some(names []string) string {
 	if more := len(names) - 3; more > 0 {
