@@ -22,9 +22,16 @@ final class ClosingRules: NSObject {
     }
 
     func start() {
+        let buttons: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         // Sees clicks in other apps and in the menu bar. Needs no permission, unlike a monitor for keys.
-        let clicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+        let clicks = NSEvent.addGlobalMonitorForEvents(matching: buttons) { [weak self] _ in
             MainActor.assumeIsolated { self?.mouseDownElsewhere() }
+        }
+        // Sees clicks in this app. Many of them move no focus, such as a right click or a click on a window button.
+        // They still do their work: they pass through.
+        let ownClicks = NSEvent.addLocalMonitorForEvents(matching: buttons) { [weak self] event in
+            MainActor.assumeIsolated { self?.mouseDown(in: event.window) }
+            return event
         }
         // The content comes first: Escape may clear a search or close a popover. macOS 27 would end its session
         // before the content sees the key, so the window gets it directly.
@@ -33,7 +40,7 @@ final class ClosingRules: NSObject {
             window.sendEvent(event)
             return nil
         }
-        monitors = [clicks, escape].compactMap { $0 }
+        monitors = [clicks, ownClicks, escape].compactMap { $0 }
         screens = NSScreen.screens.map(\.frame)
         let workspace = NSWorkspace.shared.notificationCenter
         workspace.addObserver(self, selector: #selector(spaceChanged), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
@@ -65,14 +72,23 @@ final class ClosingRules: NSObject {
         }
     }
 
+    /// A click in the app's own menu bar has no window. Only older systems tell this app about it.
+    private func mouseDown(in window: NSWindow?) {
+        if window.map(belongsToPanel) != true { close(.clickOutside) }
+    }
+
     @objc private func focusMoved() {
         // The new key window is known only after this notification.
         DispatchQueue.main.async { [weak self] in
-            guard let self, !self.monitors.isEmpty else { return }
-            // Windows above the normal level belong to the panel: an alert, a popover, AutoFill suggestions.
-            if let key = NSApp.keyWindow, key.level > .normal { return }
+            guard let self, !self.monitors.isEmpty, NSApp.keyWindow.map(self.belongsToPanel) != true else { return }
             self.close(.focusLost)
         }
+    }
+
+    /// The panel, and what opens above it: a popover, AutoFill suggestions. Older systems also give the icon a window
+    /// of this app. All these are above the level of normal windows.
+    private func belongsToPanel(_ window: NSWindow) -> Bool {
+        window.level > .normal
     }
 
     @objc private func menuEnded() {
