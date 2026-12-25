@@ -136,7 +136,8 @@ func TestScanGroupsByRepository(t *testing.T) {
 		"\nConnect it with: mcpscope adopt ~/dev/web-app\n")
 	git(t, home, "init", "-q", "dev/api-server")
 	writeFile(t, "dev/api-server/.mcp.json", "{")
-	succeeds(t, "scan dev", "has a mistake: ", "Connect one of these repositories with: mcpscope adopt <folder>")
+	writeFile(t, "dev/api-server/.opencode/opencode.json", `{"mcp":{"servers":{"notion":{"type":"remote","url":"http://127.0.0.1:8787/mcp/r/api-server/s/notion"}}}}`)
+	succeeds(t, "scan dev", "has a mistake: ", "OpenCode     notion  written by MCPScope\n", "Connect one of these repositories with: mcpscope adopt <folder>")
 }
 
 // The plan says for each server what an import does with it, and under which name.
