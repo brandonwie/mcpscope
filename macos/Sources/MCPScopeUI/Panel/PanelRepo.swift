@@ -31,11 +31,7 @@ struct PanelRepo: View {
 
     private var title: some View {
         HStack(spacing: Theme.gap) {
-            Image(systemName: "chevron.right")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.detail)
-                .rotationEffect(.degrees(isOpen ? 90 : 0))
-                .frame(width: Theme.gutter)
+            Chevron(isOpen: isOpen).frame(width: Theme.gutter)
             VStack(alignment: .leading, spacing: 2) {
                 Text(repo.slug).font(.panelTitle).lineLimit(1).truncationMode(.middle)
                 if !isShort { SummaryLine(summary: store.summary(of: repo)) }

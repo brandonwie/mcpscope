@@ -60,11 +60,7 @@ struct FoundRepos: View {
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { openRoot = isOpen ? nil : repo.root }
         } label: {
             HStack(spacing: Theme.gap) {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                    .rotationEffect(.degrees(isOpen ? 90 : 0))
-                    .frame(width: 14)
-                    .accessibilityHidden(true)
+                Chevron(isOpen: isOpen).frame(width: 14)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(repo.name).fontWeight(isOpen ? .semibold : .regular)
                     if let path = path(of: repo) {

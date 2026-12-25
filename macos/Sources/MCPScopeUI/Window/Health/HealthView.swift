@@ -54,32 +54,29 @@ private struct FineChecks: View {
     let isAll: Bool
     @State private var isOpen = false
 
+    /// Not a `DisclosureGroup`: only its triangle opens the list, and on macOS 27 VoiceOver cannot open it at all.
     var body: some View {
-        let toggle = { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { isOpen.toggle() } }
-        DisclosureGroup(isExpanded: $isOpen) {
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(sentences, id: \.self) { Text($0) }
+        VStack(alignment: .leading, spacing: 10) {
+            Button { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { isOpen.toggle() } } label: {
+                HStack(spacing: Theme.gap) {
+                    // The words start where those of the findings start.
+                    Chevron(isOpen: isOpen).frame(width: Theme.gutter)
+                    if isAll { GlyphView(glyph: .fine, size: 15).accessibilityHidden(true) }
+                    Text(title)
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
             }
-            .foregroundStyle(.detail)
-            .padding(.leading, textStart)
-            .padding(.vertical, 4)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } label: {
-            HStack(spacing: 0) {
-                // The triangle takes the first 12 points.
-                HStack { if isAll { GlyphView(glyph: .fine, size: 15) } }.frame(width: textStart - 12, alignment: .leading)
-                Text(title)
-                Spacer(minLength: 0)
+            .buttonStyle(.plain)
+            .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+            if isOpen {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(sentences, id: \.self) { Text($0) }
+                }
+                .foregroundStyle(.detail)
+                .padding(.leading, Theme.gutter + Theme.gap)
+                .padding(.bottom, 4)
             }
-            .accessibilityElement(children: .combine)
-            // The system opens the list only from the triangle, and on macOS 27 not at all for VoiceOver. The words look just as
-            // much like a button.
-            .contentShape(Rectangle())
-            .onTapGesture(perform: toggle)
-            .accessibilityAction(.default, toggle)
         }
     }
-
-    /// The words start where those of the findings start. A symbol beside the triangle needs a little more room.
-    private var textStart: CGFloat { Theme.gutter + Theme.gap + (isAll ? 6 : 0) }
 }
