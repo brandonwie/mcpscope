@@ -207,6 +207,8 @@ func TestExplain(t *testing.T) {
 			"linear offers the sign-in of another address, https://mcp.notion.com/mcp. " + address},
 		{"no sign-in page", "oauth discovery failed for https://linear.example/mcp: HTTP 404 from https://linear.example/.well-known/oauth-authorization-server",
 			"linear does not say where to sign in (HTTP 404). " + address + ". If it uses an API key, save one with: mcpscope vault set-header linear X-Api-Key --value-stdin"},
+		{"another page in its place", "oauth discovery failed for https://linear.example/mcp: HTTP 200 from https://linear.example/.well-known/openid-configuration: invalid character '<' looking for beginning of value",
+			"linear does not say where to sign in (HTTP 200). " + address + ". If it uses an API key, save one with: mcpscope vault set-header linear X-Api-Key --value-stdin"},
 		{"no registration", "server linear (https://linear.example) does not advertise Dynamic Client Registration (registration_endpoint missing)",
 			"linear does not let MCPScope register for a sign-in. Add the client ID that its website gives you to the settings file, as oauth.client_id"},
 		{"refused registration", "dynamic client registration for linear: HTTP 403: no", "linear did not let MCPScope register for a sign-in (HTTP 403). Try again later"},

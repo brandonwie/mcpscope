@@ -71,7 +71,7 @@ var reasons = []struct {
 	{regexp.MustCompile(`^the sign-in leads to (.+), which is not a secure web address$`), Words{Cause: "{server} sends the sign-in to {found}, which is not a secure web address",
 		Fix: "Check {address}"}},
 	{regexp.MustCompile(`^the server offers the sign-in of another address, (.+)$`), Words{Cause: "{server} offers the sign-in of another address, {found}", Fix: "Check {address}"}},
-	{regexp.MustCompile(`^oauth discovery failed .*(HTTP 40[0-6])\b`), Words{Cause: "{server} does not say where to sign in ({found})",
+	{noSignIn, Words{Cause: "{server} does not say where to sign in ({found})",
 		Fix: "Check {address}. If it uses an API key, save one", Command: setKey}},
 	{regexp.MustCompile(`does not advertise Dynamic Client Registration`), Words{Cause: "{server} does not let MCPScope register for a sign-in",
 		Fix: "Add the client ID that its website gives you to the settings file, as oauth.client_id"}},

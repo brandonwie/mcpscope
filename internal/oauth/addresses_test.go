@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/failure"
 )
 
 // signInServer answers like a server with a sign-in. change can replace what it says about itself.
@@ -175,5 +177,44 @@ func TestOpenBrowserOpensOnlyWebPages(t *testing.T) {
 		if err := OpenBrowser(address); err == nil {
 			t.Errorf("%q was opened", address)
 		}
+	}
+}
+
+// A server that has no sign-in says so in more than one way. The one that has a problem, or that breaks off,
+// says nothing about it.
+func TestServerWithoutASignIn(t *testing.T) {
+	answers := func(code int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(code)
+			_, _ = io.WriteString(w, body)
+		}
+	}
+	for name, tc := range map[string]struct {
+		server   http.HandlerFunc
+		err      string
+		noSignIn bool
+	}{
+		"nothing there":   {answers(404, "not found"), "HTTP 404 from ", true},
+		"no such request": {answers(405, ""), "HTTP 405 from ", true},
+		"a web page":      {answers(200, "<!doctype html>"), "HTTP 200 from ", true},
+		"an empty page":   {answers(200, ""), "HTTP 200 from ", true},
+		"no addresses":    {answers(200, `{"issuer":"deepwiki"}`), "HTTP 200 from ", true},
+		"a problem":       {answers(503, ""), "HTTP 503 from ", false},
+		"half an answer": {func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			_, _ = io.WriteString(w, `{"issuer":`)
+		}, "unexpected EOF", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(tc.server)
+			defer srv.Close()
+			_, err := NewManager(nil).Discover(context.Background(), srv.URL+"/mcp")
+			if err == nil || !strings.Contains(err.Error(), tc.err) || strings.Contains(err.Error(), "%!") {
+				t.Fatalf("got the error %v, want %q", err, tc.err)
+			}
+			if got := failure.NoSignIn(err.Error()); got != tc.noSignIn {
+				t.Errorf("NoSignIn(%q) = %v", err, got)
+			}
+		})
 	}
 }

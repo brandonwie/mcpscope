@@ -25,6 +25,7 @@ const refusal = "upstream RPC error "
 var (
 	signInRefused = regexp.MustCompile(`^(oauth sign-in required|upstream rejected OAuth token|upstream \S+ HTTP 401)$|^refresh token failed \(oauth sign-in required\): token endpoint (HTTP 40[013]|error)`)
 	keyRefused    = regexp.MustCompile(`^upstream \S+ rejected vaulted header`)
+	noSignIn      = regexp.MustCompile(`^oauth discovery failed .*(HTTP (?:2\d\d|40[0-6]))\b`)
 )
 
 // SignInRefused reports an error after which only a new sign-in helps. A token server that cannot
@@ -33,6 +34,9 @@ func SignInRefused(raw string) bool { return signInRefused.MatchString(raw) }
 
 // KeyRefused reports that the server did not accept the saved key.
 func KeyRefused(raw string) bool { return keyRefused.MatchString(raw) }
+
+// NoSignIn reports that a server answered, and has no page where somebody could sign in.
+func NoSignIn(raw string) bool { return noSignIn.MatchString(raw) }
 
 // NotMCP reports an answer that is no reply of an MCP server, such as a web page.
 func NotMCP(raw string) bool { return Server{}.Explain(raw) == Server{}.words(notMCP, "") }
