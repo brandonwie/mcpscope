@@ -37,6 +37,12 @@ struct Sidebar: View {
             }
             ServiceLine()
         }
+        // The number beside the Overview counts the config files too. When the window opens at a page that does not look at
+        // them, nobody else does. The wait lets the page come first.
+        .task {
+            try? await Task.sleep(for: .milliseconds(100))
+            if !Task.isCancelled, !store.configFiles.hasEnded, !store.configFiles.isLoading { store.loadConfigFiles() }
+        }
         // The whole sidebar takes a folder. Nobody has to hit the section.
         .dropDestination(for: URL.self) { items, _ in
             guard store.scan(dropped: items) else { return false }
