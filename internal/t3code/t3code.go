@@ -4,6 +4,7 @@
 package t3code
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/scanner"
 )
 
 // maxSize is far more than the settings of a person need.
@@ -26,13 +28,43 @@ type Settings struct {
 	} `json:"projectSettingsOverrides"`
 }
 
-// server is one of T3 Code's own servers. In a project it can be only a switch, without a transport,
-// for the one of all projects.
+// server is one of T3 Code's own servers.
 type server struct {
-	Enabled   *bool `json:"enabled"` // on when it is missing
-	Transport *struct {
-		Type string `json:"type"`
-	} `json:"transport"`
+	off bool
+	way string // "address" or "command". Empty in a project for a switch of the one of all projects
+}
+
+// UnmarshalJSON knows the form that T3 Code saves, and the one of other agents that T3 Code takes too
+// when a person copied it into the file.
+func (s *server) UnmarshalJSON(raw []byte) error {
+	var entry struct {
+		Enabled   *bool `json:"enabled"` // on when it is missing
+		Transport *struct {
+			Type string `json:"type"`
+		} `json:"transport"`
+
+		Command   *string `json:"command"`
+		URL       *string `json:"url"`
+		ServerURL *string `json:"serverUrl"`
+		Disabled  bool    `json:"disabled"`
+	}
+	if err := json.Unmarshal(raw, &entry); err != nil {
+		return err
+	}
+	switch t := entry.Transport; {
+	case t != nil && t.Type == "stdio":
+		s.way = "command"
+	case t != nil:
+		s.way = "address"
+	case entry.Command != nil:
+		s.way, s.off = "command", entry.Disabled
+	case entry.URL != nil || entry.ServerURL != nil:
+		s.way, s.off = "address", entry.Disabled
+	}
+	if entry.Enabled != nil {
+		s.off = !*entry.Enabled
+	}
+	return nil
 }
 
 // Home returns the folder of T3 Code, by the rule of T3 Code itself, or "" when there is none here.
@@ -65,9 +97,15 @@ func Read() *Settings {
 	if err != nil {
 		return nil
 	}
+	raw = scanner.StripJSONC(bytes.TrimPrefix(raw, []byte("\ufeff"))) // T3 Code allows both
 	var s Settings
 	if json.Unmarshal(raw, &s) != nil {
 		return nil // T3 Code does not use such a file either
+	}
+	for _, own := range s.Servers {
+		if own.way == "" {
+			return nil // nor one with a server that leads nowhere
+		}
 	}
 	return &s
 }
@@ -82,7 +120,7 @@ func (s *Settings) Off(name string) bool {
 		return false
 	}
 	for _, project := range s.Projects {
-		if project.Servers[name].Transport != nil {
+		if project.Servers[name].way != "" {
 			return false
 		}
 	}
@@ -97,9 +135,9 @@ type Server struct {
 }
 
 func (o *Server) add(s server) {
-	if s.Transport != nil && (s.Enabled == nil || *s.Enabled) {
-		o.Command = o.Command || s.Transport.Type == "stdio"
-		o.Address = o.Address || s.Transport.Type != "stdio"
+	if !s.off {
+		o.Address = o.Address || s.way == "address"
+		o.Command = o.Command || s.way == "command"
 	}
 }
 
@@ -113,8 +151,8 @@ func (s *Settings) Own(name string) (own Server, ok bool) {
 	found := own != Server{}
 	for _, project := range s.Projects {
 		if its, listed := project.Servers[name]; listed {
-			if its.Transport == nil {
-				its.Transport = everywhere.Transport
+			if its.way == "" {
+				its.way = everywhere.way
 			}
 			own.add(its)
 		}

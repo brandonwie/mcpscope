@@ -78,6 +78,39 @@ func TestOwn(t *testing.T) {
 	}
 }
 
+const byHand = `{
+  // copied from the settings of other agents
+  "mcpServers": {
+    "notion": {"url": "https://notion.example.com/mcp", "headers": {"X-Key": "not-for-anybody"}},
+    "linear": {"serverUrl": "https://linear.example.com/mcp", "disabled": true},
+    "playwright": {"command": "npx", "args": ["playwright-mcp"], "disabled": true, "enabled": true}, /* on */
+  },
+  "projectSettingsOverrides": {"one": {"mcpServers": {"figma": {"command": "figma-mcp"}, "linear": {"enabled": true}}}},
+  "disabledAgentMcpServers": ["notion", "figma", "github",],
+}`
+
+// T3 Code also takes servers in the form that other agents have, and comments.
+func TestServersWrittenByHand(t *testing.T) {
+	for _, start := range []string{"", "\ufeff"} {
+		write(t, start+byHand)
+		s := Read()
+		for name, want := range map[string]Server{
+			"notion":     {Address: true},
+			"linear":     {Address: true, InProject: true}, // a project turns it on
+			"playwright": {Command: true},
+			"figma":      {Command: true, InProject: true},
+			"github":     {},
+		} {
+			if got, ok := s.Own(name); got != want || ok != (want != Server{}) {
+				t.Errorf("%s: %+v %v, not %+v", name, got, ok, want)
+			}
+			if got := s.Off(name); got != (name == "github") {
+				t.Errorf("%s is off: %v", name, got)
+			}
+		}
+	}
+}
+
 // Nothing that is odd about the file may become an error or a word about T3 Code.
 func TestNothingToSay(t *testing.T) {
 	for name, text := range map[string]string{
@@ -86,6 +119,7 @@ func TestNothingToSay(t *testing.T) {
 		"a list":              `["linear"]`,
 		"names of a kind":     `{"disabledAgentMcpServers": {"linear": true}}`,
 		"a server is a text":  `{"disabledAgentMcpServers": ["linear"], "mcpServers": {"notion": "on"}}`,
+		"a server is empty":   `{"disabledAgentMcpServers": ["linear"], "mcpServers": {"notion": {"enabled": true}}}`,
 		"a switch is a text":  `{"disabledAgentMcpServers": ["linear"], "mcpServers": {"notion": {"enabled": "yes"}}}`,
 		"projects are a list": `{"disabledAgentMcpServers": ["linear"], "projectSettingsOverrides": [1]}`,
 		"empty":               "",
@@ -156,7 +190,6 @@ func TestHome(t *testing.T) {
 
 // What is read holds no value of the file, so that none can come into an output or a log.
 func TestOnlyNamesAreRead(t *testing.T) {
-	write(t, both)
 	var look func(v reflect.Value)
 	look = func(v reflect.Value) {
 		switch v.Kind() {
@@ -185,5 +218,8 @@ func TestOnlyNamesAreRead(t *testing.T) {
 			}
 		}
 	}
-	look(reflect.ValueOf(Read()))
+	for _, text := range []string{both, byHand} {
+		write(t, text)
+		look(reflect.ValueOf(Read()))
+	}
 }
