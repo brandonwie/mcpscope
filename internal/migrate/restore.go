@@ -104,6 +104,7 @@ type restoration struct {
 	globals map[string]takenEntries // by path
 	repos   []restoredRepo
 	served  bool                // MCPScope keeps the files of the folder up to date now, or was about to do that when the change stopped
+	leaves  bool                // this is a disconnect with removal, so no entry comes back
 	keeps   map[string][]string // see writer
 	folders []string            // of these repositories and their worktrees
 	files   []*BackedUpItem     // of these folders: they go back
@@ -393,10 +394,10 @@ func (r *restoration) cleans(dir, agent string) bool {
 	})
 }
 
-// clean takes the entries of MCPScope out of the files of a repository, as far as cleans says so.
-func (r *restoration) clean(repo restoredRepo) (*renderer.Report, error) {
+// clean takes the entries of MCPScope out of the files of a repository: all of them, or those for which cleans says so.
+func (r *restoration) clean(repo restoredRepo, all bool) (*renderer.Report, error) {
 	opts := r.options(repo.slug)
-	opts.Leave = func(dir, agent string) bool { return !r.cleans(dir, agent) }
+	opts.Leave = func(dir, agent string) bool { return !all && !r.cleans(dir, agent) }
 	return renderer.CleanAgents(repo.settings, repo.slug, renderer.Agents, opts)
 }
 
@@ -418,7 +419,7 @@ func (r *restoration) cleanRepos() error {
 				moved[realPath(path)] = path
 			}
 		}
-		rep, err := r.clean(repo)
+		rep, err := r.clean(repo, false)
 		if err != nil {
 			return err
 		}
@@ -580,18 +581,19 @@ func (r *restoration) writeEntries() error {
 	return nil
 }
 
-// cleanStray takes the entries of MCPScope out again that came back with a file although nobody would keep them up to
-// date: since the change somebody disconnected the folder, or the main repository that this worktree belonged to.
+// cleanStray takes the entries of MCPScope out again that came back with the files although nobody would keep them up to
+// date: somebody disconnected the folder since the change, or the main repository that this worktree belonged to. Or an
+// earlier disconnect left them, and this one is to remove them.
 func (r *restoration) cleanStray() error {
 	dir := realPath(r.rec.RepoPath)
 	if r.rec.RepoPath == "" || r.next == nil || connectedAt(r.next, dir) != "" {
 		return nil
 	}
 	keeper := renderer.KeptBy(r.before, dir)
-	if connectedAt(r.before, dir) == "" && (keeper == "" || renderer.KeptBy(r.next, dir) != "") {
+	if connectedAt(r.before, dir) == "" && (keeper == "" && !r.leaves || renderer.KeptBy(r.next, dir) != "") {
 		return nil
 	}
-	rep, err := r.clean(r.repos[0])
+	rep, err := r.clean(r.repos[0], r.leaves)
 	if err != nil {
 		return err
 	}
@@ -603,7 +605,7 @@ func (r *restoration) cleanStray() error {
 		case a.Status == "kept", strings.HasPrefix(a.Status, "refused"):
 			r.refused(a, true)
 		}
-		if keeper != "" && (a.Status == "removed" || a.Status == "updated") {
+		if keeper != "" && !r.leaves && (a.Status == "removed" || a.Status == "updated") {
 			r.notes[dir] = fmt.Sprintf("%s belonged to %s, and %s is not connected any more, so its entries did not come back.", renderer.Tilde(dir), keeper, keeper)
 		}
 	}

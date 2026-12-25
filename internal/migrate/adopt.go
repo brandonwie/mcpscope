@@ -257,7 +257,7 @@ func (c *connection) lookAtStop() (err error) {
 }
 
 func adoptAgain(opts AdoptOptions, stop *stopped) (*AdoptReport, error) {
-	_, note, err := stop.takeBack()
+	_, note, err := stop.takeBack(false)
 	if err != nil {
 		return nil, err
 	}

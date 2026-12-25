@@ -3,6 +3,7 @@ package migrate
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -164,6 +165,9 @@ func (r *restoration) nameGone() {
 		if err != nil || len(others) == 0 {
 			continue
 		}
+		if _, err := os.Lstat(item.OriginalPath); err != nil && slices.Contains(r.inPlace, item.OriginalPath) {
+			continue // it was back, and cleanStray took it away again
+		}
 		copied := ""
 		if rel := item.target().SnapshotRel; rel != "" {
 			copied = " The backup has a copy in " + renderer.Tilde(filepath.Join(r.bundle, rel)) + "."
@@ -182,10 +186,12 @@ func goneNotes(list []*stopped) (notes []string) {
 	return notes
 }
 
-// takeBack brings back what was there before the change. note says so.
-func (s *stopped) takeBack() (rep *RestoreReport, note string, err error) {
+// takeBack brings back what was there before the change. note says so. A folder that leaves gets no entry of MCPScope
+// back.
+func (s *stopped) takeBack(leaves bool) (rep *RestoreReport, note string, err error) {
 	r, err := newRestoration(s.state, s.rec.ID)
 	if err == nil {
+		r.leaves = leaves
 		err = r.run()
 	}
 	if err != nil {
@@ -203,7 +209,7 @@ func GoneSinceStop(stateDir, manifestPath, folder string) (notes []string, err e
 
 // disconnect takes the change back at first. When that was the connect, nothing is left to do.
 func (s *stopped) disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
-	back, note, err := s.takeBack()
+	back, note, err := s.takeBack(true)
 	if err != nil {
 		return err
 	}
