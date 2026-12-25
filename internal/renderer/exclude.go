@@ -43,6 +43,16 @@ func ExcludeFile(dir, agent string) (path, line string, err error) {
 	return filepath.Join(common, "info", "exclude"), "/" + filepath.ToSlash(filepath.Join(below, hiddenFiles[agent])), nil
 }
 
+// commonDir returns the Git folder that a folder shares with all worktrees of its repository, or "".
+func commonDir(dir string) string {
+	place, err := gitrepo.Locate(dir)
+	if dir == "" || err != nil {
+		return ""
+	}
+	common, _ := gitrepo.CommonDir(place.Top)
+	return common
+}
+
 // seenByGit tells which config files Git would see although hide has added their lines, and why. The
 // keys are agents. A rule in a .gitignore file that begins with ! takes a file in again, and such rules
 // count more than .git/info/exclude. The lines there also do not reach into another repository, such as
@@ -245,7 +255,7 @@ func (r *reconciler) unhide() error {
 	delete(others.Repos, r.slug)
 	for _, path := range sortedKeys(r.files) {
 		rec := r.files[path]
-		if rec.Vendor != "git" {
+		if rec.Vendor != "git" || r.foreign(path, rec) {
 			continue
 		}
 		var gone []string
@@ -270,11 +280,10 @@ func (r *reconciler) unhide() error {
 // awayWorktrees returns the folders of linked worktrees that Git knows and that are not there now:
 // somebody renamed them, or their disk is not connected. dir is a folder of the repository.
 func awayWorktrees(dir string) (folders []string) {
-	place, err := gitrepo.Locate(dir)
-	if err != nil {
+	common := commonDir(dir)
+	if common == "" {
 		return nil
 	}
-	common, _ := gitrepo.CommonDir(place.Top)
 	names, _ := os.ReadDir(filepath.Join(common, "worktrees"))
 	for _, name := range names {
 		wt := filepath.Dir(gitrepo.ReadPath(filepath.Join(common, "worktrees", name.Name(), "gitdir"), ""))

@@ -225,7 +225,7 @@ func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved [][]byte, ba
 }
 
 func putReceiptsBack(m *manifest.Manifest, slug, name string, saved [][]byte, back func(key string, rec receipt) bool, opts Options) error {
-	r := &reconciler{Options: opts, m: m, slug: slug, repo: m.Repos[slug]}
+	r := lookAt(m, slug, opts)
 	path, old, err := r.loadReceipts()
 	if err != nil {
 		return err
@@ -257,11 +257,23 @@ func putReceiptsBack(m *manifest.Manifest, slug, name string, saved [][]byte, ba
 			r.note(key, rec.Lines...)
 		}
 	}
-	if name != slug {
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	if name != slug { // what is about another repository keeps its name: see foreign
+		renamed := &reconciler{Options: r.Options, slug: name}
+		newPath, newOld, err := renamed.loadReceipts()
+		if err != nil {
 			return err
 		}
-		path, old = filepath.Join(manifest.ReceiptsDir(opts.StateDir), name+".json"), nil
+		maps.DeleteFunc(renamed.files, func(key string, rec receipt) bool { return !r.foreign(key, rec) })
+		maps.DeleteFunc(r.files, func(key string, rec receipt) bool {
+			if r.foreign(key, rec) {
+				return false
+			}
+			renamed.files[key] = rec
+			return true
+		})
+		if _, err := renamed.saveReceipts(newPath, newOld); err != nil {
+			return err
+		}
 	}
 	_, err = r.saveReceipts(path, old)
 	return err
@@ -317,15 +329,20 @@ func (rec receipt) fit(key string) (n int) {
 
 // Folders returns the folders whose config files MCPScope keeps for a connected repository: its
 // own folder and the linked worktrees that have no entry of their own.
-func Folders(m *manifest.Manifest, slug string) []string {
-	root, err := manifest.ExpandHome(m.Repos[slug].Path)
-	if err != nil {
-		return nil
+func Folders(m *manifest.Manifest, slug string) []string { return lookAt(m, slug, Options{}).folders() }
+
+// lookAt returns a reconciler that writes nothing. Its root is "" when the folder of the repository is gone.
+func lookAt(m *manifest.Manifest, slug string, opts Options) *reconciler {
+	if opts.StateDir == "" {
+		opts.StateDir = manifest.DefaultStateDir()
 	}
-	if root, err = filepath.EvalSymlinks(root); err != nil {
-		return nil // the folder is gone
+	r := &reconciler{Options: opts, m: m, slug: slug, repo: m.Repos[slug]}
+	if root, err := manifest.ExpandHome(r.repo.Path); err == nil && root != "" {
+		if real, err := filepath.EvalSymlinks(root); err == nil {
+			r.root = real
+		}
 	}
-	return (&reconciler{m: m, slug: slug, repo: m.Repos[slug], root: root}).folders()
+	return r
 }
 
 // folders returns the folders that hold the config files of the repository. Only its main
@@ -361,6 +378,48 @@ func (r *reconciler) ownEntry(dir string) string {
 	return ""
 }
 
+// foreign reports whether a receipt is about another repository. Under one name there can be two of them: a
+// disconnect can leave the files of a folder together with their receipts, and up to version 0.3 a new folder
+// replaced one with the same name. Nothing in the other one is for this one to change, to save or to show to
+// Git. A folder that is gone is nobody's, because somebody can have moved it here.
+func (r *reconciler) foreign(key string, rec receipt) bool {
+	own := commonDir(r.root)
+	if r.root == "" { // only the receipts can tell where it had its Git folder
+		dir, _ := manifest.ExpandHome(r.repo.Path)
+		own = filepath.Join(dir, ".git")
+		if _, known := r.files[filepath.Join(own, "info", "exclude")]; !known {
+			return false
+		}
+	}
+	folder := rec.gitFolder(key)
+	_, err := os.Stat(folder)
+	return err == nil && !SameFolder(folder, own)
+}
+
+// gitFolder returns the Git folder of the repository that a receipt is about, or "".
+func (rec receipt) gitFolder(key string) string {
+	if rec.Vendor == "git" {
+		return filepath.Dir(filepath.Dir(key)) // of .git/info/exclude
+	}
+	return commonDir(rec.folder(key))
+}
+
+// KnownAs returns the folder of another repository when MCPScope remembers only files of that one under a
+// name, else "". folder is the one that asks.
+func KnownAs(stateDir, name, folder string) (other string) {
+	asks := &manifest.Manifest{Repos: map[string]manifest.RepoConfig{name: {Path: folder}}}
+	r := lookAt(asks, name, Options{StateDir: stateDir})
+	_, _, _ = r.loadReceipts() // when nobody can read them, the next step says so
+	for _, key := range sortedKeys(r.files) {
+		if rec := r.files[key]; r.foreign(key, rec) {
+			other = strings.TrimSuffix(rec.gitFolder(key), "/.git")
+		} else if rec.gitFolder(key) != "" {
+			return ""
+		}
+	}
+	return other
+}
+
 // SameFolder reports whether two paths lead to the same folder. Their text can differ, because of
 // links and because most Mac disks ignore upper and lower case in names.
 func SameFolder(a, b string) bool {
@@ -382,7 +441,7 @@ func (r *reconciler) cleanRest(done []string) error {
 	for _, key := range slices.Sorted(maps.Keys(r.files)) {
 		rec, open := r.files[key]
 		dir := rec.folder(key)
-		if !open || dir == "" || !slices.Contains(r.agents, rec.Vendor) || slices.Contains(done, dir) {
+		if !open || dir == "" || !slices.Contains(r.agents, rec.Vendor) || slices.Contains(done, dir) || r.foreign(key, rec) {
 			continue
 		}
 		_, _, settings := rec.split(key)

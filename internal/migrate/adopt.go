@@ -187,10 +187,13 @@ func (c *connection) review() error {
 		return err
 	}
 	c.before, c.m = cloneManifest(m), m
-	c.folder, err = CheckFolder(m, c.RepoPath, c.Slug, c.ShadowOnly)
+	c.folder, err = CheckFolder(m, c.StateDir, c.RepoPath, c.Slug, c.ShadowOnly)
 	c.rep.Slug, c.rep.RepoPath, c.rep.UsePath = c.folder.Name, c.folder.Path, c.folder.Use
 	if err != nil {
 		return err
+	}
+	if c.folder.Note != "" {
+		c.rep.Notes = append(c.rep.Notes, c.folder.Note)
 	}
 	c.found, err = audit.Run(audit.Options{
 		RepoPath: c.folder.Path, HomeDir: c.HomeDir, ClaudeConfigDir: c.ClaudeConfigDir, CodexHome: c.CodexHome, Manifest: m,

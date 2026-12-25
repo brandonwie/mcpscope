@@ -12,17 +12,14 @@ import (
 // after MCPScope wrote them, in the words of a refusal. They still lead to MCPScope, so they go away
 // with their agent, and the changes in them too.
 func ChangedEntries(m *manifest.Manifest, slug string, agents []string, opts Options) (map[string]string, error) {
-	if opts.StateDir == "" {
-		opts.StateDir = manifest.DefaultStateDir()
-	}
-	r := &reconciler{Options: opts, m: m, slug: slug, repo: m.Repos[slug]}
+	r := lookAt(m, slug, opts)
 	if _, _, err := r.loadReceipts(); err != nil {
 		return nil, err
 	}
 	names := map[string][]string{} // Claude Code keeps the entries of many folders in one file
 	for _, key := range sortedKeys(r.files) {
 		rec := r.files[key]
-		if !slices.Contains(agents, rec.Vendor) {
+		if !slices.Contains(agents, rec.Vendor) || r.foreign(key, rec) {
 			continue
 		}
 		path, _, _ := rec.split(key)

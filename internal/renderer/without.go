@@ -53,17 +53,7 @@ func RenderWithout(before, after *manifest.Manifest, slug, server string, opts O
 // entriesOf finds the entries of a server in the config files that a repository has for all agents:
 // those that lead to it in MCPScope, and those that MCPScope wrote.
 func entriesOf(m *manifest.Manifest, slug, server string, opts Options) (found []Action, err error) {
-	if opts.StateDir == "" {
-		opts.StateDir = manifest.DefaultStateDir()
-	}
-	root, err := manifest.ExpandHome(m.Repos[slug].Path)
-	if err != nil {
-		return nil, err
-	}
-	if root, err = filepath.EvalSymlinks(root); err != nil {
-		return nil, nil // the folder is gone
-	}
-	r := &reconciler{Options: opts, m: m, slug: slug, repo: m.Repos[slug], root: root}
+	r := lookAt(m, slug, opts)
 	if _, _, err := r.loadReceipts(); err != nil {
 		return nil, err
 	}

@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -20,6 +21,7 @@ type Folder struct {
 	Known  bool   // it is connected
 	Risk   *Risk  // what the user has to accept first, for a linked worktree
 	Use    string // the folder to connect instead, for a linked worktree and for a part of a repository
+	Note   string // why it does not get the name that it has, or ""
 	Keeper string // the connected repository that has kept a linked worktree up to date so far, or ""
 }
 
@@ -30,7 +32,7 @@ var ErrWrongFolder = errors.New("cannot connect this folder")
 // files into the main folder of a repository and into all of its worktrees, so it takes only
 // whole repositories. A linked worktree can be connected on its own after a question. Read
 // only, MCPScope writes nothing, so the folder does not have to be in Git.
-func CheckFolder(m *manifest.Manifest, path, name string, readOnly bool) (Folder, error) {
+func CheckFolder(m *manifest.Manifest, stateDir, path, name string, readOnly bool) (Folder, error) {
 	f := Folder{Path: realPath(path)}
 	if fi, err := os.Stat(f.Path); err != nil || !fi.IsDir() {
 		return f, fmt.Errorf("repo path %s is not a readable directory", f.Path)
@@ -60,10 +62,8 @@ func CheckFolder(m *manifest.Manifest, path, name string, readOnly bool) (Folder
 		f.Use, f.Keeper = place.Main, keeperOf(m, f.Path)
 		f.Risk = f.worktreeRisk()
 	}
-	if f.Name, err = chooseName(m, f, name); err != nil {
-		return f, err
-	}
-	return f, nil
+	err = f.chooseName(m, stateDir, name)
+	return f, err
 }
 
 // isHome compares the folders and not their names, which can differ in the letter case on a Mac.
@@ -100,38 +100,53 @@ func keeperOf(m *manifest.Manifest, folder string) string {
 
 // chooseName keeps the name of a connected folder. A new one gets the name of the folder, or the
 // next free one like it, because two folders can have the same name.
-func chooseName(m *manifest.Manifest, f Folder, wanted string) (string, error) {
+func (f *Folder) chooseName(m *manifest.Manifest, stateDir, wanted string) error {
 	wanted = strings.TrimSpace(wanted)
 	if f.Known {
 		if wanted != "" && wanted != f.Name && sanitizeSlug(wanted) != f.Name {
-			return f.Name, fmt.Errorf("%s is already connected as %s. To give it another name, disconnect it first with: mcpscope remove-repo %s", renderer.Tilde(f.Path), f.Name, f.Name)
+			return fmt.Errorf("%s is already connected as %s. To give it another name, disconnect it first with: mcpscope remove-repo %s", renderer.Tilde(f.Path), f.Name, f.Name)
 		}
-		return f.Name, nil
+		return nil
 	}
-	if wanted == "" {
-		return freeName(m, sanitizeSlug(filepath.Base(f.Path))), nil
-	}
-	name := sanitizeSlug(wanted)
-	if other, taken := m.Repos[name]; taken {
-		dir := repoFolder(other)
-		if _, err := os.Stat(dir); os.IsNotExist(err) {
-			return name, fmt.Errorf("the name %s belongs to %s, which is gone. If you moved it here, disconnect the old place first with: mcpscope remove-repo %s", name, renderer.Tilde(dir), name)
+	name := sanitizeSlug(cmp.Or(wanted, filepath.Base(f.Path)))
+	dir := nameHolder(m, stateDir, name, f.Path)
+	_, connected := m.Repos[name]
+	if f.Name = freeName(m, stateDir, name, f.Path); wanted == "" {
+		if dir != "" && !connected {
+			f.Note = fmt.Sprintf("It is called %s, because %s still has files of MCPScope from the time when it was %s.", f.Name, renderer.Tilde(dir), name)
 		}
-		return name, fmt.Errorf("the name %s belongs to %s. Choose another one with --slug", name, renderer.Tilde(dir))
+		return nil
 	}
-	return name, nil
+	f.Name = name
+	switch _, err := os.Stat(dir); {
+	case dir == "":
+		return nil
+	case !connected:
+		return fmt.Errorf("the name %s belongs to %s, which still has files of MCPScope. Choose another one with --slug", name, renderer.Tilde(dir))
+	case os.IsNotExist(err):
+		return fmt.Errorf("the name %s belongs to %s, which is gone. If you moved it here, disconnect the old place first with: mcpscope remove-repo %s", name, renderer.Tilde(dir), name)
+	}
+	return fmt.Errorf("the name %s belongs to %s. Choose another one with --slug", name, renderer.Tilde(dir))
 }
 
-// freeName returns name, or the first of name-2, name-3 and so on that no repository has.
-func freeName(m *manifest.Manifest, name string) string {
+// nameHolder returns the folder that has a name already, or "". It can also be one that is disconnected: its files
+// can still have entries of MCPScope, and MCPScope remembers them under this name. folder is the one that
+// asks for the name.
+func nameHolder(m *manifest.Manifest, stateDir, name, folder string) string {
+	if repo, connected := m.Repos[name]; connected {
+		return repoFolder(repo)
+	}
+	return renderer.KnownAs(stateDir, name, folder)
+}
+
+// freeName returns name, or the first of name-2, name-3 and so on that no other folder has.
+func freeName(m *manifest.Manifest, stateDir, name, folder string) string {
 	free := name
-	for n := 2; ; n++ {
-		if _, taken := m.Repos[free]; !taken {
-			return free
-		}
+	for n := 2; nameHolder(m, stateDir, free, folder) != ""; n++ {
 		suffix := fmt.Sprintf("-%d", n)
 		free = name[:min(len(name), maxSlug-len(suffix))] + suffix
 	}
+	return free
 }
 
 const maxSlug = 64

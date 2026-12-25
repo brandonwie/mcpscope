@@ -444,7 +444,7 @@ func (r *newRepo) check(m *manifest.Manifest) (f migrate.Folder, err error) {
 	if err := checkHome(r.dir); err != nil {
 		return f, err
 	}
-	f, err = migrate.CheckFolder(m, r.dir, r.slug, false)
+	f, err = migrate.CheckFolder(m, manifest.DefaultStateDir(), r.dir, r.slug, false)
 	here := shellPath(r.dir)
 	switch {
 	case errors.Is(err, migrate.ErrWrongFolder) && f.Use == "": // it is not in Git, and --shadow is not a flag of this command
@@ -468,7 +468,9 @@ func (r *newRepo) apply(m *manifest.Manifest) error {
 	if err != nil {
 		return err
 	}
-	r.slug = f.Name
+	if r.slug = f.Name; f.Note != "" {
+		r.notes = append(r.notes, f.Note)
+	}
 	repo := m.Repos[r.slug]
 	if repo.Vendors, err = chosenAgents(r.agents, repo.Vendors); err != nil {
 		return err

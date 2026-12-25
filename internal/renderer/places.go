@@ -22,17 +22,7 @@ type Place struct {
 // Places lists all that writing or cleaning the config of some agents may change for a
 // repository, so that a backup can hold it. Files that Git shares are never changed.
 func Places(m *manifest.Manifest, slug string, agents []string, opts Options) ([]Place, error) {
-	if opts.StateDir == "" {
-		opts.StateDir = manifest.DefaultStateDir()
-	}
-	root, err := manifest.ExpandHome(m.Repos[slug].Path)
-	if err != nil {
-		return nil, err
-	}
-	if root, err = filepath.EvalSymlinks(root); err != nil {
-		root = "" // the folder is gone
-	}
-	r := &reconciler{Options: opts, m: m, slug: slug, repo: m.Repos[slug], root: root}
+	r := lookAt(m, slug, opts)
 	receipts, _, err := r.loadReceipts()
 	if err != nil {
 		return nil, err
@@ -62,6 +52,9 @@ func Places(m *manifest.Manifest, slug string, agents []string, opts Options) ([
 	}
 	for _, key := range sortedKeys(r.files) { // also of worktrees that are gone
 		rec := r.files[key]
+		if r.foreign(key, rec) {
+			continue
+		}
 		if rec.Vendor == "git" {
 			add("exclude", "", key)
 		} else if path, _, settings := rec.split(key); settings && slices.Contains(agents, "claude") {
@@ -70,8 +63,8 @@ func Places(m *manifest.Manifest, slug string, agents []string, opts Options) ([
 			add("repo_stub", rec.Vendor, key)
 		}
 	}
-	if root != "" {
-		legacy, err := LegacyFiles(root)
+	if r.root != "" {
+		legacy, err := LegacyFiles(r.root)
 		if err != nil {
 			return nil, err
 		}

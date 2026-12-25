@@ -91,9 +91,10 @@ func (r *restoration) connect(name string, entry manifest.RepoConfig) {
 			r.skip("%s goes to new sessions now and not live, because its settings changed.", server)
 		}
 	}
-	free := freeName(r.next, name)
+	dir := repoFolder(entry)
+	free := freeName(r.next, r.state, name, dir)
 	if free != name {
-		r.skip("%s is called %s now, because %s has the name %s.", renderer.Tilde(repoFolder(entry)), free, renderer.Tilde(repoFolder(r.next.Repos[name])), name)
+		r.skip("%s is called %s now, because %s has the name %s.", renderer.Tilde(dir), free, renderer.Tilde(nameHolder(r.next, r.state, name, dir)), name)
 	}
 	r.next.Repos[free] = entry
 }
