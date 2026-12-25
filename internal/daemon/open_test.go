@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,7 +16,9 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/broker"
@@ -260,6 +263,22 @@ func TestSilentServerIsAskedAgain(t *testing.T) {
 			nobodyKnows(t, client, false)
 			waitFor(t, "the end of the plan", func() bool { return len(planned(d)) == 0 })
 		})
+	}
+}
+
+// The network can also end in the middle of an answer. That is no answer, whatever the system calls it.
+func TestNetworkIsNoAnswer(t *testing.T) {
+	for _, errno := range []syscall.Errno{
+		syscall.ECONNRESET, syscall.ECONNABORTED, syscall.ENOTCONN, syscall.ENETRESET, syscall.ENETDOWN, syscall.ENETUNREACH,
+		syscall.EHOSTUNREACH, syscall.ETIMEDOUT, syscall.EADDRNOTAVAIL, syscall.EPIPE, syscall.ENOBUFS, syscall.EPERM,
+	} {
+		for kind, begins := range map[string]string{"application/json": `{"jsonrpc":"2.0",`, "text/event-stream": "event: message\ndata: {"} {
+			body := io.MultiReader(strings.NewReader(begins), iotest.ErrReader(&net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", errno)}))
+			_, err := new(Daemon).readRPC(&http.Response{Header: http.Header{"Content-Type": {kind}}, Body: io.NopCloser(body)}, "deepwiki", 1)
+			if !errors.Is(err, errno) || isAnswer(err) {
+				t.Errorf("%s counts as an answer of the server: %v", kind, err)
+			}
+		}
 	}
 }
 

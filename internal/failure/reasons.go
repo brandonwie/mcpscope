@@ -92,6 +92,9 @@ var reasons = []struct {
 	{regexp.MustCompile(`^decode upstream JSON-RPC: EOF$`), notMCP},
 	{regexp.MustCompile(`connection reset|connection lost|stream error|broken pipe|EOF|closed network connection|closed the connection|server closed`), Words{Cause: "{server} closed the connection", Fix: "Try again later"}},
 	{regexp.MustCompile(`session expired`), Words{Cause: "{server} ended the session", Fix: "Try again"}},
+	// Every other error of the network. It can end a request in the middle of an answer or of a renewal, so
+	// it comes before what these two mean when they fail by themselves.
+	{regexp.MustCompile(`(?:dial|read|write) (?:tcp|udp).*: ([^:]+)$`), Words{Cause: "This computer cannot reach {server} ({found})", Fix: "Check your network"}},
 	{regexp.MustCompile(`JSON-RPC|SSE|malformed|invalid character|^json: `), notMCP},
 	{regexp.MustCompile(`^refresh token failed`), wrongLogin},
 }

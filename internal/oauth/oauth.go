@@ -722,13 +722,16 @@ func (m *Manager) sendTokenForm(ctx context.Context, endpoint string, form url.V
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, cut := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("token endpoint HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	var tr tokenResponse
 	var odd *json.UnmarshalTypeError // such as a list of scopes, which does not matter while the tokens are there
 	if err := json.Unmarshal(raw, &tr); err != nil && !errors.As(err, &odd) {
+		if cut != nil { // which says nothing about the sign-in
+			return nil, fmt.Errorf("reading the token response: %w", cut)
+		}
 		return nil, fmt.Errorf("parse token response: %w", err)
 	}
 	if tr.OK != nil && !*tr.OK {
