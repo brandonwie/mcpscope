@@ -255,10 +255,14 @@ func emptyManifest() *manifest.Manifest {
 }
 
 func cacheConfig(m *manifest.Manifest) cache.Config {
+	seconds := func(n int) time.Duration {
+		const year = 365 * 24 * 60 * 60 // many more seconds do not fit into a time.Duration
+		return time.Duration(max(0, min(n, year))) * time.Second
+	}
 	return cache.Config{
 		MaxEntries:    m.Cache.MaxEntries,
-		Tier1TTL:      time.Duration(m.Cache.Tier1TTLSec) * time.Second,
-		Tier2TTL:      time.Duration(m.Cache.Tier2TTLSec) * time.Second,
+		Tier1TTL:      seconds(m.Cache.Tier1TTLSec),
+		Tier2TTL:      seconds(m.Cache.Tier2TTLSec),
 		Tier2ReadOnly: m.Cache.Tier2ReadOnly,
 	}
 }
