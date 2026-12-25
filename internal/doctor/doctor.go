@@ -69,6 +69,7 @@ func Run(ctx context.Context, m *manifest.Manifest) *Report {
 	rep.checkKeyStore()
 	rep.checkService(ctx, m)
 	rep.checkFiles(m)
+	rep.checkCodexServers(m)
 	rep.checkCodexTrust(m)
 	rep.checkClaudeCache()
 	rep.checkT3Code(m)
@@ -223,6 +224,7 @@ func (r *Report) checkCodexTrust(m *manifest.Manifest) {
 	trust, mistake := audit.ReadCodexTrust(string(raw))
 	var used bool
 	var untrusted, open []string
+	var clashes []renderer.CodexClash // servers because of which Codex would not start there
 	for _, slug := range slices.Sorted(maps.Keys(m.Repos)) {
 		repo := m.Repos[slug]
 		if !slices.Contains(repo.Vendors, "codex") {
@@ -238,13 +240,18 @@ func (r *Report) checkCodexTrust(m *manifest.Manifest) {
 				continue
 			}
 			untrusted = append(untrusted, dir)
+			for _, c := range trust.Servers().Clashes(m, slug, dir) {
+				if !slices.Contains(clashes, c) {
+					clashes = append(clashes, c)
+				}
+			}
 			// A worktree follows its main folder, so accepting that one is enough.
 			if dir == root || trust.In(root) == audit.Trusted {
 				open = append(open, words.Path(dir))
 			}
 		}
 	}
-	c := CheckResult{"codex.trust", "warn", "", "", "Open Codex once in each of these folders and accept its question, or run there: mcpscope trust"}
+	c := CheckResult{"codex.trust", "warn", "", "", audit.BeforeTrust(clashes) + "Open Codex once in each of these folders and accept its question, or run there: mcpscope trust"}
 	switch {
 	case !used:
 		c = CheckResult{c.Name, "ok", "no managed repo uses Codex", "No connected repository uses Codex.", ""}

@@ -77,6 +77,7 @@ type folder struct {
 	project map[string]bool   // servers that Claude Code also gets from its own entry for the folder
 	aside   map[string]bool   // servers that agents get only from there, and which agents
 	lost    []string          // files that are gone, or that have no entry of MCPScope any more
+	stops   []string          // servers because of which Codex does not start here
 }
 
 // root is a folder whose config files count: the reviewed one, or a worktree that MCPScope writes

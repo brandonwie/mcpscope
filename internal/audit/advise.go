@@ -95,6 +95,8 @@ func (f *folder) connected() string {
 		text += "But MCPScope cannot update its files. " + f.inWay
 	case f.linked != "":
 		text += fmt.Sprintf("But %s is a link now, and MCPScope does not write through links. Let MCPScope replace it after a backup: `%s`.", f.linked, f.command())
+	case len(f.stops) > 0:
+		text += "But Codex does not start here because of " + strings.Join(f.stops, ", ") + "."
 	case len(f.around) > 0:
 		text += "But agents still go around MCPScope with " + names(f.around) + "."
 	case len(f.wrong) > 0:
