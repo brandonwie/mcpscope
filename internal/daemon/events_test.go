@@ -317,12 +317,13 @@ func TestEventStreamReportsEachChangeOnce(t *testing.T) {
 			return errors.Join(os.WriteFile(path, good, 0o600), os.Chtimes(path, goodTime, goodTime), readStatus())
 		}, nil, nil},
 		{"ask for a reload", func() error { return client.Reload(ctx) }, []string{"config"}, nil},
-		{"delete the manifest", func() error { return errors.Join(os.Remove(path), readStatus()) }, []string{"config"}, nil},
+		// The size of the cache was only in the manifest, so it goes and comes back with it.
+		{"delete the manifest", func() error { return errors.Join(os.Remove(path), readStatus()) }, []string{"cache", "config"}, nil},
 		{"look again without a manifest", readStatus, nil, nil},
 		// Status fails without a manifest, so each of these is a change for whoever shows it.
 		{"write an empty manifest", func() error { return errors.Join(manifest.Save(path, emptyManifest()), readStatus()) }, []string{"config"}, nil},
 		{"delete the empty manifest", func() error { return errors.Join(os.Remove(path), readStatus()) }, []string{"config"}, nil},
-		{"bring the good one back", func() error { return errors.Join(os.WriteFile(path, good, 0o600), readStatus()) }, []string{"config"}, nil},
+		{"bring the good one back", func() error { return errors.Join(os.WriteFile(path, good, 0o600), readStatus()) }, []string{"cache", "config"}, nil},
 		{"save another one of the same size at the same moment", func() error {
 			fi, err := os.Stat(path)
 			if err != nil {

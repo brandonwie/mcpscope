@@ -975,16 +975,15 @@ func isToolResultError(raw []byte) bool {
 	return json.Unmarshal(raw, &doc) == nil && doc.IsError
 }
 
+// longestTTL is for a server that lets agents keep its lists for very long.
+const longestTTL = 30 * time.Minute
+
 func extractTTL(raw []byte) time.Duration {
 	var doc struct {
 		TTLMS int64 `json:"ttlMs"`
 	}
 	if json.Unmarshal(raw, &doc) == nil && doc.TTLMS > 0 {
-		d := time.Duration(doc.TTLMS) * time.Millisecond
-		if d > 30*time.Minute {
-			return 30 * time.Minute
-		}
-		return d
+		return time.Duration(min(doc.TTLMS, longestTTL.Milliseconds())) * time.Millisecond
 	}
 	return 0
 }

@@ -18,12 +18,25 @@ const (
 	Tier2ReadOnly  Tier = "tier2_readonly_call"
 )
 
-// Config controls bounded RAM-only cache behavior.
+// Config controls bounded RAM-only cache behavior. A limit that is not set has its default.
 type Config struct {
 	MaxEntries    int
 	Tier1TTL      time.Duration
 	Tier2TTL      time.Duration
 	Tier2ReadOnly bool // opt-in serving for readOnlyHint tools/call
+}
+
+func (cfg Config) withDefaults() Config {
+	if cfg.MaxEntries <= 0 {
+		cfg.MaxEntries = 512
+	}
+	if cfg.Tier1TTL <= 0 {
+		cfg.Tier1TTL = 5 * time.Minute
+	}
+	if cfg.Tier2TTL <= 0 {
+		cfg.Tier2TTL = 60 * time.Second
+	}
+	return cfg
 }
 
 // Entry holds one cached JSON-RPC result payload in RAM (never persisted to disk).
@@ -32,7 +45,7 @@ type Entry struct {
 	ServerID  string
 	Tier      Tier
 	Payload   []byte
-	ExpiresAt time.Time
+	TTL       time.Duration // from the server, or zero for the limit of the settings
 	CreatedAt time.Time
 }
 
@@ -82,15 +95,7 @@ type Cache struct {
 
 // New constructs a RAM-only Cache with safe defaults.
 func New(cfg Config) *Cache {
-	if cfg.MaxEntries <= 0 {
-		cfg.MaxEntries = 512
-	}
-	if cfg.Tier1TTL <= 0 {
-		cfg.Tier1TTL = 5 * time.Minute
-	}
-	if cfg.Tier2TTL <= 0 {
-		cfg.Tier2TTL = 60 * time.Second
-	}
+	cfg = cfg.withDefaults()
 	return &Cache{
 		cfg: cfg, serverEpochs: make(map[string]uint64), tier2Epochs: make(map[string]uint64),
 		lru:     list.New(),
@@ -101,22 +106,12 @@ func New(cfg Config) *Cache {
 	}
 }
 
-// UpdateConfig adjusts runtime cache settings without losing existing valid entries.
+// UpdateConfig replaces the runtime cache settings without losing existing valid entries.
 func (c *Cache) UpdateConfig(cfg Config) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if cfg.MaxEntries > 0 {
-		c.cfg.MaxEntries = cfg.MaxEntries
-		c.stats.MaxEntries = cfg.MaxEntries
-	}
-	if cfg.Tier1TTL > 0 {
-		c.cfg.Tier1TTL = cfg.Tier1TTL
-	}
-	if cfg.Tier2TTL > 0 {
-		c.cfg.Tier2TTL = cfg.Tier2TTL
-	}
-	c.cfg.Tier2ReadOnly = cfg.Tier2ReadOnly
-	c.stats.Tier2Enabled = cfg.Tier2ReadOnly
+	c.cfg = cfg.withDefaults()
+	c.stats.MaxEntries, c.stats.Tier2Enabled = c.cfg.MaxEntries, c.cfg.Tier2ReadOnly
 	c.evictOverflowLocked()
 }
 
@@ -165,7 +160,7 @@ func (c *Cache) GetOrLoad(
 	if serveFromCache {
 		if elem, ok := c.items[key]; ok {
 			ent := elem.Value.(*Entry)
-			if now.Before(ent.ExpiresAt) {
+			if now.Before(ent.CreatedAt.Add(c.ttlLocked(ent))) {
 				c.lru.MoveToFront(elem)
 				c.stats.Hits++
 				c.stats.BytesSaved += int64(len(ent.Payload))
@@ -230,14 +225,13 @@ func (c *Cache) GetOrLoad(
 				delete(c.flights, key)
 			}
 			if c.epochsLocked(serverID, tier) == epoch && err == nil && cacheable && len(payload) > 0 {
-				ttl := c.ttlFor(tier, customTTL)
 				c.putLocked(&Entry{
 					Key:       key,
 					ServerID:  serverID,
 					Tier:      tier,
 					Payload:   append([]byte(nil), payload...),
+					TTL:       customTTL,
 					CreatedAt: time.Now(),
-					ExpiresAt: time.Now().Add(ttl),
 				})
 			}
 			c.mu.Unlock()
@@ -333,11 +327,12 @@ func (c *Cache) Stats() Stats {
 	return st
 }
 
-func (c *Cache) ttlFor(tier Tier, custom time.Duration) time.Duration {
-	if custom > 0 {
-		return custom
+// ttlLocked asks for the limit of now, so a shorter one also counts for entries from before it.
+func (c *Cache) ttlLocked(ent *Entry) time.Duration {
+	if ent.TTL > 0 {
+		return ent.TTL
 	}
-	if tier == Tier2ReadOnly {
+	if ent.Tier == Tier2ReadOnly {
 		return c.cfg.Tier2TTL
 	}
 	return c.cfg.Tier1TTL
