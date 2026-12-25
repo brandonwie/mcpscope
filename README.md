@@ -173,7 +173,7 @@ T3 Code starts the same agents, so they find the servers of MCPScope by themselv
 - **Do not press Remove** in a warning of T3 Code. It turns the server off for all repositories, in Claude Code and
   Codex. To turn it on again there, open **Settings** > **Tools** > **Found in your agents**.
 - **Do not add a server there too.** Chats in T3 Code then use that one, and the switches of MCPScope do not count.
-- **The service did not run for a while:** send one more message in Claude Code, or start a new chat in Codex.
+- **The service did not run for a while:** start a new chat. A chat that rested for a few minutes works again too.
 - **Codex has no servers in a repository:** it uses them only in a folder that it trusts, and T3 Code does not ask.
   `mcpscope trust` does it for the repository and its worktrees, and `mcpscope restore` takes it back.
 - **Chats without servers:** a chat without a project, a folder without Git, and the first message to Antigravity.

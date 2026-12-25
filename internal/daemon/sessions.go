@@ -29,6 +29,7 @@ type session struct {
 	untold                bool // it is from an earlier process, and its agent did not hear yet that tools can have changed
 	createdAt, lastActive time.Time
 	done                  chan struct{}
+	lists                 agentLists
 }
 
 type subscription struct {

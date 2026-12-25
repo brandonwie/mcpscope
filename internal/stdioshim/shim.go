@@ -28,8 +28,8 @@ func isNotificationID(id json.RawMessage) bool {
 }
 
 type Options struct {
-	Repo, Server, ManifestPath, StateDir, Socket, Version string
-	Command                                               []string
+	Repo, Server, ManifestPath, StateDir, Socket string
+	Command                                      []string
 }
 
 func (o Options) offline() bool {
@@ -129,7 +129,7 @@ func (o Options) initialize(req stdio.Message) stdio.Message {
 			"prompts":      map[string]any{},
 			"experimental": stdio.Experimental,
 		},
-		"serverInfo": map[string]string{"name": "mcpscope-stdio-shim", "version": o.Version},
+		"serverInfo": broker.InfoForAgents(o.Server, p.ProtocolVersion),
 	})
 	return stdio.Message{JSONRPC: "2.0", ID: req.ID, Result: result}
 }

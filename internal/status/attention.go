@@ -10,7 +10,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/failure"
 )
 
-// Attention is one real problem, in words for a person, with the command that fixes it.
+// Attention is one real problem, in words for a person, with the command that fixes it, if one does.
 type Attention struct {
 	Code     string `json:"code"`
 	Severity string `json:"severity"`
@@ -45,7 +45,7 @@ type subject struct {
 	usedBy  []string  // the repos in which agents notice the problem
 	t3      *t3Server // a server in T3 Code
 	codex   *Repo     // a repo whose servers Codex ignores
-	such    string    // names T3 Code as an example, where it is on this computer
+	hasT3   bool      // T3 Code is on this computer, so the words may name it
 }
 
 // rules say what needs a person. The first rule that applies to a subject wins, so one
@@ -208,6 +208,19 @@ var rules = []struct {
 		command: "{repair}",
 	},
 	{
+		applies: func(s subject) bool { return s.repo != nil && s.repo.oldKey && s.repo.outdated },
+		code:    "old_local_key", severity: Warning,
+		title:   "An agent in {repo} uses an old key",
+		detail:  "It gets no servers. Write its config files again, then close and start it.{chat}",
+		command: "mcpscope render --repo {repo}",
+	},
+	{
+		applies: func(s subject) bool { return s.repo != nil && s.repo.oldKey },
+		code:    "old_local_key", severity: Warning,
+		title:  "An agent in {repo} uses an old key",
+		detail: "It gets no servers. Close and start it again.{chat}",
+	},
+	{
 		applies: func(s subject) bool { return s.t3 != nil && s.t3.off },
 		code:    "off_in_t3code", severity: Info,
 		title:  "{server} is turned off in T3 Code",
@@ -245,14 +258,10 @@ func attention(s *Snapshot) []Attention {
 		}
 	}
 	subjects = append(subjects, s.inT3Code()...)
-	such := ""
-	if s.hasT3 {
-		such = " such as T3 Code"
-	}
 	for i := range s.Repos {
-		subjects = append(subjects, subject{repo: &s.Repos[i]})
+		subjects = append(subjects, subject{repo: &s.Repos[i], hasT3: s.hasT3})
 		if s.Repos[i].ignoredByCodex() {
-			subjects = append(subjects, subject{codex: &s.Repos[i], such: such})
+			subjects = append(subjects, subject{codex: &s.Repos[i], hasT3: s.hasT3})
 		}
 	}
 	items := []Attention{}
@@ -355,13 +364,21 @@ func (s subject) words() *strings.Replacer {
 	case s.t3 != nil:
 		return strings.NewReplacer("{server}", s.t3.name, "{alias}", s.t3.alias, "{users}", s.t3.users, "{where}", s.t3.where)
 	case s.codex != nil:
-		return strings.NewReplacer("{repo}", s.codex.Slug, "{such}", s.such)
+		such := ""
+		if s.hasT3 {
+			such = " such as T3 Code"
+		}
+		return strings.NewReplacer("{repo}", s.codex.Slug, "{such}", such)
 	default:
 		files, folders := s.repo.unwritten, "that folder"
 		if files.Folders > 1 {
 			folders = fmt.Sprint(files.Folders, " folders")
 		}
-		return strings.NewReplacer("{repo}", s.repo.Slug, "{path}", ShortPath(s.repo.AbsPath),
+		chat := "" // T3 Code starts and closes its agents itself
+		if s.hasT3 {
+			chat = " In T3 Code, start a new chat."
+		}
+		return strings.NewReplacer("{repo}", s.repo.Slug, "{path}", ShortPath(s.repo.AbsPath), "{chat}", chat,
 			"{problem}", failure.Clean(files.Problem), "{folders}", folders, "{repair}", cmp.Or(files.Repair, "mcpscope doctor"))
 	}
 }

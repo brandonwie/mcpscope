@@ -97,7 +97,7 @@ func whoListens(at *net.OpError) string {
 }
 
 func setupStdioShim(fs *flag.FlagSet) action {
-	o := stdioshim.Options{Version: version.Version}
+	var o stdioshim.Options
 	fs.StringVar(&o.Repo, "repo", "", "`repo` that the agent works in, by name")
 	fs.StringVar(&o.Server, "server", "", "`server` that the command starts")
 	fs.StringVar(&o.ManifestPath, "manifest", manifest.DefaultManifestPath(), "manifest `file`")

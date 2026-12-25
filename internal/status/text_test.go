@@ -102,6 +102,24 @@ Not used in any repository: playwright
 	}
 }
 
+// Not every problem has a command.
+func TestTextWithoutACommand(t *testing.T) {
+	t.Setenv("HOME", "/code")
+	s := online(nil, withOldKey(repo("web-app"), false))
+	s.Attention = attention(s)
+	want := `1 thing needs your attention.
+
+  ! An agent in web-app uses an old key
+    It gets no servers. Close and start it again.
+
+web-app  ~/web-app  Claude Code
+  no servers yet
+`
+	if got := text(s, "", false); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
 func TestTextOfOneRepo(t *testing.T) {
 	t.Setenv("HOME", "/code")
 	only := func(slug string) string {
