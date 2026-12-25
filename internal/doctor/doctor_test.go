@@ -246,6 +246,11 @@ func TestHealthSaysWhatIsWrongWithTheConfigFiles(t *testing.T) {
 	if err := os.Chmod(filepath.Join(webApp, ".mcp.json"), 0); err != nil {
 		t.Fatal(err)
 	}
+	check("fail", "drifted from manifest", "~/web-app/.mcp.json (MCPScope may not read this file)")
+	receipts := filepath.Join(manifest.ReceiptsDir(manifest.DefaultStateDir()), "web-app.json")
+	if err := os.Chmod(receipts, 0); err != nil {
+		t.Fatal(err)
+	}
 	check("fail", "permission denied", "MCPScope could not check the config files: ")
 }
 
