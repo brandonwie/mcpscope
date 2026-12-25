@@ -111,28 +111,6 @@ func TestClearTheKeysOfAServerThatCameWithOne(t *testing.T) {
 	}
 }
 
-// Agents reach a server through the gateway only when MCPScope has its key. So the key stays as long as
-// the settings need it.
-func TestAKeyThatTheGatewayNeeds(t *testing.T) {
-	home := testHome(t)
-	path := saveFixture(t, home)
-	t.Setenv("KEY", "private-value")
-	succeeds(t, "vault set-header github X-Api-Key --from-env KEY")
-	succeeds(t, "toggle web-app github on --exposure gateway")
-	succeeds(t, "toggle docs-site github off --exposure gateway")
-	const first, second = "mcpscope toggle docs-site github off --exposure native", "mcpscope toggle web-app github on --exposure native"
-	refuses(t, "vault clear-headers github", "agents reach github through the gateway", "\n  "+first+"\n  "+second)
-	if !hasKey(keyStore(t, home), readManifest(t, path).Servers["github"]) {
-		t.Fatal("the key is gone, and the server still needs it")
-	}
-	for _, line := range []string{first, second, "mcpscope vault clear-headers github"} {
-		succeeds(t, strings.TrimPrefix(line, "mcpscope "))
-	}
-	if srv := readManifest(t, path).Servers["github"]; srv.AuthTier != "vendor_managed" || len(srv.Headers) != 0 {
-		t.Errorf("without the key: %+v", srv)
-	}
-}
-
 // An import from the agents stores a key too, but it has no settings to go back to.
 func TestASignInInPlaceOfAnImportedKey(t *testing.T) {
 	home := testHome(t)

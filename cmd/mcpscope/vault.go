@@ -241,18 +241,11 @@ func (c keyChange) clear(m *manifest.Manifest, store *oauth.Store) (string, erro
 		}
 		done = c.server + " had no stored key"
 	}
-	// The keys go away only when the settings can do without them.
-	if live := throughGateway(m, c.server); len(live) > 0 && !srv.UsesDaemonProxy() {
-		return "", fmt.Errorf("nothing changed, because agents reach %s through the gateway, and that works only with its key. Change that first:\n  %s", c.server, strings.Join(live, "\n  "))
-	}
-	m.Servers[c.server] = srv
-	if err := m.Validate(); err != nil {
-		return "", err
-	}
 	if err := store.ClearHeaders(old); err != nil {
 		return "", err
 	}
 	if changed {
+		m.Servers[c.server] = srv
 		if err := manifest.Save(c.path, m); err != nil {
 			return "", err
 		}
@@ -266,17 +259,6 @@ func hasKey(store *oauth.Store, srv manifest.ServerConfig) bool {
 		_, stored := store.GetHeader(ref, srv.URL)
 		return stored
 	})
-}
-
-// throughGateway returns the commands that take a server out of the gateway of each repository.
-func throughGateway(m *manifest.Manifest, server string) (commands []string) {
-	for _, slug := range slices.Sorted(maps.Keys(m.Repos)) {
-		if toggle := m.Repos[slug].Servers[server]; toggle.EffectiveExposure() == "gateway" {
-			word := map[bool]string{true: "on", false: "off"}[toggle.Enabled]
-			commands = append(commands, fmt.Sprintf("mcpscope toggle %s %s %s --exposure native", slug, server, word))
-		}
-	}
-	return commands
 }
 
 // withoutKey says how agents get to a server that lost its keys.
