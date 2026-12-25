@@ -7,7 +7,10 @@ import MCPScopeUI
 @MainActor
 extension MCPScopeSmoke {
     static func checkLateAnswers() async throws {
-        let checks: [@MainActor () async throws -> Void] = [checkUnknownService, checkSeveralQuestions, checkOldPlan, checkBrokenSettings, checkLastPause]
+        let checks: [@MainActor () async throws -> Void] = [
+            checkUnknownService, checkSeveralQuestions, checkOldPlan, checkDeletedSelection, checkBrokenSettings,
+            checkLastPause,
+        ]
         for check in checks { try await check() }
     }
 
@@ -102,6 +105,28 @@ extension MCPScopeSmoke {
         cli.calls = []
         await store.connect(try found()).value
         try expect(cli.calls.contains { $0.hasPrefix("adopt mobile-app") && !$0.contains("dry-run") }, "a connection with the plan on the page: \(cli.calls)")
+    }
+
+    /// All backups of a selection are on their way out at once. Nobody can restore or delete one of them again.
+    private static func checkDeletedSelection() async throws {
+        let cli = PageBackend(), time = "2026-01-02T03:04:05Z"
+        cli.records = (1...3).map {
+            ["id": "backup-\($0)", "kind": "connect", "created_at": time, "completed_at": time, "repo_slug": "web-app", "repo_path": "/tmp/web-app"]
+        }
+        let store = await store(cli)
+        store.surfaceAppeared(.window)
+        await store.loadBackups().value
+        let all = try value(of: store.backups.value)
+        func busy() -> [String] { all.map(\.id).filter { store.isPending(.backup($0)) } }
+
+        store.askToDelete([all[0], all[1]])
+        store.accept(try value(of: store.confirmation))
+        try expect(busy() == ["backup-1", "backup-2"], "both go: \(busy())")
+        // The person has selected everything meanwhile. The tool deletes nothing when one of the backups is gone already.
+        store.askToDelete(all)
+        store.accept(try value(of: store.confirmation))
+        try await eventually("an empty list") { store.backups.value?.isEmpty == true && busy().isEmpty }
+        try expect(cli.calls.filter { $0.hasPrefix("delete") } == ["delete backup-1 backup-2", "delete backup-3"], "none goes twice: \(cli.calls)")
     }
 
     /// Without settings that it can use, MCPScope refuses every change. Without its service it still takes most of them.

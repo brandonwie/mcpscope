@@ -384,11 +384,11 @@ extension AppStore {
         return lastID
     }
 
-    private func begin(_ item: PendingItem) {
+    func begin(_ item: PendingItem) {
         pending[item, default: 0] += 1
     }
 
-    private func end(_ item: PendingItem) {
+    func end(_ item: PendingItem) {
         guard let count = pending[item] else { return }
         pending[item] = count > 1 ? count - 1 : nil
     }
