@@ -36,10 +36,11 @@ import (
 //	                      A file that was not there
 //	                      loses the entries of
 //	                      MCPScope. It stays if its
-//	                      owner uses it now. The old
-//	                      entry is written again, so
-//	                      that new worktrees get it
-//	                      too.
+//	                      owner uses it now, and so
+//	                      does a folder that is
+//	                      there again. The old entry
+//	                      is written again, so that
+//	                      new worktrees get it too.
 //	.git/info/exclude     Gets back the lines that    Not touched.              As in the first column.
 //	                      it had, before the files,
 //	                      and loses those that the
@@ -360,11 +361,28 @@ func (r *restoration) goesBack(item *BackedUpItem) bool {
 	if item.AfterSHA256 != "" && item.AfterSHA256 == item.sum() {
 		return false // the change did not touch it, so that is later work
 	}
+	if err == nil && r.madeAgain(item, now) {
+		return false
+	}
 	about, reason := r.obstacle(item)
 	if reason != "" {
 		r.notes[about] = reason
 	}
 	return about == ""
+}
+
+// madeAgain reports whether somebody made a saved folder again after the change, such as B3 its plugin.
+// That is later work. A folder of MCPScope gets its files back one by one, so it needs no sentence.
+func (r *restoration) madeAgain(item *BackedUpItem, now BackedUpItem) bool {
+	path := item.OriginalPath
+	if item.EntryType != "dir" || now.EntryType == "absent" || slices.Contains(r.asLeft, path) {
+		return false
+	}
+	if slices.ContainsFunc(r.rec.Items, func(file BackedUpItem) bool { return within([]string{path}, file.OriginalPath) }) {
+		return now.EntryType == "dir"
+	}
+	r.notes[path] = renderer.Tilde(path) + " is there again, so it stays as it is now."
+	return true
 }
 
 // behindLink reports whether what a saved link leads to goes back with it: when it is gone, or when it
@@ -391,7 +409,7 @@ func within(folders []string, path string) bool {
 }
 
 // obstacle says what is in the way of a config file and why it cannot go back. about is empty when
-// nothing is.
+// nothing is, and reason when nobody has to know.
 func (r *restoration) obstacle(item *BackedUpItem) (about, reason string) {
 	path, dir := item.OriginalPath, item.folder()
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
@@ -409,9 +427,18 @@ func (r *restoration) obstacle(item *BackedUpItem) (about, reason string) {
 	}
 	for parent := filepath.Dir(rel); parent != "."; parent = filepath.Dir(parent) {
 		at := filepath.Join(dir, parent)
-		if fi, err := os.Lstat(at); err == nil && !fi.IsDir() && !r.linkGoesAway(at) {
-			return path, fmt.Sprintf("%s did not come back, because %s is a link now.", renderer.Tilde(path), renderer.Tilde(at))
+		fi, err := os.Lstat(at)
+		if err != nil || fi.IsDir() || r.linkGoesAway(at) {
+			continue
 		}
+		if item.EntryType == "absent" {
+			return path, "" // nothing has to come back, and a file behind a link is not ours
+		}
+		kind := "link"
+		if fi.Mode().IsRegular() {
+			kind = "file"
+		}
+		return path, fmt.Sprintf("%s did not come back, because %s is a %s now.", renderer.Tilde(path), renderer.Tilde(at), kind)
 	}
 	if _, err := os.Lstat(path); err == nil { // else there is nothing that Git could see change
 		if tracked, _ := renderer.GitTracked(dir, rel); tracked {
@@ -515,6 +542,7 @@ func (r *restoration) putFileBack(item *BackedUpItem) error {
 	}
 	var later []globalEntry
 	if !item.sameAs(now) {
+		// A folder was as the change left it when the restore began. Since then cleanRepos can have taken files out.
 		mine := item.Kind != "repo_stub" && now.EntryType != "dir" || slices.Contains(r.asLeft, path)
 		if item.EntryType == "absent" && !mine {
 			if _, said := r.notes[path]; !said {

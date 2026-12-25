@@ -334,6 +334,9 @@ func (item *BackedUpItem) goBack(bundle string) error {
 	if err != nil || item.sameAs(now) {
 		return err
 	}
+	if item.EntryType == "absent" && item.Kind != "destination" && now.EntryType == "dir" && now.sum() != item.AfterSHA256 {
+		return errors.New("there is a folder now that has other files") // see restoration.capture
+	}
 	if err = item.putGlobalBack(bundle); errors.Is(err, errNoGlobal) {
 		err = item.putBack(bundle, now)
 	}
@@ -396,16 +399,11 @@ func (item *BackedUpItem) putBack(bundle string, now BackedUpItem) error {
 	return fmt.Errorf("unknown entry type %q", item.EntryType)
 }
 
-// remove deletes what was not there before, and the folders above it that were not there either. A
-// whole folder goes away only when it is still as the change left it: see restoration.capture.
+// remove deletes what was not there before, and the folders above it that were not there either. When it
+// is a whole folder, the caller knows that nobody else has files in it.
 func (item *BackedUpItem) remove(now BackedUpItem) error {
 	remove := os.Remove
-	switch {
-	case item.Kind == "destination": // a copy that the move of the old data made
-		remove = os.RemoveAll
-	case now.EntryType == "dir" && now.sum() != item.AfterSHA256:
-		return errors.New("there is a folder now that has other files")
-	case now.EntryType == "dir":
+	if now.EntryType == "dir" {
 		remove = os.RemoveAll
 	}
 	if err := remove(item.OriginalPath); err != nil && !os.IsNotExist(err) {

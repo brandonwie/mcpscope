@@ -80,6 +80,17 @@ func TestARestoreCanBeTakenBack(t *testing.T) {
 			s.write(filepath.Join(s.home, ".claude.json"), `{"mcpServers": {`+notionEntry+`}, "numStartups": 1}`)
 			return s.connect(web, with("notion"), takeover, prune).BackupID
 		}},
+		{"connect over linked folders, and a disconnect", func(s *sandbox) string {
+			web := s.newRepo("web-app")
+			for path, target := range map[string]string{".codex": "shared/codex", ".agents/plugins/mcpscope-repo": "shared/plugin"} {
+				s.write(filepath.Join(s.home, target, "notes.md"), "mine\n")
+				s.must(os.MkdirAll(filepath.Dir(filepath.Join(web, path)), 0o700))
+				s.must(os.Symlink(filepath.Join(s.home, target), filepath.Join(web, path)))
+			}
+			id := s.connect(web, with("notion"), takeover).BackupID
+			s.disconnect("web-app", true)
+			return id
+		}},
 		{"connect again", func(s *sandbox) string {
 			web := s.newRepo("web-app")
 			s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"claude", "codex"} })
@@ -656,6 +667,31 @@ func TestRestoreSaysWhatItLeavesAlone(t *testing.T) {
 		want := []string{"~/web-app/.codex did not become a link to ~/shared/codex again, because there are other files in it now."}
 		if rep := s.restore(id); !slices.Equal(rep.Skipped, want) {
 			t.Errorf("%q", rep.Skipped)
+		}
+	})
+	t.Run("a link or a file where a folder was", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web, shared := s.newRepo("web-app"), filepath.Join(s.home, "shared", "config.toml")
+		s.write(filepath.Join(web, ".codex", "config.toml"), "model = \"o3\"\n")
+		s.write(filepath.Join(web, ".opencode", "opencode.json"), `{"theme": "mine"}`)
+		id := s.connect(web, with("notion")).BackupID
+		s.write(shared, "model = \"o4\"\n")
+		for _, dir := range []string{".codex", ".agents", ".opencode"} {
+			s.must(os.Rename(filepath.Join(web, dir), filepath.Join(s.home, "old"+dir)))
+		}
+		s.must(os.Symlink(filepath.Dir(shared), filepath.Join(web, ".codex")))
+		s.must(os.Symlink(filepath.Dir(shared), filepath.Join(web, ".agents"))) // nothing was there, so nothing is missing
+		s.write(filepath.Join(web, ".opencode"), "a note\n")
+		want := []string{
+			"~/web-app/.codex/config.toml did not come back, because ~/web-app/.codex is a link now.",
+			"~/web-app/.opencode/opencode.json did not come back, because ~/web-app/.opencode is a file now.",
+		}
+		if rep := s.restore(id); !slices.Equal(rep.Skipped, want) {
+			t.Errorf("%q", rep.Skipped)
+		}
+		if got := s.read(shared) + s.read(filepath.Join(web, ".opencode")); got != "model = \"o4\"\na note\n" {
+			t.Errorf("a file of the user changed: %s", got)
 		}
 	})
 	t.Run("a folder that is gone", func(t *testing.T) {

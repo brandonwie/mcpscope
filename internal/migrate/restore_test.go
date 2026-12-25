@@ -244,6 +244,67 @@ func TestRestoreLeavesTheRestOfAGlobalConfigAlone(t *testing.T) {
 	}
 }
 
+// B3 makes its plugin again after a connect took its place, and people make a folder where a link was. A
+// restore put the old copy over such a folder, and what was new in it was gone without a word.
+func TestRestoreLeavesAFolderThatIsThereAgain(t *testing.T) {
+	t.Run("the plugin of B3", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web := s.newRepo("web-app")
+		skill := filepath.Join(web, b3Plugin, "skills", "deploy", "SKILL.md")
+		s.write(skill, "version 1\n")
+		id := s.connect(web, with("notion"), takeover).BackupID
+		s.write(skill, "version 2\n")
+		before := s.work()
+		rep := s.restore(id)
+		s.says(rep, "~/web-app/.agents/plugins/b3-repo-mcp is there again, so it stays as it is now.")
+		if text := s.read(skill); text != "version 2\n" || len(rep.Skipped) != 1 {
+			t.Errorf("%q %q", text, rep.Skipped)
+		}
+		s.restore(rep.UndoBackupID)
+		s.same("after the undo", s.work(), before)
+	})
+	t.Run("a folder where a link was", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web := s.newRepo("web-app")
+		codex, shared := filepath.Join(web, ".codex"), filepath.Join(s.home, "shared", "codex")
+		s.write(filepath.Join(shared, "config.toml"), "model = \"o3\"\n")
+		s.must(os.Symlink(shared, codex))
+		undo := s.restore(s.connect(web, with("notion"), takeover).BackupID).UndoBackupID
+		s.must(os.Remove(codex)) // the link that the restore brought back
+		s.write(filepath.Join(codex, "config.toml"), "model = \"o4\"\n\n[mcp_servers.playwright]\ncommand = \"playwright-mcp\"\n")
+		rep := s.restore(undo)
+		s.says(rep, "playwright in ~/web-app/.codex/config.toml came later, so it stays.")
+		if text := s.read(filepath.Join(codex, "config.toml")); !strings.Contains(text, "playwright-mcp") || !strings.Contains(text, "/s/notion") || len(rep.Skipped) != 1 {
+			t.Errorf("%s\n%q", text, rep.Skipped)
+		}
+	})
+}
+
+// An old version kept its files in .local/mcpscope, behind links, and so did the owner with a linked
+// .codex. The undo of a restore took the files of MCPScope out of such a folder, and then it did not know
+// the folder any more that the restore had brought back.
+func TestTheUndoRemovesAFolderThatCameBack(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	old := filepath.Join(web, ".local", "mcpscope", "codex")
+	s.write(filepath.Join(old, "config.toml"), "# mcpscope-managed-mcp-ids-v1: old\n[mcp_servers.old]\nenabled = false\n")
+	s.write(filepath.Join(old, "notes.md"), "mine\n")
+	s.must(os.Symlink(old, filepath.Join(web, ".codex")))
+	id := s.connect(web, with("notion")).BackupID
+	s.must(os.RemoveAll(filepath.Join(web, ".local")))
+	before := s.work()
+
+	rep := s.restore(id)
+	if text := s.read(filepath.Join(web, ".codex", "notes.md")); text != "mine\n" || len(rep.Skipped) != 0 {
+		t.Errorf("%q %q", text, rep.Skipped)
+	}
+	s.restore(rep.UndoBackupID)
+	s.same("after the undo", s.work(), before)
+}
+
 // Behind a link are files that other repositories can use too. A restore put the old copy over a whole
 // shared folder, and a server that came into the place of the link later was gone without a word.
 func TestRestoreLeavesWhatIsBehindALinkAlone(t *testing.T) {
