@@ -126,9 +126,10 @@ func TestASwitchWithAFileThatSomebodyChangesAtThatMoment(t *testing.T) {
 	}
 	bin := t.TempDir()
 	writeFile(t, filepath.Join(bin, "before"), readFile(t, path))
-	// This Git changes the entry of linear as soon as the settings are other ones.
+	// This Git changes the entry of linear as soon as the settings are other ones. MCPScope asks two at the same
+	// time. Only one of them may do it, or the second one can read a file that the first one has just emptied.
 	script := "#!/bin/sh\n" +
-		"if [ ! -e '" + bin + "/new' ] && ! cmp -s '" + path + "' '" + bin + "/before'; then\n" +
+		"if ! cmp -s '" + path + "' '" + bin + "/before' && mkdir '" + bin + "/once' 2>/dev/null; then\n" +
 		"  sed 's#/linear#/changed#' '" + home + "/web-app/.mcp.json' > '" + bin + "/new' && cp '" + bin + "/new' '" + home + "/web-app/.mcp.json'\n" +
 		"fi\nexec '" + git + "' \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
