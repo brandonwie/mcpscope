@@ -41,7 +41,7 @@ func printDisconnect(rep *migrate.DisconnectReport, repo manifest.RepoConfig, cl
 	_, gone := repoFolder(repo.Path)
 	switch {
 	case len(rep.Left) > 0:
-		say("Disconnected %s, but MCPScope could not remove everything that it wrote:\n", rep.Removed)
+		say("Disconnected %s, but not everything there is as it was before MCPScope:\n", rep.Removed)
 		sayLeft(rep.Left)
 	case rep.WorktreeOf != "":
 		say("Disconnected %s.\n", rep.Removed)
@@ -67,7 +67,7 @@ func sayLeft(files []migrate.FileNote) {
 		say("  %s: %s.", tilde(f.Path), f.Reason)
 		if f.Repair != "" {
 			say(" Remove them with: %s", f.Repair)
-		} else if names := ownEntries(f); len(names) > 0 {
+		} else if names := ownEntries(f); len(names) > 0 && f.Status != "replaced_link" { // those go away
 			say(" Take out by hand: %s", join(names))
 		}
 		say("\n")

@@ -76,7 +76,7 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 		return err
 	}
 	if opts.Clean {
-		rep.Left = leftFiles(rep.Clean)
+		rep.Left = LeftFiles(rep.Clean)
 		rep.Cleaned = len(rep.Left) == 0
 	}
 	rep.WorktreeOf = handBack(after, rec.RepoPath, opts.Slug, render)

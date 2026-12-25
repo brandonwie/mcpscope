@@ -314,6 +314,27 @@ func TestAdoptSaysWhatItDoes(t *testing.T) {
 	succeeds(t, "adopt api-server --vendors claude,codex", "Connected api-server.", "not for Codex: ~/api-server/.codex/config.toml: Git shares this file")
 }
 
+// A link of the owner in the place of a config folder is replaced. Only a restore brings it back, so a
+// person must read about it before and after a connect, and again when the agent leaves.
+func TestConnectNamesAReplacedLink(t *testing.T) {
+	const before, stays = "  note: ~/mobile-app/.codex", "  ~/mobile-app/.codex: MCPScope replaced a link to ~/shared/codex here, and only a restore of that change brings it back.\n"
+	for _, command := range []string{"adopt", "add-repo"} {
+		t.Run(command, func(t *testing.T) {
+			home := testHome(t)
+			saveFixture(t, home)
+			t.Chdir(home)
+			writeFile(t, "shared/codex/config.toml", "model = \"o3\"\n")
+			if err := os.Symlink(filepath.Join(home, "shared", "codex"), "mobile-app/.codex"); err != nil {
+				t.Fatal(err)
+			}
+			succeeds(t, "adopt mobile-app --servers linear --takeover-foreign --dry-run", "Nothing was changed.", before)
+			succeeds(t, "adopt mobile-app --servers linear --takeover-foreign", "Connected mobile-app.", before)
+			succeeds(t, "adopt mobile-app --vendors claude --dry-run", "Nothing was changed.", "For the agents that leave, not everything would be as it was before MCPScope:\n"+stays)
+			succeeds(t, command+" mobile-app --vendors claude", "Connected mobile-app", "\nFor the agents that left, not everything is as it was before MCPScope:\n"+stays)
+		})
+	}
+}
+
 // What leaves the global settings is named with its file.
 func TestAdoptNamesWhatLeavesTheGlobalSettings(t *testing.T) {
 	home := testHome(t)
@@ -368,7 +389,7 @@ func TestRemoveRepoNamesWhatStays(t *testing.T) {
 	succeeds(t, "restore "+got.BackupID, "Put web-app back")
 	connected("after the first restore")
 
-	out := succeeds(t, "remove-repo web-app --clean", "could not remove everything", "~/web-app/.mcp.json: Git tracks this file", "Take out by hand: linear")
+	out := succeeds(t, "remove-repo web-app --clean", "Disconnected web-app, but not everything there is as it was before MCPScope:\n", "~/web-app/.mcp.json: Git tracks this file", "Take out by hand: linear")
 	succeeds(t, "restore "+restoreID(t, out), "Put web-app back")
 	connected("after the second restore")
 

@@ -36,7 +36,7 @@ func setupAdopt(fs *flag.FlagSet) action {
 	fs.StringVar(&o.Slug, "slug", "", "`name` of the repository in MCPScope (default: the folder name)")
 	vendors := vendorsFlag(fs)
 	servers := fs.String("servers", "", "also turn on these `servers`, separated by commas")
-	fs.BoolVar(&o.ClaudeLocalFallback, "claude-local-fallback", false, "when Git tracks .mcp.json, use your own Claude Code settings instead")
+	fs.BoolVar(&o.ClaudeLocalFallback, "claude-local-fallback", false, "when Git shares or shows .mcp.json, use your own Claude Code settings instead")
 	fs.BoolVar(&o.NoClaudeLocalFallback, "no-claude-local-fallback", false, "take that back, and use .mcp.json again")
 	fs.StringVar(&o.FromConfig, "from-config", "", "take the servers from this `file` only")
 	fs.StringVar(&o.PlanSHA256, "plan-sha", "", "stop if the files changed since the audit with this `hash`")
@@ -144,8 +144,15 @@ func printAdoption(p *term.Printer, o migrate.AdoptOptions, rep *migrate.AdoptRe
 	for _, f := range rep.SkippedAgents {
 		p.Printf("  not for %s: %s: %s\n", agentName(f.Agent), tilde(f.Path), f.Reason)
 	}
+	for _, note := range rep.Notes {
+		p.Printf("  note: %s\n", note)
+	}
 	if len(rep.LeftFiles) > 0 {
-		p.Printf("MCPScope could not remove everything that it wrote for the agents that left:\n")
+		if o.DryRun {
+			p.Printf("For the agents that leave, not everything would be as it was before MCPScope:\n")
+		} else {
+			p.Printf(notAsBefore)
+		}
 		sayLeft(rep.LeftFiles)
 	}
 	switch {
@@ -162,6 +169,8 @@ func printAdoption(p *term.Printer, o migrate.AdoptOptions, rep *migrate.AdoptRe
 	}
 	return nil
 }
+
+const notAsBefore = "For the agents that left, not everything is as it was before MCPScope:\n"
 
 var numbered = regexp.MustCompile(`^(.+)-[0-9]+$`)
 
@@ -323,7 +332,7 @@ func (r *newRepo) print() {
 		say("  %s.\n", reason)
 	}
 	if len(r.left) > 0 {
-		say("MCPScope could not remove everything that it wrote for the agents that left:\n")
+		say(notAsBefore)
 		sayLeft(r.left)
 	}
 	switch {
@@ -420,11 +429,7 @@ func (r *newRepo) write(m *manifest.Manifest) (*renderer.Report, error) {
 	cleaned, err := renderer.CleanAgents(m, r.slug, leaving, renderer.Options{EnsureExclude: true})
 	if cleaned != nil {
 		rendered.Actions = append(rendered.Actions, cleaned.Actions...)
-		for _, a := range cleaned.Actions {
-			if a.Status == "kept" || refused(a) {
-				r.left = append(r.left, migrate.FileNote{Agent: a.Vendor, Path: a.Path, Reason: a.Detail, Repair: a.Repair})
-			}
-		}
+		r.left = migrate.LeftFiles(cleaned)
 	}
 	return rendered, err
 }

@@ -78,6 +78,7 @@ type FileNote struct {
 	Path   string `json:"path"`
 	Reason string `json:"reason"`
 	Repair string `json:"repair"` // the command that lets MCPScope write the file, or ""
+	Status string `json:"-"`      // of the action of the renderer
 }
 
 // Risk is an effect beyond the adopted repo that the user must accept by name.
@@ -323,7 +324,7 @@ func fileNote(a renderer.Action) FileNote {
 	if a.Status == "skipped_missing" {
 		a.Vendor = ""
 	}
-	return FileNote{Agent: a.Vendor, Path: a.Path, Reason: a.Detail, Repair: a.Repair}
+	return FileNote{Agent: a.Vendor, Path: a.Path, Reason: a.Detail, Repair: a.Repair, Status: a.Status}
 }
 
 // saveReadOnly stores the entry of a repository that MCPScope only shows. It makes a backup when
@@ -367,7 +368,7 @@ func (c *connection) findLeft() error {
 	c.left = slices.DeleteFunc(c.others(), func(agent string) bool {
 		return !slices.Contains(c.was.Vendors, agent) && !slices.ContainsFunc(found.Actions, func(a renderer.Action) bool { return a.Vendor == agent })
 	})
-	c.rep.LeftFiles = leftFiles(found)
+	c.rep.LeftFiles = LeftFiles(found)
 	return nil
 }
 
@@ -433,12 +434,12 @@ func (c *connection) cleanFiles() error {
 	if err != nil {
 		return err
 	}
-	c.rep.LeftFiles = leftFiles(cleaned)
+	c.rep.LeftFiles = LeftFiles(cleaned)
 	return nil
 }
 
-// leftFiles lists what cleaning does not bring back to the way it was before MCPScope.
-func leftFiles(rep *renderer.Report) []FileNote {
+// LeftFiles lists what cleaning does not bring back to the way it was before MCPScope.
+func LeftFiles(rep *renderer.Report) []FileNote {
 	left := []FileNote{}
 	for _, a := range rep.Actions {
 		if slices.Contains([]string{"kept", "replaced_link", "skipped_missing"}, a.Status) || strings.HasPrefix(a.Status, "refused") {
