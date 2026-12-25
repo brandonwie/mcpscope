@@ -43,7 +43,7 @@ type proxyMemory struct {
 	// whole has the last whole lists of each server, by the repository for a local one, see quiet.go. And
 	// questions has what the service knows about asking for the tools. Guarded by Daemon.mu.
 	whole     map[*serverState]map[string]wholeLists
-	questions map[*serverState]map[string]*questions
+	questions map[*serverState]map[string]*toolQuestions
 	// For tests. Zero stands for requestLimit, searchLimit and agentPatience.
 	listLimit, searchLimit, patience time.Duration
 }

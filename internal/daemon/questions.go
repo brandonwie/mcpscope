@@ -14,8 +14,8 @@ import (
 // moment is how long an agent still waits for a server that may hang. Most servers need less.
 const moment = 750 * time.Millisecond
 
-// openQuestion is a question for the tools of a server that has no answer yet.
-type openQuestion struct {
+// toolQuestion is a question for the tools of a server that has no answer yet.
+type toolQuestion struct {
 	since time.Time
 	list  bool          // its answer is a list for the agents, and not only a connection or a check
 	late  bool          // an agent did not get it in time, so the status says that there is no answer
@@ -23,22 +23,22 @@ type openQuestion struct {
 	got   *reply        // for the agents that waited until then, or nil when it does not help them
 }
 
-// questions is what the service knows about its questions to a server.
-type questions struct {
-	now  *openQuestion // or nil
+// toolQuestions is what the service knows about these questions to a server.
+type toolQuestions struct {
+	now  *toolQuestion // or nil
 	slow bool          // the last one took longer than an agent waits
 }
 
 // inVain reports whether an agent that has limit waits in vain.
-func (q *questions) inVain(limit time.Duration) bool {
+func (q *toolQuestions) inVain(limit time.Duration) bool {
 	return q.slow || q.now != nil && (q.now.late || time.Since(q.now.since) >= limit)
 }
 
-// open makes the caller ask the server, unless somebody does it already. An agent that needs the list
+// begin makes the caller ask the server, unless somebody does it already. An agent that needs the list
 // goes on with a question that does not bring it.
-func (q *questions) open(list bool) (now *openQuestion, mine bool) {
+func (q *toolQuestions) begin(list bool) (now *toolQuestion, mine bool) {
 	if q.now == nil {
-		q.now = &openQuestion{since: time.Now(), over: make(chan struct{})}
+		q.now = &toolQuestion{since: time.Now(), over: make(chan struct{})}
 	} else if q.now.list || !list {
 		return q.now, false
 	}
@@ -47,10 +47,10 @@ func (q *questions) open(list bool) (now *openQuestion, mine bool) {
 }
 
 // end lets the agents go on that wait for the answer.
-func (q *questions) end(got *reply, slow bool) {
+func (q *toolQuestions) end(got *reply, slow bool) {
 	q.now.got = got
 	close(q.now.over)
-	*q = questions{slow: slow}
+	*q = toolQuestions{slow: slow}
 }
 
 // forOthers is the reply to one agent as the ones get it that waited with it, or nil.
@@ -65,17 +65,17 @@ func (r reply) forOthers() *reply {
 }
 
 // questionsTo needs Daemon.mu.
-func (p *proxyMemory) questionsTo(u upstream) *questions {
+func (p *proxyMemory) questionsTo(u upstream) *toolQuestions {
 	st, repo := u.home()
 	if p.questions[st][repo] == nil {
-		p.questions = put(p.questions, u, new(questions))
+		p.questions = put(p.questions, u, new(toolQuestions))
 	}
 	return p.questions[st][repo]
 }
 
 // askedLocked returns the last list of server u and the questions to it. One from before that list does
 // not count any more: the server has answered somebody else since then.
-func (d *Daemon) askedLocked(u upstream) (*wholeList, *questions) {
+func (d *Daemon) askedLocked(u upstream) (*wholeList, *toolQuestions) {
 	last, asked := d.proxy.last(u).tools, d.proxy.questionsTo(u)
 	if asked.now != nil && last.after(asked.now.since) {
 		d.changeServerLocked(u.key.server, func() { asked.end(nil, false) })
@@ -89,7 +89,7 @@ func (d *Daemon) askedLocked(u upstream) (*wholeList, *questions) {
 func (d *Daemon) asks(u upstream) (done func()) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	q, mine := d.proxy.questionsTo(u).open(false)
+	q, mine := d.proxy.questionsTo(u).begin(false)
 	return func() {
 		if mine { // else it is a part of another one
 			d.endQuestion(u, q, false, nil)
@@ -98,7 +98,7 @@ func (d *Daemon) asks(u upstream) (done func()) {
 }
 
 // endQuestion ends q, unless an agent went on with it.
-func (d *Daemon) endQuestion(u upstream, q *openQuestion, list bool, got *reply) {
+func (d *Daemon) endQuestion(u upstream, q *toolQuestion, list bool, got *reply) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	asked := d.proxy.questionsTo(u)
@@ -109,7 +109,7 @@ func (d *Daemon) endQuestion(u upstream, q *openQuestion, list bool, got *reply)
 }
 
 // tooLate shows in the status that a server did not answer an agent in time.
-func (d *Daemon) tooLate(u upstream, q *openQuestion) {
+func (d *Daemon) tooLate(u upstream, q *toolQuestion) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if _, asked := d.askedLocked(u); asked.now == q {
@@ -190,18 +190,18 @@ func (d *Daemon) share(ctx context.Context, u upstream, list bool, wait, limit t
 // server, and else it waits for the answer to q. From until on it gets the last tools, and quiet is for the
 // activity. When the service knows them, nobody waits long for the answer to another agent, and nobody
 // waits at all for a server that hangs.
-func (d *Daemon) nextTurn(u upstream, list bool, late time.Time) (q *openQuestion, mine bool, until time.Time, quiet reply) {
+func (d *Daemon) nextTurn(u upstream, list bool, late time.Time) (q *toolQuestion, mine bool, until time.Time, quiet reply) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	last, asked := d.askedLocked(u)
 	before, vain := asked.now, last != nil && asked.inVain(d.agentLimit())
-	q, mine = asked.open(list)
+	q, mine = asked.begin(list)
 	until, quiet = late, reply{status: "MISS", err: context.DeadlineExceeded}
 	switch local := u.srv.Transport == "stdio"; {
 	case vain:
 		until = time.Now()
 	case local && !mine: // each worktree has a process of its own
-		q, mine = new(openQuestion), true
+		q, mine = new(toolQuestion), true
 	case !local && last != nil && before != nil: // nobody knows yet whether the server hangs
 		until, quiet = before.since.Add(moment), reply{status: "COALESCED"}
 	}

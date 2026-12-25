@@ -36,8 +36,8 @@ func (c *chat) asksAndLeaves(t *testing.T, method string, requests <-chan held) 
 	return question
 }
 
-// timePasses is as if the open question to server id was older by that time. It returns the question.
-func timePasses(d *Daemon, id string, by time.Duration) (u upstream, q *openQuestion) {
+// timePasses is as if the question to server id was older by that time. It returns the question.
+func timePasses(d *Daemon, id string, by time.Duration) (u upstream, q *toolQuestion) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	st := d.states[id]
