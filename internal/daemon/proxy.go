@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/brandonwie/mcpscope/internal/cache"
 	"github.com/brandonwie/mcpscope/internal/failure"
@@ -988,13 +989,17 @@ func extractTTL(raw []byte) time.Duration {
 	return 0
 }
 
+// canonicalJSON gives requests that ask the same the same text, and two others never. So a number
+// stays the text that it is, because a float64 rounds a long ID.
 func canonicalJSON(raw json.RawMessage) []byte {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return []byte("{}")
 	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
 	var v any
-	if err := json.Unmarshal(trimmed, &v); err != nil {
+	if err := dec.Decode(&v); err != nil {
 		return trimmed
 	}
 	if v == nil {
@@ -1010,7 +1015,8 @@ func canonicalJSON(raw json.RawMessage) []byte {
 		}
 	}
 	out, err := json.Marshal(v) // Go's encoding/json deterministically sorts map keys!
-	if err != nil {
+	// Go reads each half of a character as the same U+FFFD. Then only the text itself is exact.
+	if err != nil || bytes.ContainsRune(out, utf8.RuneError) {
 		return trimmed
 	}
 	return out
