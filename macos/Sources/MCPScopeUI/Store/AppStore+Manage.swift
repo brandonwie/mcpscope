@@ -125,12 +125,22 @@ extension AppStore {
             "You cannot go back to \(isOne ? "this state" : "these states") any more.",
             button: "Delete", isDestructive: true, about: .backup(first.id)) { [self] in
             change(.backup(first.id), failure: isOne ? "Could not delete the backup" : "Could not delete the backups") { [self] in
-                let deleted = Set(try await backend.deleteBackups(ids: records.map(\.id)).deleted)
+                let deleted = Set(try await backend.deleteBackups(ids: records.map(\.id)).deleted), all = backups.value ?? []
                 backups.value?.removeAll { deleted.contains($0.id) }
                 notices.removeAll { $0.backupID.map(deleted.contains) == true }
+                // The page goes on with the next backup. A selection of several ones is not in the route.
+                if case let .backups(selected) = route, selected.map(deleted.contains) ?? !isOne {
+                    route = .backups(backup(besides: deleted, in: all)?.id)
+                }
                 loadBackups()
             }
         }
+    }
+
+    /// The backup that takes the place of deleted ones in a list: the next one, or else the one before them.
+    private func backup(besides deleted: Set<String>, in all: [BackupRecord]) -> BackupRecord? {
+        let last = all.lastIndex { deleted.contains($0.id) } ?? 0
+        return all[last...].first { !deleted.contains($0.id) } ?? all.last { !deleted.contains($0.id) }
     }
 
     /// Says what the move of an old installation changes, and asks before it starts.
