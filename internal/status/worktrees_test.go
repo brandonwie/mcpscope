@@ -42,6 +42,8 @@ func TestWorktrees(t *testing.T) {
 	git(t, base, "clone", "-q", "--bare", at("web-app"), at("bare/.git"))
 	git(t, at("bare/.git"), "worktree", "add", "-q", at("bare/main"), "main")
 	git(t, at("bare/.git"), "worktree", "add", "-q", "-b", "fix", at("bare/fix"))
+	git(t, base, "clone", "-q", "--no-checkout", at("web-app"), at("empty")) // without an index
+	git(t, at("empty"), "worktree", "add", "-q", "-b", "fix", at("empty-fix"))
 	for _, err := range []error{
 		os.RemoveAll(at("gone")), // without `git worktree prune`
 		os.Symlink(at("web-app"), at("link")),
@@ -69,7 +71,7 @@ func TestWorktrees(t *testing.T) {
 	check("a missing folder", at("nowhere"))
 
 	// The status must name the folders that MCPScope really keeps up to date.
-	for _, root := range []string{at("web-app"), at("login")} {
+	for _, root := range []string{at("web-app"), at("login"), at("empty-fix")} {
 		var paths []string
 		for _, wt := range worktrees(root) {
 			paths = append(paths, wt.Path)
