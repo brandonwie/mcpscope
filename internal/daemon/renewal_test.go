@@ -222,12 +222,18 @@ func TestEndWithoutTheVault(t *testing.T) {
 	t.Cleanup(func() { os.Stderr = stderr; log.Close() })
 	r := startRenewal(t, false)
 	lockVault(t, r.d)
+	answered := time.Now()
 	r.answer()
 	<-r.done
 	started := time.Now()
 	noErr(t, r.d.Shutdown(context.Background()))
 	if waited := time.Since(started); waited > 30*time.Second {
 		t.Errorf("the service ended after %s", waited)
+	}
+	r.d.actMu.Lock()
+	defer r.d.actMu.Unlock()
+	if row := r.d.activity[len(r.d.activity)-1]; row.Method == "sign-in/save" && row.Timestamp.Sub(answered) < 10*time.Second {
+		t.Errorf("most commands need the vault for a moment only, and this row came after %s: %+v", row.Timestamp.Sub(answered), row)
 	}
 	raw, err := os.ReadFile(log.Name())
 	noErr(t, err)

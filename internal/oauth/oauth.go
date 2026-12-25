@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -521,30 +522,42 @@ func (m *Manager) registerClient(ctx context.Context, regEndpoint, redirectURI s
 }
 
 type tokenResponse struct {
-	OK               *bool  `json:"ok,omitempty"`
-	Error            string `json:"error,omitempty"`
-	ErrorDescription string `json:"error_description,omitempty"`
-	AccessToken      string `json:"access_token"`
-	RefreshToken     string `json:"refresh_token"`
-	TokenType        string `json:"token_type"`
-	ExpiresIn        int64  `json:"expires_in"`
-	Scope            string `json:"scope"`
+	OK               *bool   `json:"ok,omitempty"`
+	Error            string  `json:"error,omitempty"`
+	ErrorDescription string  `json:"error_description,omitempty"`
+	AccessToken      string  `json:"access_token"`
+	RefreshToken     string  `json:"refresh_token"`
+	TokenType        string  `json:"token_type"`
+	ExpiresIn        seconds `json:"expires_in"`
+	Scope            string  `json:"scope"`
 	AuthedUser       *struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-		TokenType    string `json:"token_type"`
-		ExpiresIn    int64  `json:"expires_in"`
-		Scope        string `json:"scope"`
+		AccessToken  string  `json:"access_token"`
+		RefreshToken string  `json:"refresh_token"`
+		TokenType    string  `json:"token_type"`
+		ExpiresIn    seconds `json:"expires_in"`
+		Scope        string  `json:"scope"`
 	} `json:"authed_user,omitempty"`
+}
+
+// seconds is how long an access token is good, or zero when the server does not tell it. Some servers
+// write the number as text or with a fraction.
+type seconds int64
+
+// UnmarshalJSON never fails, because an odd number is no reason to lose the tokens next to it.
+func (s *seconds) UnmarshalJSON(raw []byte) error {
+	const century = 100 * 365 * 24 * 60 * 60 // many more seconds do not fit into a time.Duration
+	if n, err := strconv.ParseFloat(strings.Trim(string(raw), `" `), 64); err == nil && n > 0 {
+		*s = seconds(min(n, century))
+	}
+	return nil
 }
 
 // expiry is the end of the new access token, or zero when the server does not tell it.
 func (tr *tokenResponse) expiry() time.Time {
-	const century = 100 * 365 * 24 * 60 * 60 // many more seconds do not fit into a time.Duration
-	if tr.ExpiresIn <= 0 {
+	if tr.ExpiresIn == 0 {
 		return time.Time{}
 	}
-	return time.Now().UTC().Add(time.Duration(min(tr.ExpiresIn, century)) * time.Second)
+	return time.Now().UTC().Add(time.Duration(tr.ExpiresIn) * time.Second)
 }
 
 func (m *Manager) exchangeCode(ctx context.Context, meta *ASMetadata, serverID, upstreamURL, clientID, redirectURI, code, verifier string) (*TokenRecord, error) {
@@ -707,7 +720,8 @@ func (m *Manager) sendTokenForm(ctx context.Context, endpoint string, form url.V
 		return nil, fmt.Errorf("token endpoint HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	var tr tokenResponse
-	if err := json.Unmarshal(raw, &tr); err != nil {
+	var odd *json.UnmarshalTypeError // such as a list of scopes, which does not matter while the tokens are there
+	if err := json.Unmarshal(raw, &tr); err != nil && !errors.As(err, &odd) {
 		return nil, fmt.Errorf("parse token response: %w", err)
 	}
 	if tr.OK != nil && !*tr.OK {

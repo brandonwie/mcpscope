@@ -84,6 +84,12 @@ func (s *pagedServer) set(pages map[string]string) {
 	s.pages = pages
 }
 
+func (s *pagedServer) react(during func(cursor string, req *http.Request)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.during = during
+}
+
 // news returns the cursors that somebody asked for since the last call.
 func (s *pagedServer) news() string {
 	s.mu.Lock()
@@ -188,8 +194,15 @@ func TestToolThatWritesNowCountsAtOnce(t *testing.T) {
 	if s := serverStatus(t, client, "notion"); s.ToolCount != 2 || s.ReadOnlyToolCount != 1 {
 		t.Fatalf("%+v", s)
 	}
-	if st := d.states["notion"]; st.readOnlyTools["get_page"] || !st.readOnlyTools["get_user"] {
+	st := d.states["notion"]
+	if st.readOnlyTools["get_page"] || !st.readOnlyTools["get_user"] {
 		t.Fatalf("tools that only read: %v", st.readOnlyTools)
+	}
+	// Some servers have new names all the time, so the service forgets the old ones.
+	up.set(map[string]string{"": page("", "get_team")})
+	asAgent(t, d, "notion", "tools/list", `{}`)
+	if known := d.proxy.lists[st].reads; len(known) != 1 {
+		t.Errorf("the service still knows %v", known)
 	}
 }
 
@@ -235,12 +248,44 @@ done
 	}
 }
 
-// search asks the gateway of web-app for the tools of figma and returns their names, and the rest of
-// the answer that a person reads.
-func search(t *testing.T, d *Daemon, query string) (names, words string) {
+// The last page of this list always fails, so the problem stays while the first page is good.
+func TestLocalServerThatFailsAtALaterPage(t *testing.T) {
+	m := webApp(map[string]manifest.ServerConfig{"figma": {Transport: "stdio", Command: "sh", AllowDaemonStdio: true, Args: []string{"-c", `
+i=0
+while [ "$i" -lt 40 ] && read -r line; do
+  i=$((i+1))
+  id=${line#*\"id\":}
+  id=${id%%,*}
+  reply='"result":{}'
+  case "$line" in
+    *notifications/initialized*) continue;;
+    *cursor*) reply='"error":{"code":-32000,"message":"no such table"}';;
+    *tools/list*) reply='` + page(`"a"`, "get_table") + `';;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$id" "$reply"
+done
+`}}})
+	m.Repos["web-app"] = manifest.RepoConfig{Path: t.TempDir(), Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"figma": {Enabled: true, Exposure: "gateway"}}}
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, m)
+	log := readEvents(t, d)
+	log.next("hello")
+	for _, want := range []string{"servers", ""} {
+		d.cache.Clear()
+		if got, words := search(t, d, ""); got != "get_table" || !strings.Contains(words, "no such table") {
+			t.Fatalf("got %q %q", got, words)
+		}
+		if topics, s := log.catchUp(client), serverStatus(t, client, "figma"); topics != want || !strings.Contains(s.LastError, "no such table") || s.ToolCount != 1 {
+			t.Errorf("topics %q, want %q, status %+v", topics, want, s)
+		}
+	}
+}
+
+// searchAll asks the gateway of web-app for tools. It returns their names, such as figma/get_page, and
+// what a person reads about each server that did not give all of them.
+func searchAll(t *testing.T, d *Daemon, arguments string) (names string, words map[string]string) {
 	t.Helper()
 	resp, err := postMCP(d.ListenURL()+"/mcp/r/web-app/gateway", d.localToken, strings.NewReader(fmt.Sprintf(
-		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mcpscope_search_tools","arguments":{"server":"figma","query":%q,"limit":50}}}`, query)))
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mcpscope_search_tools","arguments":%s}}`, arguments)))
 	noErr(t, err)
 	defer resp.Body.Close()
 	var reply struct {
@@ -248,31 +293,48 @@ func search(t *testing.T, d *Daemon, query string) (names, words string) {
 			IsError           bool
 			Content           []struct{ Text string }
 			StructuredContent struct {
-				Tools         []struct{ Name string }
+				Tools         []struct{ Server, Name string }
 				SkippedErrors map[string]string `json:"skipped_errors"`
 			}
 		}
 	}
 	noErr(t, json.NewDecoder(resp.Body).Decode(&reply))
+	if reply.Result.IsError {
+		return "", map[string]string{"figma": reply.Result.Content[0].Text}
+	}
 	var list []string
 	for _, tool := range reply.Result.StructuredContent.Tools {
-		list = append(list, tool.Name)
+		list = append(list, tool.Server+"/"+tool.Name)
 	}
-	words = reply.Result.StructuredContent.SkippedErrors["figma"]
-	if reply.Result.IsError {
-		words = reply.Result.Content[0].Text
-	}
-	return strings.Join(list, " "), words
+	return strings.Join(list, " "), reply.Result.StructuredContent.SkippedErrors
+}
+
+// search asks only for the tools of figma.
+func search(t *testing.T, d *Daemon, query string) (names, words string) {
+	t.Helper()
+	names, all := searchAll(t, d, fmt.Sprintf(`{"server":"figma","query":%q,"limit":50}`, query))
+	return strings.ReplaceAll(names, "figma/", ""), all["figma"]
 }
 
 func startGateway(t *testing.T, up *pagedServer, limit time.Duration) (*Daemon, *broker.Client) {
 	t.Helper()
-	m := webApp(map[string]manifest.ServerConfig{"figma": remoteServer(up.url)})
-	m.Repos["web-app"].Servers["figma"] = manifest.ServerToggle{Enabled: true, Exposure: "gateway"}
+	return startGateways(t, map[string]*pagedServer{"figma": up}, func(d *Daemon) { d.proxy.listLimit = limit })
+}
+
+// startGateways puts these servers behind the gateway of web-app. prepare runs before the daemon starts.
+func startGateways(t *testing.T, servers map[string]*pagedServer, prepare func(*Daemon)) (*Daemon, *broker.Client) {
+	t.Helper()
+	m := webApp(map[string]manifest.ServerConfig{})
+	for name, up := range servers {
+		m.Servers[name] = remoteServer(up.url)
+		m.Repos["web-app"].Servers[name] = manifest.ServerToggle{Enabled: true, Exposure: "gateway"}
+	}
 	d := newEventDaemon(t, Options{WorktreeWatchInterval: -1}, m)
-	d.proxy.listLimit = limit
+	prepare(d)
 	client := start(t, d)
-	signInto(t, d, client, "figma", up.url)
+	for name, up := range servers {
+		signInto(t, d, client, name, up.url)
+	}
 	return d, client
 }
 
@@ -357,6 +419,22 @@ func TestGatewayListIsInterrupted(t *testing.T) {
 			t.Errorf("asked for %s, status %+v", asked, s)
 		}
 	})
+	t.Run("the list changes, and its last page is in the cache", func(t *testing.T) {
+		up := startPages(t, threePages())
+		d, client := startGateway(t, up, 0)
+		var once sync.Once
+		up.react(func(cursor string, _ *http.Request) {
+			if cursor == "a" {
+				once.Do(func() { d.upstreamChanged("figma") })
+			}
+		})
+		if got, words := search(t, d, ""); got != "get_page add_page get_user drop_page" || words != "" {
+			t.Errorf("got %q %q", got, words)
+		}
+		if asked, s := up.news(), serverStatus(t, client, "figma"); asked != "<><a><b><><a>" || s.ToolCount != 4 || s.ReadOnlyToolCount != 2 {
+			t.Errorf("asked for %s, status %+v", asked, s)
+		}
+	})
 	t.Run("the list has no end", func(t *testing.T) {
 		up := startPagesWithoutEnd(t)
 		d, client := startGateway(t, up, 0)
@@ -436,4 +514,222 @@ func TestCheckReadsAllPages(t *testing.T) {
 	if asked, s := up.news(), serverStatus(t, client, "notion"); asked != "<><a><b>" || s.ToolCount != 4 || s.ReadOnlyToolCount != 2 {
 		t.Fatalf("asked for %s, status %+v", asked, s)
 	}
+}
+
+// An agent hears of a change and begins again. By then, the last page can be in the cache, because the
+// agent got it after the change.
+func TestAgentReadsAChangedList(t *testing.T) {
+	up := startPages(t, threePages())
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"notion": remoteServer(up.url)}))
+	signInto(t, d, client, "notion", up.url)
+	var once sync.Once
+	up.react(func(cursor string, _ *http.Request) {
+		if cursor == "a" {
+			once.Do(func() { d.upstreamChanged("notion") })
+		}
+	})
+	for range 2 {
+		for _, params := range []string{`{}`, `{"cursor":"a"}`, `{"cursor":"b"}`} {
+			if text := post(t, d, "/mcp/r/web-app/s/notion", "tools/list", params); text != "" {
+				t.Fatal(text)
+			}
+		}
+	}
+	if asked, s := up.news(), serverStatus(t, client, "notion"); asked != "<><a><b><><a>" || s.ToolCount != 4 || s.ReadOnlyToolCount != 2 {
+		t.Errorf("asked for %s, status %+v", asked, s)
+	}
+}
+
+// An agent asks for the first page while the service reads the last one. That takes nothing from the
+// numbers of the service, but a tool that writes by then counts at once.
+func TestAgentAsksWhileTheServiceReads(t *testing.T) {
+	writes := threePages()
+	writes[""] = strings.Replace(writes[""], "true", "false", 1)
+	for name, tc := range map[string]struct {
+		pages map[string]string // what the server has when the agent asks
+		reads int
+	}{
+		"the same list":       {threePages(), 2},
+		"get_page writes now": {writes, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			up := startPages(t, threePages())
+			d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"notion": remoteServer(up.url)}))
+			signInto(t, d, client, "notion", up.url)
+			up.react(func(cursor string, _ *http.Request) {
+				if cursor == "b" {
+					up.set(tc.pages)
+					if _, err := agentAsks(t.Context(), d, "notion", "tools/list", `{}`); err != nil {
+						t.Error(err)
+					}
+				}
+			})
+			d.warm("notion")
+			if s := serverStatus(t, client, "notion"); s.ToolCount != 4 || s.ReadOnlyToolCount != tc.reads {
+				t.Errorf("%d tools, %d only read, want 4, %d", s.ToolCount, s.ReadOnlyToolCount, tc.reads)
+			}
+		})
+	}
+}
+
+// A list that comes from the cache says nothing about the server of now.
+func TestListFromTheCacheIsNoNews(t *testing.T) {
+	up := startPages(t, threePages())
+	d, client := startGateway(t, up, 0)
+	setPauses(d, time.Hour, time.Hour)
+	all, _ := search(t, d, "")
+	up.set(map[string]string{"": `"error":{"code":-32603,"message":"out of order"}`})
+	d.warm("figma")
+	up.news()
+	if got, words := search(t, d, ""); got != all || words != "" || up.news() != "" {
+		t.Errorf("the list from the cache: %q %q", got, words)
+	}
+	if s := serverStatus(t, client, "figma"); s.ToolCount != 0 || !strings.Contains(s.LastError, "out of order") || len(planned(d)) != 1 {
+		t.Errorf("status %+v, plans %v", s, planned(d))
+	}
+}
+
+// pageTimes notes until when each request for a page of a tool list can wait.
+type pageTimes struct {
+	next http.RoundTripper
+	mu   sync.Mutex
+	ends []time.Time
+}
+
+func (p *pageTimes) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.GetBody != nil {
+		var rpc rpcRequest
+		body, _ := req.GetBody()
+		_ = json.NewDecoder(body).Decode(&rpc)
+		if end, ok := req.Context().Deadline(); ok && rpc.Method == "tools/list" {
+			p.mu.Lock()
+			p.ends = append(p.ends, end)
+			p.mu.Unlock()
+		}
+	}
+	return p.next.RoundTrip(req)
+}
+
+// An agent waits for all pages of a list together. A check has nobody who waits, and a long list from a
+// server that is well must not end as a server that does not answer.
+func TestTimeForAList(t *testing.T) {
+	for name, tc := range map[string]struct {
+		read  func(*testing.T, *Daemon)
+		limit time.Duration // for the whole list
+		each  bool          // each page has its own time
+		time  time.Duration // for the first page
+	}{
+		"behind the gateway":        {func(t *testing.T, d *Daemon) { search(t, d, "") }, 0, false, requestLimit},
+		"in a check":                {func(_ *testing.T, d *Daemon) { d.warm("figma") }, 0, true, longestCheck},
+		"after a sign-in":           {func(_ *testing.T, d *Daemon) { d.oauth.OnAuthReady("figma") }, 0, true, longestCheck},
+		"in a check of a long list": {func(_ *testing.T, d *Daemon) { d.warm("figma") }, longestCheck / 2, false, longestCheck / 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var pages *pageTimes
+			d, client := startGateways(t, map[string]*pagedServer{"figma": startPages(t, threePages())}, func(d *Daemon) {
+				d.proxy.listLimit = tc.limit
+				pages = &pageTimes{next: d.httpClient.Transport}
+				d.httpClient.Transport = pages
+			})
+			started := time.Now()
+			tc.read(t, d)
+			took := time.Since(started)
+			if s := serverStatus(t, client, "figma"); s.ToolCount != 4 || len(pages.ends) != 3 {
+				t.Fatalf("%d pages, status %+v", len(pages.ends), s)
+			}
+			if has := pages.ends[0].Sub(started); has < tc.time || has > tc.time+took {
+				t.Errorf("the first page has %s, want %s", has, tc.time)
+			}
+			for i, end := range pages.ends[1:] {
+				if later := end.After(pages.ends[i]); later != tc.each {
+					t.Errorf("page %d has its own time: %v, want %v", i+2, later, tc.each)
+				}
+			}
+		})
+	}
+}
+
+// A search without a server asks all of them at the same time. The order of the answer is still the
+// order of the names.
+func TestSearchAsksSideBySide(t *testing.T) {
+	figma, linear := startPages(t, threePages()), startPages(t, map[string]string{"": page("", "get_issue", "add_issue")})
+	d, _ := startGateways(t, map[string]*pagedServer{"figma": figma, "linear": linear}, func(*Daemon) {})
+	asked := make(chan struct{})
+	linear.react(func(string, *http.Request) { close(asked) })
+	figma.react(func(cursor string, _ *http.Request) {
+		if cursor == "b" {
+			select {
+			case <-asked:
+			case <-time.After(20 * time.Second):
+				t.Error("linear waits until figma is done")
+			}
+		}
+	})
+	const want = "figma/get_page figma/add_page figma/get_user figma/drop_page linear/get_issue"
+	if got, words := searchAll(t, d, `{"limit":5}`); got != want || len(words) != 0 {
+		t.Errorf("got %s %v, want %s", got, words, want)
+	}
+}
+
+// Most agents give up after a minute. A server that takes long must not keep the tools of the others from
+// them, and it did nothing wrong. Its answer is there for the next search. The process of playwright
+// never answers.
+func TestSearchDoesNotWaitForSlowServers(t *testing.T) {
+	figma, linear := startPages(t, threePages()), startPages(t, map[string]string{"": page("", "get_issue")})
+	late := make(chan struct{})
+	answer := sync.OnceFunc(func() { close(late) })
+	t.Cleanup(answer)
+	d, client := startGateways(t, map[string]*pagedServer{"figma": figma, "linear": linear}, func(d *Daemon) {
+		d.proxy.searchLimit = 2 * time.Second
+		noErr(t, edit(d, func(m *manifest.Manifest) {
+			m.Servers["playwright"] = manifest.ServerConfig{Transport: "stdio", Command: "sleep", Args: []string{"60"}, AllowDaemonStdio: true}
+			repo := m.Repos["web-app"]
+			repo.Path = t.TempDir()
+			repo.Servers["playwright"] = manifest.ServerToggle{Enabled: true, Exposure: "gateway"}
+			m.Repos["web-app"] = repo
+		}))
+	})
+	figma.react(func(cursor string, _ *http.Request) {
+		if cursor == "a" {
+			<-late
+		}
+	})
+	got, words := searchAll(t, d, `{}`)
+	if got != "figma/get_page figma/add_page linear/get_issue" || len(words) != 2 {
+		t.Errorf("got %s %v", got, words)
+	}
+	for _, slow := range []string{"figma", "playwright"} {
+		if want := slow + " did not answer in time. Search only in " + slow + " to wait longer for it"; words[slow] != want {
+			t.Errorf("an agent reads %q, want %q", words[slow], want)
+		}
+		if s := serverStatus(t, client, slow); s.LastError != "" {
+			t.Errorf("a server that is only slow: %+v", s)
+		}
+	}
+	answer()
+	// Five tools are enough, so nobody waits for playwright.
+	if got, words := searchAll(t, d, `{"limit":5}`); got != "figma/get_page figma/add_page figma/get_user figma/drop_page linear/get_issue" || len(words) != 0 {
+		t.Errorf("the next search: %s %v", got, words)
+	}
+	if asked := figma.news(); asked != "<><a><b>" {
+		t.Errorf("asked for %s", asked)
+	}
+}
+
+// A server that hangs causes no error for an agent that searches everywhere, so the service has a look.
+func TestServerThatHangsInASearchIsNoticed(t *testing.T) {
+	up := startPages(t, threePages())
+	d, client := startGateways(t, map[string]*pagedServer{"figma": up}, func(d *Daemon) {
+		d.proxy.searchLimit, d.proxy.retries.limit = 100*time.Millisecond, 50*time.Millisecond
+		d.proxy.retries.first, d.proxy.retries.longest = 20*time.Millisecond, time.Hour
+	})
+	up.react(func(cursor string, req *http.Request) {
+		if cursor == "a" {
+			<-req.Context().Done()
+		}
+	})
+	searchAll(t, d, `{}`)
+	waitFor(t, "the reason in the status", func() bool {
+		return serverStatus(t, client, "figma").LastError == "context deadline exceeded"
+	})
 }
