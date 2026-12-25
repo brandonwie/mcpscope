@@ -22,6 +22,12 @@ private struct NoticeBar: View {
                         Button("Copy") { Clipboard.copy([notice.text, notice.detail].compactMap { $0 }.joined(separator: "\n")) }
                     }
                     if notice.backupID != nil { Button("Undo…") { store.askToUndo(notice) } }
+                    if let repo = notice.review.flatMap(store.repo) {
+                        Button("Review…") {
+                            store.dismiss(notice)
+                            store.review(repo)
+                        }
+                    }
                 } close: { store.dismiss(notice) }
                 .id(notice.id)
             } else if let undo = visibleSwitch {

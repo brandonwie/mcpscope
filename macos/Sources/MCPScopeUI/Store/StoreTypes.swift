@@ -11,6 +11,8 @@ public struct Loadable<Value> {
     public internal(set) var isLoading = false
     /// Why the last load failed. Nil after a load that worked.
     public internal(set) var error: String?
+    /// When the last load ended, with a result or with an error.
+    public internal(set) var loadedAt: Date?
 
     public init(value: Value? = nil, isLoading: Bool = false, error: String? = nil) {
         self.value = value
@@ -75,6 +77,8 @@ public struct Notice: Identifiable, Equatable, Sendable {
     public let item: PendingItem?
     /// The backup from before the change. When there is one, offer Undo with `AppStore.askToUndo(_:)`.
     public let backupID: String?
+    /// The repo whose files the user has to look at. When there is one, offer Review with `AppStore.review(_:)`.
+    public var review: String?
 }
 
 /// A question that the user must answer before a risky action runs. The main window shows it.

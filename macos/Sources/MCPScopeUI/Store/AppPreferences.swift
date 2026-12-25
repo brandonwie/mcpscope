@@ -24,6 +24,7 @@ public final class AppPreferences {
         public static let showsMenuBarIcon = "menuBar.showsIcon"
         public static let menuBarNumber = "menuBar.number"
         public static let lastOpenedRepo = "lastOpenedRepo"
+        public static let showsRepositories = "sidebar.showsRepositories"
         public static let lastOpenedServer = "lastOpenedServer"
         public static let windowSection = "window.section"
     }
@@ -38,6 +39,10 @@ public final class AppPreferences {
     /// The slug of the repo that the user looked at last, in the panel or in the window.
     public var lastOpenedRepo: String? {
         didSet { defaults.set(lastOpenedRepo, forKey: Key.lastOpenedRepo) }
+    }
+    /// The list of repositories in the sidebar is open. The user can close it when it is long.
+    public var showsRepositories: Bool {
+        didSet { defaults.set(showsRepositories, forKey: Key.showsRepositories) }
     }
     /// The name of the server that the user looked at last in the window.
     public var lastOpenedServer: String? {
@@ -56,6 +61,7 @@ public final class AppPreferences {
         showsMenuBarIcon = defaults.object(forKey: Key.showsMenuBarIcon) as? Bool ?? true
         menuBarNumber = defaults.string(forKey: Key.menuBarNumber).flatMap(MenuBarNumber.init) ?? .attention
         lastOpenedRepo = defaults.string(forKey: Key.lastOpenedRepo)
+        showsRepositories = defaults.object(forKey: Key.showsRepositories) as? Bool ?? true
         lastOpenedServer = defaults.string(forKey: Key.lastOpenedServer)
         windowSection = defaults.string(forKey: Key.windowSection).flatMap(Route.Section.init) ?? .overview
     }

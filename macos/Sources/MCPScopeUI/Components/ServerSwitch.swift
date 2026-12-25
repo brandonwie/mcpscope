@@ -6,16 +6,20 @@ struct ServerSwitch: View {
     @Environment(AppStore.self) private var store
     let server: RepoServerRow
     let repo: RepoRow
+    /// What VoiceOver says. A list of repositories passes the name of the repository.
+    var label: String?
 
     var body: some View {
         HStack(spacing: 6) {
             LateProgress(isActive: store.isPending(.serverInRepo(server: server.name, repo: repo.slug)))
-            Toggle(server.name, isOn: Binding(
+            Toggle(label ?? server.name, isOn: Binding(
                 get: { server.enabled },
                 set: { store.setServer(server.name, in: repo.slug, on: $0) }
             ))
             .toggleStyle(.switch)
             .labelsHidden()
+            // In a form of macOS 27, a switch without a visible label has no action for VoiceOver.
+            .accessibilityAction { store.setServer(server.name, in: repo.slug, on: !server.enabled) }
         }
     }
 }

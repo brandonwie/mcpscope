@@ -84,7 +84,9 @@ public final class AppStore {
     public internal(set) var backups = Loadable<[BackupRecord]>()
     /// The versions of the parts of MCPScope. See `loadVersions()`.
     public internal(set) var versions = Loadable<VersionInfo>()
-    var connectionTests: [ServerInRepo: Loadable<VerifyReport>] = [:]
+    var connectionTests: [ServerInRepo: ConnectionTest] = [:]
+    /// The config files that the last rewrite of a repo has left alone, by slug. See `rewriteConfigFiles(of:)`.
+    var refusedFiles: [String: [ConfigFile]] = [:]
 
     /// The requests of the agents. It is an object of its own, so that a busy feed redraws only the
     /// views that show it.
@@ -261,8 +263,7 @@ public final class AppStore {
         if isServiceStarting { return .starting }
         guard let snapshot else { return loadError == nil ? .starting : .stopped }
         guard snapshot.brokerReachable else { return .stopped }
-        let count = attention.filter { $0.severity != .info }.count
-        return count == 0 ? .fine : .needsAttention(count)
+        return problemCount == 0 ? .fine : .needsAttention(problemCount)
     }
 
     /// The number for the menu bar icon, as the user chose it in the settings. Nil shows no number.
@@ -356,6 +357,7 @@ extension AppStore {
         set(\.snapshot, facts.snapshot)
         set(\.service, facts.service)
         set(\.cliLink, facts.cliLink)
+        forgetOldTests()
     }
 
     private func nextID() -> Int {
@@ -397,6 +399,7 @@ extension AppStore {
             }
             edits.removeAll { $0.id == id }
             changesDone += 1
+            forgetTests(after: item)
             publish()
         }
         lastChange = run
@@ -426,6 +429,7 @@ extension AppStore {
             } catch {
                 self[keyPath: target].error = describe(error)
             }
+            if !Task.isCancelled { self[keyPath: target].loadedAt = Date() }
             if loads[target]?.id == id { self[keyPath: target].isLoading = false }
         }
         loads[target] = (id, task)
@@ -472,7 +476,9 @@ extension AppStore {
             guard isCurrent() else { return }
             accept(fresh)
         } catch {
+            let isNew = loadError == nil
             loadError = describe(error)
+            if isNew, connection == .live { poll() }
         }
         guard wantsSetup else { return }
         let link = await backend.cliLinkStatus()
@@ -579,18 +585,22 @@ extension AppStore {
         poll()
     }
 
-    /// Reads the state on a timer, but only while no event stream reports changes.
+    /// Reads the state on a timer, but only while nothing else tells the store about changes.
     private func poll() {
         polling?.cancel()
         polling = nil
-        guard connection != .live else { return }
+        guard needsTimer else { return }
         polling = Task { [weak self] in
             while let pause = self.map({ $0.visible.isEmpty ? $0.timing.hiddenPoll : $0.timing.poll }) {
                 try? await Task.sleep(for: pause)
                 guard !Task.isCancelled, let self else { return }
                 await reload(includingSetup: true).value
                 if !visible.isEmpty { loadActivity() }
+                guard needsTimer else { return }
             }
         }
     }
+
+    /// No event of the stream says that a damaged state can be read again.
+    private var needsTimer: Bool { connection != .live || loadError != nil }
 }

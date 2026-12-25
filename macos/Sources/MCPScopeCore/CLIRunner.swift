@@ -179,7 +179,7 @@ public struct CLIRunner: Sendable {
 
     /// The time limit of a command that looks through many folders or changes files. A command
     /// that only reads the state gets the default of `runRaw`.
-    private static let longLimit: Duration = .seconds(120)
+    static let longLimit: Duration = .seconds(120)
 
     /// Runs a command to its end and returns its stdout. The command is stopped when `timeout`
     /// is over or when the calling task is cancelled.
@@ -309,6 +309,10 @@ public struct CLIRunner: Sendable {
 
     public func renderAll() async throws {
         try await change(["render", "--json"] + manifestArgs())
+    }
+
+    public func render(repo: String) async throws {
+        try await change(["render", "--repo", repo, "--json"] + manifestArgs())
     }
 
     public func migrateHome(dryRun: Bool = false) async throws -> MigrateHomeResult {

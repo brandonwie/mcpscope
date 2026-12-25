@@ -23,6 +23,7 @@ extension AppStore {
     public func rewriteConfigFiles() -> Task<Void, Never> {
         change(.global(.configFiles), failure: "Could not rewrite the config files") { [self] in
             try await backend.renderAll()
+            refusedFiles = [:]
             post(.success, "The config files of all repositories are up to date.", about: .global(.configFiles))
             if health.value != nil { loadHealth() }
         }

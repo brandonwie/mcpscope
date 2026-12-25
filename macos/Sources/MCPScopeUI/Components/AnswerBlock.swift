@@ -16,7 +16,7 @@ struct AnswerBlock: View {
             headline(answer.headline)
             ForEach(answer.lines.dropFirst()) { line in
                 HStack(spacing: Theme.gap) {
-                    GlyphView(glyph: line.glyph, size: 14).frame(width: Theme.gutter)
+                    GlyphView(glyph: line.glyph, size: 14).frame(width: gutter)
                     link(to: line) { Text(line.title).font(style == .panel ? .system(size: 13) : .body) }
                         .help(line.detail ?? "")
                     Spacer(minLength: Theme.gap)
@@ -26,9 +26,12 @@ struct AnswerBlock: View {
         }
     }
 
+    /// All lines start at the same edge.
+    private var gutter: CGFloat { style == .panel ? Theme.gutter : 32 }
+
     private func headline(_ line: Answer.Line) -> some View {
         HStack(spacing: Theme.gap) {
-            GlyphView(glyph: line.glyph, size: style == .panel ? 20 : 26).frame(width: style == .panel ? Theme.gutter : 32)
+            GlyphView(glyph: line.glyph, size: style == .panel ? 20 : 26).frame(width: gutter)
             link(to: line) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(line.title)

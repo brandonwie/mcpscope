@@ -108,7 +108,9 @@ extension ServerFacts {
 
     /// Read this instead of `oauthStatus`, which hides the sign-in of a paused server behind "disabled".
     public var signIn: SignInState {
-        guard isRemote, isDaemonProxied else { return authTier == "vendor_managed" ? .byAgent : .notNeeded }
+        guard isRemote else { return .notNeeded }
+        // MCPScope never writes any other remote server into a config file, so it controls nothing there.
+        guard isDaemonProxied else { return .byAgent }
         switch oauthStatus {
         case "authenticated": return .signedIn
         case "sign_in_required": return .required
@@ -122,7 +124,7 @@ extension ServerFacts {
 
 /// Whether a server can use an account, in the words the app needs.
 public enum SignInState: Equatable, Sendable {
-    /// The server needs no account that MCPScope knows of.
+    /// A command on this Mac has no account.
     case notNeeded
     /// Each agent signs in to this server on its own. MCPScope is not involved.
     case byAgent
@@ -551,9 +553,12 @@ public struct VerifyReport: Codable, Equatable, Sendable {
     public let killTest: KillTestResult?
     public let failures: [String]
     public let warnings: [String]
+    /// What is behind those failures and warnings that come from the config files. The `message` of each one
+    /// also stands in `failures` or `warnings`. Nil from an older CLI.
+    public let conflicts: [ShadowConflict]?
 
     enum CodingKeys: String, CodingKey {
-        case ok, verdict, server, failures, warnings
+        case ok, verdict, server, failures, warnings, conflicts
         case repoSlug = "repo_slug"
         case expectedEndpoint = "expected_endpoint"
         case liveProbe = "live_probe"

@@ -1,3 +1,4 @@
+import Foundation
 import MCPScopeCore
 
 /// The first lines of a place. They answer "is everything fine?", and if not, what to do about it.
@@ -27,27 +28,40 @@ public struct Answer: Equatable, Sendable {
 extension AppStore {
     public func answer(for scope: Answer.Scope = .everything) -> Answer {
         guard snapshot != nil else {
-            guard let loadError else { return Answer(lines: [.init(id: "reading", glyph: .working, title: "Reading the state…")]) }
-            return Answer(lines: [.init(id: "unreadable", glyph: .critical, title: "MCPScope cannot read its state", detail: loadError)])
+            return Answer(lines: unreadable.isEmpty ? [.init(id: "reading", glyph: .working, title: "Reading the state…")] : unreadable)
         }
         if isServiceStarting {
             return Answer(lines: [.init(id: "starting", glyph: .working, title: "Starting the service…",
                                         detail: "Your servers are ready in a moment.")])
         }
         let items = attention.filter { concerns($0, scope) }
-        let problems = items.filter { $0.severity != .info }.map(line)
+        let problems = unreadable + items.filter { $0.severity != .info }.map(line) + findings(in: scope, besides: items)
         let choices = items.filter { $0.severity == .info }.map(line)
+        // While everything that is on is paused, nothing works. Then the pause is the answer.
+        if problems.isEmpty, !choices.isEmpty, !hasReadyServer(in: scope) { return Answer(lines: choices) }
         return Answer(lines: (problems.isEmpty ? [fine(scope)] : problems) + choices)
     }
 
-    /// A stopped service concerns every place. A server concerns each repo where it is on.
-    private func concerns(_ item: AttentionItem, _ scope: Answer.Scope) -> Bool {
+    /// Why the last read of the state failed, or nothing. An older state stays on the page, but nobody knows if it is
+    /// still true.
+    private var unreadable: [Answer.Line] {
+        guard let loadError else { return [] }
+        let older = snapshot == nil ? nil : lastUpdated.map { date in
+            "You see the state from \(date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .abbreviated, time: .shortened)).\n"
+        }
+        return [.init(id: "unreadable", glyph: .critical, title: "MCPScope cannot read its state", detail: (older ?? "") + loadError)]
+    }
+
+    /// A stopped service concerns every place. A server concerns each repo where agents get it from MCPScope.
+    func concerns(_ item: AttentionItem, _ scope: Answer.Scope) -> Bool {
         switch scope {
         case .everything:
             return true
         case let .repo(slug):
             guard let name = item.server else { return item.repo == nil || item.repo == slug }
-            return repo(slug)?.servers.contains { $0.name == name && $0.enabled } ?? false
+            // In a read-only repo agents keep their own configs, and in a missing folder there are none.
+            guard let repo = repo(slug), !repo.isReadOnly, !repo.isMissing else { return false }
+            return repo.servers.contains { $0.name == name && $0.enabled }
         case let .server(name):
             return item.server == name || (item.server == nil && item.repo == nil)
         }
@@ -73,7 +87,7 @@ extension AppStore {
         switch scope {
         case .everything:
             let used = repos.filter { !$0.isReadOnly && $0.servers.contains(where: \.enabled) }
-            let ready = Set(used.flatMap(\.servers).filter { $0.enabled && !$0.isPaused }.map(\.name)).count
+            let ready = Set(used.flatMap(\.readyServers).map(\.name)).count
             guard !repos.isEmpty else {
                 return .init(id: "empty", glyph: .fine, title: "MCPScope is ready", detail: "Connect a repository to choose its servers.")
             }
@@ -82,9 +96,8 @@ extension AppStore {
                 ? "No server is on yet."
                 : "\(count(ready, "server")) ready in \(count(used.count, "repository", "repositories"))"
         case let .repo(slug):
-            let ready = repo(slug)?.servers.filter { $0.enabled && !$0.isPaused }.count ?? 0
             title = "Everything works"
-            detail = ready == 0 ? "No server is on here." : "\(count(ready, "server")) ready for your agents"
+            detail = repo(slug).map(whatIsReady) ?? ""
         case let .server(name):
             let usedBy = server(name)?.usedBy ?? []
             title = usedBy.isEmpty ? "Not in use" : "Works"
@@ -93,7 +106,32 @@ extension AppStore {
         return .init(id: "fine", glyph: .fine, title: title, detail: detail)
     }
 
+    private func whatIsReady(in repo: RepoRow) -> String {
+        let on = repo.servers.filter(\.enabled), ready = repo.readyServers.count
+        if ready > 0 { return "\(count(ready, "server")) ready for your agents" }
+        if on.isEmpty { return "No server is on here." }
+        // The line about a new pause comes in a moment.
+        if on.contains(where: \.isPaused) { return on.count == 1 ? "\(on[0].name) is paused." : "The servers that are on are paused." }
+        return "Each agent signs in to \(on.count == 1 ? on[0].name : "these servers") on its own."
+    }
+
+    private func hasReadyServer(in scope: Answer.Scope) -> Bool {
+        switch scope {
+        case .everything: return repos.contains { !$0.isReadOnly && !$0.readyServers.isEmpty }
+        case let .repo(slug): return repo(slug)?.readyServers.isEmpty == false
+        case let .server(name): return server(name)?.isPaused == false
+        }
+    }
+
     private func count(_ n: Int, _ one: String, _ many: String? = nil) -> String {
         "\(n) \(n == 1 ? one : many ?? one + "s")"
+    }
+}
+
+extension RepoRow {
+    /// The servers that agents can use here. MCPScope cannot promise anything about a server that each agent signs in
+    /// to on its own. No agent gets a live server without the gateway.
+    var readyServers: [RepoServerRow] {
+        servers.filter { $0.enabled && !$0.isPaused && $0.signIn != .byAgent && (isGatewayEnabled || !$0.isGateway) }
     }
 }

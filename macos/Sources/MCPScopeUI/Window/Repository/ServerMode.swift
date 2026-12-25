@@ -1,0 +1,65 @@
+import MCPScopeCore
+
+/// When a change to a server reaches the agents in a repository.
+public struct ServerMode: Equatable, Sendable {
+    public let current: Exposure
+    /// Without a choice the server stays as it is.
+    public let canChoose: Bool
+    /// What the mode means, and why there is no choice.
+    public let explanation: String
+}
+
+extension Exposure {
+    public var title: String { self == .gateway ? "Live" : "In New Sessions" }
+}
+
+extension ServerFacts {
+    /// For a local server, Live means that MCPScope runs its command. Until the user has allowed that, the
+    /// choice opens a question.
+    public var asksBeforeLive: Bool { !isRemote && allowDaemonStdio != true }
+
+    /// The title of the choice in a menu that adds the server.
+    func choice(_ mode: Exposure) -> String {
+        mode == .gateway && asksBeforeLive ? "Live…" : mode.title
+    }
+}
+
+extension RepoServerRow {
+    /// The title of the choice in the menu of this server.
+    public func title(of mode: Exposure) -> String {
+        guard mode == .gateway, !isGateway else { return mode.title }
+        return enabled ? choice(mode) : "Turn On \(choice(mode))"
+    }
+}
+
+extension AppStore {
+    /// Nil for a server without a switch, because no change to it reaches an agent.
+    public func mode(of server: RepoServerRow, in repo: RepoRow) -> ServerMode? {
+        guard hasSwitch(server, in: repo) else { return nil }
+        let canChoose = canRunLive(server.name, in: repo.slug)
+        guard !server.isGateway else {
+            return ServerMode(
+                current: .gateway, canChoose: canChoose,
+                explanation: repo.isGatewayEnabled ? "Agents that run now see a change at once."
+                    : "No agent gets \(server.name) here, because the settings file of MCPScope turns the gateway off for \(repo.slug). "
+                        + "In New Sessions works."
+            )
+        }
+        return ServerMode(
+            current: .native, canChoose: canChoose,
+            explanation: "Agents load this server when they start a session."
+                + (canChoose ? "" : " Live is not possible, because the settings file of MCPScope turns the gateway off for \(repo.slug).")
+        )
+    }
+
+    /// Live also turns the server on: who chooses it wants to use the server now.
+    public func setMode(_ mode: Exposure, of server: RepoServerRow, in repo: RepoRow) {
+        setServer(server.name, in: repo.slug, on: mode == .gateway || server.enabled, exposure: mode)
+    }
+
+    /// The servers for the Add menu. Those that sign in inside each agent are not in it, because a switch
+    /// would do nothing.
+    public func addableServers(for repo: RepoRow) -> [CatalogServerRow] {
+        availableServers(for: repo.slug).filter { hasSwitch($0, in: repo) }
+    }
+}

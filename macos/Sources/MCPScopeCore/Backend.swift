@@ -18,6 +18,10 @@ public protocol Backend: Sendable {
     func activity() async throws -> [ActivityEvent]
     func version() async throws -> VersionInfo
     func doctor() async throws -> DoctorReport
+    /// Which config files are out of date, and which ones MCPScope may not write.
+    func checkConfigFiles() async throws -> ConfigFilesReport
+    /// Makes the service read its list of servers again.
+    func syncBroker() async throws -> SyncResult
     /// The saved backups, newest first.
     func backups() async throws -> [BackupRecord]
 
@@ -40,6 +44,8 @@ public protocol Backend: Sendable {
                pruneGlobal: Bool, shadowOnly: Bool, confirm: [String], dryRun: Bool) async throws -> AdoptResult
     func removeRepo(slug: String, clean: Bool) async throws
     func renderAll() async throws
+    /// Writes the config files of one repo and its worktrees again.
+    func render(repo: String) async throws
     func restore(backupID: String) async throws -> RestoreResult
 
     // MARK: Managing
@@ -100,6 +106,8 @@ extension PartialBackend {
     public func activity() async throws -> [ActivityEvent] { throw unavailable }
     public func version() async throws -> VersionInfo { throw unavailable }
     public func doctor() async throws -> DoctorReport { throw unavailable }
+    public func checkConfigFiles() async throws -> ConfigFilesReport { throw unavailable }
+    public func syncBroker() async throws -> SyncResult { throw unavailable }
     public func backups() async throws -> [BackupRecord] { throw unavailable }
 
     public func toggle(repo: String, server: String, enabled: Bool, exposure: String?,
@@ -118,6 +126,7 @@ extension PartialBackend {
                       dryRun: Bool) async throws -> AdoptResult { throw unavailable }
     public func removeRepo(slug: String, clean: Bool) async throws { throw unavailable }
     public func renderAll() async throws { throw unavailable }
+    public func render(repo: String) async throws { throw unavailable }
     public func restore(backupID: String) async throws -> RestoreResult { throw unavailable }
 
     public func addServer(_ server: NewServer) async throws { throw unavailable }

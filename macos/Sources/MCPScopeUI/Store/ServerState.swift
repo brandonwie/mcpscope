@@ -15,9 +15,12 @@ extension AppStore {
     /// The state of a server in one repo. Nil while there is nothing to say: the server works, or it is off.
     public func state(of server: RepoServerRow, in repo: RepoRow) -> ServerState? {
         if server.signIn == .byAgent { return ServerState("Signs in inside each agent") }
-        guard server.enabled else { return nil }
+        let isLate = waitsForNewSession(server.name, in: repo.slug)
+        guard server.enabled else { return isLate ? ServerState("Off from the next session") : nil }
         if let state = trouble(with: server) { return state }
-        return waitsForNewSession(server.name, in: repo.slug) ? ServerState("From the next session") : nil
+        // No agent gets a live server without the gateway.
+        if server.isGateway, !repo.isGatewayEnabled { return ServerState("Not working", .problem) }
+        return isLate ? ServerState("From the next session") : nil
     }
 
     /// The state of a server for all repos. Nil while nothing is wrong with it.
