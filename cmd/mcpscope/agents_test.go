@@ -41,7 +41,9 @@ func TestAgentsOfARepository(t *testing.T) {
 		t.Errorf("Codex has to keep only its own server:\n%s", text)
 	}
 
-	succeeds(t, "agents claude agy opencode", "web-app has exactly these agents already, so nothing changed.")
+	for _, line := range []string{"agents claude agy opencode", "agents claude, agy , opencode"} {
+		succeeds(t, line, "web-app has exactly these agents already, so nothing changed.")
+	}
 	res := decode[struct {
 		Repo                   string
 		Agents, Added, Removed []string

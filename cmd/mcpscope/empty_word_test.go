@@ -52,7 +52,8 @@ func TestNoCommandTakesAnEmptyWord(t *testing.T) {
 	}
 }
 
-// An empty word never means all of them, the last one, the opposite, or the one around the current folder.
+// An empty word never means all of them, the last one, the opposite, or the one around the current folder. In a list
+// of agents, it does not mean that the others lose their servers.
 func TestAnEmptyWordChangesNothing(t *testing.T) {
 	home := testHome(t)
 	saveFixture(t, home)
@@ -97,6 +98,8 @@ scan HOME/mobile-app ''
 adopt ''
 adopt HOME/mobile-app --slug ''
 adopt HOME/mobile-app --vendors ''
+adopt HOME/web-app --vendors claude,
+adopt HOME/web-app --vendors ,claude
 adopt HOME/mobile-app --servers ''
 adopt HOME/mobile-app --from-config ''
 adopt HOME/mobile-app --plan-sha ''
@@ -104,6 +107,8 @@ adopt HOME/mobile-app --confirm ''
 add-repo ''
 add-repo HOME/mobile-app --slug ''
 add-repo HOME/mobile-app --vendors ''
+add-repo HOME/web-app --vendors claude,
+add-repo HOME/mobile-app --vendors claude,,codex
 add-repo HOME/mobile-app --servers ''
 add-repo HOME/mobile-app --from-config ''
 add-repo HOME/mobile-app --confirm ''
@@ -112,6 +117,11 @@ trust '' --yes
 trust --repo '' --yes
 agents '' codex
 agents claude ''
+agents claude,
+agents ,claude
+agents claude,,codex
+agents claude, ,codex
+agents ,
 agents claude --repo ''
 add '' https://figma.example.com/mcp
 add figma ''
