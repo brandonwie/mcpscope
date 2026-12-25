@@ -2,8 +2,8 @@ import Foundation
 import MCPScopeCore
 import MCPScopeUI
 
-// What the app shell decides without a view: the menu bar icon with its words, the place of the panel,
-// and what may change the page behind an open form.
+// What the app shell decides without a view: the menu bar icon with its words, the place of the panel, what Undo
+// takes back, and what may change the page behind an open form.
 @MainActor
 extension MCPScopeSmoke {
     static func checkMenuBarIcon() async throws {
@@ -67,6 +67,21 @@ extension MCPScopeSmoke {
         try expectIcon(NSPoint(x: -500, y: 1500), 2303, 2130, main, "the known icon when the pointer is not in a menu bar")
         let bare = Screen(frame: left.frame, visible: left.frame)
         try expectIcon(NSPoint(x: -500, y: 1960), -516, 1952, bare, "the icon of a display whose menu bar hides by itself", left: bare)
+    }
+
+    static func checkUndoStep() async throws {
+        let store = AppStore(backend: FakeBackend(), preferences: AppPreferences(defaults: MemoryDefaults()))
+        await store.refresh().value
+        try expect(store.undoStep(text: nil) == nil && store.undoStep(text: TypedText(date: .now, isEmpty: false)) == .typing,
+                   "only typing to take back before the first switch")
+        await store.setServer("notion", in: "web-app", on: false).value
+        guard let date = store.lastSwitch?.date else { throw Failure(description: "expected a switch to take back") }
+        let before = TypedText(date: date - 5, isEmpty: false), after = TypedText(date: date + 5, isEmpty: false)
+        try expect(store.undoStep(text: nil) == .lastSwitch && store.undoStep(text: before) == .lastSwitch, "the switch after the typing")
+        try expect(store.undoStep(text: after) == .typing, "the typing after the switch")
+        try expect(store.undoStep(text: TypedText(date: date + 5, isEmpty: true)) == .lastSwitch, "the switch, not a search that is cleared")
+        try expect(store.undoStep(text: before, isInForm: true) == .typing && store.undoStep(text: nil, isInForm: true) == nil,
+                   "nothing that is behind a form")
     }
 
     static func checkOpenForm() async throws {

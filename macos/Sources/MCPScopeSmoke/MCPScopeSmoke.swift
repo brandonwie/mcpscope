@@ -226,6 +226,7 @@ struct MCPScopeSmoke {
         try checkStreamLines()
         try await checkMenuBarIcon()
         try await checkPanelPlacement()
+        try await checkUndoStep()
         try await checkOpenForm()
         try await checkRoutes()
         try await checkRunner()
