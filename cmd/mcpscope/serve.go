@@ -13,6 +13,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/daemon"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/stdioshim"
 	"github.com/brandonwie/mcpscope/internal/version"
 )
@@ -27,7 +28,9 @@ func setupServe(fs *flag.FlagSet) action {
 			return err
 		}
 		d, err := daemon.New(daemon.Options{ManifestPath: *path, StateDir: *stateDir, ListenAddr: *listen, SocketPath: *socket})
-		if err != nil {
+		if keys := oauth.FindDamage(*stateDir); err != nil && keys.Err != nil {
+			return fmt.Errorf("%s. %s: %s (%w)", keys.Why, keys.Way, keys.Command, keys.Err)
+		} else if err != nil {
 			return err
 		}
 		if err := d.Start(); err != nil {

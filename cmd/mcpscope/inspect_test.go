@@ -218,6 +218,31 @@ func TestDoctorWithoutUsableSettings(t *testing.T) {
 	check("MCPScope's settings file ~/manifest.json is damaged in line 2", "Correct the file.")
 }
 
+// Without its key store the service ends at once, and only its log said so. The advice was to start it.
+func TestADamagedKeyStoreIsNamed(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	succeeds(t, "render")
+	store := filepath.Join(manifest.VaultDir(manifest.DefaultStateDir()), "tokens.enc")
+	writeFile(t, store, "no longer a key store")
+	const why, repair = "damaged, or the key beside it is another one", "mv ~/vault ~/vault-damaged"
+	out, err := captureRun(t, "doctor")
+	if err == nil || !strings.Contains(out, "\nfail  key store     The key store in ~/vault is "+why+", so the service does not start.\n") || !strings.Contains(out, ": "+repair+"\n") {
+		t.Errorf("%v\n%s", err, out)
+	}
+	out = succeeds(t, "status", "MCPScope is not working.", "MCPScope cannot open its key store", "The service does not start without it.", repair)
+	if strings.Contains(out, "service install") {
+		t.Errorf("the advice does not help here:\n%s", out)
+	}
+	refuses(t, "serve", why, repair) // these words are in the log, and "service status" shows them
+	if err := os.Rename(filepath.Dir(store), filepath.Dir(store)+"-damaged"); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := captureRun(t, "doctor"); !strings.Contains(out, "\nok    key store     MCPScope can open its key store.\n") {
+		t.Errorf("after the repair:\n%s", out)
+	}
+}
+
 // Ctrl-C in the pause test must not leave the server paused in every repository.
 func TestStoppedPauseTestAllowsTheServer(t *testing.T) {
 	home := testHome(t)

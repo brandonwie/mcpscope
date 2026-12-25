@@ -50,10 +50,11 @@ type Snapshot struct {
 	damaged   string // why the manifest cannot be used, or empty
 	newer     bool   // a newer MCPScope wrote the manifest, so nothing in it is wrong
 	oldData   bool   // the folders of an older version wait for migrate-home
-	stuck     bool   // the daemon runs but does not answer
-	blocked   bool   // the system does not let this process connect to the daemon
-	installed bool   // launchd or systemd runs the daemon
-	byHand    bool   // nothing on this computer can keep the daemon running
+	keys      oauth.Damage
+	stuck     bool // the daemon runs but does not answer
+	blocked   bool // the system does not let this process connect to the daemon
+	installed bool // launchd or systemd runs the daemon
+	byHand    bool // nothing on this computer can keep the daemon running
 }
 
 // ServerInfo is what a catalog row and a repo row both say about a server.
@@ -140,6 +141,7 @@ func snapshot(ctx context.Context, manifestPath string) (*Snapshot, error) {
 		HomeDir:      manifest.DefaultHomeDir(),
 		oldData:      manifest.LegacyHomePending(manifestPath),
 		installed:    ServiceInstalled(),
+		keys:         oauth.FindDamage(""),
 	}
 	var live map[string]broker.ServerStatus
 	// Without an address there is no daemon to ask, but the files still tell their part.

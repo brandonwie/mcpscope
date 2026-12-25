@@ -17,6 +17,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
+	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/words"
 )
@@ -64,11 +65,21 @@ func Run(ctx context.Context, m *manifest.Manifest) *Report {
 	}
 	counts := fmt.Sprintf("%d servers, %d repos", len(m.Servers), len(m.Repos))
 	rep.add(CheckResult{"manifest.validate", "ok", counts, fmt.Sprintf("The settings file is fine. Servers: %d, repositories: %d.", len(m.Servers), len(m.Repos)), ""})
+	rep.checkKeyStore()
 	rep.checkService(ctx, m)
 	rep.checkFiles(m)
 	rep.checkCodexTrust(m)
 	rep.checkClaudeCache()
 	return rep
+}
+
+// checkKeyStore finds out why a service does not start, which only its log says.
+func (r *Report) checkKeyStore() {
+	if d := oauth.FindDamage(""); d.Err != nil {
+		r.add(CheckResult{"vault.open", "fail", d.Err.Error(), d.Why + ", so the service does not start.", d.Way + ": " + d.Command})
+		return
+	}
+	r.add(CheckResult{"vault.open", "ok", "the encrypted store opens", "MCPScope can open its key store.", ""})
 }
 
 // badSettings says why MCPScope cannot use its settings file, and the way back.

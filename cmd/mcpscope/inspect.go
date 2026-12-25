@@ -395,7 +395,7 @@ func setupDoctor(fs *flag.FlagSet) action {
 }
 
 var checkNames = map[string]string{
-	"manifest.validate": "settings", "broker.config": "service", "broker.health": "service", "service.program": "service", "broker.servers": "servers",
+	"manifest.validate": "settings", "vault.open": "key store", "broker.config": "service", "broker.health": "service", "service.program": "service", "broker.servers": "servers",
 	"render.drift": "config files", "codex.trust": "Codex", "claude.needs_auth_cache": "Claude Code",
 }
 

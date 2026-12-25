@@ -1,11 +1,13 @@
 package status
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/brandonwie/mcpscope/internal/failure"
+	"github.com/brandonwie/mcpscope/internal/oauth"
 )
 
 func remote(name, signIn string) Server {
@@ -55,6 +57,10 @@ func TestAttention(t *testing.T) {
 		},
 		"settings that MCPScope cannot use": {
 			&Snapshot{damaged: "The file is damaged", oldData: true}, []string{"settings_damaged/critical////mcpscope doctor"},
+		},
+		"a key store that nobody can open is why the service does not start": {
+			&Snapshot{keys: oauth.Damage{Err: errors.New("no"), Why: "It is damaged", Way: "Move it away", Command: "mv vault vault-damaged"}},
+			[]string{"key_store_damaged/critical////mv vault vault-damaged"},
 		},
 		"settings of an older version replace the missing service": {
 			&Snapshot{oldData: true, Catalog: []Server{paused}, Repos: []Repo{repo("web-app", "sentry")}},

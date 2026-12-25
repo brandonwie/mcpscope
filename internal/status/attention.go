@@ -67,6 +67,13 @@ var rules = []struct {
 		command: "mcpscope migrate-home",
 	},
 	{
+		applies: func(s subject) bool { return s.service != nil && s.service.keys.Err != nil },
+		code:    "key_store_damaged", severity: Critical,
+		title:   "MCPScope cannot open its key store",
+		detail:  "{why}. The service does not start without it. {way}.",
+		command: "{repair}",
+	},
+	{
 		applies: func(s subject) bool { return s.service != nil && s.service.blocked },
 		code:    "service_offline", severity: Warning, // it may well run
 		title:   "The MCPScope service cannot be asked from here",
@@ -232,7 +239,8 @@ func (s subject) words() *strings.Replacer {
 		if s.service.byHand {
 			start = "mcpscope serve"
 		}
-		return strings.NewReplacer("{build}", build, "{start}", start, "{damage}", s.service.damaged)
+		return strings.NewReplacer("{build}", build, "{start}", start, "{damage}", s.service.damaged,
+			"{why}", s.service.keys.Why, "{way}", s.service.keys.Way, "{repair}", s.service.keys.Command)
 	case s.server != nil:
 		header, headers := "<header>", "its key"
 		if names := s.server.toSave; len(names) > 0 {
