@@ -27,7 +27,7 @@ struct AnswerBlock: View {
                     }
                     .help(line.detail ?? "")
                     Spacer(minLength: Theme.gap)
-                    if let title = line.button { button(title, line) }
+                    if let title = line.button { button(title, line) } else { CopyCommandButton(line.problem?.command) }
                 }
             }
         }
@@ -52,7 +52,7 @@ struct AnswerBlock: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: Theme.gap)
-            if let title = line.button { button(title, line).buttonStyle(.borderedProminent) }
+            if let title = line.button { button(title, line).buttonStyle(.borderedProminent) } else { CopyCommandButton(line.problem?.command) }
         }
         // The same height with and without a problem, so that the list below does not jump.
         .frame(minHeight: 44)

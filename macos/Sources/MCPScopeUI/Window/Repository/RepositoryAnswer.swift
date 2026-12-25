@@ -34,14 +34,16 @@ extension AppStore {
         return lines
     }
 
-    /// Other places lead to the page of a repository that misses config files. The page itself has the button that writes
-    /// them.
+    /// Show Details leads to the page of a repository. On that page it would do nothing, so there a line has the button that
+    /// writes missing config files, or none.
     func line(_ item: AttentionItem, in scope: Answer.Scope) -> Answer.Line {
         var line = line(item)
-        guard case let .repo(slug) = scope, item.missesConfigFiles else { return line }
-        // MCPScope has left some of them alone, and a second try would end the same way.
-        let repair: TestProblem.Repair = refusedFiles[slug]?.isEmpty == false ? .review : .rewriteFiles
-        (line.repair, line.button) = (repair, repair.title)
+        guard case let .repo(slug) = scope, item.repo == slug, item.server == nil, item.action == nil else { return line }
+        if item.missesConfigFiles {
+            // MCPScope has left some of them alone, and a second try would end the same way.
+            line.repair = refusedFiles[slug]?.isEmpty == false ? .review : .rewriteFiles
+        }
+        line.button = line.repair?.title
         return line
     }
 

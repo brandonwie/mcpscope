@@ -52,7 +52,7 @@ extension AppStore {
         if server.isUnknownToService && snapshot?.brokerReachable == true || problem?.isAboutUnknownServer == true {
             return isServiceNew ? ServerState("Starting…") : ServerState("Not loaded", .problem)
         }
-        return problem == nil ? nil : ServerState("Not working", .problem)
+        return problem.map { $0.stopsServer ? ServerState("Not working", .problem) : ServerState("Needs attention", short: "Attention", .problem) }
     }
 }
 

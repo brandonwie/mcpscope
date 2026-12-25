@@ -34,6 +34,8 @@ public struct AttentionItem: Codable, Equatable, Identifiable, Sendable {
     public var isPause: Bool { code == "server_paused" }
     /// Nothing is wrong. It is only good to know, such as one call that a server refused.
     public var isNotice: Bool { severity == .info && !isPause }
+    /// Agents cannot use the server. A warning of a newer CLI can also be about a server that works.
+    public var stopsServer: Bool { server != nil && ["sign_in_required", "header_missing", "server_error"].contains(code) }
 
     enum CodingKeys: String, CodingKey {
         case code, severity, title, detail, server, repo, action, command

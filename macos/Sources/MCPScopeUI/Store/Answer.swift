@@ -43,7 +43,7 @@ extension AppStore {
         }
         let items = attention.filter { concerns($0, scope) }
         let problems = unreadable + items.filter { $0.severity != .info }.map { line($0, in: scope) } + findings(in: scope, besides: items)
-        let pauses = items.filter(\.isPause).map(line), notices = items.filter(\.isNotice).map(line)
+        let pauses = items.filter(\.isPause).map(line), notices = items.filter(\.isNotice).map { line($0, in: scope) }
         // While everything that is on is paused, nothing works. Then the pause is the answer.
         if problems.isEmpty, !pauses.isEmpty, !hasReadyServer(in: scope) { return Answer(lines: pauses + notices) }
         return Answer(lines: (problems.isEmpty ? [fine(scope)] : problems) + pauses + notices)

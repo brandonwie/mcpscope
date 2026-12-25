@@ -64,9 +64,9 @@ private struct AnswerLine: View {
     private func remedy(for problem: AttentionItem) -> some View {
         let fix = Button(line.button ?? problem.buttonTitle) { store.fix(problem) }
             .disabled(line.glyph != .working && store.isFixing(problem))
-        if problem.action == nil {
-            // Nothing repairs it from here. A test tells if it still fails.
-            testButton
+        if problem.action == nil, problem.server == server.name {
+            // Nothing repairs it from here. A test tells if the server still fails.
+            if problem.stopsServer { testButton }
         } else if isHeadline, line.glyph != .paused {
             fix.buttonStyle(.borderedProminent)
         } else {

@@ -2,7 +2,7 @@ import MCPScopeCore
 import MCPScopeUI
 
 /// What the user has to repair before the service can start, a service that would not start again, config files that it
-/// could not write, and something that is only good to know.
+/// could not write, something that is only good to know, and rows of the status that no click repairs.
 @MainActor
 extension Scene {
     static let obstacles: [Scene] = pictures(of: "key-store", damagedKeyStore) + pictures(of: "newer-settings", newerSettings) + [
@@ -12,6 +12,8 @@ extension Scene {
         picture("panel", .panel, of: "missing-files", missingFiles),
     ] + [("panel", .panel), ("window-overview", .window(.overview)), ("window-health", .window(.health)),
          ("window-servers", .window(.servers("cloudflare-docs")))].map { place, surface in picture(place, surface, of: "refused-call", refusedCall) }
+        + [("panel", .panel), ("window-overview", .window(.overview)), ("window-health", .window(.health)), ("window-servers", .window(.servers("notion"))),
+           ("window-repository", .window(.repos("web-app")))].map { place, surface in picture(place, surface, of: "beside-t3code", besideT3Code) }
 
     /// Somebody has an entry with the same name in a file of web-app.
     static let unwritten: ChangedSample.Row = [
@@ -70,6 +72,18 @@ extension Scene {
                 ]
             }
         } }
+    }
+
+    /// All servers work. The rows are about another app, and about an agent that must start again.
+    private static func besideT3Code() -> ChangedSample {
+        ChangedSample { $0.editStatus = { $0["attention"] = [
+            ["code": "old_local_key", "severity": "warning", "title": "An agent in web-app uses an old key", "repo": "web-app",
+             "detail": "It gets no servers. Close and start it again.", "command": "mcpscope render --repo web-app"],
+            ["code": "also_in_t3code", "severity": "warning", "title": "T3 Code has its own notion", "server": "notion", "command": "",
+             "detail": "Agents in T3 Code use that one, so the switches of MCPScope do not count there. Take it out or rename it in T3 Code: Settings > Tools."],
+            ["code": "off_in_t3code", "severity": "info", "title": "linear is turned off in T3 Code", "server": "linear", "command": "",
+             "detail": "Agents in T3 Code do not load it, in any repository. Turn it on there: Settings > Tools > Found in your agents."],
+        ] } }
     }
 
     private static func newerSettings() -> ChangedSample {

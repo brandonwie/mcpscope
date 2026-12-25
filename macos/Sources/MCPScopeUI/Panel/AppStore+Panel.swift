@@ -72,24 +72,24 @@ extension AppStore {
     /// The words for a line whose problem has just gone away. Nil when it only went away for a moment, because
     /// the change failed.
     package func solved(_ line: PanelLine) -> PanelLine? {
-        guard let problem = line.problem, !problem.isNotice, failure(of: line) == nil else { return nil }
+        guard let problem = line.problem, !problem.isNotice, failure(of: line) == nil, let news = news(after: problem) else { return nil }
         var words = line
-        (words.glyph, words.detail, words.addition, words.button) = (.fine, nil, nil, nil)
-        if let name = problem.server {
-            if server(name) == nil {
-                words.title = "\(name) was removed"
-            } else if use(of: name).active.isEmpty {
-                words.title = "\(name) is off everywhere"
-            } else {
-                (words.title, words.detail) = ("\(name) works again", "Agents can use it now.")
-            }
-        } else if let slug = problem.repo {
-            words.title = repo(slug) == nil ? "\(slug) is disconnected"
-                : problem.missesConfigFiles ? "\(slug) has its config files" : "The folder of \(slug) is back"
-        } else {
-            words.title = "The service works again"
-        }
+        (words.glyph, words.addition, words.button) = (.fine, nil, nil)
+        (words.title, words.detail) = news
         return words
+    }
+
+    /// Nil when nobody can say what is better now: agents could use the server all the time, or only a newer tool knows.
+    private func news(after problem: AttentionItem) -> (title: String, detail: String?)? {
+        if let name = problem.server {
+            guard problem.isPause || problem.stopsServer else { return nil }
+            if server(name) == nil { return ("\(name) was removed", nil) }
+            return use(of: name).active.isEmpty ? ("\(name) is off everywhere", nil) : ("\(name) works again", "Agents can use it now.")
+        }
+        guard let slug = problem.repo else { return ("The service works again", nil) }
+        if repo(slug) == nil { return ("\(slug) is disconnected", nil) }
+        if problem.missesConfigFiles { return ("\(slug) has its config files", nil) }
+        return problem.action == .removeRepo ? ("The folder of \(slug) is back", nil) : nil
     }
 
     private func names(ofReposUsing server: String) -> String {

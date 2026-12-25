@@ -41,5 +41,23 @@ extension MCPScopeSmoke {
         cli.state.revision += 1
         await store.refresh().value
         try expect(store.answer().lines.map(\.title) == ["linear is paused", "Codex does not trust web-app yet"], "no notice at the top: \(store.answer())")
+        let page = store.answer(for: .repo("web-app")).lines
+        try expect(page.map(\.button) == ["Resume", nil] && page[1].problem?.command == "x", "no button that opens the same page: \(page)")
+    }
+
+    /// The command line tool also warns about a server that works, and about something in a repository that no click repairs.
+    static func checkRowsOfNewerTool() async throws {
+        let cli = PageBackend()
+        (cli.state.signedOut, cli.state.paused) = ([], [])
+        cli.state.attention = [
+            ["code": "a_second_server", "severity": "warning", "title": "T3 Code has its own notion", "server": "notion"],
+            ["code": "an_old_key", "severity": "warning", "title": "An agent in web-app uses an old key", "repo": "web-app", "command": "x"],
+        ]
+        let store = await makePageStore(cli)
+        let state = store.server("notion").flatMap(store.state)
+        try expect(state?.word == "Needs attention" && state?.glyph == .problem && store.server("linear").flatMap(store.state) == nil, "it works: \(String(describing: state))")
+        let panel = store.panelLines
+        try expect(panel.map(\.button) == ["Show Details", "Show Details"] && panel.allSatisfy { store.solved($0) == nil }, "nobody knows what is better after that: \(panel)")
+        try expect(store.answer(for: .repo("web-app")).lines.map(\.button) == ["Show Details", nil], "the way to the server, and none to the same page")
     }
 }
