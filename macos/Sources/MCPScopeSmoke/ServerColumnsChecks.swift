@@ -67,53 +67,20 @@ extension MCPScopeSmoke {
         try expect(headings(columns(500, versions)).isEmpty && headings(columns(1100, versions)) == versions, "whole names, or no checkboxes")
     }
 
-    static func checkServerTestWords() throws {
-        func summary(_ failures: [String], ok: Bool = false, more: String = "") throws -> TestSummary {
-            let list = String(decoding: try JSONEncoder().encode(failures), as: UTF8.self)
-            return TestSummary(try decode("""
-            {"ok": \(ok), "verdict": "", "repo_slug": "web-app", "server": "notion", "expected_endpoint": "", "failures": \(list), "warnings": []\(more)}
-            """))
-        }
-        let probe = #", "live_probe": {"endpoint": "", "http_status": 200, "upstream_tool_count": 1, "latency_ms": 87}"#
-        let pause = #", "kill_test": {"attempted": true, "passed": true, "tools_before_kill": 1, "tools_while_killed": 0, "tools_after_restore": 1, "restored_enabled": true, "detail": ""}"#
-        try expect(try summary([], ok: true).success == "Works.", "a test without numbers")
-        try expect(try summary([], ok: true, more: probe + pause).success == "Works: 1 tool in 87 ms. The pause works too.", "a test with a pause")
-        try expect(try summary([]).reasons.map(\.text) == ["The test failed."], "a failure without a reason")
-
-        let failed = try summary(["codex config check failed: no entry", "server \"notion-id\" requires sign-in (status=sign_in_required)",
-                                  "claude config check failed: wrong address", "something new"])
-        try expect(!failed.works && failed.reasons.map(\.text) == ["The Codex and Claude Code settings here do not point to MCPScope.", "notion needs a sign-in.", "something new"],
-                   "one reason for all agents: \(failed.reasons)")
-        try expect(failed.reasons.map(\.remedy) == [.rewriteFiles, .signIn, .testAgain], "what helps against each")
-        try expect(failed.source.split(separator: "\n").count == 4, "all words of the test for Copy")
-        // The entries that go around MCPScope: only a look at the repository helps, and the text names the file.
-        let around = ["The entry notion of Codex in ~/dev/web-app/.codex/config.toml belongs to another repository or server.",
-                      "The entry notion of Claude Code in ~/dev/web-app/.mcp.json goes directly to https://mcp.notion.example, not through MCPScope.",
-                      "notion is also in the global settings of Codex (~/.codex/config.toml). Codex can load it twice or go around MCPScope."]
-        let entries = try summary(around).reasons
-        try expect(entries.map(\.text) == around && entries.map(\.remedy) == [.rewriteFiles, .openRepository, .openRepository], "entries around MCPScope: \(entries)")
-
-        func pauseTest(restored: Bool, _ detail: String) throws -> TestSummary.Reason? {
-            let result = #"{"attempted": true, "passed": false, "tools_before_kill": 5, "tools_while_killed": 5, "tools_after_restore": 5,"#
-                + #" "restored_enabled": \#(restored), "detail": "\#(detail)"}"#
-            return try summary([detail], more: #", "kill_test": "# + result).reasons.first
-        }
-        let stuck = try pauseTest(restored: false, "MCPScope failed to re-enable notion after the test, so it is still paused")
-        try expect(stuck?.text == "notion is still paused after the test." && stuck?.remedy == .resume, "a pause that did not end")
-        let useless = try pauseTest(restored: true, "the server still had 5 tools while it was paused")
-        try expect(useless?.text == "The pause test of notion failed: the server still had 5 tools while it was paused" && useless?.remedy == .testAgain, "a pause without effect")
-
-        let answer = try summary(["loopback MCP probe failed: server is currently disabled"]).reasons
-        try expect(answer.map(\.text) == ["notion did not answer: server is currently disabled"] && answer[0].remedy == .testAgain, "the answer of the server is no word of the test")
-    }
-
     /// What the page makes of the tests: the first line, the table, the buttons, and when a test says nothing any more.
     static func checkServerTests() async throws {
         let shelf = Shelf()
         let store = await shelf.open()
-        func test(_ name: String, _ repo: String) throws -> TestSummary? { store.testSummary(of: try server(store, name), in: store.repo(repo)!) }
-        func buttons(_ name: String, _ repo: String) throws -> [TestSummary.Remedy?] {
-            try test(name, repo).map { store.reasons(of: $0, for: try server(store, name)).map(\.button) } ?? []
+        func test(_ name: String, _ repo: String) -> TestResult? { store.testResult(of: name, in: repo) }
+        func buttons(_ name: String, _ repo: String) -> [TestProblem.Repair] {
+            test(name, repo)?.problems.withButton(besides: store.repairsInFirstLines(about: name)).map(\.repair) ?? []
+        }
+        func repair(_ repair: TestProblem.Repair, of name: String) async throws {
+            guard let problem = test(name, "web-app")?.problems.first(where: { $0.repair == repair }) else { throw Failure(description: "no \(repair)") }
+            shelf.calls = []
+            store.repair(problem, in: "web-app")
+            try expect(store.isRepairing(problem, in: "web-app"), "one click is enough")
+            try await eventually("the repair, and then the test again") { !store.isRepairing(problem, in: "web-app") && !store.isTesting(store.repo("web-app")!) }
         }
 
         shelf.failures["web-app"] = ["codex config check failed: no entry", "mcpscope_list does not include notion", "loopback MCP probe failed: HTTP 502"]
@@ -122,39 +89,51 @@ extension MCPScopeSmoke {
         try expect(line.title == "The connection test in web-app failed" && line.glyph == .problem && store.repoOfFirstLine(about: try server(store, "notion")) == "web-app",
                    "no green check above a failed test: \(line)")
         try expect(store.serverRows.first { $0.name == "notion" }?.state?.word == "Test failed", "the same in the table")
-        try expect(try buttons("notion", "web-app") == [.rewriteFiles, nil, .testAgain], "one button for each remedy, at its last reason")
+        try expect(test("notion", "web-app")?.problems.count == 3 && buttons("notion", "web-app") == [.rewriteFiles, .tryAgain], "one button for each repair")
+        try expect(test("notion", "web-app")?.source.split(separator: "\n").count == 3, "all words of the test for Copy")
 
-        shelf.calls = []
-        await store.apply(.rewriteFiles, to: "notion", in: "web-app").value
-        try expect(shelf.calls == ["render", "verify web-app notion"], "the repair, and then the test again: \(shelf.calls)")
-        try expect(try buttons("notion", "web-app") == [nil, .testAgain], "what is still wrong")
+        try await repair(.rewriteFiles, of: "notion")
+        try expect(shelf.calls == ["render web-app", "verify web-app notion"], "only the files of this repository: \(shelf.calls)")
+        try expect(buttons("notion", "web-app") == [.tryAgain], "what is still wrong")
         shelf.failures["web-app"] = []
-        await store.apply(.testAgain, to: "notion", in: "web-app").value
-        try expect(try test("notion", "web-app")?.works == true && store.answer(for: .server("notion")).headline.title == "Works", "the test passes")
+        try await repair(.tryAgain, of: "notion")
+        try expect(test("notion", "web-app")?.success == "Works" && store.answer(for: .server("notion")).headline.title == "Works", "the test passes")
         await store.testConnection(of: "github", in: "web-app").value
         try expect(store.answer(for: .server("github")).headline.title == "Works", "a test knows it before the service has connected")
 
         // A newer state can show that the old success says nothing any more.
         shelf.set("notion", ["killed": true, "oauth_status": "disabled"])
         await store.refresh().value
-        try expect(try test("notion", "web-app") == nil, "no success beside a pause")
+        try expect(test("notion", "web-app") == nil, "no success beside a pause")
         shelf.set("notion", ["killed": false, "oauth_status": "authenticated"])
         shelf.repos[3]["servers"] = [Shelf.use("notion", on: false), Shelf.use("linear", on: true)]
         await store.refresh().value
-        try expect(try test("notion", "web-app") == nil, "no result where the server is off")
+        try expect(test("notion", "web-app") == nil, "no result where the server is off")
 
         // The first lines have the button for a sign-in, and after the sign-in the reason is gone.
         shelf.failures["web-app"] = ["server \"linear\" requires sign-in (status=sign_in_required)"]
         shelf.warn("linear", "sign_in")
         await store.testConnection(of: "linear", in: "web-app").value
         await store.refresh().value
-        try expect(try test("linear", "web-app")?.works == false && buttons("linear", "web-app") == [nil], "not the same button twice")
+        try expect(test("linear", "web-app")?.problems.map(\.repair) == [.signIn] && buttons("linear", "web-app") == [], "not the same button twice")
         shelf.set("linear", ["oauth_status": "authenticated"])
         await store.refresh().value
         try expect(try test("linear", "web-app") == nil && store.failedTests(of: server(store, "linear")).isEmpty, "a reason that is gone")
 
+        // The service learns a server also without a new start. Then the reason from before says nothing any more.
+        shelf.set("vercel", ["auth_tier": "broker", "oauth_status": "unregistered"])
+        shelf.repos[3]["servers"] = [Shelf.use("vercel", on: true)]
+        await store.refresh().value
+        shelf.failures["web-app"] = ["server \"vercel\" is not registered in daemon"]
+        await store.testConnection(of: "vercel", in: "web-app").value
+        try expect(buttons("vercel", "web-app") == [.restartService], "a server that the service does not know")
+        shelf.set("vercel", ["oauth_status": "not_needed"])
+        await store.refresh().value
+        try expect(test("vercel", "web-app") == nil, "no old reason after that")
+
         // A test that could not run has its own words.
         await store.testConnection(of: "notion", in: "api-server").value
-        try expect(try test("notion", "api-server")?.reasons.first?.remedy == .testAgain && buttons("notion", "api-server") == [.testAgain], "a test that could not run")
+        try expect(test("notion", "api-server")?.problems.count == 1 && buttons("notion", "api-server") == [.tryAgain]
+            && test("notion", "api-server")?.source.isEmpty == false, "a test that could not run")
     }
 }

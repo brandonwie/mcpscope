@@ -70,10 +70,15 @@ extension AppStore {
         answer(for: .server(server)).lines.contains { $0.problem?.action == action }
     }
 
+    /// The same for all repairs that a connection test can ask for.
+    package func repairsInFirstLines(about server: String) -> Set<TestProblem.Repair> {
+        Set(TestProblem.Repair.allCases.filter { repair in repair.action.map { firstLinesOffer($0, for: server) } ?? false })
+    }
+
     /// The service has a connection and knows the tools, or a test has passed.
     private func hasWorked(_ server: CatalogServerRow) -> Bool {
         if server.isConnected, let tools = server.toolCount, tools > 0 { return true }
-        return repos.contains { testSummary(of: server, in: $0)?.works == true }
+        return repos.contains { testResult(of: server.name, in: $0.slug)?.success != nil }
     }
 
     /// Why nobody can say yet if a server works.

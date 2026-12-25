@@ -43,6 +43,10 @@ extension MCPScopeSmoke {
             return try JSONDecoder().decode(VerifyReport.self, from: JSONSerialization.data(withJSONObject: json.merging(more) { $1 }))
         }
         try expect(try report().success == "14 tools, 212 ms" && report().problems.isEmpty, "a result in a few words")
+        try expect(try report(more: ["live_probe": NSNull()]).success == "Works", "a test without numbers")
+        let pause = ["attempted": true, "passed": true, "tools_before_kill": 5, "tools_while_killed": 0, "tools_after_restore": 5, "restored_enabled": true, "detail": ""] as [String: Any]
+        try expect(try report(more: ["kill_test": pause]).notes == ["The pause of notion works too."], "a test with a pause")
+        try expect(try report(more: ["ok": false]).problems.map(\.text) == ["The test failed."], "a failure without a reason")
         try expect(try report(tools: 1, time: 2310).success == "1 tool, \(2.3.formatted(.number.precision(.fractionLength(1)))) s", "one tool, seconds")
 
         // The texts of `mcpscope verify`, and what the page says instead.

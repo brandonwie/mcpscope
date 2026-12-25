@@ -59,7 +59,7 @@ private struct ServerWithSwitch: View {
             }
             if let result, let own, !(own.problems.isEmpty && own.notes.isEmpty) {
                 TestFindings(problems: own.problems, notes: own.notes, repo: repo,
-                             above: shared.problems.filter(result.problems.contains), first: first)
+                             offered: Set(shared.problems.filter(result.problems.contains).map(\.repair)), first: first)
             }
             if let reason { Text(reason).detailText() }
         }
@@ -160,6 +160,10 @@ private struct RepositoryServerMenu: View {
             let reason = store.whyNotTested(server)
             Button("Test Connection") { store.testConnections(in: repo.slug, of: [server.name]) }
                 .disabled(reason != nil).help(reason ?? "")
+            // The words of the test itself, for somebody who looks for the cause.
+            if let source = store.testResult(of: server.name, in: repo.slug)?.source, !source.isEmpty {
+                Button("Copy Test Result") { Clipboard.copy(source) }
+            }
             if store.canPause(server.name) {
                 Button(server.isPaused ? "Resume" : "Pause Everywhere") { store.setPaused(!server.isPaused, server: server.name) }
                     .disabled(store.serviceObstacle != nil).help(store.serviceObstacle ?? "")

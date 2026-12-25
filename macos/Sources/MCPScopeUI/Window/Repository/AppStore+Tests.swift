@@ -23,14 +23,20 @@ extension AppStore {
         repo.servers.contains { connectionTest(of: $0.name, in: repo.slug).isLoading }
     }
 
+    public func isTesting(_ server: CatalogServerRow) -> Bool {
+        repos.contains { connectionTest(of: server.name, in: $0.slug).isLoading }
+    }
+
+    /// The repositories where the last test of a server failed.
+    public func failedTests(of server: CatalogServerRow) -> [String] {
+        repos.map(\.slug).filter { testResult(of: server.name, in: $0)?.problems.isEmpty == false }
+    }
+
     /// When the results on the page were made, such as "Tested at 10:31". The oldest one counts, so that no
     /// result looks newer than it is. Nil without results.
     public func testedText(of repo: RepoRow, now: Date = Date()) -> String? {
         let results = repo.servers.map { connectionTest(of: $0.name, in: repo.slug) }.filter { $0.value != nil || $0.error != nil }
-        guard let date = results.compactMap(\.loadedAt).min() else { return nil }
-        return Calendar.current.isDate(date, inSameDayAs: now)
-            ? "Tested at \(date.formatted(date: .omitted, time: .shortened))"
-            : "Tested on \(date.formatted(date: .abbreviated, time: .shortened))"
+        return results.compactMap(\.loadedAt).min().map { TestResult.when($0, now: now) }
     }
 
     /// Why a test of this server cannot pass now. Nil when a test makes sense.

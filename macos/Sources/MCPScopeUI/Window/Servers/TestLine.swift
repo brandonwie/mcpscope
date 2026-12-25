@@ -1,51 +1,43 @@
 import MCPScopeCore
 import SwiftUI
 
-/// The last test of a server in one repository. After a failed one each reason has the button that helps.
+/// The last test of a server in one repository.
 struct TestLine: View {
     @Environment(AppStore.self) private var store
     let server: CatalogServerRow
     let repo: RepoRow
 
     var body: some View {
-        let isTesting = store.connectionTest(of: server.name, in: repo.slug).isLoading
-        if let summary = store.testSummary(of: server, in: repo) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                GlyphView(glyph: summary.works ? .fine : .problem, size: 12).frame(width: 14)
-                VStack(alignment: .leading, spacing: 4) {
-                    if let success = summary.success { Text(success).textSelection(.enabled) }
-                    reasons(of: summary)
-                    HStack(spacing: 10) {
-                        // The old result stays until the new one is there.
-                        if isTesting {
-                            progress
-                        } else if let time = summary.time {
-                            Text("Last test: \(RequestRow.time(time, seconds: false))").foregroundStyle(.detail)
+        if let result = store.testResult(of: server.name, in: repo.slug) {
+            if let date = result.date {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    GlyphView(glyph: result.success == nil ? .problem : .fine, size: 12).frame(width: 14)
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let success = result.success { Text(success).textSelection(.enabled) }
+                        findings(of: result)
+                        HStack(spacing: 10) {
+                            // The old result stays until the new one is there.
+                            if result.isRunning { progress } else { Text(TestResult.when(date)).foregroundStyle(.detail) }
+                            if !result.source.isEmpty { Button("Copy") { Clipboard.copy(result.source) }.buttonStyle(.link) }
                         }
-                        if !summary.works { Button("Copy") { Clipboard.copy(summary.source) }.buttonStyle(.link) }
                     }
+                    .font(.detail)
                 }
-                .font(.detail)
+                .fixedSize(horizontal: false, vertical: true)
+            } else {
+                progress
             }
-            .fixedSize(horizontal: false, vertical: true)
-        } else if isTesting {
-            progress
         }
     }
 
-    private func reasons(of summary: TestSummary) -> some View {
-        let reasons = store.reasons(of: summary, for: server)
-        let first = store.repoOfFirstLine(about: server) == repo.slug ? reasons.compactMap(\.button).first : nil
-        return ForEach(reasons, id: \.reason.id) { reason, remedy in
-            Text(reason.text).lineLimit(6).textSelection(.enabled).help(reason.text)
-            if let remedy {
-                let button = Button(remedy.title) { store.apply(remedy, to: server.name, in: repo.slug) }
-                    .controlSize(.small)
-                    .disabled(store.isApplying(remedy, to: server.name, in: repo.slug))
-                // The headline is about this test, and the view has only one prominent button.
-                Group { if remedy == first { button.buttonStyle(.borderedProminent) } else { button } }
-                    .padding(.bottom, 4)
-            }
+    @ViewBuilder
+    private func findings(of result: TestResult) -> some View {
+        if !(result.problems.isEmpty && result.notes.isEmpty) {
+            let offered = store.repairsInFirstLines(about: server.name)
+            // The headline is about this test, and the view has only one prominent button.
+            let isHeadline = store.repoOfFirstLine(about: server) == repo.slug
+            TestFindings(problems: result.problems, notes: result.notes, repo: repo, offered: offered, isNarrow: true,
+                         first: isHeadline ? result.problems.withButton(besides: offered).first : nil)
         }
     }
 

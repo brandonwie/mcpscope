@@ -143,6 +143,7 @@ extension AppStore {
             service: snapshot?.brokerReachable == true ? snapshot?.instanceID ?? "" : nil,
             agents: Set(repo.vendors), isMissing: repo.isMissing, isOn: server.enabled, isLive: server.isGateway,
             isPaused: server.isPaused, isSignedOut: [.required, .secretMissing].contains(server.signIn),
+            isUnknown: server.isUnknownToService,
             command: "\(server.effectiveStdioMode) \(server.commandPreview)"
         )
     }
@@ -199,7 +200,7 @@ struct TestedState: Equatable {
     /// The run of the service, or nil while it does not answer.
     let service: String?
     let agents: Set<String>
-    let isMissing, isOn, isLive, isPaused, isSignedOut: Bool
+    let isMissing, isOn, isLive, isPaused, isSignedOut, isUnknown: Bool
     let command: String
 }
 
