@@ -64,6 +64,7 @@ private func window(for scene: Scene, store: AppStore, _ options: Options) -> NS
     let window = ActiveLookingPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: style, backing: .buffered, defer: false)
     window.looksActive = !options.isInactive
     window.hidesOnDeactivate = false
+    window.isReleasedWhenClosed = false
     window.isFloatingPanel = false
     window.title = "MCPScope"
     if case .settings = scene.surface { window.title = "MCPScope Settings" }
@@ -97,8 +98,8 @@ private func window(for scene: Scene, store: AppStore, _ options: Options) -> NS
     return window
 }
 
-/// All windows are made before the first picture. With all scenes that takes longer than a notice stays, a service starts
-/// or the store waits for a sign-in. Here none of them ends.
+/// The windows of a group are made before its first picture. That can take longer than a notice stays, a service starts or
+/// the store waits for a sign-in. Here none of them ends.
 private let endless: AppStore.Timing = {
     var timing = AppStore.Timing()
     let hour = Duration.seconds(3600)
@@ -106,9 +107,20 @@ private let endless: AppStore.Timing = {
     return timing
 }()
 
+/// Returns the names of the pictures that the system refused.
 @MainActor
-private func render(to folder: String, _ options: Options) async {
+private func render(to folder: String, _ options: Options) async -> [String] {
     let scenes = Scene.all.filter { scene in options.names.isEmpty || options.names.contains { scene.name.hasPrefix($0) } }
+    // In groups: with the windows of all scenes open at once, this needs several gigabytes, and a small computer never ends.
+    var missing: [String] = []
+    for start in stride(from: 0, to: scenes.count, by: 12) {
+        missing += await render(Array(scenes[start ..< min(start + 12, scenes.count)]), to: folder, options)
+    }
+    return missing
+}
+
+@MainActor
+private func render(_ scenes: [Scene], to folder: String, _ options: Options) async -> [String] {
     var ready: [(NSWindow, String, AppStore)] = []
     var acts: [@MainActor () async -> Void] = []
     for scene in scenes {
@@ -144,14 +156,23 @@ private func render(to folder: String, _ options: Options) async {
         return shot
     }
     // The system refuses some of the pictures when it has to take many at once.
+    var missing: [String] = []
     for start in stride(from: 0, to: ready.count, by: 8) {
         let shots = ready[start ..< min(start + 8, ready.count)].map { window, name, _ in (window, name, shoot(window, name)) }
         for (window, name, shot) in shots {
             shot.waitUntilExit()
-            if shot.terminationStatus != 0 { shoot(window, name).waitUntilExit() }
+            var last = shot
+            for _ in 1 ... 5 where last.terminationStatus != 0 {
+                try? await Task.sleep(for: .seconds(0.2))
+                last = shoot(window, name)
+                last.waitUntilExit()
+            }
+            if last.terminationStatus != 0 { missing.append(name) }
             print("\(name).png \(Int(window.frame.width))x\(Int(window.frame.height))")
         }
     }
+    for (window, _, _) in ready { window.close() }
+    return missing
 }
 
 guard CommandLine.arguments.count > 1 else {
@@ -163,7 +184,8 @@ try FileManager.default.createDirectory(atPath: folder, withIntermediateDirector
 if CommandLine.arguments.contains("--contrast") { increaseContrast() }
 NSApplication.shared.setActivationPolicy(.accessory)
 Task { @MainActor in
-    await render(to: folder, Options(Array(CommandLine.arguments.dropFirst(2))))
-    exit(0)
+    let missing = await render(to: folder, Options(Array(CommandLine.arguments.dropFirst(2))))
+    if !missing.isEmpty { print("the system refused \(missing.count) pictures: \(missing.joined(separator: ", "))") }
+    exit(missing.isEmpty ? 0 : 1)
 }
 NSApplication.shared.run()
