@@ -21,33 +21,41 @@ extension AttentionItem {
 }
 
 extension AppStore {
-    /// Asks if Codex may use all settings in this repository. Only the button of the question changes something.
+    /// Asks if Codex may use all settings in this repository. Only the button of the question changes something, and only for
+    /// the folder that the question names.
     func askToLetCodexUse(_ slug: String, about row: AttentionItem, after news: String? = nil) {
+        guard let repo = repo(slug) else { return }
         let seen = seen(.codexTrust(slug), row)
         ask("Let Codex use the settings of \(slug)?",
             "Codex then uses all settings in the .codex folder of this repository, not only the ones of MCPScope."
                 + (row.isRefusal ? "\n\nYou told Codex before not to trust this folder." : ""),
-            after: news, button: "Let Codex Use It", about: .codexTrust(slug)) { [self] in
-            repeatTests(in: slug, after: letCodexUse(slug, seen))
+            after: news, command: repo.shortPath, button: "Let Codex Use It", about: .codexTrust(slug)) { [self] in
+            letCodexUse(slug, in: repo.fullPath, seen)
         }
     }
 
-    private func letCodexUse(_ slug: String, _ seen: Seen) -> Task<Void, Never> {
+    private func letCodexUse(_ slug: String, in folder: String, _ seen: Seen) {
         change(.codexTrust(slug), failure: "Could not let Codex use the settings of \(slug)") { [self] in
+            // While the question was open, Codex can have heard a no, and another folder can have got the name.
             if let news = try await whatChanged(since: seen) {
-                let found = scan.value?.repos.first { $0.connectedSlug == slug }
-                guard let row = attention.first(where: { $0.ignoredByCodex == slug }) ?? found.flatMap(rowAboutCodex) else {
-                    return post(.warning, news, about: .codexTrust(slug))
-                }
+                guard let row = rowAboutCodex(slug) else { return post(.warning, news, about: .codexTrust(slug)) }
                 return askToLetCodexUse(slug, about: row, after: news)
             }
-            postCodexTrust(try await backend.trustCodex(repo: slug), of: slug)
-            // The service reports no change of the settings of Codex, so nobody else reads these again. Until the new checks are
-            // there, the page shows the old ones, and this one is not true any more.
-            health.value?.checks.removeAll { $0.name == "codex.trust" }
-            if health.value != nil { loadHealth() }
+            postCodexTrust(try await backend.trustCodex(repoPath: folder), of: slug)
             if backups.value != nil { loadBackups() }
-            for found in scan.value?.repos ?? [] where found.connectedSlug == slug { await checkAgain(found.root) }
+            await readAgainAboutCodex(in: [slug]).value
+        }
+    }
+
+    /// Codex trusts these repositories now. The service reports no change of the settings of Codex, so nobody else reads these
+    /// again. Until the new checks are there, the page shows the old ones, and this one is not true any more.
+    @discardableResult
+    func readAgainAboutCodex(in slugs: [String]) -> Task<Void, Never> {
+        guard !slugs.isEmpty else { return Task {} }
+        health.value?.checks.removeAll { $0.name == "codex.trust" }
+        if health.value != nil { loadHealth() }
+        return Task {
+            for found in scan.value?.repos ?? [] where found.connectedSlug.map(slugs.contains) == true { await checkAgain(found.root) }
         }
     }
 
@@ -77,5 +85,17 @@ extension AppStore {
         case .refused?: return AttentionItem(ignoredByCodex: slug, isRefusal: true)
         default: return nil
         }
+    }
+
+    /// What the pages say about Codex in this repository now.
+    private func rowAboutCodex(_ slug: String) -> AttentionItem? {
+        attention.first { $0.ignoredByCodex == slug }
+            ?? scan.value?.repos.first { $0.connectedSlug == slug }.flatMap { rowAboutCodex(in: $0) }
+    }
+
+    /// The status says nothing about this found repository, only its last check does. Codex can have heard a yes since then.
+    func hasOldAnswerAboutCodex(_ found: FoundRepo) -> Bool {
+        guard let slug = found.connectedSlug, !attention.contains(where: { $0.ignoredByCodex == slug }) else { return false }
+        return found.audit?.conflicts.contains { $0.code == "codex_missing_trust_row" } == true
     }
 }

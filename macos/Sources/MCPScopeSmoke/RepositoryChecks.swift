@@ -99,13 +99,13 @@ extension MCPScopeSmoke {
         try expect(try found([(direct, "claude")], ["claude config check failed: x", "codex config check failed: x"]).problems.map(\.repair)
             == [.rewriteFiles, .review], "the other agent has a problem of its own")
 
-        // The trust of Codex is missing for the folder and for each worktree.
-        let trust = (0..<3).map { ["severity": "warning", "code": "codex_missing_trust_row", "vendor": "codex", "message": "trust \($0)"] }
-        let entry = ["severity": "warning", "code": "claude_project_entry_shadows", "vendor": "claude", "server": "notion", "message": "entry"]
-        let notes = try report([], trust.map { $0["message"]! } + ["entry", "something else"], more: ["conflicts": trust + [entry]]).notes
-        try expect(notes.count == 3 && notes[0].hasPrefix("Codex does not trust this folder yet") && notes[0].hasSuffix("once and accept.")
-            && notes[1] == "Claude Code has its own entry for notion in this folder, and it can win over this one."
-            && notes[2] == "something else", "each note once: \(notes)")
+        // The folder and its worktree each have the same two problems. The status has a row about one of them.
+        let doubled = ["codex_missing_trust_row": "codex", "claude_project_entry_shadows": "claude"].flatMap { code, agent in
+            (0..<2).map { ["severity": "warning", "code": code, "vendor": agent, "server": "notion", "message": "\(code) \($0)"] }
+        }
+        let notes = try report([], doubled.map { $0["message"]! } + ["something else"], more: ["conflicts": doubled]).notes
+        try expect(notes == ["Claude Code has its own entry for notion in this folder, and it can win over this one.", "something else"],
+                   "each note once, and nothing that the status says: \(notes)")
 
         func pauseTest(_ text: String, isBack: Bool) throws -> VerifyReport {
             try report([text], more: ["kill_test": ["attempted": true, "passed": false, "tools_before_kill": 5, "tools_while_killed": 5,

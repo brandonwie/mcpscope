@@ -96,8 +96,10 @@ extension Scene {
     }
 
     /// The config files lead to other places, and Codex has never opened the folder or its two worktrees.
+    /// The tests find that too, but the row with the button has said it already.
     private static func elsewhere() -> RepositorySample {
-        let sample = RepositorySample(), trust = ["", "-checkout", "-hotfix"].map { "Codex does not trust web-app\($0)" }
+        let sample = RepositorySample { $0["attention"] = [RepositorySample.ignoredByCodex("web-app")] }
+        let trust = ["", "-checkout", "-hotfix"].map { "Codex does not trust web-app\($0)" }
         let conflicts = trust.map { RepositorySample.conflict("codex_missing_trust_row", "codex", $0) }
         for server in ["notion", "sentry"] { sample.reports[server] = ["warnings": trust, "conflicts": conflicts] }
         sample.reports["figma"] = [

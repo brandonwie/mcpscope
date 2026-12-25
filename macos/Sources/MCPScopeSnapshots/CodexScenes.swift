@@ -53,16 +53,17 @@ extension Scene {
         await store.connect(repo).value
     }
 
-    /// The change and its restore, newest first.
+    /// The change, its restore and the restore of that one, newest first.
     private static func changes() -> ChangedSample {
-        let settings: [ChangedSample.Row] = [
-            ["kind": "codex_trust", "vendor": "codex", "entry_type": "file", "original_path": NSHomeDirectory() + "/.codex/config.toml"],
-        ]
-        func backup(_ id: String, _ kind: String, _ secondsAgo: Double) -> ChangedSample.Row {
-            ["id": id, "kind": kind, "created_at": ChangedSample.time(secondsAgo), "completed_at": ChangedSample.time(secondsAgo - 1),
-             "repo_slug": "web-app", "repo_path": "", "items": settings, "size_bytes": 2_300]
+        func backup(_ id: String, _ kind: String, _ secondsAgo: Double, trust: String = "trusted") -> ChangedSample.Row {
+            let settings: ChangedSample.Row = ["kind": "codex_trust", "vendor": "codex", "entry_type": "file", "trust_level": trust,
+                                               "original_path": NSHomeDirectory() + "/.codex/config.toml"]
+            return ["id": id, "kind": kind, "created_at": ChangedSample.time(secondsAgo), "completed_at": ChangedSample.time(secondsAgo - 1),
+                    "repo_slug": "web-app", "repo_path": "", "items": [settings], "size_bytes": 2_300]
         }
-        return ChangedSample { $0.moreBackups = [backup("trust", "trust", 40), backup("taken-back", "restore", 400), backup("trust-before", "trust", 500)] }
+        return ChangedSample {
+            $0.moreBackups = [backup("given-back", "restore", 40), backup("taken-back", "restore", 400, trust: ""), backup("trust", "trust", 500)]
+        }
     }
 }
 
@@ -84,19 +85,12 @@ private final class CodexSample: PartialBackend {
     func status() async throws -> StatusSnapshot {
         try changed(await sample.status()) { json in
             let isConnected = EditedSample.rows(json["repos"]).contains { $0["slug"] as? String == repo }
-            json["attention"] = isConnected && trust != "trusted" ? [row] : []
+            json["attention"] = isConnected && trust != "trusted" ? [RepositorySample.ignoredByCodex(repo, isRefusal: trust == "refused")] : []
         }
     }
 
-    private var row: [String: Any] {
-        ["code": "codex_not_trusted", "severity": "info", "title": "Codex does not use the servers of \(repo)", "repo": repo,
-         "command": "mcpscope trust \(repo)",
-         "detail": trust == "refused" ? "You told Codex not to trust the folder, so it ignores the settings in it."
-             : "It ignores the settings of a folder that it does not trust. Codex asks for that in a terminal, and other apps do not."]
-    }
-
     /// A link to another file is what stops this change most often.
-    func trustCodex(repo: String) async throws -> TrustResult {
+    func trustCodex(repoPath: String) async throws -> TrustResult {
         switch command {
         case .works: break
         case .hangs: try await Task.sleep(for: .seconds(3600))

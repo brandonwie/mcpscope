@@ -101,27 +101,34 @@ private struct Headline: View {
     }
 }
 
-/// A further problem or a pause. It has one line, and a second one only when its button did not help.
+/// A further problem or a pause. It has one line, and the reason below it only when its button did not help.
 private struct FurtherLine: View {
     @Environment(AppStore.self) private var store
     let line: PanelLine
 
     var body: some View {
-        HStack(spacing: 0) {
-            Glyph(line: line, size: 14).padding(.trailing, Theme.gap)
-            PlaceLink(line: line) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(line.title).font(.system(size: 13)).lineLimit(3)
-                    if let failure = store.failure(of: line) {
-                        Text(failure.sentence).font(.detail).foregroundStyle(.detail).lineLimit(2)
-                    }
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 0) {
+                Glyph(line: line, size: 14).padding(.trailing, Theme.gap)
+                PlaceLink(line: line) {
+                    Text(line.title).font(.system(size: 13)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
                 }
-                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: Theme.gap)
+                LineButton(line: line).buttonStyle(.bordered)
             }
-            Spacer(minLength: Theme.gap)
-            LineButton(line: line).buttonStyle(.bordered)
+            .frame(minHeight: 24)
+            // Beside the button there is no room for a reason, and the title has already said what does not work.
+            if let failure = store.failure(of: line) {
+                PlaceLink(line: line) {
+                    Text(failure.detail ?? failure.text)
+                        .font(.detail)
+                        .foregroundStyle(.detail)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.leading, Theme.gutter + Theme.gap)
+            }
         }
-        .frame(minHeight: 24)
     }
 }
 

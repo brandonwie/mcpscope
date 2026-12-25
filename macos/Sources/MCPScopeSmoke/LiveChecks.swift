@@ -42,7 +42,7 @@ extension MCPScopeSmoke {
         guard let again = store.scan.value?.repos.first else { throw Failure(description: "expected a repo") }
         await store.connect(again).value
         try expect(store.repo("web-app") != nil, "a repo that is connected again")
-        try await checkCodexTrust(store, in: home)
+        try await checkCodexTrust(cli, store, in: home)
 
         // Import a server that an agent has in its global config.
         let claude = home.appendingPathComponent(".claude")

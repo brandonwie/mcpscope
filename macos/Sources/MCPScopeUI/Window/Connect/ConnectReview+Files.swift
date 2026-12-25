@@ -133,11 +133,6 @@ extension ConnectReview {
         return notes + brokenFiles + conflictNotes + planNotes
     }
 
-    /// The notes below the row about Codex, which says the same as one of them and has a button.
-    package func notes(below row: AttentionItem?) -> [String] { row == nil ? notes : notes.filter { $0 != Self.codexNote } }
-
-    private static let codexNote = "Codex does not trust this folder yet, so it ignores its settings. Open the folder once in Codex and accept."
-
     /// What else connecting it does, and the files that do not go back when an agent leaves.
     private var planNotes: [String] {
         let folder = (repo.root as NSString).abbreviatingWithTildeInPath + "/"
@@ -170,7 +165,11 @@ extension ConnectReview {
 
     /// Every conflict that nothing else on the page tells. One line for all agents with the same one.
     private var conflictNotes: [String] {
-        let told = ["global_direct_shadows_or_duplicates", "claude_project_entry_shadows", "foreign_managed_stub"]
+        var told = ["global_direct_shadows_or_duplicates", "claude_project_entry_shadows", "foreign_managed_stub"]
+        // Where Codex gets servers from MCPScope, a row with a button says it, and that row is always up to date. It says nothing
+        // when Codex trusts the repository, but not one of its worktrees.
+        let isInRow = row?.vendors.contains("codex") == true && place(of: conflicts("codex_missing_trust_row")).hasPrefix("here")
+        if isInRow { told.append("codex_missing_trust_row") }
         var notes: [String] = []
         for conflict in repo.audit?.conflicts ?? [] where !told.contains(conflict.code) {
             // The option for Claude Code or the line about an agent that is left out says it.
@@ -202,7 +201,10 @@ extension ConnectReview {
         case "wrong_broker_endpoint": return "The entry for \(server) points to another repository (\(agents))."
         case "legacy_broker_endpoint": return "The entry for \(server) uses an old address (\(agents))."
         case "git_tracked_team_config": return "\(file(of: conflict)) is shared in Git. MCPScope never changes it."
-        case "codex_missing_trust_row": return Self.codexNote
+        case "codex_missing_trust_row" where !place.hasPrefix("here"):
+            return "Codex does not trust the settings \(place), so it ignores them."
+        case "codex_missing_trust_row":
+            return "Codex does not trust this folder yet, so it ignores its settings. Open the folder once in Codex and accept."
         case "blocked_file": // The message starts with the whole path.
             return conflict.message.replacingOccurrences(of: (repo.root as NSString).abbreviatingWithTildeInPath + "/", with: "")
         default: return Self.inApp(conflict.message)

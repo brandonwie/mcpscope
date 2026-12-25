@@ -14,17 +14,16 @@ struct ReviewRows: View {
 
     var body: some View {
         let review = ConnectReview(repo, connected: store.repos), isOpen = opensReview || review.isOpen
-        let codex = store.rowAboutCodex(in: repo), notes = review.notes(below: codex)
         Group {
             if let choiceNote { Text(choiceNote).fixedSize(horizontal: false, vertical: true) }
             state(review, isOpen: isOpen)
-            if let codex { row(codex) }
+            if let codex = store.rowAboutCodex(in: repo) { row(codex) }
             if isOpen, repo.audit != nil, repo.isInGit {
                 if !repo.options.readOnly, isOffered(review) { servers(review) }
                 if !repo.options.readOnly { agents(review) }
                 options(review)
             }
-            if !notes.isEmpty { self.notes(notes) }
+            if !review.notes.isEmpty { notes(review.notes) }
             if isOpen, isOffered(review) { buttons(review) }
         }
         .padding(.leading, isListed ? 14 + Theme.gap : 0)
