@@ -155,7 +155,7 @@ All tests ran against isolated disposable `/tmp` git repositories, isolated `HOM
 
 ### 8.2 Remaining Empirical Item (Non-Blocking for Phase 1)
 - **Claude Code `2.1.353` live multi-turn `list_changed` & `404` recovery:** Could not run interactive LLM turns because `claude auth status` reported `loggedIn: false` on this host (`claude mcp list` wire/auth/nested/tracked probes all passed). Re-run the single-process multi-turn harness against `claude` after running `claude auth login` before finalizing Claude Plane A refresh telemetry copy.
-- **Note on complementary process-restart/resume research:** Separate Relay session research (`/Users/brandonwie/.t3/projects/relay-agent-hub/tmp/reports/relay-session-mcp-research.md`) independently confirmed that fresh per-turn CLI invocations (`claude --resume --strict-mcp-config`, `codex exec resume -c mcp_servers.<name>.enabled=...`) achieve off->on->off via process restart + resume, whereas warm `codex app-server` threads do not reload MCP selections — matching our single-process Codex `0.179.0` findings above.
+- **Note on complementary process-restart/resume research:** Separate session research independently confirmed that fresh per-turn CLI invocations (`claude --resume --strict-mcp-config`, `codex exec resume -c mcp_servers.<name>.enabled=...`) achieve off->on->off via process restart + resume, whereas warm `codex app-server` threads do not reload MCP selections — matching our single-process Codex `0.179.0` findings above.
 
 ---
 

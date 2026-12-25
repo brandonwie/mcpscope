@@ -139,7 +139,7 @@ func TestSecretRefsAllowedWhileRealCredentialsRejectedAndContractHomeSafe(t *tes
 			t.Errorf("expected RedactText not to flag safe ref %s", tc)
 		}
 	}
-	uriTpl := `{"args":["--uri-template","postgresql://app:{password}@127.0.0.1:25432/mono"]}`
+	uriTpl := `{"args":["--uri-template","postgresql://app:{password}@127.0.0.1:25432/app"]}`
 	if err := CheckNoSecrets(uriTpl); err != nil {
 		t.Errorf("expected safe URI template placeholder to pass, got %v", err)
 	}
