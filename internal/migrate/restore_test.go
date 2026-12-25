@@ -376,3 +376,37 @@ func TestRestoreLeavesWhatIsBehindALinkAlone(t *testing.T) {
 	s.restore(rep.UndoBackupID)
 	s.same("after the undo", s.work(), before)
 }
+
+// Version 0.2 kept its settings in another folder. A restore of its backup after the move changed that old
+// file, which nothing reads any more, and took the config files away from a repository that stayed connected.
+func TestRestoreRefusesABackupOfVersion02(t *testing.T) {
+	s := newSandbox(t)
+	web := s.newRepo("web-app")
+	old := catalog("notion")
+	old.Repos["web-app"] = manifest.RepoConfig{Path: web, Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}}}
+	s.must(manifest.Save(manifest.LegacyManifestPath(), old))
+	id, mine := "20250101-000000-web-app-0badc0de", `{"mcpServers": {`+postgresEntry+`}}`
+	bundle := filepath.Join(manifest.LegacyStateDir(), "backups", id)
+	s.write(filepath.Join(bundle, "objects", digest([]byte(mine))), mine)
+	s.must(saveReceipt(bundle, &BackupRecord{
+		SchemaVersion: 1, ID: id, CreatedAt: "2025-01-01T00:00:00Z", RepoSlug: "web-app", RepoPath: web, ManifestPath: manifest.LegacyManifestPath(),
+		Items: []BackedUpItem{
+			{Kind: "manifest", OriginalPath: manifest.LegacyManifestPath(), EntryType: "absent"},
+			{Kind: "repo_stub", Vendor: "claude", OriginalPath: filepath.Join(web, ".mcp.json"), EntryType: "file", Mode: 0o644, SHA256: digest([]byte(mine)), SnapshotRel: "objects/" + digest([]byte(mine))},
+		},
+	}))
+	_, err := MigrateHome(s.path, false)
+	s.must(err)
+	before := s.tree(s.home)
+	for name, restore := range map[string]func(state, id string) (*RestoreReport, error){"Restore": Restore, "Undo": Undo} {
+		rep, err := restore(s.state, id)
+		s.mentions(err, "nothing was restored", "version 0.2", "~/.mcpscope/backups/"+id)
+		s.same("after "+name, s.tree(s.home), before)
+		if rep != nil || s.backup(id).RestoredAt != "" {
+			t.Errorf("%+v", rep)
+		}
+	}
+	if deleted, err := DeleteBackups(s.state, []string{id}); err != nil || len(deleted) != 1 {
+		t.Errorf("%v %v", deleted, err)
+	}
+}

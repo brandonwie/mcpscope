@@ -131,6 +131,10 @@ func Restore(stateDir, backupID string) (*RestoreReport, error) {
 	if err != nil {
 		return nil, err
 	}
+	settings := rec.item("manifest")
+	if old := manifest.LegacyManifestPath(); settings != nil && settings.OriginalPath == old && old != manifest.DefaultManifestPath() {
+		return nil, fmt.Errorf("nothing was restored, because version 0.2 made this backup, and MCPScope keeps its settings in another place now. The saved files are in %s, and receipt.json there says where each one was", renderer.Tilde(filepath.Join(backupsRoot(stateDir), backupID)))
+	}
 	r := &restoration{
 		rec: rec, state: stateDir, bundle: filepath.Join(backupsRoot(stateDir), backupID),
 		rep:   &RestoreReport{BackupID: backupID, RestoredItems: []string{}, RemovedPaths: []string{}, Skipped: []string{}},
@@ -143,9 +147,9 @@ func Restore(stateDir, backupID string) (*RestoreReport, error) {
 		run = func() error { return r.withKeyStore(vault) }
 	}
 	// The manifest lock comes first, as in an import, so that the two cannot wait for each other.
-	if m := rec.item("manifest"); m != nil {
+	if settings != nil {
 		inner := run
-		run = func() error { return manifest.WithLock(m.OriginalPath, inner) }
+		run = func() error { return manifest.WithLock(settings.OriginalPath, inner) }
 	}
 	if err := run(); err != nil {
 		return nil, err
