@@ -28,7 +28,8 @@ jobs:
       - name: Vet
         run: go vet ./...
       - name: Test (race)
-        run: go test -race -count=1 ./...
+        # The tests of internal/migrate need up to nine minutes on macos-15, and the limit of Go is ten.
+        run: go test -race -count=1 -timeout 20m ./...
 
   macos-app:
     strategy:
