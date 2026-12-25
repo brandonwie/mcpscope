@@ -48,6 +48,10 @@ extension MCPScopeSmoke {
                    "one sign-in is missing: \(fact(.signIns))")
         try expect(fact(.commandLineTool).value == "Not installed" && fact(.commandLineTool).glyph == nil && fact(.commandLineTool).place == .settings,
                    "a command that the user may not want")
+        cli.state.otherCopy = "/tmp/another/mcpscope"
+        await store.refresh().value
+        try expect(fact(.commandLineTool).value == "Installed", "a command that starts another copy of MCPScope is there too")
+        cli.state.otherCopy = nil
 
         cli.readOnly = ["web-app"]
         cli.state.revision += 1

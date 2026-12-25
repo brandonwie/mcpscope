@@ -88,7 +88,8 @@ extension AppStore {
         let value: String
         switch cliLink {
         case nil: value = "Checking…"
-        case let link?: value = link.installed ? "Installed" : "Not installed"
+        // The settings say which copy of MCPScope the command starts.
+        case let link?: value = link.installed || link.otherCopy != nil ? "Installed" : "Not installed"
         }
         return OverviewFact(kind: .commandLineTool, value: value, place: .settings, help: "Open Settings")
     }

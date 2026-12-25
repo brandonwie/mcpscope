@@ -29,6 +29,8 @@ final class FakeBackend: PartialBackend {
     var risks: [String] = []
     var isInstalled = false
     var hasLink = false
+    /// The copy of MCPScope that the command starts, when it is not the one of the app.
+    var otherCopy: String?
     /// What needs the user, instead of what follows from the state above.
     var attention: [[String: Any]]?
     /// Servers that each agent signs in to on its own.
@@ -333,7 +335,8 @@ final class FakeBackend: PartialBackend {
     }
 
     func cliLinkStatus() async -> CLILinkStatus {
-        CLILinkStatus(linkPath: "/tmp/bin/mcpscope", targetPath: "/tmp/mcpscope", installed: hasLink, conflict: false, inShellPath: false)
+        CLILinkStatus(linkPath: "/tmp/bin/mcpscope", targetPath: "/tmp/mcpscope", installed: hasLink, conflict: false, inShellPath: false,
+                      otherCopy: otherCopy)
     }
     func installCLILink() async throws { try await run("link"); hasLink = true }
     func uninstallCLILink() async throws { try await run("unlink"); hasLink = false }
