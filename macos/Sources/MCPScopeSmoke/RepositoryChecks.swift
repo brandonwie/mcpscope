@@ -136,6 +136,10 @@ extension MCPScopeSmoke {
         // MCPScope writes no file for an agent that is off, and ~/.claude.json only when the user has chosen that in Connect.
         try expect(one.agentFiles == two.agentFiles && !one.agentFiles.contains("MCPScope writes .mcp.json"), "a rule, on or off")
         try expect(!two.agentChoices[0].explanation(in: "web-app").contains("~/.claude.json"), "no promise that a click does not keep")
+
+        // Codex asks for the tools of a server only at the start of a chat.
+        try expect(two.whenAgentsNotice.contains(" with the next message, in Codex in the next chat,") && one.whenAgentsNotice.contains(" is there in the next chat,")
+            && !new.whenAgentsNotice.contains("chat,"), "when the agents notice a switch: \(two.whenAgentsNotice)")
     }
 
     // MARK: Pages

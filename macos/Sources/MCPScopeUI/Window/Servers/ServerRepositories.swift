@@ -59,48 +59,11 @@ private struct ServerRepositoryRow: View {
             Text("\(isOn), read only").help("Agents here use their own settings. MCPScope only reads them.")
         } else if repo.isMissing {
             Text("\(isOn), but the folder is missing").help(repo.shortPath)
-        } else if row.enabled {
-            ModeMenu(server: row, repo: repo)
+        } else if row.enabled, store.hasSwitch(row, in: repo) {
+            ServerModeMenu(server: row, repo: repo, label: "Changes in \(repo.slug)",
+                           title: store.waitsForNewSession(server.name, in: repo.slug) ? "From the next session" : nil)
         } else {
-            Text(isOn)
-        }
-    }
-}
-
-/// How the server reaches the agents in one repository: at once in every session, or only in new ones.
-private struct ModeMenu: View {
-    @Environment(AppStore.self) private var store
-    let server: RepoServerRow
-    let repo: RepoRow
-
-    var body: some View {
-        let mode = server.isGateway ? "Live" : store.waitsForNewSession(server.name, in: repo.slug) ? "From the next session" : "In New Sessions"
-        if store.canRunLive(server.name, in: repo.slug) {
-            Menu {
-                Toggle(needsPermission ? "Live, Through the Gateway…" : "Live, Through the Gateway", isOn: choice(.gateway))
-                Toggle("In New Sessions", isOn: choice(.native))
-            } label: {
-                // The menu of the system starts further right than the name above it.
-                Text("\(mode) \(Image(systemName: "chevron.down"))").imageScale(.small)
-            }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .accessibilityLabel("\(mode), \(server.name) in \(repo.slug)")
-            .help(server.isGateway ? "Running sessions see a change at once" : "Agents get this server when they start a new session")
-        } else {
-            Text(mode)
-        }
-    }
-
-    private var needsPermission: Bool { !server.isRemote && server.allowDaemonStdio != true && !server.isGateway }
-
-    private func choice(_ exposure: Exposure) -> Binding<Bool> {
-        Binding {
-            server.isGateway == (exposure == .gateway)
-        } set: { _ in
-            store.setServer(server.name, in: repo.slug, on: true, exposure: exposure)
+            Text(row.signIn == .byAgent ? isOn : store.state(of: row, in: repo)?.word ?? isOn)
         }
     }
 }

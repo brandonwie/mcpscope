@@ -32,6 +32,16 @@ extension RepoServerRow {
     }
 }
 
+extension RepoRow {
+    /// When the agents here notice a switch. The command says the same after `mcpscope on` and `mcpscope off`: Codex asks
+    /// for the tools of a server only at the start of a chat.
+    public var whenAgentsNotice: String {
+        let next = vendors == ["codex"] ? "in the next chat" : "with the next message" + (vendors.contains("codex") ? ", in Codex in the next chat" : "")
+        return "A server that you turn off stops working at once, also in running chats. "
+            + "One that you turn on is there \(next), unless its row says otherwise."
+    }
+}
+
 extension AppStore {
     /// Nil for a server without a switch, because no change to it reaches an agent.
     public func mode(of server: RepoServerRow, in repo: RepoRow) -> ServerMode? {
@@ -40,7 +50,7 @@ extension AppStore {
         guard !server.isGateway else {
             return ServerMode(
                 current: .gateway, canChoose: canChoose,
-                explanation: repo.isGatewayEnabled ? "Agents that run now see a change at once."
+                explanation: repo.isGatewayEnabled ? "Agents reach it through the gateway at once, also in running chats."
                     : "No agent gets \(server.name) here, because the settings file of MCPScope turns the gateway off for \(repo.slug). "
                         + "In New Sessions works."
             )

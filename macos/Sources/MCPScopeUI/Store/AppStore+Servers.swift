@@ -41,7 +41,7 @@ extension AppStore {
         let isOnlyMode = before?.enabled == on && exposure != nil
         let undo = SwitchUndo(
             text: isOnlyMode
-                ? "\(server) is \(exposure == .gateway ? "live" : "in new sessions") in \(repo)"
+                ? "\(server) is \(exposure == .gateway ? "live" : "for new sessions") in \(repo)"
                 : "\(server) is \(on ? "on" : "off") in \(repo)",
             item: item,
             before: .server(server, repo: repo, wasOn: before?.enabled, exposure: before?.exposure.flatMap(Exposure.init))

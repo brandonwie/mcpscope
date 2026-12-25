@@ -52,7 +52,7 @@ private struct ServerWithSwitch: View {
                     HStack(spacing: 12) {
                         NameAndFact(name: server.name, fact: fact, hint: reason == nil ? fact?.reason : nil,
                                     isRunning: result?.isRunning == true, isNarrow: isNarrow)
-                        RepositoryModeMenu(server: server, repo: repo).frame(width: 118, alignment: .leading)
+                        ServerModeMenu(server: server, repo: repo, label: "Changes to \(server.name)").frame(width: 118, alignment: .leading)
                         stateAndSwitch(state).frame(width: 222, alignment: .trailing)
                     }
                 }
@@ -112,40 +112,6 @@ private struct NameAndFact: View {
             .frame(width: isNarrow ? nil : 128, alignment: .leading)
         }
         .readsAs([name, fact?.spoken].compactMap { $0 }.joined(separator: ", "), hint: hint)
-    }
-}
-
-/// When a change to the server reaches the agents. A menu where the user can choose.
-private struct RepositoryModeMenu: View {
-    @Environment(AppStore.self) private var store
-    let server: RepoServerRow
-    let repo: RepoRow
-
-    var body: some View {
-        if let mode = store.mode(of: server, in: repo) {
-            if mode.canChoose {
-                Menu {
-                    Picker("Changes to \(server.name)", selection: Binding(
-                        get: { mode.current },
-                        set: { if $0 != mode.current { store.setMode($0, of: server, in: repo) } }
-                    )) {
-                        ForEach([Exposure.gateway, .native], id: \.self) { Text(server.title(of: $0)) }
-                    }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                } label: {
-                    RowMenuLabel(title: mode.current.title, symbol: "chevron.up.chevron.down").font(.detail).foregroundStyle(.detail)
-                }
-                .rowMenu()
-                .help(mode.explanation)
-                .accessibilityLabel("Changes to \(server.name)")
-                .accessibilityValue(mode.current.title)
-            } else {
-                Text(mode.current.title)
-                    .font(.detail).foregroundStyle(.detail).help(mode.explanation)
-                    .accessibilityLabel("Changes to \(server.name): \(mode.current.title)")
-            }
-        }
     }
 }
 

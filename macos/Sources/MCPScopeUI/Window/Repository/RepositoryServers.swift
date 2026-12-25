@@ -25,7 +25,7 @@ struct RepositoryServers: View {
                 }
             }
         } footer: {
-            Text("A live change reaches running agents at once.").detailText()
+            Text(repo.whenAgentsNotice).detailText()
         }
     }
 }
