@@ -281,7 +281,10 @@ func (r *removal) addLeft(left []renderer.Action) {
 	srv := r.before.Servers[r.Server]
 	for _, a := range left {
 		note := fileNote(a)
-		if !strings.HasSuffix(note.Repair, "--takeover-foreign") || srv.Transport == "http" && srv.EffectiveBrokerID(r.Server) != r.Server {
+		switch {
+		case strings.HasPrefix(note.Reason, "Git is changing this folder"): // the next change takes it out
+			note.Repair = "mcpscope render"
+		case !strings.HasSuffix(note.Repair, "--takeover-foreign") || srv.Transport == "http" && srv.EffectiveBrokerID(r.Server) != r.Server:
 			note.Repair = ""
 		}
 		r.rep.Left = append(r.rep.Left, note)

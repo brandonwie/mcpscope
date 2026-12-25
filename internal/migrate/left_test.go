@@ -159,6 +159,26 @@ func TestARemovalNamesEveryEntryThatStays(t *testing.T) {
 	}
 }
 
+// A Git command that runs right now keeps MCPScope out of a folder only for a moment, so nobody has to take
+// the entries there out by hand.
+func TestARemovalWhileGitWorks(t *testing.T) {
+	s := newSandbox(t)
+	s.spread("sentry", sentry)
+	lock := s.at("web-app/.git/index.lock")
+	s.write(lock, "")
+	left := s.remove("sentry").Left
+	if len(left) != 4 || slices.ContainsFunc(left, func(note FileNote) bool { return note.Repair != "mcpscope render" }) {
+		t.Errorf("%+v", left)
+	}
+	s.must(os.Remove(lock))
+	s.update()
+	for path, text := range s.tree(s.at("web-app")) {
+		if entryOf("sentry").MatchString(text) {
+			t.Errorf("%s still has it: %s", path, text)
+		}
+	}
+}
+
 // Files of agents that do not have the server stay as they are, also when they are out of date.
 func TestARemovalLooksOnlyForItsServer(t *testing.T) {
 	s := newSandbox(t)
