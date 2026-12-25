@@ -336,6 +336,30 @@ func TakeReceipts(m *manifest.Manifest, from, slug string, opts Options) error {
 	return putReceiptsBack(m, slug, slug, [][]byte{encode(theirs.files)}, theyWrote, opts)
 }
 
+// Wrote reports whether a config file is still as MCPScope wrote it last. Of a folder it looks at all files.
+func Wrote(stateDir, path string) bool {
+	last := map[string]bool{}
+	for key, rec := range everyReceipt(stateDir) {
+		last[key+" "+rec.settled(key).SHA] = true
+	}
+	return filepath.WalkDir(path, func(file string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() || tempName.MatchString(e.Name()) {
+			return err
+		}
+		if raw, err := os.ReadFile(file); err != nil || !e.Type().IsRegular() || !last[file+" "+digest(raw)] {
+			return ErrFileChanged
+		}
+		return nil
+	}) == nil
+}
+
+// ServersIn returns the servers that MCPScope wrote into a config file, as the text of saved receipts says.
+func ServersIn(receipts []byte, path string) []string {
+	var files map[string]receipt
+	_ = json.Unmarshal(receipts, &files) // what nobody can read names none
+	return sortedKeys(files[path].Servers)
+}
+
 // fit counts the entries that are in the file as the receipt says.
 func (rec receipt) fit(key string) (n int) {
 	path, dir, _ := rec.split(key)

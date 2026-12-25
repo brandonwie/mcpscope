@@ -57,6 +57,9 @@ func printDisconnect(rep *migrate.DisconnectReport, repo manifest.RepoConfig, cl
 	if rep.WorktreeOf != "" {
 		say("It is a worktree of %s, so its agents get the servers of %s now.\n", rep.WorktreeOf, rep.WorktreeOf)
 	}
+	for _, note := range rep.Notes {
+		say("  note: %s\n", note)
+	}
 	say("Undo with: mcpscope restore %s\n", rep.BackupID)
 }
 

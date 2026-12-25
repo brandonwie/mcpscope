@@ -93,14 +93,17 @@ func (rec *BackupRecord) Finished() bool {
 }
 
 // Later returns the first change of the same thing that finished after a change that did not. A restore
-// of the older one would only break what works since then. It is nil when there is none.
+// of the older one would only break what works since then. It is nil when there is none. One that is taken back
+// does not count, and neither does the restore that did this.
 func (rec *BackupRecord) Later(all []BackupRecord) (later *BackupRecord) {
 	if rec.Finished() {
 		return nil
 	}
+	after := func(b BackupRecord) bool { return b.CreatedAt > rec.CreatedAt }
 	for i, b := range all {
 		same := b.RepoPath == rec.RepoPath && (rec.RepoPath != "" || b.RepoSlug == rec.RepoSlug && b.Server == rec.Server)
-		if same && b.Finished() && b.CreatedAt > rec.CreatedAt && (later == nil || b.CreatedAt < later.CreatedAt) {
+		undone := b.RestoredAt != "" || slices.ContainsFunc(all, func(first BackupRecord) bool { return first.ID == b.RestoreOf && after(first) })
+		if same && b.Finished() && after(b) && !undone && (later == nil || b.CreatedAt < later.CreatedAt) {
 			later = &all[i]
 		}
 	}

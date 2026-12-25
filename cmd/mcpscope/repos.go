@@ -386,6 +386,11 @@ func (r *newRepo) add(path string) (rendered *renderer.Report, err error) {
 			}
 		}
 		r.after = m
+		gone, err := migrate.GoneSinceStop(stateDir, path, r.dir)
+		if err != nil {
+			return err
+		}
+		r.notes = append(r.notes, gone...)
 		r.backup, err = migrate.SaveRepo(stateDir, path, m, r.slug, agents, func() (err error) {
 			if rendered, err = r.write(m); err == nil && rendered.Refused { // somebody changed a file just now
 				err = rendered.RefusedError()

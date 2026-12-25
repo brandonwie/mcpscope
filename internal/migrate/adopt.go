@@ -138,6 +138,7 @@ type connection struct {
 	repo   manifest.RepoConfig // the entry after
 	left   []string            // agents that MCPScope writes no config for any more, and that have some
 	prune  []pruning
+	stops  []*stopped // the changes before this one that somebody stopped
 }
 
 // adopt does the work of Adopt. Unless it is a dry run, the caller holds the manifest lock. The
@@ -148,8 +149,11 @@ func adopt(opts AdoptOptions) (*AdoptReport, error) {
 		AdoptedServers: []string{}, ServersOn: []string{}, PreservedDirect: []string{}, SkippedSecretServers: []string{},
 		TrackedSkipped: []string{}, PrunedGlobal: []string{}, Notes: []string{},
 	}}
-	for _, step := range []func() error{c.review, c.pickAgents, c.pickServers, c.planPrune} {
+	for _, step := range []func() error{c.review, c.lookAtStop, c.pickAgents, c.pickServers, c.planPrune} {
 		err := step()
+		if errors.Is(err, errAgain) {
+			return adoptAgain(opts, c.stops[0])
+		}
 		if errors.Is(err, ErrWrongFolder) && c.rep.UsePath != "" || len(c.rep.BlockedFiles) > 0 {
 			return c.rep, err
 		}
@@ -230,6 +234,38 @@ func (c *connection) review() error {
 	}
 	c.repo.ClaudeLocalFallback = c.ClaudeLocalFallback || c.was.ClaudeLocalFallback && !c.NoClaudeLocalFallback
 	return nil
+}
+
+// errAgain ends a connect that has to begin again, with what was there before a change that was stopped.
+var errAgain = errors.New("take back the change that was stopped, and begin again")
+
+func (c *connection) lookAtStop() (err error) {
+	c.stops, err = stoppedChanges(c.StateDir, c.ManifestPath, c.folder.Path)
+	switch {
+	case err != nil:
+		return err
+	case len(c.stops) == 0 || !c.stops[0].as:
+		c.rep.Notes = append(c.rep.Notes, goneNotes(c.stops)...)
+	case !c.DryRun:
+		return errAgain
+	default:
+		c.rep.Notes = append(c.rep.Notes, stoppedNote+"so MCPScope takes it back first.")
+	}
+	return nil
+}
+
+func adoptAgain(opts AdoptOptions, stop *stopped) (*AdoptReport, error) {
+	_, note, err := stop.takeBack()
+	if err != nil {
+		return nil, err
+	}
+	opts.PlanSHA256 = "" // it was right, but it was about the files of a moment ago
+	rep, err := adopt(opts)
+	if err != nil {
+		return rep, fmt.Errorf("%w\n%s", err, note)
+	}
+	rep.Notes = append([]string{note}, rep.Notes...)
+	return rep, nil
 }
 
 // pickAgents decides which agents get config files. It leaves out those whose file Git shares, or

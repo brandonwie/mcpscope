@@ -24,6 +24,7 @@ type DisconnectReport struct {
 	BackupID   string           `json:"backup_id"`   // a restore of it connects the repository again
 	Left       []FileNote       `json:"left"`        // files that still have its entries, worktrees that are away, and links that it replaced
 	WorktreeOf string           `json:"worktree_of"` // the repository that keeps this worktree up to date now, or ""
+	Notes      []string         `json:"notes"`       // sentences about a change before this one that was stopped
 }
 
 // Disconnect takes a repository out of MCPScope. Connecting it again could not bring back its
@@ -35,7 +36,7 @@ func Disconnect(opts DisconnectOptions) (*DisconnectReport, error) {
 	if opts.StateDir == "" {
 		opts.StateDir = manifest.DefaultStateDir()
 	}
-	rep := &DisconnectReport{Removed: opts.Slug, Left: []FileNote{}}
+	rep := &DisconnectReport{Removed: opts.Slug, Left: []FileNote{}, Notes: []string{}}
 	err := manifest.WithLock(opts.ManifestPath, func() error { return disconnect(opts, rep) })
 	if err != nil {
 		return nil, err
@@ -52,6 +53,14 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 	if !ok {
 		return fmt.Errorf("unknown repo %q in manifest", opts.Slug)
 	}
+	stops, err := stoppedChanges(opts.StateDir, opts.ManifestPath, repoFolder(repo))
+	if err != nil {
+		return err
+	}
+	if len(stops) > 0 && stops[0].as && opts.Clean {
+		return stops[0].disconnect(opts, rep)
+	}
+	rep.Notes = append(rep.Notes, goneNotes(stops)...)
 	render := renderer.Options{StateDir: opts.StateDir, ClaudeConfigDir: opts.ClaudeConfigDir}
 	after := cloneManifest(m)
 	delete(after.Repos, opts.Slug)

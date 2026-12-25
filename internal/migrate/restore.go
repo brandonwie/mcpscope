@@ -127,23 +127,16 @@ func Restore(stateDir, backupID string) (*RestoreReport, error) {
 	if stateDir == "" {
 		stateDir = manifest.DefaultStateDir()
 	}
-	rec, err := readReceipt(stateDir, backupID)
+	r, err := newRestoration(stateDir, backupID)
 	if err != nil {
 		return nil, err
 	}
-	r := &restoration{
-		rec: rec, state: stateDir, bundle: filepath.Join(backupsRoot(stateDir), backupID),
-		rep:   &RestoreReport{BackupID: backupID, RestoredItems: []string{}, RemovedPaths: []string{}, Skipped: []string{}},
-		gone:  map[string]manifest.ServerConfig{},
-		back:  map[string]manifest.ServerConfig{},
-		notes: map[string]string{}, globals: map[string]takenEntries{}, cleaned: map[string][]string{},
-	}
 	run := r.run
-	if vault := rec.item("vault"); vault != nil {
+	if vault := r.rec.item("vault"); vault != nil {
 		run = func() error { return r.withKeyStore(vault) }
 	}
 	// The manifest lock comes first, as in an import, so that the two cannot wait for each other.
-	if m := rec.item("manifest"); m != nil {
+	if m := r.rec.item("manifest"); m != nil {
 		inner := run
 		run = func() error { return manifest.WithLock(m.OriginalPath, inner) }
 	}
@@ -151,6 +144,21 @@ func Restore(stateDir, backupID string) (*RestoreReport, error) {
 		return nil, err
 	}
 	return r.rep, nil
+}
+
+// newRestoration returns a restore that has not begun. Its run needs the lock of the settings.
+func newRestoration(stateDir, backupID string) (*restoration, error) {
+	rec, err := readReceipt(stateDir, backupID)
+	if err != nil {
+		return nil, err
+	}
+	return &restoration{
+		rec: rec, state: stateDir, bundle: filepath.Join(backupsRoot(stateDir), backupID),
+		rep:   &RestoreReport{BackupID: backupID, RestoredItems: []string{}, RemovedPaths: []string{}, Skipped: []string{}},
+		gone:  map[string]manifest.ServerConfig{},
+		back:  map[string]manifest.ServerConfig{},
+		notes: map[string]string{}, globals: map[string]takenEntries{}, cleaned: map[string][]string{},
+	}, nil
 }
 
 // withKeyStore holds the lock of the key store. A store that cannot be read stays as it is, and
@@ -387,7 +395,7 @@ func (r *restoration) goesBack(item *BackedUpItem) bool {
 		return false
 	}
 	now, _, err := describe(item.OriginalPath)
-	if err == nil && now.sum() != "" && now.sum() == item.AfterSHA256 {
+	if err == nil && r.isAsLeft(item, now) {
 		r.asLeft = append(r.asLeft, item.OriginalPath)
 	}
 	if item.Kind == "legacy" || r.now == nil { // without settings, a backup is only about its files
@@ -408,6 +416,11 @@ func (r *restoration) goesBack(item *BackedUpItem) bool {
 		r.notes[about] = reason
 	}
 	return about == ""
+}
+
+// isAsLeft reports whether a file is still as the change left it. One that was stopped could not note that.
+func (r *restoration) isAsLeft(item *BackedUpItem, now BackedUpItem) bool {
+	return now.sum() != "" && (now.sum() == item.AfterSHA256 || !r.rec.Finished() && renderer.Wrote(r.state, item.OriginalPath))
 }
 
 // madeAgain reports whether somebody made a saved folder again after the change, such as B3 its plugin.
