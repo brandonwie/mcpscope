@@ -20,7 +20,7 @@ public struct Answer: Equatable, Sendable {
         public var button: String?
         /// What the button does where `fix(_:)` would only open the page that the user is on.
         package var repair: TestProblem.Repair?
-        /// False when nobody can say whether it works. Then the line has no symbol.
+        /// False when nobody can say whether it works, or when there is nothing yet that could. Then the line has no symbol.
         public var showsGlyph = true
 
         /// The ID of the line that says why nobody can read the state.
@@ -56,8 +56,8 @@ extension AppStore {
         let older = snapshot == nil ? nil : lastUpdated.map { date in
             "You see the state from \(date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .abbreviated, time: .shortened)).\n"
         }
-        return [.init(id: Answer.Line.unreadable, glyph: .critical, title: "MCPScope cannot read its state", detail: (older ?? "") + loadError,
-                      button: "Try Again")]
+        let state = ServiceState.unknown
+        return [.init(id: Answer.Line.unreadable, glyph: state.glyph, title: state.title, detail: (older ?? "") + loadError, button: "Try Again")]
     }
 
     /// A stopped service concerns every place. With a mere warning about it the servers still work, and then each repo and
@@ -89,7 +89,7 @@ extension AppStore {
         case .warning: glyph = .problem
         case .info: glyph = item.isPause ? .paused : .note
         }
-        return .init(id: item.id, glyph: glyph, title: item.title.withoutBackticks, detail: item.detail.isEmpty ? nil : item.detail.withoutBackticks,
+        return .init(id: item.id, glyph: glyph, title: item.heading, detail: item.explanation.isEmpty ? nil : item.explanation,
                      problem: item, button: item.buttonTitle)
     }
 
@@ -103,7 +103,7 @@ extension AppStore {
             let used = repos.filter { !$0.isReadOnly && $0.servers.contains(where: \.enabled) }
             let ready = Set(used.flatMap(\.readyServers).map(\.name)).count
             guard !repos.isEmpty else {
-                return .init(id: "empty", glyph: .fine, title: "MCPScope is ready", detail: "Connect a repository to choose its servers.")
+                return .init(id: "empty", glyph: .fine, title: "No repository yet", detail: "Connect one to choose its servers.", showsGlyph: false)
             }
             detail = used.isEmpty
                 ? "No server is on yet."

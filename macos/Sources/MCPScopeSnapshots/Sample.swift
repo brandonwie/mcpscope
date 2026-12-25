@@ -46,7 +46,6 @@ final class Sample: PartialBackend {
     private var withoutCopies: Set<String> = []
     /// The command line tool, when a picture is about it.
     var link: CLILinkStatus?
-    var hasLegacyHome = false
     /// The settings of the agents never arrive.
     var importsHang = false
     /// They can be read once, and never again.
@@ -87,7 +86,7 @@ final class Sample: PartialBackend {
     private let open: Set<String> = ["aws-knowledge", "cloudflare-docs"]
 
     /// The service does not start before the old data has moved.
-    private var isRunning: Bool { mood != .stopped && mood != .oldData && !hasLegacyHome }
+    private var isRunning: Bool { mood != .stopped && mood != .oldData }
     private var isLarge: Bool { mood == .many || mood == .outage || !troubles.isEmpty }
     private var troubles: [Trouble] {
         guard case let .trouble(all) = mood else { return [] }
@@ -240,7 +239,7 @@ final class Sample: PartialBackend {
         return try answer([
             "version": "0.4.0", "cli_version": "0.4.0", "daemon_version": isRunning ? "0.4.0" : "", "daemon_outdated": false,
             "manifest_path": NSHomeDirectory() + "/.mcpscope/manifest.json", "home_dir": NSHomeDirectory() + "/.mcpscope",
-            "has_legacy_home": hasLegacyHome, "broker_reachable": isRunning, "broker_transport": "unix", "broker_url": "http://127.0.0.1:8787",
+            "has_legacy_home": mood == .oldData, "broker_reachable": isRunning, "broker_transport": "unix", "broker_url": "http://127.0.0.1:8787",
             "socket_path": NSHomeDirectory() + "/.mcpscope/run/mcpscope.sock", "instance_id": isRunning ? "sample" : "", "revision": isRunning ? 1 : 0,
             "catalog": catalog, "repos": rows.map { row in row.merging(special(row["slug"] as? String ?? "")) { $1 } }, "attention": attention,
         ].merging(isRunning ? ["cache": [
@@ -248,6 +247,12 @@ final class Sample: PartialBackend {
             "invalidations": 12, "bytes_saved": 4_812_331, "tier2_enabled": true,
         ] as [String: Any]] : [:]) { $1 })
     }
+
+    static let damagedSettings: [String: Any] = [
+        "code": "settings_damaged", "severity": "critical", "title": "MCPScope cannot use its settings file", "command": "mcpscope doctor",
+        "detail": "MCPScope's settings file ~/.mcpscope/manifest.json is damaged in line 41: a comma or a } is missing. "
+            + "Until it is repaired, nothing can be changed, and the service cannot start again.",
+    ]
 
     private var attention: [[String: Any]] {
         switch mood {
@@ -279,11 +284,11 @@ final class Sample: PartialBackend {
                  "command": "mcpscope verify \(usedBy(server.name)[0]) \(server.name)"]
             }
         case .oldData:
-            return [["code": "old_data", "severity": "critical", "title": "The files of version 0.2 must move once",
-                     "detail": "The service starts after the move.", "action": "move_data", "command": "mcpscope migrate-home"]]
+            return [["code": "old_data", "severity": "critical", "title": "Your settings are still in the folders of an older version",
+                     "detail": "The service does not start until you move them. Your sign-ins move with them.", "action": "move_data",
+                     "command": "mcpscope migrate-home"]]
         case .damagedSettings:
-            return [["code": "settings_damaged", "severity": "critical", "title": "MCPScope cannot read its settings",
-                     "detail": "~/.mcpscope/manifest.json has an error in line 41: a comma is missing.", "command": "mcpscope doctor"]]
+            return [Sample.damagedSettings]
         case let .trouble(all):
             return all.map(\.item)
         default:
@@ -426,13 +431,15 @@ final class Sample: PartialBackend {
         return try answer(["actions": actions, "drifted": mood == .attention, "refused": mood == .many])
     }
 
-    /// The review of all connected repositories: two servers are also in the global settings of an agent.
+    /// The review of all connected repositories: two servers are also in the global settings of an agent, and one in those of
+    /// an agent that MCPScope does not serve.
     private func auditOfAll() throws -> AuditReport {
         try readSettings()
-        let conflicts: [[String: Any]] = mood == .many ? ["figma", "notion"].map {
-            ["severity": "critical", "code": "global_direct_shadows_or_duplicates", "vendor": "claude", "server": $0,
-             "message": "\($0) is also in the global settings of Claude Code."]
-        } : []
+        let copies = mood == .many ? [("figma", "claude"), ("notion", "claude"), ("notion", "cursor")] : []
+        let conflicts: [[String: Any]] = copies.map { server, agent in
+            ["severity": "critical", "code": "global_direct_shadows_or_duplicates", "vendor": agent, "server": server,
+             "message": "\(server) is also in the global settings of \(agent)."]
+        }
         return try answer([
             "timestamp": time(0), "conflicts": conflicts,
             "summary": ["global_sources": 3, "repos_audited": repos.count, "critical_count": 0, "warning_count": 0, "direct_remote_hits": 0],

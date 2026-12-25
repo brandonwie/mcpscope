@@ -7,10 +7,23 @@ struct ServiceProblem: View {
     let problem: AttentionItem
 
     var body: some View {
-        EmptyPage(problem.title, symbol: "exclamationmark.octagon", text: problem.detail) {
+        EmptyPage(problem.heading, symbol: "exclamationmark.octagon", text: problem.explanation) {
             Button(problem.buttonTitle) { store.fix(problem) }
                 .buttonStyle(.borderedProminent)
                 .disabled(store.isFixing(problem))
+        }
+    }
+}
+
+/// Something that MCPScope could not read, in the place of its list.
+struct ReadingProblem: View {
+    let title: String
+    let error: String
+    let readAgain: () -> Void
+
+    var body: some View {
+        EmptyPage(title, symbol: "exclamationmark.triangle", text: error) {
+            Button("Try Again", action: readAgain).buttonStyle(.borderedProminent)
         }
     }
 }

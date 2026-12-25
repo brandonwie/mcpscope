@@ -117,10 +117,12 @@ extension MCPScopeSmoke {
         let store = await makePageStore(cli, daemon: daemon)
         cli.checks = [("broker.health", "warn", "x", "The service is not running.", "Open the MCPScope app, or run: mcpscope service install")]
         await loadChecks(store)
-        try expect(store.healthSummary.findings.map(\.button) == ["Start"], "one line about a service that does not run: \(store.healthSummary)")
+        try expect(store.healthSummary.findings.map(\.button) == ["Start"] && store.overviewProblemCount == 1,
+                   "one line about a service that does not run: \(store.healthSummary)")
         daemon.isSlow = true
         let start = store.startService()
-        try expect(store.healthSummary.findings.map(\.title) == ["Starting the service…"], "the same line while it starts: \(store.healthSummary)")
+        try expect(store.healthSummary.findings.map(\.title) == ["Starting the service…"] && store.overviewProblemCount == 0,
+                   "the same line while it starts, and nothing that needs the user: \(store.healthSummary)")
         daemon.isSlow = false
         await start.value
 
@@ -163,14 +165,14 @@ extension MCPScopeSmoke {
         await loadChecks(store)
         let findings = store.healthSummary.findings
         let titles = [
-            "Some config files are out of date", "A config file of web-app was changed by hand", "MCPScope does not write some config files of web-app",
+            "2 config files are out of date", "A config file of web-app was changed by hand", "MCPScope does not write some config files of web-app",
             "The words of a newer CLI.", "linear and notion are also in the global settings of Claude Code", "The entry for linear in docs-site belongs to another repository or server",
         ]
         try expect(findings.map(\.title) == titles, "the files, then the ways around MCPScope: \(findings.map(\.title))")
         try expect(findings[0].places.map(\.path) == ["/tmp/docs-site/.mcp.json", "/tmp/web-app/.codex/config.toml"]
             && findings[0].places.map(\.agent) == ["Claude Code", "Codex"] && findings[0].detail == "Agents in docs-site and web-app still get the old settings.",
             "which files are old: \(findings[0])")
-        try expect(findings[1].places.map(\.reason) == ["Somebody changed the entry notion"] && findings[2].places.count == 2, "why MCPScope leaves files alone")
+        try expect(findings[1].places.map(\.reason) == ["Somebody changed the entry notion."] && findings[2].places.count == 2, "why MCPScope leaves files alone")
         try expect(findings.map(\.button) == ["Rewrite", "Review…", "Review…", "Review…", "Review…", "Rewrite"], "a repair that helps: \(findings.map(\.button))")
         try expect(findings[5].detail == "Codex gets the wrong switches there until MCPScope writes its file again.", "why: \(findings[5])")
         // A newer status says it too, but only this report names the files.
@@ -191,6 +193,15 @@ extension MCPScopeSmoke {
             try expect(store.healthSummary.findings.map(\.repair) == [.review(folder: "/tmp/\(repo)")], "\(repo) to review: \(store.healthSummary.findings)")
         }
         cli.readOnly = []
+
+        // MCPScope does not serve Cursor, so nothing is wrong there.
+        cli.conflicts = [("web-app", "global_direct_shadows_or_duplicates", "cursor", "notion", "x"), ("web-app", "direct_url_bypassing_broker", "cursor", "linear", "x")]
+        cli.state.revision += 1
+        await store.refresh().value
+        await store.loadConfigFiles().value
+        await store.loadAudit().value
+        try expect(store.healthSummary.findings.map(\.glyph) == [.note, .note] && store.healthSummary.findings.allSatisfy { $0.button == nil },
+                   "only good to know about an agent that MCPScope does not serve: \(store.healthSummary.findings)")
 
         cli.conflicts = [("web-app", "direct_url_bypassing_broker", "claude", "linear", "x")]
         cli.state.revision += 1
@@ -267,8 +278,9 @@ extension MCPScopeSmoke {
         await store.refresh().value
         await loadChecks(store)
         let damaged = store.healthSummary.findings
-        try expect(damaged.map(\.title) == ["MCPScope's settings file ~/.mcpscope/manifest.json is damaged in line 3"] && damaged[0].glyph == .critical
-            && damaged[0].detail == "unexpected end\nCorrect the file, or put back the copy from today (later changes are lost): cp ~/a ~/b"
+        try expect(damaged.map(\.title) == ["MCPScope cannot use its settings file"] && damaged[0].glyph == .critical
+            && damaged[0].detail == "MCPScope's settings file ~/.mcpscope/manifest.json is damaged in line 3: unexpected end.\n"
+                + "Correct the file, or put back the copy from today (later changes are lost): cp ~/a ~/b"
             && damaged[0].button == "Show in Finder" && damaged[0].command == "cp ~/a ~/b", "one reason, and the way back: \(damaged)")
 
         cli.checks[0] = ("manifest.validate", "fail", "x", "The settings are still in the folders of an older version.", "Move them with: mcpscope migrate-home")
@@ -286,7 +298,7 @@ extension MCPScopeSmoke {
         try expect(blind.healthSummary.findings.map(\.button) == ["Try Again"], "a way out while nobody knows more: \(blind.healthSummary)")
         await loadChecks(blind)
         try expect(blind.answer().headline.title == "MCPScope cannot read its state"
-            && blind.healthSummary.findings.map(\.title) == ["The settings are still in the folders of an older version"],
+            && blind.healthSummary.findings.map(\.title) == ["MCPScope cannot use its settings file"],
             "the reason only once: \(blind.healthSummary)")
 
         cli.state.hasManifest = true

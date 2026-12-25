@@ -35,7 +35,7 @@ private struct NoticeBar: View {
                 } close: { store.seenSwitch = undo.id }
                 .id(undo.id)
                 .task(id: undo.id) {
-                    try? await Task.sleep(for: .seconds(8))
+                    try? await Task.sleep(for: store.timing.info)
                     if !Task.isCancelled { store.seenSwitch = undo.id }
                 }
             }
@@ -57,24 +57,28 @@ private struct NoticeBar: View {
 
     private func bar(glyph: StateGlyph?, text: String, detail: String?, @ViewBuilder buttons: () -> some View,
                      close: @escaping () -> Void) -> some View {
-        VStack(spacing: 0) {
+        let symbol = glyph.map { GlyphView(glyph: $0, size: 14).frame(width: 16) }
+        let buttons = buttons(), closeButton = CloseButton(action: close)
+        return VStack(spacing: 0) {
             Divider()
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                if let glyph { GlyphView(glyph: glyph, size: 14) }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(text)
-                    if let detail, !detail.isEmpty {
-                        Text(detail).font(.detail).foregroundStyle(.detail).textSelection(.enabled).lineLimit(6)
-                    }
+            // Beside the inspector of a small window two buttons would leave no room for the words, so there they stand below.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    symbol
+                    words(text, detail, lines: 6)
+                    Spacer(minLength: 12)
+                    buttons
+                    closeButton
                 }
-                // The window asks for the least height too. Without a least width the text would answer with one
-                // letter in each line, and the whole window would slide up. Beside an inspector there is not much more.
-                .frame(minWidth: 160, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 12)
-                buttons()
-                Button("Close", systemImage: "xmark", action: close)
-                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("Close")
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    symbol
+                    VStack(alignment: .leading, spacing: 8) {
+                        words(text, detail, lines: 10)
+                        HStack(spacing: 10) { buttons }
+                    }
+                    Spacer(minLength: 0)
+                    closeButton
+                }
             }
             .padding(.horizontal, Theme.pageEdge)
             .padding(.vertical, 10)
@@ -83,6 +87,28 @@ private struct NoticeBar: View {
         .accessibilityElement(children: .contain)
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
+
+    private func words(_ text: String, _ detail: String?, lines: Int) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(text)
+            if let detail, !detail.isEmpty {
+                Text(detail).font(.detail).foregroundStyle(.detail).textSelection(.enabled).lineLimit(lines)
+            }
+        }
+        // The window asks for the least height too. Without a least width the text would answer with one letter in each
+        // line, and the whole window would slide up. The ideal width is the least one beside the buttons.
+        .frame(minWidth: 160, idealWidth: 180, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Takes a notice away.
+struct CloseButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button("Close", systemImage: "xmark", action: action).labelStyle(.iconOnly).buttonStyle(.borderless).help("Close")
+    }
 }
 
 extension Notice.Kind {
@@ -90,8 +116,7 @@ extension Notice.Kind {
         switch self {
         case .success: return .fine
         case .info: return nil
-        case .warning: return .problem
-        case .error: return .critical
+        case .warning, .error: return .problem
         }
     }
 }

@@ -72,6 +72,21 @@ extension [AttentionItem] {
 }
 
 extension AttentionItem {
+    /// The title for the panel and the windows. The tool says "The MCPScope service", because a terminal is not only about
+    /// MCPScope. In the app it is "the service" everywhere.
+    var heading: String {
+        switch code {
+        case "old_data": return "Your data must move once"
+        case "service_outdated": return ServiceState.needsRestart.title
+        default: return title.withoutBackticks.replacingOccurrences(of: "The MCPScope service", with: "The service")
+        }
+    }
+
+    /// What belongs below the heading in the windows.
+    var explanation: String {
+        code == "old_data" ? "Then the service can start. Your sign-ins and keys move with your settings." : detail.withoutBackticks
+    }
+
     /// What this says about a service that nobody can reach. Nil when it is about something else.
     var serviceState: ServiceState? {
         guard code == "service_offline" else { return nil }

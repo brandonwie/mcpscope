@@ -11,6 +11,7 @@ extension AppStore {
         let item = PendingItem.global(.configFiles), failure = "Could not rewrite the config files of \(slug)"
         return repeatTests(in: slug, after: change(item, failure: failure) { [self] in
             refusedFiles[slug] = nil
+            defer { recheckConfigFiles() }
             do {
                 try await backend.render(repo: slug)
             } catch {
@@ -20,7 +21,6 @@ extension AppStore {
                 return post(.error, failure + ".", detail: files.whyRefused, about: item, review: slug)
             }
             post(.success, "The config files of \(slug) are up to date.", about: item)
-            if health.value != nil { loadHealth() }
         })
     }
 }

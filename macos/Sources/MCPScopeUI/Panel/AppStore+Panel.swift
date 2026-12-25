@@ -13,29 +13,24 @@ extension AppStore {
     /// The panel is narrow, and a name can be long. So most lines have words of their own here, which are short enough
     /// to say what is wrong. The tooltip has the words of the command line tool.
     private func shortened(_ line: Answer.Line, isOnlyProblem: Bool) -> PanelLine {
-        var words = PanelLine(id: line.problem.map(subject) ?? line.id, glyph: line.glyph, title: line.title,
+        var words = PanelLine(id: line.problem.map(subject) ?? line.id, glyph: line.showsGlyph ? line.glyph : nil, title: line.title,
                               detail: line.detail, problem: line.problem, button: line.button)
         switch (line.problem?.code ?? line.id, line.problem?.action) {
-        case (PanelLine.noRepository, _):
-            (words.glyph, words.title, words.detail) = (nil, "No repository yet", "Connect one to choose its servers.")
         case (Answer.Line.unreadable, _):
             // The age of the state comes first, because a long reason is cut.
             (words.detail, words.button) = (line.detail?.replacingOccurrences(of: "\n", with: " "), "Show Details")
-        case ("settings_damaged", _):
-            words.title = "The settings file is damaged"
         case ("settings_newer", _):
-            (words.title, words.detail) = ("The settings are from a newer version", "Open the newer MCPScope, or update this one.")
+            words.detail = "Open the newer one, or update this one."
         case ("key_store_damaged", _):
-            words.title = "The key store does not open"
             words.detail = line.problem?.severity == .critical ? "The service needs it to start." : "The service can’t save sign-ins or keys."
         case ("old_data", _):
-            (words.title, words.detail) = ("Your data must move once", "Then the service can start.")
+            words.detail = "Then the service can start."
         case ("service_offline", _):
-            guard let state = line.problem?.serviceState, state != .unknown else { break }
             // The error of a service that cannot start helps more than a click on Start.
-            (words.title, words.detail) = (state.title, state == .cannotStart ? line.detail : "Agents can’t reach your servers.")
+            guard let state = line.problem?.serviceState, ![.unknown, .cannotStart].contains(state) else { break }
+            words.detail = "Agents can’t reach your servers."
         case ("service_outdated", _):
-            (words.title, words.detail) = (ServiceState.needsRestart.title, "It runs a different version of MCPScope.")
+            words.detail = "It runs a different version of MCPScope."
         case ("repo_missing", _):
             guard let slug = line.problem?.repo else { break }
             words.title = "\(slug) is missing"
@@ -169,11 +164,6 @@ extension AppStore {
         if repo.isReadOnly { return "Read only. MCPScope changes nothing here." }
         return servers.isEmpty ? "MCPScope has no servers yet." : nil
     }
-}
-
-extension RepoRow {
-    /// A switch in a read-only repository or in a missing folder would change nothing.
-    package var hasSwitches: Bool { !isReadOnly && !isMissing }
 }
 
 // MARK: - From the panel to the window

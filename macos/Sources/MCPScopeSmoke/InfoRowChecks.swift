@@ -39,7 +39,9 @@ extension MCPScopeSmoke {
         cli.state.attention = [["code": "a_new_code", "severity": "info", "title": "Codex does not trust web-app yet", "repo": "web-app", "command": "x"],
                                ["code": "server_paused", "severity": "info", "title": "linear is paused", "server": "linear", "action": "resume", "command": "x"]]
         cli.state.revision += 1
+        cli.files = []
         await store.refresh().value
+        await store.loadConfigFiles().value
         try expect(store.answer().lines.map(\.title) == ["linear is paused", "Codex does not trust web-app yet"], "no notice at the top: \(store.answer())")
         let page = store.answer(for: .repo("web-app")).lines
         try expect(page.map(\.button) == ["Resume", nil] && page[1].problem?.command == "x", "no button that opens the same page: \(page)")

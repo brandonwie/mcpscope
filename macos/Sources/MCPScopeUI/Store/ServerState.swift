@@ -37,7 +37,7 @@ extension AppStore {
     /// Whether the server has a switch at all. Agents sign in to some servers on their own, and then
     /// MCPScope cannot turn the server on or off.
     public func hasSwitch(_ server: some ServerFacts, in repo: RepoRow) -> Bool {
-        !repo.isReadOnly && server.signIn != .byAgent
+        repo.hasSwitches && server.signIn != .byAgent
     }
 
     private func trouble(with server: some ServerFacts) -> ServerState? {
@@ -54,6 +54,11 @@ extension AppStore {
         }
         return problem.map { _ in ServerState("Not working", .problem) }
     }
+}
+
+extension RepoRow {
+    /// A switch in a read-only repository or in a missing folder would change nothing.
+    package var hasSwitches: Bool { !isReadOnly && !isMissing }
 }
 
 extension AttentionItem {

@@ -23,6 +23,8 @@ extension AppStore {
                     + (lost.count == 1 ? "it." : "them.")
             ))
         }
+        // The Overview says it in the same words. Here the line can have the button that repairs it.
+        lines += fileProblems(in: slug).map { line($0, in: scope) }
         if !failed.isEmpty {
             lines.append(.init(
                 id: Answer.Line.failedTests, glyph: .problem,
@@ -33,14 +35,14 @@ extension AppStore {
         return lines
     }
 
-    /// Show Details leads to the page of a repository. On that page it would do nothing, so there a line has the button that
-    /// writes missing config files, or none.
+    /// Show Details leads to the page of a repository. On that page it would do nothing, so there a line about config files has
+    /// the button that repairs them, and any other line has none.
     func line(_ item: AttentionItem, in scope: Answer.Scope) -> Answer.Line {
         var line = line(item)
         guard case let .repo(slug) = scope, item.repo == slug, item.server == nil, item.action == nil else { return line }
-        if item.missesConfigFiles {
+        if item.missesConfigFiles || item.isAboutConfigFiles {
             // MCPScope has left some of them alone, and a second try would end the same way.
-            line.repair = refusedFiles[slug]?.isEmpty == false ? .review : .rewriteFiles
+            line.repair = item.code == "file_changed" || refusedFiles[slug]?.isEmpty == false ? .review : .rewriteFiles
         }
         line.button = line.repair?.title
         return line

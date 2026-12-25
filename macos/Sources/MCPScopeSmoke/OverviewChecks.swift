@@ -27,6 +27,8 @@ extension MCPScopeSmoke {
         try expect(DayWords.short(day(1), now: now) == "Yesterday, \(DayWords.time(day(1)))", "the day and the time")
         try expect(DayWords.short(day(1), inSentence: true, now: now).hasPrefix("yesterday, ")
             && DayWords.short(day(5), inSentence: true, now: now) == DayWords.short(day(5), now: now), "no capital inside a sentence")
+        try expect(DayWords.short(day(5), now: now).hasPrefix(DayWords.brief(day(5), now: now)) && DayWords.short(day(300), now: now).contains("2025"),
+                   "the date, then the time: \(DayWords.short(day(5), now: now))")
         try expect(DayWords.brief(now, now: now).hasPrefix("Today, ") && DayWords.brief(day(1), now: now) == "Yesterday", "a time only for today")
     }
 
@@ -46,6 +48,10 @@ extension MCPScopeSmoke {
                    "one sign-in is missing: \(fact(.signIns))")
         try expect(fact(.commandLineTool).value == "Not installed" && fact(.commandLineTool).glyph == nil && fact(.commandLineTool).place == .settings,
                    "a command that the user may not want")
+        cli.state.otherCopy = "/tmp/another/mcpscope"
+        await store.refresh().value
+        try expect(fact(.commandLineTool).value == "Installed", "a command that starts another copy of MCPScope is there too")
+        cli.state.otherCopy = nil
 
         cli.readOnly = ["web-app"]
         cli.state.revision += 1
@@ -116,23 +122,26 @@ extension MCPScopeSmoke {
 
     // MARK: Answer
 
-    /// The config files are not in the status. The page still must not say that everything works above "3 to review".
+    /// The config files are not in the status. The page still must not say that everything works above "3 need a look".
     private static func checkOverviewAnswer() async throws {
         let cli = PageBackend()
         cli.state.signedOut = []
         let store = await makePageStore(cli)
         cli.files = [("web-app", "claude", ".mcp.json", "unchanged", ""), ("web-app", "codex", ".codex/config.toml", "unchanged", "")]
+        func page(_ slug: String) -> [Answer.Line] { store.answer(for: .repo(slug)).lines }
         await store.loadConfigFiles().value
         try expect(fact(.configFiles, store).value == "Up to date" && fact(.configFiles, store).glyph == nil && store.overviewAnswer == store.answer(), "files that are fine")
 
         cli.files[0].status = "refused_drift"
         await store.loadConfigFiles().value
         let review = store.overviewAnswer
-        try expect(fact(.configFiles, store).value == "1 to review" && fact(.configFiles, store).glyph == .problem, "a file that somebody has changed")
+        try expect(fact(.configFiles, store).value == "1 needs a look" && fact(.configFiles, store).glyph == .problem, "a file that somebody has changed")
         try expect(review.lines.map(\.title) == ["1 config file needs a look"] && review.headline.glyph == .problem && review.headline.button == "Show Details",
                    "no good news above a problem: \(review)")
         try value(of: review.headline.problem.map(store.fix))
         try expect(store.route == .health, "the page that knows more")
+        try expect(page("web-app").map(\.title) == review.lines.map(\.title) && page("web-app").map(\.button) == ["Review…"]
+            && page("docs-site").map(\.glyph) == [.fine] && store.repos.map(store.glyph) == [nil, .problem], "the page of the repository says the same: \(page("web-app"))")
 
         cli.files[1].status = "drift"
         cli.state.signedOut = ["linear"]
@@ -143,8 +152,17 @@ extension MCPScopeSmoke {
         try expect(fact(.configFiles, store).value == "1 out of date" && fact(.configFiles, store).place == .health, "a file that MCPScope can repair")
         try expect(store.overviewAnswer.lines.map(\.title) == ["Sign in to linear", "1 config file is out of date", "1 config file needs a look", "notion is paused"]
             && store.overviewAnswer.lines[1].detail == "Agents in web-app still get the old settings.", "a line for each problem, then the choices: \(store.overviewAnswer)")
+        try expect(store.overviewProblemCount == 3, "the badge counts the lines that need somebody, not \(store.overviewProblemCount)")
+        try expect(page("web-app").map(\.title) == store.overviewAnswer.lines.map(\.title)
+            && page("web-app").map(\.button) == ["Sign In", "Rewrite Config Files", "Review…", "Resume"], "each line with its own repair: \(page("web-app"))")
+        (cli.calls, cli.files[1].status) = ([], "unchanged")
+        store.repair(page("web-app")[1])
+        try await eventually("the files are up to date, and the page knows it") { page("web-app").count == 3 }
+        try expect(cli.calls.first == "render web-app", "only the files of this repository: \(cli.calls)")
 
         // A newer status can know it too.
+        cli.files[1].status = "drift"
+        await store.loadConfigFiles().value
         cli.problem = ["code": "files_old", "title": "Some config files are out of date"]
         await store.refresh().value
         try expect(store.overviewAnswer == store.answer() && store.answer().lines.count == 1, "each problem once: \(store.overviewAnswer)")
@@ -163,11 +181,12 @@ extension MCPScopeSmoke {
         await store.loadConfigFiles().value
         await store.loadBackups().value
         let headline = store.overviewAnswer.headline
-        try expect(headline.title == "MCPScope cannot read its state" && headline.glyph == .critical && headline.button == "Try Again"
+        try expect(headline.title == "MCPScope cannot read its state" && headline.glyph == .problem && headline.button == "Try Again"
             && headline.detail?.hasPrefix("You see the state from ") == true && headline.detail?.hasSuffix(".\npermission denied") == true,
                    "an old state that does not look new: \(headline)")
         try expect(store.overviewFacts.map(\.value) == ["Not known", "Not known", "Not checked", "Not installed", "Not known"]
-            && store.overviewFacts.allSatisfy { $0.glyph == nil }, "facts that nobody knows any more: \(store.overviewFacts.map(\.value))")
+            && store.overviewFacts.map(\.glyph) == [store.serviceLine.glyph, nil, nil, nil, nil],
+                   "facts that nobody knows any more: \(store.overviewFacts.map(\.value))")
         cli.broken = []
         await store.refresh().value
         try expect(store.overviewAnswer.headline.title == "Everything works", "a state that is new again")

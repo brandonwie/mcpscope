@@ -7,7 +7,7 @@ struct RepositoryToolbar: ToolbarContent {
 
     var body: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            if !repo.isReadOnly, !repo.isMissing { TestConnectionsButton(store: store, repo: repo) }
+            if !repo.isReadOnly, !repo.isMissing { TestConnectionsButton(store: store, repo: repo, isInToolbar: true) }
             Menu {
                 RepositoryFolderItems(store: store, repo: repo)
                 if !repo.isReadOnly, !repo.isMissing {
@@ -60,15 +60,25 @@ private struct MoreLabel: View {
 struct TestConnectionsButton: View {
     let store: AppStore
     let repo: RepoRow
+    /// With a symbol, like the other buttons with words in a toolbar. In a menu no item has one.
+    var isInToolbar = false
 
     var body: some View {
-        let reason = store.isTesting(repo) ? "The test runs." : store.whyNothingToTest(in: repo)
-        Button("Test Connections") {
-            store.route = .repos(repo.slug)
-            store.testConnections(in: repo.slug)
+        let isBusy = store.isTesting(repo), reason = isBusy ? "The test runs." : store.whyNothingToTest(in: repo)
+        Group {
+            if isInToolbar {
+                ProgressButton(title: "Test Connections", symbol: "network", isBusy: isBusy, action: test).labelStyle(.titleAndIcon)
+            } else {
+                Button("Test Connections", action: test)
+            }
         }
         .disabled(reason != nil)
         .help(reason ?? "Ask each server that is on for its tools, the way an agent does")
+    }
+
+    private func test() {
+        store.route = .repos(repo.slug)
+        store.testConnections(in: repo.slug)
     }
 }
 

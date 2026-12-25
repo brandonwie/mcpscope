@@ -39,5 +39,6 @@ private extension View {
             .navigationTitle(repo.slug)
             .navigationSubtitle(repo.shortPath)
             .toolbar { RepositoryToolbar(store: store, repo: repo) }
+            .loadsResults { store.loadConfigFiles() }
     }
 }

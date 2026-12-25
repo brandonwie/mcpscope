@@ -36,10 +36,8 @@ extension AppStore {
     public var overviewFacts: [OverviewFact] { [serviceFact, signInFact, configFilesFact, commandLineToolFact, lastBackupFact] }
 
     private var serviceFact: OverviewFact {
-        let state = serviceState
-        // The answer above says that nobody knows the state, and why.
-        let hasGlyph = state != .unknown && [.critical, .problem].contains(state.glyph)
-        return OverviewFact(kind: .service, value: state.fact, glyph: hasGlyph ? state.glyph : nil, place: .health, help: "Open Health")
+        let state = serviceState, needsUser = [.critical, .problem].contains(state.glyph)
+        return OverviewFact(kind: .service, value: state.fact, glyph: needsUser ? state.glyph : nil, place: .health, help: "Open Health")
     }
 
     /// Counts the servers that agents use now and that need an account or a key. A paused server is a choice,
@@ -67,7 +65,6 @@ extension AppStore {
         let value: String, isFine: Bool
         if let files = configFiles.value?.files, configFiles.error == nil {
             let old = files.filter { $0.state == .outOfDate }.count
-            // MCPScope does not write over these, so a person has to look at them.
             let left = files.filter(\.isLeftAlone).count
             // The service could not write some of them, for a reason that the report does not know.
             let isMissingSome = attention.contains(where: \.missesConfigFiles)
@@ -75,7 +72,7 @@ extension AppStore {
             if old > 0 {
                 value = "\(old) out of date"
             } else if left > 0 {
-                value = "\(left) to review"
+                value = "\(left) \(ConfigFile.needLook(left))"
             } else if isMissingSome {
                 value = "Some are missing"
             } else {
@@ -91,7 +88,8 @@ extension AppStore {
         let value: String
         switch cliLink {
         case nil: value = "Checking…"
-        case let link?: value = link.installed ? "Installed" : "Not installed"
+        // The settings say which copy of MCPScope the command starts.
+        case let link?: value = link.installed || link.otherCopy != nil ? "Installed" : "Not installed"
         }
         return OverviewFact(kind: .commandLineTool, value: value, place: .settings, help: "Open Settings")
     }

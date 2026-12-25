@@ -53,8 +53,9 @@ extension MCPScopeSmoke {
             let state = store.serviceState, service = store.overviewFacts[0]
             try expect(state == wanted.state && store.serviceLine.text == state.label && service.value == state.fact, "\(wanted.state), not \(state)")
             try expect(store.serviceObstacle == (wanted.isRunning ? nil : "\(state.title)."), "why a control does nothing: \(store.serviceObstacle ?? "nothing")")
-            if wanted.problem?["code"]?.hasPrefix("service") == true, state != .unknown {
-                try expect(store.panelLines[0].title == state.title, "the panel: \(store.panelLines[0].title)")
+            if let code = wanted.problem?["code"] {
+                let panel = store.panelLines[0].title, window = store.overviewAnswer.headline.title
+                try expect(panel == window && (window == state.title || !code.hasPrefix("service") || state == .unknown), "one title: \(panel) and \(window)")
             }
             let note = ServiceNote(nil, state: state, problem: store.startObstacle ?? store.serviceProblem)
             try expect(note.repair == wanted.settings && note.text == wanted.text && note.isCritical == (service.glyph == .critical), "the settings: \(note)")
@@ -67,7 +68,12 @@ extension MCPScopeSmoke {
         (cli.state.isRunning, cli.state.hasLegacyHome) = (false, true)
         await store.refresh().value
         let note = ServiceNote(nil, state: store.serviceState, problem: store.serviceProblem, hasOldData: store.hasLegacyHome)
-        try expect(store.serviceState == .cannotStart && note.repair == .moveData && !note.isCritical, "old data that must move first: \(note)")
+        try expect(store.serviceState == .cannotStart && note.repair == .moveData && note.isCritical, "old data that must move first: \(note)")
+        cli.problem = ["code": "old_data", "title": "Your settings are still in the folders of an older version", "action": "move_data"]
+        cli.state.revision += 1
+        await store.refresh().value
+        let panel = store.panelLines[0], window = store.overviewAnswer.headline
+        try expect(panel.title == window.title && note.text.hasPrefix("\(window.title). ") && window.button == panel.button, "one title: \(panel) and \(window)")
 
         // Every state has its own words, and none of them is about something that this app does not call by this name.
         for words in [ServiceState.allCases.map(\.title), ServiceState.allCases.map(\.label), ServiceState.allCases.map(\.fact)] {
@@ -93,7 +99,8 @@ extension MCPScopeSmoke {
         try expect(store.startObstacle != nil && store.problemHidingServers == nil && !store.isFirstStart, "the settings are still there")
 
         let panel = store.panelLines
-        try expect(panel.map(\.title) == ["The key store does not open"] && panel[0].button == "Show Details", "short words for the panel: \(panel)")
+        try expect(panel.map(\.title) == ["MCPScope cannot open its key store"] && panel[0].detail == "The service needs it to start."
+            && panel[0].button == "Show Details", "the panel: \(panel)")
         let note = ServiceNote(store.service, state: store.serviceState, problem: store.startObstacle)
         try expect(note.repair == .showDetails && note.text == "The service cannot start. MCPScope cannot open its key store.", "no start from the settings: \(note)")
         let can = try store.controls(of: value(of: store.server("notion")))
@@ -179,7 +186,7 @@ extension MCPScopeSmoke {
         try expect(finding.map(\.title) == ["These settings are from a newer MCPScope"] && finding[0].button == nil && finding[0].command?.isEmpty != false,
                    "one line, and nothing to click, because only another version helps: \(finding)")
         try expect(!store.isFirstStart && store.startObstacle != nil, "a newer MCPScope has the repositories")
-        try expect(store.panelLines.map(\.title) == ["The settings are from a newer version"], "short words for the panel: \(store.panelLines)")
+        try expect(store.panelLines.map(\.title) == ["These settings are from a newer MCPScope"], "the same words in the panel: \(store.panelLines)")
     }
 
     /// The service still runs, but it could not start again.

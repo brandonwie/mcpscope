@@ -32,16 +32,19 @@ public struct ConnectReview: Equatable, Sendable {
     /// Nil for a new repo that can be connected. Read only always works.
     public var glyph: StateGlyph? {
         if row?.isReadOnly == true { return .fine }
-        return isBlocked || needsRepair ? .problem : row == nil ? nil : .fine
+        return isBlocked || isTroubled ? .problem : row == nil ? nil : .fine
     }
+
+    /// Something is wrong in a connected repo. Health and a connection test say so too.
+    private var isTroubled: Bool { needsRepair || hasCopiesInUse || !detours.isEmpty }
 
     /// What the folder is, in a few words.
     public var title: String {
         if repo.checkError != nil { return "Could not be checked" }
         if row?.isReadOnly == true { return "Connected read only" }
         if !repo.isInGit { return "Not a Git repository" }
-        if obstacle != nil { return row == nil ? "Cannot be connected yet" : "Connected, with a problem" }
-        if row != nil { return "Connected" }
+        if row != nil { return obstacle != nil || isTroubled ? "Connected, with a problem" : "Connected" }
+        if obstacle != nil { return "Cannot be connected yet" }
         switch state {
         case .clean: return "Ready"
         case .hasOwnConfig: return "Has its own servers"
@@ -93,11 +96,11 @@ public struct ConnectReview: Equatable, Sendable {
 
     private func text(of row: RepoRow) -> String {
         if !needsRepair {
-            let hasCopies = repo.state == .overlapsGlobalConfig
-            guard row.servers.contains(where: \.enabled) else {
-                return "None of its servers is on. Open it to turn some on." + (hasCopies ? " " + copies : "")
-            }
-            return hasCopies ? copies : "The config files point to MCPScope. Test a server to be sure."
+            var facts: [String] = []
+            if !row.servers.contains(where: \.enabled) { facts.append("None of its servers is on. Open it to turn some on.") }
+            if repo.state == .overlapsGlobalConfig { facts.append(copies) }
+            facts += detours
+            return facts.isEmpty ? "The config files point to MCPScope. Test a server to be sure." : facts.joined(separator: " ")
         }
         let problem: String
         if !handled.isEmpty {
@@ -108,6 +111,9 @@ public struct ConnectReview: Equatable, Sendable {
             problem = "Some of its entries have a wrong address. Connect it again to repair them."
         } else if let file = repo.refusedClaudeFile {
             problem = "MCPScope can no longer change \(self.file(at: file.path)). Connect it again to use your own Claude Code settings instead."
+        } else if !lostAgents.isEmpty {
+            let agents = lostAgents.map(Agent.name(of:)).inWords
+            problem = "MCPScope can no longer change the settings of \(agents) here. Connect it again without \(lostAgents.count == 1 ? agents : "them")."
         } else {
             problem = "MCPScope can no longer change \(changedFiles.inWords). Connect it again to repair that."
         }

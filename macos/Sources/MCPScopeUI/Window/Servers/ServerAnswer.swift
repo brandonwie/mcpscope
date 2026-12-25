@@ -97,9 +97,7 @@ struct ErrorText: View {
                 .lineLimit(6)
                 .textSelection(.enabled)
                 .help(text)
-            Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(text) }
-                .buttonStyle(.borderless)
-                .font(.detail)
+            Button("Copy") { Clipboard.copy(text) }.buttonStyle(.link).font(.detail)
         }
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)

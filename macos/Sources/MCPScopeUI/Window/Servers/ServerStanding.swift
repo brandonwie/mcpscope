@@ -47,7 +47,7 @@ extension AppStore {
         let use = use(of: name)
         guard let server = server(name) else { return line("Not in use", use.sentence + ".") }
         if let state = state(of: server) {
-            if state.glyph == .working { return line(state.word, "Finish the sign-in in your browser.", .working) }
+            if state.glyph == .working { return line("Signing in to \(name)", "Finish the sign-in in your browser.", .working) }
             return line(state.word, use.active.isEmpty ? "\(use.sentence), so no agent misses it." : use.sentence, state.glyph)
         }
         let failed = failedTests(of: server)

@@ -4,7 +4,14 @@ import MCPScopeCore
 extension AppStore {
     /// The result of the last test. Nil before the first one, and as soon as something has changed since.
     public func testResult(of server: String, in repo: String) -> TestResult? {
-        TestResult(connectionTest(of: server, in: repo), refused: refusedFiles[repo] ?? [])
+        TestResult(connectionTest(of: server, in: repo), refused: refusedFiles[repo] ?? filesThatStay(in: repo))
+    }
+
+    /// What a rewrite would leave alone, when it has no other file to write. The page has looked at the files, so it knows
+    /// before the first click that this would change nothing.
+    private func filesThatStay(in slug: String) -> [ConfigFile] {
+        guard configFiles.error == nil, let files = configFiles.value?.files.filter({ $0.repo == slug }) else { return [] }
+        return files.contains { $0.state == .outOfDate } ? [] : files.filter(\.isLeftAlone)
     }
 
     /// The servers whose last test has found this problem.
@@ -63,6 +70,8 @@ extension AppStore {
         let servers = (repo(slug)?.servers ?? []).filter { whyNotTested($0) == nil && names?.contains($0.name) != false }.map(\.name)
         // Each row shows at once that its test comes, also when it must wait for its turn.
         for server in servers { self[test: ServerInRepo(server: server, repo: slug)].isLoading = true }
+        // The user may have repaired a config file since somebody has looked.
+        if configFiles.hasEnded, !configFiles.isLoading { loadConfigFiles() }
         return Task {
             // Four at a time, because each test starts a process.
             await withTaskGroup(of: Void.self) { group in

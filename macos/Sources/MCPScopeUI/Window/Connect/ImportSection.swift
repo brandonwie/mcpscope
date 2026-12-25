@@ -16,8 +16,8 @@ struct ImportSection: View {
                 }
             } else {
                 HStack(spacing: Theme.gap) {
-                    Text("Reading the settings of your agents…").foregroundStyle(.detail)
-                    LateProgress(isActive: true)
+                    ProgressView().controlSize(.small)
+                    Text("Reading the settings of your agents…")
                 }
             }
         } header: {
@@ -99,7 +99,7 @@ private struct ImportRow: View {
         Toggle(isOn: Binding { row.isSelected } set: { store.setImport(row.candidate, selected: $0) }) {
             HStack(alignment: .firstTextBaseline, spacing: Theme.gap) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(row.candidate.name).foregroundStyle(row.canSelect ? .primary : .secondary)
+                    Text(row.candidate.name).foregroundStyle(row.canSelect ? AnyShapeStyle(.primary) : AnyShapeStyle(.detail))
                     if let note = row.note { Text(note).font(.detail).foregroundStyle(.detail) }
                 }
                 Spacer(minLength: 16)

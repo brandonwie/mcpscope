@@ -62,8 +62,10 @@ extension ConnectReview {
     /// Something in a connected repo does not go through MCPScope. Connecting it again repairs that.
     var needsRepair: Bool {
         guard row?.isReadOnly == false else { return false }
-        return !handled.isEmpty || lacksFiles || hasWrongAddress || !changedFiles.isEmpty || repo.refusedClaudeFile != nil
+        return !handled.isEmpty || lacksFiles || hasWrongAddress || !changedFiles.isEmpty || repo.refusedClaudeFile != nil || !lostAgents.isEmpty
     }
+    /// The agents that MCPScope has served here until Git began to share their file. Claude Code has a way of its own.
+    var lostAgents: [String] { row?.vendors.filter { $0 != "claude" && repo.fileInGit(of: $0) != nil } ?? [] }
     var hasWrongAddress: Bool { !conflicts("wrong_broker_endpoint").isEmpty || !conflicts("legacy_broker_endpoint").isEmpty }
     /// The files that a switch cannot change any more, for example after a change by hand. Files in Git stay as they are.
     var changedFiles: [String] { Set(conflicts("blocked_file").map(file(of:))).subtracting(filesInGit).sorted() }
@@ -74,7 +76,15 @@ extension ConnectReview {
         return !audit.sources.contains { $0.scope != "worktree" && $0.servers.contains(where: \.routesThroughProxy) }
     }
 
-    /// Servers that agents also get from somewhere else. That is no error, but a pause does not reach those.
+    /// An agent that MCPScope serves here also gets a server from somewhere else, and no switch reaches it there. What an
+    /// agent does that MCPScope does not serve is only good to know.
+    var hasCopiesInUse: Bool {
+        guard let agents = row?.vendors, repo.state == .overlapsGlobalConfig else { return false }
+        let copies = conflicts("global_direct_shadows_or_duplicates") + conflicts("claude_project_entry_shadows")
+        return copies.contains { agents.contains($0.vendor) }
+    }
+
+    /// Servers that agents also get from somewhere else, where a switch or a pause does not reach them.
     var copies: String {
         let global = conflicts("global_direct_shadows_or_duplicates"), own = conflicts("claude_project_entry_shadows")
         let names = Self.servers(global + own), them = names.count == 1 ? "it" : "them"
@@ -93,6 +103,15 @@ extension ConnectReview {
         // The option is in the review, which is closed at first for a connected repo.
         return row == nil ? text : text + " Connect Again can remove \(servers == names ? them : servers.inWords) "
             + (owners == Self.agents(global + own) ? "there." : "from the settings of \(owners).")
+    }
+
+    /// Servers that an agent reaches directly although MCPScope serves it here, in files that connecting again does not change.
+    /// Nobody would find that in the notes of a review that is closed. A repair comes first, and then they are notes.
+    var detours: [String] {
+        guard let row, !needsRepair else { return [] }
+        let direct = conflicts("direct_url_bypassing_broker")
+        let servers = Set(direct.filter { row.vendors.contains($0.vendor) }.map(Self.server)).sorted()
+        return servers.compactMap { server in direct.first { Self.server($0) == server }.map { note(about: $0) } }
     }
 
     // MARK: Notes
@@ -155,11 +174,16 @@ extension ConnectReview {
             if conflict.code == "blocked_file", obstacle?.contains(file(of: conflict)) == true { continue }
             // In a repo that MCPScope only watches, every server is reached directly.
             if conflict.code == "direct_url_bypassing_broker", row?.isReadOnly == true || handled.contains(Self.server(conflict)) { continue }
-            let same = conflicts(conflict.code).filter { $0.server == conflict.server }
-            let note = words(for: conflict, agents: Self.agents(same), place: place(of: same))
-            if !notes.contains(note) { notes.append(note) }
+            let words = note(about: conflict)
+            if !notes.contains(words), !detours.contains(words) { notes.append(words) }
         }
         return notes
+    }
+
+    /// One sentence for all agents with the same conflict.
+    private func note(about conflict: ShadowConflict) -> String {
+        let same = conflicts(conflict.code).filter { $0.server == conflict.server }
+        return words(for: conflict, agents: Self.agents(same), place: place(of: same))
     }
 
     private func words(for conflict: ShadowConflict, agents: String, place: String) -> String {

@@ -27,7 +27,7 @@ public struct ServiceNote: Equatable, Sendable {
     public init(_ service: ServiceStatus?, state: ServiceState, problem: AttentionItem? = nil, hasOldData: Bool = false) {
         let isRegistered = service?.installed ?? false
         let obstacle = problem.flatMap { $0.keepsServiceFromStarting ? $0.title : nil }
-        isCritical = state.glyph == .critical && !hasOldData
+        isCritical = state.glyph == .critical || hasOldData
         switch state {
         case _ where hasOldData: (text, repair) = ("Your data must move once. Then the service can start.", .moveData)
         case .reading, .starting: (text, repair) = (state.label, nil)

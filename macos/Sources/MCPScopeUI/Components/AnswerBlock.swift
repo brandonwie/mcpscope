@@ -38,7 +38,7 @@ struct AnswerBlock: View {
 
     private func headline(_ line: Answer.Line) -> some View {
         HStack(spacing: Theme.gap) {
-            GlyphView(glyph: line.glyph, size: 26).frame(width: gutter)
+            if line.showsGlyph { GlyphView(glyph: line.glyph, size: 26).frame(width: gutter) }
             link(to: line) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(line.title)

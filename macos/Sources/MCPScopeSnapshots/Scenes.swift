@@ -36,6 +36,8 @@ struct Scene {
         Scene(name: "window-overview-unusual", surface: .window(.overview), mood: .unusual),
         Scene(name: "window-overview-first-start", surface: .window(.overview), mood: .empty) { await $0.loadImports().value },
         Scene(name: "window-overview-many", surface: .window(.overview), mood: .many),
+        Scene(name: "window-overview-old-data", surface: .window(.overview), mood: .oldData),
+        Scene(name: "window-overview-damaged", surface: .window(.overview), mood: .damagedSettings),
         Scene(name: "window-servers", surface: .window(.servers("linear")), mood: .attention),
         Scene(name: "window-servers-many", surface: .window(.servers("google-analytics-reporting")), mood: .many),
         Scene(name: "window-servers-last", surface: .window(.servers("zapier")), mood: .many),
@@ -122,7 +124,7 @@ struct Scene {
         // The page reads the settings again when it opens.
         Scene(name: "window-connect-old-list", surface: .window(.connect), mood: .fine, prepare: { await $0.loadImports().value },
               setUp: { $0.importsFailLater = true }),
-        Scene(name: "window-connect-old-data", surface: .window(.connect), mood: .empty, setUp: { $0.hasLegacyHome = true }),
+        Scene(name: "window-connect-old-data", surface: .window(.connect), mood: .oldData),
         Scene(name: "window-connect-removal", surface: .window(.connect), mood: .fine) {
             await $0.loadImports().value
             $0.setImportRemovesGlobalEntries(true)
@@ -146,8 +148,7 @@ struct Scene {
               setUp: { $0.link = link(installed: false) }),
         Scene(name: "settings-other-copy", surface: .settings, mood: .empty, prepare: { await $0.loadVersions().value },
               setUp: { $0.link = link(installed: false, otherCopy: "/opt/homebrew/bin/mcpscope") }),
-        Scene(name: "settings-old-data", surface: .settings, mood: .empty, prepare: { await $0.loadVersions().value },
-              setUp: { $0.hasLegacyHome = true }),
+        Scene(name: "settings-old-data", surface: .settings, mood: .oldData) { await $0.loadVersions().value },
         // Clearing the cache fails, because the sample has no such command.
         Scene(name: "settings-in-the-way", surface: .settings, mood: .fine, prepare: { store in
             await store.loadVersions().value

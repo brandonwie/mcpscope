@@ -61,7 +61,7 @@ extension MCPScopeSmoke {
         try expect(await titles() == [unwritten["title"]!, "A config file of docs-site was changed by hand"], "another repository is another problem")
         cli.files = [("web-app", "claude", ".mcp.json", "refused_drift", "somebody changed the entry notion")]
         try expect(await titles() == ["A config file of web-app was changed by hand"], "only the line that names the file")
-        try expect(store.overviewAnswer.lines.map(\.title) == [unwritten["title"]!] && fact().value == "1 to review", "once on Overview: \(store.overviewAnswer)")
+        try expect(store.overviewAnswer.lines.map(\.title) == [unwritten["title"]!] && fact().value == "1 needs a look", "once on Overview: \(store.overviewAnswer)")
     }
 
     private static func checkRewriteOfOne(_ cli: PageBackend, _ store: AppStore) async throws {
@@ -78,6 +78,7 @@ extension MCPScopeSmoke {
         (cli.files, cli.problem) = ([], nil)
         cli.state.revision += 1
         await store.refresh().value
+        await store.loadConfigFiles().value
         try expect(store.notices.isEmpty && headline("web-app", store).glyph == .fine, "no reason for something that is over: \(store.notices)")
         cli.problem = unwritten
         cli.state.revision += 1

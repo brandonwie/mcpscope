@@ -300,8 +300,8 @@ extension MCPScopeSmoke {
         try expect(review.missingChoice == nil && review.button == "Connect" && cli.adopts == ["adopt docs-site dry-run takeover agents=opencode"], "the choice")
         cli.connect("docs-site", agents: ["codex"])
         review = try await self.review("docs-site", store)
-        try expect(review.isOpen && review.button == nil && review.missingChoice == "Choose at least one agent." && review.title == "Connected",
-                   "a repository whose only agent has its file in Git now")
+        try expect(review.isOpen && review.button == nil && review.missingChoice == "Choose at least one agent." && review.glyph == .problem
+            && review.title == "Connected, with a problem", "a repository whose only agent has its file in Git now")
         cli.plans = [:]
 
         // Only the dry run knows that a whole folder is a link in Git.
@@ -313,6 +313,13 @@ extension MCPScopeSmoke {
         try expect(review.isWorthwhile && review.leftOut == ["Codex is left out. Git shares .codex, so MCPScope does not change it."]
             && !review.agents[1].isOn
             && !review.agents[1].canChange && review.handled.isEmpty, "an agent that the dry run leaves out")
+        cli.facts["web-app"] = ["migration_state": "proxied", "sources": [FolderBackend.file("web-app/.mcp.json", "claude", ["notion="])]]
+        try expect(try await self.review("web-app", store).glyph == .fine, "nothing is wrong without an agent that MCPScope has never served")
+        cli.connect("web-app", agents: ["claude", "codex"])
+        review = try await self.review("web-app", store)
+        try expect(review.glyph == .problem && review.isWorthwhile && review.button == "Connect Again"
+            && review.text == "MCPScope can no longer change the settings of Codex here. Connect it again without Codex.", "an agent that MCPScope served until then")
+        cli.connect("web-app", agents: ["claude"])
 
         // The files of a folder that somebody has moved still lead to its old entry. Only the command line tool knows the agents there.
         cli.facts["moved"] = ["migration_state": "proxied", "sources": [FolderBackend.file("moved/.mcp.json", "claude", ["notion="])]]
@@ -625,7 +632,8 @@ extension MCPScopeSmoke {
             FolderBackend.conflict(global, "claude", server: "notion"), FolderBackend.conflict(global, "cursor", server: "notion"),
         ]]
         var review = try await review("web-app", store)
-        try expect(review.glyph == .fine && !review.isOpen && review.removal == "Also remove notion from my global settings"
+        try expect(review.glyph == .problem && review.title == "Connected, with a problem" && !review.isOpen
+            && review.removal == "Also remove notion from my global settings"
             && review.text == "notion is also in the global settings of Claude Code and Cursor. Agents could load it twice or go around MCPScope. "
                 + "Connect Again can remove it from the settings of Claude Code.", "copies that MCPScope can remove")
         review = try await choose(store) { $0.removesGlobalEntries = true }
@@ -636,6 +644,10 @@ extension MCPScopeSmoke {
                    "nothing to remove without the agent that has the copy")
         cli.facts["web-app"] = ["migration_state": "shadowed", "conflicts": [FolderBackend.conflict(global, "claude", server: "notion")]]
         try expect(try await self.review("web-app", store).text.hasSuffix(" Connect Again can remove it there."), "a short word when it can remove all of them")
+        cli.facts["web-app"] = ["migration_state": "shadowed", "conflicts": [FolderBackend.conflict(global, "cursor", server: "notion")]]
+        review = try await self.review("web-app", store)
+        try expect(review.glyph == .fine && review.title == "Connected" && review.text.hasPrefix("notion is also in the global settings of Cursor."),
+                   "only good to know about an agent that MCPScope does not serve")
     }
 
     /// The dry run names every server in every file. The page offers only a repair that works.
@@ -649,6 +661,12 @@ extension MCPScopeSmoke {
         var review = try await review("web-app", store)
         try expect(review.glyph == .fine && !review.isOpen && review.handled.isEmpty
             && review.notes == ["notion goes to its server directly here, not through MCPScope (Cursor)."], "files that MCPScope never changes")
+        let preferred = ["repo_config_path": FolderBackend.path("web-app/.opencode/opencode.jsonc")]
+        cli.facts["web-app"]?["conflicts"] = [FolderBackend.conflict("direct_url_bypassing_broker", "opencode", server: "notion").merging(preferred) { $1 }]
+        review = try await self.review("web-app", store)
+        try expect(review.glyph == .problem && review.title == "Connected, with a problem" && review.notes.isEmpty
+            && review.text == "notion goes to its server directly, not through MCPScope. OpenCode prefers .opencode/opencode.jsonc, so remove the entry there by hand.",
+            "an agent that MCPScope serves, told where everybody sees it")
         cli.connect("web-app", agents: [])
         try expect(try await self.review("web-app", store).notes.isEmpty, "nothing about it for read only, because every server is like that")
         cli.connect("web-app", agents: ["claude", "agy", "opencode"])
@@ -668,7 +686,7 @@ extension MCPScopeSmoke {
             FolderBackend.conflict("global_direct_shadows_or_duplicates", "claude", server: "sentry"),
         ]]
         review = try await self.review("web-app", store)
-        try expect(review.glyph == .fine && review.text == "sentry is in the global settings of Claude Code. Agents reach it here without MCPScope. "
+        try expect(review.glyph == .problem && review.text == "sentry is in the global settings of Claude Code. Agents reach it here without MCPScope. "
             + "Remove it there if no other repository needs it.", "no second copy of a server that is not here")
     }
 

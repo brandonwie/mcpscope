@@ -168,7 +168,7 @@ private struct PlaceLink<Content: View>: View {
                 .contextMenu { CopyCommandButton(problem.command) }
         } else {
             // A long reason is cut, and no click on the text leads to the rest of it.
-            content.accessibilityElement(children: .combine).help(line.glyph == .critical ? words : "")
+            content.accessibilityElement(children: .combine).help(line.button == nil ? "" : words)
         }
     }
 }

@@ -131,7 +131,6 @@ extension MCPScopeSmoke {
             ("server_error", ["server": "linear"], "linear is not working", "A long reason."),
             ("repo_missing", ["repo": "web-app", "action": "remove_repo"], "web-app is missing", "/tmp/web-app was moved or deleted."),
             ("service_outdated", ["action": "restart_service"], "The service needs a restart", "It runs a different version of MCPScope."),
-            ("service_offline", ["action": "restart_service", "severity": "critical"], "The service does not answer", "Agents can’t reach your servers."),
             // Nobody knows whether this service runs. A code of a newer tool is unknown here too.
             ("service_offline", [:], "A long title", "A long reason."), ("something_new", ["server": "linear"], "A long title", "A long reason."),
         ]
@@ -142,11 +141,14 @@ extension MCPScopeSmoke {
             try expect(line.title == wanted.title && line.detail == wanted.detail, "\(wanted.code) says \(line.title): \(line.detail ?? "nothing")")
             try expect(line.fullTitle == "A long title" && line.fullDetail == "A long reason.", "the tooltip of \(wanted.code)")
         }
-        for (title, words) in [("The MCPScope service is not running", "The service is not running|Agents can’t reach your servers."),
-                               ("The MCPScope service cannot start", "The service cannot start|It ended with this error: x.")] {
-            cli.attention = [["code": "service_offline", "severity": "critical", "title": title, "detail": "It ended with this error: x.", "action": "start_service"]]
+        for (title, action, words) in [
+            ("The MCPScope service is not running", "start_service", "The service is not running|Agents can’t reach your servers.|Start"),
+            ("The MCPScope service does not answer", "restart_service", "The service does not answer|Agents can’t reach your servers.|Restart"),
+            ("The MCPScope service cannot start", "start_service", "The service cannot start|It ended with this error: x.|Start"),
+        ] {
+            cli.attention = [["code": "service_offline", "severity": "critical", "title": title, "detail": "It ended with this error: x.", "action": action]]
             let line = await makePanel(cli).panel.lines[0].line
-            try expect("\(line.title)|\(line.detail ?? "")" == words && line.button == "Start", "\(title): \(line)")
+            try expect("\(line.title)|\(line.detail ?? "")|\(line.button ?? "")" == words, "\(title): \(line)")
         }
     }
 
@@ -171,7 +173,7 @@ extension MCPScopeSmoke {
         try expect(panel.lines.map(\.line.title) == ["Everything works"], "a state that can be read again")
         cli.failures["status"] = "a comma is missing"
         await store.refresh().value
-        try expect(panel.lines.count == 1 && panel.lines[0].line.glyph == .critical, "nobody can say that everything works")
+        try expect(panel.lines.count == 1 && panel.lines[0].line.glyph == .problem, "nobody can say that everything works")
     }
 
     /// An error is about a try. When somebody has solved the problem in another way, it is only confusing.

@@ -7,6 +7,7 @@ public enum StateGlyph: Hashable, Sendable {
     case paused
     /// Nothing is wrong. It is only good to know.
     case note
+    /// Something needs the user, or a change has failed.
     case problem
     /// Nothing works.
     case critical

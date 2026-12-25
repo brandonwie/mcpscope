@@ -18,7 +18,8 @@ struct FactRow<Buttons: View>: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.gap) {
             HStack(alignment: .firstTextBaseline, spacing: Theme.gap) {
-                if let glyph { GlyphView(glyph: glyph, size: 14) }
+                // The symbols are not equally wide, and the text must not move.
+                if let glyph { GlyphView(glyph: glyph, size: 14).frame(width: 16) }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                     if let text { Text(text).font(.detail).foregroundStyle(.detail).textSelection(.enabled) }

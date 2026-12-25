@@ -46,7 +46,7 @@ private struct ServerRepositoryRow: View {
         }
         .contextMenu {
             Button("Open \(repo.slug)") { store.route = .repos(repo.slug) }
-            if !repo.isReadOnly { CopyCommandButton(store.command(for: .serverInRepo(server: server.name, repo: repo.slug))) }
+            if store.hasSwitch(row, in: repo) { CopyCommandButton(store.command(for: .serverInRepo(server: server.name, repo: repo.slug))) }
         }
     }
 

@@ -24,6 +24,19 @@ struct PageSection<Content: View, Aside: View>: View {
     }
 }
 
+/// The sign in front of a row that opens and closes.
+struct Chevron: View {
+    let isOpen: Bool
+
+    var body: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.detail)
+            .rotationEffect(.degrees(isOpen ? 90 : 0))
+            .accessibilityHidden(true)
+    }
+}
+
 /// A grouped form in the middle of a wide window.
 struct PageForm<Content: View>: View {
     @ViewBuilder let content: Content

@@ -272,9 +272,9 @@ extension MCPScopeSmoke {
         cli.statusError = "parse manifest: unexpected end of JSON input"
         await store.refresh().value
         let line = store.answer(for: .repo("web-app")).headline
-        try expect(line.title == "MCPScope cannot read its state" && line.glyph == .critical && line.detail?.hasPrefix("You see the state from ") == true
+        try expect(line.title == "MCPScope cannot read its state" && line.glyph == store.serviceLine.glyph && line.detail?.hasPrefix("You see the state from ") == true
             && line.detail?.hasSuffix("\n" + cli.statusError!) == true && line.button == "Try Again", "the first line: \(line)")
-        try expect(store.serviceLine.text == "State unknown" && store.overall == .unreadable && store.problemCount == 1
+        try expect(store.serviceLine.text == "State unknown" && store.overall == .unreadable && store.problemCount == 1 && store.overviewProblemCount == 1
             && store.menuBarState.shape == .needsUser && store.repos.count == 1, "the foot of the sidebar, the badge and the menu bar")
         try expect(store.repositoryPage(for: "docs-site") == .noState, "nobody knows if it is connected now")
         (cli.statusError, cli.repos) = (nil, [])
@@ -628,6 +628,17 @@ extension MCPScopeSmoke {
         await store.rewriteConfigFiles().value
         await store.testConnections(in: "web-app").value
         try expect(repairs() == [.rewriteFiles], "no file that stays: \(repairs())")
+
+        // The page looks at the files too. So it knows before the first click when a rewrite would change nothing.
+        cli.files = [file("web-app", "claude", "refused_drift"), file("docs-site", "codex", "drift")]
+        await store.loadConfigFiles().value
+        try expect(repairs() == [.review], "a click that would change nothing: \(repairs())")
+        cli.files.append(file("web-app", "codex", "drift"))
+        await store.loadConfigFiles().value
+        try expect(repairs() == [.rewriteFiles], "a click that writes another file: \(repairs())")
+        cli.files = [file("web-app", "claude", "refused_drift")]
+        await store.testConnections(in: "web-app").value
+        try await eventually("a test looks at the files again") { repairs() == [.review] }
     }
 
     // MARK: Sidebar

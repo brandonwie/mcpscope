@@ -38,7 +38,7 @@ struct Trouble: Equatable {
             return item("repo_missing", "The folder of \(name) is missing", "~/dev/\(name) was moved or deleted, so MCPScope cannot update it.",
                         ["repo": name, "action": "remove_repo"])
         case .outdated:
-            return item("service_outdated", "The service runs a different version of MCPScope", "It is still 0.3.2. A restart starts 0.4.0.",
+            return item("service_outdated", "The service runs a different version of MCPScope", "It runs 0.3.2, not 0.4.0, so some features may not work until it restarts.",
                         ["action": "restart_service"])
         case .unasked:
             return item("service_offline", "The MCPScope service cannot be asked from here", "The system blocks the connection, as it does in a sandbox, "
