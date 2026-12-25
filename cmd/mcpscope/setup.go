@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -53,7 +52,7 @@ func createManifest(path string, force bool, m *manifest.Manifest) (old oldManif
 			return fmt.Errorf("there is already a manifest at %s, with %s and %s. Add to it with mcpscope onboard or mcpscope adopt <folder>",
 				tilde(path), count(len(now.Repos), "repository", "repositories"), count(len(now.Servers), "server", "servers"))
 		case loadErr != nil: // a restore could not read it either
-			old.file = path + time.Now().Format(".20060102-150405")
+			old.file = freePath(path + time.Now().Format(".20060102-150405"))
 			if err := os.Rename(path, old.file); err != nil {
 				return err
 			}
@@ -69,6 +68,18 @@ func createManifest(path string, force bool, m *manifest.Manifest) (old oldManif
 		tellService(path, manifest.DefaultStateDir())
 	}
 	return old, err
+}
+
+// freePath returns path, or the first of path-2, path-3 and so on that nothing has yet. Without that, the
+// second start over in one second would replace the file that the first one kept.
+func freePath(path string) string {
+	free := path
+	for n := 2; ; n++ {
+		if _, err := os.Lstat(free); err != nil {
+			return free
+		}
+		free = fmt.Sprintf("%s-%d", path, n)
+	}
 }
 
 func setupInit(fs *flag.FlagSet) action {
@@ -115,7 +126,7 @@ func setupImportB3(fs *flag.FlagSet) action {
 		if *asJSON {
 			return printJSON(map[string]any{
 				"manifest": *path, "servers": len(m.Servers), "repos": len(m.Repos),
-				"skipped": append([]string{}, skipped...), "backup_id": old.backup,
+				"skipped": append([]string{}, skipped...), "backup_id": old.backup, "kept_file": old.file,
 			})
 		}
 		say("Imported %s and %s into %s.\n", count(len(m.Servers), "server", "servers"),
@@ -162,27 +173,18 @@ func setupMigrateHome(fs *flag.FlagSet) action {
 		for _, path := range r.Skipped {
 			say("  left alone: %s\n", tilde(path))
 		}
-		if old != "" {
-			say("To use the old settings instead, move %s away and run this again.\n", tilde(*path))
-		}
 		return nil
 	}
 }
 
-// leftOut returns the settings of version 0.2 that did not move, because there were new ones
-// already. A move that took them has them in its backup.
+// leftOut returns the settings of version 0.2 when nothing proves that they moved, and there are new ones
+// already. It can still be that they did, so the text gives no advice: these new ones are in use.
 func leftOut(path string) string {
 	old := manifest.LegacyManifestPath()
 	_, oldErr := os.Stat(old)
 	_, newErr := os.Stat(path)
-	if oldErr != nil || newErr != nil || filepath.Clean(path) != filepath.Join(manifest.DefaultHomeDir(), "manifest.json") {
+	if oldErr != nil || newErr != nil || filepath.Clean(path) != filepath.Join(manifest.DefaultHomeDir(), "manifest.json") || migrate.OldSettingsMoved(manifest.DefaultStateDir()) {
 		return ""
-	}
-	backups, _ := migrate.ListBackups(manifest.DefaultStateDir())
-	for _, b := range backups {
-		if slices.ContainsFunc(b.Items, func(item migrate.BackedUpItem) bool { return item.Kind == "source" && item.OriginalPath == old }) {
-			return ""
-		}
 	}
 	return old
 }

@@ -84,7 +84,7 @@ func TestDeleteBackupsThatStay(t *testing.T) {
 	objects := filepath.Join(folder, "objects")
 	s.must(os.Chmod(objects, 0o500))
 	t.Cleanup(func() { _ = os.Chmod(objects, 0o700) })
-	stays("with files that nobody can delete", "~/.mcpscope/backups/"+id, "by hand")
+	stays("with files that nobody can delete", "some files of the backup are still in ~/.mcpscope/backups/"+id+" (permission denied). Delete them by hand")
 	if len(s.backupIDs()) != 0 {
 		t.Errorf("the list has a backup without all of its files: %v", s.backupIDs())
 	}
