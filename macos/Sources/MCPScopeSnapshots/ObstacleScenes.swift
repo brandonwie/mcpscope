@@ -6,7 +6,8 @@ import MCPScopeUI
 /// of the command line tool.
 @MainActor
 extension Scene {
-    static let obstacles: [Scene] = pictures(of: "key-store", damagedKeyStore) + pictures(of: "newer-settings", newerSettings) + [
+    static let obstacles: [Scene] = pictures(of: "key-store", damagedKeyStore) + pictures(of: "newer-settings", newerSettings)
+        + pictures(of: "without-key-store", runningWithoutKeyStore) + [
         picture("window-health", .window(.health), of: "lost-program", lostProgram),
         picture("window-health", .window(.health), of: "missing-files", missingFiles),
         picture("window-overview", .window(.overview), of: "missing-files", missingFiles),
@@ -58,6 +59,16 @@ extension Scene {
             $0.moreChecks = [["name": "vault.open", "status": "fail", "detail": "decrypt the store: message authentication failed",
                               "message": "\(why), so the service does not start.", "remediation": "\(way): \(command)"]]
         }
+    }
+
+    /// The same while the service still runs from before.
+    private static func runningWithoutKeyStore() -> ChangedSample {
+        ChangedSample { $0.editStatus = { $0["attention"] = [
+            ["code": "key_store_damaged", "severity": "warning", "title": "MCPScope cannot open its key store",
+             "detail": "The key store in ~/.mcpscope/vault is damaged, or the key beside it is another one. The service goes on with the sign-ins and keys "
+                + "that it has in memory, but it cannot save new ones or start again. Put back a copy of it if you have one. If not, move it away, "
+                + "restart the service, and sign in to your servers again.", "command": "mv ~/.mcpscope/vault ~/.mcpscope/vault-damaged"],
+        ] } }
     }
 
     /// A server that lets everybody in did not answer one call. Another one is paused.

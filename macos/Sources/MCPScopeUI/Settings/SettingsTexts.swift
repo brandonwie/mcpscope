@@ -16,17 +16,22 @@ public struct ServiceNote: Equatable, Sendable {
     public let text: String
     /// Nil when nothing is wrong.
     public let repair: Repair?
+    /// Nothing works, because the service has stopped.
+    public let isStopped: Bool
 
     /// - Parameters:
     ///   - overall: `.starting` also while the user changes how the service runs.
-    ///   - obstacle: What keeps a stopped service from starting.
+    ///   - obstacle: What keeps the service from starting. It can still run from before.
     public init(_ service: ServiceStatus?, overall: AppStore.Overall, hasOldData: Bool = false, obstacle: AttentionItem? = nil) {
         let isRegistered = service?.installed ?? false
+        isStopped = overall == .stopped && !hasOldData
         switch overall {
         case _ where hasOldData: (text, repair) = ("Your data must move once. Then the service can start.", .moveData)
         case .starting: (text, repair) = ("Starting the service…", nil)
         case .stopped: (text, repair) = obstacle.map { ("The service cannot start. \($0.title).", .showDetails) } ?? ("The service is stopped.", .start)
         case .unreadable: (text, repair) = ("MCPScope cannot read its state, so it does not know if the service runs.", nil)
+        case _ where obstacle != nil:
+            (text, repair) = ("The service still works, but it could not start again. \(obstacle?.title ?? "").", .showDetails)
         case _ where isRegistered && service?.loaded == false:
             (text, repair) = ("macOS did not load the service, so it still stops when you quit MCPScope.", .register)
         case _ where isRegistered: (text, repair) = ("The service runs in the background. A change restarts it.", nil)

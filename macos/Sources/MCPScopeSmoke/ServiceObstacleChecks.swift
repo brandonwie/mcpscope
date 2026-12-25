@@ -7,6 +7,7 @@ import MCPScopeUI
 extension MCPScopeSmoke {
     static func checkServiceObstacles() async throws {
         try await checkDamagedKeyStore()
+        try await checkServiceWithoutKeyStore()
         try await checkNewerSettings()
         try await checkLostProgram()
     }
@@ -52,6 +53,37 @@ extension MCPScopeSmoke {
         let found = store.healthSummary.findings
         try expect(found.map(\.title) == ["MCPScope cannot open its key store"] && found[0].glyph == .critical && found[0].command == move
             && found[0].detail == "\(reason), so the service does not start.\n\(way): \(move)", "the same words from the check: \(found)")
+    }
+
+    /// The service has the keys in its memory, so it still works. But it cannot save new ones, and a restart would end it.
+    private static func checkServiceWithoutKeyStore() async throws {
+        let cli = PageBackend(), daemon = FakeDaemon(cli.state), title = "MCPScope cannot open its key store"
+        cli.state.signedOut = []
+        cli.problem = ["code": "key_store_damaged", "severity": "warning", "title": title, "command": move,
+                       "detail": "The service goes on with the sign-ins and keys that it has in memory, but it cannot save new ones or start again."]
+        cli.checks = [("broker.servers", "warn", "x", "The service does not know notion.", "Restart it with: mcpscope service restart")]
+        let store = await store(cli, daemon: daemon)
+        try expect(store.overall == .needsAttention(1) && store.serviceProblem == nil && store.panelLines.first?.detail == "The service can’t save sign-ins or keys.",
+                   "no service that has stopped: \(store.panelLines)")
+        try expect(try store.controls(of: value(of: store.server("notion"))).keyObstacle == title + ".", "no form for a key that MCPScope could not save")
+        let note = ServiceNote(store.service, overall: store.overall, obstacle: store.startObstacle)
+        try expect(note.repair == .showDetails && !note.isStopped && note.text == "The service still works, but it could not start again. \(title).", "the settings: \(note)")
+        try expect(store.healthSummary.findings.allSatisfy { $0.button == nil }, "no restart on Health: \(store.healthSummary.findings)")
+
+        // A button that does not know this must not end the service.
+        cli.state.calls = []
+        let reason = "\(title). The service still works, but it could not start again."
+        await store.restartService().value
+        try expect(store.notices.last?.text == "Could not restart the service." && store.notices.last?.detail == reason, "no restart: \(store.notices)")
+        await store.setKeepsRunning(true).value
+        try expect(store.notices.last?.text == "Could not keep the service running in the background." && store.notices.last?.detail == reason,
+                   "no other service: \(store.notices)")
+        try expect(cli.state.isRunning && Set(cli.state.calls).isDisjoint(with: ["stopForHandoff", "install", "restart"]), "a service that goes on: \(cli.state.calls)")
+
+        // Somebody has repaired it in the terminal, and this page does not know it yet.
+        cli.problem = nil
+        await store.restartService().value
+        try expect(cli.state.calls.contains("stopForHandoff") && cli.state.isRunning && store.startObstacle == nil, "a restart again: \(cli.state.calls)")
     }
 
     private static func checkNewerSettings() async throws {

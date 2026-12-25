@@ -51,7 +51,9 @@ struct ServerAccount: View {
     private var buttons: some View {
         if server.isUnknownToService {
             if !store.isServiceNew, !store.firstLinesOffer(.restartService, for: server.name) {
-                Button("Restart Service") { store.restartService() }.disabled(store.isPending(.global(.service)))
+                Button("Restart Service") { store.restartService() }
+                    .disabled(store.isPending(.global(.service)) || store.startObstacle != nil)
+                    .help(store.startObstacle.map { "\($0.title)." } ?? "")
             }
         } else {
             signInOrKey

@@ -17,6 +17,7 @@ extension AppStore {
     @discardableResult
     public func restartService() -> Task<Void, Never> {
         runService("Could not restart the service") { [self] in
+            try await checkThatItCanStart()
             if let daemon, !keepsRunning {
                 try await daemon.stopForHandoff()
             } else {
@@ -39,6 +40,7 @@ extension AppStore {
         guard let daemon, daemon.supportsLaunchAgent else { return Task {} }
         return runService(on ? "Could not keep the service running in the background" : "Could not remove the background service",
                           edit: { $0.service?.installed = on }) { [self] in
+            try await checkThatItCanStart()
             // Two services must never run at once: they would fight over the socket.
             if on {
                 try await daemon.stopForHandoff()
@@ -66,6 +68,18 @@ extension AppStore {
             await daemon?.ensureRunning(afterUninstall: false)
             guard try await backend.status().brokerReachable else { throw NoAnswer(socket: snapshot?.socketPath) }
         }
+    }
+
+    /// Nothing may stop a service that works and could not start again. The user can have repaired it a moment ago.
+    private func checkThatItCanStart() async throws {
+        guard startObstacle != nil else { return }
+        let now = try await backend.status()
+        if now.brokerReachable, let obstacle = now.attention.first(where: \.keepsServiceFromStarting) { throw WouldNotStart(problem: obstacle.title) }
+    }
+
+    private struct WouldNotStart: LocalizedError {
+        let problem: String
+        var errorDescription: String? { "\(problem). The service still works, but it could not start again." }
     }
 
     private struct NoAnswer: LocalizedError {

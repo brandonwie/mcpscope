@@ -109,7 +109,7 @@ extension AppStore {
             // A restore of a backup needs settings that MCPScope can read, so the user has to repair the file.
             return [HealthFinding(check, glyph: .critical, help: check.remediation, repair: settingsFile)]
         case "vault.open":
-            // The words of the status, which looks at the key store only when the service does not run.
+            // The status says this too, in the same words. An older one does not look at the key store.
             return [HealthFinding(id: "key store", glyph: .critical, title: "MCPScope cannot open its key store",
                                   detail: [check.message, check.remediation].compactMap { $0 }.joined(separator: "\n"), command: check.advisedCommand)]
         // The service has started since the check. While it does not run, the status says so, with the right button, or it
@@ -119,7 +119,7 @@ extension AppStore {
         case "service.program":
             return [HealthFinding(check, repair: canKeepRunning ? .repairService : nil)]
         case "broker.servers":
-            return [HealthFinding(check, repair: .restartService)]
+            return [HealthFinding(check, repair: startObstacle == nil ? .restartService : nil)]
         case "broker.config":
             return [HealthFinding(check, help: check.remediation, repair: settingsFile)]
         // The status has a row for each server and for each repository that this is about.

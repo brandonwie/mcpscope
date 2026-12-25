@@ -76,9 +76,9 @@ private struct ServiceRow: View {
             } message: {
                 Text("The service restarts now. From then on it runs only while MCPScope is open, and your agents lose these tools when you quit.")
             }
-            .disabled(note.repair == .moveData)
+            .disabled(note.repair == .moveData || store.startObstacle != nil)
         if let repair = note.repair {
-            FactRow(note.text, nil, glyph: [.start, .showDetails].contains(repair) ? .critical : .problem) {
+            FactRow(note.text, nil, glyph: note.isStopped ? .critical : .problem) {
                 switch repair {
                 case .start: Button("Start") { store.startService() }
                 case .showDetails: Button("Show Details") { store.show(.health) }
