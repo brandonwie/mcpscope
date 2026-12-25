@@ -46,6 +46,50 @@ func TestOffForAServerThatAgentsStart(t *testing.T) {
 	refuses(t, "off postgres-local --repo docs-site", "~/docs-site/.mcp.json: Git tracks it")
 }
 
+func TestARefusedRemovalFromTheListSaysSo(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Chdir(home)
+	succeeds(t, "on postgres-local --repo docs-site")
+	git(t, "docs-site", "add", "-f", ".mcp.json")
+	out, err := captureRun(t, strings.Fields("off postgres-local --remove --repo docs-site --json")...)
+	res := decode[map[string]any](t, out)
+	if render, _ := res["render"].(map[string]any); err == nil || res["removed"] != nil || render["refused"] != true {
+		t.Errorf("the refused command printed %v (%v)", res, err)
+	}
+	if !readManifest(t, path).Repos["docs-site"].Servers["postgres-local"].Enabled {
+		t.Error("the settings changed")
+	}
+}
+
+// Codex does not start when its own settings and those of the folder reach a server in two ways. A
+// server that goes through the service stays in the files when it is off, so off can do that too.
+func TestASwitchThatWouldStopCodex(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	writeFile(t, filepath.Join(home, ".codex", "config.toml"), "[mcp_servers.notion]\ncommand = \"notion-mcp\"\n\n[mcp_servers.linear]\ncommand = \"linear-mcp\"\n")
+	t.Chdir(home)
+	succeeds(t, "render")
+	file := readFile(t, "web-app/.codex/config.toml")
+	for _, line := range []string{"on notion", "off notion"} {
+		refuses(t, line+" --repo web-app", "~/.codex/config.toml: it has a command for notion, and MCPScope has an address for it.", "codex mcp remove notion")
+	}
+	out, err := captureRun(t, strings.Fields("off notion --repo web-app --json")...)
+	if res := decode[switchResult](t, out); err == nil || !res.Render.Refused || len(res.Render.Actions) != 1 {
+		t.Errorf("the refused switch printed %s (%v)", out, err)
+	}
+	if now := readFile(t, "web-app/.codex/config.toml"); now != file {
+		t.Errorf("a refused switch changed the file for Codex:\n%s", now)
+	}
+	succeeds(t, "off linear --repo web-app") // that clash was there before
+	succeeds(t, "on linear --repo web-app")
+	succeeds(t, "off notion --repo docs-site") // only Claude Code is there
+	if _, listed := readManifest(t, path).Repos["docs-site"].Servers["notion"]; !listed {
+		t.Error("notion is not on the list of docs-site")
+	}
+}
+
 func TestASwitchThatCannotWorkSaysWhy(t *testing.T) {
 	home := testHome(t)
 	path := saveFixture(t, home)
@@ -142,6 +186,9 @@ func TestOffTakesAServerOffTheList(t *testing.T) {
 	fakeService(t, home, service.ServeHTTP)
 	succeeds(t, "off linear --remove", "Took linear off the list of web-app. Running agents see it now.\n")
 	succeeds(t, "off linear --remove", "linear is not on the list of web-app, so nothing changed.\n")
+	if res := decode[map[string]any](t, succeeds(t, "off linear --remove --json")); res["removed"] != nil || res["applies_to"] != "live" || res["enabled"] != false {
+		t.Errorf("nothing was removed, but the report is %v", res)
+	}
 	res := decode[map[string]any](t, succeeds(t, "off notion --remove --json"))
 	if res["repo"] != "web-app" || res["server"] != "notion" || res["enabled"] != false || res["removed"] != true || res["applies_to"] != "live" || res["exposure"] != "native" {
 		t.Errorf("the report is %v", res)

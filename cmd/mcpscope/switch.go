@@ -196,7 +196,7 @@ func (r *switchResult) print(p *term.Printer, blocked string) {
 // apply saves the switch and tells the running service. The result is not nil after an
 // error when the renderer refused, so that the caller can show why.
 func (s serverSwitch) apply() (*switchResult, error) {
-	res := &switchResult{Repo: s.repo, Server: s.server, Enabled: s.enabled, Removed: s.remove}
+	res := &switchResult{Repo: s.repo, Server: s.server, Enabled: s.enabled}
 	var (
 		m         *manifest.Manifest
 		wasNative bool
@@ -234,6 +234,9 @@ func (s serverSwitch) apply() (*switchResult, error) {
 		if s.remove {
 			res.Exposure = previous.EffectiveExposure()
 		}
+		if res.Render, err = s.stopsCodex(m); err != nil {
+			return err
+		}
 		if !s.noRender {
 			// Look first, so that a refusal leaves the manifest as it was.
 			pre, err := renderer.Render(m, renderer.Options{RepoFilter: s.repo, DryRun: true})
@@ -256,6 +259,7 @@ func (s serverSwitch) apply() (*switchResult, error) {
 		if err := manifest.Save(s.manifestPath, m); err != nil {
 			return err
 		}
+		res.Removed = s.remove
 		if rewrite {
 			res.Render, err = renderer.Render(m, renderer.Options{RepoFilter: s.repo, EnsureExclude: true})
 		}
@@ -268,6 +272,7 @@ func (s serverSwitch) apply() (*switchResult, error) {
 		return nil, err
 	}
 	if res.unlisted {
+		res.Applies = "live" // it is off the list already
 		return res, nil
 	}
 	srv := m.Servers[s.server]
@@ -288,6 +293,24 @@ func (s serverSwitch) apply() (*switchResult, error) {
 		res.stale = refusal("The service blocks it, but MCPScope may not write these config files:", m, blocked)
 	}
 	return res, nil
+}
+
+// stopsCodex refuses a switch after which Codex does not start in the repository, because its own
+// settings reach the server in another way. Turning a server off can do that too: one that goes
+// through the service comes into the config files all the same.
+func (s serverSwitch) stopsCodex(m *manifest.Manifest) (*renderer.Report, error) {
+	if s.noRender {
+		return nil, nil
+	}
+	was, err := loadManifest(s.manifestPath) // change works on the maps of m
+	if err != nil {
+		return nil, err
+	}
+	rep := &renderer.Report{Actions: renderer.CodexClashes(was, m, s.repo, renderer.Options{})}
+	if rep.Refused = len(rep.Actions) > 0; !rep.Refused {
+		return nil, nil
+	}
+	return rep, rep.RefusedError()
 }
 
 // needsService reports whether agents reach a server only while the service runs. The other local
