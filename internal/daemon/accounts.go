@@ -36,7 +36,8 @@ func (l *learned[V]) get(path, id string) V {
 }
 
 // set reports whether it changed anything. The zero value forgets the server. The service can find
-// out all of it again, so an error of the disk is no failure.
+// out all of it again, so an error of the disk is no failure. It makes only state/ itself: when somebody
+// removed the whole folder of MCPScope, that must not come back.
 func (l *learned[V]) set(path, id string, value V) (changed bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -49,7 +50,7 @@ func (l *learned[V]) set(path, id string, value V) (changed bool) {
 		delete(l.values, id)
 	}
 	raw, _ := json.Marshal(l.values)
-	_ = os.MkdirAll(filepath.Dir(path), 0o700)
+	_ = os.Mkdir(filepath.Dir(path), 0o700)
 	if err := os.WriteFile(path+".new", raw, 0o600); err == nil {
 		_ = os.Rename(path+".new", path)
 	}

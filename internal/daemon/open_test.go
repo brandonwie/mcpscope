@@ -813,6 +813,31 @@ func TestOpenServerIsRemembered(t *testing.T) {
 	}
 }
 
+// Without its settings the service forgets every server. When somebody removed the whole folder, that
+// must not bring a part of it back.
+func TestRemovedFolderStaysAway(t *testing.T) {
+	open, closed := startOpenServer(t, answers{}), startOpenServer(t, answers{"": httpAnswer(401)})
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{
+		"deepwiki": remoteServer(open.url), "linear": remoteServer(closed.url),
+	}))
+	waitFor(t, "both answers", func() bool {
+		return serverStatus(t, client, "deepwiki").OAuthStatus == "none" && !serverStatus(t, client, "linear").SignInUnknown
+	})
+	folder := d.opts.StateDir
+	waitFor(t, "the end of the folder", func() bool { return os.RemoveAll(folder) == nil })
+	waitFor(t, "the end of the servers", func() bool {
+		d.refresh()
+		return len(d.listServerViews()) == 0
+	})
+	noErr(t, d.Shutdown(context.Background()))
+	if left, err := filepath.Glob(filepath.Join(folder, "*", "*")); err != nil || left != nil {
+		t.Errorf("the service made %q (%v)", left, err)
+	}
+	if _, err := os.Stat(folder); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the folder is back: %v", err)
+	}
+}
+
 // A list can be empty or come in pages. A server that gives one is open, whatever becomes of the
 // rest, as long as it does not want a sign-in for it.
 func TestWhatCountsAsAList(t *testing.T) {
