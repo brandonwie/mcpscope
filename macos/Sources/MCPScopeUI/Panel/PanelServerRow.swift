@@ -30,7 +30,7 @@ struct PanelServerRow: View {
     }
 
     private var item: PendingItem { .serverInRepo(server: server.name, repo: repo.slug) }
-    private var hasSwitch: Bool { repo.hasSwitches && store.hasSwitch(server, in: repo) }
+    private var hasSwitch: Bool { store.hasSwitch(server, in: repo) }
     /// A server that is off steps back, but not in a search, because there it is what the user looks for.
     private var isQuiet: Bool { hasSwitch && !server.enabled && !isResult }
 

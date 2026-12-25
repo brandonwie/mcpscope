@@ -131,6 +131,10 @@ extension MCPScopeSmoke {
             } == false, "no switch for \(name)")
         }
 
+        for repo in store.repos where repo.isMissing || repo.isReadOnly {
+            try expect(repo.servers.allSatisfy { !store.hasSwitch($0, in: repo) }, "a switch in \(repo.slug) would change nothing")
+        }
+
         let playwright = try controls("playwright"), postgres = try controls("postgres-local"), files = try controls("files")
         try expect(playwright.canPause && !playwright.canTest && !playwright.canWithdrawPermission && playwright.permissionRepos == ["api-server", "web-app"],
                    "a command that MCPScope may not run yet: \(playwright)")

@@ -68,8 +68,8 @@ private struct ToolCount: View {
     }
 }
 
-/// The switch of one server in one repository. MCPScope has none in a repository that it only reads, and none for a
-/// server with own sign-in.
+/// The switch of one server in one repository. MCPScope has none in a repository that it only reads or whose folder is
+/// missing, and none for a server with own sign-in.
 private struct RepoCheckbox: View {
     let store: AppStore
     let server: String
@@ -87,11 +87,11 @@ private struct RepoCheckbox: View {
                 .overlay(alignment: .trailing) {
                     LateProgress(isActive: store.isPending(.serverInRepo(server: server, repo: repo.slug))).offset(x: 20)
                 }
-            } else if repo.isReadOnly, row.enabled {
+            } else if !repo.hasSwitches, row.enabled {
                 Image(systemName: "checkmark")
                     .foregroundStyle(.detail)
-                    .help("\(repo.slug) is read only. Its agents use their own settings.")
-                    .accessibilityLabel("On, read only")
+                    .help(repo.isReadOnly ? "\(repo.slug) is read only. Its agents use their own settings." : "The folder of \(repo.slug) is missing.")
+                    .accessibilityLabel(repo.isReadOnly ? "On, read only" : "On, but the folder is missing")
             }
         }
     }

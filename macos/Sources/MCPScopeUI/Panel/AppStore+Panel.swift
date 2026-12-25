@@ -171,11 +171,6 @@ extension AppStore {
     }
 }
 
-extension RepoRow {
-    /// A switch in a read-only repository or in a missing folder would change nothing.
-    package var hasSwitches: Bool { !isReadOnly && !isMissing }
-}
-
 // MARK: - From the panel to the window
 
 extension AppStore {

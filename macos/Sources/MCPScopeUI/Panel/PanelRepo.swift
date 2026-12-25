@@ -73,7 +73,7 @@ private struct OpenRepo: View {
                 let row = PanelRow.server(server.name, repo: repo.slug)
                 PanelServerRow(server: server, repo: repo, isHighlighted: row == current).id(row)
             }
-            if repo.hasSwitches, !others.isEmpty {
+            if !others.isEmpty {
                 Menu {
                     ForEach(others) { server in
                         Button(server.name) { store.setServer(server.name, in: repo.slug, on: true) }
