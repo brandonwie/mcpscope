@@ -2,6 +2,7 @@ package gitrepo
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -91,6 +92,20 @@ func hasIndex(dir string) bool {
 	}
 	_, err = os.Stat(filepath.Join(gitDir(place.Top), "index"))
 	return !errors.Is(err, os.ErrNotExist)
+}
+
+// IndexState changes when Git writes the index of the working tree that holds dir, so it tells whether an
+// older answer of Shared still counts. It is "" without an index.
+func IndexState(dir string) string {
+	place, err := Locate(dir)
+	if err != nil {
+		return ""
+	}
+	fi, err := os.Stat(filepath.Join(gitDir(place.Top), "index"))
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprint(fi.ModTime().UnixNano(), fi.Size())
 }
 
 // Settled waits until Git has finished a change of the working tree that holds dir, for example

@@ -44,9 +44,9 @@ type receipt struct {
 
 type reconciler struct {
 	Options
-	noReceipts bool       // nothing tells what MCPScope wrote for the repository
-	emptied    string     // the last file that lost everything, or would lose it
-	git        gitAnswers // about the folder at hand
+	noReceipts bool                   // nothing tells what MCPScope wrote for the repository
+	emptied    string                 // the last file that lost everything, or would lose it
+	git        map[string]*gitAnswers // the answers of Git about each folder
 
 	m                 *manifest.Manifest
 	slug, root, token string
@@ -134,13 +134,22 @@ func (r *reconciler) run() (retErr error) {
 	return r.unhide()
 }
 
-// beginAll gives each new worktree the file of the agent that comes first there, so that no agent waits for the
-// files of another worktree. The visit with all agents follows, and it tells what went wrong.
+// beginAll gives the new worktrees their files, one agent after the other, so that no agent waits for a file
+// that is not its own. Git gets its questions about the next folders in the meantime. The visit of each folder
+// follows, and it tells what went wrong.
 func (r *reconciler) beginAll(folders, agents []string, save func() error) {
-	first := slices.MinFunc(agents, byPlaceIn(soonest))
-	for _, dir := range folders {
-		if _, err := os.Stat(filepath.Join(dir, agentFiles[first][0])); err != nil {
-			_, _ = r.attachAll(dir, []string{first}, save)
+	busy := func(dir string) bool { return gitrepo.Settled(dir, 0) != "" }
+	for n, v := range slices.SortedStableFunc(slices.Values(agents), byPlaceIn(soonest)) {
+		for i, dir := range folders {
+			for _, next := range folders[i:min(i+4, len(folders))] {
+				if !busy(next) {
+					r.askGit(next)
+				}
+			}
+			_, err := os.Stat(filepath.Join(dir, agentFiles[v][0]))
+			if err != nil && (n == 0 || !busy(dir)) { // The first agent has waited for Git long enough.
+				_, _ = r.attachAll(dir, []string{v}, save)
+			}
 		}
 	}
 }

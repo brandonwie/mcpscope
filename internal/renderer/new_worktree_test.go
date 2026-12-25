@@ -40,6 +40,25 @@ func here(folder string) (agents []string) {
 	return agents
 }
 
+// countQuestions puts another git before the real one. The result tells how often somebody asked it about a folder.
+func countQuestions(t *testing.T) func(folder string) int {
+	t.Helper()
+	bin, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls")
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" >>'%s'\nexec '%s' \"$@\"\n", calls, git)
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return func(folder string) int {
+		raw, _ := os.ReadFile(calls)
+		return strings.Count(string(raw), " -C "+folder+" ")
+	}
+}
+
 // T3 Code puts a complete folder in the place of the empty one that Git made. A file in it makes that
 // fail. The other worktrees get their files all the same, also at the moment in which
 // `git worktree list` fails for the whole repository.
@@ -86,17 +105,7 @@ func TestTheSoonestAgentGetsItsFileFirst(t *testing.T) {
 	folder := filepath.Join(filepath.Dir(root), "new")
 	render(Options{})
 	runGit(t, root, "worktree", "add", "--detach", folder)
-
-	bin, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls")
-	git, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" >>'%s'\nexec '%s' \"$@\"\n", calls, git)
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	questions := countQuestions(t)
 
 	var order []string
 	note := func() error {
@@ -121,16 +130,15 @@ func TestTheSoonestAgentGetsItsFileFirst(t *testing.T) {
 	if want := []string{"agy", "agy", "claude", "codex", "opencode"}; !slices.Equal(told, want) {
 		t.Errorf("the report has the order %v, want %v", told, want)
 	}
-	raw, _ := os.ReadFile(calls)
-	asked := slices.DeleteFunc(strings.Split(string(raw), "\n"), func(call string) bool { return !strings.Contains(call, " "+folder+" ") })
-	if len(asked) != 2 {
-		t.Errorf("%d questions to Git about one folder, want 2:\n%s", len(asked), strings.Join(asked, "\n"))
+	if n := questions(folder); n != 2 {
+		t.Errorf("%d questions to Git about one folder, want 2", n)
 	}
 }
 
-// Several chats can begin at the same moment. No agent waits for the files of another worktree then.
+// Several chats can begin at the same moment. No agent waits for the file of another one then.
 func TestNewWorktreesBeginTogether(t *testing.T) {
 	root, render := forAllAgents(t)
+	questions := countQuestions(t)
 	var folders, order []string
 	for _, name := range []string{"a", "b", "old"} {
 		folders = append(folders, filepath.Join(filepath.Dir(root), name))
@@ -148,8 +156,51 @@ func TestNewWorktreesBeginTogether(t *testing.T) {
 	}
 	render(Options{Stopped: note, New: folders[:2]})
 	_ = note()
-	if want := []string{"a codex", "b codex", "a claude", "a opencode", "a agy", "b claude", "b opencode", "b agy"}; !slices.Equal(order, want) {
+	if want := []string{"a codex", "b codex", "a claude", "b claude", "a opencode", "b opencode", "a agy", "b agy"}; !slices.Equal(order, want) {
 		t.Errorf("the files came in the order\n%q, want\n%q", order, want)
+	}
+	for _, folder := range folders[:2] {
+		if n := questions(folder); n != 2 {
+			t.Errorf("%d questions to Git about %s, want 2", n, filepath.Base(folder))
+		}
+	}
+}
+
+// Git has said that the branch of a new worktree shares no config file, and then somebody changes to one that does.
+func TestAsksGitAgainAfterASwitch(t *testing.T) {
+	root, m := repoWithServer(t)
+	repo := m.Repos["web-app"]
+	repo.Vendors = []string{"claude", "codex"}
+	m.Repos["web-app"] = repo
+	const team = `{"mcpServers":{}}` + "\n"
+	shared, folder := filepath.Join(filepath.Dir(root), "shared"), filepath.Join(filepath.Dir(root), "new")
+	runGit(t, root, "worktree", "add", "-b", "shared", shared)
+	if err := os.WriteFile(filepath.Join(shared, ".mcp.json"), []byte(team), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, shared, "add", ".mcp.json")
+	runGit(t, shared, "commit", "-m", "servers of the team")
+	runGit(t, root, "worktree", "add", "--detach", folder)
+	rep, err := Render(m, Options{StateDir: t.TempDir(), EnsureExclude: true, New: []string{folder},
+		Stopped: func() error {
+			if slices.Equal(here(folder), []string{"codex"}) {
+				runGit(t, folder, "checkout", "--detach", "shared")
+			}
+			return nil
+		},
+		EachFolder: func(dir string, write func() ([]Action, error)) error {
+			if dir != folder {
+				return nil
+			}
+			_, err := write()
+			return err
+		},
+	})
+	if err != nil || !rep.Refused {
+		t.Errorf("the report does not tell about the file of the team: %+v, %v", rep, err)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(folder, ".mcp.json")); string(raw) != team {
+		t.Errorf("MCPScope wrote into the file of the team:\n%s", raw)
 	}
 }
 
