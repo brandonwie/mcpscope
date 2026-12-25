@@ -195,6 +195,50 @@ func TestBrokerStatusExplainsTheLastError(t *testing.T) {
 	}
 }
 
+// ssh can wait for the person who started the login, and says so. They must read it before it gives up, and
+// it must not start to wait again.
+func TestLoginOverSSHShowsWhatSSHWaitsFor(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+":/usr/bin:/bin")
+	seen := filepath.Join(dir, "seen")
+	const words = "To allow this login, visit https://login.example.com/a/123"
+	script := fmt.Sprintf(`#!/bin/sh
+echo %q >&2
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -e %q ] && break; sleep 0.2; done
+exit 255
+`, words, seen)
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	screen, stderr, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Close()
+	patience, was := sshPatience, os.Stderr
+	sshPatience, os.Stderr = 100*time.Millisecond, stderr
+	defer func() { sshPatience, os.Stderr = patience, was }()
+	printed := make(chan string, 1)
+	go func() {
+		line := make([]byte, len(words)+1)
+		_, _ = io.ReadFull(screen, line)
+		_ = os.WriteFile(seen, nil, 0o600)
+		rest, _ := io.ReadAll(screen)
+		printed <- string(line) + string(rest)
+	}()
+	_, err = captureRun(t, "login", "linear", "--ssh", "box")
+	_ = stderr.Close()
+	if err == nil || err.Error() != "ssh could not connect to box. Try it with: ssh box" {
+		t.Errorf("the error repeats it, or says something else: %v", err)
+	}
+	if _, late := os.Stat(seen); late != nil {
+		t.Error("the words came after ssh gave up")
+	}
+	if got := <-printed; got != words+"\n" {
+		t.Errorf("printed %q", got)
+	}
+}
+
 func TestLoginOverSSHNamesTheCause(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir+":/usr/bin:/bin")

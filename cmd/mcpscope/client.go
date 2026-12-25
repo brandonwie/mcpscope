@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"regexp"
@@ -139,21 +140,28 @@ func callService(manifestPath string, limit time.Duration, call func(ctx context
 	if err != nil {
 		return err
 	}
-	bc.HTTPClient.Timeout = 0 // the limit counts, which can be longer
+	bc.HTTPClient.Timeout = 0   // the limit counts, which can be longer
+	if limit > serviceTimeout { // nobody should wait that long to hear that the service hangs
+		if reason, fix := outage(signOfLife(bc)); reason != "" {
+			return errors.New(reason + fix)
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	return serviceError(tooSlow(bc, "the MCPScope service", call(ctx, bc, m)))
 }
 
+// signOfLife asks the service for the one answer that it always has at once.
+func signOfLife(bc *broker.Client) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return bc.Health(ctx)
+}
+
 // tooSlow tells a slow answer of who from a service that hangs. The advice to restart the service
 // does not help a person whose remote server is slow.
 func tooSlow(bc *broker.Client, who string, err error) error {
-	if !errors.Is(err, context.DeadlineExceeded) {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if bc.Health(ctx) != nil {
+	if !errors.Is(err, context.DeadlineExceeded) || signOfLife(bc) != nil {
 		return err
 	}
 	return fmt.Errorf("%s did not answer in time. Try again in a moment", who)
@@ -207,8 +215,15 @@ func outage(err error) (reason, fix string) {
 		return "the MCPScope service is not running", ". Start it with: " + startCommand()
 	case errors.Is(err, context.DeadlineExceeded):
 		return "the MCPScope service does not answer", restartHint()
+	case cutOff(err):
+		return "the MCPScope service stopped before it answered", ". Run the command again"
 	}
 	return "", ""
+}
+
+// cutOff reports that the service closed a connection in the middle, such as at a restart.
+func cutOff(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET)
 }
 
 // notRunning reports that nothing listens on the socket.

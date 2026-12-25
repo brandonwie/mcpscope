@@ -29,6 +29,32 @@ func TestASlowServerIsNotAServiceThatIsDown(t *testing.T) {
 	}
 }
 
+// A sign-in can take a minute. Nobody should wait that long to hear that the service itself has a problem.
+func TestLoginWithAServiceInTrouble(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	hangs := true
+	fakeService(t, home, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		switch {
+		case hangs:
+			<-r.Context().Done()
+		case r.URL.Path != "/healthz": // it stops during the call
+			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				_ = conn.Close()
+			}
+		}
+	})
+	start := time.Now()
+	if _, err := captureRun(t, "login", "linear"); err == nil || !strings.HasPrefix(err.Error(), "the MCPScope service does not answer. ") || time.Since(start) > 10*time.Second {
+		t.Errorf("after %s: %v", time.Since(start), err)
+	}
+	hangs = false
+	if _, err := captureRun(t, "login", "linear"); err == nil || err.Error() != "the MCPScope service stopped before it answered. Run the command again" {
+		t.Errorf("a service that stops: %v", err)
+	}
+}
+
 func TestServeSaysWhoHasItsPlace(t *testing.T) {
 	home := testHome(t)
 	path := saveFixture(t, home)
