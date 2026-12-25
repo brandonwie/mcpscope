@@ -8,11 +8,35 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
-// followMoves gives each folder that nobody knows the receipts of the one that it was before somebody moved
-// it. Without them nothing tells whose a plain command is: one of MCPScope looks like one of the owner.
-func (r *reconciler) followMoves(folders []string) {
+// followMoves finds what MCPScope wrote into the folders while they had another name, or before somebody moved them.
+// Without that nothing tells whose a plain command is: one of MCPScope looks like one of the owner. It returns the
+// receipts of the old names as they are after that.
+func (r *reconciler) followMoves(folders []string) (names []*reconciler) {
+	names = r.oldNames(folders)
+	for _, old := range names {
+		common, others := commonDir(r.root), false
+		for key, rec := range old.files {
+			own, known := r.files[key]
+			switch {
+			case rec.Vendor == "git" && rec.gitFolder(key) == common:
+				r.note(key, linesIn(key, rec.Lines)...)
+			case slices.Contains(folders, rec.folder(key)):
+				if !known || rec.fit(key) > own.fit(key) { // that name wrote the file last
+					r.files[key] = rec
+				}
+				delete(old.files, key)
+			case rec.Vendor != "git":
+				others = true
+			}
+		}
+		if !others {
+			clear(old.files) // the lines for Git alone hide nothing
+		}
+	}
 	known := map[string]bool{}
 	for key, rec := range r.files {
 		known[rec.folder(key)] = true
@@ -35,6 +59,39 @@ func (r *reconciler) followMoves(folders []string) {
 			maps.DeleteFunc(r.files, func(key string, _ receipt) bool { _, moved := was[key]; return moved })
 		}
 	}
+	return names
+}
+
+// forget saves the receipts of old names without what is in those of the repository now.
+func (r *reconciler) forget(names []*reconciler) error {
+	if len(names) == 0 || r.CheckOnly || r.DryRun {
+		return nil
+	}
+	err := r.save()
+	for _, old := range names {
+		if err == nil {
+			err = old.save()
+		}
+	}
+	return err
+}
+
+// oldNames returns the receipts of the names that know some folders and that are not connected. A disconnect can leave the
+// files of a folder, and a connect after that can give it another name.
+func (r *reconciler) oldNames(folders []string) (names []*reconciler) {
+	entries, _ := os.ReadDir(manifest.ReceiptsDir(r.StateDir))
+	for _, e := range entries {
+		old := &reconciler{Options: r.Options, slug: strings.TrimSuffix(e.Name(), ".json")}
+		if _, connected := r.m.Repos[old.slug]; connected {
+			continue
+		}
+		path, text, _ := old.loadReceipts() // what nobody can read has no answer
+		old.save = func() error { _, err := old.saveReceipts(path, text); return err }
+		if slices.ContainsFunc(sortedKeys(old.files), func(key string) bool { return slices.Contains(folders, old.files[key].folder(key)) }) {
+			names = append(names, old)
+		}
+	}
+	return names
 }
 
 // movedFrom finds the folder that dir was, and the receipts of that one. It is gone, and the files here are

@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
 // After a disconnect without cleaning, the files of a folder keep the entries of MCPScope, and MCPScope remembers
@@ -128,4 +130,74 @@ func TestARestoreConnectsNoOtherFolder(t *testing.T) {
 		t.Errorf("only the second folder comes back: %+v", got)
 	}
 	s.same("the first folder after the undo", s.tree(first), clean)
+}
+
+// A disconnect can leave the files of a folder, and MCPScope remembers them for the day when it is connected again. By
+// then it can get another name, and MCPScope found nothing under that one. So it took its own server for one of the
+// owner as soon as the settings of it had changed, and the files kept their new permissions after a disconnect.
+func TestAFolderThatGetsAnotherName(t *testing.T) {
+	for what, slug := range map[string]string{"the first one is free again": "web-app", "the owner wants another one": "shop"} {
+		t.Run(what, func(t *testing.T) {
+			s := newSandbox(t)
+			m := catalog("notion")
+			m.Servers["playwright"] = manifest.ServerConfig{Transport: "stdio", Command: "playwright-mcp", StdioMode: "direct", AuthTier: "none"}
+			s.save(m)
+			first, second := s.newRepo("one/web-app"), s.newRepo("two/web-app")
+			s.write(filepath.Join(second, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}}`)
+			before := s.tree(second)
+			s.connect(first, with("notion"))
+			s.connect(second, with("notion", "playwright"))
+			s.disconnect("web-app-2", false)
+			s.disconnect("web-app", true)
+			s.change(func(m *manifest.Manifest) {
+				srv := m.Servers["playwright"]
+				srv.Args = []string{"--headless"}
+				m.Servers["playwright"] = srv
+			})
+			stayed := s.tree(second)
+			again := func(o *AdoptOptions) { o.Servers, o.Slug = []string{"notion", "playwright"}, slug }
+			s.connect(second, again, dryRun)
+			s.restore(s.connect(second, again).BackupID)
+			s.same("after the restore", s.tree(second), stayed)
+			if rep := s.connect(second, again); rep.Slug != slug {
+				t.Errorf("it is called %s", rep.Slug)
+			}
+			if rep := s.disconnect(slug, true); !rep.Cleaned {
+				t.Errorf("%+v", rep.Left)
+			}
+			s.same("after the disconnect", s.tree(second), before)
+			if left, _ := os.ReadDir(manifest.ReceiptsDir(s.state)); len(left) != 0 {
+				t.Errorf("MCPScope still remembers %v", left)
+			}
+		})
+	}
+}
+
+// The files of a worktree can stay after a disconnect too, and later its main folder keeps them. What that one had written
+// there before is older, and the plain command that only the worktree had stayed in its files for good.
+func TestTheFilesOfADisconnectedWorktree(t *testing.T) {
+	s := newSandbox(t)
+	m := catalog("notion")
+	m.Servers["playwright"] = manifest.ServerConfig{Transport: "stdio", Command: "playwright-mcp", StdioMode: "direct", AuthTier: "none"}
+	s.save(m)
+	web := s.newRepo("web-app")
+	login := s.worktree(web, "web-app-login")
+	before := s.tree(web, login)
+	s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"claude"} })
+	s.connect(login, with("notion", "playwright"), func(o *AdoptOptions) {
+		o.Vendors, o.Confirm = []string{"claude", "codex"}, []string{"worktree"} // so it needs another line for Git
+	})
+	s.disconnect("web-app", false)
+	s.disconnect("web-app-login", false)
+	s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"claude"} })
+	if text := s.read(filepath.Join(login, ".mcp.json")); strings.Contains(text, "playwright") || !strings.Contains(text, "/mcp/r/web-app/") {
+		t.Errorf("the worktree does not belong to the main folder: %s", text)
+	}
+	if rep := s.disconnect("web-app", true); !rep.Cleaned {
+		t.Errorf("%+v", rep.Left)
+	}
+	s.same("after the disconnect", s.tree(web, login), before)
+	if left, _ := os.ReadDir(manifest.ReceiptsDir(s.state)); len(left) != 0 {
+		t.Errorf("MCPScope still remembers %v", left)
+	}
 }

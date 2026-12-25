@@ -66,6 +66,9 @@ func Places(m *manifest.Manifest, slug string, agents []string, opts Options) ([
 			add("repo_stub", rec.Vendor, key)
 		}
 	}
+	for _, old := range r.oldNames(folders) {
+		add("receipt", "", filepath.Join(filepath.Dir(receipts), old.slug+".json"))
+	}
 	if r.root != "" {
 		legacy, err := LegacyFiles(r.root)
 		if err != nil {

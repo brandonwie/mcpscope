@@ -153,9 +153,12 @@ func (r *reconciler) run() (retErr error) {
 		}
 	}
 	folders := r.folders()
-	r.followMoves(folders)
+	names := r.followMoves(folders)
 	r.noReceipts = len(r.files) == 0
 	r.noteOldLines(folders)
+	if err := r.forget(names); err != nil {
+		return err
+	}
 	if err := r.keepLost(r.removedFolders()...); err != nil {
 		return err
 	}
