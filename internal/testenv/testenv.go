@@ -1,9 +1,10 @@
-// Package testenv keeps a developer's settings of Git and Codex and other computers out of tests. Import it for
+// Package testenv keeps a developer's settings of Git and agents, and other computers, out of tests. Import it for
 // its side effect from each test package that runs git. One that starts the service also gives it Dial.
 package testenv
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -16,7 +17,7 @@ func init() {
 		panic(err)
 	}
 	if os.Getenv("MCPSCOPE_TEST_MAIN") == "" { // else a test runs the command itself, with folders of its own
-		if err := os.Setenv("CODEX_HOME", os.DevNull); err != nil {
+		if err := errors.Join(os.Setenv("CODEX_HOME", os.DevNull), os.Unsetenv("CLAUDE_CONFIG_DIR")); err != nil {
 			panic(err)
 		}
 	}
