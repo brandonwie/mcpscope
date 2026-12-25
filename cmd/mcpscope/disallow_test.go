@@ -1,0 +1,154 @@
+package main
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/brandonwie/mcpscope/internal/daemon"
+	"github.com/brandonwie/mcpscope/internal/manifest"
+)
+
+// serverScript is a small MCP server. It writes its process number into a file, and it ends with its
+// input.
+const serverScript = `echo $$ >> "$HOME/runs"
+while read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([^,}]*\).*/\1/p')
+  case $line in
+  *'"initialize"'*) result='"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"local","version":"1"}' ;;
+  *'"tools/list"'*) result='"tools":[{"name":"query","inputSchema":{"type":"object"}}]' ;;
+  *) continue ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":{%s}}\n' "$id" "$result"
+done
+`
+
+// realService runs the service in this process, on a free port.
+func realService(t *testing.T, home string) {
+	t.Helper()
+	path := filepath.Join(home, "manifest.json")
+	d, err := daemon.New(daemon.Options{ManifestPath: path, StateDir: home, ListenAddr: "127.0.0.1:0", WorktreeWatchInterval: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Shutdown(context.Background()) })
+	m := readManifest(t, path)
+	m.Broker.BaseURL = d.ListenURL()
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDisallowEndsTheCommand(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	realService(t, home)
+	writeFile(t, filepath.Join(home, "server.sh"), serverScript)
+	succeeds(t, "remove playwright")
+	succeeds(t, "add playwright -- sh "+home+"/server.sh")
+	attached := filepath.Join(home, "web-app", ".mcp.json")
+	started := func() (pid int) {
+		t.Helper()
+		succeeds(t, "verify web-app playwright")
+		runs := strings.Fields(readFile(t, filepath.Join(home, "runs")))
+		pid, err := strconv.Atoi(runs[len(runs)-1])
+		if err != nil || syscall.Kill(pid, 0) != nil {
+			t.Fatalf("the service does not run the command: %v", runs)
+		}
+		return pid
+	}
+	ended := func(pid int) {
+		t.Helper()
+		for end := time.Now().Add(time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("the command still runs")
+			}
+		}
+	}
+	for _, mode := range []string{"live", "daemon_managed"} {
+		succeeds(t, "toggle web-app playwright on --exposure gateway --approve-stdio", "Running agents see it now.")
+		if mode == "daemon_managed" {
+			m := readManifest(t, path)
+			srv := m.Servers["playwright"]
+			srv.StdioMode = mode
+			m.Servers["playwright"] = srv
+			m.Repos["web-app"].Servers["playwright"] = manifest.ServerToggle{Enabled: true}
+			if err := manifest.Save(path, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		succeeds(t, "render")
+		pid := started()
+		succeeds(t, "disallow playwright", "The service may not run the command of playwright any more.\n",
+			"  It was live in web-app. The agents start it themselves there now, in new sessions.\n")
+		ended(pid)
+		m := readManifest(t, path)
+		if srv := m.Servers["playwright"]; srv.AllowDaemonStdio || srv.EffectiveStdioMode() != "shim" || m.Repos["web-app"].Servers["playwright"] != (manifest.ServerToggle{Enabled: true}) {
+			t.Errorf("%s: the settings are %+v and %+v", mode, srv, m.Repos["web-app"])
+		}
+		if text := readFile(t, attached); !strings.Contains(text, "stdio-shim") {
+			t.Errorf("%s: the agents do not start it themselves:\n%s", mode, text)
+		}
+	}
+	res := decode[disallowReport](t, succeeds(t, "disallow playwright --json"))
+	if res.Server != "playwright" || res.Allowed || res.ChangedRepos == nil || len(res.ChangedRepos) > 0 {
+		t.Errorf("without a change it printed %+v", res)
+	}
+	succeeds(t, "disallow playwright", "The service had no permission to run the command of playwright, so nothing changed.")
+	refuses(t, "disallow notion", "notion is a remote server, so the service runs no command for it")
+	refuses(t, "disallow playwrigh", `Did you mean "playwright"?`)
+
+	// No command stays behind when its server leaves MCPScope.
+	succeeds(t, "toggle web-app playwright on --exposure gateway --approve-stdio")
+	pid := started()
+	succeeds(t, "remove playwright", "Removed playwright.")
+	ended(pid)
+}
+
+// The settings change first. So a service that answers late has the change in the end, and the
+// person hears about one that does not answer at all.
+func TestDisallowWaitsForTheService(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	succeeds(t, "toggle web-app playwright on --exposure gateway --approve-stdio --no-render")
+	defer func(short, long time.Duration) { switchTimeout, disallowTimeout = short, long }(switchTimeout, disallowTimeout)
+	switchTimeout = 10 * time.Millisecond
+	answer := make(chan struct{})
+	var told atomic.Bool
+	stop := fakeService(t, home, func(w http.ResponseWriter, r *http.Request) {
+		told.Store(!readManifest(t, path).Servers["playwright"].AllowDaemonStdio)
+		select {
+		case <-answer:
+			_, _ = io.WriteString(w, `{"success":true,"data":{}}`)
+		case <-r.Context().Done():
+		}
+	})
+	time.AfterFunc(20*switchTimeout, func() { close(answer) })
+	res := decode[disallowReport](t, succeeds(t, "disallow playwright --json"))
+	if !told.Load() || !slices.Equal(res.ChangedRepos, []string{"web-app"}) {
+		t.Errorf("the service heard about the change: %v, and the report is %+v", told.Load(), res)
+	}
+
+	stop()
+	succeeds(t, "toggle web-app playwright on --exposure gateway --approve-stdio --no-render")
+	disallowTimeout = 50 * time.Millisecond
+	fakeService(t, home, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	out, err := captureRun(t, "disallow", "playwright")
+	if err == nil || !strings.Contains(err.Error(), "the command of playwright can still run, because the MCPScope service does not answer") {
+		t.Errorf("a service that hangs: %v\n%s", err, out)
+	}
+	if readManifest(t, path).Servers["playwright"].AllowDaemonStdio {
+		t.Error("the service would still have the permission after it starts again")
+	}
+}

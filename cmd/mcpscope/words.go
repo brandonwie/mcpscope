@@ -37,6 +37,14 @@ func count(n int, one, many string) string {
 
 func join(names []string) string { return strings.Join(names, ", ") }
 
+// inWords lists names for a sentence, such as "web-app, docs-site and api-server".
+func inWords(names []string) string {
+	if len(names) < 2 {
+		return join(names)
+	}
+	return join(names[:len(names)-1]) + " and " + names[len(names)-1]
+}
+
 func splitList(s string) []string {
 	var out []string
 	for _, part := range strings.Split(s, ",") {

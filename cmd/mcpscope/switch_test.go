@@ -150,6 +150,69 @@ func TestASwitchWithoutAnAnswer(t *testing.T) {
 	succeeds(t, "off linear --repo web-app", "the MCPScope service does not answer. Restart it with: mcpscope service restart")
 }
 
+// Agents start a local server themselves. What MCPScope puts in front of it reads the settings, so a
+// switch works at once without the service.
+func TestASwitchOfALocalServerWithoutTheService(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	succeeds(t, "on playwright --repo web-app", "It applies to new agent sessions.") // no agent has it yet
+	succeeds(t, "off playwright --repo web-app", "Turned playwright off in web-app. Running agents see it now.\n")
+	succeeds(t, "on playwright --repo web-app", "Turned playwright on in web-app. Running agents see it now.\n")
+	if res := decode[switchResult](t, succeeds(t, "off playwright --repo web-app --json")); res.Applies != "live" {
+		t.Errorf("the report is %+v", res)
+	}
+	for _, state := range []string{"on", "off"} { // nothing stands in front of this one
+		succeeds(t, state+" postgres-local --repo web-app", "It applies to new agent sessions.")
+	}
+	writeFile(t, filepath.Join(home, "state", "kills.json"), `{"playwright":true}`)
+	succeeds(t, "on playwright --repo web-app", "It is paused everywhere. Allow it again with: mcpscope resume playwright")
+
+	defer func(limit time.Duration) { switchTimeout = limit }(switchTimeout)
+	switchTimeout = 50 * time.Millisecond
+	fakeService(t, home, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	succeeds(t, "off playwright --repo web-app", "Agents do not see it yet, because the MCPScope service does not answer.")
+}
+
+func TestOffTakesAServerOffTheList(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Chdir(home)
+	succeeds(t, "adopt mobile-app --shadow")
+	t.Chdir("web-app")
+	m := readManifest(t, path)
+	m.Repos["web-app"].Servers["github"] = manifest.ServerToggle{Enabled: true}
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"notion", "sentry", "postgres-local"} {
+		succeeds(t, "on "+name)
+	}
+	service := &serviceState{}
+	fakeService(t, home, service.ServeHTTP)
+	succeeds(t, "off linear --remove", "Took linear off the list of web-app. Running agents see it now.\n")
+	succeeds(t, "off linear --remove", "linear is not on the list of web-app, so nothing changed.\n")
+	res := decode[map[string]any](t, succeeds(t, "off notion --remove --json"))
+	if res["repo"] != "web-app" || res["server"] != "notion" || res["enabled"] != false || res["removed"] != true || res["applies_to"] != "live" || res["exposure"] != "native" {
+		t.Errorf("the report is %v", res)
+	}
+	succeeds(t, "off postgres-local --remove", "Took postgres-local off the list of web-app. It applies to new agent sessions.\n") // agents start it themselves
+	succeeds(t, "off github --remove", "Took github off the list of web-app. No agent sees that: each agent connects to github by itself")
+	if got := readManifest(t, path).Repos["web-app"].Servers; len(got) != 1 || !got["sentry"].Enabled {
+		t.Errorf("only sentry stays, but the list is %v", got)
+	}
+	for _, file := range []string{".mcp.json", ".codex/config.toml"} {
+		text := readFile(t, file)
+		if !strings.Contains(text, "sentry") || strings.Contains(text, "linear") || strings.Contains(text, "notion") || strings.Contains(text, "postgres") {
+			t.Errorf("%s has to keep only sentry:\n%s", file, text)
+		}
+	}
+
+	refuses(t, "off sentry --remove --repo=", "--repo is empty") // and not the repository around this folder
+	for _, line := range []string{"on linear", "off linear", "off linear --remove"} {
+		refuses(t, line+" --repo mobile-app", "mobile-app is connected read only", "mcpscope adopt ~/mobile-app")
+	}
+}
+
 // render names each file that it may not write, with the command that repairs it.
 func TestRenderNamesTheFilesInTheWay(t *testing.T) {
 	home := testHome(t)

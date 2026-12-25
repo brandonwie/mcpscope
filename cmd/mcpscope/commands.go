@@ -166,6 +166,30 @@ and mcpscope restore brings the repository back.`,
 			example: "mcpscope remove-repo web-app",
 		},
 		{
+			name: "agents", args: "[agent]...", setup: setupAgents,
+			summary: "Show or choose the agents that get the servers of a repository",
+			about: `Name every agent that should get them: claude, codex, agy (Antigravity) and opencode. An agent
+that you leave out loses only what MCPScope wrote into its config file. Without --repo it is
+about the repository around the current folder.`,
+			example: "mcpscope agents claude codex --repo web-app",
+		},
+		{
+			name: "add", args: "<name> [address] -- [command]...", setup: setupAdd, wraps: true,
+			summary: "Add a remote or a local server",
+			about: `A remote server has an address. It uses your sign-in, or a key with --key-header. A local server
+has a command, which stands behind two dashes:
+  mcpscope add playwright -- npx -y @playwright/mcp
+The new server is off in every repository.`,
+			example: "mcpscope add notion https://mcp.notion.com/mcp",
+		},
+		{
+			name: "remove", args: "<server>", setup: setupRemove,
+			summary: "Take a server out of MCPScope and out of every repository",
+			about: `It also deletes the sign-in or the key of the server. There is a backup first, and mcpscope
+restore brings back everything but the sign-in. Look first with --dry-run.`,
+			example: "mcpscope remove notion",
+		},
+		{
 			name: "vault", args: "<set-header|clear-headers> <server> [header]", setup: setupVault,
 			summary: "Store or clear the key of a server that has no sign-in page",
 			about: `The key goes into the encrypted vault and never into the manifest. clear-headers also brings
@@ -252,6 +276,13 @@ func advancedCommands() []command {
 With --exposure native, agents see the server itself, in new sessions. With gateway, running
 agents reach it live, through the gateway.`,
 			example: "mcpscope toggle web-app notion on --exposure gateway",
+		},
+		{
+			name: "disallow", args: "<server>", setup: setupDisallow,
+			summary: "Take back that the service may run the command of a local server",
+			about: `mcpscope toggle --approve-stdio gives this permission. Without it, the command ends at once where
+the service runs it, and agents start the server themselves, in new sessions.`,
+			example: "mcpscope disallow playwright",
 		},
 		{
 			name: "kill", args: "<server> <on|off>", setup: setupKill,

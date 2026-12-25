@@ -71,11 +71,14 @@ func setupVault(fs *flag.FlagSet) action {
 	}
 }
 
-// readKey reads a key that is one line. In a terminal it asks for it.
+// readKey reads a key that is one line, from an environment variable when there is a name for one.
+// Else it asks for it in a terminal. Only with stdin it also takes it from another program.
 func readKey(stdin bool, env, question string) (value string, err error) {
-	if stdin {
+	if env == "" {
 		value, err = askHidden(question)
-		if errors.Is(err, errNoTerminal) {
+		if errors.Is(err, errNoTerminal) && !stdin {
+			err = errors.New("there is no terminal to ask for the key. Another program can give it on standard input, with --value-stdin")
+		} else if errors.Is(err, errNoTerminal) {
 			var raw []byte
 			raw, err = io.ReadAll(os.Stdin)
 			value = string(raw)

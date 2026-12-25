@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/broker"
@@ -68,6 +70,14 @@ func setPaused(path, name string, paused, asJSON bool) error {
 		}
 		return nil
 	})
+}
+
+// pausedOnDisk reports whether a server was paused when the service saved that the last time. The
+// program in front of a local server keeps to it while no service runs.
+func pausedOnDisk(id string) bool {
+	raw, err := os.ReadFile(filepath.Join(manifest.DefaultStateDir(), "state", "kills.json"))
+	var paused map[string]bool
+	return err == nil && json.Unmarshal(raw, &paused) == nil && paused[id]
 }
 
 // checkPause refuses a server that MCPScope does not stand in front of.

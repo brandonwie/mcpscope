@@ -59,6 +59,14 @@ add-repo api-server
 render
 render --check
 on notion --repo web-app
+off notion --remove --repo web-app
+off notion --remove --repo web-app
+agents --repo web-app
+agents claude agy --repo web-app
+remove notion --dry-run
+remove notion
+add notion https://notion.example.com/mcp
+disallow playwright
 verify web-app linear
 verify web-app playwright
 backups

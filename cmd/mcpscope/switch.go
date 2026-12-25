@@ -23,6 +23,7 @@ type serverSwitch struct {
 	exposure                   string // "" keeps the current one
 	approveStdio, noRender     bool
 	useless                    bool // allow a switch that no agent sees: `toggle` did that in version 0.3
+	remove                     bool // with off: take the server off the list too
 }
 
 // switchResult is what `toggle --json` prints.
@@ -33,10 +34,12 @@ type switchResult struct {
 	Applies  string           `json:"applies_to,omitempty"` // "live" or "new_sessions"
 	Exposure string           `json:"exposure"`
 	Render   *renderer.Report `json:"render"`
+	Removed  bool             `json:"removed,omitempty"` // the server is off the list, with `off --remove`
 
-	unseen  error  // why no agent gets the server from MCPScope
-	problem string // why the service does not have the switch yet, and what to do
-	stale   error  // the config files that still say something else
+	unlisted bool   // it was not on the list before
+	unseen   error  // why no agent gets the server from MCPScope
+	problem  string // why the service does not have the switch yet, and what to do
+	stale    error  // the config files that still say something else
 }
 
 func setupToggle(fs *flag.FlagSet) action {
@@ -68,8 +71,15 @@ func setupSwitch(enabled bool) func(*flag.FlagSet) action {
 	return func(fs *flag.FlagSet) action {
 		path := manifestFlag(fs)
 		repo := repoFlag(fs, "change this")
+		remove := new(bool)
+		if !enabled {
+			remove = fs.Bool("remove", false, "also take the server off the list of the repository")
+		}
 		asJSON := jsonFlag(fs)
 		return func(args []string) error {
+			if err := checkRepoFlag(fs); err != nil {
+				return err
+			}
 			m, err := loadServer(*path, args[0])
 			if err != nil {
 				return err
@@ -78,9 +88,25 @@ func setupSwitch(enabled bool) func(*flag.FlagSet) action {
 			if err != nil {
 				return err
 			}
-			return serverSwitch{manifestPath: *path, repo: slug, server: args[0], enabled: enabled}.run(*asJSON)
+			return serverSwitch{manifestPath: *path, repo: slug, server: args[0], enabled: enabled, remove: *remove}.run(*asJSON)
 		}
 	}
+}
+
+// checkRepoFlag refuses an empty --repo, so that a command does not change the repository that it
+// happens to run in.
+func checkRepoFlag(fs *flag.FlagSet) error {
+	if isEmpty(fs, "repo") {
+		return usagef("--repo is empty. Name a repository, or leave --repo out for the one around the current folder")
+	}
+	return nil
+}
+
+// isEmpty reports whether a flag is there without a value, such as from a script with a variable that
+// is not set.
+func isEmpty(fs *flag.FlagSet, name string) (empty bool) {
+	fs.Visit(func(f *flag.Flag) { empty = empty || f.Name == name && strings.TrimSpace(f.Value.String()) == "" })
+	return empty
 }
 
 func parseSwitch(word string) (bool, error) {
@@ -116,6 +142,9 @@ func (s serverSwitch) run(asJSON bool) error {
 
 // blocker says what still keeps agents from a server that is on, and how to change that.
 func blocker(path, name string) (words string) {
+	if m, err := loadManifest(path); err == nil && pausedOnDisk(m.Servers[name].EffectiveBrokerID(name)) {
+		return "It is paused everywhere. Allow it again with: mcpscope resume " + name
+	}
 	_ = callService(path, 3*time.Second, func(ctx context.Context, bc *broker.Client, m *manifest.Manifest) error {
 		list, err := bc.ListServers(ctx)
 		for _, st := range list {
@@ -141,7 +170,15 @@ func (r *switchResult) print(p *term.Printer, blocked string) {
 	if !r.Enabled {
 		state = p.Yellow("off")
 	}
-	p.Printf("Turned %s %s in %s. ", r.Server, state, r.Repo)
+	switch {
+	case r.unlisted:
+		p.Printf("%s is not on the list of %s, so nothing changed.\n", r.Server, r.Repo)
+		return
+	case r.Removed:
+		p.Printf("Took %s %s the list of %s. ", r.Server, state, r.Repo)
+	default:
+		p.Printf("Turned %s %s in %s. ", r.Server, state, r.Repo)
+	}
 	switch {
 	case r.unseen != nil:
 		p.Printf("No agent sees that: %s\n", r.unseen)
@@ -159,7 +196,7 @@ func (r *switchResult) print(p *term.Printer, blocked string) {
 // apply saves the switch and tells the running service. The result is not nil after an
 // error when the renderer refused, so that the caller can show why.
 func (s serverSwitch) apply() (*switchResult, error) {
-	res := &switchResult{Repo: s.repo, Server: s.server, Enabled: s.enabled}
+	res := &switchResult{Repo: s.repo, Server: s.server, Enabled: s.enabled, Removed: s.remove}
 	var (
 		m         *manifest.Manifest
 		wasNative bool
@@ -176,10 +213,16 @@ func (s serverSwitch) apply() (*switchResult, error) {
 		if _, ok := m.Servers[s.server]; !ok {
 			return unknownServer(m, s.server)
 		}
-		if res.unseen = notServed(m, s.repo, s.server); res.unseen != nil && !s.useless {
+		// The list itself can change everywhere but in a repository that is connected read only.
+		tolerant := s.useless || s.remove && len(repo.Vendors) > 0
+		if res.unseen = notServed(m, s.repo, s.server); res.unseen != nil && !tolerant {
 			return res.unseen
 		}
 		previous, had := repo.Servers[s.server]
+		if res.unlisted = s.remove && !had; res.unlisted {
+			res.Exposure = previous.EffectiveExposure()
+			return nil
+		}
 		wasNative = had && previous.EffectiveExposure() == "native"
 		old, err := loadManifest(s.manifestPath) // change works on the maps of m
 		if err != nil {
@@ -189,6 +232,9 @@ func (s serverSwitch) apply() (*switchResult, error) {
 			return err
 		}
 		res.Exposure = m.Repos[s.repo].Servers[s.server].EffectiveExposure()
+		if s.remove {
+			res.Exposure = previous.EffectiveExposure()
+		}
 		if !s.noRender {
 			// Look first, so that a refusal leaves the manifest as it was. Only a file that this
 			// switch has to change can stop it.
@@ -222,10 +268,17 @@ func (s serverSwitch) apply() (*switchResult, error) {
 		}
 		return nil, err
 	}
+	if res.unlisted {
+		return res, nil
+	}
 	srv := m.Servers[s.server]
-	nativeLive := !rewrite && (!s.noRender || wasNative) && srv.EffectiveStdioMode() != "direct"
+	// Agents read their files only at the start, but they reach the server through MCPScope, so they
+	// lose one at once that leaves their files.
+	nativeLive := (!rewrite || s.remove) && (!s.noRender || wasNative) && srv.EffectiveStdioMode() != "direct"
 	res.Applies = "new_sessions"
 	served, err := s.tell(m, res.Exposure)
+	// Without the service, what MCPScope puts in front of a local server reads the settings itself.
+	served = served || notRunning(err) && !needsService(srv, res.Exposure)
 	if served && res.unseen == nil && (res.Exposure == "gateway" || nativeLive) {
 		res.Applies = "live"
 	}
@@ -256,11 +309,17 @@ func notServed(m *manifest.Manifest, slug, server string) error {
 	if !throughService(srv) {
 		return fmt.Errorf("each agent connects to %s by itself, so MCPScope has no part in it. Turn it on or off in the settings of the agents", server)
 	}
+	if len(repo.Vendors) > 0 && !slices.ContainsFunc(repo.Vendors, srv.AllowsVendor) {
+		return fmt.Errorf("%s is only for %s, but %s uses %s", server, agentNamesOf(srv.Vendors), slug, agentNamesOf(repo.Vendors))
+	}
+	return noAgents(m, slug)
+}
+
+// noAgents says why no agent gets anything from MCPScope in a repository, or returns nil.
+func noAgents(m *manifest.Manifest, slug string) error {
+	repo := m.Repos[slug]
 	if len(repo.Vendors) == 0 {
 		return fmt.Errorf("%s is connected read only, so its agents get nothing from MCPScope. To change that: mcpscope adopt %s", slug, shellPath(repo.Path))
-	}
-	if !slices.ContainsFunc(repo.Vendors, srv.AllowsVendor) {
-		return fmt.Errorf("%s is only for %s, but %s uses %s", server, agentNamesOf(srv.Vendors), slug, agentNamesOf(repo.Vendors))
 	}
 	if _, err := repoFolder(repo.Path); err != nil {
 		return fmt.Errorf("the folder of %s is gone: %s. If it moved, connect the new place with mcpscope adopt <folder>. To forget it: mcpscope remove-repo %s", slug, tilde(repo.Path), slug)
@@ -270,6 +329,10 @@ func notServed(m *manifest.Manifest, slug, server string) error {
 
 func (s serverSwitch) change(m *manifest.Manifest) error {
 	repo, srv := m.Repos[s.repo], m.Servers[s.server]
+	if s.remove {
+		delete(repo.Servers, s.server)
+		return nil
+	}
 	toggle := repo.Servers[s.server]
 	toggle.Enabled = s.enabled
 	switch s.exposure {
@@ -324,7 +387,11 @@ func (s serverSwitch) tell(m *manifest.Manifest, exposure string) (served bool, 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), switchTimeout)
 	defer cancel()
-	err = bc.SetRepoServerState(ctx, s.repo, m.Servers[s.server].EffectiveBrokerID(s.server), s.enabled, exposure)
+	if s.remove { // there is nothing left to switch
+		err = bc.Reload(ctx)
+	} else {
+		err = bc.SetRepoServerState(ctx, s.repo, m.Servers[s.server].EffectiveBrokerID(s.server), s.enabled, exposure)
+	}
 	if reason, _ := outage(err); err == nil || reason != "" {
 		return err == nil, err
 	}
