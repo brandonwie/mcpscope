@@ -180,6 +180,46 @@ func TestServersOfAConnectedWorktreeThatIsGone(t *testing.T) {
 	says("mcpscope restore " + rec.ID)
 }
 
+// The main folder still remembers what it wrote into a worktree before that one had an entry of its own. By the time that
+// the worktree belongs to it again, the owner can have taken a server out there. MCPScope said that Git did it. What Git
+// takes away in the main folder at the same time still counts.
+func TestServersThatTheOwnerTookOut(t *testing.T) {
+	for what, clean := range map[string]bool{"disconnected with removal": true, "disconnected": false} {
+		t.Run(what, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			login := s.worktree(web, "web-app-login")
+			s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"claude", "agy"} })
+			mcp, plugin := filepath.Join(login, ".mcp.json"), filepath.Join(login, ".agents")
+			for _, file := range []string{filepath.Join(web, ".mcp.json"), mcp, filepath.Join(plugin, "plugins", "mcpscope-repo", "mcp_config.json")} {
+				s.write(file, strings.Replace(s.read(file), `"mcpServers": {`, `"mcpServers": {`+figmaEntry+`,`, 1))
+			}
+			s.update()
+			s.connect(login, with("notion"), func(o *AdoptOptions) { o.Vendors, o.Confirm = []string{"claude"}, []string{"worktree"} })
+
+			doc, err := renderer.ParseJSON([]byte(s.read(mcp)))
+			s.must(err)
+			doc.Drop([]string{"mcpServers"}, "figma")
+			s.write(mcp, string(doc.Bytes()))
+			s.must(os.RemoveAll(plugin))
+			s.update()
+			s.must(os.Remove(filepath.Join(web, ".mcp.json")))
+			if rep := s.disconnect("web-app-login", clean); rep.WorktreeOf != "web-app" {
+				t.Fatalf("%+v", rep)
+			}
+			if got := s.lostNow(); len(got) != 1 || !strings.HasPrefix(got[0], figmaIsGone) {
+				t.Errorf("%q, want %s", got, figmaIsGone)
+			}
+			for path, text := range s.tree(login) {
+				if strings.Contains(text, "figma") || strings.Contains(text, "/mcp/r/") && !strings.Contains(text, "/mcp/r/web-app/") {
+					t.Errorf("%s: %s", path, text)
+				}
+			}
+		})
+	}
+}
+
 // A disconnect said that nothing was left to say.
 func TestADisconnectNamesLostServers(t *testing.T) {
 	s, web, _ := lostByGit(t)

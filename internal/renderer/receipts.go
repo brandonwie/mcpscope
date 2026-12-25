@@ -354,6 +354,27 @@ func TakeReceipts(m *manifest.Manifest, from, slug string, opts Options) error {
 	return putReceiptsBack(m, slug, slug, [][]byte{encode(theirs.files)}, theyWrote, opts)
 }
 
+// ForgetOutdated makes a repository forget the files of a folder in which nothing is left of what it wrote. The folder
+// had an entry of its own in the meantime, so this repository cannot tell any more who took a server out there.
+func ForgetOutdated(m *manifest.Manifest, slug, folder string, opts Options) error {
+	r := lookAt(m, slug, opts)
+	path, old, err := r.loadReceipts()
+	if err != nil {
+		return err
+	}
+	maps.DeleteFunc(r.files, func(key string, rec receipt) bool { return SameFolder(rec.folder(key), folder) && rec.outdated(key) })
+	_, err = r.saveReceipts(path, old)
+	return err
+}
+
+// outdated reports whether nothing is left of what the receipt says about a file. A link that a stopped command took
+// away still has to come back.
+func (rec receipt) outdated(key string) bool {
+	path, _, _ := rec.split(key)
+	text, _ := os.ReadFile(path)
+	return rec.Gone == "" && rec.fit(key) == 0 && digest(text) != rec.SHA
+}
+
 // Wrote reports whether a config file is still as MCPScope wrote it last. Of a folder it looks at all files.
 func Wrote(stateDir, path string) bool {
 	last := map[string]bool{}

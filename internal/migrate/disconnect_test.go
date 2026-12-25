@@ -230,6 +230,26 @@ func TestAWorktreeGoesBackToItsMainRepository(t *testing.T) {
 	})
 }
 
+// While a worktree is connected read only, its files stay as its main folder left them. So what that one remembers is still
+// right when the worktree belongs to it again. Nothing else tells which files the owner made.
+func TestAReadOnlyWorktreeGoesBackToItsMainRepository(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	login := s.worktree(web, "web-app-login")
+	s.write(filepath.Join(login, ".mcp.json"), `{"mcpServers": {}}`)
+	before := s.tree(web, login)
+	s.connect(web, with("notion"))
+	s.connect(login, func(o *AdoptOptions) { o.ShadowOnly, o.Confirm = true, []string{"worktree", "untrack"} })
+	if rep := s.disconnect("web-app-login", false); rep.WorktreeOf != "web-app" {
+		t.Fatalf("%+v", rep)
+	}
+	if rep := s.disconnect("web-app", true); !rep.Cleaned {
+		t.Errorf("%+v", rep.Left)
+	}
+	s.same("after both disconnects", s.tree(web, login), before)
+}
+
 // A folder can be gone, or lie on a disk that is not there.
 func TestDisconnectWithoutTheFolder(t *testing.T) {
 	s := newSandbox(t)

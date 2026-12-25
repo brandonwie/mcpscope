@@ -2,6 +2,7 @@ package renderer
 
 import (
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -99,5 +100,35 @@ func TestAWorktreeOnItsOwnIsNoKeeper(t *testing.T) {
 	r.m.Repos["web-app"] = repo
 	if got := Keeper(r.m, login); got != "" {
 		t.Errorf("nobody keeps the worktrees, and not %q", got)
+	}
+}
+
+// What a repository remembers about a file counts as long as something of it is there. Else the owner of a worktree
+// did away with it while that one had an entry of its own.
+func TestWhatIsLeftOfAReceipt(t *testing.T) {
+	file := filepath.Join(t.TempDir(), ".mcp.json")
+	const entry, asItWas, without = `"playwright": {"command": "playwright-mcp"}`, `{"mcpServers": {"playwright": {"command": "playwright-mcp"}}}`, `{"mcpServers": {}}`
+	wrote := receipt{Vendor: "claude", SHA: digest([]byte(asItWas)), Servers: map[string]string{"playwright": entryHash(map[string]any{"command": "playwright-mcp"})}}
+	for what, tc := range map[string]struct {
+		rec  receipt
+		text string
+		want bool
+	}{
+		"as it was":                      {wrote, asItWas, false},
+		"the owner added a server":       {wrote, `{"mcpServers": {"figma": {"command": "my-figma"}, ` + entry + `}}`, false},
+		"the owner took it out":          {wrote, without, true},
+		"the file is gone":               {wrote, "", true},
+		"nothing was in it":              {receipt{Vendor: "claude", SHA: digest([]byte(without))}, without, false},
+		"a stopped command took it away": {receipt{Vendor: "claude", SHA: wrote.SHA, Gone: "somewhere"}, "", false},
+	} {
+		_ = os.Remove(file)
+		if tc.text != "" {
+			if err := os.WriteFile(file, []byte(tc.text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := tc.rec.outdated(file); got != tc.want {
+			t.Errorf("%s: %v", what, got)
+		}
 	}
 }

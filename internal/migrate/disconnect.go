@@ -99,7 +99,7 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 // doctor` shows it.
 func handBack(m *manifest.Manifest, folder, was string, opts renderer.Options) string {
 	keeper := renderer.KeptBy(m, folder)
-	if keeper != "" && renderer.TakeReceipts(m, was, keeper, opts) == nil {
+	if keeper != "" && renderer.ForgetOutdated(m, keeper, folder, opts) == nil && renderer.TakeReceipts(m, was, keeper, opts) == nil {
 		opts.RepoFilter, opts.EnsureExclude = keeper, true
 		_, _ = renderer.Render(m, opts)
 	}
