@@ -108,6 +108,26 @@ func TestAnotherCommandReachesTheTableThatIsOff(t *testing.T) {
 	}
 }
 
+// An agent has one entry for everything behind the gateway, so a switch there needs no file. For Codex it
+// did, and then a file that a person had changed was in the way.
+func TestASwitchBehindTheGatewayNeedsNoFile(t *testing.T) {
+	r := newSharedRepo(t)
+	r.m.Servers["linear"] = manifest.ServerConfig{Transport: "http", URL: "https://mcp.linear.app/mcp", BrokerID: "linear", AuthTier: "broker"}
+	r.m.Repos["web-app"].Servers["notion"] = manifest.ServerToggle{Enabled: true, Exposure: "gateway"}
+	r.render(Options{})
+	r.write(".codex/config.toml", strings.Replace(r.read(".codex/config.toml"), "[mcp_servers.mcpscope]\n", "[mcp_servers.mcpscope]\ntool_timeout_sec = 9\n", 1))
+	for _, toggle := range []manifest.ServerToggle{{Enabled: true, Exposure: "gateway"}, {Exposure: "gateway"}} {
+		next := r.turn("linear", toggle)
+		if rep, err := RenderChange(r.m, next, "web-app", Options{DryRun: true}); err != nil || rep.Refused || len(rep.Actions) != 0 {
+			t.Errorf("%+v: %+v %v", toggle, rep, err)
+		}
+		r.m = next
+	}
+	if rep, err := RenderChange(r.m, r.turn("linear", manifest.ServerToggle{Enabled: true}), "web-app", Options{DryRun: true}); err != nil || !rep.Refused {
+		t.Errorf("its own entry needs the file: %+v %v", rep, err)
+	}
+}
+
 // Codex puts its own settings and the file of a repository together. With a command for a server in
 // one of them and an address in the other, it does not start there. Nobody was told.
 func TestAChangeThatWouldStopCodexIsRefused(t *testing.T) {
