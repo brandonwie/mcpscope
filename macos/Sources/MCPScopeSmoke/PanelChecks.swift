@@ -198,7 +198,7 @@ extension MCPScopeSmoke {
         panel.isPointerInside = true
         cli.signedOut = []
         await store.refresh().value
-        try expect(panel.lines.map(\.line.title) == ["linear works again"] && panel.lines[0].line.button == nil, "a solved line")
+        try expect(panel.lines.map(\.line.title) == ["linear is signed in"] && panel.lines[0].line.button == nil, "a solved line")
         await store.setServer("linear", in: "web-app", on: false).value
         try expect(panel.lines.map(\.line.title) == ["linear is off everywhere"], "a problem that ended with the switch")
         panel.isPointerInside = false

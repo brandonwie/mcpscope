@@ -83,8 +83,10 @@ extension AppStore {
     private func news(after problem: AttentionItem) -> (title: String, detail: String?)? {
         if let name = problem.server {
             guard problem.isPause || problem.stopsServer else { return nil }
-            if server(name) == nil { return ("\(name) was removed", nil) }
-            return use(of: name).active.isEmpty ? ("\(name) is off everywhere", nil) : ("\(name) works again", "Agents can use it now.")
+            guard let server = server(name) else { return ("\(name) was removed", nil) }
+            if use(of: name).active.isEmpty { return ("\(name) is off everywhere", nil) }
+            let isNewSignIn = problem.code == "sign_in_required" && server.signIn == .signedIn
+            return (isNewSignIn ? "\(name) is signed in" : "\(name) works again", "Agents can use it now.")
         }
         guard let slug = problem.repo else { return ("The service works again", nil) }
         if repo(slug) == nil { return ("\(slug) is disconnected", nil) }
