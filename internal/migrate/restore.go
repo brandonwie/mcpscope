@@ -458,24 +458,26 @@ func (r *restoration) refused(a renderer.Action, hasEntries bool) {
 
 // putReceiptsBack tells the renderer again what is MCPScope's own in the files that are back.
 func (r *restoration) putReceiptsBack() error {
-	var saved [][]byte
+	saved := map[string][]byte{} // by the name of the repository
 	for i := range r.rec.Items {
 		if item := &r.rec.Items[i]; item.Kind == "receipt" && item.EntryType == "file" {
 			raw, err := item.content(r.bundle)
 			if err != nil {
 				return err
 			}
-			saved = append(saved, raw)
+			saved[strings.TrimSuffix(filepath.Base(item.OriginalPath), ".json")] = raw
 		}
 	}
 	for n, repo := range r.repos {
-		name := repo.slug
-		if repo.entry != "" {
-			name = repo.entry
-		}
-		back := func(key, folder string) bool {
+		name := cmp.Or(repo.entry, repo.slug)
+		back := func(from, key, folder string) bool {
 			if folder == "" { // the lines that hide the files
 				return slices.ContainsFunc(repo.folders, func(dir string) bool { p, _, _ := renderer.ExcludeFile(dir, "claude"); return p == key })
+			}
+			if own := connectedAt(r.before, folder); own != "" && own != from {
+				// The folder had an entry of its own by then, and this is what its main folder had written there before.
+				// That is right again when somebody takes this connect back, so only the main folder gets it.
+				return from == name && !slices.Contains(repo.folders, folder)
 			}
 			owner := slices.IndexFunc(r.repos, func(repo restoredRepo) bool { return slices.Contains(repo.folders, folder) })
 			return n == max(owner, 0) && r.recordGoesBack(key, folder) // of a folder that is gone, the first one knows it

@@ -348,25 +348,25 @@ func (r *reconciler) saveReceipts(path string, old []byte) ([]byte, error) {
 }
 
 // PutReceiptsBack restores what MCPScope knows about the files of a repository when a backup puts them
-// back. saved are the receipts of that time, back tells which of them are right again, and name is what
-// the repository is called from now on. back gets the key of a receipt and the folder of the repository
-// or worktree that it is about, or an exclude file and "". The lines there come back too, because the
-// files that they hide can hold the access token.
-func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved [][]byte, back func(key, folder string) bool, opts Options) error {
+// back. saved are the receipts of that time by the name of their repository, back tells which of them are
+// right again, and name is what the repository is called from now on. back gets the name that a receipt is
+// from, its key, and the folder of the repository or worktree that it is about, or an exclude file and "".
+// The lines there come back too, because the files that they hide can hold the access token.
+func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved map[string][]byte, back func(from, key, folder string) bool, opts Options) error {
 	r := lookAt(m, slug, opts)
 	path, old, err := r.loadReceipts()
 	if err != nil {
 		return err
 	}
-	maps.DeleteFunc(r.files, func(key string, rec receipt) bool { return rec.Vendor != "git" && back(key, rec.folder(key)) })
-	for _, text := range saved {
+	maps.DeleteFunc(r.files, func(key string, rec receipt) bool { return rec.Vendor != "git" && back(name, key, rec.folder(key)) })
+	for _, from := range sortedKeys(saved) {
 		var was map[string]receipt
-		if err := json.Unmarshal(text, &was); err != nil {
+		if err := json.Unmarshal(saved[from], &was); err != nil {
 			return fmt.Errorf("invalid receipt in the backup: %w", err)
 		}
 		for _, key := range sortedKeys(was) {
 			rec := was[key]
-			if !back(key, rec.folder(key)) {
+			if !back(from, key, rec.folder(key)) {
 				continue
 			}
 			if rec.Vendor != "git" {
@@ -426,7 +426,7 @@ func TakeReceipts(m *manifest.Manifest, from, slug string, opts Options) error {
 		return err
 	}
 	folders := Folders(m, slug)
-	theyWrote := func(key, folder string) bool { // when both know a file, the receipt of the last one fits better
+	theyWrote := func(_, key, folder string) bool { // when both know a file, the receipt of the last one fits better
 		rec, known := theirs.files[key]
 		if rec.Vendor == "git" {
 			return slices.ContainsFunc(folders, func(dir string) bool { p, _, _ := ExcludeFile(dir, "claude"); return SameFolder(p, key) })
@@ -439,7 +439,7 @@ func TakeReceipts(m *manifest.Manifest, from, slug string, opts Options) error {
 			theirs.files[key] = rec
 		}
 	}
-	return PutReceiptsBack(m, slug, slug, [][]byte{encode(theirs.files)}, theyWrote, opts)
+	return PutReceiptsBack(m, slug, slug, map[string][]byte{from: encode(theirs.files)}, theyWrote, opts)
 }
 
 // ForgetOutdated makes a repository forget the files of a folder in which nothing is left of what it wrote. The folder
