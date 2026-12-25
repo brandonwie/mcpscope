@@ -118,6 +118,7 @@ type Daemon struct {
 	manifestErr   string      // why manifest.json on disk cannot be used, or empty
 	manifestFile  os.FileInfo // the version of manifest.json that was read last, nil without a file
 	manifestAgain bool        // something outside that file was in the way, so read it again
+	unwritten     []broker.Unwritten
 	states        map[string]*serverState
 	auth          map[string]authView // written under reloadMu and mu
 
@@ -769,6 +770,9 @@ func (d *Daemon) health(admin bool) map[string]any {
 	}
 	if admin {
 		reply["pid"] = os.Getpid()
+		d.mu.RLock()
+		reply["unwritten"] = append([]broker.Unwritten{}, d.unwritten...)
+		d.mu.RUnlock()
 	}
 	return reply
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
@@ -87,6 +88,7 @@ type repoSync struct {
 	wrong     map[string]bool    // the folders that miss some, see syncPass
 	tries     int                // how many passes in a row left such a folder
 	next      time.Time          // when they get the next one
+	lasting   broker.Unwritten   // what a person has to know, empty as long as it can go away by itself
 }
 
 // due reports whether the repository needs a pass now. New settings can repair a folder that
@@ -102,9 +104,10 @@ func (s *repoSync) due(worktrees string, settings *manifest.Manifest) bool {
 // come while the daemon was stopped.
 func (d *Daemon) syncWorktrees(syncs map[string]*repoSync) {
 	m := d.currentManifest()
-	maps.DeleteFunc(syncs, func(slug string, _ *repoSync) bool { _, ok := m.Repos[slug]; return !ok })
+	maps.DeleteFunc(syncs, func(slug string, _ *repoSync) bool { return !getsFiles(m.Repos[slug]) })
+	defer d.tellUnwritten(syncs)
 	for _, slug := range slices.Sorted(maps.Keys(m.Repos)) {
-		if !getsWorktreeFiles(m.Repos[slug]) {
+		if !getsFiles(m.Repos[slug]) {
 			continue
 		}
 		if syncs[slug] == nil {
@@ -117,6 +120,7 @@ func (d *Daemon) syncWorktrees(syncs map[string]*repoSync) {
 			syncs[slug] = &repoSync{worktrees: missing}
 		case syncs[slug].due(found, m):
 			d.syncRepo(slug, syncs[slug], found, m)
+			d.tellUnwritten(syncs)
 		}
 		if d.root.Err() != nil {
 			return
@@ -124,20 +128,36 @@ func (d *Daemon) syncWorktrees(syncs map[string]*repoSync) {
 	}
 }
 
-// getsWorktreeFiles leaves out a repository that is read only, and one whose worktrees
-// somebody left out.
-func getsWorktreeFiles(repo manifest.RepoConfig) bool {
-	return len(repo.Vendors) > 0 && repo.Worktrees != "none"
+// getsFiles leaves out a repository that is read only. One whose worktrees somebody left out
+// still has files of its own.
+func getsFiles(repo manifest.RepoConfig) bool { return len(repo.Vendors) > 0 }
+
+// tellUnwritten gives status what lasts of the problems with config files.
+func (d *Daemon) tellUnwritten(syncs map[string]*repoSync) {
+	var now []broker.Unwritten
+	for _, slug := range slices.Sorted(maps.Keys(syncs)) {
+		if u := syncs[slug].lasting; u.Problem != "" {
+			now = append(now, u)
+		}
+	}
+	d.mu.Lock()
+	changed := !slices.Equal(d.unwritten, now)
+	d.unwritten = now
+	d.mu.Unlock()
+	if changed {
+		d.events.publish(topicConfig)
+	}
 }
 
 // syncPass is one pass over the folders of a repository. With many folders it takes several
 // turns with the lock of the manifest.
 type syncPass struct {
-	right   map[string]bool // the folders that have their files
-	wrong   map[string]bool // the folders that miss some, and "" for an error of no folder
-	known   map[string]bool // the wrong ones of the last pass, which the activity has told
-	problem error           // the first one that the activity does not know
-	updated int             // files
+	right   map[string]bool  // the folders that have their files
+	wrong   map[string]bool  // the folders that miss some, and "" for an error of no folder
+	known   map[string]bool  // the wrong ones of the last pass, which the activity has told
+	first   broker.Unwritten // the first problem of this pass
+	news    broker.Unwritten // the first one that the activity does not know
+	updated int              // files
 	took    time.Duration
 }
 
@@ -173,19 +193,25 @@ func (d *Daemon) syncRepo(slug string, s *repoSync, worktrees string, settings *
 	}
 	if err != nil { // The receipts may miss what this turn wrote, so the next pass looks at every folder.
 		p.right = nil
-		p.fail("", err)
+		p.fail("", err, "")
 	}
 	d.recordSync(slug, p)
 	s.worktrees, s.right, s.wrong = worktrees, p.right, p.wrong
-	if len(s.wrong) > 0 {
-		last := len(d.retries) - 1
-		pause := d.retries[min(s.tries, last)]
-		if s.tries >= last { // Many folders can stay wrong for good. They must not keep the computer busy.
-			pause = max(pause, 100*p.took)
-		}
-		s.next = time.Now().Add(pause)
-		s.tries++
+	if len(s.wrong) == 0 {
+		s.lasting = broker.Unwritten{}
+		return
 	}
+	last := len(d.retries) - 1
+	pause := d.retries[min(s.tries, last)]
+	if s.tries >= last { // Many folders can stay wrong for good. They must not keep the computer busy.
+		pause = max(pause, 100*p.took)
+	}
+	if s.tries >= last || s.lasting.Problem != "" { // Before that a Git command can still be at work there.
+		s.lasting = p.first
+		s.lasting.Repo, s.lasting.Folders = slug, p.folders()
+	}
+	s.next = time.Now().Add(pause)
+	s.tries++
 }
 
 // takeTurn needs the lock of the manifest. It writes the files from the manifest that is on
@@ -194,7 +220,7 @@ func (d *Daemon) syncRepo(slug string, s *repoSync, worktrees string, settings *
 // render writes nothing more when the folder is back, and the next pass does all of it.
 func (d *Daemon) takeTurn(slug string, p *syncPass) error {
 	m, err := manifest.Load(d.opts.ManifestPath)
-	if err != nil || !getsWorktreeFiles(m.Repos[slug]) {
+	if err != nil || !getsFiles(m.Repos[slug]) {
 		return errNotNow // The next look at the manifest finds the same.
 	}
 	path := m.Repos[slug].Path
@@ -265,32 +291,43 @@ func (d *Daemon) render(lock context.Context, m *manifest.Manifest, slug string,
 func (p *syncPass) write(dir string, write func() ([]renderer.Action, error)) {
 	actions, err := write()
 	if err != nil {
-		err = fmt.Errorf("cannot write all config files in %s: %w", dir, err)
+		err = fmt.Errorf("MCPScope cannot write all config files in %s: %w", renderer.Tilde(dir), err)
 	}
+	repair := ""
 	for _, a := range actions {
 		switch {
 		case a.Status == "updated":
 			p.updated++
 		case err == nil && strings.HasPrefix(a.Status, "refused"):
 			err = fmt.Errorf("%w %s: %s", renderer.ErrRefused, renderer.Tilde(a.Path), a.Detail)
-			if a.Repair != "" {
-				err = fmt.Errorf("%w. Repair it with: %s", err, a.Repair)
-			}
+			repair = a.Repair
 		}
 	}
 	if _, gone := os.Stat(dir); err == nil || errors.Is(gone, fs.ErrNotExist) {
 		p.right[dir] = true
 		return
 	}
-	p.fail(dir, err)
+	p.fail(dir, err, repair)
 }
 
 // fail notes a folder that misses files. The activity tells it once, and not at each try.
-func (p *syncPass) fail(dir string, err error) {
+func (p *syncPass) fail(dir string, err error, repair string) {
 	p.wrong[dir] = true
-	if p.problem == nil && !p.known[dir] {
-		p.problem = err
+	u := broker.Unwritten{Problem: err.Error(), Repair: repair}
+	if p.first.Problem == "" {
+		p.first = u
 	}
+	if p.news.Problem == "" && !p.known[dir] {
+		p.news = u
+	}
+}
+
+// folders counts the folders that miss files.
+func (p *syncPass) folders() int {
+	if p.wrong[""] {
+		return len(p.wrong) - 1
+	}
+	return len(p.wrong)
 }
 
 // recordSync tells the activity about a new problem, about new files, and when all is right
@@ -299,14 +336,13 @@ func (d *Daemon) recordSync(slug string, p *syncPass) {
 	// Older clients look for the repository in Server.
 	ev := ActivityEvent{Server: slug, Repo: slug, Method: "worktree/sync", LatencyMS: p.took.Milliseconds()}
 	switch {
-	case p.problem != nil:
-		ev.StatusCode, ev.Error = 500, p.problem.Error()
-		folders := len(p.wrong)
-		if p.wrong[""] {
-			folders--
+	case p.news.Problem != "":
+		ev.StatusCode, ev.Error = 500, p.news.Problem
+		if n := p.folders(); n > 1 {
+			ev.Error += fmt.Sprintf(" (%d folders miss files)", n)
 		}
-		if folders > 1 {
-			ev.Error += fmt.Sprintf(" (%d folders miss files)", folders)
+		if p.news.Repair != "" {
+			ev.Error += ". Repair it with: " + p.news.Repair
 		}
 	case p.updated > 0:
 		ev.StatusCode, ev.CacheStatus = 200, "SKIP"

@@ -40,6 +40,16 @@ type DaemonInfo struct {
 	Commit     string `json:"commit,omitempty"`
 	InstanceID string `json:"instance_id"`
 	Revision   uint64 `json:"revision,omitempty"`
+
+	Unwritten []Unwritten `json:"unwritten,omitempty"`
+}
+
+// Unwritten says that a repository misses config files, which the daemon could not write.
+type Unwritten struct {
+	Repo    string `json:"repo"`
+	Folders int    `json:"folders"`          // how many of its folders miss files, 0 when that is not known
+	Problem string `json:"problem"`          // the first one
+	Repair  string `json:"repair,omitempty"` // the command for it, when there is one
 }
 
 // Info reads the identity and the current revision of a running daemon.

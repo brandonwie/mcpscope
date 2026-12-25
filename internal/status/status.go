@@ -56,6 +56,7 @@ type Snapshot struct {
 	blocked   bool   // the system does not let this process connect to the daemon
 	installed bool   // launchd or systemd runs the daemon
 	byHand    bool   // nothing on this computer can keep the daemon running
+	unwritten []broker.Unwritten
 }
 
 // ServerInfo is what a catalog row and a repo row both say about a server.
@@ -110,6 +111,8 @@ type Repo struct {
 	TrackOnly      bool         `json:"track_only"`
 	Vendors        []string     `json:"vendors"`
 	Servers        []RepoServer `json:"servers"`
+
+	unwritten broker.Unwritten // the config files that the daemon cannot write
 }
 
 // Collect reads the manifest, the repo folders and the daemon. When no daemon answers
@@ -198,7 +201,7 @@ func (s *Snapshot) askDaemon(ctx context.Context, client *broker.Client) map[str
 	s.BrokerReachable = true
 	s.DaemonVersion, s.DaemonCommit = info.Version, info.Commit
 	s.DaemonOutdated = OtherBuild(info, version.Commit())
-	s.InstanceID, s.Revision = info.InstanceID, info.Revision
+	s.InstanceID, s.Revision, s.unwritten = info.InstanceID, info.Revision, info.Unwritten
 	if stats, err := client.CacheStats(ctx); err == nil {
 		s.Cache = stats
 	}
@@ -377,6 +380,9 @@ func (s *Snapshot) addRepos(m *manifest.Manifest) {
 		}
 		row.AbsPath, row.PathExists = locate(r.Path)
 		row.Worktrees = worktrees(row.AbsPath)
+		if i := slices.IndexFunc(s.unwritten, func(u broker.Unwritten) bool { return u.Repo == slug }); i >= 0 {
+			row.unwritten = s.unwritten[i]
+		}
 		for _, name := range slices.Sorted(maps.Keys(r.Servers)) {
 			row.Servers = append(row.Servers, RepoServer{
 				ServerInfo: servers[name],

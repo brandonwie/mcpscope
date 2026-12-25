@@ -2,6 +2,7 @@ package status
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -159,6 +160,13 @@ var rules = []struct {
 		detail:  "{path} was moved or deleted, so MCPScope cannot update it.",
 		command: "mcpscope remove-repo {repo}",
 	},
+	{
+		applies: func(s subject) bool { return s.repo != nil && s.repo.unwritten.Problem != "" },
+		code:    "files_not_written", severity: Warning,
+		title:   "MCPScope could not write all config files of {repo}",
+		detail:  "{problem}. Agents in {folders} may miss servers.",
+		command: "{repair}",
+	},
 }
 
 // attention lists what needs a person now, most severe first. Without a daemon the rows
@@ -264,7 +272,12 @@ func (s subject) words() *strings.Replacer {
 		return strings.NewReplacer("{server}", s.server.Name, "{repos}", list(s.usedBy),
 			"{header}", header, "{headers}", headers, "{cause}", why.Cause, "{fix}", why.Fix, "{help}", help)
 	default:
-		return strings.NewReplacer("{repo}", s.repo.Slug, "{path}", ShortPath(s.repo.AbsPath))
+		files, folders := s.repo.unwritten, "that folder"
+		if files.Folders > 1 {
+			folders = fmt.Sprint(files.Folders, " folders")
+		}
+		return strings.NewReplacer("{repo}", s.repo.Slug, "{path}", ShortPath(s.repo.AbsPath),
+			"{problem}", failure.Clean(files.Problem), "{folders}", folders, "{repair}", cmp.Or(files.Repair, "mcpscope doctor"))
 	}
 }
 

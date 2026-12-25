@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 )
@@ -19,6 +20,13 @@ func repo(slug string, servers ...string) Repo {
 	for _, name := range servers {
 		r.Servers = append(r.Servers, RepoServer{ServerInfo: ServerInfo{Name: name}, Enabled: true})
 	}
+	return r
+}
+
+// unwritten is a repo in which the service cannot write a file.
+func unwritten(slug, repair string) Repo {
+	r := repo(slug)
+	r.unwritten = broker.Unwritten{Repo: slug, Folders: 1, Problem: "MCPScope may not change .mcp.json: it is a link", Repair: repair}
 	return r
 }
 
@@ -52,6 +60,14 @@ func TestAttention(t *testing.T) {
 			[]string{
 				"service_offline/critical///start_service/mcpscope service install",
 				"repo_missing/warning//mobile-app/remove_repo/mcpscope remove-repo mobile-app",
+				"server_paused/info/sentry//resume/mcpscope resume sentry",
+			},
+		},
+		"config files that the service cannot write": {
+			online([]Server{paused}, unwritten("docs-site", "mcpscope adopt"), repo("web-app", "sentry"), unwritten("api-server", "")),
+			[]string{
+				"files_not_written/warning//api-server//mcpscope doctor",
+				"files_not_written/warning//docs-site//mcpscope adopt",
 				"server_paused/info/sentry//resume/mcpscope resume sentry",
 			},
 		},

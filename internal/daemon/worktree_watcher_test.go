@@ -149,6 +149,14 @@ func TestWorktreeWatcherAutoPropagatesNewWorktrees(t *testing.T) {
 		t.Errorf("expected physical .mcp.json in nested worktree: %v", err)
 	}
 
+	// A repo that opted out for its worktrees still has files of its own, and they come back.
+	own := filepath.Join(repoOptOut, ".mcp.json")
+	if err := os.Remove(own); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, repoOptOut, "worktree", "add", "-b", "wt2", filepath.Join(repoOptOut, ".worktrees", "wt2"))
+	waitFor(t, "the file of the repo that opted out", func() bool { _, err := os.Stat(own); return err == nil })
+
 	// Track-Only and worktrees=none repos MUST NOT receive worktree stubs.
 	if _, err := os.Lstat(filepath.Join(trackWT, ".codex", "config.toml")); !os.IsNotExist(err) {
 		t.Error("Track-Only repo must not receive worktree stubs")
@@ -521,8 +529,12 @@ func TestFolderThatMissesItsFiles(t *testing.T) {
 func TestNewsCountsTheFolders(t *testing.T) {
 	d, _ := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{})
 	p := &syncPass{wrong: map[string]bool{}}
-	for i, want := range []struct{ folder, news string }{{"a", "error 0"}, {"", "error 0"}, {"b", "error 0 (2 folders miss files)"}} {
-		p.fail(want.folder, fmt.Errorf("error %d", i))
+	for i, want := range []struct{ folder, news string }{
+		{"a", "error 0. Repair it with: rm 0"},
+		{"", "error 0. Repair it with: rm 0"},
+		{"b", "error 0 (2 folders miss files). Repair it with: rm 0"},
+	} {
+		p.fail(want.folder, fmt.Errorf("error %d", i), fmt.Sprintf("rm %d", i))
 		d.recordSync("web-app", p)
 		if news := syncNews(d, "web-app"); news[i].Error != want.news {
 			t.Errorf("news %d is %q, want %q", i, news[i].Error, want.news)
@@ -542,6 +554,17 @@ func TestPausesBetweenTwoTries(t *testing.T) {
 		d.syncWorktrees(all)
 		return all["web-app"]
 	}
+	// Status tells it when it does not go away by itself.
+	told := func() string {
+		list := d.health(true)["unwritten"].([]broker.Unwritten)
+		if len(list) == 0 {
+			return ""
+		}
+		if u := list[0]; len(list) != 1 || u.Repo != "web-app" || u.Folders != 1 || !strings.Contains(u.Problem, folders[1]) || !strings.HasPrefix(u.Repair, "mcpscope ") {
+			t.Fatalf("status tells %+v", list)
+		}
+		return list[0].Problem
+	}
 	for i, pause := range []time.Duration{time.Second, 10 * time.Second, time.Minute, time.Minute} {
 		before := time.Now()
 		s := look()
@@ -556,16 +579,22 @@ func TestPausesBetweenTwoTries(t *testing.T) {
 		if look().tries != i+1 {
 			t.Fatalf("the look after try %d did not wait", i+1)
 		}
+		if known := told() != ""; known != (i >= 2) {
+			t.Fatalf("status after try %d: %q", i+1, told())
+		}
 		s.next = time.Now()
 	}
+	pauses := d.retries
 	d.retries = []time.Duration{0}
 	if pause := time.Until(look().next); pause < 100*time.Millisecond { // the try took some milliseconds
 		t.Fatalf("the next try comes after %s, so many folders like this one keep the computer busy", pause)
 	}
+	d.retries = pauses
 	all["web-app"].next = time.Now().Add(time.Hour)
+	noErr(t, os.WriteFile(filepath.Join(folders[1], ".mcp.json"), []byte(`{"mcpServers":{"playwright":{"command":"other"}}}`), 0o600))
 	noErr(t, d.reloadManifest())
-	if got := look().tries; got != 1 {
-		t.Fatalf("new settings: %d tries, want 1", got)
+	if got := look().tries; got != 1 || !strings.Contains(told(), "playwright") {
+		t.Fatalf("new settings: %d tries, want 1, and status tells %q", got, told())
 	}
 	all["web-app"].next = time.Now().Add(time.Hour)
 	runGitCmd(t, folders[0], "worktree", "add", "--detach", folders[0]+"-b")
@@ -578,17 +607,24 @@ func TestPausesBetweenTwoTries(t *testing.T) {
 	// Without the repository nothing is wrong any more, but it is not right again either.
 	for i, move := range [][2]string{{folders[0], folders[0] + "-gone"}, {folders[0] + "-gone", folders[0]}} {
 		noErr(t, os.Rename(move[0], move[1]))
-		if look(); syncs(d, "web-app") != 2+i {
-			t.Fatalf("the repository moved to %s: %+v", move[1], d.activity)
+		if look(); syncs(d, "web-app") != 2+i || told() != "" {
+			t.Fatalf("the repository moved to %s: %+v, and status tells %q", move[1], d.activity, told())
 		}
+	}
+	for range 3 {
+		all["web-app"].next = time.Now()
+		look()
+	}
+	if told() == "" {
+		t.Fatal("status does not tell that the folder still misses its files")
 	}
 	// Somebody repairs it, and so well that the watcher finds nothing to do.
 	noErr(t, os.Remove(filepath.Join(folders[1], ".mcp.json")))
 	_, err := renderer.Render(d.currentManifest(), renderer.Options{StateDir: d.opts.StateDir})
 	noErr(t, err)
 	all["web-app"].next = time.Now()
-	if s := look(); len(s.wrong) != 0 || syncs(d, "web-app") != 4 || d.activity[3].Error != "" {
-		t.Fatalf("after the repair: %+v", d.activity)
+	if s := look(); len(s.wrong) != 0 || syncs(d, "web-app") != 4 || d.activity[3].Error != "" || told() != "" {
+		t.Fatalf("after the repair: %+v, and status tells %q", d.activity, told())
 	}
 	if look(); syncs(d, "web-app") != 4 {
 		t.Fatalf("nothing happened, but there is news: %+v", d.activity[4:])
@@ -650,9 +686,8 @@ func TestEditIsSeenWhileWorktreesGetTheirFiles(t *testing.T) {
 func TestSyncRunsOncePerChange(t *testing.T) {
 	folders := realRepo(t, "a")
 	root, file := folders[0], filepath.Join(folders[0], ".mcp.json")
-	docs := filepath.Join(t.TempDir(), "docs-site")
-	addWorktree(t, docs, docs+"-1")
-	optedOut := managed(docs)
+	docs := realRepo(t, "a")
+	optedOut := managed(docs[0])
 	optedOut.Worktrees = "none"
 	d, _ := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{Repos: map[string]manifest.RepoConfig{
 		"web-app": managed(root), "docs-site": optedOut,
@@ -672,7 +707,6 @@ func TestSyncRunsOncePerChange(t *testing.T) {
 	for name, change := range map[string]func(*manifest.Manifest){
 		"removed":   func(m *manifest.Manifest) { delete(m.Repos, "web-app") },
 		"read only": func(m *manifest.Manifest) { m.Repos["web-app"] = manifest.RepoConfig{Path: root} },
-		"opted out": func(m *manifest.Manifest) { m.Repos["web-app"] = optedOut },
 	} {
 		noErr(t, edit(d, change))
 		if sync() {
@@ -716,17 +750,21 @@ func TestSyncRunsOncePerChange(t *testing.T) {
 		{"the repository is gone", func() error { return os.Rename(root, root+"-gone") }, 0},
 		{"the repository is back", func() error { return os.Rename(root+"-gone", root) }, 1},
 	} {
-		before := len(d.activity)
+		before := syncs(d, "web-app")
 		noErr(t, step.change())
-		if wrote, want := sync(), step.writes > 0; wrote != want || len(d.activity) > before != want {
+		if wrote, want := sync(), step.writes > 0; wrote != want || syncs(d, "web-app") > before != want {
 			t.Fatalf("%s: wrote files: %v, want %v: %+v", step.name, wrote, want, d.activity)
 		}
 		if step.writes == 0 {
 			continue
 		}
-		if a := d.activity[before]; a.Repo != "web-app" || a.Server != "web-app" || a.Tool != fmt.Sprintf("%d attachment(s) updated", step.writes) {
+		if a := syncNews(d, "web-app")[before]; a.Server != "web-app" || a.Tool != fmt.Sprintf("%d attachment(s) updated", step.writes) {
 			t.Fatalf("%s: activity %+v, want %d files", step.name, a, step.writes)
 		}
+	}
+	// Somebody left out the worktrees of this one, and nothing changed there after the first look.
+	if own, other := configFiles(docs[0]), configFiles(docs[1]); len(own) != 1 || len(other) != 0 || syncs(d, "docs-site") != 1 {
+		t.Fatalf("the repository without its worktrees has %v and %v: %+v", own, other, syncNews(d, "docs-site"))
 	}
 }
 
