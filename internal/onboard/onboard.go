@@ -17,8 +17,8 @@ import (
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
-	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/scanner"
+	"github.com/brandonwie/mcpscope/internal/toml"
 	"github.com/brandonwie/mcpscope/internal/words"
 )
 
@@ -239,50 +239,13 @@ func inspect(o Options) (*inventory, error) {
 		i.targets[loc.path] = target
 		i.modes[loc.path] = mode
 		i.plan.SourcesScanned = append(i.plan.SourcesScanned, loc.path)
-		var servers map[string]any
-		if loc.vendor == "codex" {
-			servers, err = renderer.CodexServerTables(string(raw))
-			if err == nil {
-				if projPaths, perr := renderer.CodexProjectPaths(string(raw)); perr == nil {
-					for _, pp := range projPaths {
-						if manifest.CheckNoSecrets(pp) == nil {
-							i.plan.ProjectHints = append(i.plan.ProjectHints, ProjectHint{RepoPath: pp, Vendor: "codex", Servers: []string{}})
-						}
-					}
-				}
-			}
-		} else {
-			var root map[string]any
-			err = json.Unmarshal(raw, &root)
-			servers, _ = root["mcpServers"].(map[string]any)
-			if servers == nil {
-				servers, _ = root["servers"].(map[string]any)
-			}
-			if loc.vendor == "claude" {
-				projects, _ := root["projects"].(map[string]any)
-				for _, path := range slices.Sorted(maps.Keys(projects)) {
-					project, _ := projects[path].(map[string]any)
-					srvs, _ := project["mcpServers"].(map[string]any)
-					names := []string{}
-					for _, s := range scanner.ExtractJSONServerMap(srvs) {
-						if s.Name == manifest.GatewayServerName && !s.AlreadyBrokered {
-							i.warn("%s has its own server named mcpscope for %s. Rename it, because MCPScope needs that name.", words.Path(loc.path), words.Path(path))
-						}
-						if !s.Disabled && !s.AlreadyBrokered && manifest.CheckNoSecrets(s.Name) == nil {
-							names = append(names, s.Name)
-						}
-					}
-					if len(names) > 0 && manifest.CheckNoSecrets(path) == nil {
-						i.plan.ProjectHints = append(i.plan.ProjectHints, ProjectHint{path, loc.vendor, names})
-					}
-				}
-			}
-		}
+		servers, err := scanner.Entries(loc.vendor, raw)
 		if err != nil {
 			fingerprint(loc.path, target, raw)
-			i.warn("MCPScope skipped %s, because the file has an error: %v.", words.Path(loc.path), err)
+			i.warn("MCPScope skipped %s, because the file has a mistake: %v.", words.Path(loc.path), err)
 			continue
 		}
+		i.addProjects(loc, raw)
 		// Agents rewrite these files during normal use, so only the MCP entries may
 		// invalidate a reviewed plan.
 		entries, err := json.Marshal(servers)
@@ -294,9 +257,6 @@ func inspect(o Options) (*inventory, error) {
 			obj, ok := servers[name].(map[string]any)
 			if !ok {
 				continue
-			}
-			if hdr, ok := obj["http_headers"]; ok {
-				obj["headers"] = hdr
 			}
 			i.add(o.HomeDir, Source{loc.vendor, loc.path, name}, obj)
 		}
@@ -312,6 +272,35 @@ func inspect(o Options) (*inventory, error) {
 		c.FinalName, c.Reason = c.ID, c.reason()
 	}
 	return i, nil
+}
+
+// addProjects lists the folders that an agent knows. Claude Code can keep servers for each of them,
+// and Codex only remembers whether it trusts them.
+func (i *inventory) addProjects(loc location, raw []byte) {
+	var root map[string]any
+	switch loc.vendor {
+	case "claude":
+		_ = json.Unmarshal(raw, &root) // the servers in it could be read already
+	case "codex":
+		root, _ = toml.Parse(string(raw))
+	}
+	projects, _ := root["projects"].(map[string]any)
+	for _, path := range slices.Sorted(maps.Keys(projects)) {
+		project, _ := projects[path].(map[string]any)
+		entries, _ := project["mcpServers"].(map[string]any)
+		names := []string{}
+		for _, s := range scanner.ExtractJSONServerMap(entries) {
+			if s.Name == manifest.GatewayServerName && !s.AlreadyBrokered {
+				i.warn("%s has its own server named mcpscope for %s. Rename it, because MCPScope needs that name.", words.Path(loc.path), words.Path(path))
+			}
+			if !s.Disabled && !s.AlreadyBrokered && manifest.CheckNoSecrets(s.Name) == nil {
+				names = append(names, s.Name)
+			}
+		}
+		if path != "" && manifest.CheckNoSecrets(path) == nil && (loc.vendor == "codex" || len(names) > 0) {
+			i.plan.ProjectHints = append(i.plan.ProjectHints, ProjectHint{path, loc.vendor, names})
+		}
+	}
 }
 
 func (i *inventory) warn(format string, args ...any) {
@@ -338,7 +327,7 @@ func (c Candidate) reason() string {
 	case c.SkipReason == "missing_command":
 		return "The entry has no command."
 	case c.SkipReason == "invalid_or_nonportable_paths":
-		return "The entry has a name or path that MCPScope cannot store."
+		return "The entry has a name, a path or a value that MCPScope cannot store."
 	case c.SkipReason == "conflicting_credentials":
 		return "Your agents use different keys or settings for this server. Make them the same first."
 	case c.VaultImportable:
@@ -400,12 +389,15 @@ var safeLiteralHeaders = map[string]bool{
 	"x-environment":    true,
 }
 
+// isNonSecretStaticHeader reports that the settings file may hold a header as it is. All others can
+// hold a key, also under a name that nobody knows, so they go into the encrypted store.
 func isNonSecretStaticHeader(k, v string) bool {
-	if !safeLiteralHeaders[strings.ToLower(strings.TrimSpace(k))] {
-		return false
-	}
-	return manifest.CheckNoSecretsKeyValue(k, v) == nil && !manifest.IsSafeSecretRef(v)
+	return safeLiteralHeaders[strings.ToLower(strings.TrimSpace(k))] && !manifest.HoldsSecret(k, v) && manifest.CheckNoSecretsKeyValue(k, v) == nil
 }
+
+// agentFills finds what only one agent understands, such as ${input:token} of VS Code. MCPScope would
+// write it to the others as it is.
+var agentFills = regexp.MustCompile(`\{(?:env|file|input|command):[^{}]+\}`)
 
 var nonSlug = regexp.MustCompile(`[^a-zA-Z0-9_-]+`)
 
@@ -428,8 +420,6 @@ func contract(home, s string) string {
 	}
 	return strings.ReplaceAll(s, clean+"/", "$HOME/")
 }
-
-var credentialFlag = regexp.MustCompile(`(?i)(?:^|[[:space:]])(?:--?(?:[a-z0-9_-]+[-_])?(?:token|api[-_]?key|secret|password|authorization|header|bearer)(?:[=[:space:]]|$)|(?:token|secret|password|api[-_]?key)=|bearer[[:space:]])`)
 
 // hasKey reports that an address holds a credential. It is stricter than the display, which only
 // hides what looks like one, because the settings file must never get a key.
@@ -494,6 +484,10 @@ func (i *inventory) add(home string, src Source, obj map[string]any) {
 		if s.URL == "" {
 			s.URL = raw.ServerURL
 		}
+		if manifest.IsReference(s.URL) {
+			skip("the agent fills in a part of its address")
+			return
+		}
 		if hasKey(s.URL) {
 			skip("its address contains a key")
 			return
@@ -504,58 +498,41 @@ func (i *inventory) add(home string, src Source, obj map[string]any) {
 		}
 		c.URL = s.URL
 		s.Headers = raw.Headers
-		hasUnsupportedRef := false
 		for k, v := range s.Headers {
 			if manifest.CheckNoSecrets(k) != nil || manifest.IsForbiddenUpstreamHeader(k) {
 				skip("it has a header that MCPScope may not send")
 				return
 			}
-			if manifest.IsSafeSecretRef(v) {
-				if !(strings.HasPrefix(v, "${") && strings.HasSuffix(v, "}")) {
-					hasUnsupportedRef, c.keyElsewhere = true, true
-					s.AuthTier = "vendor_managed"
-				} else if strings.EqualFold(k, "Authorization") {
-					c.keyElsewhere = true
-					s.AuthTier = "vendor_managed"
-				}
-				continue
-			}
-			// Fail closed: any non-allowlisted literal HTTP header value (including custom
-			// API-key headers such as X-Auth-Key or Ocp-Apim-Subscription-Key) must be vaulted
-			// rather than written in plaintext into manifest.json.
-			if manifest.CheckNoSecretsKeyValue(k, v) != nil || !isNonSecretStaticHeader(k, v) {
-				c.HasInlineSecrets = true
-			}
+			c.HasInlineSecrets = c.HasInlineSecrets || !manifest.IsReference(v) && !isNonSecretStaticHeader(k, v)
 		}
-		if hasUnsupportedRef {
-			s.AuthTier = "vendor_managed"
-		} else if c.HasInlineSecrets && obj["oauth"] == nil {
-			s.AuthTier = "vaulted_header"
+		c.keyElsewhere = ds.OwnAccess == scanner.OwnReference
+		switch {
+		case c.keyElsewhere || obj["oauth"] != nil || obj["bearer_token"] != nil:
+			s.AuthTier, c.SkipReason = "vendor_managed", "vendor_managed"
+		case c.HasInlineSecrets:
+			s.AuthTier, c.VaultImportable = "vaulted_header", true
+		case ds.OwnAccess == scanner.OwnSignIn:
+			s.AuthTier, c.SkipReason = "vendor_managed", "vendor_managed"
+		default:
+			s.AuthTier, c.Importable = "broker", true
 		}
 		c.SuggestedAuthTier = s.AuthTier
-		c.VaultImportable = s.AuthTier == "vaulted_header"
-		c.Importable = s.AuthTier == "broker"
-		if s.AuthTier == "vendor_managed" {
-			c.SkipReason = "vendor_managed"
-		}
 	} else {
-		s.Command = contract(home, raw.Command)
-		ds.HasInlineSecrets = ds.HasInlineSecrets || credentialFlag.MatchString(raw.Command) || manifest.CheckNoSecrets(raw.Command) != nil
+		s.Command, s.Env = contract(home, raw.Command), raw.Env
 		for _, arg := range raw.Args {
-			if credentialFlag.MatchString(arg) || manifest.CheckNoSecrets(arg) != nil {
-				ds.HasInlineSecrets = true
-			}
 			s.Args = append(s.Args, contract(home, arg))
 		}
-		s.Env = raw.Env
 		for k, v := range s.Env {
 			s.Env[k] = contract(home, v)
 		}
 		c.HasInlineSecrets = ds.HasInlineSecrets
+		c.keyElsewhere = slices.ContainsFunc(append(slices.Collect(maps.Values(s.Env)), s.Args...), agentFills.MatchString)
 		// Pre-validate stdio config against manifest invariants (e.g. uncontractable foreign home path).
 		probe := manifest.Manifest{SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker(), Servers: map[string]manifest.ServerConfig{slug(src.ServerName): s}, Repos: map[string]manifest.RepoConfig{}}
 		if c.HasInlineSecrets {
 			c.SkipReason = "inline_secrets"
+		} else if c.keyElsewhere {
+			c.SkipReason = "vendor_managed"
 		} else if s.Command == "" {
 			c.SkipReason = "missing_command"
 		} else if probe.Validate() != nil {

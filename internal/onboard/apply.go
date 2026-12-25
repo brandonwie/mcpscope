@@ -151,7 +151,7 @@ func (i *inventory) prepare(o ApplyOptions, r *ApplyResult) (*changeSet, error) 
 			refs := map[string]bool{}
 			for _, k := range c.HeaderKeys {
 				v := s.Headers[k]
-				if isNonSecretStaticHeader(k, v) || (strings.HasPrefix(v, "${") && strings.HasSuffix(v, "}") && manifest.IsSafeSecretRef(v)) {
+				if isNonSecretStaticHeader(k, v) {
 					continue
 				}
 				ref := HeaderRef(c.ID, k)

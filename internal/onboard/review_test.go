@@ -130,7 +130,21 @@ func TestEveryCandidateHasAReasonAndAFinalName(t *testing.T) {
 			"postgres-local":{"command":"/Users/alice/bin/postgres-mcp"},
 			"playwright":{"type":"http","url":"https://playwright.example.com/mcp","headers":{"X-Region":"eu"}},
 			"figma-key":{"type":"http","url":"https://figma.example.com/mcp?exaApiKey=hunter2horse"},
-			"figma-plain":{"type":"http","url":"http://figma.example.com/mcp"}
+			"figma-plain":{"type":"http","url":"http://figma.example.com/mcp"},
+			"figma-env":{"type":"http","url":"https://env.example.com/mcp","headers":{"Authorization":"Bearer ${FIGMA_TOKEN}"}},
+			"figma-default":{"type":"http","url":"https://default.example.com/mcp","headers":{"X-Region":"${REGION:-eu}"}},
+			"figma-helper":{"type":"http","url":"https://helper.example.com/mcp","headersHelper":"/opt/bin/get-headers.sh"},
+			"figma-host":{"type":"http","url":"https://${FIGMA_HOST}/mcp"},
+			"sentry-env":{"command":"sentry-mcp","args":["--token","${SENTRY_TOKEN}"]},
+			"sentry-json":{"command":"sentry-mcp","args":["--config","{\"apiKey\":\"hunter2horse\"}"]},
+			"redis":{"command":"redis-mcp","args":["redis://:hunter2horse@localhost:6379/0"]}
+		}}`,
+		".codex/config.toml": `[mcp_servers.linear-env]
+url = "https://linear.example.com/mcp"
+bearer_token_env_var = "LINEAR_TOKEN" # from the shell
+`,
+		"apps/Code/User/mcp.json": `{"servers":{ // VS Code asks for the key
+			"sentry-input":{"command":"sentry-mcp","args":["--token","${input:token}"]},
 		}}`,
 		".cursor/mcp.json": `{"mcpServers":{"playwright":{"type":"http","url":"https://playwright.example.com/mcp","headers":{"X-Region":"us"}}}}`,
 	}, map[string]manifest.ServerConfig{"linear-work": remote("https://mcp.linear.app/mcp"), "notion": remote("https://notion.example.com/mcp")})
@@ -149,17 +163,26 @@ func TestEveryCandidateHasAReasonAndAFinalName(t *testing.T) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatal(err)
 	}
+	const elsewhere = "The agent takes the key for this server from somewhere else, so MCPScope leaves it alone."
 	want := map[string][2]string{ // name in the agent: name in MCPScope, reason
 		"linear":         {"linear-work", "Already in MCPScope, as linear-work."},
 		"notion":         {"notion-2", "Ready to import. In MCPScope it is called notion-2."},
 		"Notion Work":    {"notion-work", "Ready to import. In MCPScope it is called notion-work."},
 		"figma":          {"figma", "This server needs its key. To import it, also store the keys (--vault-headers)."},
 		"github":         {"github", "Each agent signs in to this server itself. MCPScope leaves it alone."},
-		"github-work":    {"github-work", "The agent takes the key for this server from somewhere else, so MCPScope leaves it alone."},
+		"github-work":    {"github-work", elsewhere},
 		"sentry":         {"sentry", "The entry contains a key or password. MCPScope does not copy it."},
 		"figma-local":    {"figma-local", "The entry has no command."},
-		"postgres-local": {"postgres-local", "The entry has a name or path that MCPScope cannot store."},
+		"postgres-local": {"postgres-local", "The entry has a name, a path or a value that MCPScope cannot store."},
 		"playwright":     {"playwright", "Your agents use different keys or settings for this server. Make them the same first."},
+		"figma-env":      {"figma-env", elsewhere},
+		"figma-default":  {"figma-default", elsewhere},
+		"figma-helper":   {"figma-helper", elsewhere},
+		"sentry-env":     {"sentry-env", "Ready to import."},
+		"sentry-json":    {"sentry-json", "The entry contains a key or password. MCPScope does not copy it."},
+		"redis":          {"redis", "The entry contains a key or password. MCPScope does not copy it."},
+		"linear-env":     {"linear-env", elsewhere},
+		"sentry-input":   {"sentry-input", elsewhere},
 	}
 	for _, c := range doc.Candidates {
 		name, _ := c["name"].(string)
@@ -171,7 +194,8 @@ func TestEveryCandidateHasAReasonAndAFinalName(t *testing.T) {
 	if len(want) > 0 {
 		t.Errorf("not in the plan: %v", want)
 	}
-	if all := strings.Join(plan.Warnings, "\n"); len(plan.Warnings) != 2 || !strings.Contains(all, "skipped figma-key in ~/.claude.json, because its address contains a key") || !strings.Contains(all, "skipped figma-plain in ~/.claude.json, because MCPScope cannot use its address") {
+	if all := strings.Join(plan.Warnings, "\n"); len(plan.Warnings) != 3 || !strings.Contains(all, "skipped figma-key in ~/.claude.json, because its address contains a key") ||
+		!strings.Contains(all, "skipped figma-host in ~/.claude.json, because the agent fills in a part of its address") || !strings.Contains(all, "skipped figma-plain in ~/.claude.json, because MCPScope cannot use its address") {
 		t.Errorf("the warnings do not name what is missing: %s", all)
 	}
 }

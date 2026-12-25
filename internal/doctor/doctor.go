@@ -2,7 +2,6 @@
 package doctor
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -120,21 +119,16 @@ func savedSettings(path string) (saved, when string) {
 	return "", ""
 }
 
-// mistake returns the reason without the path, and the line if the file is not even JSON.
+// mistake returns the reason without the path, and the line if the file is not even JSON. It
+// follows the word damaged.
 func mistake(path string, err error) string {
 	if inner := errors.Unwrap(err); inner != nil {
 		err = inner
 	}
-	var syntax *json.SyntaxError
-	var kind *json.UnmarshalTypeError
-	text, at := err.Error(), int64(0)
-	if errors.As(err, &syntax) {
-		at = syntax.Offset
-	} else if errors.As(err, &kind) {
-		text, at = fmt.Sprintf("%s has a value of the wrong kind (%s)", kind.Field, kind.Value), kind.Offset
-	}
-	if raw, err := os.ReadFile(path); err == nil && 0 < at && at <= int64(len(raw)) {
-		return fmt.Sprintf(" in line %d: %s", 1+bytes.Count(raw[:at-1], []byte("\n")), text)
+	raw, _ := os.ReadFile(path)
+	text := words.JSONMistake(raw, err)
+	if strings.HasPrefix(text, "line ") {
+		return " in " + text
 	}
 	return ": " + text
 }
@@ -144,15 +138,20 @@ func mistake(path string, err error) string {
 func (r *Report) checkFiles(m *manifest.Manifest) {
 	rep, err := renderer.Render(m, renderer.Options{CheckOnly: true})
 	if err != nil {
-		r.add(CheckResult{"render.drift", "fail", err.Error(), "MCPScope could not check the config files: " + err.Error() + ".", ""})
+		r.add(CheckResult{"render.drift", "fail", err.Error(), "MCPScope could not check the config files: " + err.Error() + ".", "See what you can do with: mcpscope audit"})
 		return
 	}
-	var changed, outdated, refused, gone found
+	var blocked, changed, outdated, refused, gone found
 	for _, a := range rep.Actions {
 		file, folder := words.Path(a.Path), words.ShellPath(m.Repos[a.Repo].Path)
 		switch {
 		case a.Status == "refused_drift":
-			changed.add(file, "mcpscope adopt "+folder+" --takeover-foreign")
+			// The review knows whether connecting again repairs this file.
+			if review := look(m, a.Repo); review.InTheWay == "" {
+				changed.add(file, review.Again)
+			} else if blocked.add(file, "In "+folder+": "+review.InTheWay); len(blocked.commands) > 1 {
+				blocked.commands = blocked.commands[:1] // people repair one repository after the other
+			}
 		case a.Status == "drift":
 			outdated.add(file, "mcpscope render")
 		case strings.HasPrefix(a.Status, "refused"):
@@ -166,6 +165,8 @@ func (r *Report) checkFiles(m *manifest.Manifest) {
 		found
 		status, detail, message, remediation string
 	}{
+		{blocked, "fail", "managed attachment changed outside MCPScope, inspect before rendering",
+			"Somebody changed files, so that MCPScope cannot write them any more: %s.", ""},
 		{changed, "fail", "managed attachment changed outside MCPScope, inspect before rendering",
 			"Somebody changed files that MCPScope wrote, so it leaves them alone: %s.", "Look at them, then let MCPScope write them again after a backup: "},
 		{outdated, "fail", "rendered per-repo configs drifted from manifest; run `mcpscope render`",
@@ -178,14 +179,23 @@ func (r *Report) checkFiles(m *manifest.Manifest) {
 		if len(g.names) == 0 {
 			continue
 		}
-		message := fmt.Sprintf(g.message, some(g.names))
+		message := fmt.Sprintf(g.message, words.Some(g.names))
 		if c.Status != "ok" {
 			c.Message += " " + message
 			continue
 		}
-		c = CheckResult{"render.drift", g.status, g.detail, message, g.remediation + some(g.commands)}
+		c = CheckResult{"render.drift", g.status, g.detail, message, g.remediation + words.Some(g.commands)}
 	}
 	r.add(c)
+}
+
+// look reviews a connected folder.
+func look(m *manifest.Manifest, slug string) audit.RepoAudit {
+	rep, err := audit.Run(audit.Options{RepoPath: m.Repos[slug].Path, Manifest: m})
+	if err != nil || len(rep.Repos) == 0 {
+		return audit.RepoAudit{Again: "mcpscope audit " + words.ShellPath(m.Repos[slug].Path)}
+	}
+	return rep.Repos[0]
 }
 
 // found collects what has the same problem, and the commands that help, each only once.
@@ -200,18 +210,11 @@ func (f *found) add(name, command string) {
 	}
 }
 
-// some names the first three. A repository can have a hundred worktrees.
-func some(names []string) string {
-	if more := len(names) - 3; more > 0 {
-		names = append(slices.Clone(names[:3]), fmt.Sprintf("%d more", more))
-	}
-	return words.List(names)
-}
-
 // checkCodexTrust finds the connected folders whose settings Codex ignores.
 func (r *Report) checkCodexTrust(m *manifest.Manifest) {
 	config := filepath.Join(agentDir("CODEX_HOME", ".codex"), "config.toml")
 	raw, err := os.ReadFile(config)
+	trust, mistake := audit.ReadCodexTrust(string(raw))
 	var used bool
 	var untrusted, open []string
 	for _, slug := range slices.Sorted(maps.Keys(m.Repos)) {
@@ -229,12 +232,12 @@ func (r *Report) checkCodexTrust(m *manifest.Manifest) {
 			main = place.Main
 		}
 		for _, dir := range append([]string{root}, audit.CoveredWorktrees(m, root, repo)...) {
-			if audit.CodexTrusted(string(raw), main, dir) {
+			if trust.Trusts(main, dir) {
 				continue
 			}
 			untrusted = append(untrusted, dir)
 			// A worktree follows its main folder, so accepting that one is enough.
-			if dir == root || audit.CodexTrusted(string(raw), main, root) {
+			if dir == root || trust.Trusts(main, root) {
 				open = append(open, words.Path(dir))
 			}
 		}
@@ -243,14 +246,20 @@ func (r *Report) checkCodexTrust(m *manifest.Manifest) {
 	switch {
 	case !used:
 		c = CheckResult{c.Name, "ok", "no managed repo uses Codex", "No connected repository uses Codex.", ""}
+	case err == nil && mistake != nil:
+		c.Detail = fmt.Sprintf("could not parse %s: %v (skipping Codex trust audit)", config, mistake)
+		c.Message = fmt.Sprintf("MCPScope cannot read %s: %v. So it does not know which folders Codex trusts.", words.Path(config), mistake)
+		c.Remediation = "Repair the file. Codex cannot use it either."
 	case len(untrusted) == 0:
 		c = CheckResult{c.Name, "ok", "Codex trusts every managed repo and linked worktree", "Codex trusts all your repositories.", ""}
+	case errors.Is(err, os.ErrNotExist): // a new connection includes Codex, also for people who do not have it
+		c = CheckResult{c.Name, "ok", config + " does not exist", "Codex has no settings file here. When you open Codex in one of your repositories, it asks once if you trust it.", ""}
 	case err != nil:
 		c.Detail = fmt.Sprintf("could not read %s (skipping Codex trust audit)", config)
-		c.Message = "MCPScope cannot read " + words.Path(config) + ", so it does not know whether Codex trusts these folders: " + some(open) + "."
+		c.Message = "MCPScope cannot read " + words.Path(config) + ", so it does not know whether Codex trusts these folders: " + words.Some(open) + "."
 	default:
 		c.Detail = fmt.Sprintf("missing realpath trust_level = \"trusted\" in %s for: %s", config, strings.Join(untrusted, ", "))
-		c.Message = "Codex does not trust these folders yet, so it ignores their settings: " + some(open) + "."
+		c.Message = "Codex does not trust these folders yet, so it ignores their settings: " + words.Some(open) + "."
 	}
 	r.add(c)
 }

@@ -3,7 +3,9 @@
 package words
 
 import (
+	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -30,6 +32,14 @@ func List(names []string) string {
 	}
 	last := len(names) - 1
 	return strings.Join(names[:last], ", ") + " and " + names[last]
+}
+
+// Some is List for many names. It shows the first three: a repository can have a hundred worktrees.
+func Some(names []string) string {
+	if more := len(names) - 3; more > 0 {
+		names = append(slices.Clone(names[:3]), fmt.Sprintf("%d more", more))
+	}
+	return List(names)
 }
 
 // Printable puts a space where a terminal would act on a character instead of showing it. Names and

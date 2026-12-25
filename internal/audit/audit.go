@@ -5,16 +5,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
-	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
-	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/scanner"
+	"github.com/brandonwie/mcpscope/internal/toml"
 	"github.com/brandonwie/mcpscope/internal/words"
 )
 
@@ -39,6 +39,7 @@ type AuditedServer struct {
 	HasSecretRefs     bool   `json:"has_secret_refs,omitempty"`
 	SuggestedAuthTier string `json:"suggested_auth_tier"`
 	Overridden        bool   `json:"overridden,omitempty"` // a stronger OpenCode file replaces this entry
+	OwnAccess         string `json:"-"`                    // see scanner.DiscoveredServer
 	ShimRepo          string `json:"-"`
 	ShimServer        string `json:"-"`
 }
@@ -95,6 +96,10 @@ type RepoAudit struct {
 	PlanSHA256        string           `json:"plan_sha256"`
 	Sources           []ScopeSource    `json:"sources"`
 	Conflicts         []ShadowConflict `json:"conflicts"`
+
+	// The health check needs these two by themselves. The texts above have them already.
+	InTheWay string `json:"-"` // what the user has to do before MCPScope can write its files, or ""
+	Again    string `json:"-"` // the command that connects the folder, or connects it again to repair it
 }
 
 // Summary aggregates top-level counts for CLI and UI pills.
@@ -184,69 +189,50 @@ func Run(opts Options) (*Report, error) {
 		rep.GlobalSources = append(rep.GlobalSources, src)
 	}
 
-	// 2. Collect target repositories to audit.
-	type targetRepo struct {
-		slug       string
-		path       string
-		inManifest bool
+	// 2. Look at the folder that the caller names, or at every connected one.
+	c := &computer{m: opts.Manifest, globals: rep.GlobalSources, codexHome: codexHome}
+	if c.m == nil {
+		c.m = &manifest.Manifest{SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker()}
 	}
-	var targets []targetRepo
-	if strings.TrimSpace(opts.RepoPath) != "" {
-		exp, err := manifest.ExpandHome(opts.RepoPath)
-		if err != nil {
-			return nil, err
-		}
-		abs, err := filepath.Abs(exp)
-		if err != nil {
-			return nil, err
-		}
-		if realP, err := filepath.EvalSymlinks(abs); err == nil {
-			abs = realP
-		}
-		if fi, err := os.Stat(abs); err != nil || !fi.IsDir() {
-			return nil, fmt.Errorf("%s is not a folder that can be read", words.Path(abs))
-		}
-		if slug, _ := connectedAt(opts.Manifest, abs); slug != "" {
-			targets = append(targets, targetRepo{slug: slug, path: abs, inManifest: true})
-		} else {
-			targets = append(targets, targetRepo{slug: filepath.Base(abs), path: abs})
-		}
-	} else if opts.Manifest != nil {
-		slugs := make([]string, 0, len(opts.Manifest.Repos))
-		for k := range opts.Manifest.Repos {
-			slugs = append(slugs, k)
-		}
-		sort.Strings(slugs)
-		for _, slug := range slugs {
-			r := opts.Manifest.Repos[slug]
-			exp, err := manifest.ExpandHome(r.Path)
-			if err != nil {
-				continue
-			}
-			if _, err := os.Stat(exp); err != nil {
-				continue
-			}
-			if realP, err := filepath.EvalSymlinks(exp); err == nil {
-				exp = realP
-			}
-			targets = append(targets, targetRepo{slug: slug, path: exp, inManifest: true})
-		}
+	c.claude = append(c.claude, readClaudeSettings(filepath.Join(home, ".claude.json")))
+	if alt := filepath.Join(claudeDir, ".claude.json"); alt != c.claude[0].path {
+		c.claude = append(c.claude, readClaudeSettings(alt))
 	}
-
-	// Read global Codex config once for trust-row audit.
-	codexGlobalText := ""
 	if raw, err := os.ReadFile(filepath.Join(codexHome, "config.toml")); err == nil {
-		codexGlobalText = string(raw)
+		if trust, err := ReadCodexTrust(string(raw)); err == nil {
+			c.trust = trust
+		}
+	}
+	if strings.TrimSpace(opts.RepoPath) != "" {
+		path, err := manifest.ExpandHome(opts.RepoPath)
+		if err != nil {
+			return nil, err
+		}
+		if path, err = filepath.Abs(path); err != nil {
+			return nil, err
+		}
+		path = realPath(path)
+		if fi, err := os.Stat(path); err != nil || !fi.IsDir() {
+			return nil, fmt.Errorf("%s is not a folder that can be read", words.Path(path))
+		}
+		if slug, repo := connectedAt(c.m, path); slug != "" {
+			rep.Repos = append(rep.Repos, c.review(slug, realPath(repo.Path), true))
+		} else {
+			rep.Repos = append(rep.Repos, c.review(filepath.Base(path), path, false))
+		}
+	} else {
+		for _, slug := range slices.Sorted(maps.Keys(c.m.Repos)) {
+			path := realPath(c.m.Repos[slug].Path)
+			if _, err := os.Stat(path); err == nil {
+				rep.Repos = append(rep.Repos, c.review(slug, path, true))
+			}
+		}
 	}
 
-	// 3. Audit each repository + linked worktrees + Claude per-project overrides.
-	for _, t := range targets {
-		ra := auditOneRepo(t.slug, t.path, t.inManifest, home, claudeDir, codexHome, codexGlobalText, rep.GlobalSources, opts.Manifest)
-		rep.Repos = append(rep.Repos, ra)
-		rep.Conflicts = append(rep.Conflicts, ra.Conflicts...)
+	// 3. Compute summary counts.
+	for _, repo := range rep.Repos {
+		rep.Conflicts = append(rep.Conflicts, repo.Conflicts...)
 	}
-
-	// 4. Compute summary counts.
 	rep.Summary.GlobalSources = len(rep.GlobalSources)
 	rep.Summary.ReposAudited = len(rep.Repos)
 	for _, c := range rep.Conflicts {
@@ -261,116 +247,6 @@ func Run(opts Options) (*Report, error) {
 		}
 	}
 	return rep, nil
-}
-
-func auditOneRepo(slug, repoAbs string, inManifest bool, home, claudeDir, codexHome, codexGlobalText string, globalSources []ScopeSource, m *manifest.Manifest) RepoAudit {
-	place, _ := gitrepo.Locate(repoAbs) // empty outside Git
-	ra := RepoAudit{
-		RepoPath:     repoAbs,
-		GitRoot:      place.Top,
-		MainWorktree: place.Main,
-		Slug:         slug,
-		InManifest:   inManifest,
-		Sources:      []ScopeSource{},
-		Conflicts:    []ShadowConflict{},
-	}
-	var repo manifest.RepoConfig
-	if inManifest {
-		repo = m.Repos[slug]
-	} else {
-		ra.WorktreeOf = WorktreeOwner(m, repoAbs)
-	}
-
-	// Connecting the main folder also writes into its linked worktrees. Any other folder is on its own.
-	roots := []auditRoot{{"repo", repoAbs}}
-	for _, wt := range CoveredWorktrees(m, repoAbs, repo) {
-		roots = append(roots, auditRoot{"worktree", wt})
-	}
-	for _, rt := range roots {
-		ra.Sources = append(ra.Sources, fileSources(rt, m)...)
-	}
-	// Claude Code also keeps entries for each folder in ~/.claude.json (projects[<folder>].mcpServers).
-	claudePaths := []string{filepath.Join(home, ".claude.json")}
-	if alt := filepath.Join(claudeDir, ".claude.json"); alt != claudePaths[0] {
-		claudePaths = append(claudePaths, alt)
-	}
-	for _, cp := range claudePaths {
-		for _, rt := range roots {
-			if src := inspectClaudeProjectScope(cp, rt.dir, m); src != nil {
-				ra.Sources = append(ra.Sources, *src)
-			}
-		}
-	}
-	markOverriddenOpenCode(ra.Sources)
-
-	f := newFindings()
-	overrides := localFallback(ra, repo, m)
-	if len(overrides) > 0 {
-		f.ours, f.proxied = true, true
-	}
-	for _, s := range ra.Sources {
-		// A worktree can be connected by itself. That says nothing about the main folder.
-		f.ours = f.ours || s.Owner == "mcpscope" && (s.Scope == "repo" || inManifest)
-	}
-	for _, s := range ra.Sources {
-		if inManifest {
-			ra.Conflicts = append(ra.Conflicts, f.addWrongEndpoints(s, ra, m)...)
-		}
-		if s.Scope == "claude_project" {
-			ra.Conflicts = append(ra.Conflicts, f.addProjectEntries(s, ra, overrides)...)
-			continue
-		}
-		ra.Conflicts = append(ra.Conflicts, f.addFile(s, ra, repo, overrides, m)...)
-	}
-	for _, rt := range roots {
-		f.block(blockedFolder(rt.dir, ra, repo))
-	}
-	ra.Conflicts = append(ra.Conflicts, f.addGlobalEntries(globalSources, ra, m)...)
-
-	if codexGlobalText != "" {
-		for _, rt := range roots {
-			ra.Conflicts = append(ra.Conflicts, untrustedByCodex(codexGlobalText, rt.dir, codexHome, ra)...)
-		}
-	}
-	advise(&ra, f, m)
-	// The names in these texts come from files that anybody can have written.
-	ra.Explanation = words.Printable(ra.Explanation)
-	for i := range ra.Conflicts {
-		c := &ra.Conflicts[i]
-		c.Message, c.Remediation = words.Printable(c.Message), words.Printable(c.Remediation)
-	}
-	ra.PlanSHA256 = computePlanSHA(repoAbs, append(append([]ScopeSource{}, ra.Sources...), globalSources...))
-	return ra
-}
-
-// auditRoot is a folder whose config files count: the reviewed one or one of its worktrees.
-type auditRoot struct{ scope, dir string }
-
-// fileSources reads every MCP config file that an agent looks for in a folder.
-func fileSources(root auditRoot, m *manifest.Manifest) []ScopeSource {
-	type file struct{ rel, vendor string }
-	files := []file{
-		{".mcp.json", "claude"}, {".agents/mcp_config.json", "agy"}, {".codex/config.toml", "codex"},
-		{".cursor/mcp.json", "cursor"}, {".vscode/mcp.json", "vscode"},
-	}
-	for _, rel := range scanner.OpenCodeConfigFiles {
-		files = append(files, file{rel, "opencode"})
-	}
-	plugins, _ := os.ReadDir(filepath.Join(root.dir, ".agents", "plugins"))
-	for _, e := range plugins {
-		files = append(files, file{filepath.Join(".agents", "plugins", e.Name(), "mcp_config.json"), "agy"})
-	}
-	var out []ScopeSource
-	for _, f := range files {
-		path := filepath.Join(root.dir, f.rel)
-		if _, err := os.Lstat(path); err != nil {
-			continue
-		}
-		if cfg, _ := scanner.InspectConfigFile(root.dir, path, f.vendor); cfg != nil {
-			out = append(out, toScopeSource(root.scope, f.vendor, cfg, m))
-		}
-	}
-	return out
 }
 
 // markOverriddenOpenCode flags entries that a stronger OpenCode file in the same
@@ -418,6 +294,7 @@ func toScopeSource(scope, vendor string, cfg *scanner.DiscoveredConfig, m *manif
 			HasInlineSecrets:  s.HasInlineSecrets,
 			HasSecretRefs:     s.HasSecretRefs,
 			SuggestedAuthTier: s.SuggestedAuthTier,
+			OwnAccess:         s.OwnAccess,
 		}
 		if s.Transport == "stdio" {
 			if shimRepo, shimSrv, ok := scanner.ParseStdioShimArgs(s.Command, s.Args); ok && shimSrv == s.Name {
@@ -453,41 +330,6 @@ func toScopeSource(scope, vendor string, cfg *scanner.DiscoveredConfig, m *manif
 	}
 }
 
-func inspectClaudeProjectScope(claudeJSONPath, repoAbs string, m *manifest.Manifest) *ScopeSource {
-	raw, err := os.ReadFile(claudeJSONPath)
-	if err != nil {
-		return nil
-	}
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil
-	}
-	projects, ok := doc["projects"].(map[string]any)
-	if !ok {
-		return nil
-	}
-	projRaw, ok := projects[repoAbs].(map[string]any)
-	if !ok {
-		return nil
-	}
-	msRaw, ok := projRaw["mcpServers"].(map[string]any)
-	if !ok || len(msRaw) == 0 {
-		return nil
-	}
-	sum := sha256.Sum256(raw)
-	discovered := scanner.ExtractJSONServerMap(msRaw)
-	cfg := &scanner.DiscoveredConfig{
-		ConfigPath: claudeJSONPath,
-		Format:     "claude",
-		SHA256:     hex.EncodeToString(sum[:]),
-		Servers:    discovered,
-	}
-	src := toScopeSource("claude_project", "claude", cfg, m)
-	src.ProjectRoot = repoAbs
-	src.planDigest = jsonDigest(msRaw)
-	return &src
-}
-
 // mcpEntriesDigest fingerprints only the MCP server entries of a global config.
 // It returns "" when they cannot be read, and the plan then uses the file hash.
 func mcpEntriesDigest(path, format string) string {
@@ -495,22 +337,11 @@ func mcpEntriesDigest(path, format string) string {
 	if err != nil {
 		return ""
 	}
-	if format == "codex" {
-		text, err := renderer.CodexServerText(string(raw))
-		if err != nil {
-			return ""
-		}
-		return jsonDigest(text)
-	}
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	entries, err := scanner.Entries(format, raw)
+	if err != nil {
 		return ""
 	}
-	servers, ok := doc["mcpServers"].(map[string]any)
-	if !ok {
-		servers, _ = doc["servers"].(map[string]any)
-	}
-	return jsonDigest(servers)
+	return jsonDigest(entries)
 }
 
 func jsonDigest(v any) string {
@@ -522,51 +353,28 @@ func jsonDigest(v any) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// CodexTrusted reports whether Codex loads the project config at path. A linked
-// worktree follows the trust of its main folder unless it has a row of its own.
-func CodexTrusted(tomlText, repoRoot, path string) bool {
-	level := codexTrustLevel(tomlText, path)
+// CodexTrust holds how much Codex trusts each folder that it knows. It ignores the settings in a
+// folder that it does not trust.
+type CodexTrust map[string]string
+
+// ReadCodexTrust reads the levels from the global settings of Codex.
+func ReadCodexTrust(settings string) (CodexTrust, error) {
+	doc, err := toml.Parse(settings)
+	trust := CodexTrust{}
+	projects, _ := doc["projects"].(map[string]any)
+	for dir, entry := range projects {
+		project, _ := entry.(map[string]any)
+		trust[dir], _ = project["trust_level"].(string)
+	}
+	return trust, err
+}
+
+// Trusts reports whether Codex uses the settings in dir. A linked worktree follows its main folder
+// unless it has a level of its own.
+func (t CodexTrust) Trusts(main, dir string) bool {
+	level := t[dir]
 	if level == "" {
-		level = codexTrustLevel(tomlText, repoRoot)
+		level = t[main]
 	}
 	return level == "trusted"
-}
-
-func codexTrustLevel(tomlText, realPath string) string {
-	want := fmt.Sprintf("[projects.%q]", realPath)
-	in := false
-	for _, line := range strings.Split(tomlText, "\n") {
-		tr := strings.TrimSpace(line)
-		if strings.HasPrefix(tr, "[") && strings.HasSuffix(tr, "]") {
-			in = tr == want
-			continue
-		}
-		if in && strings.HasPrefix(tr, "trust_level") {
-			if _, value, ok := strings.Cut(tr, "="); ok {
-				return strings.Trim(strings.TrimSpace(value), "\"'")
-			}
-		}
-	}
-	return ""
-}
-
-func computePlanSHA(repoAbs string, sources []ScopeSource) string {
-	h := sha256.New()
-	h.Write([]byte(repoAbs))
-	h.Write([]byte{0})
-	sorted := append([]ScopeSource(nil), sources...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].ConfigPath < sorted[j].ConfigPath })
-	for _, s := range sorted {
-		h.Write([]byte(s.ConfigPath))
-		h.Write([]byte{0})
-		if s.planDigest != "" {
-			h.Write([]byte(s.planDigest))
-		} else {
-			h.Write([]byte(s.SHA256))
-		}
-		h.Write([]byte{0})
-		h.Write([]byte(s.SymlinkTarget))
-		h.Write([]byte{0})
-	}
-	return hex.EncodeToString(h.Sum(nil))[:16]
 }

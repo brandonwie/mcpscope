@@ -1,0 +1,248 @@
+package audit
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/renderer"
+	"github.com/brandonwie/mcpscope/internal/scanner"
+	"github.com/brandonwie/mcpscope/internal/words"
+)
+
+// The functions here find what would stop a connect. The renderer refuses the same, and
+// TestReviewTellsWhatConnectDoes compares the two.
+
+// ownFiles are the files that MCPScope writes. It replaces a link at the start of a path, or in
+// place of its plugin, with a file or a folder of its own, and it writes through no other link.
+var ownFiles = []struct{ agent, rel, link string }{
+	{"agy", ".agents/plugins/mcpscope-repo/mcp_config.json", ".agents/plugins/mcpscope-repo"},
+	{"claude", ".mcp.json", ".mcp.json"},
+	{"codex", ".codex/config.toml", ".codex"},
+	{"opencode", renderer.OpenCodeConfigRel, ""},
+}
+
+// agents returns the agents whose files MCPScope writes here, or would write after a connect. It
+// leaves out those whose file Git shares, but not Claude Code: there the user has to choose.
+func (f *folder) agents() (list []string) {
+	for _, own := range ownFiles {
+		if f.uses(own.agent) && (f.shared[own.agent] == "" || own.agent == "claude") {
+			list = append(list, own.agent)
+		}
+	}
+	return list
+}
+
+// uses reports whether MCPScope would write for an agent if Git did not share its file.
+func (f *folder) uses(agent string) bool {
+	return !f.InManifest && len(f.repo.Vendors) == 0 || slices.Contains(f.repo.Vendors, agent)
+}
+
+// findShared finds the files of agents that Git shares. A file that only a worktree shares counts for
+// Claude Code, because the way out is the same one. For another agent it is in the way.
+func (f *folder) findShared() {
+	for _, r := range f.roots {
+		for _, own := range ownFiles {
+			skip := own.agent == "claude" && f.repo.ClaudeLocalFallback || own.agent != "claude" && r.scope != "repo"
+			if f.uses(own.agent) && !skip && f.shared[own.agent] == "" && r.git.Err == nil && r.git.Shares(own.rel) {
+				f.shared[own.agent] = inFolder(f.RepoPath, filepath.Join(r.dir, own.rel))
+			}
+		}
+	}
+}
+
+// findObstacles looks at every file that MCPScope would write.
+func (f *folder) findObstacles() {
+	for _, r := range f.roots {
+		if errors.Is(r.git.Err, scanner.ErrNoGit) {
+			f.block("Install Git first, because MCPScope needs it to keep its files out of your commits.")
+		} else if r.git.Err != nil {
+			f.block(fmt.Sprintf("Git gives no answer for %s: %v.", f.folderName(r.dir), r.git.Err))
+		}
+		for _, own := range ownFiles {
+			if !slices.Contains(f.agents(), own.agent) {
+				continue
+			}
+			if !r.git.Shares(own.rel) {
+				f.block(f.obstacle(r.dir, own.agent, own.rel, own.link))
+			} else if own.agent != "claude" {
+				f.block(fmt.Sprintf("%s is shared in Git, and MCPScope does not change shared files. You can %s", inFolder(f.RepoPath, filepath.Join(r.dir, own.rel)), f.leaveOut(own.agent)))
+			}
+		}
+	}
+	for _, s := range f.Sources {
+		for _, srv := range s.Servers {
+			if s.Scope == "repo" && srv.Name == manifest.GatewayServerName && !srv.Disabled && !srv.Overridden && !srv.RoutesThroughSelf {
+				f.block(fmt.Sprintf("Rename the server %s in %s, because MCPScope needs that name for itself.", srv.Name, inFolder(f.RepoPath, s.ConfigPath)))
+			}
+		}
+	}
+	if f.clash = f.codexClash(); !f.InManifest { // a connected folder keeps working, only connecting again fails
+		f.block(f.clash)
+	}
+	if !f.InManifest && len(f.agents()) == 0 { // the old entry of a moved folder can have only one
+		f.block("Git shares the config files of all its agents, and MCPScope does not change shared files. You can " + f.leaveOut(""))
+	}
+}
+
+// codexClash finds a server for which Codex has a command in its own settings, while connecting
+// writes an address into the folder, or the other way round. Codex puts the two together, and then it
+// does not start in that folder at all.
+func (f *folder) codexClash() string {
+	for _, s := range f.globals {
+		for _, own := range s.Servers {
+			srv := f.catalog.Servers[own.Name]
+			toggle, listed := f.repo.Servers[own.Name]
+			hasCommand, getsCommand := own.Transport == "stdio", srv.Transport == "stdio" && !srv.UsesDaemonStdio()
+			// A server that is off has its entry too, because the service does the switching.
+			if s.Vendor != "codex" || listed && f.InManifest || toggle.EffectiveExposure() != "native" ||
+				!f.replaces(own.Name, "codex") || hasCommand == getsCommand {
+				continue
+			}
+			has, gets := "an address", "a command"
+			if hasCommand {
+				has, gets = gets, has
+			}
+			return fmt.Sprintf("Codex has %s for %s in %s, and MCPScope would give it %s. Codex does not start in a folder with both. Remove it there with `codex mcp remove %s`, or %s",
+				has, own.Name, words.Path(s.ConfigPath), gets, own.Name, f.leaveOut("codex"))
+		}
+	}
+	return ""
+}
+
+// block notes what is in the way. The first one is enough: people do one thing after the other.
+func (f *folder) block(reason string) {
+	if f.inWay == "" {
+		f.inWay = reason
+	}
+}
+
+func (f *folder) folderName(dir string) string {
+	if dir == f.RepoPath {
+		return "it"
+	}
+	return words.Path(dir)
+}
+
+// obstacle says what the user has to do before MCPScope can write one of its files, or "".
+func (f *folder) obstacle(dir, agent, rel, replaced string) string {
+	parts := strings.Split(rel, "/")
+	for i := range parts {
+		here, last := filepath.Join(parts[:i+1]...), i == len(parts)-1
+		path := filepath.Join(dir, here)
+		info, err := os.Lstat(path)
+		if inside := filepath.Dir(path); errors.Is(err, os.ErrNotExist) || err == nil && last {
+			if syscall.Access(inside, 2) != nil { // 2 asks for the right to write
+				return fmt.Sprintf("Give your user the right to write in %s.", words.Path(inside))
+			}
+		}
+		if err != nil {
+			return "" // MCPScope makes it
+		}
+		name, wanted := inFolder(f.RepoPath, path), "folder"
+		if last {
+			wanted = "file"
+		}
+		switch isLink := info.Mode()&os.ModeSymlink != 0; {
+		case isLink && here == replaced:
+			if target, _ := os.Readlink(path); scanner.DetectForeignManager("", target, "") == "mcpscope" {
+				// An old version made this link, and MCPScope replaces it without a question.
+			} else if f.InManifest {
+				f.linked = name
+			} else {
+				f.own = true
+			}
+			// MCPScope keeps what stands behind the link, so that has to be fine too.
+			return f.unusable(filepath.Join(dir, rel), agent)
+		case isLink:
+			return fmt.Sprintf("Replace the link %s with a normal %s, because MCPScope does not write through links. Or %s", name, wanted, f.leaveOut(agent))
+		case last && !info.Mode().IsRegular() || !last && !info.IsDir():
+			return fmt.Sprintf("Remove %s, because MCPScope needs a %s with that name.", name, wanted)
+		}
+	}
+	return f.unusable(filepath.Join(dir, rel), agent)
+}
+
+// unusable says what the user has to repair in a file before MCPScope can change it, or "".
+func (f *folder) unusable(path, agent string) string {
+	i := slices.IndexFunc(f.Sources, func(s ScopeSource) bool { return s.ConfigPath == path })
+	raw, err := os.ReadFile(path)
+	if i < 0 || errors.Is(err, os.ErrNotExist) || err == nil && len(bytes.TrimSpace(raw)) == 0 {
+		return ""
+	}
+	file, mistake := inFolder(f.RepoPath, path), f.Sources[i].ParseError
+	if agent == "codex" && err == nil {
+		// The renderer changes a file line by line, so it can live with a mistake such as a name
+		// that is set twice.
+		_, err := renderer.CodexServerText(string(raw))
+		if err == nil {
+			return ""
+		} else if bytes.HasPrefix(raw, []byte("\ufeff")) { // Codex reads it, but the renderer does not
+			mistake = words.ByteOrderMark
+		} else if mistake == "" {
+			return fmt.Sprintf("Write each server in %s below its own line [mcp_servers.<name>], because MCPScope cannot edit another form (%v).", file, err)
+		}
+	}
+	switch {
+	case mistake != "" && f.InManifest:
+		return fmt.Sprintf("Repair %s: %s. If you need nothing else in it, you can also delete it and run `mcpscope render --repo %s`.", file, mistake, f.Slug)
+	case mistake != "":
+		return fmt.Sprintf("Repair %s: %s.", file, mistake)
+	case agent == "opencode" && !json.Valid(raw):
+		return "Remove the comments and trailing commas from " + file + ", because MCPScope would lose them."
+	}
+	return ""
+}
+
+// connectInstead says why a folder cannot be connected by itself and what to do, or "".
+func (f *folder) connectInstead() string {
+	main, inRoot := words.Path(f.MainWorktree), f.inGitRoot()
+	slug, repo := connectedAt(f.m, f.MainWorktree)
+	switch {
+	case scanner.HoldsHome(f.RepoPath):
+		return "This is your home folder. Its settings belong to all your projects."
+	case f.GitRoot == "" && f.lostRepository() != "":
+		return "This folder belongs to a repository that is not in its old place any more. " + f.lostRepository()
+	case f.GitRoot == "":
+		return "This folder has no Git repository of its own. MCPScope needs Git to keep its own files out of your commits. Choose a repository, or run `git init` here first."
+	case f.WorktreeOf != "":
+		return fmt.Sprintf("MCPScope already keeps this worktree of %s up to date. You do not need to connect it.", f.WorktreeOf)
+	case f.RepoPath == f.MainWorktree:
+		return ""
+	case !inRoot && slug != "":
+		return fmt.Sprintf("This folder is a part of %s, which is already connected. MCPScope writes its files only in %s and its worktrees, so the files here stay as they are.", slug, main)
+	case !inRoot:
+		return fmt.Sprintf("This folder is a part of the repository %s. Connect that folder instead.", main)
+	case slug != "" && len(repo.Vendors) == 0:
+		return fmt.Sprintf("This is a worktree of %s, which is connected read only. MCPScope writes no files in either of them.", slug)
+	case slug != "":
+		return fmt.Sprintf("This is a worktree of %s, which is connected without its worktrees. To connect this one by itself, use: `%s`.", slug, f.command("--confirm worktree"))
+	}
+	return fmt.Sprintf("This is a worktree of the repository %s. Connect that folder instead: MCPScope then keeps all its worktrees up to date.", main)
+}
+
+func (f *folder) inGitRoot() bool { return f.GitRoot == f.RepoPath }
+
+// lostRepository says how to bring a worktree back whose repository somebody moved, or "".
+func (f *folder) lostRepository() string {
+	gitDir := gitrepo.ReadPath(filepath.Join(f.RepoPath, ".git"), "gitdir:")
+	if gitDir == "" {
+		return ""
+	}
+	return fmt.Sprintf("Git looks for it at %s. Run this in the folder where the repository is now: `git worktree repair %s`.", words.Path(gitDir), words.ShellPath(f.RepoPath))
+}
+
+// canOnlyLook reports whether a folder outside Git has servers that a read-only connect would show.
+// Below a home folder that is in Git, a connect takes the folder for a part of that one.
+func (f *folder) canOnlyLook() bool {
+	_, err := gitrepo.Locate(f.RepoPath)
+	return errors.Is(err, gitrepo.ErrNotGit) && !scanner.HoldsHome(f.RepoPath) && len(f.handled)+len(f.kept) > 0
+}
