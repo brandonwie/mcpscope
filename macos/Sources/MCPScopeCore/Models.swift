@@ -499,8 +499,19 @@ public struct ShadowConflict: Codable, Equatable, Identifiable, Sendable {
     public let code: String
     public let vendor: String
     public let server: String?
+    /// The name of the same server in MCPScope or in the repo, when it is another one.
+    public let matchedServer: String?
+    public let globalConfigPath: String?
+    public let repoConfigPath: String?
     public let message: String
     public let remediation: String?
+
+    enum CodingKeys: String, CodingKey {
+        case severity, code, vendor, server, message, remediation
+        case matchedServer = "matched_server"
+        case globalConfigPath = "global_config_path"
+        case repoConfigPath = "repo_config_path"
+    }
 }
 
 /// An effect beyond the adopted repo that the user must accept by name.
@@ -537,11 +548,17 @@ public struct RestoreResult: Codable, Equatable, Sendable {
     public let backupID: String
     public let restoredItems: [String]
     public let removedPaths: [String]
+    /// A sentence for everything that did not go back, for example a server that another repo uses now.
+    public let skipped: [String]
+    /// The backup from before the restore. Nil from a CLI that makes none.
+    public let undoBackupID: String?
 
     enum CodingKeys: String, CodingKey {
+        case skipped
         case backupID = "backup_id"
         case restoredItems = "restored_items"
         case removedPaths = "removed_paths"
+        case undoBackupID = "undo_backup_id"
     }
 }
 
@@ -624,6 +641,10 @@ public struct DoctorCheck: Codable, Equatable, Identifiable, Sendable {
     public let status: String
     /// What the check found, and often the command that repairs it.
     public let detail: String
+    /// The same in a sentence for people. Nil from an older CLI.
+    public let message: String?
+    /// What a person can do about it. It can name a command.
+    public let remediation: String?
 
     public var result: Result {
         switch status {

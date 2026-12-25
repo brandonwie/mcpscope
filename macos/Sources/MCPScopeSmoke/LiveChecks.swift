@@ -31,8 +31,9 @@ extension MCPScopeSmoke {
         guard let backup = store.backups.value?.first(where: { $0.id == notice.backupID }) else { throw Failure(description: "expected a backup") }
         try expect(backup.reason == .connectedRepo("web-app") && backup.date != nil && backup.restoredDate == nil
             && backup.configFiles.contains { $0.hasSuffix("/web-app/.mcp.json") }, "a backup of the config file, not \(backup)")
-        store.askToUndo(notice)
+        await store.askToUndo(notice).value
         guard let undo = store.confirmation else { throw Failure(description: "expected a question") }
+        try expect(undo.title == "Undo connecting web-app?" && undo.button == "Undo", "a question that names the change, not \(undo.title)")
         store.accept(undo)
         try await eventually("a repo as it was before") { store.repo("web-app") == nil && !store.isPending(.backup(backup.id)) }
         try expect(try String(contentsOf: config, encoding: .utf8) == original, "the original config file")

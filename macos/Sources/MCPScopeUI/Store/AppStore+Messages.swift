@@ -9,13 +9,21 @@ extension AppStore {
         notices.removeAll { $0.id == notice.id }
     }
 
-    /// Asks if the change behind this notice should be undone. It puts back the files from the backup
-    /// that MCPScope made before the change. Offer it when `notice.backupID` is not nil. Older changes
-    /// are in the Backups section.
-    public func askToUndo(_ notice: Notice) {
-        guard let id = notice.backupID else { return }
-        askToRestore(id, "Undo this change?", button: "Undo", done: "The change is undone.")
+    /// Asks if the change behind this notice should be undone. Offer it when `notice.backupID` is not nil. Older
+    /// changes are in the Backups section.
+    ///
+    /// Each kind of change leaves something else behind after an undo, so this first reads the backup that MCPScope
+    /// made before the change. The task ends when the question is there.
+    @discardableResult
+    public func askToUndo(_ notice: Notice) -> Task<Void, Never> {
+        Task {
+            guard let id = notice.backupID else { return }
+            if backup(id) == nil { await loadBackups().value }
+            askToRestore(id, backup(id).map { RestoreQuestion($0, isUndo: true) } ?? .undo)
+        }
     }
+
+    private func backup(_ id: String) -> BackupRecord? { backups.value?.first { $0.id == id } }
 
     func post(_ kind: Notice.Kind, _ text: String, detail: String? = nil, about item: PendingItem? = nil,
               backupID: String? = nil, review: String? = nil) {

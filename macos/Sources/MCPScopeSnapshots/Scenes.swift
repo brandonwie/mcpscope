@@ -32,6 +32,10 @@ struct Scene {
 
         Scene(name: "window-overview", surface: .window(.overview), mood: .fine),
         Scene(name: "window-overview-attention", surface: .window(.overview), mood: .attention),
+        Scene(name: "window-overview-stopped", surface: .window(.overview), mood: .stopped),
+        Scene(name: "window-overview-unusual", surface: .window(.overview), mood: .unusual),
+        Scene(name: "window-overview-first-start", surface: .window(.overview), mood: .empty) { await $0.loadImports().value },
+        Scene(name: "window-overview-many", surface: .window(.overview), mood: .many),
         Scene(name: "window-servers", surface: .window(.servers("linear")), mood: .attention),
         Scene(name: "window-servers-many", surface: .window(.servers("google-analytics-reporting")), mood: .many),
         Scene(name: "window-servers-last", surface: .window(.servers("zapier")), mood: .many),
@@ -80,9 +84,16 @@ struct Scene {
             await $0.scan(folder: URL(fileURLWithPath: NSHomeDirectory() + "/dev")).value
         },
         Scene(name: "window-health", surface: .window(.health), mood: .attention) { await $0.loadHealth().value },
+        Scene(name: "window-health-fine", surface: .window(.health), mood: .fine) { await $0.loadHealth().value },
+        Scene(name: "window-health-stopped", surface: .window(.health), mood: .stopped) { await $0.loadHealth().value },
+        Scene(name: "window-health-unusual", surface: .window(.health), mood: .unusual) { await $0.loadHealth().value },
+        Scene(name: "window-health-many", surface: .window(.health), mood: .many) { await $0.loadHealth().value },
+        Scene(name: "window-health-damaged", surface: .window(.health), mood: .damagedSettings) { await $0.loadHealth().value },
         Scene(name: "window-backups", surface: .window(.backups("backup-1")), mood: .fine) { await $0.loadBackups().value },
+        Scene(name: "window-backups-failed", surface: .window(.backups("backup-6")), mood: .fine) { await $0.loadBackups().value },
+        Scene(name: "window-backups-empty", surface: .window(.backups()), mood: .empty) { await $0.loadBackups().value },
         Scene(name: "settings", surface: .settings, mood: .fine) { await $0.loadVersions().value },
-    ] + repository + servers
+    ] + overview + servers + repository + health + backups
 
     @MainActor private static func damaged() -> TroubledSample {
         let sample = TroubledSample()

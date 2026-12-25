@@ -396,7 +396,7 @@ extension MCPScopeSmoke {
         try expect(store.notices.first?.backupID == "backup-1" && store.scan.value?.repos.last?.connectedSlug == "mobile-app", "a backup to undo it")
 
         // Undo.
-        store.askToUndo(store.notices[0])
+        await store.askToUndo(store.notices[0]).value
         guard let undo = store.confirmation else { throw Failure(description: "expected a question before the undo") }
         store.accept(undo)
         try await eventually("a repo that is gone again") { store.repo("mobile-app") == nil && cli.count("restore backup-1") == 1 }

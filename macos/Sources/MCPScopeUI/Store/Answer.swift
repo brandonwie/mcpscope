@@ -69,7 +69,7 @@ extension AppStore {
         }
     }
 
-    private func line(_ item: AttentionItem) -> Answer.Line {
+    func line(_ item: AttentionItem) -> Answer.Line {
         if let server = item.server, isSigningIn(to: server) {
             return .init(id: item.id, glyph: .working, title: "Signing in to \(server)",
                          detail: "Finish the sign-in in your browser.", problem: item, button: "Open Again")

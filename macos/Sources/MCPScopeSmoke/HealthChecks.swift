@@ -1,0 +1,323 @@
+import Foundation
+import MCPScopeCore
+import MCPScopeUI
+
+// The words of the Health page, and what its buttons do.
+@MainActor
+extension MCPScopeSmoke {
+    static func checkHealthPage() async throws {
+        try await checkHealthSummary()
+        try await checkFirstLines()
+        try await checkStartingService()
+        try await checkCodexFile()
+        try await checkFileFindings()
+        try await checkRewrite()
+        try await checkUnreadableState()
+        try await checkSupportReport()
+    }
+
+    private static func loadChecks(_ store: AppStore) async {
+        await store.loadHealth().value
+        await store.loadAudit().value
+    }
+
+    private static func checkHealthSummary() async throws {
+        let cli = PageBackend(), store = await makePageStore(cli)
+        cli.state.signedOut = ["linear", "sentry"]
+        cli.state.revision += 1
+        await store.refresh().value
+        cli.checks = [
+            ("manifest.validate", "ok", "4 servers, 2 repos", "The settings file is fine. Servers: 4, repositories: 2.", ""),
+            ("broker.health", "ok", "connected via unix", "The service is running.", ""),
+            ("broker.server.linear", "warn", "needs login (oauth=sign_in_required); run `x`", "linear needs a sign-in.", "Sign in with: x"),
+            ("broker.server.notion", "ok", "enabled=true", "notion is fine.", ""),
+            ("broker.server.sentry", "warn", "needs login (oauth=sign_in_required); run `x`", "sentry needs a sign-in.", "Sign in with: mcpscope login sentry"),
+            ("broker.server.gone", "warn", "needs login", "gone needs a sign-in.", ""),
+            ("render.drift", "ok", "", "All config files are up to date.", ""),
+            ("codex.trust", "warn", "missing … for: /tmp/web-app", "Codex does not trust these folders yet: /tmp/web-app.", "Open Codex once."),
+        ]
+        await loadChecks(store)
+        var health = store.healthSummary
+        try expect(health.findings.map(\.title) == ["Sign in to linear", "Codex does not trust these folders yet", "sentry needs a sign-in"],
+                   "each problem once, in the words of the status, and an unused server last: \(health.findings.map(\.title))")
+        try expect(health.findings.map(\.button) == ["Sign In", nil, "Sign In"] && health.findings.map(\.glyph) == [.problem, .problem, nil],
+                   "a symbol only for what needs somebody")
+        try expect(health.findings[1].detail == "/tmp/web-app\nOpen Codex once." && health.findings[2].detail == "No agent uses it through MCPScope now.",
+                   "what to do about it: \(health.findings.map(\.detail))")
+        try expect(health.findings.map(\.command) == ["mcpscope login linear", nil, "mcpscope login sentry"], "the command that does the same")
+        try expect(health.fineTitle == "5 checks are fine" && health.fine.last == "No other settings of your agents get in the way.", "\(health.fine)")
+
+        cli.readOnly = ["web-app"]
+        cli.state.revision += 1
+        await store.refresh().value
+        health = store.healthSummary
+        try expect(health.findings.map(\.title) == ["Codex does not trust these folders yet", "linear needs a sign-in", "sentry needs a sign-in"]
+            && health.findings.map(\.glyph) == [.problem, nil, nil], "a server of a read-only repo needs nobody: \(health.findings)")
+
+        // The user signs in. The checks have not run again yet.
+        cli.readOnly = []
+        cli.state.signedOut = []
+        cli.state.revision += 1
+        await store.refresh().value
+        try expect(store.healthSummary.findings.map(\.title) == ["Codex does not trust these folders yet"], "the newer state: \(store.healthSummary.findings.map(\.title))")
+
+        cli.state.paused = ["notion"]
+        cli.state.revision += 1
+        await store.refresh().value
+        health = store.healthSummary
+        try expect(health.findings.map(\.button) == [nil, "Resume"] && health.findings[1].glyph == .paused, "a choice comes after the problems")
+
+        cli.state.paused = []
+        cli.checks = [("manifest.validate", "ok", "", "a", ""), ("broker.server.notion", "warn", "not registered in mcpscope daemon",
+                                                                  "The service does not know notion yet.", "Tell it with: x")]
+        cli.state.revision += 1
+        await store.refresh().value
+        await store.loadHealth().value
+        let missing = store.healthSummary.findings
+        try expect(missing.map(\.title) == ["The service does not know notion yet"] && missing[0].button == "Tell the Service"
+            && missing[0].detail == nil, "the button instead of a command: \(missing)")
+        cli.syncErrors = ["notion-id: HTTP 400 bad request"]
+        await store.tellServiceAboutServers().value
+        try expect(store.notices.last?.kind == .warning && store.notices.last?.text == "The service did not accept notion."
+            && store.notices.last?.detail == "notion-id: HTTP 400 bad request", "a server that the service has refused: \(store.notices)")
+        cli.syncErrors = []
+        await store.tellServiceAboutServers().value
+        try expect(cli.calls.contains("sync") && store.notices.last?.text == "The service knows all servers.", "a service that reads its servers again")
+        cli.checks.removeLast()
+        await store.loadHealth().value
+        try expect(store.healthSummary.fineTitle == "All 2 checks are fine", "the answer when nothing is wrong")
+
+        // A result stays when a later check cannot run, and the page says so.
+        cli.auditError = "no answer"
+        await store.loadAudit().value
+        health = store.healthSummary
+        try expect(health.findings.map(\.title) == ["MCPScope could not look into the settings of your agents"] && health.fineTitle == "1 check is fine",
+                   "an old result is no good news: \(health)")
+    }
+
+    /// The checks need up to ten seconds. What the status knows does not wait for them.
+    private static func checkFirstLines() async throws {
+        let cli = PageBackend()
+        let new = AppStore(backend: cli, preferences: AppPreferences(defaults: MemoryDefaults()))
+        try expect(new.healthSummary.isChecking && new.healthSummary.findings.isEmpty, "nothing but the progress before the first state")
+        let store = await makePageStore(cli)
+        cli.checks = [("codex.trust", "warn", "missing … for: /tmp/web-app", "Codex does not trust these folders yet: /tmp/web-app.", "")]
+        await store.loadHealth().value
+        let first = store.healthSummary
+        try expect(first.isChecking && first.findings.map(\.button) == ["Sign In"] && first.fineTitle == nil, "a button before the last check has ended: \(first)")
+        await store.loadAudit().value
+        try expect(!store.healthSummary.isChecking && store.healthSummary.findings.map(\.title) == ["Sign in to linear", "Codex does not trust these folders yet"],
+                   "the other lines join below the first ones: \(store.healthSummary)")
+    }
+
+    /// While the service starts, the checks from before the start would contradict the line about it.
+    private static func checkStartingService() async throws {
+        let cli = PageBackend(), daemon = FakeDaemon(cli.state)
+        cli.state.isRunning = false
+        cli.state.paused = ["notion"]
+        let store = await makePageStore(cli, daemon: daemon)
+        cli.checks = [("broker.health", "warn", "x", "The service is not running.", "Open the MCPScope app, or run: mcpscope service install")]
+        await loadChecks(store)
+        try expect(store.healthSummary.findings.map(\.button) == ["Start"], "one line about a service that does not run: \(store.healthSummary)")
+        daemon.isSlow = true
+        let start = store.startService()
+        try expect(store.healthSummary.findings.map(\.title) == ["Starting the service…"], "the same line while it starts: \(store.healthSummary)")
+        daemon.isSlow = false
+        await start.value
+
+        cli.checks = [("broker.health", "ok", "x", "The service is running.", ""), ("broker.servers", "warn", "x", "The service did not give its list of servers.", ""),
+                      ("broker.server.linear", "warn", "needs login (oauth=sign_in_required); run `x`", "linear needs a sign-in.", ""),
+                      ("broker.server.notion", "warn", "kill-switched", "notion is paused everywhere.", "")]
+        await store.loadHealth().value
+        let before = store.healthSummary.findings
+        try expect(before.map(\.title) == ["Sign in to linear", "The service did not give its list of servers", "notion is paused"], "a service that runs: \(before)")
+        daemon.isSlow = true
+        let restart = store.restartService()
+        let during = store.healthSummary.findings
+        try expect(during.map(\.title) == ["Starting the service…", "Sign in to linear", "notion is paused"] && during[1] == before[0] && during[2] == before[2],
+                   "the other lines keep their words: \(during)")
+        daemon.isSlow = false
+        await restart.value
+    }
+
+    /// Without Codex on this Mac nobody can do what its check asks for.
+    private static func checkCodexFile() async throws {
+        let cli = PageBackend(), store = await makePageStore(cli)
+        cli.state.signedOut = []
+        cli.state.revision += 1
+        await store.refresh().value
+        try await withFolder { folder in
+            let file = folder.appendingPathComponent("config.toml")
+            for detail in ["could not read \(file.path) (skipping Codex trust audit)", "missing realpath trust_level = \"trusted\" in \(file.path) for: /tmp/web-app"] {
+                cli.checks = [("codex.trust", "warn", detail, "MCPScope cannot read ~/.codex/config.toml, so it does not know whether Codex trusts these folders.",
+                               "Open Codex once in each of these folders and accept its question.")]
+                await loadChecks(store)
+                let without = store.healthSummary
+                try expect(without.findings.isEmpty && without.fine.first?.hasPrefix("Codex has no settings file here.") == true && without.fineTitle == "All 2 checks are fine",
+                           "no problem without Codex: \(without)")
+                try "x".write(to: file, atomically: true, encoding: .utf8)
+                try expect(store.healthSummary.findings.map(\.id) == ["codex.trust"], "a problem of Codex: \(store.healthSummary)")
+                try FileManager.default.removeItem(at: file)
+            }
+        }
+    }
+
+    // MARK: Config files
+
+    private static func checkFileFindings() async throws {
+        let cli = PageBackend(), store = await makePageStore(cli)
+        cli.state.signedOut = []
+        cli.state.revision += 1
+        await store.refresh().value
+        cli.checks = [("render.drift", "fail", "rendered per-repo configs drifted from manifest", "Some config files are out of date: a.", "x")]
+        cli.files = [
+            ("docs-site", "claude", ".mcp.json", "drift", ""), ("web-app", "claude", ".mcp.json", "refused_drift", "somebody changed the entry notion"),
+            ("web-app", "codex", ".codex/config.toml", "drift", ""), ("web-app", "opencode", ".opencode/opencode.json", "refused_tracked", "Git tracks it"),
+            ("web-app", "agy", ".agents/plugins/mcpscope-repo", "refused_foreign", "a link"), ("gone", "all", "", "skipped_missing", "the folder is gone"),
+        ]
+        cli.conflicts = [
+            ("docs-site", "global_direct_shadows_or_duplicates", "claude", "notion", "x"), ("web-app", "global_direct_shadows_or_duplicates", "claude", "notion", "x"),
+            ("web-app", "global_direct_shadows_or_duplicates", "claude", "linear", "x"), ("web-app", "wrong_broker_endpoint", "codex", "linear", "x"),
+            ("web-app", "codex_missing_trust_row", "codex", "", "x"), ("web-app", "a_new_code", "cursor", "notion", "The words of a newer CLI."),
+            ("web-app", "blocked_file", "claude", "", "x"),
+        ]
+        await loadChecks(store)
+        let findings = store.healthSummary.findings
+        let titles = [
+            "Some config files are out of date", "A config file of web-app was changed by hand", "MCPScope does not write some config files of web-app",
+            "The words of a newer CLI.", "linear and notion are also in the global settings of Claude Code", "The entry for linear in web-app belongs to another repository or server",
+        ]
+        try expect(findings.map(\.title) == titles, "the files, then the ways around MCPScope: \(findings.map(\.title))")
+        try expect(findings[0].places.map(\.path) == ["/tmp/docs-site/.mcp.json", "/tmp/web-app/.codex/config.toml"]
+            && findings[0].places.map(\.agent) == ["Claude Code", "Codex"] && findings[0].detail == "Agents in docs-site and web-app still get the old settings.",
+            "which files are old: \(findings[0])")
+        try expect(findings[1].places.map(\.reason) == ["Somebody changed the entry notion"] && findings[2].places.count == 2, "why MCPScope leaves files alone")
+        try expect(findings.map(\.button) == ["Rewrite", "Review…", "Review…", "Review…", "Review…", "Review…"], "a repair that helps: \(findings.map(\.button))")
+        // A newer status says it too, but only this report names the files.
+        cli.problem = ["code": "files_old", "severity": "warning"]
+        await store.refresh().value
+        try expect(store.healthSummary.findings.map(\.title) == titles, "old files only once: \(store.healthSummary.findings.map(\.title))")
+        cli.problem = nil
+
+        cli.conflicts = [("web-app", "direct_url_bypassing_broker", "claude", "linear", "x")]
+        cli.files = []
+        cli.state.revision += 1
+        await store.refresh().value
+        await store.loadConfigFiles().value
+        await store.loadAudit().value
+        try expect(store.healthSummary.findings.map(\.title) == ["linear goes to its server directly in web-app"], "an entry that goes around MCPScope")
+        cli.readOnly = ["web-app"]
+        cli.state.revision += 1
+        await store.refresh().value
+        try expect(store.healthSummary.findings.isEmpty, "agents in a read-only repo keep their own entries")
+        cli.readOnly = []
+        cli.state.revision += 1
+        await store.refresh().value
+
+        cli.conflicts = [("web-app", "legacy_broker_endpoint", "codex", "linear", "x")]
+        await loadChecks(store)
+        try expect(store.healthSummary.findings.map(\.button) == ["Rewrite"], "MCPScope writes over its own old entry: \(store.healthSummary)")
+
+        // Without a new report about the files the check speaks for itself.
+        cli.broken = ["check"]
+        await store.loadHealth().value
+        try expect(store.healthSummary.findings.first?.title == "Some config files are out of date", "no answer from an old report")
+        let other = await makePageStore(cli)
+        await loadChecks(other)
+        let first = other.healthSummary.findings[0]
+        try expect(first.title == "Some config files are out of date" && first.detail == "a" && first.button == "Rewrite", "the words of the check: \(first)")
+    }
+
+    private static func checkRewrite() async throws {
+        let cli = PageBackend()
+        cli.state.signedOut = []
+        let store = await makePageStore(cli)
+        cli.checks = [("render.drift", "fail", "rendered per-repo configs drifted from manifest", "Some config files are out of date: a.", "x")]
+        cli.files = [("docs-site", "claude", ".mcp.json", "drift", ""), ("docs-site", "codex", ".codex/config.toml", "drift", ""),
+                     ("web-app", "claude", ".mcp.json", "refused_drift", "somebody changed the entry notion")]
+        cli.rewrite = cli.files.map { ($0.repo, $0.agent, $0.path, $0.status == "drift" ? "updated" : $0.status, $0.detail) }
+        await loadChecks(store)
+        await store.rewriteConfigFiles().value
+        let notice = try value(of: store.notices.last)
+        try expect(notice.kind == .warning && notice.text == "Rewrote 2 config files. 1 stays as it is."
+            && notice.detail == "/tmp/web-app/.mcp.json was changed by hand.", "what is new, and what is not: \(notice)")
+        try await eventually("a page without the files that are new") {
+            store.healthSummary.findings.map(\.title) == ["A config file of web-app was changed by hand"]
+        }
+
+        // A command that breaks off has written some files too.
+        cli.rewrite[2].status = "unchanged"
+        cli.broken = ["render"]
+        await store.rewriteConfigFiles().value
+        try expect(store.notices.last?.kind == .error && store.notices.last?.detail == "permission denied", "why it did not work: \(store.notices)")
+        try await eventually("the files as they are now") { store.healthSummary.findings.isEmpty }
+        cli.broken = []
+        await store.rewriteConfigFiles().value
+        try expect(store.notices.map(\.text) == ["The config files of all repositories are up to date."], "good news only when it is true: \(store.notices)")
+
+        func words(_ states: [String]) throws -> Rewrite {
+            Rewrite(try cli.report(states.enumerated().map { ("a", "claude", "\($0)", $1, "a link") }))
+        }
+        let refused = try words(["refused_tracked", "refused_foreign", "unchanged"])
+        try expect(refused.title == "2 config files stay as they are." && refused.detail == "/tmp/a/0 is shared in Git.\n/tmp/a/1: a link.", "no new file at all: \(refused)")
+        try expect(try words(["updated", "refused_drift", "refused_drift"]).title == "Rewrote 1 config file. 2 stay as they are.", "one new file")
+    }
+
+    // MARK: No state
+
+    private static func checkUnreadableState() async throws {
+        let cli = PageBackend(), store = await makePageStore(cli)
+        cli.checks = [("manifest.validate", "fail", "x", "MCPScope's settings file ~/.mcpscope/manifest.json is damaged in line 3: unexpected end.",
+                       "Correct the file, or put back the copy from today (later changes are lost): cp ~/a ~/b")]
+        cli.auditError = "validate manifest"
+        cli.state.signedOut = []
+        cli.state.revision += 1
+        await store.refresh().value
+        await loadChecks(store)
+        let damaged = store.healthSummary.findings
+        try expect(damaged.map(\.title) == ["MCPScope's settings file ~/.mcpscope/manifest.json is damaged in line 3"] && damaged[0].glyph == .critical
+            && damaged[0].detail == "unexpected end\nCorrect the file, or put back the copy from today (later changes are lost): cp ~/a ~/b"
+            && damaged[0].button == "Show in Finder" && damaged[0].command == "cp ~/a ~/b", "one reason, and the way back: \(damaged)")
+
+        cli.checks[0] = ("manifest.validate", "fail", "x", "The settings are still in the folders of an older version.", "Move them with: mcpscope migrate-home")
+        cli.state.hasLegacyHome = true
+        cli.state.revision += 1
+        await store.refresh().value
+        await store.loadHealth().value
+        let old = store.healthSummary.findings
+        try expect(old.map(\.button) == ["Move Data…"] && old[0].detail == nil && old[0].command == "mcpscope migrate-home", "data that must move first: \(old)")
+        cli.state.hasLegacyHome = false
+
+        // The status cannot read the file either.
+        cli.state.hasManifest = false
+        let blind = await makePageStore(cli)
+        try expect(blind.healthSummary.findings.map(\.button) == ["Try Again"], "a way out while nobody knows more: \(blind.healthSummary)")
+        await loadChecks(blind)
+        try expect(blind.answer().headline.title == "MCPScope cannot read its state"
+            && blind.healthSummary.findings.map(\.title) == ["The settings are still in the folders of an older version"],
+            "the reason only once: \(blind.healthSummary)")
+
+        cli.state.hasManifest = true
+        cli.broken = ["doctor"]
+        let other = await makePageStore(cli)
+        await loadChecks(other)
+        let failed = other.healthSummary
+        try expect(failed.findings.map(\.title) == ["MCPScope could not run the checks"] && failed.fineTitle == nil, "checks that did not run: \(failed)")
+    }
+
+    private static func checkSupportReport() async throws {
+        let cli = PageBackend(), store = await makePageStore(cli)
+        cli.checks = [("broker.server.linear", "warn", "needs login at /tmp/secret-place", "linear needs a sign-in.", "Sign in.")]
+        cli.files = [("web-app", "claude", ".mcp.json", "drift", "a reason"), ("web-app", "codex", ".codex/config.toml", "drift", "")]
+        await store.loadHealth().value
+        await store.loadVersions().value
+        try expect(PartVersion.all(in: nil, app: nil, isLoading: true).allSatisfy { $0.version == "…" }
+            && PartVersion.all(in: nil, app: nil).allSatisfy { $0.version == "Not known" }, "no version yet, and no version at all")
+        let report = store.supportReport(app: "0.4.0")
+        for line in ["App: 0.4.0", "Command Line Tool: 0.4.0 (abc)", "Service: Not running", "warn  broker.server.linear (sign_in_required)", "2  drift"] {
+            try expect(report.contains("\n\(line)\n"), "“\(line)” in: \(report)")
+        }
+        for secret in ["/tmp", NSHomeDirectory(), "web-app", "a reason", "needs"] { try expect(!report.contains(secret), "no “\(secret)” in: \(report)") }
+        try expect(store.serviceLogFile?.path == "/tmp/state/logs/daemon.log", "the log beside the socket")
+    }
+}

@@ -26,7 +26,8 @@ public struct MainWindowView: View {
         case let .repos(slug): RepositoryView(slug: slug).showsNotices(of: store)
         case .connect: ConnectView().showsNotices(of: store)
         case .health: HealthView().showsNotices(of: store)
-        case .backups: BackupsView().showsNotices(of: store)
+        // This page has an inspector too.
+        case .backups: BackupsView()
         }
     }
 }

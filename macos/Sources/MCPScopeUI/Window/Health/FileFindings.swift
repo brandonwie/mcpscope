@@ -1,0 +1,106 @@
+import Foundation
+import MCPScopeCore
+
+// What is wrong with the config files of the agents: files that MCPScope keeps, and entries beside them that lead
+// around MCPScope.
+extension AppStore {
+    /// The check only says that something is wrong. The report about the files says which ones.
+    func fileFindings(_ check: DoctorCheck) -> [HealthFinding] {
+        guard let files = configFiles.value?.files, configFiles.error == nil else {
+            let isRewritable = check.detail.contains("drifted from manifest")
+            return check.result == .ok ? [] : [HealthFinding(check, repair: isRewritable ? .rewriteConfigFiles : nil)]
+        }
+        let old = files.filter { $0.state == .outOfDate }
+        var found: [HealthFinding] = []
+        if !old.isEmpty {
+            let repos = Set(old.map(\.repo)).sorted().formatted(.list(type: .and))
+            found.append(HealthFinding(id: "files.old", glyph: .problem, title: "Some config files are out of date",
+                                       detail: "Agents in \(repos) still get the old settings.", places: old.map(place),
+                                       repair: .rewriteConfigFiles, command: command(for: .global(.configFiles))))
+        }
+        found += byRepo(files.filter { $0.state == .changedByHand }) { repo, files in
+            HealthFinding(id: "files.changed \(repo)", glyph: .problem,
+                          title: files.count == 1 ? "A config file of \(repo) was changed by hand"
+                              : "\(files.count) config files of \(repo) were changed by hand",
+                          detail: "MCPScope does not write over \(files.count == 1 ? "it" : "them"), so switches of this repository can be blocked.",
+                          places: files.map(place), repair: review(repo), command: files.lazy.compactMap(\.repair).first)
+        }
+        found += byRepo(files.filter { [.foreign, .sharedInGit].contains($0.state) }) { repo, files in
+            HealthFinding(id: "files.refused \(repo)", glyph: .problem,
+                          title: "MCPScope does not write \(files.count == 1 ? "a config file" : "some config files") of \(repo)",
+                          detail: "The agents that read \(files.count == 1 ? "it" : "them") do not follow the switches.",
+                          places: files.map(place), repair: review(repo), command: files.lazy.compactMap(\.repair).first)
+        }
+        return found
+    }
+
+    private func place(_ file: ConfigFile) -> HealthFinding.Place {
+        // The CLI writes the reason as a part of a sentence.
+        let reason = file.state == .outOfDate ? nil : file.detail.map { $0.prefix(1).uppercased() + $0.dropFirst() }
+        return .init(path: file.path, agent: Agent.name(of: file.vendor), reason: reason)
+    }
+
+    private func byRepo(_ files: [ConfigFile], _ finding: (String, [ConfigFile]) -> HealthFinding) -> [HealthFinding] {
+        Dictionary(grouping: files, by: \.repo).sorted { $0.key < $1.key }.map(finding)
+    }
+
+    private func review(_ slug: String) -> HealthFinding.Repair? {
+        repo(slug).map { .review(folder: $0.fullPath) }
+    }
+}
+
+// MARK: - Around MCPScope
+
+extension AppStore {
+    /// Servers that agents also get without MCPScope. A switch or a pause does not reach them there, so a switch
+    /// alone would mislead. In a read-only repository that is what the user has chosen.
+    var detours: [HealthFinding] {
+        struct Kind: Hashable { let code, agent, repo: String }
+        var servers: [Kind: Set<String>] = [:], messages: [Kind: String] = [:]
+        for audit in audit.value?.repos ?? [] where repo(audit.slug).map({ !$0.isReadOnly }) ?? false {
+            for conflict in audit.conflicts where !AppStore.toldByChecks.contains(conflict.code) {
+                // One entry in the global settings is a conflict in every repo. It is still one thing to repair.
+                let isGlobal = conflict.code == "global_direct_shadows_or_duplicates"
+                let kind = Kind(code: conflict.code, agent: Agent.name(of: conflict.vendor), repo: isGlobal ? "" : audit.slug)
+                servers[kind, default: []].formUnion([conflict.matchedServer ?? conflict.server].compactMap { $0 })
+                messages[kind] = messages[kind] ?? conflict.message
+            }
+        }
+        return servers.sorted { ($0.key.code, $0.key.agent, $0.key.repo) < ($1.key.code, $1.key.agent, $1.key.repo) }.map { kind, names in
+            let words = AppStore.detour(kind.code, names.sorted(), agent: kind.agent, repo: kind.repo)
+            let anyRepo = kind.repo.isEmpty ? repos.first { repo in repo.servers.contains { names.contains($0.name) } }?.slug : kind.repo
+            let isRewritable = words?.isRewritable == true
+            return HealthFinding(id: "around \(kind.code) \(kind.agent) \(kind.repo)", glyph: .problem,
+                                 title: words?.title ?? messages[kind] ?? kind.code, detail: words?.detail,
+                                 repair: isRewritable ? .rewriteConfigFiles : anyRepo.flatMap(review),
+                                 command: isRewritable ? command(for: .global(.configFiles)) : nil)
+        }
+    }
+
+    /// The checks of the config files and of Codex say the same already.
+    private static let toldByChecks: Set = ["blocked_file", "codex_missing_trust_row", "foreign_managed_stub", "git_tracked_team_config"]
+
+    /// Nil for a conflict that this app does not know.
+    private static func detour(_ code: String, _ servers: [String], agent: String,
+                               repo: String) -> (title: String, detail: String, isRewritable: Bool)? {
+        let names = servers.formatted(.list(type: .and)), isOne = servers.count == 1
+        let reach = "\(agent) reaches \(isOne ? "it" : "them") there without MCPScope, so a switch or a pause does not stop \(isOne ? "it" : "them")."
+        switch code {
+        case "global_direct_shadows_or_duplicates":
+            return ("\(names) \(isOne ? "is" : "are") also in the global settings of \(agent)", reach, false)
+        case "claude_project_entry_shadows":
+            return ("Claude Code has its own \(isOne ? "entry" : "entries") for \(repo): \(names)", reach, false)
+        case "direct_url_bypassing_broker":
+            return ("\(names) \(isOne ? "goes to its server" : "go to their servers") directly in \(repo)", reach, false)
+        case "wrong_broker_endpoint":
+            // Somebody changed the entry, and MCPScope does not write over that without a review.
+            return ("\(isOne ? "The entry" : "The entries") for \(names) in \(repo) \(isOne ? "belongs" : "belong") to another repository or server",
+                    "\(agent) gets the wrong switches there. Connect \(repo) again to repair it.", false)
+        case "legacy_broker_endpoint":
+            return ("\(isOne ? "The entry" : "The entries") for \(names) in \(repo) \(isOne ? "uses" : "use") an old address",
+                    "\(agent) does not follow the switches of this repository until MCPScope writes its file again.", true)
+        default:
+            return nil
+        }
+    }
+}

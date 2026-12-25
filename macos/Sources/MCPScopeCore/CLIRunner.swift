@@ -307,8 +307,10 @@ public struct CLIRunner: Sendable {
         try await runJSON(["cache", "mode", "--tier2", enabled ? "on" : "off", "--json"] + manifestArgs())
     }
 
-    public func renderAll() async throws {
-        try await change(["render", "--json"] + manifestArgs())
+    /// Ends with 1 when it has to leave a file alone, and still writes the others and prints the report.
+    @discardableResult
+    public func renderAll() async throws -> ConfigFilesReport {
+        try decode(await change(["render", "--json"] + manifestArgs(), allowNonZeroWithStdout: true))
     }
 
     public func render(repo: String) async throws {
