@@ -42,6 +42,8 @@ struct SampleFolder {
     static func blocked(_ agent: String, _ file: String, _ reason: String, repair: String) -> [String: Any] {
         ["agent": agent, "path": NSHomeDirectory() + "/" + file, "reason": reason, "repair": repair]
     }
+    /// A file of a worktree starts with the way there, such as "../web-app-checkout/".
+    static func path(_ file: String, in folder: String) -> String { URL(fileURLWithPath: folder + "/" + file).standardizedFileURL.path }
     static func conflict(_ code: String, _ vendor: String, server: String = "", file: String, message: String? = nil) -> [String: Any] {
         ["severity": "warning", "code": code, "vendor": vendor, "server": server, "repo_config_path": file, "message": message ?? code]
     }
@@ -104,8 +106,9 @@ struct SampleFolder {
                               + "MCPScope does not write its access token into it", repair: "mcpscope adopt ~/dev/status-page --claude-local-fallback")],
             notes: ["~/dev/status-page/.codex/config.toml: it replaces a link to ../../shared/codex.toml."]),
         "web-app": SampleFolder(
-            files: [File(path: ".mcp.json", vendor: "claude", servers: ["figma", "linear", "notion", "sentry"])], state: "proxied",
-            conflicts: [conflict("codex_missing_trust_row", "codex", file: ".codex/config.toml")]),
+            files: [File(path: ".mcp.json", vendor: "claude", servers: ["figma", "linear", "notion", "sentry"]),
+                    File(path: ".codex/config.toml", vendor: "codex", servers: ["figma", "linear", "notion", "sentry"], part: "../web-app-checkout")],
+            state: "proxied", conflicts: [conflict("codex_missing_trust_row", "codex", file: "../web-app-checkout/.codex/config.toml")]),
         "web-app-checkout": SampleFolder(state: "proxied", main: "web-app", isWorktree: true),
         "admin-panel/packages/api": SampleFolder(
             files: [File(path: ".mcp.json", vendor: "claude", servers: ["playwright-local"])], main: "admin-panel"),

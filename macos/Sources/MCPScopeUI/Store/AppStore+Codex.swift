@@ -92,7 +92,8 @@ extension AppStore {
     }
 
     /// The status says nothing about this found repository, only its last check does. Codex can have heard a yes since then.
-    func hasOldRowAboutCodex(_ found: FoundRepo) -> Bool {
-        rowAboutCodex(in: found).map { !attention.contains($0) } ?? false
+    func hasOldAnswerAboutCodex(_ found: FoundRepo) -> Bool {
+        guard let slug = found.connectedSlug, !attention.contains(where: { $0.ignoredByCodex == slug }) else { return false }
+        return found.audit?.conflicts.contains { $0.code == "codex_missing_trust_row" } == true
     }
 }

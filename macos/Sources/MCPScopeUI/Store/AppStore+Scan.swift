@@ -233,7 +233,7 @@ extension AppStore {
             // A change of the app itself looks at the repo when it is done.
             for found in scan.value?.repos ?? [] where !isPending(.repo(found.root)) {
                 let now = repos.first { $0.fullPath == found.root } ?? found.connectedSlug.flatMap(repo)
-                if now?.vendors != found.row?.vendors || hasOldRowAboutCodex(found) { await checkAgain(found.root) }
+                if now?.vendors != found.row?.vendors || hasOldAnswerAboutCodex(found) { await checkAgain(found.root) }
             }
         }.value
     }

@@ -38,6 +38,8 @@ final class FakeBackend: PartialBackend {
     /// Whether Codex uses the settings of a repo, in the words of `adopt` and `trust`.
     var codexTrust: [String: String] = [:]
     private var codexTrustBefore: [String: String] = [:]
+    /// The worktrees of a repo. Codex trusts each like the repo, unless `codexTrust` has another answer for it.
+    var worktrees: [String: [String]] = [:]
 
     /// What the next change leaves behind: files, sentences, and the files that agents had.
     var left: [[String: Any]] = [], skipped: [String] = [], files: [[String: Any]] = []
@@ -234,11 +236,18 @@ final class FakeBackend: PartialBackend {
         let gitRoot = ["api-server", "mobile-app"].contains(slug) ? path : ""
         var conflicts = [["severity": "critical", "code": "global_direct_shadows_or_duplicates", "vendor": "claude", "server": "linear",
                           "global_config_path": "/tmp/.claude.json", "message": ""]]
-        if isIgnoredByCodex(slug) { conflicts.append(["severity": "warning", "code": "codex_missing_trust_row", "vendor": "codex", "message": ""]) }
+        let trees = worktrees[slug] ?? [], file = "/.codex/config.toml", folder = (path as NSString).deletingLastPathComponent + "/"
+        for name in [slug] + trees where isIgnoredByCodex(codexTrust[name] == nil ? slug : name) {
+            conflicts.append(["severity": "warning", "code": "codex_missing_trust_row", "vendor": "codex", "message": "",
+                              "repo_config_path": folder + name + file])
+        }
+        let sources = trees.map { name -> [String: Any] in
+            ["scope": "worktree", "vendor": "codex", "config_path": folder + name + file, "git_tracked": false, "servers": []]
+        }
         return try answer([
             "timestamp": "", "conflicts": [], "summary": ["global_sources": 0, "repos_audited": 1, "critical_count": 0,
                                                           "warning_count": 0, "direct_remote_hits": 0],
-            "repos": [["repo_path": path, "slug": slug, "in_manifest": on[slug] != nil, "conflicts": conflicts, "sources": [],
+            "repos": [["repo_path": path, "slug": slug, "in_manifest": on[slug] != nil, "conflicts": conflicts, "sources": sources,
                        "git_root": gitRoot, "main_worktree": gitRoot,
                        "migration_state": on[slug] != nil ? "proxied" : "unmanaged_direct", "can_adopt_safe": true,
                        "requires_takeover": false, "recommended_action": "adopt", "explanation": "", "plan_sha256": planSHA] as [String: Any]],

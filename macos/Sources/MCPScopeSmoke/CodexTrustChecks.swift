@@ -175,6 +175,7 @@ extension MCPScopeSmoke {
         let cli = FakeBackend()
         cli.codexTrust = ["api-server": "not_trusted", "mobile-app": "not_trusted"]
         cli.repoFacts = ["api-server": ["vendors": ["claude", "codex"]], "mobile-app": ["vendors": ["claude"]]]
+        cli.worktrees = ["api-server": ["api-server-login"]]
         let store = await makeStore(cli)
         await store.scan(folder: URL(fileURLWithPath: "/tmp/dev")).value
         func found(_ name: String) throws -> FoundRepo { try value(of: store.scan.value?.repos.first { $0.name == name }) }
@@ -217,7 +218,16 @@ extension MCPScopeSmoke {
         try expect(store.confirmation?.message.hasSuffix(refusal) == true && refused.detail.hasPrefix("You told Codex not to"), "what the user told Codex: \(refused)")
         store.accept(try value(of: store.confirmation))
         try await eventually("the change") { !store.isFixing(refused) }
-        try expect(try store.rowAboutCodex(in: found("api-server")) == nil, "Codex uses the settings now")
+        try expect(try store.rowAboutCodex(in: found("api-server")) == nil && notes("api-server").isEmpty, "Codex uses the settings now")
+
+        // The user has told Codex something else about a worktree. Only the check of the folder knows that.
+        cli.codexTrust["api-server-login"] = "refused"
+        await store.checkAgain(try found("api-server")).value
+        try expect(try store.rowAboutCodex(in: found("api-server")) == nil
+            && notes("api-server") == ["Codex does not trust the settings in api-server-login, so it ignores them."], "the name of the worktree")
+        cli.codexTrust["api-server-login"] = nil
+        await store.checkChangedRepos()
+        try expect(try notes("api-server").isEmpty, "the user has changed that and comes back")
     }
 
     /// The user says yes in Codex itself, and the status knows it first. The checks of Health are from before.

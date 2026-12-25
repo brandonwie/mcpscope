@@ -46,7 +46,8 @@ extension VerifyReport {
             return .init("\(server) is also set up outside MCPScope, in the global settings of \(names(agents)).", .review)
         case "claude_project_entry_shadows":
             return .init("Claude Code has its own entry for \(server) in this folder, and it can win over this one.", .review)
-        // The status has a row about this, with a button, and unlike a test it is always up to date.
+        // The status has a row about this, with a button, and unlike a test it is always up to date. Health names a worktree
+        // that Codex alone does not trust.
         case "codex_missing_trust_row":
             return nil
         default:
