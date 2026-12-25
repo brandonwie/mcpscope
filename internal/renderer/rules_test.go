@@ -1,6 +1,7 @@
 package renderer
 
 import (
+	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -72,6 +73,55 @@ func TestARuleThatShowsAFileKeepsTheTokenOutOfIt(t *testing.T) {
 				} else if want := "Git sees this file, because " + c.reason + ", so MCPScope does not write its access token into it"; a.Detail != want || a.Repair == "" {
 					t.Errorf("%s: %+v\nwant %s", rel, a, want)
 				}
+			}
+		})
+	}
+}
+
+// Most Mac disks take .MCP.json and .mcp.json for the same file. MCPScope asked Git only for its own names, and Git
+// compares every letter. So a file that the team shares under another name got the access token.
+func TestFilesWithOtherLetters(t *testing.T) {
+	names := map[string]string{".mcp.json": ".MCP.json", ".codex/config.toml": ".Codex/config.toml",
+		agyConfig: ".Agents/plugins/mcpscope-repo/mcp_config.json", ".opencode/opencode.json": ".OpenCode/opencode.json"}
+	for _, c := range []struct {
+		name            string
+		shared, letters bool // Git has the files, and it compares every letter
+		reason          string
+	}{
+		{"files that Git shares", true, false, trackedReason},
+		{"files that Git shares, and it compares every letter", true, true, trackedReason},
+		{"files that Git hides", false, false, ""},
+		{"files that Git cannot hide", false, true, seenReason("its name here is .MCP.json, and Git tells upper and lower case apart")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newSharedRepo(t)
+			own := r.ownFiles()
+			r.must(os.RemoveAll(filepath.Join(r.dir, ".mcp.json")))
+			for _, dir := range []string{".codex", ".agents", ".opencode"} {
+				r.must(os.RemoveAll(filepath.Join(r.dir, dir)))
+			}
+			for rel, name := range names {
+				r.write(name, own[rel])
+			}
+			if runGit(t, r.dir, "config", "core.ignorecase", fmt.Sprint(!c.letters)); c.shared {
+				runGit(t, r.dir, "add", ".")
+			}
+			_, err := os.Stat(filepath.Join(r.dir, ".mcp.json"))
+			refused := err == nil && c.reason != "" // on a disk that compares every letter too, these are other files
+
+			rep, err := Render(r.m, Options{EnsureExclude: true, Takeover: true})
+			r.must(err)
+			if a := r.about(rep, ".mcp.json"); refused && a.Detail != c.reason {
+				t.Errorf("%+v", a)
+			}
+			for rel, name := range names {
+				if a := r.about(rep, rel); a.refused() != refused || refused && r.read(name) != own[rel] {
+					t.Errorf("%+v\n%s", a, r.read(name))
+				}
+			}
+			runGit(t, r.dir, "diff", "--exit-code")
+			if files := r.shown(r.dir); len(files) > 0 {
+				t.Errorf("Git sees the access token in %v", files)
 			}
 		})
 	}

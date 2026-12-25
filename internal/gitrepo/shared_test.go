@@ -100,6 +100,65 @@ func TestShared(t *testing.T) {
 	})
 }
 
+// Most Mac disks take .MCP.json and .mcp.json for the same file, and Git compares every letter. So MCPScope wrote its
+// access token into a file that Git shares under the other name.
+func TestSharedWithOtherLetters(t *testing.T) {
+	root := t.TempDir()
+	repo, making := filepath.Join(root, "web-app"), filepath.Join(root, "making")
+	write := func(rel string) {
+		t.Helper()
+		must(t, os.MkdirAll(filepath.Dir(filepath.Join(repo, rel)), 0o755))
+		must(t, os.WriteFile(filepath.Join(repo, rel), []byte("{}"), 0o644))
+	}
+	gitIn(t, root, "init", "-q", "web-app")
+	for _, rel := range []string{".MCP.json", ".Codex/Config.toml", ".Agents/plugins/mcpscope-repo/Plugin.json", "docs/.OpenCode/opencode.json", "[A]*.json"} {
+		write(rel)
+	}
+	must(t, os.Symlink("settings", filepath.Join(repo, ".OpenCode")))
+	gitIn(t, repo, "add", ".")
+	gitIn(t, repo, "update-index", "--add", "--cacheinfo", "100644,9e26dfeeb6e641a33dae4961196235bdb965b21b,.agents/mine.md") // from Linux
+	gitIn(t, repo, "commit", "-q", "-m", "first")
+	gitIn(t, repo, "worktree", "add", "-q", "--no-checkout", "-b", "making", making)
+	must(t, os.Remove(filepath.Join(repo, ".MCP.json"))) // Git shares it as long as nobody commits that
+	write(".Zed/settings.json")
+	must(t, os.Mkdir(filepath.Join(making, "docs"), 0o755))
+
+	_, err := os.Stat(filepath.Join(root, "WEB-APP"))
+	folds := err == nil
+	for _, tc := range []struct{ below, path, want string }{
+		{"", ".mcp.json", ".mcp.json"},
+		{"", ".codex/config.toml", ".codex/config.toml"},
+		{"", ".codex", ".codex/Config.toml"},
+		{"", ".agents/plugins/mcpscope-repo", ".agents/plugins/mcpscope-repo/Plugin.json"},
+		{"", ".opencode/opencode.json", ".opencode"},
+		{"docs", ".opencode/opencode.json", ".opencode/opencode.json"},
+		{"", "[a]*.json", "[a]*.json"},
+	} {
+		for _, dir := range []string{repo, making} {
+			var want []string
+			if folds && (dir == making || tc.want != ".opencode") { // with an index, Git names no link above a path
+				want = []string{tc.want}
+			}
+			if got, err := Shared(filepath.Join(dir, tc.below), "missing", tc.path); err != nil || !slices.Equal(got, want) {
+				t.Errorf("%s in %s: got %q, %v, want %q", tc.path, filepath.Base(dir), got, err, want)
+			}
+		}
+	}
+	for _, dir := range []string{repo, making} { // beside a folder .Agents
+		if got, err := Shared(dir, ".agents/mine.md"); err != nil || len(got) != 1 {
+			t.Errorf("one of two folders in %s: %q, %v", filepath.Base(dir), got, err)
+		}
+	}
+	if got, err := Untracked(repo, ".zed/settings.json"); err != nil || slices.Equal(got, []string{".zed/settings.json"}) != folds {
+		t.Errorf("a file that Git sees and does not share: %q, %v", got, err)
+	}
+	// A program that runs in a hook can get this from Git.
+	t.Setenv("GIT_LITERAL_PATHSPECS", "1")
+	if got, err := Shared(repo, "[A]*.json"); err != nil || len(got) != 1 {
+		t.Errorf("with the setting of another command: %q, %v", got, err)
+	}
+}
+
 func TestSettled(t *testing.T) {
 	root := t.TempDir()
 	if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {

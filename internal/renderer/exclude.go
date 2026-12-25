@@ -64,7 +64,7 @@ func seenByGit(dir string) (map[string]string, error) {
 		return nil, err
 	}
 	defer os.Remove(lines.Name())
-	why := map[string]string{}
+	why, asked := map[string]string{}, map[string]string{} // asked has our name for one that the disk has
 	var files, rules strings.Builder
 	fmt.Fprintln(&rules, TempLine)
 	for _, v := range Agents {
@@ -74,7 +74,11 @@ func seenByGit(dir string) (map[string]string, error) {
 		case repo != "":
 			why[v] = repo + " is a Git repository of its own"
 		default:
-			fmt.Fprintf(&files, "%s\x00%s\x00%s\x00", agentFiles[v][0], hiddenFiles[v], tempBeside(v))
+			for _, rel := range []string{agentFiles[v][0], hiddenFiles[v], tempBeside(v)} {
+				name := gitrepo.OnDisk(dir, rel)
+				asked[name] = rel
+				files.WriteString(name + "\x00")
+			}
 		}
 	}
 	_, err = lines.WriteString(rules.String())
@@ -95,11 +99,14 @@ func seenByGit(dir string) (map[string]string, error) {
 	}
 	shows := map[string]string{} // the rule that shows a path, "" for one that is hidden
 	for answer := strings.Split(string(out), "\x00"); len(answer) >= 4; answer = answer[4:] {
-		file, line, rule, path := answer[0], answer[1], answer[2], answer[3]
-		if rule == "" {
-			shows[path] = "a rule in .gitignore shows its folder"
-		} else if strings.HasPrefix(rule, "!") {
+		file, line, rule, name := answer[0], answer[1], answer[2], answer[3]
+		switch path := asked[name]; {
+		case strings.HasPrefix(rule, "!"):
 			shows[path] = fmt.Sprintf("%s has the rule %s in line %s", Tilde(file), rule, line)
+		case rule == "" && name != path:
+			shows[path] = "its name here is " + name + ", and Git tells upper and lower case apart"
+		case rule == "":
+			shows[path] = "a rule in .gitignore shows its folder"
 		}
 	}
 	for _, v := range Agents {
