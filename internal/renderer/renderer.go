@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -232,13 +233,19 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) (err error) {
 	return nil
 }
 
+// ownTemp matches the names that os.CreateTemp gives in atomicWriteFile. Others are not ours.
+var ownTemp = regexp.MustCompile(`^\.mcpscope-[0-9]+\.tmp$`)
+
 // removeOldTemps removes what a write left behind when the computer stopped in the middle of it. Such
 // a file can hold the access token, and Git does not hide it.
 func removeOldTemps(dir string) {
-	files, _ := filepath.Glob(filepath.Join(dir, ".mcpscope-*.tmp"))
-	for _, path := range files {
-		if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() && time.Since(fi.ModTime()) > time.Hour {
-			_ = os.Remove(path)
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if !ownTemp.MatchString(e.Name()) {
+			continue
+		}
+		if fi, err := e.Info(); err == nil && fi.Mode().IsRegular() && time.Since(fi.ModTime()) > time.Hour {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
 		}
 	}
 }
