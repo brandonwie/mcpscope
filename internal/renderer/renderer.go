@@ -132,7 +132,7 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 		if len(repo.Vendors) == 0 && !opts.clean {
 			continue
 		}
-		if !opts.clean && repoAbs != "" && localToken == "" && needsLocalToken(m, repo) {
+		if !opts.clean && localToken == "" && needsLocalToken(m, repo) {
 			if opts.DryRun || opts.CheckOnly {
 				localToken, err = manifest.ReadLocalToken(opts.StateDir, m.Broker.LocalTokenFile)
 				if errors.Is(err, os.ErrNotExist) {
