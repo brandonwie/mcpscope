@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,7 +23,7 @@ func ownWork(t *testing.T) (s *sandbox, web string, connect func(change ...func(
 	s.write(s.at("dotfiles/codex/config.toml"), "model = \"o3\"\n[mcp_servers.figma]\ncommand = \"figma\"\n")
 	s.must(os.Symlink(s.at("dotfiles/codex"), filepath.Join(web, ".codex")))
 	s.write(filepath.Join(web, b3Plugin, "mcp_config.json"), `{"mcpServers": {"sentry": {"command": "my-sentry"}}}`)
-	s.write(s.at(".claude.json"), `{"mcpServers": {`+linearEntry+`}, "numStartups": 1}`)
+	s.write(s.at(".claude.json"), `{"mcpServers": {`+linearEntry+`, "github": {"command": "my-github"}}, "numStartups": 1}`)
 	s.write(s.at(".codex/config.toml"), "[mcp_servers.linear]\nurl = \"https://mcp.linear.app/mcp\"\n")
 	return s, web, func(change ...func(*AdoptOptions)) *AdoptReport {
 		t.Helper()
@@ -32,6 +33,11 @@ func ownWork(t *testing.T) (s *sandbox, web string, connect func(change ...func(
 }
 
 const tookBack = "The last change of this folder was stopped in the middle, so MCPScope took it back first."
+
+// aboutStops returns the notes about changes that were stopped.
+func aboutStops(notes []string) []string {
+	return slices.DeleteFunc(slices.Clone(notes), func(note string) bool { return !strings.HasPrefix(note, stoppedNote) })
+}
 
 // Nobody saw the report of a change that was stopped, so nobody knew what it had replaced. The next one began
 // with what it had left, and its backup had nothing of the owner any more.
@@ -84,6 +90,137 @@ func TestADisconnectAfterAStop(t *testing.T) {
 		}
 		if t.Failed() {
 			t.Fatalf("stopped before step %d", step)
+		}
+	}
+}
+
+// Without a removal, a disconnect changes no file, so it only says what is gone.
+func TestADisconnectThatLeavesTheFilesAfterAStop(t *testing.T) {
+	s, _, connect := ownWork(t)
+	s.stopAt(4, func() { connect() })
+	first, half := s.last().ID, s.tree(s.at("web-app"))
+	rep := s.disconnect("web-app", false)
+	if len(rep.Notes) != 1 || !strings.Contains(rep.Notes[0], "the server notion in ~/web-app/.mcp.json") || !slices.Equal(namedBackups(rep.Notes), []string{first}) {
+		t.Errorf("%q", rep.Notes)
+	}
+	s.same("after the disconnect", s.tree(s.at("web-app")), half)
+}
+
+// A plan that somebody reviewed after the stop still counts, although the files of the plan go back at first.
+func TestThePlanAfterAStop(t *testing.T) {
+	s, _, connect := ownWork(t)
+	s.stopAt(3, func() { connect() })
+	plan, half := connect(dryRun).PlanSHA256, s.files()
+	reviewed := func(sum string) func(*AdoptOptions) { return func(o *AdoptOptions) { o.PlanSHA256 = sum } }
+	if _, err := Adopt(s.options(s.at("web-app"), with("linear"), takeover, reviewed("of other files"))); !errors.Is(err, ErrPlanChanged) {
+		t.Errorf("%v", err)
+	}
+	s.same("after a plan that is wrong", s.files(), half)
+	if rep := connect(reviewed(plan)); !slices.Contains(rep.Notes, tookBack) {
+		t.Errorf("%q", rep.Notes)
+	}
+}
+
+// A connect can be only about the global configs. Then nothing in the folder shows that it was stopped.
+func TestAStoppedPrune(t *testing.T) {
+	s, _, connect := ownWork(t)
+	connect(func(o *AdoptOptions) { o.PruneGlobal, o.Confirm = false, nil })
+	before := s.work()
+	s.editBackup(connect().BackupID, unfinished)
+	rep := connect()
+	if !slices.Contains(rep.Notes, tookBack) {
+		t.Errorf("%q", rep.Notes)
+	}
+	s.restore(rep.BackupID)
+	s.same("after one restore", s.work(), before)
+}
+
+// Only what the change itself took from the owner is news.
+func TestWhatAStoppedChangeDidNotTake(t *testing.T) {
+	s, _, connect := ownWork(t)
+	// Somebody copied this entry of MCPScope, and no receipt says whose it is.
+	s.edit("web-app/.mcp.json", `{"command": "my-linear"}`, `{"type": "http", "url": "http://127.0.0.1:8787/mcp/r/web-app/s/linear"}`)
+	s.editBackup(connect().BackupID, unfinished)
+	s.edit("web-app/.codex/config.toml", "o3", "o4") // so everything stays as it is
+	s.edit(".claude.json", `"github":`, `"github-old":`)
+	notes := aboutStops(connect().Notes)
+	if len(notes) != 1 || !strings.Contains(notes[0], "the server linear in ~/.claude.json") {
+		t.Fatalf("%q", notes)
+	}
+	for _, word := range []string{"github", "linear in ~/web-app/.mcp.json"} {
+		if strings.Contains(notes[0], word) {
+			t.Errorf("it names %s: %q", word, notes)
+		}
+	}
+}
+
+// These backups say nothing about the folder any more, or nothing that MCPScope can use.
+func TestStoppedChangesThatDoNotCount(t *testing.T) {
+	for name, c := range map[string]struct {
+		edit  func(s *sandbox, id string)
+		named bool // it still knows what is gone
+	}{
+		"it is taken back already": {func(s *sandbox, id string) {
+			_, err := DeleteBackups(s.state, []string{s.restore(id).UndoBackupID})
+			s.must(err)
+		}, false},
+		"it is about other settings": {func(s *sandbox, id string) {
+			s.editBackup(id, func(rec map[string]any, _ []map[string]any) { rec["manifest_path"] = s.at("other.json") })
+		}, false},
+		"version 0.3 did not note its plan": {func(s *sandbox, id string) {
+			s.editBackup(id, func(_ map[string]any, items []map[string]any) {
+				for _, item := range items {
+					delete(item, "after_rel")
+				}
+			})
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, web, connect := ownWork(t)
+			s.stopAt(4, func() { connect() })
+			c.edit(s, s.last().ID)
+			s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}}`)
+			notes := aboutStops(connect().Notes)
+			if len(notes) > 1 || c.named != (len(notes) == 1) || slices.Contains(notes, tookBack) {
+				t.Errorf("%q", notes)
+			}
+		})
+	}
+}
+
+// Of two changes that are over, the one that nobody took back since then tells how things are.
+func TestLater(t *testing.T) {
+	change := func(id, at string, edit func(*BackupRecord)) BackupRecord {
+		rec := BackupRecord{ID: id, Kind: "connect", RepoPath: "/web-app", CreatedAt: at, CompletedAt: at}
+		if edit != nil {
+			edit(&rec)
+		}
+		return rec
+	}
+	undoOf := func(id string) func(*BackupRecord) {
+		return func(rec *BackupRecord) { rec.Kind, rec.RestoreOf = "restore", id }
+	}
+	stopped := change("stopped", "2026-01-02", func(rec *BackupRecord) {
+		rec.CompletedAt, rec.Items = "", []BackedUpItem{{Kind: "receipt"}}
+	})
+	for name, c := range map[string]struct {
+		others []BackupRecord
+		want   string
+	}{
+		"nothing":                    {nil, ""},
+		"one before it":              {[]BackupRecord{change("old", "2026-01-01", nil)}, ""},
+		"one after it":               {[]BackupRecord{change("newest", "2026-01-04", nil), change("new", "2026-01-03", nil)}, "new"},
+		"of another folder":          {[]BackupRecord{change("new", "2026-01-03", func(rec *BackupRecord) { rec.RepoPath = "/api-server" })}, ""},
+		"it is taken back":           {[]BackupRecord{change("new", "2026-01-03", func(rec *BackupRecord) { rec.RestoredAt = "2026-01-04" }), change("undo", "2026-01-04", undoOf("new"))}, ""},
+		"one before it is back now":  {[]BackupRecord{change("old", "2026-01-01", nil), change("undo", "2026-01-03", undoOf("old"))}, "undo"},
+		"that restore was the first": {[]BackupRecord{change("undo", "2026-01-03", undoOf("stopped"))}, "undo"},
+	} {
+		later, id := stopped.Later(append(c.others, stopped)), ""
+		if later != nil {
+			id = later.ID
+		}
+		if id != c.want {
+			t.Errorf("%s: %q, want %q", name, id, c.want)
 		}
 	}
 }
