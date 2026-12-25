@@ -21,6 +21,17 @@ const (
 	saveKey   = "save one with: mcpscope vault set-header deepwiki <header> --value-stdin"
 )
 
+// later changes the state of deepwiki as time does it. Without defer, a state that a test did not expect
+// would keep the lock, and the test would hang.
+func later(d *Daemon, passes func(*serverState)) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	st := d.states["deepwiki"]
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	passes(st)
+}
+
 // A server can show its tools to everybody and want a key for some of them. A call of such a tool fails,
 // and nothing else does: its agent reads why and what helps, and all the others go on.
 func TestRefusedCallIsOneCall(t *testing.T) {
@@ -52,9 +63,7 @@ func TestRefusedCallIsOneCall(t *testing.T) {
 		t.Errorf("the service plans a check of a server that works, and looks at that in %s", nap)
 	}
 
-	d.mu.Lock()
-	d.states["deepwiki"].question.asked = time.Now().Add(-time.Minute)
-	d.mu.Unlock()
+	later(d, func(st *serverState) { st.question.asked = time.Now().Add(-time.Minute) })
 	post(t, d, wikiPath, "tools/call", `{"name":"private"}`)
 	if got := up.requests(); got != again {
 		t.Errorf("after a minute the server got %q", got)
@@ -76,9 +85,7 @@ func TestServerThatOnlyShowsItsTools(t *testing.T) {
 		}
 	}
 	// Somebody who wants to sign in hears of it, also much later.
-	d.mu.Lock()
-	d.states["deepwiki"].refused.at = time.Now().Add(-refusedNews)
-	d.mu.Unlock()
+	later(d, func(st *serverState) { st.refused.at = time.Now().Add(-refusedNews) })
 	res, err := client.LoginServer(context.Background(), "deepwiki", true)
 	noErr(t, err)
 	if got, _ := json.Marshal(res); string(got) != `{"refused_call":{"http_status":403,"method":"tools/call","offers_sign_in":false,"tool":"write"},"server":"deepwiki","sign_in":"not_needed"}` {
@@ -228,9 +235,7 @@ func TestRefusedCallIsForgotten(t *testing.T) {
 	if got, topics := shown(), log.catchUp(client); got != "resources/read" || topics != "servers" {
 		t.Errorf("the next refusal: the status shows %q, topics %q", got, topics)
 	}
-	d.mu.Lock()
-	d.states["deepwiki"].refused.at = time.Now().Add(-refusedNews)
-	d.mu.Unlock()
+	later(d, func(st *serverState) { st.refused.at = time.Now().Add(-refusedNews) })
 	d.refresh() // the watcher does this every 2 s
 	if topics, got := log.catchUp(client), shown(); got != "" || topics != "servers" {
 		t.Errorf("after an hour the status shows %q, topics %q", got, topics)
