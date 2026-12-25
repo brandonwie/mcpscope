@@ -82,6 +82,10 @@ func TestASwitchThatWouldStopCodex(t *testing.T) {
 	if now := readFile(t, "web-app/.codex/config.toml"); now != file {
 		t.Errorf("a refused switch changed the file for Codex:\n%s", now)
 	}
+	succeeds(t, "toggle web-app notion on --exposure gateway") // that is not in the file
+	for _, word := range []string{"on", "off"} {
+		refuses(t, "toggle web-app notion "+word+" --exposure native", "it has a command for notion", "codex mcp remove notion")
+	}
 	succeeds(t, "off linear --repo web-app") // that clash was there before
 	succeeds(t, "on linear --repo web-app")
 	succeeds(t, "off notion --repo docs-site") // only Claude Code is there

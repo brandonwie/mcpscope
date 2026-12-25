@@ -184,7 +184,8 @@ func (c keyChange) run(value string) (text string, err error) {
 func (c keyChange) set(m *manifest.Manifest, store *oauth.Store, value string) (string, error) {
 	old, ref := m.Servers[c.server], onboard.HeaderRef(c.server, c.header)
 	srv := old
-	if old.BeforeKey == nil || old.EffectiveAuthTier() != "vaulted_header" {
+	// A server that came with a key has nothing from before it, and all its headers belong together.
+	if old.EffectiveAuthTier() != "vaulted_header" || old.BeforeKey == nil && !hasKey(store, old) {
 		srv.BeforeKey = &manifest.AuthSettings{AuthTier: old.AuthTier, OAuth: old.OAuth, Headers: old.Headers}
 	}
 	srv.AuthTier, srv.OAuth, srv.Headers = "vaulted_header", nil, map[string]string{c.header: ref}
@@ -234,20 +235,24 @@ func (c keyChange) clear(m *manifest.Manifest, store *oauth.Store) (string, erro
 		maps.DeleteFunc(srv.Headers, func(_, v string) bool { return strings.HasPrefix(v, manifest.VaultedHeaderPrefix) })
 	}
 	done, changed := "Removed the stored keys of "+c.server, !reflect.DeepEqual(srv, old)
-	if !slices.ContainsFunc(slices.Collect(maps.Values(old.Headers)), func(ref string) bool {
-		_, stored := store.GetHeader(ref, old.URL)
-		return stored
-	}) {
+	if !hasKey(store, old) {
 		if !changed {
 			return c.server + " has no stored key.", nil
 		}
 		done = c.server + " had no stored key"
 	}
+	// The keys go away only when the settings can do without them.
+	if live := throughGateway(m, c.server); len(live) > 0 && !srv.UsesDaemonProxy() {
+		return "", fmt.Errorf("nothing changed, because agents reach %s through the gateway, and that works only with its key. Change that first:\n  %s", c.server, strings.Join(live, "\n  "))
+	}
+	m.Servers[c.server] = srv
+	if err := m.Validate(); err != nil {
+		return "", err
+	}
 	if err := store.ClearHeaders(old); err != nil {
 		return "", err
 	}
 	if changed {
-		m.Servers[c.server] = srv
 		if err := manifest.Save(c.path, m); err != nil {
 			return "", err
 		}
@@ -255,17 +260,37 @@ func (c keyChange) clear(m *manifest.Manifest, store *oauth.Store) (string, erro
 	return done + ". " + c.withoutKey(srv, store), nil
 }
 
+// hasKey reports whether the key store has a key of a server.
+func hasKey(store *oauth.Store, srv manifest.ServerConfig) bool {
+	return slices.ContainsFunc(slices.Collect(maps.Values(srv.Headers)), func(ref string) bool {
+		_, stored := store.GetHeader(ref, srv.URL)
+		return stored
+	})
+}
+
+// throughGateway returns the commands that take a server out of the gateway of each repository.
+func throughGateway(m *manifest.Manifest, server string) (commands []string) {
+	for _, slug := range slices.Sorted(maps.Keys(m.Repos)) {
+		if toggle := m.Repos[slug].Servers[server]; toggle.EffectiveExposure() == "gateway" {
+			word := map[bool]string{true: "on", false: "off"}[toggle.Enabled]
+			commands = append(commands, fmt.Sprintf("mcpscope toggle %s %s %s --exposure native", slug, server, word))
+		}
+	}
+	return commands
+}
+
 // withoutKey says how agents get to a server that lost its keys.
 func (c keyChange) withoutKey(srv manifest.ServerConfig, store *oauth.Store) string {
 	switch srv.EffectiveAuthTier() {
 	case "vaulted_header":
-		header := ""
-		for _, k := range slices.Sorted(maps.Keys(srv.Headers)) {
-			if header == "" && strings.HasPrefix(srv.Headers[k], manifest.VaultedHeaderPrefix) {
-				header = k
+		var again []string
+		for _, header := range slices.Sorted(maps.Keys(srv.Headers)) {
+			if strings.HasPrefix(srv.Headers[header], manifest.VaultedHeaderPrefix) {
+				again = append(again, fmt.Sprintf("mcpscope vault set-header %s %s --value-stdin", c.server, header))
 			}
 		}
-		return fmt.Sprintf("It needs a new one: mcpscope vault set-header %s %s --value-stdin\nIf it has a sign-in page, use that instead: mcpscope vault clear-headers %s --sign-in", c.server, header, c.server)
+		return fmt.Sprintf("It needs %s%s\nIf it has a sign-in page, use that instead: mcpscope vault clear-headers %s --sign-in",
+			oneOrMany(again, "a new one: ", "new ones:\n  "), strings.Join(again, "\n  "), c.server)
 	case "broker":
 		if _, signedIn := store.Get(srv.EffectiveBrokerID(c.server), srv.URL); signedIn {
 			return "It uses your sign-in again."
