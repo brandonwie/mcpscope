@@ -131,7 +131,8 @@ extension AppDelegate: AppHost {
         if question.offersToKeepService { answers.insert(("Keep Service Running and Quit", keepServiceAndQuit), at: 0) }
         alert.messageText = question.title
         alert.informativeText = question.text
-        answers.forEach { alert.addButton(withTitle: $0.title) }
+        // The first button gets the Return key, unless it is a destructive one.
+        for answer in answers { alert.addButton(withTitle: answer.title).hasDestructiveAction = question.isDestructive && answer.title == "Quit" }
         let button = activator.ask(alert).rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
         if answers.indices.contains(button) { answers[button].action() }
     }
