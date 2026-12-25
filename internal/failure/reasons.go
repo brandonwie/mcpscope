@@ -40,6 +40,8 @@ var reasons = []struct {
 	{regexp.MustCompile(`^missing vaulted header secret$`), keyMissing},
 	{regexp.MustCompile(`^missing header environment variable$`), Words{Cause: "The service does not have the environment variable with the API key of {server}",
 		Fix: "Set it for the service, and restart the service", Command: "mcpscope service restart"}},
+	{regexp.MustCompile(`^the environment variable (\S+) is not set$`), Words{Cause: "The service does not have the environment variable {found}, and {server} needs it",
+		Fix: "Set it for the service, and restart the service", Command: "mcpscope service restart"}},
 
 	// The command of a local server.
 	{regexp.MustCompile(`^exec: "(.+)": executable file not found`), Words{Cause: "The command {found} is not installed",

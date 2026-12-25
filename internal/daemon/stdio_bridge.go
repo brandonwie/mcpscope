@@ -189,6 +189,17 @@ func (d *Daemon) attachStdio(u *upstream, header string) (func(), error) {
 	}
 	u.local = u.st
 	command, args, env := u.srv.ExpandStdio()
+	words, env, err := stdio.FillIn(append([]string{command}, args...), env, func(name string) (string, bool) {
+		if name == "PATH" {
+			return d.proxy.userPath.Get(d.root), true // see localCommand
+		}
+		return os.LookupEnv(name)
+	})
+	if err != nil {
+		d.failed(u.key.server, u.local, err, nil)
+		return nil, err
+	}
+	command, args = words[0], words[1:]
 	// encoding/json orders map keys deterministically.
 	config, _ := json.Marshal([]any{command, args, env, u.g.policyGen})
 	key := stdioBridgeKey{u.key.repo, wt, u.key.server, sha256.Sum256(config)}
