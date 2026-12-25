@@ -257,6 +257,7 @@ extension MCPScopeSmoke {
             store.askToRemoveServer(name)
             try expect(store.confirmation?.title == "Remove \(name) from MCPScope?" && store.confirmation?.message == message,
                        "\(name): \(store.confirmation?.message ?? "no question")")
+            store.cancelConfirmation()
         }
         let backup = "MCPScope makes a backup first, so you can take this back."
         try asks("notion", "It is on in api-server and web-app. Agents there lose it. MCPScope deletes its sign-in from this Mac. \(backup) You then sign in again.")

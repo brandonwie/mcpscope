@@ -92,22 +92,35 @@ extension AppStore {
     public func accept(_ question: Confirmation) {
         guard question.id != acceptedConfirmation else { return }
         acceptedConfirmation = question.id
-        if confirmation?.id == question.id { confirmation = nil }
+        if confirmation?.id == question.id { cancelConfirmation() }
         question.action()
     }
 
     /// Closes the open question without its action.
     public func cancelConfirmation() {
         confirmation = nil
+        askNext()
     }
 
+    /// A question can come late, when the CLI has answered. While a form or the folder picker is open, macOS keeps it back until
+    /// that is closed. While another question is open, it waits here.
     func ask(_ title: String, _ message: String, command: String? = nil, button: String, isDestructive: Bool = false,
              about item: PendingItem, action: @escaping @MainActor () -> Void) {
         // The panel cannot show a question: a dialog takes the focus from the panel, and that closes it.
         let isInWindow = visible.contains(.window) && !visible.contains(.panel)
-        guard isInWindow || show(place(of: item)) else { return }
-        confirmation = Confirmation(title: title, message: message, command: command, button: button,
-                                    isDestructive: isDestructive, item: item, action: action)
+        if !isInWindow { show(place(of: item)) }
+        let open = [confirmation].compactMap { $0 } + waitingQuestions
+        guard !open.contains(where: { $0.title == title && $0.item == item }) else { return }
+        waitingQuestions.append(Confirmation(title: title, message: message, command: command, button: button,
+                                             isDestructive: isDestructive, item: item, action: action))
+        askNext()
+    }
+
+    /// Only when the window has let go of the last question. Otherwise macOS keeps the text of that one on the screen and gives it
+    /// the button of the new one.
+    func askNext() {
+        guard confirmation == nil, drawnQuestion == nil, !waitingQuestions.isEmpty else { return }
+        confirmation = waitingQuestions.removeFirst()
     }
 
     private func place(of item: PendingItem) -> Route {

@@ -118,6 +118,12 @@ public final class AppStore {
     /// Cancel, and calls `accept(_:)` or `cancelConfirmation()`. There is never more than one.
     public internal(set) var confirmation: Confirmation?
     @ObservationIgnored var acceptedConfirmation: Confirmation.ID?
+    /// Questions that came while another one was open.
+    @ObservationIgnored var waitingQuestions: [Confirmation] = []
+    /// The question that the window draws. It says so itself, because it needs a moment longer than `confirmation` to let one go.
+    @ObservationIgnored package var drawnQuestion: Confirmation.ID? {
+        didSet { askNext() }
+    }
     /// Where the main window is. Set it to move inside the window. `show(_:)` also opens the window.
     /// It is never `.settings`, because the settings have their own window.
     public var route: Route {
@@ -256,7 +262,7 @@ public final class AppStore {
     /// counts as cancelled.
     public func surfaceDisappeared(_ surface: Surface) {
         visible.remove(surface)
-        if surface == .window { confirmation = nil }
+        if surface == .window { (waitingQuestions, confirmation, drawnQuestion) = ([], nil, nil) }
     }
 
     /// Reads the state again because the user asked for it. `isPending(.global(.refresh))` is true

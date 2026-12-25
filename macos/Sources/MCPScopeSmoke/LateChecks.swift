@@ -7,7 +7,7 @@ import MCPScopeUI
 @MainActor
 extension MCPScopeSmoke {
     static func checkLateAnswers() async throws {
-        let checks: [@MainActor () async throws -> Void] = [checkUnknownService]
+        let checks: [@MainActor () async throws -> Void] = [checkUnknownService, checkSeveralQuestions]
         for check in checks { try await check() }
     }
 
@@ -43,4 +43,39 @@ extension MCPScopeSmoke {
         other.failures = [:]
         await page.startService().value
         try expect(other.calls.contains("restart") && other.isRunning && page.notices.isEmpty, "a start through launchd: \(other.calls), \(page.notices)")
-    }}
+    }
+    /// One question after the other. Two at once would mix: macOS keeps the text of the first one and takes the button of the
+    /// second one.
+    private static func checkSeveralQuestions() async throws {
+        let cli = FakeBackend(), store = await store(cli, host: FakeHost())
+        store.surfaceAppeared(.window)
+        func title() -> String { store.confirmation?.title ?? "nothing" }
+
+        store.askToSignOut(of: "notion")
+        let first = try value(of: store.confirmation)
+        store.drawnQuestion = first.id
+        // Two answers of the CLI come while the user reads, and one of them twice.
+        for _ in 1...2 { store.askToDisconnect("docs-site", removingFiles: true) }
+        await store.setServer("playwright", in: "web-app", on: true, exposure: .gateway).value
+        try expect(store.confirmation?.id == first.id, "the question that the user reads: \(title())")
+
+        store.cancelConfirmation()
+        try expect(store.confirmation == nil, "nothing before the window has let go of the first question: \(title())")
+        store.drawnQuestion = nil
+        let second = try value(of: store.confirmation)
+        try expect(second.title.contains("docs-site"), "the second question: \(title())")
+        store.drawnQuestion = second.id
+        store.accept(second)
+        store.accept(second)
+        store.drawnQuestion = nil
+        try expect(store.confirmation?.command == "npx @playwright/mcp", "the third question, and none twice: \(title())")
+        try await eventually("the answer to the second question") { cli.count("remove-repo docs-site clean") == 1 }
+        try expect(cli.count("logout") == 0 && !cli.calls.contains { $0.hasPrefix("toggle") }, "only what the user has accepted: \(cli.calls)")
+
+        // A closed window takes its questions with it.
+        store.askToSignOut(of: "notion")
+        store.surfaceDisappeared(.window)
+        store.cancelConfirmation()
+        try expect(store.confirmation == nil, "no question after its window has closed: \(title())")
+    }
+}
