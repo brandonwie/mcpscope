@@ -47,7 +47,7 @@ extension AppStore {
                 _ = try await backend.installService()
             } else {
                 _ = try await backend.uninstallService()
-                await daemon.ensureRunning(afterUninstall: true)
+                await bringUp(afterUninstall: true)
             }
         }
     }
@@ -62,11 +62,11 @@ extension AppStore {
                 try await work()
             } catch {
                 // The old service may be gone already. Without this the agents would have none.
-                await daemon?.ensureRunning(afterUninstall: false)
+                await bringUp()
                 throw error
             }
-            await daemon?.ensureRunning(afterUninstall: false)
-            guard try await backend.status().brokerReachable else { throw NoAnswer(socket: snapshot?.socketPath) }
+            await bringUp()
+            guard try await backend.status().brokerReachable else { throw NoAnswer(reason: whyItEnded, socket: snapshot?.socketPath) }
         }
     }
 
@@ -83,9 +83,11 @@ extension AppStore {
     }
 
     private struct NoAnswer: LocalizedError {
+        let reason: String?
         /// `<state folder>/run/mcpscope.sock`. The log is in `<state folder>/logs`.
         let socket: String?
         var errorDescription: String? {
+            if let reason { return reason }
             let folder = socket.map { (($0 as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent }
             let log = folder.map { " Its log can say why: \(($0 as NSString).abbreviatingWithTildeInPath)/logs/daemon.log" }
             return "The service does not answer.\(log ?? "")"

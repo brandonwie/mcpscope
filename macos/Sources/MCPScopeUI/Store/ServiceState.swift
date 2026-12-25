@@ -60,6 +60,17 @@ extension AppStore {
     }
 }
 
+extension [AttentionItem] {
+    /// The command line tool does not know why a service of the app has ended, and only says that it does not run. This says
+    /// it with the words that the tool has for a service of launchd.
+    mutating func sayWhyItEnded(_ reason: String) {
+        guard let index = firstIndex(where: { $0.serviceState == .notRunning }) else { return }
+        let item = self[index]
+        self[index] = AttentionItem(code: item.code, severity: item.severity, title: "The MCPScope service cannot start",
+                                    detail: reason, action: item.action, command: item.command)
+    }
+}
+
 extension AttentionItem {
     /// What this says about a service that nobody can reach. Nil when it is about something else.
     var serviceState: ServiceState? {

@@ -344,6 +344,7 @@ final class FakeDaemon: DaemonManaging {
     let cli: FakeBackend
     var supportsLaunchAgent = true
     var canStart = true
+    var whyItEnded: String?
     /// The service needs as long as the check wants.
     var isSlow = false
     var strangerHoldsSocket = false

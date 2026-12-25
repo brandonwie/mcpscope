@@ -23,8 +23,10 @@ final class BundledDaemonManager: DaemonManaging {
 
     /// The service stops together with the app.
     var ownsService: Bool { child?.isRunning == true }
+    private(set) var whyItEnded: String?
 
     func ensureRunning(afterUninstall: Bool = false) async {
+        whyItEnded = nil
         // launchctl can return before the outgoing service has released its socket.
         if afterUninstall {
             await waitForSocket(alive: false)
@@ -63,8 +65,9 @@ final class BundledDaemonManager: DaemonManaging {
             args += ["--manifest", mp]
         }
         proc.arguments = args
+        var start: UInt64 = 0
         if let fh = FileHandle(forWritingAtPath: logPath) {
-            fh.seekToEndOfFile()
+            start = fh.seekToEndOfFile()
             proc.standardOutput = fh
             proc.standardError = fh
         }
@@ -72,9 +75,17 @@ final class BundledDaemonManager: DaemonManaging {
             try proc.run()
             self.child = proc
             await waitForSocket()
+            if !proc.isRunning { whyItEnded = ServiceLog.whyItEnded(text(of: logPath, from: start)) }
         } catch {
             fputs("MCPScopeApp: failed to start built-in daemon: \(error)\n", stderr)
         }
+    }
+
+    private func text(of path: String, from start: UInt64) -> String {
+        guard let log = FileHandle(forReadingAtPath: path) else { return "" }
+        defer { try? log.close() }
+        try? log.seek(toOffset: start)
+        return String(decoding: (try? log.readToEnd()) ?? Data(), as: UTF8.self)
     }
 
     private func waitForSocket(alive: Bool = true) async {
@@ -127,10 +138,8 @@ final class BundledDaemonManager: DaemonManaging {
             return "A service of version 0.2 still runs at ~/.local/state/mcpscope/mcpscope.sock. Stop it, then open MCPScope again."
         }
         await ensureRunning()
-        if !isSocketAlive(path: sockPath) {
-            return "The service did not start again. Another program may use its port, 127.0.0.1:8787."
-        }
-        return nil
+        guard !isSocketAlive(path: sockPath) else { return nil }
+        return ["The service did not start again.", whyItEnded].compactMap { $0 }.joined(separator: " ")
     }
 
     func stopIfOwned() {

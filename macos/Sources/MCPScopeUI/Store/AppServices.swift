@@ -11,6 +11,9 @@ public protocol DaemonManaging: AnyObject {
     /// Starts the service unless one already answers. After an uninstall it first waits until the
     /// old service has let go of its socket.
     func ensureRunning(afterUninstall: Bool) async
+    /// Why the service that `ensureRunning` has started last did not stay, as a sentence. Nil when it runs, and when
+    /// nobody knows. The command line tool can only tell this about a service of launchd.
+    var whyItEnded: String? { get }
     /// Stops the app's own service, so that a LaunchAgent can take over. Throws when a service that
     /// this app did not start holds the socket.
     func stopForHandoff() async throws

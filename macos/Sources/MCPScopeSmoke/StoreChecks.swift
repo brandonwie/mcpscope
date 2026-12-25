@@ -8,9 +8,9 @@ import Observation
 extension MCPScopeSmoke {
     static func checkStore() async throws {
         let checks: [@MainActor () async throws -> Void] = [
-            checkRefresh, checkOldAnswers, checkLaunch, checkFirstRun, checkSwitch, checkQuickSwitches, checkCommandApproval,
-            checkSignIn, checkEvents, checkActivityLog, checkConnect, checkImport, checkService, checkMigration, checkResults,
-            checkNotices, checkPlaces,
+            checkRefresh, checkOldAnswers, checkLaunch, checkServiceThatEnds, checkFirstRun, checkSwitch, checkQuickSwitches,
+            checkCommandApproval, checkSignIn, checkEvents, checkActivityLog, checkConnect, checkImport, checkService, checkMigration,
+            checkResults, checkNotices, checkPlaces,
         ]
         for check in checks { try await check() }
     }
@@ -111,6 +111,44 @@ extension MCPScopeSmoke {
         await third.refresh().value
         await third.startService().value
         try expect(cli.count("restart") == 1 && third.overall == .needsAttention(1), "a background service that runs again")
+    }
+
+    /// The command line tool only knows that the service of the app does not run. The app knows why.
+    static func checkServiceThatEnds() async throws {
+        let reason = "It ended with this error: node (process 4242) has the address of the service."
+        let ran = "mcpscope service 0.4.0 listens on http://127.0.0.1:8787\n", ended = "mcpscope: node (process 4242) has the address of the service\n"
+        for (log, words) in [("", nil), (ran, nil), (ended, reason), (ran + ended, reason), (ended + ran, nil), (ended + "\n", reason),
+                             ("mcpscope: node (process 4242) has the address of the service.", reason),
+                             (ran + "2026/12/25 12:00:00 sync web-app: no such file\n", nil)] {
+            try expect(ServiceLog.whyItEnded(log) == words, "the end of the log \(log.debugDescription): \(ServiceLog.whyItEnded(log) ?? "nothing")")
+        }
+
+        let cli = FakeBackend(), daemon = FakeDaemon(cli)
+        cli.signedOut = []
+        (cli.isRunning, daemon.canStart, daemon.whyItEnded) = (false, false, reason)
+        let store = makeStore(cli, daemon: daemon)
+        await store.start().value
+        let item = store.attention.first
+        try expect(item?.title == "The MCPScope service cannot start" && item?.detail == reason && item?.severity == .critical
+                   && store.serviceState == .cannotStart, "the reason in the first line: \(store.attention)")
+        // The user can end the other program, so Start stays.
+        try expect(item?.action == .startService && item?.command == "mcpscope service install" && store.startObstacle == nil, "a button that tries again")
+        await store.startService().value
+        try expect(store.notices.last?.kind == .error && store.notices.last?.detail == reason, "why the click changed nothing: \(store.notices)")
+
+        // Somebody starts the service in a terminal, and ends it there. The old reason is no news then.
+        cli.isRunning = true
+        await store.refresh().value
+        try expect(store.overall == .fine && store.attention.isEmpty, "a service that answers")
+        cli.isRunning = false
+        await store.refresh().value
+        try expect(store.serviceState == .notRunning && store.attention.first?.detail != reason, "no old reason: \(store.attention)")
+
+        // The other program has ended.
+        (daemon.canStart, daemon.whyItEnded) = (true, nil)
+        await store.startService().value
+        try expect(store.overall == .fine && store.attention.isEmpty, "a service that starts after all: \(store.attention)")
+        store.stop()
     }
 
     static func checkFirstRun() async throws {

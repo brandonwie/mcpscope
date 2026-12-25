@@ -170,6 +170,8 @@ public final class AppStore {
     @ObservationIgnored private var newestRevision: [String: UInt64] = [:]
     @ObservationIgnored private var didLookForImports = false
 
+    /// Why the service of this app did not stay when it was started last. Nil once a service answers.
+    @ObservationIgnored private(set) var whyItEnded: String?
     @ObservationIgnored private var starting: Task<Void, Never>?
     @ObservationIgnored private var listening: Task<Void, Never>?
     @ObservationIgnored private var polling: Task<Void, Never>?
@@ -218,7 +220,7 @@ public final class AppStore {
         isServiceStarting = daemon != nil
         let first = reload(includingSetup: true)
         let task = Task {
-            await daemon?.ensureRunning(afterUninstall: false)
+            await bringUp()
             await first.value
             guard !Task.isCancelled else { return }
             isServiceStarting = false
@@ -227,6 +229,12 @@ public final class AppStore {
         }
         starting = task
         return task
+    }
+
+    /// Starts the service of this app, unless one answers already.
+    func bringUp(afterUninstall: Bool = false) async {
+        await daemon?.ensureRunning(afterUninstall: afterUninstall)
+        whyItEnded = daemon?.whyItEnded
     }
 
     /// Stops the listener and the timers. Call it when the app quits. A change that already runs still
@@ -351,6 +359,7 @@ extension AppStore {
         var facts = confirmed
         for edit in edits { edit.apply(&facts) }
         if isServiceNew { facts.snapshot?.attention.removeAll(where: \.isAboutUnknownServer) }
+        if let whyItEnded { facts.snapshot?.attention.sayWhyItEnded(whyItEnded) }
         func set<T: Equatable>(_ property: ReferenceWritableKeyPath<AppStore, T>, _ value: T) {
             if self[keyPath: property] != value { self[keyPath: property] = value }
         }
@@ -516,6 +525,7 @@ extension AppStore {
             fresh.attention = []
         }
         let before = confirmed.snapshot?.attention ?? []
+        if fresh.brokerReachable { whyItEnded = nil }
         noticeStart(of: fresh)
         confirmed.snapshot = fresh
         publish()
