@@ -112,7 +112,9 @@ struct Scene {
             await connectFirst(in: $0)
             await removeCopies(in: $0)
         },
-        .connect("repair", "docs-site", setUp: { $0.leftFiles = [.changed(repo: "docs-site", agent: "claude", server: "notion")] }),
+        .connect("repair", "docs-site", setUp: changeFile),
+        // The user connects it again in the open window. The sidebar must not keep its signs.
+        .connect("repaired", "docs-site", act: { store, _ in await connectFirst(in: store) }, setUp: changeFile),
         .connect("read-only", "design-tokens", then: connectFirst),
         Scene(name: "window-connect-loading", surface: .window(.connect), mood: .fine, setUp: { $0.importsHang = true }),
         .connect("question", "admin-panel", then: removeCopies),
@@ -165,13 +167,18 @@ struct Scene {
     /// The Connect page after the user has chosen this folder below ~/dev.
     @MainActor
     private static func connect(_ name: String, _ folder: String, then next: @escaping @MainActor (AppStore) async -> Void = { _ in },
+                                act: @escaping @MainActor (AppStore, NSWindow) async -> Void = { _, _ in },
                                 setUp: @escaping @MainActor (Sample) -> Void = { _ in }) -> Scene {
         Scene(name: "window-connect-\(name)", surface: .window(.connect), mood: .fine, prepare: { store in
             await store.loadImports().value
             await store.scan(folder: dev(folder)).value
             await next(store)
-        }, setUp: setUp)
+        }, act: act, setUp: setUp)
     }
+
+    /// Somebody has changed the file of Claude Code in docs-site.
+    @MainActor
+    private static func changeFile(in sample: Sample) { sample.leftFiles = [.changed(repo: "docs-site", agent: "claude", server: "notion")] }
 
     @MainActor
     private static func connectFirst(in store: AppStore) async {

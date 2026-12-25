@@ -43,6 +43,8 @@ extension AppStore {
                 self[found: repo.root]?.options.removesGlobalEntries = false
                 await checkAgain(repo.root)
                 if imports.value != nil { loadImports() }
+                // Connecting again can repair files without a change of any setting, and then no event of the service says so.
+                if configFiles.hasEnded { loadConfigFiles() }
                 Task { await checkFoundRepos(except: repo.root) }
             } catch {
                 // An old plan can never succeed again.

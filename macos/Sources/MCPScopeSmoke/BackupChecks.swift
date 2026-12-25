@@ -216,6 +216,7 @@ extension MCPScopeSmoke {
         let cli = PageBackend(), store = await makePageStore(cli)
         cli.records = [record("backup-7")]
         await store.loadBackups().value
+        await store.loadConfigFiles().value
         store.askToRestore(try value(of: store.backups.value?.first))
         let question = try value(of: store.confirmation)
         try expect(question.button == "Restore" && !question.isDestructive && question.message.hasSuffix("You can undo this."), "a question: \(question)")
@@ -226,6 +227,7 @@ extension MCPScopeSmoke {
         try await eventually("a restore") { store.notices.last?.backupID == "backup-8" }
         try expect(cli.calls.contains("restore backup-7") && store.notices.last?.text == "Took back “Connected web-app”."
             && store.notices.last?.detail == (left.prefix(5) + ["And 3 more."]).joined(separator: "\n"), "what happened, and what did not: \(store.notices)")
+        try await eventually("a look at the config files that are back") { cli.calls.filter { $0 == "check" }.count == 2 }
 
         let notice = try value(of: store.notices.last)
         await store.askToUndo(notice).value

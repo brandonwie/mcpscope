@@ -544,7 +544,9 @@ final class Sample: PartialBackend {
         let isConnected = repos.contains { $0.slug == name }, main = NSHomeDirectory() + "/dev/" + (folder.main ?? name)
         let files = isConnected && folder.files.isEmpty ? [SampleFolder.File(path: ".mcp.json", vendor: "claude", servers: ["notion"])] : folder.files
         // Connecting repairs everything in the repository. The global settings change only when the user wants it.
-        let stays = ["codex_missing_trust_row", "blocked_file"] + (withoutCopies.contains(name) ? [] : ["global_direct_shadows_or_duplicates"])
+        var stays = ["codex_missing_trust_row"]
+        if !withoutCopies.contains(name) { stays.append("global_direct_shadows_or_duplicates") }
+        if leftFiles.contains(where: { $0.repo == name }) { stays.append("blocked_file") }
         let conflicts = folder.conflicts.filter { !isConnected || stays.contains($0["code"] as? String ?? "") }
         let state = !isConnected ? folder.state : conflicts.contains { $0["global_config_path"] != nil } ? "shadowed" : "proxied"
         return try answer([
@@ -578,7 +580,9 @@ final class Sample: PartialBackend {
             throw BlockedFiles(try answer(blocked), message: "MCPScope may not change these config files, so nothing changed.")
         }
         if !dryRun {
-            connected.append((name, folder.adopted))
+            if !isConnected { connected.append((name, folder.adopted)) }
+            // The user has agreed to it, so MCPScope writes over them now.
+            leftFiles.removeAll { $0.repo == name }
             if shadowOnly { readOnly.insert(name) }
             if pruneGlobal { withoutCopies.insert(name) }
         }

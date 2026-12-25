@@ -447,6 +447,8 @@ extension MCPScopeSmoke {
         let review = try currentReview(store)
         try expect(review.title == "Connected" && review.row?.vendors == ["claude", "agy", "opencode"] && !review.isOpen
             && !store.isPending(.repo(review.repo.root)), "a review that closes when its work is done")
+        try expect(!cli.calls.contains("check"), "no look at the config files before somebody wants to know")
+        await store.loadConfigFiles().value
 
         // The agents that leave lose their entries, and the notice names a file that MCPScope could not clean. It does not say
         // again what the page said before.
@@ -461,6 +463,8 @@ extension MCPScopeSmoke {
             The last change was stopped, and since then \u{201C}github\u{201D} is gone.
             /tmp/opencode.json: somebody changed it.
             """, "what is new, and a file that still has entries: \(store.notices.last?.detail ?? "")")
+        // The sidebar shows what the first look has found, until somebody looks again.
+        try await eventually("a second look at the config files") { cli.calls.filter { $0 == "check" }.count == 2 }
 
         // Read only ends the work for the agents, so there is a backup.
         cli.plans["web-app"] = ["backup_id": "before"]
@@ -890,6 +894,11 @@ private final class FolderBackend: PartialBackend {
         calls.append("status")
         return try Self.answer(["version": "0.4.0", "manifest_path": "", "broker_reachable": true, "broker_transport": "unix", "broker_url": "",
                                 "catalog": [], "attention": [], "repos": rows.keys.sorted().map { rows[$0]! }] as [String: Any])
+    }
+
+    func checkConfigFiles() async throws -> ConfigFilesReport {
+        calls.append("check")
+        return try Self.answer(["actions": [Any]()])
     }
 
     func scan(rootPath: String, depth: Int) async throws -> ScanReport {

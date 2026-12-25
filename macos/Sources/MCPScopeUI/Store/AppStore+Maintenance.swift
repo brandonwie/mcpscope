@@ -41,7 +41,8 @@ extension AppStore {
         }
     }
 
-    /// Looks again after a rewrite, if somebody has looked before. Some files can be new also when it has ended with an error.
+    /// Looks again after a rewrite or a restore, if somebody has looked before. Some files can be new also when it has ended
+    /// with an error.
     func recheckConfigFiles() {
         if health.hasEnded { loadHealth() } else if configFiles.hasEnded { loadConfigFiles() }
     }
@@ -84,7 +85,7 @@ extension AppStore {
                 }
                 if backups.value != nil { loadBackups() }
                 if imports.value != nil { loadImports() }
-                if health.value != nil { loadHealth() }
+                recheckConfigFiles()
                 // What the Connect page offers depends on how a repo is connected now.
                 await reload().value
                 await checkFoundRepos()
