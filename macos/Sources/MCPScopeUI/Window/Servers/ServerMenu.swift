@@ -29,7 +29,7 @@ struct ServerMenuItems: View {
             Button(store.isSigningIn(to: server.name) ? "Open the Sign-In Again" : "Sign In") { store.signIn(to: server.name) }
                 .disabled(can.serviceObstacle != nil)
         }
-        if can.key == .enter { Button("Enter Key…") { store.keyRequest = server.name } }
+        if can.key == .enter { Button("Enter Key…") { store.keyRequest = server.name }.disabled(can.keyObstacle != nil) }
         if can.canPause {
             Button(server.isPaused ? "Resume" : "Pause Everywhere") { store.setPaused(!server.isPaused, server: server.name) }
                 .disabled(can.serviceObstacle != nil)
@@ -57,7 +57,7 @@ struct ServerMenuItems: View {
     @ViewBuilder
     private func more(_ can: ServerControls) -> some View {
         if can.canPause { CopyCommandButton(store.command(for: .server(server.name))) }
-        if can.key == .insteadOfSignIn { Button("Use a Key…") { store.keyRequest = server.name } }
+        if can.key == .insteadOfSignIn { Button("Use a Key…") { store.keyRequest = server.name }.disabled(can.keyObstacle != nil) }
         if can.canWithdrawPermission { Button("Withdraw the Permission to Run It") { store.disallowCommand(of: server.name) } }
         if !can.permissionRepos.isEmpty {
             Menu("Allow to Run Live In") {

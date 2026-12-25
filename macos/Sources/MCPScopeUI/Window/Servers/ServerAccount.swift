@@ -60,15 +60,18 @@ struct ServerAccount: View {
 
     @ViewBuilder
     private var signInOrKey: some View {
-        switch store.controls(of: server).key {
+        let can = store.controls(of: server)
+        switch can.key {
         case .replace?:
             HStack {
                 Button("Replace Key…") { store.keyRequest = server.name }
                 Button("Remove Key…") { store.askToRemoveKey(of: server.name) }
             }
+            .disabled(can.keyObstacle != nil).help(can.keyObstacle ?? "")
         case .enter?:
             if !store.firstLinesOffer(.setHeader, for: server.name) {
                 Button("Enter Key…") { store.keyRequest = server.name }
+                    .disabled(can.keyObstacle != nil).help(can.keyObstacle ?? "")
             }
         case .insteadOfSignIn?:
             HStack {

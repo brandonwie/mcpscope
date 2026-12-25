@@ -40,12 +40,15 @@ extension MCPScopeSmoke {
         try expect(panel.map(\.title) == ["The key store does not open"] && panel[0].button == "Show Details", "short words for the panel: \(panel)")
         let note = ServiceNote(store.service, overall: store.overall, obstacle: store.startObstacle)
         try expect(note.repair == .showDetails && note.text == "The service cannot start. MCPScope cannot open its key store.", "no start from the settings: \(note)")
+        let can = try store.controls(of: value(of: store.server("notion")))
+        try expect(can.key != nil && can.keyObstacle == "MCPScope cannot open its key store.", "no form for a key that MCPScope could not save: \(can)")
 
         // The service has the keys in its memory, so it still runs. Only the check has looked at the file.
         (cli.state.isRunning, cli.problem) = (true, nil)
         cli.state.signedOut = []
         cli.state.revision += 1
         await store.refresh().value
+        try expect(try store.controls(of: value(of: store.server("notion"))).keyObstacle == nil, "a key again")
         let found = store.healthSummary.findings
         try expect(found.map(\.title) == ["MCPScope cannot open its key store"] && found[0].glyph == .critical && found[0].command == move
             && found[0].detail == "\(reason), so the service does not start.\n\(way): \(move)", "the same words from the check: \(found)")

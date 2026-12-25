@@ -22,6 +22,8 @@ public struct ServerControls: Equatable, Sendable {
 
     /// The form for a key. A remote server that uses a sign-in can use a key instead. It works without the service too.
     public let key: Key?
+    /// Why MCPScope can neither save nor remove a key now. A damaged key store stops this as it stops the service.
+    public let keyObstacle: String?
     /// MCPScope may run the command of this local server, and the user can take that back.
     public let canWithdrawPermission: Bool
     /// The repositories where the server could run live, after the user has allowed its command.
@@ -47,6 +49,7 @@ extension AppStore {
             testRepos: testRepos,
             testObstacle: serviceObstacle ?? accountObstacle(of: server) ?? (testRepos.isEmpty ? whyNoRepo : nil),
             key: key(of: server),
+            keyObstacle: startObstacle.map { "\($0.title)." },
             canWithdrawPermission: !server.isRemote && isAllowed,
             permissionRepos: server.isRemote || isAllowed
                 ? [] : repos.map(\.slug).filter { writable.contains($0) && canRunLive(server.name, in: $0) }
