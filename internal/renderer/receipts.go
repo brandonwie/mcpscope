@@ -32,6 +32,7 @@ type receipt struct {
 	SHA         string            `json:"sha256"`
 	Marker      string            `json:"managed_marker"`
 	Preimage    string            `json:"preimage_sha256,omitempty"` // empty when MCPScope made the file
+	Mode        uint32            `json:"mode,omitempty"`            // of the file before MCPScope wrote its access token into it
 	Passthrough map[string]any    `json:"passthrough,omitempty"`
 	Servers     map[string]string `json:"server_hashes,omitempty"`
 	ByEntry     bool              `json:"by_entry,omitempty"`      // Servers is complete, also when it is empty
@@ -41,6 +42,8 @@ type receipt struct {
 
 type reconciler struct {
 	Options
+	emptied string // the last file that lost everything, or would lose it
+
 	m                 *manifest.Manifest
 	slug, root, token string
 	repo              manifest.RepoConfig
@@ -392,21 +395,26 @@ func marked(v, p string, raw []byte) bool {
 // file, and old is nil when there is none. force also writes the same text again, to replace
 // a link by a file. note says what the reader should know about the result.
 func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, force bool, note string) error {
+	if !r.clean {
+		if old == nil {
+			rec.Preimage = ""
+		} else if rec.SHA == "" && !marked(v, p, old) {
+			rec.Preimage, rec.Mode = digest(old), uint32(modeOf(p, 0))
+		}
+	}
 	status := "unchanged"
 	if force || !bytes.Equal(old, next) || (old == nil) != (next == nil) {
 		var err error
-		if status, err = r.write(p, old, next); err != nil {
+		if status, err = r.write(p, old, next, r.mode(rec, next)); err != nil {
 			return err
 		}
+	}
+	if len(next) == 0 {
+		r.emptied = p
 	}
 	if r.clean {
 		delete(r.files, key)
 	} else {
-		if old == nil {
-			rec.Preimage = ""
-		} else if rec.SHA == "" && !marked(v, p, old) {
-			rec.Preimage = digest(old)
-		}
 		rec.Path = p
 		rec.Vendor = v
 		rec.SHA = digest(next)
@@ -418,14 +426,14 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 	return r.action(v, p, status, note)
 }
 
-func (r *reconciler) write(p string, old, next []byte) (status string, err error) {
+func (r *reconciler) write(p string, old, next []byte, mode os.FileMode) (status string, err error) {
 	switch {
 	case r.CheckOnly:
 		return "drift", nil
 	case r.DryRun:
 		return "would_update", nil
 	case next != nil:
-		return "updated", ReplaceFile(p, old, next, 0o600)
+		return "updated", ReplaceFile(p, old, next, mode)
 	}
 	if err = unchanged(p, old); err == nil {
 		err = os.Remove(p)
@@ -434,6 +442,19 @@ func (r *reconciler) write(p string, old, next []byte) (status string, err error
 		return "", FileError(p, err)
 	}
 	return "removed", nil
+}
+
+// mode returns the permissions for a file. Only its owner may read it while the access token is in it,
+// and after that it gets the old ones back.
+func (r *reconciler) mode(rec receipt, text []byte) os.FileMode {
+	if !r.clean || rec.Mode == 0 {
+		return 0o600
+	}
+	token, _ := manifest.ReadLocalToken(r.StateDir, r.m.Broker.LocalTokenFile)
+	if hasToken(text, token) {
+		return 0o600
+	}
+	return os.FileMode(rec.Mode)
 }
 
 // removeEmpty removes folders, the innermost first, as long as they are empty.

@@ -68,6 +68,7 @@ func realFile(path string) string {
 
 // AddExcludeLines appends the lines that an exclude file does not have yet, and returns them.
 func AddExcludeLines(path string, lines ...string) (added []string, err error) {
+	path = realFile(path)
 	old, err := readFile(path)
 	if err != nil {
 		return nil, err
@@ -149,6 +150,7 @@ func DropExcludeLines(m *manifest.Manifest, path, root string, lines []string, s
 			left = append(left, line)
 		}
 	}
+	path = realFile(path)
 	kept := strings.Builder{}
 	for _, line := range strings.SplitAfter(string(old), "\n") {
 		if text := strings.TrimSpace(line); needed[text] || slices.Contains(left, text) || !slices.Contains(lines, text) {
@@ -170,9 +172,13 @@ func hides(dir, line, token string) bool {
 			continue
 		}
 		raw, err := os.ReadFile(filepath.Join(dir, below, agentFiles[v][0]))
-		if errors.Is(err, os.ErrPermission) || ownText.Match(raw) || token != "" && bytes.Contains(raw, []byte(token)) {
+		if errors.Is(err, os.ErrPermission) || hasToken(raw, token) {
 			return true
 		}
 	}
 	return false
+}
+
+func hasToken(text []byte, token string) bool {
+	return ownText.Match(text) || token != "" && bytes.Contains(text, []byte(token))
 }

@@ -322,7 +322,7 @@ func (r *reconciler) cleanPlugin(text []byte, path, config string) error {
 	if text != nil && (marked("agy", path, text) || rec.SHA == digest(text)) {
 		if left, err := readFile(config); err != nil {
 			return err
-		} else if left != nil && !r.DryRun && !r.CheckOnly {
+		} else if left != nil && r.emptied != config {
 			return r.action("agy", path, "kept", "your own servers in "+filepath.Base(config)+" need it")
 		}
 		if err := r.apply("agy", path, path, text, nil, rec, false, ""); err != nil {
@@ -373,7 +373,8 @@ func (r *reconciler) attachCodex(wt string) error {
 	}
 	var next []byte
 	if r.clean {
-		if rest := doc.without(doc.owned); strings.TrimSpace(rest) != "" || !doc.marked && len(doc.owned) == 0 {
+		// A file that was empty before stays one.
+		if rest := doc.without(doc.owned); strings.TrimSpace(rest) != "" || !doc.marked && len(doc.owned) == 0 || rec.Preimage == digest(nil) {
 			next = []byte(rest)
 		}
 	} else {

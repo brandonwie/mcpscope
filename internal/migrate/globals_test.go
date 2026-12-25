@@ -65,3 +65,20 @@ func TestARestoreReachesSettingsBehindALink(t *testing.T) {
 		t.Errorf("after the undo: %s", text)
 	}
 }
+
+// A file has other permissions while the access token is in it. The same text with those is not yet what
+// the backup has.
+func TestARestoreBringsThePermissionsBack(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	file, text := filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}}`
+	s.write(file, text)
+	s.must(os.Chmod(file, 0o644))
+	id := s.connect(web, with("notion")).BackupID
+	s.write(file, text) // the owner took the entries out by hand
+	s.restore(id)
+	if fi, err := os.Stat(file); err != nil || fi.Mode().Perm() != 0o644 || s.read(file) != text {
+		t.Errorf("%v %v: %s", fi, err, s.read(file))
+	}
+}

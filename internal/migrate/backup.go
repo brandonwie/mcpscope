@@ -133,7 +133,8 @@ func describe(path string) (item BackedUpItem, raw []byte, err error) {
 
 // sameAs reports whether what is at a path now is what a backup saved.
 func (item *BackedUpItem) sameAs(now BackedUpItem) bool {
-	return item.EntryType == now.EntryType && item.SHA256 == now.SHA256 && item.SymlinkTarget == now.SymlinkTarget
+	sameMode := item.EntryType != "file" || item.Mode == 0 || item.Mode == now.Mode
+	return item.EntryType == now.EntryType && item.SHA256 == now.SHA256 && item.SymlinkTarget == now.SymlinkTarget && sameMode
 }
 
 // sum tells what is at a path in one word, also for a link. It is empty when there is nothing.

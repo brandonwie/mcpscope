@@ -113,8 +113,12 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 		rec.Made = 0
 	}
 	next := doc.Bytes()
-	if r.clean && made && doc.blank(t) {
+	switch {
+	case !r.clean || !doc.blank(t):
+	case made:
 		next = nil
+	case rec.Preimage == digest(nil):
+		next = []byte{} // it was empty
 	}
 	return r.applyShared(t, old, next, rec, plan, desired)
 }
