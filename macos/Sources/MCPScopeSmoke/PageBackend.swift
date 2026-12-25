@@ -12,6 +12,8 @@ final class PageBackend: PartialBackend {
     var files: [File] = []
     /// What `render` says about the files that it writes and leaves alone.
     var rewrite: [File] = []
+    /// Why `render` breaks off after these files.
+    var rewriteProblem: String?
     /// The commands that do not work: `status`, `doctor`, `check` for the look at the config files, `render` and `backups`.
     var broken: Set<String> = []
     /// The one problem that the status names instead of its own.
@@ -84,7 +86,9 @@ final class PageBackend: PartialBackend {
             return file
         }
         try run("render")
-        return try report(rewrite)
+        var said = try report(rewrite)
+        said.problem = rewriteProblem
+        return said
     }
 
     func report(_ files: [File]) throws -> ConfigFilesReport {

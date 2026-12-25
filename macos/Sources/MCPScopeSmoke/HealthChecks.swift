@@ -261,6 +261,13 @@ extension MCPScopeSmoke {
         await store.rewriteConfigFiles().value
         try expect(store.notices.map(\.text) == ["The config files of all repositories are up to date."], "good news only when it is true: \(store.notices)")
 
+        // The real command prints a report next to its error, and that is no good news.
+        cli.rewriteProblem = "web-app: cannot change ~/web-app/.mcp.json: permission denied"
+        await store.rewriteConfigFiles().value
+        try expect(store.notices.count == 1 && store.notices[0].kind == .error && store.notices[0].text == "Could not rewrite all config files."
+            && store.notices[0].detail == cli.rewriteProblem, "a file that MCPScope could not write: \(store.notices)")
+        cli.rewriteProblem = nil
+
         func words(_ states: [String]) throws -> Rewrite {
             Rewrite(try cli.report(states.enumerated().map { ("a", "claude", "\($0)", $1, "a link") }))
         }

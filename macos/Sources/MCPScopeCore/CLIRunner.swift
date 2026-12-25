@@ -316,10 +316,17 @@ public struct CLIRunner: Sendable {
         try await runJSON(["cache", "mode", "--tier2", enabled ? "on" : "off", "--json"] + manifestArgs())
     }
 
-    /// Ends with 1 when it has to leave a file alone, and still writes the others and prints the report.
+    /// Ends with 1 when it has to leave a file alone, and still writes the others and prints the report. It also ends with 1 at
+    /// the first file that it cannot write, and then the report has only what came before.
     @discardableResult
     public func renderAll() async throws -> ConfigFilesReport {
-        try decode(await change(["render", "--json"] + manifestArgs(), allowNonZeroWithStdout: true))
+        let args = ["render", "--json"] + manifestArgs()
+        let exit = try await Task { try await run(args, timeout: Self.longLimit, grace: Self.timeToEndWell) }.value
+        guard exit.status == 0 || !exit.stdout.isEmpty else { throw failure(exit) }
+        var report: ConfigFilesReport = try decode(exit.stdout)
+        // The report has the files that it leaves alone, so only another error is news.
+        if exit.status != 0, let error = failure(exit).errorDescription, !error.hasPrefix("MCPScope may not change") { report.problem = error }
+        return report
     }
 
     public func render(repo: String) async throws {
