@@ -122,6 +122,15 @@ func TestEveryAdviceWorks(t *testing.T) {
 		{"an entry of another repository", connected(claudeOnly, change(".mcp.json", "/r/web-app/", "/r/api-server/")), 1, "wrong_broker_endpoint"},
 		{"an address of an older version", connected(everybody, change(".mcp.json", "/mcp/r/web-app/s/notion", "/mcp/notion")), 1, "legacy_broker_endpoint"},
 		{"an entry that goes around MCPScope", connected(claudeOnly, change(".mcp.json", `"notion":`, linearEntry+`,"notion":`)), 1, "direct_url_bypassing_broker"},
+		{"a global copy", connected(everybody, func(t *testing.T, p place) {
+			write(t, filepath.Join(p.home, ".claude.json"), mcpJSON(notionEntry))
+		}), 1, "global_direct_shadows_or_duplicates"},
+		{"an entry of Claude Code for the folder", connected(claudeOnly, func(t *testing.T, p place) {
+			write(t, filepath.Join(p.home, ".claude.json"), `{"projects":{"`+p.repo+`":`+mcpJSON(notionEntry)+`}}`)
+		}), 1, "claude_project_entry_shadows"},
+		{"an emptied file", connected(everybody, func(t *testing.T, p place) {
+			write(t, filepath.Join(p.repo, ".mcp.json"), "")
+		}), 1, ""},
 		{"a deleted file", connected(everybody, do(remove(".mcp.json"))), 1, ""},
 		{"a link in place of a file", connected(claudeOnly, func(t *testing.T, p place) {
 			do(all(remove(".mcp.json"), link("mine.json", ".mcp.json")))(t, p)

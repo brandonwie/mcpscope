@@ -346,6 +346,11 @@ func TestReviewTellsWhatConnectDoes(t *testing.T) {
 		{"a folder in place of a file", files{".mcp.json/mine": "mine"}, nil, "unmanaged_direct", false, "Remove .mcp.json, because MCPScope needs a file with that name."},
 		{"a folder that nobody may change", nil, chmod(".", 0o500), "clean", false, "Give your user the right to write in ~/"},
 		{"a file that nobody may read", files{".mcp.json": mcpJSON(notionEntry)}, chmod(".mcp.json", 0), "unmanaged_direct", false, "Repair .mcp.json: your user may not read it."},
+		// The last one, because it leaves the settings of Codex behind.
+		{"a server that would stop Codex", files{".mcp.json": mcpJSON(notionEntry)}, func(string) error {
+			write(t, filepath.Join(home, ".codex", "config.toml"), "[mcp_servers.notion]\ncommand = \"notion-mcp\"\n")
+			return nil
+		}, "unmanaged_direct", false, "MCPScope cannot connect this folder yet. Codex has a command for notion in ~/.codex/config.toml, and MCPScope would give it an address."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "state")

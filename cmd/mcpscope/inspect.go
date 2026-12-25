@@ -171,6 +171,9 @@ func nextStep(m *manifest.Manifest, r audit.RepoAudit) string {
 	connect := "mcpscope adopt " + shellPath(r.RepoPath)
 	main := r.MainWorktree
 	home, _ := os.UserHomeDir()
+	if strings.Contains(r.Explanation, "`mcpscope ") {
+		return ""
+	}
 	switch r.RecommendedAction {
 	case "adopt", "adopt_with_backup":
 		if r.RequiresTakeover {

@@ -67,6 +67,19 @@ func TestAuditNamesTheFilesInTheWay(t *testing.T) {
 	succeeds(t, "audit web-app", "0 problems, ")
 }
 
+// Git shares a file here, and the text names two ways. The usual next command would end with an error.
+func TestAuditNamesNoThirdWay(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(filepath.Join(home, "api-server"))
+	writeFile(t, ".mcp.json", `{"mcpServers": {"figma": {"type": "http", "url": "https://mcp.example.com/figma"}}}`)
+	git(t, ".", "add", ".mcp.json")
+	writeFile(t, "opencode.json", `{"mcp": {"sentry": {"type": "remote", "url": "https://mcp.example.com/sentry"}}}`)
+	if out := succeeds(t, "audit .", "--claude-local-fallback`", "--vendors agy,codex,opencode`"); strings.Contains(out, "Next:") {
+		t.Errorf("it names one more command:\n%s", out)
+	}
+}
+
 // The scan names the folders that can be connected: a whole repository, and nothing below it.
 func TestScanGroupsByRepository(t *testing.T) {
 	home := testHome(t)
