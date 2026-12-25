@@ -217,7 +217,7 @@ func (c *change) completeFile(item *BackedUpItem) error {
 	if err != nil {
 		return err
 	}
-	if item.AfterSHA256 = now.sum(); !item.isConfig() && item.EntryType != "symlink" {
+	if item.AfterSHA256, item.AfterMode = now.sum(), now.Mode; !item.isConfig() && item.EntryType != "symlink" {
 		return nil
 	}
 	f, saved, text, err := item.around(c.bundle)

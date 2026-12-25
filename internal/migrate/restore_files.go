@@ -260,7 +260,7 @@ func (r *restoration) linkGoesAway(path string) bool {
 // would tell which entries came back into it.
 func (r *restoration) planFile(c *change, item *BackedUpItem) error {
 	undo := c.at(item.OriginalPath)
-	undo.AfterSHA256 = item.sum()
+	undo.AfterSHA256, undo.AfterMode = item.sum(), item.Mode
 	if !item.isConfig() {
 		return nil
 	}

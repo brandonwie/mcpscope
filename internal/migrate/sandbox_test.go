@@ -164,6 +164,14 @@ func (s *sandbox) last() BackupRecord {
 	return list[0]
 }
 
+// forget removes backups. A test that makes many of them in a moment would get ahead of the clock.
+func (s *sandbox) forget(ids ...string) {
+	s.Helper()
+	for _, id := range ids {
+		s.must(os.RemoveAll(filepath.Join(backupsRoot(s.state), id)))
+	}
+}
+
 // tree returns all files below some folders with their mode and text, without Git's own files
 // and the backups.
 func (s *sandbox) tree(dirs ...string) map[string]string {

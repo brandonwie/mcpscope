@@ -40,6 +40,7 @@ type BackedUpItem struct {
 	NewFolders  int        `json:"new_folders,omitempty"`     // folders above an absent file that were absent too
 	AfterRel    string     `json:"after_rel,omitempty"`       // the settings of MCPScope after the change
 	AfterSHA256 string     `json:"after_sha256,omitempty"`    // the key store after the change, or an agent config: see sum. Empty when nobody noted it
+	AfterMode   uint32     `json:"after_mode,omitempty"`      // of an agent config in a repository
 	Removed     []EntryRef `json:"removed_entries,omitempty"` // entries that left an agent config, or that the change was going to take out
 	Added       []EntryRef `json:"added_entries,omitempty"`   // entries that came into an agent config
 	ByEntry     bool       `json:"by_entry,omitempty"`        // Removed and Added have all that the change did to the entries
@@ -185,7 +186,7 @@ func (item *BackedUpItem) touched() bool {
 	if item.Kind == "global_config" && item.Referent != nil {
 		return item.AfterSHA256 != item.Referent.sum()
 	}
-	return item.AfterSHA256 != item.sum()
+	return item.AfterSHA256 != item.sum() || item.AfterMode != 0 && item.AfterMode != item.Mode
 }
 
 // holds reports whether an item is a file that can have entries of MCPScope for an agent in a folder.

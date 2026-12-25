@@ -736,29 +736,30 @@ var serverChanges = map[string]func(s *sandbox) (change func() error){
 func TestAChangeOfAServerThatStopsOrFails(t *testing.T) {
 	for name, prepare := range serverChanges {
 		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			change := prepare(s)
+			look := func() map[string]string {
+				files := s.work()
+				delete(files, filepath.Join(manifest.VaultDir(s.state), "tokens.enc")) // it differs after each write
+				return files
+			}
+			key := func() string { value, _ := s.keys().GetHeader(sentryRef, sentry.URL); return value }
+			had := key() // to open the key store creates it
+			before := look()
 			step, stopped := 0, true
-			for ; stopped; step++ {
-				s := newSandbox(t)
-				change := prepare(s)
-				look := func() map[string]string {
-					files := s.work()
-					delete(files, filepath.Join(manifest.VaultDir(s.state), "tokens.enc")) // it differs after each write
-					return files
-				}
-				key := func() string { value, _ := s.keys().GetHeader(sentryRef, sentry.URL); return value }
-				had := key() // to open the key store creates it
-				before := look()
-
+			for ; stopped; step++ { // each one begins where the last one ended
 				stopped = s.stopAt(step, func() { s.must(change()) })
 				s.hidden("after the stop", s.at("web-app"), s.at("api-server"))
 				last := s.last()
 				if (last.CompletedAt == "") != stopped {
 					t.Errorf("%+v", last)
 				}
-				if rep := s.takeBack(last.ID); len(rep.Skipped) > 0 {
+				rep := s.takeBack(last.ID)
+				if len(rep.Skipped) > 0 {
 					t.Errorf("%q", rep.Skipped)
 				}
 				s.same("after the stop and a restore", look(), before)
+				s.forget(last.ID, rep.UndoBackupID)
 
 				backups, err := ListBackups(s.state)
 				s.must(err)

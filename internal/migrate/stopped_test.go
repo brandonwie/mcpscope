@@ -136,6 +136,15 @@ var restorable = map[string]func(s *sandbox, web string) (id string){
 		s.moveAway(web, ".codex/config.toml", ".codex")
 		return id
 	},
+	"connect of a file that has only another mode now": func(s *sandbox, web string) string {
+		file := filepath.Join(web, ".mcp.json")
+		s.write(file, `{"mcpServers": {`+postgresEntry+`}}`)
+		s.must(os.Chmod(file, 0o644))
+		id := s.connect(web, with("notion")).BackupID
+		s.disconnect("web-app", true)
+		s.must(os.Chmod(file, 0o600))
+		return id
+	},
 	"disconnect": func(s *sandbox, web string) string {
 		s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}}`)
 		s.connect(web, with("notion"))
@@ -148,25 +157,27 @@ var restorable = map[string]func(s *sandbox, web string) (id string){
 func TestARestoreThatStopsCanBeTakenBack(t *testing.T) {
 	for name, change := range restorable {
 		t.Run(name, func(t *testing.T) {
-			for step, stopped := 0, true; stopped; step++ {
-				s := newSandbox(t)
-				s.save(catalog("notion"))
-				web := s.newRepo("web-app")
-				id := change(s, web)
-				before := s.work()
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			id := change(s, web)
+			before := s.work()
+			for step, stopped := 0, true; stopped; step++ { // each one begins where the undo of the last one ended
 				stopped = s.stopAt(step, func() { s.restore(id) })
 				s.hidden("after the stop", web)
 				undo := s.last()
 				if undo.RestoreOf != id || (undo.CompletedAt == "") != stopped {
 					t.Errorf("%+v", undo)
 				}
-				if rep := s.restore(undo.ID); len(rep.Skipped) != 0 {
+				rep := s.restore(undo.ID)
+				if len(rep.Skipped) != 0 {
 					t.Errorf("%q", rep.Skipped)
 				}
 				s.same("after the undo", s.work(), before)
 				if t.Failed() {
 					t.Fatalf("stopped before step %d", step)
 				}
+				s.forget(undo.ID, rep.UndoBackupID)
 			}
 		})
 	}
@@ -201,20 +212,20 @@ func TestARollbackThatStopsCanBeTakenBack(t *testing.T) {
 func TestAChangeThatFailsLeavesNothing(t *testing.T) {
 	for name, change := range restorable {
 		t.Run("restore of a "+name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			id := change(s, web)
+			before, newest := s.work(), s.last().ID
 			for step := 0; ; step++ {
-				s := newSandbox(t)
-				s.save(catalog("notion"))
-				web := s.newRepo("web-app")
-				id := change(s, web)
-				before := s.work()
 				err := s.failAt(step, func() error { _, err := Restore(s.state, id); return err })
 				if err == nil {
 					break
 				}
 				s.mentions(err, "nothing was changed", "the disk is full")
 				s.same("after the error", s.work(), before)
-				if s.last().ID != id {
-					t.Errorf("the restore failed, but its backup is in the list: %+v", s.last())
+				if last := s.last(); last.ID != newest {
+					t.Errorf("the restore failed, but its backup is in the list: %+v", last)
 				}
 				if t.Failed() {
 					t.Fatalf("step %d failed", step)
