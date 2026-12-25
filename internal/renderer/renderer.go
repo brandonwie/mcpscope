@@ -42,6 +42,9 @@ type Options struct {
 	// Missing is asked before a config file comes back that MCPScope wrote and that is gone. An error of it ends
 	// the work in the folder.
 	Missing func() error
+	// New are worktrees that Git has just made, as Git names them. The other worktrees are left out then, and the
+	// agent that comes first in each of them gets its file before all others.
+	New []string
 	// Takeover is set only by adoption after a verified backup. It replaces entries under the
 	// names that MCPScope answers for, and keeps every other entry.
 	Takeover bool

@@ -103,6 +103,9 @@ func (r *reconciler) run() (retErr error) {
 	}
 	folders := r.folders()
 	r.noteOldLines(folders)
+	if r.New != nil {
+		r.beginAll(folders[1:], agents, save)
+	}
 	for _, dir := range folders {
 		write := func() ([]Action, error) { return r.attachAll(dir, agents, save) }
 		if r.EachFolder == nil {
@@ -129,6 +132,17 @@ func (r *reconciler) run() (retErr error) {
 		}
 	}
 	return r.unhide()
+}
+
+// beginAll gives each new worktree the file of the agent that comes first there, so that no agent waits for the
+// files of another worktree. The visit with all agents follows, and it tells what went wrong.
+func (r *reconciler) beginAll(folders, agents []string, save func() error) {
+	first := slices.MinFunc(agents, byPlaceIn(soonest))
+	for _, dir := range folders {
+		if _, err := os.Stat(filepath.Join(dir, agentFiles[first][0])); err != nil {
+			_, _ = r.attachAll(dir, []string{first}, save)
+		}
+	}
 }
 
 // attachAll does the work in one folder, and returns what it did there. It saves the receipts
@@ -321,7 +335,7 @@ func (r *reconciler) folders() []string {
 	}
 	common, _ := gitrepo.CommonDir(r.root)
 	for _, wt := range gitrepo.Worktrees(common) {
-		if wt.Folder == "" || wt.BeingMade() {
+		if r.New != nil && !slices.Contains(r.New, wt.Folder) || wt.Folder == "" || wt.BeingMade() {
 			continue // The service writes there as soon as it is complete.
 		}
 		dir, err := filepath.EvalSymlinks(wt.Folder)

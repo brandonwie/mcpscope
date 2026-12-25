@@ -128,6 +128,31 @@ func TestTheSoonestAgentGetsItsFileFirst(t *testing.T) {
 	}
 }
 
+// Several chats can begin at the same moment. No agent waits for the files of another worktree then.
+func TestNewWorktreesBeginTogether(t *testing.T) {
+	root, render := forAllAgents(t)
+	var folders, order []string
+	for _, name := range []string{"a", "b", "old"} {
+		folders = append(folders, filepath.Join(filepath.Dir(root), name))
+		runGit(t, root, "worktree", "add", "--detach", filepath.Join(filepath.Dir(root), name))
+	}
+	note := func() error {
+		for _, folder := range folders {
+			for _, v := range here(folder) {
+				if entry := filepath.Base(folder) + " " + v; !slices.Contains(order, entry) {
+					order = append(order, entry)
+				}
+			}
+		}
+		return nil
+	}
+	render(Options{Stopped: note, New: folders[:2]})
+	_ = note()
+	if want := []string{"a codex", "b codex", "a claude", "a opencode", "a agy", "b claude", "b opencode", "b agy"}; !slices.Equal(order, want) {
+		t.Errorf("the files came in the order\n%q, want\n%q", order, want)
+	}
+}
+
 // The service asks before a file comes back that somebody took away. Nobody took a file away where MCPScope
 // writes for the first time.
 func TestAsksBeforeAFileComesBack(t *testing.T) {
