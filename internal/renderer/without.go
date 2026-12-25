@@ -15,7 +15,7 @@ import (
 // RenderChange it also looks for an entry that an earlier change could not take out, or that is in a
 // file that MCPScope does not write any more. left has each entry that stays, and why.
 //
-// The catalog of after still has the server, because an entry can lead to it under another name.
+// The catalog of after still has the server, because its address there can have another word than its name.
 func RenderWithout(before, after *manifest.Manifest, slug, server string, opts Options) (rep *Report, left []Action, err error) {
 	found, err := entriesOf(after, slug, server, opts)
 	if err != nil {
@@ -38,6 +38,7 @@ func RenderWithout(before, after *manifest.Manifest, slug, server string, opts O
 	}
 	for _, entry := range found {
 		note, stays := rep.outcome(entry, server)
+		stays = stays || entry.Detail != ""
 		if stays && note.Detail == "" {
 			if note.Detail, err = whyLeft(after, entry, opts); err != nil {
 				return rep, nil, err
@@ -66,8 +67,13 @@ func entriesOf(m *manifest.Manifest, slug, server string, opts Options) (found [
 				files[settingsKey(ClaudeConfigPath(opts.ClaudeConfigDir), dir)] = receipt{Vendor: v, Folder: dir}
 			}
 			for _, key := range sortedKeys(files) {
-				if path, _, _ := files[key].split(key); r.holds(files[key], key, server) {
-					found = append(found, Action{Repo: slug, Vendor: v, Path: path, Status: "kept"})
+				path, _, _ := files[key].split(key)
+				for _, name := range r.holds(files[key], key, server) {
+					entry := Action{Repo: slug, Vendor: v, Path: path, Status: "kept"}
+					if name != server { // no render takes it out, because it works as long as the server does
+						entry.Detail = "the entry " + name + " leads to it too, and MCPScope did not give it this name"
+					}
+					found = append(found, entry)
 				}
 			}
 		}
@@ -75,13 +81,17 @@ func entriesOf(m *manifest.Manifest, slug, server string, opts Options) (found [
 	return found, nil
 }
 
-// holds reports whether a config file has an entry of a server that MCPScope wrote or that leads to
-// MCPScope. rec and key name the file as a receipt does.
-func (r *reconciler) holds(rec receipt, key, server string) bool {
+// holds returns the names of the entries in a config file that MCPScope wrote for a server, or that lead to
+// it in MCPScope. rec and key name the file as a receipt does.
+func (r *reconciler) holds(rec receipt, key, server string) (names []string) {
 	_, known := r.files[key].Servers[server]
 	if entries := rec.entries(key); entries != nil {
-		entry, there := entries[server]
-		return there && (known || pointsHere(r.m, server, entry.value))
+		for _, name := range sortedKeys(entries) {
+			if known && name == server || pointsHere(r.m, server, entries[name].value) {
+				names = append(names, name)
+			}
+		}
+		return names
 	}
 	// MCPScope cannot read the entries of this file, but its text tells enough.
 	path, _, _ := rec.split(key)
@@ -89,7 +99,10 @@ func (r *reconciler) holds(rec receipt, key, server string) bool {
 	name, id := regexp.QuoteMeta(server), regexp.QuoteMeta(r.m.Servers[server].EffectiveBrokerID(server))
 	leads := `/mcp/(?:r/` + regexp.QuoteMeta(r.slug) + `/)?s/(?:` + name + `|` + id + `)["/?]|"--server",\s*"` + name + `"`
 	entry := `"` + name + `"\s*:|\[mcp_servers\.(?:` + name + `|"` + name + `")[.\]]`
-	return regexp.MustCompile(leads).Match(text) || known && regexp.MustCompile(entry).Match(text)
+	if regexp.MustCompile(leads).Match(text) || known && regexp.MustCompile(entry).Match(text) {
+		return []string{server}
+	}
+	return nil
 }
 
 // outcome tells whether an entry stays after what the report says. The reason is the one of the report,

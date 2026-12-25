@@ -209,7 +209,7 @@ func (r *reconciler) planEntries(t sharedJSON, rec receipt, old []byte, names []
 			if mine = author != theirs || r.Takeover; !mine {
 				plan.equal = append(plan.equal, name)
 			}
-		case author == ours, r.Takeover && served[name]:
+		case author == ours, r.Takeover && served[name], r.clean && leadsHere(value):
 			if mine = true; wanted {
 				plan.set = append(plan.set, name)
 			} else {
@@ -221,7 +221,7 @@ func (r *reconciler) planEntries(t sharedJSON, rec receipt, old []byte, names []
 			} else if rec.SHA == "" && r.forgot(t.vendor) && r.writes(t, name, value) {
 				plan.unsure = append(plan.unsure, name)
 			}
-		case pointsHere(r.m, name, value) && (r.clean || r.Takeover):
+		case r.Takeover && pointsHere(r.m, name, value):
 			mine = true
 			plan.drop = append(plan.drop, name)
 		case wanted || pointsHere(r.m, name, value):
@@ -301,40 +301,45 @@ func decodeEntry(raw []byte) (value any) {
 
 func entryHash(value any) string { return digest(encodeNoEscape(value)) }
 
-// pointsHere reports whether an entry sends its agent to MCPScope under this name. Nobody
-// else writes such an entry, so it is MCPScope's own even when no receipt tells.
-func pointsHere(m *manifest.Manifest, name string, value any) bool {
-	_, here := leadsTo(m, name, value)
+// pointsHere reports whether an entry sends its agent to MCPScope for a server. Nobody else writes such an
+// entry, so under the name of the server it is MCPScope's own even when no receipt tells.
+func pointsHere(m *manifest.Manifest, server string, value any) bool {
+	_, id, here := leadsTo(value)
+	return here && (id == server || id == m.Servers[server].EffectiveBrokerID(server))
+}
+
+// leadsHere reports whether an entry sends its agent to MCPScope at all. Its owner can have given it any
+// name, and the access token is in it.
+func leadsHere(value any) bool {
+	_, _, here := leadsTo(value)
 	return here
 }
 
 // forAnother reports whether an entry sends its agent to MCPScope for another repository. MCPScope
 // wrote that one too, when the folder had its own entry in the manifest or another name.
 func (r *reconciler) forAnother(name string, value any) bool {
-	slug, here := leadsTo(r.m, name, value)
-	return here && slug != "" && slug != r.slug
+	slug, _, _ := leadsTo(value)
+	return pointsHere(r.m, name, value) && slug != "" && slug != r.slug
 }
 
-// leadsTo returns the repository that an entry names when it sends its agent to MCPScope. Very old
-// entries name none.
-func leadsTo(m *manifest.Manifest, name string, value any) (slug string, here bool) {
-	found := scanner.ExtractJSONServerMap(map[string]any{name: value})
-	if len(found) != 1 || !found[0].AlreadyBrokered {
-		return "", false
+// leadsTo returns the repository and the server that an entry names when it sends its agent to MCPScope. Very
+// old entries name no repository.
+func leadsTo(value any) (slug, server string, here bool) {
+	found := scanner.ExtractJSONServerMap(map[string]any{"": value})
+	if len(found) != 1 {
+		return "", "", false
 	}
-	if found[0].Transport != "http" { // the wrapper command names the server itself
-		slug, _, _ = scanner.ParseStdioShimArgs(found[0].Command, found[0].Args)
-		return slug, true
+	if found[0].Transport != "http" {
+		return scanner.ParseStdioShimArgs(found[0].Command, found[0].Args)
 	}
 	u, err := url.Parse(found[0].URL)
-	if err != nil {
-		return "", false
+	if err != nil || !found[0].AlreadyBrokered {
+		return "", "", false
 	}
 	if slug, gateway := manifest.ParseGatewayPath(u.Path); gateway {
-		return slug, name == manifest.GatewayServerName
+		return slug, manifest.GatewayServerName, true
 	}
-	slug, id, ok := manifest.ParseBrokerPath(u.Path)
-	return slug, ok && (id == name || id == m.Servers[name].EffectiveBrokerID(name))
+	return manifest.ParseBrokerPath(u.Path)
 }
 
 // served returns the names that MCPScope answers for in the config of an agent, also when a

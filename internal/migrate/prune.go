@@ -179,7 +179,11 @@ func (c *connection) pruneGlobals() error {
 			}
 			there := g.byKey()
 			for _, e := range p.entries {
-				if there[e.key()].SHA256 != e.SHA256 {
+				now := there[e.key()]
+				if now.leadsToMCPScope() { // writeFiles put the one of MCPScope in its place
+					gone = append(gone, p.label(e))
+				}
+				if now.SHA256 != e.SHA256 {
 					continue
 				}
 				if err := g.drop(e); err != nil {

@@ -534,6 +534,29 @@ func TestPruneSaysWhoLosesTheServersToo(t *testing.T) {
 	}
 }
 
+// Claude Code can have a server for this folder in its own settings. When MCPScope writes there, it takes the
+// place of that one. Only the dry run named it.
+func TestPruneNamesTheServerThatMCPScopeReplaces(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion", "linear"))
+	web := s.newRepo("web-app")
+	s.write(filepath.Join(web, ".mcp.json"), "{}")
+	s.git(web, "add", ".mcp.json")
+	claude := filepath.Join(s.home, ".claude.json")
+	s.write(claude, `{"projects": {"`+web+`": {"mcpServers": {`+notionEntry+`, `+linearEntry+`}}}}`)
+	change := func(o *AdoptOptions) { o.ClaudeLocalFallback, o.PruneGlobal, o.Confirm = true, true, []string{"prune"} }
+	want := []string{claude + "#project:linear", claude + "#project:notion"}
+	if plan := s.connect(web, with("notion", "linear"), takeover, change, dryRun); !slices.Equal(plan.PrunedGlobal, want) {
+		t.Errorf("the plan: %q", plan.PrunedGlobal)
+	}
+	if rep := s.connect(web, with("notion", "linear"), takeover, change); !slices.Equal(rep.PrunedGlobal, want) {
+		t.Errorf("the change: %q", rep.PrunedGlobal)
+	}
+	if text := s.read(claude); strings.Contains(text, "https://mcp.notion.com") || strings.Contains(text, "https://mcp.linear.app") || !strings.Contains(text, "/s/notion") {
+		t.Errorf("the settings: %s", text)
+	}
+}
+
 // MCPScope writes into the main folder of a repository and into all of its worktrees. A folder
 // below it was connected all the same: the files went elsewhere, and its own ones stayed visible
 // to Git with the access token in them.
