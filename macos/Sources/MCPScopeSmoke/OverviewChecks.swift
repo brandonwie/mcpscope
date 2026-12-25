@@ -8,8 +8,6 @@ import MCPScopeUI
 extension MCPScopeSmoke {
     static func checkOverviewPages() async throws {
         try checkDayWords()
-        try checkLastRequests()
-        try checkRefusedRequests()
         try await checkOverviewFacts()
         try await checkOverviewAnswer()
         try await checkOldState()
@@ -30,85 +28,6 @@ extension MCPScopeSmoke {
         try expect(DayWords.short(day(1), inSentence: true, now: now).hasPrefix("yesterday, ")
             && DayWords.short(day(5), inSentence: true, now: now) == DayWords.short(day(5), now: now), "no capital inside a sentence")
         try expect(DayWords.brief(now, now: now).hasPrefix("Today, ") && DayWords.brief(day(1), now: now) == "Yesterday", "a time only for today")
-    }
-
-    private static func request(_ more: String, at time: String = "2026-01-02T03:04:05Z") throws -> LastRequest {
-        let event: ActivityEvent = try decode(#"{"timestamp": "\#(time)", \#(more)}"#)
-        return LastRequest(event, names: ["notion-id": "notion"])
-    }
-
-    private static let search = #""server": "notion-id", "method": "tools/call", "tool": "notion-search", "repo": "web-app""#
-
-    private static func checkLastRequests() throws {
-        let cached = try request(search + #", "cache_status": "HIT", "latency_ms": 0"#)
-        try expect(cached.server == "notion" && cached.request == "notion-search" && cached.repo == "web-app"
-            && cached.result == "From cache" && cached.glyph == nil && cached.duration == "< 1 ms", "an answer from the cache: \(cached)")
-        try expect(cached.sentence == "\(DayWords.short(cached.time)): notion, notion-search in web-app, From cache, < 1 ms",
-                   "one sentence for a row, with the day of an old request: \(cached.sentence)")
-        let new = try request(search, at: Date().formatted(.iso8601))
-        try expect(new.sentence.hasPrefix(new.time.formatted(date: .omitted, time: .standard)), "the time alone for today: \(new.sentence)")
-
-        let answered = try request(search + #", "cache_status": "MISS", "latency_ms": 412"#)
-        try expect(answered.result == nil && answered.duration == "412 ms", "no word for a request that worked")
-        try expect(try request(search + #", "latency_ms": 2300"#).duration?.hasSuffix("3 s") == true, "seconds for a slow answer")
-
-        func result(of error: String) throws -> String? { try request(search + #", "status_code": 502, "error": "\#(error)""#).result }
-        try expect(try result(of: "context deadline exceeded") == "No answer in time" && result(of: "upstream HTTP 401") == "Not allowed (HTTP 401)"
-            && result(of: "upstream HTTP 429: slow down") == "Too many requests (HTTP 429)" && result(of: "") == "Failed (HTTP 502)", "failures in words")
-        try expect(try result(of: "upstream notion HTTP 502: lost on its way through the gateway") == "Failed (HTTP 502)", "a failure of the server")
-        let long = String(repeating: "word ", count: 60)
-        try expect(try result(of: long)?.hasPrefix("word word") == true, "an unknown error as it is")
-        try checkReasons()
-
-        let gateway = try request(#""server": "gateway:docs-site", "method": "gateway/mcpscope_list""#)
-        try expect(gateway.server == "Gateway" && gateway.repo == "docs-site" && gateway.request == "List of live servers", "the gateway: \(gateway)")
-        let sync = try request(#""server": "web-app", "method": "worktree/sync""#)
-        try expect(sync.server == "MCPScope" && sync.repo == "web-app" && sync.request == "Update of worktree files", "own work: \(sync)")
-    }
-
-    /// A newer service also has words for a person. They are better than a text that this app does not know.
-    private static func checkReasons() throws {
-        func failure(_ error: String, _ reason: String) throws -> LastRequest {
-            try request(search + #", "status_code": 200, "error": "\#(error)", "reason": "\#(reason)""#)
-        }
-        let late = try failure("context deadline exceeded", "notion did not answer in time")
-        try expect(late.result == "No answer in time" && late.error == "notion did not answer in time\ncontext deadline exceeded",
-                   "short words in the row, and everything in the tooltip: \(late)")
-        let answered = try failure("upstream RPC error -32602: the timeout must be a number", "notion answered 'the timeout must be a number'")
-        try expect(answered.result == "Answered 'the timeout must be a number'", "the server has answered in time: \(answered)")
-        let ended = try failure("the command ended at once (exit status 1)", "The command of notion ended at once (exit status 1)")
-        try expect(ended.result == "The command ended at once (exit status 1)" && ended.error?.hasPrefix("The command of notion") == true,
-                   "the name of the server only once in the row: \(ended)")
-        let unknown = try failure("the disk is full", "The request to notion failed with 'the disk is full'")
-        try expect(unknown.result == "the disk is full", "the text itself says more in a narrow column: \(unknown)")
-        // MCPScope has refused this one too, but for none of the reasons that have a code.
-        let stopped = try failure("MCPScope: The service stopped or restarted during the request. Try again",
-                                  "The service stopped or restarted during the request")
-        try expect(stopped.result == "The service stopped or restarted during the request" && stopped.glyph == .problem
-            && stopped.error == "MCPScope: The service stopped or restarted during the request. Try again", "nothing twice: \(stopped)")
-    }
-
-    /// MCPScope has refused these requests, so none of them is a failure of the server.
-    private static func checkRefusedRequests() throws {
-        let paused = try request(search + #", "blocked": "paused", "error": "MCPScope: notion is paused", "latency_ms": 1"#)
-        try expect(paused.result == "Blocked: paused" && paused.glyph == .paused && paused.duration == nil, "a pause is no failure: \(paused)")
-        try expect(try request(search + #", "blocked": "signed_out", "error": "x""#).glyph == .problem
-            && request(search + #", "blocked": "off", "error": "x""#).glyph == nil, "a sign-in that somebody has to do, and a server that is off")
-        let live = try request(search + #", "blocked": "off", "status_code": 403, "error": "MCPScope: notion is live in web-app, through the gateway. Use the tool mcpscope_call_tool""#)
-        try expect(live.result == "Live through the gateway" && live.glyph == nil, "a server that is on: \(live)")
-
-        // The words of a service from before version 0.4, which has no field for the reason.
-        let old: [(String, String, StateGlyph?)] = [
-            (#"MCPScope: server \"notion\" requires sign-in. Open MCPScope in your menu bar -> Accounts -> Sign In."#, "Blocked: signed out", .problem),
-            (#"MCPScope: server \"notion\" is routed through the Plane B gateway (mcpscope)"#, "Live through the gateway", nil),
-            (#"MCPScope: server \"notion\" is currently disabled. Re-enable it in MCPScope."#, "Blocked: off or paused", nil),
-            (#"MCPScope: server \"notion\" is missing a vaulted header secret. Run: mcpscope vault set-header notion"#, "Blocked: key missing", .problem),
-            (#"MCPScope: server \"notion\" was disabled or revoked while calling \"notion-search\""#, "Turned off meanwhile", nil),
-        ]
-        for (error, words, glyph) in old {
-            let refused = try request(search + #", "status_code": 403, "error": "\#(error)""#)
-            try expect(refused.result == words && refused.glyph == glyph && refused.duration == nil, "“\(words)” for: \(refused)")
-        }
     }
 
     // MARK: Facts

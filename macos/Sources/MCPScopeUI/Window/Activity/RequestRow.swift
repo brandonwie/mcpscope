@@ -64,6 +64,12 @@ public struct RequestRow: Identifiable, Equatable, Sendable {
             : date.formatted(.dateTime.day().month(.abbreviated).hour().minute())
     }
 
+    /// The row as one sentence for VoiceOver.
+    public var sentence: String {
+        let place = repo.map { " in \($0)" } ?? ""
+        return ["\(Self.time(event.time)): \(server), \(request)\(place)", result ?? "Answered", duration].compactMap { $0 }.joined(separator: ", ")
+    }
+
     /// Everything about the request, for the clipboard.
     public var report: String {
         var lines = ["Time: \(event.time.formatted(.iso8601))", "Server: \(server)", "Request: \([event.method, event.tool].compactMap { $0 }.joined(separator: " "))"]

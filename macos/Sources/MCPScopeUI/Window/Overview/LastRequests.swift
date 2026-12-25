@@ -20,9 +20,9 @@ struct LastRequests: View {
         }
     }
 
-    private var requests: [LastRequest] {
-        let names = Dictionary(store.servers.map { ($0.brokerKey, $0.name) }) { first, _ in first }
-        return log.events.prefix(10).map { LastRequest($0, names: names) }
+    private var requests: [RequestRow] {
+        let names = store.namesByBrokerID
+        return log.events.prefix(10).map { RequestRow($0, names: names) }
     }
 
     /// Why there is no request. Nil while the log loads.
@@ -36,7 +36,7 @@ struct LastRequests: View {
 }
 
 private struct RequestGrid: View {
-    let requests: [LastRequest]
+    let requests: [RequestRow]
 
     var body: some View {
         // Long names get their whole width as long as the other columns still have enough.
@@ -69,14 +69,14 @@ private struct RequestGrid: View {
 }
 
 private struct RequestCells: View {
-    let request: LastRequest
+    let request: RequestRow
     /// Nil for names in their whole width.
     let nameWidth: CGFloat?
 
     var body: some View {
         // The eye finds the server first, and then a result that needs somebody.
         GridRow {
-            Text(request.when).monospacedDigit().fixedSize()
+            Text(RequestRow.time(request.event.time)).monospacedDigit().fixedSize()
                 .accessibilityLabel(request.sentence)
             Group {
                 name(request.server).foregroundStyle(Color.primary)

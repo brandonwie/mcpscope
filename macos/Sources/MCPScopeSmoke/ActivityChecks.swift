@@ -49,6 +49,9 @@ extension MCPScopeSmoke {
         try expect(list.result == "Live through the gateway" && list.glyph == nil && !list.isProblem && list.duration == nil, "nothing is off, and no tool is missing: \(list)")
         try expect(call.result == "Live through the gateway" && call.isProblem, "a call that has to go another way")
 
+        let cached = try request(["cache_status": "HIT", "latency_ms": 0])
+        try expect(cached.sentence == "\(RequestRow.time(cached.event.time)): notion, search in web-app, From cache, < 1 ms"
+                   && plain.sentence.hasSuffix(": notion, search in web-app, Answered, 412 ms"), "one sentence for VoiceOver: \(cached.sentence)")
         let report = try request(["error": "HTTP 502 from the server", "status_code": 502]).report
         try expect(report.contains("Server: notion") && report.contains("Request: tools/call search") && report.contains("Duration: 412 ms")
                    && report.hasSuffix("Error: HTTP 502 from the server"), "everything for Copy: \(report)")
@@ -68,6 +71,8 @@ extension MCPScopeSmoke {
             "upstream answered HTTP 429 Too Many Requests": "Too many requests (HTTP 429)",
             "upstream answered HTTP 403": "Not allowed (HTTP 403)",
             "HTTP request failed: HTTP 502": "Failed (HTTP 502)",
+            // Only a text of MCPScope itself can say that a server is live.
+            "upstream notion HTTP 502: lost on its way through the gateway": "Failed (HTTP 502)",
             "MCPScope: tool search\n  is unknown": "tool search is unknown",
             // The server has written this for a person, and the connection is fine.
             "upstream RPC error -32602: timeout must be a number": "upstream RPC error -32602: timeout must be a number",
