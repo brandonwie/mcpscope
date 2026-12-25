@@ -89,11 +89,11 @@ func followEvents(ctx context.Context, path string, emit func(broker.Event), los
 
 // streamEnd says why there is no stream, and what a person can do when it needs that.
 func streamEnd(err error) (reason, fix string) {
+	if err == nil || cutOff(err) {
+		return "the service closed the connection", ""
+	}
 	if reason, fix = outage(err); reason != "" {
 		return reason, fix
-	}
-	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) {
-		return "the service closed the connection", ""
 	}
 	return err.Error(), restartHint() // such as a service that is too old to have a stream
 }

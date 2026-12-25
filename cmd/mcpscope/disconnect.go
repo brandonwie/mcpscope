@@ -65,7 +65,9 @@ func printDisconnect(rep *migrate.DisconnectReport, repo manifest.RepoConfig, cl
 func sayLeft(files []migrate.FileNote) {
 	for _, f := range files {
 		say("  %s: %s.", tilde(f.Path), f.Reason)
-		if names := ownEntries(f); len(names) > 0 {
+		if f.Repair != "" {
+			say(" Remove them with: %s", f.Repair)
+		} else if names := ownEntries(f); len(names) > 0 {
 			say(" Take out by hand: %s", join(names))
 		}
 		say("\n")

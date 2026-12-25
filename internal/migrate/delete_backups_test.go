@@ -57,6 +57,39 @@ func TestDeleteBackups(t *testing.T) {
 	}
 }
 
+// A backup that is still there does not count as deleted.
+func TestDeleteBackupsThatStay(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	id := s.connect(s.newRepo("web-app"), with("notion")).BackupID
+	folder := filepath.Join(s.state, "backups", id)
+	stays := func(why string, wants ...string) {
+		t.Helper()
+		gone, err := DeleteBackups(s.state, []string{id})
+		for _, want := range append(wants, "cannot delete the backup "+id) {
+			if err == nil || !strings.Contains(err.Error(), want) || gone == nil || len(gone) != 0 {
+				t.Fatalf("%s: deleted %v, %v", why, gone, err)
+			}
+		}
+	}
+
+	lock := s.path + ".lock"
+	s.must(os.Remove(lock))
+	s.must(os.Mkdir(lock, 0o700)) // so nobody can get the lock
+	before := s.tree(folder)
+	stays("without the lock of the settings", "lock")
+	s.same("without the lock of the settings", s.tree(folder), before)
+	s.must(os.Remove(lock))
+
+	objects := filepath.Join(folder, "objects")
+	s.must(os.Chmod(objects, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(objects, 0o700) })
+	stays("with files that nobody can delete", "some files of the backup are still in ~/.mcpscope/backups/"+id+" (permission denied). Delete them by hand")
+	if len(s.backupIDs()) != 0 {
+		t.Errorf("the list has a backup without all of its files: %v", s.backupIDs())
+	}
+}
+
 // The settings of a backup can be on a disk or in a project that is gone.
 func TestDeleteABackupOfSettingsThatAreGone(t *testing.T) {
 	s := newSandbox(t)

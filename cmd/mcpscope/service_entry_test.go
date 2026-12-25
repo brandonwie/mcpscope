@@ -33,6 +33,19 @@ func TestServiceEntry(t *testing.T) {
 	})
 }
 
+// macOS runs an app that a person just downloaded from a folder that is gone after its end.
+func TestNoServiceOfATranslocatedApp(t *testing.T) {
+	testHome(t)
+	s := serviceStatus{BinaryPath: "/private/var/folders/xy/T/AppTranslocation/01/d/MCPScope.app/Contents/Resources/bin/mcpscope", CanInstall: true}
+	const want = "macOS runs this program from a temporary place, and a service would lose it there. Move MCPScope to Applications first."
+	if err := s.mayChange("install"); err == nil || err.Error() != want {
+		t.Error(err)
+	}
+	if err := s.mayChange("uninstall"); err != nil {
+		t.Error(err)
+	}
+}
+
 // `service restart` of a test once replaced the service of a real computer, because the test had its
 // own folders, but there is only one installed service for each user.
 func TestOnlyTheOwnServiceChanges(t *testing.T) { onBoth(t, testOnlyTheOwnServiceChanges) }
@@ -62,7 +75,9 @@ func testOnlyTheOwnServiceChanges(t *testing.T) {
 				if err := os.Symlink(home, link); err != nil {
 					t.Fatal(err)
 				}
-				writeFile(t, filepath.Join(home, "manifest.json"), "{}")
+				if err := manifest.Save(filepath.Join(home, "manifest.json"), newManifest()); err != nil {
+					t.Fatal(err)
+				}
 				installEntry(t, serviceEntry{"/opt/old/mcpscope", link, filepath.Join(link, "manifest.json")})
 			},
 			// migrate-home moved these folders, and the service still names the old ones.

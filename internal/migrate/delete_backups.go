@@ -9,12 +9,17 @@ import (
 	"slices"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 // DeleteBackups deletes backups for good, and returns the ones that are gone. It looks at all of
 // them first, so that a mistyped ID deletes nothing.
 func DeleteBackups(stateDir string, ids []string) (deleted []string, err error) {
+	if stateDir == "" {
+		stateDir = manifest.DefaultStateDir()
+	}
 	deleted = []string{}
+	records := map[string]*BackupRecord{}
 	locks := map[string]string{} // the settings that a restore of the backup would lock
 	for _, id := range ids {
 		rec, err := readReceipt(stateDir, id)
@@ -24,6 +29,7 @@ func DeleteBackups(stateDir string, ids []string) (deleted []string, err error) 
 		if err != nil {
 			return deleted, err
 		}
+		records[id] = rec
 		if m := rec.item("manifest"); m != nil {
 			locks[id] = m.OriginalPath
 		}
@@ -32,8 +38,13 @@ func DeleteBackups(stateDir string, ids []string) (deleted []string, err error) 
 		if slices.Contains(deleted, id) { // named twice
 			continue
 		}
-		remove := func() error { return deleteBundle(filepath.Join(backupsRoot(stateDir), id)) }
-		if _, err := os.Stat(filepath.Dir(locks[id])); locks[id] == "" || err != nil { // to lock creates the folder
+		remove := func() error {
+			if err := rememberMove(stateDir, records[id]); err != nil {
+				return err
+			}
+			return deleteBundle(filepath.Join(backupsRoot(stateDir), id))
+		}
+		if _, gone := os.Stat(filepath.Dir(locks[id])); locks[id] == "" || gone != nil { // to lock creates the folder
 			err = remove()
 		} else { // so that no restore reads the backup now
 			err = manifest.WithLock(locks[id], remove)
@@ -52,7 +63,15 @@ func deleteBundle(dir string) error {
 	if err := os.Remove(filepath.Join(dir, "receipt.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return os.RemoveAll(dir)
+	err := os.RemoveAll(dir)
+	if err == nil {
+		return nil
+	}
+	var inside *fs.PathError // it names one of the files, and a person needs only the folder
+	if errors.As(err, &inside) {
+		err = inside.Err
+	}
+	return fmt.Errorf("some files of the backup are still in %s (%w). Delete them by hand", renderer.Tilde(dir), err)
 }
 
 // BackupSize returns how many bytes a backup takes. What it cannot read does not count.

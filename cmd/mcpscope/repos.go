@@ -137,8 +137,8 @@ func printAdoption(p *term.Printer, o migrate.AdoptOptions, rep *migrate.AdoptRe
 		{"left as they are, because they hold a key", rep.SkippedSecretServers},
 		{"removed from your global settings", prunedNames(rep.PrunedGlobal)},
 	} {
-		if len(row.names) > 0 {
-			p.Printf("  %s: %s\n", row.label, join(row.names))
+		if len(row.names) > 0 { // the app looks for the words of the report, so they change only here
+			p.Printf("  %s: %s\n", row.label, strings.ReplaceAll(join(row.names), "(catalog URL mismatch)", "(MCPScope has another address for it)"))
 		}
 	}
 	for _, f := range rep.SkippedAgents {
@@ -231,15 +231,20 @@ func printPlannedFiles(p *term.Printer, o migrate.AdoptOptions, rep *migrate.Ado
 	return nil
 }
 
-// newRepo is what add-repo learned from its flags before it takes the manifest lock.
+// newRepo is one run of add-repo: what it learned from its flags, and then what it did.
 type newRepo struct {
 	dir, slug, agents, fromConfig string
 	servers, confirm              []string
 	render                        bool
 
-	before                    *manifest.Manifest
-	imported, secret, partial []string
-	left                      []migrate.FileNote // files that MCPScope could not clean, of agents that left
+	before, after    *manifest.Manifest
+	backup           string
+	empty            string // the file of fromConfig when it has no servers
+	imported, secret []string
+	partial          []string           // servers with variables or headers that it cannot copy
+	different        []string           // servers that MCPScope has too, with another address or command
+	unusable         []string           // servers whose name or address MCPScope does not take
+	left             []migrate.FileNote // files that MCPScope could not clean, of agents that left
 }
 
 func setupAddRepo(fs *flag.FlagSet) action {
@@ -259,13 +264,14 @@ func setupAddRepo(fs *flag.FlagSet) action {
 		r := newRepo{
 			dir: dir, slug: *slug, agents: *vendors, fromConfig: strings.TrimSpace(*fromConfig),
 			servers: splitList(*servers), confirm: splitList(*confirm),
-			render: !*noRender, imported: []string{}, secret: []string{}, partial: []string{},
+			render: !*noRender, imported: []string{}, secret: []string{}, partial: []string{}, different: []string{}, unusable: []string{},
 		}
 		rendered, err := r.add(*path)
 		if *asJSON && (err == nil || rendered != nil) {
 			if e := printJSON(map[string]any{
 				"slug": r.slug, "path": manifest.ContractHome(dir), "imported_servers": r.imported,
 				"skipped_secret_servers": r.secret, "skipped_incomplete_servers": r.partial, "render": rendered,
+				"skipped_different_servers": r.different, "skipped_unusable_servers": r.unusable, "backup_id": r.backup,
 			}); err == nil {
 				err = e
 			}
@@ -273,30 +279,68 @@ func setupAddRepo(fs *flag.FlagSet) action {
 		if err != nil || *asJSON {
 			return err
 		}
-		say("Connected %s (%s). New agent sessions use it.\n", r.slug, tilde(dir))
+		say("Connected %s (%s).\n", r.slug, tilde(dir))
 		if *slug == "" {
 			sayName(r.before, r.slug, dir)
 		}
-		if len(r.imported) > 0 {
-			say("  new servers in MCPScope: %s\n", join(r.imported))
-		}
-		if len(r.secret) > 0 {
-			say("  left out, because their settings hold a key: %s\n", join(r.secret))
-		}
-		if len(r.partial) > 0 {
-			say("  left out, because they need variables or headers that this command does not copy: %s\n", join(r.partial))
-		}
-		if len(r.left) > 0 {
-			say("MCPScope could not remove everything that it wrote for the agents that left:\n")
-			sayLeft(r.left)
-		}
+		r.print()
 		return nil
 	}
 }
 
-// add saves the repository and writes its config files. The report is not nil after an
-// error when the renderer refused, so that the caller can show why.
+// print says what became of each server, and what is still to do, in the words of adopt.
+func (r *newRepo) print() {
+	var served, reasons []string
+	servers := r.after.Repos[r.slug].Servers
+	for _, name := range slices.Sorted(maps.Keys(servers)) {
+		reason := notServed(r.after, r.slug, name)
+		switch {
+		case reason == nil && servers[name].Enabled:
+			served = append(served, name)
+		case reason != nil && slices.Contains(r.servers, name): // `on` refuses that, but a script of 0.3 can have it here
+			reasons = append(reasons, reason.Error())
+		}
+	}
+	if r.empty != "" {
+		say("  %s has no servers\n", r.empty)
+	}
+	for _, row := range []struct {
+		label string
+		names []string
+	}{
+		{"through MCPScope", served},
+		{"new servers in MCPScope", r.imported},
+		{"left out, because their settings hold a key", r.secret},
+		{"left out, because they need variables or headers that this command does not copy", r.partial},
+		{"left out, because MCPScope has another address or command for it", r.different},
+		{"left out, because MCPScope cannot use its name or address", r.unusable},
+	} {
+		if len(row.names) > 0 {
+			say("  %s: %s\n", row.label, join(row.names))
+		}
+	}
+	for _, reason := range reasons {
+		say("  %s.\n", reason)
+	}
+	if len(r.left) > 0 {
+		say("MCPScope could not remove everything that it wrote for the agents that left:\n")
+		sayLeft(r.left)
+	}
+	switch {
+	case !r.render:
+		say("No config file was written. Do that with: mcpscope render --repo %s\n", r.slug)
+	case len(served) == 0:
+		say("No server goes through MCPScope yet. Turn one on with: mcpscope on <server> --repo %s\n", r.slug)
+	default:
+		say("New agent sessions use it.\n")
+	}
+	say("Undo with: mcpscope restore %s\n", r.backup)
+}
+
+// add saves the repository and writes its config files, both or nothing. The report is not nil
+// after an error when the renderer refused, so that the caller can show why.
 func (r *newRepo) add(path string) (rendered *renderer.Report, err error) {
+	stateDir := manifest.DefaultStateDir()
 	err = manifest.WithLock(path, func() error {
 		if err := checkOldHome(path); err != nil {
 			return err
@@ -311,7 +355,12 @@ func (r *newRepo) add(path string) (rendered *renderer.Report, err error) {
 		if err := r.apply(m); err != nil {
 			return err
 		}
+		if err := r.losesNothing(path, m); err != nil {
+			return err
+		}
+		var agents []string // those that it has, and those that leave
 		if r.render {
+			agents = append(slices.Clone(m.Repos[r.slug].Vendors), r.before.Repos[r.slug].Vendors...)
 			pre, err := renderer.Render(m, renderer.Options{RepoFilter: r.slug, DryRun: true})
 			if err != nil {
 				return err
@@ -321,18 +370,43 @@ func (r *newRepo) add(path string) (rendered *renderer.Report, err error) {
 				return pre.RefusedError()
 			}
 		}
-		if err := manifest.Save(path, m); err != nil {
+		r.after = m
+		r.backup, err = migrate.SaveRepo(stateDir, path, m, r.slug, agents, func() (err error) {
+			if rendered, err = r.write(m); err == nil && rendered.Refused { // somebody changed a file just now
+				err = rendered.RefusedError()
+			}
 			return err
-		}
-		if r.render {
-			rendered, err = r.write(m)
+		})
+		if err != nil {
+			rendered = nil // the files are as they were
 		}
 		return err
 	})
 	if err == nil {
-		tellService(path, manifest.DefaultStateDir())
+		tellService(path, stateDir)
 	}
 	return rendered, err
+}
+
+// losesNothing refuses to connect a folder whose agents would lose servers: its files lead to MCPScope
+// already, because somebody moved it or did not clean it. Only adopt starts with these servers.
+func (r *newRepo) losesNothing(path string, m *manifest.Manifest) error {
+	if _, known := r.before.Repos[r.slug]; known {
+		return nil
+	}
+	has, err := migrate.ServersOf(path, r.dir)
+	if err != nil {
+		return err
+	}
+	lost := slices.DeleteFunc(has, func(name string) bool { return m.Repos[r.slug].Servers[name].Enabled })
+	if len(lost) == 0 {
+		return nil
+	}
+	accepted := ""
+	if len(r.confirm) > 0 {
+		accepted = " --confirm " + strings.Join(r.confirm, ",")
+	}
+	return fmt.Errorf("the config files of this folder already have servers of MCPScope, and its agents would lose these: %s. Keep them with: mcpscope adopt %s%s", join(lost), shellPath(r.dir), accepted)
 }
 
 // write brings the config files up to date. An agent that left loses the entries of MCPScope.
@@ -347,7 +421,7 @@ func (r *newRepo) write(m *manifest.Manifest) (*renderer.Report, error) {
 		rendered.Actions = append(rendered.Actions, cleaned.Actions...)
 		for _, a := range cleaned.Actions {
 			if a.Status == "kept" || refused(a) {
-				r.left = append(r.left, migrate.FileNote{Agent: a.Vendor, Path: a.Path, Reason: a.Detail})
+				r.left = append(r.left, migrate.FileNote{Agent: a.Vendor, Path: a.Path, Reason: a.Detail, Repair: a.Repair})
 			}
 		}
 	}
@@ -421,6 +495,7 @@ func turnOn(repo manifest.RepoConfig, server string) {
 	repo.Servers[server] = toggle
 }
 
+// importServers turns on the servers of a config file. New ones come into the list of MCPScope.
 func (r *newRepo) importServers(m *manifest.Manifest, repo manifest.RepoConfig) error {
 	file, err := manifest.ExpandHome(r.fromConfig)
 	if err != nil {
@@ -433,25 +508,52 @@ func (r *newRepo) importServers(m *manifest.Manifest, repo manifest.RepoConfig) 
 	if err != nil {
 		return fmt.Errorf("read %s: %w", tilde(file), err)
 	}
+	if cfg.ParseError != "" {
+		return fmt.Errorf("cannot read the servers of %s: %s", tilde(file), cfg.ParseError)
+	}
+	if len(cfg.Servers) == 0 {
+		r.empty = tilde(file)
+	}
 	for _, s := range cfg.Servers {
-		if s.Disabled || s.AlreadyBrokered {
-			continue
-		}
-		if s.HasInlineSecrets {
+		known, exists := m.Servers[s.Name]
+		switch {
+		case s.Disabled || s.AlreadyBrokered:
+		case s.HasInlineSecrets:
 			r.secret = append(r.secret, s.Name)
-			continue
-		}
-		if _, exists := m.Servers[s.Name]; !exists {
-			if len(s.EnvKeys)+len(s.HeaderKeys) > 0 { // the scanner tells only their names
-				r.partial = append(r.partial, s.Name)
-				continue
-			}
-			m.Servers[s.Name] = catalogEntry(s)
+		case exists && !sameServer(known, catalogEntry(s)):
+			r.different = append(r.different, s.Name)
+		case exists:
+			turnOn(repo, s.Name)
+		case len(s.EnvKeys)+len(s.HeaderKeys) > 0: // the scanner tells only their names
+			r.partial = append(r.partial, s.Name)
+		case !addServer(m, s):
+			r.unusable = append(r.unusable, s.Name)
+		default:
 			r.imported = append(r.imported, s.Name)
+			turnOn(repo, s.Name)
 		}
-		turnOn(repo, s.Name)
 	}
 	return nil
+}
+
+// sameServer reports whether two entries with the same name lead to the same server.
+func sameServer(a, b manifest.ServerConfig) bool {
+	if a.Transport != "http" || b.Transport != "http" {
+		return a.Transport == b.Transport && a.Command == b.Command && slices.Equal(a.Args, b.Args)
+	}
+	addressA, errA := manifest.CanonicalUpstreamURL(a.URL)
+	addressB, errB := manifest.CanonicalUpstreamURL(b.URL)
+	return errA == nil && errB == nil && addressA == addressB
+}
+
+// addServer puts a new server into the list of MCPScope, unless its name or address cannot be there.
+func addServer(m *manifest.Manifest, s scanner.DiscoveredServer) bool {
+	m.Servers[s.Name] = catalogEntry(s)
+	if m.Validate() == nil {
+		return true
+	}
+	delete(m.Servers, s.Name)
+	return false
 }
 
 func catalogEntry(s scanner.DiscoveredServer) manifest.ServerConfig {

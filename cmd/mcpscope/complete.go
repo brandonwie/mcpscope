@@ -122,7 +122,9 @@ func (l *commandLine) read(words []string) (waiting *flag.Flag) {
 			return nil
 		case !strings.HasPrefix(w, "-") || w == "-":
 			l.args = append(l.args, w)
-		case f == nil || isSwitch(f):
+		case f == nil:
+		case isSwitch(f) && !assigned:
+			_ = f.Value.Set("true")
 		case assigned:
 			_ = f.Value.Set(value)
 		default:
@@ -130,6 +132,12 @@ func (l *commandLine) read(words []string) (waiting *flag.Flag) {
 		}
 	}
 	return waiting
+}
+
+// has reports whether a flag stands on the line with a value.
+func (l *commandLine) has(name string) bool {
+	f := l.flags.Lookup(name)
+	return f != nil && f.Value.String() != f.DefValue
 }
 
 func (l *commandLine) flagValues(f *flag.Flag, word string) []candidate {
@@ -232,9 +240,10 @@ func (l *commandLine) repos() []candidate {
 	return out
 }
 
-// backups lists the backups that are not on the line yet, the newest first.
+// backups lists the backups that are not on the line yet, the newest first. After --last or --older-than
+// the commands take none.
 func (l *commandLine) backups() []candidate {
-	if len(l.args) > 0 && l.args[0] == "list" {
+	if len(l.args) > 0 && l.args[0] == "list" || l.has("last") || l.has("older-than") {
 		return nil
 	}
 	dir := manifest.DefaultStateDir()

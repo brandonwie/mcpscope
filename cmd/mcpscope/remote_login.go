@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -22,6 +23,45 @@ import (
 
 var plainServerName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
+// sshPatience is how long the words of ssh wait for its end. It is a variable for the test.
+var sshPatience = 2 * time.Second
+
+// sshWords keeps what ssh prints, so that an error can say it. When ssh takes longer, a person has to see it
+// at once: it can be a link that allows this connection, or the request to touch a key.
+type sshWords struct {
+	sync.Mutex
+	text        strings.Builder
+	shown, over bool
+}
+
+func (w *sshWords) Write(text []byte) (int, error) {
+	w.Lock()
+	defer w.Unlock()
+	if w.shown {
+		return os.Stderr.Write(text)
+	}
+	return w.text.Write(text)
+}
+
+func (w *sshWords) show() {
+	w.Lock()
+	defer w.Unlock()
+	if !w.over {
+		w.shown = true
+		_, _ = os.Stderr.WriteString(w.text.String())
+	}
+}
+
+// unseen returns, after the end of ssh, what nobody saw yet.
+func (w *sshWords) unseen() string {
+	w.Lock()
+	defer w.Unlock()
+	if w.over = true; w.shown {
+		return ""
+	}
+	return w.text.String()
+}
+
 // loginOverSSH signs in the service on another host with this computer's browser.
 // The OAuth callback listens only on that host's loopback, so the callback port
 // is forwarded until the host reports that it is signed in.
@@ -29,13 +69,21 @@ func loginOverSSH(host, server string, noBrowser, asJSON bool, poll time.Duratio
 	if strings.HasPrefix(host, "-") || !plainServerName.MatchString(server) {
 		return fmt.Errorf("invalid host %q or server %q", host, server)
 	}
+	var lost error // ssh cannot connect, so each other call would only wait again
 	remote := func(command string, out any) error {
-		var said strings.Builder
+		if lost != nil {
+			return lost
+		}
+		var said sshWords
 		cmd := exec.Command("ssh", host, `PATH="$HOME/.local/bin:$PATH" mcpscope `+command+" --json")
 		cmd.Stderr = &said
+		defer time.AfterFunc(sshPatience, said.show).Stop()
 		raw, err := cmd.Output()
-		if err != nil {
-			return remoteError(host, said.String(), err)
+		if words := said.unseen(); err != nil {
+			if err = remoteError(host, words, err); cmd.ProcessState.ExitCode() == noConnection {
+				lost = err
+			}
+			return err
 		}
 		if json.Unmarshal(raw, out) != nil {
 			return fmt.Errorf("the answer of %s is not from mcpscope. Look what its shell prints with: ssh %s true", host, host)
@@ -150,9 +198,12 @@ func loginOverSSH(host, server string, noBrowser, asJSON bool, poll time.Duratio
 	return errors.New("no sign-in within 5 minutes; run the command again")
 }
 
-// remoteError says why a command on another computer failed. ssh ends with 255 when it cannot connect,
-// and a shell with 127 when it does not find the command. A greeting can stand before the words of
-// mcpscope.
+// noConnection is how ssh ends when it cannot connect.
+const noConnection = 255
+
+// remoteError says why a command on another computer failed. A shell ends with 127 when it does not find
+// the command. A greeting can stand before the words of mcpscope. said is empty when a person has seen the
+// words already.
 func remoteError(host, said string, err error) error {
 	said = strings.TrimSpace(said)
 	var exit *exec.ExitError
@@ -161,7 +212,9 @@ func remoteError(host, said string, err error) error {
 		return fmt.Errorf("this computer could not run ssh: %w", err)
 	case exit.ExitCode() == 127:
 		return fmt.Errorf("%s has no mcpscope command. Install MCPScope there first", host)
-	case exit.ExitCode() == 255:
+	case exit.ExitCode() == noConnection && said == "":
+		return fmt.Errorf("ssh could not connect to %s. Try it with: ssh %s", host, host)
+	case exit.ExitCode() == noConnection:
 		return fmt.Errorf("ssh could not connect to %s: %s\nTry it with: ssh %s", host, said, host)
 	case ok:
 		return fmt.Errorf("%s says: %s", host, words)

@@ -65,13 +65,35 @@ func TestOldSettingsMoveFirst(t *testing.T) {
 	if err := os.RemoveAll(manifest.BackupsDir(home)); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := captureRun(t, "migrate-home"); err != nil || !strings.HasPrefix(out, "Nothing moved") || !strings.Contains(out, "left alone: ~/.config/mcpscope/manifest.json") {
+	if out, err := captureRun(t, "migrate-home"); err != nil || !strings.HasPrefix(out, "Nothing moved") || !strings.HasSuffix(out, "left alone: ~/.config/mcpscope/manifest.json\n") {
 		t.Errorf("next to new settings: %v\n%s", err, out)
 	}
 	out, err := captureRun(t, "migrate-home", "--dry-run", "--json")
 	if err != nil || !slices.Contains(decode[struct{ Skipped []string }](t, out).Skipped, old) {
 		t.Errorf("next to new settings: %v\n%s", err, out)
 	}
+}
+
+// The old settings stay in their place, and the backup of their move can be deleted. The settings of today
+// are still the same ones then, and nobody may be told to move them away.
+func TestOldSettingsMoveOnlyOnce(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Setenv("CLAUDE_CONFIG_DIR", home)
+	old := manifest.LegacyManifestPath()
+	writeFile(t, old, readFile(t, path))
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	succeeds(t, "backups delete "+restoreID(t, succeeds(t, "migrate-home", "Moved")), "Deleted 1 backup")
+	if out := succeeds(t, "migrate-home"); out != "There is nothing to move. Everything is in ~.\n" {
+		t.Errorf("without the backup of the move:\n%s", out)
+	}
+	if skipped := decode[struct{ Skipped []string }](t, succeeds(t, "migrate-home --json")).Skipped; skipped == nil || len(skipped) != 0 {
+		t.Errorf("it skipped %v", skipped)
+	}
+	writeFile(t, old, readFile(t, old)+"\n") // somebody uses version 0.2 again
+	succeeds(t, "migrate-home", "left alone: ~/.config/mcpscope/manifest.json")
 }
 
 func TestForceKeepsTheOldManifest(t *testing.T) {
@@ -109,6 +131,20 @@ func TestForceKeepsTheOldManifest(t *testing.T) {
 	}
 	if list, ok := imported["skipped"].([]any); !ok || len(list) != 0 {
 		t.Errorf("a list is never null: %s", out)
+	}
+	if imported["kept_file"] != "" {
+		t.Errorf("there is no damaged file: %s", out)
+	}
+
+	// A program must find each of the damaged files, also after two of them in one second.
+	kept := map[string]bool{}
+	for _, damaged := range []string{"{1", "{2", "{3"} {
+		writeFile(t, path, damaged)
+		file := decode[map[string]any](t, succeeds(t, "import-b3 "+b3+" --force --json"))["kept_file"].(string)
+		if kept[file] || readFile(t, file) != damaged {
+			t.Errorf("%s has %q, want %q", file, readFile(t, file), damaged)
+		}
+		kept[file] = true
 	}
 }
 

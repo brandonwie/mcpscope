@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
@@ -79,8 +80,27 @@ func (r *restoration) undoStartOver(item *BackedUpItem) error {
 	}
 	if after, _, err := describe(item.OriginalPath); err == nil && !after.sameAs(now) {
 		r.rep.RestoredItems = append(r.rep.RestoredItems, item.OriginalPath)
+		r.noteOldFiles(item.OriginalPath)
 	}
 	return nil
+}
+
+// noteOldFiles names the repositories that are back while their config files are not: somebody can have
+// disconnected one with --clean in the meantime.
+func (r *restoration) noteOldFiles(path string) {
+	m, err := manifest.Load(path)
+	if err != nil {
+		return
+	}
+	for _, slug := range sortedKeys(m.Repos) {
+		if _, stayed := r.now.Repos[slug]; stayed {
+			continue
+		}
+		plan, err := renderer.Render(m, renderer.Options{RepoFilter: slug, DryRun: true, StateDir: r.state})
+		if err != nil || plan.Refused || slices.ContainsFunc(plan.Actions, func(a renderer.Action) bool { return a.Status == "would_update" }) {
+			r.skip("%s has no up-to-date config files. Write them with: mcpscope render --repo %s", slug, slug)
+		}
+	}
 }
 
 // readAround reads the settings before and after the start over, and those of today.
@@ -136,8 +156,9 @@ func (r *restoration) mergeSettings() error {
 	return nil
 }
 
-// repoBack gives a repository its old entry again. Its config files did not change, so it needs
-// its old name too: they have it in the addresses of the servers.
+// repoBack gives a repository its old entry again. The start over did not touch its config files, so it
+// needs its old name too: they have it in the addresses of the servers. noteOldFiles looks whether they
+// are still there.
 func (r *restoration) repoBack(slug string, entry manifest.RepoConfig) {
 	folder := renderer.Tilde(repoFolder(entry))
 	if today := connectedAt(r.next, repoFolder(entry)); today != "" {

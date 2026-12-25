@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -82,6 +84,34 @@ func TestDeleteBackups(t *testing.T) {
 	succeeds(t, "restore "+last, "Put api-server back")
 }
 
+// A restore reads its backup under the lock of the settings, so to delete one waits for that lock.
+func TestDeleteBackupsNeedsTheLock(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	id := restoreID(t, succeeds(t, "adopt "+filepath.Join(home, "api-server")))
+	receipt := filepath.Join(manifest.BackupsDir(home), id, "receipt.json")
+
+	lock := path + ".lock"
+	if err := errors.Join(os.Remove(lock), os.Mkdir(lock, 0o700)); err != nil { // so nobody can get it
+		t.Fatal(err)
+	}
+	out, err := captureRun(t, "backups", "delete", id, "--json")
+	if got := decode[struct{ Deleted []string }](t, out).Deleted; err == nil || got == nil || len(got) != 0 {
+		t.Errorf("without the lock: deleted %v, %v", got, err)
+	}
+	if out, err := captureRun(t, "backups", "delete", id); err == nil || strings.Contains(out, "Deleted") {
+		t.Errorf("without the lock: %v\n%s", err, out)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+
+	running := whileLocked(t, path, func() { readFile(t, receipt) }, []string{"backups", "delete", id})[0]
+	if code := running.exitCode(t); code != 0 || len(backupIDs(t)) != 0 {
+		t.Errorf("exit %d, %s left %v", code, running.stderr.String(), backupIDs(t))
+	}
+}
+
 func TestRestoreTheLastChange(t *testing.T) {
 	home := testHome(t)
 	path := saveFixture(t, home)
@@ -93,7 +123,9 @@ func TestRestoreTheLastChange(t *testing.T) {
 			t.Errorf("%s: %v", line, err)
 		}
 	}
-	refuses(t, "restore --last", "there is no change to take back")
+	// A switch has no backup, so a person must read here how to take it back.
+	refuses(t, "restore --last", "there is no backup to restore. Connecting, ", "Take a switch back with mcpscope on or off")
+	succeeds(t, "backups", "There are no backups. Connecting, ", "Take a switch back with mcpscope on or off.\n")
 	succeeds(t, "adopt api-server")
 	id := restoreID(t, succeeds(t, "adopt mobile-app"))
 	rep := decode[migrate.RestoreReport](t, succeeds(t, "restore --last --json"))
@@ -107,5 +139,41 @@ func TestRestoreTheLastChange(t *testing.T) {
 	// The newest backup is that of the restore now, and the change before it is taken back.
 	refuses(t, "restore --last", "taken back already", "connected mobile-app", "mcpscope restore <backup-id>")
 	succeeds(t, "restore "+rep.UndoBackupID, "Put mobile-app back")
-	succeeds(t, "restore --last", "Put mobile-app back") // it is there again, so this takes it back again
+	succeeds(t, "restore --last", "Put mobile-app back", " This took back: connected mobile-app.\n", "Undo with: ") // it is there again, so this takes it back again
+	if out := succeeds(t, "restore "+id, "Nothing had to change. The backup is of ", ": connected mobile-app.\n"); strings.Contains(out, "Undo with") {
+		t.Errorf("there is nothing to undo:\n%s", out)
+	}
+}
+
+// Version 0.3 did not write down which servers an import added.
+func TestRestoreAnImportOfAnOldVersion(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Setenv("CLAUDE_CONFIG_DIR", home)
+	config := filepath.Join(home, ".claude.json")
+	writeFile(t, config, `{"mcpServers":{"figma":{"url":"https://figma.example.com/mcp"},"stripe":{"url":"https://stripe.example.com/mcp"}}}`)
+	id := decode[struct {
+		BackupID string `json:"backup_id"`
+	}](t, succeeds(t, "onboard --apply --json")).BackupID
+	receipt := filepath.Join(manifest.BackupsDir(home), id, "receipt.json")
+	rec := decode[map[string]any](t, readFile(t, receipt))
+	for _, item := range rec["items"].([]any) {
+		delete(item.(map[string]any), "after_rel")
+	}
+	old, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, receipt, string(old))
+	writeFile(t, config, `{"mcpServers":{"stripe":{"url":"https://stripe.example.com/mcp"}}}`) // the person took figma out
+
+	const stays = "figma stays, because MCPScope cannot tell whether this import added it. Remove it with: mcpscope remove figma"
+	succeeds(t, "restore "+id, "Took back what MCPScope did at ", ": imported servers.\n", "  "+stays+"\n")
+	if m := readManifest(t, path); m.Servers["figma"].URL == "" || m.Servers["stripe"].URL != "" {
+		t.Errorf("%+v", m.Servers)
+	}
+	succeeds(t, "restore "+id, "Nothing had to change.", "  "+stays+"\n")
+	if rep := decode[migrate.RestoreReport](t, succeeds(t, "restore "+id+" --json")); !slices.Contains(rep.Skipped, stays) {
+		t.Errorf("%+v", rep)
+	}
 }
