@@ -218,6 +218,7 @@ func TestAdoptWithAFileOfTheUser(t *testing.T) {
 		"local":         {`{"command":"npx","args":["-y","@playwright/mcp"]}`, "left as they are: own", false},
 		"holds a key":   {`{"type":"http","url":"https://figma.example.com/mcp","headers":{"X-Api-Key":"made-up-value"}}`, "left as they are, because they hold a key: own", false},
 		"other address": {`{"type":"http","url":"http://192.168.1.2/mcp"}`, "left as they are: own (MCPScope cannot use its name or address)", false},
+		"known name":    {`{"type":"http","url":"https://figma.example.com/mcp"},"linear":{"type":"http","url":"https://other.example.com/mcp"}`, "left as they are: linear (MCPScope has another address for it)", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home := testHome(t)
@@ -392,6 +393,23 @@ func TestRemoveRepoOfAWorktree(t *testing.T) {
 	succeeds(t, "remove-repo web-app-fix --clean", "It is a worktree of web-app, so its agents get the servers of web-app now.")
 	if got := readFile(t, "web-app-fix/.mcp.json"); !strings.Contains(got, "/web-app/") || strings.Contains(got, "/web-app-fix/") {
 		t.Errorf("the worktree does not have the servers of web-app: %s", got)
+	}
+}
+
+// A command that takes the entries out is better than to do it by hand.
+func TestWhatStaysNamesItsRepair(t *testing.T) {
+	home := testHome(t)
+	file := filepath.Join(home, "web-app", ".mcp.json")
+	writeFile(t, file, `{"mcpServers":{"linear":{"type":"http","url":"http://127.0.0.1:8787/mcp/r/web-app/s/linear"}}}`)
+	note := migrate.FileNote{Agent: "claude", Path: file, Reason: "its folder is connected as shop"}
+	for repair, want := range map[string]string{
+		"":                                  "  ~/web-app/.mcp.json: its folder is connected as shop. Take out by hand: linear\n",
+		"mcpscope remove-repo shop --clean": "  ~/web-app/.mcp.json: its folder is connected as shop. Remove them with: mcpscope remove-repo shop --clean\n",
+	} {
+		note.Repair = repair
+		if out, _ := capture(t, func() error { sayLeft([]migrate.FileNote{note}); return nil }); out != want {
+			t.Errorf("%q, want %q", out, want)
+		}
 	}
 }
 
