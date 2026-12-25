@@ -332,9 +332,12 @@ func TestCodexWorktreeFollowsMainFolderTrust(t *testing.T) {
 		{"only another repo trusted", row("/other", "trusted"), false},
 		{"worktree trusted alone", row("/wt", "trusted"), true},
 		{"worktree set untrusted", row("/r", "trusted") + row("/wt", "untrusted"), false},
+		{"with comments", "[projects.\"/r\"] # the main folder\ntrust_level = \"trusted\" # yes\n", true},
+		{"in single quotes", "[projects.'/r']\ntrust_level = 'trusted'\n", true},
 	} {
-		if got := CodexTrusted(c.toml, "/r", "/wt"); got != c.want {
-			t.Errorf("%s: got %v", c.name, got)
+		trust, err := ReadCodexTrust(c.toml)
+		if got := trust.Trusts("/r", "/wt"); got != c.want || err != nil {
+			t.Errorf("%s: got %v, %v", c.name, got, err)
 		}
 	}
 }

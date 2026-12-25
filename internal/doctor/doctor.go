@@ -212,6 +212,7 @@ func some(names []string) string {
 func (r *Report) checkCodexTrust(m *manifest.Manifest) {
 	config := filepath.Join(agentDir("CODEX_HOME", ".codex"), "config.toml")
 	raw, err := os.ReadFile(config)
+	trust, mistake := audit.ReadCodexTrust(string(raw))
 	var used bool
 	var untrusted, open []string
 	for _, slug := range slices.Sorted(maps.Keys(m.Repos)) {
@@ -229,12 +230,12 @@ func (r *Report) checkCodexTrust(m *manifest.Manifest) {
 			main = place.Main
 		}
 		for _, dir := range append([]string{root}, audit.CoveredWorktrees(m, root, repo)...) {
-			if audit.CodexTrusted(string(raw), main, dir) {
+			if trust.Trusts(main, dir) {
 				continue
 			}
 			untrusted = append(untrusted, dir)
 			// A worktree follows its main folder, so accepting that one is enough.
-			if dir == root || audit.CodexTrusted(string(raw), main, root) {
+			if dir == root || trust.Trusts(main, root) {
 				open = append(open, words.Path(dir))
 			}
 		}
@@ -243,14 +244,20 @@ func (r *Report) checkCodexTrust(m *manifest.Manifest) {
 	switch {
 	case !used:
 		c = CheckResult{c.Name, "ok", "no managed repo uses Codex", "No connected repository uses Codex.", ""}
+	case err == nil && mistake != nil:
+		c.Detail = fmt.Sprintf("could not parse %s: %v (skipping Codex trust audit)", config, mistake)
+		c.Message = fmt.Sprintf("MCPScope cannot read %s: %v. So it does not know which folders Codex trusts.", words.Path(config), mistake)
+		c.Remediation = "Repair the file. Codex cannot use it either."
 	case len(untrusted) == 0:
 		c = CheckResult{c.Name, "ok", "Codex trusts every managed repo and linked worktree", "Codex trusts all your repositories.", ""}
+	case errors.Is(err, os.ErrNotExist): // a new connection includes Codex, also for people who do not have it
+		c = CheckResult{c.Name, "ok", config + " does not exist", "Codex has no settings file here. When you open Codex in one of your repositories, it asks once if you trust it.", ""}
 	case err != nil:
 		c.Detail = fmt.Sprintf("could not read %s (skipping Codex trust audit)", config)
-		c.Message = "MCPScope cannot read " + words.Path(config) + ", so it does not know whether Codex trusts these folders: " + some(open) + "."
+		c.Message = "MCPScope cannot read " + words.Path(config) + ", so it does not know whether Codex trusts these folders: " + words.Some(open) + "."
 	default:
 		c.Detail = fmt.Sprintf("missing realpath trust_level = \"trusted\" in %s for: %s", config, strings.Join(untrusted, ", "))
-		c.Message = "Codex does not trust these folders yet, so it ignores their settings: " + some(open) + "."
+		c.Message = "Codex does not trust these folders yet, so it ignores their settings: " + words.Some(open) + "."
 	}
 	r.add(c)
 }

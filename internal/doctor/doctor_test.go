@@ -255,10 +255,19 @@ func TestHealthNamesTheFoldersToOpenInCodex(t *testing.T) {
 	check("ok", "uses Codex", "No connected repository uses Codex.")
 
 	connect(m, "web-app", webApp, "claude", "codex")
-	check("warn", "could not read", "these folders: ~/web-app.")
 	config := filepath.Join(home, ".codex", "config.toml")
+	check("ok", config+" does not exist", "it asks once if you trust it.")
+	if err := os.MkdirAll(config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	check("warn", "could not read", "these folders: ~/web-app.")
+	if err := os.Remove(config); err != nil {
+		t.Fatal(err)
+	}
 	write(t, config, "")
 	check("warn", webApp+", "+worktree, "their settings: ~/web-app.")
+	write(t, config, "[projects.\""+webApp+"\"\ntrust_level = \"trusted\"\n")
+	check("warn", "could not parse", "MCPScope cannot read ~/.codex/config.toml: line 1: the name of a group is not complete, or has no ] at its end. So it does not know which folders Codex trusts.")
 	write(t, config, "[projects.\""+webApp+"\"]\ntrust_level = \"trusted\"\n")
 	check("ok", "trusts every", "Codex trusts all your repositories.")
 
