@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
 func TestHeaderBindingAndConcurrentVaultWriters(t *testing.T) {
+	setPatience(t, time.Minute) // the last of the writers waits for all others
 	dir := t.TempDir()
 	const ref = manifest.VaultedHeaderPrefix + "docs/key"
 	const endpoint = "https://example.com/mcp"

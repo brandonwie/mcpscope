@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/brandonwie/mcpscope/internal/cache"
 	"github.com/brandonwie/mcpscope/internal/failure"
@@ -30,18 +31,25 @@ type proxyMemory struct {
 	userPath stdio.UserPath
 	retries  retries
 	refused  refusedAccounts
+	saver    saver
 	// kept has the servers whose last error is the answer to a request such as tools/call. No check
 	// makes such a request, so only an agent can show that it works again. Guarded by Daemon.mu.
 	kept map[*serverState]bool
+	// lists has the tool lists that came in pages so far, see tools.go. Guarded by Daemon.mu.
+	lists     map[*serverState]*toolList
+	listLimit time.Duration // for tests. Zero stands for requestLimit.
 }
 
-// keep also forgets the servers that somebody reset or removed.
-func (p *proxyMemory) keep(st *serverState) {
-	if p.kept == nil {
-		p.kept = map[*serverState]bool{}
+func (p *proxyMemory) keep(st *serverState) { p.kept = remember(p.kept, st, true) }
+
+// remember stores value for a server. It also forgets the servers that somebody reset or removed.
+func remember[V any](memory map[*serverState]V, st *serverState, value V) map[*serverState]V {
+	if memory == nil {
+		memory = map[*serverState]V{}
 	}
-	maps.DeleteFunc(p.kept, func(old *serverState, _ bool) bool { return old.ctx.Err() != nil })
-	p.kept[st] = true
+	maps.DeleteFunc(memory, func(old *serverState, _ V) bool { return old.ctx.Err() != nil })
+	memory[st] = value
+	return memory
 }
 
 type rpcRequest struct {
@@ -149,7 +157,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	timeout := 60 * time.Second
+	timeout := requestLimit
 	if req.Method == "tools/call" {
 		timeout = 5 * time.Minute
 	}
@@ -387,13 +395,17 @@ func (d *Daemon) callUpstreamToolsList(ctx context.Context, u upstream, req rpcR
 	key := u.cacheKey(req.Method, req.Params)
 	load := func(ctx context.Context) ([]byte, bool, time.Duration, error) {
 		raw, err := d.forwardGranted(ctx, u, req)
+		var params struct{ Cursor json.RawMessage }
+		_ = json.Unmarshal(req.Params, &params)
+		cursor := cursorOf(params.Cursor)
 		if req.Method == "tools/list" {
-			if err == nil {
-				d.updateReadOnlyIndex(u.key.server, u.st, raw)
-			} else if !errors.Is(err, context.Canceled) {
-				// Agents get no tools now, whatever the server had before.
-				d.changeServer(u.key.server, u.st, func() { u.st.toolCount, u.st.readOnlyTools = 0, map[string]bool{} })
-			}
+			d.learnTools(u, cursor, raw, err)
+		}
+		var refusal *upstreamRPCError
+		if cursor != "" && errors.As(err, &refusal) {
+			// The server can have forgotten this cursor since a page with it came into the cache. With
+			// that page every agent would end here again.
+			d.cache.InvalidateServer(u.key.server)
 		}
 		return raw, true, extractTTL(raw), err
 	}
@@ -477,7 +489,7 @@ func (d *Daemon) warmUpstreamTools(ctx context.Context, serverID string) error {
 		return err
 	}
 	u := upstream{key: scope{server: serverID}, srv: srv, st: st, g: grant{ctx: st.ctx}, check: true}
-	_, _, err := d.callUpstreamToolsList(ctx, u, rpcRequest{Method: "tools/list", Params: json.RawMessage("{}")}, true)
+	_, err := d.allTools(ctx, u, true)
 	return err
 }
 
@@ -889,6 +901,9 @@ func (d *Daemon) listenUpstream(ctx context.Context, id string, srv manifest.Ser
 }
 
 func (d *Daemon) upstreamChanged(id string) {
+	d.mu.Lock()
+	d.proxy.listChanged(d.states[id])
+	d.mu.Unlock()
 	d.cache.InvalidateServer(id)
 	d.hub.broadcast(scope{server: id})
 }
@@ -931,33 +946,6 @@ func (d *Daemon) readRPC(resp *http.Response, serverID string, id int64) (rpcRes
 	return result, nil
 }
 
-func (d *Daemon) updateReadOnlyIndex(serverID string, st *serverState, rawToolsResult []byte) {
-	var doc struct {
-		Tools []struct {
-			Name        string `json:"name"`
-			Annotations *struct {
-				ReadOnlyHint    *bool `json:"readOnlyHint"`
-				DestructiveHint *bool `json:"destructiveHint"`
-			} `json:"annotations"`
-		} `json:"tools"`
-	}
-	if err := json.Unmarshal(rawToolsResult, &doc); err != nil {
-		return
-	}
-	ro := make(map[string]bool)
-	for _, t := range doc.Tools {
-		if t.Annotations != nil && t.Annotations.ReadOnlyHint != nil && *t.Annotations.ReadOnlyHint {
-			if t.Annotations.DestructiveHint == nil || !*t.Annotations.DestructiveHint {
-				ro[t.Name] = true
-			}
-		}
-	}
-	d.changeServer(serverID, st, func() {
-		st.toolCount = len(doc.Tools)
-		st.readOnlyTools = ro
-	})
-}
-
 func isTier1Method(method string) bool {
 	switch method {
 	case "tools/list", "resources/list", "resources/templates/list", "prompts/list":
@@ -974,27 +962,30 @@ func isToolResultError(raw []byte) bool {
 	return json.Unmarshal(raw, &doc) == nil && doc.IsError
 }
 
+// longestTTL is for a server that lets agents keep its lists for very long.
+const longestTTL = 30 * time.Minute
+
 func extractTTL(raw []byte) time.Duration {
 	var doc struct {
 		TTLMS int64 `json:"ttlMs"`
 	}
 	if json.Unmarshal(raw, &doc) == nil && doc.TTLMS > 0 {
-		d := time.Duration(doc.TTLMS) * time.Millisecond
-		if d > 30*time.Minute {
-			return 30 * time.Minute
-		}
-		return d
+		return time.Duration(min(doc.TTLMS, longestTTL.Milliseconds())) * time.Millisecond
 	}
 	return 0
 }
 
+// canonicalJSON gives requests that ask the same the same text, and two others never. So a number
+// stays the text that it is, because a float64 rounds a long ID.
 func canonicalJSON(raw json.RawMessage) []byte {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return []byte("{}")
 	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
 	var v any
-	if err := json.Unmarshal(trimmed, &v); err != nil {
+	if err := dec.Decode(&v); err != nil {
 		return trimmed
 	}
 	if v == nil {
@@ -1010,7 +1001,8 @@ func canonicalJSON(raw json.RawMessage) []byte {
 		}
 	}
 	out, err := json.Marshal(v) // Go's encoding/json deterministically sorts map keys!
-	if err != nil {
+	// Go reads each half of a character as the same U+FFFD. Then only the text itself is exact.
+	if err != nil || bytes.ContainsRune(out, utf8.RuneError) {
 		return trimmed
 	}
 	return out
@@ -1047,29 +1039,6 @@ var errNoVariable = errors.New("missing header environment variable")
 
 func vaultRejected(id string) error {
 	return fmt.Errorf("upstream %s rejected vaulted header (HTTP 401)", id)
-}
-
-// renewalGrace is how long the end of the service waits for a token server. The app and the commands
-// wait about 5 seconds for the end of the service.
-const renewalGrace = 4 * time.Second
-
-// renewal returns the context for a request that can renew a sign-in. A token server can replace the
-// old tokens as soon as it has that request, so without its answer the sign-in is lost. An agent that
-// gives up does not end it, and Shutdown waits for done, but not much longer than grace.
-func (d *Daemon) renewal(grace time.Duration) (ctx context.Context, done func(), err error) {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	if err := d.root.Err(); err != nil {
-		return nil, nil, err
-	}
-	d.bridgeWG.Add(1)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	stop := context.AfterFunc(d.root, func() { time.AfterFunc(grace, cancel) })
-	return ctx, func() {
-		stop()
-		cancel()
-		d.bridgeWG.Done()
-	}, nil
 }
 
 func (d *Daemon) applyUpstreamAuth(req *http.Request, serverID string, srv manifest.ServerConfig, forceRefresh bool) error {

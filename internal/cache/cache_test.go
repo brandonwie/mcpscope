@@ -200,3 +200,60 @@ func TestSingleflightLeaderCancelDoesNotFailHealthyWaiter(t *testing.T) {
 		t.Fatal("timed out waiting for coalesced waiter")
 	}
 }
+
+// Somebody takes the limits out of the settings again while the service runs. An answer that is
+// older than the limit of now is then too old, also when it came under a longer one.
+func TestRemovedLimitsGoBackToTheDefaults(t *testing.T) {
+	const day = 24 * time.Hour
+	c := New(Config{MaxEntries: 2, Tier1TTL: day, Tier2TTL: day})
+	ask := func(key string, tier Tier, own time.Duration) string {
+		t.Helper()
+		_, status, err := c.GetOrLoad(context.Background(), "notion", tier, key, true, false, func(context.Context) ([]byte, bool, time.Duration, error) {
+			return []byte("answer"), true, own, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return status
+	}
+	age := func(key string, by time.Duration) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		ent := c.items[key].Value.(*Entry)
+		ent.CreatedAt = ent.CreatedAt.Add(-by)
+	}
+	ask("too many", Tier1Discovery, 0)
+	c.UpdateConfig(Config{MaxEntries: 1, Tier1TTL: day, Tier2TTL: day})
+	ask("the newest", Tier1Discovery, 0)
+	if st := c.Stats(); st.Entries != 1 || st.MaxEntries != 1 {
+		t.Fatalf("a lower limit: %+v", st)
+	}
+	c.UpdateConfig(Config{MaxEntries: 9, Tier1TTL: day, Tier2TTL: day})
+	for _, kept := range []struct {
+		key  string
+		tier Tier
+		own  time.Duration // the server can name the time itself
+		age  time.Duration
+		want string
+	}{
+		{"new list", Tier1Discovery, 0, 4 * time.Minute, "HIT"},
+		{"old list", Tier1Discovery, 0, 6 * time.Minute, "MISS"},
+		{"list of a server that said how long", Tier1Discovery, 20 * time.Minute, 6 * time.Minute, "HIT"},
+		{"new answer", Tier2ReadOnly, 0, 30 * time.Second, "HIT"},
+		{"old answer", Tier2ReadOnly, 0, 90 * time.Second, "MISS"},
+	} {
+		c.UpdateConfig(Config{MaxEntries: 9, Tier1TTL: day, Tier2TTL: day})
+		ask(kept.key, kept.tier, kept.own)
+		age(kept.key, kept.age)
+		if got := ask(kept.key, kept.tier, kept.own); got != "HIT" {
+			t.Errorf("%s under the long limit: %s", kept.key, got)
+		}
+		c.UpdateConfig(Config{})
+		if got := ask(kept.key, kept.tier, kept.own); got != kept.want {
+			t.Errorf("%s after the limits are gone: %s, want %s", kept.key, got, kept.want)
+		}
+	}
+	if got, want := c.cfg, New(Config{}).cfg; got != want || c.Stats().MaxEntries != want.MaxEntries {
+		t.Errorf("the limits are %+v (%d answers), want %+v", got, c.Stats().MaxEntries, want)
+	}
+}

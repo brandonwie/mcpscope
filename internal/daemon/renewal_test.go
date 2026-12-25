@@ -6,9 +6,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -62,6 +64,26 @@ func startRenewal(t *testing.T, refuse bool) renewal {
 	return r
 }
 
+// lockVault takes the lock of the vault like a command that hangs while it has it.
+func lockVault(t *testing.T, d *Daemon) (release func()) {
+	t.Helper()
+	other, err := os.OpenFile(filepath.Join(manifest.VaultDir(d.opts.StateDir), "vault.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	noErr(t, err)
+	release = func() { other.Close() }
+	t.Cleanup(release)
+	noErr(t, syscall.Flock(int(other.Fd()), syscall.LOCK_EX))
+	return release
+}
+
+// inVault returns the access token of notion that is in the file.
+func inVault(t *testing.T, r renewal) string {
+	t.Helper()
+	store, err := oauth.NewStore(r.d.opts.StateDir)
+	noErr(t, err)
+	rec, _ := store.Get("notion", r.url)
+	return rec.AccessToken
+}
+
 // The answer of a token server must reach the vault, whatever happens meanwhile, because the old
 // tokens are gone. But it must not replace what a person did meanwhile.
 func TestChangesDuringARenewal(t *testing.T) {
@@ -101,13 +123,116 @@ func TestChangesDuringARenewal(t *testing.T) {
 	}
 }
 
-// An update of the app restarts the service, also while a token server works.
+// An update of the app restarts the service, also while a token server works, or while a command that
+// needs a moment has the lock of the vault.
 func TestRestartDuringARenewal(t *testing.T) {
+	for name, locked := range map[string]bool{"free vault": false, "locked vault": true} {
+		t.Run(name, func(t *testing.T) {
+			r := startRenewal(t, false)
+			release := func() {}
+			if locked {
+				release = lockVault(t, r.d)
+			}
+			time.AfterFunc(100*time.Millisecond, func() {
+				r.answer()
+				<-r.done // by then, the service had its first try to save
+				release()
+			})
+			d, _ := restart(t, r.d, time.Hour, time.Hour)
+			if got := asAgent(t, d, "notion", "tools/list", "{}"); !strings.Contains(got, `"search"`) {
+				t.Fatalf("the sign-in is lost: %s", got)
+			}
+		})
+	}
+}
+
+// Another command can hang while it has the lock of the vault. Nobody waits for it, and a person
+// learns that the new sign-in is not saved.
+func TestRenewalWithoutTheVault(t *testing.T) {
 	r := startRenewal(t, false)
-	time.AfterFunc(100*time.Millisecond, r.answer)
-	d, _ := restart(t, r.d, time.Hour, time.Hour)
-	if got := asAgent(t, d, "notion", "tools/list", "{}"); !strings.Contains(got, `"search"`) {
-		t.Fatalf("the sign-in is lost: %s", got)
+	r.d.proxy.saver.notice = time.Millisecond
+	release := lockVault(t, r.d)
+	r.answer()
+	<-r.done
+	for n := range 2 { // the saver starts anew for the next renewal
+		if got := asAgent(t, r.d, "notion", "tools/list", "{}"); !strings.Contains(got, `"search"`) {
+			t.Fatalf("the agent got %s", got)
+		}
+		if !serverStatus(t, r.client, "notion").Authenticated {
+			t.Error("the status calls notion signed out")
+		}
+		var row broker.ActivityEvent
+		saved := func(ok bool) func() bool {
+			return func() bool {
+				row = lastActivity(t, r.client)
+				return row.Method == "sign-in/save" && (row.Error == "") == ok
+			}
+		}
+		waitFor(t, "the row about the sign-in", saved(false))
+		if want := "The service could not save the new sign-in of notion yet: another mcpscope command uses the key store. " +
+			"If the service stops before that works, sign in again with: mcpscope login notion"; row.Server != "notion" || row.StatusCode != 500 || row.Reason != want {
+			t.Errorf("the row is %+v", row)
+		}
+		if got := inVault(t, r); got != fmt.Sprint("access-", n) {
+			t.Errorf("the vault has %s in spite of its lock", got)
+		}
+		release()
+		waitFor(t, "the row about the end of that", saved(true))
+		if got := inVault(t, r); got != fmt.Sprint("access-", n+1) {
+			t.Errorf("the vault has %s", got)
+		}
+		if n == 0 {
+			rec, _ := r.d.oauth.Store.Get("notion", r.url)
+			rec.ExpiresAt = time.Now().Add(-time.Hour)
+			noErr(t, r.d.oauth.Store.Put(rec))
+			release = lockVault(t, r.d)
+		}
+	}
+}
+
+// A look at the status waits behind a sign-out, which waits for the lock of the vault. That must end
+// before `mcpscope status` gives up and calls the service dead.
+func TestSignOutWithoutTheVault(t *testing.T) {
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"notion": remoteServer("https://notion.invalid/mcp")}))
+	signInto(t, d, client, "notion", "https://notion.invalid/mcp")
+	lockVault(t, d)
+	signedOut := make(chan error, 1)
+	go func() { signedOut <- client.LogoutServer(context.Background(), "notion") }()
+	time.Sleep(100 * time.Millisecond) // by then, the sign-out waits
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := client.ListServers(ctx); err != nil {
+		t.Errorf("the status: %v", err)
+	}
+	if err := <-signedOut; err == nil || !strings.Contains(err.Error(), "another mcpscope command uses the key store") {
+		t.Errorf("the sign-out says %v", err)
+	}
+	if !serverStatus(t, client, "notion").Authenticated {
+		t.Error("notion is signed out")
+	}
+}
+
+// The service ends although somebody keeps the lock of the vault. Its log says what is lost, because
+// nobody can look at the activity any more.
+func TestEndWithoutTheVault(t *testing.T) {
+	log, err := os.Create(filepath.Join(t.TempDir(), "service.log"))
+	noErr(t, err)
+	stderr := os.Stderr
+	os.Stderr = log
+	t.Cleanup(func() { os.Stderr = stderr; log.Close() })
+	r := startRenewal(t, false)
+	lockVault(t, r.d)
+	r.answer()
+	<-r.done
+	started := time.Now()
+	noErr(t, r.d.Shutdown(context.Background()))
+	if waited := time.Since(started); waited > 30*time.Second {
+		t.Errorf("the service ended after %s", waited)
+	}
+	raw, err := os.ReadFile(log.Name())
+	noErr(t, err)
+	if !strings.Contains(string(raw), "mcpscope login notion") {
+		t.Errorf("the log says %q", raw)
 	}
 }
 

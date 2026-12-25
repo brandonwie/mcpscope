@@ -55,6 +55,7 @@ type Store struct {
 	encPath string
 	records map[string]TokenRecord
 	file    os.FileInfo
+	renewed map[string]renewedSignIn // what is not in the file yet, by the same key, see replace
 }
 
 // NewStore opens or initializes the encrypted token vault inside stateDir.
@@ -79,6 +80,7 @@ func NewStore(stateDir string) (*Store, error) {
 		keyPath: filepath.Join(stateDir, "vault.key"),
 		encPath: filepath.Join(stateDir, "tokens.enc"),
 		records: map[string]TokenRecord{},
+		renewed: map[string]renewedSignIn{},
 	}
 	if err := s.load(); err != nil {
 		return nil, err
@@ -100,19 +102,25 @@ func BindingKey(serverID, upstreamURL string) string {
 func (s *Store) Get(serverID, upstreamURL string) (TokenRecord, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	key := BindingKey(serverID, upstreamURL)
 	if err := s.reloadIfChangedLocked(); err != nil {
-		return TokenRecord{}, false
+		unsaved, ok := s.renewed[key]
+		return unsaved.rec, ok
 	}
-	rec, ok := s.records[BindingKey(serverID, upstreamURL)]
+	rec, ok := s.records[key]
 	return rec, ok
 }
 
 // WithWriteLock serializes read-modify-write transactions across daemon and CLI
 // processes. The callback must use the supplied writer, never reenter Store.
-func (s *Store) WithWriteLock(fn func(*Writer) error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return WithVaultLock(s.dir, func() error {
+func (s *Store) WithWriteLock(fn func(*Writer) error) error { return s.write(lockLimit, fn) }
+
+// write takes the mutex only when it has the lock. Another process can keep the lock for long, and
+// Get, which needs the mutex, must not wait for that.
+func (s *Store) write(limit time.Duration, fn func(*Writer) error) error {
+	return withVaultLock(s.dir, limit, func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
 		if err := s.loadLocked(); err != nil {
 			return err
 		}
@@ -121,8 +129,17 @@ func (s *Store) WithWriteLock(fn func(*Writer) error) error {
 	})
 }
 
+// ErrBusy ends the wait for the vault when another process does not let go of it.
+var ErrBusy = errors.New("another mcpscope command uses the key store, so nothing was changed here. Try again when it is done, or stop it when it hangs")
+
+// lockLimit is the patience of a writer that finds the vault locked. A status request can wait behind
+// a sign-out, and the commands give the service only 3 to 5 seconds. It is a variable for the test.
+var lockLimit = 2 * time.Second
+
 // WithVaultLock also protects restore, which may need to replace an unreadable vault.
-func WithVaultLock(dir string, fn func() error) error {
+func WithVaultLock(dir string, fn func() error) error { return withVaultLock(dir, lockLimit, fn) }
+
+func withVaultLock(dir string, limit time.Duration, fn func() error) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
@@ -131,11 +148,27 @@ func WithVaultLock(dir string, fn func() error) error {
 		return err
 	}
 	defer f.Close()
-	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	if err = waitForLock(int(f.Fd()), limit); err != nil {
 		return err
 	}
 	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 	return fn()
+}
+
+// waitForLock tries at least once.
+func waitForLock(fd int, limit time.Duration) error {
+	for start := time.Now(); ; time.Sleep(25 * time.Millisecond) {
+		err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			return fmt.Errorf("lock the key store: %w", err)
+		}
+		if time.Since(start) >= limit {
+			return ErrBusy
+		}
+	}
 }
 
 type Writer struct{ s *Store }
@@ -147,19 +180,10 @@ func (w *Writer) put(rec TokenRecord) error {
 	return w.s.saveLocked()
 }
 
+// Put has more patience than other writers: a sign-in in the browser gives these tokens only once, and
+// nobody waits behind it.
 func (s *Store) Put(rec TokenRecord) error {
-	return s.WithWriteLock(func(w *Writer) error { return w.put(rec) })
-}
-
-// replace puts rec in the place of the sign-in that has this refresh token. Without that sign-in it
-// changes nothing.
-func (s *Store) replace(refreshToken string, rec TokenRecord) error {
-	return s.WithWriteLock(func(w *Writer) error {
-		if now, ok := s.records[BindingKey(rec.ServerID, rec.UpstreamURL)]; !ok || now.RefreshToken != refreshToken {
-			return ErrAccountChanged
-		}
-		return w.put(rec)
-	})
+	return s.write(5*lockLimit, func(w *Writer) error { return w.put(rec) })
 }
 
 func (s *Store) Delete(serverID, upstreamURL string) error {
@@ -269,7 +293,16 @@ func (s *Store) load() error {
 	return s.loadLocked()
 }
 
+// loadLocked puts the renewed sign-ins on top of what is in the file.
 func (s *Store) loadLocked() error {
+	if err := s.readLocked(); err != nil {
+		return err
+	}
+	s.addRenewedLocked()
+	return nil
+}
+
+func (s *Store) readLocked() error {
 	s.file = nil
 	s.records = map[string]TokenRecord{}
 	fi, statErr := os.Stat(s.encPath)
@@ -346,6 +379,7 @@ func (s *Store) saveLocked() error {
 	if err := atomicWrite(s.encPath, sealed, 0o600); err != nil {
 		return err
 	}
+	clear(s.renewed) // they were in records since loadLocked
 	if fi, err := os.Stat(s.encPath); err == nil {
 		s.file = fi
 	}

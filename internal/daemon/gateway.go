@@ -288,7 +288,8 @@ type gatewayTool struct {
 	Annotations       struct{ ReadOnlyHint bool }
 }
 
-// gatewayTools lists the tools of one server behind the gateway.
+// gatewayTools lists the tools of one server behind the gateway. It can return some of them together
+// with an error.
 func (d *Daemon) gatewayTools(ctx context.Context, u upstream, worktree string, bypass bool) ([]gatewayTool, error) {
 	release, err := d.attachGateway(&u, worktree)
 	if err != nil {
@@ -298,16 +299,12 @@ func (d *Daemon) gatewayTools(ctx context.Context, u upstream, worktree string, 
 	ctx, cancel := u.g.bind(ctx)
 	defer cancel()
 	started := time.Now()
-	raw, _, err := d.callUpstreamToolsList(ctx, u, rpcRequest{Method: "tools/list", Params: json.RawMessage("{}")}, bypass)
+	tools, err := d.allTools(ctx, u, bypass)
 	d.lookAfter(u, started, err)
 	if err != nil && u.g.ctx.Err() != nil {
-		err = d.blocked(u.key, u.srv, "gateway")
+		return nil, d.blocked(u.key, u.srv, "gateway")
 	}
-	var list struct{ Tools []gatewayTool }
-	if err == nil {
-		err = json.Unmarshal(raw, &list)
-	}
-	return list.Tools, err
+	return tools, err
 }
 
 func (d *Daemon) gatewaySearch(ctx context.Context, slug, worktree string, server *string, query string, limit int, bypass bool) (map[string]any, error) {
@@ -335,12 +332,11 @@ func (d *Daemon) gatewaySearch(ctx context.Context, slug, worktree string, serve
 		}
 		found, err := d.gatewayTools(ctx, u, worktree, bypass)
 		if err != nil {
-			if server != nil {
+			if server != nil && len(found) == 0 {
 				return nil, err
 			}
 			words, _ := d.inWords(u.key.server, err)
 			skippedErrors[name] = words.String()
-			continue
 		}
 		for _, t := range found {
 			if !strings.Contains(strings.ToLower(t.Name), query) && !strings.Contains(strings.ToLower(t.Description), query) {
@@ -358,9 +354,9 @@ func (d *Daemon) gatewaySearch(ctx context.Context, slug, worktree string, serve
 	result := map[string]any{"tools": tools}
 	if server == nil {
 		result["skipped_unauthenticated"] = skipped
-		if len(skippedErrors) > 0 {
-			result["skipped_errors"] = skippedErrors
-		}
+	}
+	if len(skippedErrors) > 0 {
+		result["skipped_errors"] = skippedErrors
 	}
 	return result, nil
 }
