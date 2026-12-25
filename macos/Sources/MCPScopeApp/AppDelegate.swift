@@ -50,7 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func startAtConnect(from place: Route) {
-        if store.snapshot?.repos.isEmpty == true, store.route == place { store.route = .connect }
+        if store.snapshot?.repos.isEmpty == true, store.route == place, !hasOpenSheet { store.route = .connect }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -106,7 +106,7 @@ extension AppDelegate: AppHost {
     }
 
     func chooseFolder(title: String, message: String) async -> URL? {
-        guard let window = mainWindow.window, window.attachedSheet == nil else { return nil }
+        guard let window = mainWindow.window, !hasOpenSheet else { return nil }
         let chooser = NSOpenPanel()
         chooser.title = title
         chooser.message = message

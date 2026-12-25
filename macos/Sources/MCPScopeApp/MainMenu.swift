@@ -135,7 +135,8 @@ final class MainMenu: NSObject, NSMenuItemValidation {
 
     @objc private func showSection(_ item: NSMenuItem) {
         guard let section = item.representedObject as? Route.Section else { return }
-        store.section = section
+        // An open form stays as it is. The panel and the settings can still bring it to the front in this way.
+        if !host.hasOpenSheet { store.section = section }
         host.openWindow()
     }
 
