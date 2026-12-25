@@ -430,9 +430,16 @@ func (d *tomlDoc) serverHashes(ids map[string]bool) map[string]string {
 	return out
 }
 
+// onlyAnswers returns the servers of which a config has nothing but answers.
+func (d *tomlDoc) onlyAnswers() []string {
+	servers, whole := d.entries(), d.serverHashes(nil)
+	maps.DeleteFunc(servers, func(id, _ string) bool { return whole[id] != "" })
+	return sortedKeys(servers)
+}
+
 // sameServers reports whether two configs have the same servers, and the same ones of MCPScope.
 func (d *tomlDoc) sameServers(o tomlDoc) bool {
-	return maps.Equal(d.owned, o.owned) && maps.Equal(d.serverHashes(nil), o.serverHashes(nil))
+	return maps.Equal(d.owned, o.owned) && maps.Equal(d.serverHashes(nil), o.serverHashes(nil)) && slices.Equal(d.onlyAnswers(), o.onlyAnswers())
 }
 
 func formatTomlKey(id string) string {

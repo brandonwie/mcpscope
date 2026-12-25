@@ -405,7 +405,7 @@ func setupDoctor(fs *flag.FlagSet) action {
 
 var checkNames = map[string]string{
 	"manifest.validate": "settings", "vault.open": "key store", "broker.config": "service", "broker.health": "service", "service.program": "service", "broker.servers": "servers",
-	"render.drift": "config files", "render.lost": "config files", "codex.trust": "Codex", "claude.needs_auth_cache": "Claude Code", "t3code.servers": "T3 Code",
+	"render.drift": "config files", "render.lost": "config files", "codex.trust": "Codex", "codex.start": "Codex", "claude.needs_auth_cache": "Claude Code", "t3code.servers": "T3 Code",
 }
 
 func printHealth(p *term.Printer, rep *doctor.Report) {

@@ -39,6 +39,7 @@ type receipt struct {
 	Mode     uint32            `json:"mode,omitempty"`            // of the file before MCPScope wrote its access token into it
 	Link     string            `json:"link,omitempty"`            // where a link led that the file, or its folder, replaced
 	Servers  map[string]string `json:"server_hashes,omitempty"`
+	Had      []string          `json:"had,omitempty"`           // for Codex: the servers that MCPScope took out of the file. See lateAnswers
 	ByEntry  bool              `json:"by_entry,omitempty"`      // Servers is complete, also when it is empty
 	Made     int               `json:"made_objects,omitempty"`  // groups that MCPScope made around its entries
 	Lines    []string          `json:"exclude_lines,omitempty"` // for .git/info/exclude
@@ -270,7 +271,10 @@ func (r *reconciler) attachEach(dir string, agents []string) error {
 			return err
 		}
 	}
-	return nil
+	if r.clean || slices.Contains(r.repo.Vendors, "codex") {
+		return nil
+	}
+	return r.dropLateAnswers(dir)
 }
 
 // soonest are the agents in the order in which they read their files in a new worktree. A Codex that

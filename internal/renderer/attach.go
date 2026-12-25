@@ -473,6 +473,8 @@ func (r *reconciler) attachCodex(wt string) error {
 		return r.refuse("codex", path, "refused_drift", changedReason(changed), r.takeoverCommand())
 	}
 	note := sentence(keptNote(kept), r.lostNote(sortedKeys(doc.serverHashes(doc.owned))))
+	late := r.lateAnswers(doc, rec)
+	maps.Copy(doc.owned, late)
 	if at.link && !at.legacy {
 		target, effect := linkNote(dir, "config.toml")
 		rec.Link, note = target, sentence(note, effect)
@@ -498,6 +500,14 @@ func (r *reconciler) attachCodex(wt string) error {
 		if was, _ := parseCodex(string(old)); was.marked && !r.Takeover && was.sameServers(written) {
 			next = old // only the order differs, because the owner added something behind our tables
 		}
+		stays := func(id string, _ bool) bool { return written.owned[id] }
+		maps.DeleteFunc(late, stays)
+		note = sentence(note, lateNote(late))
+		for _, id := range slices.Concat(rec.Had, sortedKeys(rec.Servers)) {
+			doc.owned[id] = true
+		}
+		maps.DeleteFunc(doc.owned, stays)
+		rec.Had = sortedKeys(doc.owned)
 		rec.Servers, rec.Passthrough = written.serverHashes(written.owned), written.others()
 		if err := r.hide(wt, "codex"); err != nil {
 			return err

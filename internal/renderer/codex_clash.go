@@ -1,7 +1,6 @@
 package renderer
 
 import (
-	"os"
 	"slices"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -16,11 +15,7 @@ import (
 // do not either.
 func CodexClashes(before, after *manifest.Manifest, slug string, opts Options) []Action {
 	path := opts.forAllWork("codex")
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	own, err := CodexServerTables(string(raw))
+	own, err := opts.codexServers()
 	if err != nil {
 		return nil
 	}
@@ -38,6 +33,15 @@ func CodexClashes(before, after *manifest.Manifest, slug string, opts Options) [
 		})
 	}
 	return clashes
+}
+
+// codexServers returns the servers in the settings that Codex has for every folder.
+func (o Options) codexServers() (map[string]any, error) {
+	raw, err := readFile(o.forAllWork("codex"))
+	if err != nil {
+		return nil, err
+	}
+	return CodexServerTables(string(raw))
 }
 
 // codexForms tells what the tables have that MCPScope writes for Codex in a repository.
