@@ -94,11 +94,6 @@ private func window(for scene: Scene, store: AppStore, _ options: Options) -> NS
         window.setContentSize(size == .zero ? hosting.view.fittingSize : size.height > 0 ? size
                                   : hosting.sizeThatFits(in: NSSize(width: size.width, height: 2000)))
     }
-    // A window only gets the appearance with more contrast when the whole Mac has it. Colours of SwiftUI follow this value.
-    if options.hasContrast {
-        hosting.rootView = AnyView(content.environment(\._colorSchemeContrast, .increased))
-            .environment(\.controlActiveState, options.isInactive ? .inactive : .key)
-    }
     return window
 }
 
