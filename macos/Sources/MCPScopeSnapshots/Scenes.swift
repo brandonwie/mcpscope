@@ -27,7 +27,7 @@ struct Scene {
     /// Changes the made-up data for this picture.
     var setUp: @MainActor (Sample) -> Void = { _ in }
 
-    @MainActor static let all: [Scene] = panels + pages + overview + servers + repository + health + backups
+    @MainActor static let all: [Scene] = panels + pages + overview + servers + repository + health + backups + leftovers
 
     @MainActor private static let pages: [Scene] = [
         Scene(name: "window-overview", surface: .window(.overview), mood: .fine),

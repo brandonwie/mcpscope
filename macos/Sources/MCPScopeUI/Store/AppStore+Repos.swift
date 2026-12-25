@@ -504,8 +504,8 @@ extension AppStore {
         } else if isReadOnly {
             message = "MCPScope forgets this repository. No file in it changes."
         } else if removingFiles {
-            message = "MCPScope deletes the entries that it wrote in this repository and its worktrees. Servers that it "
-                + "replaced do not come back. To get those, restore the backup instead."
+            message = "MCPScope makes a backup first. Then it deletes the entries that it wrote in this repository and its worktrees. "
+                + "Servers that it replaced do not come back. To get those, restore the backup from the time when you connected it."
         } else {
             message = "The config files stay in the repository, but their MCPScope servers stop working until you connect it again."
         }
@@ -513,11 +513,12 @@ extension AppStore {
         ask(removesFiles ? "Disconnect \(slug) and remove its MCPScope files?" : "Disconnect \(slug)?", message,
             button: removesFiles ? "Disconnect and Remove" : "Disconnect", isDestructive: true, about: .repo(slug)) { [self] in
             change(.repo(slug), failure: "Could not disconnect \(slug)") { [self] in
-                try await backend.removeRepo(slug: slug, clean: removesFiles)
+                let result = try await backend.removeRepo(slug: slug, clean: removesFiles)
                 connectionTests = connectionTests.filter { $0.key.repo != slug }
                 if preferences.lastOpenedRepo == slug { preferences.lastOpenedRepo = nil }
                 if route == .repos(slug) { route = .repos() }
-                post(.success, "Disconnected \(slug).", about: .repo(slug))
+                post(result.left?.isEmpty == false ? .warning : .success, "\(slug) is disconnected.", detail: noticeDetail(result.lines),
+                     about: .repo(slug), backupID: result.backupID)
                 if let root = scan.value?.repos.first(where: { $0.connectedSlug == slug })?.root { await checkAgain(root) }
                 if imports.value != nil { loadImports() }
             }

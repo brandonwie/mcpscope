@@ -25,7 +25,8 @@ extension AppStore {
                 if preferences.lastOpenedServer == name { preferences.lastOpenedServer = nil }
                 if route == .servers(name) { route = .servers() }
                 connectionTests = connectionTests.filter { $0.key.server != name }
-                post(.success, "Removed \(name).", about: .server(name), backupID: result.backupID)
+                post(result.left?.isEmpty == false ? .warning : .success, "Removed \(name).", detail: noticeDetail(result.lines),
+                     about: .server(name), backupID: result.backupID)
             }
         }
     }
@@ -103,11 +104,15 @@ extension AppStore {
         }
     }
 
-    /// Chooses which agents get the servers of this repo. Pass the IDs that `RepoRow.vendors` uses.
+    /// Chooses which agents get the servers of this repo. Pass the IDs that `RepoRow.vendors` uses. The choice itself needs
+    /// no notice, but a file that stays does, and so does a change that the choice before cannot bring back.
     @discardableResult
     public func setAgents(_ agents: [String], of slug: String) -> Task<Void, Never> {
         change(.repo(slug), failure: "Could not change the agents of \(slug)", edit: { $0.snapshot?.setAgents(agents, of: slug) }) { [self] in
-            _ = try await backend.setAgents(repo: slug, agents: agents)
+            let result = try await backend.setAgents(repo: slug, agents: agents)
+            guard result.backupID?.isEmpty == false || !result.lines.isEmpty else { return }
+            post(result.leavesFiles ? .warning : .success, "Changed the agents of \(slug).", detail: noticeDetail(result.lines),
+                 about: .repo(slug), backupID: result.backupID)
         }
     }
 }

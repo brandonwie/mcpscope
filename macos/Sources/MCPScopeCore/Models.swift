@@ -595,13 +595,6 @@ public struct AdoptResult: Codable, Equatable, Sendable {
     /// The files that still have entries for an agent that the user has taken out.
     public let leftFiles: [FileNote]?
 
-    /// A config file that MCPScope does not change, and why.
-    public struct FileNote: Codable, Equatable, Sendable {
-        public let agent: String
-        public let path: String
-        public let reason: String
-    }
-
     enum CodingKeys: String, CodingKey {
         case mode, slug, risks, agents
         case repoPath = "repo_path"

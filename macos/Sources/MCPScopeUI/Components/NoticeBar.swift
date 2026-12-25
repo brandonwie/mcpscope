@@ -17,7 +17,7 @@ private struct NoticeBar: View {
             // An error is never replaced by a success.
             if let notice = store.notices.last(where: { $0.kind == .error }) ?? newestNotice {
                 bar(glyph: notice.kind.glyph, text: notice.text, detail: notice.detail) {
-                    if notice.kind == .error {
+                    if notice.kind == .error || notice.namesRepair {
                         Button("Copy") { Clipboard.copy([notice.text, notice.detail].compactMap { $0 }.joined(separator: "\n")) }
                     }
                     if notice.backupID != nil { Button("Undo…") { store.askToUndo(notice) } }

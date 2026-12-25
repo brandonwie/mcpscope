@@ -44,7 +44,7 @@ public protocol Backend: Sendable {
     func adopt(repoPath: String, agents: [String], fromConfig: String?, planSHA: String?, claudeLocalFallback: Bool,
                takeoverForeign: Bool, pruneGlobal: Bool, shadowOnly: Bool, confirm: [String],
                dryRun: Bool) async throws -> AdoptResult
-    func removeRepo(slug: String, clean: Bool) async throws
+    func removeRepo(slug: String, clean: Bool) async throws -> RemoveRepoResult
     /// Writes the config files of all repos and their worktrees again. The report names each file that MCPScope has
     /// written, and each one that it has left alone.
     func renderAll() async throws -> ConfigFilesReport
@@ -128,7 +128,7 @@ extension PartialBackend {
     public func adopt(repoPath: String, agents: [String], fromConfig: String?, planSHA: String?, claudeLocalFallback: Bool,
                       takeoverForeign: Bool, pruneGlobal: Bool, shadowOnly: Bool, confirm: [String],
                       dryRun: Bool) async throws -> AdoptResult { throw unavailable }
-    public func removeRepo(slug: String, clean: Bool) async throws { throw unavailable }
+    public func removeRepo(slug: String, clean: Bool) async throws -> RemoveRepoResult { throw unavailable }
     public func renderAll() async throws -> ConfigFilesReport { throw unavailable }
     public func render(repo: String) async throws { throw unavailable }
     public func restore(backupID: String) async throws -> RestoreResult { throw unavailable }

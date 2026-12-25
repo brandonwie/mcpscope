@@ -32,6 +32,11 @@ final class FakeBackend: PartialBackend {
     /// More facts about a repo, such as `track_only`.
     var repoFacts: [String: [String: Any]] = [:]
 
+    /// What the next change leaves behind: files, sentences, and the files that agents had.
+    var left: [[String: Any]] = [], skipped: [String] = [], files: [[String: Any]] = []
+    /// The repo that the next one that leaves is a worktree of.
+    var worktreeOf = ""
+
     /// The commands in the order they came.
     var calls: [String] = []
     /// A command with a name in here fails with this text.
@@ -224,9 +229,21 @@ final class FakeBackend: PartialBackend {
                            "risks": risks.map { ["code": $0, "message": "This affects \($0)."] }] as [String: Any])
     }
 
-    func removeRepo(slug: String, clean: Bool) async throws {
+    func removeRepo(slug: String, clean: Bool) async throws -> RemoveRepoResult {
         try await run("remove-repo \(slug)" + (clean ? " clean" : ""))
         on[slug] = nil
+        return try answer(["removed": slug, "cleaned": clean, "backup_id": "backup-4", "left": left, "worktree_of": worktreeOf] as [String: Any])
+    }
+
+    func removeServer(name: String) async throws -> RemoveServerResult {
+        try await run("remove \(name)")
+        for slug in on.keys { on[slug]?[name] = nil }
+        return try answer(["server": name, "repos": [], "backup_id": "backup-5", "left": left, "skipped": skipped] as [String: Any])
+    }
+
+    func setAgents(repo: String, agents: [String]) async throws -> AgentsResult {
+        try await run("agents \(repo) \(agents.joined(separator: ","))")
+        return try answer(["repo": repo, "agents": agents, "render": ["actions": files], "backup_id": files.isEmpty ? "" : "backup-6"] as [String: Any])
     }
 
     func renderAll() async throws -> ConfigFilesReport {

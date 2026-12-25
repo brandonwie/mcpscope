@@ -402,12 +402,13 @@ public struct CLIRunner: Sendable {
         return try decode(await change(args, allowNonZeroWithStdout: true))
     }
 
-    public func removeRepo(slug: String, clean: Bool) async throws {
+    @discardableResult
+    public func removeRepo(slug: String, clean: Bool) async throws -> RemoveRepoResult {
         var args = ["remove-repo", slug, "--json"] + manifestArgs()
         if clean {
             args.append("--clean")
         }
-        try await change(args)
+        return try decode(await change(args))
     }
 
     public func doctor() async throws -> DoctorReport {

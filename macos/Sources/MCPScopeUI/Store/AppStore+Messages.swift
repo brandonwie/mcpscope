@@ -62,7 +62,16 @@ extension AppStore {
 
     func report(_ error: any Error, as failure: String, about item: PendingItem) {
         guard !(error is CancellationError) else { return }
-        post(.error, failure + ".", detail: describe(error), about: item)
+        let text = describe(error)
+        post(.error, failure + ".", detail: text, about: item, review: text.contains("mcpscope adopt ") ? connectedRepo(of: item) : nil)
+    }
+
+    /// The repo that this is about. When the tool names the command that connects it again, the Connect page can do the same.
+    private func connectedRepo(of item: PendingItem) -> String? {
+        switch item {
+        case let .repo(slug), let .serverInRepo(_, slug): return repo(slug)?.slug
+        default: return nil
+        }
     }
 
     /// The text of an error without the "mcpscope:" that the CLI puts in front.

@@ -26,16 +26,45 @@ public struct RemoveServerResult: Codable, Equatable, Sendable {
     /// The repos where it was on or off, sorted.
     public let repos: [String]
     public let backupID: String?
+    /// The config files that still have an entry for it.
+    public let left: [FileNote]?
+    /// What else stays, in a sentence each.
+    public let skipped: [String]?
 
     enum CodingKeys: String, CodingKey {
-        case server, repos
+        case server, repos, left, skipped
         case backupID = "backup_id"
+    }
+}
+
+public struct RemoveRepoResult: Codable, Equatable, Sendable {
+    public let removed: String
+    public let backupID: String?
+    /// The files and folders that still have entries of MCPScope, although it was asked to take them out.
+    public let left: [FileNote]?
+    /// The repo that this one is a worktree of. Its agents get the servers of that repo now. Empty for any other.
+    public let worktreeOf: String?
+
+    enum CodingKeys: String, CodingKey {
+        case removed, left
+        case backupID = "backup_id"
+        case worktreeOf = "worktree_of"
     }
 }
 
 public struct AgentsResult: Codable, Equatable, Sendable {
     public let repo: String
     public let agents: [String]
+    /// The config files of the agents that came or left.
+    public let files: ConfigFilesReport?
+    /// Empty when the same choice as before brings everything back.
+    public let backupID: String?
+
+    enum CodingKeys: String, CodingKey {
+        case repo, agents
+        case files = "render"
+        case backupID = "backup_id"
+    }
 }
 
 public struct DisallowResult: Codable, Equatable, Sendable {

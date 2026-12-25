@@ -824,9 +824,10 @@ private final class FolderBackend: PartialBackend {
         return try Self.answer(usual.merging(plans[name] ?? [:]) { $1 })
     }
 
-    func removeRepo(slug: String, clean: Bool) async throws {
+    func removeRepo(slug: String, clean: Bool) async throws -> RemoveRepoResult {
         calls.append("remove-repo \(slug)")
         (rows[slug], connected) = (nil, connected.subtracting([slug]))
+        return try Self.answer(["removed": slug])
     }
 
     func restore(backupID: String) async throws -> RestoreResult {

@@ -53,6 +53,17 @@ public struct ConfigFile: Codable, Equatable, Identifiable, Sendable {
     public var isLeftAlone: Bool { [.changedByHand, .foreign, .inGit].contains(state) }
 }
 
+/// A config file that a change left alone, or a folder with such files, and why.
+public struct FileNote: Codable, Equatable, Sendable {
+    /// The ID of the agent that reads the file. Empty for a folder.
+    public let agent: String
+    public let path: String
+    /// Without a full stop, such as "Git tracks this file, so MCPScope does not change it".
+    public let reason: String
+    /// The command that repairs it. Nil or empty when there is none.
+    public let repair: String?
+}
+
 extension CLIRunner {
     /// Ends with 1 when a file is out of date, and still prints the report.
     public func checkConfigFiles() async throws -> ConfigFilesReport {
