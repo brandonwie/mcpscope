@@ -27,6 +27,8 @@ extension MCPScopeSmoke {
         try expect(DayWords.short(day(1), now: now) == "Yesterday, \(DayWords.time(day(1)))", "the day and the time")
         try expect(DayWords.short(day(1), inSentence: true, now: now).hasPrefix("yesterday, ")
             && DayWords.short(day(5), inSentence: true, now: now) == DayWords.short(day(5), now: now), "no capital inside a sentence")
+        try expect(DayWords.short(day(5), now: now).hasPrefix(DayWords.brief(day(5), now: now)) && DayWords.short(day(300), now: now).contains("2025"),
+                   "the date, then the time: \(DayWords.short(day(5), now: now))")
         try expect(DayWords.brief(now, now: now).hasPrefix("Today, ") && DayWords.brief(day(1), now: now) == "Yesterday", "a time only for today")
     }
 

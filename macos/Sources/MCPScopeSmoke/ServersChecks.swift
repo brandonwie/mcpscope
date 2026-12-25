@@ -235,6 +235,9 @@ extension MCPScopeSmoke {
         shelf.isRunning = false
         await store.refresh().value
         try expect(try why("notion") == "The service is not running.", "a stopped service")
+        shelf.isRunning = true
+        await store.refresh().value
+        try expect(try why("notion") == "The service is still loading this server.", "a service that runs, but does not know every server yet: \(try why("notion"))")
     }
 
     private static func checkKeyRemoval() async throws {

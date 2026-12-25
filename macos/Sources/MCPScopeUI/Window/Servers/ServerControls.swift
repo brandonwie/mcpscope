@@ -69,7 +69,7 @@ extension AppStore {
 
     private func accountObstacle(of server: CatalogServerRow) -> String? {
         if server.isPaused { return "It is paused." }
-        if server.isUnknownToService { return isServiceNew ? "The service is starting." : "The service has not loaded it." }
+        if server.isUnknownToService { return isServiceNew ? "The service is still loading it." : "The service has not loaded it." }
         switch server.signIn {
         case .required: return "It is signed out."
         case .secretMissing: return "Its key is missing."

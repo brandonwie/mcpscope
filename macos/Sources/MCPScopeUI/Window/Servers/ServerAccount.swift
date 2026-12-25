@@ -108,7 +108,7 @@ extension AppStore {
     public func whyNoAccount(of server: CatalogServerRow) -> String {
         if let serviceObstacle { return serviceObstacle }
         if server.isPaused { return "Resume the server to see more." }
-        if server.isUnknownToService { return isServiceNew ? "The service is starting." : "The service has not loaded this server." }
+        if server.isUnknownToService { return isServiceNew ? "The service is still loading this server." : "The service has not loaded this server." }
         return "Unknown state: \(server.oauthStatus ?? "none")"
     }
 }
