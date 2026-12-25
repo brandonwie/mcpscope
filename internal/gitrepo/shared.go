@@ -102,7 +102,7 @@ func Settled(dir string, wait time.Duration) (lock string) {
 		return ""
 	}
 	lock = filepath.Join(gitDir(place.Top), "index.lock")
-	for end := time.Now().Add(wait); ; time.Sleep(20 * time.Millisecond) {
+	for end := time.Now().Add(wait); ; time.Sleep(5 * time.Millisecond) {
 		if _, err := os.Stat(lock); err != nil {
 			return ""
 		}
