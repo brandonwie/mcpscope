@@ -573,6 +573,8 @@ func (r *reconciler) claimTables(d *tomlDoc, rec receipt, t sharedJSON, wanted [
 		author := r.author(file, rec, nil, id, fileEntry{table, []string{hashes[id]}})
 		if author == changed && newer[id] == hashes[id] {
 			author = ours
+		} else if author == ours && newer[id] == "" && d.setsTools(id) {
+			author = changed // and that would go away with the entry
 		}
 		switch d.owned[id] = false; {
 		case author == ours, r.Takeover && served[id], here && (r.clean || r.Takeover):

@@ -436,8 +436,17 @@ func (d *tomlDoc) serverHashes(ids map[string]bool) map[string]string {
 // onlyAnswers returns the servers of which a config has nothing but answers.
 func (d *tomlDoc) onlyAnswers() []string {
 	servers, whole := d.entries(), d.serverHashes(nil)
-	maps.DeleteFunc(servers, func(id, _ string) bool { return whole[id] != "" })
+	maps.DeleteFunc(servers, func(id, _ string) bool { return whole[id] != "" || d.setsTools(id) })
 	return sortedKeys(servers)
+}
+
+// setsTools reports whether somebody set more for the tools of a server than the answers that Codex saves.
+func (d *tomlDoc) setsTools(id string) bool {
+	return slices.ContainsFunc(d.parts, func(p tomlPart) bool {
+		_, code, _ := statement(p.raw)
+		keys, _, _ := parseKeys(code) // none in the first line of a table
+		return p.id == id && p.answer && len(keys) > 0 && keys[len(keys)-1] != "approval_mode"
+	})
 }
 
 // sameServers reports whether two configs have the same servers, and the same ones of MCPScope.
