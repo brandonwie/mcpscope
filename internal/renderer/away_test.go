@@ -1,6 +1,7 @@
 package renderer
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -207,5 +208,35 @@ func TestTheLinesOfAWorktreeGoAwayWithTheMainFolder(t *testing.T) {
 	r.clean()
 	if text := r.read(".git/info/exclude"); text != "/.mcp.json\n" { // it was there before MCPScope
 		t.Errorf("%q", text)
+	}
+}
+
+// Two connected folders of a repository share the lines. When neither of them uses Claude Code any more, a
+// file that the owner makes later must not be hidden from Git.
+func TestTheLastFolderTakesTheSharedLineBack(t *testing.T) {
+	for _, order := range [][]string{{"web-app", "web-app-login"}, {"web-app-login", "web-app"}} {
+		r := newSharedRepo(t)
+		runGit(t, r.dir, "worktree", "add", "-q", "-b", "login", filepath.Join(r.home, "web-app-login"))
+		main := r.m.Repos["web-app"]
+		main.Worktrees = "none"
+		login := main
+		login.Path = "$HOME/web-app-login"
+		r.m.Repos = map[string]manifest.RepoConfig{"web-app": main}
+		r.render(Options{})
+		r.m.Repos["web-app-login"] = login
+		r.render(Options{})
+		for i, slug := range order {
+			next, repo := *r.m, r.m.Repos[slug]
+			repo.Vendors = []string{"codex"}
+			next.Repos = maps.Clone(r.m.Repos)
+			next.Repos[slug] = repo
+			if rep, err := RenderChange(r.m, &next, slug, r.opts); err != nil || rep.Refused {
+				t.Fatalf("%s: %+v %v", slug, rep, err)
+			}
+			r.m = &next
+			if hidden := hasLine(r.read(".git/info/exclude"), "/.mcp.json"); hidden != (i == 0) {
+				t.Errorf("%v: after %s the line is there: %t", order, slug, hidden)
+			}
+		}
 	}
 }
