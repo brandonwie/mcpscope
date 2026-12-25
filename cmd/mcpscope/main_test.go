@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/daemon"
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -35,6 +36,9 @@ func TestMain(m *testing.M) {
 	realCanInstall = canInstall
 	goos, canInstall, temporaryFolders = "darwin", func() bool { return true }, nil
 	userHome = func() string { return os.Getenv("HOME") }
+	if limit, err := time.ParseDuration(os.Getenv("MCPSCOPE_TEST_SERVICE_TIMEOUT")); err == nil {
+		serviceTimeout = limit
+	}
 	if os.Getenv("MCPSCOPE_TEST_MAIN") != "" {
 		main()
 	}

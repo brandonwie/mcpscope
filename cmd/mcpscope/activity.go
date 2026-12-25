@@ -77,9 +77,12 @@ func followActivity(path string, asJSON bool) error {
 					warn("mcpscope: the service is back\n")
 				}
 				away = false
-				_ = callService(path, serviceTimeout, func(_ context.Context, bc *broker.Client, now *manifest.Manifest) error {
+				_ = callService(path, serviceTimeout, func(limited context.Context, bc *broker.Client, now *manifest.Manifest) error {
 					m = now
-					recent, err := bc.Activity(ctx)
+					limited, cancel := context.WithCancel(limited)
+					defer cancel()
+					defer context.AfterFunc(ctx, cancel)() // Ctrl-C ends it too
+					recent, err := bc.Activity(limited)
 					for _, a := range recent {
 						show(m, a)
 					}

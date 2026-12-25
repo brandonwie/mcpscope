@@ -12,7 +12,8 @@ import (
 	"github.com/brandonwie/mcpscope/internal/term"
 )
 
-const serviceTimeout = 15 * time.Second
+// serviceTimeout is a variable for the test.
+var serviceTimeout = 15 * time.Second
 
 func setupBroker(fs *flag.FlagSet) action {
 	path := manifestFlag(fs)

@@ -254,6 +254,27 @@ func TestEventsForPeople(t *testing.T) {
 	}
 }
 
+// The service says hello and then never sends its list. New requests have to come anyway.
+func TestActivityFollowWithoutTheList(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	service := &fakeStream{send: make(chan string)}
+	fakeService(t, home, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/events" {
+			<-r.Context().Done()
+			return
+		}
+		service.ServeHTTP(w, r)
+	})
+	t.Setenv("MCPSCOPE_TEST_SERVICE_TIMEOUT", "100ms")
+	_, _, stdout := launchWithPipes(t, "activity", "--follow")
+	out := readLines(stdout)
+	service.send <- `{"type":"activity","time":"2026-01-02T03:04:05Z","activity":{"timestamp":"2026-01-02T03:04:05Z","server":"notion","method":"tools/call","tool":"one","status_code":200}}`
+	if line := out.next(t); !strings.Contains(line, "tools/call one") {
+		t.Error(line)
+	}
+}
+
 func TestActivityFollow(t *testing.T) {
 	home := testHome(t)
 	saveFixture(t, home)
