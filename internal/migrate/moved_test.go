@@ -1,6 +1,8 @@
 package migrate
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -258,6 +260,105 @@ func TestARestoreLeavesALinkInThePlaceOfItsFolder(t *testing.T) {
 	if len(rep.Skipped) != 0 { // nothing of MCPScope is there
 		t.Errorf("%q", rep.Skipped)
 	}
+}
+
+// The settings of MCPScope can be a link into a folder that the user keeps in Git, and every command writes through
+// it. A restore put its file over a link that was new, so the file in Git was not the settings any more.
+func TestARestoreWritesTheSettingsThroughTheirLink(t *testing.T) {
+	changes := map[string]func(s *sandbox) (id string){
+		"connect":    func(s *sandbox) string { return s.connect(s.newRepo("web-app"), with("notion")).BackupID },
+		"start over": func(s *sandbox) string { return s.startOver(catalog("figma")) },
+	}
+	for name, change := range changes {
+		for _, linked := range []string{"before", "after"} {
+			t.Run("linked "+linked+" the "+name, func(t *testing.T) {
+				s := newSandbox(t)
+				s.save(catalog("notion"))
+				var own bytes.Buffer
+				s.must(json.Compact(&own, []byte(s.read(s.path)))) // the layout of the user
+				s.write(s.path, own.String())
+				file := filepath.Join(s.home, "dot", "mcpscope.json")
+				move := func() {
+					s.must(os.MkdirAll(filepath.Dir(file), 0o755))
+					s.must(os.Rename(s.path, file))
+					s.must(os.Symlink(file, s.path))
+				}
+				check := func(when, want string) {
+					t.Helper()
+					if to, err := os.Readlink(s.path); err != nil || to != file {
+						t.Errorf("%s: the link of the user is gone: %q, %v", when, to, err)
+					}
+					if got := s.read(file); got != want {
+						t.Errorf("%s: %s\n---- want ----\n%s", when, got, want)
+					}
+				}
+				if linked == "before" {
+					move()
+				}
+				id := change(s)
+				if linked == "after" {
+					move()
+				}
+				changed := s.read(file)
+				undo := s.undo(id).UndoBackupID
+				check("after the restore", own.String())
+				s.undo(undo)
+				check("after its undo", changed)
+			})
+		}
+	}
+}
+
+// Git makes .git/info/exclude only from a template. When MCPScope had made it, and the user put a link to a file of
+// his own there, a restore removed that link together with the lines.
+func TestARestoreLeavesALinkInThePlaceOfTheExcludeFile(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	exclude, own := filepath.Join(web, ".git", "info", "exclude"), filepath.Join(s.home, "dot", "ignore")
+	s.must(os.RemoveAll(filepath.Dir(exclude)))
+	id := s.connect(web, with("notion")).BackupID
+	s.write(own, "*.swp\n"+s.read(exclude))
+	s.must(os.Remove(exclude))
+	s.must(os.Symlink(own, exclude))
+	s.restore(id)
+	if to, err := os.Readlink(exclude); err != nil || to != own || s.read(own) != "*.swp\n" {
+		t.Errorf("%q, %v: %q", to, err, s.read(own))
+	}
+}
+
+// The owner moved a repository and put a link at its old place, so it is still the folder of the change. A restore
+// took it for another repository that has an entry of its own now, and left all of its files as they were.
+func TestARestoreFindsARepositoryBehindALink(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web, moved := s.newRepo("web-app"), filepath.Join(s.home, "work", "web-app")
+	for rel, text := range configs {
+		s.write(filepath.Join(web, rel), text)
+	}
+	mine := `{"mcpServers": {` + notionEntry + `, ` + postgresEntry + `}}`
+	s.write(filepath.Join(web, ".mcp.json"), mine)
+	before := s.tree(web)
+	id := s.connect(web, with("notion"), takeover).BackupID
+	connected := s.tree(web)
+	s.must(os.MkdirAll(filepath.Dir(moved), 0o755))
+	s.must(os.Rename(web, moved))
+	s.must(os.Symlink(moved, web))
+	files := func() map[string]string { // with the name of the old place, which some entries have in a header
+		now := map[string]string{}
+		for path, text := range s.tree(moved) {
+			now[web+strings.TrimPrefix(path, moved)] = strings.ReplaceAll(text, moved, web)
+		}
+		return now
+	}
+
+	rep := s.restore(id)
+	s.same("after the restore", files(), before)
+	if len(rep.Skipped) != 0 {
+		t.Errorf("%q", rep.Skipped)
+	}
+	s.restore(rep.UndoBackupID)
+	s.same("after its undo", files(), connected)
 }
 
 // The links of a repository and of its worktrees often lead to one file. All of these folders leave together, so

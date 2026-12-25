@@ -123,8 +123,8 @@ func (r *restoration) laterSettings() (*manifest.Manifest, error) {
 	}
 	for i := len(list) - 1; i >= 0; i-- {
 		item := list[i].item("manifest")
-		if list[i].CreatedAt > r.rec.CreatedAt && item != nil && item.EntryType == "file" && item.OriginalPath == r.rec.item("manifest").OriginalPath {
-			return manifest.Load(filepath.Join(backupsRoot(r.state), list[i].ID, item.SnapshotRel))
+		if list[i].CreatedAt > r.rec.CreatedAt && item != nil && item.file().EntryType == "file" && item.OriginalPath == r.rec.item("manifest").OriginalPath {
+			return manifest.Load(filepath.Join(backupsRoot(r.state), list[i].ID, item.file().SnapshotRel))
 		}
 	}
 	return r.now, nil

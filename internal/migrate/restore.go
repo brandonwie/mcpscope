@@ -525,18 +525,19 @@ func (r *restoration) saveSettings() error {
 	if r.next == nil {
 		return nil
 	}
-	if sameManifest(r.next, r.before) && item.EntryType == "file" {
-		now, _, err := describe(item.OriginalPath)
-		if err != nil || item.sameAs(now) {
-			return err
-		}
-		r.rep.RestoredItems = append(r.rep.RestoredItems, item.OriginalPath)
-		return item.putBack(r.bundle, now) // word for word
+	now, text, err := describe(realPath(item.OriginalPath)) // a link of the user to the settings stays, also a new one
+	if err != nil {
+		return err
 	}
-	if _, err := os.Stat(item.OriginalPath); err == nil && sameManifest(r.next, r.now) {
+	saved := item.file()
+	old := saved.EntryType == "file" && sameManifest(r.next, r.before)
+	if old && saved.sameAs(now) || !old && now.EntryType == "file" && sameManifest(r.next, r.now) {
 		return nil
 	}
 	r.rep.RestoredItems = append(r.rep.RestoredItems, item.OriginalPath)
+	if old {
+		return item.putTextBack(r.bundle, now, text)
+	}
 	return manifest.Save(item.OriginalPath, r.next)
 }
 
@@ -600,8 +601,8 @@ func (r *restoration) showFiles() error {
 			return err
 		}
 		now, raw, err := describe(item.OriginalPath)
-		if err != nil || item.sameAs(now) || !slices.Equal(lineSet(raw), had) {
-			return err
+		if err != nil || item.EntryType == "symlink" || now.EntryType != "file" || item.sameAs(now) || !slices.Equal(lineSet(raw), had) {
+			return err // a link of the user stays, before the change and after it
 		}
 		return item.putBack(r.bundle, now) // only the order or the layout differs
 	})

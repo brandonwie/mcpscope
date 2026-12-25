@@ -231,7 +231,7 @@ func (item *BackedUpItem) unlikeBefore() string {
 // there for an agent.
 func (r *restoration) otherOwner(dir string) string {
 	own := realPath(r.rec.RepoPath)
-	if r.rec.RepoPath == "" || dir == own {
+	if r.rec.RepoPath == "" || realPath(dir) == own {
 		return ""
 	}
 	owner := connectedAt(r.before, dir)
@@ -246,7 +246,7 @@ func (r *restoration) otherOwner(dir string) string {
 
 // hasOwnEntry reports whether a folder is connected on its own now, and is not the one that the change was about.
 func (r *restoration) hasOwnEntry(dir string) bool {
-	return r.rec.RepoPath != "" && dir != realPath(r.rec.RepoPath) && connectedAt(r.now, dir) != ""
+	return r.rec.RepoPath != "" && realPath(dir) != realPath(r.rec.RepoPath) && connectedAt(r.now, dir) != ""
 }
 
 // linkGoesAway reports whether the backup has a real folder where a link is now, and that link is the one of

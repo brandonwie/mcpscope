@@ -137,7 +137,7 @@ func (c *change) plan(after *manifest.Manifest) error {
 
 // noteSettings keeps a copy of the settings after the change.
 func (c *change) noteSettings(path string) error {
-	after, raw, err := describe(path)
+	after, raw, err := describe(realPath(path))
 	if err != nil || after.EntryType != "file" {
 		return err
 	}
@@ -309,6 +309,16 @@ func (item *BackedUpItem) content(bundle string) ([]byte, error) {
 		return nil, nil
 	}
 	return os.ReadFile(filepath.Join(bundle, item.SnapshotRel))
+}
+
+// putTextBack writes the saved text of a file word for word. now is the file that has its place today, with its
+// text: it can be behind a link that the user made since then.
+func (item *BackedUpItem) putTextBack(bundle string, now BackedUpItem, text []byte) error {
+	saved, err := item.content(bundle)
+	if err != nil {
+		return err
+	}
+	return now.replace(text, saved, os.FileMode(item.file().Mode))
 }
 
 // file returns what a saved link leads to, or the item itself.
