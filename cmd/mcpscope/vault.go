@@ -74,6 +74,9 @@ func setupVault(fs *flag.FlagSet) action {
 	}
 }
 
+// keyWords stand in front of a key in many headers. Alone, none of them is a key.
+var keyWords = []string{"Bearer", "Basic", "Token"}
+
 // readKey reads a key that is one line, from an environment variable when there is a name for one.
 // Else it asks for it in a terminal. Only with stdin it also takes it from another program.
 func readKey(stdin bool, env, question string) (value string, err error) {
@@ -92,8 +95,13 @@ func readKey(stdin bool, env, question string) (value string, err error) {
 	} else {
 		err = fmt.Errorf("the environment variable %s is not set", env)
 	}
-	if err == nil && (value == "" || strings.ContainsAny(value, "\r\n")) {
+	words := strings.Fields(value)
+	switch {
+	case err != nil:
+	case len(words) == 0, strings.ContainsAny(value, "\r\n"):
 		err = errors.New("the key must be one line that is not empty")
+	case len(words) == 1 && slices.ContainsFunc(keyWords, func(word string) bool { return strings.EqualFold(word, words[0]) }):
+		err = fmt.Errorf("there is no key behind the word %s. If the key comes from a variable, that variable is empty", words[0])
 	}
 	return value, err
 }

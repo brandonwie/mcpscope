@@ -46,6 +46,38 @@ func TestVaultLooksBeforeItAsksForTheKey(t *testing.T) {
 	}
 }
 
+// An unset variable leaves only blanks, or only the word in front of the key. That is no key, and it takes the place of
+// no good one.
+func TestAKeyThatIsNone(t *testing.T) {
+	home := testHome(t)
+	url, ref := readManifest(t, saveFixture(t, home)).Servers["sentry"].URL, onboard.HeaderRef("sentry", "Authorization")
+	if err := keyStore(t, home).PutHeader(ref, url, "Bearer private-value"); err != nil {
+		t.Fatal(err)
+	}
+	const blank = "the key must be one line that is not empty"
+	for key, want := range map[string]string{
+		"": blank, " ": blank, "\t \t": blank, "\u00a0": blank, "private\nvalue": blank,
+		"Bearer ": "there is no key behind the word Bearer", "bearer": "behind the word bearer", "Basic ": "behind the word Basic", "token\t": "behind the word token",
+	} {
+		t.Setenv("KEY", key)
+		refuses(t, "vault set-header sentry Authorization --from-env KEY", want)
+		for _, end := range []string{"\n", "\r\n"} {
+			input(t, key+end)
+			refuses(t, "vault set-header sentry Authorization --value-stdin", want)
+		}
+		input(t, key+"\n")
+		refuses(t, "add figma https://figma.example.com/mcp --key-header Authorization --value-stdin", want)
+	}
+	if key, _ := keyStore(t, home).GetHeader(ref, url); key != "Bearer private-value" {
+		t.Errorf("the stored key is now %q", key)
+	}
+	input(t, " Bearer another-value \n") // blanks around a key do no harm, and they can belong to it
+	succeeds(t, "vault set-header sentry Authorization --value-stdin")
+	if key, _ := keyStore(t, home).GetHeader(ref, url); key != " Bearer another-value " {
+		t.Errorf("the stored key is %q", key)
+	}
+}
+
 // A key takes the place of a sign-in only when a person accepts that. Without the key, the server
 // is as it was.
 func TestAKeyInPlaceOfASignIn(t *testing.T) {
