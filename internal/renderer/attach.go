@@ -510,7 +510,7 @@ func (r *reconciler) claimTables(d *tomlDoc, rec receipt, wt string, wanted []st
 	next, _ := parseCodex(own.render(r, wt, wanted, servers))
 	newer := next.serverHashes(nil)
 	for _, id := range sortedKeys(hashes) {
-		table, _ := CodexServerTables(d.tables(id)) // without an answer it is not MCPScope's
+		table, _ := CodexServerTables(d.tables(id)) // without an address it is not MCPScope's
 		here := pointsHere(r.m, id, table[id])
 		take := r.Takeover && r.served("codex")[id]
 		hash, known := rec.Servers[id]

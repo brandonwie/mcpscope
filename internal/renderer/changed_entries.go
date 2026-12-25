@@ -58,9 +58,9 @@ func (rec receipt) entries(key string) map[string]fileEntry {
 		if err != nil {
 			return nil
 		}
-		for name, hash := range doc.serverHashes(nil) {
-			table, _ := CodexServerTables(doc.tables(name)) // without an answer it is not MCPScope's
-			found[name] = fileEntry{table[name], []string{hash}}
+		for name, text := range doc.entries() { // the answers of the user go away with an entry, so they count here
+			table, _ := CodexServerTables(text) // without an address it is not MCPScope's
+			found[name] = fileEntry{table[name], []string{digest([]byte(strings.TrimSpace(text)))}}
 		}
 		return found
 	}

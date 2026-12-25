@@ -72,6 +72,9 @@ func CodexServerTables(src string) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
+		if code == "" {
+			continue
+		}
 		if strings.HasPrefix(code, "[") {
 			path, _, err := parseKeys(code[1:])
 			if err != nil {

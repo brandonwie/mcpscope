@@ -163,6 +163,25 @@ func TestAnAgentLeavesWithEntriesThatSomebodyChanged(t *testing.T) {
 	}
 }
 
+// What the user allows for a tool stands below the entry in the file of Codex, and leaves with it.
+func TestAnAgentLeavesWithTheAnswersOfTheUser(t *testing.T) {
+	s := newSandbox(t)
+	s.spread("playwright", manifest.ServerConfig{Transport: "stdio", Command: "npx", Args: []string{"-y", "@playwright/mcp"}, AllowDaemonStdio: true})
+	file := s.at("web-app-login/.codex/config.toml")
+	before := s.read(file) + "\n[mcp_servers.notion.tools.search]\napproval_mode = \"approve\"\n"
+	s.write(file, before)
+	rep, id, err := s.setAgents("web-app", "agy", "claude", "opencode")
+	s.must(err)
+	if id == "" || !slices.ContainsFunc(rep.Actions, func(a renderer.Action) bool {
+		return a.Path == file && strings.Contains(a.Detail, "the entry notion ") && strings.Contains(a.Detail, "Only the backup has that now")
+	}) {
+		t.Errorf("the answers are gone, and nobody says where they are: %q, %+v", id, rep.Actions)
+	}
+	if s.takeBack(id); s.read(file) != before {
+		t.Errorf("after the restore: %s", s.read(file))
+	}
+}
+
 // restricted connects repositories that have figma, which only Claude Code and Codex may use so far. One
 // of them has an agent that figma is closed for, and a worktree.
 func (s *sandbox) restricted() {

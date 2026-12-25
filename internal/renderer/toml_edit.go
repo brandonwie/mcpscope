@@ -117,7 +117,13 @@ func parseKeys(s string) ([]string, string, error) {
 	}
 }
 
-type tomlPart struct{ raw, id string }
+// tomlPart is one statement. id is the server whose tables have it. When the user says that Codex may
+// always use a tool, Codex saves that answer below the entry of the server. MCPScope never writes such
+// an answer, so it is no part of the entry: it stays, and nobody changed the entry.
+type tomlPart struct {
+	raw, id string
+	answer  bool
+}
 type tomlDoc struct {
 	parts  []tomlPart
 	owned  map[string]bool
@@ -127,7 +133,7 @@ type tomlDoc struct {
 func parseCodex(src string) (tomlDoc, error) {
 	d := tomlDoc{owned: map[string]bool{}}
 	var table []string
-	id := ""
+	id, answer := "", false
 	for len(src) > 0 {
 		raw, code, err := statement(src)
 		if err != nil {
@@ -151,7 +157,7 @@ func parseCodex(src string) (tomlDoc, error) {
 			if line == codexGeneratedNote {
 				continue
 			}
-			d.parts = append(d.parts, tomlPart{raw, ""})
+			d.parts = append(d.parts, tomlPart{raw: raw})
 			continue
 		}
 		if code[0] == '[' {
@@ -173,6 +179,10 @@ func parseCodex(src string) (tomlDoc, error) {
 				}
 				id = table[1]
 			}
+			answer = id != "" && len(table) > 2 && table[2] == "tools"
+			for i := len(d.parts) - 1; answer && i >= 0 && strings.TrimSpace(d.parts[i].raw) == ""; i-- {
+				d.parts[i].id, d.parts[i].answer = id, true // the empty lines above it
+			}
 		} else {
 			keys, rest, e := parseKeys(code)
 			if e != nil || !strings.HasPrefix(rest, "=") || strings.TrimSpace(rest[1:]) == "" {
@@ -182,7 +192,7 @@ func parseCodex(src string) (tomlDoc, error) {
 				return d, fmt.Errorf("cannot edit inline or dotted mcp_servers")
 			}
 		}
-		d.parts = append(d.parts, tomlPart{raw, id})
+		d.parts = append(d.parts, tomlPart{raw, id, answer})
 	}
 	return d, nil
 }
@@ -225,11 +235,17 @@ func CodexServerEntries(src string) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	return d.entries(), nil
+}
+
+func (d tomlDoc) entries() map[string]string {
 	entries := map[string]string{}
-	for id := range d.serverHashes(nil) {
-		entries[id] = d.tables(id)
+	for _, p := range d.parts {
+		if p.id != "" {
+			entries[p.id] += p.raw
+		}
 	}
-	return entries, nil
+	return entries
 }
 
 // AddCodexServers puts servers behind everything else in a Codex config, each with the text
@@ -258,11 +274,25 @@ func (d tomlDoc) tables(id string) string {
 	return b.String()
 }
 
-// unowned returns those of the ids that have a table which is not MCPScope's.
+// answers returns what Codex saved about the tools of a server.
+func (d tomlDoc) answers(id string) string {
+	var b strings.Builder
+	for _, p := range d.parts {
+		if p.id == id && p.answer {
+			b.WriteString(p.raw)
+		}
+	}
+	if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// unowned returns those of the ids that have an entry which is not MCPScope's.
 func (d tomlDoc) unowned(ids []string) []string {
 	var out []string
 	for _, p := range d.parts {
-		if p.id != "" && !d.owned[p.id] && slices.Contains(ids, p.id) && !slices.Contains(out, p.id) {
+		if p.id != "" && !p.answer && !d.owned[p.id] && slices.Contains(ids, p.id) && !slices.Contains(out, p.id) {
 			out = append(out, p.id)
 		}
 	}
@@ -358,6 +388,7 @@ func (d tomlDoc) render(r *reconciler, wt string, activeNames []string, srvs map
 				b.WriteString(fmt.Sprintf("startup_timeout_sec = %d\n", srv.StartupTimeout))
 			}
 		}
+		b.WriteString(d.answers(id))
 	}
 
 	return b.String()
@@ -370,11 +401,11 @@ func offInCodex(m *manifest.Manifest, repo manifest.RepoConfig, id string) bool 
 	return listed && !toggle.Enabled && toggle.EffectiveExposure() == "native" && srv.EffectiveStdioMode() == "direct" && srv.AllowsVendor("codex")
 }
 
-// serverHashes returns a hash of each server table, or only of the given ones.
+// serverHashes returns a hash of each entry, or only of the given ones.
 func (d *tomlDoc) serverHashes(ids map[string]bool) map[string]string {
 	byID := map[string]*strings.Builder{}
 	for _, part := range d.parts {
-		if part.id != "" && (ids == nil || ids[part.id]) {
+		if part.id != "" && !part.answer && (ids == nil || ids[part.id]) {
 			b, ok := byID[part.id]
 			if !ok {
 				b = &strings.Builder{}
