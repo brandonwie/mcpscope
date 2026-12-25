@@ -90,6 +90,8 @@ extension AppDelegate: AppHost {
         activator.present(mainWindow.open())
     }
 
+    var hasOpenSheet: Bool { mainWindow.window?.attachedSheet != nil }
+
     func openSettings() {
         closePanel()
         activator.present(settingsWindow.open())

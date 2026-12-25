@@ -75,10 +75,11 @@ extension AppStore {
 
     func ask(_ title: String, _ message: String, command: String? = nil, button: String, isDestructive: Bool = false,
              about item: PendingItem, action: @escaping @MainActor () -> Void) {
+        // The panel cannot show a question: a dialog takes the focus from the panel, and that closes it.
+        let isInWindow = visible.contains(.window) && !visible.contains(.panel)
+        guard isInWindow || show(place(of: item)) else { return }
         confirmation = Confirmation(title: title, message: message, command: command, button: button,
                                     isDestructive: isDestructive, item: item, action: action)
-        // The panel cannot show a question: a dialog takes the focus from the panel, and that closes it.
-        if visible.contains(.panel) || !visible.contains(.window) { show(place(of: item)) }
     }
 
     private func place(of item: PendingItem) -> Route {
@@ -105,8 +106,7 @@ extension AppStore {
         case let (.signIn, server?, _): signIn(to: server)
         case let (.resume, server?, _): setPaused(false, server: server)
         case let (.setHeader, server?, _):
-            keyRequest = server
-            show(.servers(server))
+            if show(.servers(server)) { keyRequest = server }
         case let (.removeRepo, _, repo?): askToDisconnect(repo, removingFiles: false)
         case (.moveData, _, _): askToMoveData()
         case let (_, server?, _): show(.servers(server))
@@ -130,13 +130,19 @@ extension AppStore {
 
 extension AppStore {
     /// Opens the main window at this place, or the settings window, and brings it to the front.
-    public func show(_ route: Route) {
+    ///
+    /// Returns false when a form or a question is open in the window. Then the window only comes to the front and
+    /// stays where it is: another page would close the form, and what the user has typed in it would be gone.
+    @discardableResult
+    public func show(_ route: Route) -> Bool {
         guard route != .settings else {
             host?.openSettings()
-            return
+            return true
         }
-        self.route = route
+        let isFree = host?.hasOpenSheet != true
+        if isFree { self.route = route }
         host?.openWindow()
+        return isFree
     }
 
     /// Follows a `mcpscope://` link. A link that the app does not know opens the overview. Any web page

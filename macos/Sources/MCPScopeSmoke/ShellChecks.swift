@@ -1,7 +1,9 @@
 import Foundation
+import MCPScopeCore
 import MCPScopeUI
 
-// What the app shell decides without a view: the menu bar icon with its words, and the place of the panel.
+// What the app shell decides without a view: the menu bar icon with its words, the place of the panel,
+// and what may change the page behind an open form.
 @MainActor
 extension MCPScopeSmoke {
     static func checkMenuBarIcon() async throws {
@@ -65,5 +67,32 @@ extension MCPScopeSmoke {
         try expectIcon(NSPoint(x: -500, y: 1500), 2303, 2130, main, "the known icon when the pointer is not in a menu bar")
         let bare = Screen(frame: left.frame, visible: left.frame)
         try expectIcon(NSPoint(x: -500, y: 1960), -516, 1952, bare, "the icon of a display whose menu bar hides by itself", left: bare)
+    }
+
+    static func checkOpenForm() async throws {
+        let host = FakeHost()
+        let store = AppStore(backend: FakeBackend(), host: host, preferences: AppPreferences(defaults: MemoryDefaults()))
+        await store.refresh().value
+        store.surfaceAppeared(.window)
+        store.surfaceAppeared(.panel)
+        store.route = .servers("notion")
+        let needsKey: AttentionItem = try decode(#"{"code": "key", "title": "", "server": "linear", "action": "set_header", "command": ""}"#)
+
+        host.hasOpenSheet = true
+        for (name, act) in [
+            ("a link", { store.open(URL(string: "mcpscope://show/health")!) }), ("a page from the panel", { store.show(.repos("web-app")) }),
+            ("a question from the panel", { store.askToSignOut(of: "notion") }), ("a key for a server", { store.fix(needsKey) }),
+        ] as [(String, () -> Void)] {
+            host.opened = []
+            act()
+            try expect(host.opened == ["window"] && store.route == .servers("notion") && store.confirmation == nil && store.keyRequest == nil,
+                       "\(name) that only brings the open form to the front")
+        }
+
+        host.hasOpenSheet = false
+        store.fix(needsKey)
+        try expect(store.route == .servers("linear") && store.keyRequest == "linear", "the form for the key when no other one is open")
+        store.askToSignOut(of: "notion")
+        try expect(store.route == .servers("notion") && store.confirmation != nil, "the question when no form is open")
     }
 }

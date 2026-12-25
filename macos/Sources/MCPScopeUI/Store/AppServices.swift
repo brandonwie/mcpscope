@@ -23,6 +23,8 @@ public protocol DaemonManaging: AnyObject {
 public protocol AppHost: AnyObject {
     /// Opens the main window or brings it to the front. The window shows `AppStore.route`.
     func openWindow()
+    /// A form, a question or the folder picker is open in the main window.
+    var hasOpenSheet: Bool { get }
     /// Opens the settings window or brings it to the front.
     func openSettings()
     /// Closes the menu bar panel, for example after it has opened the window.

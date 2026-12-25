@@ -320,6 +320,7 @@ final class FakeDaemon: DaemonManaging {
 final class FakeHost: AppHost {
     var opened: [String] = []
     var folder: URL?
+    var hasOpenSheet = false
     func openWindow() { opened.append("window") }
     func openSettings() { opened.append("settings") }
     func closePanel() { opened.append("no panel") }
