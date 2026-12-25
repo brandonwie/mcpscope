@@ -2,7 +2,6 @@
 package doctor
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -120,21 +119,16 @@ func savedSettings(path string) (saved, when string) {
 	return "", ""
 }
 
-// mistake returns the reason without the path, and the line if the file is not even JSON.
+// mistake returns the reason without the path, and the line if the file is not even JSON. It
+// follows the word damaged.
 func mistake(path string, err error) string {
 	if inner := errors.Unwrap(err); inner != nil {
 		err = inner
 	}
-	var syntax *json.SyntaxError
-	var kind *json.UnmarshalTypeError
-	text, at := err.Error(), int64(0)
-	if errors.As(err, &syntax) {
-		at = syntax.Offset
-	} else if errors.As(err, &kind) {
-		text, at = fmt.Sprintf("%s has a value of the wrong kind (%s)", kind.Field, kind.Value), kind.Offset
-	}
-	if raw, err := os.ReadFile(path); err == nil && 0 < at && at <= int64(len(raw)) {
-		return fmt.Sprintf(" in line %d: %s", 1+bytes.Count(raw[:at-1], []byte("\n")), text)
+	raw, _ := os.ReadFile(path)
+	text := words.JSONMistake(raw, err)
+	if strings.HasPrefix(text, "line ") {
+		return " in " + text
 	}
 	return ": " + text
 }
@@ -144,15 +138,20 @@ func mistake(path string, err error) string {
 func (r *Report) checkFiles(m *manifest.Manifest) {
 	rep, err := renderer.Render(m, renderer.Options{CheckOnly: true})
 	if err != nil {
-		r.add(CheckResult{"render.drift", "fail", err.Error(), "MCPScope could not check the config files: " + err.Error() + ".", ""})
+		r.add(CheckResult{"render.drift", "fail", err.Error(), "MCPScope could not check the config files: " + err.Error() + ".", "See what you can do with: mcpscope audit"})
 		return
 	}
-	var changed, outdated, refused, gone found
+	var blocked, changed, outdated, refused, gone found
 	for _, a := range rep.Actions {
 		file, folder := words.Path(a.Path), words.ShellPath(m.Repos[a.Repo].Path)
 		switch {
 		case a.Status == "refused_drift":
-			changed.add(file, "mcpscope adopt "+folder+" --takeover-foreign")
+			// The review knows whether connecting again repairs this file.
+			if review := look(m, a.Repo); review.InTheWay == "" {
+				changed.add(file, review.Again)
+			} else if blocked.add(file, "In "+folder+": "+review.InTheWay); len(blocked.commands) > 1 {
+				blocked.commands = blocked.commands[:1] // people repair one repository after the other
+			}
 		case a.Status == "drift":
 			outdated.add(file, "mcpscope render")
 		case strings.HasPrefix(a.Status, "refused"):
@@ -166,6 +165,8 @@ func (r *Report) checkFiles(m *manifest.Manifest) {
 		found
 		status, detail, message, remediation string
 	}{
+		{blocked, "fail", "managed attachment changed outside MCPScope, inspect before rendering",
+			"Somebody changed files, so that MCPScope cannot write them any more: %s.", ""},
 		{changed, "fail", "managed attachment changed outside MCPScope, inspect before rendering",
 			"Somebody changed files that MCPScope wrote, so it leaves them alone: %s.", "Look at them, then let MCPScope write them again after a backup: "},
 		{outdated, "fail", "rendered per-repo configs drifted from manifest; run `mcpscope render`",
@@ -178,14 +179,23 @@ func (r *Report) checkFiles(m *manifest.Manifest) {
 		if len(g.names) == 0 {
 			continue
 		}
-		message := fmt.Sprintf(g.message, some(g.names))
+		message := fmt.Sprintf(g.message, words.Some(g.names))
 		if c.Status != "ok" {
 			c.Message += " " + message
 			continue
 		}
-		c = CheckResult{"render.drift", g.status, g.detail, message, g.remediation + some(g.commands)}
+		c = CheckResult{"render.drift", g.status, g.detail, message, g.remediation + words.Some(g.commands)}
 	}
 	r.add(c)
+}
+
+// look reviews a connected folder.
+func look(m *manifest.Manifest, slug string) audit.RepoAudit {
+	rep, err := audit.Run(audit.Options{RepoPath: m.Repos[slug].Path, Manifest: m})
+	if err != nil || len(rep.Repos) == 0 {
+		return audit.RepoAudit{Again: "mcpscope audit " + words.ShellPath(m.Repos[slug].Path)}
+	}
+	return rep.Repos[0]
 }
 
 // found collects what has the same problem, and the commands that help, each only once.
@@ -198,14 +208,6 @@ func (f *found) add(name, command string) {
 	if !slices.Contains(f.commands, command) {
 		f.commands = append(f.commands, command)
 	}
-}
-
-// some names the first three. A repository can have a hundred worktrees.
-func some(names []string) string {
-	if more := len(names) - 3; more > 0 {
-		names = append(slices.Clone(names[:3]), fmt.Sprintf("%d more", more))
-	}
-	return words.List(names)
 }
 
 // checkCodexTrust finds the connected folders whose settings Codex ignores.

@@ -102,9 +102,9 @@ func TestDamagedSettingsFileIsAFinding(t *testing.T) {
 	const head = "{\n  \"schema_version\": 1,\n"
 	for _, tc := range []struct{ name, body, says, fix string }{
 		{"no file", "", "no settings file yet at ~/.mcpscope/manifest.json", "mcpscope init"},
-		{"broken JSON", head + "  \"servers\": {\n    \"notion\": }\n}\n", "is damaged in line 4: invalid character '}'", "Correct the file"},
-		{"cut off", head, "is damaged in line 2: unexpected end", "Correct the file"},
-		{"wrong kind", head + "  \"servers\": \"notion\"\n}\n", "is damaged in line 3: servers has a value of the wrong kind (string)", "Correct the file"},
+		{"broken JSON", head + "  \"servers\": {\n    \"notion\": }\n}\n", "is damaged in line 4: a value is missing or needs double quotes.", "Correct the file"},
+		{"cut off", head, "is damaged in line 2: the file ends too early, so a } or ] is missing.", "Correct the file"},
+		{"wrong kind", head + "  \"servers\": \"notion\"\n}\n", "is damaged in line 3: servers must not be a text.", "Correct the file"},
 		{"wrong value", head + "  \"servers\": {\"notion\": {\"transport\": \"http\", \"url\": \"http://mcp.notion.com/mcp\"}}\n}\n", "is damaged: servers.notion.url", "Correct the file"},
 		{"a key in it", head + "  \"servers\": {\"notion\": {\"transport\": \"http\", \"url\": \"https://mcp.notion.com/mcp\", \"headers\": {\"password\": \"hunter2horse\"}}}\n}\n", "looks like a secret", "Correct the file"},
 	} {
@@ -156,8 +156,8 @@ func TestTheAdviceBringsTheSettingsBack(t *testing.T) {
 	write(t, filepath.Join(newer, "receipt.json"), `{"id":"newer","created_at":"2999-01-01T00:00:00Z","items":[{"kind":"manifest","entry_type":"file","snapshot_rel":"objects/1","original_path":"`+path+`"}]}`)
 	write(t, filepath.Join(newer, "objects", "1"), "{")
 	for says, lose := range map[string]func(){
-		"is damaged in line 1": func() { write(t, path, "{") },
-		"is gone":              func() { _ = os.Remove(path) },
+		"is damaged in line 1:": func() { write(t, path, "{") },
+		"is gone":               func() { _ = os.Remove(path) },
 	} {
 		lose()
 		c := check()
@@ -235,6 +235,88 @@ func TestHealthSaysWhatIsWrongWithTheConfigFiles(t *testing.T) {
 	}
 	write(t, filepath.Join(webApp, ".mcp.json"), strings.Replace(string(raw), "/s/notion", "/s/linear", 1))
 	check("fail", "changed outside MCPScope", "Somebody changed files that MCPScope wrote, so it leaves them alone: ~/web-app/.mcp.json.", "out of date")
+
+	if os.Getuid() == 0 {
+		return // root may read everything
+	}
+	if err := os.Chmod(filepath.Join(webApp, ".mcp.json"), 0); err != nil {
+		t.Fatal(err)
+	}
+	check("fail", "permission denied", "MCPScope could not check the config files: ")
+}
+
+// The first step has to work. For a damaged file it was a command that failed, and for a changed one it
+// also connected the agents that the user had left out.
+func TestTheAdviceRepairsTheConfigFiles(t *testing.T) {
+	home := isolatedHome(t)
+	path, state := manifest.DefaultManifestPath(), manifest.DefaultStateDir()
+	webApp := newRepo(t, filepath.Join(home, "web-app"))
+	config := filepath.Join(webApp, ".mcp.json")
+	adopt := func(agents string) {
+		t.Helper()
+		if _, err := migrate.Adopt(migrate.AdoptOptions{ManifestPath: path, StateDir: state, RepoPath: webApp, Vendors: strings.Split(agents, ","), TakeoverForeign: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	load := func() *manifest.Manifest {
+		t.Helper()
+		m, err := manifest.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	write(t, config, `{"mcpServers":{"notion":{"type":"http","url":"https://mcp.notion.com/mcp"},"postgres-local":{"command":"postgres-mcp"}}}`)
+	if err := manifest.Save(path, newManifest()); err != nil {
+		t.Fatal(err)
+	}
+	adopt("claude")
+	change := func(from, to string) {
+		t.Helper()
+		raw, err := os.ReadFile(config)
+		if err != nil || !strings.Contains(string(raw), from) {
+			t.Fatalf("%q is not in %s: %v", from, raw, err)
+		}
+		write(t, config, strings.ReplaceAll(string(raw), from, to))
+	}
+	for _, tc := range []struct {
+		name         string
+		do           func()
+		status, says string
+		advice       string
+		byHand       func() // what the advice asks for before its command
+	}{
+		{"a new server", func() {
+			m := load()
+			m.Servers["linear"] = manifest.ServerConfig{Transport: "http", URL: "https://mcp.linear.app/mcp", AuthTier: "broker"}
+			m.Repos["web-app"].Servers["linear"] = manifest.ServerToggle{Enabled: true}
+			if err := manifest.Save(path, m); err != nil {
+				t.Fatal(err)
+			}
+		}, "fail", "Some config files are out of date: ~/web-app/.mcp.json.", "Write them again with: mcpscope render", nil},
+		{"a changed entry", func() { change(`"url"`, `"timeout":5,"url"`) }, "fail", "so it leaves them alone: ~/web-app/.mcp.json.",
+			"Look at them, then let MCPScope write them again after a backup: mcpscope adopt ~/web-app --takeover-foreign --vendors claude", nil},
+		{"a damaged file", func() { write(t, config, "{oops") }, "fail", "so that MCPScope cannot write them any more: ~/web-app/.mcp.json.",
+			"In ~/web-app: Repair .mcp.json: line 1: a name in double quotes is missing. If you need nothing else in it, you can also delete it and run `mcpscope render --repo web-app`.", func() { _ = os.Remove(config) }},
+	} {
+		tc.do()
+		c := find(t, doctor.Run(context.Background(), load()), "render.drift")
+		if c.Status != tc.status || !strings.Contains(c.Message, tc.says) || c.Remediation != tc.advice {
+			t.Errorf("%s: %+v", tc.name, c)
+			continue
+		}
+		if tc.byHand != nil {
+			tc.byHand()
+		}
+		if _, agents, found := strings.Cut(c.Remediation, "--vendors "); found {
+			adopt(agents)
+		} else if _, err := renderer.Render(load(), renderer.Options{EnsureExclude: true}); err != nil {
+			t.Fatal(err)
+		}
+		if c := find(t, doctor.Run(context.Background(), load()), "render.drift"); c.Status != "ok" {
+			t.Errorf("%s: the advice did not help: %+v", tc.name, c)
+		}
+	}
 }
 
 // Codex asks once for a repository, and its worktrees follow. So people get one folder to open, and no
