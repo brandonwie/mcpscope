@@ -8,16 +8,13 @@ struct BackupDetails: View {
     var body: some View {
         if backups.count == 1 {
             OneBackup(backup: backups[0])
+        } else if backups.isEmpty {
+            NoSelection("Select a backup to see its files.")
         } else {
             VStack(spacing: 12) {
-                if backups.isEmpty {
-                    Text("Select a backup to see its files.").foregroundStyle(.detail)
-                } else {
-                    Text("\(backups.count) backups selected").font(.headline)
-                    DeleteButton(backups: backups)
-                }
+                Text("\(backups.count) backups selected").font(.headline)
+                DeleteButton(backups: backups)
             }
-            .multilineTextAlignment(.center)
             .padding(Theme.pageEdge)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

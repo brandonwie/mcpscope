@@ -24,6 +24,20 @@ struct EmptyPage<Actions: View>: View {
     }
 }
 
+/// The quiet line in the place where the details of a row appear, as long as no row is selected.
+struct NoSelection: View {
+    private let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .foregroundStyle(.detail)
+            .multilineTextAlignment(.center)
+            .padding(Theme.pageEdge)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
 extension View {
     /// The words in the middle of a page of their own. The scroll view gives the page the same toolbar as every other page.
     func asPage() -> some View {

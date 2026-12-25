@@ -23,9 +23,7 @@ struct RequestDetails: View {
                     .frame(minWidth: 150, alignment: .trailing)
                 }
             } else {
-                Text(canSelect ? "Select a request to see all of it." : "")
-                    .foregroundStyle(.detail)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                NoSelection(canSelect ? "Select a request to see all of it." : "")
             }
         }
         .padding(.horizontal, Theme.pageEdge)

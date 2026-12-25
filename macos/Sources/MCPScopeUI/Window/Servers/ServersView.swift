@@ -18,7 +18,7 @@ struct ServersView: View {
             .searchable(text: $query.search, placement: .toolbar, prompt: "Search Servers")
             .toolbar { tools }
             .inspector(isPresented: showsInspector) {
-                ServerInspector(name: selection.wrappedValue)
+                ServerInspector(name: selection.wrappedValue, canSelect: !rows.isEmpty)
                     .inspectorColumnWidth(min: 280, ideal: 300, max: 420)
                     .toolbar { details }
             }

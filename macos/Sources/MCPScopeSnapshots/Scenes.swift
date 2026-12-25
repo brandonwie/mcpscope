@@ -39,6 +39,7 @@ struct Scene {
         Scene(name: "window-overview-old-data", surface: .window(.overview), mood: .oldData),
         Scene(name: "window-overview-damaged", surface: .window(.overview), mood: .damagedSettings),
         Scene(name: "window-servers", surface: .window(.servers("linear")), mood: .attention),
+        Scene(name: "window-servers-none-selected", surface: .window(.servers()), mood: .fine),
         Scene(name: "window-servers-many", surface: .window(.servers("google-analytics-reporting")), mood: .many),
         Scene(name: "window-servers-last", surface: .window(.servers("zapier")), mood: .many),
         Scene(name: "window-servers-paused", surface: .window(.servers("sentry")), mood: .attention),
