@@ -313,7 +313,7 @@ extension AppStore {
         }
     }
 
-    /// The service starts a sign-in also when it cannot save one. It then fails at its end, in the browser.
+    /// The service starts no sign-in that it cannot save, but it knows only when it tries. The status knows it before.
     private func checkKeyStore() throws {
         if let keyObstacle { throw NoKeyStore(errorDescription: keyObstacle) }
     }

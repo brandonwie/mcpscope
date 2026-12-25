@@ -14,7 +14,7 @@ extension AppStore {
         let obstacle = startObstacle
         return QuitQuestion(
             text: "The service stops with the app, and your agents lose these tools."
-                + (obstacle.map { " It could not start again. \($0.title)." } ?? ""),
+                + (obstacle.map { " \($0.afterRestart.withCapital). \($0.title)." } ?? ""),
             offersToKeepService: canKeepRunning && obstacle == nil,
             isDestructive: obstacle != nil
         )

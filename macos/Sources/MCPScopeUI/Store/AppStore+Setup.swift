@@ -85,12 +85,12 @@ extension AppStore {
     /// old: somebody has just repaired the problem, or has just made it, with a mistake in the settings file.
     private func checkThatItCanStart() async throws {
         guard let now = (try? await backend.status()) ?? snapshot, now.brokerReachable else { return }
-        if let obstacle = now.attention.first(where: \.keepsServiceFromStarting) { throw WouldNotStart(problem: obstacle.title) }
+        if let obstacle = now.attention.first(where: \.keepsServiceFromStarting) { throw WouldNotStart(problem: obstacle) }
     }
 
     private struct WouldNotStart: LocalizedError {
-        let problem: String
-        var errorDescription: String? { "\(problem). The service still works, but it could not start again." }
+        let problem: AttentionItem
+        var errorDescription: String? { "\(problem.title). The service still works, but \(problem.afterRestart)." }
     }
 
     private struct NoAnswer: LocalizedError {

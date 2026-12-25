@@ -9,6 +9,7 @@ extension MCPScopeSmoke {
         try await checkServiceWords()
         try await checkDamagedKeyStore()
         try await checkServiceWithoutKeyStore()
+        try await checkKeyStoreThatSavesNothing()
         try await checkNewerSettings()
         try await checkLostProgram()
     }
@@ -173,6 +174,48 @@ extension MCPScopeSmoke {
         try expect(store.notices.last?.detail == "MCPScope cannot use its settings file. The service still works, but it could not start again.",
                    "the page has not known it: \(store.notices)")
         try expect(cli.state.isRunning && !cli.state.calls.contains("stopForHandoff"), "a service that goes on: \(cli.state.calls)")
+    }
+
+    /// The key store opens, but nobody can save in it. Health has one row about it, no matter who knows it.
+    private static func checkKeyStoreThatSavesNothing() async throws {
+        let cli = PageBackend(), title = "MCPScope cannot save into its key store", command = "chmod -R u+rwX ~/.mcpscope/vault/"
+        let reason = "MCPScope may not write into its key store in ~/.mcpscope/vault", way = "Give your user the right to do that"
+        cli.state.signedOut = []
+        cli.checks = [("vault.open", "ok", "x", "MCPScope can open its key store.", ""),
+                      ("vault.save", "warn", "x", "\(reason), so nobody can sign in or save a key.", "\(way): \(command)")]
+        let store = await store(cli)
+        var health = store.healthSummary
+        try expect(health.findings.map(\.title) == [title] && health.findings[0].glyph == .problem && health.findings[0].command == command
+            && health.findings[0].detail == "\(reason), so nobody can sign in or save a key.\n\(way): \(command)", "from the check alone: \(health)")
+        try expect(health.fine.contains("MCPScope can open its key store."), "a store that opens: \(health.fine)")
+
+        cli.problem = ["code": "key_store_damaged", "severity": "warning", "title": title, "command": command,
+                       "detail": "\(reason). The service works, but it saves no new sign-in and no key, and a sign-in that it renews is lost when it ends. \(way)."]
+        cli.state.revision += 1
+        await store.refresh().value
+        health = store.healthSummary
+        try expect(health.findings.map(\.title) == [title] && health.findings[0].detail?.hasPrefix("\(reason). The service works") == true,
+                   "one row, with the words of the status: \(health.findings)")
+        try expect(store.keyObstacle == title + ".", "no key that MCPScope could not save")
+        // This service could start again, but it has sign-ins only in its memory.
+        let note = ServiceNote(store.service, state: store.serviceState, problem: store.startObstacle)
+        try expect(note.text == "The service still works, but a new one could miss sign-ins. \(title)." && !note.isCritical, "the settings: \(note)")
+        try expect(store.quitQuestion.text.hasSuffix(" A new one could miss sign-ins. \(title).") && store.quitQuestion.isDestructive,
+                   "the question before the app quits: \(store.quitQuestion)")
+        await store.restartService().value
+        try expect(store.notices.last?.detail == "\(title). The service still works, but a new one could miss sign-ins."
+            && !cli.state.calls.contains("restart"), "no restart, as in the tool: \(store.notices)")
+
+        // Only this program is kept away from the store. The status does not blame it then.
+        cli.problem = nil
+        cli.checks = [("vault.open", "warn", "x", "The system keeps this program away from the key store in ~/.mcpscope/vault, as it does in a sandbox.",
+                       "Unlock the folder if it is locked, or look in a normal terminal: mcpscope doctor")]
+        cli.state.revision += 1
+        await store.refresh().value
+        await store.loadHealth().value
+        health = store.healthSummary
+        try expect(health.findings.map(\.title) == ["MCPScope cannot open its key store"] && health.findings[0].glyph == .problem,
+                   "no alarm, because the store can be fine: \(health.findings)")
     }
 
     private static func checkNewerSettings() async throws {

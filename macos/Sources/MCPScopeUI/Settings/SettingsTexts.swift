@@ -38,7 +38,7 @@ public struct ServiceNote: Equatable, Sendable {
             (text, repair) = obstacle.map { ("\(state.title). \($0).", .showDetails) } ?? ("\(state.title). \(problem?.detail ?? "")", .start)
         case .unknown: (text, repair) = ("\(state.title), so it does not know if the service runs.", nil)
         case _ where obstacle != nil:
-            (text, repair) = ("The service still works, but it could not start again. \(obstacle ?? "").", .showDetails)
+            (text, repair) = ("The service still works, but \(problem?.afterRestart ?? ""). \(obstacle ?? "").", .showDetails)
         case _ where service == nil: (text, repair) = (ServiceState.reading.label, nil)
         case _ where isRegistered && service?.loaded == false:
             (text, repair) = ("macOS did not load the service, so it still stops when you quit MCPScope.", .register)

@@ -20,6 +20,7 @@ extension Scene {
         all += pictures(each, of: "key-store", damagedKeyStore)
         all += pictures(each, of: "newer-settings", newerSettings)
         all += pictures(each + [servers("linear"), repository], of: "without-key-store", runningWithoutKeyStore)
+        all += pictures(each, of: "unsaved-keys", unsavedKeys)
         all += pictures(each, of: "broken-service", brokenService)
         all += pictures(each, of: "stuck-service", stuckService)
         all.append(Scene(name: "form-key-without-key-store", surface: .form(AnyView(EnterKeySheet(server: "github"))), mood: .fine,
@@ -80,6 +81,20 @@ extension Scene {
                 + "that it has in memory, but it cannot save new ones or start again. Put back a copy of it if you have one. If not, move it away, "
                 + "restart the service, and sign in to your servers again.", "command": "mv ~/.mcpscope/vault ~/.mcpscope/vault-damaged"],
         ] } }
+    }
+
+    /// The key store opens, but nobody can save in it. A check finds the same.
+    private static func unsavedKeys() -> ChangedSample {
+        let why = "MCPScope may not write into its key store in ~/.mcpscope/vault", way = "Give your user the right to do that"
+        let command = "chmod -R u+rwX ~/.mcpscope/vault/"
+        return ChangedSample {
+            $0.editStatus = { $0["attention"] = [
+                ["code": "key_store_damaged", "severity": "warning", "title": "MCPScope cannot save into its key store", "command": command,
+                 "detail": "\(why). The service works, but it saves no new sign-in and no key, and a sign-in that it renews is lost when it ends. \(way)."],
+            ] }
+            $0.moreChecks = [["name": "vault.save", "status": "warn", "detail": "permission denied",
+                              "message": "\(why), so nobody can sign in or save a key.", "remediation": "\(way): \(command)"]]
+        }
     }
 
     /// A server that lets everybody in did not answer one call. Another one is paused.
