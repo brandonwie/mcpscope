@@ -36,7 +36,7 @@ public struct TestSummary: Equatable, Sendable {
         let agents = report.failures.compactMap { $0.prefixMatch(of: #/(\S+) config check failed:/#).map { Agent.name(of: String($0.1)) } }
         var found = agents.isEmpty ? [] : [Reason(text: "The \(agents.formatted()) settings here do not point to MCPScope.", remedy: .rewriteFiles)]
         for failure in report.failures where !failure.contains(" config check failed:") {
-            let reason = Self.reason(for: failure, about: report.server)
+            let reason = Self.reason(for: failure, in: report)
             if !found.contains(where: { $0.text == reason.text }) { found.append(reason) }
         }
         (success, reasons) = (nil, found.isEmpty ? [Reason(text: "The test failed.", remedy: .testAgain)] : found)
@@ -48,15 +48,18 @@ public struct TestSummary: Equatable, Sendable {
     }
 
     /// The test speaks to people who know how MCPScope works inside. An unknown text stays as it is.
-    private static func reason(for failure: String, about server: String) -> Reason {
-        // First, because the answer of a server can hold any other text.
+    private static func reason(for failure: String, in report: VerifyReport) -> Reason {
+        let server = report.server
+        if let pause = report.killTest, pause.detail == failure {
+            return pause.restoredEnabled ? Reason(text: "The pause test of \(server) failed: \(failure)", remedy: .testAgain)
+                : Reason(text: "\(server) is still paused after the test.", remedy: .resume)
+        }
+        // Before the others, because the answer of a server can hold any other text.
         let probe = "loopback MCP probe failed:"
         if failure.hasPrefix(probe) {
             return Reason(text: "\(server) did not answer: \(failure.dropFirst(probe.count).trimmingPrefix(while: \.isWhitespace))", remedy: .testAgain)
         }
-        let known: [(sign: String, text: String, remedy: Remedy)] = [
-            ("failed to re-enable", "\(server) is still paused after the test.", .resume),
-            ("falsification mismatch", "The pause of \(server) did not work in the test.", .testAgain),
+        let known: [(sign: String, text: String?, remedy: Remedy)] = [
             ("daemon unreachable", "The service is not running.", .startService),
             ("is not registered in daemon", "The service does not know \(server) yet.", .restartService),
             ("is currently disabled", "\(server) is paused everywhere.", .resume),
@@ -66,11 +69,12 @@ public struct TestSummary: Equatable, Sendable {
             ("mcpscope_list does not include", "The gateway does not offer \(server) here.", .testAgain),
             ("missing X-MCPScope-Instance", "Another program answers at the address of MCPScope.", .testAgain),
             ("unexpected MCP serverInfo.name", "Another program answers at the address of MCPScope.", .testAgain),
-            ("wrong repo or", "A config file here points to another repository.", .rewriteFiles),
-            ("still points directly to", "\(server) is also set up outside MCPScope.", .openRepository),
+            // These texts are for people already, and they name the file.
+            ("belongs to another repository or server", nil, .rewriteFiles),
+            ("not through MCPScope", nil, .openRepository),
+            ("in the global settings of", nil, .openRepository),
         ]
-        if let match = known.first(where: { failure.contains($0.sign) }) { return Reason(text: match.text, remedy: match.remedy) }
-        if failure.hasPrefix("Global ") { return Reason(text: "\(server) is also set up outside MCPScope.", remedy: .openRepository) }
-        return Reason(text: failure, remedy: .testAgain)
+        guard let match = known.first(where: { failure.contains($0.sign) }) else { return Reason(text: failure, remedy: .testAgain) }
+        return Reason(text: match.text ?? failure, remedy: match.remedy)
     }
 }

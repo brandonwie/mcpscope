@@ -86,6 +86,23 @@ extension MCPScopeSmoke {
                    "one reason for all agents: \(failed.reasons)")
         try expect(failed.reasons.map(\.remedy) == [.rewriteFiles, .signIn, .testAgain], "what helps against each")
         try expect(failed.source.split(separator: "\n").count == 4, "all words of the test for Copy")
+        // The entries that go around MCPScope: only a look at the repository helps, and the text names the file.
+        let around = ["The entry notion of Codex in ~/dev/web-app/.codex/config.toml belongs to another repository or server.",
+                      "The entry notion of Claude Code in ~/dev/web-app/.mcp.json goes directly to https://mcp.notion.example, not through MCPScope.",
+                      "notion is also in the global settings of Codex (~/.codex/config.toml). Codex can load it twice or go around MCPScope."]
+        let entries = try summary(around).reasons
+        try expect(entries.map(\.text) == around && entries.map(\.remedy) == [.rewriteFiles, .openRepository, .openRepository], "entries around MCPScope: \(entries)")
+
+        func pauseTest(restored: Bool, _ detail: String) throws -> TestSummary.Reason? {
+            let result = #"{"attempted": true, "passed": false, "tools_before_kill": 5, "tools_while_killed": 5, "tools_after_restore": 5,"#
+                + #" "restored_enabled": \#(restored), "detail": "\#(detail)"}"#
+            return try summary([detail], more: #", "kill_test": "# + result).reasons.first
+        }
+        let stuck = try pauseTest(restored: false, "MCPScope failed to re-enable notion after the test, so it is still paused")
+        try expect(stuck?.text == "notion is still paused after the test." && stuck?.remedy == .resume, "a pause that did not end")
+        let useless = try pauseTest(restored: true, "the server still had 5 tools while it was paused")
+        try expect(useless?.text == "The pause test of notion failed: the server still had 5 tools while it was paused" && useless?.remedy == .testAgain, "a pause without effect")
+
         let answer = try summary(["loopback MCP probe failed: server is currently disabled"]).reasons
         try expect(answer.map(\.text) == ["notion did not answer: server is currently disabled"] && answer[0].remedy == .testAgain, "the answer of the server is no word of the test")
     }
