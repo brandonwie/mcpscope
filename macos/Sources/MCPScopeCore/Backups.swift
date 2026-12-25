@@ -8,6 +8,8 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
         /// The repo stayed in the list, but no agent gets its servers from MCPScope any more.
         case madeReadOnly(String)
         case disconnectedRepo(String)
+        /// Other agents get the servers of the repo since then.
+        case changedAgents(String)
         case importedServers
         case movedHome
         /// The server left the catalog and all repos.
@@ -47,6 +49,7 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
         case nil, "connect", "import", "move": return isRepo ? .connectedRepo(repoSlug) : isHome ? .movedHome : .importedServers
         case "read_only": return .madeReadOnly(repoSlug)
         case "disconnect": return .disconnectedRepo(repoSlug)
+        case "agents": return .changedAgents(repoSlug)
         case "remove": return .removedServer(server ?? "a server")
         case "start_over": return .startedOver
         case "restore": return isRepo ? .restoredRepo(repoSlug) : server.map(Reason.restoredServer) ?? restoredReason

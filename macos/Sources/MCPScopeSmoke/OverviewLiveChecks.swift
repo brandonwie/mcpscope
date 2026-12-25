@@ -20,6 +20,7 @@ extension MCPScopeSmoke {
         try await checkRewrite(store, of: files)
         try await checkBackupPage(store)
         try await checkRemovedServer(store, cli)
+        try await checkChangedAgents(store, cli)
     }
 
     /// One config file of `demo-repo` is gone, and somebody has changed another one.
@@ -92,5 +93,32 @@ extension MCPScopeSmoke {
         try await eventually("a deleted backup") { store.backups.value?.first?.id == removal.id }
         await store.loadBackups().value
         try expect(store.backups.value?.first?.id == removal.id, "a backup that does not come back: \(String(describing: store.backups))")
+    }
+
+    /// Somebody has changed an entry of MCPScope, and then its agent leaves the repo. From then on only the backup has that entry.
+    private static func checkChangedAgents(_ store: AppStore, _ cli: CLIRunner) async throws {
+        let agents = try value(of: store.repo("demo-repo")).vendors
+        guard agents.contains("codex"), (try? await cli.runRaw(["help", "agents"])) != nil else {
+            return print("MCPScopeSmoke: this CLI cannot choose the agents, checked with made-up answers only")
+        }
+        let config = try value(of: store.configFiles.value?.files.first { $0.repo == "demo-repo" && $0.path.hasSuffix(".toml") }).path
+        let original = try String(contentsOfFile: config, encoding: .utf8), entry = "[mcp_servers.notion]\n"
+        let changed = original.replacingOccurrences(of: entry, with: entry + "enabled = false\n")
+        try expect(changed != original, "an entry of notion in \(config)")
+        defer { try? original.write(toFile: config, atomically: true, encoding: .utf8) }
+        try changed.write(toFile: config, atomically: true, encoding: .utf8)
+        await store.setAgents(["claude"], of: "demo-repo").value
+        await store.loadBackups().value
+        let backup = try value(of: store.backups.value?.first)
+        guard backup.kind == "agents" else {
+            await store.setAgents(agents, of: "demo-repo").value
+            return print("MCPScopeSmoke: this CLI keeps no backup of a change of agents, checked with made-up answers only")
+        }
+        try expect(backup.changeTitle == "Changed agents of demo-repo" && store.repo("demo-repo")?.vendors == ["claude"], "other agents: \(backup)")
+
+        store.askToRestore(backup)
+        store.accept(try value(of: store.confirmation))
+        try await eventually("the agents from before") { store.repo("demo-repo")?.vendors == agents }
+        try expect(try String(contentsOfFile: config, encoding: .utf8) == changed, "the entry that only the backup had")
     }
 }

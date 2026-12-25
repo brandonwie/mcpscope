@@ -58,6 +58,12 @@ private struct Words {
             effect = "\(slug) gets back the agents and switches that it had, and MCPScope writes its config files again."
         case let .disconnectedRepo(slug):
             effect = "\(slug) is connected again, with the agents and switches that it had."
+        case let .changedAgents(slug):
+            effect = "\(slug) gets back the agents and switches that it had. A server that this change opened for an agent closes again, "
+                + "also in other repositories, unless a newer repository needs it."
+            // The backup can also have files of these other repositories, and they keep later edits.
+            parts = ["The config files of \(slug) go back to how they were, and later edits go away."]
+            kept = "Everything else stays as it is now."
         case .importedServers:
             effect = "The servers and keys that this import added leave MCPScope, except servers that a repository uses now."
             parts = [global.map { "The entries that it removed from \($0) come back." }]

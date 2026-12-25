@@ -33,6 +33,7 @@ extension BackupRecord {
         case let .connectedRepo(slug): return ("Connected \(slug)", "Connecting \(slug)")
         case let .madeReadOnly(slug): return ("Made \(slug) read only", "Making \(slug) read only")
         case let .disconnectedRepo(slug): return ("Disconnected \(slug)", "Disconnecting \(slug)")
+        case let .changedAgents(slug): return ("Changed agents of \(slug)", "Changing agents of \(slug)")
         case .importedServers: return ("Imported servers", "Importing servers")
         case .movedHome: return ("Moved the old data folders", "Moving the old data folders")
         case let .removedServer(name): return ("Removed \(name)", "Removing \(name)")

@@ -63,6 +63,7 @@ extension MCPScopeSmoke {
                 backup("web-app", path: path, [receipt], kind: "connect", isFinished: isFinished),
                 backup("web-app", path: path, kind: "read_only", isFinished: isFinished),
                 backup("web-app", path: path, kind: "disconnect", isFinished: isFinished),
+                backup("web-app", path: path, kind: "agents", isFinished: isFinished),
                 backup("", [receipt], kind: "import", isFinished: isFinished),
                 backup("home", [receipt], kind: "move", isFinished: isFinished),
                 backup("", kind: "remove", server: "sentry", isFinished: isFinished),
@@ -78,15 +79,15 @@ extension MCPScopeSmoke {
         }
         let done = try titles(isFinished: true), failed = try titles(isFinished: false)
         try expect(done == [
-            "Connected web-app", "Made web-app read only", "Disconnected web-app", "Imported servers", "Moved the old data folders", "Removed sentry",
-            "Started over", "Restored web-app", "Took back an import", "Took back the move of the old data", "Restored sentry",
-            "Brought the old settings back", "Changed web-app", "Changed the settings",
+            "Connected web-app", "Made web-app read only", "Disconnected web-app", "Changed agents of web-app", "Imported servers",
+            "Moved the old data folders", "Removed sentry", "Started over", "Restored web-app", "Took back an import",
+            "Took back the move of the old data", "Restored sentry", "Brought the old settings back", "Changed web-app", "Changed the settings",
         ], "every kind of change: \(done)")
         try expect(failed == [
-            "Connecting web-app failed", "Making web-app read only failed", "Disconnecting web-app failed", "Importing servers failed",
-            "Moving the old data folders failed", "Removing sentry failed", "Starting over failed", "Restoring web-app failed", "Taking back an import failed",
-            "Taking back the move of the old data failed", "Restoring sentry failed", "Bringing the old settings back failed", "Changing web-app failed",
-            "Changing the settings failed",
+            "Connecting web-app failed", "Making web-app read only failed", "Disconnecting web-app failed", "Changing agents of web-app failed",
+            "Importing servers failed", "Moving the old data folders failed", "Removing sentry failed", "Starting over failed",
+            "Restoring web-app failed", "Taking back an import failed", "Taking back the move of the old data failed", "Restoring sentry failed",
+            "Bringing the old settings back failed", "Changing web-app failed", "Changing the settings failed",
         ], "every kind of change that failed: \(failed)")
         let old = try [backup("web-app", path: path), backup(""), backup("home"), backup("home", path: "/tmp/home")].map(\.changeTitle)
         try expect(old == ["Connected web-app", "Imported servers", "Moved the old data folders", "Connected home"], "no kind from an older CLI: \(old)")
@@ -192,6 +193,15 @@ extension MCPScopeSmoke {
         try expect(old.title.hasPrefix("Take back “Started over” (") && old.message.hasPrefix("All old settings come back:")
             && old.message.contains("Config files, sign-ins and keys stay"), "the old settings: \(old)")
         try expect(new.title.hasPrefix("Undo this restore (") && new.message.hasPrefix("The settings from before the restore come back."), "the new settings: \(new)")
+        let agents = RestoreQuestion(try backup("web-app", path: "/tmp/web-app", [file], kind: "agents"))
+        try expect(agents.title.hasPrefix("Take back “Changed agents of web-app” (") && agents.message == """
+            web-app gets back the agents and switches that it had. A server that this change opened for an agent closes again, also in other \
+            repositories, unless a newer repository needs it.
+
+            The config files of web-app go back to how they were, and later edits go away.
+
+            Everything else stays as it is now. You can undo this.
+            """, "other agents: \(agents)")
         let unknown = RestoreQuestion(try backup("web-app", path: "/tmp/web-app", [file], kind: "a_new_kind")).message
         try expect(unknown == "This app does not know this kind of change, so it cannot say what comes back.\n\nYou can undo this.", "no promise: \(unknown)")
     }

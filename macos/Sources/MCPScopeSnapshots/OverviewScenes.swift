@@ -60,6 +60,7 @@ extension Scene {
     static let backups: [Scene] = [
         page("backups-removed-server", .backups("removed"), changes),
         page("backups-start-over", .backups("start-over"), changes),
+        page("backups-changed-agents", .backups("agents"), changes),
         page("backups-unknown-change", .backups("unknown"), changes),
         page("backups-failed-connect", .backups("failed"), changes),
         page("backups-failed-before", .backups("failed-before"), changes),
@@ -171,6 +172,7 @@ extension Scene {
                        ["server": "sentry", "signed_out": true]),
                 backup("start-over", "start_over", 300, repo: "start-over", items: [settings]),
                 backup("restored-server", "restore", 500, items: [settings, key] + files(of: "web-app"), ["server": "figma"]),
+                backup("agents", "agents", 700, repo: "api-server", items: [settings] + files(of: "api-server")),
                 backup("unknown", "rename", 900, repo: "web-app", items: [settings] + files(of: "web-app")),
                 backup("failed-before", "connect", 3_000, repo: "web-app", items: [settings, record] + files(of: "web-app"), finished: false),
             ]
