@@ -73,7 +73,7 @@ final class FakeBackend: PartialBackend {
         let name = String(command.prefix { $0 != " " })
         if held.contains(name) { await withCheckedContinuation { waiting.append($0) } }
         // Only this command explains itself before it fails.
-        let explanation = name == "trust" ? "This lets Codex trust /tmp/web-app. Codex then uses all settings in its .codex folder.\n" : ""
+        let explanation = name == "trust" ? "This lets Codex trust \(command.dropFirst(6)). Codex then uses all settings in its .codex folder.\n" : ""
         if let text = failures[name] { throw CLIRunnerError.executionFailed(code: 1, stderr: "\(explanation)mcpscope: \(text)\n") }
     }
 
@@ -267,8 +267,11 @@ final class FakeBackend: PartialBackend {
     }
 
     /// The settings of Codex are no change of MCPScope, so the revision stays as it is.
-    func trustCodex(repo: String) async throws -> TrustResult {
-        try await run("trust \(repo)")
+    func trustCodex(repoPath: String) async throws -> TrustResult {
+        try await run("trust \(repoPath)")
+        guard let repo = on.keys.first(where: { repoFacts[$0]?["path"] as? String ?? "/tmp/\($0)" == repoPath }) else {
+            throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: \(repoPath) is not inside a connected repository")
+        }
         let before = codexTrust[repo] ?? "unknown", isNew = isIgnoredByCodex(repo)
         if isNew { (codexTrust[repo], codexTrustBefore[repo]) = ("trusted", before) }
         return try answer(["repo": repo, "codex_trust": isNew ? "trusted" : before, "backup_id": isNew ? "backup-7" : ""])

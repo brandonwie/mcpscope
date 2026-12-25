@@ -7,6 +7,7 @@ import MCPScopeUI
 extension MCPScopeSmoke {
     static func checkCodexTrust() async throws {
         try await checkCodexQuestion()
+        try await checkOldCodexQuestion()
         try await checkCodexAnswer()
         try await checkCodexAnswersWithoutChange()
         try await checkCodexError()
@@ -47,7 +48,8 @@ extension MCPScopeSmoke {
 
         store.fixFromPanel(panel[1])
         let question = try value(of: store.confirmation)
-        try expect(question.title == "Let Codex use the settings of web-app?" && question.message == explanation
+        // The window shows the folder like a command that MCPScope may run: in a sheet, where Return does not say yes.
+        try expect(question.title == "Let Codex use the settings of web-app?" && question.message == explanation && question.command == "/tmp/web-app"
             && question.button == "Let Codex Use It" && !question.isDestructive, "the question: \(question)")
         try expect(host.opened == ["window", "no panel"] && store.route == .repos("web-app"), "a question needs the window: \(host.opened)")
         store.cancelConfirmation()
@@ -57,7 +59,35 @@ extension MCPScopeSmoke {
         store.fix(try row(store))
         try expect(store.confirmation?.message == "\(explanation)\n\n\(refusal)", "what the user told Codex: \(String(describing: store.confirmation))")
         store.cancelConfirmation()
-        try expect(cli.count("trust web-app") == 0, "nothing without the second click")
+        try expect(!cli.calls.contains { $0.hasPrefix("trust") }, "nothing without the second click")
+    }
+
+    /// The yes counts for the folder that the question names, and for what the user has told Codex until then.
+    private static func checkOldCodexQuestion() async throws {
+        let cli = FakeBackend()
+        cli.codexTrust = ["web-app": "not_trusted"]
+        let store = await makeStore(cli)
+        store.fix(try row(store))
+        let first = try value(of: store.confirmation)
+        // Codex hears a no while the question is open.
+        cli.codexTrust["web-app"] = "refused"
+        await store.refresh().value
+        store.accept(first)
+        let second = try value(of: store.confirmation)
+        try expect(second.id != first.id && second.message.hasSuffix(refusal), "a question that knows about the no: \(second)")
+        // Another folder gets the name.
+        cli.repoFacts["web-app"] = ["path": "/tmp/two/web-app"]
+        await store.refresh().value
+        store.accept(second)
+        let third = try value(of: store.confirmation)
+        try expect(third.id != second.id && third.command == "/tmp/two/web-app" && !cli.calls.contains { $0.hasPrefix("trust") },
+                   "a question about the other folder, and no change: \(third)")
+        // It happens again, and the app has not read the state since then.
+        cli.repoFacts["web-app"] = nil
+        store.accept(third)
+        try await eventually("the answer") { !store.notices.isEmpty }
+        try expect(cli.count("trust /tmp/two/web-app") == 1 && store.notices.last?.detail == "/tmp/two/web-app is not inside a connected repository"
+            && cli.codexTrust == ["web-app": "refused"], "the command names the folder of the question: \(store.notices)")
     }
 
     /// The state is new after the change, older checks and tests are gone, and Undo brings back what was there before.
@@ -75,7 +105,7 @@ extension MCPScopeSmoke {
 
         cli.held = ["trust", "doctor"]
         try letCodexUse(item, store)
-        try await eventually("the command") { cli.count("trust web-app") == 1 }
+        try await eventually("the command") { cli.count("trust /tmp/web-app") == 1 }
         try expect(store.isFixing(item) && !store.isPending(.repo("web-app")), "only this button is busy")
         cli.release(keeping: ["doctor", "verify"])
         try await eventually("the new state") { !store.isFixing(item) }
@@ -174,7 +204,7 @@ extension MCPScopeSmoke {
     }
 
     /// With the real tool, and with the settings of a Codex that nobody has. `store` has connected web-app.
-    static func checkCodexTrust(_ store: AppStore, in home: URL) async throws {
+    static func checkCodexTrust(_ cli: CLIRunner, _ store: AppStore, in home: URL) async throws {
         let fm = FileManager.default, folder = home.appendingPathComponent(".codex"), settings = folder.appendingPathComponent("config.toml")
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: folder) }
@@ -219,12 +249,20 @@ extension MCPScopeSmoke {
         await store.loadBackups().value
         try expect(try content() == original && store.backups.value?.first?.changeTitle == "Took back Codex’s trust in web-app", "the restore: \(store.notices)")
 
-        try await write(trusted.replacingOccurrences(of: #""trusted""#, with: #""untrusted""#))
-        let refused = try row(store), ownRefused = try await ownRow()
-        try expect(ownRefused == refused && refused.detail != item.detail, "the words about a refusal: \(refused) \(String(describing: ownRefused))")
-        store.fix(refused)
-        try expect(store.confirmation?.message.hasSuffix(refusal) == true, "the question names it: \(String(describing: store.confirmation))")
+        // The user says no in Codex while the question is open.
+        try await write(original)
+        store.fix(try row(store))
+        let early = try value(of: store.confirmation), no = trusted.replacingOccurrences(of: #""trusted""#, with: #""untrusted""#)
+        try await write(no)
+        store.accept(early)
+        let refused = try row(store)
+        try expect(store.confirmation?.message.hasSuffix(refusal) == true && store.confirmation?.id != early.id, "a question that names it: \(refused)")
         store.cancelConfirmation()
+        let ownRefused = try await ownRow()
+        try expect(try ownRefused == refused && refused.detail != item.detail && content() == no,
+                   "the words about a refusal: \(refused) \(String(describing: ownRefused))")
+        try await checkOtherFolder(cli, store, in: home)
+        try expect(try content() == no, "Codex trusts no folder that nobody was asked about: \(try content())")
 
         // The tool explains the change before it fails.
         try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
@@ -237,5 +275,34 @@ extension MCPScopeSmoke {
         try fm.removeItem(at: settings)
         await store.refresh().value
         try expect(store.attention.allSatisfy { $0.code != item.code }, "no row without Codex: \(store.attention)")
+    }
+
+    /// Another folder gets the name while the question is open, and the app has not read the state since then.
+    private static func checkOtherFolder(_ cli: CLIRunner, _ store: AppStore, in home: URL) async throws {
+        func connect(_ folder: String) async throws -> URL {
+            let root = home.appendingPathComponent(folder)
+            _ = try await CLIRunner(binaryURL: URL(fileURLWithPath: "/usr/bin/git")).runRaw(["init", "--quiet", root.path])
+            _ = try await cli.runRaw(["adopt", root.path, "--json"])
+            _ = try await cli.toggle(repo: "docs-site", server: "linear", enabled: true)
+            return root
+        }
+        func disconnect() async throws { _ = try await cli.runRaw(["remove-repo", "docs-site", "--clean", "--json"]) }
+        let one = try await connect("one/docs-site")
+        await store.refresh().value
+        let item = try value(of: store.attention.first { $0.code == "codex_not_trusted" && $0.repo == "docs-site" })
+        store.fix(item)
+        let question = try value(of: store.confirmation)
+        try await disconnect()
+        _ = try await connect("two/docs-site")
+        store.accept(question)
+        try await eventually("an answer") { !store.isFixing(item) }
+        let answer = try value(of: store.notices.last)
+        try expect(question.command?.hasSuffix("/one/docs-site") == true && answer.kind == .error
+            && answer.detail?.contains("one/docs-site") == true, "a command for the folder of the question: \(question) \(answer)")
+        store.dismiss(answer)
+        try await disconnect()
+        try FileManager.default.removeItem(at: one.deletingLastPathComponent())
+        try FileManager.default.removeItem(at: home.appendingPathComponent("two"))
+        await store.refresh().value
     }
 }

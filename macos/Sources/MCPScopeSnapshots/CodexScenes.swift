@@ -96,7 +96,7 @@ private final class CodexSample: PartialBackend {
     }
 
     /// A link to another file is what stops this change most often.
-    func trustCodex(repo: String) async throws -> TrustResult {
+    func trustCodex(repoPath: String) async throws -> TrustResult {
         switch command {
         case .works: break
         case .hangs: try await Task.sleep(for: .seconds(3600))

@@ -32,8 +32,8 @@ private struct Questions: ViewModifier {
     }
 }
 
-/// Asks before MCPScope may run a command. The command is long and must be readable to the last
-/// character, so this is a sheet and no alert.
+/// Asks for a permission: MCPScope may run a command, or Codex may use the settings in a folder. A command is long and must
+/// be readable to the last character, so this is a sheet and no alert. An alert also takes Return for a yes.
 private struct CommandQuestion: View {
     let question: Confirmation
     let store: AppStore

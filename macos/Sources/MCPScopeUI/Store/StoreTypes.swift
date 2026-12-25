@@ -88,8 +88,8 @@ public struct Confirmation: Identifiable {
     public let id = UUID()
     public let title: String
     public let message: String
-    /// The exact command that MCPScope will run on this Mac, when the question is about one.
-    /// Show it in a fixed-width font.
+    /// What the user gives a permission for: the exact command that MCPScope will run on this Mac, or the folder that Codex
+    /// will trust. Show it in a fixed-width font. Return must not say yes to such a question.
     public let command: String?
     /// The title of the button that accepts. The other button is always Cancel.
     public let button: String

@@ -21,19 +21,25 @@ extension AttentionItem {
 }
 
 extension AppStore {
-    /// Asks if Codex may use all settings in this repository. Only the button of the question changes something.
+    /// Asks if Codex may use all settings in this repository. Only the button of the question changes something, and only for
+    /// the folder that the question names.
     func askToLetCodexUse(_ slug: String, about row: AttentionItem) {
+        guard let repo = repo(slug) else { return }
         ask("Let Codex use the settings of \(slug)?",
             "Codex then uses all settings in the .codex folder of this repository, not only the ones of MCPScope."
                 + (row.isRefusal ? "\n\nYou told Codex before not to trust this folder." : ""),
-            button: "Let Codex Use It", about: .codexTrust(slug)) { [self] in
-            repeatTests(in: slug, after: letCodexUse(slug))
+            command: repo.shortPath, button: "Let Codex Use It", about: .codexTrust(slug)) { [self] in
+            // While the question was open, Codex can have heard a no, and another folder can have got the name.
+            if let now = rowAboutCodex(slug), now.isRefusal != row.isRefusal || self.repo(slug)?.fullPath != repo.fullPath {
+                return askToLetCodexUse(slug, about: now)
+            }
+            repeatTests(in: slug, after: letCodexUse(slug, in: repo.fullPath))
         }
     }
 
-    private func letCodexUse(_ slug: String) -> Task<Void, Never> {
+    private func letCodexUse(_ slug: String, in folder: String) -> Task<Void, Never> {
         change(.codexTrust(slug), failure: "Could not let Codex use the settings of \(slug)") { [self] in
-            postCodexTrust(try await backend.trustCodex(repo: slug), of: slug)
+            postCodexTrust(try await backend.trustCodex(repoPath: folder), of: slug)
             // The service reports no change of the settings of Codex, so nobody else reads these again. Until the new checks are
             // there, the page shows the old ones, and this one is not true any more.
             health.value?.checks.removeAll { $0.name == "codex.trust" }
@@ -69,5 +75,11 @@ extension AppStore {
         case .refused?: return AttentionItem(ignoredByCodex: slug, isRefusal: true)
         default: return nil
         }
+    }
+
+    /// What the pages say about Codex in this repository now.
+    private func rowAboutCodex(_ slug: String) -> AttentionItem? {
+        attention.first { $0.ignoredByCodex == slug }
+            ?? scan.value?.repos.first { $0.connectedSlug == slug }.flatMap { rowAboutCodex(in: $0) }
     }
 }
