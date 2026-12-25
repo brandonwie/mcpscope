@@ -43,9 +43,10 @@ type receipt struct {
 
 type reconciler struct {
 	Options
-	emptied string            // the last file that lost everything, or would lose it
-	seenIn  string            // the folder that seen is about
-	seen    map[string]string // see seenByGit
+	noReceipts bool              // nothing tells what MCPScope wrote for the repository
+	emptied    string            // the last file that lost everything, or would lose it
+	seenIn     string            // the folder that seen is about
+	seen       map[string]string // see seenByGit
 
 	m                 *manifest.Manifest
 	slug, root, token string
@@ -79,6 +80,7 @@ func (r *reconciler) run() (retErr error) {
 		// Also after an error, because some files are written by then.
 		defer func() { retErr = errors.Join(retErr, r.saveReceipts(path, old)) }()
 	}
+	r.noReceipts = old == nil
 	agents := r.agents
 	if agents == nil {
 		agents = r.repo.Vendors
@@ -91,6 +93,7 @@ func (r *reconciler) run() (retErr error) {
 		}
 	}
 	folders := r.folders()
+	r.noteOldLines(folders)
 	for _, dir := range folders {
 		if !r.CheckOnly && !r.DryRun {
 			r.lock = gitrepo.Settled(dir, time.Second)
@@ -162,12 +165,7 @@ func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved [][]byte, ba
 			if _, err := AddExcludeLines(key, rec.Lines...); err != nil {
 				return err
 			}
-			for _, line := range r.files[key].Lines {
-				if !slices.Contains(rec.Lines, line) {
-					rec.Lines = append(rec.Lines, line)
-				}
-			}
-			r.files[key] = rec
+			r.note(key, rec.Lines...)
 		}
 	}
 	if name != slug {
@@ -195,7 +193,13 @@ func TakeReceipts(m *manifest.Manifest, from, slug string, opts Options) error {
 		rec, known := theirs.files[key]
 		return known && rec.fit(key) >= ours.files[key].fit(key)
 	}
-	return PutReceiptsBack(m, slug, slug, [][]byte{raw}, theyWrote, opts)
+	for key, rec := range theirs.files {
+		if rec.Vendor == "git" { // a line that went away since then does not come back
+			rec.Lines = linesIn(key, rec.Lines)
+			theirs.files[key] = rec
+		}
+	}
+	return PutReceiptsBack(m, slug, slug, [][]byte{encode(theirs.files)}, theyWrote, opts)
 }
 
 // fit counts the entries that are in the file as the receipt says.
@@ -462,6 +466,13 @@ func (r *reconciler) write(p string, old, next []byte, mode os.FileMode) (status
 		return "", FileError(p, err)
 	}
 	return "removed", nil
+}
+
+// forgot reports whether a repository gets clean although nothing tells any more what MCPScope wrote for
+// an agent: the folder with the receipts is gone. Then an entry that is just as MCPScope writes it counts
+// as its own.
+func (r *reconciler) forgot(v string) bool {
+	return r.noReceipts && r.clean && len(r.agents) == len(Agents) && slices.Contains(r.repo.Vendors, v)
 }
 
 // reportLink says what cleaning cannot take back: MCPScope put a file or a folder where a link was.

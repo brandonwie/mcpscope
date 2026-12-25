@@ -133,14 +133,75 @@ func (r *reconciler) hide(wt, v string) error {
 		return err
 	}
 	added, err := AddExcludeLines(path, line)
-	if len(added) == 0 || err != nil {
-		return err
+	if err == nil {
+		r.note(path, added...)
 	}
+	return err
+}
+
+// note remembers lines of MCPScope in an exclude file.
+func (r *reconciler) note(path string, lines ...string) {
 	rec := r.files[path]
 	rec.Path, rec.Vendor, rec.Marker = path, "git", "exclude"
-	rec.Lines = append(rec.Lines, line)
+	for _, line := range lines {
+		if !slices.Contains(rec.Lines, line) {
+			rec.Lines = append(rec.Lines, line)
+		}
+	}
 	r.files[path] = rec
-	return nil
+}
+
+// noteOldLines finds the lines of MCPScope that this repository does not remember. Another entry can have
+// noted them, such as the one of a worktree. Version 0.3 noted none, and the receipts can be gone: then
+// there was one for each file that MCPScope wrote.
+func (r *reconciler) noteOldLines(folders []string) {
+	if len(folders) == 0 {
+		return
+	}
+	path, _, err := ExcludeFile(folders[0], "claude") // all of them share it
+	if _, known := r.files[path]; known || err != nil {
+		return // without Git there is no such file
+	}
+	exclude, _ := os.ReadFile(path)
+	var there, wrote []string // the lines in it, and those of the files that MCPScope wrote
+	for _, dir := range folders {
+		for _, v := range Agents {
+			_, line, err := ExcludeFile(dir, v)
+			if err != nil || !hasLine(string(exclude), line) {
+				continue
+			}
+			file := filepath.Join(dir, agentFiles[v][0])
+			if text, _ := os.ReadFile(file); r.files[file].SHA != "" || ownText.Match(text) {
+				wrote = append(wrote, line)
+			}
+			there = append(there, line)
+		}
+	}
+	if len(there) == 0 {
+		return // most repositories have none, so that nothing has to read the receipts of all others
+	}
+	noted, others := false, []string{}
+	for key, rec := range everyReceipt(r.StateDir) {
+		if key == path {
+			noted, others = true, append(others, rec.Lines...)
+		}
+	}
+	if noted {
+		wrote = slices.DeleteFunc(there, func(line string) bool { return !slices.Contains(others, line) })
+	}
+	if len(wrote) > 0 {
+		r.note(path, wrote...)
+	}
+}
+
+// linesIn returns those of the lines that a file has.
+func linesIn(path string, lines []string) []string {
+	text, _ := os.ReadFile(path)
+	return slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return !hasLine(string(text), line) })
+}
+
+func hasLine(text, line string) bool {
+	return slices.ContainsFunc(strings.Split(text, "\n"), func(l string) bool { return strings.TrimSpace(l) == line })
 }
 
 // realFile returns the file that a link leads to, so that a write does not replace the link.
@@ -163,7 +224,7 @@ func AddExcludeLines(path string, lines ...string) (added []string, err error) {
 		text += "\n"
 	}
 	for _, line := range lines {
-		if !slices.ContainsFunc(strings.Split(text, "\n"), func(l string) bool { return strings.TrimSpace(l) == line }) {
+		if !hasLine(text, line) {
 			text += line + "\n"
 			added = append(added, line)
 		}
@@ -199,8 +260,8 @@ func (r *reconciler) unhide() error {
 		}
 		// A line that stays for a file keeps its record too, so that a later clean can take it back.
 		rec.Lines = slices.DeleteFunc(rec.Lines, func(line string) bool { return slices.Contains(gone, line) && !slices.Contains(left, line) })
-		if r.files[path] = rec; len(rec.Lines) == 0 {
-			delete(r.files, path)
+		if r.files[path] = rec; len(rec.Lines) == 0 && len(r.agents) == len(Agents) {
+			delete(r.files, path) // else it still says that the other lines are the owner's
 		}
 	}
 	return nil

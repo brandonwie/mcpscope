@@ -105,7 +105,7 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 		}
 		plan.others[name] = t.extra[name]
 	}
-	made := t.removable && old != nil && rec.Preimage == "" && (t.whole || rec.SHA != "" || marked(t.vendor, t.path, old))
+	made := t.removable && old != nil && rec.Preimage == "" && (t.whole || rec.SHA != "" || marked(t.vendor, t.path, old) || r.forgot(t.vendor) && len(plan.drop) > 0)
 	if r.clean && t.note && marked(t.vendor, t.path, doc.Bytes()) {
 		doc.Drop(nil, t.first[0])
 	} else if _, there := doc.member(doc.root().at, t.first[0]); t.note && (b3 && r.Takeover || !there && len(plan.set) > 0) {
@@ -267,6 +267,10 @@ func (r *reconciler) author(t sharedJSON, rec receipt, old []byte, name string, 
 		return ours
 	case whole: // somebody changed it since, so the receipt no longer tells: compare
 		if srv, ok := r.m.Servers[name]; ok && entryHash(value) == entryHash(r.entry(t.wt, t.vendor, name, srv)) {
+			return ours
+		}
+	case r.forgot(t.vendor):
+		if want, ok := r.servers(t.wt, t.vendor)[name]; ok && entryHash(value) == entryHash(want) {
 			return ours
 		}
 	}
