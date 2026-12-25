@@ -20,7 +20,7 @@ func TestAccountStatus(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ ID json.RawMessage }
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		if r.Header.Get("Authorization") != "Bearer good" && r.Header.Get("X-Api-Key") != "good" {
+		if r.Header.Get("Authorization") != "Bearer good" && r.Header.Get("X-Api-Key") != "good" && r.URL.Path != "/deepwiki" {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -37,9 +37,11 @@ func TestAccountStatus(t *testing.T) {
 	}
 	m := &manifest.Manifest{Servers: map[string]manifest.ServerConfig{
 		"github": account("github"), "linear": account("linear"), "notion": account("notion"), "sentry": key("sentry"), "figma": key("figma"),
+		"deepwiki": account("deepwiki"),
 	}}
 	want := map[string]string{
 		"github": "authenticated", "linear": "sign_in_required", "notion": "sign_in_required", "sentry": "vaulted_header", "figma": "header_missing",
+		"deepwiki": "none", // it needs no sign-in
 	}
 	home, path := fixture(t, m)
 	vault, err := oauth.NewStore(home)
@@ -77,9 +79,13 @@ func TestAccountStatus(t *testing.T) {
 		}
 	}
 	d := startDaemon(t, home, path)
-	for deadline := time.Now().Add(10 * time.Second); collect(t, path).server("notion").LastError == ""; time.Sleep(10 * time.Millisecond) {
+	asked := func() bool {
+		s := collect(t, path)
+		return s.server("notion").LastError != "" && s.server("deepwiki").OAuthStatus == "none"
+	}
+	for deadline := time.Now().Add(10 * time.Second); !asked(); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatal("the service did not ask notion")
+			t.Fatal("the service did not ask notion and deepwiki")
 		}
 	}
 	check("at work", false)
@@ -109,4 +115,22 @@ func TestAccountStatus(t *testing.T) {
 	signIn("notion", "good")
 	want["notion"] = "authenticated"
 	check("signed in again during the pause", true)
+}
+
+// A service of version 0.3 says only whether a paused server has an account or a key.
+func TestAccountOfAPausedServerInAnOldService(t *testing.T) {
+	for _, tc := range []struct {
+		tier     string
+		signedIn bool
+		want     string
+	}{
+		{"broker", true, "authenticated"},
+		{"broker", false, "sign_in_required"},
+		{"vaulted_header", true, "vaulted_header"},
+		{"vaulted_header", false, "header_missing"},
+	} {
+		if got := accountState(broker.ServerStatus{OAuthStatus: "disabled", Authenticated: tc.signedIn}, tc.tier, false); got != tc.want {
+			t.Errorf("%s, %v: got %q, want %q", tc.tier, tc.signedIn, got, tc.want)
+		}
+	}
 }

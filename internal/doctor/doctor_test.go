@@ -395,7 +395,7 @@ func TestHealthTellsWhatEachServerNeeds(t *testing.T) {
 		return manifest.ServerConfig{Transport: "http", URL: "https://mcp.example.com/mcp", AuthTier: tier, Headers: headers}
 	}
 	m.Servers = map[string]manifest.ServerConfig{
-		"notion": remote("broker", nil), "linear": remote("broker", nil), "sentry": remote("broker", nil),
+		"notion": remote("broker", nil), "linear": remote("broker", nil), "sentry": remote("broker", nil), "deepwiki": remote("broker", nil),
 		"playwright": remote("broker", nil), "notion-work": remote("broker", nil),
 		"github":      remote("vaulted_header", map[string]string{"X-Key": key}),
 		"figma":       remote("vaulted_header", map[string]string{"X-Key": key, "X-Team": key + "-team", "X-User": key + "-user"}),
@@ -418,6 +418,7 @@ func TestHealthTellsWhatEachServerNeeds(t *testing.T) {
 	startService(t, `{"servers":[
 		{"name":"notion","enabled":true,"connected":true,"authenticated":true,"oauth_status":"authenticated"},
 		{"name":"linear","enabled":false},
+		{"name":"deepwiki","enabled":true,"connected":true,"authenticated":true,"oauth_status":"none"},
 		{"name":"sentry","enabled":true,"oauth_status":"sign_in_required"},
 		{"name":"playwright","enabled":true,"authenticated":true,"oauth_status":"authenticated","last_error":"upstream rejected OAuth token"},
 		{"name":"github","enabled":true,"oauth_status":"vaulted_header","last_error":"upstream github rejected vaulted header (HTTP 401)"},
@@ -430,6 +431,7 @@ func TestHealthTellsWhatEachServerNeeds(t *testing.T) {
 	}
 	for name, want := range map[string][3]string{
 		"notion":         {"ok", "notion is fine.", ""},
+		"deepwiki":       {"ok", "deepwiki is fine.", ""},
 		"linear":         {"warn", "linear is paused everywhere.", "mcpscope resume linear"},
 		"sentry":         {"warn", "sentry needs a sign-in.", "mcpscope login sentry"},
 		"playwright":     {"warn", "playwright needs a sign-in.", "mcpscope login playwright"},

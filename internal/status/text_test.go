@@ -186,6 +186,7 @@ func TestAccess(t *testing.T) {
 	for _, tc := range []struct{ signIn, tier, transport, want string }{
 		{"authenticated", "broker", "http", "signed in"},
 		{"sign_in_required", "broker", "http", "signed out"},
+		{"none", "broker", "http", "remote"}, // it needs no sign-in
 		{"vaulted_header", "vaulted_header", "http", "key saved"},
 		{"header_missing", "vaulted_header", "http", "key missing"},
 		{"daemon_offline", "broker", "http", "remote"},

@@ -52,6 +52,7 @@ type ServerRuntimeView struct {
 	ReadOnlyToolCount int        `json:"readonly_tool_count"`
 	Authenticated     bool       `json:"authenticated"`
 	OAuthStatus       string     `json:"oauth_status"`
+	AccountStatus     string     `json:"account_status"` // as oauth_status, but right also for a paused server
 	TokenExpiresAt    *time.Time `json:"token_expires_at,omitempty"`
 	CacheMode         string     `json:"cache_mode"`
 }
@@ -856,8 +857,8 @@ func (d *Daemon) listServerViews() []ServerRuntimeView {
 			connecting = st.connecting
 			st.mu.Unlock()
 		}
-		authOK, exp, oauthStatus := d.serverAuthState(p.bid, p.srv)
-		status := connectionStatus(authOK, rt.connected, connecting)
+		authOK, exp, account := d.serverAuthState(p.bid, p.srv)
+		oauthStatus, status := account, connectionStatus(authOK, rt.connected, connecting)
 		if rt.paused {
 			oauthStatus = "disabled"
 			status = "disabled"
@@ -889,6 +890,7 @@ func (d *Daemon) listServerViews() []ServerRuntimeView {
 			ReadOnlyToolCount: rt.readOnlyTools,
 			Authenticated:     authOK,
 			OAuthStatus:       oauthStatus,
+			AccountStatus:     account,
 			TokenExpiresAt:    exp,
 			CacheMode:         cm,
 		})

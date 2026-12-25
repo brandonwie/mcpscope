@@ -55,6 +55,9 @@ func TestAttention(t *testing.T) {
 		"everything works": {
 			online([]Server{remote("linear", "authenticated")}, repo("web-app", "linear")), nil,
 		},
+		"a server that needs no sign-in": {
+			online([]Server{remote("deepwiki", "none")}, repo("web-app", "deepwiki")), nil,
+		},
 		"no service hides what only the service knows": {
 			&Snapshot{Catalog: []Server{remote("linear", "daemon_offline"), paused}, Repos: []Repo{repo("web-app", "linear", "sentry"), moved}},
 			[]string{

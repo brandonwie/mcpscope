@@ -57,6 +57,7 @@ type ServerStatus struct {
 	ReadOnlyToolCount int           `json:"readonly_tool_count"`
 	Authenticated     bool          `json:"authenticated"`
 	OAuthStatus       string        `json:"oauth_status,omitempty"`
+	AccountStatus     string        `json:"account_status,omitempty"` // as oauth_status, but right also for a paused server
 	CacheMode         string        `json:"cache_mode,omitempty"`
 	Health            *ServerHealth `json:"health,omitempty"`
 	TokenExpiresAt    *time.Time    `json:"token_expires_at,omitempty"`

@@ -3,6 +3,7 @@
 package status
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -257,12 +258,13 @@ func (s *Snapshot) addServers(m *manifest.Manifest, live map[string]broker.Serve
 	}
 }
 
-// accountState says whether the account of a server works, also while the server is paused. The
-// daemon does not say that directly, and it calls an account signed in as long as it has tokens.
+// accountState says whether the account of a server works, also while the server is paused. A daemon
+// of version 0.3 does not say that directly, and every one calls an account signed in as long as it has
+// tokens.
 func accountState(st broker.ServerStatus, tier string, refused bool) string {
-	state := st.EffectiveOAuthStatus()
+	state := cmp.Or(st.AccountStatus, st.EffectiveOAuthStatus())
 	switch {
-	case st.Enabled:
+	case st.Enabled || st.AccountStatus != "":
 	case tier == "vaulted_header" && st.Authenticated:
 		state = "vaulted_header"
 	case tier == "vaulted_header":
