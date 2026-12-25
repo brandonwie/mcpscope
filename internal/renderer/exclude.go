@@ -148,6 +148,7 @@ func (r *reconciler) note(path string, lines ...string) {
 			rec.Lines = append(rec.Lines, line)
 		}
 	}
+	slices.Sort(rec.Lines) // The text is the same, whichever agent came first.
 	r.files[path] = rec
 }
 

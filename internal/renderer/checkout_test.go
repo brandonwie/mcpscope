@@ -60,6 +60,19 @@ func TestSlowCheckoutKeepsSharedFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, a := range rep.Actions {
+		if strings.Contains(a.Path, "/slow/") {
+			t.Errorf("Git still makes the worktree, so nothing may happen there: %+v", a)
+		}
+	}
+	// Nobody waits for good. After a while the answers of Git have to do.
+	before := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(repo, ".git", "worktrees", "slow", "gitdir"), before, before); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err = Render(m, Options{EnsureExclude: true}); err != nil {
+		t.Fatal(err)
+	}
 	shared, _ := filepath.EvalSymlinks(filepath.Join(wt, ".mcp.json"))
 	refused := false
 	for _, a := range rep.Actions {

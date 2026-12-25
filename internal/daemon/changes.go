@@ -20,9 +20,9 @@ import (
 // the repositories.
 //
 // Lock order: the lock of manifest.json, serverState.initMu, Daemon.reloadMu or
-// Daemon.folderMu, then Daemon.mu, then one of serverState.mu, sessionHub.mu, learned.mu, the
-// cache and the vault. eventHub.mu is always the last one, also after actMu: its holder takes no
-// other lock. A command can keep the lock of manifest.json for seconds, so nobody waits for it
+// Daemon.folderMu, then Daemon.mu, then one of serverState.mu, sessionHub.mu, learned.mu,
+// listEvents.mu, the cache and the vault. eventHub.mu is always the last one, also after actMu: its
+// holder takes no other lock. A command can keep the lock of manifest.json for seconds, so nobody waits for it
 // with a lock of the daemon in hand.
 
 // statusView holds the values of `mcpscope status --json` that this daemon can move.
@@ -368,12 +368,13 @@ const folderWait = 500 * time.Millisecond
 // repoFolder is what the daemon knows about the folder of a repository. Whoever reads that
 // folder can wait for good, for example for a network drive that is gone.
 type repoFolder struct {
-	shown     string        // what status shows about it, empty before the first look
-	worktrees string        // the other checkouts, which need the same config files
-	look      chan struct{} // closed at the end of the look that runs now, nil without one
-	since     time.Time     // the start of that look
-	next      chan struct{} // closed at the end of the look that follows, nil when nobody needs one
-	writing   bool          // the daemon writes config files there
+	folderView               // what the last look found
+	look       chan struct{} // closed at the end of the look that runs now, nil without one
+	since      time.Time     // the start of that look
+	next       chan struct{} // closed at the end of the look that follows, nil when nobody needs one
+	writing    bool          // the daemon writes config files there
+	heard      bool          // an event came that no look has followed yet
+	followed   bool          // follow runs
 }
 
 // silent reports whether the folder has not answered for that long. It needs Daemon.folderMu.
@@ -420,6 +421,7 @@ func (d *Daemon) lookAtFolders() []chan struct{} {
 		case wanted[path]:
 		case f.look == nil && !f.writing:
 			delete(d.folders, path)
+			d.lists.forget(path)
 		default: // Somebody still waits for this folder.
 			f.shown = ""
 		}
@@ -458,15 +460,20 @@ func (d *Daemon) lookLocked(path string, f *repoFolder) chan struct{} {
 
 // lookOnce reports whether one more look has to follow.
 func (d *Daemon) lookOnce(path string, f *repoFolder) bool {
-	shown, worktrees := readFolder(path)
+	view := readFolder(path, func(folder string) bool { return d.lists.watch(path, folder) })
 	d.folderMu.Lock()
 	defer d.folderMu.Unlock()
 	// The first look is no news for a client that waited for it, because the client read the
 	// folder after that. A client that did not wait can have read something older.
-	if shown != f.shown && (f.shown != "" || f.silent(folderWait)) {
+	if view.shown != f.shown && (f.shown != "" || f.silent(folderWait)) {
 		d.folderNews = true
 	}
-	f.shown, f.worktrees = shown, worktrees
+	if f.shown != "" && !view.sameWorktrees(f.folderView) { // After first looks the watcher starts anyway.
+		tell(d.changed)
+	}
+	if f.folderView = view; len(view.making) > 0 {
+		d.followLocked(path, f)
+	}
 	close(f.look)
 	f.look, f.since, f.next = f.next, time.Now(), nil
 	return f.look != nil
