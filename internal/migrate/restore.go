@@ -62,7 +62,7 @@ import (
 // file that its owner moved behind a link only loses the entries of MCPScope. Where a link goes back to
 // its place, later work cannot stay: the report names it. It has a sentence for everything that did not
 // go back. A worktree that loses its own entry gets the config of its main repository, when that one is
-// connected.
+// connected. When it left since the change, its entries do not come back with the files.
 //
 // A restore makes a backup of its own first. That one follows the same table: it takes the
 // restore back, so the entry, the files, the servers and the keys come again.
@@ -99,6 +99,7 @@ type restoration struct {
 	globals map[string]takenEntries // by path
 	repos   []restoredRepo
 	served  bool                // MCPScope keeps the files of the folder up to date now
+	leaves  bool                // this is a disconnect with removal, so no entry comes back
 	keeps   map[string][]string // see writer
 	folders []string            // of these repositories and their worktrees
 	files   []*BackedUpItem     // of these folders: they go back
@@ -313,7 +314,7 @@ func (r *restoration) planGlobals(c *change) error {
 func (r *restoration) apply() error {
 	return inOrder(slices.Concat(
 		[]func() error{r.cleanRepos, r.hideFiles, r.putReceiptsBack}, r.fileSteps(),
-		[]func() error{r.putGlobalsBack, r.putKeysBack, r.saveSettings, r.writeEntries, r.showFiles, r.markRestored},
+		[]func() error{r.putGlobalsBack, r.putKeysBack, r.saveSettings, r.writeEntries, r.cleanStray, r.showFiles, r.markRestored},
 	)...)
 }
 
@@ -568,6 +569,37 @@ func (r *restoration) writeEntries() error {
 				text, _ := os.ReadFile(a.Path)
 				r.refused(a, renderer.HasToken(text) && !slices.Contains(r.rep.RestoredItems, a.Path))
 			}
+		}
+	}
+	return nil
+}
+
+// cleanStray takes the entries of MCPScope out again that came back with the files although nobody would keep them up to
+// date. A worktree had them from its main repository, and that one left since the change. Or an earlier disconnect left
+// them, and this one is to remove them.
+func (r *restoration) cleanStray() error {
+	dir := realPath(r.rec.RepoPath)
+	if r.rec.RepoPath == "" || r.next == nil || connectedAt(r.next, dir) != "" || renderer.KeptBy(r.next, dir) != "" {
+		return nil
+	}
+	keeper := renderer.KeptBy(r.before, dir)
+	if keeper == "" && !r.leaves {
+		return nil
+	}
+	rep, err := renderer.CleanAgents(r.repos[0].settings, r.repos[0].slug, renderer.Agents, renderer.Options{StateDir: r.state})
+	if err != nil {
+		return err
+	}
+	for _, a := range rep.Actions {
+		switch {
+		case a.Status == "removed":
+			r.rep.RestoredItems = slices.DeleteFunc(r.rep.RestoredItems, func(path string) bool { return path == a.Path })
+			r.report(a.Path, true)
+		case a.Status == "kept", strings.HasPrefix(a.Status, "refused"):
+			r.refused(a, true)
+		}
+		if !r.leaves && (a.Status == "removed" || a.Status == "updated") {
+			r.notes[dir] = fmt.Sprintf("%s belonged to %s, and %s is not connected any more, so its entries did not come back.", renderer.Tilde(dir), keeper, keeper)
 		}
 	}
 	return nil
