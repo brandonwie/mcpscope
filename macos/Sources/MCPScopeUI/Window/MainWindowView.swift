@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// The desktop window: the places at the left, one page at the right.
@@ -14,6 +15,10 @@ public struct MainWindowView: View {
         }
         .showsQuestions(of: store)
         .environment(store)
+        // Somebody may have moved a folder in the Finder, or turned a server off in T3 Code. No event of the service says so.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            store.reload(includingSetup: true)
+        }
     }
 
     @ViewBuilder
