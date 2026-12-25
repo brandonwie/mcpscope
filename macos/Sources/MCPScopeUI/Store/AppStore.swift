@@ -98,7 +98,9 @@ public final class AppStore {
     // MARK: - Messages and navigation
 
     /// The last switch or pause, for Undo. Nil after a minute and after `undoLastSwitch()`.
-    public internal(set) var lastSwitch: SwitchUndo?
+    public var lastSwitch: SwitchUndo? { switches.last }
+    /// The switches of the last minute, oldest first. One that fails goes, and the one before it is the last again.
+    var switches: [SwitchUndo] = []
     /// The switch whose message the user has seen. It must not come back on the next page. Undo still works.
     var seenSwitch: SwitchUndo.ID?
     var newSessionSwitches: Set<ServerInRepo> = []
@@ -106,7 +108,7 @@ public final class AppStore {
     public var keyRequest: String?
 
     /// Messages about finished work, oldest first. They leave by themselves, except errors, which stay
-    /// until the user dismisses them or tries the same thing again.
+    /// until the user dismisses them, tries the same thing again, or has no such problem any more.
     public internal(set) var notices: [Notice] = []
     /// The open question, or nil. The main window shows it as an alert or a dialog with its `button` and
     /// Cancel, and calls `accept(_:)` or `cancelConfirmation()`. There is never more than one.
@@ -516,8 +518,10 @@ extension AppStore {
             guard confirmed.snapshot == nil else { return }
             fresh.attention = []
         }
+        let before = confirmed.snapshot?.attention ?? []
         confirmed.snapshot = fresh
         publish()
+        removeErrors(aboutSolved: before.filter { old in !fresh.attention.contains { $0.id == old.id } })
         finishSignIns()
         lookForImportsOnFirstRun()
     }

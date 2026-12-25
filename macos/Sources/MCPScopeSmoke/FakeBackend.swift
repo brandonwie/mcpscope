@@ -25,6 +25,12 @@ final class FakeBackend: PartialBackend {
     var risks: [String] = []
     var isInstalled = false
     var hasLink = false
+    /// What needs the user, instead of what follows from the state above.
+    var attention: [[String: Any]]?
+    /// Servers that each agent signs in to on its own.
+    var ownSignIn: Set<String> = []
+    /// More facts about a repo, such as `track_only`.
+    var repoFacts: [String: [String: Any]] = [:]
 
     /// The commands in the order they came.
     var calls: [String] = []
@@ -72,8 +78,8 @@ final class FakeBackend: PartialBackend {
         func server(_ name: String) -> [String: Any] {
             let isPaused = paused.contains(name)
             let row: [String: Any] = ["name": name, "broker_alive": isRunning && !isPaused, "killed": isPaused]
-            let kind: [String: Any] = name == "playwright"
-                ? ["transport": "stdio", "auth_tier": "none", "command": "npx", "args": ["@playwright/mcp"]]
+            let kind: [String: Any] = ownSignIn.contains(name) ? ["transport": "http", "auth_tier": "vendor_managed"]
+                : name == "playwright" ? ["transport": "stdio", "auth_tier": "none", "command": "npx", "args": ["@playwright/mcp"]]
                 : ["transport": "http", "auth_tier": "broker", "broker_id": "\(name)-id",
                    "oauth_status": !isRunning ? "unknown" : isPaused ? "disabled"
                        : signedOut.contains(name) ? "sign_in_required" : "authenticated"]
@@ -81,11 +87,12 @@ final class FakeBackend: PartialBackend {
         }
         let names = Set(on.values.flatMap(\.keys)).union(on.isEmpty ? [] : ["sentry"]).sorted()
         let repos = on.keys.sorted().map { slug -> [String: Any] in
-            ["slug": slug, "path": "/tmp/\(slug)", "vendors": ["claude"], "gateway_enabled": true,
+            let row: [String: Any] = ["slug": slug, "path": "/tmp/\(slug)", "vendors": ["claude"], "gateway_enabled": true,
              "servers": on[slug]!.keys.sorted().map { name in
                  server(name).merging(["enabled": on[slug]![name]!,
                                        "exposure": gateway.contains("\(slug)/\(name)") ? "gateway" : "native"]) { $1 }
              }]
+            return row.merging(repoFacts[slug] ?? [:]) { $1 }
         }
         var attention: [[String: Any]] = []
         if !isRunning {
@@ -108,7 +115,7 @@ final class FakeBackend: PartialBackend {
             "catalog": names.map { name in
                 server(name).merging(["used_by": on.keys.sorted().filter { on[$0]?[name] == true }]) { $1 }
             },
-            "repos": repos, "attention": attention,
+            "repos": repos, "attention": self.attention ?? attention,
             "cache": ["entries": 0, "max_entries": 1, "hits": 0, "misses": 0, "coalesced": 0, "shadow_hits": 0,
                       "invalidations": 0, "bytes_saved": 0, "tier2_enabled": false] as [String: Any],
         ] as [String: Any])

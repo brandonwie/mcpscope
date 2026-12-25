@@ -52,6 +52,14 @@ extension AppStore {
         notices.removeAll { $0.item == item }
     }
 
+    /// These problems are gone, no matter who has repaired them. So nobody needs to know any more why an earlier
+    /// try has failed.
+    func removeErrors(aboutSolved problems: [AttentionItem]) {
+        let items = Set(problems.flatMap(\.pendingItems))
+        func isOld(_ notice: Notice) -> Bool { notice.kind == .error && notice.item.map(items.contains) == true }
+        if notices.contains(where: isOld) { notices.removeAll(where: isOld) }
+    }
+
     func report(_ error: any Error, as failure: String, about item: PendingItem) {
         guard !(error is CancellationError) else { return }
         post(.error, failure + ".", detail: describe(error), about: item)
@@ -179,6 +187,13 @@ extension AppStore {
 }
 
 extension AttentionItem {
+    /// What a try to repair this can be about. When the try fails, the error has one of these items.
+    var pendingItems: [PendingItem] {
+        if let server { return [.server(server)] }
+        if let repo { return [.repo(repo)] }
+        return [.global(.service), .global(.migration)]
+    }
+
     /// The title for the button that calls `AppStore.fix(_:)`.
     public var buttonTitle: String {
         switch action {

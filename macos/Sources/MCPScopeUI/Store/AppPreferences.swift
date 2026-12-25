@@ -26,6 +26,7 @@ public final class AppPreferences {
         public static let lastOpenedRepo = "lastOpenedRepo"
         public static let showsRepositories = "sidebar.showsRepositories"
         public static let lastOpenedServer = "lastOpenedServer"
+        public static let panelListHeight = "panel.listHeight"
         public static let windowSection = "window.section"
         public static let showsInspector = "window.showsInspector"
     }
@@ -49,6 +50,10 @@ public final class AppPreferences {
     public var lastOpenedServer: String? {
         didSet { defaults.set(lastOpenedServer, forKey: Key.lastOpenedServer) }
     }
+    /// The height of the list in the panel. At the next start the panel keeps it until the list is there.
+    public var panelListHeight: Double? {
+        didSet { defaults.set(panelListHeight, forKey: Key.panelListHeight) }
+    }
     /// The section that the window shows when it opens again.
     public var windowSection: Route.Section {
         didSet { defaults.set(windowSection.rawValue, forKey: Key.windowSection) }
@@ -69,6 +74,7 @@ public final class AppPreferences {
         lastOpenedRepo = defaults.string(forKey: Key.lastOpenedRepo)
         showsRepositories = defaults.object(forKey: Key.showsRepositories) as? Bool ?? true
         lastOpenedServer = defaults.string(forKey: Key.lastOpenedServer)
+        panelListHeight = defaults.object(forKey: Key.panelListHeight) as? Double
         windowSection = defaults.string(forKey: Key.windowSection).flatMap(Route.Section.init) ?? .overview
         showsInspector = defaults.object(forKey: Key.showsInspector) as? Bool ?? true
     }

@@ -30,7 +30,7 @@ extension AppStore {
             setPaused(wasPaused, server: name)
         }
         // Undo is not an action that somebody wants to undo again.
-        lastSwitch = nil
+        switches = []
     }
 
     /// True after a switch that only new sessions of the agents see, until a surface opens again.
@@ -40,14 +40,15 @@ extension AppStore {
 
     /// Offers Undo for a minute.
     func remember(_ undo: SwitchUndo) {
-        lastSwitch = undo
+        switches.append(undo)
         Task { [timing] in
             try? await Task.sleep(for: timing.undo)
             forget(undo)
         }
     }
 
+    /// Takes the offer back, because its minute is over or because the switch has failed.
     func forget(_ undo: SwitchUndo) {
-        if lastSwitch?.id == undo.id { lastSwitch = nil }
+        switches.removeAll { $0.id == undo.id }
     }
 }
