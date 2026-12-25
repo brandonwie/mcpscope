@@ -22,7 +22,7 @@ public struct ServerControls: Equatable, Sendable {
 
     /// The form for a key. A remote server that uses a sign-in can use a key instead. It works without the service too.
     public let key: Key?
-    /// Why MCPScope can neither save nor remove a key now. A damaged key store stops this as it stops the service.
+    /// Why MCPScope can neither save nor remove a key or a sign-in now. A damaged key store stops this as it stops the service.
     public let keyObstacle: String?
     /// MCPScope may run the command of this local server, and the user can take that back.
     public let canWithdrawPermission: Bool
@@ -31,7 +31,7 @@ public struct ServerControls: Equatable, Sendable {
 }
 
 extension AppStore {
-    /// Why MCPScope can neither save nor remove a key now.
+    /// Why MCPScope can neither save nor remove a key or a sign-in now.
     package var keyObstacle: String? { startObstacle.map { "\($0.title)." } }
 
     public func controls(of server: CatalogServerRow) -> ServerControls {

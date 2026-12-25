@@ -27,7 +27,7 @@ struct ServerMenuItems: View {
     private func mainActions(_ can: ServerControls, canSignIn: Bool) -> some View {
         if canSignIn {
             Button(store.isSigningIn(to: server.name) ? "Open the Sign-In Again" : "Sign In") { store.signIn(to: server.name) }
-                .disabled(can.serviceObstacle != nil)
+                .disabled(can.serviceObstacle != nil || can.keyObstacle != nil)
         }
         if can.key == .enter { Button("Enter Key…") { store.keyRequest = server.name }.disabled(can.keyObstacle != nil) }
         if can.canPause {

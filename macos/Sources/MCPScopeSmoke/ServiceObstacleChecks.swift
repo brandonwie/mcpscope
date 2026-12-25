@@ -71,6 +71,13 @@ extension MCPScopeSmoke {
         try expect(note.repair == .showDetails && !note.isStopped && note.text == "The service still works, but it could not start again. \(title).", "the settings: \(note)")
         try expect(store.healthSummary.findings.allSatisfy { $0.button == nil }, "no restart on Health: \(store.healthSummary.findings)")
 
+        // The service would open the browser, and the sign-in would fail there at its end.
+        await store.signIn(to: "linear").value
+        try expect(store.notices.last?.text == "Could not start the sign-in to linear." && store.notices.last?.detail == title + ".", "no sign-in: \(store.notices)")
+        store.askToSignOut(of: "linear")
+        store.accept(try value(of: store.confirmation))
+        try await eventually("no sign-out") { store.notices.last?.text == "Could not sign out of linear." && store.notices.last?.detail == title + "." }
+
         // A button that does not know this must not end the service.
         cli.state.calls = []
         let reason = "\(title). The service still works, but it could not start again."

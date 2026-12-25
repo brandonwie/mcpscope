@@ -10,6 +10,7 @@ extension Scene {
     static let obstacles: [Scene] = pictures(of: "key-store", damagedKeyStore) + pictures(of: "newer-settings", newerSettings)
         + pictures(of: "without-key-store", runningWithoutKeyStore) + [
         Scene(name: "form-key-without-key-store", surface: .form(AnyView(EnterKeySheet(server: "github"))), mood: .fine, sample: { _ in runningWithoutKeyStore() }),
+        picture("window-servers", .window(.servers("linear")), of: "without-key-store", runningWithoutKeyStore),
         picture("window-health", .window(.health), of: "lost-program", lostProgram),
         picture("window-health", .window(.health), of: "missing-files", missingFiles),
         picture("window-overview", .window(.overview), of: "missing-files", missingFiles),

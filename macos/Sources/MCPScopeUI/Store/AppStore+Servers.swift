@@ -254,6 +254,7 @@ extension AppStore {
     @discardableResult
     public func signIn(to server: String) -> Task<Void, Never> {
         change(.server(server), failure: "Could not start the sign-in to \(server)") { [self] in
+            try checkKeyStore()
             let start = try await backend.loginBroker(server: self.server(server)?.brokerKey ?? server)
             guard !start.isNotNeeded else { return postNoSignIn(at: server, refused: start.refusedCall) }
             if start.browserOpened == false { host?.open(try signInPage(start.authURL)) }
@@ -305,10 +306,20 @@ extension AppStore {
                 + "until you sign in again.",
             button: "Sign Out", isDestructive: true, about: .server(server)) { [self] in
             change(.server(server), failure: "Could not sign out of \(server)") { [self] in
+                try checkKeyStore()
                 try await backend.logoutBroker(server: self.server(server)?.brokerKey ?? server)
                 post(.success, "Signed out of \(server).", about: .server(server))
             }
         }
+    }
+
+    /// The service starts a sign-in also when it cannot save one. It then fails at its end, in the browser.
+    private func checkKeyStore() throws {
+        if let keyObstacle { throw NoKeyStore(errorDescription: keyObstacle) }
+    }
+
+    private struct NoKeyStore: LocalizedError {
+        let errorDescription: String?
     }
 
     private func waitForSignIn(to server: String) {

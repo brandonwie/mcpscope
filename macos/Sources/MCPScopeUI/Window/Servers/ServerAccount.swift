@@ -86,6 +86,7 @@ struct ServerAccount: View {
                 // Not every server has a page to sign in. For one that works, the menu has the same.
                 if server.signIn == .required { Button("Use a Key…") { store.keyRequest = server.name } }
             }
+            .disabled(can.keyObstacle != nil).help(can.keyObstacle ?? "")
         case nil:
             EmptyView()
         }
