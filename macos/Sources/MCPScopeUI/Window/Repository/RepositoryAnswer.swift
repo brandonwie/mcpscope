@@ -41,8 +41,8 @@ extension AppStore {
         var line = line(item)
         guard case let .repo(slug) = scope, item.repo == slug, item.server == nil, item.action == nil else { return line }
         if item.missesConfigFiles || item.isAboutConfigFiles {
-            // MCPScope has left some of them alone, and a second try would end the same way.
-            line.repair = item.code == "file_changed" || refusedFiles[slug]?.isEmpty == false ? .review : .rewriteFiles
+            // MCPScope leaves files alone that somebody has changed, so another try would end the same way.
+            line.repair = item.code == "file_changed" || !filesThatStay(in: slug).isEmpty ? .review : .rewriteFiles
         }
         line.button = line.repair?.title
         return line

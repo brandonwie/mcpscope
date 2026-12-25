@@ -72,10 +72,10 @@ extension Scene {
         return sample
     }
 
-    /// The service has found a file that somebody else has changed.
+    /// The service has found a file that somebody else has changed. MCPScope can still write another one.
     private static func missingFiles() -> RepositorySample {
         let sample = RepositorySample { $0["attention"] = [unwritten] }
-        sample.refusedFiles = ["claude"]
+        (sample.refusedFiles, sample.oldFiles) = (["claude"], ["codex"])
         return sample
     }
 
