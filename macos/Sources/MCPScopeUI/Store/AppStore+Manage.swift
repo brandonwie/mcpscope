@@ -18,9 +18,12 @@ extension AppStore {
     }
 
     /// Asks if a server should leave the catalog and every repo.
-    public func askToRemoveServer(_ name: String) {
-        ask("Remove \(name) from MCPScope?", lossOfRemoval(of: name), button: "Remove", isDestructive: true, about: .server(name)) { [self] in
+    public func askToRemoveServer(_ name: String, after news: String? = nil) {
+        let seen = seen(.server(name))
+        ask("Remove \(name) from MCPScope?", lossOfRemoval(of: name), after: news, button: "Remove", isDestructive: true,
+            about: .server(name)) { [self] in
             change(.server(name), failure: "Could not remove \(name)") { [self] in
+                if let news = try await whatChanged(since: seen) { return askToRemoveServer(name, after: news) }
                 let result = try await backend.removeServer(name: name)
                 if preferences.lastOpenedServer == name { preferences.lastOpenedServer = nil }
                 if route == .servers(name) { route = .servers() }
@@ -50,9 +53,19 @@ extension AppStore {
 
     /// Saves the key that a server wants in a header. The result is true when it worked. Before a key takes the place of a
     /// sign-in, ask the user.
+    /// - Parameters:
+    ///   - seen: The server as the form showed it.
+    ///   - update: Another program has changed the server since then, so nothing was saved. The form has to show the new state.
     @discardableResult
-    public func storeKey(_ key: String, header: String, for server: String, replacesSignIn: Bool = false) -> Task<Bool, Never> {
+    public func storeKey(_ key: String, header: String, for server: String, replacesSignIn: Bool = false, seen: Seen? = nil,
+                         update: @escaping @MainActor () -> Void = {}) -> Task<Bool, Never> {
         attempt(.server(server), failure: "Could not save the key of \(server)") { [self] in
+            if let seen, let news = try await whatChanged(since: seen) {
+                let isElsewhere = self.seen(.server(server)).address != seen.address
+                post(.error, news + (isElsewhere ? " If the key is for the new one, save it again." : ""), about: .server(server))
+                update()
+                throw CancellationError()
+            }
             try await backend.storeKey(server: server, header: header, key: key, replacesSignIn: replacesSignIn)
             post(.success, "Saved the key of \(server).", about: .server(server))
         }
@@ -60,12 +73,17 @@ extension AppStore {
 
     /// Asks if the saved key of this server should be deleted. The state does not tell if the key took the place of a sign-in,
     /// or if the server also lets somebody in without a key.
-    public func askToRemoveKey(of server: String) {
+    public func askToRemoveKey(of server: String, after news: String? = nil) {
+        let seen = seen(.server(server))
         ask("Remove the saved key for \(server)?",
             "MCPScope deletes the key and cannot show it again. Every repository and every agent on this Mac loses \(server) until you "
                 + "enter a key again, unless \(server) also has a sign-in or needs none.",
-            button: "Remove Key", isDestructive: true, about: .server(server)) { [self] in
+            after: news, button: "Remove Key", isDestructive: true, about: .server(server)) { [self] in
             change(.server(server), failure: "Could not remove the key for \(server)") { [self] in
+                if let news = try await whatChanged(since: seen) {
+                    guard self.server(server)?.authTier == "vaulted_header" else { return post(.warning, news, about: .server(server)) }
+                    return askToRemoveKey(of: server, after: news)
+                }
                 try await backend.removeKeys(of: server)
                 post(.success, "Removed the key for \(server).", about: .server(server))
             }

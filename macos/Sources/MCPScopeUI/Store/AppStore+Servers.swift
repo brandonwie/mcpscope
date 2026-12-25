@@ -19,23 +19,27 @@ extension AppStore {
     /// change.
     @discardableResult
     public func setServer(_ server: String, in repo: String, on: Bool, exposure: Exposure? = nil) -> Task<Void, Never> {
-        let row = repoServer(server, in: repo)
-        if exposure == .gateway, let row, !row.isRemote, row.allowDaemonStdio != true {
-            ask("Let MCPScope run \(server)?",
-                "MCPScope will run this command on your Mac, in the folder of \(repo), so that running sessions can use it. "
-                    + "Allow it only when you know this command.",
-                command: row.commandPreview.isEmpty ? "(command unavailable)" : row.commandPreview,
-                button: on ? "Allow and Turn On" : "Allow", about: .serverInRepo(server: server, repo: repo)) { [self] in
-                setServer(server, in: repo, on: on, exposure: exposure, approvesCommand: true)
-            }
-            return Task {}
-        }
-        return setServer(server, in: repo, on: on, exposure: exposure, approvesCommand: false)
+        if exposure == .gateway, askToRun(server, in: repo, on: on) { return Task {} }
+        return setServer(server, in: repo, on: on, exposure: exposure, approved: nil)
     }
 
+    /// Asks before MCPScope may run the command of a local server. Returns false when nobody has to allow it.
+    private func askToRun(_ server: String, in repo: String, on: Bool, after news: String? = nil) -> Bool {
+        guard let row = repoServer(server, in: repo), !row.isRemote, row.allowDaemonStdio != true else { return false }
+        let item = PendingItem.serverInRepo(server: server, repo: repo), seen = seen(item)
+        ask("Let MCPScope run \(server)?",
+            "MCPScope will run this command on your Mac, in the folder of \(repo), so that running sessions can use it. "
+                + "Allow it only when you know this command.",
+            after: news, command: row.commandPreview.isEmpty ? "(command unavailable)" : row.commandPreview,
+            button: on ? "Allow and Turn On" : "Allow", about: item) { [self] in
+            setServer(server, in: repo, on: on, exposure: .gateway, approved: seen)
+        }
+        return true
+    }
+
+    /// - Parameter approved: The command that the user has allowed.
     @discardableResult
-    private func setServer(_ server: String, in repo: String, on: Bool, exposure: Exposure?,
-                           approvesCommand: Bool) -> Task<Void, Never> {
+    private func setServer(_ server: String, in repo: String, on: Bool, exposure: Exposure?, approved: Seen?) -> Task<Void, Never> {
         let item = PendingItem.serverInRepo(server: server, repo: repo), key = ServerInRepo(server: server, repo: repo)
         let before = self.repo(repo)?.servers.first { $0.name == server }
         let isOnlyMode = before?.enabled == on && exposure != nil
@@ -52,8 +56,12 @@ extension AppStore {
             $0.snapshot?.setServer(server, in: repo, on: on, exposure: exposure)
         }) { [self] in
             do {
+                if let approved, let news = try await whatChanged(since: approved) {
+                    if !askToRun(server, in: repo, on: on, after: news) { post(.warning, news, about: item) }
+                    throw CancellationError()
+                }
                 let result = try await backend.toggle(repo: repo, server: server, enabled: on, exposure: exposure?.rawValue,
-                                                      approveStdio: approvesCommand)
+                                                      approveStdio: approved != nil)
                 guard result.appliesTo != "live" else { return }
                 newSessionSwitches.insert(key)
                 if !isOnlyMode, let place = switches.firstIndex(where: { $0.id == undo.id }) { switches[place].text += " from the next session" }
@@ -299,14 +307,20 @@ extension AppStore {
     }
 
     /// Asks if the saved sign-in of this server should be deleted. `askToRemoveKey(of:)` does the same for a key.
-    public func askToSignOut(of server: String) {
+    public func askToSignOut(of server: String, after news: String? = nil) {
+        let seen = seen(.server(server))
         ask("Sign out of \(server)?",
             // Some servers also work without an account.
             "MCPScope deletes the saved sign-in from this Mac. No repository and no agent on this Mac can use \(server) with your account "
                 + "until you sign in again.",
-            button: "Sign Out", isDestructive: true, about: .server(server)) { [self] in
+            after: news, button: "Sign Out", isDestructive: true, about: .server(server)) { [self] in
             change(.server(server), failure: "Could not sign out of \(server)") { [self] in
                 try checkKeyStore()
+                if let news = try await whatChanged(since: seen) {
+                    // The same command would delete a key.
+                    guard self.server(server)?.authTier == "broker" else { return post(.warning, news, about: .server(server)) }
+                    return askToSignOut(of: server, after: news)
+                }
                 try await backend.logoutBroker(server: self.server(server)?.brokerKey ?? server)
                 post(.success, "Signed out of \(server).", about: .server(server))
             }

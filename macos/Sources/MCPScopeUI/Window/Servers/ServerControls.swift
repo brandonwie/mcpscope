@@ -78,12 +78,16 @@ extension AppStore {
     }
 
     /// Asks before the pause test, because every repository notices it.
-    public func askToTestPause(of server: String, in repo: String) {
+    public func askToTestPause(of server: String, in repo: String, after news: String? = nil) {
+        let item = PendingItem.serverInRepo(server: server, repo: repo), seen = seen(item)
         ask("Test the pause of \(server)?",
             "MCPScope pauses \(server) in every repository for a few seconds and then turns it on again. Agents that use it "
                 + "at that moment get an error.",
-            button: "Run Test", about: .server(server)) { [self] in
-            testConnection(of: server, in: repo, includingPause: true)
+            after: news, button: "Run Test", about: .server(server)) { [self] in
+            change(item, failure: "Could not test \(server) in \(repo)") { [self] in
+                if let news = try await whatChanged(since: seen) { return askToTestPause(of: server, in: repo, after: news) }
+                testConnection(of: server, in: repo, includingPause: true)
+            }
         }
     }
 }

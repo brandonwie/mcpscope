@@ -32,6 +32,7 @@ extension Scene {
         all += pictures([panel, ("window-repository", .window(.repos("api-server")))], of: "old-key", oldKey)
         all += pictures([panel, overview, health, repository], of: "left-out", leftOut)
         all += codex
+        all += meanwhile
         return all
     }()
 

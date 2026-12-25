@@ -9,7 +9,7 @@ extension AttentionItem {
     var ignoredByCodex: String? { code == "codex_not_trusted" ? repo : nil }
 
     /// The user has told Codex not to trust the folder. The row has no field for that, but this sentence.
-    fileprivate var isRefusal: Bool { detail.hasPrefix("You told Codex") }
+    var isRefusal: Bool { detail.hasPrefix("You told Codex") }
 
     /// The row in the words of the status, which has none while no server is on in the repository.
     fileprivate init(ignoredByCodex slug: String, isRefusal: Bool) {
@@ -22,17 +22,25 @@ extension AttentionItem {
 
 extension AppStore {
     /// Asks if Codex may use all settings in this repository. Only the button of the question changes something.
-    func askToLetCodexUse(_ slug: String, about row: AttentionItem) {
+    func askToLetCodexUse(_ slug: String, about row: AttentionItem, after news: String? = nil) {
+        let seen = seen(.codexTrust(slug), row)
         ask("Let Codex use the settings of \(slug)?",
             "Codex then uses all settings in the .codex folder of this repository, not only the ones of MCPScope."
                 + (row.isRefusal ? "\n\nYou told Codex before not to trust this folder." : ""),
-            button: "Let Codex Use It", about: .codexTrust(slug)) { [self] in
-            repeatTests(in: slug, after: letCodexUse(slug))
+            after: news, button: "Let Codex Use It", about: .codexTrust(slug)) { [self] in
+            repeatTests(in: slug, after: letCodexUse(slug, seen))
         }
     }
 
-    private func letCodexUse(_ slug: String) -> Task<Void, Never> {
+    private func letCodexUse(_ slug: String, _ seen: Seen) -> Task<Void, Never> {
         change(.codexTrust(slug), failure: "Could not let Codex use the settings of \(slug)") { [self] in
+            if let news = try await whatChanged(since: seen) {
+                let found = scan.value?.repos.first { $0.connectedSlug == slug }
+                guard let row = attention.first(where: { $0.ignoredByCodex == slug }) ?? found.flatMap(rowAboutCodex) else {
+                    return post(.warning, news, about: .codexTrust(slug))
+                }
+                return askToLetCodexUse(slug, about: row, after: news)
+            }
             postCodexTrust(try await backend.trustCodex(repo: slug), of: slug)
             // The service reports no change of the settings of Codex, so nobody else reads these again. Until the new checks are
             // there, the page shows the old ones, and this one is not true any more.

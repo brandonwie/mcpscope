@@ -105,14 +105,15 @@ extension AppStore {
 
     /// A question can come late, when the CLI has answered. While a form or the folder picker is open, macOS keeps it back until
     /// that is closed. While another question is open, it waits here.
-    func ask(_ title: String, _ message: String, command: String? = nil, button: String, isDestructive: Bool = false,
-             about item: PendingItem, action: @escaping @MainActor () -> Void) {
+    /// - Parameter news: What `whatChanged(since:)` has found after the last answer. The question then comes once more.
+    func ask(_ title: String, _ message: String, after news: String? = nil, command: String? = nil, button: String,
+             isDestructive: Bool = false, about item: PendingItem, action: @escaping @MainActor () -> Void) {
         // The panel cannot show a question: a dialog takes the focus from the panel, and that closes it.
         let isInWindow = visible.contains(.window) && !visible.contains(.panel)
         if !isInWindow { show(place(of: item)) }
         let open = [confirmation].compactMap { $0 } + waitingQuestions
         guard !open.contains(where: { $0.title == title && $0.item == item }) else { return }
-        waitingQuestions.append(Confirmation(title: title, message: message, command: command, button: button,
+        waitingQuestions.append(Confirmation(title: title, message: (news.map { $0 + "\n\n" } ?? "") + message, command: command, button: button,
                                              isDestructive: isDestructive, item: item, action: action))
         askNext()
     }

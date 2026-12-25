@@ -90,12 +90,7 @@ extension MCPScopeSmoke {
     /// The tool puts a key in the place of a sign-in only when the user has agreed, and brings the sign-in back without the key.
     private static func checkKeyInsteadOfSignIn(_ store: AppStore) async throws {
         // A real sign-in needs an account. The tool also asks when the settings say how to sign in.
-        let manifest = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MCPSCOPE_MANIFEST"] ?? "")
-        var settings = try JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any] ?? [:]
-        var servers = settings["servers"] as? [String: [String: Any]] ?? [:]
-        servers["sentry"]?["oauth"] = ["client_id": "example"]
-        settings["servers"] = servers
-        try JSONSerialization.data(withJSONObject: settings, options: .prettyPrinted).write(to: manifest)
+        try editSentry(["oauth": ["client_id": "example"]])
 
         let agreed = await store.storeKey("example", header: "X-Api-Key", for: "sentry", replacesSignIn: false).value
         try expect(!agreed && store.server("sentry")?.authTier == "broker" && store.notices.last?.detail?.contains("--confirm sign-in") == true,
@@ -103,9 +98,40 @@ extension MCPScopeSmoke {
         store.notices.last.map(store.dismiss)
         let works = await store.storeKey("example", header: "X-Api-Key", for: "sentry", replacesSignIn: true).value
         try expect(works && store.server("sentry")?.keyHeaders == ["X-Api-Key"], "a key instead of a sign-in, not: \(store.notices)")
+        try await checkOtherAddress(store)
         store.askToRemoveKey(of: "sentry")
         store.confirmation.map(store.accept)
         try await eventually("a server that uses a sign-in again") { store.server("sentry")?.authTier == "broker" && !store.isPending(.server("sentry")) }
+    }
+
+    /// Another program moves the server while the form for its key is open, and later while a question about it is open.
+    private static func checkOtherAddress(_ store: AppStore) async throws {
+        let old = "https://sentry.example/mcp", new = "https://other.example/mcp", form = store.seen(.server("sentry"))
+        try editSentry(["url": new])
+        let works = await store.storeKey("example", header: "X-Api-Key", for: "sentry", seen: form).value
+        try expect(!works && store.notices.last?.text == "sentry got another address in the meantime, \(new) in place of \(old), so nothing changed. "
+            + "If the key is for the new one, save it again.", "no key for another address, not: \(store.notices)")
+        store.notices.last.map(store.dismiss)
+
+        store.askToRemoveServer("sentry")
+        try editSentry(["url": old])
+        store.confirmation.map(store.accept)
+        try await eventually("the question again") { store.confirmation != nil }
+        try expect(store.confirmation?.message.hasPrefix("sentry got another address in the meantime, \(old) in place of \(new), so nothing changed.\n\n") == true
+            && store.server("sentry")?.url == old, "a server that is still there: \(String(describing: store.confirmation))")
+        store.cancelConfirmation()
+        try await eventually("the end of the change") { !store.isPending(.server("sentry")) }
+    }
+
+    /// Changes the settings file as another program does it.
+    private static func editSentry(_ facts: [String: Any]) throws {
+        let manifest = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MCPSCOPE_MANIFEST"] ?? "")
+        var settings = try JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any] ?? [:]
+        var servers = settings["servers"] as? [String: [String: Any]] ?? [:]
+        servers["sentry"]?.merge(facts) { $1 }
+        settings["servers"] = servers
+        // The tool looks for secrets in the text of the file, and there a reference to a key has plain slashes.
+        try JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .withoutEscapingSlashes]).write(to: manifest)
     }
 
     private static func checkLiveService(_ cli: CLIRunner, _ store: AppStore) async throws {

@@ -90,8 +90,8 @@ extension AppStore {
     ///
     /// - Parameter removingFiles: Also deletes what MCPScope wrote in the repo and its worktrees. Without
     ///   it the files stay, but their servers stop working. Has no effect on a read-only repo.
-    public func askToDisconnect(_ slug: String, removingFiles: Bool) {
-        let isReadOnly = repo(slug)?.isReadOnly ?? false
+    public func askToDisconnect(_ slug: String, removingFiles: Bool, after news: String? = nil) {
+        let isReadOnly = repo(slug)?.isReadOnly ?? false, seen = seen(.repo(slug))
         let message: String
         if repo(slug)?.isMissing == true {
             message = "MCPScope forgets this repository. Its folder is not there any more."
@@ -104,9 +104,12 @@ extension AppStore {
             message = "The config files stay in the repository, but their MCPScope servers stop working until you connect it again."
         }
         let removesFiles = removingFiles && !isReadOnly
-        ask(removesFiles ? "Disconnect \(slug) and remove its MCPScope files?" : "Disconnect \(slug)?", message,
+        ask(removesFiles ? "Disconnect \(slug) and remove its MCPScope files?" : "Disconnect \(slug)?", message, after: news,
             button: removesFiles ? "Disconnect and Remove" : "Disconnect", isDestructive: true, about: .repo(slug)) { [self] in
             change(.repo(slug), failure: "Could not disconnect \(slug)") { [self] in
+                if let news = try await whatChanged(since: seen) {
+                    return askToDisconnect(slug, removingFiles: removingFiles, after: news)
+                }
                 let result = try await backend.removeRepo(slug: slug, clean: removesFiles)
                 connectionTests = connectionTests.filter { $0.key.repo != slug }
                 if preferences.lastOpenedRepo == slug { preferences.lastOpenedRepo = nil }

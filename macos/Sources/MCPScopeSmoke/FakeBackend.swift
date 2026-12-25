@@ -35,8 +35,8 @@ final class FakeBackend: PartialBackend {
     var attention: [[String: Any]]?
     /// Servers that each agent signs in to on its own.
     var ownSignIn: Set<String> = []
-    /// More facts about a repo, such as `track_only`.
-    var repoFacts: [String: [String: Any]] = [:]
+    /// More facts about a repo, such as `track_only`, and about a server, such as `url`.
+    var repoFacts: [String: [String: Any]] = [:], serverFacts: [String: [String: Any]] = [:]
     /// Whether Codex uses the settings of a repo, in the words of `adopt` and `trust`.
     var codexTrust: [String: String] = [:]
     private var codexTrustBefore: [String: String] = [:]
@@ -103,7 +103,7 @@ final class FakeBackend: PartialBackend {
                 : ["transport": "http", "auth_tier": "broker", "broker_id": "\(name)-id",
                    "oauth_status": !isRunning ? "daemon_offline" : isPaused ? "disabled" : account,
                    "account_status": isRunning ? account : "daemon_offline"]
-            return row.merging(kind) { $1 }
+            return row.merging(kind) { $1 }.merging(serverFacts[name] ?? [:]) { $1 }
         }
         let names = Set(on.values.flatMap(\.keys)).union(on.isEmpty ? [] : ["sentry"]).sorted()
         let repos = on.keys.sorted().map { slug -> [String: Any] in
@@ -205,6 +205,11 @@ final class FakeBackend: PartialBackend {
     }
 
     func logoutBroker(server: String) async throws { try await run("logout \(server)") }
+    func removeKeys(of server: String) async throws { try await run("no-key \(server)") }
+
+    func storeKey(server: String, header: String, key: String, replacesSignIn: Bool) async throws {
+        try await run("key \(server) \(header) \(key)" + (replacesSignIn ? " instead of a sign-in" : ""))
+    }
 
     func verify(repo: String, server: String, killTest: Bool) async throws -> VerifyReport {
         try await run("verify \(repo) \(server)" + (killTest ? " kill-test" : ""))
