@@ -765,15 +765,19 @@ func (r *restoration) putGlobalsBack() error {
 		if err != nil {
 			return err
 		}
-		entries := takenEntries{r.missing(item.OriginalPath, saved), r.globals[item.OriginalPath].added}
+		path := item.OriginalPath
+		changed := len(r.cleaned[path]) > 0 // the entries of MCPScope went out of it at first
+		entries := takenEntries{r.missing(path, saved), r.globals[path].added}
 		if !entries.any() {
+			if changed {
+				r.rep.RestoredItems = append(r.rep.RestoredItems, path)
+			}
 			continue
 		}
-		path, changed := item.OriginalPath, false
 		var notes []string
 		err = editGlobal(path, func(now []byte) (text []byte, err error) {
 			text, notes, err = takeBack(path, saved, now, entries.removed, entries.added)
-			changed = err == nil && !bytes.Equal(text, now)
+			changed = changed || err == nil && !bytes.Equal(text, now)
 			return text, err
 		})
 		if errors.Is(err, errNoGlobal) {

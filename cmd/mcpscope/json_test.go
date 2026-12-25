@@ -63,6 +63,8 @@ off notion --remove --repo web-app
 off notion --remove --repo web-app
 agents --repo web-app
 agents claude agy --repo web-app
+agents claude codex --repo web-app
+trust web-app
 remove notion --dry-run
 remove notion
 add notion https://notion.example.com/mcp

@@ -14,7 +14,8 @@ import (
 
 // This file reads the tool lists of the servers. A list can come in pages: each one names the cursor
 // of the next. An agent reads on by itself, and the service does it for the agents behind the gateway
-// and for its own check.
+// and for its own check. A list that the service reads is one request: a good first page does not show
+// that the server works while a later one fails.
 
 const (
 	// requestLimit is how long a request may take that does not call a tool.
@@ -32,51 +33,86 @@ func cursorOf(raw json.RawMessage) string {
 	return ""
 }
 
+// reading is what the service learned when it read a tool list.
+type reading struct {
+	names  map[string]bool
+	pages  int
+	fresh  bool  // some of it is from the server, and not all from the cache
+	whole  bool  // the service read as far as it can
+	failed bool  // the server did not answer
+	err    error // why tools are missing
+}
+
 // allTools reads the tool list of a server to its end. All pages together have the time of one
 // request, because an agent waits for all of them. With an error it also returns the tools that came
-// before it.
+// before it. Its list is nil only when no answer had one.
 func (d *Daemon) allTools(ctx context.Context, u upstream, bypass bool) ([]gatewayTool, error) {
 	ctx, cancel := context.WithTimeout(ctx, cmp.Or(d.proxy.listLimit, requestLimit))
 	defer cancel()
+	u.listing = true
 	epoch := d.cache.Epoch(u.key.server)
-	tools, pages, err := d.readTools(ctx, u, bypass)
-	if pages > 1 && ctx.Err() == nil && d.cache.Epoch(u.key.server) != epoch {
+	tools, list := d.readTools(ctx, u, bypass)
+	if list.pages > 1 && ctx.Err() == nil && d.cache.Epoch(u.key.server) != epoch {
 		// The list changed in between, so its pages do not belong together. Begin once more.
-		tools, _, err = d.readTools(ctx, u, bypass)
+		tools, list = d.readTools(ctx, u, bypass)
 	}
-	return tools, err
+	if list.fresh { // the cache says nothing about the server of now
+		d.learnList(u, list)
+	}
+	return tools, list.err
 }
 
-func (d *Daemon) readTools(ctx context.Context, u upstream, bypass bool) (tools []gatewayTool, pages int, err error) {
-	known, asked := map[string]bool{}, map[string]bool{"": true}
+func (d *Daemon) readTools(ctx context.Context, u upstream, bypass bool) (tools []gatewayTool, list reading) {
+	list.names = map[string]bool{}
+	asked := map[string]bool{"": true}
 	params := json.RawMessage("{}")
-	for pages < maxToolPages {
-		pages++
-		raw, _, err := d.callUpstreamToolsList(ctx, u, rpcRequest{Method: "tools/list", Params: params}, bypass)
+	for list.pages < maxToolPages {
+		list.pages++
+		raw, status, err := d.readPage(ctx, u, params, bypass)
+		list.fresh = list.fresh || status != "HIT"
 		if err != nil {
-			return tools, pages, err
+			var refusal *upstreamRPCError
+			list.failed, list.err = !errors.As(err, &refusal) || !refusal.aboutTheRequest(), err
+			return tools, list
 		}
 		var page struct {
 			Tools      []gatewayTool
 			NextCursor json.RawMessage
 		}
-		if err := json.Unmarshal(raw, &page); err != nil {
-			return tools, pages, err
+		if list.err = json.Unmarshal(raw, &page); list.err != nil {
+			return tools, list
+		}
+		if tools == nil && page.Tools != nil {
+			tools = []gatewayTool{}
 		}
 		for _, tool := range page.Tools {
-			if !known[tool.Name] {
-				known[tool.Name] = true
+			if !list.names[tool.Name] {
+				list.names[tool.Name] = true
 				tools = append(tools, tool)
 			}
 		}
 		cursor := cursorOf(page.NextCursor)
 		if asked[cursor] { // the end, or a server that goes round in circles
-			return tools, pages, nil
+			list.whole = true
+			return tools, list
 		}
 		asked[cursor] = true
 		params, _ = json.Marshal(map[string]json.RawMessage{"cursor": page.NextCursor})
 	}
-	return tools, pages, &refused{words: failure.Words{Cause: fmt.Sprintf("%s has more than %d pages of tools, so some are missing", d.describe(u.key.server).Name, maxToolPages)}}
+	list.whole = true
+	list.err = &refused{words: failure.Words{Cause: fmt.Sprintf("%s has more than %d pages of tools, so some are missing", d.describe(u.key.server).Name, maxToolPages)}}
+	return tools, list
+}
+
+// readPage asks for one page. Nobody waits for a check, so each of its pages has the time of one answer.
+// A long list is then no server that does not answer.
+func (d *Daemon) readPage(ctx context.Context, u upstream, params json.RawMessage, bypass bool) (json.RawMessage, string, error) {
+	if u.check {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, d.checkTime())
+		defer cancel()
+	}
+	return d.callUpstreamToolsList(ctx, u, rpcRequest{Method: "tools/list", Params: params}, bypass)
 }
 
 // toolPage is a part of a tool list. Each tool says whether it only reads.
@@ -101,10 +137,19 @@ func readToolPage(raw []byte) (toolPage, error) {
 	return page, err
 }
 
-// toolList adds up the pages of the newest list of a server.
+// toolList adds up the pages of the newest list that agents read from a server.
 type toolList struct {
 	toolPage
-	whole bool // the status has the numbers of a list that somebody read to its end
+	whole bool            // the status has the numbers of a list that somebody read to its end
+	reads map[string]bool // whether a tool only reads, from the newest page with that tool
+}
+
+// listOf needs Daemon.mu.
+func (p *proxyMemory) listOf(st *serverState) *toolList {
+	if p.lists[st] == nil {
+		p.lists = remember(p.lists, st, &toolList{reads: map[string]bool{}})
+	}
+	return p.lists[st]
 }
 
 // add puts page behind the ones before it. It reports whether the status gets these numbers: a new
@@ -126,6 +171,19 @@ func (l *toolList) add(cursor string, page toolPage) bool {
 	return !l.whole
 }
 
+// show gives the status the tools of a list. An older page of it does not hide that a tool writes now.
+func (l *toolList) show(st *serverState, tools map[string]bool) {
+	st.toolCount, st.readOnlyTools = len(tools), map[string]bool{}
+	for name := range tools {
+		if l.reads[name] {
+			st.readOnlyTools[name] = true
+		}
+	}
+	if l.whole {
+		maps.DeleteFunc(l.reads, func(name string, _ bool) bool { _, listed := tools[name]; return !listed })
+	}
+}
+
 // listChanged forgets the pages of a list that is no longer the one of the server. So the rest of it
 // does not count.
 func (p *proxyMemory) listChanged(st *serverState) {
@@ -144,6 +202,7 @@ func (d *Daemon) learnTools(u upstream, cursor string, raw []byte, err error) {
 				u.st.toolCount, u.st.readOnlyTools = 0, map[string]bool{}
 				delete(d.proxy.lists, u.st)
 			})
+			d.proxy.retries.failed(u.key.server, 0) // a refusal matters only from now on, see mayTry
 		}
 		return
 	}
@@ -152,27 +211,42 @@ func (d *Daemon) learnTools(u upstream, cursor string, raw []byte, err error) {
 		return
 	}
 	d.changeServer(u.key.server, u.st, func() {
-		list := d.proxy.lists[u.st]
-		if list == nil {
-			list = &toolList{}
-			d.proxy.lists = remember(d.proxy.lists, u.st, list)
+		list := d.proxy.listOf(u.st)
+		maps.Copy(list.reads, page.tools)
+		if !u.listing && list.add(cursor, page) { // else see learnList
+			list.show(u.st, list.tools)
+			return
 		}
-		readOnly := map[string]bool{}
-		if list.add(cursor, page) {
-			u.st.toolCount = len(list.tools)
-			for name, only := range list.tools {
-				if only {
-					readOnly[name] = true
-				}
-			}
-		} else {
-			// A tool of this page that writes now counts at once: nobody may keep its answers.
-			for name := range u.st.readOnlyTools {
-				if only, listed := page.tools[name]; only || !listed {
-					readOnly[name] = true
-				}
-			}
-		}
-		u.st.readOnlyTools = readOnly
+		// A tool of this page that writes now counts at once: nobody may keep its answers.
+		maps.DeleteFunc(u.st.readOnlyTools, func(name string, _ bool) bool { return !list.reads[name] })
 	})
+}
+
+// learnCached brings a page that an agent got from the cache into the status. When the list changed
+// while the agent read it, the agent begins again, and the last pages can be in the cache by then.
+func (d *Daemon) learnCached(u upstream, cursor string, raw []byte) {
+	page, err := readToolPage(raw)
+	if err != nil || cursor == "" { // a first page of the cache is older than the list in the status
+		return
+	}
+	d.changeServer(u.key.server, u.st, func() {
+		if list := d.proxy.listOf(u.st); list.add(cursor, page) {
+			list.show(u.st, list.tools)
+		}
+	})
+}
+
+// learnList brings a list that the service read itself into the status, all of it at once. So nothing
+// that an agent asks meanwhile gets between its pages.
+func (d *Daemon) learnList(u upstream, list reading) {
+	d.changeServer(u.key.server, u.st, func() {
+		known := d.proxy.listOf(u.st)
+		if list.whole || !known.whole && len(list.names) > 0 { // a part is more than nothing
+			known.whole = list.whole
+			known.show(u.st, list.names)
+		}
+	})
+	if !list.failed {
+		d.works(u)
+	}
 }

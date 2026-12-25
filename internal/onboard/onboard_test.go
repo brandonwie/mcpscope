@@ -289,6 +289,48 @@ func TestPruningKeepsTheRestOfTheFile(t *testing.T) {
 	}
 }
 
+// Somebody can import first, and decide later that the old global entries go away.
+func TestPruningAfterAnEarlierImport(t *testing.T) {
+	home := t.TempDir()
+	o := Options{HomeDir: home, AppSupportDir: filepath.Join(home, "apps"), ManifestPath: filepath.Join(home, "state", "manifest.json"), StateDir: filepath.Join(home, "state")}
+	claude, codex := filepath.Join(home, ".claude.json"), filepath.Join(home, ".codex", "config.toml")
+	read := func(path string) string { raw, _ := os.ReadFile(path); return string(raw) }
+	write := func(path, text string) {
+		t.Helper()
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte(text), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply := func(prune bool) *ApplyResult {
+		t.Helper()
+		r, err := Apply(ApplyOptions{Options: o, VaultHeaders: !prune, PruneGlobal: prune})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	const entries = `{"mcpServers":{"docs":{"url":"https://docs.example/mcp"},"figma":{"url":"https://figma.example/mcp","headers":{"X-Api-Key":"made-up-key-1"}},"mine":{"command":"my-tool"}}}`
+	write(claude, entries)
+	write(codex, "model = \"o3\"\n[mcp_servers.docs]\nurl = \"https://docs.example/mcp\"\n")
+	if r := apply(false); len(r.ImportedServers) != 3 || read(claude) != entries {
+		t.Fatalf("the first import: %+v", r)
+	}
+
+	write(claude, strings.Replace(entries, "made-up-key-1", "made-up-key-2", 1)) // MCPScope does not have this one
+	r := apply(true)
+	if text := read(claude) + read(codex); strings.Contains(text, "docs.example") || !strings.Contains(text, "made-up-key-2") || !strings.Contains(text, "my-tool") {
+		t.Errorf("wrong entries went away: %s", text)
+	}
+	if len(r.PrunedGlobal) != 2 || len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], "figma stays") {
+		t.Errorf("%+v", r)
+	}
+
+	write(claude, entries)
+	if r := apply(true); len(r.Warnings) != 0 || read(claude) != `{"mcpServers":{"mine":{"command":"my-tool"}}}` || read(codex) != "model = \"o3\"\n" {
+		t.Errorf("%+v, %s, %s", r, read(claude), read(codex))
+	}
+}
+
 func TestPlanHashTracksOnlyMCPEntries(t *testing.T) {
 	home := t.TempDir()
 	o := Options{HomeDir: home, AppSupportDir: filepath.Join(home, "apps")}

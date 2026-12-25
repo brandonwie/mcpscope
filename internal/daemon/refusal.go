@@ -15,7 +15,8 @@ import (
 	"github.com/brandonwie/mcpscope/internal/stdio"
 )
 
-// refused is a request that MCPScope itself does not let through.
+// refused is a request that MCPScope itself does not let through, or that an open server refused, see
+// refusedCall.
 type refused struct {
 	why   string // the value of ActivityEvent.Blocked, or empty when none of them fits
 	words failure.Words

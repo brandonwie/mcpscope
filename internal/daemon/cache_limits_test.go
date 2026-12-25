@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -26,6 +27,18 @@ func TestCacheLimitsCanLeaveTheSettings(t *testing.T) {
 		noErr(t, client.Reload(context.Background()))
 		if got, n := log.catchUp(client), d.cache.Stats().MaxEntries; got != "cache" || n != step.want {
 			t.Fatalf("%+v: %d answers, want %d, topics %q", step.limits, n, step.want, got)
+		}
+	}
+}
+
+// A time that is too long for the clock of a program means "for very long", and not a part of a second.
+func TestVeryLongTimesInTheSettings(t *testing.T) {
+	const tooLong = math.MaxInt/int(time.Second)*2 + 2
+	const year = 365 * 24 * time.Hour
+	for seconds, want := range map[int]time.Duration{0: 0, 90: 90 * time.Second, -5: 0, -tooLong: 0, tooLong: year, math.MaxInt: year} {
+		got := cacheConfig(&manifest.Manifest{Cache: manifest.CacheConfig{Tier1TTLSec: seconds, Tier2TTLSec: seconds}})
+		if got.Tier1TTL != want || got.Tier2TTL != want {
+			t.Errorf("%d seconds: %s and %s, want %s", seconds, got.Tier1TTL, got.Tier2TTL, want)
 		}
 	}
 }

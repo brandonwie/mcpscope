@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
+	"github.com/brandonwie/mcpscope/internal/status"
 	"github.com/brandonwie/mcpscope/internal/term"
 )
 
@@ -134,7 +136,8 @@ func TestScanGroupsByRepository(t *testing.T) {
 		"\nConnect it with: mcpscope adopt ~/dev/web-app\n")
 	git(t, home, "init", "-q", "dev/api-server")
 	writeFile(t, "dev/api-server/.mcp.json", "{")
-	succeeds(t, "scan dev", "has a mistake: ", "Connect one of these repositories with: mcpscope adopt <folder>")
+	writeFile(t, "dev/api-server/.opencode/opencode.json", `{"mcp":{"servers":{"notion":{"type":"remote","url":"http://127.0.0.1:8787/mcp/r/api-server/s/notion"}}}}`)
+	succeeds(t, "scan dev", "has a mistake: ", "OpenCode     notion  written by MCPScope\n", "Connect one of these repositories with: mcpscope adopt <folder>")
 }
 
 // The plan says for each server what an import does with it, and under which name.
@@ -216,6 +219,59 @@ func TestDoctorWithoutUsableSettings(t *testing.T) {
 	check("There is no settings file yet at ~/manifest.json.", "Make one with: mcpscope init")
 	writeFile(t, path, "{\n\"servers\": oops")
 	check("MCPScope's settings file ~/manifest.json is damaged in line 2", "Correct the file.")
+}
+
+// The service manager starts a service that ends at once again and again. Nothing but the log said why.
+func TestAServiceThatCannotStartSaysWhy(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	succeeds(t, "render")
+	log := filepath.Join(home, "logs", "daemon.log")
+	const why = "node (process 4242) has the address of the service, 127.0.0.1:8787. Quit that program"
+	writeFile(t, log, "mcpscope: "+why+"\n")
+	shows := func(want bool) {
+		t.Helper()
+		out, _ := captureRun(t, "doctor")
+		text := succeeds(t, "status")
+		for _, sentence := range []string{"fail  service       The service cannot start. It ended with this error: " + why + ".\n", "! The MCPScope service cannot start\n"} {
+			if strings.Contains(out+text, sentence) != want {
+				t.Errorf("%q, want %t:\n%s\n%s", sentence, want, out, text)
+			}
+		}
+	}
+	// Where nobody can install it, a script of the owner starts it. Elsewhere the log is an old one.
+	shows(!status.CanInstallService(context.Background()))
+	for _, file := range []string{"Library/LaunchAgents/dev.brandonwie.mcpscope.daemon.plist", ".config/systemd/user/dev.brandonwie.mcpscope.daemon.service"} {
+		writeFile(t, filepath.Join(home, file), "")
+	}
+	shows(true)
+	writeFile(t, log, readFile(t, log)+"mcpscope service 0.4.0 listens on http://127.0.0.1:8787\n")
+	shows(false) // it ran since then
+}
+
+// Without its key store the service ends at once, and only its log said so. The advice was to start it.
+func TestADamagedKeyStoreIsNamed(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	succeeds(t, "render")
+	store := filepath.Join(manifest.VaultDir(manifest.DefaultStateDir()), "tokens.enc")
+	writeFile(t, store, "no longer a key store")
+	const why, repair = "damaged, or the key beside it is another one", "mv ~/vault ~/vault-damaged"
+	out, err := captureRun(t, "doctor")
+	if err == nil || !strings.Contains(out, "\nfail  key store     The key store in ~/vault is "+why+", so the service does not start.\n") || !strings.Contains(out, ": "+repair+"\n") {
+		t.Errorf("%v\n%s", err, out)
+	}
+	out = succeeds(t, "status", "MCPScope is not working.", "MCPScope cannot open its key store", "The service does not start without it.", repair)
+	if strings.Contains(out, "service install") {
+		t.Errorf("the advice does not help here:\n%s", out)
+	}
+	refuses(t, "serve", why, repair) // these words are in the log, and "service status" shows them
+	if err := os.Rename(filepath.Dir(store), filepath.Dir(store)+"-damaged"); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := captureRun(t, "doctor"); !strings.Contains(out, "\nok    key store     MCPScope can open its key store.\n") {
+		t.Errorf("after the repair:\n%s", out)
+	}
 }
 
 // Ctrl-C in the pause test must not leave the server paused in every repository.

@@ -22,7 +22,7 @@ import (
 
 // BackedUpItem records how one file, folder or link was before a change.
 type BackedUpItem struct {
-	Kind          string        `json:"kind"` // "manifest" | "vault" | "repo_stub" | "global_config" | "receipt" | "exclude" | "legacy" | "source" | "destination" | "referent"
+	Kind          string        `json:"kind"` // "manifest" | "vault" | "repo_stub" | "global_config" | "receipt" | "exclude" | "legacy" | "source" | "destination" | "codex_trust" | "referent"
 	Vendor        string        `json:"vendor,omitempty"`
 	OriginalPath  string        `json:"original_path"`
 	EntryType     string        `json:"entry_type"` // "absent" | "file" | "symlink" | "dir"
@@ -41,6 +41,8 @@ type BackedUpItem struct {
 	Removed     []EntryRef `json:"removed_entries,omitempty"` // servers that left a global agent config, or that the change was going to take out
 	Added       []EntryRef `json:"added_entries,omitempty"`   // servers of the owner that came into an agent config
 	StoredKeys  []KeyRef   `json:"stored_keys,omitempty"`     // keys that came into the key store
+	TrustFolder string     `json:"trust_folder,omitempty"`    // of kind codex_trust: the folder that Codex trusts more or less since then
+	TrustLevel  string     `json:"trust_level,omitempty"`     // of kind codex_trust: the level of that folder, empty when it has none
 }
 
 // KeyRef names a key in the key store, without its value.
@@ -54,7 +56,7 @@ type KeyRef struct {
 type BackupRecord struct {
 	SchemaVersion int            `json:"schema_version"`
 	ID            string         `json:"id"`
-	Kind          string         `json:"kind"`                 // "connect" | "read_only" | "disconnect" | "agents" | "import" | "move" | "remove" | "restore"
+	Kind          string         `json:"kind"`                 // "connect" | "read_only" | "disconnect" | "agents" | "import" | "move" | "remove" | "trust" | "restore"
 	RestoreOf     string         `json:"restore_of,omitempty"` // of kind restore: the backup that was restored
 	Server        string         `json:"server,omitempty"`     // of kind remove, and of the restore of one: the server that left all repositories
 	SignedOut     bool           `json:"signed_out,omitempty"` // of kind remove: a sign-in went away, and no restore brings it back

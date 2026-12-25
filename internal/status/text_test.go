@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/term"
 )
 
@@ -163,10 +164,40 @@ func TestTextOfALocalServer(t *testing.T) {
 	}
 }
 
+// A refused call is only a notice: the server works, and nobody has to do anything.
+func TestTextOfARefusedCall(t *testing.T) {
+	s := online([]Server{refused("deepwiki", false)}, repo("web-app", "deepwiki"))
+	s.Attention = attention(s)
+	want := `Everything works except for 1 thing.
+
+  - deepwiki refused the tool ` + "`private`" + ` (HTTP 401)
+    It shows its tools to everybody, but this call of an agent failed. If it
+    needs an API key, save one.
+    mcpscope vault set-header deepwiki <header> --value-stdin
+
+web-app  /code/web-app  Claude Code
+  on  deepwiki  remote  3 tools
+`
+	if got := text(s, "", false); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
 func TestHeadline(t *testing.T) {
 	paused, alsoPaused := remote("sentry", "disabled"), remote("figma", "disabled")
 	paused.Killed, alsoPaused.Killed = true, true
+	ignored := func(slug string, servers ...string) Repo { // Codex does not trust its folder
+		r := repo(slug, servers...)
+		r.trust = audit.NotTrusted
+		for i := range r.Servers {
+			r.Servers[i].agents = []string{"codex"}
+		}
+		return r
+	}
 	for want, s := range map[string]*Snapshot{
+		"Everything works except for 1 thing.":     online([]Server{remote("linear", "authenticated")}, ignored("web-app", "linear")),
+		"Everything works except for 2 things.":    online([]Server{paused}, ignored("web-app", "sentry")),
+		"1 thing needs your attention.\n":          online([]Server{remote("linear", "sign_in_required")}, ignored("web-app", "linear")),
 		"Everything works.":                        online(nil, repo("web-app")),
 		"Everything works except what you paused.": online([]Server{paused}, repo("web-app", "sentry")),
 		"1 thing needs your attention, and 2 servers are paused.": online(
@@ -174,6 +205,10 @@ func TestHeadline(t *testing.T) {
 		"MCPScope is not working.":                    {Catalog: []Server{paused}, Repos: []Repo{repo("web-app", "sentry")}},
 		"1 thing needs your attention.":               online([]Server{remote("linear", "sign_in_required")}, repo("web-app", "linear")),
 		"No repository is connected yet. Connect one": online(nil),
+		"Everything works except for 2 things.\n\n  - deepwiki": online(
+			[]Server{refused("deepwiki", false), paused}, repo("web-app", "deepwiki", "sentry")),
+		"1 thing needs your attention, and 1 server is paused.": online(
+			[]Server{refused("deepwiki", false), paused, remote("linear", "sign_in_required")}, repo("web-app", "deepwiki", "linear", "sentry")),
 	} {
 		s.Attention = attention(s)
 		if got := text(s, "", false); !strings.Contains(got, want) {
@@ -186,6 +221,7 @@ func TestAccess(t *testing.T) {
 	for _, tc := range []struct{ signIn, tier, transport, want string }{
 		{"authenticated", "broker", "http", "signed in"},
 		{"sign_in_required", "broker", "http", "signed out"},
+		{"none", "broker", "http", "remote"}, // it needs no sign-in
 		{"vaulted_header", "vaulted_header", "http", "key saved"},
 		{"header_missing", "vaulted_header", "http", "key missing"},
 		{"daemon_offline", "broker", "http", "remote"},

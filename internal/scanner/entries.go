@@ -46,7 +46,7 @@ func Entries(format string, raw []byte) (map[string]any, error) {
 		return nil, nil // an agent makes the file like this before it has a server
 	}
 	if format == "opencode" || format == "vscode" { // they allow comments
-		raw = stripJSONC(raw)
+		raw = StripJSONC(raw)
 	}
 	var doc map[string]any
 	if err := json.Unmarshal(raw, &doc); err != nil {
@@ -93,9 +93,9 @@ func openCodeEntries(doc map[string]any) (map[string]any, error) {
 	return all, nil
 }
 
-// stripJSONC turns JSON with comments and trailing commas into plain JSON. Strings stay
+// StripJSONC turns JSON with comments and trailing commas into plain JSON. Strings stay
 // untouched, so an address such as "https://x" survives, and every line keeps its number.
-func stripJSONC(raw []byte) []byte {
+func StripJSONC(raw []byte) []byte {
 	out := make([]byte, 0, len(raw))
 	inString := false
 	for i := 0; i < len(raw); i++ {

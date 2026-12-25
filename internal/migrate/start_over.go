@@ -24,9 +24,10 @@ func StartOver(stateDir, path string, m *manifest.Manifest) (backupID string, er
 		func() error { return manifest.Save(path, m) })
 }
 
-// Undo takes back the change behind a backup, whatever it was. RestoreBackup does that for every
-// other change. After a start over it would bring back only the servers, so here all of the old
-// settings come back, and work with the new ones stays beside them.
+// Undo takes back the change behind a backup, whatever it was. RestoreBackup does that for changes of
+// repositories and servers. After a start over it would bring back only the servers, so here all of the
+// old settings come back, and work with the new ones stays beside them. undoTrust takes back what
+// TrustCodex did.
 func Undo(stateDir, backupID string) (*RestoreReport, error) {
 	if stateDir == "" {
 		stateDir = manifest.DefaultStateDir()
@@ -35,8 +36,8 @@ func Undo(stateDir, backupID string) (*RestoreReport, error) {
 	if err != nil {
 		return nil, err
 	}
-	item := rec.item("manifest")
-	if rec.RepoSlug != startOver || rec.RepoPath != "" || item == nil {
+	item, trust := rec.item("manifest"), rec.item("codex_trust")
+	if trust == nil && (rec.RepoSlug != startOver || rec.RepoPath != "" || item == nil) {
 		return RestoreBackup(stateDir, backupID)
 	}
 	r := &restoration{
@@ -44,7 +45,11 @@ func Undo(stateDir, backupID string) (*RestoreReport, error) {
 		rep:  &RestoreReport{BackupID: backupID, RestoredItems: []string{}, RemovedPaths: []string{}, Skipped: []string{}},
 		gone: map[string]manifest.ServerConfig{}, back: map[string]manifest.ServerConfig{},
 	}
-	if err := manifest.WithLock(item.OriginalPath, func() error { return r.undoStartOver(item) }); err != nil {
+	undo := func() error { return r.undoStartOver(item) }
+	if trust != nil {
+		undo = func() error { return r.undoTrust(trust) }
+	}
+	if err := manifest.WithLock(rec.ManifestPath, undo); err != nil {
 		return nil, err
 	}
 	return r.rep, nil

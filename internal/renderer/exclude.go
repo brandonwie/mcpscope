@@ -129,7 +129,7 @@ func (r *reconciler) hide(wt, v string) error {
 		return nil
 	}
 	path, line, err := ExcludeFile(wt, v)
-	if err != nil {
+	if err := errors.Join(err, r.stopped()); err != nil {
 		return err
 	}
 	added, err := AddExcludeLines(path, line)
@@ -148,6 +148,7 @@ func (r *reconciler) note(path string, lines ...string) {
 			rec.Lines = append(rec.Lines, line)
 		}
 	}
+	slices.Sort(rec.Lines) // The text is the same, whichever agent came first.
 	r.files[path] = rec
 }
 

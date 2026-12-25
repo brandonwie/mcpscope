@@ -86,7 +86,7 @@ web-app  ~/dev/web-app  all agents
 ```
 
 - **Your agents ask once.** Claude Code asks if it may use the servers in `.mcp.json`. Codex asks if you trust the
-  folder. The servers work only after you agree.
+  folder. The servers work only after you agree. If Codex runs in a program that does not ask, use `mcpscope trust`.
 - **The import copies.** The servers also stay in the global settings of your agents, so every repository still has
   them. `mcpscope onboard --apply --prune-global` also removes the remote servers from Claude Code, Codex and
   Antigravity, after a backup. Local servers stay there until you remove them yourself. Later,
@@ -153,8 +153,8 @@ for a new server, and `mcpscope toggle web-app linear on --exposure gateway` use
 - **A file that Git tracks does not change.** If your team shares `.mcp.json` in Git, `adopt` stops and names a way
   around it: `--claude-local-fallback` uses your private `~/.claude.json`. If another file is shared, `adopt` leaves
   out the agent of that file and says so.
-- **Worktrees get the same servers**, a new one after a few seconds. To give a worktree its own switches, use
-  `mcpscope adopt ~/dev/web-app-hotfix --confirm worktree`.
+- **Worktrees get the same servers**, a new one before the first agent starts there. To give a worktree its own
+  switches, use `mcpscope adopt ~/dev/web-app-hotfix --confirm worktree`.
 - **Read only:** `mcpscope adopt ~/dev/docs-site --shadow` shows the servers of a repository and changes no file there.
 
 ### Local servers
@@ -164,6 +164,19 @@ you must allow that: `mcpscope toggle web-app playwright on --exposure gateway -
 back, use `mcpscope disallow playwright`. The service finds programs such as `npx` in the `PATH` that your terminal had
 when the service was installed or started. After you change your `PATH`, run `mcpscope service restart` in a new
 terminal window. If the app runs the service, quit the app and open it again.
+
+### In T3 Code
+
+T3 Code starts the same agents, so they find the servers of MCPScope by themselves. There is nothing to add there.
+
+- **A server is missing in a chat:** look at `mcpscope status` first. It also says when T3 Code leaves a server out.
+- **Do not press Remove** in a warning of T3 Code. It turns the server off for all repositories, in Claude Code and
+  Codex. To turn it on again there, open **Settings** > **Tools** > **Found in your agents**.
+- **Do not add a server there too.** Chats in T3 Code then use that one, and the switches of MCPScope do not count.
+- **The service did not run for a while:** send one more message in Claude Code, or start a new chat in Codex.
+- **Codex has no servers in a repository:** it uses them only in a folder that it trusts, and T3 Code does not ask.
+  `mcpscope trust` does it for the repository and its worktrees, and `mcpscope restore` takes it back.
+- **Chats without servers:** a chat without a project, a folder without Git, and the first message to Antigravity.
 
 ## Update
 

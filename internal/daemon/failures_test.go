@@ -21,8 +21,8 @@ import (
 	"github.com/brandonwie/mcpscope/internal/stdio"
 )
 
-// answers is what a remote server does with a request, by method. A test changes it while the
-// server runs. The key "" stands for every other method.
+// answers is what a remote server does with a request, by method, or by "tools/call" and the name of a
+// tool. A test changes it while the server runs. The key "" stands for every other method.
 type answers map[string]func(w http.ResponseWriter, id json.RawMessage)
 
 func rpcAnswer(format string, args ...any) func(http.ResponseWriter, json.RawMessage) {
@@ -43,11 +43,45 @@ const (
 	refuses  = `"error":{"code":-32000,"message":"not ready"}`
 )
 
+// wantsSignIn puts a server behind a sign-in or a key.
+func wantsSignIn(server http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" && r.Header.Get("X-Api-Key") == "" {
+			http.Error(w, "sign in first", http.StatusUnauthorized)
+			return
+		}
+		server.ServeHTTP(w, r)
+	})
+}
+
+func (a answers) reply(w http.ResponseWriter, req rpcRequest) {
+	var params struct{ Name string }
+	_ = json.Unmarshal(req.Params, &params)
+	answer, ok := a[req.Method+" "+params.Name]
+	if !ok {
+		answer, ok = a[req.Method]
+	}
+	if !ok {
+		answer = a[""]
+	}
+	switch {
+	case answer != nil:
+		answer(w, req.ID)
+	case req.Method == "initialize":
+		rpcAnswer(`"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}`)(w, req.ID)
+	case len(req.ID) == 0:
+		w.WriteHeader(http.StatusAccepted)
+	default:
+		rpcAnswer(twoTools)(w, req.ID)
+	}
+}
+
+// scriptedServer counts only the requests with a sign-in or a key.
 func scriptedServer(t *testing.T, first answers) (url string, now *atomic.Pointer[answers], requests *atomic.Int32) {
 	t.Helper()
 	now, requests = new(atomic.Pointer[answers]), new(atomic.Int32)
 	now.Store(&first)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(wantsSignIn(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
@@ -55,22 +89,8 @@ func scriptedServer(t *testing.T, first answers) (url string, now *atomic.Pointe
 		requests.Add(1)
 		var req rpcRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		does := *now.Load()
-		answer, ok := does[req.Method]
-		if !ok {
-			answer = does[""]
-		}
-		switch {
-		case answer != nil:
-			answer(w, req.ID)
-		case req.Method == "initialize":
-			rpcAnswer(`"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}`)(w, req.ID)
-		case len(req.ID) == 0:
-			w.WriteHeader(http.StatusAccepted)
-		default:
-			rpcAnswer(twoTools)(w, req.ID)
-		}
-	}))
+		now.Load().reply(w, req)
+	})))
 	t.Cleanup(srv.Close)
 	return srv.URL, now, requests
 }
@@ -110,7 +130,7 @@ func agentAsks(ctx context.Context, d *Daemon, server, method, params string) (s
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+d.localToken)
+	req.Header.Set("Authorization", "Bearer "+d.ownToken())
 	req.Header.Set("X-MCPScope-Cache", "bypass")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -283,6 +303,7 @@ func TestCheckClearsOnlyWhatItTests(t *testing.T) {
 		{"tools/call", httpAnswer(http.StatusBadGateway), false},
 		{"tools/call", httpAnswer(http.StatusNotFound), false}, // the service first takes it for the end of the session
 		{"tools/call", rpcAnswer(refuses), false},
+		{"tools/call", func(w http.ResponseWriter, _ json.RawMessage) { fmt.Fprint(w, "<html>") }, false},
 		{"resources/read", httpAnswer(http.StatusInternalServerError), false},
 		{"tools/call", dropped, true}, // the way to the server is the same for every request
 		{"tools/list", httpAnswer(http.StatusBadGateway), true},

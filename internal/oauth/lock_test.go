@@ -79,3 +79,24 @@ func TestWritersDoNotWaitForGood(t *testing.T) {
 		t.Fatalf("a writer that is done after a moment: %v, ran %v", err, ran)
 	}
 }
+
+// The tokens of a new sign-in come only once, so they wait for longer than everything else.
+func TestNewSignInWaitsLonger(t *testing.T) {
+	st := signedIn(t, "")
+	release := holdLock(t, st)
+	setPatience(t, time.Second)
+	saved := make(chan error, 1)
+	go func() {
+		saved <- st.Put(TokenRecord{ServerID: "linear", UpstreamURL: notionURL, AccessToken: "linear-1"})
+	}()
+	if err := st.Delete("notion", notionURL); !errors.Is(err, ErrBusy) {
+		t.Errorf("a sign-out: %v", err)
+	}
+	if err := st.PutHeader("secret:/mcpscope/headers/sentry/key", notionURL, "key-1"); !errors.Is(err, ErrBusy) {
+		t.Errorf("a key: %v", err)
+	}
+	release()
+	if err := <-saved; err != nil {
+		t.Errorf("the new sign-in is lost: %v", err)
+	}
+}

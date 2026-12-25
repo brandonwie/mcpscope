@@ -7,9 +7,12 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/brandonwie/mcpscope/internal/daemon"
 	"github.com/brandonwie/mcpscope/internal/scanner"
-	_ "github.com/brandonwie/mcpscope/internal/testenv"
+	"github.com/brandonwie/mcpscope/internal/testenv"
 )
+
+func init() { daemon.Dial = testenv.Dial }
 
 func git(t *testing.T, dir string, args ...string) {
 	t.Helper()

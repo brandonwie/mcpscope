@@ -14,7 +14,6 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/scanner"
-	"github.com/brandonwie/mcpscope/internal/toml"
 	"github.com/brandonwie/mcpscope/internal/words"
 )
 
@@ -200,9 +199,7 @@ func Run(opts Options) (*Report, error) {
 		c.claude = append(c.claude, readClaudeSettings(alt))
 	}
 	if raw, err := os.ReadFile(filepath.Join(codexHome, "config.toml")); err == nil {
-		if trust, err := ReadCodexTrust(string(raw)); err == nil {
-			c.trust = trust
-		}
+		c.trust, _ = ReadCodexTrust(string(raw))
 	}
 	if strings.TrimSpace(opts.RepoPath) != "" {
 		path, err := manifest.ExpandHome(opts.RepoPath)
@@ -353,30 +350,4 @@ func jsonDigest(v any) string {
 	}
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
-}
-
-// CodexTrust holds how much Codex trusts each folder that it knows. It ignores the settings in a
-// folder that it does not trust.
-type CodexTrust map[string]string
-
-// ReadCodexTrust reads the levels from the global settings of Codex.
-func ReadCodexTrust(settings string) (CodexTrust, error) {
-	doc, err := toml.Parse(settings)
-	trust := CodexTrust{}
-	projects, _ := doc["projects"].(map[string]any)
-	for dir, entry := range projects {
-		project, _ := entry.(map[string]any)
-		trust[dir], _ = project["trust_level"].(string)
-	}
-	return trust, err
-}
-
-// Trusts reports whether Codex uses the settings in dir. A linked worktree follows its main folder
-// unless it has a level of its own.
-func (t CodexTrust) Trusts(main, dir string) bool {
-	level := t[dir]
-	if level == "" {
-		level = t[main]
-	}
-	return level == "trusted"
 }

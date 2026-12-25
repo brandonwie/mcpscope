@@ -5,14 +5,19 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"os"
+	"os/exec"
 	"os/signal"
+	"regexp"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/daemon"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/stdioshim"
 	"github.com/brandonwie/mcpscope/internal/version"
 )
@@ -27,11 +32,13 @@ func setupServe(fs *flag.FlagSet) action {
 			return err
 		}
 		d, err := daemon.New(daemon.Options{ManifestPath: *path, StateDir: *stateDir, ListenAddr: *listen, SocketPath: *socket})
-		if err != nil {
+		if keys := oauth.FindDamage(*stateDir); err != nil && keys.Err != nil {
+			return fmt.Errorf("%s. %s: %s (%w)", keys.Why, keys.Way, keys.Command, keys.Err)
+		} else if err != nil {
 			return err
 		}
 		if err := d.Start(); err != nil {
-			return startError(*path, err)
+			return startError(*path, d.SocketPath(), err)
 		}
 		fmt.Fprintf(os.Stderr, "mcpscope service %s listens on %s and unix://%s (instance %s)\n",
 			version.Version, d.ListenURL(), d.SocketPath(), d.InstanceID())
@@ -45,16 +52,51 @@ func setupServe(fs *flag.FlagSet) action {
 	}
 }
 
-// startError says who has the place of the service. The error itself names only an address.
-func startError(path string, err error) error {
+// startError says who has the place of the service. The error itself names only an address. These words
+// are also what "mcpscope status" shows then, because they are the last ones in the log.
+func startError(path, socket string, err error) error {
 	taken := errors.Is(err, syscall.EADDRINUSE)
+	if longest := len(syscall.RawSockaddrUnix{}.Path) - 1; errors.Is(err, syscall.EINVAL) && len(socket) > longest {
+		return fmt.Errorf("the path of the control socket is too long (%d characters, and the system allows %d). Choose a folder with a shorter path in MCPSCOPE_STATE_DIR: %s", len(socket), longest, tilde(socket))
+	}
 	if !taken && !strings.Contains(err.Error(), "already listening") {
 		return err
 	}
 	if _, noService := askService(path); noService == nil || !taken {
 		return errors.New("the MCPScope service already runs. See it with: mcpscope service status")
 	}
-	return fmt.Errorf("another program has the address of the service. Quit it, or change base_url in the manifest: %w", err)
+	address := "the address of the service"
+	var at *net.OpError
+	if errors.As(err, &at) && at.Addr != nil {
+		address += ", " + at.Addr.String()
+	}
+	program := "another program"
+	if name := whoListens(at); name != "" {
+		program = name
+	}
+	return fmt.Errorf("%s has %s. Quit that program, or change base_url in %s", program, address, tilde(path))
+}
+
+// whoListens names the program that has an address, or returns "". Other users' programs have no name here.
+func whoListens(at *net.OpError) string {
+	if at == nil || at.Addr == nil {
+		return ""
+	}
+	_, port, _ := net.SplitHostPort(at.Addr.String())
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if runtime.GOOS == "darwin" {
+		out, _ := exec.CommandContext(ctx, "/usr/sbin/lsof", "-nP", "-iTCP:"+port, "-sTCP:LISTEN", "-Fpc").Output()
+		if found := regexp.MustCompile(`(?m)^p(\d+)\nc(.+)$`).FindSubmatch(out); found != nil {
+			return fmt.Sprintf("%s (process %s)", found[2], found[1])
+		}
+		return ""
+	}
+	out, _ := exec.CommandContext(ctx, "ss", "-Hltnp", "sport = :"+port).Output()
+	if found := regexp.MustCompile(`\(\("([^"]+)",pid=(\d+)`).FindSubmatch(out); found != nil {
+		return fmt.Sprintf("%s (process %s)", found[1], found[2])
+	}
+	return ""
 }
 
 func setupStdioShim(fs *flag.FlagSet) action {

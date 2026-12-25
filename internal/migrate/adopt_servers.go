@@ -139,8 +139,11 @@ func (c *connection) pickServers() error {
 			}
 			adopted[s.Name] = true
 			foundIn[s.Name] = append(foundIn[s.Name], src.Vendor)
-			if len(s.Options) > 0 && slices.Contains(c.repo.Vendors, src.Vendor) {
-				c.rep.Notes = append(c.rep.Notes, words.LostSettings(s.Name, src.ConfigPath, s.Options))
+			lost := slices.DeleteFunc(slices.Clone(s.Options), func(name string) bool {
+				return src.Vendor == "codex" && name == "tools" // the renderer keeps these answers of the user
+			})
+			if len(lost) > 0 && slices.Contains(c.repo.Vendors, src.Vendor) {
+				c.rep.Notes = append(c.rep.Notes, words.LostSettings(s.Name, src.ConfigPath, lost))
 			}
 		}
 	}

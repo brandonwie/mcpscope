@@ -36,7 +36,9 @@ func fixture(t *testing.T, m *manifest.Manifest) (home, path string) {
 	t.Setenv("HOME", home)
 	t.Setenv("MCPSCOPE_HOME", home)
 	t.Setenv("MCPSCOPE_STATE_DIR", home)
-	t.Setenv("XDG_CONFIG_HOME", "")
+	for _, name := range []string{"XDG_CONFIG_HOME", "CODEX_HOME", "T3CODE_HOME"} {
+		t.Setenv(name, "")
+	}
 	withoutSystemd(t)
 	m.SchemaVersion = manifest.SchemaVersion
 	m.Broker = manifest.BrokerConfig{BaseURL: "http://127.0.0.1:0", SocketPath: manifest.DefaultBroker().SocketPath}
@@ -303,6 +305,31 @@ func TestCollectClosesItsConnections(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("%d connections are still open", open.Load())
 		}
+	}
+}
+
+// Only the service knows that a folder misses its files, because it writes them.
+func TestFilesThatTheServiceCannotWrite(t *testing.T) {
+	folder := func() manifest.RepoConfig { return manifest.RepoConfig{Path: t.TempDir(), Vendors: []string{"claude"}} }
+	home, path := fixture(t, &manifest.Manifest{Repos: map[string]manifest.RepoConfig{"api-server": folder(), "docs-site": folder(), "web-app": folder()}})
+	stub(t, home, map[string]http.HandlerFunc{
+		"/healthz": reply(strings.TrimSuffix(upToDate, "}") + `,"unwritten":[
+			{"repo":"docs-site","folders":1,"problem":"MCPScope may not change ~/docs-site/.mcp.json: it is a link","repair":"mcpscope adopt ~/docs-site --takeover-foreign"},
+			{"repo":"gone","folders":1,"problem":"nobody knows this one"},
+			{"repo":"web-app","folders":3,"problem":"MCPScope cannot write all config files in ~/web-app: permission denied"}]}`),
+		"/api/v1/servers": reply(`{"success":true,"data":{"servers":[]}}`),
+	})
+	want := []Attention{{
+		Code: "files_not_written", Severity: Warning, Repo: "docs-site", Command: "mcpscope adopt ~/docs-site --takeover-foreign",
+		Title:  "MCPScope could not write all config files of docs-site",
+		Detail: "MCPScope may not change ~/docs-site/.mcp.json: it is a link. Agents in that folder may miss servers.",
+	}, {
+		Code: "files_not_written", Severity: Warning, Repo: "web-app", Command: "mcpscope doctor",
+		Title:  "MCPScope could not write all config files of web-app",
+		Detail: "MCPScope cannot write all config files in ~/web-app: permission denied. Agents in 3 folders may miss servers.",
+	}}
+	if got := collect(t, path).Attention; !slices.Equal(got, want) {
+		t.Fatalf("got %+v\nwant %+v", got, want)
 	}
 }
 

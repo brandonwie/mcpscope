@@ -1,6 +1,9 @@
 package main
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -69,6 +72,39 @@ func TestAKeyInPlaceOfASignIn(t *testing.T) {
 		t.Errorf("without the keys: %+v, want %+v", after, before)
 	}
 	succeeds(t, "vault clear-headers linear", "linear has no stored key.")
+}
+
+// Agents use a new key only where the server is on, and not during a pause.
+func TestWhoUsesANewKey(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Setenv("KEY", "private-value")
+	const line, stored = "vault set-header sentry X-Api-Key --from-env KEY", "Stored the X-Api-Key header of sentry in the encrypted vault. "
+	turnOn := func(repo manifest.RepoConfig) {
+		t.Helper()
+		m := readManifest(t, path)
+		repo.Path, repo.Servers = "$HOME/web-app", map[string]manifest.ServerToggle{"sentry": {Enabled: true}}
+		m.Repos = map[string]manifest.RepoConfig{"web-app": repo}
+		if err := manifest.Save(path, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	says := func(words string) {
+		t.Helper()
+		if out := succeeds(t, line); out != stored+words+"\n" {
+			t.Errorf("printed %q, want %q", out, words)
+		}
+	}
+	says("Turn it on in a repository with: mcpscope on sentry")
+	turnOn(manifest.RepoConfig{}) // read-only, so its agents do not use MCPScope
+	says("Turn it on in a repository with: mcpscope on sentry")
+	turnOn(manifest.RepoConfig{Vendors: []string{"claude"}})
+	says("Agents use it from now on.")
+	kills := filepath.Join(home, "state", "kills.json")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(kills), 0o700), os.WriteFile(kills, []byte(`{"sentry":true}`), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	says("It is paused everywhere. Allow it again with: mcpscope resume sentry")
 }
 
 func TestClearTheKeysOfAKeyServer(t *testing.T) {

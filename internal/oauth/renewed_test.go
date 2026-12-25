@@ -168,7 +168,9 @@ func TestRenewedSignInSurvivesABrokenStore(t *testing.T) {
 // The old access token is over. When its time counted for the new one too, each request of an agent
 // would ask for tokens again.
 func TestRenewedSignInHasItsOwnEnd(t *testing.T) {
-	for name, expiresIn := range map[string]any{"no time": nil, "more than a time.Duration can hold": int64(1) << 40} {
+	for name, expiresIn := range map[string]any{
+		"no time": nil, "a word": "soon", "text": "3600", "a fraction": json.RawMessage("3600.0"), "more than a time.Duration can hold": int64(1) << 40,
+	} {
 		t.Run(name, func(t *testing.T) {
 			st := signedIn(t, tokenServer(t, expiresIn, func() {}))
 			for range 2 {

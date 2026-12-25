@@ -69,11 +69,14 @@ func wanted(m *manifest.Manifest, slug, v string) string {
 		return ""
 	}
 	r := &reconciler{Options: Options{BinaryPath: "mcpscope"}, m: m, slug: slug, repo: repo}
-	want := []any{repo.Path, repo.Worktrees, repo.ClaudeLocalFallback, r.servers("", v)}
+	servers := r.servers("", v)
+	want := []any{repo.Path, repo.Worktrees, repo.ClaudeLocalFallback, servers}
 	if v == "codex" {
-		for _, name := range sortedKeys(repo.Servers) { // Codex also has tables for servers that are off
-			if srv := m.Servers[name]; srv.AllowsVendor(v) {
-				want = append(want, name, repo.Servers[name].EffectiveExposure(), srv.StartupTimeout, r.entry("", v, name, srv))
+		for _, name := range sortedKeys(repo.Servers) {
+			if servers[name] != nil { // the table has more than the entry
+				want = append(want, name, m.Servers[name].StartupTimeout)
+			} else if offInCodex(m, repo, name) { // it keeps its table
+				want = append(want, "off", name, m.Servers[name].StartupTimeout, r.entry("", v, name, m.Servers[name]))
 			}
 		}
 	}

@@ -112,7 +112,7 @@ func TestStandaloneDaemonProxyCacheKillSwitchAndWriteBarrier(t *testing.T) {
 	endpoint := d.ListenURL() + "/mcp/s/notion"
 
 	// 1. Before sign-in: MUST return HTTP 200 OK with 0 tools (zero 401 OAuth storm!)
-	unauthProbe := broker.ProbeEndpointMCP(context.Background(), endpoint, d.localToken)
+	unauthProbe := broker.ProbeEndpointMCP(context.Background(), endpoint, d.ownToken())
 	if unauthProbe.Error != "" || unauthProbe.HTTPStatus != 200 || unauthProbe.UpstreamToolCount != 0 {
 		t.Fatalf("expected clean 0-tool unauth probe, got %+v", unauthProbe)
 	}
@@ -128,7 +128,7 @@ func TestStandaloneDaemonProxyCacheKillSwitchAndWriteBarrier(t *testing.T) {
 	}
 
 	listTools := func() string {
-		resp, err := postMCP(endpoint, d.localToken, strings.NewReader(`{"jsonrpc":"2.0","id":9,"method":"tools/list"}`))
+		resp, err := postMCP(endpoint, d.ownToken(), strings.NewReader(`{"jsonrpc":"2.0","id":9,"method":"tools/list"}`))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -142,7 +142,7 @@ func TestStandaloneDaemonProxyCacheKillSwitchAndWriteBarrier(t *testing.T) {
 		t.Errorf("expected 1 upstream tools/list call (2nd cached), got %d", listCalls.Load())
 	}
 	// A probe must reach the server although the cache could answer.
-	probe := broker.ProbeEndpointMCP(context.Background(), endpoint, d.localToken)
+	probe := broker.ProbeEndpointMCP(context.Background(), endpoint, d.ownToken())
 	if probe.UpstreamToolCount != 2 || probe.CacheHeader != "BYPASS" || listCalls.Load() != 2 {
 		t.Errorf("expected a probe to get 2 tools from the server, got %+v after %d upstream calls", probe, listCalls.Load())
 	}
@@ -153,7 +153,7 @@ func TestStandaloneDaemonProxyCacheKillSwitchAndWriteBarrier(t *testing.T) {
 			"jsonrpc": "2.0", "id": 10, "method": "tools/call",
 			"params": map[string]any{"name": toolName, "arguments": map[string]any{"q": "abc"}},
 		})
-		resp, err := postMCP(endpoint, d.localToken, bytes.NewReader(body))
+		resp, err := postMCP(endpoint, d.ownToken(), bytes.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -189,14 +189,14 @@ func TestStandaloneDaemonProxyCacheKillSwitchAndWriteBarrier(t *testing.T) {
 	if err := bc.DisableServer(context.Background(), "notion"); err != nil {
 		t.Fatal(err)
 	}
-	killedProbe := broker.ProbeEndpointMCP(context.Background(), endpoint, d.localToken)
+	killedProbe := broker.ProbeEndpointMCP(context.Background(), endpoint, d.ownToken())
 	if killedProbe.HTTPStatus != 200 || killedProbe.UpstreamToolCount != 0 {
 		t.Fatalf("expected kill switch to drop tools to 0 with HTTP 200, got %+v", killedProbe)
 	}
 	if err := bc.EnableServer(context.Background(), "notion"); err != nil {
 		t.Fatal(err)
 	}
-	restoredProbe := broker.ProbeEndpointMCP(context.Background(), endpoint, d.localToken)
+	restoredProbe := broker.ProbeEndpointMCP(context.Background(), endpoint, d.ownToken())
 	if restoredProbe.UpstreamToolCount != 2 {
 		t.Fatalf("expected 2 tools after re-enable, got %+v", restoredProbe)
 	}
@@ -204,7 +204,7 @@ func TestStandaloneDaemonProxyCacheKillSwitchAndWriteBarrier(t *testing.T) {
 
 func TestProxyMirrorsUpstreamCapabilitiesAndPreservesRPCErrorCodes(t *testing.T) {
 	// Mock upstream that ONLY supports tools (no resources, no prompts, like Atlassian/Slack).
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewServer(wantsSignIn(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			ID     any    `json:"id"`
 			Method string `json:"method"`
@@ -230,7 +230,7 @@ func TestProxyMirrorsUpstreamCapabilitiesAndPreservesRPCErrorCodes(t *testing.T)
 				"error": map[string]any{"code": -32601, "message": "Method not found: prompts/list"},
 			})
 		}
-	}))
+	})))
 	defer upstream.Close()
 
 	stateDir, err := os.MkdirTemp("/tmp", "mcpscope-cap-*")
@@ -270,7 +270,7 @@ func TestProxyMirrorsUpstreamCapabilitiesAndPreservesRPCErrorCodes(t *testing.T)
 
 	// 1. initialize MUST mirror tools-only capabilities (no fake resources/prompts!)
 	initBody := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`)
-	resp, err := postMCP(endpoint, d.localToken, bytes.NewReader(initBody))
+	resp, err := postMCP(endpoint, d.ownToken(), bytes.NewReader(initBody))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +295,7 @@ func TestProxyMirrorsUpstreamCapabilitiesAndPreservesRPCErrorCodes(t *testing.T)
 
 	// 2. Calling prompts/list MUST preserve upstream JSON-RPC error code -32601 (NOT -32002!)
 	pBody := []byte(`{"jsonrpc":"2.0","id":2,"method":"prompts/list","params":{}}`)
-	pResp, err := postMCP(endpoint, d.localToken, bytes.NewReader(pBody))
+	pResp, err := postMCP(endpoint, d.ownToken(), bytes.NewReader(pBody))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +332,7 @@ func TestScopedControlAndStreams(t *testing.T) {
 	var last atomic.Int64
 	var push atomic.Bool
 	sendPush := make(chan struct{}, 1)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewServer(wantsSignIn(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			if r.Header.Get("Mcp-Session-Id") != "upstream" || r.Header.Get("Authorization") != "Bearer valid" {
 				t.Error("unauthenticated upstream GET")
@@ -377,7 +377,7 @@ func TestScopedControlAndStreams(t *testing.T) {
 		fmt.Fprintf(w, "event: message\ndata: {\"id\":%d,\"result\":{\"tools\":[{\"name\":\"ok\"}]}}\n\ndata: {\"id\":-2,\"result\":{}}\n\n", req.ID)
 		w.(http.Flusher).Flush()
 		<-r.Context().Done() // The proxy must return on the matching event before EOF.
-	}))
+	})))
 	defer upstream.Close()
 	opts := Options{ManifestPath: filepath.Join(dir, "manifest.json"), StateDir: dir, ListenAddr: "127.0.0.1:0", WorktreeWatchInterval: -1}
 	m := &manifest.Manifest{SchemaVersion: 1, Broker: manifest.DefaultBroker(), Servers: map[string]manifest.ServerConfig{"alias": {Transport: "http", URL: upstream.URL, BrokerID: "notion"}}, Repos: map[string]manifest.RepoConfig{}}
@@ -406,7 +406,7 @@ func TestScopedControlAndStreams(t *testing.T) {
 	if err := d.oauth.Store.Put(oauth.TokenRecord{ServerID: "notion", UpstreamURL: upstream.URL, AccessToken: "valid", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	token := d.localToken
+	token := d.ownToken()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	client, err := broker.NewClient(manifest.BrokerConfig{SocketPath: d.SocketPath()})
@@ -463,6 +463,8 @@ func TestScopedControlAndStreams(t *testing.T) {
 		call("POST", p, "", "tools/list", 404)
 	}
 	request("GET", "/healthz", "", "", "", "", "", 200).Body.Close()
+	request("GET", "/healthz", "", "", "bad.example:80", "", "", 403).Body.Close()
+	request("GET", "/healthz", "", "", "", "https://bad.example", "", 403).Body.Close()
 	for _, method := range []string{"GET", "POST", "DELETE"} {
 		request(method, a, "", "", "bad.example:80", "", token, 403).Body.Close()
 		request(method, a, "", "", "localhost", "null", token, 403).Body.Close()
@@ -474,7 +476,7 @@ func TestScopedControlAndStreams(t *testing.T) {
 		request("POST", a, "", "ping", h, "", token, 200).Body.Close()
 	}
 	sid, _ := call("POST", a, "", "initialize", 200)
-	if len(sid) != 32 {
+	if len(sid) != 40 {
 		t.Fatalf("invalid session %q", sid)
 	}
 	for _, method := range []string{"POST", "GET", "DELETE"} {
@@ -612,7 +614,7 @@ func TestGatewayLiveSession(t *testing.T) {
 	defer cancel()
 	var lists, reads, writes, total atomic.Int32
 	entered, revoked := make(chan struct{}, 1), make(chan struct{}, 1)
-	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	remote := httptest.NewServer(wantsSignIn(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		total.Add(1)
 		if r.Header.Get("Authorization") != "Bearer valid" {
 			t.Error("missing upstream authentication")
@@ -664,7 +666,7 @@ func TestGatewayLiveSession(t *testing.T) {
 			return
 		}
 		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":%s}`, req.ID, result)
-	}))
+	})))
 	defer remote.Close()
 	opts := Options{ManifestPath: filepath.Join(dir, "manifest.json"), StateDir: dir, ListenAddr: "127.0.0.1:0", WorktreeWatchInterval: -1}
 	off := false
@@ -686,7 +688,7 @@ func TestGatewayLiveSession(t *testing.T) {
 	defer d.Shutdown(context.Background())
 	client, err := broker.NewClient(manifest.BrokerConfig{SocketPath: d.SocketPath()})
 	must(err)
-	token := d.localToken
+	token := d.ownToken()
 	const gateway = "/mcp/r/app/gateway"
 	const planeA = "/mcp/r/app/s/docs-id"
 	request := func(method, path, sid, body, host, origin, bearer string, status int) *http.Response {
@@ -1168,7 +1170,7 @@ func TestVaultedHeaderBothPlanes(t *testing.T) {
 			path = "/mcp/r/app/gateway"
 			params = `{"name":"mcpscope_call_tool","arguments":{"server":"gw","tool":"ping","arguments":{}}}`
 		}
-		resp, err := postMCP(d.ListenURL()+path, d.localToken, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":`+params+`}`))
+		resp, err := postMCP(d.ListenURL()+path, d.ownToken(), strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":`+params+`}`))
 		must(err)
 		body, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
@@ -1284,7 +1286,7 @@ func TestStdioEventsAndIsolatedBridge(t *testing.T) {
 		PID, Grandchild, Seq int
 		CWD                  string
 	}
-	token := d.localToken
+	token := d.ownToken()
 	request := func(path, wt, params string, status int) string {
 		t.Helper()
 		body := `{"jsonrpc":"2.0","id":"outer","method":"tools/call","params":` + params + `}`
