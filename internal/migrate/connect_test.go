@@ -555,6 +555,42 @@ func TestAWorktreeOnItsOwnChangesNothingOutside(t *testing.T) {
 	}
 }
 
+// A bare repository has no main folder, so the first connected worktree keeps the others too. The second one did
+// the same without a question, and from then on both wrote into every other worktree.
+func TestASecondWorktreeOfABareRepository(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion", "linear"))
+	web, bare := s.newRepo("web-app"), s.at("bare")
+	s.git(web, "clone", "-q", "--bare", web, filepath.Join(bare, ".git"))
+	first, login, fix := s.worktree(bare, "bare/first"), s.worktree(bare, "bare/login"), s.worktree(bare, "bare/fix")
+	s.connect(first, with("notion"))
+	before, kept := s.tree(s.home), s.tree(first, fix)
+
+	_, err := Adopt(s.options(login))
+	s.mentions(err, "login is a worktree of first, and MCPScope already keeps its config files up to date", "--confirm worktree")
+	if !errors.Is(err, ErrNeedsConfirmation) {
+		t.Errorf("wrong error: %v", err)
+	}
+	id := s.connect(login, with("linear"), func(o *AdoptOptions) { o.Confirm = []string{"worktree"} }).BackupID
+	s.update()
+	s.same("the other folders", s.tree(first, fix), kept)
+	if got := s.settings().Repos["login"]; got.Worktrees != "none" || !slices.Equal(sortedKeys(got.Servers), []string{"linear", "notion"}) {
+		t.Errorf("%+v", got) // it starts with the switches of the first one
+	}
+	// The folder around them is no worktree, so there is nothing to ask. It keeps only its own files too.
+	if f, err := CheckFolder(s.settings(), s.state, bare, "", false); err != nil || f.Risk != nil || !f.Alone {
+		t.Errorf("%+v %v", f, err)
+	}
+
+	if rep := s.disconnect("login", true); !rep.Cleaned || rep.WorktreeOf != "first" {
+		t.Errorf("%+v", rep)
+	}
+	s.same("the worktree belongs to the first one again", s.tree(login), treeBelow(before, login))
+	s.restore(s.last().ID)
+	s.restore(id)
+	s.same("after the restores", s.tree(s.home), before)
+}
+
 // One file in the way ended with "renderer refused one or more target paths", or with an advice
 // that did not name the file.
 func TestConnectNamesTheFilesInTheWay(t *testing.T) {

@@ -116,13 +116,7 @@ func TestTheMainFolderTakesAWorktreeBack(t *testing.T) {
 // The folder of a bare repository holds no files, so Git cannot tell what is shared there.
 func TestWorktreesOfABareRepository(t *testing.T) {
 	r := newSharedRepo(t)
-	r.write("README.md", "x")
-	runGit(t, r.dir, "add", "README.md")
-	runGit(t, r.dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "first")
-	bare := filepath.Join(r.home, "bare")
-	runGit(t, r.home, "clone", "-q", "--bare", r.dir, filepath.Join(bare, ".git"))
-	runGit(t, bare, "worktree", "add", "-q", filepath.Join(bare, "one"), "-b", "one")
-	runGit(t, bare, "worktree", "add", "-q", filepath.Join(bare, "two"), "-b", "two")
+	bare := r.bare("one", "two")
 	r.m.Repos["web-app"] = manifest.RepoConfig{Path: "$HOME/bare/one", Worktrees: "auto", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}}}
 	if rep, err := Render(r.m, Options{EnsureExclude: true}); err != nil || rep.Refused || len(rep.Actions) != 2 {
 		t.Fatalf("%+v %v", rep, err)

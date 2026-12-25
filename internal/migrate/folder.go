@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
@@ -20,9 +19,10 @@ type Folder struct {
 	Name   string // the name in MCPScope: its own one, or the one that it would get
 	Known  bool   // it is connected
 	Risk   *Risk  // what the user has to accept first, for a linked worktree
+	Alone  bool   // it keeps only its own files: it is a linked worktree, or another one keeps all worktrees
 	Use    string // the folder to connect instead, for a linked worktree and for a part of a repository
 	Note   string // why it does not get the name that it has, or ""
-	Keeper string // the connected repository that has kept a linked worktree up to date so far, or ""
+	Keeper string // the connected repository that has kept this worktree up to date so far, or ""
 }
 
 // ErrWrongFolder reports a folder that is only a part of a repository, or not in Git at all.
@@ -58,12 +58,29 @@ func CheckFolder(m *manifest.Manifest, stateDir, path, name string, readOnly boo
 			text += fmt.Sprintf(". It is connected as %s, so disconnect it first with: mcpscope remove-repo %s --clean", f.Name, f.Name)
 		}
 		return f, fmt.Errorf("%w: %s", ErrWrongFolder, text)
-	case err == nil && place.Linked() && !f.Known:
-		f.Use, f.Keeper = place.Main, keeperOf(m, f.Path)
-		f.Risk = f.worktreeRisk()
+	}
+	if err == nil {
+		f.lookAtWorktrees(m, place)
 	}
 	err = f.chooseName(m, stateDir, name)
 	return f, err
+}
+
+// lookAtWorktrees tells who keeps the files of the folder and of the worktrees beside it.
+func (f *Folder) lookAtWorktrees(m *manifest.Manifest, place gitrepo.Place) {
+	keeper := renderer.Keeper(m, f.Path)
+	f.Alone = place.Linked() || keeper != "" && keeper != f.Name
+	if f.Known {
+		return
+	}
+	if f.Keeper = renderer.KeptBy(m, f.Path); f.Keeper != "" {
+		f.Use = repoFolder(m.Repos[f.Keeper])
+	} else if place.Linked() {
+		f.Use = place.Main
+	}
+	if f.Use != "" {
+		f.Risk = f.worktreeRisk()
+	}
 }
 
 // isHome compares the folders and not their names, which can differ in the letter case on a Mac.
@@ -80,22 +97,6 @@ func (f Folder) worktreeRisk() *Risk {
 		return &Risk{"worktree", fmt.Sprintf("%s is a worktree of %s, and MCPScope already keeps its config files up to date. This connects the worktree on its own: it starts with the switches of %s and has its own from then on. %s", name, f.Keeper, f.Keeper, others)}
 	}
 	return &Risk{"worktree", fmt.Sprintf("%s is a linked worktree. If you connect %s instead, MCPScope keeps all its worktrees up to date. This connects the worktree on its own, with its own switches. %s", name, renderer.Tilde(f.Use), others)}
-}
-
-// keeperOf returns the connected repository that keeps the config files of a folder up to date
-// together with its own, because the folder is one of its linked worktrees. It returns "" when there
-// is none, and when the folder has an entry of its own.
-func keeperOf(m *manifest.Manifest, folder string) string {
-	place, err := gitrepo.Locate(folder)
-	if err != nil || place.Top != folder || !place.Linked() {
-		return ""
-	}
-	slug := connectedAt(m, place.Main)
-	kept := func(dir string) bool { return renderer.SameFolder(dir, folder) }
-	if len(m.Repos[slug].Vendors) == 0 || !slices.ContainsFunc(renderer.Folders(m, slug), kept) {
-		return ""
-	}
-	return slug
 }
 
 // chooseName keeps the name of a connected folder. A new one gets the name of the folder, or the

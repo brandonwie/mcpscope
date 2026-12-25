@@ -223,7 +223,7 @@ func (c *connection) review() error {
 	if !c.folder.Known {
 		c.repo.Path = manifest.ContractHome(c.folder.Path)
 	}
-	if c.folder.Risk != nil { // a linked worktree on its own changes nothing outside itself
+	if c.folder.Alone { // it changes nothing outside itself
 		c.repo.Worktrees = "none"
 	} else if c.repo.Worktrees == "" {
 		c.repo.Worktrees = "auto"

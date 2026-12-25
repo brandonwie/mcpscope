@@ -478,7 +478,7 @@ func (r *newRepo) apply(m *manifest.Manifest) error {
 	if !f.Known {
 		repo.Path = manifest.ContractHome(r.dir)
 	}
-	if f.Risk != nil { // a worktree on its own, so nothing outside of it changes
+	if f.Alone { // nothing outside of it changes
 		repo.Worktrees = "none"
 	} else if repo.Worktrees == "" {
 		repo.Worktrees = "auto"

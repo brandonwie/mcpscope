@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/scanner"
@@ -95,8 +94,8 @@ func (c *computer) review(slug, path string, connected bool) RepoAudit {
 	}
 	if connected {
 		f.repo = c.m.Repos[slug]
-	} else {
-		f.WorktreeOf = WorktreeOwner(c.m, path)
+	} else if c.m != nil {
+		f.WorktreeOf = renderer.KeptBy(c.m, path)
 	}
 	f.addRoot("repo", path)
 	if !connected {
@@ -182,39 +181,18 @@ func (f *folder) planHash() string {
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
-// WorktreeOwner returns the connected repository that already keeps the config files of a linked
-// worktree up to date, or "" when there is none. The main folder is nobody's worktree, and a
-// linked worktree that is connected by itself covers no other folder.
-func WorktreeOwner(m *manifest.Manifest, repoAbs string) string {
-	common, linked := gitrepo.CommonDir(repoAbs)
-	if m == nil || !linked {
-		return ""
-	}
-	for _, slug := range slices.Sorted(maps.Keys(m.Repos)) {
-		repo := m.Repos[slug]
-		main := realPath(repo.Path)
-		place, err := gitrepo.Locate(main)
-		if err != nil || place.Linked() || place.Top != main || sameFolder(main, repoAbs) || len(repo.Vendors) == 0 || repo.Worktrees == "none" {
-			continue
-		}
-		if dir, _ := gitrepo.CommonDir(main); sameFolder(dir, common) {
-			return slug
-		}
-	}
-	return ""
-}
-
 // CoveredWorktrees returns the linked worktrees whose config files MCPScope writes together with
-// those of root. Only the main folder has any, and a worktree that is connected by itself has its
-// own entry.
+// those of root, or would write when it is connected with these settings.
 func CoveredWorktrees(m *manifest.Manifest, root string, repo manifest.RepoConfig) []string {
-	if place, _ := gitrepo.Locate(root); place.Main != root || repo.Worktrees == "none" {
-		return nil
+	slug, _ := connectedAt(m, root) // "" when it is not connected
+	with := manifest.Manifest{Repos: map[string]manifest.RepoConfig{}}
+	if m != nil {
+		maps.Copy(with.Repos, m.Repos)
 	}
-	return slices.DeleteFunc(renderer.LinkedWorktrees(root), func(dir string) bool {
-		slug, _ := connectedAt(m, dir)
-		return slug != ""
-	})
+	repo.Path = root
+	with.Repos[slug] = repo
+	folders := renderer.Folders(&with, slug)
+	return folders[min(1, len(folders)):]
 }
 
 // connectedAt returns the connected repository whose folder is path.

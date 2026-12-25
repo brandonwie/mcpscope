@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
@@ -276,8 +275,8 @@ func TestReviewKnowsAFolderByItsOtherName(t *testing.T) {
 		t.Errorf("in_manifest %v, slug %v, repo_path %v: %v", got["in_manifest"], got["slug"], got["repo_path"], got["explanation"])
 	}
 	m.Repos["web-app"] = manifest.RepoConfig{Path: other, Vendors: []string{"claude"}}
-	if got := audit.WorktreeOwner(m, worktree); got != "web-app" {
-		t.Errorf("the worktree belongs to %q", got)
+	if got := review(t, worktree, m)["worktree_of"]; got != "web-app" {
+		t.Errorf("the worktree belongs to %v", got)
 	}
 }
 

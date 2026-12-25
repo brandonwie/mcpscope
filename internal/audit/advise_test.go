@@ -173,21 +173,37 @@ func TestReviewRecommendsTheFolderThatCanBeConnected(t *testing.T) {
 	}
 }
 
-// Worktrees of a bare repository have no main folder. Connecting one of them covers the others.
-func TestWorktreeOwnerOfABareRepository(t *testing.T) {
+// Worktrees of a bare repository have no main folder. The first one that is connected covers the others.
+func TestReviewOfABareRepository(t *testing.T) {
 	home := isolatedHome(t)
 	bare := filepath.Join(home, "web-app.git")
 	git(t, "clone", "-q", "--bare", newRepo(t, filepath.Join(home, "web-app")), bare)
-	first, second := filepath.Join(home, "web-app-main"), filepath.Join(home, "web-app-login")
+	first, second, third := filepath.Join(home, "web-app-main"), filepath.Join(home, "web-app-login"), filepath.Join(home, "web-app-fix")
 	git(t, "-C", bare, "worktree", "add", "-q", first, "main")
 	git(t, "-C", bare, "worktree", "add", "-q", "-b", "login", second)
-	m := newManifest(map[string]manifest.RepoConfig{"web-app": {Path: first, Vendors: []string{"claude"}}})
-	if got := audit.WorktreeOwner(m, second); got != "web-app" {
-		t.Errorf("the second worktree belongs to %q", got)
+	git(t, "-C", bare, "worktree", "add", "-q", "-b", "fix", third)
+	on := func(path, worktrees string) manifest.RepoConfig {
+		return manifest.RepoConfig{Path: path, Worktrees: worktrees, Vendors: []string{"claude"}}
 	}
-	if got := audit.WorktreeOwner(m, first); got != "" {
-		t.Errorf("the connected worktree belongs to %q", got)
+	m := newManifest(map[string]manifest.RepoConfig{})
+	check := func(when, dir, worktreeOf string, covers ...string) {
+		t.Helper()
+		out, err := audit.Run(audit.Options{RepoPath: dir, Manifest: m})
+		if err != nil || len(out.Repos) != 1 || out.Repos[0].WorktreeOf != worktreeOf {
+			t.Errorf("%s: %+v %v, want a worktree of %q", when, out, err, worktreeOf)
+		}
+		if got := audit.CoveredWorktrees(m, dir, m.Repos[filepath.Base(dir)]); !slices.Equal(got, covers) {
+			t.Errorf("%s: it covers %v, want %v", when, got, covers)
+		}
 	}
+	check("before", first, "", third, second)
+	m.Repos["web-app-main"] = on(first, "auto")
+	check("the connected one", first, "", third, second)
+	check("another one", second, "web-app-main")
+	m.Repos["web-app-login"] = on(second, "none")
+	check("the first one of two", first, "", third)
+	check("the second one", second, "")
+	check("the third one", third, "web-app-main")
 }
 
 // A worktree that is connected by itself has its own review. The review of the main folder called its

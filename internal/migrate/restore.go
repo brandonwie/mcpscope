@@ -317,7 +317,7 @@ func (r *restoration) planRepos() {
 	dir := realPath(r.rec.RepoPath)
 	repo := restoredRepo{settings: r.now, slug: connectedAt(r.now, dir), entry: connectedAt(r.next, dir)}
 	if repo.slug == "" { // MCPScope can still have entries there
-		repo.keeper = keeperOf(r.now, dir)
+		repo.keeper = renderer.KeptBy(r.now, dir)
 		repo.settings, repo.slug = cloneManifest(r.now), freeName(r.now, r.state, r.rec.RepoSlug, dir)
 		old := r.after.Repos[connectedAt(r.after, dir)]
 		repo.settings.Repos[repo.slug] = manifest.RepoConfig{Path: manifest.ContractHome(dir), Worktrees: old.Worktrees, Vendors: renderer.Agents}

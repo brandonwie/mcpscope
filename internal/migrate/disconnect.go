@@ -89,7 +89,7 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 // the repository. A file that MCPScope may not write is no error of this change, and `mcpscope
 // doctor` shows it.
 func handBack(m *manifest.Manifest, folder, was string, opts renderer.Options) string {
-	keeper := keeperOf(m, folder)
+	keeper := renderer.KeptBy(m, folder)
 	if keeper != "" && renderer.TakeReceipts(m, was, keeper, opts) == nil {
 		opts.RepoFilter, opts.EnsureExclude = keeper, true
 		_, _ = renderer.Render(m, opts)

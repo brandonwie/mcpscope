@@ -345,15 +345,15 @@ func lookAt(m *manifest.Manifest, slug string, opts Options) *reconciler {
 	return r
 }
 
-// folders returns the folders that hold the config files of the repository. Only its main
-// folder answers for the linked worktrees: a worktree that is connected on its own changes
-// nothing outside itself. Such a worktree belongs to its own entry alone.
+// folders returns the folders that hold the config files of the repository: its own one, and the linked
+// worktrees when it is their keeper. A worktree that has an entry of its own belongs to that one alone.
 func (r *reconciler) folders() []string {
 	if r.root == "" { // the folder is gone
 		return nil
 	}
 	folders := []string{r.root}
-	if place, err := gitrepo.Locate(r.root); err != nil || place.Main != r.root || r.repo.Worktrees == "none" {
+	place, err := gitrepo.Locate(r.root)
+	if keeper := Keeper(r.m, r.root); err != nil || place.Main != r.root || r.repo.Worktrees == "none" || keeper != "" && keeper != r.slug {
 		return folders
 	}
 	for _, wt := range LinkedWorktrees(r.root) {
@@ -363,6 +363,37 @@ func (r *reconciler) folders() []string {
 		}
 	}
 	return folders
+}
+
+// Keeper returns the connected repository that keeps the config files of all worktrees up to date, or "". dir is
+// one of the folders that share a Git folder. Only the main folder does this: a worktree that is connected on
+// its own changes nothing outside itself. A bare repository has no main folder, so there the first worktree
+// that was connected does it. Two of them would write over each other. Up to version 0.3 all of them did it, and
+// then the first name counts.
+func Keeper(m *manifest.Manifest, dir string) string {
+	common := commonDir(dir)
+	for _, slug := range sortedKeys(m.Repos) {
+		repo := m.Repos[slug]
+		if common == "" || repo.Worktrees == "none" || len(repo.Vendors) == 0 { // read only, it keeps nothing
+			continue
+		}
+		root := lookAt(m, slug, Options{}).root
+		if place, err := gitrepo.Locate(root); err == nil && place.Main == root && SameFolder(commonDir(root), common) {
+			return slug
+		}
+	}
+	return ""
+}
+
+// KeptBy returns the connected repository that keeps the config files of a folder up to date together with its
+// own, because the folder is one of its worktrees. It returns "" when there is none, and when the folder has an
+// entry of its own.
+func KeptBy(m *manifest.Manifest, dir string) string {
+	slug := Keeper(m, dir)
+	if folders := Folders(m, slug); len(folders) > 1 && slices.ContainsFunc(folders[1:], func(kept string) bool { return SameFolder(kept, dir) }) {
+		return slug
+	}
+	return ""
 }
 
 // ownEntry returns the name of the other entry in the manifest that a folder has, or "".
@@ -458,11 +489,12 @@ func (r *reconciler) cleanRest(done []string) error {
 			}
 			continue
 		}
-		if other := r.ownEntry(dir); other != "" {
-			if !r.leadsHere(key) { // that entry wrote the file since then
-				delete(r.files, key)
-				continue
-			}
+		other, keeper := r.ownEntry(dir), Keeper(r.m, dir)
+		if (other != "" || keeper != "" && keeper != r.slug) && !r.leadsHere(key) { // that one wrote the file since then
+			delete(r.files, key)
+			continue
+		}
+		if other != "" {
 			r.report.Actions = append(r.report.Actions, Action{
 				Repo: r.slug, Vendor: rec.Vendor, Path: rec.Path, Status: "kept",
 				Detail: "its folder is connected as " + other + ", so the entries of MCPScope stay in it", Repair: "mcpscope remove-repo " + other + " --clean",
