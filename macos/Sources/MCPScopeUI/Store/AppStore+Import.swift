@@ -123,7 +123,7 @@ extension AppStore {
                 )
                 let count = result.importedServers.count, secrets = result.vaultedServers.count, them = count == 1 ? "it" : "them"
                 let next = "Turn \(them) on in a repository to use \(them)."
-                    + (secrets == 0 ? "" : " \(secrets) \(secrets == 1 ? "key is" : "keys are") in the vault now.")
+                    + (secrets == 0 ? "" : " \(secrets) \(secrets == 1 ? "key is" : "keys are") in the key store now.")
                 // The page has shown the other warnings before the import, and it still does.
                 let news = (result.warnings ?? []).filter { draft.plan.warnings?.contains($0) != true }
                     + (result.skippedServers.isEmpty ? [] : ["MCPScope left out \(result.skippedServers.inWords)."])
