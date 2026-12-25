@@ -3,8 +3,10 @@ package renderer
 import (
 	"bytes"
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"os"
 	"os/exec"
@@ -204,6 +206,58 @@ func (r *reconciler) unhide() error {
 	return nil
 }
 
+// awayWorktrees returns the folders of linked worktrees that Git knows and that are not there now:
+// somebody renamed them, or their disk is not connected. dir is a folder of the repository.
+func awayWorktrees(dir string) (folders []string) {
+	place, err := gitrepo.Locate(dir)
+	if err != nil {
+		return nil
+	}
+	common, _ := gitrepo.CommonDir(place.Top)
+	names, _ := os.ReadDir(filepath.Join(common, "worktrees"))
+	for _, name := range names {
+		wt := filepath.Dir(gitrepo.ReadPath(filepath.Join(common, "worktrees", name.Name(), "gitdir"), ""))
+		if _, err := os.Stat(wt); err != nil {
+			folders = append(folders, wt)
+		}
+	}
+	return folders
+}
+
+// awayLines returns the lines that hide files in worktrees that are not there now. Only the receipts
+// know these files.
+func awayLines(root, stateDir string) (lines []string) {
+	away := awayWorktrees(root)
+	if len(away) == 0 {
+		return nil
+	}
+	for key, rec := range everyReceipt(stateDir) {
+		if !strings.Contains(key, "#") && slices.Contains(away, rec.folder(key)) {
+			lines = append(lines, "/"+hiddenFiles[rec.Vendor])
+		}
+	}
+	return lines
+}
+
+// everyReceipt goes through the receipts of all repositories, also of those that are not connected any
+// more and whose files stayed.
+func everyReceipt(stateDir string) iter.Seq2[string, receipt] {
+	return func(yield func(string, receipt) bool) {
+		dir := manifest.ReceiptsDir(stateDir)
+		names, _ := os.ReadDir(dir)
+		for _, name := range names {
+			raw, _ := os.ReadFile(filepath.Join(dir, name.Name()))
+			var files map[string]receipt
+			_ = json.Unmarshal(raw, &files) // what nobody can read has no answer
+			for key, rec := range files {
+				if !yield(key, rec) {
+					return
+				}
+			}
+		}
+	}
+}
+
 // DropExcludeLines removes lines of MCPScope from an exclude file, which the main folder of a
 // repository shares with all its worktrees. A line stays when one of these folders is connected and
 // needs it. It also stays when it hides a file with entries of MCPScope: a disconnect can leave such
@@ -227,9 +281,9 @@ func DropExcludeLines(m *manifest.Manifest, path, root string, lines []string, s
 		}
 	}
 	token, _ := manifest.ReadLocalToken(stateDir, m.Broker.LocalTokenFile) // without one, no file has it
-	folders := append(LinkedWorktrees(filepath.Dir(filepath.Dir(path))), root)
+	folders, away := append(LinkedWorktrees(filepath.Dir(filepath.Dir(path))), root), awayLines(root, stateDir)
 	for _, line := range lines {
-		if !needed[line] && slices.ContainsFunc(folders, func(dir string) bool { return hides(dir, line, token) }) {
+		if !needed[line] && (slices.Contains(away, line) || slices.ContainsFunc(folders, func(dir string) bool { return hides(dir, line, token) })) {
 			left = append(left, line)
 		}
 	}

@@ -350,8 +350,12 @@ func (r *restoration) goesBack(item *BackedUpItem) bool {
 	if err == nil && now.sum() != "" && now.sum() == item.AfterSHA256 {
 		r.asLeft = append(r.asLeft, item.OriginalPath)
 	}
-	if item.Kind == "legacy" || r.now == nil || err == nil && item.sameAs(now) { // without settings, a backup is only about its files
+	if item.Kind == "legacy" || r.now == nil { // without settings, a backup is only about its files
 		return true
+	}
+	if err == nil && item.sameAs(now) {
+		_, gone := os.Stat(item.folder()) // then MCPScope still has to know what it wrote there
+		return gone == nil
 	}
 	if item.AfterSHA256 != "" && item.AfterSHA256 == item.sum() {
 		return false // the change did not touch it, so that is later work
@@ -468,6 +472,8 @@ func (r *restoration) cleanRepos() error {
 			switch {
 			case a.Status == "removed":
 				r.rep.RemovedPaths = append(r.rep.RemovedPaths, a.Path)
+			case a.Status == "skipped_missing":
+				r.notes[a.Path] = renderer.Tilde(a.Path) + " is gone, so its files did not come back. If somebody moved it, the entries of MCPScope are still in them."
 			case a.Status == "kept", strings.HasPrefix(a.Status, "refused"):
 				r.notes[a.Path] = fmt.Sprintf("%s: %s.", renderer.Tilde(a.Path), a.Detail)
 			}

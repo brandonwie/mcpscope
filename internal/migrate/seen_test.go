@@ -2,10 +2,13 @@ package migrate
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 // A .gitignore file can take in again what MCPScope hides from Git. Connecting wrote the access token
@@ -68,5 +71,51 @@ func TestARestoreKeepsTheTokenOutOfFilesThatGitSees(t *testing.T) {
 	}
 	if got := s.read(filepath.Join(web, ".codex/config.toml")); !strings.Contains(got, "/web-app/s/notion") {
 		t.Errorf("another file did not come back: %s", got)
+	}
+}
+
+// The folder of a worktree can be on another disk. A disconnect said that everything was clean, and so
+// did a restore. When the folder was back, Git saw the access token in its files.
+func TestAWorktreeThatIsAwayIsNamed(t *testing.T) {
+	for name, end := range map[string]func(s *sandbox, connected, folder string){
+		"disconnect": func(s *sandbox, _, folder string) {
+			rep := s.disconnect("web-app", true)
+			if rep.Cleaned || len(rep.Left) != 1 || rep.Left[0].Agent != "" || rep.Left[0].Path != folder || !strings.Contains(rep.Left[0].Reason, "this worktree is not there now") {
+				s.Errorf("%+v", rep)
+			}
+		},
+		"an agent that leaves": func(s *sandbox, _, folder string) {
+			for _, change := range []func(*AdoptOptions){dryRun, func(*AdoptOptions) {}} {
+				rep := s.connect(filepath.Join(s.home, "web-app"), change, func(o *AdoptOptions) { o.Vendors = []string{"claude"} })
+				if len(rep.LeftFiles) != 1 || rep.LeftFiles[0].Path != folder {
+					s.Errorf("%s: %+v", rep.Mode, rep.LeftFiles)
+				}
+			}
+		},
+		"restore": func(s *sandbox, connected, folder string) {
+			s.says(s.restore(connected), renderer.Tilde(folder), "is gone", "the entries of MCPScope are still in them")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			login := s.worktree(web, "web-app-login")
+			id := s.connect(web, with("notion")).BackupID
+			s.must(os.Rename(login, login+"-away"))
+			end(s, id, login)
+			s.must(os.Rename(login+"-away", login))
+			s.hidden("when the worktree is back", web, login)
+
+			s.connect(web, with("notion"))
+			if rep := s.disconnect("web-app", true); !rep.Cleaned {
+				t.Errorf("%+v", rep)
+			}
+			for path, text := range s.tree(web, login) {
+				if strings.Contains(text, "127.0.0.1") || strings.HasSuffix(path, "/exclude") && strings.Contains(text, "mcp") {
+					t.Errorf("%s: %s", path, text)
+				}
+			}
+		})
 	}
 }

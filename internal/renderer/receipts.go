@@ -286,10 +286,27 @@ func SameFolder(a, b string) bool {
 // cleanRest takes MCPScope's entries out of the places that only the receipts still know,
 // such as Claude Code's settings for a worktree that is gone.
 func (r *reconciler) cleanRest(done []string) error {
+	var away, told []string
+	if r.root != "" {
+		away = awayWorktrees(r.root)
+	}
 	for _, key := range slices.Sorted(maps.Keys(r.files)) {
 		rec, open := r.files[key]
 		dir := rec.folder(key)
 		if !open || dir == "" || !slices.Contains(r.agents, rec.Vendor) || slices.Contains(done, dir) {
+			continue
+		}
+		if _, err := os.Stat(dir); err != nil && !strings.Contains(key, "#") && (r.root == "" || slices.Contains(away, dir)) {
+			// It can come back, with the access token in it. So the receipt stays, and with it the
+			// lines that hide the files: see DropExcludeLines.
+			if r.root != "" && !slices.Contains(told, dir) {
+				told = append(told, dir)
+				detail := "this worktree is not there now, so the entries of MCPScope stay in its files. To remove them when it is back, connect the repository again"
+				if len(r.agents) == len(Agents) {
+					detail += ", and then disconnect it"
+				}
+				_ = r.action("all", dir, "skipped_missing", detail)
+			}
 			continue
 		}
 		if other := r.ownEntry(dir); other != "" {
