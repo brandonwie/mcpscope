@@ -28,8 +28,33 @@ extension Font {
     static let detail = Font.system(size: 12)
 }
 
-extension ShapeStyle where Self == Color {
-    /// The colour of second-level text. The system's secondary colour is too weak for 12 points over the
-    /// material of the panel.
-    static var detail: Color { .primary.opacity(0.78) }
+/// The colour of second-level text. The system's secondary colour is too weak for 12 points over the material of
+/// the panel. In dark mode this material is a middle grey, so the text needs more strength there.
+struct DetailStyle: ShapeStyle {
+    // Made of `Color.primary`, because that turns white in a selected row, and a colour of AppKit does not.
+    func resolve(in environment: EnvironmentValues) -> Color {
+        guard environment.colorScheme == .dark else { return .primary.opacity(0.78) }
+        return environment.isOverLight ? .white : .primary.opacity(0.9)
+    }
+}
+
+private struct OverLight: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// The text stands in a row that has a light behind it. In dark mode only white is strong enough there.
+    var isOverLight: Bool {
+        get { self[OverLight.self] }
+        set { self[OverLight.self] = newValue }
+    }
+}
+
+extension ShapeStyle where Self == DetailStyle {
+    static var detail: DetailStyle { DetailStyle() }
+}
+
+extension Color {
+    /// For a place that needs a colour and not a style. It is strong enough in both modes.
+    static var detail: Color { .primary.opacity(0.9) }
 }
