@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -496,6 +497,16 @@ func TestStoppingDaemonOpensNoStream(t *testing.T) {
 	err = broker.WatchStdio(ctx, d.SocketPath(), "web-app", "playwright", func(g broker.StdioGrant) { t.Errorf("grant %+v", g) })
 	if err == nil || errors.Is(err, broker.ErrStdioGrantRemoved) || !strings.Contains(err.Error(), "503") {
 		t.Errorf("stdio events: %v", err)
+	}
+}
+
+// The end can come right after the start, before the service answers anybody. Nothing listens then any more
+// either, so the next service on the same files can start.
+func TestNextServiceStartsAtOnce(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1)) // so that the end often comes first
+	d, _ := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{}))
+	for range 50 {
+		d, _ = restart(t, d, time.Hour, time.Hour)
 	}
 }
 

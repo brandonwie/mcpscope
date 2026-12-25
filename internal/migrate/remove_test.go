@@ -218,11 +218,9 @@ func TestARemovalForgetsTheSignIn(t *testing.T) {
 	}
 }
 
-// The service can save a sign-in while the command takes the server out of the settings. Nobody would know of that account
-// afterwards, so it goes too.
-func TestARemovalDuringTheEndOfASignIn(t *testing.T) {
-	s := newSandbox(t)
-	s.spread("sentry", sentry)
+// removeMeanwhile takes sentry out while another process has the lock of the key store and saves this account.
+func (s *sandbox) removeMeanwhile(account oauth.TokenRecord) *RemoveReport {
+	s.Helper()
 	store := s.keys()
 	locked, removed, saved := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	go func() {
@@ -233,15 +231,60 @@ func TestARemovalDuringTheEndOfASignIn(t *testing.T) {
 			case <-time.After(200 * time.Millisecond): // the removal waits for this
 			}
 			none := func(oauth.TokenRecord) bool { return false }
-			return w.Swap(none, []oauth.TokenRecord{{ServerID: "sentry", UpstreamURL: sentry.URL, AccessToken: "signed-in"}})
+			return w.Swap(none, []oauth.TokenRecord{account})
 		})
 	}()
 	<-locked
-	s.remove("sentry")
+	rep := s.remove("sentry")
 	close(removed)
 	s.must(<-saved)
+	return rep
+}
+
+// The service can save a sign-in while the command takes the server out of the settings. Nobody would know of that account
+// afterwards, so it goes too. The report and the restore say so.
+func TestARemovalDuringTheEndOfASignIn(t *testing.T) {
+	s := newSandbox(t)
+	s.spread("sentry", sentry)
+	rep := s.removeMeanwhile(oauth.TokenRecord{ServerID: "sentry", UpstreamURL: sentry.URL, AccessToken: "signed-in"})
 	if _, there := s.keys().Get("sentry", sentry.URL); there {
 		t.Error("the server is gone, and its sign-in is still there")
+	}
+	if !rep.SignedOut || !rep.SignIn || rep.Key {
+		t.Errorf("the report does not name the sign-in: %+v", rep)
+	}
+	s.says(s.takeBack(rep.BackupID), "sign-in of sentry did not come back", "mcpscope login sentry")
+}
+
+// The same for a key that somebody saves at this moment. The backup has it, unless another server needs it too.
+func TestARemovalWhileAKeyIsSaved(t *testing.T) {
+	for name, shared := range map[string]bool{"a key of its own": false, "a key of two servers": true} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			global := s.at(".claude.json")
+			s.write(global, `{}`)
+			s.importSentry(global)
+			if shared {
+				s.change(func(m *manifest.Manifest) {
+					second := m.Servers["sentry"]
+					second.BrokerID = "sentry-eu"
+					m.Servers["sentry-eu"] = second
+				})
+			}
+			s.must(s.keys().DeleteHeader(sentryRef, sentry.URL))
+			rep := s.removeMeanwhile(oauth.TokenRecord{ServerID: oauth.HeaderServerID(sentryRef), UpstreamURL: sentry.URL, AccessToken: "key-2"})
+			if rep.Key == shared || rep.SignedOut == shared || (len(rep.SharedWith) > 0) != shared {
+				t.Errorf("%+v", rep)
+			}
+			if _, there := s.keys().GetHeader(sentryRef, sentry.URL); there != shared {
+				t.Errorf("the key is still there: %v, want %v", there, shared)
+			}
+			back := s.takeBack(rep.BackupID)
+			if key, _ := s.keys().GetHeader(sentryRef, sentry.URL); key != "key-2" || len(back.Skipped) > 0 {
+				t.Errorf("after the restore the key is %q, and it says %q", key, back.Skipped)
+			}
+		})
 	}
 }
 
@@ -388,6 +431,61 @@ func TestARemovalWhenTheKeyStoreCannotBeRead(t *testing.T) {
 	s.must(os.Rename(away, key))
 	if _, there := s.keys().Get("sentry", sentry.URL); !there {
 		t.Error("the sign-in is gone, and nobody said so")
+	}
+}
+
+// Nobody signed in to this server, so its removal needs nothing of the key store, also when MCPScope may not write there. An
+// account that would stay is another matter.
+func TestARemovalWithoutTheRightToWriteKeys(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write everywhere")
+	}
+	for name, tc := range map[string]struct {
+		accounts []string // the servers that somebody signed in to
+		locked   string   // what nobody may write, in the folder of the key store
+	}{
+		"no account at all":          {nil, "."},
+		"the account of another one": {[]string{"notion"}, "vault.lock"},
+		"the account of this server": {[]string{"notion", "sentry"}, "vault.lock"},
+		"one of an older address":    {[]string{"notion", "sentry-old"}, "vault.lock"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.spread("sentry", sentry)
+			accounts := map[string]oauth.TokenRecord{
+				"notion":     {ServerID: "notion", UpstreamURL: s.settings().Servers["notion"].URL, AccessToken: "signed-in"},
+				"sentry":     {ServerID: "sentry", UpstreamURL: sentry.URL, AccessToken: "signed-in"},
+				"sentry-old": {ServerID: "sentry", UpstreamURL: "https://old.sentry.dev/mcp", AccessToken: "older"},
+			}
+			store := s.keys()
+			for _, account := range tc.accounts {
+				s.must(store.Put(accounts[account]))
+			}
+			path := filepath.Join(manifest.VaultDir(s.state), tc.locked)
+			info, err := os.Stat(path)
+			s.must(err)
+			s.must(os.Chmod(path, info.Mode().Perm()&0o500))
+			t.Cleanup(func() { _ = os.Chmod(path, info.Mode()) })
+			before := s.read(s.path)
+
+			rep, err := RemoveServer(RemoveOptions{ManifestPath: s.path, StateDir: s.state, Server: "sentry"})
+			if len(tc.accounts) > 1 {
+				if err == nil || !strings.Contains(err.Error(), "chmod -R u+rwX") || s.read(s.path) != before {
+					t.Errorf("an account of sentry stays, and the removal says %v", err)
+				}
+				return
+			}
+			s.must(err)
+			if _, known := s.settings().Servers["sentry"]; known || rep.SignedOut {
+				t.Errorf("sentry is still there: %v, %+v", known, rep)
+			}
+			if len(tc.accounts) == 0 { // the restore of a removal needs no key store then either
+				s.takeBack(rep.BackupID)
+				if s.read(s.path) != before {
+					t.Error("sentry did not come back")
+				}
+			}
+		})
 	}
 }
 

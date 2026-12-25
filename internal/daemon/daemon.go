@@ -432,6 +432,11 @@ func (d *Daemon) Shutdown(ctx context.Context) error {
 			errs = append(errs, err)
 		}
 	}
+	for _, ln := range []net.Listener{d.tcpLn, d.udsLn} {
+		if ln != nil {
+			_ = ln.Close() // Its server does not know it yet when the end comes right after the start.
+		}
+	}
 	return errors.Join(errs...)
 }
 

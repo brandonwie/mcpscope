@@ -154,6 +154,8 @@ type toolList struct {
 	whole bool            // the status has the numbers of a list that somebody read to its end
 	reads map[string]bool // whether a tool only reads, from the newest page with that tool
 	sure  map[string]bool // the tools that only read, as the server said since its last change, see trust
+	// account is the one that the server said it to. For another one, a tool with the same name can write.
+	account int64
 }
 
 // listOf needs Daemon.mu.
@@ -209,27 +211,21 @@ func (l *toolList) showPages(st *serverState) (whole map[string]json.RawMessage)
 }
 
 // listChanged forgets the pages of a list that is no longer the one of the server. So the rest of it
-// does not count. The status keeps its numbers until somebody reads the new list.
+// does not count. Each call of a tool goes to the server, until it says again that the tool only reads.
+// The status keeps its numbers until somebody reads the new list.
 func (p *proxyMemory) listChanged(st *serverState) {
 	if list := p.lists[st]; list != nil {
 		list.toolPage = toolPage{}
-	}
-	p.distrust(st)
-}
-
-// distrust forgets which tools only read. Each of their calls then goes to the server, until it says so again.
-func (p *proxyMemory) distrust(st *serverState) {
-	if list := p.lists[st]; list != nil {
 		clear(list.sure)
 	}
 }
 
 // onlyReads tells whether a call of the tool may get an answer from the cache or share one with an equal call.
-func (d *Daemon) onlyReads(st *serverState, tool string) bool {
+func (d *Daemon) onlyReads(u upstream, tool string) bool {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	list := d.proxy.lists[st]
-	return list != nil && list.sure[tool]
+	list := d.proxy.lists[u.st]
+	return list != nil && list.account == u.account && list.sure[tool]
 }
 
 // trust remembers which tools of a page only read. A page that somebody asked for before the tools changed can come after the
@@ -237,12 +233,16 @@ func (d *Daemon) onlyReads(st *serverState, tool string) bool {
 func (d *Daemon) trust(u upstream, page toolPage) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	sure, current := d.proxy.listOf(u.st).sure, d.cache.Epoch(u.key.server) == u.epoch
+	list, current := d.proxy.listOf(u.st), d.cache.Epoch(u.key.server) == *u.epoch
+	if list.account != u.account {
+		list.account = u.account
+		clear(list.sure)
+	}
 	for name, reads := range page.tools {
 		if !reads {
-			delete(sure, name)
+			delete(list.sure, name)
 		} else if current {
-			sure[name] = true
+			list.sure[name] = true
 		}
 	}
 }
