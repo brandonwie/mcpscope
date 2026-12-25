@@ -101,17 +101,31 @@ func touched(dir, agent string) []string {
 	return paths
 }
 
-// SharedInGit returns the place for the config of an agent when Git shares it, or "". It is also
-// "" when Git gives no answer: then writing there is refused, and that says why.
-func SharedInGit(dir, agent string) string {
+// SharedInGit returns the place for the config of an agent when Git shares it, or would see the
+// access token in it, and says why. The path is also "" when Git gives no answer: then writing there
+// is refused, and that says why.
+func SharedInGit(dir, agent string) (path, why string) {
 	rel := hiddenFiles[agent]
 	if fi, err := os.Lstat(filepath.Join(dir, ".codex")); agent == "codex" && err == nil && fi.Mode()&os.ModeSymlink != 0 {
 		rel = ".codex" // Git knows only the link
 	}
-	if tracked, _ := GitTracked(dir, rel); !tracked {
-		return ""
+	if tracked, _ := GitTracked(dir, rel); tracked {
+		return filepath.Join(dir, rel), "Git shares this file, so MCPScope does not change it"
 	}
-	return filepath.Join(dir, filepath.FromSlash(rel))
+	if seen, _ := seenByGit(dir); seen[agent] != "" {
+		return filepath.Join(dir, rel), seenReason(seen[agent])
+	}
+	return "", ""
+}
+
+// UsesClaudeSettings reports whether the entries for a folder of a repository are in Claude Code's
+// own settings, because Git sees the .mcp.json there.
+func UsesClaudeSettings(repo manifest.RepoConfig, dir string) bool {
+	if !repo.ClaudeLocalFallback {
+		return false
+	}
+	shared, _ := SharedInGit(dir, "claude")
+	return shared != ""
 }
 
 // sharedFiles returns the config files of all agents that Git shares in a folder.

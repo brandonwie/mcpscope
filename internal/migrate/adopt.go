@@ -56,7 +56,7 @@ type AdoptReport struct {
 	PlanSHA256           string           `json:"plan_sha256"`
 	BackupID             string           `json:"backup_id"`
 	Agents               []string         `json:"agents"`         // MCPScope writes config files for them
-	SkippedAgents        []FileNote       `json:"skipped_agents"` // left out, because Git shares their file
+	SkippedAgents        []FileNote       `json:"skipped_agents"` // left out, because Git shares their file or would see the token
 	BlockedFiles         []FileNote       `json:"blocked_files"`  // files that stop the change
 	LeftFiles            []FileNote       `json:"left_files"`     // of agents that left: what cannot go away there
 	Notes                []string         `json:"notes"`          // sentences about effects that the other fields do not show
@@ -226,9 +226,9 @@ func (c *connection) review() error {
 	return nil
 }
 
-// pickAgents decides which agents get config files. It leaves out those whose file Git shares.
-// For Claude Code that is not enough: it is the agent that most people use, and there is
-// another way for it, so checkFiles asks.
+// pickAgents decides which agents get config files. It leaves out those whose file Git shares, or
+// would see with the access token in it. For Claude Code that is not enough: it is the agent that
+// most people use, and there is another way for it, so checkFiles asks.
 func (c *connection) pickAgents() error {
 	c.repo.Vendors = []string{}
 	if c.ShadowOnly {
@@ -246,15 +246,15 @@ func (c *connection) pickAgents() error {
 		if !slices.Contains(renderer.Agents, agent) {
 			return fmt.Errorf("unsupported vendor %q. MCPScope writes config files for %s", agent, strings.Join(renderer.Agents, ", "))
 		}
-		if path := renderer.SharedInGit(c.folder.Path, agent); path != "" && agent != "claude" {
-			c.rep.SkippedAgents = append(c.rep.SkippedAgents, FileNote{Agent: agent, Path: path, Reason: "Git shares this file, so MCPScope does not change it"})
+		if path, why := renderer.SharedInGit(c.folder.Path, agent); path != "" && agent != "claude" {
+			c.rep.SkippedAgents = append(c.rep.SkippedAgents, FileNote{Agent: agent, Path: path, Reason: why})
 			c.rep.TrackedSkipped = append(c.rep.TrackedSkipped, path)
 			continue
 		}
 		c.repo.Vendors = append(c.repo.Vendors, agent)
 	}
 	if len(c.repo.Vendors) == 0 {
-		return errors.New("Git shares the config files of all these agents, and MCPScope does not change shared files. Connect read only with --shadow")
+		return errors.New("Git shares the config files of all these agents, or would see the access token of MCPScope in them. Connect read only with --shadow")
 	}
 	c.rep.Agents = c.repo.Vendors
 	return nil

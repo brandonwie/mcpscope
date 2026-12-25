@@ -2,9 +2,12 @@ package renderer
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -38,7 +41,87 @@ func ExcludeFile(dir, agent string) (path, line string, err error) {
 	return filepath.Join(common, "info", "exclude"), "/" + filepath.ToSlash(filepath.Join(below, hiddenFiles[agent])), nil
 }
 
-// hide keeps the config of an agent out of Git and remembers the line that it added.
+// seenByGit tells which config files Git would see although hide has added their lines, and why. The
+// keys are agents. A rule in a .gitignore file that begins with ! takes a file in again, and such rules
+// count more than .git/info/exclude. The lines there also do not reach into another repository, such as
+// a submodule. Git gets the lines here as rules that count less than all others, so the answer does not
+// depend on whether they are there already.
+func seenByGit(dir string) (map[string]string, error) {
+	lines, err := os.CreateTemp("", "mcpscope-*.exclude")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(lines.Name())
+	why := map[string]string{}
+	var files strings.Builder
+	for _, v := range Agents {
+		fmt.Fprintf(lines, "**/%s\n", hiddenFiles[v])
+		switch link, repo := above(dir, agentFiles[v][0]); {
+		case link: // Git gives no answer there
+		case repo != "":
+			why[v] = repo + " is a Git repository of its own"
+		default:
+			fmt.Fprintf(&files, "%s\x00%s\x00", agentFiles[v][0], hiddenFiles[v])
+		}
+	}
+	if err := lines.Close(); err != nil {
+		return nil, err
+	}
+	cmd := gitrepo.Command(dir, "-c", "core.excludesFile="+lines.Name(), "check-ignore", "--no-index", "--verbose", "--non-matching", "-z", "--stdin")
+	cmd.Stdin = strings.NewReader(files.String())
+	out, err := cmd.Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() != 1 { // 1 means that Git sees all of them
+		if inside, err := gitrepo.Command(dir, "rev-parse", "--is-inside-work-tree").Output(); err == nil && strings.TrimSpace(string(inside)) == "false" {
+			return why, nil // the folder of a bare repository, where Git has no files
+		}
+		return nil, errors.New(strings.Join(strings.Fields(string(exit.Stderr)), " "))
+	} else if exit == nil && err != nil {
+		return nil, err
+	}
+	shows := map[string]string{} // the rule that shows a path, "" for one that is hidden
+	for answer := strings.Split(string(out), "\x00"); len(answer) >= 4; answer = answer[4:] {
+		file, line, rule, path := answer[0], answer[1], answer[2], answer[3]
+		if rule == "" {
+			shows[path] = "a rule in .gitignore shows its folder"
+		} else if strings.HasPrefix(rule, "!") {
+			shows[path] = fmt.Sprintf("%s has the rule %s in line %s", Tilde(file), rule, line)
+		}
+	}
+	for _, v := range Agents {
+		if shows[agentFiles[v][0]] != "" { // a rule for the folder of the plugin shows the files in it
+			why[v] = cmp.Or(shows[hiddenFiles[v]], shows[agentFiles[v][0]])
+		}
+	}
+	return why, nil
+}
+
+// above looks at the folders between dir and a file: whether one of them is a link, and which one is a
+// Git repository of its own.
+func above(dir, file string) (link bool, repo string) {
+	for up := filepath.Dir(file); up != "."; up = filepath.Dir(up) {
+		if fi, err := os.Lstat(filepath.Join(dir, up)); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return true, ""
+		}
+		if _, err := os.Lstat(filepath.Join(dir, up, ".git")); err == nil {
+			repo = up
+		}
+	}
+	return false, repo
+}
+
+// Exposes says why Git would see the access token when a file with this text is the config of an agent
+// in a folder. It is "" without the token, or when Git would not see it.
+func Exposes(dir, agent string, text []byte) string {
+	if !ownText.Match(text) {
+		return ""
+	}
+	why, _ := seenByGit(dir)
+	return why[agent]
+}
+
+// hide keeps the config of an agent out of Git. It remembers the line when it was not there: every
+// other one belongs to the owner.
 func (r *reconciler) hide(wt, v string) error {
 	if !r.EnsureExclude || r.DryRun || r.CheckOnly {
 		return nil

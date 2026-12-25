@@ -414,6 +414,12 @@ func (r *restoration) obstacle(item *BackedUpItem) (about, reason string) {
 			return path, fmt.Sprintf("%s stays as it is, because Git shares it now.", renderer.Tilde(path))
 		}
 	}
+	if item.EntryType == "file" {
+		saved, _ := item.content(r.bundle)
+		if why := renderer.Exposes(dir, item.Vendor, saved); why != "" {
+			return path, fmt.Sprintf("%s did not come back, because it has the access token of MCPScope in it, and Git would see that: %s.", renderer.Tilde(path), why)
+		}
+	}
 	if item.EntryType == "symlink" {
 		entries, _ := os.ReadDir(path)
 		for _, e := range entries {
@@ -633,7 +639,7 @@ func (r *restoration) writer(dir, agent string) string {
 // usesClaudeSettings reports whether a repository writes its entries for a folder into Claude
 // Code's own settings after the restore.
 func (r *restoration) usesClaudeSettings(dir string) bool {
-	return r.next.Repos[r.writer(dir, "claude")].ClaudeLocalFallback && renderer.SharedInGit(dir, "claude") != ""
+	return renderer.UsesClaudeSettings(r.next.Repos[r.writer(dir, "claude")], dir)
 }
 
 // missing returns the servers of a saved global config that have to come back: those that the

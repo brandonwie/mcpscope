@@ -140,7 +140,7 @@ func (r *reconciler) applyShared(t sharedJSON, old, next []byte, rec receipt, pl
 		}
 	}
 	if t.linkedDir != "" {
-		if err := r.unlink(t.linkedDir); err != nil {
+		if ok, err := r.unlink(t.vendor, t.wt, t.linkedDir); !ok {
 			return err
 		}
 		old = nil

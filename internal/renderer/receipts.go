@@ -42,7 +42,9 @@ type receipt struct {
 
 type reconciler struct {
 	Options
-	emptied string // the last file that lost everything, or would lose it
+	emptied string            // the last file that lost everything, or would lose it
+	seenIn  string            // the folder that seen is about
+	seen    map[string]string // see seenByGit
 
 	m                 *manifest.Manifest
 	slug, root, token string

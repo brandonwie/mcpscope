@@ -146,7 +146,7 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 	}
 	for _, v := range repoCfg.Vendors {
 		var chk VendorConfigCheck
-		if v == "claude" && repoCfg.ClaudeLocalFallback && renderer.IsGitTracked(repoAbs, ".mcp.json") {
+		if v == "claude" && renderer.UsesClaudeSettings(repoCfg, repoAbs) {
 			dir := opts.ClaudeConfigDir
 			if dir == "" && os.Getenv("CLAUDE_CONFIG_DIR") == "" {
 				dir = opts.HomeDir

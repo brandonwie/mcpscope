@@ -56,24 +56,20 @@ func (r *reconciler) attach(wt, v string) error {
 
 // place is what stands where the config of an agent belongs.
 type place struct {
-	link    bool // a link that MCPScope may replace
-	legacy  bool // a link that an old version made
-	tracked bool // Git shares the file
-	blocked bool // MCPScope must leave it alone, and the report says why if that matters
+	link    bool   // a link that MCPScope may replace
+	legacy  bool   // a link that an old version made
+	tracked bool   // Git shares the file
+	seen    string // why Git sees it: it shares the file, or a rule shows it in spite of hide
+	blocked bool   // MCPScope must leave it alone, and the report says why if that matters
 }
 
-// look checks a place before anything is written. top is what a link can replace, and file
-// is the one with the servers, both below wt. part is what a link of an old version leads to.
+// look checks a place before anything is written. top is what a link can replace, below wt. part is
+// what a link of an old version leads to.
 func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
-	file := agentFiles[v][0]
 	path := filepath.Join(wt, top)
-	if target, err := os.Readlink(path); err == nil {
-		at.link = true
+	target, err := os.Readlink(path)
+	if at.link = err == nil; at.link {
 		at.legacy = part != "" && r.legacyTarget(path, target, part)
-		if !at.legacy && (r.clean || !r.Takeover) {
-			at.blocked = true
-			return at, r.leave(v, wt, path, "refused_foreign", "it is a link to "+target, r.takeoverCommand())
-		}
 	}
 	if r.lock != "" {
 		// A switch to a branch that shares this file writes the file first and the index last.
@@ -82,21 +78,51 @@ func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
 	}
 	ask := top
 	if v == "codex" && !at.link {
-		ask = file // the owner may share other files in .codex
+		ask = agentFiles[v][0] // the owner may share other files in .codex
 	}
-	at.tracked, err = GitTracked(wt, ask)
-	if err == nil {
-		return at, nil
+	if at.tracked, err = GitTracked(wt, ask); at.tracked {
+		at.seen = trackedReason
+	} else if err == nil && !r.clean {
+		at.seen, err = r.whySeen(wt, v)
 	}
-	at.blocked = true
-	if _, e := gitrepo.Locate(wt); !errors.Is(e, gitrepo.ErrNotGit) && !errors.Is(e, os.ErrNotExist) {
-		return at, r.leave(v, wt, path, "refused_tracked", "Git did not say whether it shares this file ("+err.Error()+")", "")
+	if err != nil {
+		if _, e := gitrepo.Locate(wt); !errors.Is(e, gitrepo.ErrNotGit) && !errors.Is(e, os.ErrNotExist) {
+			at.blocked = true
+			return at, r.leave(v, wt, path, "refused_tracked", "Git did not say whether it shares this file ("+err.Error()+")", "")
+		}
+		if !r.clean { // else nothing is shared without Git
+			at.blocked = true
+			return at, r.refuse(v, path, "refused_no_git", "this folder is not a Git repository, so MCPScope cannot keep its access token out of Git", "")
+		}
 	}
-	if r.clean { // nothing is shared without Git
-		at.blocked = false
-		return at, nil
+	if at.link && !at.legacy && at.seen == "" && (r.clean || !r.Takeover) {
+		at.blocked = true
+		return at, r.leave(v, wt, path, "refused_foreign", "it is a link to "+target, r.takeoverCommand())
 	}
-	return at, r.refuse(v, path, "refused_no_git", "this folder is not a Git repository, so MCPScope cannot keep its access token out of Git", "")
+	return at, nil
+}
+
+// whySeen says why MCPScope may not write its access token into the config of an agent in a folder,
+// although Git does not share the file. It asks Git once for all agents.
+func (r *reconciler) whySeen(wt, v string) (string, error) {
+	if r.seenIn != wt {
+		seen, err := seenByGit(wt)
+		if err != nil {
+			return "", err
+		}
+		r.seenIn, r.seen = wt, seen
+	}
+	if text, _ := os.ReadFile(filepath.Join(wt, agentFiles[v][0])); r.seen[v] != "" && ownText.Match(text) {
+		return "Git sees this file with the access token of MCPScope in it, because " + r.seen[v], nil // a rule came later
+	}
+	return seenReason(r.seen[v]), nil
+}
+
+func seenReason(why string) string {
+	if why == "" {
+		return ""
+	}
+	return "Git sees this file, because " + why + ", so MCPScope does not write its access token into it"
 }
 
 // ownText finds entries of MCPScope in a file that MCPScope cannot or must not edit.
@@ -127,7 +153,7 @@ func (r *reconciler) attachClaude(wt string) error {
 	if at.blocked && !r.clean {
 		return nil
 	}
-	settings := at.tracked && r.repo.ClaudeLocalFallback && !r.clean
+	settings := at.seen != "" && r.repo.ClaudeLocalFallback && !r.clean
 	for _, path := range r.fallbackPaths(wt, settings) {
 		desired := map[string]any{}
 		if settings {
@@ -138,10 +164,10 @@ func (r *reconciler) attachClaude(wt string) error {
 		}
 	}
 	switch {
-	case at.blocked || settings:
+	case at.blocked || settings && (at.tracked || at.link && !at.legacy): // nothing of MCPScope is in it
 		return nil
-	case at.tracked:
-		return r.leave("claude", wt, path, "refused_tracked", trackedReason, r.adoptCommand("--claude-local-fallback"))
+	case at.seen != "" && !settings:
+		return r.leave("claude", wt, path, "refused_tracked", at.seen, r.adoptCommand("--claude-local-fallback"))
 	}
 	t := sharedJSON{
 		vendor: "claude", wt: wt, path: path, key: path, object: []string{"mcpServers"}, marker: marker,
@@ -152,6 +178,11 @@ func (r *reconciler) attachClaude(wt string) error {
 		if t.passed, err = legacyPassthrough(path); err != nil {
 			return err
 		}
+	}
+	if settings { // Git sees this file too, so nothing of MCPScope may be in it any more
+		out := *r
+		out.clean, out.Takeover = true, false
+		return out.reconcileShared(t, nil)
 	}
 	return r.reconcileShared(t, r.desired(wt, "claude"))
 }
@@ -201,8 +232,8 @@ func (r *reconciler) attachOpenCode(wt string) error {
 	if err != nil || at.blocked {
 		return err
 	}
-	if at.tracked {
-		return r.leave("opencode", wt, path, "refused_tracked", trackedReason, r.withoutCommand("opencode"))
+	if at.seen != "" {
+		return r.leave("opencode", wt, path, "refused_tracked", at.seen, r.withoutCommand("opencode"))
 	}
 	before := len(r.report.Actions)
 	err = r.reconcileShared(sharedJSON{
@@ -248,8 +279,8 @@ func (r *reconciler) attachAGY(wt string) error {
 	if err != nil || at.blocked {
 		return err
 	}
-	if at.tracked {
-		return r.leave("agy", wt, dir, "refused_tracked", trackedReason, r.withoutCommand("agy"))
+	if at.seen != "" {
+		return r.leave("agy", wt, dir, "refused_tracked", at.seen, r.withoutCommand("agy"))
 	}
 	config, meta := filepath.Join(dir, "mcp_config.json"), filepath.Join(dir, "plugin.json")
 	if at.link && r.clean { // an old version made it, and everything behind it
@@ -343,8 +374,8 @@ func (r *reconciler) attachCodex(wt string) error {
 	if err != nil || at.blocked {
 		return err
 	}
-	if at.tracked {
-		return r.leave("codex", wt, path, "refused_tracked", trackedReason, r.withoutCommand("codex"))
+	if at.seen != "" {
+		return r.leave("codex", wt, path, "refused_tracked", at.seen, r.withoutCommand("codex"))
 	}
 	if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
 		return r.leave("codex", wt, path, "refused_foreign", "it is not a regular file", r.withoutCommand("codex"))
@@ -402,7 +433,7 @@ func (r *reconciler) attachCodex(wt string) error {
 			delete(r.files, path)
 			return r.removeLink("codex", dir)
 		}
-		if err := r.unlink(dir); err != nil {
+		if ok, err := r.unlink("codex", wt, dir); !ok {
 			return err
 		}
 		old = nil
@@ -450,12 +481,27 @@ func (r *reconciler) gatewayName() []string {
 	return nil
 }
 
-// unlink removes a linked folder, so that a real one can take its place.
-func (r *reconciler) unlink(dir string) error {
+// unlink removes a linked folder, so that a real one can take its place. Git says only then whether it
+// sees the files there, and when it does, the link comes back.
+func (r *reconciler) unlink(v, wt, dir string) (ok bool, err error) {
 	if r.DryRun || r.CheckOnly {
-		return nil
+		return true, nil
 	}
-	return os.Remove(dir)
+	target, err := os.Readlink(dir)
+	if err == nil {
+		err = os.Remove(dir)
+	}
+	if err != nil {
+		return false, err
+	}
+	seen, err := seenByGit(wt)
+	if err == nil && seen[v] == "" {
+		return true, nil
+	}
+	if err == nil {
+		err = r.refuse(v, dir, "refused_tracked", seenReason(seen[v]), r.withoutCommand(v))
+	}
+	return false, errors.Join(err, os.Symlink(target, dir))
 }
 
 // removeLink removes a link that an old version made.

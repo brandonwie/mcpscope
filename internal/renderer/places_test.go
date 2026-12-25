@@ -130,4 +130,12 @@ func TestWorktreesOfABareRepository(t *testing.T) {
 	if got := Folders(r.m, "web-app"); !slices.Equal(got, []string{filepath.Join(bare, "one"), filepath.Join(bare, "two")}) {
 		t.Errorf("%v", got)
 	}
+
+	// An agent can also start in the folder around the worktrees. Git sees none of the files there.
+	around := r.m.Repos["web-app"]
+	around.Path = "$HOME/bare"
+	r.m.Repos["web-app"] = around
+	if rep, err := Render(r.m, Options{EnsureExclude: true}); err != nil || rep.Refused || len(rep.Actions) != 3 {
+		t.Errorf("%+v %v", rep, err)
+	}
 }
