@@ -179,8 +179,20 @@ extension MCPScopeSmoke {
         try expect(store.healthSummary.findings.map(\.title) == titles, "old files only once: \(store.healthSummary.findings.map(\.title))")
         cli.problem = nil
 
-        cli.conflicts = [("web-app", "direct_url_bypassing_broker", "claude", "linear", "x")]
+        // One entry in the global settings is about all repositories. The button leads to one where MCPScope can remove it.
+        cli.conflicts = [("web-app", "global_direct_shadows_or_duplicates", "claude", "notion", "x")]
         cli.files = []
+        for (readOnly, repo) in [([], "docs-site"), (["docs-site"], "web-app")] as [(Set<String>, String)] {
+            cli.readOnly = readOnly
+            cli.state.revision += 1
+            await store.refresh().value
+            await store.loadConfigFiles().value
+            await store.loadAudit().value
+            try expect(store.healthSummary.findings.map(\.repair) == [.review(folder: "/tmp/\(repo)")], "\(repo) to review: \(store.healthSummary.findings)")
+        }
+        cli.readOnly = []
+
+        cli.conflicts = [("web-app", "direct_url_bypassing_broker", "claude", "linear", "x")]
         cli.state.revision += 1
         await store.refresh().value
         await store.loadConfigFiles().value

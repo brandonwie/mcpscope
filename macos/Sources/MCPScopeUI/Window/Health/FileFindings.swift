@@ -68,7 +68,9 @@ extension AppStore {
         }
         return servers.sorted { ($0.key.code, $0.key.agent, $0.key.repo) < ($1.key.code, $1.key.agent, $1.key.repo) }.map { kind, names in
             let words = AppStore.detour(kind.code, names.sorted(), agent: kind.agent, repo: kind.repo)
-            let anyRepo = kind.repo.isEmpty ? repos.first { repo in repo.servers.contains { names.contains($0.name) } }?.slug : kind.repo
+            // Connect offers to remove the global entry, but not for a repository that is read only or gone.
+            let writtenRepos = repos.filter { !$0.isReadOnly && !$0.isMissing }
+            let anyRepo = kind.repo.isEmpty ? writtenRepos.first { repo in repo.servers.contains { names.contains($0.name) } }?.slug : kind.repo
             let isRewritable = AppStore.wrongAddresses.contains(kind.code)
             return HealthFinding(id: "around \(kind.code) \(kind.agent) \(kind.repo)", glyph: .problem,
                                  title: words?.title ?? messages[kind] ?? kind.code, detail: words?.detail,
