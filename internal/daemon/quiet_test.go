@@ -701,3 +701,112 @@ done
 		t.Errorf("the status hides the problem: %+v", s)
 	}
 }
+
+// startOpenQuiet is startQuiet with deepwiki, which needs no sign-in. Its agents wait for an hour, so whoever
+// has an answer did not wait.
+func startOpenQuiet(t *testing.T, up *openServer) (*Daemon, *broker.Client) {
+	t.Helper()
+	d := newEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(deepwiki(up.url)))
+	d.proxy.patience = time.Hour
+	setPauses(d, time.Hour, time.Hour)
+	return d, start(t, d)
+}
+
+// A server that needs no sign-in follows the same rule. When it does not answer, that says nothing about a
+// sign-in.
+func TestAnOpenServerThatHangsIsQuiet(t *testing.T) {
+	up := startOpenServer(t, answers{})
+	hang, requests := hold(t)
+	d, client := startOpenQuiet(t, up)
+	answered(t, client)
+	first := openChat(t, d, "web-app", "deepwiki")
+	if got := first.tools(); got != "search write" {
+		t.Fatalf("a server that works: %q", got)
+	}
+	up.now.Store(&answers{"tools/list": hang, "prompts/list": func(http.ResponseWriter, json.RawMessage) { <-t.Context().Done() }})
+	d.cache.InvalidateServer("deepwiki")
+	go first.tools()
+	question := only(t, requests)
+	waitInVain(d, "deepwiki")
+	next := openChat(t, d, "web-app", "deepwiki")
+	if tools, prompts := next.tools(), next.prompts(); tools != "search write" || prompts != "" {
+		t.Errorf("the next agent gets the tools %q and the prompts %q", tools, prompts)
+	}
+	if s := serverStatus(t, client, "deepwiki"); s.OAuthStatus != "none" || s.LastError != "context deadline exceeded" {
+		t.Errorf("the status says %+v", s)
+	}
+	question <- rpcAnswer("%s", page("", "add_page"))
+	waitFor(t, "the notice", func() bool { return next.told.Load() == 1 })
+	if got := next.tools(); got != "add_page" {
+		t.Errorf("after the notice the agent gets %q", got)
+	}
+	if s := serverStatus(t, client, "deepwiki"); s.OAuthStatus != "none" || s.LastError != "" || s.ToolCount != 1 {
+		t.Errorf("after the answer the status says %+v", s)
+	}
+}
+
+// Such a server can keep its prompts from strangers. At the start of a chat that is no error either, and its
+// tools stay.
+func TestAnOpenServerThatRefusesItsPrompts(t *testing.T) {
+	up := startOpenServer(t, answers{"prompts/list": httpAnswer(401)})
+	d, client := startOpenQuiet(t, up)
+	answered(t, client)
+	for range 2 {
+		agent := openChat(t, d, "web-app", "deepwiki")
+		if tools, prompts := agent.tools(), agent.prompts(); tools != "search write" || prompts != "" {
+			t.Errorf("an agent gets the tools %q and the prompts %q", tools, prompts)
+		}
+	}
+	if s := serverStatus(t, client, "deepwiki"); s.OAuthStatus != "none" || s.LastError != "" || s.ToolCount != 2 || s.RefusedCall == nil || s.RefusedCall.Method != "prompts/list" {
+		t.Errorf("status %+v, refused %+v", s, s.RefusedCall)
+	}
+}
+
+// As long as a server does not answer, nobody knows whether it needs a sign-in. No agent waits for that, and
+// it has the tools as soon as the server lets the service in.
+func TestAServerThatNobodyKnowsHoldsUpNoAgent(t *testing.T) {
+	up := startOpenServer(t, answers{})
+	hang, requests := hold(t)
+	up.now.Store(&answers{"": hang})
+	d, client := startOpenQuiet(t, up)
+	question := only(t, requests)
+	agent := openChat(t, d, "web-app", "deepwiki")
+	if tools, prompts := agent.tools(), agent.prompts(); tools != "" || prompts != "" {
+		t.Errorf("the agent gets the tools %q and the prompts %q", tools, prompts)
+	}
+	signedOut(t, client)
+	up.now.Store(&answers{})
+	question <- rpcAnswer(`"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}`)
+	waitFor(t, "the notice", func() bool { return agent.told.Load() == 1 })
+	if got := agent.tools(); got != "search write" {
+		t.Errorf("after the notice the agent gets %q", got)
+	}
+}
+
+// A new process does not know the last lists. When a server fails just then, an agent that goes on with its
+// chat has no tools of it for a while. It hears when they are back.
+func TestAnAgentThatGoesOnWithoutAServer(t *testing.T) {
+	url, now, _ := scriptedServer(t, answers{})
+	before, _ := startQuiet(t, time.Minute, webApp(notion(url)))
+	agent := openChat(t, before, "web-app", "notion")
+	if got := agent.tools(); got != "search write" {
+		t.Fatalf("a server that works: %q", got)
+	}
+	now.Store(&answers{"": dropped})
+	d, client := restart(t, before, time.Hour, time.Hour)
+	agent.d, agent.url = d, d.ListenURL()+notionPath
+	stream := openStream(t, d, notionPath, agent.session)
+	stream.change() // as after every restart
+	if tools, prompts := agent.tools(), agent.prompts(); tools != "" || prompts != "" {
+		t.Errorf("the agent gets the tools %q and the prompts %q", tools, prompts)
+	}
+	if s := serverStatus(t, client, "notion"); s.LastError == "" {
+		t.Errorf("the status hides the problem: %+v", s)
+	}
+	now.Store(&answers{})
+	tryNow(t, d, "notion")
+	stream.change()
+	if got := agent.tools(); got != "search write" {
+		t.Errorf("after the notice the agent gets %q", got)
+	}
+}
