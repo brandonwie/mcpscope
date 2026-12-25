@@ -219,10 +219,26 @@ var rules = []struct {
 		detail: "{users} that one{where}, so the switches of MCPScope do not count there. Take it out or rename it in T3 Code: Settings > Tools.",
 	},
 	{
+		applies: func(s subject) bool {
+			return s.inCodex != nil && s.inCodex.clash.Server != "" && len(s.inCodex.stayed) == len(s.inCodex.repos)
+		},
+		code: "codex_does_not_start", severity: Warning,
+		title:   "{server} keeps Codex from starting",
+		detail:  "Codex does not start in {repos}, because its own settings have {own} for {server} and MCPScope left {ours} for it there. The command takes that away.",
+		command: "{adopt}",
+	},
+	{
 		applies: func(s subject) bool { return s.inCodex != nil && s.inCodex.clash.Server != "" },
 		code:    "codex_does_not_start", severity: Warning,
 		title:   "{server} keeps Codex from starting",
-		detail:  "Codex does not start in {repos}, because its own settings have {own} for {server} and MCPScope has {ours} for it.",
+		detail:  "Codex does not start in {repos}, because its own settings have {own} for {server} and MCPScope has {ours} for it. The command takes {out}.",
+		command: "codex mcp remove {server}",
+	},
+	{
+		applies: func(s subject) bool { return s.inCodex != nil && s.inCodex.ownKey },
+		code:    "own_key_in_codex", severity: Warning,
+		title:   "Codex has another key for {server}",
+		detail:  "Codex cannot use {server} in {repos}, because its own settings have a key for it, and MCPScope does not know that one. The command takes {out}.",
 		command: "codex mcp remove {server}",
 	},
 	{
@@ -236,7 +252,7 @@ var rules = []struct {
 		applies: func(s subject) bool { return s.codex != nil && len(s.codex.clashes) > 0 },
 		code:    "codex_not_trusted", severity: Info,
 		title:   "Codex does not use the servers of {repo}",
-		detail:  "{ignores} Before you change that, take {servers} out of the settings of Codex, or it will not start there.",
+		detail:  "{ignores} Before you change that, take {out}, or it will not start there.",
 		command: "{remove} && mcpscope trust {repo}",
 	},
 	{
@@ -380,14 +396,15 @@ func (s subject) words() *strings.Replacer {
 		return strings.NewReplacer("{server}", s.t3.name, "{alias}", s.t3.alias, "{users}", s.t3.users, "{where}", s.t3.where)
 	case s.inCodex != nil:
 		c := s.inCodex.clash
-		return strings.NewReplacer("{server}", s.inCodex.name, "{repos}", list(s.inCodex.repos), "{own}", c.Own, "{ours}", c.Ours)
+		return strings.NewReplacer("{server}", s.inCodex.name, "{repos}", list(s.inCodex.places), "{own}", c.Own, "{ours}", c.Ours,
+			"{out}", renderer.OutOfCodex(renderer.CodexClash{Server: s.inCodex.name}), "{adopt}", strings.Join(s.inCodex.stayed, " && "))
 	case s.codex != nil:
 		ignores := "It ignores the settings of a folder that it does not trust."
 		if s.codex.trust == audit.Refused {
 			ignores = "You told Codex not to trust the folder, so it ignores the settings in it."
 		}
 		return strings.NewReplacer("{repo}", s.codex.Slug, "{such}", s.such, "{ignores}", ignores,
-			"{servers}", list(renderer.ClashingServers(s.codex.clashes)), "{remove}", renderer.RemoveFromCodex(s.codex.clashes...))
+			"{out}", renderer.OutOfCodex(s.codex.clashes...), "{remove}", renderer.RemoveFromCodex(s.codex.clashes...))
 	default:
 		files, folders := s.repo.unwritten, "that folder"
 		if files.Folders > 1 {

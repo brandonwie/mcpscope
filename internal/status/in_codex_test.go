@@ -15,7 +15,8 @@ import (
 
 const (
 	trusted = "[projects.\"WEB\"]\ntrust_level = \"trusted\"\n"
-	stops   = "codex_does_not_start|warning|notion||notion keeps Codex from starting|Codex does not start in web-app, because its own settings have a command for notion and MCPScope has an address for it.||codex mcp remove notion"
+	stops   = "codex_does_not_start|warning|notion||notion keeps Codex from starting|Codex does not start in web-app, because its own settings have a command for notion and MCPScope has an address for it. The command takes notion out of Codex in every folder, with its keys.||codex mcp remove notion"
+	stayed  = "codex_does_not_start|warning|notion||notion keeps Codex from starting|Codex does not start in web-app, because its own settings have a command for notion and MCPScope left an address for it there. The command takes that away.||mcpscope adopt ~/web-app"
 	leftOut = "off_in_codex|warning|notion||notion is turned off in Codex|The settings of Codex turn it off, so Codex leaves it out in web-app. MCPScope turns it on there when it writes the config files again.||mcpscope render"
 )
 
@@ -54,7 +55,7 @@ func TestOwnSettingsOfCodex(t *testing.T) {
 		r.Servers = map[string]manifest.ServerToggle{"notion": {}, "playwright": {Enabled: true}}
 	})
 	const before = "codex_not_trusted|info||web-app|Codex does not use the servers of web-app|"
-	const order = " Before you change that, take notion out of the settings of Codex, or it will not start there.||codex mcp remove notion && mcpscope trust web-app"
+	const order = " Before you change that, take notion out of Codex in every folder, with its keys, or it will not start there.||codex mcp remove notion && mcpscope trust web-app"
 	for name, tc := range map[string]struct {
 		own    string
 		change func(string, *manifest.Manifest)
@@ -71,8 +72,8 @@ func TestOwnSettingsOfCodex(t *testing.T) {
 		"another server":              {trusted + strings.Replace(command, "notion", "figma", 1), nil, nil},
 		"the agent signs in":          {trusted + strings.Replace(command, "notion", "github", 1), nil, nil},
 		"damaged":                     {trusted + command + "[mcp_servers.linear\n", nil, nil},
-		"not for Codex":               {trusted + command + off[len("[mcp_servers.notion]\n"):], repo(func(r *manifest.RepoConfig) { r.Vendors = []string{"claude"} }), nil},
-		"read only":                   {trusted + command, repo(func(r *manifest.RepoConfig) { r.Vendors = nil }), nil},
+		"not for Codex":               {trusted + command + off[len("[mcp_servers.notion]\n"):], repo(func(r *manifest.RepoConfig) { r.Vendors = []string{"claude"} }), []string{stayed}},
+		"read only":                   {trusted + command, repo(func(r *manifest.RepoConfig) { r.Vendors = nil }), []string{stops}},
 		"the folder is gone":          {trusted + command, func(home string, _ *manifest.Manifest) { _ = os.RemoveAll(filepath.Join(home, "web-app")) }, nil},
 		"nobody has said yes":         {command, nil, []string{before + "It ignores the settings of a folder that it does not trust." + order}},
 		"a person said no":            {strings.Replace(trusted, "trusted", "untrusted", 1) + command, nil, []string{before + "You told Codex not to trust the folder, so it ignores the settings in it." + order}},
@@ -131,10 +132,12 @@ func TestOneRowForAllRepositories(t *testing.T) {
 	}
 }
 
-// When MCPScope may not write the file, that is the reason, and writing the files again does not help.
+// When MCPScope may not write the file, that is the reason, and writing the files again does not help. The file of
+// another agent is no reason.
 func TestAFileThatCannotBeWrittenIsTheReason(t *testing.T) {
 	r := unwritten("web-app", "mcpscope adopt")
-	r.trust, r.leftOut, r.clashes = "trusted", []string{"notion"}, []renderer.CodexClash{{Server: "sentry", Own: "a command", Ours: "an address"}}
+	r.trust, r.leftOut, r.stops = "trusted", []string{"notion"}, []renderer.CodexClash{{Server: "sentry", Own: "a command", Ours: "an address"}}
+	r.unwritten.Codex = true
 	codes := func(r Repo) (codes []string) {
 		for _, a := range attention(online(nil, r)) {
 			codes = append(codes, a.Code+" "+a.Server)
@@ -142,6 +145,10 @@ func TestAFileThatCannotBeWrittenIsTheReason(t *testing.T) {
 		return codes
 	}
 	if got, want := codes(r), []string{"codex_does_not_start sentry", "files_not_written "}; !slices.Equal(got, want) {
+		t.Errorf("%q, not %q", got, want)
+	}
+	r.unwritten.Codex = false
+	if got, want := codes(r), []string{"off_in_codex notion", "codex_does_not_start sentry", "files_not_written "}; !slices.Equal(got, want) {
 		t.Errorf("%q, not %q", got, want)
 	}
 	r.unwritten = broker.Unwritten{}

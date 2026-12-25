@@ -47,15 +47,15 @@ func TestHealthReadsTheOwnSettingsOfCodex(t *testing.T) {
 	}
 
 	rep = settings(trust + command)
-	is(find(t, rep, "codex.servers"), "fail", "Codex does not start in web-app, because its own settings have a command for notion and MCPScope has an address for it.",
-		"Take notion out of the settings of Codex with: codex mcp remove notion")
+	is(find(t, rep, "codex.servers"), "fail", "Codex does not start in web-app, because its own settings have a command for notion and MCPScope has an address for it. The command takes notion out of Codex in every folder, with its keys.",
+		"Repair it with: codex mcp remove notion")
 	is(find(t, rep, "render.drift"), "ok", fine, "")
 	is(find(t, rep, "codex.trust"), "ok", "Codex trusts all your repositories.", "")
 
 	// It starts where it ignores the file of MCPScope. It would not after a yes.
 	rep = settings(command)
 	is(find(t, rep, "codex.trust"), "warn", "Codex does not trust these folders yet, so it ignores their settings: ~/web-app.",
-		"First run `codex mcp remove notion`, because Codex would not start there otherwise. Open Codex once in each of these folders and accept its question, or run there: mcpscope trust")
+		"First run `codex mcp remove notion`, because Codex would not start there otherwise. That takes notion out of Codex in every folder, with its keys. Open Codex once in each of these folders and accept its question, or run there: mcpscope trust")
 	if !starts(rep) {
 		t.Errorf("Codex starts: %+v", rep.Checks)
 	}

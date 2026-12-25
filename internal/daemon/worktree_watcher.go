@@ -231,6 +231,7 @@ type syncPass struct {
 	first   map[string]bool  // the new worktrees that still wait, as Git names them
 	repair  bool             // it looks for files that somebody removed
 	emptied bool             // it left a folder alone in which somebody does that right now
+	codex   bool             // the file of Codex can be missing in a folder
 	told    broker.Unwritten // the first problem of this pass, or the first file in which Git sees the access token
 	news    broker.Unwritten // the first one that the activity does not know
 	exposed int              // files in which Git sees the access token
@@ -273,7 +274,7 @@ func (d *Daemon) syncTurn(slug string, s *repoSync) {
 		return
 	}
 	if err != nil { // The receipts may miss what this turn wrote, so the next pass looks at every folder.
-		p.right = nil
+		p.right, p.codex = nil, true
 		p.fail("", err, "")
 	}
 	d.recordSync(slug, p)
@@ -293,7 +294,7 @@ func (d *Daemon) syncTurn(slug string, s *repoSync) {
 	// Before the last try a Git command can still be at work there. No try takes the access token out of Git.
 	if s.tries >= last || s.lasting.Problem != "" || p.exposed > 0 {
 		s.lasting = p.told
-		s.lasting.Repo, s.lasting.Folders, s.lasting.Exposed = slug, p.folders(), p.exposed
+		s.lasting.Repo, s.lasting.Folders, s.lasting.Exposed, s.lasting.Codex = slug, p.folders(), p.exposed, p.codex
 	}
 	s.next = time.Now().Add(pause)
 	s.tries++
@@ -410,6 +411,7 @@ func (p *syncPass) write(dir string, write func() ([]renderer.Action, error)) {
 		return
 	}
 	if err != nil {
+		p.codex = true
 		err = fmt.Errorf("MCPScope cannot write all config files in %s: %w", renderer.Tilde(dir), err)
 	}
 	repair := ""
@@ -418,6 +420,7 @@ func (p *syncPass) write(dir string, write func() ([]renderer.Action, error)) {
 			err = fmt.Errorf("%w %s: %s", renderer.ErrRefused, renderer.Tilde(a.Path), a.Detail)
 			repair = a.Repair
 		}
+		p.codex = p.codex || a.Vendor == "codex" && strings.HasPrefix(a.Status, "refused")
 		if !a.Exposed {
 			continue
 		}
