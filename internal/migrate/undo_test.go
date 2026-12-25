@@ -458,29 +458,36 @@ func TestBackupsOfVersion03FollowTheSameRules(t *testing.T) {
 			t.Errorf("the plugin did not come back: %q", rep.Skipped)
 		}
 	})
-	t.Run("connect over another folder with the same name", func(t *testing.T) {
-		s := newSandbox(t)
-		first, second := s.newRepo("one/web-app"), s.newRepo("two/web-app")
-		m := catalog("notion")
-		s.save(m)
-		s.connect(first, with("notion"))
-		was := s.settings().Repos["web-app"]
-		id := s.connect(second, with("notion")).BackupID
-		s.asVersion03(id)
-		m = s.settings() // version 0.3 gave the second folder the name of the first one
-		m.Repos["web-app"] = m.Repos["web-app-2"]
-		delete(m.Repos, "web-app-2")
-		s.save(m)
-		s.editBackup(id, func(rec map[string]any, _ []map[string]any) { rec["repo_slug"] = "web-app" })
+	for name, since := range map[string]bool{"connect over another folder with the same name": false, "and that folder was disconnected since then": true} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			first, second := s.newRepo("one/web-app"), s.newRepo("two/web-app")
+			m := catalog("notion")
+			s.save(m)
+			s.connect(first, with("notion"))
+			want := map[string]manifest.RepoConfig{"web-app": s.settings().Repos["web-app"]}
+			id := s.connect(second, with("notion")).BackupID
+			s.asVersion03(id)
+			m = s.settings() // version 0.3 gave the second folder the name of the first one
+			m.Repos["web-app"] = m.Repos["web-app-2"]
+			delete(m.Repos, "web-app-2")
+			s.save(m)
+			s.editBackup(id, func(rec map[string]any, _ []map[string]any) { rec["repo_slug"] = "web-app" })
+			var skipped []string
+			if since {
+				s.disconnect(s.connect(first, with("notion")).Slug, true)
+				want, skipped = map[string]manifest.RepoConfig{}, []string{"~/one/web-app is not connected again, because it had another change since then."}
+			}
 
-		s.restore(id)
-		if got := s.settings().Repos; len(got) != 1 || !reflect.DeepEqual(got["web-app"], was) {
-			t.Errorf("the first folder did not come back: %+v", got)
-		}
-		if text := s.read(filepath.Join(second, ".mcp.json")); text != "" {
-			t.Errorf("the second folder still has a file: %s", text)
-		}
-	})
+			rep := s.restore(id)
+			if got := s.settings().Repos; !sameJSON(got, want) || !slices.Equal(rep.Skipped, skipped) {
+				t.Errorf("the repositories are %+v, and not %+v: %q", got, want, rep.Skipped)
+			}
+			if text := s.read(filepath.Join(second, ".mcp.json")); text != "" {
+				t.Errorf("the second folder still has a file: %s", text)
+			}
+		})
+	}
 	t.Run("import", func(t *testing.T) {
 		s := newSandbox(t)
 		s.save(catalog("notion"))

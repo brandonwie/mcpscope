@@ -468,7 +468,10 @@ func (r *reconciler) attachCodex(wt string) error {
 	rec := r.files[path]
 	rec.Marker = codexOwnedMarkerPrefix
 	names, servers := enabledServersForVendor(r.m, r.repo, "codex")
-	changed, kept := r.claimTables(&doc, rec, wt, names, servers)
+	if at.legacy {
+		doc.giveBack()
+	}
+	changed, kept := r.claimTables(&doc, rec, sharedJSON{vendor: "codex", wt: wt, whole: at.legacy}, names, servers)
 	if len(changed) > 0 {
 		return r.refuse("codex", path, "refused_drift", changedReason(changed), r.takeoverCommand())
 	}
@@ -538,22 +541,26 @@ func (r *reconciler) attachCodex(wt string) error {
 // line or its receipt names, and those that lead to MCPScope. It returns the ones that
 // somebody changed, so that MCPScope must not write them, and those that are somebody else's
 // now, because they no longer lead to MCPScope and it does not need them.
-func (r *reconciler) claimTables(d *tomlDoc, rec receipt, wt string, wanted []string, servers map[string]manifest.ServerConfig) (changed, kept []string) {
+func (r *reconciler) claimTables(d *tomlDoc, rec receipt, t sharedJSON, wanted []string, servers map[string]manifest.ServerConfig) (changed, kept []string) {
 	hashes := d.serverHashes(nil)
 	// After a stop, the file can have what MCPScope writes now, and the receipt still what it wrote before.
 	own := tomlDoc{owned: map[string]bool{}}
 	for id := range rec.Servers {
 		own.owned[id] = true
 	}
-	next, _ := parseCodex(own.render(r, wt, wanted, servers))
+	next, _ := parseCodex(own.render(r, t.wt, wanted, servers))
 	newer := next.serverHashes(nil)
 	for _, id := range sortedKeys(hashes) {
-		table, _ := CodexServerTables(d.tables(id)) // without an address it is not MCPScope's
+		table, _ := codexTables(d.tables(id), true) // without an address it is not MCPScope's
 		here := pointsHere(r.m, id, table[id]) || r.clean && leadsHere(table[id])
 		take := r.Takeover && r.served("codex")[id]
 		hash, known := rec.Servers[id]
+		same := hash == hashes[id] || newer[id] == hashes[id]
+		if !known { // only the text tells whose it is, and what somebody added has to stay
+			same = !here || t.whole || entryHash(r.ownPart(t, rec, id, table[id])) == entryHash(table[id])
+		}
 		switch {
-		case !known || hash == hashes[id] || newer[id] == hashes[id] || r.forAnother(id, table[id]):
+		case same || r.forAnother(id, table[id]):
 			d.owned[id] = d.owned[id] || known || here || take
 		case take, here && (r.clean || r.Takeover):
 			d.owned[id] = true

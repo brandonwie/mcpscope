@@ -48,7 +48,9 @@ func (r *restoration) planSettings() error {
 		}
 	}
 	r.next = cloneManifest(r.now)
-	r.entryBack()
+	if err := r.entryBack(); err != nil {
+		return err
+	}
 	r.serversBack()
 	if err := r.next.Validate(); err != nil {
 		return fmt.Errorf("nothing was restored, because the old entry does not fit into the settings of today: %w", err)
@@ -58,9 +60,9 @@ func (r *restoration) planSettings() error {
 
 // entryBack gives the folder of the backup its old entry again, or takes away its new one. When it had one before the
 // change and after it, only what the change did to that one goes back.
-func (r *restoration) entryBack() {
+func (r *restoration) entryBack() error {
 	if r.rec.RepoPath == "" {
-		return
+		return nil
 	}
 	dir := realPath(r.rec.RepoPath)
 	was, is, now := connectedAt(r.before, dir), connectedAt(r.after, dir), connectedAt(r.next, dir)
@@ -83,10 +85,22 @@ func (r *restoration) entryBack() {
 	case now == "":
 		r.connect(was, entry)
 	}
-	// Up to version 0.3, a change could take away the entry of another folder too: see guess.
-	if other, ok := r.before.Repos[r.rec.RepoSlug]; ok && connectedAt(r.after, repoFolder(other)) == "" && connectedAt(r.next, repoFolder(other)) == "" {
+	// Up to version 0.3, a change could take away the entry of another folder too: see guess. After a later change of
+	// that folder it stays as it is.
+	other, ok := r.before.Repos[r.rec.RepoSlug]
+	if dir = repoFolder(other); !ok || connectedAt(r.after, dir) != "" || connectedAt(r.next, dir) != "" {
+		return nil
+	}
+	list, err := ListBackups(r.state)
+	later := func(b BackupRecord) bool {
+		return b.CreatedAt > r.rec.CreatedAt && b.RepoPath != "" && realPath(b.RepoPath) == dir
+	}
+	if slices.ContainsFunc(list, later) {
+		r.skip("%s is not connected again, because it had another change since then.", renderer.Tilde(dir))
+	} else {
 		r.connect(r.rec.RepoSlug, other)
 	}
+	return err
 }
 
 // entryWithout returns the entry of a folder without the change. Each field and each switch that somebody set again

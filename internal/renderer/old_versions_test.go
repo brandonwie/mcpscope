@@ -1,6 +1,7 @@
 package renderer
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -103,5 +104,38 @@ func TestAFileOfVersion03(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// Version 0.2 wrote its tables first and the text of the owner behind them, so the model of the owner became a part of
+// its last table. With the update, that line was gone. The update takes over the whole table, as in the other files that
+// version 0.2 made.
+func TestACodexFileOfVersion02(t *testing.T) {
+	r := newSharedRepo(t)
+	r.write(".local/mcpscope/codex/config.toml", `# mcpscope-managed-mcp-ids-v1: notion
+# mcpscope-generated: managed by mcpscope; unrelated tables are preserved.
+
+[mcp_servers.notion]
+url = "http://127.0.0.1:8787/mcp/s/notion"
+tool_timeout_sec = 60
+
+# mine
+model = "o3"
+notify = [
+  "say",
+]
+
+[mcp_servers.figma]
+command = "figma"
+`)
+	r.must(os.Symlink(filepath.Join(".local", "mcpscope", "codex"), filepath.Join(r.dir, ".codex")))
+	r.render(Options{})
+	text := r.read(".codex/config.toml")
+	own, tables, _ := strings.Cut(text, "[mcp_servers.")
+	if !strings.Contains(own, "# mine\nmodel = \"o3\"\nnotify = [\n  \"say\",\n]\n") || !strings.HasPrefix(tables, "figma]\ncommand = \"figma\"\n") {
+		t.Errorf("the settings of the owner are not at the top:\n%s", text)
+	}
+	if strings.Contains(text, "tool_timeout_sec") || !strings.Contains(text, "/mcp/r/web-app/s/notion") {
+		t.Errorf("the table is still the one of version 0.2:\n%s", text)
 	}
 }
