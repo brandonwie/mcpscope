@@ -93,6 +93,131 @@ func TestPausesGrow(t *testing.T) {
 	}
 }
 
+// tryNow does not wait for the next try of server id.
+func tryNow(t *testing.T, d *Daemon, id string) {
+	t.Helper()
+	d.proxy.retries.mu.Lock()
+	p := d.proxy.retries.plans[id]
+	d.proxy.retries.mu.Unlock()
+	if p == nil {
+		t.Fatalf("no try of %s is planned", id)
+	}
+	d.try(id, p)
+}
+
+// lastPageFails drops the connection at the last of threePages.
+func lastPageFails(cursor string, _ *http.Request) {
+	if cursor == "b" {
+		panic(http.ErrAbortHandler)
+	}
+}
+
+// A server can give the first pages of its tools and then fail, each time. That is no answer: the pauses
+// grow, no other server gets a request because of it, and the problem stays in the status meanwhile.
+func TestPausesGrowWhileALaterPageFails(t *testing.T) {
+	up := startPages(t, threePages())
+	closed, _, _ := scriptedServer(t, answers{"initialize": dropped})
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"notion": remoteServer(up.url), "linear": remoteServer(closed)}))
+	setPauses(d, time.Hour, 100*time.Hour)
+	signInto(t, d, client, "notion", up.url)
+	signInto(t, d, client, "linear", closed)
+	d.warm("notion")
+	up.react(lastPageFails)
+	d.warm("notion")
+	d.warm("linear")
+	tryNow(t, d, "linear") // so its pause is longer than the first one
+	linear := planned(d)["linear"]
+	log := readEvents(t, d)
+	log.next("hello")
+	for _, hours := range []time.Duration{2, 4, 8} {
+		tryNow(t, d, "notion")
+		if p := planned(d)["notion"]; p.pause != hours*time.Hour {
+			t.Fatalf("the next pause is %s, want %s", p.pause, hours*time.Hour)
+		}
+	}
+	if p := planned(d)["linear"]; p != linear {
+		t.Errorf("the plan for the other server: %+v, want %+v", p, linear)
+	}
+	if got, s := log.catchUp(client), serverStatus(t, client, "notion"); got != "" || s.LastError == "" || s.ToolCount != 4 {
+		t.Errorf("the status moves with each check: %q %+v", got, s)
+	}
+
+	// A new connection is no answer either.
+	_, st, _, _ := d.lookupServer("notion")
+	st.mu.Lock()
+	st.connected = false
+	st.mu.Unlock()
+	up.react(func(cursor string, _ *http.Request) {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		if st.lastError == "" {
+			t.Errorf("the problem is over before page %q came", cursor)
+		}
+	})
+	tryNow(t, d, "notion")
+	if s, plans := serverStatus(t, client, "notion"), planned(d); s.LastError != "" || s.ToolCount != 4 || len(plans) != 1 || !plans["linear"].due.Before(linear.due) {
+		t.Errorf("after the whole list: %+v, plans %+v", s, plans)
+	}
+}
+
+// The gateway reads all pages for an agent, so there a list is one request too.
+func TestSearchThatFailsKeepsThePause(t *testing.T) {
+	up := startPages(t, threePages())
+	d, client := startGateway(t, up, 0)
+	setPauses(d, time.Hour, 100*time.Hour)
+	up.react(lastPageFails)
+	d.warm("figma")
+	tryNow(t, d, "figma")
+	log := readEvents(t, d)
+	log.next("hello")
+	if got, words := search(t, d, ""); got != "get_page add_page get_user" || words == "" {
+		t.Errorf("got %q %q", got, words)
+	}
+	if got, p := log.catchUp(client), planned(d)["figma"]; got != "" || p.pause != 2*time.Hour {
+		t.Errorf("topics %q, the next pause is %s", got, p.pause)
+	}
+	up.react(nil)
+	search(t, d, "")
+	if s := serverStatus(t, client, "figma"); s.LastError != "" || s.ToolCount != 4 || len(planned(d)) != 0 {
+		t.Errorf("after the whole list: %+v, plans %v", s, planned(d))
+	}
+}
+
+// The refusal of a list matters when the server has no tools any more. The loop can look at the plans in
+// the moment before that, and drop the one for it.
+func TestRefusedListIsAskedAgain(t *testing.T) {
+	url, _, _ := scriptedServer(t, answers{})
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"notion": remoteServer(url)}))
+	setPauses(d, time.Hour, time.Hour)
+	signInto(t, d, client, "notion", url)
+	asAgent(t, d, "notion", "tools/list", "{}")
+	_, st, _, _ := d.lookupServer("notion")
+	refusal := &upstreamRPCError{Code: -32000, Message: "not ready"}
+	d.failed("notion", st, refusal, nil)
+	waitFor(t, "the look at the plans", func() bool { return len(planned(d)) == 0 })
+	d.learnTools(upstream{key: scope{server: "notion"}, st: st}, "", nil, refusal)
+	if s := serverStatus(t, client, "notion"); s.ToolCount != 0 || s.LastError == "" || len(planned(d)) != 1 {
+		t.Errorf("status %+v, plans %v", s, planned(d))
+	}
+}
+
+// Some servers have no tools, and say that they do not know the question. That is an answer too.
+func TestCheckOfAServerWithoutTools(t *testing.T) {
+	url, now, _ := scriptedServer(t, answers{"initialize": dropped})
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"notion": remoteServer(url)}))
+	setPauses(d, time.Hour, time.Hour)
+	signInto(t, d, client, "notion", url)
+	d.warm("notion")
+	if s := serverStatus(t, client, "notion"); s.LastError == "" || len(planned(d)) != 1 {
+		t.Fatalf("a server that does not answer: %+v, plans %v", s, planned(d))
+	}
+	now.Store(&answers{"tools/list": rpcAnswer(`"error":{"code":-32601,"message":"method not found"}`)})
+	tryNow(t, d, "notion")
+	if s := serverStatus(t, client, "notion"); s.LastError != "" || !s.Connected || len(planned(d)) != 0 {
+		t.Errorf("a server without tools: %+v, plans %v", s, planned(d))
+	}
+}
+
 // A server that got too many requests says when it wants the next one, or it needs some minutes.
 func TestBusyServerGetsTime(t *testing.T) {
 	inTenMinutes := time.Now().Add(10 * time.Minute)
@@ -163,6 +288,11 @@ func TestWhoIsTriedAgain(t *testing.T) {
 	readOnly := func(d *Daemon, client *broker.Client) error {
 		return changeWebApp(d, client, func(repo *manifest.RepoConfig) { repo.Vendors = nil })
 	}
+	signOut := func(_ *Daemon, client *broker.Client) error {
+		err := client.LogoutServer(ctx, "notion")
+		waitFor(t, "the answer to the question without a sign-in", func() bool { return !serverStatus(t, client, "notion").Connecting })
+		return err
+	}
 	for name, tc := range map[string]struct {
 		answers        answers
 		key            bool
@@ -177,7 +307,7 @@ func TestWhoIsTriedAgain(t *testing.T) {
 		"paused":            {answers{"": httpAnswer(503)}, false, func(_ *Daemon, c *broker.Client) error { return c.DisableServer(ctx, "notion") }, false, false},
 		"off":               {answers{"": httpAnswer(503)}, false, turnOffNotion, true, false},
 		"read only":         {answers{"": httpAnswer(503)}, false, readOnly, true, false},
-		"signed out":        {answers{"": httpAnswer(503)}, false, func(_ *Daemon, c *broker.Client) error { return c.LogoutServer(ctx, "notion") }, false, false},
+		"signed out":        {answers{"": httpAnswer(503)}, false, signOut, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			url, _, requests := scriptedServer(t, tc.answers)

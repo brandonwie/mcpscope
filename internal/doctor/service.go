@@ -15,6 +15,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/status"
 	"github.com/brandonwie/mcpscope/internal/words"
 )
 
@@ -35,6 +36,9 @@ func (r *Report) checkService(ctx context.Context, m *manifest.Manifest) {
 			c.Message, c.Remediation = "The system blocks the connection to the service, as it does in a sandbox.", "Run `mcpscope doctor` in a normal terminal."
 		case errors.As(err, &dial) && dial.Op == "dial" && !dial.Timeout():
 			c.Message, c.Remediation = "The service is not running.", startService()
+			if last := status.WhyItEnded(context.WithoutCancel(ctx)); last != "" {
+				c.Message = "The service cannot start. It ended with this error: " + last + "."
+			}
 		}
 		r.add(c)
 		return

@@ -42,6 +42,19 @@ type changeSet struct {
 	updated map[string][]byte
 }
 
+// drop notes the entries of a server that go away. MCPScope changes the global settings of only three agents.
+func (ch *changeSet) drop(c Candidate) {
+	for _, src := range c.Sources {
+		switch src.Vendor {
+		case "codex", "claude", "agy":
+			if ch.prune[src.ConfigPath] == nil {
+				ch.prune[src.ConfigPath] = map[string]bool{}
+			}
+			ch.prune[src.ConfigPath][src.ServerName] = true
+		}
+	}
+}
+
 func Apply(o ApplyOptions) (*ApplyResult, error) {
 	if err := o.defaults(); err != nil {
 		return nil, err
@@ -135,6 +148,13 @@ func (i *inventory) prepare(o ApplyOptions, r *ApplyResult) (*changeSet, error) 
 		}
 		delete(selected, c.ID)
 		if !c.Importable && !(o.VaultHeaders && c.VaultImportable) {
+			if o.PruneGlobal && c.SkipReason == "already_in_catalog" && i.catalog.Servers[c.ID].UsesDaemonProxy() {
+				if i.hasKeys(o.StateDir, c.ID) {
+					ch.drop(c) // an earlier import left them there
+				} else {
+					r.Warnings = append(r.Warnings, fmt.Sprintf("%s stays in the global settings of your agents, because MCPScope does not have the key that is there.", c.ID))
+				}
+			}
 			r.SkippedServers = append(r.SkippedServers, c.ID)
 			continue
 		}
@@ -153,15 +173,7 @@ func (i *inventory) prepare(o ApplyOptions, r *ApplyResult) (*changeSet, error) 
 		i.catalog.Servers[c.ID] = s
 		r.ImportedServers = append(r.ImportedServers, c.ID)
 		if o.PruneGlobal && s.UsesDaemonProxy() {
-			for _, src := range c.Sources {
-				switch src.Vendor {
-				case "codex", "claude", "agy":
-					if ch.prune[src.ConfigPath] == nil {
-						ch.prune[src.ConfigPath] = map[string]bool{}
-					}
-					ch.prune[src.ConfigPath][src.ServerName] = true
-				}
-			}
+			ch.drop(c)
 		}
 	}
 	if len(selected) > 0 {
@@ -190,6 +202,19 @@ func (i *inventory) prepare(o ApplyOptions, r *ApplyResult) (*changeSet, error) 
 		}
 	}
 	return ch, nil
+}
+
+// hasKeys tells whether the key store has each key that the agents have for a server of an earlier import.
+func (i *inventory) hasKeys(stateDir, id string) bool {
+	_, keys, err := keysOut(id, i.configs[id])
+	if err != nil || len(keys) == 0 {
+		return err == nil
+	}
+	store, err := oauth.NewStore(stateDir)
+	return err == nil && !slices.ContainsFunc(keys, func(h header) bool {
+		value, ok := store.GetHeader(h.ref, h.url)
+		return !ok || value != h.value
+	})
 }
 
 // pruneJSON takes servers out of a file of the owner. Everything else in it stays as it is.

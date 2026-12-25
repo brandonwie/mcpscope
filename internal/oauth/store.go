@@ -99,16 +99,26 @@ func BindingKey(serverID, upstreamURL string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// Get returns what the file has. While nobody can read the file, it returns what was there before: a
+// server without its sign-in would look like one that somebody signed out of.
 func (s *Store) Get(serverID, upstreamURL string) (TokenRecord, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := BindingKey(serverID, upstreamURL)
 	if err := s.reloadIfChangedLocked(); err != nil {
-		unsaved, ok := s.renewed[key]
-		return unsaved.rec, ok
+		if unsaved, ok := s.renewed[key]; ok {
+			return unsaved.rec, true
+		}
 	}
 	rec, ok := s.records[key]
 	return rec, ok
+}
+
+// Check returns the error of a file that nobody can read now.
+func (s *Store) Check() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reloadIfChangedLocked()
 }
 
 // WithWriteLock serializes read-modify-write transactions across daemon and CLI
@@ -302,7 +312,14 @@ func (s *Store) loadLocked() error {
 	return nil
 }
 
-func (s *Store) readLocked() error {
+// readLocked takes over what is in the file. When that fails, the store keeps what it had.
+func (s *Store) readLocked() (err error) {
+	had := s.records
+	defer func() {
+		if err != nil {
+			s.records = had
+		}
+	}()
 	s.file = nil
 	s.records = map[string]TokenRecord{}
 	fi, statErr := os.Stat(s.encPath)

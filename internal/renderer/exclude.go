@@ -129,7 +129,7 @@ func (r *reconciler) hide(wt, v string) error {
 		return nil
 	}
 	path, line, err := ExcludeFile(wt, v)
-	if err != nil {
+	if err := errors.Join(err, r.stopped()); err != nil {
 		return err
 	}
 	added, err := AddExcludeLines(path, line)

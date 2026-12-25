@@ -174,10 +174,18 @@ about the repository around the current folder.`,
 			example: "mcpscope agents claude codex --repo web-app",
 		},
 		{
+			name: "trust", args: "[repo]", setup: setupTrust,
+			summary: "Let Codex use the settings of a repository",
+			about: `Codex ignores the settings in a folder that it does not trust. It asks about that only in a
+terminal, and other programs that start it do not. Without a name it is about the repository
+around the current folder. There is a backup first, and mcpscope restore takes the trust back.`,
+			example: "mcpscope trust web-app",
+		},
+		{
 			name: "add", args: "<name> [address] -- [command]...", setup: setupAdd, wraps: true,
 			summary: "Add a remote or a local server",
-			about: `A remote server has an address. It uses your sign-in, or a key with --key-header. A local server
-has a command, which stands behind two dashes:
+			about: `A remote server has an address. It uses your sign-in if it needs one, or a key with --key-header.
+A local server has a command, which stands behind two dashes:
   mcpscope add playwright -- npx -y @playwright/mcp
 The settings never hold a key. A local server can take it from a variable that is set where your
 agents start:
@@ -233,18 +241,18 @@ func inspectCommands() []command {
 		{
 			name: "backups", args: "[list|delete] [backup-id]...", setup: setupBackups,
 			summary: "List the backups of changed config files, or delete old ones",
-			about: `Connecting, disconnecting, importing, moving, removing and starting over make a backup. A switch
-makes none: take it back with mcpscope on or off. delete takes backups away for good: those that
-you name, or all that are older than --older-than.`,
+			about: `Connecting, disconnecting, importing, moving, removing, starting over and mcpscope trust make a
+backup. A switch makes none: take it back with mcpscope on or off. delete takes backups away for
+good: those that you name, or all that are older than --older-than.`,
 			example: "mcpscope backups delete --older-than 30d",
 		},
 		{
 			name: "restore", args: "[backup-id]", setup: setupRestore,
 			summary: "Take a change back",
 			about: `It takes back only what that change did, and keeps your later work. --last restores the newest
-backup, without its ID. Connecting, disconnecting, importing, moving, removing and starting over
-make one. Take a switch back with mcpscope on or off. A restore makes a backup of its own first,
-so you can undo it. See all backups with: mcpscope backups`,
+backup, without its ID. Connecting, disconnecting, importing, moving, removing, starting over and
+mcpscope trust make one. Take a switch back with mcpscope on or off. A restore makes a backup of
+its own first, so you can undo it. See all backups with: mcpscope backups`,
 			example: "mcpscope restore --last",
 		},
 		{
@@ -261,8 +269,9 @@ func serviceCommands() []command {
 			name: "service", args: "<status|install|uninstall|restart>", setup: setupService,
 			summary: "Check, install, restart or remove the background service",
 			about: `The service is a LaunchAgent on macOS and a systemd user unit on Linux. After an update of
-MCPScope, a restart makes it run the new version. On a computer without systemd, your own
-start-up script must keep mcpscope serve running.`,
+MCPScope, a restart makes it run the new version. Agents go on with their work after it. Only a
+tool call that runs at that moment fails. On a computer without systemd, your own start-up script
+must keep mcpscope serve running.`,
 			example: "mcpscope service restart",
 		},
 		{

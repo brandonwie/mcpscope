@@ -318,26 +318,3 @@ func TestOpenCodeOverrideAndWorktreeOwner(t *testing.T) {
 		t.Fatalf("a managed root is not a worktree: %q", got)
 	}
 }
-
-func TestCodexWorktreeFollowsMainFolderTrust(t *testing.T) {
-	row := func(path, level string) string {
-		return "[projects.\"" + path + "\"]\ntrust_level = \"" + level + "\"\n"
-	}
-	for _, c := range []struct {
-		name, toml string
-		want       bool
-	}{
-		{"no rows", "", false},
-		{"main trusted", row("/r", "trusted"), true},
-		{"only another repo trusted", row("/other", "trusted"), false},
-		{"worktree trusted alone", row("/wt", "trusted"), true},
-		{"worktree set untrusted", row("/r", "trusted") + row("/wt", "untrusted"), false},
-		{"with comments", "[projects.\"/r\"] # the main folder\ntrust_level = \"trusted\" # yes\n", true},
-		{"in single quotes", "[projects.'/r']\ntrust_level = 'trusted'\n", true},
-	} {
-		trust, err := ReadCodexTrust(c.toml)
-		if got := trust.Trusts("/r", "/wt"); got != c.want || err != nil {
-			t.Errorf("%s: got %v, %v", c.name, got, err)
-		}
-	}
-}

@@ -52,8 +52,12 @@ type ServerRuntimeView struct {
 	ReadOnlyToolCount int        `json:"readonly_tool_count"`
 	Authenticated     bool       `json:"authenticated"`
 	OAuthStatus       string     `json:"oauth_status"`
+	AccountStatus     string     `json:"account_status"` // as oauth_status, but right also for a paused server
 	TokenExpiresAt    *time.Time `json:"token_expires_at,omitempty"`
 	CacheMode         string     `json:"cache_mode"`
+
+	RefusedCall   *failure.RefusedCall `json:"refused_call,omitempty"` // for an hour, see refused_call.go
+	SignInUnknown bool                 `json:"sign_in_unknown"`        // whether the server needs one, see withoutSignIn
 }
 
 // serverState is the connection to one upstream server. Write to it through
@@ -68,9 +72,14 @@ type serverState struct {
 	accountGen      uint64
 	connected       bool
 	connecting      bool
+	question        *question    // the last one whether the server needs a sign-in. Guarded by Daemon.mu
+	leaving         bool         // a sign-out puts another state in its place. Guarded by Daemon.mu
+	refused         *refusedCall // nil when the server is not open, or refused nothing
+	worked          string       // the last tool that gave an agent an answer
 	lastError       string
 	upstreamSession string
 	upstreamProto   string
+	listChanged     bool // the server tells when its tools change
 	instructions    string
 	hasResources    bool
 	hasPrompts      bool
@@ -118,13 +127,19 @@ type Daemon struct {
 	manifestErr   string      // why manifest.json on disk cannot be used, or empty
 	manifestFile  os.FileInfo // the version of manifest.json that was read last, nil without a file
 	manifestAgain bool        // something outside that file was in the way, so read it again
+	unwritten     []broker.Unwritten
 	states        map[string]*serverState
 	auth          map[string]authView // written under reloadMu and mu
 
 	folderMu   sync.Mutex
 	folders    map[string]*repoFolder // by the path in the manifest
 	folderNews bool                   // a look found a change that no event told yet
-	lostAfter  time.Duration          // the time after which a folder that does not answer is lost
+
+	// The patience of this daemon. Tests have less of it.
+	lostAfter time.Duration   // after that a folder that does not answer is lost
+	lockTurn  time.Duration   // how long the watcher keeps the lock of the manifest at a time
+	lockWait  time.Duration   // how long a request waits for that lock
+	retries   []time.Duration // the pauses before the watcher tries a folder again, the last one for good
 
 	oauth      *oauth.Manager
 	cache      *cache.Cache
@@ -194,13 +209,17 @@ func New(opts Options) (*Daemon, error) {
 		states:       map[string]*serverState{},
 		folders:      map[string]*repoFolder{},
 		lostAfter:    2 * time.Second,
-		oauth:        oauth.NewManager(store),
-		cache:        cache.New(cacheConfig(m)),
+		lockTurn:     time.Second,
+		lockWait:     5 * time.Second,
+		// The watcher looks every 2 s, so its first new try comes with the next look.
+		retries: []time.Duration{time.Second, 10 * time.Second, time.Minute},
+		oauth:   oauth.NewManager(store),
+		cache:   cache.New(cacheConfig(m)),
 		httpClient: &http.Client{
 			// Custom API-key headers must never follow redirects to another URL.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 			Transport: &http.Transport{
-				DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+				DialContext:         Dial,
 				TLSHandshakeTimeout: 10 * time.Second,
 				IdleConnTimeout:     90 * time.Second,
 			},
@@ -211,13 +230,14 @@ func New(opts Options) (*Daemon, error) {
 
 	d.oauth.OnAuthReady = func(serverID string) {
 		d.refreshAuth(serverID)
-		ctx, cancel := context.WithTimeout(d.root, 20*time.Second)
-		defer cancel()
-		_ = d.warmUpstreamTools(ctx, serverID)
+		d.warm(serverID)
 	}
 
 	return d, nil
 }
+
+// Dial opens the connections to remote servers. It is a variable for the tests, see testenv.Dial.
+var Dial = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 
 // firstManifest loads the manifest of a daemon that starts, and writes an empty one where
 // there is none. The version of a new file stays unknown, so the first look reads it again.
@@ -255,10 +275,14 @@ func emptyManifest() *manifest.Manifest {
 }
 
 func cacheConfig(m *manifest.Manifest) cache.Config {
+	seconds := func(n int) time.Duration {
+		const year = 365 * 24 * 60 * 60 // many more seconds do not fit into a time.Duration
+		return time.Duration(max(0, min(n, year))) * time.Second
+	}
 	return cache.Config{
 		MaxEntries:    m.Cache.MaxEntries,
-		Tier1TTL:      time.Duration(m.Cache.Tier1TTLSec) * time.Second,
-		Tier2TTL:      time.Duration(m.Cache.Tier2TTLSec) * time.Second,
+		Tier1TTL:      seconds(m.Cache.Tier1TTLSec),
+		Tier2TTL:      seconds(m.Cache.Tier2TTLSec),
 		Tier2ReadOnly: m.Cache.Tier2ReadOnly,
 	}
 }
@@ -353,8 +377,7 @@ func (d *Daemon) Start() error {
 	go func() { _ = d.tcpServer.Serve(tcpLn) }()
 	go func() { _ = d.udsServer.Serve(udsLn) }()
 
-	// Warm any already-authenticated servers in the background on startup.
-	d.warmAllAuthenticated()
+	d.warmAll()
 	d.startWatcher()
 	return nil
 }
@@ -364,19 +387,20 @@ func (d *Daemon) Shutdown(ctx context.Context) error {
 	d.mu.Lock()
 	d.stop()
 	d.mu.Unlock()
-	d.bridgeWG.Wait()
-	d.closeStdioLogs()
-	// A repository whose config files are only half written can refuse the next sync. The
-	// watcher itself does not wait for a folder that is lost.
-	watching := make(chan struct{})
+	// A local command can hang, so the daemon waits for it only as long as its caller allows.
+	working := make(chan struct{})
 	go func() {
-		d.watchWG.Wait()
-		close(watching)
+		d.bridgeWG.Wait()
+		d.closeStdioLogs()
+		close(working)
 	}()
 	select {
-	case <-watching:
+	case <-working:
 	case <-ctx.Done():
 	}
+	// The watcher ends by itself: it finishes the file that it writes, and gives up when the folder
+	// is lost. The limit of the caller does not count here, see render.
+	d.watchWG.Wait()
 	d.httpClient.CloseIdleConnections()
 	d.cache.Clear()
 	var errs []error
@@ -393,10 +417,11 @@ func (d *Daemon) Shutdown(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// warmAllAuthenticated contacts every server with an account or a key once. The servers that do not
-// answer are tried again, see retry.go.
-func (d *Daemon) warmAllAuthenticated() {
-	d.mu.RLock()
+// warmAll contacts every server once that has an account or a key, or needs none. The servers that do
+// not answer are tried again, see retry.go.
+func (d *Daemon) warmAll() {
+	d.mu.Lock()
+	d.askNewLocked()
 	var ids []string
 	for name, srv := range d.manifest.Servers {
 		if srv.UsesDaemonProxy() {
@@ -406,7 +431,7 @@ func (d *Daemon) warmAllAuthenticated() {
 			}
 		}
 	}
-	d.mu.RUnlock()
+	d.mu.Unlock()
 
 	for _, id := range ids { // side by side, because one can take its whole limit
 		go d.warm(id)
@@ -498,6 +523,34 @@ func (d *Daemon) reloadManifest() error {
 	})
 }
 
+// errBusy is the answer when somebody keeps the lock of the manifest for too long.
+var errBusy = errors.New("MCPScope is writing config files at the moment, so nothing was changed. Try again shortly")
+
+// withLock runs fn with the lock of the manifest. A command can keep that lock for long, so
+// withLock gives up when ctx ends, and then fn never runs. It waits for a fn that has started.
+// So whoever hears of a failure can be sure that no change comes later.
+func (d *Daemon) withLock(ctx context.Context, fn func() error) error {
+	var taken atomic.Bool // by fn or by the end of ctx, whichever comes first
+	ended := make(chan error, 1)
+	go func() {
+		ended <- manifest.WithLock(d.opts.ManifestPath, func() error {
+			if !taken.CompareAndSwap(false, true) {
+				return nil
+			}
+			return fn()
+		})
+	}()
+	select {
+	case err := <-ended:
+		return err
+	case <-ctx.Done():
+		if taken.CompareAndSwap(false, true) {
+			return errBusy
+		}
+		return <-ended
+	}
+}
+
 // A grant is immutable once published. Replacing it cancels work authorized
 // under the old policy and gives subsequent calls a separate cache namespace.
 type grant struct {
@@ -514,23 +567,29 @@ func (d *Daemon) newGrantLocked(enabled bool, exposure string) grant {
 	return grant{exposure: exposure, enabled: enabled, policyGen: d.generation, ctx: ctx, cancel: cancel}
 }
 
+// resetServerLocked begins again with server id, and ends the requests that run.
 func (d *Daemon) resetServerLocked(id string, srv manifest.ServerConfig) {
-	if old := d.states[id]; old != nil && old.cancel != nil {
-		old.cancel()
-	}
-	d.generation++
-	ctx, cancel := context.WithCancel(d.root)
-	d.states[id] = &serverState{ctx: ctx, cancel: cancel, srv: srv, accountGen: d.generation, readOnlyTools: map[string]bool{}}
-	d.invalidateLocked(id)
-}
-
-func (d *Daemon) invalidateLocked(id string) {
 	for key, g := range d.grants {
 		if key.server == id {
 			g.cancel()
 			d.grants[key] = d.newGrantLocked(g.enabled, g.exposure)
 		}
 	}
+	d.replaceLocked(id, d.newStateLocked(srv))
+}
+
+func (d *Daemon) newStateLocked(srv manifest.ServerConfig) *serverState {
+	d.generation++
+	ctx, cancel := context.WithCancel(d.root)
+	return &serverState{ctx: ctx, cancel: cancel, srv: srv, accountGen: d.generation, readOnlyTools: map[string]bool{}}
+}
+
+// replaceLocked gives server id another state. A request that runs still gets its answer.
+func (d *Daemon) replaceLocked(id string, st *serverState) {
+	if old := d.states[id]; old != nil {
+		old.cancel()
+	}
+	d.states[id] = st
 	d.cache.InvalidateServer(id)
 	d.hub.broadcast(scope{server: id})
 }
@@ -566,7 +625,11 @@ func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
 		if srv.UsesDaemonProxy() && allowGlobal && (len(m.Repos) == 0 || hasNativeRepo[id] || !hasGatewayRepo[id]) {
 			desired[scope{server: id}] = manifest.ServerToggle{Enabled: true}
 		}
-		if st := d.states[id]; st == nil || (srv.Transport == "stdio" && !reflect.DeepEqual(st.srv, srv)) || st.srv.URL != srv.URL || st.srv.EffectiveAuthTier() != srv.EffectiveAuthTier() || !maps.Equal(st.srv.Headers, srv.Headers) {
+		st := d.states[id]
+		if st != nil && st.srv.URL != srv.URL {
+			d.oauth.CancelLogin(id) // it is for the old address
+		}
+		if st == nil || (srv.Transport == "stdio" && !reflect.DeepEqual(st.srv, srv)) || st.srv.URL != srv.URL || st.srv.EffectiveAuthTier() != srv.EffectiveAuthTier() || !maps.Equal(st.srv.Headers, srv.Headers) {
 			d.resetServerLocked(id, srv)
 		} else {
 			st.srv = srv
@@ -578,6 +641,8 @@ func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
 				st.cancel()
 			}
 			delete(d.states, id)
+			d.forgetAnswer(id)
+			d.oauth.CancelLogin(id) // else its end leaves a sign-in that no server needs
 			d.cache.InvalidateServer(id)
 			d.hub.closeScope(scope{server: id})
 		}
@@ -652,16 +717,25 @@ func validHost(host string) bool {
 	return host == "127.0.0.1" || strings.EqualFold(host, "localhost")
 }
 
-func (d *Daemon) secureProxy(w http.ResponseWriter, r *http.Request) {
+// refuseWebPage answers a request that a page in a browser can have sent: such a page has an
+// origin, or it reaches this port by a name of its own.
+func refuseWebPage(w http.ResponseWriter, r *http.Request) bool {
 	if !validHost(r.Host) {
 		http.Error(w, "forbidden host", 403)
-		return
+		return true
 	}
 	for _, origin := range r.Header.Values("Origin") {
 		if origin != "" {
 			http.Error(w, "forbidden origin", 403)
-			return
+			return true
 		}
+	}
+	return false
+}
+
+func (d *Daemon) secureProxy(w http.ResponseWriter, r *http.Request) {
+	if refuseWebPage(w, r) {
+		return
 	}
 	d.mu.RLock()
 	token := d.localToken
@@ -680,7 +754,9 @@ func (d *Daemon) secureProxy(w http.ResponseWriter, r *http.Request) {
 func (d *Daemon) routes(admin bool) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		writeAPIJSON(w, http.StatusOK, d.health(admin))
+		if admin || !refuseWebPage(w, r) {
+			writeAPIJSON(w, http.StatusOK, d.health(admin))
+		}
 	})
 	if admin {
 		mux.HandleFunc("GET /api/v1/events", d.streams(d.handleEvents))
@@ -715,6 +791,9 @@ func (d *Daemon) health(admin bool) map[string]any {
 	}
 	if admin {
 		reply["pid"] = os.Getpid()
+		d.mu.RLock()
+		reply["unwritten"] = append([]broker.Unwritten{}, d.unwritten...)
+		d.mu.RUnlock()
 	}
 	return reply
 }
@@ -789,8 +868,8 @@ func (d *Daemon) listServerViews() []ServerRuntimeView {
 			connecting = st.connecting
 			st.mu.Unlock()
 		}
-		authOK, exp, oauthStatus := d.serverAuthState(p.bid, p.srv)
-		status := connectionStatus(authOK, rt.connected, connecting)
+		authOK, exp, account := d.serverAuthState(p.bid, p.srv)
+		oauthStatus, status := account, connectionStatus(authOK, rt.connected, connecting)
 		if rt.paused {
 			oauthStatus = "disabled"
 			status = "disabled"
@@ -807,7 +886,7 @@ func (d *Daemon) listServerViews() []ServerRuntimeView {
 		if p.srv.Transport == "stdio" {
 			protocol = "stdio"
 		}
-		views = append(views, ServerRuntimeView{
+		view := ServerRuntimeView{
 			ID:                p.bid,
 			Name:              p.bid,
 			URL:               p.srv.URL,
@@ -822,9 +901,15 @@ func (d *Daemon) listServerViews() []ServerRuntimeView {
 			ReadOnlyToolCount: rt.readOnlyTools,
 			Authenticated:     authOK,
 			OAuthStatus:       oauthStatus,
+			AccountStatus:     account,
 			TokenExpiresAt:    exp,
 			CacheMode:         cm,
-		})
+		}
+		_, view.SignInUnknown = d.withoutSignIn(p.bid, p.srv)
+		if rt.refused != (failure.RefusedCall{}) {
+			view.RefusedCall = &rt.refused
+		}
+		views = append(views, view)
 	}
 	return views
 }
@@ -882,6 +967,15 @@ func (d *Daemon) handleServerAction(w http.ResponseWriter, r *http.Request) {
 			loginOpts.Scopes = srv.OAuth.Scopes
 		}
 		res, err := d.oauth.StartLoginWithOptions(r.Context(), id, srv.URL, loginOpts)
+		if err != nil && failure.NoSignIn(err.Error()) && d.needsNoSignIn(r.Context(), id, srv) {
+			data := map[string]any{"server": id, "sign_in": "not_needed"}
+			if call := d.lastRefused(id); call != nil {
+				call.OffersSignIn = false // it had a page to sign in then
+				data["refused_call"] = call
+			}
+			writeAPIJSON(w, http.StatusOK, map[string]any{"success": true, "data": data})
+			return
+		}
 		if err != nil {
 			writeAPIError(w, http.StatusBadGateway, err.Error())
 			return
@@ -1014,7 +1108,12 @@ func (d *Daemon) handleCacheMode(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	err := manifest.WithLock(d.opts.ManifestPath, func() error {
+	// The client gives up after 10 s, and it must not get its change after that.
+	ctx, cancel := context.WithTimeout(r.Context(), d.lockWait)
+	defer cancel()
+	stop := context.AfterFunc(d.root, cancel)
+	defer stop()
+	err := d.withLock(ctx, func() error {
 		m, err := manifest.Load(d.opts.ManifestPath)
 		if errors.Is(err, os.ErrNotExist) {
 			m, err = emptyManifest(), nil
@@ -1025,6 +1124,10 @@ func (d *Daemon) handleCacheMode(w http.ResponseWriter, r *http.Request) {
 		m.Cache.Tier2ReadOnly = body.Tier2ReadOnly
 		return manifest.Save(d.opts.ManifestPath, m)
 	})
+	if errors.Is(err, errBusy) {
+		writeAPIError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
 	if err == nil {
 		err = d.reloadManifest()
 	}
@@ -1109,6 +1212,9 @@ func (d *Daemon) serverAuthState(serverID string, srv manifest.ServerConfig) (bo
 	ok, exp := d.oauth.HasValidOrRefreshableToken(serverID, srv.URL)
 	if ok {
 		return true, exp, "authenticated"
+	}
+	if open, _ := d.withoutSignIn(serverID, srv); open {
+		return true, nil, "none"
 	}
 	return false, exp, "sign_in_required"
 }

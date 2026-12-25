@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,11 +37,12 @@ func TestASlowServerIsNotAServiceThatIsDown(t *testing.T) {
 func TestLoginWithAServiceInTrouble(t *testing.T) {
 	home := testHome(t)
 	saveFixture(t, home)
-	hangs := true
+	var hangs atomic.Bool
+	hangs.Store(true)
 	fakeService(t, home, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		switch {
-		case hangs:
+		case hangs.Load():
 			<-r.Context().Done()
 		case r.URL.Path != "/healthz": // it stops during the call
 			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
@@ -49,7 +54,7 @@ func TestLoginWithAServiceInTrouble(t *testing.T) {
 	if _, err := captureRun(t, "login", "linear"); err == nil || !strings.HasPrefix(err.Error(), "the MCPScope service does not answer. ") || time.Since(start) > 10*time.Second {
 		t.Errorf("after %s: %v", time.Since(start), err)
 	}
-	hangs = false
+	hangs.Store(false)
 	if _, err := captureRun(t, "login", "linear"); err == nil || err.Error() != "the MCPScope service stopped before it answered. Run the command again" {
 		t.Errorf("a service that stops: %v", err)
 	}
@@ -82,5 +87,9 @@ func TestServeSaysWhoHasItsPlace(t *testing.T) {
 	try("the same socket", "127.0.0.1:0", "the MCPScope service already runs")
 	try("the same port", other.Addr().String(), "the MCPScope service already runs")
 	stop()
-	try("the port of another program", other.Addr().String(), "another program has the address of the service")
+	address := other.Addr().String()
+	try("the port of another program", address, " has the address of the service, "+address+". Quit that program, or change base_url in ~/manifest.json\n")
+	if runtime.GOOS == "darwin" { // every Mac has lsof
+		try("the port of another program", address, fmt.Sprintf(" (process %d) has the address", os.Getpid()))
+	}
 }

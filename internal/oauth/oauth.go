@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -69,9 +70,12 @@ type LoginOptions struct {
 }
 
 type pendingLogin struct {
-	cancel  context.CancelFunc
-	servers []*http.Server
+	cancel    context.CancelFunc
+	listeners []net.Listener
 }
+
+// lastAnswer is how long the browser has to load the page that says what came of a sign-in.
+const lastAnswer = 2 * time.Second
 
 // Manager coordinates OAuth 2.1 discovery, PKCE browser login, and singleflight token refresh.
 type Manager struct {
@@ -106,7 +110,7 @@ func (m *Manager) Discover(ctx context.Context, upstreamURL string) (*ASMetadata
 
 	// 1. Try probing the MCP endpoint for a 401 WWW-Authenticate resource_metadata hint.
 	var prmCandidates []string
-	if hint := m.probeResourceMetadataHint(ctx, upstreamURL); hint != "" {
+	if hint := m.probeResourceMetadataHint(ctx, upstreamURL); hint != "" && checkAddress(hint, u) == nil {
 		prmCandidates = append(prmCandidates, hint)
 	}
 	cleanPath := strings.TrimRight(u.Path, "/")
@@ -127,7 +131,14 @@ func (m *Manager) Discover(ctx context.Context, upstreamURL string) (*ASMetadata
 		}
 		if err := m.getJSON(ctx, prmURL, &prm); err == nil && len(prm.AuthorizationServers) > 0 {
 			authServerBase = strings.TrimRight(prm.AuthorizationServers[0], "/")
+			if err := checkAddress(authServerBase, u); err != nil {
+				return nil, err
+			}
 			if prm.Resource != "" {
+				// A server speaks only for itself (RFC 9728, 3.3). Else it could get a sign-in to another one.
+				if !sameHost(prm.Resource, u) {
+					return nil, fmt.Errorf("the server offers the sign-in of another address, %s", prm.Resource)
+				}
 				resourceVal = prm.Resource
 			}
 			prmScopes = prm.ScopesSupported
@@ -165,14 +176,47 @@ func (m *Manager) Discover(ctx context.Context, upstreamURL string) (*ASMetadata
 	for _, cand := range asCandidates {
 		var meta ASMetadata
 		if err := m.getJSON(ctx, cand, &meta); err == nil && meta.AuthorizationEndpoint != "" && meta.TokenEndpoint != "" {
+			for _, address := range []string{meta.AuthorizationEndpoint, meta.TokenEndpoint, meta.RegistrationEndpoint} {
+				if err := checkAddress(address, u); address != "" && err != nil {
+					return nil, err
+				}
+			}
 			meta.Resource = resourceVal
 			meta.ResourceScopesSupported = prmScopes
 			return &meta, nil
-		} else {
-			lastErr = err
+		} else if lastErr = err; err == nil {
+			lastErr = fmt.Errorf("HTTP 200 from %s: no addresses for a sign-in", cand)
 		}
 	}
 	return nil, fmt.Errorf("oauth discovery failed for %s: %w", upstreamURL, lastErr)
+}
+
+// checkAddress refuses an address of a sign-in that is no web address with https. The server names
+// these addresses, so each one could be anything: a file, or a link that starts a program of this
+// computer. Only a server that has no https itself may name addresses without it.
+func checkAddress(raw string, server *url.URL) error {
+	u, err := url.Parse(raw)
+	if err == nil && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http" && server.Scheme == "http") {
+		return nil
+	}
+	return fmt.Errorf("the sign-in leads to %s, which is not a secure web address", raw)
+}
+
+// sameHost tells whether an address belongs to the host of the server. localhost has more names than one.
+func sameHost(raw string, server *url.URL) bool {
+	host := func(u *url.URL) string {
+		name, port := strings.ToLower(u.Hostname()), u.Port()
+		if ip := net.ParseIP(name); name == "localhost" || ip != nil && ip.IsLoopback() {
+			name = "localhost"
+		}
+		if port == "" {
+			port = u.Scheme
+		}
+		port = strings.NewReplacer("https", "443", "http", "80").Replace(port)
+		return u.Scheme + " " + name + " " + port
+	}
+	u, err := url.Parse(raw)
+	return err == nil && host(u) == host(server)
 }
 
 func (m *Manager) probeResourceMetadataHint(ctx context.Context, upstreamURL string) string {
@@ -210,7 +254,14 @@ func (m *Manager) getJSON(ctx context.Context, target string, out any) error {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("HTTP %d from %s", resp.StatusCode, target)
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(raw, out); err != nil { // such as a web page
+		return fmt.Errorf("HTTP %d from %s: %w", resp.StatusCode, target, err)
+	}
+	return nil
 }
 
 // StartLogin initiates an OAuth 2.1 PKCE S256 browser login (using either RFC 7591
@@ -232,7 +283,7 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 	}
 
 	// Cancel any prior pending login for this server FIRST so a fixed callback port is freed cleanly.
-	m.cancelLogin(serverID)
+	m.CancelLogin(serverID)
 
 	// Bind loopback callback listener (fixed port when configured for static OAuth apps, else ephemeral).
 	listenAddr := "127.0.0.1:0"
@@ -330,10 +381,17 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 			http.Error(w, "Invalid OAuth state parameter.", http.StatusBadRequest)
 			return
 		}
+		// The page says who it is (RFC 9207). A hostile server can name the sign-in page of another one,
+		// and would get the code here that opens the account there.
+		if iss := r.URL.Query().Get("iss"); iss != "" && strings.TrimRight(iss, "/") != strings.TrimRight(meta.Issuer, "/") {
+			http.Error(w, "This sign-in page belongs to another server, so MCPScope did not finish the sign-in.", http.StatusBadRequest)
+			go m.CancelLogin(serverID)
+			return
+		}
 		if errCode := r.URL.Query().Get("error"); errCode != "" {
 			desc := r.URL.Query().Get("error_description")
 			http.Error(w, fmt.Sprintf("OAuth error: %s (%s)", errCode, desc), http.StatusBadRequest)
-			go m.cancelLogin(serverID)
+			go m.CancelLogin(serverID)
 			return
 		}
 		code := r.URL.Query().Get("code")
@@ -348,7 +406,7 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 		})
 		if exchErr != nil {
 			http.Error(w, fmt.Sprintf("Token exchange failed: %v", exchErr), http.StatusBadGateway)
-			go m.cancelLogin(serverID)
+			go m.CancelLogin(serverID)
 			return
 		}
 		if rec == nil {
@@ -357,7 +415,7 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 		}
 		if saveErr := m.Store.Put(*rec); saveErr != nil {
 			http.Error(w, fmt.Sprintf("Failed to store token: %v", saveErr), http.StatusInternalServerError)
-			go m.cancelLogin(serverID)
+			go m.CancelLogin(serverID)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -371,7 +429,7 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 		}
 		go func() {
 			time.Sleep(500 * time.Millisecond)
-			m.cancelLogin(serverID)
+			m.CancelLogin(serverID)
 		}()
 	}
 	mux.HandleFunc(cbPath, cbHandler)
@@ -386,7 +444,7 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 	for range listeners {
 		servers = append(servers, &http.Server{Handler: mux})
 	}
-	pl := &pendingLogin{cancel: cancel, servers: servers}
+	pl := &pendingLogin{cancel: cancel, listeners: listeners}
 	m.mu.Lock()
 	m.activeLogins[serverID] = pl
 	m.mu.Unlock()
@@ -400,14 +458,18 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 	}
 	go func() {
 		<-loginCtx.Done()
-		for _, srv := range servers {
-			_ = srv.Close()
-		}
 		m.mu.Lock()
 		if cur, ok := m.activeLogins[serverID]; ok && cur == pl {
 			delete(m.activeLogins, serverID)
 		}
 		m.mu.Unlock()
+		ctx, done := context.WithTimeout(context.Background(), lastAnswer)
+		defer done()
+		for _, srv := range servers {
+			if srv.Shutdown(ctx) != nil {
+				_ = srv.Close()
+			}
+		}
 	}()
 
 	browserOpened := false
@@ -426,16 +488,17 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 	}, nil
 }
 
-func (m *Manager) cancelLogin(serverID string) {
+// CancelLogin ends a sign-in that waits for its person.
+func (m *Manager) CancelLogin(serverID string) {
 	m.mu.Lock()
 	pl, ok := m.activeLogins[serverID]
 	delete(m.activeLogins, serverID)
 	m.mu.Unlock()
 	if ok && pl != nil {
-		pl.cancel()
-		for _, srv := range pl.servers {
-			_ = srv.Close()
+		for _, l := range pl.listeners {
+			_ = l.Close() // The next sign-in can need the same port at once.
 		}
+		pl.cancel()
 	}
 }
 
@@ -473,30 +536,42 @@ func (m *Manager) registerClient(ctx context.Context, regEndpoint, redirectURI s
 }
 
 type tokenResponse struct {
-	OK               *bool  `json:"ok,omitempty"`
-	Error            string `json:"error,omitempty"`
-	ErrorDescription string `json:"error_description,omitempty"`
-	AccessToken      string `json:"access_token"`
-	RefreshToken     string `json:"refresh_token"`
-	TokenType        string `json:"token_type"`
-	ExpiresIn        int64  `json:"expires_in"`
-	Scope            string `json:"scope"`
+	OK               *bool   `json:"ok,omitempty"`
+	Error            string  `json:"error,omitempty"`
+	ErrorDescription string  `json:"error_description,omitempty"`
+	AccessToken      string  `json:"access_token"`
+	RefreshToken     string  `json:"refresh_token"`
+	TokenType        string  `json:"token_type"`
+	ExpiresIn        seconds `json:"expires_in"`
+	Scope            string  `json:"scope"`
 	AuthedUser       *struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-		TokenType    string `json:"token_type"`
-		ExpiresIn    int64  `json:"expires_in"`
-		Scope        string `json:"scope"`
+		AccessToken  string  `json:"access_token"`
+		RefreshToken string  `json:"refresh_token"`
+		TokenType    string  `json:"token_type"`
+		ExpiresIn    seconds `json:"expires_in"`
+		Scope        string  `json:"scope"`
 	} `json:"authed_user,omitempty"`
+}
+
+// seconds is how long an access token is good, or zero when the server does not tell it. Some servers
+// write the number as text or with a fraction.
+type seconds int64
+
+// UnmarshalJSON never fails, because an odd number is no reason to lose the tokens next to it.
+func (s *seconds) UnmarshalJSON(raw []byte) error {
+	const century = 100 * 365 * 24 * 60 * 60 // many more seconds do not fit into a time.Duration
+	if n, err := strconv.ParseFloat(strings.Trim(string(raw), `" `), 64); err == nil && n > 0 {
+		*s = seconds(min(n, century))
+	}
+	return nil
 }
 
 // expiry is the end of the new access token, or zero when the server does not tell it.
 func (tr *tokenResponse) expiry() time.Time {
-	const century = 100 * 365 * 24 * 60 * 60 // many more seconds do not fit into a time.Duration
-	if tr.ExpiresIn <= 0 {
+	if tr.ExpiresIn == 0 {
 		return time.Time{}
 	}
-	return time.Now().UTC().Add(time.Duration(min(tr.ExpiresIn, century)) * time.Second)
+	return time.Now().UTC().Add(time.Duration(tr.ExpiresIn) * time.Second)
 }
 
 func (m *Manager) exchangeCode(ctx context.Context, meta *ASMetadata, serverID, upstreamURL, clientID, redirectURI, code, verifier string) (*TokenRecord, error) {
@@ -628,7 +703,7 @@ func (m *Manager) HasValidOrRefreshableToken(serverID, upstreamURL string) (auth
 
 // Logout removes stored tokens and cancels any pending login flow.
 func (m *Manager) Logout(serverID, upstreamURL string) error {
-	m.cancelLogin(serverID)
+	m.CancelLogin(serverID)
 	return m.Store.Delete(serverID, upstreamURL)
 }
 
@@ -654,12 +729,16 @@ func (m *Manager) sendTokenForm(ctx context.Context, endpoint string, form url.V
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, cut := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("token endpoint HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	var tr tokenResponse
-	if err := json.Unmarshal(raw, &tr); err != nil {
+	var odd *json.UnmarshalTypeError // such as a list of scopes, which does not matter while the tokens are there
+	if err := json.Unmarshal(raw, &tr); err != nil && !errors.As(err, &odd) {
+		if cut != nil { // which says nothing about the sign-in
+			return nil, fmt.Errorf("reading the token response: %w", cut)
+		}
 		return nil, fmt.Errorf("parse token response: %w", err)
 	}
 	if tr.OK != nil && !*tr.OK {
@@ -716,6 +795,10 @@ func randomURLSafe(nBytes int) (string, error) {
 
 // OpenBrowser opens a page in the default browser of this computer.
 func OpenBrowser(rawURL string) error {
+	// The programs below also open files, and links that start other programs.
+	if u, err := url.Parse(rawURL); err != nil || u.Host == "" || u.Scheme != "https" && u.Scheme != "http" {
+		return fmt.Errorf("%s is not a web address", rawURL)
+	}
 	switch runtime.GOOS {
 	case "darwin":
 		return exec.Command("open", rawURL).Start()

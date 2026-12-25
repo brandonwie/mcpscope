@@ -32,12 +32,23 @@ type Options struct {
 	StateDir        string
 	ClaudeConfigDir string
 	CodexHome       string // the folder with Codex's own settings; empty means the usual one
+	// EachFolder gets every folder of a repository, and write does the work there. So a caller can
+	// leave a folder out, go on after an error, or stop before the last folder with fs.SkipAll.
+	EachFolder func(dir string, write func() ([]Action, error)) error
+	// Stopped is asked before each change of a config file, and an error of it ends the work. The
+	// receipts name every file that is written by then, so a later Render can go on. Only after
+	// ErrGivenUp they stay as they are too.
+	Stopped func() error
 	// Takeover is set only by adoption after a verified backup. It replaces entries under the
 	// names that MCPScope answers for, and keeps every other entry.
 	Takeover bool
 	clean    bool     // take MCPScope's entries out again
 	agents   []string // only these agents; nil means those of the repository
 }
+
+// ErrGivenUp is the error of Options.Stopped when the caller has lost the lock of the manifest. A
+// command can have changed everything since then, so what this Render knows is old.
+var ErrGivenUp = errors.New("another command can work here now")
 
 // Action records one planned or executed attachment change.
 type Action struct {
@@ -50,6 +61,8 @@ type Action struct {
 	Detail string `json:"detail,omitempty"` // the reason in plain words
 	Repair string `json:"repair,omitempty"` // the command that lets MCPScope write the file
 }
+
+func (a Action) changed() bool { return a.Status == "updated" || a.Status == "removed" }
 
 // Report summarizes a Render invocation.
 type Report struct {

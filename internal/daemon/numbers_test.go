@@ -20,7 +20,7 @@ const (
 // recordServer is a remote server that answers get_record with the text of the arguments.
 func recordServer(t *testing.T) string {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(wantsSignIn(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req rpcRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		var params struct{ Arguments json.RawMessage }
@@ -37,7 +37,7 @@ func recordServer(t *testing.T) string {
 		default:
 			rpcAnswer(recordReply, params.Arguments)(w, req.ID)
 		}
-	}))
+	})))
 	t.Cleanup(srv.Close)
 	return srv.URL
 }
@@ -78,7 +78,7 @@ func TestEachRequestGetsItsOwnRecord(t *testing.T) {
 
 	ask := func(path, id, method, params string) (reply, cached string) {
 		t.Helper()
-		resp, err := postMCP(d.ListenURL()+path, d.localToken, strings.NewReader(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"method":%q,"params":%s}`, id, method, params)))
+		resp, err := postMCP(d.ListenURL()+path, d.ownToken(), strings.NewReader(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"method":%q,"params":%s}`, id, method, params)))
 		noErr(t, err)
 		defer resp.Body.Close()
 		raw, err := io.ReadAll(resp.Body)

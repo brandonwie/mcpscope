@@ -282,16 +282,16 @@ func (f *folder) findLost() {
 // its main folder.
 func (f *folder) addUntrusted(dir string) {
 	config, global := filepath.Join(dir, ".codex", "config.toml"), filepath.Join(f.codexHome, "config.toml")
-	main := f.MainWorktree
-	if main == "" {
-		main = f.RepoPath
-	}
-	if _, err := os.Lstat(config); err != nil || f.trust == nil || f.trust.Trusts(main, dir) {
+	if _, err := os.Lstat(config); err != nil || f.trust == nil || f.trust.In(dir) == Trusted {
 		return
+	}
+	orElse := fmt.Sprintf("add [projects.%q] trust_level = \"trusted\" to %s.", dir, words.Path(global))
+	if f.InManifest && dir == f.RepoPath && slices.Contains(f.repo.Vendors, "codex") {
+		orElse = "run: mcpscope trust " + f.Slug
 	}
 	c := f.conflict("warning", "codex_missing_trust_row", "codex", "",
 		fmt.Sprintf("Codex does not trust %s yet, so it ignores the settings in its .codex/config.toml.", words.Path(dir)),
-		fmt.Sprintf("Open Codex once in that folder and accept its question, or add [projects.%q] trust_level = \"trusted\" to %s.", dir, words.Path(global)))
+		"Open Codex once in that folder and accept its question, or "+orElse)
 	c.RepoPath, c.GlobalConfigPath, c.RepoConfigPath = dir, global, config
 }
 

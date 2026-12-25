@@ -343,6 +343,12 @@ func (item *BackedUpItem) goBack(bundle string) error {
 	if err != nil || item.sameAs(now) {
 		return err
 	}
+	if item.Kind == "codex_trust" {
+		return editGlobal(item.OriginalPath, func(now []byte) ([]byte, error) {
+			text, err := item.trustBack(bundle, string(now))
+			return []byte(text), err
+		})
+	}
 	if item.EntryType == "absent" && item.Kind != "destination" && now.EntryType == "dir" && now.sum() != item.AfterSHA256 {
 		return errors.New("there is a folder now that has other files") // see restoration.capture
 	}

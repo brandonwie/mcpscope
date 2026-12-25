@@ -571,29 +571,38 @@ func ParseCodexMCPTableServerID(section string) (string, bool) {
 
 // LinkedWorktrees returns realpaths of all linked git worktrees OTHER than repoAbs.
 func LinkedWorktrees(repoAbs string) []string {
-	out, err := gitrepo.Command(repoAbs, "worktree", "list", "--porcelain", "-z").Output()
-	if err != nil {
-		return nil
-	}
 	realMain, _ := filepath.EvalSymlinks(repoAbs)
 	if realMain == "" {
 		realMain = repoAbs
 	}
 	var wts []string
-	for _, line := range strings.Split(string(out), "\x00") {
-		if !strings.HasPrefix(line, "worktree ") {
+	for _, line := range worktreeList(repoAbs) {
+		wt, ok := strings.CutPrefix(line, "worktree ")
+		if !ok {
 			continue
 		}
-		wt := strings.TrimPrefix(line, "worktree ")
-		if realWT, err := filepath.EvalSymlinks(wt); err == nil {
-			wt = realWT
-		} else {
-			continue
-		}
-		if wt != "" && wt != realMain {
-			wts = append(wts, wt)
+		if realWT, err := filepath.EvalSymlinks(wt); err == nil && realWT != realMain {
+			wts = append(wts, realWT)
 		}
 	}
 	sort.Strings(wts)
 	return wts
+}
+
+// worktreeList returns the lines in which Git tells the worktrees of a repository. Git before 2.36,
+// as in Ubuntu 22.04, cannot end them with a zero byte. There it misses a path with a line break.
+func worktreeList(repoAbs string) []string {
+	list := []string{"worktree", "list", "--porcelain"}
+	out, err := gitrepo.Command(repoAbs, append(list, "-z")...).Output()
+	if err == nil {
+		return strings.Split(string(out), "\x00")
+	}
+	const unknownOption = 129
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.ExitCode() == unknownOption {
+		out, err = gitrepo.Command(repoAbs, list...).Output()
+	}
+	if err != nil {
+		return nil
+	}
+	return strings.Split(string(out), "\n")
 }
