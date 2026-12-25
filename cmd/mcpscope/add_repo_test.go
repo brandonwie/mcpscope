@@ -87,6 +87,7 @@ func TestAddRepoOfAFolderThatHasServers(t *testing.T) {
 	saveFixture(t, home)
 	t.Chdir(home)
 	succeeds(t, "on notion --repo web-app")
+	addWorktree(t, "docs-site", filepath.Join(home, "docs-site-fix"))
 	succeeds(t, "render --repo docs-site")
 	succeeds(t, "remove-repo docs-site")
 	if err := os.Mkdir("work", 0o755); err != nil {
@@ -99,6 +100,7 @@ func TestAddRepoOfAFolderThatHasServers(t *testing.T) {
 	refuses(t, "add-repo work/web-app", "linear, notion", "mcpscope adopt ~/work/web-app")
 	refuses(t, "add-repo work/web-app --servers notion --no-render", ": linear.", "mcpscope adopt ~/work/web-app")
 	refuses(t, "add-repo docs-site", ": linear.", "mcpscope adopt ~/docs-site")
+	refuses(t, "add-repo docs-site-fix --confirm worktree", ": linear.", "mcpscope adopt ~/docs-site-fix --confirm worktree")
 	if !maps.Equal(texts(t, "work/web-app"), before) {
 		t.Error("the refusal changed the files")
 	}

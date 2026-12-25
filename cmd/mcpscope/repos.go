@@ -406,7 +406,11 @@ func (r *newRepo) losesNothing(path string, m *manifest.Manifest) error {
 	if len(lost) == 0 {
 		return nil
 	}
-	return fmt.Errorf("the config files of this folder already have servers of MCPScope, and its agents would lose these: %s. Keep them with: mcpscope adopt %s", join(lost), shellPath(r.dir))
+	accepted := ""
+	if len(r.confirm) > 0 {
+		accepted = " --confirm " + strings.Join(r.confirm, ",")
+	}
+	return fmt.Errorf("the config files of this folder already have servers of MCPScope, and its agents would lose these: %s. Keep them with: mcpscope adopt %s%s", join(lost), shellPath(r.dir), accepted)
 }
 
 // write brings the config files up to date. An agent that left loses the entries of MCPScope.
