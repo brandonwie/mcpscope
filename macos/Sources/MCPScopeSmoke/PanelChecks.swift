@@ -88,6 +88,8 @@ extension MCPScopeSmoke {
         try expect(words(next([line("b"), line("c")], after: solved, isHeld: false)) == ["b", "c"], "everything settles when the pointer leaves")
         try expect(words(next([fine], after: solved)) == ["a works again", "b works again"], "everything is solved")
         try expect(words(next([fine, line("p", .info)], after: next([fine], after: []), expected: "p")) == ["fine", "p"], "a line that the user wanted")
+        try expect(words(next([line("p", .info), line("r", .info)], after: next([fine, line("r", .info)], after: []), expected: "p")) == ["p", "r"],
+                   "a line in the place of the headline that is wrong now, so that nothing below it moves")
         try expect(words(next([line("a")], after: next([fine], after: []))) == ["fine"], "a new problem waits under the pointer")
         try expect(words(next([line("b")], after: shown, keeps: false)) == ["b"], "a line that should not stay")
         try expect(words(next([fine], after: next([line("a")], after: []), keeps: false)) == ["fine"], "never an empty header")

@@ -63,9 +63,10 @@ package struct HeldLine: Equatable, Identifiable {
             return solved(old.line).map { HeldLine(line: $0, solvedFrom: old.line) }
         }
         let expected = new.filter(isExpected).map { HeldLine(line: $0) }
-        // The user has paused the last server that worked. "Everything works" must not stand above that.
-        let isWrong = !expected.isEmpty && !now.contains { $0.id == PanelLine.everythingWorks }
-        let held = (isWrong ? kept.filter { $0.id != PanelLine.everythingWorks } : kept) + expected
+        // The user has paused the last server that worked. "Everything works" must not stand above that, so the new line takes its
+        // place. The lines below stay where they are.
+        let isWrong = kept.first?.id == PanelLine.everythingWorks && !now.contains { $0.id == PanelLine.everythingWorks }
+        let held = isWrong && !expected.isEmpty ? expected + kept.dropFirst() : kept + expected
         return held.isEmpty ? fresh : held
     }
 }
