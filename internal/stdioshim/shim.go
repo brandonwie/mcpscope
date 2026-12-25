@@ -243,7 +243,7 @@ func Run(parent context.Context, o Options, in io.Reader, out io.Writer) error {
 				continue
 			case req.Method == "ping":
 				reply = stdio.Message{JSONRPC: "2.0", ID: req.ID, Result: json.RawMessage("{}")}
-			case req.Method == "server/discover":
+			case req.Method == "server/discover" || req.Method == "subscriptions/listen":
 				if isNotificationID(req.ID) {
 					continue
 				}

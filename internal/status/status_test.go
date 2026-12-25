@@ -564,8 +564,8 @@ func TestLastRequestToTheRealDaemon(t *testing.T) {
 	}
 	agent("tools/list", "{}") // from now on the daemon has the answer in its cache
 	for _, call := range []struct{ params, lastError, want string }{
-		{`{"name":"unknown"}`, "upstream RPC error -32602: Unknown tool", ""},
-		{`{"name":"slow"}`, "upstream RPC error -32602: Unknown tool", ""}, // the agent gave up, so nothing is new
+		{`{"name":"unknown"}`, "", ""}, // the answer is about the request, so the server works
+		{`{"name":"slow"}`, "", ""},    // the agent gave up, so nothing is new
 		{`{"name":"broken"}`, "upstream github HTTP 502", "server_error github"},
 		{`{"name":"slow"}`, "upstream github HTTP 502", "server_error github"},
 	} {

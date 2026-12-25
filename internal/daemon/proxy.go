@@ -114,8 +114,15 @@ func (d *Daemon) readMCP(w http.ResponseWriter, r *http.Request, key scope) (rpc
 		return rpcRequest{}, false
 	}
 
-	if req.Method == "ping" {
+	switch req.Method {
+	case "ping":
 		writeRPCResult(w, req.ID, []byte(`{}`))
+		return rpcRequest{}, false
+	case "server/discover", "subscriptions/listen":
+		// These are about the endpoint of the agent, and that is this service. A server that knows
+		// the protocol revision of these methods would answer in its place. The agent would then
+		// listen to that server, and never hear about a switch.
+		writeRPCError(w, req.ID, -32601, "method not found")
 		return rpcRequest{}, false
 	}
 
@@ -321,7 +328,9 @@ func (d *Daemon) callLocal(ctx context.Context, u upstream, req rpcRequest) (jso
 	if len(reply.Error) > 0 {
 		rpcErr := &upstreamRPCError{Message: "an error without a text"}
 		_ = json.Unmarshal(reply.Error, rpcErr)
-		d.failed(u.key.server, u.local, rpcErr, nil)
+		if !rpcErr.aboutTheRequest() {
+			d.failed(u.key.server, u.local, rpcErr, nil)
+		}
 		return nil, rpcErr
 	}
 	d.changeServer(u.key.server, u.local, func() { u.local.lastError = "" })
@@ -575,6 +584,11 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 			raw, newSess, err = d.postUpstreamOnce(ctx, serverID, srv, sessID, req.Method, req.Params, false)
 		}
 	}
+	var refusal *upstreamRPCError
+	if errors.As(err, &refusal) && refusal.aboutTheRequest() {
+		d.changeServer(serverID, st, func() { st.connected = true })
+		return nil, err
+	}
 	if err != nil {
 		d.failed(serverID, st, err, func() {
 			if req.Method != "tools/list" && isAnswer(err) {
@@ -636,6 +650,12 @@ type upstreamRPCError struct {
 
 func (e *upstreamRPCError) Error() string {
 	return fmt.Sprintf("upstream RPC error %d: %s", e.Code, e.Message)
+}
+
+// aboutTheRequest reports that the server does not know the method or the resource, or that the
+// parameters are wrong. That is an answer for the agent. Nothing is wrong with the server.
+func (e *upstreamRPCError) aboutTheRequest() bool {
+	return slices.Contains([]int{-32601, -32602, -32002}, e.Code)
 }
 
 // writeUpstreamError gives an agent the refusal of a server as it is. Every other error is about
