@@ -67,7 +67,7 @@ func TestWorktreeWatcherAutoPropagatesNewWorktrees(t *testing.T) {
 		SchemaVersion: manifest.SchemaVersion,
 		Broker:        manifest.BrokerConfig{BaseURL: "http://127.0.0.1:0", SocketPath: sockPath},
 		Servers: map[string]manifest.ServerConfig{
-			"notion": {Transport: "http", URL: "https://mcp.notion.com/mcp", BrokerID: "notion", AuthTier: "broker"},
+			"notion": {Transport: "http", URL: "https://notion.invalid/mcp", BrokerID: "notion", AuthTier: "broker"},
 		},
 		Repos: map[string]manifest.RepoConfig{
 			"managed": {
