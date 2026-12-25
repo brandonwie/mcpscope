@@ -29,6 +29,7 @@ extension Scene {
         all += pictures([health, overview, panel], of: "missing-files", missingFiles)
         all += pictures([panel, overview, health, servers("cloudflare-docs")], of: "refused-call", refusedCall)
         all += pictures([panel, overview, health, servers("notion"), repository], of: "beside-t3code", besideT3Code)
+        all += pictures([panel, ("window-repository", .window(.repos("api-server")))], of: "old-key", oldKey)
         all += pictures([panel, overview, health, repository], of: "left-out", leftOut)
         all += codex
         return all
@@ -120,16 +121,25 @@ extension Scene {
         "detail": "Agents in T3 Code do not load it, in any repository. Turn it on there: Settings > Tools > Found in your agents.",
     ]
 
-    /// All servers work. The rows are about another app, and about an agent that must start again.
+    /// Two agents must start again. The config files in api-server are right already, so no command helps there.
+    private static let oldKeys: [ChangedSample.Row] = [
+        ["code": "old_local_key", "severity": "warning", "title": "An agent in api-server uses an old key", "repo": "api-server", "command": "",
+         "detail": "It gets no servers. Close and start it again. In T3 Code, start a new chat."],
+        ["code": "old_local_key", "severity": "warning", "title": "An agent in web-app uses an old key", "repo": "web-app",
+         "detail": "It gets no servers. Write its config files again, then close and start it. In T3 Code, start a new chat.",
+         "command": "mcpscope render --repo web-app"],
+    ]
+
+    /// All servers work. The rows are about another app, and about agents that must start again.
     private static func besideT3Code() -> ChangedSample {
         ChangedSample { $0.editStatus = { $0["attention"] = [
             ["code": "also_in_t3code", "severity": "warning", "title": "T3 Code has its own notion", "server": "notion", "command": "",
              "detail": "Agents in T3 Code use that one, so the switches of MCPScope do not count there. Take it out or rename it in T3 Code: Settings > Tools."],
-            ["code": "old_local_key", "severity": "warning", "title": "An agent in web-app uses an old key", "repo": "web-app",
-             "detail": "It gets no servers. Write its config files again, then close and start it.", "command": "mcpscope render --repo web-app"],
-            offInT3Code,
-        ] } }
+        ] + oldKeys + [offInT3Code] } }
     }
+
+    /// The longest text comes first, and only there does the panel show it.
+    private static func oldKey() -> ChangedSample { ChangedSample { $0.editStatus = { $0["attention"] = Array(oldKeys.reversed()) } } }
 
     /// Nothing is wrong, but two apps do not use all servers. The checks of Health find the same.
     private static func leftOut() -> ChangedSample {
