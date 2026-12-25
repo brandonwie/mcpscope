@@ -53,9 +53,14 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 		return fmt.Errorf("unknown repo %q in manifest", opts.Slug)
 	}
 	render := renderer.Options{StateDir: opts.StateDir, ClaudeConfigDir: opts.ClaudeConfigDir}
+	after := cloneManifest(m)
+	delete(after.Repos, opts.Slug)
 	rec := BackupRecord{Kind: "disconnect", RepoSlug: opts.Slug, RepoPath: repoFolder(repo), ManifestPath: opts.ManifestPath}
 	rep.BackupID, err = withBackup(opts.StateDir, rec, func(c *change) error {
-		if err := c.save("manifest", "", opts.ManifestPath); err != nil || !opts.Clean {
+		if err := c.save("manifest", "", opts.ManifestPath); err != nil {
+			return err
+		}
+		if err := c.plan(after); err != nil || !opts.Clean {
 			return err
 		}
 		return c.savePlaces(m, opts.Slug, renderer.Agents, render)
@@ -65,8 +70,7 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 				return err
 			}
 		}
-		delete(m.Repos, opts.Slug)
-		return manifest.Save(opts.ManifestPath, m)
+		return manifest.Save(opts.ManifestPath, after)
 	})
 	if err != nil {
 		return err
@@ -75,7 +79,7 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 		rep.Left = leftFiles(rep.Clean)
 		rep.Cleaned = len(rep.Left) == 0
 	}
-	rep.WorktreeOf = handBack(m, rec.RepoPath, opts.Slug, render)
+	rep.WorktreeOf = handBack(after, rec.RepoPath, opts.Slug, render)
 	return nil
 }
 

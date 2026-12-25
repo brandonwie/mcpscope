@@ -4,11 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/scanner"
 )
@@ -198,6 +199,7 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) (err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	removeOldTemps(dir)
 	tmp, err := os.CreateTemp(dir, ".mcpscope-*.tmp")
 	if err != nil {
 		return err
@@ -230,6 +232,26 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) (err error) {
 	return nil
 }
 
+// removeOldTemps removes what a write left behind when the computer stopped in the middle of it. Such
+// a file can hold the access token, and Git does not hide it.
+func removeOldTemps(dir string) {
+	files, _ := filepath.Glob(filepath.Join(dir, ".mcpscope-*.tmp"))
+	for _, path := range files {
+		if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() && time.Since(fi.ModTime()) > time.Hour {
+			_ = os.Remove(path)
+		}
+	}
+}
+
+// modeOf returns the permissions of a file, because a rewrite must not change them. A new file gets
+// the other ones.
+func modeOf(path string, otherwise os.FileMode) os.FileMode {
+	if fi, err := os.Stat(path); err == nil {
+		return fi.Mode().Perm()
+	}
+	return otherwise
+}
+
 // IsGitTracked reports whether rel is tracked by git inside repoAbs. Without an answer from Git
 // it says yes, because MCPScope must not change a file that other people share.
 func IsGitTracked(repoAbs, rel string) bool {
@@ -239,13 +261,8 @@ func IsGitTracked(repoAbs, rel string) bool {
 
 // GitTracked asks Git whether it shares a file, or a file below a folder.
 func GitTracked(repoAbs, rel string) (bool, error) {
-	out, err := exec.Command("git", "-C", repoAbs, "--literal-pathspecs", "ls-files", "-z", "--", rel).Output()
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && len(exit.Stderr) > 0 {
-		reason, _, _ := strings.Cut(string(exit.Stderr), "\n")
-		err = errors.New(reason)
-	}
-	return len(out) > 0, err
+	shared, err := gitrepo.Shared(repoAbs, filepath.ToSlash(rel))
+	return len(shared) > 0, err
 }
 
 // LinkedWorktrees returns realpaths of all linked git worktrees OTHER than repoAbs.

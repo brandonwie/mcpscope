@@ -1,0 +1,77 @@
+package migrate
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+)
+
+// DeleteBackups deletes backups for good, and returns the ones that are gone. It looks at all of
+// them first, so that a mistyped ID deletes nothing.
+func DeleteBackups(stateDir string, ids []string) (deleted []string, err error) {
+	deleted = []string{}
+	locks := map[string]string{} // the settings that a restore of the backup would lock
+	for _, id := range ids {
+		rec, err := readReceipt(stateDir, id)
+		if err == nil && rec.ID != id { // so that no strange name can mean another folder
+			err = fmt.Errorf("the backup in %s calls itself %q", id, rec.ID)
+		}
+		if err != nil {
+			return deleted, err
+		}
+		if m := rec.item("manifest"); m != nil {
+			locks[id] = m.OriginalPath
+		}
+	}
+	for _, id := range ids {
+		if slices.Contains(deleted, id) { // named twice
+			continue
+		}
+		remove := func() error { return deleteBundle(filepath.Join(backupsRoot(stateDir), id)) }
+		if _, err := os.Stat(filepath.Dir(locks[id])); locks[id] == "" || err != nil { // to lock creates the folder
+			err = remove()
+		} else { // so that no restore reads the backup now
+			err = manifest.WithLock(locks[id], remove)
+		}
+		if err != nil {
+			return deleted, fmt.Errorf("cannot delete the backup %s: %w", id, err)
+		}
+		deleted = append(deleted, id)
+	}
+	return deleted, nil
+}
+
+// deleteBundle deletes the folder of a backup. The receipt goes first: without it, a backup that
+// is deleted only in part is not in the list any more.
+func deleteBundle(dir string) error {
+	if err := os.Remove(filepath.Join(dir, "receipt.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.RemoveAll(dir)
+}
+
+// BackupSize returns how many bytes a backup takes. What it cannot read does not count.
+func BackupSize(stateDir, id string) (bytes int64) {
+	_ = filepath.WalkDir(filepath.Join(backupsRoot(stateDir), id), func(_ string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if info, err := entry.Info(); err == nil && info.Mode().IsRegular() {
+			bytes += info.Size()
+		}
+		return nil
+	})
+	return bytes
+}
+
+// dropRolledBack ends a change that failed and that went back completely. Its backup would say for
+// ever that a change did not finish, although there is nothing to restore.
+func dropRolledBack(stateDir, id string, cause error) error {
+	return errors.Join(fmt.Errorf("nothing was changed, because the change failed and was rolled back: %w", cause),
+		deleteBundle(filepath.Join(backupsRoot(stateDir), id)))
+}

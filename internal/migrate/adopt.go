@@ -59,6 +59,7 @@ type AdoptReport struct {
 	SkippedAgents        []FileNote       `json:"skipped_agents"` // left out, because Git shares their file
 	BlockedFiles         []FileNote       `json:"blocked_files"`  // files that stop the change
 	LeftFiles            []FileNote       `json:"left_files"`     // of agents that left, but entries stay in them
+	Notes                []string         `json:"notes"`          // sentences about effects that the other fields do not show
 	AdoptedServers       []string         `json:"adopted_servers"`
 	ServersOn            []string         `json:"servers_on"` // all that are on in the repository now, not only new ones
 	PreservedDirect      []string         `json:"preserved_direct"`
@@ -130,7 +131,7 @@ type connection struct {
 	folder Folder
 	found  *audit.Report
 	before *manifest.Manifest  // as it is
-	m      *manifest.Manifest  // as it will be; saved at the end
+	m      *manifest.Manifest  // as it will be
 	behind string              // the name of the entry that a new folder has belonged to so far, or ""
 	was    manifest.RepoConfig // the entry of the folder so far, empty when it has none
 	repo   manifest.RepoConfig // the entry after
@@ -143,7 +144,7 @@ func adopt(opts AdoptOptions) (*AdoptReport, error) {
 	c := &connection{AdoptOptions: opts, rep: &AdoptReport{
 		Agents: []string{}, SkippedAgents: []FileNote{}, BlockedFiles: []FileNote{}, LeftFiles: []FileNote{},
 		AdoptedServers: []string{}, ServersOn: []string{}, PreservedDirect: []string{}, SkippedSecretServers: []string{},
-		TrackedSkipped: []string{}, PrunedGlobal: []string{},
+		TrackedSkipped: []string{}, PrunedGlobal: []string{}, Notes: []string{},
 	}}
 	for _, step := range []func() error{c.review, c.pickAgents, c.pickServers, c.planPrune} {
 		if err := step(); errors.Is(err, ErrWrongFolder) && c.rep.UsePath != "" {
@@ -301,6 +302,8 @@ func (c *connection) checkFiles() error {
 		if strings.HasPrefix(a.Status, "refused") {
 			c.rep.BlockedFiles = append(c.rep.BlockedFiles, fileNote(a))
 			review = review || strings.HasSuffix(a.Repair, "--takeover-foreign")
+		} else if a.Detail != "" {
+			c.rep.Notes = append(c.rep.Notes, renderer.Tilde(a.Path)+": "+a.Detail+".")
 		}
 	}
 	err = rendered.RefusedError()
@@ -326,7 +329,10 @@ func (c *connection) saveReadOnly() (err error) {
 		err = save()
 	} else {
 		c.rep.BackupID, err = withBackup(c.StateDir, c.record("read_only"), func(b *change) error {
-			return b.save("manifest", "", c.ManifestPath)
+			if err := b.save("manifest", "", c.ManifestPath); err != nil {
+				return err
+			}
+			return b.plan(c.m)
 		}, save)
 	}
 	if err == nil {
@@ -373,8 +379,9 @@ func (c *connection) save() error {
 			if err := b.save("global_config", p.agent, p.path); err != nil {
 				return err
 			}
+			b.at(p.path).Removed = p.entries
 		}
-		return nil
+		return b.plan(c.m)
 	}, func() error { return c.write(left) })
 	if err != nil {
 		return err
@@ -383,30 +390,43 @@ func (c *connection) save() error {
 	return nil
 }
 
-// write changes the config files, and at last the settings: the service reads them at once.
-func (c *connection) write(left []string) (err error) {
-	if err := c.pruneGlobals(); err != nil {
-		return err
+// write makes the change. The settings come before the config files: an entry there that leads to a
+// server that MCPScope does not know is dead, and the next connect would remove it. The global configs
+// come last: their servers go away only when MCPScope answers for them.
+func (c *connection) write(left []string) error {
+	return inOrder(
+		c.takeReceipts,
+		func() error { return manifest.Save(c.ManifestPath, c.m) },
+		c.writeFiles,
+		func() error { return c.cleanFiles(left) },
+		c.pruneGlobals,
+	)
+}
+
+func (c *connection) takeReceipts() error {
+	if c.behind == "" {
+		return nil
 	}
-	if c.behind != "" {
-		if err := renderer.TakeReceipts(c.m, c.behind, c.folder.Name, c.renderOptions()); err != nil {
-			return err
-		}
-	}
+	return renderer.TakeReceipts(c.m, c.behind, c.folder.Name, c.renderOptions())
+}
+
+func (c *connection) writeFiles() (err error) {
 	if c.rep.Render, err = renderer.Render(c.m, c.renderOptions()); err != nil {
 		return err
 	}
-	if err := c.rep.Render.RefusedError(); err != nil {
+	return c.rep.Render.RefusedError()
+}
+
+func (c *connection) cleanFiles(left []string) error {
+	if len(left) == 0 {
+		return nil
+	}
+	cleaned, err := renderer.CleanAgents(c.m, c.folder.Name, left, c.renderOptions())
+	if err != nil {
 		return err
 	}
-	if len(left) > 0 {
-		cleaned, err := renderer.CleanAgents(c.m, c.folder.Name, left, c.renderOptions())
-		if err != nil {
-			return err
-		}
-		c.rep.LeftFiles = leftFiles(cleaned)
-	}
-	return manifest.Save(c.ManifestPath, c.m)
+	c.rep.LeftFiles = leftFiles(cleaned)
+	return nil
 }
 
 // leftFiles lists the files that cleaning could not free of MCPScope.

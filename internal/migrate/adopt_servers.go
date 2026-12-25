@@ -9,6 +9,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 // keptServer is a server in a config file that connecting does not take over.
@@ -143,6 +144,7 @@ func (c *connection) pickServers() error {
 			had = c.was.Vendors
 		}
 		openServersToVendors(c.m, c.repo, had, foundIn)
+		c.noteOpened()
 	}
 	c.reportServers(adopted, kept)
 	return nil
@@ -242,6 +244,36 @@ func openServersToVendors(m *manifest.Manifest, repo manifest.RepoConfig, had []
 			srv.Vendors = list
 			m.Servers[name] = srv
 		}
+	}
+}
+
+var agentNames = map[string]string{"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity", "opencode": "OpenCode"}
+
+// noteOpened says which servers get open to more agents. The list of agents belongs to the server, so
+// it counts in every repository.
+func (c *connection) noteOpened() {
+	for _, name := range sortedKeys(c.repo.Servers) {
+		old, now := c.before.Servers[name], c.m.Servers[name]
+		var agents, also []string
+		for _, agent := range renderer.Agents {
+			if len(old.Vendors) == 0 || old.AllowsVendor(agent) || !now.AllowsVendor(agent) {
+				continue
+			}
+			agents = append(agents, agentNames[agent])
+			for _, slug := range usersOf(c.before, name) {
+				if slug != c.folder.Name && slices.Contains(c.before.Repos[slug].Vendors, agent) && !slices.Contains(also, slug) {
+					also = append(also, slug)
+				}
+			}
+		}
+		if len(agents) == 0 {
+			continue
+		}
+		text := name + " was not open to " + inWords(agents) + ". Now it is"
+		if len(also) > 0 {
+			text += ", also in " + inWords(also)
+		}
+		c.rep.Notes = append(c.rep.Notes, text+".")
 	}
 }
 

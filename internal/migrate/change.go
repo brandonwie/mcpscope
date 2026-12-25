@@ -44,6 +44,24 @@ func withBackup(stateDir string, rec BackupRecord, capture func(*change) error, 
 	return rec.ID, nil
 }
 
+// inOrder makes the steps of a change. The order matters: the computer can stop between any two
+// of them, and then nothing may be lost, and Git may not see the access token.
+func inOrder(steps ...func() error) error {
+	for n, step := range steps {
+		err := atStep(n)
+		if err == nil {
+			err = step()
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// atStep lets a test stop a change before one of its steps, or make the step fail.
+var atStep = func(n int) error { return nil }
+
 // idName is the part of the id that people can read.
 func (rec *BackupRecord) idName() string {
 	switch {
@@ -100,6 +118,28 @@ func (c *change) savePlaces(m *manifest.Manifest, slug string, agents []string, 
 	return nil
 }
 
+// plan notes the settings that the change is going to save. When it is stopped in the middle, a
+// restore knows from them what the change did, and does not have to guess.
+func (c *change) plan(after *manifest.Manifest) error {
+	path := filepath.Join(c.bundle, "planned.json")
+	err := manifest.Save(path, after)
+	if err == nil {
+		err = c.noteSettings(path)
+	}
+	return errors.Join(err, os.Remove(path))
+}
+
+// noteSettings keeps a copy of the settings after the change.
+func (c *change) noteSettings(path string) error {
+	after, raw, err := describe(path)
+	if err != nil || after.EntryType != "file" {
+		return err
+	}
+	item := c.item("manifest")
+	item.AfterRel = filepath.Join("objects", after.SHA256)
+	return writePrivateFile(filepath.Join(c.bundle, item.AfterRel), raw, 0o600)
+}
+
 func (c *change) prepare() error {
 	if err := verifySnapshots(c.bundle, c.restoreItems(true)); err != nil {
 		return err
@@ -115,12 +155,12 @@ func (c *change) complete(stateDir string) error {
 		var err error
 		switch item.Kind {
 		case "manifest":
-			err = c.completeManifest(item)
+			err = c.noteSettings(item.OriginalPath)
 		case "vault":
 			err = c.completeVault(item, stateDir)
 		case "global_config":
 			err = c.completeGlobal(item)
-		case "repo_stub":
+		case "repo_stub", "legacy":
 			err = c.completeFile(item)
 		}
 		if err != nil {
@@ -129,15 +169,6 @@ func (c *change) complete(stateDir string) error {
 	}
 	c.CompletedAt = time.Now().UTC().Format(time.RFC3339)
 	return saveReceipt(c.bundle, c.BackupRecord)
-}
-
-func (c *change) completeManifest(item *BackedUpItem) error {
-	now, raw, err := describe(item.OriginalPath)
-	if err != nil || now.EntryType != "file" {
-		return err
-	}
-	item.AfterRel = filepath.Join("objects", now.SHA256)
-	return writePrivateFile(filepath.Join(c.bundle, item.AfterRel), raw, 0o600)
 }
 
 // completeVault notes which keys came with the servers that the change added.
@@ -175,9 +206,6 @@ func (c *change) completeVault(item *BackedUpItem, stateDir string) error {
 // completeFile notes how the change left a file of a repository, because it also saves files that it
 // then does not have to touch. It can bring servers of the owner into a file when it is a restore.
 func (c *change) completeFile(item *BackedUpItem) error {
-	if item.EntryType != "file" && item.EntryType != "absent" {
-		return nil
-	}
 	saved, err := item.content(c.bundle)
 	if err != nil {
 		return err
@@ -186,7 +214,7 @@ func (c *change) completeFile(item *BackedUpItem) error {
 	if err != nil {
 		return err
 	}
-	item.AfterSHA256 = now.SHA256
+	item.AfterSHA256 = now.sum()
 	_, added := compareGlobals(item.OriginalPath, saved, text)
 	for _, e := range added {
 		if !e.server().AlreadyBrokered {
@@ -206,6 +234,7 @@ func (c *change) completeGlobal(item *BackedUpItem) error {
 		return err
 	}
 	removed, added := compareGlobals(item.OriginalPath, saved, now)
+	item.Removed = nil // so far it had the plan
 	for _, e := range removed {
 		item.Removed = append(item.Removed, e.EntryRef)
 	}
@@ -270,7 +299,7 @@ func rollbackError(stateDir, id string, cause error) error {
 	if err != nil {
 		return errors.Join(cause, fmt.Errorf("rollback failed (backup %s): %w", id, err))
 	}
-	return fmt.Errorf("rolled back (backup %s): %w", id, cause)
+	return dropRolledBack(stateDir, id, cause)
 }
 
 // rollback puts everything back that the backup holds. Unlike a restore it is exact, because the
@@ -341,10 +370,7 @@ func (item *BackedUpItem) putBack(bundle string, now BackedUpItem) error {
 		}
 		return writePrivateFile(item.OriginalPath, raw, mode)
 	case "dir":
-		if err := os.RemoveAll(item.OriginalPath); err != nil {
-			return err
-		}
-		return copyDirPrivate(filepath.Join(bundle, item.SnapshotRel), item.OriginalPath)
+		return replaceDir(filepath.Join(bundle, item.SnapshotRel), item.OriginalPath)
 	case "symlink":
 		if err := item.clear(now); err != nil {
 			return err
@@ -357,10 +383,16 @@ func (item *BackedUpItem) putBack(bundle string, now BackedUpItem) error {
 	return fmt.Errorf("unknown entry type %q", item.EntryType)
 }
 
-// remove deletes what was not there before, and the folders above it that were not there either.
+// remove deletes what was not there before, and the folders above it that were not there either. A
+// whole folder goes away only when it is still as the change left it: see restoration.capture.
 func (item *BackedUpItem) remove(now BackedUpItem) error {
 	remove := os.Remove
-	if item.Kind == "destination" { // a copy that the move of the old data made
+	switch {
+	case item.Kind == "destination": // a copy that the move of the old data made
+		remove = os.RemoveAll
+	case now.EntryType == "dir" && now.sum() != item.AfterSHA256:
+		return errors.New("there is a folder now that has other files")
+	case now.EntryType == "dir":
 		remove = os.RemoveAll
 	}
 	if err := remove(item.OriginalPath); err != nil && !os.IsNotExist(err) {
@@ -376,8 +408,12 @@ func (item *BackedUpItem) remove(now BackedUpItem) error {
 	return nil
 }
 
-// ownFiles are the files that MCPScope puts into a folder where an old version had a link.
-var ownFiles = map[string][]string{"codex": {"config.toml"}, "agy": {"plugin.json", "mcp_config.json"}}
+// ownFiles are the files that MCPScope puts into a folder where an old version had a link, and
+// serverFile the one of them with the servers.
+var (
+	ownFiles   = map[string][]string{"codex": {"config.toml"}, "agy": {"plugin.json", "mcp_config.json"}}
+	serverFile = map[string]string{"codex": "config.toml", "agy": "mcp_config.json"}
+)
 
 // clear makes room for a link. A real folder goes away only when nobody else has files in it.
 func (item *BackedUpItem) clear(now BackedUpItem) error {

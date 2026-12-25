@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
@@ -116,18 +116,15 @@ func SharedInGit(dir, agent string) string {
 
 // sharedFiles returns the config files of all agents that Git shares in a folder.
 func sharedFiles(dir string) []string {
-	args := []string{"-C", dir, "--literal-pathspecs", "ls-files", "-z", "--"}
-	for _, v := range Agents {
-		args = append(args, agentFiles[v]...)
-	}
-	out, _ := exec.Command("git", args...).Output() // nothing is shared without Git
 	var paths []string
-	for _, rel := range strings.Split(string(out), "\x00") {
-		if rel != "" {
-			paths = append(paths, filepath.Join(dir, filepath.FromSlash(rel)))
-		}
+	for _, v := range Agents {
+		paths = append(paths, agentFiles[v]...)
 	}
-	return paths
+	shared, _ := gitrepo.Shared(dir, paths...) // nothing is shared without Git
+	for i, rel := range shared {
+		shared[i] = filepath.Join(dir, filepath.FromSlash(rel))
+	}
+	return shared
 }
 
 // inClaudeSettings reports whether Claude Code's own settings have servers for a folder.
