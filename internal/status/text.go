@@ -56,21 +56,23 @@ func headline(p *term.Printer, items []Attention, repo string) string {
 	if repo != "" {
 		where = " in " + repo
 	}
-	paused := 0
+	problems, paused := 0, 0
 	for _, a := range items {
-		if a.Severity == Info {
+		if a.paused() {
 			paused++
+		} else if !a.notice() {
+			problems++
 		}
 	}
 	switch {
-	case len(items) == 0:
+	case problems == 0 && paused == 0:
 		return p.Green("Everything works" + where + ".")
 	case items[0].Severity == Critical:
 		return p.Red("MCPScope is not working.")
-	case len(items) == paused:
+	case problems == 0:
 		return p.Green("Everything works" + where + " except what you paused.")
 	}
-	line := count(len(items)-paused, "thing needs", "things need") + " your attention" + where
+	line := count(problems, "thing needs", "things need") + " your attention" + where
 	if paused > 0 {
 		line += ", and " + count(paused, "server is", "servers are") + " paused"
 	}
@@ -126,7 +128,9 @@ func (s *Snapshot) tables(p *term.Printer, items []Attention) [][][]string {
 		digits = max(digits, len(strconv.Itoa(row.ToolCount)))
 	}
 	for _, a := range items {
-		problems[a.Server] = a.Code
+		if !a.notice() {
+			problems[a.Server] = a.Code
+		}
 	}
 	tables := make([][][]string, len(s.Repos))
 	for i, r := range s.Repos {

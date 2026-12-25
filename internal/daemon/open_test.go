@@ -352,8 +352,8 @@ func withSession(w http.ResponseWriter, id json.RawMessage) {
 	rpcAnswer(`"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}`)(w, id)
 }
 
-// An open server can want a sign-in later, for example only for some of its tools. Then it is signed
-// out from the first request on that it refuses, and nobody asks it again.
+// An open server can want a sign-in later. Then it is signed out from the first request on that shows it,
+// and nobody asks it again. A refused call of a tool alone does not show it, see refused_call_test.go.
 func TestOpenServerCanClose(t *testing.T) {
 	for name, tc := range map[string]struct {
 		does   answers
@@ -361,9 +361,10 @@ func TestOpenServerCanClose(t *testing.T) {
 	}{
 		"its list":                       {answers{"tools/list": httpAnswer(401)}, "tools/list"},
 		"its list, for good":             {answers{"tools/list": httpAnswer(403)}, "tools/list"},
-		"only its tools":                 {answers{"tools/call": httpAnswer(401)}, "tools/call"},
-		"only its tools, for good":       {answers{"tools/call": httpAnswer(403)}, "tools/call"},
-		"only what it keeps":             {answers{"resources/read": httpAnswer(401)}, "resources/read"},
+		"everything":                     {answers{"": httpAnswer(401), "initialize": httpAnswer(401)}, "tools/call"},
+		"its tools and its list":         {answers{"tools/call": httpAnswer(401), "tools/list": httpAnswer(403)}, "tools/call"},
+		"what it keeps and its list":     {answers{"resources/read": httpAnswer(403), "tools/list": httpAnswer(401)}, "resources/read"},
+		"its tools, and it has no list":  {answers{"tools/call": httpAnswer(401), "tools/list": rpcAnswer(refuses)}, "tools/call"},
 		"the next session":               {answers{"initialize": httpAnswer(401), "tools/list": httpAnswer(404)}, "tools/list"},
 		"the rest of the next session":   {answers{"notifications/initialized": httpAnswer(403), "tools/list": httpAnswer(404)}, "tools/list"},
 		"its list, while nobody uses it": {answers{"tools/list": httpAnswer(401)}, ""},

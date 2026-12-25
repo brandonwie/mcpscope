@@ -43,6 +43,11 @@ func TestAttention(t *testing.T) {
 	const givenUp = `Post "https://mcp.example.com": context canceled`
 	paused := remote("sentry", "disabled")
 	paused.Killed = true
+	wiki := func(offersSignIn bool, lastError string) *Snapshot {
+		s := remote("deepwiki", "none")
+		s.ToolCount, s.LastError, s.RefusedCall = 3, lastError, &failure.RefusedCall{Method: "tools/call", Tool: "private", HTTPStatus: 401, OffersSignIn: offersSignIn}
+		return online([]Server{paused, s}, repo("web-app", "deepwiki", "sentry"))
+	}
 	figma := remote("figma", "header_missing")
 	figma.toSave = []string{"X-Api-Key", "X-App-Key"}
 	readOnly, off, moved := repo("docs-site", "linear"), repo("web-app", "linear"), repo("mobile-app", "linear")
@@ -57,6 +62,21 @@ func TestAttention(t *testing.T) {
 		},
 		"a server that needs no sign-in": {
 			online([]Server{remote("deepwiki", "none")}, repo("web-app", "deepwiki")), nil,
+		},
+		"a call that such a server refused": {
+			wiki(false, ""),
+			[]string{
+				"call_refused/info/deepwiki//set_header/mcpscope vault set-header deepwiki <header> --value-stdin",
+				"server_paused/info/sentry//resume/mcpscope resume sentry",
+			},
+		},
+		"a refused call where somebody can sign in": {
+			wiki(true, ""),
+			[]string{"call_refused/info/deepwiki//sign_in/mcpscope login deepwiki", "server_paused/info/sentry//resume/mcpscope resume sentry"},
+		},
+		"a problem counts more than a refused call": {
+			wiki(true, "upstream deepwiki HTTP 502"),
+			[]string{"server_error/warning/deepwiki///mcpscope verify web-app deepwiki", "server_paused/info/sentry//resume/mcpscope resume sentry"},
 		},
 		"no service hides what only the service knows": {
 			&Snapshot{Catalog: []Server{remote("linear", "daemon_offline"), paused}, Repos: []Repo{repo("web-app", "linear", "sentry"), moved}},

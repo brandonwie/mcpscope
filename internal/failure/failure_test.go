@@ -275,6 +275,26 @@ func TestBlocked(t *testing.T) {
 	}
 }
 
+// The name of a tool comes from an agent, and a long one or one with control characters stays harmless.
+func TestRefused(t *testing.T) {
+	const saveKey = "save one with: mcpscope vault set-header deepwiki <header> --value-stdin"
+	for _, tc := range []struct {
+		call RefusedCall
+		want string
+	}{
+		{RefusedCall{Method: "tools/call", Tool: "private", HTTPStatus: 401}, "deepwiki refused the tool `private` (HTTP 401). If this tool needs an API key, " + saveKey},
+		{RefusedCall{Method: "resources/read", HTTPStatus: 403}, "deepwiki refused the request `resources/read` (HTTP 403). If this request needs an API key, " + saveKey},
+		{RefusedCall{Method: "tools/call", Tool: "private", HTTPStatus: 401, OffersSignIn: true}, "deepwiki refused the tool `private` (HTTP 401). Sign in for this tool with: mcpscope login deepwiki"},
+		{RefusedCall{Method: "prompts/get", HTTPStatus: 401, OffersSignIn: true}, "deepwiki refused the request `prompts/get` (HTTP 401). Sign in for this request with: mcpscope login deepwiki"},
+		{RefusedCall{Method: "tools/call", HTTPStatus: 401}, "deepwiki refused the request `tools/call` (HTTP 401). If this request needs an API key, " + saveKey},
+		{RefusedCall{Method: "tools/call", Tool: "{server}\x1b[2J" + strings.Repeat("a", 200), HTTPStatus: 401}, "deepwiki refused the tool `{server} [2J" + strings.Repeat("a", 85) + "...` (HTTP 401). If this tool needs an API key, " + saveKey},
+	} {
+		if got := (Server{Name: "deepwiki"}).Refused(tc.call).String(); got != tc.want {
+			t.Errorf("%+v:\n got %s\nwant %s", tc.call, got, tc.want)
+		}
+	}
+}
+
 // The words that people see are not the names inside the program.
 func TestWordsForPeople(t *testing.T) {
 	inside := regexp.MustCompile(`(?i)daemon|broker|tier|stdio|kill|vendor|vault|manifest|upstream|menu bar`)

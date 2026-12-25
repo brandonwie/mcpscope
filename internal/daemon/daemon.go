@@ -55,6 +55,8 @@ type ServerRuntimeView struct {
 	AccountStatus     string     `json:"account_status"` // as oauth_status, but right also for a paused server
 	TokenExpiresAt    *time.Time `json:"token_expires_at,omitempty"`
 	CacheMode         string     `json:"cache_mode"`
+
+	RefusedCall *failure.RefusedCall `json:"refused_call,omitempty"` // for an hour, see refused_call.go
 }
 
 // serverState is the connection to one upstream server. Write to it through
@@ -69,7 +71,9 @@ type serverState struct {
 	accountGen      uint64
 	connected       bool
 	connecting      bool
-	question        *question // the last one whether the server needs a sign-in. Guarded by Daemon.mu
+	question        *question    // the last one whether the server needs a sign-in. Guarded by Daemon.mu
+	refused         *refusedCall // nil when the server is not open, or refused nothing
+	worked          string       // the last tool that gave an agent an answer
 	lastError       string
 	upstreamSession string
 	upstreamProto   string
@@ -877,7 +881,7 @@ func (d *Daemon) listServerViews() []ServerRuntimeView {
 		if p.srv.Transport == "stdio" {
 			protocol = "stdio"
 		}
-		views = append(views, ServerRuntimeView{
+		view := ServerRuntimeView{
 			ID:                p.bid,
 			Name:              p.bid,
 			URL:               p.srv.URL,
@@ -895,7 +899,11 @@ func (d *Daemon) listServerViews() []ServerRuntimeView {
 			AccountStatus:     account,
 			TokenExpiresAt:    exp,
 			CacheMode:         cm,
-		})
+		}
+		if rt.refused != (failure.RefusedCall{}) {
+			view.RefusedCall = &rt.refused
+		}
+		views = append(views, view)
 	}
 	return views
 }
@@ -954,7 +962,11 @@ func (d *Daemon) handleServerAction(w http.ResponseWriter, r *http.Request) {
 		}
 		res, err := d.oauth.StartLoginWithOptions(r.Context(), id, srv.URL, loginOpts)
 		if err != nil && failure.NoSignIn(err.Error()) && d.needsNoSignIn(r.Context(), id, srv) {
-			writeAPIJSON(w, http.StatusOK, map[string]any{"success": true, "data": map[string]any{"server": id, "sign_in": "not_needed"}})
+			data := map[string]any{"server": id, "sign_in": "not_needed"}
+			if call := d.lastRefused(id); call != nil {
+				data["refused_call"] = call
+			}
+			writeAPIJSON(w, http.StatusOK, map[string]any{"success": true, "data": data})
 			return
 		}
 		if err != nil {

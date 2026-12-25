@@ -21,8 +21,8 @@ import (
 	"github.com/brandonwie/mcpscope/internal/stdio"
 )
 
-// answers is what a remote server does with a request, by method. A test changes it while the
-// server runs. The key "" stands for every other method.
+// answers is what a remote server does with a request, by method, or by "tools/call" and the name of a
+// tool. A test changes it while the server runs. The key "" stands for every other method.
 type answers map[string]func(w http.ResponseWriter, id json.RawMessage)
 
 func rpcAnswer(format string, args ...any) func(http.ResponseWriter, json.RawMessage) {
@@ -55,7 +55,12 @@ func wantsSignIn(server http.Handler) http.Handler {
 }
 
 func (a answers) reply(w http.ResponseWriter, req rpcRequest) {
-	answer, ok := a[req.Method]
+	var params struct{ Name string }
+	_ = json.Unmarshal(req.Params, &params)
+	answer, ok := a[req.Method+" "+params.Name]
+	if !ok {
+		answer, ok = a[req.Method]
+	}
 	if !ok {
 		answer = a[""]
 	}

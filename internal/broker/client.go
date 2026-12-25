@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/cache"
+	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/version"
 )
@@ -61,6 +62,8 @@ type ServerStatus struct {
 	CacheMode         string        `json:"cache_mode,omitempty"`
 	Health            *ServerHealth `json:"health,omitempty"`
 	TokenExpiresAt    *time.Time    `json:"token_expires_at,omitempty"`
+
+	RefusedCall *failure.RefusedCall `json:"refused_call,omitempty"` // of the last hour, at a server that needs no sign-in
 }
 
 // EffectiveOAuthStatus normalizes OAuth/connection state cleanly.

@@ -292,9 +292,10 @@ type upstream struct {
 	srv     manifest.ServerConfig
 	st      *serverState
 	g       grant
-	check   bool // the service asks, and not an agent
-	listing bool // the request is a part of a list that the service reads, see learnList
-	writes  bool // the request can change something at the server
+	check   bool   // the service asks, and not an agent
+	listing bool   // the request is a part of a list that the service reads, see learnList
+	writes  bool   // the request can change something at the server
+	tool    string // that the request calls, or empty
 }
 
 func (u upstream) cacheKey(method string, params json.RawMessage) string {
@@ -446,6 +447,7 @@ func (d *Daemon) callUpstreamTool(ctx context.Context, w http.ResponseWriter, u 
 		ev.Method = "gateway/tools/call"
 	}
 	// Hints affect caching only. Unknown tools also pass through the write barrier.
+	u.tool = tool
 	u.st.mu.Lock()
 	u.writes = !u.st.readOnlyTools[tool]
 	u.st.mu.Unlock()
@@ -476,6 +478,11 @@ func (d *Daemon) finishRPC(w http.ResponseWriter, u upstream, req rpcRequest, ev
 		return
 	}
 	d.lookAfter(u, started, err)
+	var r *refused
+	if errors.As(err, &r) {
+		d.refuse(w, req, ev, r, started)
+		return
+	}
 	w.Header().Set("X-MCPScope-Cache", ev.CacheStatus)
 	if err != nil {
 		words, _ := d.inWords(u.key.server, err)
@@ -641,6 +648,12 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 		d.changeServer(serverID, st, func() { st.connected = true })
 		return nil, err
 	}
+	var stranger *strangerRefused
+	if errors.As(err, &stranger) && req.Method != "tools/list" {
+		if refusal := d.refusedCall(ctx, u, req.Method, stranger.status); refusal != nil {
+			return nil, refusal
+		}
+	}
 	if err != nil {
 		d.failed(serverID, st, err, func() {
 			if req.Method != "tools/list" && isAnswer(err) {
@@ -655,6 +668,7 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 			st.upstreamSession = newSess
 		}
 		st.connected = true
+		st.callWorks(req.Method, u.tool)
 	})
 	if !u.listing {
 		d.works(u)
@@ -777,7 +791,7 @@ func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv mani
 	defer resp.Body.Close()
 
 	if signInMissing(srv, resp) {
-		return nil, "", oauth.ErrAuthRequired
+		return nil, "", &strangerRefused{resp.StatusCode}
 	}
 	if resp.StatusCode == http.StatusUnauthorized && srv.EffectiveAuthTier() == "vaulted_header" {
 		return nil, "", vaultRejected(serverID)
@@ -852,7 +866,7 @@ func (d *Daemon) postUpstreamNotification(ctx context.Context, serverID string, 
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 		if signInMissing(srv, resp) {
-			return oauth.ErrAuthRequired
+			return &strangerRefused{resp.StatusCode}
 		}
 		if resp.StatusCode != http.StatusUnauthorized {
 			return nil

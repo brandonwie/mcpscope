@@ -117,6 +117,36 @@ func TestAccountStatus(t *testing.T) {
 	check("signed in again during the pause", true)
 }
 
+// The app reads the refused call from the same JSON as everything else.
+func TestRefusedCallInTheSnapshot(t *testing.T) {
+	const call = `{"method":"tools/call","tool":"private","http_status":401,"offers_sign_in":false}`
+	home, path := fixture(t, &manifest.Manifest{
+		Servers: map[string]manifest.ServerConfig{"deepwiki": {Transport: "http", URL: "https://deepwiki.invalid/mcp"}, "notion": {Transport: "http", URL: "https://notion.invalid/mcp"}},
+		Repos: map[string]manifest.RepoConfig{"web-app": {Path: t.TempDir(), Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{
+			"deepwiki": {Enabled: true}, "notion": {Enabled: true},
+		}}},
+	})
+	stub(t, home, map[string]http.HandlerFunc{"/healthz": reply(upToDate), "/api/v1/servers": reply(`{"success":true,"data":{"servers":[
+		{"id":"deepwiki","name":"deepwiki","enabled":true,"connected":true,"tool_count":3,"oauth_status":"none","account_status":"none","refused_call":` + call + `},
+		{"id":"notion","name":"notion","enabled":true,"connected":true,"tool_count":3,"oauth_status":"none","account_status":"none"}]}}`)})
+	s := collect(t, path)
+	if got := codes(s.Attention); got != "call_refused deepwiki" {
+		t.Errorf("attention %s", got)
+	}
+	for name, want := range map[string]string{"deepwiki": call, "notion": ""} {
+		var row struct {
+			RefusedCall json.RawMessage `json:"refused_call"`
+		}
+		raw, err := json.Marshal(s.server(name))
+		if err == nil {
+			err = json.Unmarshal(raw, &row)
+		}
+		if err != nil || string(row.RefusedCall) != want {
+			t.Errorf("%s: refused_call is %s, want %q (%v)", name, row.RefusedCall, want, err)
+		}
+	}
+}
+
 // A service of version 0.3 says only whether a paused server has an account or a key.
 func TestAccountOfAPausedServerInAnOldService(t *testing.T) {
 	for _, tc := range []struct {

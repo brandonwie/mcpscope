@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/term"
 )
 
@@ -163,7 +164,31 @@ func TestTextOfALocalServer(t *testing.T) {
 	}
 }
 
+// A refused call is only a notice: the server works, and nobody has to do anything.
+func TestTextOfARefusedCall(t *testing.T) {
+	wiki := remote("deepwiki", "none")
+	wiki.ToolCount, wiki.RefusedCall = 3, &failure.RefusedCall{Method: "tools/call", Tool: "private", HTTPStatus: 401}
+	s := online([]Server{wiki}, repo("web-app", "deepwiki"))
+	s.Attention = attention(s)
+	want := `Everything works.
+
+  - deepwiki refused the tool ` + "`private`" + ` (HTTP 401)
+    It shows its tools to everybody, but this call of an agent failed. If it
+    needs an API key, save one.
+    mcpscope vault set-header deepwiki <header> --value-stdin
+
+web-app  /code/web-app  Claude Code
+  on  deepwiki  remote  3 tools
+`
+	if got := text(s, "", false); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
 func TestHeadline(t *testing.T) {
+	refused, alsoRefused := remote("deepwiki", "none"), remote("github", "none")
+	refused.RefusedCall = &failure.RefusedCall{Method: "tools/call", Tool: "private", HTTPStatus: 401}
+	alsoRefused.RefusedCall = refused.RefusedCall
 	paused, alsoPaused := remote("sentry", "disabled"), remote("figma", "disabled")
 	paused.Killed, alsoPaused.Killed = true, true
 	for want, s := range map[string]*Snapshot{
@@ -171,8 +196,12 @@ func TestHeadline(t *testing.T) {
 		"Everything works except what you paused.": online([]Server{paused}, repo("web-app", "sentry")),
 		"1 thing needs your attention, and 2 servers are paused.": online(
 			[]Server{paused, alsoPaused, remote("linear", "sign_in_required")}, repo("web-app", "figma", "linear", "sentry")),
-		"MCPScope is not working.":                    {Catalog: []Server{paused}, Repos: []Repo{repo("web-app", "sentry")}},
-		"1 thing needs your attention.":               online([]Server{remote("linear", "sign_in_required")}, repo("web-app", "linear")),
+		"MCPScope is not working.":                                 {Catalog: []Server{paused}, Repos: []Repo{repo("web-app", "sentry")}},
+		"1 thing needs your attention.":                            online([]Server{remote("linear", "sign_in_required")}, repo("web-app", "linear")),
+		"Everything works.\n\n  - deepwiki":                        online([]Server{refused, alsoRefused}, repo("web-app", "deepwiki", "github")),
+		"Everything works except what you paused.\n\n  - deepwiki": online([]Server{refused, paused}, repo("web-app", "deepwiki", "sentry")),
+		"1 thing needs your attention, and 1 server is paused.": online(
+			[]Server{refused, paused, remote("linear", "sign_in_required")}, repo("web-app", "deepwiki", "linear", "sentry")),
 		"No repository is connected yet. Connect one": online(nil),
 	} {
 		s.Attention = attention(s)

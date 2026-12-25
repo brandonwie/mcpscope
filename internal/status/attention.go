@@ -27,7 +27,7 @@ type Attention struct {
 const (
 	Critical = "critical" // nothing works
 	Warning  = "warning"  // something does not work
-	Info     = "info"     // a person chose this
+	Info     = "info"     // nothing is wrong: a person chose this, or it is only a notice
 )
 
 var severities = []string{Critical, Warning, Info}
@@ -154,6 +154,22 @@ var rules = []struct {
 		command: "{help}",
 	},
 	{
+		applies: func(s subject) bool {
+			return s.server != nil && s.server.RefusedCall != nil && s.server.RefusedCall.OffersSignIn
+		},
+		code: "call_refused", severity: Info, action: "sign_in",
+		title:   "{server} {refused}",
+		detail:  "It shows its tools to everybody, but this call of an agent failed. Sign in for it.",
+		command: "mcpscope login {server}",
+	},
+	{
+		applies: func(s subject) bool { return s.server != nil && s.server.RefusedCall != nil },
+		code:    "call_refused", severity: Info, action: "set_header",
+		title:   "{server} {refused}",
+		detail:  "It shows its tools to everybody, but this call of an agent failed. If it needs an API key, save one.",
+		command: "mcpscope vault set-header {server} {header} --value-stdin",
+	},
+	{
 		applies: func(s subject) bool { return s.repo != nil && !s.repo.PathExists },
 		code:    "repo_missing", severity: Warning, action: "remove_repo",
 		title:   "The folder of {repo} is missing",
@@ -168,6 +184,12 @@ var rules = []struct {
 		command: "{repair}",
 	},
 }
+
+// paused reports an item about something that does not work because a person chose that.
+func (a Attention) paused() bool { return a.Code == "server_paused" }
+
+// notice reports an item about something that works.
+func (a Attention) notice() bool { return a.Severity == Info && !a.paused() }
 
 // attention lists what needs a person now, most severe first. Without a daemon the rows
 // hold no live state, so what only the daemon knows drops out by itself.
@@ -269,7 +291,11 @@ func (s subject) words() *strings.Replacer {
 		if why.Fix != "" {
 			why.Fix = " " + why.Fix + "."
 		}
-		return strings.NewReplacer("{server}", s.server.Name, "{repos}", list(s.usedBy),
+		refused := ""
+		if s.server.RefusedCall != nil {
+			refused = s.server.RefusedCall.String()
+		}
+		return strings.NewReplacer("{server}", s.server.Name, "{repos}", list(s.usedBy), "{refused}", refused,
 			"{header}", header, "{headers}", headers, "{cause}", why.Cause, "{fix}", why.Fix, "{help}", help)
 	default:
 		files, folders := s.repo.unwritten, "that folder"

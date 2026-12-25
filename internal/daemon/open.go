@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"path/filepath"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
@@ -41,8 +42,10 @@ func (d *Daemon) forgetAnswer(id string) {
 // question asks a server whether it needs a sign-in. There is one at a time for each server, and whoever
 // wants to know the answer waits for its end.
 type question struct {
-	done chan struct{} // closed at the end
-	err  error         // of the last request, valid after the end
+	asked  time.Time
+	done   chan struct{} // closed at the end. The fields below are for whoever waited for that
+	err    error         // of the last request
+	signIn bool          // the server offers one, see staysOpen
 }
 
 func (q *question) over() bool {
@@ -74,20 +77,36 @@ func (d *Daemon) askLocked(id string) *question {
 	if _, unknown := d.withoutSignIn(id, st.srv); !unknown {
 		return nil
 	}
-	if st.question == nil || st.question.over() {
-		q := &question{done: make(chan struct{})}
-		st.question = q
-		srv := st.srv
-		ctx, done := st.connects(d.root) // at once, so whoever changed the settings can wait for the answer
-		go func() {
-			q.err = d.tryWithoutSignIn(ctx, id, srv, st)
-			d.mu.Lock() // so whoever sees that the service does not wait any more can ask again
-			defer d.mu.Unlock()
-			done()
-			close(q.done)
-		}()
+	if st.question != nil && !st.question.over() {
+		return st.question
 	}
-	return st.question
+	srv := st.srv
+	return d.startLocked(st, func(ctx context.Context, q *question) { q.err = d.tryWithoutSignIn(ctx, id, srv, st) })
+}
+
+// startLocked puts a question to the server of st. ask finds the answer. It needs d.mu.
+func (d *Daemon) startLocked(st *serverState, ask func(context.Context, *question)) *question {
+	q := &question{asked: time.Now().Round(0), done: make(chan struct{})}
+	st.question = q
+	ctx, done := st.connects(d.root) // at once, so whoever changed the settings can wait for the answer
+	go func() {
+		ask(ctx, q)
+		d.mu.Lock() // so whoever sees that the service does not wait any more can ask again
+		defer d.mu.Unlock()
+		done()
+		close(q.done)
+	}()
+	return q
+}
+
+// wait returns the error of the question, or the one of ctx when that ends first.
+func (q *question) wait(ctx context.Context) error {
+	select {
+	case <-q.done:
+		return q.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // ask finds out whether server id needs a sign-in, when nobody knows. It returns the error of the server.
@@ -98,12 +117,7 @@ func (d *Daemon) ask(ctx context.Context, id string) error {
 	if q == nil {
 		return nil
 	}
-	select {
-	case <-q.done:
-		return q.err
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return q.wait(ctx)
 }
 
 // asStranger marks the context of requests that go out without a sign-in, also when the vault has one by

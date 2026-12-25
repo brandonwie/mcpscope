@@ -90,6 +90,9 @@ type Server struct {
 	EnvNames          []string   `json:"env_names"`                // never the values
 	AccountStatus     string     `json:"account_status,omitempty"` // as oauth_status, but right also for a paused server
 
+	// The call of an agent that the server refused in the last hour, although it needs no sign-in.
+	RefusedCall *failure.RefusedCall `json:"refused_call,omitempty"`
+
 	toSave []string // the headers whose values a person has to save
 	log    string   // the file with the messages of a local command, if there are any
 }
@@ -362,6 +365,7 @@ func (row *Server) addLive(st broker.ServerStatus) {
 	row.ToolCount, row.ReadOnlyToolCount = st.ToolCount, st.ReadOnlyToolCount
 	row.LastError = failure.Clean(st.LastError)
 	row.TokenExpiresAt = st.TokenExpiresAt
+	row.RefusedCall = st.RefusedCall
 }
 
 func (s *Snapshot) addRepos(m *manifest.Manifest) {

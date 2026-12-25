@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 )
@@ -44,6 +45,7 @@ type runtimeView struct {
 	paused, connected    bool
 	lastError            string
 	tools, readOnlyTools int
+	refused              failure.RefusedCall
 }
 
 // authView is what status shows about the sign-in of one server. The stamp also moves
@@ -212,6 +214,9 @@ func (v *runtimeView) add(st *serverState) {
 	if st.lastError != "" && (v.lastError == "" || st.lastError < v.lastError) {
 		v.lastError = st.lastError
 	}
+	if st.refused != nil && !st.refused.old {
+		v.refused = st.refused.RefusedCall
+	}
 }
 
 // refresh looks for everything that changes without a request to this daemon.
@@ -220,6 +225,7 @@ func (d *Daemon) refresh() {
 	d.maybeReloadManifest()
 	d.refreshAuth("")
 	d.refreshFolders()
+	d.ageRefusedCalls()
 }
 
 // keepToken puts the file of the local token back when it is gone, and takes over a token that
