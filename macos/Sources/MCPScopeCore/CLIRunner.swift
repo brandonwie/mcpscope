@@ -9,14 +9,14 @@ public enum CLIRunnerError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .binaryNotFound:
-            return "Could not find the `mcpscope` helper binary. Build with scripts/build-app.sh or set MCPSCOPE_BIN."
+            return "MCPScope cannot find its command line tool. Install MCPScope again, or set MCPSCOPE_BIN when you build it yourself."
         case let .executionFailed(code, stderr):
             let trimmed = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? "mcpscope exited with code \(code)" : trimmed.inWordsOfApp
         case let .decodeFailed(msg):
-            return "Failed to decode mcpscope output: \(msg)"
+            return "MCPScope does not understand the answer of its command line tool: \(msg)"
         case let .timedOut(command, seconds):
-            return "`mcpscope \(command)` did not finish within \(seconds) seconds, so it was stopped."
+            return "The command mcpscope \(command) did not finish within \(seconds) seconds, so MCPScope stopped it."
         }
     }
 }
