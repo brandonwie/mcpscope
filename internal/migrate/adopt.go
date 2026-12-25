@@ -310,7 +310,7 @@ func (c *connection) checkFiles() error {
 		if strings.HasPrefix(a.Status, "refused") {
 			c.rep.BlockedFiles = append(c.rep.BlockedFiles, fileNote(a))
 			review = review || strings.HasSuffix(a.Repair, "--takeover-foreign")
-		} else if a.Detail != "" {
+		} else if a.Detail != "" && (!a.Exposed || slices.Contains(c.repo.Vendors, a.Vendor)) { // cleanFiles does the others
 			c.rep.Notes = append(c.rep.Notes, renderer.Tilde(a.Path)+": "+a.Detail+".")
 		}
 	}

@@ -50,6 +50,11 @@ func setupRender(fs *flag.FlagSet) action {
 		}
 		if !*asJSON {
 			printRender(term.New(os.Stdout), rep)
+			for _, a := range rep.Actions {
+				if a.Exposed && !refused(a) { // the error names the others
+					say("%s: %s. Repair it with: %s\n", tilde(a.Path), a.Detail, a.Repair)
+				}
+			}
 			for _, slug := range slices.Sorted(maps.Keys(m.Repos)) {
 				if why := codexStopped(m, slug); why != "" && (*repo == "" || *repo == slug) {
 					say("%s\n", why) // although the files are as they should be
@@ -78,7 +83,9 @@ func printRender(p *term.Printer, rep *renderer.Report) {
 	same := 0
 	for _, a := range rep.Actions {
 		if a.Status == "unchanged" {
-			same++
+			if !a.Exposed { // MCPScope does not need that file
+				same++
+			}
 			continue
 		}
 		if refused(a) { // the error names it, with the reason

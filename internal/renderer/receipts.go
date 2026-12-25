@@ -57,6 +57,7 @@ type reconciler struct {
 	settings          *JSONDoc // Claude Code's own, as they were at first
 	lock              string   // of a Git command that still changes the folder
 	unlinked          bool     // an old link is gone, and the files in its place have to come
+	way               string   // see wayOut
 }
 
 const pluginDir = ".agents/plugins/" + agyPluginName
@@ -179,6 +180,7 @@ func (r *reconciler) attachAll(dir string, agents []string, save func() error) (
 			break
 		}
 	}
+	r.tellExposed(dir, before)
 	actions := r.report.Actions[before:]
 	slices.SortStableFunc(actions, func(a, b Action) int { return byPlaceIn(agents)(a.Vendor, b.Vendor) })
 	return actions, err

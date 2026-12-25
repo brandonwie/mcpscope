@@ -81,7 +81,7 @@ func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
 	if at.tracked, err = git.shares(v), git.sharedErr; at.tracked {
 		at.seen = trackedReason
 	} else if err == nil && !r.clean {
-		at.seen, err = whySeen(wt, v, git.seen[v]), git.seenErr
+		at.seen, err = seenReason(git.seen[v]), git.seenErr
 	}
 	if err != nil {
 		if _, e := gitrepo.Locate(wt); !errors.Is(e, gitrepo.ErrNotGit) && !errors.Is(e, os.ErrNotExist) {
@@ -100,15 +100,8 @@ func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
 	return at, nil
 }
 
-// whySeen says why MCPScope may not write its access token into the config of an agent in a folder,
-// although Git does not share the file. seen is the rule that shows it.
-func whySeen(wt, v, seen string) string {
-	if text, _ := os.ReadFile(filepath.Join(wt, agentFiles[v][0])); seen != "" && ownText.Match(text) {
-		return "Git sees this file with the access token of MCPScope in it, because " + seen // a rule came later
-	}
-	return seenReason(seen)
-}
-
+// seenReason says why MCPScope may not write its access token into the config of an agent in a folder,
+// although Git does not share the file. why is the rule that shows it. See tellExposed for a file that has it.
 func seenReason(why string) string {
 	if why == "" {
 		return ""

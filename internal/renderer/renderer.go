@@ -66,6 +66,8 @@ type Action struct {
 	Status string `json:"status"`
 	Detail string `json:"detail,omitempty"` // the reason in plain words
 	Repair string `json:"repair,omitempty"` // the command that lets MCPScope write the file
+	// Git sees the access token of MCPScope in the file. Repair takes it out, also when MCPScope does not need the file.
+	Exposed bool `json:"exposed,omitempty"`
 }
 
 func (a Action) changed() bool { return a.Status == "updated" || a.Status == "removed" }

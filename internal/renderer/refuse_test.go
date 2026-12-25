@@ -55,7 +55,8 @@ func TestRefusalNamesEachFileTheReasonAndTheRepair(t *testing.T) {
 		"these 4 files",
 		"~/web-app/.mcp.json: somebody changed the entry notion after MCPScope wrote it. Repair it with: mcpscope adopt ~/web-app --takeover-foreign\n",
 		"~/web-app/.codex/config.toml: somebody changed the entry notion after MCPScope wrote it. Repair it with: mcpscope adopt ~/web-app --takeover-foreign\n",
-		"~/web-app/.agents/plugins/mcpscope-repo: Git tracks this file, so MCPScope does not change it. Repair it with: mcpscope adopt ~/web-app --vendors claude,codex,opencode\n",
+		"~/web-app/.agents/plugins/mcpscope-repo: Git tracks this file with the access token of MCPScope in it, so MCPScope does not change it. " +
+			"Repair it with: git -C ~/web-app rm --cached -f " + agyConfig + " && mcpscope adopt ~/web-app\n",
 		"~/web-app/.opencode/opencode.json: it is not plain JSON (it has comments or an error), so MCPScope cannot edit it without losing something. Repair it with: mcpscope adopt ~/web-app --vendors claude,codex,agy",
 	} {
 		if !strings.Contains(err.Error(), want) {
