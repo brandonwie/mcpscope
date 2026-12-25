@@ -4,23 +4,33 @@ import SwiftUI
 /// The board: a row for each server, and a checkbox for each repository.
 struct ServersTable: View {
     typealias Order = KeyPathComparator<ServerRow>
-    /// More columns than this do not fit beside the inspector.
-    private static let mostColumns = 6
-    private static let rowHeight: CGFloat = 28
 
     @Environment(AppStore.self) private var store
     let rows: [ServerRow]
     @Binding var order: [Order]
     @Binding var selection: String?
 
+    /// The width of the table. It begins with that of the normal window beside the inspector.
+    @State private var room: CGFloat = 650
+    /// What a scroll bar that is always there takes from it. The bar goes away when there are few rows, and then no
+    /// column must come or go.
+    @State private var scrollBar = scrollBarWidth
+    /// The widths of the columns by their names, after the user has dragged one.
+    @State private var chosenWidths: [String: CGFloat] = [:]
+
     var body: some View {
-        table
+        let columns = columns
+        table(columns.all)
             .tableStyle(.inset(alternatesRowBackgrounds: false))
-            .environment(\.defaultMinListRowHeight, Self.rowHeight)
+            .environment(\.defaultMinListRowHeight, 28)
             // A server that the search hides has no row that could come into sight.
-            .background(TableBridge(widths: widths, spacing: hasRepoColumns ? 9 : 12, selection: rows.first { $0.name == selection }?.name))
+            .background(TableBridge(columns: columns.all.map { .init(name: $0.kind.name, width: $0.width) }, spacing: columns.spacing,
+                                    selection: rows.first { $0.name == selection }?.name) { chosenWidths = $0 })
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
+            // The user can plug in a mouse.
+            .onReceive(NotificationCenter.default.publisher(for: NSScroller.preferredScrollerStyleDidChangeNotification)) { _ in scrollBar = scrollBarWidth }
             .contextMenu(forSelectionType: String.self) { names in
-                if let server = names.first.flatMap(store.server) { ServerMenuItems(server: server) }
+                if let server = names.first.flatMap(store.server) { ServerMenuItems(server: server, hasMainActions: true) }
             } primaryAction: { _ in
                 store.preferences.showsInspector = true
             }
@@ -28,119 +38,126 @@ struct ServersTable: View {
             .accessibilityLabel("Servers")
     }
 
-    private var hasRepoColumns: Bool {
-        if #available(macOS 14.4, *) { return store.repos.count <= Self.mostColumns }
-        return false
-    }
-
-    /// Together they fill the normal window beside the inspector.
-    private var widths: [CGFloat?] {
-        hasRepoColumns ? [108, 97, 48, 36] + store.repos.map { _ in nil } : [168, 97, 48, 36, 220]
-    }
-
     @ViewBuilder
-    private var table: some View {
-        if #available(macOS 14.4, *), hasRepoColumns {
+    private func table(_ columns: [ServerColumns.Column]) -> some View {
+        if #available(macOS 14.4, *) {
             Table(rows, selection: $selection, sortOrder: $order) {
-                facts
-                TableColumnForEach(store.repos) { repo in
-                    TableColumn(repo.slug, sortUsing: Order(\.[rankIn: repo.slug])) { row in
-                        RepoCheckbox(server: row.name, repo: repo)
-                    }
-                    .width(min: 34, ideal: 52, max: 150)
-                    .alignment(.center)
-                }
+                TableColumnForEach(columns) { column($0.kind, width: $0.width) }
+            }
+        } else if columns.count > 3 {
+            // This version cannot build columns from a list.
+            Table(rows, selection: $selection, sortOrder: $order) {
+                column(.server)
+                column(.state)
+                column(.type)
+                column(.tools)
+                column(.usedBy)
             }
         } else {
             Table(rows, selection: $selection, sortOrder: $order) {
-                facts
-                TableColumn("Used By", sortUsing: Order(\.usedBy.count, order: .reverse)) { row in
-                    Text(store.users(of: row)).lineLimit(1).truncationMode(.tail).help(row.usedBy.joined(separator: "\n"))
-                }
-                .width(min: 80, ideal: 210)
+                column(.server)
+                column(.state)
+                column(.usedBy)
             }
         }
     }
 
-    @TableColumnBuilder<ServerRow, Order>
-    private var facts: some TableColumnContent<ServerRow, Order> {
-        TableColumn("Server", sortUsing: ServerQuery.byName[0]) { row in
-            Text(row.name)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .help(row.target.isEmpty ? row.name : "\(row.name)\n\(row.target)")
-        }
-        .width(min: 90, ideal: 108)
-        TableColumn("State", sortUsing: Order(\.urgency)) { row in
-            if let state = row.state { StateLabel(state: state) }
-        }
-        .width(min: 95, ideal: 97)
-        TableColumn("Type", sortUsing: Order(\.type)) { row in
-            Text(row.type).help(row.target)
-        }
-        .width(min: 47, ideal: 48, max: 90)
-        TableColumn("Tools", sortUsing: Order(\.toolCount, order: .reverse)) { row in
-            ToolCount(row: row)
-        }
-        .width(min: 34, ideal: 36, max: 70)
-        .alignment(.trailing)
+    private func column(_ kind: ServerColumns.Kind, width: CGFloat = 0) -> some TableColumnContent<ServerRow, Order> {
+        TableColumn(heading(of: kind, width: width), sortUsing: kind.order) { ServerCell(store: store, row: $0, kind: kind) }
+            .width(min: kind.leastWidth)
+            .alignment(kind.alignment)
+    }
+
+    /// The names of all servers count, so that nothing moves while the user types a search.
+    private var columns: ServerColumns {
+        var isFree = false
+        if #available(macOS 14.4, *) { isFree = true }
+        let repos = store.repos.map(\.slug)
+        // The other columns always have room for the arrow.
+        let sorted = ([.type, .tools] + repos.map(ServerColumns.Kind.repo)).first(where: isSorted)
+        return ServerColumns(room: room - scrollBar, repos: repos, isFree: isFree, longestName: TextWidth.ofLongest(store.servers.map(\.name)) + 8,
+                             sorted: sorted.map { .init($0, needs: TextWidth.ofHeading($0.name, isSorted: true)) }) { TextWidth.ofHeading($0) }
+    }
+
+    private func isSorted(by kind: ServerColumns.Kind) -> Bool { order.first?.keyPath == kind.order.keyPath }
+
+    /// The names of repositories can be long. The other headings fit.
+    private func heading(of kind: ServerColumns.Kind, width: CGFloat) -> String {
+        guard case let .repo(slug) = kind else { return kind.name }
+        let isSorted = isSorted(by: kind)
+        return ServerColumns.cut(slug, to: chosenWidths[slug] ?? width) { TextWidth.ofHeading($0, isSorted: isSorted) }
     }
 }
 
-/// A word with its symbol.
-struct StateLabel: View {
-    let state: ServerState
+/// Bars that appear only while the user scrolls lie above the table.
+@MainActor
+private var scrollBarWidth: CGFloat {
+    NSScroller.preferredScrollerStyle == .legacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+}
 
-    var body: some View {
-        HStack(spacing: 5) {
-            // VoiceOver reads the word, and that is enough.
-            if let glyph = state.glyph { GlyphView(glyph: glyph, size: 12).frame(width: 14).accessibilityHidden(true) }
-            Text(state.word).lineLimit(1)
+private extension ServerColumns.Kind {
+    var name: String {
+        switch self {
+        case .server: return "Server"
+        case .state: return "State"
+        case .type: return "Type"
+        case .tools: return "Tools"
+        case .usedBy: return "Used By"
+        case let .repo(slug): return slug
         }
-        .help(state.word)
+    }
+
+    var order: ServersTable.Order {
+        switch self {
+        case .server: return ServerQuery.byName[0]
+        case .state: return .init(\.urgency)
+        case .type: return .init(\.type)
+        case .tools: return .init(\.toolCount, order: .reverse)
+        case .usedBy: return .init(\.usedBy.count, order: .reverse)
+        case let .repo(slug): return .init(\.[rankIn: slug])
+        }
+    }
+
+    var alignment: TableColumnAlignment {
+        switch self {
+        case .server, .state, .type, .usedBy: return .leading
+        case .tools: return .trailing
+        case .repo: return .center
+        }
+    }
+
+    /// The user cannot make a column narrower.
+    var leastWidth: CGFloat {
+        switch self {
+        case .server, .state, .usedBy: return 80
+        case .type: return 46
+        case .tools, .repo: return 34
+        }
     }
 }
 
-private struct ToolCount: View {
-    let row: ServerRow
+/// The width of short texts in a table, for the choice of its columns.
+@MainActor
+enum TextWidth {
+    private struct Heading: Hashable { let text: String, isSorted: Bool }
+    private static var headings: [Heading: CGFloat] = [:]
 
-    var body: some View {
-        if let count = row.toolCount {
-            Text(count, format: .number).monospacedDigit()
-        } else {
-            Text(verbatim: "–")
-                .foregroundStyle(.detail)
-                .help("MCPScope does not know the tools of this server")
-                .accessibilityLabel("Not known")
-        }
+    /// With the room that the system leaves free around a heading. The one of the sorted column is bold and has an arrow.
+    static func ofHeading(_ text: String, isSorted: Bool = false) -> CGFloat {
+        let heading = Heading(text: text, isSorted: isSorted)
+        if let width = headings[heading] { return width }
+        // The names of the repositories seldom change, and each has only a few short forms.
+        if headings.count > 1000 { headings = [:] }
+        let cell = NSTableHeaderCell(textCell: text)
+        if isSorted, let font = cell.font { cell.font = .boldSystemFont(ofSize: font.pointSize) }
+        let width = (cell.cellSize.width + (isSorted ? 28 : 4)).rounded(.up)
+        headings[heading] = width
+        return width
     }
-}
 
-/// The switch of one server in one repository. MCPScope has none in a repository that it only reads, and none for a
-/// server with own sign-in.
-private struct RepoCheckbox: View {
-    @Environment(AppStore.self) private var store
-    let server: String
-    let repo: RepoRow
-
-    var body: some View {
-        if let row = store.server(server).map(repo.row(for:)) {
-            if store.hasSwitch(row, in: repo) {
-                Toggle("\(server) in \(repo.slug)", isOn: Binding(
-                    get: { row.enabled },
-                    set: { store.setServer(server, in: repo.slug, on: $0) }
-                ))
-                .toggleStyle(.checkbox)
-                .labelsHidden()
-                .overlay(alignment: .trailing) {
-                    LateProgress(isActive: store.isPending(.serverInRepo(server: server, repo: repo.slug))).offset(x: 20)
-                }
-            } else if repo.isReadOnly, row.enabled {
-                Image(systemName: "checkmark")
-                    .foregroundStyle(.detail)
-                    .help("\(repo.slug) is read only. Its agents use their own settings.")
-                    .accessibilityLabel("On, read only")
-            }
-        }
+    /// Texts with the same number of letters are not equally wide, so some more than one count.
+    static func ofLongest(_ texts: [String]) -> CGFloat {
+        let font = NSFont.preferredFont(forTextStyle: .body)
+        return texts.sorted { $0.count > $1.count }.prefix(5).map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max()?.rounded(.up) ?? 0
     }
 }

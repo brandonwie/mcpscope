@@ -1,16 +1,20 @@
 import Foundation
 import MCPScopeCore
 
-/// One request of an agent in words for people.
-///
-/// Each new request builds the whole list again, but the table shows only some of its rows. So the words are made when
-/// somebody reads them.
+/// One request of an agent in words for people. `RequestRows` keeps the rows, because the words take time.
 public struct RequestRow: Identifiable, Equatable, Sendable {
     public var id: String { event.id }
     public let event: ActivityEvent
     /// The name of the server in the catalog. The service also reports work that belongs to no server.
     public let server: String
     public let repo: String?
+    /// What the agent asked for.
+    public let request: String
+    /// How it ended, in a few words. Nil when the server simply answered.
+    public let result: String?
+    public let glyph: StateGlyph?
+    /// The columns and the error, ready for a search.
+    private let searchText: String
 
     /// - Parameter names: The names of the servers in the catalog by their broker ID, which an event has.
     public init(_ event: ActivityEvent, names: [String: String]) {
@@ -24,17 +28,13 @@ public struct RequestRow: Identifiable, Equatable, Sendable {
         } else {
             (server, repo) = (names[event.server] ?? event.server, event.repo)
         }
+        request = RequestWords.request(of: event)
+        (result, glyph) = RequestWords.ending(of: event)
+        searchText = Self.searchable([server, request, event.method, repo, result, event.error].compactMap { $0 }.joined(separator: "\n"))
     }
 
-    public var request: String { RequestRow.words(for: event) }
-
-    /// How it ended, in a few words. Nil when the server simply answered.
-    public var result: String? { RequestRow.ending(of: event).words }
-
-    public var glyph: StateGlyph? { RequestRow.ending(of: event).glyph }
-
     /// How long the server took. Nil when the request never reached it.
-    public var duration: String? { event.blocked == nil ? RequestRow.duration(event.latencyMS) : nil }
+    public var duration: String? { event.blocked == nil ? RequestWords.duration(event.latencyMS) : nil }
 
     /// True when the agent did not get what it asked for. That includes a request that a pause has stopped: it is no
     /// fault, but it is what somebody looks for who wonders why an agent cannot use a server.
@@ -42,87 +42,17 @@ public struct RequestRow: Identifiable, Equatable, Sendable {
 
     /// - Parameter search: Each of its words must be in one of the columns or in the error.
     public func matches(_ search: String) -> Bool {
-        let words = search.split(whereSeparator: \.isWhitespace)
-        guard !words.isEmpty else { return true }
-        let columns = [server, request, event.method, repo, result, event.error].compactMap { $0 }
-        return words.allSatisfy { word in columns.contains { $0.localizedStandardContains(word) } }
-    }
-}
-
-// MARK: - Words
-
-extension RequestRow {
-    private static func words(for event: ActivityEvent) -> String {
-        if let tool = event.tool, !tool.isEmpty, event.method != "worktree/sync" { return tool }
-        switch event.method {
-        case "initialize": return "Start of a session"
-        case "tools/list": return "List of tools"
-        case "tools/call": return "Tool call"
-        case "resources/list": return "List of resources"
-        case "resources/templates/list": return "List of resource templates"
-        case "resources/read": return "Resource"
-        case "prompts/list": return "List of prompts"
-        case "prompts/get": return "Prompt"
-        case "gateway/mcpscope_list": return "List of live servers"
-        case "gateway/mcpscope_search_tools": return "Search for tools"
-        case "gateway/mcpscope_call_tool": return "Tool call"
-        case "worktree/sync": return "Update of worktree files"
-        default: return event.method
-        }
+        search.isEmpty || Self.searchable(search).split(whereSeparator: \.isWhitespace).allSatisfy { searchText.contains($0) }
     }
 
-    private static func ending(of event: ActivityEvent) -> (words: String?, glyph: StateGlyph?) {
-        switch event.blocked {
-        case nil: break
-        case "paused": return ("Blocked: paused", .paused)
-        case "off": return ("Blocked: off", nil)
-        case "signed_out": return ("Blocked: signed out", .problem)
-        case "key_missing": return ("Blocked: key missing", .problem)
-        default: return ("Blocked", .problem)
-        }
-        if event.failed { return (shortError(event), .problem) }
-        if event.isCacheHit { return ("From cache", nil) }
-        return (event.cacheStatus == "COALESCED" ? "Shared answer" : nil, nil)
+    private static func searchable(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
     }
 
-    /// The reason in a few words. The whole text stands below the table.
-    private static func shortError(_ event: ActivityEvent) -> String {
-        let error = (event.error ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        func has(_ pattern: some RegexComponent) -> Bool { error.firstMatch(of: pattern) != nil }
-        if has(#/context canceled$/#) { return "Cancelled by the agent" }
-        if has(#/disabled or revoked while calling/#) { return "Turned off meanwhile" }
-        // An older service gives no reason code for a request that it stops itself, only these words.
-        if has(#/is currently disabled/#) { return "Blocked: off or paused" }
-        if has(#/is routed through the Plane B gateway/#) { return "Blocked: live through the gateway" }
-        if has(#/sign-in required|requires sign-in|rejected OAuth token/#) { return "Signed out" }
-        if has(#/missing (a )?vaulted header/#) { return "Key missing" }
-        if has(#/rejected vaulted header/#) { return "Key not accepted" }
-        if has(#/deadline exceeded|timed? ?out/#.ignoresCase()) { return "No answer in time" }
-        if has(#/no such host|connection re(fused|set)|no route to host|network is (unreachable|down)|EOF$/#) { return "Not reachable" }
-        if let code = error.firstMatch(of: #/HTTP ([1-5]\d\d)/#)?.1 ?? (error.isEmpty ? Substring("\(event.statusCode)") : nil) {
-            switch code {
-            case "401", "403": return "Not allowed (HTTP \(code))"
-            case "429": return "Too many requests (HTTP 429)"
-            case "504": return "No answer in time (HTTP 504)"
-            default: return "Failed (HTTP \(code))"
-            }
-        }
-        return error.hasPrefix("MCPScope: ") ? String(error.dropFirst("MCPScope: ".count)) : error
-    }
-
-    static func duration(_ milliseconds: Int64) -> String {
-        switch milliseconds {
-        case ..<1: return "< 1 ms"
-        case ..<1000: return "\(milliseconds) ms"
-        case ..<60_000: return (Double(milliseconds) / 1000).formatted(.number.precision(.fractionLength(1))) + " s"
-        default: return "\(milliseconds / 60_000) min \(milliseconds % 60_000 / 1000) s"
-        }
-    }
-
-    /// The time alone, or with the day when it was not today.
+    /// The time alone, or the day with a shorter time when it was not today.
     public static func time(_ date: Date, seconds: Bool = true, calendar: Calendar = .current) -> String {
-        let time = date.formatted(date: .omitted, time: seconds ? .standard : .shortened)
-        return calendar.isDateInToday(date) ? time : date.formatted(.dateTime.day().month(.abbreviated)) + ", " + time
+        calendar.isDateInToday(date) ? date.formatted(date: .omitted, time: seconds ? .standard : .shortened)
+            : date.formatted(.dateTime.day().month(.abbreviated).hour().minute())
     }
 
     /// Everything about the request, for the clipboard.
@@ -136,9 +66,40 @@ extension RequestRow {
     }
 }
 
+/// The rows of the requests. Each letter of a search and each new request build the list again, and nearly all of its
+/// requests were there before. So a row is made only once.
+@MainActor
+public final class RequestRows {
+    private var names: [String: String] = [:]
+    private var rows: [RequestRow.ID: RequestRow] = [:]
+    /// How many rows it has made. For a check.
+    public private(set) var made = 0
+
+    public init() {}
+
+    public func rows(for events: [ActivityEvent], names: [String: String]) -> [RequestRow] {
+        // Another name changes the words. Old requests leave the list one after the other, so all go at once now and then.
+        if names != self.names || rows.count > 4 * ActivityLog.limit { (self.names, rows) = (names, [:]) }
+        return events.map { event in
+            if let row = rows[event.id] { return row }
+            let row = RequestRow(event, names: names)
+            rows[event.id] = row
+            made += 1
+            return row
+        }
+    }
+}
+
 extension AppStore {
     /// The names of the servers by the ID that a request has.
     var namesByBrokerID: [String: String] {
         Dictionary(servers.map { ($0.brokerKey, $0.name) }) { first, _ in first }
+    }
+
+    /// The requests to one server. Servers with the same account have the same requests, because the service sees only
+    /// the account.
+    public func requests(_ events: [ActivityEvent], to server: String) -> [ActivityEvent] {
+        let id = self.server(server)?.brokerKey ?? server
+        return events.filter { $0.server == id }
     }
 }

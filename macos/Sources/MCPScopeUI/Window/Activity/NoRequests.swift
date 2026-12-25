@@ -9,9 +9,8 @@ struct NoRequests: View {
     let onlyProblems: Bool
 
     var body: some View {
-        if !search.isEmpty {
-            ContentUnavailableView.search(text: search)
-        } else if store.activity.events.isEmpty {
+        let events = store.activity.events
+        if events.isEmpty {
             if let problem = store.serviceProblem {
                 ServiceProblem(problem: problem)
             } else if let error {
@@ -25,15 +24,18 @@ struct NoRequests: View {
                         store.loadActivity()
                     }
                 }
-            } else if store.activity.isLoading || store.overall == .starting {
+            } else if !store.activity.hasLoaded || store.overall == .starting {
                 ProgressView()
             } else {
                 nothing("No Requests Yet", "The requests of your agents appear here as soon as they use a server. " + Self.unseen)
             }
-        } else if onlyProblems {
-            ContentUnavailableView("No Problems", systemImage: "checkmark.circle", description: Text("Every request in the list got its answer."))
+        } else if let server, store.requests(events, to: server).isEmpty {
+            nothing("No Requests to \(server)", store.server(server).map(store.whyNoRequests) ?? "None of the last requests went to it.")
+        } else if !search.isEmpty {
+            ContentUnavailableView.search(text: search)
         } else {
-            nothing("No Requests to \(server ?? "This Server")", store.server(server ?? "").map(store.whyNoRequests) ?? "")
+            ContentUnavailableView("No Problems", systemImage: "checkmark.circle",
+                                   description: Text("Every request\(server.map { " to \($0)" } ?? "") in the list got its answer."))
         }
     }
 

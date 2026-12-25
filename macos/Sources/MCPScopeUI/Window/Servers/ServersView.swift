@@ -42,8 +42,8 @@ struct ServersView: View {
         }
     }
 
-    /// Without any server there is nothing to say about one.
-    private var isEmpty: Bool { store.snapshot != nil && store.servers.isEmpty }
+    /// Without any server there is nothing to say about one. Before the first answer nobody knows that yet.
+    private var isEmpty: Bool { store.servers.isEmpty && (store.snapshot != nil || store.loadError != nil) }
 
     private var showsInspector: Binding<Bool> {
         Binding { store.preferences.showsInspector && !isEmpty } set: { if !isEmpty { store.preferences.showsInspector = $0 } }
@@ -126,7 +126,7 @@ private struct NoServers: View {
         } else if !query.search.isEmpty {
             ContentUnavailableView.search(text: query.search)
         } else if query.filter == .needsAttention {
-            ContentUnavailableView("Nothing Needs Your Attention", systemImage: "checkmark.circle", description: Text("Every server in use works."))
+            ContentUnavailableView("Nothing Needs Your Attention", systemImage: "checkmark.circle", description: Text("No server that is on has a known problem."))
         } else {
             ContentUnavailableView("No Server Is in Use", systemImage: "server.rack",
                                    description: Text("Choose All, then turn a server on in one of your repositories."))

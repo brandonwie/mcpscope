@@ -5,6 +5,8 @@ import SwiftUI
 struct RequestDetails: View {
     @Environment(AppStore.self) private var store
     let row: RequestRow?
+    /// False when the list has nothing to select.
+    let canSelect: Bool
 
     var body: some View {
         Group {
@@ -17,9 +19,11 @@ struct RequestDetails: View {
                             Button("Show \(row.server)") { store.route = .servers(row.server) }.lineLimit(1)
                         }
                     }
+                    // The button for new requests comes below these two. The text keeps its width then.
+                    .frame(minWidth: 150, alignment: .trailing)
                 }
             } else {
-                Text("Select a request to see all of it.")
+                Text(canSelect ? "Select a request to see all of it." : "")
                     .foregroundStyle(.detail)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
