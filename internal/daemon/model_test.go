@@ -358,8 +358,8 @@ func TestClientEndsWithTheTrueState(t *testing.T) {
 		{"edit", func() error {
 			return outside(func() error {
 				m, err := manifest.Load(path)
-				if err != nil || len(m.Repos) == 0 || rng.IntN(6) == 0 {
-					m = base()
+				if err != nil || m.Repos["web-app"].Servers == nil || rng.IntN(6) == 0 {
+					m = base() // Most edits are of web-app, and a removed manifest has none.
 				}
 				edits[rng.IntN(len(edits))].change(m)
 				return writeManifest(path, m)
