@@ -419,7 +419,7 @@ func (r *restoration) goesBack(item *BackedUpItem) bool {
 
 // isAsLeft reports whether a file is still as the change left it. One that was stopped could not note that.
 func (r *restoration) isAsLeft(item *BackedUpItem, now BackedUpItem) bool {
-	return now.sum() != "" && (now.sum() == item.AfterSHA256 || !r.rec.Finished() && renderer.Wrote(r.state, item.OriginalPath))
+	return now.sum() != "" && (now.sum() == item.AfterSHA256 || !r.rec.Finished() && renderer.Wrote(r.state, item.OriginalPath, r.known))
 }
 
 // madeAgain reports whether somebody made a saved folder again after the change, such as B3 its plugin.

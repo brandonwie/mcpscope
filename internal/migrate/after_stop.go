@@ -87,6 +87,24 @@ func (s *stopped) look(folder string) error {
 	return nil
 }
 
+// known returns the digests of what a file had from somebody else when the change came to it. Where no file was, or
+// one behind a linked folder, MCPScope begins with an empty text.
+func (r *restoration) known(file string) (sums []string) {
+	text := digest(nil)
+	for i := range r.rec.Items {
+		switch item := &r.rec.Items[i]; {
+		case item.Kind == "receipt": // MCPScope itself can have written the text in the backup
+			receipts, _ := item.content(r.bundle) // what nobody can read knows none
+			sums = append(sums, renderer.FromIn(receipts, file))
+		case item.OriginalPath == file && item.Referent != nil:
+			text = item.Referent.SHA256
+		case item.OriginalPath == file && item.EntryType == "file":
+			text = item.SHA256
+		}
+	}
+	return append(sums, text)
+}
+
 // lost names what is gone at one place since the change.
 func (s *stopped) lost(item *BackedUpItem) (names []string, err error) {
 	path := renderer.Tilde(item.OriginalPath)

@@ -33,6 +33,7 @@ type receipt struct {
 	Folder   string            `json:"folder,omitempty"` // that the entries are for, in Claude Code's own settings
 	Vendor   string            `json:"vendor"`
 	SHA      string            `json:"sha256"`
+	From     string            `json:"from_sha256,omitempty"` // the last text by somebody else that MCPScope wrote into
 	Marker   string            `json:"managed_marker"`
 	Preimage string            `json:"preimage_sha256,omitempty"` // empty when MCPScope made the file
 	Mode     uint32            `json:"mode,omitempty"`            // of the file before MCPScope wrote its access token into it
@@ -375,21 +376,32 @@ func (rec receipt) outdated(key string) bool {
 	return rec.Gone == "" && rec.fit(key) == 0 && digest(text) != rec.SHA
 }
 
-// Wrote reports whether a config file is still as MCPScope wrote it last. Of a folder it looks at all files.
-func Wrote(stateDir, path string) bool {
+// Wrote reports whether a config file is still as MCPScope wrote it last, and whether nobody else worked on it since it
+// had one of the texts that known names by their digest. Of a folder it looks at all files.
+func Wrote(stateDir, path string, known func(file string) []string) bool {
 	last := map[string]bool{}
 	for key, rec := range everyReceipt(stateDir) {
-		last[key+" "+rec.settled(key).SHA] = true
+		if rec = rec.settled(key); rec.From != "" { // else an older version wrote it
+			last[key+" "+rec.SHA+" "+rec.From] = true
+		}
 	}
 	return filepath.WalkDir(path, func(file string, e fs.DirEntry, err error) error {
 		if err != nil || e.IsDir() || tempName.MatchString(e.Name()) {
 			return err
 		}
-		if raw, err := os.ReadFile(file); err != nil || !e.Type().IsRegular() || !last[file+" "+digest(raw)] {
+		raw, err := os.ReadFile(file)
+		if err != nil || !e.Type().IsRegular() || !slices.ContainsFunc(known(file), func(from string) bool { return last[file+" "+digest(raw)+" "+from] }) {
 			return ErrFileChanged
 		}
 		return nil
 	}) == nil
+}
+
+// FromIn returns the last text by somebody else that MCPScope wrote into, as saved receipts say.
+func FromIn(receipts []byte, path string) string {
+	var files map[string]receipt
+	_ = json.Unmarshal(receipts, &files) // what nobody can read knows none
+	return files[path].From
 }
 
 // ServersIn returns the servers that MCPScope wrote into a config file, as the text of saved receipts says.
@@ -712,6 +724,9 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 			rec.Preimage = ""
 		} else if rec.SHA == "" && !traced(v, p, old) {
 			rec.Preimage, rec.Mode = digest(old), uint32(modeOf(p, 0))
+		}
+		if was := digest(old); was != rec.SHA || rec.From == "" {
+			rec.From = was
 		}
 		rec.Path, rec.Vendor, rec.SHA, rec.Next, rec.Was = p, v, digest(next), nil, ""
 	}

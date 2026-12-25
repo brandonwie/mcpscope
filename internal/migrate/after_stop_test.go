@@ -12,8 +12,8 @@ import (
 	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
-// ownWork makes a repository with everything that a connect with prunes replaces: a link, a plugin folder of B3,
-// an entry under the name of a server of MCPScope, and the servers in two global configs.
+// ownWork makes a repository with everything that a connect with prunes replaces: a link to a folder and one to a file,
+// a plugin folder of B3, an entry under the name of a server of MCPScope, and the servers in two global configs.
 func ownWork(t *testing.T) (s *sandbox, web string, connect func(change ...func(*AdoptOptions)) *AdoptReport) {
 	t.Helper()
 	s = newSandbox(t)
@@ -22,6 +22,8 @@ func ownWork(t *testing.T) (s *sandbox, web string, connect func(change ...func(
 	s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+notionEntry+`, "linear": {"command": "my-linear"}, `+postgresEntry+`}}`)
 	s.write(s.at("dotfiles/codex/config.toml"), "model = \"o3\"\n[mcp_servers.figma]\ncommand = \"figma\"\n")
 	s.must(os.Symlink(s.at("dotfiles/codex"), filepath.Join(web, ".codex")))
+	s.write(s.at("dotfiles/opencode.json"), `{"theme": "mine"}`)
+	s.must(errors.Join(os.Mkdir(filepath.Join(web, ".opencode"), 0o755), os.Symlink(s.at("dotfiles/opencode.json"), filepath.Join(web, ".opencode/opencode.json"))))
 	s.write(filepath.Join(web, b3Plugin, "mcp_config.json"), `{"mcpServers": {"sentry": {"command": "my-sentry"}}}`)
 	s.write(s.at(".claude.json"), `{"mcpServers": {`+linearEntry+`, "github": {"command": "my-github"}}, "numStartups": 1}`)
 	s.write(s.at(".codex/config.toml"), "[mcp_servers.linear]\nurl = \"https://mcp.linear.app/mcp\"\n")
@@ -227,6 +229,23 @@ func TestLater(t *testing.T) {
 	}
 }
 
+// What the files of a connected folder have is from MCPScope already, so nobody else worked on them.
+func TestASecondConnectThatStops(t *testing.T) {
+	s, _, connect := ownWork(t)
+	connect()
+	m, both := s.settings(), with("linear", "sentry")
+	m.Servers["sentry"] = catalog("sentry").Servers["sentry"]
+	s.save(m)
+	before := s.work()
+	s.editBackup(connect(both).BackupID, unfinished)
+	rep := connect(both)
+	if !slices.Contains(rep.Notes, tookBack) {
+		t.Errorf("%q", rep.Notes)
+	}
+	s.restore(rep.BackupID)
+	s.same("after one restore", s.work(), before)
+}
+
 // The restore of a change that was stopped can be stopped too, and so can the change after it.
 func TestStoppedAgain(t *testing.T) {
 	for calls := 1; ; calls += 3 { // all steps would take minutes on a slow computer
@@ -284,7 +303,7 @@ func (s *sandbox) ownWorkIsBack(web string, before map[string]string, ids []stri
 		s.restore(id)
 	}
 	now := s.work()
-	for _, path := range []string{filepath.Join(web, ".codex"), filepath.Join(web, ".mcp.json"), filepath.Join(web, b3Plugin, "mcp_config.json"), s.at(".claude.json"), s.at(".codex/config.toml")} {
+	for _, path := range []string{filepath.Join(web, ".codex"), filepath.Join(web, ".opencode/opencode.json"), filepath.Join(web, ".mcp.json"), filepath.Join(web, b3Plugin, "mcp_config.json"), s.at(".claude.json"), s.at(".codex/config.toml")} {
 		if now[path] != before[path] {
 			s.Errorf("%s: %q, want %q", path, now[path], before[path])
 		}
@@ -315,6 +334,7 @@ func TestOtherAgentsAfterAStop(t *testing.T) {
 	for name, opens := range map[string]bool{"no server opens": false, "a server opens": true} {
 		t.Run(name, func(t *testing.T) {
 			s, web, connect := ownWork(t)
+			s.must(os.Remove(filepath.Join(web, ".opencode/opencode.json"))) // else it needs a takeover
 			if m := s.settings(); opens {
 				srv := m.Servers["linear"]
 				srv.Vendors = []string{"claude"}
@@ -361,6 +381,14 @@ func TestLaterWorkAfterAStop(t *testing.T) {
 			s.update()
 		},
 		"another setting of Codex": func(s *sandbox) { s.edit("web-app/.codex/config.toml", "o3", "o4") },
+		"another setting of Codex, and then MCPScope was there": func(s *sandbox) {
+			s.edit("web-app/.codex/config.toml", "o3", "o4")
+			s.update()
+		},
+		"another key for Claude Code, and then MCPScope was there": func(s *sandbox) {
+			s.edit("web-app/.mcp.json", `"mcpServers": {`, `"inputs": ["mine"], "mcpServers": {`)
+			s.update()
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, web, connect := ownWork(t)
@@ -377,7 +405,7 @@ func TestLaterWorkAfterAStop(t *testing.T) {
 				}
 			}
 			for _, word := range []string{
-				"the link ~/web-app/.codex to ~/dotfiles/codex", "the folder ~/web-app/" + b3Plugin,
+				"the link ~/web-app/.codex to ~/dotfiles/codex", "the link ~/web-app/.opencode/opencode.json to ~/dotfiles/opencode.json", "the folder ~/web-app/" + b3Plugin,
 				"the server linear in ~/web-app/.mcp.json", "the server notion in ~/web-app/.mcp.json",
 				"the server linear in ~/.claude.json", "the server linear in ~/.codex/config.toml", "mcpscope restore " + first,
 			} {
