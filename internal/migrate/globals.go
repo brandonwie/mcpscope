@@ -34,7 +34,8 @@ type globalEntry struct {
 	text string
 }
 
-// globalConfig is the text of a global agent config, seen as groups of servers.
+// globalConfig is the text of a global agent config, seen as groups of servers. The files in a
+// repository have the same form.
 type globalConfig struct {
 	doc  *renderer.JSONDoc // nil for Codex, which has TOML
 	toml string
@@ -77,7 +78,8 @@ func (g *globalConfig) entries() []globalEntry {
 	}
 	add(g.doc, []string{"mcpServers"}, "mcpServers")
 	add(g.doc, []string{"servers"}, "servers")
-	folders, settings, _ := g.doc.Entries("projects") // Claude Code's own entries for a folder
+	add(g.doc, []string{"mcp", "servers"}, "mcp", "servers") // OpenCode, in a repository
+	folders, settings, _ := g.doc.Entries("projects")        // Claude Code's own entries for a folder
 	for _, dir := range folders {
 		if doc, err := renderer.ParseJSON(settings[dir]); err == nil {
 			add(doc, []string{"projects", dir, "mcpServers"}, "mcpServers")
@@ -170,9 +172,8 @@ func (e globalEntry) server() (s scanner.DiscoveredServer) {
 	return s
 }
 
-// leadsToMCPScope reports whether MCPScope wrote an entry. Such an entry comes and goes with its
-// repository, and no backup has to remember it. MCPScope writes only into Claude Code's own entry
-// for a folder.
+// leadsToMCPScope reports whether MCPScope wrote an entry. It writes only into Claude Code's own
+// entry for a folder.
 func (e globalEntry) leadsToMCPScope() bool { return len(e.Object) > 1 && e.server().AlreadyBrokered }
 
 // takeBack returns the text of a global config without a change that MCPScope made: servers that

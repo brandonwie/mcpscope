@@ -30,18 +30,25 @@ import (
 //	                      added to a server goes away, unless another
 //	                      repository needs it.
 //	files of the          Go back, with their         Not touched.              Go back to the links,
-//	repository            receipts. A file that was                             with the files behind
-//	                      not there loses the                                   them, in repositories
-//	                      entries of MCPScope. It                               that are connected now.
-//	                      stays if its owner uses
-//	                      it now. The old entry is
-//	                      written again, so that
-//	                      new worktrees get it too.
+//	repository            receipts, if the change                               with the files behind
+//	                      touched them. Servers that                            them, in repositories
+//	                      came later stay in them.                              that are connected now.
+//	                      A file that was not there
+//	                      loses the entries of
+//	                      MCPScope. It stays if its
+//	                      owner uses it now. The old
+//	                      entry is written again, so
+//	                      that new worktrees get it
+//	                      too.
 //	.git/info/exclude     Loses the lines that the    Not touched.              As in the first column.
-//	                      change added.
+//	                      change added, and gets
+//	                      back those that it had. A
+//	                      line stays while a file
+//	                      behind it needs it.
 //	global agent configs  A server that the change took out comes back into     Not touched.
 //	                      the file as it is now. A server with its name that
-//	                      is there again stays.
+//	                      is there again stays. The entries of MCPScope come
+//	                      and go with their repository.
 //	key store             Not touched.                A key that the import     Stays.
 //	                                                  stored goes away with
 //	                                                  its server. Sign-ins and
@@ -85,9 +92,11 @@ type restoration struct {
 	kept          bool // a server that the change added stays
 
 	globals map[string]takenEntries // by path
+	cleaned map[string][]string     // keys of the entries that this restore took out of them at first
 	repos   []restoredRepo
 	folders []string          // of these repositories and their worktrees
 	files   []*BackedUpItem   // of these folders: they go back
+	asLeft  []string          // paths of files that are still as the change left them
 	inPlace []string          // paths that are as the backup has them
 	notes   map[string]string // sentences for the report, by path
 }
@@ -101,6 +110,7 @@ func (t takenEntries) any() bool { return len(t.removed)+len(t.added) > 0 }
 type restoredRepo struct {
 	settings *manifest.Manifest // to clean it with: these have an entry for it
 	slug     string             // its name there
+	keeper   string             // the repository that keeps this worktree up to date now, or ""
 	clean    []string           // agents that lose the entries of MCPScope first
 	entry    string             // its name after the restore when its entry is written again
 }
@@ -120,7 +130,7 @@ func Restore(stateDir, backupID string) (*RestoreReport, error) {
 		rep:   &RestoreReport{BackupID: backupID, RestoredItems: []string{}, RemovedPaths: []string{}, Skipped: []string{}},
 		gone:  map[string]manifest.ServerConfig{},
 		back:  map[string]manifest.ServerConfig{},
-		notes: map[string]string{}, globals: map[string]takenEntries{},
+		notes: map[string]string{}, globals: map[string]takenEntries{}, cleaned: map[string][]string{},
 	}
 	run := r.run
 	if vault := rec.item("vault"); vault != nil {
@@ -180,8 +190,8 @@ func (r *restoration) run() error {
 		return fmt.Errorf("the restore failed: %w", err)
 	}
 	r.rep.UndoBackupID = id
-	if r.rec.RepoPath != "" && r.next != nil && connectedAt(r.next, realPath(r.rec.RepoPath)) == "" {
-		handBack(r.next, realPath(r.rec.RepoPath), renderer.Options{StateDir: r.state})
+	if r.rec.RepoPath != "" && r.next != nil {
+		handBack(r.next, realPath(r.rec.RepoPath), r.repos[0].slug, renderer.Options{StateDir: r.state})
 	}
 	r.rep.RemovedPaths = slices.DeleteFunc(r.rep.RemovedPaths, func(path string) bool {
 		_, err := os.Lstat(path)
@@ -267,6 +277,7 @@ func (r *restoration) planRepos() {
 	dir := realPath(r.rec.RepoPath)
 	repo := restoredRepo{settings: r.now, slug: connectedAt(r.now, dir), entry: connectedAt(r.next, dir)}
 	if repo.slug == "" { // MCPScope can still have entries there
+		repo.keeper = keeperOf(r.now, dir)
 		repo.settings, repo.slug = cloneManifest(r.now), freeName(r.now, r.rec.RepoSlug)
 		old := r.after.Repos[connectedAt(r.after, dir)]
 		repo.settings.Repos[repo.slug] = manifest.RepoConfig{Path: manifest.ContractHome(dir), Worktrees: old.Worktrees, Vendors: renderer.Agents}
@@ -326,8 +337,15 @@ func (r *restoration) goesBack(item *BackedUpItem) bool {
 	if r.now == nil { // a backup without settings is only about its files
 		return true
 	}
-	if now, _, err := describe(item.OriginalPath); err == nil && item.sameAs(now) {
+	now, _, err := describe(item.OriginalPath)
+	if err == nil && item.sameAs(now) {
 		return true
+	}
+	if item.AfterSHA256 != "" && item.AfterSHA256 == item.SHA256 {
+		return false // the change did not touch it, so that is later work
+	}
+	if err == nil && now.SHA256 != "" && now.SHA256 == item.AfterSHA256 {
+		r.asLeft = append(r.asLeft, item.OriginalPath)
 	}
 	about, reason := r.obstacle(item)
 	if reason != "" {
@@ -390,7 +408,25 @@ func (r *restoration) linkGoesAway(path string) bool {
 
 // cleanRepos takes out what MCPScope has in the files now.
 func (r *restoration) cleanRepos() error {
+	before := map[string][]byte{}
+	for path := range r.globals {
+		before[path], _ = os.ReadFile(path) // without it nothing can go out of it
+	}
+	defer func() {
+		for path, text := range before {
+			now, _ := os.ReadFile(path)
+			gone, _ := compareGlobals(path, text, now)
+			for _, e := range gone {
+				r.cleaned[path] = append(r.cleaned[path], e.key())
+			}
+		}
+	}()
 	for _, repo := range r.repos {
+		if repo.keeper != "" {
+			if err := renderer.TakeReceipts(repo.settings, repo.keeper, repo.slug, renderer.Options{StateDir: r.state}); err != nil {
+				return err
+			}
+		}
 		if len(repo.clean) == 0 {
 			continue
 		}
@@ -436,16 +472,23 @@ func (r *restoration) putFilesBack() error {
 
 func (r *restoration) putFileBack(item *BackedUpItem) error {
 	path := item.OriginalPath
-	now, _, err := describe(path)
+	now, text, err := describe(path)
 	if err != nil {
 		return err
 	}
+	var later []globalEntry
 	if !item.sameAs(now) {
-		if item.EntryType == "absent" && item.Kind == "repo_stub" {
+		if item.EntryType == "absent" && item.Kind == "repo_stub" && !slices.Contains(r.asLeft, path) {
 			if _, said := r.notes[path]; !said {
-				r.notes[path] = fmt.Sprintf("%s stays, because it has other content now. The entries of MCPScope are out of it.", renderer.Tilde(path))
+				r.notes[path] = renderer.Tilde(path) + " stays, because it has other content now."
+				if r.next == nil || r.writer(item.folder(), item.Vendor) == "" {
+					r.notes[path] += " The entries of MCPScope are out of it."
+				}
 			}
 			return nil
+		}
+		if later, err = r.laterServers(item, text); err != nil {
+			return err
 		}
 		if err := item.putBack(r.bundle, now); err != nil {
 			return err
@@ -458,7 +501,53 @@ func (r *restoration) putFileBack(item *BackedUpItem) error {
 	}
 	delete(r.notes, path)
 	r.inPlace = append(r.inPlace, path)
-	return nil
+	return r.keep(path, later)
+}
+
+// laterServers returns the servers that somebody put into a file of a repository after the change.
+// text is the file now, without the entries of MCPScope.
+func (r *restoration) laterServers(item *BackedUpItem, text []byte) ([]globalEntry, error) {
+	if item.Kind != "repo_stub" || item.EntryType != "file" || slices.Contains(r.asLeft, item.OriginalPath) {
+		return nil, nil
+	}
+	saved, err := item.content(r.bundle)
+	if err != nil {
+		return nil, err
+	}
+	old, err := parseGlobal(item.OriginalPath, saved)
+	if err != nil {
+		return nil, nil // nothing can be added to such a file
+	}
+	was := old.byKey()
+	_, others := compareGlobals(item.OriginalPath, saved, text)
+	return slices.DeleteFunc(others, func(e globalEntry) bool {
+		_, known := was[e.key()]
+		return known || slices.ContainsFunc(item.Added, func(a EntryRef) bool { return a.key() == e.key() && a.SHA256 == e.SHA256 })
+	}), nil
+}
+
+// keep adds servers to a file that is back.
+func (r *restoration) keep(path string, later []globalEntry) error {
+	if len(later) == 0 {
+		return nil
+	}
+	var notes []string
+	err := editGlobal(path, func(text []byte) ([]byte, error) {
+		g, err := parseGlobal(path, text)
+		if err != nil {
+			return nil, err
+		}
+		notes = nil
+		for _, e := range later {
+			if err := g.put(e, nil); err != nil {
+				return nil, err
+			}
+			notes = append(notes, fmt.Sprintf("%s in %s came later, so it stays.", e.Name, renderer.Tilde(path)))
+		}
+		return g.bytes(), nil
+	})
+	r.notes[path] = strings.Join(notes, " ")
+	return err
 }
 
 // putReceiptsBack tells the renderer again what is MCPScope's own in the files that are back.
@@ -474,6 +563,9 @@ func (r *restoration) putReceiptsBack() error {
 		}
 	}
 	back := func(path string) bool {
+		if _, dir, settings := strings.Cut(path, "#"); settings { // Claude Code's own settings for a folder
+			return r.next != nil && !r.usesClaudeSettings(dir)
+		}
 		return slices.ContainsFunc(r.inPlace, func(p string) bool { return path == p || strings.HasPrefix(path, p+"/") })
 	}
 	for _, repo := range r.repos {
@@ -488,16 +580,57 @@ func (r *restoration) putReceiptsBack() error {
 	return nil
 }
 
+// writer returns the repository that writes the config of an agent in a folder after the restore,
+// or "".
+func (r *restoration) writer(dir, agent string) string {
+	for slug, repo := range r.next.Repos {
+		if slices.Contains(repo.Vendors, agent) && slices.Contains(renderer.Folders(r.next, slug), dir) {
+			return slug
+		}
+	}
+	return ""
+}
+
+// usesClaudeSettings reports whether a repository writes its entries for a folder into Claude
+// Code's own settings after the restore.
+func (r *restoration) usesClaudeSettings(dir string) bool {
+	return r.next.Repos[r.writer(dir, "claude")].ClaudeLocalFallback && renderer.SharedInGit(dir, "claude") != ""
+}
+
+// missing returns the servers of a saved global config that have to come back: those that the
+// change took out, and those that this restore cleaned away. A repository that writes its entries
+// there does so by itself. But without one, such as after a disconnect that left the files alone,
+// also the entries of MCPScope come back.
+func (r *restoration) missing(path string, saved []byte) (refs []EntryRef) {
+	g, err := parseGlobal(path, saved)
+	if err != nil {
+		return nil
+	}
+	for _, e := range g.entries() {
+		cleaned := slices.Contains(r.cleaned[path], e.key())
+		if own := cleaned || e.leadsToMCPScope(); own && len(e.Object) > 1 && r.usesClaudeSettings(e.Object[1]) {
+			continue
+		}
+		if cleaned || slices.ContainsFunc(r.globals[path].removed, func(ref EntryRef) bool { return ref.key() == e.key() }) {
+			refs = append(refs, e.EntryRef)
+		}
+	}
+	return refs
+}
+
 func (r *restoration) putGlobalsBack() error {
 	for i := range r.rec.Items {
 		item := &r.rec.Items[i]
-		entries := r.globals[item.OriginalPath]
-		if !entries.any() {
+		if _, ok := r.globals[item.OriginalPath]; !ok {
 			continue
 		}
 		saved, err := item.content(r.bundle)
 		if err != nil {
 			return err
+		}
+		entries := takenEntries{r.missing(item.OriginalPath, saved), r.globals[item.OriginalPath].added}
+		if !entries.any() {
+			continue
 		}
 		path, changed := item.OriginalPath, false
 		var notes []string
@@ -562,49 +695,51 @@ func (r *restoration) writeEntries() error {
 	return nil
 }
 
-// putExcludesBack removes the lines that hid MCPScope's files from Git, unless a connected
-// repository needs them. Versions up to 0.3 kept no list of their lines.
+// putExcludesBack removes the lines that the change added to hide MCPScope's files from Git, unless
+// something still needs them, and brings back those that went away since then.
 func (r *restoration) putExcludesBack() error {
+	settings := r.next
+	if settings == nil {
+		settings = r.now
+	}
 	for i := range r.rec.Items {
 		item := &r.rec.Items[i]
-		now, err := os.ReadFile(item.OriginalPath)
-		if item.Kind != "exclude" || os.IsNotExist(err) {
+		if _, err := os.Stat(item.OriginalPath); item.Kind != "exclude" || os.IsNotExist(err) {
 			continue
-		}
-		if err != nil {
-			return err
 		}
 		saved, err := item.content(r.bundle)
 		if err != nil {
 			return err
 		}
-		had := lineSet(saved)
-		var added []string
+		had, root := lineSet(saved), ""
+		var added, lost []string
 		for _, repo := range r.repos {
 			for _, dir := range renderer.Folders(repo.settings, repo.slug) {
 				for _, agent := range renderer.Agents {
-					if path, line, err := renderer.ExcludeFile(dir, agent); err == nil && path == item.OriginalPath && !slices.Contains(had, line) {
+					path, line, err := renderer.ExcludeFile(dir, agent)
+					if err != nil || path != item.OriginalPath {
+						continue
+					}
+					if root = dir; slices.Contains(had, line) {
+						lost = append(lost, line)
+					} else {
 						added = append(added, line)
 					}
 				}
 			}
 		}
-		settings := r.next
-		if settings == nil {
-			settings = r.now
-		}
-		if err := renderer.DropExcludeLines(settings, item.OriginalPath, added); err != nil {
+		if _, err := renderer.DropExcludeLines(settings, item.OriginalPath, root, added, r.state); err != nil {
 			return err
 		}
-		if now, err = os.ReadFile(item.OriginalPath); err != nil {
+		if _, err := renderer.AddExcludeLines(item.OriginalPath, lost...); err != nil {
 			return err
 		}
-		if slices.Equal(lineSet(now), had) { // at most the layout differs
-			current, _, err := describe(item.OriginalPath)
-			if err == nil {
-				err = item.putBack(r.bundle, current)
-			}
-			if err != nil {
+		now, raw, err := describe(item.OriginalPath)
+		if err != nil {
+			return err
+		}
+		if slices.Equal(lineSet(raw), had) && !item.sameAs(now) { // only the order or the layout differs
+			if err := item.putBack(r.bundle, now); err != nil {
 				return err
 			}
 		}

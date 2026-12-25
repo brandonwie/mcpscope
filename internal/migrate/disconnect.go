@@ -3,7 +3,6 @@ package migrate
 import (
 	"fmt"
 
-	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 )
@@ -76,21 +75,18 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 		rep.Left = leftFiles(rep.Clean)
 		rep.Cleaned = len(rep.Left) == 0
 	}
-	rep.WorktreeOf = handBack(m, rec.RepoPath, render)
+	rep.WorktreeOf = handBack(m, rec.RepoPath, opts.Slug, render)
 	return nil
 }
 
 // handBack writes the config of a linked worktree that has no entry of its own any more, when its
 // main repository is connected: the worktree belongs to that one again. The service would see that
-// only after its next start. It returns the name of the repository. A file that MCPScope may not
-// write is no error of this change, and `mcpscope doctor` shows it.
-func handBack(m *manifest.Manifest, folder string, opts renderer.Options) string {
-	place, err := gitrepo.Locate(folder)
-	if err != nil || place.Top != folder || !place.Linked() {
-		return ""
-	}
-	keeper := keeperOf(m, folder, place.Main)
-	if keeper != "" {
+// only after its next start. was is the name of the entry that is gone. handBack returns the name of
+// the repository. A file that MCPScope may not write is no error of this change, and `mcpscope
+// doctor` shows it.
+func handBack(m *manifest.Manifest, folder, was string, opts renderer.Options) string {
+	keeper := keeperOf(m, folder)
+	if keeper != "" && renderer.TakeReceipts(m, was, keeper, opts) == nil {
 		opts.RepoFilter, opts.EnsureExclude = keeper, true
 		_, _ = renderer.Render(m, opts)
 	}

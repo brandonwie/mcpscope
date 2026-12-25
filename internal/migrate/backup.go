@@ -35,9 +35,9 @@ type BackedUpItem struct {
 	// from later work.
 	NewFolders  int        `json:"new_folders,omitempty"`     // folders above an absent file that were absent too
 	AfterRel    string     `json:"after_rel,omitempty"`       // the settings of MCPScope after the change
-	AfterSHA256 string     `json:"after_sha256,omitempty"`    // the key store after the change
+	AfterSHA256 string     `json:"after_sha256,omitempty"`    // the key store, or a file of a repository, after the change
 	Removed     []EntryRef `json:"removed_entries,omitempty"` // servers that left a global agent config
-	Added       []EntryRef `json:"added_entries,omitempty"`   // servers that came into it
+	Added       []EntryRef `json:"added_entries,omitempty"`   // servers of the owner that came into an agent config
 	StoredKeys  []KeyRef   `json:"stored_keys,omitempty"`     // keys that came into the key store
 }
 

@@ -81,6 +81,63 @@ func TestDisconnectSaysWhichFilesStay(t *testing.T) {
 	}
 }
 
+// The files of a repository can stay after a disconnect, with the access token in them. All worktrees
+// share the lines that hide such files from Git, so cleaning one folder uncovered those of another.
+func TestFilesThatStayAreHiddenFromGit(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	login := s.worktree(web, "web-app-login")
+	s.connect(web, with("notion"))
+	s.connect(login, func(o *AdoptOptions) { o.Confirm = []string{"worktree"} })
+	s.disconnect("web-app", false)
+	if rep := s.disconnect("web-app-login", true); !rep.Cleaned {
+		t.Errorf("%+v", rep)
+	}
+	s.hidden("after the disconnect", web, login)
+
+	s.connect(web)
+	if rep := s.disconnect("web-app", true); !rep.Cleaned {
+		t.Errorf("%+v", rep)
+	}
+	if text := s.read(filepath.Join(web, ".git", "info", "exclude")); strings.Contains(text, "mcp") {
+		t.Errorf("nothing needs these lines any more: %s", text)
+	}
+}
+
+// MCPScope does not change the files of a worktree that is connected read only. They can lead to its
+// main repository, and the answer said "cleaned" although they still did.
+func TestDisconnectNamesTheFilesOfAReadOnlyWorktree(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	login := s.worktree(web, "web-app-login")
+	s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"claude", "agy"} })
+	s.connect(login, func(o *AdoptOptions) { o.ShadowOnly, o.Confirm = true, []string{"worktree", "untrack"} })
+	files := s.tree(login)
+	s.connect(web, func(o *AdoptOptions) { o.Vendors = []string{"claude"} })
+
+	rep := s.disconnect("web-app", true)
+	if rep.Cleaned || len(rep.Left) != 2 {
+		t.Fatalf("%+v", rep)
+	}
+	for _, left := range rep.Left {
+		if !strings.HasPrefix(left.Path, login) || !strings.Contains(left.Reason, "connected as web-app-login") || left.Repair != "mcpscope remove-repo web-app-login --clean" {
+			t.Errorf("%+v", left)
+		}
+	}
+	s.same("the worktree", s.tree(login), files)
+	s.hidden("after the disconnect", web, login)
+	if rep := s.disconnect("web-app-login", true); !rep.Cleaned || len(rep.Left) != 0 {
+		t.Errorf("the repair does not work: %+v", rep)
+	}
+	for path, text := range s.tree(login) {
+		if strings.Contains(text, "127.0.0.1") {
+			t.Errorf("an entry of MCPScope is left in %s", path)
+		}
+	}
+}
+
 // Another folder can have the name by the time that a disconnect is taken back.
 func TestARestoredRepositoryGetsAFreeName(t *testing.T) {
 	s := newSandbox(t)
@@ -136,6 +193,28 @@ func TestAWorktreeGoesBackToItsMainRepository(t *testing.T) {
 			s.same("the worktree on its own again", s.tree(login), own)
 		}
 	})
+	t.Run("with a local server", func(t *testing.T) { // its entry is a plain command and names no repository
+		s := newSandbox(t)
+		m := catalog("linear")
+		m.Servers["playwright"] = manifest.ServerConfig{Transport: "stdio", Command: "playwright-mcp", StdioMode: "direct"}
+		s.save(m)
+		web := s.newRepo("web-app")
+		login := s.worktree(web, "web-app-login")
+		s.connect(login, with("linear", "playwright"), alone)
+		s.connect(web, with("linear", "playwright"))
+		s.disconnect("web-app-login", false)
+		belongs(s, login)
+		m = s.settings()
+		m.Repos["web-app"].Servers["playwright"] = manifest.ServerToggle{Enabled: false}
+		s.save(m)
+		s.update()
+		for path, text := range s.tree(login) {
+			off := strings.Contains(text, "enabled = false\ncommand = \"playwright-mcp\"") // Codex keeps its table
+			if strings.Contains(text, "playwright-mcp") && !off {
+				t.Errorf("a server that is off stays in %s: %s", path, text)
+			}
+		}
+	})
 	t.Run("restore", func(t *testing.T) {
 		s := newSandbox(t)
 		s.save(catalog("notion", "linear"))
@@ -166,12 +245,38 @@ func TestDisconnectWithoutTheFolder(t *testing.T) {
 	}
 	s.must(os.Rename(web, web+"-old"))
 	rep := s.disconnect("web-app", true)
-	if text := s.read(claude); !rep.Cleaned || strings.Contains(text, "127.0.0.1") || !strings.Contains(text, `"numStartups": 1`) {
+	if text := s.read(claude); strings.Contains(text, "127.0.0.1") || !strings.Contains(text, `"numStartups": 1`) {
 		t.Errorf("%+v\n%s", rep, text)
 	}
 	if !slices.Equal(sortedKeys(s.settings().Repos), nil) {
 		t.Error("the repository is still connected")
 	}
+	// The other files moved along, and they still have the entries.
+	if rep.Cleaned || len(rep.Left) != 1 || rep.Left[0].Path != web || rep.Left[0].Agent != "" || !strings.Contains(rep.Left[0].Reason, "is gone") {
+		t.Errorf("%+v", rep)
+	}
+}
+
+// The lines that hide the files of a worktree from Git are in its main folder. They have to stay
+// when nobody can take the access token out of these files.
+func TestDisconnectKeepsTheFilesOfAGoneWorktreeHidden(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	login := s.worktree(web, "web-app-login")
+	s.connect(login, with("notion"), func(o *AdoptOptions) { o.Confirm = []string{"worktree"} })
+	exclude := s.read(filepath.Join(web, ".git", "info", "exclude"))
+	s.must(os.Rename(login, login+"-old"))
+	before := s.tree(s.home)
+	rep := s.disconnect("web-app-login", true)
+	if got := s.read(filepath.Join(web, ".git", "info", "exclude")); got != exclude || !strings.Contains(got, "/.mcp.json") {
+		t.Errorf("Git sees the files again when the folder comes back: %s", got)
+	}
+	if rep.Cleaned || len(rep.Left) != 1 {
+		t.Errorf("%+v", rep)
+	}
+	s.restore(rep.BackupID)
+	s.same("after the undo", s.tree(s.home), before)
 }
 
 func TestDisconnectOfAnUnknownRepository(t *testing.T) {

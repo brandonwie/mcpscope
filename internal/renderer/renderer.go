@@ -28,6 +28,7 @@ type Options struct {
 	EnsureExclude   bool
 	StateDir        string
 	ClaudeConfigDir string
+	CodexHome       string // the folder with Codex's own settings; empty means the usual one
 	// Takeover is set only by adoption after a verified backup. It replaces entries under the
 	// names that MCPScope answers for, and keeps every other entry.
 	Takeover bool
@@ -90,13 +91,11 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 			return nil, err
 		}
 		if fi, err := os.Stat(repoAbs); err != nil || !fi.IsDir() {
-			report.Actions = append(report.Actions, Action{
-				Repo:   slug,
-				Vendor: "all",
-				Path:   repoAbs,
-				Status: "skipped_missing",
-				Detail: "the folder of the repository is gone",
-			})
+			detail := "the folder of the repository is gone"
+			if opts.clean {
+				detail += ". If somebody moved it, its files still have the entries of MCPScope"
+			}
+			report.Actions = append(report.Actions, Action{Repo: slug, Vendor: "all", Path: repoAbs, Status: "skipped_missing", Detail: detail})
 			if !opts.clean {
 				continue
 			}
