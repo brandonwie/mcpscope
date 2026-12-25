@@ -150,6 +150,11 @@ struct Scene {
         Scene(name: "settings-other-copy", surface: .settings, mood: .empty, prepare: { await $0.loadVersions().value },
               setUp: { $0.link = link(installed: false, otherCopy: "/opt/homebrew/bin/mcpscope") }),
         Scene(name: "settings-old-data", surface: .settings, mood: .oldData) { await $0.loadVersions().value },
+        Scene(name: "settings-outdated", surface: .settings, mood: .trouble([Trouble(kind: .outdated, name: "")])) { await $0.loadVersions().value },
+        Scene(name: "settings-unreadable", surface: .settings, mood: .lost) {
+            await $0.loadVersions().value
+            await $0.refresh().value
+        },
         // Clearing the cache fails, because the sample has no such command.
         Scene(name: "settings-in-the-way", surface: .settings, mood: .fine, prepare: { store in
             await store.loadVersions().value

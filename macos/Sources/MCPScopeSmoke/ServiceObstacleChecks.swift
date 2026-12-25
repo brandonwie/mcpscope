@@ -32,8 +32,8 @@ extension MCPScopeSmoke {
         let ended = "It ended with this error: the port is in use."
         let states: [(problem: [String: String]?, isRunning: Bool, state: ServiceState, settings: ServiceNote.Repair?, text: String)] = [
             (nil, true, .running, nil, "The service stops when you quit MCPScope. A change restarts it."),
-            (["code": "service_outdated", "severity": "warning", "action": "restart_service"], true, .needsRestart, nil,
-             "The service stops when you quit MCPScope. A change restarts it."),
+            (["code": "service_outdated", "severity": "warning", "action": "restart_service"], true, .needsRestart, .restart,
+             "The service needs a restart. It runs a different version of MCPScope."),
             (offline(), false, .notRunning, .start, "The service is not running."),
             // A reason that only a newer tool knows.
             (["code": "something_new"], false, .cannotStart, .showDetails, "The service cannot start. x."),
@@ -43,7 +43,8 @@ extension MCPScopeSmoke {
             (["code": "settings_damaged", "title": "MCPScope cannot use its settings file"], false, .cannotStart, .showDetails,
              "The service cannot start. MCPScope cannot use its settings file."),
             // The system does not let MCPScope ask, so the service may well run.
-            (offline(["severity": "warning", "action": ""]), false, .unknown, nil, "MCPScope cannot read its state, so it does not know if the service runs."),
+            (offline(["severity": "warning", "action": ""]), false, .unknown, .showDetails,
+             "MCPScope cannot read its state, so it does not know if the service runs."),
         ]
         let store = await makePageStore(cli)
         for wanted in states {

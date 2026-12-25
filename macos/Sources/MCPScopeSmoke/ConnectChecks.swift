@@ -782,14 +782,14 @@ extension MCPScopeSmoke {
                                       "socket_alive": true])
         }
         let background = try service(installed: true, loaded: true)
-        try expect(ServiceNote(background, state: .needsRestart).text.hasPrefix("The service runs in the background."), "a background service")
+        try expect(ServiceNote(background, state: .running).text.hasPrefix("The service runs in the background."), "a background service")
         try expect(ServiceNote(nil, state: .running).text.hasPrefix("The service stops when you quit"), "a service of the app")
         try expect(ServiceNote(background, state: .notRunning).repair == .start && ServiceNote(background, state: .starting).repair == nil,
                    "a button only for a service that does not start by itself")
         try expect(ServiceNote(try service(installed: true, loaded: false), state: .running).repair == .register, "a service that macOS did not load")
         try expect(ServiceNote(nil, state: .cannotStart, hasOldData: true).repair == .moveData, "no start before the old data has moved")
         let unreadable = ServiceNote(background, state: .unknown)
-        try expect(unreadable.repair == nil && unreadable.text.hasPrefix("MCPScope cannot read its state"), "nobody knows if the service runs")
+        try expect(unreadable.repair == .showDetails && unreadable.text.hasPrefix("MCPScope cannot read its state"), "nobody knows if the service runs")
 
         func link(installed: Bool = false, conflict: Bool = false, inPath: Bool = true, other: String? = nil) -> CommandLineToolNote {
             CommandLineToolNote(CLILinkStatus(linkPath: NSHomeDirectory() + "/.local/bin/mcpscope", targetPath: "", installed: installed,
