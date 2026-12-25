@@ -1,11 +1,13 @@
 package migrate
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
@@ -183,6 +185,34 @@ func (s *sandbox) importSentry(global string) (backupID string) {
 		})
 	}))
 	return backupID
+}
+
+// Another command can hold the key store longer than a restore waits. The restore went on without the keys
+// and said that it cannot read them.
+func TestRestoreStopsAtABusyKeyStore(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	global := filepath.Join(s.home, ".claude.json")
+	s.write(global, `{"mcpServers": {`+notionEntry+`}}`)
+	id := s.importSentry(global)
+	store, err := oauth.NewStore(s.state)
+	s.must(err)
+	before := s.tree(s.home)
+	locked, done := make(chan bool), make(chan error)
+	go func() {
+		done <- store.WithWriteLock(func(*oauth.Writer) error {
+			close(locked)
+			time.Sleep(2500 * time.Millisecond) // the restore waits for 2 seconds
+			return nil
+		})
+	}()
+	<-locked
+	rep, err := Restore(s.state, id)
+	s.must(<-done)
+	if !errors.Is(err, oauth.ErrBusy) {
+		t.Errorf("%+v %v", rep, err)
+	}
+	s.same("after a restore that did not start", s.tree(s.home), before)
 }
 
 // A restore that stops in the middle left a mix of old and new files.

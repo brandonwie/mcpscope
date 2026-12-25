@@ -170,7 +170,7 @@ func (r *restoration) withKeyStore(vault *BackedUpItem) error {
 			return r.run()
 		})
 	}
-	if started {
+	if started || errors.Is(err, oauth.ErrBusy) { // the store of a command that is at work is not damaged
 		return err
 	}
 	r.skip("MCPScope cannot read its key store, so all keys stay in it.")
