@@ -26,6 +26,7 @@ type addition struct {
 	name        string
 	header      string // a remote server uses a key in this header
 	srv         manifest.ServerConfig
+	paused      bool // an earlier server had this name, and its pause did not end
 }
 
 const addForm = "add takes a name and an address, or a name, two dashes and a command"
@@ -227,43 +228,47 @@ func (a addition) run(stdin, asJSON bool) error {
 		return err
 	}
 	tellService(a.path, a.state)
-	paused := a.pausedStill()
 	if asJSON {
 		return printJSON(map[string]string{"server": a.name, "transport": a.srv.Transport, "auth_tier": a.srv.EffectiveAuthTier()})
 	}
-	a.print(key, paused)
+	a.print(key)
 	return nil
 }
 
-func (a addition) save(key string) error {
+func (a *addition) save(key string) error {
 	m, err := a.settings()
 	if err != nil {
 		return err
 	}
 	if a.header == "" {
-		return manifest.Save(a.path, m)
+		return a.publish(func() error { return manifest.Save(a.path, m) })
 	}
 	store, err := openKeyStore(a.state)
 	if err != nil {
 		return err
 	}
-	return store.WithWriteLock(func(w *oauth.Writer) error {
-		return w.SetHeaderAndSave(a.srv.Headers[a.header], a.srv.URL, key, func() error { return manifest.Save(a.path, m) })
+	return a.publish(func() error {
+		return store.WithWriteLock(func(w *oauth.Writer) error {
+			return w.SetHeaderAndSave(a.srv.Headers[a.header], a.srv.URL, key, func() error { return manifest.Save(a.path, m) })
+		})
 	})
 }
 
-// pausedStill allows a new server that has the name of one that was paused and removed: the service
-// remembers a pause by the name. It reports whether the new one is paused all the same.
-func (a addition) pausedStill() bool {
-	if !pausedOnDisk(a.name) {
-		return false
-	}
-	return callService(a.path, 5*time.Second, func(ctx context.Context, bc *broker.Client, _ *manifest.Manifest) error {
+// publish saves the new server. The service remembers a pause by the name of the server, so the pause of an
+// earlier one with this name ends first. From then on, everybody can see the new one and pause it.
+func (a *addition) publish(save func() error) error {
+	old := pausedOnDisk(a.name)
+	a.paused = old && callService(a.path, 5*time.Second, func(ctx context.Context, bc *broker.Client, _ *manifest.Manifest) error {
 		return bc.EnableServer(ctx, a.name)
 	}) != nil
+	err := save()
+	if err != nil && old && !a.paused {
+		err = fmt.Errorf("%w. The pause of an earlier server named %s is gone now. If you bring that server back, pause it again with: mcpscope pause %s", err, a.name, a.name)
+	}
+	return err
 }
 
-func (a addition) print(key string, paused bool) {
+func (a addition) print(key string) {
 	with := ""
 	if key != "" {
 		with = ". Its key is in the encrypted vault"
@@ -283,7 +288,7 @@ func (a addition) print(key string, paused bool) {
 	if len(unset) > 0 {
 		say("  %s %s not set in this shell. %s needs %s where your agents start.\n", inWords(unset), oneOrMany(unset, "is", "are"), a.name, oneOrMany(unset, "it", "them"))
 	}
-	if paused {
+	if a.paused {
 		say("  It is paused, as an earlier server with this name was. Allow it with: mcpscope resume %s\n", a.name)
 	}
 	if a.srv.EffectiveAuthTier() == "broker" {

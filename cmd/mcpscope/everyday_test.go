@@ -185,6 +185,7 @@ func TestPauseAndAccountCommands(t *testing.T) {
 	for _, tc := range []struct{ line, call, old string }{
 		{"pause linear", "/api/v1/servers/linear-team/disable ", "kill linear on"},
 		{"resume linear", "/api/v1/servers/linear-team/enable ", "kill linear off"},
+		{"resume linear", "/api/v1/servers/linear-team/enable ", "kill linear-team off"},
 		{"login linear --no-browser", `/api/v1/servers/linear-team/login {"no_browser":true}`, "broker login linear-team --no-browser"},
 		{"logout linear", "/api/v1/servers/linear-team/logout ", "broker logout linear-team"},
 	} {
@@ -215,6 +216,8 @@ func TestServersThatCannotBePausedOrSignedIn(t *testing.T) {
 		{"login sentry", "mcpscope vault set-header sentry"},
 		{"logout sentry", "mcpscope vault set-header sentry"},
 		{"login github", "each agent connects to github by itself"},
+		{"kill gone on", `MCPScope has no server named "gone"`},
+		{"kill gone off", `MCPScope has no server named "gone"`},
 	} {
 		if _, err := captureRun(t, strings.Fields(tc.line)...); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: got %v, want %q", tc.line, err, tc.want)
