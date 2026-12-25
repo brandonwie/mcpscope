@@ -68,9 +68,11 @@ type serverState struct {
 	accountGen      uint64
 	connected       bool
 	connecting      bool
+	asked           bool // whether the server needs a sign-in, see open.go. Guarded by Daemon.mu
 	lastError       string
 	upstreamSession string
 	upstreamProto   string
+	listChanged     bool // the server tells when its tools change
 	instructions    string
 	hasResources    bool
 	hasPrompts      bool
@@ -363,8 +365,7 @@ func (d *Daemon) Start() error {
 	go func() { _ = d.tcpServer.Serve(tcpLn) }()
 	go func() { _ = d.udsServer.Serve(udsLn) }()
 
-	// Warm any already-authenticated servers in the background on startup.
-	d.warmAllAuthenticated()
+	d.warmAll()
 	d.startWatcher()
 	return nil
 }
@@ -404,10 +405,11 @@ func (d *Daemon) Shutdown(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// warmAllAuthenticated contacts every server with an account or a key once. The servers that do not
-// answer are tried again, see retry.go.
-func (d *Daemon) warmAllAuthenticated() {
-	d.mu.RLock()
+// warmAll contacts every server once that has an account or a key, or needs none. The servers that do
+// not answer are tried again, see retry.go.
+func (d *Daemon) warmAll() {
+	d.mu.Lock()
+	d.askNewLocked()
 	var ids []string
 	for name, srv := range d.manifest.Servers {
 		if srv.UsesDaemonProxy() {
@@ -417,7 +419,7 @@ func (d *Daemon) warmAllAuthenticated() {
 			}
 		}
 	}
-	d.mu.RUnlock()
+	d.mu.Unlock()
 
 	for _, id := range ids { // side by side, because one can take its whole limit
 		go d.warm(id)
@@ -553,23 +555,29 @@ func (d *Daemon) newGrantLocked(enabled bool, exposure string) grant {
 	return grant{exposure: exposure, enabled: enabled, policyGen: d.generation, ctx: ctx, cancel: cancel}
 }
 
+// resetServerLocked begins again with server id, and ends the requests that run.
 func (d *Daemon) resetServerLocked(id string, srv manifest.ServerConfig) {
-	if old := d.states[id]; old != nil && old.cancel != nil {
-		old.cancel()
-	}
-	d.generation++
-	ctx, cancel := context.WithCancel(d.root)
-	d.states[id] = &serverState{ctx: ctx, cancel: cancel, srv: srv, accountGen: d.generation, readOnlyTools: map[string]bool{}}
-	d.invalidateLocked(id)
-}
-
-func (d *Daemon) invalidateLocked(id string) {
 	for key, g := range d.grants {
 		if key.server == id {
 			g.cancel()
 			d.grants[key] = d.newGrantLocked(g.enabled, g.exposure)
 		}
 	}
+	d.replaceLocked(id, d.newStateLocked(srv))
+}
+
+func (d *Daemon) newStateLocked(srv manifest.ServerConfig) *serverState {
+	d.generation++
+	ctx, cancel := context.WithCancel(d.root)
+	return &serverState{ctx: ctx, cancel: cancel, srv: srv, accountGen: d.generation, readOnlyTools: map[string]bool{}}
+}
+
+// replaceLocked gives server id another state. A request that runs still gets its answer.
+func (d *Daemon) replaceLocked(id string, st *serverState) {
+	if old := d.states[id]; old != nil {
+		old.cancel()
+	}
+	d.states[id] = st
 	d.cache.InvalidateServer(id)
 	d.hub.broadcast(scope{server: id})
 }
@@ -621,6 +629,7 @@ func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
 				st.cancel()
 			}
 			delete(d.states, id)
+			d.forgetAnswer(id)
 			d.oauth.CancelLogin(id) // else its end leaves a sign-in that no server needs
 			d.cache.InvalidateServer(id)
 			d.hub.closeScope(scope{server: id})
@@ -1176,6 +1185,9 @@ func (d *Daemon) serverAuthState(serverID string, srv manifest.ServerConfig) (bo
 	ok, exp := d.oauth.HasValidOrRefreshableToken(serverID, srv.URL)
 	if ok {
 		return true, exp, "authenticated"
+	}
+	if open, _ := d.withoutSignIn(serverID, srv); open {
+		return true, nil, "none"
 	}
 	return false, exp, "sign_in_required"
 }

@@ -19,10 +19,10 @@ import (
 // the repositories.
 //
 // Lock order: the lock of manifest.json, serverState.initMu, Daemon.reloadMu or
-// Daemon.folderMu, then Daemon.mu, then one of serverState.mu, sessionHub.mu, the cache and
-// the vault. eventHub.mu is always the last one, also after actMu: its holder takes no other
-// lock. A command can keep the lock of manifest.json for seconds, so nobody waits for it with
-// a lock of the daemon in hand.
+// Daemon.folderMu, then Daemon.mu, then one of serverState.mu, sessionHub.mu, learned.mu, the
+// cache and the vault. eventHub.mu is always the last one, also after actMu: its holder takes no
+// other lock. A command can keep the lock of manifest.json for seconds, so nobody waits for it
+// with a lock of the daemon in hand.
 
 // statusView holds the values of `mcpscope status --json` that this daemon can move.
 type statusView struct {
@@ -64,6 +64,7 @@ func (d *Daemon) changeState(fn func() error) error {
 	before := d.viewLocked()
 	err := fn()
 	d.events.publish(before.changed(d.viewLocked()))
+	d.askNewLocked()
 	return err
 }
 
@@ -267,7 +268,8 @@ func (d *Daemon) refreshAuthLocked(account string) {
 	})
 }
 
-// signOut deletes the credentials of server id.
+// signOut deletes the credentials of server id. An open server without any goes on as before, and the
+// others are asked again whether they need some.
 func (d *Daemon) signOut(id string, srv manifest.ServerConfig) error {
 	d.reloadMu.Lock()
 	defer d.reloadMu.Unlock()
@@ -278,9 +280,10 @@ func (d *Daemon) signOut(id string, srv manifest.ServerConfig) error {
 	} else {
 		err = d.oauth.Logout(id, srv.URL)
 	}
-	if err != nil {
+	if err != nil || before.status == "none" {
 		return err
 	}
+	d.forgetAnswer(id)
 	// The last look can be older than a sign-in that status has already shown. Then compare
 	// with the state right before the sign-out. When that was signed out already, the last look
 	// is the older one, and what happened in between still has to be told.
@@ -335,12 +338,16 @@ func (d *Daemon) credentialStamp(id string, srv manifest.ServerConfig) int64 {
 
 // setAuthLocked stores a new look at the vault. The connection and the cached results of a
 // server belong to one account, so they go when the account or a vaulted header changed. A
-// rotated header can leave every manifest field unchanged.
+// rotated header can leave every manifest field unchanged. An open server that gets a sign-in has a
+// connection without an account.
 func (d *Daemon) setAuthLocked(auth map[string]authView, account string) {
 	for id, st := range d.states {
 		old, known := d.auth[id]
-		rotated := known && st.srv.EffectiveAuthTier() == "vaulted_header" && old.stamp != auth[id].stamp
-		if rotated || id == account {
+		changed := known && old.stamp != auth[id].stamp && (st.srv.EffectiveAuthTier() == "vaulted_header" || old.status == "none")
+		if auth[id].stamp != 0 {
+			d.forgetAnswer(id) // after the sign-out the server is asked again
+		}
+		if changed || id == account {
 			d.resetServerLocked(id, st.srv)
 		}
 	}

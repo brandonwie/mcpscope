@@ -630,13 +630,21 @@ type fakeUpstream struct {
 	url     string
 	tools   atomic.Int32
 	down    atomic.Bool
+	open    atomic.Bool   // it needs no sign-in
 	expired atomic.Bool   // the session is gone
 	renew   chan struct{} // an agent gets a new session when the test closes this
 }
 
 func startUpstream(t *testing.T) *fakeUpstream {
 	u := &fakeUpstream{renew: make(chan struct{})}
-	srv := httptest.NewServer(wantsSignIn(u))
+	closed := wantsSignIn(u)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if u.open.Load() {
+			u.ServeHTTP(w, r)
+			return
+		}
+		closed.ServeHTTP(w, r)
+	}))
 	t.Cleanup(srv.Close)
 	u.url = srv.URL
 	return u

@@ -34,7 +34,7 @@ func cursorOf(raw json.RawMessage) string {
 
 // allTools reads the tool list of a server to its end. All pages together have the time of one
 // request, because an agent waits for all of them. With an error it also returns the tools that came
-// before it.
+// before it. Its list is nil only when no answer had one.
 func (d *Daemon) allTools(ctx context.Context, u upstream, bypass bool) ([]gatewayTool, error) {
 	ctx, cancel := context.WithTimeout(ctx, cmp.Or(d.proxy.listLimit, requestLimit))
 	defer cancel()
@@ -62,6 +62,9 @@ func (d *Daemon) readTools(ctx context.Context, u upstream, bypass bool) (tools 
 		}
 		if err := json.Unmarshal(raw, &page); err != nil {
 			return tools, pages, err
+		}
+		if tools == nil && page.Tools != nil {
+			tools = []gatewayTool{}
 		}
 		for _, tool := range page.Tools {
 			if !known[tool.Name] {

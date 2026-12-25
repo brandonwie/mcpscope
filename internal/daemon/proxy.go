@@ -30,7 +30,8 @@ import (
 type proxyMemory struct {
 	userPath stdio.UserPath
 	retries  retries
-	refused  refusedAccounts
+	refused  learned[int64] // the credentialStamp of a refused sign-in, see setRefused
+	open     learned[openAnswer]
 	saver    saver
 	// kept has the servers whose last error is the answer to a request such as tools/call. No check
 	// makes such a request, so only an agent can show that it works again. Guarded by Daemon.mu.
@@ -359,6 +360,9 @@ func (d *Daemon) failed(id string, st *serverState, err error, also func()) {
 		d.mu.RUnlock()
 		if now == st { // else somebody signed in again, and nobody refused that sign-in
 			d.setRefused(id, d.credentialStamp(id, srv))
+			if open, _ := d.withoutSignIn(id, srv); open {
+				d.settle(id, srv, st, nil)
+			}
 		}
 	}
 	d.changeServer(id, st, func() {
@@ -470,27 +474,37 @@ func (d *Daemon) warmUpstreamTools(ctx context.Context, serverID string) error {
 	if !ok || !enabled || !srv.UsesDaemonProxy() {
 		return nil
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	if st.ctx != nil {
-		stop := context.AfterFunc(st.ctx, cancel)
-		defer stop()
+	ctx, done := st.connects(ctx)
+	defer done()
+	if _, unknown := d.withoutSignIn(serverID, srv); unknown {
+		return d.ask(ctx, serverID, srv, st)
 	}
-	st.mu.Lock()
-	st.connecting = true
-	st.mu.Unlock()
-	defer func() {
-		st.mu.Lock()
-		st.connecting = false
-		st.mu.Unlock()
-	}()
+	if signedIn, _, _ := d.serverAuthState(serverID, srv); !signedIn {
+		return nil
+	}
+	_, err := d.readServer(ctx, serverID, srv, st)
+	return err
+}
 
+// connects shows st as connecting until done, and ends ctx with the state.
+func (st *serverState) connects(ctx context.Context) (_ context.Context, done func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(st.ctx, cancel)
+	show := func(connecting bool) {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		st.connecting = connecting
+	}
+	show(true)
+	return ctx, func() { show(false); stop(); cancel() }
+}
+
+func (d *Daemon) readServer(ctx context.Context, serverID string, srv manifest.ServerConfig, st *serverState) ([]gatewayTool, error) {
 	if err := d.ensureUpstreamSession(ctx, serverID, srv, st); err != nil {
-		return err
+		return nil, err
 	}
 	u := upstream{key: scope{server: serverID}, srv: srv, st: st, g: grant{ctx: st.ctx}, check: true}
-	_, err := d.allTools(ctx, u, true)
-	return err
+	return d.allTools(ctx, u, true)
 }
 
 // handshake is what MCPScope tells every server about itself.
@@ -534,12 +548,15 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, serverID string, srv
 	if proto == "" {
 		proto = "2025-11-25"
 	}
+	var tools struct{ ListChanged bool }
+	_ = json.Unmarshal(initRes.Capabilities["tools"], &tools)
 	d.changeServer(serverID, st, func() {
 		st.upstreamSession = sessID
 		st.upstreamProto = proto
 		st.instructions = initRes.Instructions
 		st.hasResources = initRes.Capabilities != nil && len(initRes.Capabilities["resources"]) > 0 && string(initRes.Capabilities["resources"]) != "null"
 		st.hasPrompts = initRes.Capabilities != nil && len(initRes.Capabilities["prompts"]) > 0 && string(initRes.Capabilities["prompts"]) != "null"
+		st.listChanged = tools.ListChanged
 		st.connected = true
 		if !d.proxy.kept[st] {
 			st.lastError = ""
@@ -547,27 +564,25 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, serverID string, srv
 		st.lastConnectedAt = time.Now()
 	})
 
-	// One upstream listener per negotiated session, independent of individual
-	// downstream request contexts. The global grant ends on kill, logout or removal.
+	d.listen(serverID, srv, st)
+	return nil
+}
+
+// listen starts the one upstream listener of a negotiated session. It does not depend on the requests
+// of agents, and ends with the state: on kill, logout or removal. It needs st.initMu.
+func (d *Daemon) listen(serverID string, srv manifest.ServerConfig, st *serverState) {
 	if st.stopStream != nil {
 		st.stopStream()
 		st.stopStream = nil
 	}
-	var tools struct{ ListChanged bool }
-	if json.Unmarshal(initRes.Capabilities["tools"], &tools) == nil && tools.ListChanged {
-		d.mu.RLock()
-		if st == d.states[serverID] && !d.kills[serverID] {
-			parent := st.ctx
-			if parent == nil {
-				parent = d.root
-			}
-			streamCtx, stop := context.WithCancel(parent)
-			st.stopStream = stop
-			go d.listenUpstream(streamCtx, serverID, srv, sessID, proto)
-		}
-		d.mu.RUnlock()
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if !st.listChanged || st != d.states[serverID] || d.kills[serverID] {
+		return
 	}
-	return nil
+	streamCtx, stop := context.WithCancel(st.ctx)
+	st.stopStream = stop
+	go d.listenUpstream(streamCtx, serverID, srv, st.upstreamSession, st.upstreamProto)
 }
 
 func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequest) (json.RawMessage, error) {
@@ -627,7 +642,14 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 func isAnswer(err error) bool {
 	var status *statusError
 	var refusal *upstreamRPCError
-	return errors.As(err, &status) || errors.As(err, &refusal) || errors.Is(err, errSessionExpired)
+	return errors.As(err, &status) || errors.As(err, &refusal) || errors.Is(err, errSessionExpired) || failure.NotMCP(err.Error())
+}
+
+// signInMissing reports that the server refused a request because nobody is signed in there. A new
+// token cannot help then.
+func signInMissing(srv manifest.ServerConfig, resp *http.Response) bool {
+	return srv.EffectiveAuthTier() == "broker" && resp.Request.Header.Get("Authorization") == "" &&
+		(resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden)
 }
 
 var errSessionExpired = errors.New("upstream mcp session expired")
@@ -724,6 +746,9 @@ func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv mani
 	}
 	defer resp.Body.Close()
 
+	if signInMissing(srv, resp) {
+		return nil, "", oauth.ErrAuthRequired
+	}
 	if resp.StatusCode == http.StatusUnauthorized && srv.EffectiveAuthTier() == "vaulted_header" {
 		return nil, "", vaultRejected(serverID)
 	}
@@ -796,6 +821,9 @@ func (d *Daemon) postUpstreamNotification(ctx context.Context, serverID string, 
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
+		if signInMissing(srv, resp) {
+			return oauth.ErrAuthRequired
+		}
 		if resp.StatusCode != http.StatusUnauthorized {
 			return nil
 		}
@@ -859,7 +887,9 @@ func (d *Daemon) listenUpstream(ctx context.Context, id string, srv manifest.Ser
 			case resp.StatusCode == http.StatusUnauthorized:
 				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 				resp.Body.Close()
-				if forceRefresh || srv.EffectiveAuthTier() != "broker" {
+				// An open server can refuse this stream and answer every request. So this is not enough
+				// to call it signed out.
+				if forceRefresh || srv.EffectiveAuthTier() != "broker" || signInMissing(srv, resp) {
 					return
 				}
 				forceRefresh = true
@@ -1043,7 +1073,8 @@ func vaultRejected(id string) error {
 
 func (d *Daemon) applyUpstreamAuth(req *http.Request, serverID string, srv manifest.ServerConfig, forceRefresh bool) error {
 	broker := srv.EffectiveAuthTier() == "broker"
-	if broker {
+	open, _ := d.withoutSignIn(serverID, srv)
+	if broker && !open && req.Context().Value(question{}) == nil {
 		renewal, done, err := d.renewal(renewalGrace)
 		if err != nil {
 			return err

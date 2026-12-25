@@ -54,6 +54,23 @@ func wantsSignIn(server http.Handler) http.Handler {
 	})
 }
 
+func (a answers) reply(w http.ResponseWriter, req rpcRequest) {
+	answer, ok := a[req.Method]
+	if !ok {
+		answer = a[""]
+	}
+	switch {
+	case answer != nil:
+		answer(w, req.ID)
+	case req.Method == "initialize":
+		rpcAnswer(`"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}`)(w, req.ID)
+	case len(req.ID) == 0:
+		w.WriteHeader(http.StatusAccepted)
+	default:
+		rpcAnswer(twoTools)(w, req.ID)
+	}
+}
+
 // scriptedServer counts only the requests with a sign-in or a key.
 func scriptedServer(t *testing.T, first answers) (url string, now *atomic.Pointer[answers], requests *atomic.Int32) {
 	t.Helper()
@@ -67,21 +84,7 @@ func scriptedServer(t *testing.T, first answers) (url string, now *atomic.Pointe
 		requests.Add(1)
 		var req rpcRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		does := *now.Load()
-		answer, ok := does[req.Method]
-		if !ok {
-			answer = does[""]
-		}
-		switch {
-		case answer != nil:
-			answer(w, req.ID)
-		case req.Method == "initialize":
-			rpcAnswer(`"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}`)(w, req.ID)
-		case len(req.ID) == 0:
-			w.WriteHeader(http.StatusAccepted)
-		default:
-			rpcAnswer(twoTools)(w, req.ID)
-		}
+		now.Load().reply(w, req)
 	})))
 	t.Cleanup(srv.Close)
 	return srv.URL, now, requests
