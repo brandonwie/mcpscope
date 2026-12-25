@@ -288,6 +288,11 @@ func TestWhoIsTriedAgain(t *testing.T) {
 	readOnly := func(d *Daemon, client *broker.Client) error {
 		return changeWebApp(d, client, func(repo *manifest.RepoConfig) { repo.Vendors = nil })
 	}
+	signOut := func(_ *Daemon, client *broker.Client) error {
+		err := client.LogoutServer(ctx, "notion")
+		waitFor(t, "the answer to the question without a sign-in", func() bool { return !serverStatus(t, client, "notion").Connecting })
+		return err
+	}
 	for name, tc := range map[string]struct {
 		answers        answers
 		key            bool
@@ -302,7 +307,7 @@ func TestWhoIsTriedAgain(t *testing.T) {
 		"paused":            {answers{"": httpAnswer(503)}, false, func(_ *Daemon, c *broker.Client) error { return c.DisableServer(ctx, "notion") }, false, false},
 		"off":               {answers{"": httpAnswer(503)}, false, turnOffNotion, true, false},
 		"read only":         {answers{"": httpAnswer(503)}, false, readOnly, true, false},
-		"signed out":        {answers{"": httpAnswer(503)}, false, func(_ *Daemon, c *broker.Client) error { return c.LogoutServer(ctx, "notion") }, false, false},
+		"signed out":        {answers{"": httpAnswer(503)}, false, signOut, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			url, _, requests := scriptedServer(t, tc.answers)

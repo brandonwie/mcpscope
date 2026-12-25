@@ -28,7 +28,7 @@ type pagedServer struct {
 func startPages(t *testing.T, pages map[string]string) *pagedServer {
 	t.Helper()
 	s := &pagedServer{pages: pages}
-	srv := httptest.NewServer(s)
+	srv := httptest.NewServer(wantsSignIn(s))
 	t.Cleanup(srv.Close)
 	s.url = srv.URL
 	return s
@@ -284,7 +284,7 @@ done
 // what a person reads about each server that did not give all of them.
 func searchAll(t *testing.T, d *Daemon, arguments string) (names string, words map[string]string) {
 	t.Helper()
-	resp, err := postMCP(d.ListenURL()+"/mcp/r/web-app/gateway", d.localToken, strings.NewReader(fmt.Sprintf(
+	resp, err := postMCP(d.ListenURL()+"/mcp/r/web-app/gateway", d.ownToken(), strings.NewReader(fmt.Sprintf(
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mcpscope_search_tools","arguments":%s}}`, arguments)))
 	noErr(t, err)
 	defer resp.Body.Close()
@@ -457,7 +457,9 @@ func TestGatewayListIsInterrupted(t *testing.T) {
 		if got, words := search(t, d, ""); got != "get_page add_page" || !strings.Contains(words, "did not answer in time") {
 			t.Errorf("got %q %q", got, words)
 		}
-		if s := serverStatus(t, client, "figma"); s.ToolCount != 2 || s.LastError != "context deadline exceeded" {
+		// The search does not wait until the request that it gave up is over.
+		waitFor(t, "the error of the page", func() bool { return serverStatus(t, client, "figma").LastError == "context deadline exceeded" })
+		if s := serverStatus(t, client, "figma"); s.ToolCount != 2 {
 			t.Errorf("status %+v", s)
 		}
 	})

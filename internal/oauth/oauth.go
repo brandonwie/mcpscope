@@ -181,8 +181,8 @@ func (m *Manager) Discover(ctx context.Context, upstreamURL string) (*ASMetadata
 			meta.Resource = resourceVal
 			meta.ResourceScopesSupported = prmScopes
 			return &meta, nil
-		} else {
-			lastErr = err
+		} else if lastErr = err; err == nil {
+			lastErr = fmt.Errorf("HTTP 200 from %s: no addresses for a sign-in", cand)
 		}
 	}
 	return nil, fmt.Errorf("oauth discovery failed for %s: %w", upstreamURL, lastErr)
@@ -251,7 +251,14 @@ func (m *Manager) getJSON(ctx context.Context, target string, out any) error {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("HTTP %d from %s", resp.StatusCode, target)
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(raw, out); err != nil { // such as a web page
+		return fmt.Errorf("HTTP %d from %s: %w", resp.StatusCode, target, err)
+	}
+	return nil
 }
 
 // StartLogin initiates an OAuth 2.1 PKCE S256 browser login (using either RFC 7591
@@ -715,13 +722,16 @@ func (m *Manager) sendTokenForm(ctx context.Context, endpoint string, form url.V
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, cut := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("token endpoint HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	var tr tokenResponse
 	var odd *json.UnmarshalTypeError // such as a list of scopes, which does not matter while the tokens are there
 	if err := json.Unmarshal(raw, &tr); err != nil && !errors.As(err, &odd) {
+		if cut != nil { // which says nothing about the sign-in
+			return nil, fmt.Errorf("reading the token response: %w", cut)
+		}
 		return nil, fmt.Errorf("parse token response: %w", err)
 	}
 	if tr.OK != nil && !*tr.OK {

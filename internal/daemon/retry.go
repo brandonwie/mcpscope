@@ -178,19 +178,24 @@ func (d *Daemon) try(id string, p *plan) {
 }
 
 // mayTry reports whether a request can clear or find the problem of server id, and whether anybody
-// wants that. A silent server can have a problem that no error tells. A request is no use for a local
-// server, whose process runs only for an agent, or while the server waits for a person to sign in.
-// Nobody wants it while no repository has the server on.
+// wants that. A silent server can have a problem that no error tells, and of a new one nobody knows
+// yet whether it needs a sign-in. A request is no use for a local server, whose process runs only for
+// an agent, or while the server waits for a person to sign in. Nobody wants it while no repository
+// has the server on.
 func (d *Daemon) mayTry(id string, silent bool) (useful, wanted bool) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	st := d.states[id]
-	if st == nil || d.kills[id] || !d.auth[id].ok {
+	if st == nil || d.kills[id] {
+		return false, false
+	}
+	_, unknown := d.withoutSignIn(id, st.srv)
+	if !unknown && !d.auth[id].ok {
 		return false, false
 	}
 	st.mu.Lock()
 	last := st.lastError
-	useful = (silent || failure.Matters(last, st.connected, st.toolCount)) && !failure.SignInRefused(last) && !failure.KeyRefused(last)
+	useful = unknown || (silent || failure.Matters(last, st.connected, st.toolCount)) && !failure.SignInRefused(last) && !failure.KeyRefused(last)
 	st.mu.Unlock()
 	for key, g := range d.grants {
 		// The agents of a read-only repository do not use the service.

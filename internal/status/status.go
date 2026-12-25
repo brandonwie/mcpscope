@@ -3,6 +3,7 @@
 package status
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -88,6 +89,9 @@ type Server struct {
 	KeyHeaders        []string   `json:"key_headers"`              // the headers whose values are saved or needed
 	EnvNames          []string   `json:"env_names"`                // never the values
 	AccountStatus     string     `json:"account_status,omitempty"` // as oauth_status, but right also for a paused server
+
+	// The call of an agent that the server refused in the last hour, although it needs no sign-in.
+	RefusedCall *failure.RefusedCall `json:"refused_call,omitempty"`
 
 	toSave []string // the headers whose values a person has to save
 	log    string   // the file with the messages of a local command, if there are any
@@ -257,12 +261,13 @@ func (s *Snapshot) addServers(m *manifest.Manifest, live map[string]broker.Serve
 	}
 }
 
-// accountState says whether the account of a server works, also while the server is paused. The
-// daemon does not say that directly, and it calls an account signed in as long as it has tokens.
+// accountState says whether the account of a server works, also while the server is paused. A daemon
+// of version 0.3 does not say that directly, and every one calls an account signed in as long as it has
+// tokens.
 func accountState(st broker.ServerStatus, tier string, refused bool) string {
-	state := st.EffectiveOAuthStatus()
+	state := cmp.Or(st.AccountStatus, st.EffectiveOAuthStatus())
 	switch {
-	case st.Enabled:
+	case st.Enabled || st.AccountStatus != "":
 	case tier == "vaulted_header" && st.Authenticated:
 		state = "vaulted_header"
 	case tier == "vaulted_header":
@@ -291,7 +296,7 @@ func refusedSignIns() func(id, url string) bool {
 		}
 		vault, err := oauth.NewStore(manifest.DefaultStateDir())
 		if err != nil {
-			return false
+			return true // nobody can save another sign-in now, so it is still this one
 		}
 		saved, ok := vault.Get(id, url)
 		return ok && saved.UpdatedAt.UnixNano() == times[id]
@@ -360,6 +365,7 @@ func (row *Server) addLive(st broker.ServerStatus) {
 	row.ToolCount, row.ReadOnlyToolCount = st.ToolCount, st.ReadOnlyToolCount
 	row.LastError = failure.Clean(st.LastError)
 	row.TokenExpiresAt = st.TokenExpiresAt
+	row.RefusedCall = st.RefusedCall
 }
 
 func (s *Snapshot) addRepos(m *manifest.Manifest) {

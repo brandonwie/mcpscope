@@ -27,7 +27,7 @@ type Attention struct {
 const (
 	Critical = "critical" // nothing works
 	Warning  = "warning"  // something does not work
-	Info     = "info"     // a person chose this
+	Info     = "info"     // nothing is broken: a person chose this, or can still choose
 )
 
 var severities = []string{Critical, Warning, Info}
@@ -66,6 +66,15 @@ var rules = []struct {
 		title:   "Your settings are still in the folders of an older version",
 		detail:  "The service does not start until you move them. Your sign-ins move with them.",
 		command: "mcpscope migrate-home",
+	},
+	{
+		applies: func(s subject) bool {
+			return s.service != nil && s.service.keys.Err != nil && s.service.BrokerReachable
+		},
+		code: "key_store_damaged", severity: Warning,
+		title:   "MCPScope cannot open its key store",
+		detail:  "{why}. The service goes on with the sign-ins and keys that it has in memory, but it cannot save new ones or start again. {way}.",
+		command: "{repair}",
 	},
 	{
 		applies: func(s subject) bool { return s.service != nil && s.service.keys.Err != nil },
@@ -152,6 +161,22 @@ var rules = []struct {
 		title:   "The last request to {server} failed",
 		detail:  "{cause}, so agents in {repos} may not be able to use it.{fix}",
 		command: "{help}",
+	},
+	{
+		applies: func(s subject) bool {
+			return s.server != nil && s.server.RefusedCall != nil && s.server.RefusedCall.OffersSignIn
+		},
+		code: "call_refused", severity: Info, action: "sign_in",
+		title:   "{server} {refused}",
+		detail:  "It shows its tools to everybody, but this call of an agent failed. Sign in for it.",
+		command: "mcpscope login {server}",
+	},
+	{
+		applies: func(s subject) bool { return s.server != nil && s.server.RefusedCall != nil },
+		code:    "call_refused", severity: Info, action: "set_header",
+		title:   "{server} {refused}",
+		detail:  "It shows its tools to everybody, but this call of an agent failed. If it needs an API key, save one.",
+		command: "mcpscope vault set-header {server} {header} --value-stdin",
 	},
 	{
 		applies: func(s subject) bool { return s.repo != nil && !s.repo.PathExists },
@@ -269,7 +294,11 @@ func (s subject) words() *strings.Replacer {
 		if why.Fix != "" {
 			why.Fix = " " + why.Fix + "."
 		}
-		return strings.NewReplacer("{server}", s.server.Name, "{repos}", list(s.usedBy),
+		refused := ""
+		if s.server.RefusedCall != nil {
+			refused = s.server.RefusedCall.String()
+		}
+		return strings.NewReplacer("{server}", s.server.Name, "{repos}", list(s.usedBy), "{refused}", refused,
 			"{header}", header, "{headers}", headers, "{cause}", why.Cause, "{fix}", why.Fix, "{help}", help)
 	default:
 		files, folders := s.repo.unwritten, "that folder"

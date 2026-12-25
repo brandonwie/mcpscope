@@ -176,8 +176,8 @@ about the repository around the current folder.`,
 		{
 			name: "add", args: "<name> [address] -- [command]...", setup: setupAdd, wraps: true,
 			summary: "Add a remote or a local server",
-			about: `A remote server has an address. It uses your sign-in, or a key with --key-header. A local server
-has a command, which stands behind two dashes:
+			about: `A remote server has an address. It uses your sign-in if it needs one, or a key with --key-header.
+A local server has a command, which stands behind two dashes:
   mcpscope add playwright -- npx -y @playwright/mcp
 The settings never hold a key. A local server can take it from a variable that is set where your
 agents start:

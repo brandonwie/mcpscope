@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -141,27 +142,48 @@ func (s serverSwitch) run(asJSON bool) error {
 	return nil
 }
 
+// isOn reports whether agents get a server from MCPScope anywhere. In a read-only repository they do not.
+func isOn(m *manifest.Manifest, name string) bool {
+	return slices.ContainsFunc(slices.Collect(maps.Values(m.Repos)), func(r manifest.RepoConfig) bool {
+		return r.Servers[name].Enabled && len(r.Vendors) > 0
+	})
+}
+
+// unused says why no agent can use a server whose account is fine, and how to change that. It is empty
+// when agents can. where is empty, or " on <host>" for another computer.
+func unused(name, where string, paused, on bool) string {
+	switch {
+	case paused:
+		return endPause(name, where)
+	case !on:
+		return "Turn it on in a repository" + where + " with: mcpscope on " + name
+	}
+	return ""
+}
+
+func endPause(name, where string) string {
+	return "It is paused everywhere. Allow it again" + where + " with: mcpscope resume " + name
+}
+
 // blocker says what still keeps agents from a server that is on, and how to change that.
 func blocker(path, name string) (words string) {
 	if m, err := loadManifest(path); err == nil && pausedOnDisk(m.Servers[name].EffectiveBrokerID(name)) {
-		return "It is paused everywhere. Allow it again with: mcpscope resume " + name
+		return endPause(name, "")
 	}
-	_ = callService(path, 3*time.Second, func(ctx context.Context, bc *broker.Client, m *manifest.Manifest) error {
-		list, err := bc.ListServers(ctx)
-		for _, st := range list {
-			if st.ID != m.Servers[name].EffectiveBrokerID(name) {
-				continue
-			}
-			switch state := st.EffectiveOAuthStatus(); {
-			case !st.Enabled:
-				words = "It is paused everywhere. Allow it again with: mcpscope resume " + name
-			case state == "sign_in_required":
-				words = "Agents cannot use it until you sign in: mcpscope login " + name
-			case state == "header_missing":
-				words = "Agents cannot use it until you store its key: mcpscope vault set-header " + name + " <header> --value-stdin"
-			}
+	_ = callService(path, serviceTimeout, func(ctx context.Context, bc *broker.Client, m *manifest.Manifest) error {
+		st := answerOf(ctx, bc, m.Servers[name].EffectiveBrokerID(name))
+		switch state := st.EffectiveOAuthStatus(); {
+		case st.ID == "":
+		case !st.Enabled:
+			words = endPause(name, "")
+		case state == "sign_in_required" && st.SignInUnknown:
+			words = "It did not answer yet, so agents cannot use it. If it needs a sign-in: mcpscope login " + name
+		case state == "sign_in_required":
+			words = "Agents cannot use it until you sign in: mcpscope login " + name
+		case state == "header_missing":
+			words = "Agents cannot use it until you store its key: mcpscope vault set-header " + name + " <header> --value-stdin"
 		}
-		return err
+		return nil
 	})
 	return words
 }

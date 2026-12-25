@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/brandonwie/mcpscope/internal/failure"
 )
 
 func TestEncryptedStoreRoundTripAndURLBindingIsolation(t *testing.T) {
@@ -414,6 +416,25 @@ func TestOddTokenAnswers(t *testing.T) {
 		answer = text
 		if _, err := NewManager(st).postTokenForm(context.Background(), tokens.URL, url.Values{}); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v, want %q", text, err, want)
+		}
+	}
+}
+
+// A connection that breaks says nothing about the sign-in. A whole answer counts all the same.
+func TestTokenAnswerThatBreaksOff(t *testing.T) {
+	for answer, works := range map[string]bool{`{"access_token":"acc`: false, `{"access_token":"access-1","refresh_token":"refresh-1"}`: true} {
+		tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "1000")
+			_, _ = w.Write([]byte(answer))
+		}))
+		st := signedIn(t, tokens.URL)
+		token, err := NewManager(st).GetValidToken(context.Background(), "notion", notionURL, false)
+		tokens.Close()
+		if works && (err != nil || token != "access-1") {
+			t.Errorf("all of the answer came, but %v", err)
+		}
+		if !works && (err == nil || failure.Server{Name: "notion"}.Explain(err.Error()).Cause != "notion closed the connection") {
+			t.Errorf("half of the answer came, and the error is %v", err)
 		}
 	}
 }

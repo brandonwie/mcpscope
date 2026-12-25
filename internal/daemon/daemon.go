@@ -52,8 +52,12 @@ type ServerRuntimeView struct {
 	ReadOnlyToolCount int        `json:"readonly_tool_count"`
 	Authenticated     bool       `json:"authenticated"`
 	OAuthStatus       string     `json:"oauth_status"`
+	AccountStatus     string     `json:"account_status"` // as oauth_status, but right also for a paused server
 	TokenExpiresAt    *time.Time `json:"token_expires_at,omitempty"`
 	CacheMode         string     `json:"cache_mode"`
+
+	RefusedCall   *failure.RefusedCall `json:"refused_call,omitempty"` // for an hour, see refused_call.go
+	SignInUnknown bool                 `json:"sign_in_unknown"`        // whether the server needs one, see withoutSignIn
 }
 
 // serverState is the connection to one upstream server. Write to it through
@@ -68,9 +72,14 @@ type serverState struct {
 	accountGen      uint64
 	connected       bool
 	connecting      bool
+	question        *question    // the last one whether the server needs a sign-in. Guarded by Daemon.mu
+	leaving         bool         // a sign-out puts another state in its place. Guarded by Daemon.mu
+	refused         *refusedCall // nil when the server is not open, or refused nothing
+	worked          string       // the last tool that gave an agent an answer
 	lastError       string
 	upstreamSession string
 	upstreamProto   string
+	listChanged     bool // the server tells when its tools change
 	instructions    string
 	hasResources    bool
 	hasPrompts      bool
@@ -210,7 +219,7 @@ func New(opts Options) (*Daemon, error) {
 			// Custom API-key headers must never follow redirects to another URL.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 			Transport: &http.Transport{
-				DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+				DialContext:         Dial,
 				TLSHandshakeTimeout: 10 * time.Second,
 				IdleConnTimeout:     90 * time.Second,
 			},
@@ -221,13 +230,14 @@ func New(opts Options) (*Daemon, error) {
 
 	d.oauth.OnAuthReady = func(serverID string) {
 		d.refreshAuth(serverID)
-		ctx, cancel := context.WithTimeout(d.root, 20*time.Second)
-		defer cancel()
-		_ = d.warmUpstreamTools(ctx, serverID)
+		d.warm(serverID)
 	}
 
 	return d, nil
 }
+
+// Dial opens the connections to remote servers. It is a variable for the tests, see testenv.Dial.
+var Dial = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 
 // firstManifest loads the manifest of a daemon that starts, and writes an empty one where
 // there is none. The version of a new file stays unknown, so the first look reads it again.
@@ -367,8 +377,7 @@ func (d *Daemon) Start() error {
 	go func() { _ = d.tcpServer.Serve(tcpLn) }()
 	go func() { _ = d.udsServer.Serve(udsLn) }()
 
-	// Warm any already-authenticated servers in the background on startup.
-	d.warmAllAuthenticated()
+	d.warmAll()
 	d.startWatcher()
 	return nil
 }
@@ -408,10 +417,11 @@ func (d *Daemon) Shutdown(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// warmAllAuthenticated contacts every server with an account or a key once. The servers that do not
-// answer are tried again, see retry.go.
-func (d *Daemon) warmAllAuthenticated() {
-	d.mu.RLock()
+// warmAll contacts every server once that has an account or a key, or needs none. The servers that do
+// not answer are tried again, see retry.go.
+func (d *Daemon) warmAll() {
+	d.mu.Lock()
+	d.askNewLocked()
 	var ids []string
 	for name, srv := range d.manifest.Servers {
 		if srv.UsesDaemonProxy() {
@@ -421,7 +431,7 @@ func (d *Daemon) warmAllAuthenticated() {
 			}
 		}
 	}
-	d.mu.RUnlock()
+	d.mu.Unlock()
 
 	for _, id := range ids { // side by side, because one can take its whole limit
 		go d.warm(id)
@@ -557,23 +567,29 @@ func (d *Daemon) newGrantLocked(enabled bool, exposure string) grant {
 	return grant{exposure: exposure, enabled: enabled, policyGen: d.generation, ctx: ctx, cancel: cancel}
 }
 
+// resetServerLocked begins again with server id, and ends the requests that run.
 func (d *Daemon) resetServerLocked(id string, srv manifest.ServerConfig) {
-	if old := d.states[id]; old != nil && old.cancel != nil {
-		old.cancel()
-	}
-	d.generation++
-	ctx, cancel := context.WithCancel(d.root)
-	d.states[id] = &serverState{ctx: ctx, cancel: cancel, srv: srv, accountGen: d.generation, readOnlyTools: map[string]bool{}}
-	d.invalidateLocked(id)
-}
-
-func (d *Daemon) invalidateLocked(id string) {
 	for key, g := range d.grants {
 		if key.server == id {
 			g.cancel()
 			d.grants[key] = d.newGrantLocked(g.enabled, g.exposure)
 		}
 	}
+	d.replaceLocked(id, d.newStateLocked(srv))
+}
+
+func (d *Daemon) newStateLocked(srv manifest.ServerConfig) *serverState {
+	d.generation++
+	ctx, cancel := context.WithCancel(d.root)
+	return &serverState{ctx: ctx, cancel: cancel, srv: srv, accountGen: d.generation, readOnlyTools: map[string]bool{}}
+}
+
+// replaceLocked gives server id another state. A request that runs still gets its answer.
+func (d *Daemon) replaceLocked(id string, st *serverState) {
+	if old := d.states[id]; old != nil {
+		old.cancel()
+	}
+	d.states[id] = st
 	d.cache.InvalidateServer(id)
 	d.hub.broadcast(scope{server: id})
 }
@@ -625,6 +641,7 @@ func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
 				st.cancel()
 			}
 			delete(d.states, id)
+			d.forgetAnswer(id)
 			d.oauth.CancelLogin(id) // else its end leaves a sign-in that no server needs
 			d.cache.InvalidateServer(id)
 			d.hub.closeScope(scope{server: id})
@@ -851,8 +868,8 @@ func (d *Daemon) listServerViews() []ServerRuntimeView {
 			connecting = st.connecting
 			st.mu.Unlock()
 		}
-		authOK, exp, oauthStatus := d.serverAuthState(p.bid, p.srv)
-		status := connectionStatus(authOK, rt.connected, connecting)
+		authOK, exp, account := d.serverAuthState(p.bid, p.srv)
+		oauthStatus, status := account, connectionStatus(authOK, rt.connected, connecting)
 		if rt.paused {
 			oauthStatus = "disabled"
 			status = "disabled"
@@ -869,7 +886,7 @@ func (d *Daemon) listServerViews() []ServerRuntimeView {
 		if p.srv.Transport == "stdio" {
 			protocol = "stdio"
 		}
-		views = append(views, ServerRuntimeView{
+		view := ServerRuntimeView{
 			ID:                p.bid,
 			Name:              p.bid,
 			URL:               p.srv.URL,
@@ -884,9 +901,15 @@ func (d *Daemon) listServerViews() []ServerRuntimeView {
 			ReadOnlyToolCount: rt.readOnlyTools,
 			Authenticated:     authOK,
 			OAuthStatus:       oauthStatus,
+			AccountStatus:     account,
 			TokenExpiresAt:    exp,
 			CacheMode:         cm,
-		})
+		}
+		_, view.SignInUnknown = d.withoutSignIn(p.bid, p.srv)
+		if rt.refused != (failure.RefusedCall{}) {
+			view.RefusedCall = &rt.refused
+		}
+		views = append(views, view)
 	}
 	return views
 }
@@ -944,6 +967,15 @@ func (d *Daemon) handleServerAction(w http.ResponseWriter, r *http.Request) {
 			loginOpts.Scopes = srv.OAuth.Scopes
 		}
 		res, err := d.oauth.StartLoginWithOptions(r.Context(), id, srv.URL, loginOpts)
+		if err != nil && failure.NoSignIn(err.Error()) && d.needsNoSignIn(r.Context(), id, srv) {
+			data := map[string]any{"server": id, "sign_in": "not_needed"}
+			if call := d.lastRefused(id); call != nil {
+				call.OffersSignIn = false // it had a page to sign in then
+				data["refused_call"] = call
+			}
+			writeAPIJSON(w, http.StatusOK, map[string]any{"success": true, "data": data})
+			return
+		}
 		if err != nil {
 			writeAPIError(w, http.StatusBadGateway, err.Error())
 			return
@@ -1180,6 +1212,9 @@ func (d *Daemon) serverAuthState(serverID string, srv manifest.ServerConfig) (bo
 	ok, exp := d.oauth.HasValidOrRefreshableToken(serverID, srv.URL)
 	if ok {
 		return true, exp, "authenticated"
+	}
+	if open, _ := d.withoutSignIn(serverID, srv); open {
+		return true, nil, "none"
 	}
 	return false, exp, "sign_in_required"
 }

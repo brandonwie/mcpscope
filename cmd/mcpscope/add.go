@@ -283,8 +283,20 @@ func (a addition) print(key string, paused bool) {
 		say("  It is paused, as an earlier server with this name was. Allow it with: mcpscope resume %s\n", a.name)
 	}
 	if a.srv.EffectiveAuthTier() == "broker" {
-		say("Sign in with: mcpscope login %s\nThen turn it on in a repository with: mcpscope on %s\n", a.name, a.name)
-		return
+		if !a.needsNoSignIn() {
+			say("Sign in with: mcpscope login %s\nThen turn it on in a repository with: mcpscope on %s\n", a.name, a.name)
+			return
+		}
+		say("It needs no sign-in.\n")
 	}
 	say("Turn it on in a repository with: mcpscope on %s\n", a.name)
+}
+
+// needsNoSignIn reports that the service got the tools of the new server without one.
+func (a addition) needsNoSignIn() (open bool) {
+	_ = callService(a.path, serviceTimeout, func(ctx context.Context, bc *broker.Client, _ *manifest.Manifest) error {
+		open = answerOf(ctx, bc, a.name).AccountStatus == "none"
+		return nil
+	})
+	return open
 }

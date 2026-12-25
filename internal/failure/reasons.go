@@ -71,7 +71,7 @@ var reasons = []struct {
 	{regexp.MustCompile(`^the sign-in leads to (.+), which is not a secure web address$`), Words{Cause: "{server} sends the sign-in to {found}, which is not a secure web address",
 		Fix: "Check {address}"}},
 	{regexp.MustCompile(`^the server offers the sign-in of another address, (.+)$`), Words{Cause: "{server} offers the sign-in of another address, {found}", Fix: "Check {address}"}},
-	{regexp.MustCompile(`^oauth discovery failed .*(HTTP 40[0-6])\b`), Words{Cause: "{server} does not say where to sign in ({found})",
+	{noSignIn, Words{Cause: "{server} does not say where to sign in ({found})",
 		Fix: "Check {address}. If it uses an API key, save one", Command: setKey}},
 	{regexp.MustCompile(`does not advertise Dynamic Client Registration`), Words{Cause: "{server} does not let MCPScope register for a sign-in",
 		Fix: "Add the client ID that its website gives you to the settings file, as oauth.client_id"}},
@@ -90,8 +90,11 @@ var reasons = []struct {
 	{regexp.MustCompile(`deadline exceeded|timed? ?out|[Tt]imeout`), Words{Cause: "{server} did not answer in time", Fix: "Try again later, or check your network"}},
 	{regexp.MustCompile(`^refresh token failed .*: parse |^refresh token failed .*missing access_token`), wrongLogin},
 	{regexp.MustCompile(`^decode upstream JSON-RPC: EOF$`), notMCP},
-	{regexp.MustCompile(`connection reset|broken pipe|EOF|closed network connection|server closed`), Words{Cause: "{server} closed the connection", Fix: "Try again later"}},
+	{regexp.MustCompile(`connection reset|connection lost|stream error|broken pipe|EOF|closed network connection|closed the connection|server closed`), Words{Cause: "{server} closed the connection", Fix: "Try again later"}},
 	{regexp.MustCompile(`session expired`), Words{Cause: "{server} ended the session", Fix: "Try again"}},
+	// Every other error of the network. It can end a request in the middle of an answer or of a renewal, so
+	// it comes before what these two mean when they fail by themselves.
+	{regexp.MustCompile(`(?:dial|read|write) (?:tcp|udp).*: ([^:]+)$`), Words{Cause: "This computer cannot reach {server} ({found})", Fix: "Check your network"}},
 	{regexp.MustCompile(`JSON-RPC|SSE|malformed|invalid character|^json: `), notMCP},
 	{regexp.MustCompile(`^refresh token failed`), wrongLogin},
 }

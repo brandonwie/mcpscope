@@ -108,6 +108,30 @@ func TestSignInRefused(t *testing.T) {
 	}
 }
 
+// A connection that broke says nothing about the server, and a whole answer of the wrong kind does.
+func TestNotMCP(t *testing.T) {
+	for raw, want := range map[string]bool{
+		"decode upstream JSON-RPC: invalid character '<' looking for beginning of value": true,
+		"decode upstream JSON-RPC: EOF":                                 true,
+		"unexpected upstream JSON-RPC ID":                               true,
+		"missing upstream JSON-RPC result":                              true,
+		"json: cannot unmarshal string into Go struct field .Tools":     true,
+		"decode upstream JSON-RPC: unexpected EOF":                      false,
+		"decode upstream JSON-RPC: context deadline exceeded":           false,
+		"decode upstream JSON-RPC: http2: client connection lost":       false,
+		"reading upstream SSE response 7: EOF":                          false,
+		"EOF":                                                           false,
+		"upstream linear HTTP 503":                                      false,
+		"upstream RPC error -32000: missing upstream JSON-RPC result":   false,
+		"dial tcp: lookup linear.example on 1.1.1.1:53: no such host":   false,
+		"http2: server sent GOAWAY and closed the connection; NO_ERROR": false,
+	} {
+		if got := NotMCP(raw); got != want {
+			t.Errorf("NotMCP(%q) = %v", raw, got)
+		}
+	}
+}
+
 func TestMatters(t *testing.T) {
 	const refused, noList = "upstream RPC error -32000: not ready", "upstream RPC error -32601: Method not found"
 	for _, tc := range []struct {
@@ -147,9 +171,16 @@ func TestExplain(t *testing.T) {
 		{"no name server", "dial tcp: lookup linear.example on 192.0.2.1:53: dial udp 192.0.2.1:53: connect: network is unreachable", "This computer could not look up linear.example. Check your network"},
 		{"no network", "dial tcp 192.0.2.1:443: connect: network is unreachable", "This computer cannot reach linear. Check your network"},
 		{"no route", "dial tcp 192.0.2.1:443: connect: no route to host", "This computer cannot reach linear. Check your network"},
+		{"network gone", "dial tcp 192.0.2.1:443: connect: can't assign requested address", "This computer cannot reach linear (can't assign requested address). Check your network"},
+		{"network gone during an answer", "decode upstream JSON-RPC: read tcp [2001:db8::7]:52344->[2001:db8::1]:443: read: software caused connection abort", "This computer cannot reach linear (software caused connection abort). Check your network"},
+		{"network gone during a stream", "reading upstream SSE response 7: read tcp 192.0.2.7:52344->192.0.2.1:443: read: socket is not connected", "This computer cannot reach linear (socket is not connected). Check your network"},
+		{"network gone during a renewal", `refresh token failed (oauth sign-in required): Post "https://linear.example/token": write tcp 192.0.2.7:52344->192.0.2.1:443: write: network dropped connection on reset`,
+			"This computer cannot reach linear (network dropped connection on reset). Check your network"},
 		{"connection refused", "dial tcp 127.0.0.1:9: connect: connection refused", "linear refused the connection. Check that it runs, and the address with: mcpscope status"},
 		{"connection lost", "read tcp 192.0.2.7:52344->192.0.2.1:443: read: connection reset by peer", "linear closed the connection. Try again later"},
 		{"no answer at all", "EOF", "linear closed the connection. Try again later"},
+		{"HTTP/2 connection lost", "decode upstream JSON-RPC: http2: client connection lost", "linear closed the connection. Try again later"},
+		{"HTTP/2 stream lost", "decode upstream JSON-RPC: stream error: stream ID 5; INTERNAL_ERROR; received from peer", "linear closed the connection. Try again later"},
 		{"time limit", "context deadline exceeded", "linear did not answer in time. Try again later, or check your network"},
 		{"slow connection", "dial tcp 192.0.2.1:443: i/o timeout", "linear did not answer in time. Try again later, or check your network"},
 		{"slow encryption", "net/http: TLS handshake timeout", "linear did not answer in time. Try again later, or check your network"},
@@ -181,6 +212,8 @@ func TestExplain(t *testing.T) {
 			"linear offers the sign-in of another address, https://mcp.notion.com/mcp. " + address},
 		{"no sign-in page", "oauth discovery failed for https://linear.example/mcp: HTTP 404 from https://linear.example/.well-known/oauth-authorization-server",
 			"linear does not say where to sign in (HTTP 404). " + address + ". If it uses an API key, save one with: mcpscope vault set-header linear X-Api-Key --value-stdin"},
+		{"another page in its place", "oauth discovery failed for https://linear.example/mcp: HTTP 200 from https://linear.example/.well-known/openid-configuration: invalid character '<' looking for beginning of value",
+			"linear does not say where to sign in (HTTP 200). " + address + ". If it uses an API key, save one with: mcpscope vault set-header linear X-Api-Key --value-stdin"},
 		{"no registration", "server linear (https://linear.example) does not advertise Dynamic Client Registration (registration_endpoint missing)",
 			"linear does not let MCPScope register for a sign-in. Add the client ID that its website gives you to the settings file, as oauth.client_id"},
 		{"refused registration", "dynamic client registration for linear: HTTP 403: no", "linear did not let MCPScope register for a sign-in (HTTP 403). Try again later"},
@@ -243,6 +276,26 @@ func TestBlocked(t *testing.T) {
 			if got := s.Blocked(tc.why, "web-app").String(); got != want {
 				t.Errorf("%s, app %v:\n got %s\nwant %s", tc.why, app, got, want)
 			}
+		}
+	}
+}
+
+// The name of a tool comes from an agent, and a long one or one with control characters stays harmless.
+func TestRefused(t *testing.T) {
+	const saveKey = "save one with: mcpscope vault set-header deepwiki <header> --value-stdin"
+	for _, tc := range []struct {
+		call RefusedCall
+		want string
+	}{
+		{RefusedCall{Method: "tools/call", Tool: "private", HTTPStatus: 401}, "deepwiki refused the tool `private` (HTTP 401). If this tool needs an API key, " + saveKey},
+		{RefusedCall{Method: "resources/read", HTTPStatus: 403}, "deepwiki refused the request `resources/read` (HTTP 403). If this request needs an API key, " + saveKey},
+		{RefusedCall{Method: "tools/call", Tool: "private", HTTPStatus: 401, OffersSignIn: true}, "deepwiki refused the tool `private` (HTTP 401). Sign in for this tool with: mcpscope login deepwiki"},
+		{RefusedCall{Method: "prompts/get", HTTPStatus: 401, OffersSignIn: true}, "deepwiki refused the request `prompts/get` (HTTP 401). Sign in for this request with: mcpscope login deepwiki"},
+		{RefusedCall{Method: "tools/call", HTTPStatus: 401}, "deepwiki refused the request `tools/call` (HTTP 401). If this request needs an API key, " + saveKey},
+		{RefusedCall{Method: "tools/call", Tool: "{server}\x1b[2J" + strings.Repeat("a", 200), HTTPStatus: 401}, "deepwiki refused the tool `{server} [2J" + strings.Repeat("a", 85) + "...` (HTTP 401). If this tool needs an API key, " + saveKey},
+	} {
+		if got := (Server{Name: "deepwiki"}).Refused(tc.call).String(); got != tc.want {
+			t.Errorf("%+v:\n got %s\nwant %s", tc.call, got, tc.want)
 		}
 	}
 }
