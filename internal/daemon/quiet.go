@@ -187,6 +187,17 @@ func (p *proxyMemory) last(u upstream) wholeLists {
 	return p.whole[st][repo]
 }
 
+// forgetRepos forgets what the local servers in some repositories answered. A name can be for another folder after
+// that, and an agent there must not see these tools. It needs Daemon.mu.
+func (p *proxyMemory) forgetRepos(gone func(slug string) bool) {
+	for _, lists := range p.whole {
+		maps.DeleteFunc(lists, func(slug string, _ wholeLists) bool { return gone(slug) })
+	}
+	for _, asked := range p.questions {
+		maps.DeleteFunc(asked, func(slug string, _ *toolQuestions) bool { return gone(slug) })
+	}
+}
+
 // keepPrompts remembers how a question for the prompts of a server ended: with raw or an error, and late
 // when no agent waits that long. A list of several pages does not count as the last one.
 func (d *Daemon) keepPrompts(u upstream, raw json.RawMessage, late bool) {
