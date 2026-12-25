@@ -32,8 +32,8 @@ func setupServe(fs *flag.FlagSet) action {
 			return err
 		}
 		d, err := daemon.New(daemon.Options{ManifestPath: *path, StateDir: *stateDir, ListenAddr: *listen, SocketPath: *socket})
-		if keys := oauth.FindDamage(*stateDir); err != nil && keys.Err != nil {
-			return fmt.Errorf("%s. %s: %s (%w)", keys.Why, keys.Way, keys.Command, keys.Err)
+		if keys := (oauth.Damage{}); errors.As(err, &keys) {
+			return fmt.Errorf("%w (%w)", keys, keys.Err)
 		} else if err != nil {
 			return err
 		}

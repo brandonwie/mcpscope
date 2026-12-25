@@ -161,6 +161,9 @@ func TestExplain(t *testing.T) {
 		address = "Check the address with: mcpscope status"
 		signIn  = ". Sign in again with: mcpscope login linear"
 		log     = ". Read its messages in ~/.mcpscope/logs/stdio-linear.log"
+
+		keyStore = "MCPScope did not start this sign-in, because it could not save it: MCPScope may not write into its key store in ~/.mcpscope/vault. " +
+			"Give your user the right to do that: chmod -R u+rwX ~/.mcpscope/vault"
 	)
 	onLinux(t)
 	for _, tc := range []struct{ what, raw, want string }{
@@ -234,6 +237,7 @@ func TestExplain(t *testing.T) {
 		{"refusal without a text", "upstream RPC error -32000: ", "linear refused the request"},
 		{"cancelled", "context canceled", "The agent stopped the request"},
 		{"another account", "the sign-in changed during the request: context canceled", "The sign-in of linear changed during the request. Try again"},
+		{"its own words", keyStore, keyStore},
 		{"unknown", "it is " + strings.Repeat("x", 200), `The request to linear failed with "it is ` + strings.Repeat("x", 91) + `..."`},
 	} {
 		linear := Server{Name: "linear", Header: "X-Api-Key", Log: "/home/person/.mcpscope/logs/stdio-linear.log"}

@@ -977,7 +977,11 @@ func (d *Daemon) handleServerAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
-			writeAPIError(w, http.StatusBadGateway, err.Error())
+			code := http.StatusBadGateway
+			if errors.As(err, new(oauth.Damage)) { // the trouble is here and not at the server
+				code = http.StatusInternalServerError
+			}
+			writeAPIError(w, code, err.Error())
 			return
 		}
 		writeAPIJSON(w, http.StatusOK, map[string]any{"success": true, "data": res})
