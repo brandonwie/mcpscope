@@ -976,12 +976,17 @@ func TestFolderGetsLostDuringASync(t *testing.T) {
 // daemon still writes when the folder is back, and receipts of files that are gone are wrong.
 func TestNoFilesForALostFolderThatWasRemoved(t *testing.T) {
 	folders := realRepo(t, "a")
-	d := newEventDaemon(t, Options{WorktreeWatchInterval: 20 * time.Millisecond}, watched(folders[0]))
+	m := watched(folders[0])
+	d := newEventDaemon(t, Options{WorktreeWatchInterval: 20 * time.Millisecond}, m)
 	d.lostAfter = 200 * time.Millisecond
 	written := func() []string {
 		receipts, _ := filepath.Glob(filepath.Join(manifest.ReceiptsDir(d.opts.StateDir), "*"))
 		return slices.Concat(configFiles(folders[0]), configFiles(folders[1]), receipts)
 	}
+	// These files are right already, but their receipts are gone. The daemon saves them with the
+	// next change or at the end, so it still has some to save when it gives up.
+	_, err := renderer.Render(m, renderer.Options{StateDir: d.opts.StateDir})
+	noErr(t, errors.Join(err, os.Remove(filepath.Join(manifest.ReceiptsDir(d.opts.StateDir), "web-app.json"))))
 	gitdir := filepath.Join(folders[0], ".git", "worktrees", "a", "gitdir")
 	content, err := os.ReadFile(gitdir)
 	noErr(t, err)
