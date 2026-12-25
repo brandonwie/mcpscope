@@ -33,9 +33,7 @@ struct ServerAccount: View {
     private var detail: String? {
         switch server.signIn {
         case .signedIn:
-            guard let date = server.tokenExpiryDate else { return "One sign-in for every agent" }
-            // A sign-in that is still there after its date can only be one that MCPScope renews.
-            return date < .now ? "Renews automatically" : "Valid until \(date.formatted(date: .long, time: .omitted)), then MCPScope tries to renew it."
+            return server.howLongSignedIn()
         case .secretStored, .secretMissing:
             return server.keyHeaders.isEmpty ? nil : "Sent in \(server.keyHeaders.inWords)"
         case .unknown:
@@ -90,6 +88,18 @@ struct ServerAccount: View {
         case nil:
             EmptyView()
         }
+    }
+}
+
+extension CatalogServerRow {
+    /// How long the sign-in lasts, as far as the status tells.
+    package func howLongSignedIn(now: Date = .now) -> String {
+        guard let end = tokenExpiryDate else { return "One sign-in for every agent" }
+        // A sign-in that is still there after its date can only be one that MCPScope renews.
+        if end < now { return "Renews automatically" }
+        // Many servers give one hour. Then the date says nothing.
+        let isToday = Calendar.current.isDate(end, inSameDayAs: now)
+        return "Valid until \(end.formatted(date: isToday ? .omitted : .long, time: isToday ? .shortened : .omitted)), then MCPScope tries to renew it."
     }
 }
 
