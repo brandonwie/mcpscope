@@ -5,7 +5,7 @@ import MCPScopeCore
 // store remembers what the user saw, looks again after the click, and sends nothing when something else is there by now. Then the
 // question comes once more: the functions that ask take the sentence about the change as `after news`.
 
-/// What a question or a form is about, as the user saw it.
+/// What a question, a form or an open sign-in is about, as the user saw it.
 public struct Seen: Equatable, Sendable {
     public let item: PendingItem
     fileprivate var server: String?, repo: String?
@@ -15,6 +15,8 @@ public struct Seen: Equatable, Sendable {
     fileprivate var isCommand = false
     /// How MCPScope signs in to the server, as in `ServerFacts.authTier`.
     var account: String?
+    /// The name that the user gave to the account. With another one, the service ends an open sign-in.
+    fileprivate var accountName: String?
     fileprivate var folder: String?
     /// The user has told Codex not to trust the folder.
     fileprivate var isRefusal: Bool?
@@ -89,7 +91,7 @@ extension AppStore {
             seen.address = address?.isEmpty == false ? address : nil
             seen.isCommand = !server.isRemote
             // A question about a repository or a backup says nothing about the account.
-            if case .server = item { seen.account = server.authTier }
+            if case .server = item { (seen.account, seen.accountName) = (server.authTier, server.account) }
         }
         seen.folder = status?.repos.first { $0.slug == seen.repo }?.fullPath
         if case let .codexTrust(slug) = item { seen.isRefusal = status?.attention.first { $0.ignoredByCodex == slug }?.isRefusal }

@@ -161,7 +161,7 @@ public final class AppStore {
     /// Switches that show their new position before the CLI has answered, oldest first.
     @ObservationIgnored private var edits: [(id: Int, apply: Edit)] = []
     private var pending: [PendingItem: Int] = [:]
-    var signIns: Set<String> = []
+    var signIns: [String: OpenSignIn] = [:]
     @ObservationIgnored var signInTimers: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var visible: Set<Surface> = []
 

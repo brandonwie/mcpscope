@@ -264,6 +264,8 @@ extension AppStore {
         change(.server(server), failure: "Could not start the sign-in to \(server)") { [self] in
             try checkKeyStore()
             let start = try await backend.loginBroker(server: self.server(server)?.brokerKey ?? server)
+            // The service has ended an older one.
+            stopWaiting(for: server)
             guard !start.isNotNeeded else { return postNoSignIn(at: server, refused: start.refusedCall) }
             if start.browserOpened == false { host?.open(try signInPage(start.authURL)) }
             waitForSignIn(to: server)
@@ -297,7 +299,8 @@ extension AppStore {
     /// The user has a sign-in page for this server open. Show "Waiting for your browser" and let them
     /// start again.
     public func isSigningIn(to server: String) -> Bool {
-        signIns.contains(server)
+        // A pause ends the sign-in, and in the app it shows at once.
+        signIns[server] != nil && self.server(server)?.isPaused == false
     }
 
     /// Whether to offer Sign In: the service runs and knows the server, which uses an account that is not signed in.
@@ -322,6 +325,7 @@ extension AppStore {
                     return askToSignOut(of: server, after: news)
                 }
                 try await backend.logoutBroker(server: self.server(server)?.brokerKey ?? server)
+                stopWaiting(for: server)
                 post(.success, "Signed out of \(server).", about: .server(server))
             }
         }
@@ -337,23 +341,49 @@ extension AppStore {
     }
 
     private func waitForSignIn(to server: String) {
-        signIns.insert(server)
-        signInTimers[server]?.cancel()
+        signIns[server] = OpenSignIn()
         signInTimers[server] = Task {
             try? await Task.sleep(for: timing.signIn)
             guard !Task.isCancelled else { return }
-            signIns.remove(server)
+            signIns[server] = nil
         }
     }
 
-    /// The sign-in ends in the browser, so only the status can tell that it worked.
+    /// Nobody can finish the sign-in in the browser any more, or somebody has.
+    private func stopWaiting(for server: String) {
+        guard signIns.removeValue(forKey: server) != nil else { return }
+        signInTimers.removeValue(forKey: server)?.cancel()
+        // It says that the user has to finish the sign-in.
+        notices.removeAll { $0.item == .server(server) && $0.kind == .info }
+    }
+
+    /// The sign-in ends in the browser, so only the status can tell that it worked. The service also ends one when somebody
+    /// pauses, changes or removes the server or signs out of it, no matter where, and when it stops itself. Then the page in the
+    /// browser says why.
     func finishSignIns() {
-        for name in signIns where server(name)?.signIn == .signedIn {
-            signIns.remove(name)
-            signInTimers.removeValue(forKey: name)?.cancel()
-            post(.success, "Signed in to \(name).", about: .server(name))
+        for (name, start) in signIns {
+            let row = server(name), isRunning = snapshot?.brokerReachable == true
+            let now = OpenSignIn(server: seen(.server(name)), service: snapshot?.instanceID, hasOldAccount: row?.tokenExpiresAt != nil)
+            if row?.signIn == .signedIn {
+                stopWaiting(for: name)
+                post(.success, "Signed in to \(name).", about: .server(name))
+            } else if row?.isPaused != false || !isRunning || start.server != nil && start != now {
+                stopWaiting(for: name)
+            } else if start != now {
+                signIns[name] = now
+            }
         }
     }
+}
+
+/// A sign-in that the user has to finish in the browser.
+struct OpenSignIn: Equatable {
+    /// The server and the run of the service that it belongs to. The first status after the start tells both, because what the
+    /// page showed at the click can be older.
+    var server: Seen?
+    var service: String?
+    /// The server does not accept the saved account any more. A sign-out deletes that one.
+    var hasOldAccount = false
 }
 
 // MARK: - The new position of a switch

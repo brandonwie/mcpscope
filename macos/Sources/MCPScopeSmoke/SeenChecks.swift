@@ -2,7 +2,7 @@ import Foundation
 import MCPScopeCore
 import MCPScopeUI
 
-// Another program changes something while a question or a form about it is open. Then the answer of the user is
+// Another program changes something while a question, a form or a sign-in page about it is open. Then the answer of the user is
 // about something else, and MCPScope must not act on it.
 @MainActor
 extension MCPScopeSmoke {
@@ -12,6 +12,7 @@ extension MCPScopeSmoke {
         try await checkRestoreOfSomethingElse()
         try await checkOtherAnswerOfCodex()
         try await checkKeyForAnotherServer()
+        try await checkEndedSignIns()
     }
 
     private static let old = "https://notion.example/mcp", new = "https://other.example/mcp"
@@ -188,5 +189,64 @@ extension MCPScopeSmoke {
         works = await save(next)
         try expect(!works && updates == 2 && store.notices.map(\.text) == ["sentry uses a sign-in now, so nothing changed."]
             && cli.count("key sentry X-Api-Key example") == 1, "no key in the place of a sign-in: \(store.notices)")
+    }
+
+    /// The page for linear is open in the browser, because the server does not accept the old account any more.
+    private static func signingIn() async throws -> (FakeBackend, AppStore) {
+        let cli = FakeBackend(), store = await store(cli, host: FakeHost())
+        cli.serverFacts["linear"] = ["url": old, "token_expires_at": "2026-01-02T03:04:05Z"]
+        await store.signIn(to: "linear").value
+        try expect(store.isSigningIn(to: "linear") && store.notices.map(\.text) == ["Finish the sign-in to linear in your browser."],
+                   "an open page: \(store.notices)")
+        return (cli, store)
+    }
+
+    /// The service ends an open sign-in when its server is another one by now. Nobody can finish it then.
+    private static func checkEndedSignIns() async throws {
+        let ends: [(what: String, change: (FakeBackend) -> Void)] = [
+            ("a pause", { $0.paused = ["linear"] }),
+            ("a removal", { $0.on = ["web-app": ["notion": true]] }),
+            ("a sign-out in a terminal", { $0.serverFacts["linear"]?["token_expires_at"] = nil }),
+            ("another address", { $0.serverFacts["linear"]?["url"] = new }),
+            ("a key", { $0.serverFacts["linear"]?.merge(["auth_tier": "vaulted_header", "oauth_status": "header_missing"]) { $1 } }),
+            ("another account", { $0.serverFacts["linear"]?["account"] = "work" }),
+            ("another run of the service", { $0.instance = "second" }),
+            ("a service that has stopped", { $0.isRunning = false }),
+        ]
+        for (what, change) in ends {
+            let (cli, store) = try await signingIn()
+            change(cli)
+            cli.revision += 1
+            await store.refresh().value
+            try expect(!store.isSigningIn(to: "linear") && store.notices.isEmpty, "no wait for the browser after \(what): \(store.notices)")
+        }
+
+        // The rest is no reason for the service to end it. A pause in the app shows at once, and one that fails has ended nothing.
+        let (cli, store) = try await signingIn()
+        (cli.held, cli.failures) = (["kill"], ["kill": "the service does not answer"])
+        let pause = store.setPaused(true, server: "linear")
+        try expect(!store.isSigningIn(to: "linear") && store.server("linear")?.isPaused == true, "a pause at once")
+        try await eventually("the pause on its way") { cli.count("kill linear on") == 1 }
+        cli.release()
+        await pause.value
+        cli.failures = [:]
+        cli.on["web-app"]?["linear"] = false
+        cli.paused = ["notion"]
+        // An agent has just tried the old account again.
+        cli.serverFacts["linear"]?["token_expires_at"] = "2026-01-02T04:04:05Z"
+        cli.revision += 1
+        await store.refresh().value
+        try expect(store.isSigningIn(to: "linear"), "a sign-in that goes on")
+        store.askToSignOut(of: "linear")
+        store.accept(try value(of: store.confirmation))
+        try await eventually("a sign-out in the app") { store.notices.last?.text == "Signed out of linear." }
+        try expect(!store.isSigningIn(to: "linear"), "no wait after a sign-out")
+
+        // Somebody was faster than the start.
+        let ended = "MCPScope ended this sign-in, because somebody paused, changed or removed the server. Sign in again if you still want to"
+        cli.failures["login"] = ended
+        await store.signIn(to: "linear").value
+        try expect(store.notices.last?.text == "Could not start the sign-in to linear." && store.notices.last?.detail == ended
+            && !store.isSigningIn(to: "linear"), "the words of the service: \(store.notices)")
     }
 }
