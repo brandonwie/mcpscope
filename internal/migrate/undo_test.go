@@ -668,6 +668,16 @@ func TestRestoreSaysWhatItLeavesAlone(t *testing.T) {
 			t.Errorf("the entries of MCPScope are in the file: %q\n%s", rep.Skipped, text)
 		}
 	})
+	t.Run("a file that MCPScope cannot write again", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion", "linear"))
+		web := s.newRepo("web-app")
+		s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+notionEntry+`}}`)
+		first := s.connect(web, with("notion"), takeover).BackupID
+		second := s.connect(web, with("linear")).BackupID
+		s.restore(first) // so the entry of the owner is there again
+		s.says(s.restore(second), "~/web-app/.mcp.json", "the entry notion", "Repair it with: mcpscope adopt ~/web-app --takeover-foreign")
+	})
 	t.Run("a worktree with an entry of its own", func(t *testing.T) {
 		s := newSandbox(t)
 		s.save(catalog("notion"))

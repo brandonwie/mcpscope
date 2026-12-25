@@ -71,9 +71,6 @@ func (r *restoration) goesBack(item *BackedUpItem) bool {
 	default:
 		return false
 	}
-	if item.RealDir != "" && item.RealDir != filepath.Dir(item.OriginalPath) {
-		return false // it was behind a link of the owner, and when a change cleaned that file, it has its own item
-	}
 	path := item.OriginalPath
 	now, text, err := describe(path)
 	if err == nil && now.sum() == item.AfterSHA256 {
@@ -84,6 +81,9 @@ func (r *restoration) goesBack(item *BackedUpItem) bool {
 	}
 	if item.Kind == "legacy" || r.now == nil { // without settings, a backup is only about its files
 		return true
+	}
+	if item.RealDir != "" && item.RealDir != filepath.Dir(path) {
+		return false // it was behind a link of the owner, and when a change cleaned that file, it has its own item
 	}
 	if err == nil && item.sameAs(now) {
 		_, gone := os.Stat(item.folder()) // then MCPScope still has to know what it wrote there
@@ -440,7 +440,9 @@ func (r *restoration) putEntriesBack(item *BackedUpItem, taken takenEntries) err
 	if delete(r.notes, path); len(notes) > 0 {
 		r.notes[path] = strings.Join(notes, " ")
 	}
-	r.inPlace = append(r.inPlace, path)
+	if missing, _, ok := item.config().compare(saved, text); ok && len(missing) == 0 { // else its owner has another entry with that name
+		r.inPlace = append(r.inPlace, path)
+	}
 	return nil
 }
 
