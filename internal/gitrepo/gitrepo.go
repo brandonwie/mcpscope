@@ -101,8 +101,12 @@ func ReadPath(file, prefix string) string {
 
 // isBare reports whether Git says that a repository has no main working tree. A missing index does not tell it,
 // because a clone without a checkout has none either.
-func isBare(common string) (bare bool) {
-	for _, file := range []string{"config", "config.worktree"} { // the second one is for the main working tree alone
+func isBare(common string) bool {
+	on := map[string]bool{}
+	for _, file := range []string{"config", "config.worktree"} {
+		if file != "config" && !on["extensions.worktreeconfig"] {
+			break // Git reads the settings of the main working tree alone only after this one
+		}
 		text, _ := os.ReadFile(filepath.Join(common, file))
 		section := ""
 		for _, line := range strings.Split(string(text), "\n") {
@@ -111,11 +115,9 @@ func isBare(common string) (bare bool) {
 				section, line, _ = strings.Cut(line[1:], "]")
 			}
 			name, value, given := strings.Cut(line, "=")
-			if strings.EqualFold(section, "core") && strings.EqualFold(strings.TrimSpace(name), "bare") {
-				value = strings.ToLower(strings.Trim(value, " \t\""))
-				bare = !given || !slices.Contains([]string{"", "false", "no", "off", "0"}, value)
-			}
+			value = strings.ToLower(strings.Trim(value, " \t\""))
+			on[strings.ToLower(section+"."+strings.TrimSpace(name))] = !given || !slices.Contains([]string{"", "false", "no", "off", "0"}, value)
 		}
 	}
-	return bare
+	return on["core.bare"]
 }

@@ -93,6 +93,7 @@ func TestABareRepositoryIsWhatGitSays(t *testing.T) {
 		"a bare one that had a checkout":  {config: own + "\tbare = true\n", index: true, bare: true},
 		"a checkout, and an old setting":  {config: own + "\tbare = true\n\tbare = false\n", index: true},
 		"the main folder alone is bare":   {config: "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tworktreeConfig = true\n", worktree: "[core]\n\tbare = true\n", bare: true},
+		"a file that Git does not read":   {config: own, worktree: "[core]\n\tbare = true\n"},
 		"written by hand":                 {config: own + "[user] name = t\n[CORE] Bare = \"yes\" # for the worktrees\n", bare: true},
 		"a name alone":                    {config: own + "\tbare\n", bare: true},
 		"a setting of something else":     {config: own + "[tool \"core\"]\n\tbare = true\n[tool]\n\tbare = true\n"},
@@ -115,7 +116,7 @@ func TestABareRepositoryIsWhatGitSays(t *testing.T) {
 				must(t, err)
 			}
 
-			list, err := Command(worktree, "worktree", "list", "--porcelain").Output()
+			list, err := Command(repo, "worktree", "list", "--porcelain").Output() // in a worktree, an older Git does not say it
 			must(t, err)
 			if first, _, _ := strings.Cut(string(list), "\n\n"); strings.HasSuffix(first, "\nbare") != tc.bare {
 				t.Fatalf("Git says something else:\n%s", list)
