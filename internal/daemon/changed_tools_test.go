@@ -15,6 +15,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/oauth"
 )
 
 const listChanged = `{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}`
@@ -120,8 +121,10 @@ func (s *changingServer) holdFirst(t *testing.T, method string) (there <-chan st
 }
 
 // ask sends a request as an agent in web-app. It returns where the answer came from, and the answer.
-func ask(d *Daemon, method, params string) string {
-	resp, err := postMCP(d.ListenURL()+"/mcp/r/web-app/s/notion", d.ownToken(), strings.NewReader(fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q,"params":%s}`, method, params)))
+func ask(d *Daemon, method, params string) string { return askAt(d, "s/notion", method, params) }
+
+func askAt(d *Daemon, path, method, params string) string {
+	resp, err := postMCP(d.ListenURL()+"/mcp/r/web-app/"+path, d.ownToken(), strings.NewReader(fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q,"params":%s}`, method, params)))
 	if err != nil {
 		return err.Error()
 	}
@@ -318,5 +321,51 @@ func TestAnswersEndWithTheirProcess(t *testing.T) {
 			t.Errorf("%s: %s", step.process, got)
 		}
 		step.then()
+	}
+}
+
+// The answers of one account are not for another one. The service hears later of what another process did, and the browser
+// can show the end of a sign-in a moment before the service has done everything else.
+func TestAnswersBelongToOneAccount(t *testing.T) {
+	signIn := func(store *oauth.Store, url, account string) error {
+		return store.Put(oauth.TokenRecord{ServerID: "notion", UpstreamURL: url, AccessToken: account})
+	}
+	setKey := func(store *oauth.Store, url, account string) error { return store.PutHeader(sentryRef, url, account) }
+	for name, tc := range map[string]struct {
+		srv        func(url string) manifest.ServerConfig
+		use        func(store *oauth.Store, url, account string) error
+		path       string
+		list, call [2]string
+	}{
+		"another sign-in": {remoteServer, signIn, "s/notion", [2]string{"tools/list", "{}"}, [2]string{"tools/call", `{"name":"get_page"}`}},
+		"another key":     {keyServer, setKey, "s/notion", [2]string{"tools/list", "{}"}, [2]string{"tools/call", `{"name":"get_page"}`}},
+		"through the gateway": {remoteServer, signIn, "gateway", [2]string{"tools/call", `{"name":"mcpscope_search_tools","arguments":{"server":"notion"}}`},
+			[2]string{"tools/call", `{"name":"mcpscope_call_tool","arguments":{"server":"notion","tool":"get_page"}}`}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			up, d, client := startChanging(t, tc.srv)
+			otherProcess, err := oauth.NewStore(d.opts.StateDir)
+			noErr(t, err)
+			noErr(t, tc.use(otherProcess, up.url, "account-1"))
+			if tc.path == "gateway" {
+				noErr(t, edit(d, func(m *manifest.Manifest) {
+					m.Repos["web-app"].Servers["notion"] = manifest.ServerToggle{Enabled: true, Exposure: "gateway"}
+				}))
+			}
+			noErr(t, client.Reload(t.Context()))
+			list := askAt(d, tc.path, tc.list[0], tc.list[1])
+			for _, want := range []string{"MISS", "HIT"} {
+				if answer := askAt(d, tc.path, tc.call[0], tc.call[1]); !strings.HasPrefix(answer, want) || !strings.Contains(answer, "account-1") {
+					t.Fatalf("the first account gets %s, want a %s", answer, want)
+				}
+			}
+			noErr(t, tc.use(otherProcess, up.url, "account-2"))
+			if answer := askAt(d, tc.path, tc.call[0], tc.call[1]); !strings.HasPrefix(answer, "MISS") || !strings.Contains(answer, "account-2") {
+				t.Errorf("the second account gets %s", answer)
+			}
+			if again := askAt(d, tc.path, tc.list[0], tc.list[1]); again != list {
+				t.Errorf("the second account gets another list, or the one of the first: %s", again)
+			}
+		})
 	}
 }

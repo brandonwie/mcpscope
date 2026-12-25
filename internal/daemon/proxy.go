@@ -172,6 +172,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	enabled := g.enabled && g.exposure == "native" && g.ctx.Err() == nil
 	target := upstream{key: key, srv: srv, st: st, g: g}
 	authOK, _, _ := d.serverAuthState(serverID, srv)
+	target.account = d.credentialStamp(serverID, srv)
 	ev := ActivityEvent{Server: serverID, Repo: slug, Method: req.Method, CacheStatus: "SKIP"}
 
 	// Handle `initialize` directly so we always stamp serverInfo.name="mcpscope"
@@ -297,6 +298,7 @@ type upstream struct {
 	listing bool   // the request is a part of a list that the service reads, see learnList
 	writes  bool   // the request can change something at the server
 	tool    string // that the request calls, or empty
+	account int64  // the credentialStamp when the request came, so nobody gets an answer for another account
 	epoch   uint64 // of the cache when the service asked for a tool list, see trust
 }
 
@@ -307,7 +309,8 @@ func (u upstream) cacheKey(method string, params json.RawMessage) string {
 	if proto == "" {
 		proto = "2025-11-25"
 	}
-	return cache.BuildScopedKey(u.key.repo, u.g.policyGen, u.st.accountGen, u.key.server, oauth.BindingKey(u.key.server, u.srv.URL), proto, method, canonicalJSON(params))
+	account := oauth.BindingKey(u.key.server, u.srv.URL) + strconv.FormatInt(u.account, 10)
+	return cache.BuildScopedKey(u.key.repo, u.g.policyGen, u.st.accountGen, u.key.server, account, proto, method, canonicalJSON(params))
 }
 
 func (d *Daemon) forwardGranted(ctx context.Context, u upstream, req rpcRequest) (json.RawMessage, error) {
