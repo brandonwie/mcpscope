@@ -7,6 +7,7 @@ extension MCPScopeSmoke {
     static func checkToolWords() async throws {
         try checkErrorsOfTool()
         try checkHeaderNames()
+        try await checkRefusedSwitch()
         try await checkEmptyCache()
     }
 
@@ -41,6 +42,27 @@ extension MCPScopeSmoke {
             (draft.keyHeader, entries.newHeader) = (name, name)
             try expect((draft.problem(names: []) == nil) == isRight && draft.problem(names: []) == entries.missing, "the same rule in both forms: \(name)")
         }
+    }
+
+    /// The notice has the button Review…, so nobody needs the command.
+    private static func checkRefusedSwitch() async throws {
+        let cli = FakeBackend(), store = AppStore(backend: cli, preferences: AppPreferences(defaults: MemoryDefaults()))
+        await store.refresh().value
+        let first = "/tmp/web-app/.mcp.json: somebody changed the entry notion after MCPScope wrote it."
+        let second = "/tmp/web-app/.codex/config.toml: Git tracks this file, so MCPScope does not change it."
+        func refused(_ words: String) async -> Notice? {
+            cli.failures["toggle"] = words
+            await store.setServer("notion", in: "web-app", on: store.repo("web-app")?.servers.first { $0.name == "notion" }?.enabled == false).value
+            return store.notices.last
+        }
+
+        var notice = await refused("MCPScope may not change this file:\n  \(first) Repair it with: mcpscope adopt /tmp/web-app --takeover-foreign")
+        try expect(notice?.detail == "MCPScope may not change this file: \(first)" && notice?.review == "web-app", "one file: \(String(describing: notice))")
+        notice = await refused("MCPScope may not change these 2 files:\n  \(first) Repair it with: mcpscope adopt /tmp/web-app --takeover-foreign\n"
+            + "  \(second) Repair it with: mcpscope adopt /tmp/web-app --takeover-foreign")
+        try expect(notice?.detail == "MCPScope may not change these 2 files:\n  \(first)\n  \(second)" && notice?.review == "web-app", "a line for each file: \(String(describing: notice))")
+        notice = await refused("MCPScope may not read /tmp/web-app/.mcp.json. Repair it with: chmod u+rw /tmp/web-app/.mcp.json")
+        try expect(notice?.detail?.hasSuffix("chmod u+rw /tmp/web-app/.mcp.json") == true && notice?.review == nil, "a command that no button has: \(String(describing: notice))")
     }
 
     private static func checkEmptyCache() async throws {

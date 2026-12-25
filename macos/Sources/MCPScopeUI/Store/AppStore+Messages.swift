@@ -65,8 +65,13 @@ extension AppStore {
 
     func report(_ error: any Error, as failure: String, about item: PendingItem) {
         guard !(error is CancellationError) else { return }
-        let text = describe(error)
-        post(.error, failure + ".", detail: text, about: item, review: text.contains("mcpscope adopt ") ? connectedRepo(of: item) : nil)
+        let text = describe(error), review = text.contains("mcpscope adopt ") ? connectedRepo(of: item) : nil
+        post(.error, failure + ".", detail: review == nil ? text : withoutRepairs(text), about: item, review: review)
+    }
+
+    /// Review does what the command behind a file says. A single file needs no line of its own then.
+    private func withoutRepairs(_ text: String) -> String {
+        text.replacing(#/ Repair it with: mcpscope adopt [^\n]+/#, with: "").replacing("MCPScope may not change this file:\n  ", with: "MCPScope may not change this file: ")
     }
 
     /// The repo that this is about. When the tool names the command that connects it again, the Connect page can do the same.
