@@ -343,7 +343,9 @@ func (r *restoration) putFileBack(item *BackedUpItem) (err error) {
 		r.report(path, item.EntryType == "absent")
 	}
 	delete(r.notes, path)
-	r.inPlace = append(r.inPlace, path)
+	if f, saved, now, err := item.around(r.bundle); err == nil && f.hasAll(saved, now) { // behind a link there can be less now
+		r.inPlace = append(r.inPlace, path)
+	}
 	return nil
 }
 
@@ -442,7 +444,7 @@ func (r *restoration) putEntriesBack(item *BackedUpItem, taken takenEntries) err
 	if delete(r.notes, path); len(notes) > 0 {
 		r.notes[path] = strings.Join(notes, " ")
 	}
-	if missing, _, ok := item.config().compare(saved, text); ok && len(missing) == 0 { // else its owner has another entry with that name
+	if item.config().hasAll(saved, text) { // else its owner has another entry with that name
 		r.inPlace = append(r.inPlace, path)
 	}
 	return nil

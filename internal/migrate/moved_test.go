@@ -361,6 +361,29 @@ func TestARestoreFindsARepositoryBehindALink(t *testing.T) {
 	s.same("after its undo", files(), connected)
 }
 
+// Behind a link of the owner, the entries of an agent go away together with the agent. A restore that brought the
+// agent back found the link as it was, and did not say that the servers are missing behind it.
+func TestARestoreNamesAMovedFileWithoutItsServers(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion", "linear"))
+	web := s.newRepo("web-app")
+	s.connect(web, with("notion"))
+	second := s.connect(web, with("linear")).BackupID
+	place := s.moveAway(web, ".codex/config.toml", ".codex/config.toml")
+	undo := s.restore(second).UndoBackupID
+	if _, _, err := s.setAgents("web-app", "opencode"); err != nil || strings.Contains(s.read(place), "/s/") {
+		t.Fatalf("%v\n%s", err, s.read(place))
+	}
+	rep := s.restore(undo)
+	if agents := s.settings().Repos["web-app"].Vendors; !slices.Contains(agents, "codex") {
+		t.Fatalf("%q", agents)
+	}
+	s.says(rep, "~/web-app/.codex/config.toml", "mcpscope adopt ~/web-app --vendors agy,claude,opencode")
+	if len(rep.Skipped) != 1 {
+		t.Errorf("%q", rep.Skipped)
+	}
+}
+
 // The links of a repository and of its worktrees often lead to one file. All of these folders leave together, so
 // none of them needs the entries any more.
 func TestEntriesLeaveAFileThatWorktreesShare(t *testing.T) {

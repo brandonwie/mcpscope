@@ -224,6 +224,12 @@ func (f configFile) compare(before, after []byte) (removed, added []globalEntry,
 	return old.without(now.byKey()), now.without(old.byKey()), true
 }
 
+// hasAll reports whether a text has all entries of a saved one.
+func (f configFile) hasAll(saved, now []byte) bool {
+	missing, _, ok := f.compare(saved, now)
+	return ok && len(missing) == 0
+}
+
 // without returns the entries that others do not have, or that are different there.
 func (g *globalConfig) without(others map[string]globalEntry) (out []globalEntry) {
 	for _, e := range g.entries() {
