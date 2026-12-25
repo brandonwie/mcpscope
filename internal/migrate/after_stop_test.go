@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -534,16 +535,30 @@ func TestWhatStaysAwayIsNotLost(t *testing.T) {
 // After a stop the service writes its files again, also one that the owner deleted in the meantime. Then the whole old file
 // came back, because only entries of MCPScope were in the new one.
 func TestAFileThatTheServiceWroteAgain(t *testing.T) {
-	s, _, connect := ownWork(t)
-	if !s.stopAt(4, func() { connect() }) {
-		t.Fatal("it was not stopped")
-	}
-	stopped, file := s.last().ID, s.at("web-app/.mcp.json")
-	s.must(os.Remove(file))
-	_, err := renderer.Render(s.settings(), renderer.Options{StateDir: s.state})
-	s.must(err)
-	s.says(s.restore(stopped), "so it stays away: the server postgres-local in ~/web-app/.mcp.json.")
-	if text := s.read(file); !strings.Contains(text, "my-linear") || !strings.Contains(text, notionEntry[:8]) || strings.Contains(text, "postgres-local") {
-		t.Errorf("%s", text) // the change took the other two
+	for name, had := range map[string]string{"the change took nothing": "", "the change took a server": notionEntry + ", "} {
+		s, _, connect := ownWork(t)
+		file := s.at("web-app/.mcp.json")
+		s.write(file, `{"mcpServers": {`+had+postgresEntry+`}}`)
+		if !s.stopAt(4, func() { connect() }) {
+			t.Fatal("it was not stopped")
+		}
+		stopped := s.last().ID
+		s.must(os.Remove(file))
+		_, err := renderer.Render(s.settings(), renderer.Options{StateDir: s.state})
+		s.must(err)
+		rep := s.restore(stopped)
+		text, err := readFile(file)
+		s.must(err)
+		if had == "" {
+			s.says(rep, "so it stays away: the file ~/web-app/.mcp.json.")
+			if text != nil {
+				t.Errorf("%s: %s", name, text)
+			}
+			continue
+		}
+		s.says(rep, "so it stays away: the server postgres-local in ~/web-app/.mcp.json.")
+		if !bytes.Contains(text, []byte("mcp.notion.com")) || bytes.Contains(text, []byte("postgres")) {
+			t.Errorf("%s: %s", name, text)
+		}
 	}
 }

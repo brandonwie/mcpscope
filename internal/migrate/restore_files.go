@@ -488,10 +488,10 @@ func (r *restoration) textBack(item *BackedUpItem, taken takenEntries, saved, no
 		return saved, nil, nil // it is gone, or there were only entries of MCPScope in it, so it comes back as a whole
 	}
 	taken.removed, notes = r.missing(item, taken, saved, now)
-	if global && !taken.any() {
+	switch {
+	case global && !taken.any(), now == nil && len(taken.removed) == 0:
 		return now, notes, nil
-	}
-	if global && now == nil && len(taken.removed) > 0 {
+	case global && now == nil:
 		return nil, nil, fmt.Errorf("%w: it is gone", errNoGlobal)
 	}
 	text, stay, err := f.takeBack(saved, now, taken)
