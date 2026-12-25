@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/stdio"
 )
 
 // Consume one logical TOML statement. A bracket inside a quoted value,
@@ -346,6 +347,10 @@ func (d tomlDoc) render(r *reconciler, wt string, activeNames []string, srvs map
 					b.WriteString(fmt.Sprintf("%q = %q", k, env[k]))
 				}
 				b.WriteString(" }\n")
+			}
+			// Codex passes on only a few variables of its environment, and these.
+			if vars := stdio.Variables(args, env); len(vars) > 0 {
+				fmt.Fprintf(&b, "env_vars = [\"%s\"]\n", strings.Join(vars, `", "`))
 			}
 			if srv.StartupTimeout > 0 {
 				b.WriteString(fmt.Sprintf("startup_timeout_sec = %d\n", srv.StartupTimeout))

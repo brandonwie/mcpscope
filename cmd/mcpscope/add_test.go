@@ -192,7 +192,11 @@ func TestAddRefuses(t *testing.T) {
 		t.Errorf("a server with a key in its address: %v", err)
 	}
 	// A name in place of the key is what the errors ask for.
-	succeeds(t, "add figma --env API_KEY=${FIGMA_KEY} --env PGPASSWORD=${FIGMA_KEY} --env PGPASSFILE=~/.pgpass -- figma-mcp --token ${FIGMA_KEY}")
+	succeeds(t, "add figma --env API_KEY=${FIGMA_KEY} --env PGPASSWORD=${FIGMA_KEY} --env PGPASSFILE=~/.pgpass -- figma-mcp --token ${FIGMA_KEY}",
+		"  FIGMA_KEY is not set in this shell. figma needs it where your agents start.\n")
+	if out, err := captureRun(t, "add", "loop", "--", "sh", "-c", "for n in 1 2; do echo ${n}; done"); err != nil || strings.Contains(out, "not set") {
+		t.Errorf("a variable of a script comes from the script: %s, %v", out, err)
+	}
 	if srv := readManifest(t, path).Servers["figma"]; !slices.Equal(srv.Args, []string{"--token", "${FIGMA_KEY}"}) || srv.Env["API_KEY"] != "${FIGMA_KEY}" || srv.Env["PGPASSWORD"] != "${FIGMA_KEY}" {
 		t.Errorf("saved %+v", srv)
 	}

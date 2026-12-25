@@ -171,6 +171,9 @@ about the repository around the current folder.`,
 			about: `A remote server has an address. It uses your sign-in, or a key with --key-header. A local server
 has a command, which stands behind two dashes:
   mcpscope add playwright -- npx -y @playwright/mcp
+The settings never hold a key. A local server can take it from a variable that is set where your
+agents start:
+  mcpscope add figma --env 'API_KEY=${FIGMA_KEY}' -- npx -y figma-mcp
 The new server is off in every repository.`,
 			example: "mcpscope add notion https://mcp.notion.com/mcp",
 		},

@@ -399,3 +399,80 @@ done
 		t.Fatalf("child pid %d survived explicit removal", r1.PID)
 	}
 }
+
+// The settings have the name of a key and never the key. Codex and OpenCode pass that text on, and
+// Claude Code puts the value there itself.
+func TestTheServerGetsTheValueOfAVariable(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "mcp-shim-") // the path of a socket has a limit
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "manifest.json")
+	m := &manifest.Manifest{
+		SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker(),
+		Servers: map[string]manifest.ServerConfig{"s": {Transport: "stdio", Command: "sh", Env: map[string]string{"API_KEY": "${MY_KEY}", "MODE": "plain"}}},
+		Repos:   map[string]manifest.RepoConfig{"r": {Path: dir, Vendors: []string{"codex"}, Servers: map[string]manifest.ServerToggle{"s": {Enabled: true}}}},
+	}
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	const script = `
+ read -r init
+ echo '{"jsonrpc":"2.0","id":1,"result":{}}'
+ read -r initialized
+ read -r list
+ printf '{"jsonrpc":"2.0","id":2,"result":{"key":"%s","mode":"%s","word":"%s"}}\n' "$API_KEY" "$MODE" "$1"
+ read -r wait`
+	ask := func(env map[string]string) (reply string) {
+		t.Helper()
+		t.Setenv("MY_KEY", "x") // so that the test puts the environment back at the end
+		if err := os.Unsetenv("MY_KEY"); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("MODE", "plain")
+		for name, value := range env {
+			t.Setenv(name, value)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		in, write := io.Pipe()
+		out, send := io.Pipe()
+		ended := make(chan error, 1)
+		go func() {
+			ended <- Run(ctx, Options{Repo: "r", Server: "s", ManifestPath: path, StateDir: dir, Command: []string{"sh", "-c", script, "script", "${MY_KEY}"}}, in, send)
+			send.Close()
+		}()
+		lines := bufio.NewScanner(out)
+		for _, msg := range []string{
+			`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}`,
+			`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		} {
+			if _, err := fmt.Fprintln(write, msg); err != nil {
+				t.Fatal(err)
+			}
+			for lines.Scan() && strings.Contains(lines.Text(), "list_changed") {
+			}
+			reply = lines.Text()
+		}
+		write.Close()
+		cancel()
+		go io.Copy(io.Discard, out)
+		<-ended
+		return reply
+	}
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		want string
+	}{
+		"an agent that passes the text on":   {map[string]string{"API_KEY": "${MY_KEY}", "MY_KEY": "real-key"}, `{"key":"real-key","mode":"plain","word":"real-key"}`},
+		"an agent that knows the value":      {map[string]string{"API_KEY": "from-the-agent", "MY_KEY": "real-key"}, `{"key":"from-the-agent","mode":"plain","word":"real-key"}`},
+		"a variable that nobody has set yet": {map[string]string{"API_KEY": "${MY_KEY}"}, `"message":"MCPScope cannot start s: the environment variable MY_KEY is not set. Set it where your agents start"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if reply := ask(tc.env); !strings.Contains(reply, tc.want) {
+				t.Errorf("got %s, want %s", reply, tc.want)
+			}
+		})
+	}
+}

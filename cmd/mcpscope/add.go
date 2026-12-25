@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/onboard"
+	"github.com/brandonwie/mcpscope/internal/stdio"
 )
 
 // addition is a server that comes into MCPScope.
@@ -265,6 +267,17 @@ func (a addition) print(key string, paused bool) {
 	say("Added %s%s. It is off in every repository.\n", a.name, with)
 	if strings.EqualFold(a.header, "Authorization") && !strings.Contains(key, " ") {
 		say("  The header goes out exactly as you typed it. Most servers want the word Bearer and a space in front of the key.\n  To store it again: mcpscope vault set-header %s %s --value-stdin\n", a.name, a.header)
+	}
+	var unset []string
+	_, _, _ = stdio.FillIn(append([]string{a.srv.Command}, a.srv.Args...), a.srv.Env, func(name string) (string, bool) {
+		value, set := os.LookupEnv(name)
+		if !set && !slices.Contains(unset, name) {
+			unset = append(unset, name)
+		}
+		return value, true
+	})
+	if len(unset) > 0 {
+		say("  %s %s not set in this shell. %s needs %s where your agents start.\n", inWords(unset), oneOrMany(unset, "is", "are"), a.name, oneOrMany(unset, "it", "them"))
 	}
 	if paused {
 		say("  It is paused, as an earlier server with this name was. Allow it with: mcpscope resume %s\n", a.name)

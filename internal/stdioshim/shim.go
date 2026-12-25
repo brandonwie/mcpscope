@@ -119,6 +119,36 @@ func (o Options) initialize(req stdio.Message) stdio.Message {
 	return stdio.Message{JSONRPC: "2.0", ID: req.ID, Result: result}
 }
 
+// command returns the command of the server. For a key, the settings and the config file have only the name
+// of a variable. Some agents put its value there themselves, and for the others the shim does.
+func (o Options) command() (*exec.Cmd, error) {
+	texts := map[string]string{}
+	if m, err := manifest.Load(o.ManifestPath); err == nil {
+		_, _, env := m.Servers[o.Server].ExpandStdio()
+		for name, text := range env {
+			if os.Getenv(name) == text {
+				texts[name] = text
+			}
+		}
+	}
+	words, env, err := stdio.FillIn(o.Command, texts, func(name string) (string, bool) {
+		value, set := os.LookupEnv(name)
+		text, own := texts[name]
+		return value, set && !(own && value == text) // here the text stands in the place of the value
+	})
+	if err != nil {
+		return nil, fmt.Errorf("MCPScope cannot start %s: %w. Set it where your agents start", o.Server, err)
+	}
+	for name, value := range env { // for the search for the program too, because PATH can be one of them
+		if err := os.Setenv(name, value); err != nil {
+			return nil, err
+		}
+	}
+	cmd := exec.Command(words[0], words[1:]...)
+	cmd.Stderr = os.Stderr
+	return cmd, nil
+}
+
 type session struct {
 	ctx    context.Context
 	revoke context.CancelFunc
@@ -272,10 +302,13 @@ func Run(parent context.Context, o Options, in io.Reader, out io.Writer) error {
 					}
 				}
 				if active.child == nil {
-					cmd := exec.Command(o.Command[0], o.Command[1:]...)
-					cmd.Stderr = os.Stderr
+					cmd, err := o.command()
+					if err != nil {
+						why, _ := json.Marshal(map[string]any{"code": -32002, "message": err.Error()})
+						reply = stdio.Message{JSONRPC: "2.0", ID: req.ID, Error: why}
+						break
+					}
 					g := active.ctx
-					var err error
 					active.child, err = stdio.Start(g, cmd, init, func(msg stdio.Message) { deliver(response{grant: g, reply: msg}) })
 					if err != nil {
 						reply = stdio.Message{JSONRPC: "2.0", ID: req.ID, Error: json.RawMessage(`{"code":-32002,"message":"failed to start stdio server"}`)}
