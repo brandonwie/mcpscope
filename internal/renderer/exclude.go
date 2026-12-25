@@ -353,9 +353,8 @@ func (r *reconciler) unhide() error {
 }
 
 // awayWorktrees returns the folders of linked worktrees that Git knows and that are not there now:
-// somebody renamed them, or their disk is not connected. dir is a folder of the repository.
-func awayWorktrees(dir string) (folders []string) {
-	common := commonDir(dir)
+// somebody renamed them, or their disk is not connected. common is the Git folder that they share.
+func awayWorktrees(common string) (folders []string) {
 	if common == "" {
 		return nil
 	}
@@ -372,7 +371,7 @@ func awayWorktrees(dir string) (folders []string) {
 // awayLines returns the lines that hide files in worktrees that are not there now. Only the receipts
 // know these files.
 func awayLines(root, stateDir string) (lines []string) {
-	away := awayWorktrees(root)
+	away := awayWorktrees(commonDir(root))
 	if len(away) == 0 {
 		return nil
 	}

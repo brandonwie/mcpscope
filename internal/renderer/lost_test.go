@@ -129,6 +129,10 @@ func TestServersThatWentWithTheirFile(t *testing.T) {
 // A worktree has files of its own. When it goes away, a server that the main folder has too is not lost.
 func TestServersOfAWorktree(t *testing.T) {
 	const figma, github = `"figma": {"command": "my-figma"}`, `"github": {"command": "my-github"}`
+	alone := func(r *sharedRepo, wt string) {
+		r.m.Repos["fix"] = manifest.RepoConfig{Path: wt, Vendors: []string{"claude"}, Worktrees: "none"}
+		r.must(TakeReceipts(r.m, "web-app", "fix", Options{StateDir: filepath.Join(r.home, "state")}))
+	}
 	for name, c := range map[string]struct {
 		then func(r *sharedRepo, wt string)
 		lost string
@@ -154,10 +158,21 @@ func TestServersOfAWorktree(t *testing.T) {
 			r.m.Repos["web-app"] = repo
 		}, ""},
 		"it has its own entry": {func(r *sharedRepo, wt string) {
-			r.m.Repos["fix"] = manifest.RepoConfig{Path: wt, Vendors: []string{"claude"}, Worktrees: "none"}
-			r.must(TakeReceipts(r.m, "web-app", "fix", Options{StateDir: filepath.Join(r.home, "state")}))
+			alone(r, wt)
 			r.must(os.Remove(filepath.Join(wt, ".mcp.json")))
 		}, "figma and github in ~/web-app-fix/.mcp.json"},
+		"it has its own entry, and Git removed it": {func(r *sharedRepo, wt string) {
+			alone(r, wt)
+			runGit(r.t, r.dir, "worktree", "remove", wt)
+		}, "github in ~/web-app-fix/.mcp.json"},
+		"it has its own entry, and somebody moved it": {func(r *sharedRepo, wt string) {
+			alone(r, wt)
+			runGit(r.t, r.dir, "worktree", "move", wt, wt+"-2")
+		}, ""},
+		"it has its own entry, and it is away": {func(r *sharedRepo, wt string) {
+			alone(r, wt)
+			r.must(os.Rename(wt, wt+"-away"))
+		}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, wt := newSharedRepo(t), ""

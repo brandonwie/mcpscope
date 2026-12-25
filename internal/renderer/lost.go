@@ -1,6 +1,7 @@
 package renderer
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,12 +65,14 @@ func (r *reconciler) keepLost(dirs ...string) error {
 		maps.Copy(r.files, receipts)
 		return nil
 	}
+	path, _ := manifest.ExpandHome(r.repo.Path)
+	path = cmp.Or(r.root, path) // it can be gone
 	if r.DryRun || r.CheckOnly {
-		return r.action("all", r.root, "lost", LostNote(files)+". A copy would go into a backup")
+		return r.action("all", path, "lost", LostNote(files)+". A copy would go into a backup")
 	}
 	id, err := "", r.stopped()
 	if err == nil {
-		id, err = KeepLost(r.StateDir, r.slug, r.root, files)
+		id, err = KeepLost(r.StateDir, r.slug, path, files)
 	}
 	if err != nil {
 		return err // the receipts still know them
@@ -78,7 +81,7 @@ func (r *reconciler) keepLost(dirs ...string) error {
 	if err := r.save(); err != nil {
 		return err
 	}
-	return r.action("all", r.root, "lost", fmt.Sprintf("%s. A backup has a copy: `mcpscope restore %s` puts it back, or says where it is", LostNote(files), id))
+	return r.action("all", path, "lost", fmt.Sprintf("%s. A backup has a copy: `mcpscope restore %s` puts it back, or says where it is", LostNote(files), id))
 }
 
 // lost finds the servers of the owner that went away with their file in some folders. When a file is there and Git
@@ -106,7 +109,11 @@ func (r *reconciler) lost(dirs ...string) (files []LostFile, receipts map[string
 		maps.DeleteFunc(rec.Passthrough, func(name string, _ json.RawMessage) bool { return gone[name] != nil })
 		receipts[key] = rec
 		if _, err := os.Stat(dir); err != nil { // no agent works there any more, so only the text of a server counts
-			for _, other := range r.folders() {
+			others := r.folders()
+			if r.root == "" { // it was the folder of the repository
+				others = LinkedWorktrees(r.gitFolder())
+			}
+			for _, other := range others {
 				gone = rec.missing(filepath.Join(other, agentFiles[rec.Vendor][0]), gone)
 			}
 		} else if text == nil {
@@ -123,19 +130,37 @@ func (r *reconciler) lost(dirs ...string) (files []LostFile, receipts map[string
 	return files, receipts
 }
 
-// removedFolders returns the worktrees that only the receipts know. One that Git still knows can come back.
+// removedFolders returns the worktrees that only the receipts know. One that Git still knows can come back. A worktree
+// that is connected on its own can be the folder of the repository.
 func (r *reconciler) removedFolders() (dirs []string) {
 	for _, key := range sortedKeys(r.files) {
 		rec := r.files[key]
-		if _, err := os.Stat(rec.folder(key)); len(rec.Passthrough) > 0 && errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Stat(rec.folder(key)); len(rec.Passthrough) > 0 && errors.Is(err, os.ErrNotExist) && !r.handedOver(key) {
 			dirs = append(dirs, rec.folder(key))
 		}
 	}
-	if len(dirs) == 0 || r.root == "" { // with the whole repository, all its files are gone
+	if len(dirs) == 0 {
 		return nil
 	}
-	away := awayWorktrees(r.root)
+	common := r.gitFolder()
+	if _, err := os.Stat(common); r.root == "" && err != nil { // with the whole repository, all its files are gone
+		return nil
+	}
+	away := awayWorktrees(common)
 	return slices.DeleteFunc(dirs, func(dir string) bool { return slices.Contains(away, dir) })
+}
+
+// gitFolder returns the Git folder of the repository. When its own folder is gone, only the receipts know that.
+func (r *reconciler) gitFolder() string {
+	if r.root != "" {
+		return commonDir(r.root)
+	}
+	for _, key := range sortedKeys(r.files) {
+		if rec := r.files[key]; rec.Vendor == "git" {
+			return rec.gitFolder(key)
+		}
+	}
+	return ""
 }
 
 // missing returns those of some servers that a config file does not have, or not in the same form.

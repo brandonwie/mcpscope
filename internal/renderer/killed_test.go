@@ -86,6 +86,18 @@ func TestWhatCameAfterAKill(t *testing.T) {
 			t.Error(text)
 		}
 	})
+	t.Run("the folder is away for a while", func(t *testing.T) {
+		r := newSharedRepo(t)
+		r.direct()
+		r.onlyDirect()
+		before := r.files()
+		r.killed(Options{}, func() bool { return r.files()[filepath.Join(r.dir, OpenCodeConfigRel)] != "" })
+		r.must(os.Rename(r.dir, r.dir+"-away"))
+		r.render(Options{}) // now nothing tells whether the file came
+		r.must(os.Rename(r.dir+"-away", r.dir))
+		r.clean()
+		r.same("after the disconnect", r.files(), before)
+	})
 	t.Run("no takeover", func(t *testing.T) {
 		r := newSharedRepo(t)
 		r.direct(".")

@@ -547,10 +547,8 @@ func SameFolder(a, b string) bool {
 // cleanRest takes MCPScope's entries out of the places that only the receipts still know,
 // such as Claude Code's settings for a worktree that is gone.
 func (r *reconciler) cleanRest(done []string) error {
-	var away, told []string
-	if r.root != "" {
-		away = awayWorktrees(r.root)
-	}
+	var told []string
+	away := awayWorktrees(commonDir(r.root))
 	for _, key := range slices.Sorted(maps.Keys(r.files)) {
 		rec, open := r.files[key]
 		dir := rec.folder(key)
@@ -733,6 +731,9 @@ func (r *reconciler) announce(key string, next receipt, old []byte) error {
 // more of the new entries in it are enough.
 func (rec receipt) settled(key string) receipt {
 	if rec.Next == nil {
+		return rec
+	}
+	if _, err := os.Stat(rec.folder(key)); err != nil { // nothing tells it as long as the folder is away
 		return rec
 	}
 	path, _, _ := rec.split(key)

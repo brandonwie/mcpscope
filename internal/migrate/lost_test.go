@@ -152,6 +152,32 @@ func TestServersOfAWorktreeThatIsGone(t *testing.T) {
 	}
 }
 
+// That is so for a worktree with an entry of its own too. MCPScope only said that its folder is gone.
+func TestServersOfAConnectedWorktreeThatIsGone(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	fix := s.worktree(web, "web-app-fix")
+	s.write(filepath.Join(fix, ".mcp.json"), `{"mcpServers": {`+figmaEntry+`}}`)
+	s.connect(fix, with("notion"), func(o *AdoptOptions) { o.Confirm = []string{"worktree"} })
+	s.git(web, "worktree", "remove", fix)
+	const gone = "~/web-app-fix: this server of yours is gone, because Git or somebody else replaced or deleted the file: figma in ~/web-app-fix/.mcp.json."
+	says := func(repair string) {
+		t.Helper()
+		if got := Lost(s.settings(), s.state); len(got) != 1 || got[0].RepoPath != fix || got[0].Note != gone || !strings.Contains(got[0].Repair, repair) {
+			t.Errorf("%+v, want %s %s", got, gone, repair)
+		}
+	}
+	says("mcpscope render --repo web-app-fix")
+	s.update()
+	rec := s.last()
+	s.update()
+	if s.last().ID != rec.ID || rec.Kind != "lost" || rec.RepoPath != fix {
+		t.Errorf("%+v", rec)
+	}
+	says("mcpscope restore " + rec.ID)
+}
+
 // A disconnect said that nothing was left to say.
 func TestADisconnectNamesLostServers(t *testing.T) {
 	s, web, _ := lostByGit(t)

@@ -124,10 +124,7 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 				detail += ". If somebody moved it, its files still have the entries of MCPScope"
 			}
 			report.Actions = append(report.Actions, Action{Repo: slug, Vendor: "all", Path: repoAbs, Status: "skipped_missing", Detail: detail})
-			if !opts.clean {
-				continue
-			}
-			repoAbs = "" // worktrees and Claude Code's own settings can still have entries
+			repoAbs = "" // worktrees and Claude Code's own settings can still have entries, and Git can have taken servers away
 		} else if realPath, err := filepath.EvalSymlinks(repoAbs); err == nil {
 			repoAbs = realPath
 		}
@@ -135,7 +132,7 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 		if len(repo.Vendors) == 0 && !opts.clean {
 			continue
 		}
-		if !opts.clean && localToken == "" && needsLocalToken(m, repo) {
+		if !opts.clean && repoAbs != "" && localToken == "" && needsLocalToken(m, repo) {
 			if opts.DryRun || opts.CheckOnly {
 				localToken, err = manifest.ReadLocalToken(opts.StateDir, m.Broker.LocalTokenFile)
 				if errors.Is(err, os.ErrNotExist) {

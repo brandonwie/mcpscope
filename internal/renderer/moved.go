@@ -31,7 +31,7 @@ func (r *reconciler) followMoves(folders []string) {
 			rec.Path = path
 			r.files[path] = rec
 		}
-		if from != "" && !slices.Contains(awayWorktrees(r.root), from) { // else it can still come back
+		if from != "" && !slices.Contains(awayWorktrees(commonDir(r.root)), from) { // else it can still come back
 			maps.DeleteFunc(r.files, func(key string, _ receipt) bool { _, moved := was[key]; return moved })
 		}
 	}
