@@ -128,6 +128,33 @@ func TestTheSoonestAgentGetsItsFileFirst(t *testing.T) {
 	}
 }
 
+// The service asks before a file comes back that somebody took away. Nobody took a file away where MCPScope
+// writes for the first time.
+func TestAsksBeforeAFileComesBack(t *testing.T) {
+	root, render := forAllAgents(t)
+	asked, leave := 0, errors.New("leave it")
+	var got error
+	opts := Options{
+		Missing:    func() error { asked++; return leave },
+		EachFolder: func(_ string, write func() ([]Action, error)) error { _, got = write(); return nil },
+	}
+	if render(opts); asked != 0 || got != nil || len(here(root)) != 4 {
+		t.Fatalf("the first files: asked %d times, %v, files of %v", asked, got, here(root))
+	}
+	for _, v := range Agents {
+		if err := os.Remove(filepath.Join(root, agentFiles[v][0])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if render(opts); asked != 1 || got != leave || len(here(root)) != 0 {
+		t.Fatalf("after the answer no: asked %d times, %v, files of %v", asked, got, here(root))
+	}
+	opts.Missing = func() error { return nil }
+	if render(opts); got != nil || len(here(root)) != 4 {
+		t.Fatalf("after the answer yes: %v, files of %v", got, here(root))
+	}
+}
+
 // Somebody removes a worktree while its files are written. The answers of Git are from before that.
 func TestARemovedWorktreeStaysAway(t *testing.T) {
 	root, render := forAllAgents(t)

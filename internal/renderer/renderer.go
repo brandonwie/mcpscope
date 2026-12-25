@@ -39,6 +39,9 @@ type Options struct {
 	// receipts name every file that is written by then, so a later Render can go on. Only after
 	// ErrGivenUp they stay as they are too.
 	Stopped func() error
+	// Missing is asked before a config file comes back that MCPScope wrote and that is gone. An error of it ends
+	// the work in the folder.
+	Missing func() error
 	// Takeover is set only by adoption after a verified backup. It replaces entries under the
 	// names that MCPScope answers for, and keeps every other entry.
 	Takeover bool

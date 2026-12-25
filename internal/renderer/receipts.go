@@ -498,6 +498,9 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 	status := "unchanged"
 	if force || !bytes.Equal(old, next) || (old == nil) != (next == nil) {
 		err := r.stopped()
+		if err == nil && old == nil && r.files[key].SHA != "" && r.Missing != nil {
+			err = r.Missing()
+		}
 		if err != nil {
 			return err
 		}
