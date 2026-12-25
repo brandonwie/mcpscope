@@ -308,4 +308,8 @@ func TestLostServers(t *testing.T) {
 	if files := LostServers(r.m, "web-app", Options{}); len(files) != 1 || files[0].Path != filepath.Join(repo.Path, ".mcp.json") {
 		t.Errorf("%+v", files)
 	}
+	r.must(os.RemoveAll(repo.Path)) // nobody asks for the files of a repository that is gone as a whole
+	if files := LostServers(r.m, "web-app", Options{}); len(files) != 0 {
+		t.Errorf("%+v", files)
+	}
 }

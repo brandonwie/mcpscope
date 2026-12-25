@@ -33,6 +33,11 @@ func TestABareRepositoryHasOneKeeper(t *testing.T) {
 	for _, name := range []string{"search", "login"} { // search had all of them, so it still remembers their files
 		repo.Path = "$HOME/bare/" + name
 		r.m.Repos[name] = repo
+		if name == "login" { // it has not written yet, so a clean of search takes its entries out of all of them
+			if places, err := Places(r.m, "search", Agents, Options{}); err != nil || !slices.Contains(places, Place{Kind: "repo_stub", Agent: "claude", Path: filepath.Join(fix, ".mcp.json")}) {
+				t.Errorf("%+v %v", places, err)
+			}
+		}
 		r.render(Options{})
 	}
 	if rep := r.render(Options{}); slices.ContainsFunc(rep.Actions, Action.changed) {

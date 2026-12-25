@@ -178,18 +178,27 @@ func TestAFolderThatGetsAnotherName(t *testing.T) {
 func TestTheFilesOfADisconnectedWorktree(t *testing.T) {
 	s := newSandbox(t)
 	m := catalog("notion")
-	m.Servers["playwright"] = manifest.ServerConfig{Transport: "stdio", Command: "playwright-mcp", StdioMode: "direct", AuthTier: "none"}
+	for _, name := range []string{"playwright", "postgres-local"} {
+		m.Servers[name] = manifest.ServerConfig{Transport: "stdio", Command: name, StdioMode: "direct", AuthTier: "none"}
+	}
 	s.save(m)
 	web := s.newRepo("web-app")
 	login := s.worktree(web, "web-app-login")
 	before := s.tree(web, login)
-	s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"claude"} })
-	s.connect(login, with("notion", "playwright"), func(o *AdoptOptions) {
-		o.Vendors, o.Confirm = []string{"claude", "codex"}, []string{"worktree"} // so it needs another line for Git
-	})
+	main := func(o *AdoptOptions) { o.Servers, o.Vendors = []string{"notion", "postgres-local"}, []string{"claude"} }
+	alone := func(o *AdoptOptions) { // it needs another line for Git
+		o.Servers, o.Vendors, o.Confirm = []string{"notion", "playwright"}, []string{"claude", "codex"}, []string{"worktree"}
+	}
+	s.connect(web, main)
+	s.connect(login, alone)
 	s.disconnect("web-app", false)
 	s.disconnect("web-app-login", false)
-	s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"claude"} })
+	s.connect(login, alone)
+	if text := s.read(filepath.Join(manifest.ReceiptsDir(s.state), "web-app.json")); strings.Contains(text, login) || !strings.Contains(text, web) {
+		t.Errorf("only what is about the worktree belongs to it now: %s", text)
+	}
+	s.disconnect("web-app-login", false)
+	s.connect(web, main)
 	if text := s.read(filepath.Join(login, ".mcp.json")); strings.Contains(text, "playwright") || !strings.Contains(text, "/mcp/r/web-app/") {
 		t.Errorf("the worktree does not belong to the main folder: %s", text)
 	}
