@@ -194,6 +194,9 @@ func testServiceStartThatFails(t *testing.T) {
 	if manager.starts != 2 || !manager.loaded || readFile(t, file) != old {
 		t.Errorf("the old service is not back: %d starts, and its file is\n%s", manager.starts, readFile(t, file))
 	}
+	limit := stopLimit
+	stopLimit = 100 * time.Millisecond
+	defer func() { stopLimit = limit }()
 	manager.fails[stop] = 1
 	fails("uninstall", " could not stop the service, so nothing was changed.")
 	if goos == "darwin" {
@@ -209,6 +212,31 @@ func testServiceStartThatFails(t *testing.T) {
 		t.Errorf("both starts failed, and the file is\n%s", readFile(t, file))
 	}
 	succeeds(t, "service install", "Installed the service. It runs version 9.9.9.")
+}
+
+// launchctl ends with an error when the service needs a while to end, although launchd goes on. The new one has
+// to start then, or none runs until the next login.
+func TestServiceThatEndsLate(t *testing.T) {
+	on(t, "darwin")
+	manager := &fakeServiceManager{t: t, home: testHome(t)}
+	ending := false
+	manageWith(t, func(args ...string) error {
+		if args[0] == "bootout" {
+			ending = true
+			return errors.New("bootout: exit status 36: Operation now in progress")
+		}
+		err := manager.call(args...)
+		if ending { // the first look still finds it
+			ending = false
+			manager.end()
+		}
+		return err
+	})
+	installServiceFile(t)
+	manager.start()
+	succeeds(t, "service restart", "Restarted the service. It runs version 9.9.9.")
+	succeeds(t, "service install", "Installed the service. It runs version 9.9.9.")
+	succeeds(t, "service uninstall", "Removed the service.")
 }
 
 // The service that runs has read its settings before. It must not end for one that cannot read them.

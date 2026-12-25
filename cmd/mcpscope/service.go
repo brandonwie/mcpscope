@@ -346,13 +346,16 @@ func writePlist(path string, data []byte) error {
 	return os.Rename(tmp.Name(), path)
 }
 
+// stopLimit is a bit longer than the service gives its last requests. It is a variable for the test.
+var stopLimit = 6 * time.Second
+
 func waitServiceStopped(domain string) (stopped bool) {
-	deadline := time.Now().Add(6 * time.Second)
+	deadline := time.Now().Add(stopLimit)
 	for time.Now().Before(deadline) {
 		if launchctl("print", domain+"/"+serviceLabel) != nil && !serviceAnswers() {
 			return true
 		}
-		time.Sleep(150 * time.Millisecond)
+		time.Sleep(20 * time.Millisecond) // short, because no agent has its servers until the next start
 	}
 	return false
 }
@@ -399,13 +402,15 @@ func manageService(s serviceStatus, install bool) error {
 	}
 	stopped := true
 	if s.Loaded {
-		if err := launchctl("bootout", domain+"/"+serviceLabel); err != nil {
+		// An error alone says little: launchctl also gives one for a service that needs a while to end, or that is
+		// gone already.
+		err := launchctl("bootout", domain+"/"+serviceLabel)
+		if stopped = waitServiceStopped(domain); err != nil && !stopped {
 			if install {
 				err = alsoSay(err, back())
 			}
 			return notStopped(err)
 		}
-		stopped = waitServiceStopped(domain)
 	}
 	if !install {
 		if s.Installed {

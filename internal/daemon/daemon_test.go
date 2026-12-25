@@ -476,7 +476,7 @@ func TestScopedControlAndStreams(t *testing.T) {
 		request("POST", a, "", "ping", h, "", token, 200).Body.Close()
 	}
 	sid, _ := call("POST", a, "", "initialize", 200)
-	if len(sid) != 32 {
+	if len(sid) != 40 {
 		t.Fatalf("invalid session %q", sid)
 	}
 	for _, method := range []string{"POST", "GET", "DELETE"} {
