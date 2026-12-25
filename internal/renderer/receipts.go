@@ -118,6 +118,7 @@ func (r *reconciler) run() (retErr error) {
 			return err
 		}
 	}
+	r.forgetReplaced()
 	r.agents = slices.DeleteFunc(slices.Clone(r.agents), func(v string) bool { // one line hides the files of all folders
 		return slices.ContainsFunc(folders, func(dir string) bool { return r.leaves(dir, v) })
 	})

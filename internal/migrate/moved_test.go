@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
@@ -381,6 +382,40 @@ func TestARestoreNamesAMovedFileWithoutItsServers(t *testing.T) {
 	s.says(rep, "~/web-app/.codex/config.toml", "mcpscope adopt ~/web-app --vendors agy,claude,opencode")
 	if len(rep.Skipped) != 1 {
 		t.Errorf("%q", rep.Skipped)
+	}
+}
+
+// Where the owner has a link to a file of his own now, nothing of MCPScope is left. The record of what MCPScope wrote
+// there stayed after a disconnect.
+func TestADisconnectForgetsWhatItsOwnerReplaced(t *testing.T) {
+	const plugin = ".agents/plugins/mcpscope-repo"
+	for _, tc := range []struct{ top, rel, text string }{
+		{".mcp.json", ".mcp.json", `{"mcpServers": {` + postgresEntry + `}}`},
+		{".codex", ".codex/config.toml", "[mcp_servers.playwright]\ncommand = \"playwright-mcp\"\n"},
+		{".codex/config.toml", ".codex/config.toml", "[mcp_servers.playwright]\ncommand = \"playwright-mcp\"\n"},
+		{plugin, plugin + "/mcp_config.json", `{"mcpServers": {` + postgresEntry + `}}`},
+		{plugin + "/mcp_config.json", plugin + "/mcp_config.json", `{"mcpServers": {` + postgresEntry + `}}`},
+		{".opencode", ".opencode/opencode.json", `{"theme": "mine"}`},
+		{".opencode/opencode.json", ".opencode/opencode.json", `{"theme": "mine"}`},
+	} {
+		t.Run(tc.top, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			s.connect(web, with("notion"))
+			top, mine := filepath.Join(web, tc.top), filepath.Join(s.home, "mine")
+			s.must(os.RemoveAll(top))
+			s.write(mine+strings.TrimPrefix(tc.rel, tc.top), tc.text)
+			s.must(os.Symlink(mine, top))
+			rep := s.disconnect("web-app", true)
+			left := slices.DeleteFunc(rep.Left, func(f FileNote) bool { return filepath.Base(f.Path) == "plugin.json" }) // a config beside it needs it
+			if text := s.read(filepath.Join(web, tc.rel)); text != tc.text || len(left) != 0 {
+				t.Errorf("%+v\n%s", left, text)
+			}
+			if left := s.records(); len(left) != 0 {
+				t.Errorf("%s", s.read(filepath.Join(manifest.ReceiptsDir(s.state), left[0])))
+			}
+		})
 	}
 }
 

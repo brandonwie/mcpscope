@@ -3,9 +3,11 @@ package renderer
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 )
@@ -55,6 +57,23 @@ func (r *reconciler) moved(wt, v string) string {
 func (r *reconciler) hasOwn(path string) bool {
 	text, _ := os.ReadFile(path)
 	return ownText.Match(text) || r.files[path].fit(path) > 0
+}
+
+// forgetReplaced drops the records of files that a clean left alone because the owner has a link there now, when
+// nothing of MCPScope is behind it. Such a record says nothing true any more.
+func (r *reconciler) forgetReplaced() {
+	maps.DeleteFunc(r.files, func(key string, rec receipt) bool {
+		dir := rec.folder(key)
+		if dir == "" || !strings.HasPrefix(key, dir+"/") || !slices.Contains(r.agents, rec.Vendor) || r.leaves(dir, rec.Vendor) {
+			return false // Claude Code's own settings are not in the folder
+		}
+		for at := key; at != dir; at = filepath.Dir(at) {
+			if _, err := os.Readlink(at); err == nil {
+				return !r.hasOwn(key)
+			}
+		}
+		return false
+	})
 }
 
 // oldFile reports whether a link leads to a file that an old version of MCPScope made.

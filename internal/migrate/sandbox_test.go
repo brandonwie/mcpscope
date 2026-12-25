@@ -218,6 +218,16 @@ func (s *sandbox) files() map[string]string {
 	return all
 }
 
+// records lists the repositories of which the renderer still knows something.
+func (s *sandbox) records() (names []string) {
+	s.Helper()
+	found, _ := os.ReadDir(manifest.ReceiptsDir(s.state)) // without the folder there are none
+	for _, file := range found {
+		names = append(names, file.Name())
+	}
+	return names
+}
+
 // work returns the files of a home folder without the ones that MCPScope keeps for itself. A folder
 // that goes and comes again can get another mode.
 func (s *sandbox) work() map[string]string {

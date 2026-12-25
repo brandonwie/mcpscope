@@ -104,8 +104,8 @@ func TestARestoreOfAConnectLeavesNoRecords(t *testing.T) {
 		s.save(catalog("notion"))
 		web := s.newRepo("web-app")
 		s.restore(s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = agents }).BackupID)
-		if left, _ := os.ReadDir(manifest.ReceiptsDir(s.state)); len(left) != 0 {
-			t.Errorf("%q: %s", agents, s.read(filepath.Join(manifest.ReceiptsDir(s.state), left[0].Name())))
+		if left := s.records(); len(left) != 0 {
+			t.Errorf("%q: %s", agents, s.read(filepath.Join(manifest.ReceiptsDir(s.state), left[0])))
 		}
 	}
 }
