@@ -75,6 +75,11 @@ func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
 			return at, r.leave(v, wt, path, "refused_foreign", "it is a link to "+target, r.takeoverCommand())
 		}
 	}
+	if r.lock != "" {
+		// A switch to a branch that shares this file writes the file first and the index last.
+		at.blocked = true
+		return at, r.leave(v, wt, path, "refused_tracked", "Git is changing this folder at the moment. Try again when it has finished. If no Git command runs here, delete "+r.lock, "")
+	}
 	ask := top
 	if v == "codex" && !at.link {
 		ask = file // the owner may share other files in .codex

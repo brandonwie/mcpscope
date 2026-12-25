@@ -4,11 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
 
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/scanner"
 )
@@ -239,13 +239,8 @@ func IsGitTracked(repoAbs, rel string) bool {
 
 // GitTracked asks Git whether it shares a file, or a file below a folder.
 func GitTracked(repoAbs, rel string) (bool, error) {
-	out, err := exec.Command("git", "-C", repoAbs, "--literal-pathspecs", "ls-files", "-z", "--", rel).Output()
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && len(exit.Stderr) > 0 {
-		reason, _, _ := strings.Cut(string(exit.Stderr), "\n")
-		err = errors.New(reason)
-	}
-	return len(out) > 0, err
+	shared, err := gitrepo.Shared(repoAbs, filepath.ToSlash(rel))
+	return len(shared) > 0, err
 }
 
 // LinkedWorktrees returns realpaths of all linked git worktrees OTHER than repoAbs.
