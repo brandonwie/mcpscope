@@ -281,6 +281,10 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 	if staticClientID == "" && meta.RegistrationEndpoint == "" {
 		return nil, fmt.Errorf("server %s (%s) does not advertise Dynamic Client Registration (registration_endpoint missing; configure oauth.client_id for static public PKCE clients)", serverID, meta.Issuer)
 	}
+	// Before a person signs in for nothing. A server that needs no sign-in has its own answer above.
+	if err := m.Store.CanSave(); err != nil {
+		return nil, fmt.Errorf("MCPScope did not start this sign-in, because it could not save it: %w", err)
+	}
 
 	// Cancel any prior pending login for this server FIRST so a fixed callback port is freed cleanly.
 	m.CancelLogin(serverID)
@@ -414,7 +418,7 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 			return
 		}
 		if saveErr := m.Store.Put(*rec); saveErr != nil {
-			http.Error(w, fmt.Sprintf("Failed to store token: %v", saveErr), http.StatusInternalServerError)
+			http.Error(w, fmt.Sprintf("MCPScope could not save this sign-in: %v", saveErr), http.StatusInternalServerError)
 			go m.CancelLogin(serverID)
 			return
 		}

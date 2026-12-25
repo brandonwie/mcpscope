@@ -274,8 +274,8 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body any, out 
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		msg := strings.TrimSpace(string(raw))
-		if len(msg) > 300 {
-			msg = msg[:300]
+		if len(msg) > 1000 { // the command that helps stands at the end
+			msg = msg[:1000]
 		}
 		return fmt.Errorf("daemon %s %s returned HTTP %d: %s", method, path, resp.StatusCode, msg)
 	}

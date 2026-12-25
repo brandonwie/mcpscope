@@ -246,6 +246,9 @@ func (r *restoration) putKeysBack() error {
 	if item == nil || r.keys == nil || len(r.gone)+len(r.back) == 0 {
 		return nil
 	}
+	if err := r.keys.CanSave(); err != nil {
+		return err
+	}
 	now, _, err := describe(item.OriginalPath)
 	if err != nil {
 		return err

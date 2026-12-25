@@ -203,7 +203,7 @@ func keyUsers(m *manifest.Manifest, ref, address string) (names []string) {
 func hasKeyStore(stateDir string) bool {
 	return slices.ContainsFunc([]string{manifest.VaultDir(stateDir), stateDir}, func(dir string) bool {
 		_, err := os.Stat(filepath.Join(dir, "tokens.enc"))
-		return err == nil
+		return !os.IsNotExist(err) // without the right to look, it is there
 	})
 }
 

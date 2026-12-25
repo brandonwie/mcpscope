@@ -160,21 +160,16 @@ func (r *restoration) withKeyStore(vault *BackedUpItem) error {
 	if err == nil {
 		r.live, err = oauth.NewStore(r.state)
 	}
-	started := false
-	if err == nil {
-		err = store.WithWriteLock(func(w *oauth.Writer) error {
-			started = true
-			if w.Path() == vault.OriginalPath {
-				r.keys = w
-			}
-			return r.run()
-		})
+	if err != nil {
+		r.skip("MCPScope cannot read its key store, so all keys stay in it: %v", err)
+		return oauth.WithVaultLock(filepath.Dir(vault.OriginalPath), r.run)
 	}
-	if started || errors.Is(err, oauth.ErrBusy) { // the store of a command that is at work is not damaged
-		return err
-	}
-	r.skip("MCPScope cannot read its key store, so all keys stay in it.")
-	return oauth.WithVaultLock(filepath.Dir(vault.OriginalPath), r.run)
+	return store.WithWriteLock(func(w *oauth.Writer) error {
+		if w.Path() == vault.OriginalPath {
+			r.keys = w
+		}
+		return r.run()
+	})
 }
 
 func (r *restoration) skip(format string, args ...any) {

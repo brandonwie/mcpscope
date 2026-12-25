@@ -51,6 +51,7 @@ func (r TokenRecord) IsExpired(skew time.Duration) bool {
 type Store struct {
 	mu      sync.Mutex
 	dir     string
+	away    string // see findStore
 	keyPath string
 	encPath string
 	records map[string]TokenRecord
@@ -63,29 +64,29 @@ func NewStore(stateDir string) (*Store, error) {
 	if stateDir == "" {
 		stateDir = manifest.DefaultStateDir()
 	}
-	vault := manifest.VaultDir(stateDir)
-	if _, err := os.Stat(filepath.Join(vault, "tokens.enc")); errors.Is(err, os.ErrNotExist) {
-		if _, err := os.Stat(filepath.Join(stateDir, "tokens.enc")); err == nil {
-			vault = stateDir
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
-	}
-	stateDir = vault
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		return nil, fmt.Errorf("create state dir %s: %w", stateDir, err)
+	dir, away, there := findStore(stateDir)
+	err := os.MkdirAll(dir, 0o700)
+	switch {
+	case err != nil && there: // such as a file in the place of the folder
+		return nil, unreadable(dir, away, err)
+	case err != nil:
+		return nil, fmt.Errorf("create state dir %s: %w", dir, err)
 	}
 	s := &Store{
-		dir:     stateDir,
-		keyPath: filepath.Join(stateDir, "vault.key"),
-		encPath: filepath.Join(stateDir, "tokens.enc"),
+		dir:     dir,
+		away:    away,
+		keyPath: filepath.Join(dir, "vault.key"),
+		encPath: filepath.Join(dir, "tokens.enc"),
 		records: map[string]TokenRecord{},
 		renewed: map[string]renewedSignIn{},
 	}
-	if err := s.load(); err != nil {
-		return nil, err
+	for try := range 3 {
+		time.Sleep(time.Duration(try) * 50 * time.Millisecond) // somebody can put the store and its key back one after the other
+		if err = s.load(); err == nil {
+			return s, nil
+		}
 	}
-	return s, nil
+	return nil, s.damage(err)
 }
 
 // BindingKey binds credentials to both serverID and canonical upstream URL so
@@ -118,8 +119,11 @@ func (s *Store) Get(serverID, upstreamURL string) (TokenRecord, bool) {
 func (s *Store) Check() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.reloadIfChangedLocked()
+	return s.damage(s.reloadIfChangedLocked())
 }
+
+// CanSave says why a new sign-in could not be saved now. It changes nothing.
+func (s *Store) CanSave() error { return s.WithWriteLock((*Writer).CanSave) }
 
 // WithWriteLock serializes read-modify-write transactions across daemon and CLI
 // processes. The callback must use the supplied writer, never reenter Store.
@@ -132,7 +136,7 @@ func (s *Store) write(limit time.Duration, fn func(*Writer) error) error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if err := s.loadLocked(); err != nil {
-			return err
+			return s.damage(err)
 		}
 		defer func() { s.file = nil }() // Reload after a failed write or external rollback.
 		return fn(&Writer{s})
@@ -155,7 +159,7 @@ func withVaultLock(dir string, limit time.Duration, fn func() error) error {
 	}
 	f, err := os.OpenFile(filepath.Join(dir, "vault.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
-		return err
+		return unwritable(dir, err)
 	}
 	defer f.Close()
 	if err = waitForLock(int(f.Fd()), limit); err != nil {
@@ -184,6 +188,19 @@ func waitForLock(fd int, limit time.Duration) error {
 type Writer struct{ s *Store }
 
 func (w *Writer) Path() string { return w.s.encPath }
+
+// CanSave is for somebody who has to know it before the first change.
+func (w *Writer) CanSave() error {
+	if _, err := w.s.loadKey(false); err != nil && !errors.Is(err, os.ErrNotExist) { // without a file, nobody looked at the key
+		return w.s.damage(err)
+	}
+	probe, err := os.CreateTemp(w.s.dir, ".vault-*.tmp")
+	if err != nil {
+		return unwritable(w.s.dir, err)
+	}
+	return errors.Join(probe.Close(), os.Remove(probe.Name()))
+}
+
 func (w *Writer) put(rec TokenRecord) error {
 	rec.UpdatedAt = time.Now().UTC()
 	w.s.records[BindingKey(rec.ServerID, rec.UpstreamURL)] = rec
@@ -336,10 +353,6 @@ func (s *Store) readLocked() (err error) {
 		}
 		return err
 	}
-	if len(blob) == 0 {
-		s.file = fi
-		return nil
-	}
 	key, err := s.loadKey(false)
 	if err != nil {
 		return err
@@ -374,7 +387,7 @@ func (s *Store) readLocked() (err error) {
 func (s *Store) saveLocked() error {
 	key, err := s.loadKey(true)
 	if err != nil {
-		return err
+		return s.damage(err)
 	}
 	plain, err := json.Marshal(s.records)
 	if err != nil {
@@ -410,7 +423,7 @@ func atomicWrite(path string, data []byte, mode os.FileMode) error {
 	}
 	tmp, err := os.CreateTemp(dir, ".vault-*.tmp")
 	if err != nil {
-		return err
+		return unwritable(dir, err)
 	}
 	tmpName := tmp.Name()
 	defer func() {

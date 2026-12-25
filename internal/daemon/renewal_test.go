@@ -190,6 +190,26 @@ func TestRenewalWithoutTheVault(t *testing.T) {
 	}
 }
 
+// A damaged key store does not get better by itself. So the row about it says what a person can do.
+func TestRenewalWithADamagedVault(t *testing.T) {
+	r := startRenewal(t, false)
+	r.d.proxy.saver.notice = time.Millisecond
+	words := hurtVault(t, r.d)
+	r.answer()
+	<-r.done
+	var row broker.ActivityEvent
+	waitFor(t, "the row about the sign-in", func() bool {
+		row = lastActivity(t, r.client)
+		return row.Method == "sign-in/save"
+	})
+	if want := "The service could not save the new sign-in of notion yet: " + words; row.Server != "notion" || row.StatusCode != 500 || row.Reason != want {
+		t.Errorf("the row is %+v\nwant %s", row, want)
+	}
+	if got := asAgent(t, r.d, "notion", "tools/list", "{}"); !strings.Contains(got, `"search"`) {
+		t.Errorf("an agent got %s", got)
+	}
+}
+
 // A look at the status waits behind a sign-out, which waits for the lock of the vault. That must end
 // before `mcpscope status` gives up and calls the service dead.
 func TestSignOutWithoutTheVault(t *testing.T) {

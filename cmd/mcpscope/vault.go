@@ -157,6 +157,8 @@ func (c keyChange) load() (*manifest.Manifest, *oauth.Store, error) {
 		err = fmt.Errorf("the header %q belongs to the protocol, so MCPScope cannot set it", c.header)
 	case c.header != "" && !c.confirmed && srv.EffectiveAuthTier() == "broker" && (signedIn || srv.OAuth != nil):
 		err = fmt.Errorf("%s uses a sign-in, and a key would take its place for all your agents. To do that, add --confirm sign-in. To go back later: mcpscope vault clear-headers %s", c.server, c.server)
+	case c.header != "":
+		err = store.CanSave()
 	}
 	return m, store, err
 }

@@ -118,9 +118,13 @@ func (d *Daemon) saveRenewed(life context.Context) {
 // unsaved says why the new tokens of server id are only in memory, and what a person can do.
 func (d *Daemon) unsaved(id string, err error) string {
 	name, why := d.describe(id).Name, err.Error()
-	if errors.Is(err, oauth.ErrBusy) { // its advice is for a person who waits
+	cause := "The service could not save the new sign-in of " + name + " yet: "
+	switch {
+	case errors.As(err, new(oauth.Damage)): // it says what helps
+		return cause + why
+	case errors.Is(err, oauth.ErrBusy): // its advice is for a person who waits
 		why = "another mcpscope command uses the key store"
 	}
-	return failure.Words{Cause: "The service could not save the new sign-in of " + name + " yet: " + why,
+	return failure.Words{Cause: cause + why,
 		Fix: "If the service stops before that works, sign in again", Command: "mcpscope login " + name}.String()
 }
