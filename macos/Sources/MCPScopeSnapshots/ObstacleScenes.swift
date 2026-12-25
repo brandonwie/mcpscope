@@ -8,7 +8,8 @@ import SwiftUI
 @MainActor
 extension Scene {
     static let obstacles: [Scene] = pictures(of: "key-store", damagedKeyStore) + pictures(of: "newer-settings", newerSettings)
-        + pictures(of: "without-key-store", runningWithoutKeyStore) + [
+        + pictures(of: "without-key-store", runningWithoutKeyStore) + pictures(of: "broken-service", brokenService)
+        + pictures(of: "stuck-service", stuckService) + [
         Scene(name: "form-key-without-key-store", surface: .form(AnyView(EnterKeySheet(server: "github"))), mood: .fine, sample: { _ in runningWithoutKeyStore() }),
         picture("window-servers", .window(.servers("linear")), of: "without-key-store", runningWithoutKeyStore),
         picture("window-repository", .window(.repos("web-app")), of: "without-key-store", runningWithoutKeyStore),
@@ -20,8 +21,8 @@ extension Scene {
          ("window-servers", .window(.servers("cloudflare-docs")))].map { place, surface in picture(place, surface, of: "refused-call", refusedCall) }
         + [("panel", .panel), ("window-overview", .window(.overview)), ("window-health", .window(.health)), ("window-servers", .window(.servers("notion"))),
            ("window-repository", .window(.repos("web-app")))].map { place, surface in picture(place, surface, of: "beside-t3code", besideT3Code) }
-        + [("panel", .panel), ("window-overview", .window(.overview)), ("window-health", .window(.health))].flatMap { place, surface in
-            [picture(place, surface, of: "left-out", leftOut), picture(place, surface, of: "broken-service", brokenService)]
+        + [("panel", .panel), ("window-overview", .window(.overview)), ("window-health", .window(.health))].map { place, surface in
+            picture(place, surface, of: "left-out", leftOut)
         }
 
     /// Somebody has an entry with the same name in a file of web-app.
@@ -133,6 +134,14 @@ extension Scene {
             ["code": "service_offline", "severity": "critical", "title": "The MCPScope service cannot start", "action": "start_service",
              "detail": "It ended with this error: node (process 4242) has the address of the service, 127.0.0.1:8787. Quit that program, "
                  + "or change base_url in ~/.mcpscope/manifest.json.", "command": "mcpscope service install"],
+        ] } }
+    }
+
+    /// The process is there, but it hangs.
+    private static func stuckService() -> ChangedSample {
+        ChangedSample(.stopped) { $0.editStatus = { $0["attention"] = [
+            ["code": "service_offline", "severity": "critical", "title": "The MCPScope service does not answer", "action": "restart_service",
+             "detail": "Agents cannot use the servers that go through MCPScope until it restarts.", "command": "mcpscope service restart"],
         ] } }
     }
 
