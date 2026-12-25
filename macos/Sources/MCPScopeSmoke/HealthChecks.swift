@@ -303,10 +303,11 @@ extension MCPScopeSmoke {
         cli.files = [("web-app", "claude", ".mcp.json", "drift", "a reason"), ("web-app", "codex", ".codex/config.toml", "drift", "")]
         await store.loadHealth().value
         await store.loadVersions().value
-        try expect(PartVersion.all(in: nil, app: nil, isLoading: true).allSatisfy { $0.version == "…" }
-            && PartVersion.all(in: nil, app: nil).allSatisfy { $0.version == "Not known" }, "no version yet, and no version at all")
+        try expect(PartVersion.all(in: nil, app: nil, service: .reading, isLoading: true).allSatisfy { $0.version == "…" }
+            && PartVersion.all(in: nil, app: nil, service: .unknown).allSatisfy { $0.version == "Not known" }, "no version yet, and no version at all")
+        try expect(PartVersion.all(in: store.versions.value, app: nil, service: .notRunning).last?.version == "Not running", "a service without a version")
         let report = store.supportReport(app: "0.4.0")
-        for line in ["App: 0.4.0", "Command Line Tool: 0.4.0 (abc)", "Service: Not running", "warn  broker.server.linear (sign_in_required)", "2  drift"] {
+        for line in ["App: 0.4.0", "Command Line Tool: 0.4.0 (abc)", "Service: Running", "warn  broker.server.linear (sign_in_required)", "2  drift"] {
             try expect(report.contains("\n\(line)\n"), "“\(line)” in: \(report)")
         }
         for secret in ["/tmp", NSHomeDirectory(), "web-app", "a reason", "needs"] { try expect(!report.contains(secret), "no “\(secret)” in: \(report)") }

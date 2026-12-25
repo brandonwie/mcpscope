@@ -663,7 +663,7 @@ extension MCPScopeSmoke {
         try expect(store.serviceLine.help == "Show Health", "what a click does")
         cli.isRunning = false
         await store.refresh().value
-        try expect(store.serviceLine.glyph == .critical && store.serviceLine.text == "Service stopped", "a stopped service")
+        try expect(store.serviceLine.glyph == .critical && store.serviceLine.text == "Service not running", "a stopped service")
     }
 }
 

@@ -25,16 +25,8 @@ extension AppStore {
 
     /// The line at the foot of the sidebar. It opens Health, and `help` can say more.
     public var serviceLine: (glyph: StateGlyph, text: String, help: String) {
-        let more = "Show Health"
-        switch overall {
-        case .starting: return (.working, isServiceStarting ? "Starting the service…" : "Reading the state…", more)
-        // The service can still run, but an older state does not prove that.
-        case .unreadable: return (.problem, "State unknown", loadError ?? more)
-        case .stopped: return (.critical, "Service stopped", more)
-        case .fine, .needsAttention:
-            let isOutdated = attention.contains { $0.code == "service_outdated" }
-            return isOutdated ? (.problem, "Service needs a restart", more) : (.fine, "Service running", more)
-        }
+        let state = serviceState
+        return (state.glyph, state.label, (state == .unknown ? loadError : nil) ?? "Show Health")
     }
 
     /// How many things need the user. A state that nobody can read is one of them.

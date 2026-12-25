@@ -29,10 +29,11 @@ struct CacheSettings: View {
     }
 
     private var whyEmpty: String {
-        switch store.overall {
-        case .stopped: return "The cache is in the memory of the service, and the service is stopped."
-        case .unreadable: return "MCPScope cannot read its state."
-        case .starting, .fine, .needsAttention: return "Reading the state…"
+        let state = store.serviceState
+        switch state {
+        case .notRunning, .notAnswering, .cannotStart: return "The cache is in the memory of the service. \(state.title)."
+        case .unknown: return "\(state.title)."
+        case .reading, .starting, .running, .needsRestart: return ServiceState.reading.label
         }
     }
 

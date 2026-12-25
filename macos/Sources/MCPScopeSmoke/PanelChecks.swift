@@ -116,7 +116,7 @@ extension MCPScopeSmoke {
 
         cli.isRunning = false
         await store.refresh().value
-        try expect(panel.lines.map(\.line.title) == ["The service is stopped"] && panel.isDimmed, "a stopped service")
+        try expect(panel.lines.map(\.line.title) == ["The service is not running"] && panel.isDimmed, "a stopped service")
         try expect(panel.handle(.enter) && store.isServiceStarting, "Return starts the service")
     }
 
@@ -142,7 +142,7 @@ extension MCPScopeSmoke {
             try expect(line.title == wanted.title && line.detail == wanted.detail, "\(wanted.code) says \(line.title): \(line.detail ?? "nothing")")
             try expect(line.fullTitle == "A long title" && line.fullDetail == "A long reason.", "the tooltip of \(wanted.code)")
         }
-        for (title, words) in [("The MCPScope service is not running", "The service is stopped|Agents can’t reach your servers."),
+        for (title, words) in [("The MCPScope service is not running", "The service is not running|Agents can’t reach your servers."),
                                ("The MCPScope service cannot start", "The service cannot start|It ended with this error: x.")] {
             cli.attention = [["code": "service_offline", "severity": "critical", "title": title, "detail": "It ended with this error: x.", "action": "start_service"]]
             let line = await makePanel(cli).panel.lines[0].line

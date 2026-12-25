@@ -10,13 +10,14 @@ public struct PartVersion: Identifiable, Equatable, Sendable {
 
     /// - Parameters:
     ///   - app: The version of the app that runs. The app in the Applications folder can be another copy.
+    ///   - service: Only a service that answers has a version.
     ///   - isLoading: The versions load for the first time, so nothing is wrong yet.
-    public static func all(in versions: VersionInfo?, app: String?, isLoading: Bool = false) -> [PartVersion] {
+    public static func all(in versions: VersionInfo?, app: String?, service: ServiceState, isLoading: Bool = false) -> [PartVersion] {
         let unknown = isLoading ? "…" : versions == nil ? "Not known" : "Not found"
         return [
             PartVersion(name: "App", version: app ?? versions?.appVersion ?? unknown),
             PartVersion(name: "Command Line Tool", version: versions?.cliVersion ?? unknown, commit: versions?.cliCommit),
-            PartVersion(name: "Service", version: versions.map { $0.daemonVersion ?? "Not running" } ?? unknown, commit: versions?.daemonCommit),
+            PartVersion(name: "Service", version: versions.map { $0.daemonVersion ?? service.fact } ?? unknown, commit: versions?.daemonCommit),
         ]
     }
 
@@ -35,7 +36,7 @@ extension AppStore {
     /// servers, and states. It never has the text of a check, because that can name a folder or an address.
     public func supportReport(app: String?, date: Date = Date()) -> String {
         var lines = ["MCPScope report of \(date.formatted(.iso8601))"]
-        lines += PartVersion.all(in: versions.value, app: app).map { part in
+        lines += PartVersion.all(in: versions.value, app: app, service: serviceState).map { part in
             "\(part.name): \(part.version)" + (part.commit.map { " (\($0))" } ?? "")
         }
         lines += ["macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)", "", "Checks"]

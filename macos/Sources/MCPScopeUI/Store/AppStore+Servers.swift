@@ -242,9 +242,8 @@ extension AppStore {
     /// Why the service can do nothing now, such as pause or test a server. Nil while it answers. Disable the
     /// controls for that, and give this as their help.
     public var serviceObstacle: String? {
-        if isServiceStarting { return "The service is starting." }
-        guard let snapshot else { return loadError == nil ? "MCPScope still reads its state." : "MCPScope cannot read its state." }
-        return snapshot.brokerReachable ? nil : "The service is not running."
+        // An older state in which the service runs is the best that anybody knows.
+        !isServiceStarting && snapshot?.brokerReachable == true ? nil : "\(serviceState.title)."
     }
 
     /// Opens the browser to sign in to a remote server. One sign-in serves every repo and every agent.

@@ -81,7 +81,7 @@ extension MCPScopeSmoke {
         cli.state.isRunning = false
         cli.problem = nil
         await store.refresh().value
-        try expect(fact(.service).value == "Stopped" && fact(.service).glyph == .critical && fact(.signIns).value == "Not known",
+        try expect(fact(.service).value == "Not running" && fact(.service).glyph == .critical && fact(.signIns).value == "Not known",
                    "nobody knows the sign-ins without the service")
         cli.problem = ["code": "service_offline", "action": "restart_service"]
         await store.refresh().value

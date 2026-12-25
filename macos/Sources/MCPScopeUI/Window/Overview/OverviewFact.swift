@@ -36,16 +36,10 @@ extension AppStore {
     public var overviewFacts: [OverviewFact] { [serviceFact, signInFact, configFilesFact, commandLineToolFact, lastBackupFact] }
 
     private var serviceFact: OverviewFact {
-        let value: String, glyph: StateGlyph?
-        switch overall {
-        case .starting: (value, glyph) = ("Starting…", nil)
-        // The answer above says why, and that the state is old.
-        case .unreadable: (value, glyph) = ("Not known", nil)
-        // A service that hangs still runs, and the answer above does not call it stopped either.
-        case .stopped: (value, glyph) = (attention.contains { $0.action == .restartService } ? "No answer" : "Stopped", .critical)
-        case .fine, .needsAttention: (value, glyph) = snapshot?.daemonOutdated == true ? ("Needs a restart", .problem) : ("Running", nil)
-        }
-        return OverviewFact(kind: .service, value: value, glyph: glyph, place: .health, help: "Open Health")
+        let state = serviceState
+        // The answer above says that nobody knows the state, and why.
+        let hasGlyph = state != .unknown && [.critical, .problem].contains(state.glyph)
+        return OverviewFact(kind: .service, value: state.fact, glyph: hasGlyph ? state.glyph : nil, place: .health, help: "Open Health")
     }
 
     /// Counts the servers that agents use now and that need an account or a key. A paused server is a choice,

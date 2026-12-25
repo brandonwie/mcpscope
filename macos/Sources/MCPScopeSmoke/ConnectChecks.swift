@@ -764,13 +764,13 @@ extension MCPScopeSmoke {
                                       "socket_alive": true])
         }
         let background = try service(installed: true, loaded: true)
-        try expect(ServiceNote(background, overall: .needsAttention(1)).text.hasPrefix("The service runs in the background."), "a background service")
-        try expect(ServiceNote(nil, overall: .fine).text.hasPrefix("The service stops when you quit"), "a service of the app")
-        try expect(ServiceNote(background, overall: .stopped).repair == .start && ServiceNote(background, overall: .starting).repair == nil,
+        try expect(ServiceNote(background, state: .needsRestart).text.hasPrefix("The service runs in the background."), "a background service")
+        try expect(ServiceNote(nil, state: .running).text.hasPrefix("The service stops when you quit"), "a service of the app")
+        try expect(ServiceNote(background, state: .notRunning).repair == .start && ServiceNote(background, state: .starting).repair == nil,
                    "a button only for a service that does not start by itself")
-        try expect(ServiceNote(try service(installed: true, loaded: false), overall: .fine).repair == .register, "a service that macOS did not load")
-        try expect(ServiceNote(nil, overall: .stopped, hasOldData: true).repair == .moveData, "no start before the old data has moved")
-        let unreadable = ServiceNote(background, overall: .unreadable)
+        try expect(ServiceNote(try service(installed: true, loaded: false), state: .running).repair == .register, "a service that macOS did not load")
+        try expect(ServiceNote(nil, state: .cannotStart, hasOldData: true).repair == .moveData, "no start before the old data has moved")
+        let unreadable = ServiceNote(background, state: .unknown)
         try expect(unreadable.repair == nil && unreadable.text.hasPrefix("MCPScope cannot read its state"), "nobody knows if the service runs")
 
         func link(installed: Bool = false, conflict: Bool = false, inPath: Bool = true, other: String? = nil) -> CommandLineToolNote {
@@ -787,13 +787,13 @@ extension MCPScopeSmoke {
         func versions(service: String) throws -> VersionNote {
             VersionNote(try FolderBackend.answer(["cli_version": "0.4.0", "cli_commit": "abc", "cli_path": "/opt/mcpscope", "daemon_version": service,
                                                   "daemon_commit": "abc", "daemon_outdated": false, "app_version": "0.3.0", "app_outdated": false]),
-                        app: "0.4.0", system: "27.2")
+                        app: "0.4.0", service: service.isEmpty ? .notRunning : .running, system: "27.2")
         }
         let running = try versions(service: "0.3.2"), stopped = try versions(service: "")
         try expect(running.line == "App 0.4.0, command line tool 0.4.0, service 0.3.2", "the version of each part, and of the app that runs")
         try expect(running.report == "MCPScope 0.4.0\nCommand line tool 0.4.0 (abc)\nService 0.3.2 (abc)\nmacOS 27.2", "a report without any path")
-        try expect(stopped.line == "App 0.4.0, command line tool 0.4.0. The service is stopped." && stopped.report.contains("Service: stopped"),
-                   "no version of a service that is stopped")
+        try expect(stopped.line == "App 0.4.0, command line tool 0.4.0. The service is not running." && stopped.report.contains("Service: not running"),
+                   "no version of a service that does not run")
     }
 }
 

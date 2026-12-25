@@ -9,7 +9,8 @@ struct VersionsSection: View {
 
     var body: some View {
         Section("Versions") {
-            ForEach(PartVersion.all(in: store.versions.value, app: PartVersion.runningApp, isLoading: !store.versions.hasEnded)) { part in
+            ForEach(PartVersion.all(in: store.versions.value, app: PartVersion.runningApp, service: store.serviceState,
+                                    isLoading: !store.versions.hasEnded)) { part in
                 LabeledContent(part.name) { Text(part.version).foregroundStyle(.detail) }.help(part.commit.map { "Build \($0)" } ?? "")
             }
             if let error = store.versions.error {

@@ -5,6 +5,8 @@ import MCPScopeCore
 public struct ServiceNote: Equatable, Sendable {
     public enum Repair: Equatable, Sendable {
         case start
+        /// The service hangs.
+        case restart
         /// Only the user can repair what keeps the service from starting. Health says how.
         case showDetails
         /// macOS knows the service, but does not run it. Another one answers, which stops with the app.
@@ -16,22 +18,27 @@ public struct ServiceNote: Equatable, Sendable {
     public let text: String
     /// Nil when nothing is wrong.
     public let repair: Repair?
-    /// Nothing works, because the service has stopped.
-    public let isStopped: Bool
+    /// Agents cannot use any server now.
+    public let isCritical: Bool
 
     /// - Parameters:
-    ///   - overall: `.starting` also while the user changes how the service runs.
-    ///   - obstacle: What keeps the service from starting. It can still run from before.
-    public init(_ service: ServiceStatus?, overall: AppStore.Overall, hasOldData: Bool = false, obstacle: AttentionItem? = nil) {
+    ///   - state: `.starting` also while the user changes how the service runs.
+    ///   - problem: Why the service does not run, or what would keep it from starting again.
+    public init(_ service: ServiceStatus?, state: ServiceState, problem: AttentionItem? = nil, hasOldData: Bool = false) {
         let isRegistered = service?.installed ?? false
-        isStopped = overall == .stopped && !hasOldData
-        switch overall {
+        let obstacle = problem.flatMap { $0.keepsServiceFromStarting ? $0.title : nil }
+        isCritical = state.glyph == .critical && !hasOldData
+        switch state {
         case _ where hasOldData: (text, repair) = ("Your data must move once. Then the service can start.", .moveData)
-        case .starting: (text, repair) = ("Starting the service…", nil)
-        case .stopped: (text, repair) = obstacle.map { ("The service cannot start. \($0.title).", .showDetails) } ?? ("The service is stopped.", .start)
-        case .unreadable: (text, repair) = ("MCPScope cannot read its state, so it does not know if the service runs.", nil)
+        case .reading, .starting: (text, repair) = (state.label, nil)
+        case .notRunning: (text, repair) = ("\(state.title).", .start)
+        case .notAnswering: (text, repair) = ("\(state.title).", .restart)
+        case .cannotStart:
+            // A second try can help when the service has ended with an error, for example because of another program.
+            (text, repair) = obstacle.map { ("\(state.title). \($0).", .showDetails) } ?? ("\(state.title). \(problem?.detail ?? "")", .start)
+        case .unknown: (text, repair) = ("\(state.title), so it does not know if the service runs.", nil)
         case _ where obstacle != nil:
-            (text, repair) = ("The service still works, but it could not start again. \(obstacle?.title ?? "").", .showDetails)
+            (text, repair) = ("The service still works, but it could not start again. \(obstacle ?? "").", .showDetails)
         case _ where isRegistered && service?.loaded == false:
             (text, repair) = ("macOS did not load the service, so it still stops when you quit MCPScope.", .register)
         case _ where isRegistered: (text, repair) = ("The service runs in the background. A change restarts it.", nil)
@@ -84,17 +91,19 @@ public struct VersionNote: Equatable, Sendable {
     public let line: String
     public let report: String
 
-    /// - Parameter app: The version of the app that runs. `VersionInfo` knows only the one in the Applications folder.
-    public init(_ versions: VersionInfo, app: String?, system: String) {
+    /// - Parameters:
+    ///   - app: The version of the app that runs. `VersionInfo` knows only the one in the Applications folder.
+    ///   - service: Only a service that answers has a version.
+    public init(_ versions: VersionInfo, app: String?, service: ServiceState, system: String) {
         func part(_ name: String, _ version: String?, _ commit: String? = nil) -> String? {
             guard let version, !version.isEmpty else { return nil }
             return "\(name) \(version)" + (commit.map { $0.isEmpty ? "" : " (\($0))" } ?? "")
         }
         let app = app ?? versions.appVersion
         let parts = [part("App", app), part("command line tool", versions.cliVersion), part("service", versions.daemonVersion)].compactMap { $0 }
-        line = parts.joined(separator: ", ") + (versions.daemonVersion?.isEmpty == false ? "" : ". The service is stopped.")
+        line = parts.joined(separator: ", ") + (versions.daemonVersion?.isEmpty == false ? "" : ". \(service.title).")
         report = [part("MCPScope", app), part("Command line tool", versions.cliVersion, versions.cliCommit),
-                  part("Service", versions.daemonVersion, versions.daemonCommit) ?? "Service: stopped", "macOS \(system)"]
+                  part("Service", versions.daemonVersion, versions.daemonCommit) ?? "Service: \(service.fact.lowercased())", "macOS \(system)"]
             .compactMap { $0 }.joined(separator: "\n")
     }
 }
