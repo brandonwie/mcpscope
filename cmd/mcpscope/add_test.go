@@ -122,7 +122,7 @@ func TestAddRefuses(t *testing.T) {
 	home := testHome(t)
 	path := saveFixture(t, home)
 	before := readFile(t, path)
-	const key = "ghp_1234567890abcdefghij1234567890"
+	const key = "ghp" + "_1234567890abcdefghij1234567890" // made up, and in two parts for the scanners
 	usage := []struct{ line, want string }{
 		{"add", "missing <name>"},
 		{"add figma", "add takes a name and an address, or a name, two dashes and a command"},

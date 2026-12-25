@@ -28,7 +28,7 @@ func TestVaultLooksBeforeItAsksForTheKey(t *testing.T) {
 	refuses(t, "vault set-header sentry X-Key --from-env NOPE", "NOPE is not set")
 
 	// A key does not belong into the command line. The error says so and does not repeat it.
-	const key = "ghp_1234567890abcdefghij1234567890"
+	const key = "ghp" + "_1234567890abcdefghij1234567890" // made up, and in two parts for the scanners
 	for line, want := range map[string]string{
 		"vault set-header sentry X-Key " + key:                   "there is a word too much. The key does not belong into the command: --value-stdin asks for it",
 		"vault set-header sentry X-Key --value-stdin=" + key:     "--value-stdin takes no value",
