@@ -410,6 +410,26 @@ func slug(s string) string {
 }
 func HeaderRef(id, key string) string { return manifest.VaultedHeaderPrefix + id + "/" + slug(key) }
 
+// keysOut returns a server as the settings hold it, and its keys, which belong in the key store. It
+// fails when the settings cannot hold the server.
+func keysOut(id string, s manifest.ServerConfig) (manifest.ServerConfig, []header, error) {
+	s.Headers = maps.Clone(s.Headers)
+	var keys []header
+	for _, k := range slices.Sorted(maps.Keys(s.Headers)) {
+		v := s.Headers[k]
+		if s.AuthTier != "vaulted_header" || isNonSecretStaticHeader(k, v) {
+			continue
+		}
+		ref := HeaderRef(id, k)
+		if strings.ContainsAny(v, "\r\n") || slices.ContainsFunc(keys, func(h header) bool { return h.ref == ref }) {
+			return s, nil, errors.New("two of them get the same name, or one has a line break")
+		}
+		keys, s.Headers[k] = append(keys, header{ref, s.URL, v}), ref
+	}
+	m := manifest.Manifest{SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker(), Servers: map[string]manifest.ServerConfig{id: s}, Repos: map[string]manifest.RepoConfig{}}
+	return s, keys, m.Validate()
+}
+
 func contract(home, s string) string {
 	if home == "" {
 		return s
@@ -517,6 +537,11 @@ func (i *inventory) add(home string, src Source, obj map[string]any) {
 			s.AuthTier, c.Importable = "broker", true
 		}
 		c.SuggestedAuthTier = s.AuthTier
+		if c.Importable || c.VaultImportable {
+			if _, _, err := keysOut(slug(src.ServerName), s); err != nil { // it would stop the whole import
+				c.Importable, c.VaultImportable, c.SkipReason = false, false, "invalid_or_nonportable_paths"
+			}
+		}
 	} else {
 		s.Command, s.Env = contract(home, raw.Command), raw.Env
 		for _, arg := range raw.Args {
@@ -527,15 +552,13 @@ func (i *inventory) add(home string, src Source, obj map[string]any) {
 		}
 		c.HasInlineSecrets = ds.HasInlineSecrets
 		c.keyElsewhere = slices.ContainsFunc(append(slices.Collect(maps.Values(s.Env)), s.Args...), agentFills.MatchString)
-		// Pre-validate stdio config against manifest invariants (e.g. uncontractable foreign home path).
-		probe := manifest.Manifest{SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker(), Servers: map[string]manifest.ServerConfig{slug(src.ServerName): s}, Repos: map[string]manifest.RepoConfig{}}
 		if c.HasInlineSecrets {
 			c.SkipReason = "inline_secrets"
 		} else if c.keyElsewhere {
 			c.SkipReason = "vendor_managed"
 		} else if s.Command == "" {
 			c.SkipReason = "missing_command"
-		} else if probe.Validate() != nil {
+		} else if _, _, err := keysOut(slug(src.ServerName), s); err != nil { // such as the home folder of someone else
 			c.SkipReason = "invalid_or_nonportable_paths"
 		} else {
 			c.Command, c.Args, c.Importable = s.Command, s.Args, true

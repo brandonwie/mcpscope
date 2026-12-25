@@ -129,6 +129,8 @@ func TestEveryCandidateHasAReasonAndAFinalName(t *testing.T) {
 			"figma-local":{"args":["x"]},
 			"postgres-local":{"command":"/Users/alice/bin/postgres-mcp"},
 			"playwright":{"type":"http","url":"https://playwright.example.com/mcp","headers":{"X-Region":"eu"}},
+			"docs":{"type":"http","url":"https://docs.example.com/mcp","headers":{"X-Workspace":"/Users/alice/work"}},
+			"docs-twice":{"type":"http","url":"https://twice.example.com/mcp","headers":{"X-Api-Key":"hunter2horse","X.Api.Key":"hunter2horse"}},
 			"figma-key":{"type":"http","url":"https://figma.example.com/mcp?exaApiKey=hunter2horse"},
 			"figma-plain":{"type":"http","url":"http://figma.example.com/mcp"},
 			"figma-env":{"type":"http","url":"https://env.example.com/mcp","headers":{"Authorization":"Bearer ${FIGMA_TOKEN}"}},
@@ -175,6 +177,8 @@ bearer_token_env_var = "LINEAR_TOKEN" # from the shell
 		"figma-local":    {"figma-local", "The entry has no command."},
 		"postgres-local": {"postgres-local", "The entry has a name, a path or a value that MCPScope cannot store."},
 		"playwright":     {"playwright", "Your agents use different keys or settings for this server. Make them the same first."},
+		"docs":           {"docs", "The entry has a name, a path or a value that MCPScope cannot store."},
+		"docs-twice":     {"docs-twice", "The entry has a name, a path or a value that MCPScope cannot store."}, // both keys would get the same name
 		"figma-env":      {"figma-env", elsewhere},
 		"figma-default":  {"figma-default", elsewhere},
 		"figma-helper":   {"figma-helper", elsewhere},

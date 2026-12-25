@@ -147,20 +147,11 @@ func (i *inventory) prepare(o ApplyOptions, r *ApplyResult) (*changeSet, error) 
 			s.BrokerID = c.ID
 		}
 		if c.VaultImportable {
-			refs := map[string]bool{}
-			for _, k := range c.HeaderKeys {
-				v := s.Headers[k]
-				if isNonSecretStaticHeader(k, v) {
-					continue
-				}
-				ref := HeaderRef(c.ID, k)
-				if refs[ref] || strings.ContainsAny(v, "\r\n") {
-					return nil, fmt.Errorf("the headers of %s cannot be stored: two of them get the same name, or one has a line break", c.ID)
-				}
-				refs[ref] = true
-				ch.secrets = append(ch.secrets, header{ref, s.URL, v})
-				s.Headers[k] = ref
+			stored, keys, err := keysOut(c.ID, s)
+			if err != nil {
+				return nil, fmt.Errorf("the headers of %s cannot be stored: %w", c.ID, err)
 			}
+			s, ch.secrets = stored, append(ch.secrets, keys...)
 			r.VaultedServers = append(r.VaultedServers, c.ID)
 		}
 		i.catalog.Servers[c.ID] = s
