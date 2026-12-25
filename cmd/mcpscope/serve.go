@@ -43,6 +43,7 @@ func setupServe(fs *flag.FlagSet) action {
 		stopped := make(chan os.Signal, 2)
 		signal.Notify(stopped, syscall.SIGINT, syscall.SIGTERM)
 		<-stopped
+		signal.Stop(stopped) // a second Ctrl-C waits for nothing
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		return d.Shutdown(ctx)
