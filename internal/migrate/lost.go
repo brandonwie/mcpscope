@@ -253,17 +253,22 @@ func (rec *BackupRecord) stillLost() (files []renderer.LostFile) {
 	return files
 }
 
-// AddLost adds the lost servers to the review of their repository.
-func AddLost(rep *audit.Report, m *manifest.Manifest) {
-	list := Lost(m, "")
-	for i := range rep.Repos {
-		r := &rep.Repos[i]
-		for _, lost := range list {
-			if renderer.SameFolder(lost.RepoPath, r.RepoPath) {
-				c := audit.ShadowConflict{Severity: "warning", Code: "lost_servers", RepoPath: r.RepoPath, Message: lost.Note, Remediation: lost.Repair}
-				r.Conflicts, rep.Conflicts = append(r.Conflicts, c), append(rep.Conflicts, c)
-				rep.Summary.WarningCount++
-			}
+// AddLost adds the lost servers to the review of their repository. all says that the review is about every repository.
+// Then it returns those of a folder that is gone, because the review leaves that one out.
+func AddLost(rep *audit.Report, m *manifest.Manifest, all bool) (gone []audit.ShadowConflict) {
+	for _, lost := range Lost(m, "") {
+		c := audit.ShadowConflict{Severity: "warning", Code: "lost_servers", RepoPath: lost.RepoPath, Message: lost.Note, Remediation: lost.Repair}
+		switch i := slices.IndexFunc(rep.Repos, func(r audit.RepoAudit) bool { return renderer.SameFolder(lost.RepoPath, r.RepoPath) }); {
+		case i >= 0:
+			c.RepoPath = rep.Repos[i].RepoPath
+			rep.Repos[i].Conflicts = append(rep.Repos[i].Conflicts, c)
+		case all:
+			gone = append(gone, c)
+		default:
+			continue
 		}
+		rep.Conflicts = append(rep.Conflicts, c)
+		rep.Summary.WarningCount++
 	}
+	return gone
 }

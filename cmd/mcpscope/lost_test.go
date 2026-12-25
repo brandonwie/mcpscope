@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -94,4 +96,43 @@ func TestLostServers(t *testing.T) {
 	succeeds(t, "remove-repo mobile-app --clean", "~/mobile-app: "+gone[len("~/mobile-app: "):len(gone)-1])
 	// The newest change is the disconnect, although a backup of lost servers came after its backup.
 	succeeds(t, "restore --last", "This took back: disconnected mobile-app.")
+}
+
+// An audit leaves out a repository whose folder is gone. But when Git removed a worktree that is connected on its own,
+// the servers of its owner went with it.
+func TestLostServersOfARemovedWorktree(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	addWorktree(t, "api-server", filepath.Join(home, "api-server-fix"))
+	writeFile(t, "api-server-fix/.mcp.json", `{"mcpServers": {"figma": {"command": "my-figma"}}}`)
+	succeeds(t, "adopt api-server-fix --servers notion --confirm worktree")
+	git(t, "api-server", "worktree", "remove", filepath.Join(home, "api-server-fix"))
+	const gone = "~/api-server-fix: this server of yours is gone, because Git or somebody else replaced or deleted the file: figma in ~/api-server-fix/.mcp.json."
+	succeeds(t, "audit", gone, "Put a copy into a backup with: mcpscope render --repo api-server-fix")
+	succeeds(t, "render", "  note: "+gone+" A backup has a copy: `mcpscope restore ")
+	succeeds(t, "audit", gone+"\n", "A backup has a copy: `mcpscope restore "+backupIDs(t)[0]+"`")
+	if out := succeeds(t, "audit web-app"); strings.Contains(out, "figma") {
+		t.Errorf("a review of another repository says it too: %s", out)
+	}
+	var rep struct {
+		Summary struct {
+			WarningCount int `json:"warning_count"`
+		}
+		Repos     []struct{ Conflicts []any }
+		Conflicts []struct {
+			Code string
+			Path string `json:"repo_path"`
+		}
+	}
+	if err := json.Unmarshal([]byte(succeeds(t, "audit --json")), &rep); err != nil {
+		t.Fatal(err)
+	}
+	all := 0
+	for _, r := range rep.Repos {
+		all += len(r.Conflicts)
+	}
+	if last := rep.Conflicts[len(rep.Conflicts)-1]; last.Code != "lost_servers" || last.Path != filepath.Join(home, "api-server-fix") || len(rep.Conflicts) != all+1 || rep.Summary.WarningCount == 0 {
+		t.Errorf("%+v", rep)
+	}
 }

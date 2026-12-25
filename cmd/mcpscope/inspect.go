@@ -130,22 +130,18 @@ func setupAudit(fs *flag.FlagSet) action {
 			return err
 		}
 		audit.AddBlockedFiles(rep, m)
-		migrate.AddLost(rep, m)
+		gone := migrate.AddLost(rep, m, target == "")
 		if *asJSON {
 			return printJSON(rep)
 		}
 		p := term.New(os.Stdout)
-		if len(rep.Repos) == 0 {
+		if len(rep.Repos)+len(gone) == 0 {
 			p.Printf("No repository is connected. Check one before you connect it: mcpscope audit <folder>\n")
 			return nil
 		}
-		for _, r := range rep.Repos {
-			p.Printf("%s  %s\n  %s\n", p.Bold(r.Slug), p.Dim(tilde(r.RepoPath)), r.Explanation)
-			if next := nextStep(m, r); next != "" {
-				p.Printf("  Next: %s\n", next)
-			}
+		list := func(conflicts []audit.ShadowConflict) {
 			var rows [][]string
-			for _, c := range r.Conflicts {
+			for _, c := range conflicts {
 				rows = append(rows, []string{mark(p, map[string]string{"critical": "fail", "warning": "warn"}[c.Severity]), agentName(c.Vendor), c.Message})
 				if c.Remediation != "" {
 					rows = append(rows, []string{"", "", c.Remediation})
@@ -153,6 +149,14 @@ func setupAudit(fs *flag.FlagSet) action {
 			}
 			p.Table("  ", rows)
 		}
+		for _, r := range rep.Repos {
+			p.Printf("%s  %s\n  %s\n", p.Bold(r.Slug), p.Dim(tilde(r.RepoPath)), r.Explanation)
+			if next := nextStep(m, r); next != "" {
+				p.Printf("  Next: %s\n", next)
+			}
+			list(r.Conflicts)
+		}
+		list(gone)
 		p.Printf("%s, %s.\n", count(rep.Summary.CriticalCount, "problem", "problems"), count(rep.Summary.WarningCount, "warning", "warnings"))
 		return nil
 	}

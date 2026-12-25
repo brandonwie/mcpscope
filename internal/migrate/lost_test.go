@@ -42,7 +42,9 @@ func lostByGit(t *testing.T) (s *sandbox, web, file string) {
 func (s *sandbox) lostNow() (notes []string) {
 	s.Helper()
 	rep := &audit.Report{Repos: []audit.RepoAudit{{RepoPath: s.at("web-app")}, {RepoPath: s.at("api-server")}}}
-	AddLost(rep, s.settings())
+	if gone := AddLost(rep, s.settings(), true); len(gone) != 0 {
+		s.Errorf("these folders are there: %+v", gone)
+	}
 	for _, lost := range Lost(s.settings(), s.state) {
 		notes = append(notes, lost.Note+" "+lost.Repair)
 	}
