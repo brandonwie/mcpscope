@@ -50,7 +50,7 @@ type KillTestResult struct {
 	ToolsWhileKilled  int    `json:"tools_while_killed"`
 	ToolsAfterRestore int    `json:"tools_after_restore"`
 	RestoredEnabled   bool   `json:"restored_enabled"`
-	Detail            string `json:"detail"` // the app looks for "failed to re-enable"
+	Detail            string `json:"detail"` // after a failure also one of the failures, where the app finds it by this text
 }
 
 // VerifyReport is emitted by `mcpscope verify <repo> <server> [--kill-test] --json`.
@@ -68,6 +68,9 @@ type VerifyReport struct {
 	KillTest         *KillTestResult        `json:"kill_test,omitempty"`
 	Failures         []string               `json:"failures"`
 	Warnings         []string               `json:"warnings"`
+	// Conflicts holds what is behind those failures and warnings that the audit has found. The app
+	// chooses its words by the code, because a message can change.
+	Conflicts []audit.ShadowConflict `json:"conflicts"`
 }
 
 const (
@@ -142,6 +145,7 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 		VendorChecks:     []VendorConfigCheck{},
 		Failures:         []string{},
 		Warnings:         []string{},
+		Conflicts:        []audit.ShadowConflict{},
 	}
 	fail := func(msg string) {
 		rep.OK = false
@@ -225,12 +229,14 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 			}
 			switch c.Code {
 			case "direct_url_bypassing_broker", "wrong_broker_endpoint", "global_direct_shadows_or_duplicates":
+				rep.Conflicts = append(rep.Conflicts, c)
 				if !slices.Contains(repoCfg.Vendors, c.Vendor) {
 					rep.Warnings = append(rep.Warnings, c.Message)
 					continue
 				}
 				fail(c.Message)
 			case "claude_project_entry_shadows", "codex_missing_trust_row":
+				rep.Conflicts = append(rep.Conflicts, c)
 				rep.Warnings = append(rep.Warnings, c.Message)
 			}
 		}

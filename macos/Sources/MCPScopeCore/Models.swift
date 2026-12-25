@@ -91,9 +91,12 @@ public protocol ServerFacts {
     var brokerID: String? { get }
     var killed: Bool { get }
     var oauthStatus: String? { get }
+    /// As `oauthStatus`, but also right for a paused server. Only the catalog of a newer tool has it.
+    var accountStatus: String? { get }
 }
 
 extension ServerFacts {
+    public var accountStatus: String? { nil }
     /// True for a server on the network, false for a command on this Mac.
     public var isRemote: Bool { transport != "stdio" }
     /// The user stopped this server in every repo at once.
@@ -105,16 +108,21 @@ extension ServerFacts {
     }
     /// The name that the daemon, `broker login` and activity events use for this server.
     public var brokerKey: String { brokerID ?? name }
+    /// The service runs, but it has not loaded this server. It cannot sign in to it then.
+    public var isUnknownToService: Bool { oauthStatus == "unregistered" }
 
     /// Read this instead of `oauthStatus`, which hides the sign-in of a paused server behind "disabled".
     public var signIn: SignInState {
-        guard isRemote, isDaemonProxied else { return authTier == "vendor_managed" ? .byAgent : .notNeeded }
-        switch oauthStatus {
+        guard isRemote else { return .notNeeded }
+        // MCPScope never writes any other remote server into a config file, so it controls nothing there.
+        guard isDaemonProxied else { return .byAgent }
+        switch isPaused ? accountStatus ?? oauthStatus : oauthStatus {
         case "authenticated": return .signedIn
         case "sign_in_required": return .required
         case "vaulted_header": return .secretStored
         case "header_missing": return .secretMissing
-        // The daemon is offline, still connecting, or hides the state because the server is paused.
+        case "none": return .notNeeded
+        // The daemon is offline, still connecting, or an old one that hides the state of a paused server.
         default: return .unknown
         }
     }
@@ -122,7 +130,7 @@ extension ServerFacts {
 
 /// Whether a server can use an account, in the words the app needs.
 public enum SignInState: Equatable, Sendable {
-    /// The server needs no account that MCPScope knows of.
+    /// A command on this Mac has no account, and some remote servers let everybody in.
     case notNeeded
     /// Each agent signs in to this server on its own. MCPScope is not involved.
     case byAgent
@@ -131,7 +139,7 @@ public enum SignInState: Equatable, Sendable {
     /// An API key or another secret header is in the vault.
     case secretStored
     case secretMissing
-    /// Nobody can tell now: the service is stopped, or the server is paused.
+    /// Nobody can tell now, for example because the service is stopped.
     case unknown
 }
 
@@ -150,6 +158,7 @@ public struct CatalogServerRow: Codable, Equatable, Identifiable, Sendable, Serv
     public let brokerAlive: Bool
     public var killed: Bool
     public let oauthStatus: String?
+    public let accountStatus: String?
     public let toolCount: Int?
     public let readOnlyToolCount: Int?
 
@@ -174,6 +183,7 @@ public struct CatalogServerRow: Codable, Equatable, Identifiable, Sendable, Serv
         case brokerID = "broker_id"
         case brokerAlive = "broker_alive"
         case oauthStatus = "oauth_status"
+        case accountStatus = "account_status"
         case toolCount = "tool_count"
         case readOnlyToolCount = "readonly_tool_count"
         case lastError = "last_error"
@@ -293,10 +303,12 @@ public struct OnboardCandidate: Codable, Equatable, Identifiable, Sendable {
     public let importable: Bool
     public let alreadyInCatalog: Bool
     public let skipReason: String?
+    /// `skipReason` in words. Nil from an older CLI.
+    public let reason: String?
     public let sources: [OnboardSource]
 
     enum CodingKeys: String, CodingKey {
-        case id, name, transport, url, command, args, importable, sources
+        case id, name, transport, url, command, args, importable, reason, sources
         case suggestedAuthTier = "suggested_auth_tier"
         case headerKeys = "header_keys"
         case envKeys = "env_keys"
@@ -312,12 +324,13 @@ extension OnboardCandidate {
     public var skipExplanation: String? {
         switch skipReason {
         case nil, "": return nil
-        case "already_in_catalog": return "MCPScope has this server already."
-        case "vendor_managed": return "Each agent signs in to this server on its own."
-        case "inline_secrets": return "Its config holds a key in plain text."
-        case "missing_command": return "Its config names no command."
-        case "invalid_or_nonportable_paths": return "Its command or a path in it does not work here."
-        case "conflicting_credentials": return "Your agents use different keys or settings for it."
+        case _ where reason?.isEmpty == false: return reason
+        case "already_in_catalog": return "Already in MCPScope."
+        case "vendor_managed": return "Each agent signs in to this server itself. MCPScope leaves it alone."
+        case "inline_secrets": return "The command contains a key or password. MCPScope does not copy it."
+        case "missing_command": return "The entry has no command."
+        case "invalid_or_nonportable_paths": return "The entry has a name or path that MCPScope cannot store."
+        case "conflicting_credentials": return "Your agents use different keys for this server. Make them the same first."
         default: return skipReason
         }
     }
@@ -398,9 +411,14 @@ public struct DiscoveredConfig: Codable, Equatable, Identifiable, Sendable {
     public let hasSecretRefs: Bool?
     public let servers: [DiscoveredServer]
     public let parseError: String?
+    /// Like `RepoAudit.gitRoot` and `RepoAudit.mainWorktree`, for `repoRoot`.
+    public let gitRoot: String?
+    public let mainWorktree: String?
 
     enum CodingKeys: String, CodingKey {
         case format, sha256, servers
+        case gitRoot = "git_root"
+        case mainWorktree = "main_worktree"
         case repoRoot = "repo_root"
         case configPath = "config_path"
         case isSymlink = "is_symlink"
@@ -473,11 +491,19 @@ public struct RepoAudit: Codable, Equatable, Identifiable, Sendable {
     public let recommendedAction: String
     public let explanation: String
     public let planSHA256: String
+    /// Every config file that the check has read for this repo.
+    public let sources: [AuditSource]
     public let conflicts: [ShadowConflict]
     public let worktreeOf: String?
+    /// The working tree that holds the folder, and the main one of its repository. The main one is the folder
+    /// to connect. Both are empty outside Git, and nil when an older CLI does not say.
+    public let gitRoot: String?
+    public let mainWorktree: String?
 
     enum CodingKeys: String, CodingKey {
-        case slug, explanation, conflicts
+        case slug, explanation, sources, conflicts
+        case gitRoot = "git_root"
+        case mainWorktree = "main_worktree"
         case repoPath = "repo_path"
         case inManifest = "in_manifest"
         case migrationState = "migration_state"
@@ -489,14 +515,66 @@ public struct RepoAudit: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// One config file of a repo, or a part of a global one that belongs to the repo.
+public struct AuditSource: Codable, Equatable, Sendable {
+    /// `repo`, `worktree` or `claude_project`, which is Claude Code's own entry for the folder.
+    public let scope: String
+    public let vendor: String
+    public let configPath: String
+    public let gitTracked: Bool
+    public let parseError: String?
+    public let servers: [AuditedServer]
+
+    enum CodingKeys: String, CodingKey {
+        case scope, vendor, servers
+        case configPath = "config_path"
+        case gitTracked = "git_tracked"
+        case parseError = "parse_error"
+    }
+}
+
+public struct AuditedServer: Codable, Equatable, Sendable {
+    public let name: String
+    public let transport: String
+    /// The entry points at MCPScope already.
+    public let routesThroughProxy: Bool
+    public let disabled: Bool?
+    /// A key or a password stands in the file.
+    public let hasInlineSecrets: Bool
+    /// The entry names a place that holds the key.
+    public let hasSecretRefs: Bool?
+    public let suggestedAuthTier: String
+    /// A stronger file of the same agent replaces this entry.
+    public let overridden: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case name, transport, disabled, overridden
+        case routesThroughProxy = "routes_through_proxy"
+        case hasInlineSecrets = "has_inline_secrets"
+        case hasSecretRefs = "has_secret_refs"
+        case suggestedAuthTier = "suggested_auth_tier"
+    }
+}
+
 public struct ShadowConflict: Codable, Equatable, Identifiable, Sendable {
     public var id: String { code + ":" + (server ?? "") + ":" + message }
     public let severity: String
     public let code: String
     public let vendor: String
     public let server: String?
+    /// The name of the same server in MCPScope or in the repo, when it is another one.
+    public let matchedServer: String?
+    public let globalConfigPath: String?
+    public let repoConfigPath: String?
     public let message: String
     public let remediation: String?
+
+    enum CodingKeys: String, CodingKey {
+        case severity, code, vendor, server, message, remediation
+        case matchedServer = "matched_server"
+        case globalConfigPath = "global_config_path"
+        case repoConfigPath = "repo_config_path"
+    }
 }
 
 /// An effect beyond the adopted repo that the user must accept by name.
@@ -516,12 +594,26 @@ public struct AdoptResult: Codable, Equatable, Sendable {
     public let skippedSecretServers: [String]?
     public let prunedGlobal: [String]?
     public let risks: [AdoptRisk]?
+    /// The agents that get the servers. When the user has chosen none, these are the ones that the CLI proposes.
+    public let agents: [String]?
+    /// The agents that get no servers, because Git shares their file or would see the access token in it. This is never
+    /// Claude Code, which has another way.
+    public let skippedAgents: [FileNote]?
+    /// The files that still have entries for an agent that the user has taken out.
+    public let leftFiles: [FileNote]?
+    /// The files that stop the change, see `BlockedFiles`.
+    public let blockedFiles: [FileNote]?
+    /// What else happens, in a sentence each, such as a setting of a server that MCPScope does not keep.
+    public let notes: [String]?
 
     enum CodingKeys: String, CodingKey {
-        case mode, slug, risks
+        case mode, slug, risks, agents, notes
         case repoPath = "repo_path"
         case planSHA256 = "plan_sha256"
         case backupID = "backup_id"
+        case skippedAgents = "skipped_agents"
+        case leftFiles = "left_files"
+        case blockedFiles = "blocked_files"
         case adoptedServers = "adopted_servers"
         case preservedDirect = "preserved_direct"
         case skippedSecretServers = "skipped_secret_servers"
@@ -533,11 +625,17 @@ public struct RestoreResult: Codable, Equatable, Sendable {
     public let backupID: String
     public let restoredItems: [String]
     public let removedPaths: [String]
+    /// A sentence for everything that did not go back, for example a server that another repo uses now.
+    public let skipped: [String]
+    /// The backup from before the restore. Nil from a CLI that makes none.
+    public let undoBackupID: String?
 
     enum CodingKeys: String, CodingKey {
+        case skipped
         case backupID = "backup_id"
         case restoredItems = "restored_items"
         case removedPaths = "removed_paths"
+        case undoBackupID = "undo_backup_id"
     }
 }
 
@@ -551,9 +649,12 @@ public struct VerifyReport: Codable, Equatable, Sendable {
     public let killTest: KillTestResult?
     public let failures: [String]
     public let warnings: [String]
+    /// What is behind those failures and warnings that come from the config files. The `message` of each one
+    /// also stands in `failures` or `warnings`. Nil from an older CLI.
+    public let conflicts: [ShadowConflict]?
 
     enum CodingKeys: String, CodingKey {
-        case ok, verdict, server, failures, warnings
+        case ok, verdict, server, failures, warnings, conflicts
         case repoSlug = "repo_slug"
         case expectedEndpoint = "expected_endpoint"
         case liveProbe = "live_probe"
@@ -617,6 +718,10 @@ public struct DoctorCheck: Codable, Equatable, Identifiable, Sendable {
     public let status: String
     /// What the check found, and often the command that repairs it.
     public let detail: String
+    /// The same in a sentence for people. Nil from an older CLI.
+    public let message: String?
+    /// What a person can do about it. It can name a command.
+    public let remediation: String?
 
     public var result: Result {
         switch status {
@@ -631,10 +736,13 @@ public struct DoctorCheck: Codable, Equatable, Identifiable, Sendable {
         case "manifest.validate": return "List of servers and repositories"
         case "broker.config": return "Address of the service"
         case "broker.health": return "Service"
+        case "service.program": return "Program of the service"
+        case "vault.open": return "Key store"
         case "broker.servers": return "Servers in the service"
         case "render.drift": return "Config files of the repositories"
         case "codex.trust": return "Codex trusts the repositories"
         case "claude.needs_auth_cache": return "Sign-in state that Claude Code remembers"
+        case "t3code.servers": return "T3 Code"
         default: return server ?? name
         }
     }
@@ -699,15 +807,38 @@ public struct LoginStart: Codable, Equatable, Sendable {
     public let authURL: String?
     /// False when the daemon could not open the browser. Then somebody must open `authURL`.
     public let browserOpened: Bool?
+    /// The server lets everybody in, so there is no page to open.
+    public var isNotNeeded: Bool { signIn == "not_needed" }
+    private let signIn: String?
+    /// What such a server refused in the last hour all the same.
+    public let refusedCall: RefusedCall?
 
     public init(authURL: String? = nil, browserOpened: Bool? = nil) {
-        self.authURL = authURL
-        self.browserOpened = browserOpened
+        (self.authURL, self.browserOpened) = (authURL, browserOpened)
+        (signIn, refusedCall) = (nil, nil)
     }
 
     enum CodingKeys: String, CodingKey {
         case authURL = "auth_url"
         case browserOpened = "browser_opened"
+        case signIn = "sign_in"
+        case refusedCall = "refused_call"
+    }
+}
+
+/// A request of an agent that a server refused, although it shows its tools to everybody.
+public struct RefusedCall: Codable, Equatable, Sendable {
+    public let method: String
+    /// Nil when the request was no call of a tool.
+    public let tool: String?
+    public let httpStatus: Int
+    /// Somebody can sign in at this server.
+    public let offersSignIn: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case method, tool
+        case httpStatus = "http_status"
+        case offersSignIn = "offers_sign_in"
     }
 }
 

@@ -281,7 +281,7 @@ func failedVerify(m *manifest.Manifest, slug, server string, reason error) migra
 	path, _ := manifest.ExpandHome(m.Repos[slug].Path)
 	return migrate.VerifyReport{
 		Verdict: "FAILED", RepoSlug: slug, RepoPath: path, Server: server, BrokerID: m.Servers[server].EffectiveBrokerID(server),
-		VendorChecks: []migrate.VendorConfigCheck{}, Failures: []string{reason.Error()}, Warnings: []string{},
+		VendorChecks: []migrate.VendorConfigCheck{}, Failures: []string{reason.Error()}, Warnings: []string{}, Conflicts: []audit.ShadowConflict{},
 	}
 }
 

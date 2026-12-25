@@ -36,6 +36,10 @@ extension MCPScopeSmoke {
         try expect(!notion.isConnected && notion.lastError == "HTTP 401" && notion.usedBy == ["docs-site", "web-app"]
             && notion.brokerKey == "notion-main" && notion.signIn == .required, "the new fields of a server")
         try expect(notion.tokenExpiryDate?.timeIntervalSince1970.rounded(.down) == 1_767_290_645, "a Go time with nanoseconds")
+        let end = Date(timeIntervalSince1970: 1_767_290_645)
+        try expect(notion.howLongSignedIn(now: end - 60).contains(end.formatted(date: .omitted, time: .shortened))
+            && notion.howLongSignedIn(now: end - 90_000).contains(end.formatted(date: .long, time: .omitted))
+            && notion.howLongSignedIn(now: end + 60) == "Renews automatically", "the time on the last day, and the date before: \(notion.howLongSignedIn(now: end - 60))")
         let repo = current.repos[0]
         try expect(repo.isMissing && repo.absPath == "/tmp/web-app" && repo.servers.isEmpty
             && repo.worktrees.map(\.branch) == ["fix", ""], "the new fields of a repo, and null for an empty list")
@@ -130,7 +134,8 @@ extension MCPScopeSmoke {
         for section in Route.Section.allCases {
             try expect(route("mcpscope://show/\(section.rawValue)")?.section == section, "a link to \(section)")
         }
-        try expect(!Route.Section.sidebar.contains(.settings) && Route.Section.sidebar.count == 7, "seven sections in the sidebar")
+        try expect(Route.Section.sidebar.map(\.title) == ["Overview", "Servers", "Activity", "Repositories", "Connect", "Health", "Backups"],
+                   "the places of the window, for the sidebar, the menu and the pages: \(Route.Section.sidebar.map(\.title))")
         try expect(Route(.health, name: "x") == .health && Route(.repos, name: "x").name == "x", "routes from a section")
     }
 }

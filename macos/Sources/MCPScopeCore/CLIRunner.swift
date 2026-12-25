@@ -69,13 +69,17 @@ public struct CLIRunner: Sendable {
         public var installed: Bool
         public let conflict: Bool
         public let inShellPath: Bool
+        /// Another copy of MCPScope that the command starts now. Installing replaces the link to it.
+        public let otherCopy: String?
 
-        public init(linkPath: String, targetPath: String, installed: Bool, conflict: Bool, inShellPath: Bool) {
+        public init(linkPath: String, targetPath: String, installed: Bool, conflict: Bool, inShellPath: Bool,
+                    otherCopy: String? = nil) {
             self.linkPath = linkPath
             self.targetPath = targetPath
             self.installed = installed
             self.conflict = conflict
             self.inShellPath = inShellPath
+            self.otherCopy = otherCopy
         }
     }
 
@@ -102,24 +106,17 @@ public struct CLIRunner: Sendable {
             }
         }
 
-        var conflict = false
-        if fm.fileExists(atPath: defaultLink) {
-            if let dest = try? fm.destinationOfSymbolicLink(atPath: defaultLink) {
-                conflict = !dest.contains("mcpscope")
-            } else {
-                conflict = true
-            }
-        } else if let dest = try? fm.destinationOfSymbolicLink(atPath: defaultLink) {
-            // Broken symlink: only treat as conflict if unrelated to mcpscope.
-            conflict = !dest.contains("mcpscope")
-        }
-
+        // A file and a link to another program stay. A link to another copy of MCPScope can be replaced.
+        let dest = try? fm.destinationOfSymbolicLink(atPath: defaultLink)
+        let isCopy = dest?.contains("mcpscope") == true
+        let leadsSomewhere = fm.fileExists(atPath: defaultLink)
         return CLILinkStatus(
             linkPath: defaultLink,
             targetPath: binaryURL.path,
             installed: false,
-            conflict: conflict,
-            inShellPath: isDirectoryInUserPath("\(home)/.local/bin", home: home, pathEnv: pathEnv)
+            conflict: dest == nil ? leadsSomewhere : !isCopy,
+            inShellPath: isDirectoryInUserPath("\(home)/.local/bin", home: home, pathEnv: pathEnv),
+            otherCopy: isCopy && leadsSomewhere ? dest : nil
         )
     }
 
@@ -179,30 +176,41 @@ public struct CLIRunner: Sendable {
 
     /// The time limit of a command that looks through many folders or changes files. A command
     /// that only reads the state gets the default of `runRaw`.
-    private static let longLimit: Duration = .seconds(120)
+    static let longLimit: Duration = .seconds(120)
+    /// How long a command that changes something may still work after its limit. The test of a pause must turn the server on
+    /// again, and it tries that for ten seconds.
+    static let timeToEndWell: Duration = .seconds(12)
 
     /// Runs a command to its end and returns its stdout. The command is stopped when `timeout`
-    /// is over or when the calling task is cancelled.
-    public func runRaw(_ args: [String], input: String? = nil, timeout: Duration = .seconds(30),
+    /// is over or when the calling task is cancelled. It then has the time of `grace` to put things in order.
+    public func runRaw(_ args: [String], input: String? = nil, timeout: Duration = .seconds(30), grace: Duration = .seconds(2),
                        allowNonZeroWithStdout: Bool = false) async throws -> Data {
+        let exit = try await run(args, input: input, timeout: timeout, grace: grace)
+        guard exit.status == 0 || (allowNonZeroWithStdout && !exit.stdout.isEmpty) else { throw failure(exit) }
+        return exit.stdout
+    }
+
+    private func failure(_ exit: ChildProcess.Exit) -> CLIRunnerError {
+        .executionFailed(code: exit.status, stderr: String(decoding: exit.stderr, as: UTF8.self))
+    }
+
+    /// The same, also when the command fails.
+    private func run(_ args: [String], input: String? = nil, timeout: Duration, grace: Duration) async throws -> ChildProcess.Exit {
         try Task.checkCancellation()
         let child = ChildProcess(binaryURL, args, text: input.map { Data($0.utf8) })
         try child.start()
-        child.stop(after: timeout, isTimeout: true)
+        child.stop(after: timeout, isTimeout: true, grace: grace)
         let exit = await withTaskCancellationHandler {
             await child.wait()
         } onCancel: {
-            child.stop()
+            child.stop(grace: grace)
         }
         try Task.checkCancellation()
         if exit.timedOut {
             let command = args.prefix { !$0.hasPrefix("-") }.prefix(2).joined(separator: " ")
             throw CLIRunnerError.timedOut(command: command, seconds: Int(timeout.seconds.rounded(.up)))
         }
-        guard exit.status == 0 || (allowNonZeroWithStdout && !exit.stdout.isEmpty) else {
-            throw CLIRunnerError.executionFailed(code: exit.status, stderr: String(decoding: exit.stderr, as: UTF8.self))
-        }
-        return exit.stdout
+        return exit
     }
 
     public func runJSON<T: Decodable>(_ args: [String], timeout: Duration = .seconds(30),
@@ -223,12 +231,13 @@ public struct CLIRunner: Sendable {
     @discardableResult
     func change(_ args: [String], input: String? = nil, allowNonZeroWithStdout: Bool = false) async throws -> Data {
         try await Task {
-            try await runRaw(args, input: input, timeout: Self.longLimit, allowNonZeroWithStdout: allowNonZeroWithStdout)
+            try await runRaw(args, input: input, timeout: Self.longLimit, grace: Self.timeToEndWell, allowNonZeroWithStdout: allowNonZeroWithStdout)
         }.value
     }
 
+    /// With damaged settings the command fails, but it still prints a state that says so.
     public func status() async throws -> StatusSnapshot {
-        try await runJSON(["status", "--json"] + manifestArgs())
+        try await runJSON(["status", "--json"] + manifestArgs(), allowNonZeroWithStdout: true)
     }
 
     public func onboardPlan() async throws -> OnboardPlan {
@@ -307,8 +316,14 @@ public struct CLIRunner: Sendable {
         try await runJSON(["cache", "mode", "--tier2", enabled ? "on" : "off", "--json"] + manifestArgs())
     }
 
-    public func renderAll() async throws {
-        try await change(["render", "--json"] + manifestArgs())
+    /// Ends with 1 when it has to leave a file alone, and still writes the others and prints the report.
+    @discardableResult
+    public func renderAll() async throws -> ConfigFilesReport {
+        try decode(await change(["render", "--json"] + manifestArgs(), allowNonZeroWithStdout: true))
+    }
+
+    public func render(repo: String) async throws {
+        try await change(["render", "--repo", repo, "--json"] + manifestArgs())
     }
 
     public func migrateHome(dryRun: Bool = false) async throws -> MigrateHomeResult {
@@ -333,6 +348,7 @@ public struct CLIRunner: Sendable {
 
     public func adopt(
         repoPath: String,
+        agents: [String] = [],
         fromConfig: String? = nil,
         planSHA: String? = nil,
         claudeLocalFallback: Bool = false,
@@ -343,6 +359,9 @@ public struct CLIRunner: Sendable {
         dryRun: Bool = false
     ) async throws -> AdoptResult {
         var args = ["adopt", repoPath, "--json"] + manifestArgs()
+        if !agents.isEmpty {
+            args += ["--vendors", agents.joined(separator: ",")]
+        }
         if let cfg = fromConfig, !cfg.isEmpty {
             args += ["--from-config", cfg]
         }
@@ -367,7 +386,13 @@ public struct CLIRunner: Sendable {
         if dryRun {
             args.append("--dry-run")
         }
-        return try decode(await change(args))
+        // Like `change(_:)`, a cancelled caller does not stop it.
+        let exit = try await Task { [args] in try await run(args, timeout: Self.longLimit, grace: Self.timeToEndWell) }.value
+        guard exit.status != 0 else { return try decode(exit.stdout) }
+        // The command still prints which files are in the way, and what helps.
+        let error = failure(exit), result: AdoptResult? = try? decode(exit.stdout)
+        guard let files = result?.blockedFiles, !files.isEmpty else { throw error }
+        throw BlockedFiles(files, message: error.localizedDescription)
     }
 
     public func restore(backupID: String) async throws -> RestoreResult {
@@ -394,12 +419,13 @@ public struct CLIRunner: Sendable {
         return try decode(await change(args, allowNonZeroWithStdout: true))
     }
 
-    public func removeRepo(slug: String, clean: Bool) async throws {
+    @discardableResult
+    public func removeRepo(slug: String, clean: Bool) async throws -> RemoveRepoResult {
         var args = ["remove-repo", slug, "--json"] + manifestArgs()
         if clean {
             args.append("--clean")
         }
-        try await change(args)
+        return try decode(await change(args))
     }
 
     public func doctor() async throws -> DoctorReport {

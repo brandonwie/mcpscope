@@ -30,8 +30,34 @@ public struct AttentionItem: Codable, Equatable, Identifiable, Sendable {
     /// The CLI command that does the same as `action`.
     public let command: String
 
+    /// Agents cannot use a server, because the user wants it so.
+    public var isPause: Bool { code == "server_paused" }
+    /// Nothing is wrong. It is only good to know, such as one call that a server refused.
+    public var isNotice: Bool { severity == .info && !isPause }
+    /// Something about a server or a repository beside its own state, such as a second server of the same name in T3 Code.
+    /// Nothing repairs it from here, and as far as MCPScope knows, agents can use the server. So it can stand beside a row
+    /// about that state. A newer CLI has more of these than this app knows.
+    public var isRemark: Bool {
+        guard action == nil, (server ?? repo) != nil else { return false }
+        return !["server_paused", "sign_in_required", "header_missing", "server_error", "repo_missing", "files_not_written"].contains(code)
+    }
+    /// Agents cannot use this server, and the user did not ask for that.
+    public func isTrouble(of server: String) -> Bool { self.server == server && severity != .info && !isRemark }
+
     enum CodingKeys: String, CodingKey {
         case code, severity, title, detail, server, repo, action, command
+    }
+
+    public init(code: String, severity: Severity, title: String, detail: String, server: String? = nil, repo: String? = nil,
+                action: Action? = nil, command: String) {
+        self.code = code
+        self.severity = severity
+        self.title = title
+        self.detail = detail
+        self.server = server
+        self.repo = repo
+        self.action = action
+        self.command = command
     }
 
     // A value from a newer CLI must not hide the rest of the status.

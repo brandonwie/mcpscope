@@ -9,19 +9,27 @@ extension AppStore {
         notices.removeAll { $0.id == notice.id }
     }
 
-    /// Asks if the change behind this notice should be undone. It puts back the files from the backup
-    /// that MCPScope made before the change. Offer it when `notice.backupID` is not nil. Older changes
-    /// are in the Backups section.
-    public func askToUndo(_ notice: Notice) {
-        guard let id = notice.backupID else { return }
-        askToRestore(id, "Undo this change?", button: "Undo", done: "The change is undone.")
+    /// Asks if the change behind this notice should be undone. Offer it when `notice.backupID` is not nil. Older
+    /// changes are in the Backups section.
+    ///
+    /// Each kind of change leaves something else behind after an undo, so this first reads the backup that MCPScope
+    /// made before the change. The task ends when the question is there.
+    @discardableResult
+    public func askToUndo(_ notice: Notice) -> Task<Void, Never> {
+        Task {
+            guard let id = notice.backupID else { return }
+            if backup(id) == nil { await loadBackups().value }
+            askToRestore(id, backup(id).map { RestoreQuestion($0, isUndo: true) } ?? .undo)
+        }
     }
 
+    private func backup(_ id: String) -> BackupRecord? { backups.value?.first { $0.id == id } }
+
     func post(_ kind: Notice.Kind, _ text: String, detail: String? = nil, about item: PendingItem? = nil,
-              backupID: String? = nil) {
+              backupID: String? = nil, review: String? = nil) {
         removeNotices(about: item)
         let undo = backupID.flatMap { $0.isEmpty ? nil : $0 }
-        let notice = Notice(kind: kind, text: text, detail: detail, item: item, backupID: undo)
+        let notice = Notice(kind: kind, text: text, detail: detail?.withoutBackticks, item: item, backupID: undo, review: review)
         notices.append(notice)
         // An error waits for the user, so an older message of another kind goes first.
         if notices.count > 4 { notices.remove(at: notices.dropLast().firstIndex { $0.kind != .error } ?? 0) }
@@ -33,7 +41,7 @@ extension AppStore {
         case .warning: life = timing.warning
         }
         Task {
-            try? await Task.sleep(for: undo == nil ? life : max(life, timing.undo))
+            try? await Task.sleep(for: undo == nil && review == nil && !notice.namesRepair ? life : max(life, timing.undo))
             dismiss(notice)
         }
     }
@@ -44,9 +52,29 @@ extension AppStore {
         notices.removeAll { $0.item == item }
     }
 
+    /// These problems are gone, no matter who has repaired them. So nobody needs to know any more why an earlier
+    /// try has failed.
+    func removeErrors(aboutSolved problems: [AttentionItem]) {
+        let items = Set(problems.flatMap(\.pendingItems)), written = Set(problems.filter(\.missesConfigFiles).compactMap(\.repo))
+        func isOld(_ notice: Notice) -> Bool {
+            notice.kind == .error && (notice.item.map(items.contains) == true || notice.review.map(written.contains) == true)
+        }
+        if notices.contains(where: isOld) { notices.removeAll(where: isOld) }
+        for slug in written { refusedFiles[slug] = nil }
+    }
+
     func report(_ error: any Error, as failure: String, about item: PendingItem) {
         guard !(error is CancellationError) else { return }
-        post(.error, failure + ".", detail: describe(error), about: item)
+        let text = describe(error)
+        post(.error, failure + ".", detail: text, about: item, review: text.contains("mcpscope adopt ") ? connectedRepo(of: item) : nil)
+    }
+
+    /// The repo that this is about. When the tool names the command that connects it again, the Connect page can do the same.
+    private func connectedRepo(of item: PendingItem) -> String? {
+        switch item {
+        case let .repo(slug), let .serverInRepo(_, slug): return repo(slug)?.slug
+        default: return nil
+        }
     }
 
     /// The text of an error without the "mcpscope:" that the CLI puts in front.
@@ -75,10 +103,11 @@ extension AppStore {
 
     func ask(_ title: String, _ message: String, command: String? = nil, button: String, isDestructive: Bool = false,
              about item: PendingItem, action: @escaping @MainActor () -> Void) {
+        // The panel cannot show a question: a dialog takes the focus from the panel, and that closes it.
+        let isInWindow = visible.contains(.window) && !visible.contains(.panel)
+        guard isInWindow || show(place(of: item)) else { return }
         confirmation = Confirmation(title: title, message: message, command: command, button: button,
                                     isDestructive: isDestructive, item: item, action: action)
-        // The panel cannot show a question: a dialog takes the focus from the panel, and that closes it.
-        if visible.contains(.panel) || !visible.contains(.window) { show(place(of: item)) }
     }
 
     private func place(of item: PendingItem) -> Route {
@@ -104,9 +133,7 @@ extension AppStore {
         case (.restartService, _, _): restartService()
         case let (.signIn, server?, _): signIn(to: server)
         case let (.resume, server?, _): setPaused(false, server: server)
-        case let (.setHeader, server?, _):
-            keyRequest = server
-            show(.servers(server))
+        case let (.setHeader, server?, _): enterKey(of: server)
         case let (.removeRepo, _, repo?): askToDisconnect(repo, removingFiles: false)
         case (.moveData, _, _): askToMoveData()
         case let (_, server?, _): show(.servers(server))
@@ -117,6 +144,7 @@ extension AppStore {
 
     /// True while `fix(_:)` works on this item.
     public func isFixing(_ item: AttentionItem) -> Bool {
+        guard !item.isRemark else { return false }
         switch (item.action, item.server, item.repo) {
         case (.startService, _, _), (.restartService, _, _): return isPending(.global(.service))
         case let (_, server?, _): return isPending(.server(server)) || isSigningIn(to: server)
@@ -130,13 +158,32 @@ extension AppStore {
 
 extension AppStore {
     /// Opens the main window at this place, or the settings window, and brings it to the front.
-    public func show(_ route: Route) {
+    ///
+    /// Returns false when a form or a question is open in the window. Then the window only comes to the front and
+    /// stays where it is: another page would close the form, and what the user has typed in it would be gone.
+    @discardableResult
+    public func show(_ route: Route) -> Bool {
         guard route != .settings else {
             host?.openSettings()
-            return
+            return true
         }
-        self.route = route
+        let isFree = host?.hasOpenSheet != true
+        if isFree { self.route = route }
         host?.openWindow()
+        return isFree
+    }
+
+    /// Opens the form for the key of a server on its page. When another form is open, this only brings it to the front.
+    func enterKey(of server: String) {
+        if show(.servers(server)) { keyRequest = server }
+    }
+
+    /// Opens Connect with this repository, so that the user can review its files and connect it again.
+    func review(_ repo: RepoRow) { review(folder: repo.fullPath) }
+
+    /// When a form is open, this only brings it to the front: the page behind it keeps what it has found.
+    func review(folder: String) {
+        if show(.connect) { scan(folder: URL(fileURLWithPath: folder)) }
     }
 
     /// Follows a `mcpscope://` link. A link that the app does not know opens the overview. Any web page
@@ -171,6 +218,17 @@ extension AppStore {
 }
 
 extension AttentionItem {
+    /// What a try to repair this can be about. When the try fails, the error has one of these items.
+    var pendingItems: [PendingItem] {
+        if isRemark { return [] }
+        if let server { return [.server(server)] }
+        if let repo { return [.repo(repo)] }
+        return [.global(.service), .global(.migration)]
+    }
+
+    /// Some config files of `repo` could not be written. The servers are fine, but agents in these folders miss them.
+    var missesConfigFiles: Bool { code == "files_not_written" }
+
     /// The title for the button that calls `AppStore.fix(_:)`.
     public var buttonTitle: String {
         switch action {

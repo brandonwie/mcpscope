@@ -19,29 +19,56 @@ extension AppStore {
 
     /// Asks if a server should leave the catalog and every repo.
     public func askToRemoveServer(_ name: String) {
-        let usedBy = server(name)?.usedBy ?? []
-        var lines = [usedBy.isEmpty ? "No repository uses it." : "It is on in \(usedBy.formatted()). Agents there lose it."]
-        let isKey = server(name)?.signIn == .secretStored
-        if canSignOut(of: name) { lines.append("MCPScope deletes its \(isKey ? "key" : "sign-in") from this Mac.") }
-        lines.append("MCPScope makes a backup first, so you can take this back."
-            + (canSignOut(of: name) ? " You then \(isKey ? "enter the key" : "sign in") again." : ""))
-        ask("Remove \(name) from MCPScope?", lines.joined(separator: " "), button: "Remove", isDestructive: true, about: .server(name)) { [self] in
+        ask("Remove \(name) from MCPScope?", lossOfRemoval(of: name), button: "Remove", isDestructive: true, about: .server(name)) { [self] in
             change(.server(name), failure: "Could not remove \(name)") { [self] in
                 let result = try await backend.removeServer(name: name)
                 if preferences.lastOpenedServer == name { preferences.lastOpenedServer = nil }
                 if route == .servers(name) { route = .servers() }
                 connectionTests = connectionTests.filter { $0.key.server != name }
-                post(.success, "Removed \(name).", about: .server(name), backupID: result.backupID)
+                post(result.left?.isEmpty == false ? .warning : .success, "Removed \(name).", detail: noticeDetail(result.lines),
+                     about: .server(name), backupID: result.backupID)
             }
         }
     }
 
-    /// Saves the key that a server wants in a header. The result is true when it worked.
+    /// Who loses what with a server, and what a restore brings back.
+    private func lossOfRemoval(of name: String) -> String {
+        let use = use(of: name), signIn = server(name)?.signIn, undo = "MCPScope makes a backup first, so you can take this back."
+        let loss: String
+        if signIn == .byAgent {
+            loss = "Each agent connects to it by itself, and MCPScope does not change that."
+        } else {
+            loss = use.active.isEmpty ? "\(use.sentence), so no agent loses it." : "It is on in \(use.active.inWords). Agents there lose it."
+        }
+        switch signIn {
+        case .signedIn: return "\(loss) MCPScope deletes its sign-in from this Mac. \(undo) You then sign in again."
+        // The backup has the key, but it never has a sign-in.
+        case .secretStored: return "\(loss) MCPScope deletes its key from this Mac. \(undo) The backup keeps the key, encrypted."
+        default: return "\(loss) \(undo)"
+        }
+    }
+
+    /// Saves the key that a server wants in a header. The result is true when it worked. Before a key takes the place of a
+    /// sign-in, ask the user.
     @discardableResult
-    public func storeKey(_ key: String, header: String, for server: String) -> Task<Bool, Never> {
+    public func storeKey(_ key: String, header: String, for server: String, replacesSignIn: Bool = false) -> Task<Bool, Never> {
         attempt(.server(server), failure: "Could not save the key of \(server)") { [self] in
-            try await backend.storeKey(server: server, header: header, key: key)
+            try await backend.storeKey(server: server, header: header, key: key, replacesSignIn: replacesSignIn)
             post(.success, "Saved the key of \(server).", about: .server(server))
+        }
+    }
+
+    /// Asks if the saved key of this server should be deleted. The state does not tell if the key took the place of a sign-in,
+    /// or if the server also lets somebody in without a key.
+    public func askToRemoveKey(of server: String) {
+        ask("Remove the saved key for \(server)?",
+            "MCPScope deletes the key and cannot show it again. Every repository and every agent on this Mac loses \(server) until you "
+                + "enter a key again, unless \(server) also has a sign-in or needs none.",
+            button: "Remove Key", isDestructive: true, about: .server(server)) { [self] in
+            change(.server(server), failure: "Could not remove the key for \(server)") { [self] in
+                try await backend.removeKeys(of: server)
+                post(.success, "Removed the key for \(server).", about: .server(server))
+            }
         }
     }
 
@@ -50,9 +77,9 @@ extension AppStore {
     @discardableResult
     public func disallowCommand(of server: String) -> Task<Void, Never> {
         change(.server(server), failure: "Could not take back the permission of \(server)") { [self] in
-            let repos = try await backend.disallow(server: server).changedRepos
-            post(.success, "MCPScope no longer runs the command of \(server).",
-                 detail: repos.isEmpty ? nil : "Agents in \(repos.formatted()) start it themselves, in new sessions.", about: .server(server))
+            let result = try await backend.disallow(server: server)
+            post(result.isIncomplete ? .warning : .success, "MCPScope no longer runs the command of \(server).",
+                 detail: noticeDetail(result.lines), about: .server(server), review: repoToReview(for: result.left))
         }
     }
 
@@ -92,11 +119,15 @@ extension AppStore {
         }
     }
 
-    /// Chooses which agents get the servers of this repo. Pass the IDs that `RepoRow.vendors` uses.
+    /// Chooses which agents get the servers of this repo. Pass the IDs that `RepoRow.vendors` uses. The choice itself needs
+    /// no notice, but a file that stays does, and so does a change that the choice before cannot bring back.
     @discardableResult
     public func setAgents(_ agents: [String], of slug: String) -> Task<Void, Never> {
         change(.repo(slug), failure: "Could not change the agents of \(slug)", edit: { $0.snapshot?.setAgents(agents, of: slug) }) { [self] in
-            _ = try await backend.setAgents(repo: slug, agents: agents)
+            let result = try await backend.setAgents(repo: slug, agents: agents)
+            guard result.backupID?.isEmpty == false || !result.lines.isEmpty else { return }
+            post(result.leavesFiles ? .warning : .success, "Changed the agents of \(slug).", detail: noticeDetail(result.lines),
+                 about: .repo(slug), backupID: result.backupID)
         }
     }
 }
@@ -124,13 +155,24 @@ extension AppStore {
         ask(isOne ? "Delete this backup?" : "Delete \(records.count) backups?",
             "You cannot go back to \(isOne ? "this state" : "these states") any more.",
             button: "Delete", isDestructive: true, about: .backup(first.id)) { [self] in
-            change(.backup(first.id), failure: isOne ? "Could not delete the backup" : "Could not delete the backups") { [self] in
-                let deleted = Set(try await backend.deleteBackups(ids: records.map(\.id)).deleted)
+            change(.backup(first.id), failure: isOne ? "Could not delete the backup" : "Could not delete all backups") { [self] in
+                // Some of them can be gone also when the command ends with an error.
+                defer { loadBackups() }
+                let deleted = Set(try await backend.deleteBackups(ids: records.map(\.id)).deleted), all = backups.value ?? []
                 backups.value?.removeAll { deleted.contains($0.id) }
                 notices.removeAll { $0.backupID.map(deleted.contains) == true }
-                loadBackups()
+                // The page goes on with the next backup. A selection of several ones is not in the route.
+                if case let .backups(selected) = route, selected.map(deleted.contains) ?? !isOne {
+                    route = .backups(backup(besides: deleted, in: all)?.id)
+                }
             }
         }
+    }
+
+    /// The backup that takes the place of deleted ones in a list: the next one, or else the one before them.
+    private func backup(besides deleted: Set<String>, in all: [BackupRecord]) -> BackupRecord? {
+        let last = all.lastIndex { deleted.contains($0.id) } ?? 0
+        return all[last...].first { !deleted.contains($0.id) } ?? all.last { !deleted.contains($0.id) }
     }
 
     /// Says what the move of an old installation changes, and asks before it starts.

@@ -1,0 +1,101 @@
+import Foundation
+import MCPScopeCore
+
+// The report of `mcpscope verify` in the words of the app, for every page that shows a test.
+extension VerifyReport {
+    /// Such as "14 tools, 212 ms". Nil when the test failed.
+    public var success: String? {
+        guard ok, let probe = liveProbe else { return ok ? "Works" : nil }
+        let time = probe.latencyMS < 1000 ? "\(probe.latencyMS) ms"
+            : "\((Double(probe.latencyMS) / 1000).formatted(.number.precision(.fractionLength(1)))) s"
+        return "\(probe.upstreamToolCount) \(probe.upstreamToolCount == 1 ? "tool" : "tools"), \(time)"
+    }
+
+    /// Why the test failed. Agents with the same problem are in one line, because one click repairs all of them.
+    public var problems: [TestProblem] {
+        guard !ok else { return [] }
+        let found = failures.compactMap { problem($0, among: failures) }.unique
+        return found.isEmpty ? [TestProblem("The test failed.", .tryAgain)] : found
+    }
+
+    /// Good to know, although the server works.
+    public var notes: [String] {
+        ((killTest?.passed == true ? ["The pause of \(server) works too."] : [])
+            + warnings.compactMap { problem($0, among: warnings)?.text }).unique
+    }
+
+    private func problem(_ text: String, among texts: [String]) -> TestProblem? {
+        if let conflict = conflicts?.first(where: { $0.message == text }) { return words(for: conflict, among: texts) }
+        guard text.prefixMatch(of: #/\w+ config check failed:/#) != nil else { return words(for: text) }
+        // An entry that leads somewhere else has a line of its own, with the button that helps there.
+        let explained = conflicts(["direct_url_bypassing_broker", "wrong_broker_endpoint"], among: texts).map(\.vendor)
+        let agents = texts.compactMap { $0.prefixMatch(of: #/(\w+) config check failed:/#).map { String($0.1) } }
+            .filter { !explained.contains($0) }
+        return agents.isEmpty ? nil : TestProblem("The \(names(agents)) settings here do not point to MCPScope.", .rewriteFiles)
+    }
+
+    /// The code of a conflict chooses the words and the button, because its message can change with every version.
+    private func words(for conflict: ShadowConflict, among texts: [String]) -> TestProblem {
+        let agents = conflicts([conflict.code], among: texts).map(\.vendor).unique
+        switch conflict.code {
+        case "direct_url_bypassing_broker":
+            return .init("\(names(agents)) \(agents.count == 1 ? "reaches" : "reach") \(server) directly here, not through MCPScope.", .review)
+        case "wrong_broker_endpoint":
+            return .init("The entry for \(server) in the \(names(agents)) settings here belongs to another repository or server.", .rewriteFiles)
+        case "global_direct_shadows_or_duplicates":
+            return .init("\(server) is also set up outside MCPScope, in the global settings of \(names(agents)).", .review)
+        case "claude_project_entry_shadows":
+            return .init("Claude Code has its own entry for \(server) in this folder, and it can win over this one.", .review)
+        case "codex_missing_trust_row":
+            return .init("Codex does not trust this folder yet, so it ignores the settings here. "
+                + "Open the folder in Codex once and accept.", .tryAgain)
+        default:
+            return .init(conflict.message, .tryAgain)
+        }
+    }
+
+    /// The conflicts of these kinds whose messages are among the texts.
+    private func conflicts(_ codes: Set<String>, among texts: [String]) -> [ShadowConflict] {
+        (conflicts ?? []).filter { codes.contains($0.code) && texts.contains($0.message) }
+    }
+
+    private func names(_ agents: [String]) -> String { agents.map(Agent.name).unique.inWords }
+
+    /// The test itself speaks to people who know how MCPScope works inside.
+    private func words(for text: String) -> TestProblem {
+        // First, because the answer of a server can hold any other text.
+        if let answer = text.prefixMatch(of: #/loopback MCP probe failed:\s*/#) {
+            return .init("\(server) did not answer: \(text[answer.range.upperBound...])", .tryAgain)
+        }
+        if let killTest, killTest.detail == text {
+            guard killTest.restoredEnabled else { return .init("\(server) is still paused after the test.", .resume) }
+            return .init("The pause test of \(server) failed: \(text)", .tryAgain)
+        }
+        if text.hasPrefix("daemon unreachable") { return .init("The service is not running.", .startService) }
+        if text.hasPrefix("server ") {
+            if text.contains("is not registered in daemon") { return .init("The service does not know \(server) yet.", .restartService) }
+            if text.contains("kill switch ON") { return .init("\(server) is paused everywhere.", .resume) }
+            if text.contains("requires sign-in") { return .init("\(server) needs a sign-in.", .signIn) }
+            if text.contains("missing a vaulted header secret") { return .init("\(server) needs a key.", .enterKey) }
+        }
+        if text.hasPrefix("loopback endpoint returned 0 upstream tools") {
+            return .init("\(server) offers no tools. Is it on in this repository?", .tryAgain)
+        }
+        if text.hasPrefix("mcpscope_list does not include") { return .init("The gateway does not offer \(server) here.", .tryAgain) }
+        if text.hasPrefix("loopback endpoint missing X-MCPScope-Instance") || text.hasPrefix("unexpected MCP serverInfo.name") {
+            return .init("Another program answers on MCPScope's port.", .tryAgain)
+        }
+        if let agent = text.prefixMatch(of: #/(\w+) uses a legacy unscoped broker endpoint/#) {
+            return .init("The settings of \(Agent.name(of: String(agent.1))) here are from an older version of MCPScope.", .rewriteFiles)
+        }
+        return .init(text, .tryAgain)
+    }
+}
+
+extension Sequence where Element: Hashable {
+    /// Each element once, at its first place.
+    var unique: [Element] {
+        var seen: Set<Element> = []
+        return filter { seen.insert($0).inserted }
+    }
+}

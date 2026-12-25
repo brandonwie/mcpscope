@@ -15,6 +15,8 @@ public final class ActivityLog {
     public internal(set) var isLoading = false
     /// Why the recent requests could not be read. Live requests still arrive.
     public internal(set) var error: String?
+    /// The recent requests were there once. Before that an empty list says nothing.
+    public internal(set) var hasLoaded = false
     public static let limit = 500
 
     @ObservationIgnored private var waiting: [ActivityEvent] = []
@@ -50,7 +52,7 @@ extension AppStore {
         return Task {
             do {
                 activity.merge(try await backend.activity())
-                activity.error = nil
+                (activity.error, activity.hasLoaded) = (nil, true)
             } catch {
                 activity.error = describe(error)
             }

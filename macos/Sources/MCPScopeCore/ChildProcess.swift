@@ -81,13 +81,13 @@ final class ChildProcess: @unchecked Sendable {
         }
     }
 
-    /// Ends the process after `delay`: SIGTERM, then SIGKILL if it is still there two seconds later.
-    func stop(after delay: Duration = .zero, isTimeout: Bool = false) {
+    /// Ends the process after `delay`: SIGTERM, then SIGKILL if it is still there after `grace`.
+    func stop(after delay: Duration = .zero, isTimeout: Bool = false, grace: Duration = .seconds(2)) {
         queue.asyncAfter(deadline: .now() + delay.seconds) { [weak self] in
             guard let self, self.process.isRunning else { return }
             self.timedOut = self.timedOut || isTimeout
             self.process.terminate()
-            self.queue.asyncAfter(deadline: .now() + 2) { [weak self] in
+            self.queue.asyncAfter(deadline: .now() + grace.seconds) { [weak self] in
                 guard let self, self.process.isRunning else { return }
                 kill(self.process.processIdentifier, SIGKILL)
             }
