@@ -6,6 +6,8 @@ extension Scene {
     static let panels: [Scene] = [
         Scene(name: "panel-ok", surface: .panel, mood: .fine) { open("web-app", $0) },
         Scene(name: "panel-attention", surface: .panel, mood: .attention) { open("web-app", $0) },
+        // The closed web-app names five servers, and two of them have a symbol.
+        Scene(name: "panel-attention-closed", surface: .panel, mood: .attention) { open("docs-site", $0) },
         Scene(name: "panel-signing-in", surface: .panel, mood: .attention) {
             open("web-app", $0)
             await $0.signIn(to: "linear").value
