@@ -6,6 +6,7 @@ import MCPScopeUI
 extension MCPScopeSmoke {
     static func checkToolWords() async throws {
         try checkErrorsOfTool()
+        try checkNamesAndAddresses()
         try checkHeaderNames()
         try await checkRefusedSwitch()
         try await checkEmptyCache()
@@ -36,6 +37,33 @@ extension MCPScopeSmoke {
         for command in ["--key-header", "set-header"] {
             try expect(text("mcpscope: \(command) takes only the name of the header, such as X-Api-Key. MCPScope asks for the key itself" + usage)
                 == "This looks like a key in the place of the header. A header has a name such as X-Api-Key", "a key in the wrong field")
+        }
+    }
+
+    private static func checkNamesAndAddresses() throws {
+        var draft = ServerDraft()
+        draft.address = "https://mcp.example.com/mcp"
+        let names: [(String, String?)] = [
+            ("wiki", nil), (" wiki.2_b-c ", nil), (String(repeating: "a", count: 64), nil),
+            (String(repeating: "a", count: 65), "A name has 64 characters at most."),
+            ("my wiki", "A name has letters, digits, dots, hyphens and underscores, and no spaces."),
+            ("-wiki", "A name starts with a letter or a digit."),
+            ("linear", "There is a server called linear already."),
+        ]
+        for (name, problem) in names {
+            draft.name = name
+            try expect(draft.problem(names: ["linear"]) == problem, "what is wrong with the name \(name): \(draft.problem(names: ["linear"]) ?? "nothing")")
+        }
+        draft.name = "wiki"
+        let addresses: [(String, String?)] = [
+            ("https://mcp.example.com", nil), ("http://localhost:3000/mcp", nil),
+            ("http://mcp.example.com/mcp", "The address must start with https://."),
+            ("mcp.example.com/mcp", "The address must start with https://."),
+            ("https://", "This is not a web address."),
+        ]
+        for (address, problem) in addresses {
+            draft.address = address
+            try expect(draft.problem(names: []) == problem, "what is wrong with the address \(address): \(draft.problem(names: []) ?? "nothing")")
         }
     }
 
