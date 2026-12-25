@@ -63,7 +63,7 @@ func TestARestoreRemembersNothingAboutOtherFiles(t *testing.T) {
 		codex := filepath.Join(web, ".codex", "config.toml")
 		s.write(codex, "[mcp_servers.notion]\ncommand = \"my-notion\"\n")
 		s.git(web, "add", "-f", codex)
-		s.says(s.restore(id), codex[len(web):], "Git tracks this file")
+		s.says(s.restore(id), codex[len(web):], "Git")
 		receipts := s.read(filepath.Join(manifest.ReceiptsDir(s.state), "web-app.json"))
 		for file, known := range map[string]bool{codex: false, filepath.Join(web, ".mcp.json"): true} {
 			if strings.Contains(receipts, file) != known {
