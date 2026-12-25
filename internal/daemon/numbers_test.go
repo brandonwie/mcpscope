@@ -78,7 +78,7 @@ func TestEachRequestGetsItsOwnRecord(t *testing.T) {
 
 	ask := func(path, id, method, params string) (reply, cached string) {
 		t.Helper()
-		resp, err := postMCP(d.ListenURL()+path, d.localToken, strings.NewReader(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"method":%q,"params":%s}`, id, method, params)))
+		resp, err := postMCP(d.ListenURL()+path, d.ownToken(), strings.NewReader(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"method":%q,"params":%s}`, id, method, params)))
 		noErr(t, err)
 		defer resp.Body.Close()
 		raw, err := io.ReadAll(resp.Body)

@@ -130,7 +130,7 @@ func agentAsks(ctx context.Context, d *Daemon, server, method, params string) (s
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+d.localToken)
+	req.Header.Set("Authorization", "Bearer "+d.ownToken())
 	req.Header.Set("X-MCPScope-Cache", "bypass")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

@@ -926,7 +926,7 @@ func TestAgentsHearOfAnOpenServer(t *testing.T) {
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.ListenURL()+"/mcp/r/web-app/s/deepwiki", nil)
 	noErr(t, err)
-	req.Header.Set("Authorization", "Bearer "+d.localToken)
+	req.Header.Set("Authorization", "Bearer "+d.ownToken())
 	agent, err := http.DefaultClient.Do(req)
 	noErr(t, err)
 	defer agent.Body.Close()

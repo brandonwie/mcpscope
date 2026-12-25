@@ -455,7 +455,7 @@ func TestEventStreamIsAdminOnly(t *testing.T) {
 	})
 	req, err := http.NewRequest(http.MethodGet, d.ListenURL()+"/api/v1/events", nil)
 	noErr(t, err)
-	req.Header.Set("Authorization", "Bearer "+d.localToken)
+	req.Header.Set("Authorization", "Bearer "+d.ownToken())
 	resp, err := http.DefaultClient.Do(req)
 	noErr(t, err)
 	resp.Body.Close()
@@ -1246,7 +1246,7 @@ func TestEditCountsWithoutItsTokenFile(t *testing.T) {
 		},
 	}
 	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, m)
-	old := d.localToken
+	old := d.ownToken()
 	accepts := func(token string) bool {
 		t.Helper()
 		req, err := http.NewRequest(http.MethodPost, d.ListenURL()+"/mcp/r/web-app/s/notion", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
