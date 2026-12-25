@@ -14,13 +14,28 @@ extension MCPScopeSmoke {
             try expect(state.shape == shape && state.lines == lines, "\(what), not \(state)")
         }
 
-        try expectIcon(.running, ["MCPScope: reading the state"], "no alarm before the first status")
+        try expectIcon(.running, ["MCPScope: reading the state…"], "no alarm before the first status")
         await store.refresh().value
         try expectIcon(.needsUser, ["MCPScope: 1 problem", "Sign in to linear"], "one problem in words")
 
         (cli.signedOut, cli.paused) = ([], ["notion"])
         await store.refresh().value
         try expectIcon(.running, ["MCPScope: everything works"], "the plain icon when the user has paused a server")
+        cli.paused = ["linear", "notion"]
+        await store.refresh().value
+        try expectIcon(.running, ["MCPScope: linear is paused", "notion is paused"], "no word that everything works while nothing does")
+
+        func item(_ severity: String, _ title: String, _ more: [String: String] = [:]) -> [String: Any] {
+            ["code": "x", "severity": severity, "title": title].merging(more) { $1 }
+        }
+        let codex = item("info", "Codex does not use the servers of web-app", ["code": "codex_not_trusted", "repo": "web-app"])
+        (cli.paused, cli.attention) = ([], [codex])
+        await store.refresh().value
+        try expectIcon(.running, ["MCPScope: everything works except for 1 thing", "Codex does not use the servers of web-app"], "the same exception as in the panel")
+        cli.attention = [item("warning", "Run `mcpscope trust` in web-app", ["repo": "web-app"]), codex]
+        await store.refresh().value
+        try expectIcon(.needsUser, ["MCPScope: 1 problem", "Run “mcpscope trust” in web-app"], "a command as people write it, and no note among the problems")
+        cli.attention = nil
 
         cli.signedOut = ["a", "b", "c", "d", "e", "f"]
         await store.refresh().value
@@ -29,7 +44,19 @@ extension MCPScopeSmoke {
 
         cli.isRunning = false
         await store.refresh().value
-        try expectIcon(.stopped, ["MCPScope: the service is stopped"], "the stopped service")
+        try expectIcon(.stopped, ["MCPScope: the service is not running"], "the stopped service")
+        let missing = item("warning", "The folder of docs-site is missing", ["code": "repo_missing", "repo": "docs-site", "action": "remove_repo"])
+        for (service, line, shape) in [
+            (item("critical", "x", ["code": "service_offline", "action": "restart_service"]), "the service does not answer", .stopped),
+            (item("critical", "x", ["code": "key_store_damaged"]), "the key store does not open", .stopped),
+            // The system does not let MCPScope ask it. It may well run.
+            (item("warning", "The service cannot be asked", ["code": "service_offline"]), "the service cannot be asked", .needsUser),
+        ] as [([String: Any], String, MenuBarState.Shape)] {
+            cli.attention = [service, missing]
+            await store.refresh().value
+            try expectIcon(shape, ["MCPScope: \(line)", "docs-site is missing"], "the words of the panel, and the other problem")
+        }
+        cli.attention = nil
 
         cli.isRunning = true
         cli.failures["status"] = "broken"
@@ -41,6 +68,10 @@ extension MCPScopeSmoke {
         let other = AppStore(backend: broken, preferences: AppPreferences(defaults: MemoryDefaults()))
         await other.refresh().value
         try expect(other.menuBarState == store.menuBarState, "no answer at all, not \(other.menuBarState)")
+
+        (broken.failures, broken.on, broken.signedOut) = ([:], [:], [])
+        await other.refresh().value
+        try expect(other.menuBarState.lines == ["MCPScope: no repository yet"], "a new user: \(other.menuBarState)")
     }
 
     static func checkPanelPlacement() throws {
