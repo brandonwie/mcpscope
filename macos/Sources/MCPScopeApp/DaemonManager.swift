@@ -7,6 +7,7 @@ import MCPScopeUI
 @MainActor
 final class BundledDaemonManager: DaemonManaging {
     private var child: Process?
+    private var takeover: Task<Void, Never>?
     private let home = FileManager.default.homeDirectoryForCurrentUser.path
     private let env = ProcessInfo.processInfo.environment
     private var stateOverride: String? { env["MCPSCOPE_STATE_DIR"].flatMap { $0.isEmpty ? nil : $0 } }
@@ -33,7 +34,8 @@ final class BundledDaemonManager: DaemonManaging {
         if afterUninstall {
             await waitForSocket(alive: false)
         }
-        guard child?.isRunning != true, !isSocketAlive(path: sockPath) else { return }
+        guard child?.isRunning != true else { return }
+        guard !isSocketAlive(path: sockPath) else { return takeOverWhenItEnds() }
         // Give launchd time to bind. Never race it with a second server.
         if hasLaunchAgent {
             await waitForSocket()
@@ -97,7 +99,23 @@ final class BundledDaemonManager: DaemonManaging {
         }
     }
 
+    /// The app can have quit a moment ago. Its service needs up to six seconds to end, and it can answer until then. So this looks
+    /// for some seconds whether the one that runs now stays. After it nobody else would start one.
+    private func takeOverWhenItEnds() {
+        guard !hasLaunchAgent else { return }
+        takeover?.cancel()
+        takeover = Task {
+            // Not more often: a service that hangs has room for 128 connections, and each look takes one.
+            for _ in 0..<32 {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+                if !isSocketAlive(path: sockPath) { return await ensureRunning() }
+            }
+        }
+    }
+
     func stopForHandoff() async throws {
+        takeover?.cancel()
         if let proc = child, proc.isRunning {
             proc.terminate()
             // Allow the daemon's five-second graceful shutdown to finish. One that hangs never gets that far, and it would
@@ -148,6 +166,7 @@ final class BundledDaemonManager: DaemonManaging {
     /// The app that quits waits for nothing. A small shell looks after the service: one that hangs would keep its address, and
     /// the app could not start its own the next time.
     func stopIfOwned() {
+        takeover?.cancel()
         guard let proc = child, proc.isRunning else { return }
         proc.terminate()
         child = nil
