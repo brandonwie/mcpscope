@@ -409,8 +409,10 @@ func (r *restoration) obstacle(item *BackedUpItem) (about, reason string) {
 			return path, fmt.Sprintf("%s did not come back, because %s is a link now.", renderer.Tilde(path), renderer.Tilde(at))
 		}
 	}
-	if tracked, _ := renderer.GitTracked(dir, rel); tracked {
-		return path, fmt.Sprintf("%s stays as it is, because Git shares it now.", renderer.Tilde(path))
+	if _, err := os.Lstat(path); err == nil { // else there is nothing that Git could see change
+		if tracked, _ := renderer.GitTracked(dir, rel); tracked {
+			return path, fmt.Sprintf("%s stays as it is, because Git shares it now.", renderer.Tilde(path))
+		}
 	}
 	if item.EntryType == "symlink" {
 		entries, _ := os.ReadDir(path)
