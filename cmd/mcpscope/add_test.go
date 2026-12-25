@@ -263,23 +263,21 @@ func TestAddLeavesThePauseOfOtherSettingsAlone(t *testing.T) {
 	}
 }
 
-// A service that hangs would end the pause when it goes on, after add said that the server is paused.
+// A service that hangs would end the pause when it goes on, after add said that the server is paused. While add keeps
+// everybody else from the settings, it asks only for the one answer that a service always has at once.
 func TestAddAsksNothingOfAServiceThatHangs(t *testing.T) {
 	home := testHome(t)
-	saveFixture(t, home)
+	path := saveFixture(t, home)
 	writeFile(t, filepath.Join(home, "state", "kills.json"), `{"figma":true}`)
 	setPatience(t, 50*time.Millisecond)
-	calls := make(chan string, 20)
 	fakeService(t, home, func(_ http.ResponseWriter, r *http.Request) {
-		calls <- r.URL.Path
+		m, err := manifest.Load(path)
+		if err != nil || strings.HasSuffix(r.URL.Path, "/enable") || m.Servers["figma"].URL == "" && r.URL.Path != "/healthz" {
+			t.Errorf("the service got %s (%v)", r.URL.Path, err)
+		}
 		<-r.Context().Done() // until add gives up
 	})
 	succeeds(t, "add figma https://figma.example.com/mcp", stillPaused)
-	for len(calls) > 0 {
-		if call := <-calls; strings.HasSuffix(call, "/enable") {
-			t.Errorf("the service got %s", call)
-		}
-	}
 }
 
 // Everybody can pause the new server from the moment that the settings have it. So add ends an old pause before
