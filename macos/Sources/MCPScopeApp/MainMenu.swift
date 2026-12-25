@@ -8,6 +8,7 @@ import MCPScopeUI
 final class MainMenu: NSObject, NSMenuItemValidation {
     private let store: AppStore
     private let host: any AppHost
+    private let typing = TypingWatch()
 
     init(store: AppStore, host: any AppHost) {
         self.store = store
@@ -140,13 +141,17 @@ final class MainMenu: NSObject, NSMenuItemValidation {
         host.openWindow()
     }
 
-    /// Takes back typing first. When there is none, it takes back the last switch.
-    @objc private func undoLast() {
-        if let typing, typing.canUndo { typing.undo() } else { store.undoLastSwitch() }
-    }
+    @objc private func undoLast() { undo?.action() }
 
-    /// What the text field that has the keyboard can undo.
-    private var typing: UndoManager? { (NSApp.keyWindow?.firstResponder as? NSText)?.undoManager }
+    /// What Undo does now, and what the menu says about it. Nil when there is nothing to take back.
+    private var undo: (title: String, help: String?, action: () -> Void)? {
+        let field = typing.undoable
+        switch store.undoStep(text: field?.text, isInForm: isInForm) {
+        case .typing?: return field.map { ($0.undoManager.undoMenuItemTitle, nil, $0.undoManager.undo) }
+        case .lastSwitch?: return ("Undo Last Switch", store.lastSwitch?.text, store.undoLastSwitch)
+        case nil: return nil
+        }
+    }
 
     @objc private func find() {
         guard let window = NSApp.keyWindow else { return }
@@ -171,25 +176,23 @@ final class MainMenu: NSObject, NSMenuItemValidation {
 
     // MARK: - What is possible now
 
+    /// A form or a question has the keyboard. The page behind it must not change.
+    private var isInForm: Bool { NSApp.keyWindow?.isSheet == true }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        // A question or a form is open. The page behind it must not change.
-        let isBlocked = NSApp.keyWindow?.isSheet == true
         switch item.action {
         case #selector(undoLast):
-            if let typing, typing.canUndo {
-                item.title = typing.undoMenuItemTitle
-                return true
-            }
-            item.title = store.lastSwitch == nil ? "Undo" : "Undo Last Switch"
-            item.toolTip = store.lastSwitch?.text
-            return store.lastSwitch != nil && !isBlocked
+            let undo = undo
+            item.title = undo?.title ?? "Undo"
+            item.toolTip = undo?.help
+            return undo != nil
         case #selector(find):
             return NSApp.keyWindow.map { searchItem(in: $0) != nil || searchField(in: $0) != nil } ?? false
         case #selector(showSection(_:)):
             item.state = item.representedObject as? Route.Section == store.section ? .on : .off
-            return !isBlocked
+            return !isInForm
         case #selector(connectRepository):
-            return !isBlocked
+            return !isInForm
         default:
             return true
         }
