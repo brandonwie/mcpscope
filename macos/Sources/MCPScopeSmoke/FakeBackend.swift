@@ -192,23 +192,31 @@ final class FakeBackend: PartialBackend {
     func audit(repoPath: String?) async throws -> AuditReport {
         try await run("audit \(repoPath ?? "")")
         let path = repoPath ?? "", slug = (path as NSString).lastPathComponent
+        // The folder around the repos is in no repo itself.
+        let gitRoot = ["api-server", "mobile-app"].contains(slug) ? path : ""
+        let copy = ["severity": "critical", "code": "global_direct_shadows_or_duplicates", "vendor": "claude", "server": "linear",
+                    "global_config_path": "/tmp/.claude.json", "message": ""]
         return try answer([
             "timestamp": "", "conflicts": [], "summary": ["global_sources": 0, "repos_audited": 1, "critical_count": 0,
                                                           "warning_count": 0, "direct_remote_hits": 0],
-            "repos": [["repo_path": path, "slug": slug, "in_manifest": on[slug] != nil, "conflicts": [],
+            "repos": [["repo_path": path, "slug": slug, "in_manifest": on[slug] != nil, "conflicts": [copy], "sources": [],
+                       "git_root": gitRoot, "main_worktree": gitRoot,
                        "migration_state": on[slug] != nil ? "proxied" : "unmanaged_direct", "can_adopt_safe": true,
                        "requires_takeover": false, "recommended_action": "adopt", "explanation": "", "plan_sha256": planSHA] as [String: Any]],
         ] as [String: Any])
     }
 
-    func adopt(repoPath: String, fromConfig: String?, planSHA: String?, claudeLocalFallback: Bool, takeoverForeign: Bool,
-               pruneGlobal: Bool, shadowOnly: Bool, confirm: [String], dryRun: Bool) async throws -> AdoptResult {
+    func adopt(repoPath: String, agents: [String], fromConfig: String?, planSHA: String?, claudeLocalFallback: Bool,
+               takeoverForeign: Bool, pruneGlobal: Bool, shadowOnly: Bool, confirm: [String],
+               dryRun: Bool) async throws -> AdoptResult {
         let slug = (repoPath as NSString).lastPathComponent
         let flags = [dryRun ? "dry-run" : nil, takeoverForeign ? "takeover" : nil, pruneGlobal ? "prune" : nil,
-                     shadowOnly ? "shadow" : nil, confirm.isEmpty ? nil : "confirm=" + confirm.joined(separator: ",")]
+                     shadowOnly ? "shadow" : nil, confirm.isEmpty ? nil : "confirm=" + confirm.joined(separator: ","),
+                     agents == Agent.connectable || agents.isEmpty ? nil : "agents=" + agents.joined(separator: ",")]
         try await run((["adopt \(slug) \(planSHA ?? "")"] + flags.compactMap { $0 }).joined(separator: " "))
         guard planSHA == self.planSHA else {
-            throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: --plan-sha mismatch; rescan")
+            throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: the config files changed since the audit. "
+                + "Look at them again with: mcpscope audit \(repoPath)")
         }
         if !dryRun { on[slug] = ["linear": true] }
         return try answer(["mode": shadowOnly ? "track_only" : "adopted", "slug": slug, "repo_path": repoPath, "plan_sha256": self.planSHA,

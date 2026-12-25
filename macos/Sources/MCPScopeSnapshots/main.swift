@@ -56,7 +56,7 @@ private func window(for scene: Scene, store: AppStore, _ options: Options) -> NS
     case let .search(text): (content, size, isPanel) = (AnyView(PanelRootView(store: store, query: text)), NSSize(width: 360, height: 640), true)
     case .panel: (content, size, isPanel) = (AnyView(PanelRootView(store: store)), NSSize(width: 360, height: 640), true)
     case .window: (content, size, isPanel) = (AnyView(MainWindowView(store: store)), options.size, false)
-    case .settings: (content, size, isPanel) = (AnyView(SettingsView(store: store)), NSSize(width: 540, height: 620), false)
+    case .settings: (content, size, isPanel) = (AnyView(SettingsView(store: store, loginItem: SampleLoginItem())), NSSize(width: 540, height: 0), false)
     case let .form(form): (content, size, isPanel) = (AnyView(form.environment(store).fixedSize()), .zero, false)
     }
     let style: NSWindow.StyleMask = isPanel ? [.borderless, .nonactivatingPanel]
@@ -66,6 +66,7 @@ private func window(for scene: Scene, store: AppStore, _ options: Options) -> NS
     window.hidesOnDeactivate = false
     window.isFloatingPanel = false
     window.title = "MCPScope"
+    if case .settings = scene.surface { window.title = "MCPScope Settings" }
     let hosting = NSHostingController(rootView: content.environment(\.controlActiveState, options.isInactive ? .inactive : .key))
     if isPanel {
         // The app draws the panel on the material of a menu.
@@ -87,8 +88,11 @@ private func window(for scene: Scene, store: AppStore, _ options: Options) -> NS
     } else {
         hosting.sceneBridgingOptions = [.toolbars, .title]
         window.toolbarStyle = .unified
+        // As in the app: a page does not change the size of the window, but the settings window is as high as its content.
+        if case .window = scene.surface { hosting.sizingOptions = [] }
         window.contentViewController = hosting
-        window.setContentSize(size == .zero ? hosting.view.fittingSize : size)
+        window.setContentSize(size == .zero ? hosting.view.fittingSize : size.height > 0 ? size
+                                  : hosting.sizeThatFits(in: NSSize(width: size.width, height: 2000)))
     }
     // A window only gets the appearance with more contrast when the whole Mac has it. Colours of SwiftUI follow this value.
     if options.hasContrast {
@@ -107,7 +111,10 @@ private func render(to folder: String, _ options: Options) async {
         for (mode, appearance) in options.looks {
             // No scene sees what the one before it has chosen.
             UserDefaults.standard.removePersistentDomain(forName: "mcpscope-snapshots")
-            let store = AppStore(backend: scene.sample(scene.mood), preferences: AppPreferences(defaults: UserDefaults(suiteName: "mcpscope-snapshots")!))
+            let backend = scene.sample(scene.mood)
+            if let sample = backend as? Sample { scene.setUp(sample) }
+            let store = AppStore(backend: backend, daemon: SampleDaemon(),
+                                 preferences: AppPreferences(defaults: UserDefaults(suiteName: "mcpscope-snapshots")!))
             if case let .window(route) = scene.surface { store.route = route }
             await store.refresh().value
             await store.loadActivity().value

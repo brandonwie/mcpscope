@@ -92,7 +92,7 @@ extension AppStore {
             guard installed else { return try await backend.uninstallCLILink() }
             try await backend.installCLILink()
             let link = await backend.cliLinkStatus()
-            guard !link.inShellPath else { return }
+            guard !link.inShellPath else { return post(.success, "The command mcpscope works in new Terminal windows.", about: item) }
             let folder = ((link.linkPath as NSString).deletingLastPathComponent as NSString).abbreviatingWithTildeInPath
             post(.warning, "Your shell does not find the mcpscope command yet.",
                  detail: "Add \(folder) to the PATH in the settings of your shell.", about: item)

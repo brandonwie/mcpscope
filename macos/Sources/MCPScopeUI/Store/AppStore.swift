@@ -74,6 +74,8 @@ public final class AppStore {
 
     /// The repos in the last scanned folder. Start with `scan(folder:)` or `chooseFolder()`.
     public internal(set) var scan = Loadable<FolderScan>()
+    /// The folder of the scan that runs now or has ended last, also when it has failed.
+    public internal(set) var scannedFolder: URL?
     /// The servers in the global configs of the agents, with the user's selection. See `loadImports()`.
     public internal(set) var imports = Loadable<ImportDraft>()
     /// The checks of `mcpscope doctor`. See `loadHealth()`.

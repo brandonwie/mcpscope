@@ -41,9 +41,8 @@ struct Sidebar: View {
         }
         // The whole sidebar takes a folder. Nobody has to hit the section.
         .dropDestination(for: URL.self) { items, _ in
-            guard let folder = items.first(where: \.isFolder) else { return false }
+            guard store.scan(dropped: items) else { return false }
             store.show(.connect)
-            store.scan(folder: folder)
             return true
         } isTargeted: { isDropTarget = $0 }
         .overlay {
@@ -181,8 +180,4 @@ private struct ServiceLine: View {
         .buttonStyle(.plain)
         .help(line.help)
     }
-}
-
-private extension URL {
-    var isFolder: Bool { (try? resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
 }

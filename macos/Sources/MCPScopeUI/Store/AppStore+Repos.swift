@@ -4,16 +4,21 @@ import MCPScopeCore
 /// The repos in one folder that the user chose, with what connecting each of them would mean.
 public struct FolderScan: Equatable, Sendable {
     public let folder: URL
-    /// The chosen folder first when it is a repo itself, then the others by path. Empty when the folder
-    /// holds no repo and no MCP config.
+    /// The repo that holds the chosen folder first, then the others by path. Empty when the folder is in no
+    /// repo and holds no MCP config.
     public internal(set) var repos: [FoundRepo]
+    /// The chosen folder, when it is only a part of the first repo.
+    public let chosenPart: FoundRepo.Part?
     /// Protected and build folders that the scan did not open.
     public let skippedFolders: Int
     /// Folders that could not be read, and why.
     public let warnings: [String]
 }
 
-/// A repo that was found in a folder. Connect it with `AppStore.connect(_:options:)`.
+/// A repo that was found in a folder. Connect it with `AppStore.connect(_:)`.
+///
+/// It is always a whole repository. MCPScope writes into the main folder and into every worktree, so nobody
+/// can connect a subfolder or a single worktree.
 public struct FoundRepo: Equatable, Identifiable, Sendable {
     public enum State: Equatable, Sendable {
         /// No MCP config yet.
@@ -30,15 +35,35 @@ public struct FoundRepo: Equatable, Identifiable, Sendable {
         case usesMCPScope
     }
 
+    /// A worktree or a subfolder of a repo.
+    public struct Part: Hashable, Sendable {
+        public let path: String
+        public let isWorktree: Bool
+    }
+
     public var id: String { root }
     public let root: String
     public var name: String { URL(fileURLWithPath: root).lastPathComponent }
-    /// The MCP config files in the repo with their servers.
-    public let configs: [DiscoveredConfig]
+    /// False for a folder outside Git. MCPScope connects it only read only.
+    public internal(set) var isInGit = true
+    /// The parts that have config files of their own, by path.
+    public internal(set) var parts: [Part] = []
     /// What MCPScope found out. Its `conflicts` have the details. Nil when the check failed, see
     /// `checkError`.
     public internal(set) var audit: RepoAudit?
     public internal(set) var checkError: String?
+    /// How the user wants to connect it. Change it with `AppStore.setOptions(_:of:)`.
+    public internal(set) var options = ConnectOptions()
+    /// What connecting it with these options does: the answer to a dry run. Nil when that is not possible, and
+    /// then `refusal` says why.
+    public internal(set) var plan: AdoptResult?
+    public internal(set) var refusal: String?
+    /// The repo in the list of connected ones, as it was at the last check.
+    var row: RepoRow?
+    /// Counts the checks after the scan. Only the newest one may change this repo.
+    var checks = 0
+
+    init(root: String) { self.root = root }
 
     public var state: State {
         switch audit?.migrationState {
@@ -50,48 +75,57 @@ public struct FoundRepo: Equatable, Identifiable, Sendable {
         default: return .hasOwnConfig
         }
     }
-    /// What `state` means for the user.
-    public var explanation: String {
-        if let checkError { return checkError }
-        if let worktreeOf { return "This is a worktree of \(worktreeOf). MCPScope keeps it up to date already." }
-        switch state {
-        case .clean:
-            return "It has no MCP config yet. MCPScope adds its own files, and Git ignores them."
-        case .hasOwnConfig:
-            return "It has its own MCP config. MCPScope backs it up and takes over the remote servers. The other servers stay as they are."
-        case .overlapsGlobalConfig:
-            return "Agents also get some of these servers from a global config. A switch in MCPScope does not reach those."
-        case .managedByOtherTool:
-            return "Another tool writes the MCP config of this repository and could undo the changes of MCPScope."
-        case .trackedInGit:
-            return "Its MCP config is in Git, so other people use it too. MCPScope does not change it."
-        case .usesMCPScope:
-            return connectedSlug == nil ? "Its config files point at MCPScope, but it is not connected." : "It is connected already."
-        }
-    }
     /// The slug under which this repo is connected, or nil. Connect it again to change between read only
     /// and normal.
     public var connectedSlug: String? { audit?.inManifest == true ? audit?.slug : nil }
-    /// The connected repo that this folder is a worktree of. MCPScope already keeps it up to date, so
-    /// there is no need to connect it.
-    public var worktreeOf: String? { audit?.worktreeOf }
-    /// A config file holds a key or a password in plain text. That server stays as it is.
-    public var hasInlineSecrets: Bool { configs.contains(where: \.containsSecrets) }
 
-    /// Whether to offer Connect. False when all its config files are in Git and none can be left alone:
-    /// then only the read-only way is open. False also while nothing is known about the repo.
-    public var canConnect: Bool { audit != nil && (state != .trackedInGit || hasTrackedClaudeConfig) }
-    /// Whether to show the options and what happens before the user connects. A clean repo needs no review.
-    public var needsReview: Bool { state != .clean }
-    /// Whether to show the option `keepsTrackedClaudeConfig`.
-    public var hasTrackedClaudeConfig: Bool {
-        configs.contains { $0.gitTracked == true && $0.configPath.hasSuffix("/.mcp.json") }
+    /// Whether there is something to connect. Nobody should connect what they could not look at.
+    public var canConnect: Bool { plan != nil && !lacksAgents }
+    /// MCPScope has to leave out every chosen agent. Without one it can only connect the repo read only.
+    public var lacksAgents: Bool { !options.readOnly && agents.isEmpty }
+    /// The MCP config files in the folder itself, without the ones in worktrees and in global configs.
+    public var files: [AuditSource] { audit?.sources.filter { $0.scope == "repo" } ?? [] }
+    /// B3 writes config files here. That can be true together with any `state`.
+    public var isManagedByOtherTool: Bool {
+        state == .managedByOtherTool || audit?.conflicts.contains { $0.code == "foreign_managed_stub" } == true
     }
-    /// The options to start a review with. Read only is the safe start when another tool writes the files.
-    public var suggestedOptions: ConnectOptions {
-        let keepsClaudeConfig = state == .trackedInGit && hasTrackedClaudeConfig
-        return ConnectOptions(readOnly: audit?.recommendedAction == "track_only" && !keepsClaudeConfig,
-                              keepsTrackedClaudeConfig: keepsClaudeConfig)
+
+    /// The files that MCPScope writes, by agent and seen from the folder. It never changes any other file.
+    private static let ownFiles = ["claude": ".mcp.json", "codex": ".codex/config.toml", "opencode": ".opencode/opencode.json",
+                                   "agy": ".agents/plugins/mcpscope-repo/mcp_config.json"]
+
+    private func ownFile(of agent: String) -> AuditSource? {
+        Self.ownFiles[agent].flatMap { own in files.first { $0.configPath == root + "/" + own } }
+    }
+
+    /// The config file of this agent that is in Git, seen from the folder. MCPScope never changes such a file,
+    /// so it leaves the agent out.
+    public func trackedFile(of agent: String) -> String? {
+        if ownFile(of: agent)?.gitTracked == true { return Self.ownFiles[agent] }
+        // Only the dry run knows a folder that is a link in Git, and a file in Git that is missing now.
+        return plan?.skippedAgents?.first { $0.agent == agent }.map { $0.path.replacingOccurrences(of: root + "/", with: "") }
+    }
+
+    /// Whether a chosen agent goes to this server directly in a file that MCPScope writes. Connecting repairs that.
+    func canRedirect(_ server: String) -> Bool {
+        agents.compactMap(ownFile).contains { file in
+            !file.gitTracked && file.servers.contains { $0.name == server && !$0.routesThroughProxy && $0.disabled != true }
+        }
+    }
+    /// Whether to show the option `keepsTrackedClaudeConfig`.
+    public var hasTrackedClaudeConfig: Bool { trackedFile(of: "claude") != nil }
+    /// The chosen agents without those that MCPScope has to leave out.
+    public var agents: [String] {
+        options.agents.filter { trackedFile(of: $0) == nil || $0 == "claude" && options.keepsTrackedClaudeConfig }
+    }
+    /// The entries in the global settings that MCPScope can remove: those of a chosen agent, for a server that this
+    /// agent gets from MCPScope here.
+    public var removableEntries: [ShadowConflict] {
+        let handled = (row?.servers.map(\.name) ?? []) + (plan?.adoptedServers ?? []), chosen = agents
+        return audit?.conflicts.filter { conflict in
+            ["global_direct_shadows_or_duplicates", "claude_project_entry_shadows"].contains(conflict.code)
+                && chosen.contains(conflict.vendor) && handled.contains(conflict.matchedServer ?? conflict.server ?? "")
+        } ?? []
     }
 }
 
@@ -103,12 +137,26 @@ public struct ConnectOptions: Equatable, Sendable {
     /// MCPScope does not manage lose them too, so the store asks again.
     public var removesGlobalEntries: Bool
     /// Leaves a `.mcp.json` that is in Git alone and writes to the user's own Claude Code config instead.
+    /// Without it Claude Code does not get the servers there.
     public var keepsTrackedClaudeConfig: Bool
+    /// The agents that get the servers, as IDs of `Agent.connectable`.
+    public var agents: [String]
 
-    public init(readOnly: Bool = false, removesGlobalEntries: Bool = false, keepsTrackedClaudeConfig: Bool = false) {
+    public init(readOnly: Bool = false, removesGlobalEntries: Bool = false, keepsTrackedClaudeConfig: Bool = false,
+                agents: [String] = Agent.connectable) {
         self.readOnly = readOnly
         self.removesGlobalEntries = removesGlobalEntries
         self.keepsTrackedClaudeConfig = keepsTrackedClaudeConfig
+        self.agents = Self.inOrder(agents)
+    }
+
+    public mutating func setAgent(_ id: String, on: Bool) {
+        agents = Self.inOrder(agents.filter { $0 != id } + (on ? [id] : []))
+    }
+
+    /// The usual order of the agents. One that only a newer version knows stays, at the end.
+    private static func inOrder(_ agents: [String]) -> [String] {
+        Agent.connectable.filter(agents.contains) + agents.filter { !Agent.connectable.contains($0) }
     }
 }
 
@@ -133,27 +181,59 @@ extension AppStore {
     @discardableResult
     public func scan(folder: URL) -> Task<Void, Never> {
         cancelScan()
+        scannedFolder = folder
+        // An old error is about another folder, or about an older try.
+        scan.error = nil
         return load(\.scan) { [self] in
-            let report = try await backend.scan(rootPath: folder.path, depth: 4)
-            let configs = Dictionary(grouping: report.configs.filter { !$0.repoRoot.isEmpty }, by: \.repoRoot)
-            var roots = configs.keys.sorted()
-            // The chosen folder can be a repo without any MCP config. That is the easiest one to connect.
-            let chosen = report.rootsScanned.first ?? folder.path
-            if FileManager.default.fileExists(atPath: chosen + "/.git") {
-                roots = [chosen] + roots.filter { $0 != chosen }
+            guard folder.standardizedFileURL.path != NSHomeDirectory() else { throw HomeFolder() }
+            do {
+                return try await look(into: folder)
+            } catch where describe(error).hasSuffix("no such file or directory") {
+                // The settings of an agent can name a folder that is gone.
+                throw MissingFolder()
             }
-            let checks = await Self.check(roots, with: backend)
-            try Task.checkCancellation()
-            return FolderScan(folder: folder, repos: roots.map { root in
-                var repo = FoundRepo(root: root, configs: configs[root] ?? [])
-                switch checks[root] {
-                case let .success(audit): repo.audit = audit
-                case let .failure(error): repo.checkError = describe(error)
-                case nil: break
-                }
-                return repo
-            }, skippedFolders: report.skippedDirs, warnings: report.warnings ?? [])
         }
+    }
+
+    /// Scans the folder that the user has dropped on the window, or the one that a link leads to. False when there is none, or
+    /// more than one.
+    public func scan(dropped items: [URL]) -> Bool {
+        let folders = items.filter { (try? $0.resolvingSymlinksInPath().resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+        guard let folder = folders.first else { return false }
+        guard folders.count == 1 else {
+            post(.info, "Drop one folder, or the folder that holds them.")
+            return false
+        }
+        scan(folder: folder)
+        return true
+    }
+
+    private func look(into folder: URL) async throws -> FolderScan {
+        // The scan names only folders with config files. The chosen folder can be a repo without any, and
+        // that is the easiest one to connect. It can also be a part of a repo.
+        async let chosen = backend.audit(repoPath: folder.path).repos.first
+        let report = try await backend.scan(rootPath: folder.path, depth: 4)
+        var found = Self.repos(with: report.configs), chosenPart: FoundRepo.Part?
+        do {
+            if let place = try await chosen, let gitRoot = place.gitRoot, !gitRoot.isEmpty {
+                var main = Self.mainFolder(place.mainWorktree, gitRoot) ?? gitRoot
+                if place.inManifest, place.repoPath == gitRoot, main != gitRoot {
+                    // A worktree that is connected by itself is a repo of its own for MCPScope. Its files are the
+                    // only reason why the scan names the main folder.
+                    found.removeAll { $0.root == main }
+                    main = gitRoot
+                }
+                let known = found.firstIndex { $0.root == main }.map { found.remove(at: $0) }
+                found.insert(known ?? FoundRepo(root: main), at: 0)
+                if main != place.repoPath { chosenPart = .init(path: place.repoPath, isWorktree: place.repoPath == gitRoot) }
+            }
+        } catch where !found.isEmpty {
+            // Every repo gets its own check below, and shows when that fails. Without a repo this error is the result.
+        }
+        let repos = await checkAll(found)
+        try Task.checkCancellation()
+        return FolderScan(folder: folder, repos: repos, chosenPart: chosenPart, skippedFolders: report.skippedDirs,
+                          warnings: report.warnings ?? [])
     }
 
     /// Stops a scan that takes too long. The last result stays.
@@ -161,50 +241,178 @@ extension AppStore {
         cancelLoad(\.scan)
     }
 
+    private struct HomeFolder: LocalizedError {
+        var errorDescription: String? {
+            "This is your home folder. MCPScope does not search all of it, because macOS would ask you for access to "
+                + "many places. Choose the folder of a repository, or one that holds your repositories."
+        }
+    }
+
+    private struct MissingFolder: LocalizedError {
+        var errorDescription: String? { "This folder is not there any more." }
+    }
+
     private struct NoAudit: LocalizedError {
         var errorDescription: String? { "MCPScope could not check this folder." }
     }
 
-    /// Four at a time: each check runs Git several times, and a folder can hold many repos.
-    private nonisolated static func check(_ roots: [String], with backend: any Backend) async -> [String: Result<RepoAudit, any Error>] {
-        @Sendable func check(_ root: String) async -> (String, Result<RepoAudit, any Error>) {
-            do {
-                guard let audit = try await backend.audit(repoPath: root).repos.first else { throw NoAudit() }
-                return (root, .success(audit))
-            } catch {
-                return (root, .failure(error))
-            }
+    /// The folder to connect. Nil outside Git, and when an older CLI does not say it.
+    private static func mainFolder(_ mainWorktree: String?, _ gitRoot: String?) -> String? {
+        [mainWorktree, gitRoot].compactMap { $0 }.first { !$0.isEmpty }
+    }
+
+    /// The repositories that hold these config files, by path.
+    private static func repos(with configs: [DiscoveredConfig]) -> [FoundRepo] {
+        var repos: [String: FoundRepo] = [:]
+        for config in configs where !config.repoRoot.isEmpty {
+            let main = mainFolder(config.mainWorktree, config.gitRoot) ?? config.repoRoot
+            let part = FoundRepo.Part(path: config.repoRoot, isWorktree: config.repoRoot == config.gitRoot)
+            var repo = repos[main] ?? FoundRepo(root: main)
+            repo.isInGit = config.gitRoot != ""
+            if part.path != main, !repo.parts.contains(part) { repo.parts.append(part) }
+            repos[main] = repo
         }
-        return await withTaskGroup(of: (String, Result<RepoAudit, any Error>).self) { group in
-            var results: [String: Result<RepoAudit, any Error>] = [:]
-            var waiting = roots.makeIterator()
-            for _ in 0..<4 {
-                if let root = waiting.next() { group.addTask { await check(root) } }
-            }
-            for await (root, result) in group {
-                results[root] = result
-                if let next = waiting.next() { group.addTask { await check(next) } }
-            }
-            return results
+        return repos.values.sorted { $0.root < $1.root }.map { repo in
+            var repo = repo
+            repo.parts.sort { $0.path < $1.path }
+            return repo
         }
     }
 
-    /// Reads the current state of one found repo again. True when that worked.
+    /// Four at a time: each check runs Git several times, and a folder can hold many repos.
+    private func checkAll(_ repos: [FoundRepo]) async -> [FoundRepo] {
+        await withTaskGroup(of: (Int, FoundRepo).self) { group in
+            var checked = repos, waiting = repos.indices.makeIterator()
+            func checkNext() {
+                guard let index = waiting.next() else { return }
+                group.addTask { (index, await self.check(repos[index])) }
+            }
+            for _ in 0..<4 { checkNext() }
+            for await (index, repo) in group {
+                checked[index] = repo
+                checkNext()
+            }
+            return checked
+        }
+    }
+
+    /// Reads the current state of a repo, and finds out what connecting it would do.
+    private func check(_ old: FoundRepo) async -> FoundRepo {
+        var repo = old
+        (repo.audit, repo.checkError, repo.plan, repo.refusal) = (nil, nil, nil, nil)
+        do {
+            guard let audit = try await backend.audit(repoPath: repo.root).repos.first else { throw NoAudit() }
+            repo.audit = audit
+            repo.isInGit = audit.gitRoot.map { !$0.isEmpty } ?? repo.isInGit
+            repo.row = repo.connectedSlug.flatMap(self.repo)
+        } catch {
+            repo.checkError = describe(error)
+            return repo
+        }
+        // Nobody can have chosen anything before the first answer, or while there was no choice.
+        let isFirstLook = old.audit == nil || old.isInGit != repo.isInGit
+        if isFirstLook {
+            repo.options = firstOptions(for: repo)
+        } else if let row = repo.row, row.vendors != old.row?.vendors {
+            // It is connected in another way now, for example after Undo. The older choices were made for the way before.
+            repo.options = ConnectOptions(readOnly: row.isReadOnly, keepsTrackedClaudeConfig: old.options.keepsTrackedClaudeConfig,
+                                          agents: row.isReadOnly ? old.options.agents : row.vendors)
+        }
+        // Outside Git there may be something to look at, but nothing to change.
+        guard repo.isInGit || !repo.files.isEmpty else { return repo }
+        // The files of a folder that somebody has moved or copied still lead to its old entry. The agents of that entry
+        // are the first choice here too, and only the CLI knows them.
+        let hasOldEntry = isFirstLook && repo.row == nil && repo.files.contains { !$0.gitTracked && $0.servers.contains(where: \.routesThroughProxy) }
+        // The CLI takes no agent for "those from before" or for "all of them". Here it means that the user has to choose one,
+        // and until then everything else about the plan stays true.
+        guard hasOldEntry || !repo.lacksAgents else {
+            repo.plan = old.plan
+            return repo
+        }
+        do {
+            let plan = try await adopt(repo, agents: hasOldEntry ? [] : repo.agents, dryRun: true)
+            if hasOldEntry, let agents = plan.agents, !agents.isEmpty {
+                repo.options = ConnectOptions(keepsTrackedClaudeConfig: repo.options.keepsTrackedClaudeConfig,
+                                              agents: agents + (plan.skippedAgents ?? []).map(\.agent))
+            }
+            repo.plan = plan
+        } catch {
+            repo.refusal = describe(error)
+        }
+        return repo
+    }
+
+    /// Connecting again keeps the choices. For a new repo read only is the safe start when another tool writes
+    /// the files, and the only way outside Git. One that is connected read only can only be connected fully.
+    private func firstOptions(for repo: FoundRepo) -> ConnectOptions {
+        ConnectOptions(readOnly: !repo.isInGit || repo.isManagedByOtherTool && repo.row == nil,
+                       keepsTrackedClaudeConfig: repo.hasTrackedClaudeConfig,
+                       agents: repo.row.flatMap { $0.isReadOnly ? nil : $0.vendors } ?? Agent.connectable)
+    }
+
+    subscript(found root: String) -> FoundRepo? {
+        get { scan.value?.repos.first { $0.root == root } }
+        set {
+            guard let newValue, let index = scan.value?.repos.firstIndex(where: { $0.root == root }) else { return }
+            scan.value?.repos[index] = newValue
+        }
+    }
+
+    /// Changes how a found repo would be connected, and finds out what that does.
     @discardableResult
-    func checkAgain(_ root: String) async -> Bool {
-        guard let index = scan.value?.repos.firstIndex(where: { $0.root == root }),
-              let audit = try? await backend.audit(repoPath: root).repos.first,
-              scan.value?.repos.indices.contains(index) == true, scan.value?.repos[index].root == root else { return false }
-        scan.value?.repos[index].audit = audit
-        scan.value?.repos[index].checkError = nil
-        return true
+    public func setOptions(_ options: ConnectOptions, of repo: FoundRepo) -> Task<Void, Never> {
+        guard let old = self[found: repo.root], old.options != options else { return Task {} }
+        self[found: repo.root]?.options = options
+        return Task { await checkAgain(repo.root) }
+    }
+
+    /// Reads one found repo again, for example after the user has repaired something in it. The choices of the
+    /// user stay.
+    @discardableResult
+    public func checkAgain(_ repo: FoundRepo) -> Task<Void, Never> {
+        change(.repo(repo.root), failure: "Could not check \(repo.name)") { [self] in await checkAgain(repo.root) }
+    }
+
+    /// Reads the found repos again that are connected in another way than before. That happens on the page of a repo and
+    /// in the Terminal.
+    func checkChangedRepos() async {
+        // The page that asks for this can go away. A check that ends halfway would look like one that has failed.
+        await Task {
+            // A change of the app itself looks at the repo when it is done.
+            for found in scan.value?.repos ?? [] where !isPending(.repo(found.root)) {
+                let now = repos.first { $0.fullPath == found.root } ?? found.connectedSlug.flatMap(repo)
+                if now?.vendors != found.row?.vendors { await checkAgain(found.root) }
+            }
+        }.value
+    }
+
+    /// Reads all found repos again after a change to the catalog or to the global settings. All of them share those, so
+    /// what the page says about any of them can be old, and connecting it would fail.
+    func checkFoundRepos(except done: String? = nil) async {
+        let roots = (scan.value?.repos ?? []).map(\.root).filter { $0 != done }
+        await withTaskGroup(of: Void.self) { group in
+            for (index, root) in roots.enumerated() {
+                // Four at a time, like a scan.
+                if index >= 4 { await group.next() }
+                group.addTask { await self.checkAgain(root) }
+            }
+        }
+    }
+
+    func checkAgain(_ root: String) async {
+        self[found: root]?.checks += 1
+        guard let repo = self[found: root] else { return }
+        let checked = await check(repo)
+        // A later check knows more: the user has changed an option, or a change has finished.
+        if self[found: root]?.checks == repo.checks { self[found: root] = checked }
     }
 }
 
 // MARK: - Connecting and disconnecting
 
 extension AppStore {
-    /// Connects a found repo. MCPScope backs up its config files first, and the notice offers Undo.
+    /// Connects a found repo with its `options`. MCPScope backs up its config files first, and the notice
+    /// offers Undo.
     ///
     /// Two things can come up on the way, and the store handles both:
     ///
@@ -213,54 +421,75 @@ extension AppStore {
     /// - The config files changed after the scan. Then the store checks the repo again, updates it in
     ///   `scan` and asks the user to review it once more. It never connects files that the user has not seen.
     @discardableResult
-    public func connect(_ repo: FoundRepo, options: ConnectOptions) -> Task<Void, Never> {
+    public func connect(_ repo: FoundRepo) -> Task<Void, Never> {
         // It uses up the plan of the scan, so a second click could only fail.
-        guard !isPending(.repo(repo.root)) else { return Task {} }
-        return connect(repo, options: options, accepted: nil)
+        guard repo.canConnect, !isPending(.repo(repo.root)) else { return Task {} }
+        return connect(repo, accepted: [])
     }
 
     @discardableResult
-    private func connect(_ repo: FoundRepo, options: ConnectOptions, accepted: [String]?) -> Task<Void, Never> {
+    private func connect(_ repo: FoundRepo, accepted: [String]) -> Task<Void, Never> {
         let item = PendingItem.repo(repo.root)
         return change(item, failure: "Could not connect \(repo.name)") { [self] in
-            func adopt(confirm: [String], dryRun: Bool) async throws -> AdoptResult {
-                try await backend.adopt(
-                    repoPath: repo.root, fromConfig: nil, planSHA: repo.audit?.planSHA256,
-                    claudeLocalFallback: !options.readOnly && options.keepsTrackedClaudeConfig && repo.hasTrackedClaudeConfig,
-                    takeoverForeign: !options.readOnly && repo.state != .clean,
-                    pruneGlobal: !options.readOnly && options.removesGlobalEntries,
-                    shadowOnly: options.readOnly, confirm: confirm, dryRun: dryRun
-                )
-            }
+            var isDryRun = true
             do {
-                if accepted == nil, let risks = try await adopt(confirm: [], dryRun: true).risks, !risks.isEmpty {
-                    ask("Continue with \(repo.name)?", risks.map(\.message).joined(separator: "\n\n"),
-                        button: options.readOnly ? "Connect Read Only" : "Connect with Backup", isDestructive: true, about: item) { [self] in
-                        connect(repo, options: options, accepted: risks.map(\.code))
+                let risks = try await adopt(repo, dryRun: true).risks ?? []
+                guard risks.allSatisfy({ accepted.contains($0.code) }) else {
+                    let question = ConnectQuestion(about: risks, in: repo)
+                    ask(question.title, question.message, button: question.button, isDestructive: question.isDestructive,
+                        about: item) { [self] in
+                        connect(repo, accepted: risks.map(\.code))
                     }
                     return
                 }
-                let result = try await adopt(confirm: accepted ?? [], dryRun: false)
+                isDryRun = false
+                let result = try await adopt(repo, confirm: accepted, dryRun: false)
+                // The list of connected repos comes first. The other way round, the found repo would say for a
+                // moment that it is connected, and nobody would know how.
+                await reload().value
                 postConnected(result, item)
+                self[found: repo.root]?.options.removesGlobalEntries = false
                 await checkAgain(repo.root)
-            } catch where describe(error).contains("--plan-sha mismatch") {
-                // This plan can never succeed again.
-                guard await checkAgain(repo.root) else { throw error }
-                post(.warning, "The config files of \(repo.name) changed after the scan.",
-                     detail: "You now see how they are at this moment. Review them, then connect again.", about: item)
+                if imports.value != nil { loadImports() }
+                Task { await checkFoundRepos(except: repo.root) }
+            } catch {
+                // An old plan can never succeed again.
+                await checkAgain(repo.root)
+                // The dry run changes nothing, so somebody else has changed the files, no matter how the CLI says it. After the
+                // real run only the CLI knows what has happened to them.
+                guard isDryRun, let now = self[found: repo.root]?.audit, now.planSHA256 != repo.audit?.planSHA256 else { throw error }
+                post(.warning, "The MCP settings of \(repo.name) changed since you looked.",
+                     detail: "Here is the current state. Please check it and confirm again.", about: item)
             }
         }
     }
 
+    private func adopt(_ repo: FoundRepo, agents: [String]? = nil, confirm: [String] = [], dryRun: Bool) async throws -> AdoptResult {
+        let options = repo.options, writes = !options.readOnly
+        return try await backend.adopt(
+            repoPath: repo.root, agents: writes ? agents ?? repo.agents : [], fromConfig: nil, planSHA: repo.audit?.planSHA256,
+            claudeLocalFallback: writes && options.keepsTrackedClaudeConfig && repo.hasTrackedClaudeConfig,
+            // The user has seen the files that MCPScope takes over.
+            takeoverForeign: writes, pruneGlobal: writes && options.removesGlobalEntries && !repo.removableEntries.isEmpty,
+            shadowOnly: options.readOnly, confirm: confirm, dryRun: dryRun
+        )
+    }
     private func postConnected(_ result: AdoptResult, _ item: PendingItem) {
         guard result.mode != "track_only" else {
-            post(.success, "\(result.slug) is connected read only.", detail: "MCPScope changed no file in it.", about: item)
+            post(.success, "\(result.slug) is connected read only.", detail: "MCPScope changed no file in it.", about: item,
+                 backupID: result.backupID)
             return
         }
-        let count = result.adoptedServers.count, direct = result.preservedDirect?.count ?? 0
-        post(.success, "\(result.slug) is connected. \(count) \(count == 1 ? "server goes" : "servers go") through MCPScope.",
-             detail: direct == 0 ? nil : "\(direct) \(direct == 1 ? "server stays" : "servers stay") as before.",
-             about: item, backupID: result.backupID)
+        // The result names only the servers that are new in this repo.
+        let count = repo(result.slug).map { row in row.servers.filter { $0.enabled && hasSwitch($0, in: row) }.count } ?? result.adoptedServers.count
+        let direct = result.preservedDirect?.count ?? 0
+        let details = (direct == 0 ? [] : ["\(direct) \(direct == 1 ? "server stays" : "servers stay") as before."])
+            + (result.leftFiles ?? []).map { file in
+                "\((file.path as NSString).abbreviatingWithTildeInPath) still has entries for \(Agent.name(of: file.agent)): \(file.reason)."
+            }
+        post(.success, "\(result.slug) is connected. " + (count == 0 ? "None of its servers is on yet."
+                 : "\(count) \(count == 1 ? "server goes" : "servers go") through MCPScope."),
+             detail: details.isEmpty ? nil : details.joined(separator: " "), about: item, backupID: result.backupID)
     }
 
     /// Asks if MCPScope should forget this repo.
@@ -290,6 +519,7 @@ extension AppStore {
                 if route == .repos(slug) { route = .repos() }
                 post(.success, "Disconnected \(slug).", about: .repo(slug))
                 if let root = scan.value?.repos.first(where: { $0.connectedSlug == slug })?.root { await checkAgain(root) }
+                if imports.value != nil { loadImports() }
             }
         }
     }

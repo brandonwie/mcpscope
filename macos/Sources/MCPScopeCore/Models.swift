@@ -297,10 +297,12 @@ public struct OnboardCandidate: Codable, Equatable, Identifiable, Sendable {
     public let importable: Bool
     public let alreadyInCatalog: Bool
     public let skipReason: String?
+    /// `skipReason` in words. Nil from an older CLI.
+    public let reason: String?
     public let sources: [OnboardSource]
 
     enum CodingKeys: String, CodingKey {
-        case id, name, transport, url, command, args, importable, sources
+        case id, name, transport, url, command, args, importable, reason, sources
         case suggestedAuthTier = "suggested_auth_tier"
         case headerKeys = "header_keys"
         case envKeys = "env_keys"
@@ -316,12 +318,13 @@ extension OnboardCandidate {
     public var skipExplanation: String? {
         switch skipReason {
         case nil, "": return nil
-        case "already_in_catalog": return "MCPScope has this server already."
-        case "vendor_managed": return "Each agent signs in to this server on its own."
-        case "inline_secrets": return "Its config holds a key in plain text."
-        case "missing_command": return "Its config names no command."
-        case "invalid_or_nonportable_paths": return "Its command or a path in it does not work here."
-        case "conflicting_credentials": return "Your agents use different keys or settings for it."
+        case _ where reason?.isEmpty == false: return reason
+        case "already_in_catalog": return "Already in MCPScope."
+        case "vendor_managed": return "Each agent signs in to this server itself. MCPScope leaves it alone."
+        case "inline_secrets": return "The command contains a key or password. MCPScope does not copy it."
+        case "missing_command": return "The entry has no command."
+        case "invalid_or_nonportable_paths": return "The entry has a name or path that MCPScope cannot store."
+        case "conflicting_credentials": return "Your agents use different keys for this server. Make them the same first."
         default: return skipReason
         }
     }
@@ -402,9 +405,14 @@ public struct DiscoveredConfig: Codable, Equatable, Identifiable, Sendable {
     public let hasSecretRefs: Bool?
     public let servers: [DiscoveredServer]
     public let parseError: String?
+    /// Like `RepoAudit.gitRoot` and `RepoAudit.mainWorktree`, for `repoRoot`.
+    public let gitRoot: String?
+    public let mainWorktree: String?
 
     enum CodingKeys: String, CodingKey {
         case format, sha256, servers
+        case gitRoot = "git_root"
+        case mainWorktree = "main_worktree"
         case repoRoot = "repo_root"
         case configPath = "config_path"
         case isSymlink = "is_symlink"
@@ -477,11 +485,19 @@ public struct RepoAudit: Codable, Equatable, Identifiable, Sendable {
     public let recommendedAction: String
     public let explanation: String
     public let planSHA256: String
+    /// Every config file that the check has read for this repo.
+    public let sources: [AuditSource]
     public let conflicts: [ShadowConflict]
     public let worktreeOf: String?
+    /// The working tree that holds the folder, and the main one of its repository. The main one is the folder
+    /// to connect. Both are empty outside Git, and nil when an older CLI does not say.
+    public let gitRoot: String?
+    public let mainWorktree: String?
 
     enum CodingKeys: String, CodingKey {
-        case slug, explanation, conflicts
+        case slug, explanation, sources, conflicts
+        case gitRoot = "git_root"
+        case mainWorktree = "main_worktree"
         case repoPath = "repo_path"
         case inManifest = "in_manifest"
         case migrationState = "migration_state"
@@ -490,6 +506,47 @@ public struct RepoAudit: Codable, Equatable, Identifiable, Sendable {
         case recommendedAction = "recommended_action"
         case worktreeOf = "worktree_of"
         case planSHA256 = "plan_sha256"
+    }
+}
+
+/// One config file of a repo, or a part of a global one that belongs to the repo.
+public struct AuditSource: Codable, Equatable, Sendable {
+    /// `repo`, `worktree` or `claude_project`, which is Claude Code's own entry for the folder.
+    public let scope: String
+    public let vendor: String
+    public let configPath: String
+    public let gitTracked: Bool
+    public let parseError: String?
+    public let servers: [AuditedServer]
+
+    enum CodingKeys: String, CodingKey {
+        case scope, vendor, servers
+        case configPath = "config_path"
+        case gitTracked = "git_tracked"
+        case parseError = "parse_error"
+    }
+}
+
+public struct AuditedServer: Codable, Equatable, Sendable {
+    public let name: String
+    public let transport: String
+    /// The entry points at MCPScope already.
+    public let routesThroughProxy: Bool
+    public let disabled: Bool?
+    /// A key or a password stands in the file.
+    public let hasInlineSecrets: Bool
+    /// The entry names a place that holds the key.
+    public let hasSecretRefs: Bool?
+    public let suggestedAuthTier: String
+    /// A stronger file of the same agent replaces this entry.
+    public let overridden: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case name, transport, disabled, overridden
+        case routesThroughProxy = "routes_through_proxy"
+        case hasInlineSecrets = "has_inline_secrets"
+        case hasSecretRefs = "has_secret_refs"
+        case suggestedAuthTier = "suggested_auth_tier"
     }
 }
 
@@ -531,12 +588,27 @@ public struct AdoptResult: Codable, Equatable, Sendable {
     public let skippedSecretServers: [String]?
     public let prunedGlobal: [String]?
     public let risks: [AdoptRisk]?
+    /// The agents that get the servers. When the user has chosen none, these are the ones that the CLI proposes.
+    public let agents: [String]?
+    /// The agents that get no servers, because their file is shared in Git.
+    public let skippedAgents: [FileNote]?
+    /// The files that still have entries for an agent that the user has taken out.
+    public let leftFiles: [FileNote]?
+
+    /// A config file that MCPScope does not change, and why.
+    public struct FileNote: Codable, Equatable, Sendable {
+        public let agent: String
+        public let path: String
+        public let reason: String
+    }
 
     enum CodingKeys: String, CodingKey {
-        case mode, slug, risks
+        case mode, slug, risks, agents
         case repoPath = "repo_path"
         case planSHA256 = "plan_sha256"
         case backupID = "backup_id"
+        case skippedAgents = "skipped_agents"
+        case leftFiles = "left_files"
         case adoptedServers = "adopted_servers"
         case preservedDirect = "preserved_direct"
         case skippedSecretServers = "skipped_secret_servers"

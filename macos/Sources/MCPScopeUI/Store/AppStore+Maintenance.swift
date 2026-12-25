@@ -74,7 +74,9 @@ extension AppStore {
                 if backups.value != nil { loadBackups() }
                 if imports.value != nil { loadImports() }
                 if health.value != nil { loadHealth() }
-                for repo in scan.value?.repos ?? [] where repo.connectedSlug != nil { await checkAgain(repo.root) }
+                // What the Connect page offers depends on how a repo is connected now.
+                await reload().value
+                await checkFoundRepos()
             }
         }
     }
