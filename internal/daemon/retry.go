@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"cmp"
-	"context"
 	"math/rand/v2"
 	"sync"
 	"time"
@@ -17,7 +16,7 @@ import (
 const (
 	firstPause   = 5 * time.Second
 	longestPause = 10 * time.Minute
-	longestCheck = 20 * time.Second
+	longestCheck = 20 * time.Second // for one answer, because a list can have many pages
 	// A timer stands still while the computer sleeps. So as long as a try is planned, the loop looks
 	// at the time of day at least this often.
 	longestNap = time.Minute
@@ -203,12 +202,12 @@ func (d *Daemon) mayTry(id string, silent bool) (useful, wanted bool) {
 }
 
 // warm asks server id for its tools without an agent, so it is no activity.
-func (d *Daemon) warm(id string) {
+func (d *Daemon) warm(id string) { _ = d.warmUpstreamTools(d.root, id) }
+
+// checkTime is how long a request may take that no agent waits for.
+func (d *Daemon) checkTime() time.Duration {
 	r := &d.proxy.retries
 	r.mu.Lock()
-	limit := cmp.Or(r.limit, longestCheck)
-	r.mu.Unlock()
-	ctx, cancel := context.WithTimeout(d.root, limit)
-	defer cancel()
-	_ = d.warmUpstreamTools(ctx, id)
+	defer r.mu.Unlock()
+	return cmp.Or(r.limit, longestCheck)
 }
