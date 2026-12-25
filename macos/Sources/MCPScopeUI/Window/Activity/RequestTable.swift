@@ -32,7 +32,8 @@ struct RequestTable: View {
             TableColumn("Repository") { row in
                 Text(row.repo ?? "").lineLimit(1).truncationMode(.middle).help(row.repo ?? "")
             }
-            .width(min: 60, ideal: 130)
+            // A narrower column cuts its heading.
+            .width(min: 72, ideal: 130)
             TableColumn("Result") { row in
                 HStack(spacing: 5) {
                     // VoiceOver reads the words, and they are enough.
@@ -43,9 +44,9 @@ struct RequestTable: View {
             }
             .width(min: 90, ideal: 204)
             TableColumn("Duration") { row in
-                Text(row.duration ?? "").monospacedDigit().lineLimit(1)
+                Text(row.duration ?? "").monospacedDigit().lineLimit(1).help(row.duration ?? "")
             }
-            .width(min: 64, ideal: 64)
+            .width(min: 52, ideal: 64)
             .alignment(.trailing)
         }
         .tableStyle(.inset(alternatesRowBackgrounds: false))
