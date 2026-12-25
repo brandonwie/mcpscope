@@ -9,7 +9,6 @@ extension MCPScopeSmoke {
         try await checkHealthSummary()
         try await checkFirstLines()
         try await checkStartingService()
-        try await checkCodexFile()
         try await checkFileFindings()
         try await checkRewrite()
         try await checkUnreadableState()
@@ -138,28 +137,6 @@ extension MCPScopeSmoke {
                    "the other lines keep their words: \(during)")
         daemon.isSlow = false
         await restart.value
-    }
-
-    /// Without Codex on this Mac nobody can do what its check asks for.
-    private static func checkCodexFile() async throws {
-        let cli = PageBackend(), store = await makePageStore(cli)
-        cli.state.signedOut = []
-        cli.state.revision += 1
-        await store.refresh().value
-        try await withFolder { folder in
-            let file = folder.appendingPathComponent("config.toml")
-            for detail in ["could not read \(file.path) (skipping Codex trust audit)", "missing realpath trust_level = \"trusted\" in \(file.path) for: /tmp/web-app"] {
-                cli.checks = [("codex.trust", "warn", detail, "MCPScope cannot read ~/.codex/config.toml, so it does not know whether Codex trusts these folders.",
-                               "Open Codex once in each of these folders and accept its question.")]
-                await loadChecks(store)
-                let without = store.healthSummary
-                try expect(without.findings.isEmpty && without.fine.first?.hasPrefix("Codex has no settings file here.") == true && without.fineTitle == "All 2 checks are fine",
-                           "no problem without Codex: \(without)")
-                try "x".write(to: file, atomically: true, encoding: .utf8)
-                try expect(store.healthSummary.findings.map(\.id) == ["codex.trust"], "a problem of Codex: \(store.healthSummary)")
-                try FileManager.default.removeItem(at: file)
-            }
-        }
     }
 
     // MARK: Config files

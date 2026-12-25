@@ -54,7 +54,6 @@ extension Scene {
             await loadChecks(store)
             await store.tellServiceAboutServers().value
         },
-        page("health-without-codex", .health, { ChangedSample { $0.editCheck = withoutCodex } }, prepare: loadChecks),
     ]
 
     static let backups: [Scene] = [
@@ -136,15 +135,6 @@ extension Scene {
         guard file["repo"] as? String == "docs-site", file["vendor"] as? String == "codex" else { return }
         file.merge(["status": "refused_drift", "detail": "somebody changed the entry github after MCPScope wrote it",
                     "repair": "mcpscope adopt ~/dev/docs-site --takeover-foreign"]) { $1 }
-    }
-
-    private static func withoutCodex(_ check: inout ChangedSample.Row) {
-        guard check["name"] as? String == "codex.trust" else { return }
-        // No Mac has this folder.
-        check.merge(["status": "warn", "detail": "could not read ~/no-codex-here/config.toml (skipping Codex trust audit)",
-                     "message": "MCPScope cannot read ~/no-codex-here/config.toml, so it does not know whether Codex trusts these folders: "
-                         + "~/dev/api-server, ~/dev/docs-site, ~/dev/mobile-app and ~/dev/web-app.",
-                     "remediation": "Open Codex once in each of these folders and accept its question."]) { $1 }
     }
 
     /// One backup of each change that `Sample` does not have.

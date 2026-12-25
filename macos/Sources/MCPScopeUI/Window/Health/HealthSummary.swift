@@ -52,11 +52,6 @@ extension AppStore {
         for check in checks {
             // The status says it already, or the server is gone since the check.
             guard known.insert(HealthSummary.subject(of: check)).inserted, check.server.map({ server($0) != nil }) ?? true else { continue }
-            // Without a settings file nobody uses Codex here, or it will ask by itself. A newer CLI has the same words.
-            if check.isAboutMissingCodexSettings {
-                fine.append("Codex has no settings file here. When you open Codex in one of your repositories, it asks once if you trust it.")
-                continue
-            }
             let found = self.findings(from: check)
             findings += found
             if found.isEmpty, check.result == .ok { fine.append(check.message ?? check.title) }

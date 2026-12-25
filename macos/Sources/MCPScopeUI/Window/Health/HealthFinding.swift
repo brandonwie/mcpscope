@@ -100,12 +100,6 @@ extension AttentionItem {
 }
 
 extension DoctorCheck {
-    /// The check wants Codex to trust the folders, but Codex has no settings file at all.
-    var isAboutMissingCodexSettings: Bool {
-        guard name == "codex.trust", result != .ok, let path = detail.firstMatch(of: #/(?:could not read|in) (.+?\.toml)/#)?.1 else { return false }
-        return !FileManager.default.fileExists(atPath: (String(path) as NSString).expandingTildeInPath)
-    }
-
     /// The command at the end of the advice, for Copy Command. Nil when there is none, or a list of several.
     var advisedCommand: String? {
         guard let command = remediation?.firstMatch(of: #/: ((?:mcpscope|cp|mv|chmod) .+)$/#)?.1 else { return nil }
