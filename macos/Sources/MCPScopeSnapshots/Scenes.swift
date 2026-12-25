@@ -57,7 +57,6 @@ struct Scene {
         Scene(name: "window-servers-without-details", surface: .window(.servers("linear")), mood: .attention) { $0.preferences.showsInspector = false },
         Scene(name: "form-key", surface: .form(AnyView(EnterKeySheet(server: "github"))), mood: .fine),
         Scene(name: "form-add-server", surface: .form(AnyView(AddServerSheet())), mood: .fine),
-        Scene(name: "form-add-server-local", surface: .form(AnyView(AddServerSheet(draft: failing))), mood: .fine) { await $0.addServer(failing).value },
         Scene(name: "window-activity", surface: .window(.activity()), mood: .attention),
         Scene(name: "window-activity-linear", surface: .window(.activity("linear")), mood: .attention),
         Scene(name: "window-activity-selected", surface: .window(.activity()), mood: .fine, sample: { _ in TroubledSample() }, act: { store, window in
@@ -83,20 +82,13 @@ struct Scene {
         Scene(name: "window-health", surface: .window(.health), mood: .attention) { await $0.loadHealth().value },
         Scene(name: "window-backups", surface: .window(.backups("backup-1")), mood: .fine) { await $0.loadBackups().value },
         Scene(name: "settings", surface: .settings, mood: .fine) { await $0.loadVersions().value },
-    ]
+    ] + servers
 
     @MainActor private static func damaged() -> TroubledSample {
         let sample = TroubledSample()
         sample.hasDamagedSettings = true
         return sample
     }
-
-    /// A server that the made-up backend refuses to add.
-    @MainActor private static let failing: ServerDraft = {
-        var draft = ServerDraft()
-        (draft.kind, draft.name, draft.command) = (.local, "memory", "MEMORY_LIMIT=200 npx -y @modelcontextprotocol/server-memory")
-        return draft
-    }()
 }
 
 /// No command works, so there is no state at all.

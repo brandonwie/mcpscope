@@ -17,7 +17,7 @@ final class TroubledSample: PartialBackend {
         + "again in some minutes, or ask the administrator of your organization.\"}} (attempt 4 of 4)"
 
     func status() async throws -> StatusSnapshot {
-        try change(await sample.status()) { json in
+        try changed(await sample.status()) { json in
             if hasDamagedSettings {
                 (json["catalog"], json["repos"]) = ([], [])
                 json["attention"] = [["code": "settings_damaged", "severity": "critical", "title": "The settings file is damaged",
@@ -81,7 +81,8 @@ final class TroubledSample: PartialBackend {
             "ok": works, "verdict": works ? "proxied" : "failed", "repo_slug": repo, "server": server, "expected_endpoint": "", "warnings": [],
             "live_probe": ["endpoint": "", "http_status": 200, "upstream_tool_count": works ? 19 : 0, "latency_ms": 212] as [String: Any],
             "kill_test": killTest ? pause : NSNull(),
-            "failures": works ? [] : ["claude config check failed: entry not found", "server \"\(server)\" requires sign-in (status=sign_in_required)"],
+            "failures": works ? [] : ["claude config check failed: entry not found", "codex config check failed: entry not found",
+                                      "loopback MCP probe failed: \(Self.longError.replacingOccurrences(of: "figma", with: server))"],
         ] as [String: Any])
     }
 
@@ -89,11 +90,5 @@ final class TroubledSample: PartialBackend {
 
     private func decode<T: Decodable>(_ json: Any) throws -> T {
         try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: json))
-    }
-
-    private func change<T: Codable>(_ value: T, _ edit: (inout [String: Any]) -> Void) throws -> T {
-        var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any] ?? [:]
-        edit(&json)
-        return try decode(json)
     }
 }
