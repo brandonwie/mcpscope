@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"errors"
 	"io/fs"
 	"maps"
 	"os"
@@ -18,6 +19,8 @@ const (
 	notionEntry   = `"notion": {"type": "http", "url": "https://mcp.notion.com/mcp"}`
 	linearEntry   = `"linear": {"type": "http", "url": "https://mcp.linear.app/mcp"}`
 	postgresEntry = `"postgres-local": {"command": "postgres-mcp"}`
+
+	b3Plugin = ".agents/plugins/b3-repo-mcp" // the plugin folder of B3 in a repository
 )
 
 // sandbox is a home folder with its own MCPScope, away from the settings of the developer.
@@ -150,6 +153,17 @@ func (s *sandbox) restore(id string) *RestoreReport {
 	return rep
 }
 
+// last returns the newest backup.
+func (s *sandbox) last() BackupRecord {
+	s.Helper()
+	list, err := ListBackups(s.state)
+	s.must(err)
+	if len(list) == 0 {
+		s.Fatal("there is no backup")
+	}
+	return list[0]
+}
+
 // tree returns all files below some folders with their mode and text, without Git's own files
 // and the backups.
 func (s *sandbox) tree(dirs ...string) map[string]string {
@@ -196,6 +210,22 @@ func (s *sandbox) files() map[string]string {
 	return all
 }
 
+// work returns the files of a home folder without the ones that MCPScope keeps for itself. A folder
+// that goes and comes again can get another mode.
+func (s *sandbox) work() map[string]string {
+	s.Helper()
+	files := s.files()
+	maps.DeleteFunc(files, func(path, _ string) bool {
+		return strings.HasPrefix(path, filepath.Join(s.state, "run")) || strings.HasPrefix(path, filepath.Join(s.state, "state"))
+	})
+	for path, text := range files {
+		if strings.HasPrefix(text, "d") {
+			files[path] = "a folder"
+		}
+	}
+	return files
+}
+
 // same fails when files differ, and names them.
 func (s *sandbox) same(when string, got, want map[string]string) {
 	s.Helper()
@@ -212,6 +242,9 @@ func (s *sandbox) same(when string, got, want map[string]string) {
 func (s *sandbox) hidden(when string, dirs ...string) {
 	s.Helper()
 	token, err := manifest.ReadLocalToken(s.state, s.settings().Broker.LocalTokenFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return // no file has it yet
+	}
 	s.must(err)
 	for _, dir := range dirs {
 		out, err := exec.Command("git", "-C", dir, "ls-files", "-z", "--others", "--exclude-standard").Output()

@@ -90,6 +90,54 @@ func TestOffWithAFileInTheWay(t *testing.T) {
 	}
 }
 
+func TestARefusedRemovalFromTheListSaysSo(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Chdir(home)
+	succeeds(t, "on postgres-local --repo docs-site")
+	git(t, "docs-site", "add", "-f", ".mcp.json")
+	out, err := captureRun(t, strings.Fields("off postgres-local --remove --repo docs-site --json")...)
+	res := decode[map[string]any](t, out)
+	if render, _ := res["render"].(map[string]any); err == nil || res["removed"] != nil || render["refused"] != true {
+		t.Errorf("the refused command printed %v (%v)", res, err)
+	}
+	if !readManifest(t, path).Repos["docs-site"].Servers["postgres-local"].Enabled {
+		t.Error("the settings changed")
+	}
+}
+
+// Codex does not start when its own settings and those of the folder reach a server in two ways. A
+// server that goes through the service stays in the files when it is off, so off can do that too.
+func TestASwitchThatWouldStopCodex(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	writeFile(t, filepath.Join(home, ".codex", "config.toml"), "[mcp_servers.notion]\ncommand = \"notion-mcp\"\n\n[mcp_servers.linear]\ncommand = \"linear-mcp\"\n")
+	t.Chdir(home)
+	succeeds(t, "render")
+	file := readFile(t, "web-app/.codex/config.toml")
+	for _, line := range []string{"on notion", "off notion"} {
+		refuses(t, line+" --repo web-app", "~/.codex/config.toml: it has a command for notion, and MCPScope has an address for it.", "codex mcp remove notion")
+	}
+	out, err := captureRun(t, strings.Fields("off notion --repo web-app --json")...)
+	if res := decode[switchResult](t, out); err == nil || !res.Render.Refused || len(res.Render.Actions) != 1 {
+		t.Errorf("the refused switch printed %s (%v)", out, err)
+	}
+	if now := readFile(t, "web-app/.codex/config.toml"); now != file {
+		t.Errorf("a refused switch changed the file for Codex:\n%s", now)
+	}
+	succeeds(t, "toggle web-app notion on --exposure gateway") // that is not in the file
+	for _, word := range []string{"on", "off"} {
+		refuses(t, "toggle web-app notion "+word+" --exposure native", "it has a command for notion", "codex mcp remove notion")
+	}
+	succeeds(t, "off linear --repo web-app") // that clash was there before
+	succeeds(t, "on linear --repo web-app")
+	succeeds(t, "off notion --repo docs-site") // only Claude Code is there
+	if _, listed := readManifest(t, path).Repos["docs-site"].Servers["notion"]; !listed {
+		t.Error("notion is not on the list of docs-site")
+	}
+}
+
 func TestASwitchThatCannotWorkSaysWhy(t *testing.T) {
 	home := testHome(t)
 	path := saveFixture(t, home)
@@ -156,8 +204,8 @@ func TestASwitchOfALocalServerWithoutTheService(t *testing.T) {
 	home := testHome(t)
 	saveFixture(t, home)
 	succeeds(t, "on playwright --repo web-app", "It applies to new agent sessions.") // no agent has it yet
-	succeeds(t, "off playwright --repo web-app", "Turned playwright off in web-app. Running agents see it now.\n")
-	succeeds(t, "on playwright --repo web-app", "Turned playwright on in web-app. Running agents see it now.\n")
+	succeeds(t, "off playwright --repo web-app", "Turned playwright off in web-app. Its tools stop working at once, also in running chats.\n")
+	succeeds(t, "on playwright --repo web-app", "Turned playwright on in web-app. Claude Code has it with the next message. Codex has it in the next chat.\n")
 	if res := decode[switchResult](t, succeeds(t, "off playwright --repo web-app --json")); res.Applies != "live" {
 		t.Errorf("the report is %+v", res)
 	}
@@ -171,6 +219,32 @@ func TestASwitchOfALocalServerWithoutTheService(t *testing.T) {
 	switchTimeout = 50 * time.Millisecond
 	fakeService(t, home, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 	succeeds(t, "off playwright --repo web-app", "Agents do not see it yet, because the MCPScope service does not answer.")
+}
+
+// Each agent notices a server that comes back at another time, so the text names only those that can
+// use it here.
+func TestOnNamesTheAgentsThatNoticeIt(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	service := &serviceState{}
+	fakeService(t, home, service.ServeHTTP)
+	succeeds(t, "on playwright --repo web-app")
+	for _, tc := range []struct{ agents, only, want string }{
+		{"claude,codex,agy,opencode", "", "Claude Code, Antigravity and OpenCode have it with the next message. Codex has it in the next chat."},
+		{"claude,codex,opencode", "codex,agy", "Codex has it in the next chat."},
+		{"codex,opencode", "claude,opencode", "OpenCode has it with the next message."},
+	} {
+		m := readManifest(t, path)
+		repo, srv := m.Repos["web-app"], m.Servers["playwright"]
+		repo.Vendors, srv.Vendors = splitList(tc.agents), splitList(tc.only)
+		m.Repos["web-app"], m.Servers["playwright"] = repo, srv
+		if err := manifest.Save(path, m); err != nil {
+			t.Fatal(err)
+		}
+		succeeds(t, "render")
+		succeeds(t, "on playwright --repo web-app", "Turned playwright on in web-app. "+tc.want+"\n")
+	}
+	succeeds(t, "toggle docs-site playwright on --exposure gateway --approve-stdio", "Agents reach it through the gateway at once, also in running chats.\n")
 }
 
 func TestOffTakesAServerOffTheList(t *testing.T) {
@@ -189,8 +263,11 @@ func TestOffTakesAServerOffTheList(t *testing.T) {
 	}
 	service := &serviceState{}
 	fakeService(t, home, service.ServeHTTP)
-	succeeds(t, "off linear --remove", "Took linear off the list of web-app. Running agents see it now.\n")
+	succeeds(t, "off linear --remove", "Took linear off the list of web-app. Its tools stop working at once, also in running chats.\n")
 	succeeds(t, "off linear --remove", "linear is not on the list of web-app, so nothing changed.\n")
+	if res := decode[map[string]any](t, succeeds(t, "off linear --remove --json")); res["removed"] != nil || res["applies_to"] != "live" || res["enabled"] != false {
+		t.Errorf("nothing was removed, but the report is %v", res)
+	}
 	res := decode[map[string]any](t, succeeds(t, "off notion --remove --json"))
 	if res["repo"] != "web-app" || res["server"] != "notion" || res["enabled"] != false || res["removed"] != true || res["applies_to"] != "live" || res["exposure"] != "native" {
 		t.Errorf("the report is %v", res)

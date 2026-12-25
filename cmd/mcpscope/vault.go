@@ -136,7 +136,7 @@ func (c keyChange) load() (*manifest.Manifest, *oauth.Store, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	store, err := oauth.NewStore(c.state)
+	store, err := openKeyStore(c.state)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -145,12 +145,23 @@ func (c keyChange) load() (*manifest.Manifest, *oauth.Store, error) {
 	switch {
 	case srv.Transport != "http":
 		err = fmt.Errorf("%s runs on this computer. Only a remote server takes a header", c.server)
+	case c.header != "" && (!headerName.MatchString(c.header) || holdsKey(c.header)):
+		err = usagef("set-header takes only the name of the header, such as X-Api-Key. MCPScope asks for the key itself")
 	case manifest.IsForbiddenUpstreamHeader(c.header):
 		err = fmt.Errorf("the header %q belongs to the protocol, so MCPScope cannot set it", c.header)
 	case c.header != "" && !c.confirmed && srv.EffectiveAuthTier() == "broker" && (signedIn || srv.OAuth != nil):
 		err = fmt.Errorf("%s uses a sign-in, and a key would take its place for all your agents. To do that, add --confirm sign-in. To go back later: mcpscope vault clear-headers %s", c.server, c.server)
 	}
 	return m, store, err
+}
+
+// openKeyStore opens the encrypted file with the sign-ins and the keys.
+func openKeyStore(stateDir string) (*oauth.Store, error) {
+	store, err := oauth.NewStore(stateDir)
+	if err != nil {
+		return nil, fmt.Errorf("MCPScope cannot open its encrypted key store, so nothing changed: %w", err)
+	}
+	return store, nil
 }
 
 // run makes the change and returns the text for the person who asked for it.
@@ -173,7 +184,8 @@ func (c keyChange) run(value string) (text string, err error) {
 func (c keyChange) set(m *manifest.Manifest, store *oauth.Store, value string) (string, error) {
 	old, ref := m.Servers[c.server], onboard.HeaderRef(c.server, c.header)
 	srv := old
-	if old.BeforeKey == nil || old.EffectiveAuthTier() != "vaulted_header" {
+	// A server that came with a key has nothing from before it, and all its headers belong together.
+	if old.EffectiveAuthTier() != "vaulted_header" || old.BeforeKey == nil && !hasKey(store, old) {
 		srv.BeforeKey = &manifest.AuthSettings{AuthTier: old.AuthTier, OAuth: old.OAuth, Headers: old.Headers}
 	}
 	srv.AuthTier, srv.OAuth, srv.Headers = "vaulted_header", nil, map[string]string{c.header: ref}
@@ -223,10 +235,7 @@ func (c keyChange) clear(m *manifest.Manifest, store *oauth.Store) (string, erro
 		maps.DeleteFunc(srv.Headers, func(_, v string) bool { return strings.HasPrefix(v, manifest.VaultedHeaderPrefix) })
 	}
 	done, changed := "Removed the stored keys of "+c.server, !reflect.DeepEqual(srv, old)
-	if !slices.ContainsFunc(slices.Collect(maps.Values(old.Headers)), func(ref string) bool {
-		_, stored := store.GetHeader(ref, old.URL)
-		return stored
-	}) {
+	if !hasKey(store, old) {
 		if !changed {
 			return c.server + " has no stored key.", nil
 		}
@@ -253,17 +262,26 @@ func (c keyChange) clear(m *manifest.Manifest, store *oauth.Store) (string, erro
 	return done + ". " + c.withoutKey(srv, store), nil
 }
 
+// hasKey reports whether the key store has a key of a server.
+func hasKey(store *oauth.Store, srv manifest.ServerConfig) bool {
+	return slices.ContainsFunc(slices.Collect(maps.Values(srv.Headers)), func(ref string) bool {
+		_, stored := store.GetHeader(ref, srv.URL)
+		return stored
+	})
+}
+
 // withoutKey says how agents get to a server that lost its keys.
 func (c keyChange) withoutKey(srv manifest.ServerConfig, store *oauth.Store) string {
 	switch srv.EffectiveAuthTier() {
 	case "vaulted_header":
-		header := ""
-		for _, k := range slices.Sorted(maps.Keys(srv.Headers)) {
-			if header == "" && strings.HasPrefix(srv.Headers[k], manifest.VaultedHeaderPrefix) {
-				header = k
+		var again []string
+		for _, header := range slices.Sorted(maps.Keys(srv.Headers)) {
+			if strings.HasPrefix(srv.Headers[header], manifest.VaultedHeaderPrefix) {
+				again = append(again, fmt.Sprintf("mcpscope vault set-header %s %s --value-stdin", c.server, header))
 			}
 		}
-		return fmt.Sprintf("It needs a new one: mcpscope vault set-header %s %s --value-stdin\nIf it has a sign-in page, use that instead: mcpscope vault clear-headers %s --sign-in", c.server, header, c.server)
+		return fmt.Sprintf("It needs %s%s\nIf it has a sign-in page, use that instead: mcpscope vault clear-headers %s --sign-in",
+			oneOrMany(again, "a new one: ", "new ones:\n  "), strings.Join(again, "\n  "), c.server)
 	case "broker":
 		if _, signedIn := store.Get(srv.EffectiveBrokerID(c.server), srv.URL); signedIn {
 			return "It uses your sign-in again."

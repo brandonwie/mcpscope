@@ -3,10 +3,12 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
@@ -44,14 +46,80 @@ func TestAgentsOfARepository(t *testing.T) {
 		Repo                   string
 		Agents, Added, Removed []string
 		Render                 struct{ Actions []any }
+		BackupID               string `json:"backup_id"`
 	}](t, succeeds(t, "agents claude codex --repo web-app --json"))
-	if res.Repo != "web-app" || !slices.Equal(res.Agents, []string{"claude", "codex"}) || !slices.Equal(res.Added, []string{"codex"}) ||
+	if res.Repo != "web-app" || res.BackupID != "" || !slices.Equal(res.Agents, []string{"claude", "codex"}) || !slices.Equal(res.Added, []string{"codex"}) ||
 		!slices.Equal(res.Removed, []string{"agy", "opencode"}) || len(res.Render.Actions) == 0 {
 		t.Errorf("the report is %+v", res)
 	}
 	if _, err := os.Stat(filepath.Join(worktree, renderer.OpenCodeConfigRel)); !os.IsNotExist(err) {
 		t.Errorf("the worktree still has the file for OpenCode: %v", err)
 	}
+}
+
+// The command for the opposite does not bring back what somebody changed in an entry, and it does not
+// close a server again. So the change has a way back of its own, and the text names both.
+func TestAgentsWithAWayBack(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Chdir(home)
+	m := readManifest(t, path)
+	notion := m.Servers["notion"]
+	notion.Vendors = []string{"claude", "codex"}
+	m.Servers["notion"] = notion
+	docs := m.Repos["docs-site"]
+	docs.Vendors, docs.Servers["notion"] = []string{"agy", "claude"}, manifest.ServerToggle{Enabled: true}
+	m.Repos["docs-site"], m.Repos["web-app"].Servers["notion"] = docs, manifest.ServerToggle{Enabled: true}
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	succeeds(t, "render")
+	const file, opened = "web-app/.mcp.json", "  notion was only for Claude Code and Codex. Antigravity can use it now too, also in docs-site.\n"
+	mine := strings.Replace(readFile(t, file), `"linear": {`, `"linear": { "timeout": 5000,`, 1)
+	writeFile(t, file, mine)
+	before := readManifest(t, path)
+
+	out := succeeds(t, "agents agy codex --repo web-app", opened, "  ~/"+file+": somebody changed the entry linear after MCPScope wrote it. Only the backup has that now.\n",
+		"  ~/docs-site/.agents/plugins/mcpscope-repo/mcp_config.json changed too, because Antigravity can use one more server.\n")
+	succeeds(t, "restore "+restoreID(t, out))
+	if after := readManifest(t, path); !reflect.DeepEqual(after, before) || readFile(t, file) != mine {
+		t.Errorf("the restore left %+v and\n%s", after, readFile(t, file))
+	}
+
+	// A server that opens is enough for a backup. Without one of the two there is none.
+	res := decode[agentsReport](t, succeeds(t, "agents agy claude codex --repo web-app --json"))
+	if res.BackupID == "" {
+		t.Error("the report has no backup, but notion opened for Antigravity")
+	}
+	if out := succeeds(t, "agents claude codex --repo web-app"); strings.Contains(out, "Undo") || strings.Contains(out, "notion") {
+		t.Errorf("a change that its opposite takes back:\n%s", out)
+	}
+}
+
+// An agent that leaves keeps its own servers, and with them the file that makes it look for servers.
+func TestAnAgentThatLeavesKeepsItsPlugin(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	succeeds(t, "agents claude agy --repo docs-site")
+	const plugin = "docs-site/.agents/plugins/mcpscope-repo/"
+	writeFile(t, plugin+"mcp_config.json", strings.Replace(readFile(t, plugin+"mcp_config.json"), `"mcpServers": {`, `"mcpServers": { "figma": {"command": "figma-mcp"},`, 1))
+	succeeds(t, "agents claude --repo docs-site", "Antigravity loses them in new sessions. Its own servers stay.\n  ~/"+plugin+"plugin.json: your own servers in mcp_config.json need it.\n")
+	if text := readFile(t, plugin+"mcp_config.json"); strings.Contains(text, "linear") || !strings.Contains(text, "figma-mcp") {
+		t.Errorf("Antigravity has to keep only its own server:\n%s", text)
+	}
+}
+
+// Codex does not start when its own settings and those of the folder reach a server in two ways, so
+// the settings of the user have to change first.
+func TestAgentsWithAClashInCodex(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	writeFile(t, filepath.Join(home, ".codex", "config.toml"), "[mcp_servers.linear]\ncommand = \"linear-mcp\"\n")
+	t.Chdir(home)
+	refuses(t, "agents claude codex --repo docs-site", "  ~/.codex/config.toml: it has a command for linear, and MCPScope has an address for it.",
+		" Repair it with: codex mcp remove linear\nTo leave Codex out: mcpscope agents claude --repo docs-site")
 }
 
 func TestAgentsThatCannotCome(t *testing.T) {

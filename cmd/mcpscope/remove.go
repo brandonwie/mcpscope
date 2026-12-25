@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/broker"
@@ -22,13 +24,18 @@ func setupRemove(fs *flag.FlagSet) action {
 		if err != nil {
 			return err
 		}
-		srv, known := m.Servers[name]
+		_, known := m.Servers[name]
 		if _, repo := m.Repos[name]; !known && repo {
 			return fmt.Errorf("%s is a repository and not a server. Disconnect it with: mcpscope remove-repo %s", name, name)
 		} else if !known {
 			return unknownServer(m, name)
 		}
 		rep, err := migrate.RemoveServer(migrate.RemoveOptions{ManifestPath: *path, StateDir: *state, Server: name, DryRun: *dryRun})
+		if errors.Is(err, migrate.ErrNoServer) { // another command took it out just now
+			if _, gone := loadServer(*path, name); gone != nil {
+				return gone
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -39,7 +46,7 @@ func setupRemove(fs *flag.FlagSet) action {
 		if *asJSON {
 			err = printJSON(rep)
 		} else {
-			printRemoval(rep, srv)
+			printRemoval(rep, m)
 		}
 		if late != nil {
 			warn("Agents that run now can still reach %s, because %s\n", name, late)
@@ -48,7 +55,9 @@ func setupRemove(fs *flag.FlagSet) action {
 	}
 }
 
-func printRemoval(r *migrate.RemoveReport, srv manifest.ServerConfig) {
+// printRemoval says what a removal did. m has the settings from before it.
+func printRemoval(r *migrate.RemoveReport, m *manifest.Manifest) {
+	srv := m.Servers[r.Server]
 	where, off := "in no repository", except(r.Repos, r.On)
 	switch {
 	case len(r.On) > 0 && len(off) > 0:
@@ -65,10 +74,13 @@ func printRemoval(r *migrate.RemoveReport, srv manifest.ServerConfig) {
 	} else {
 		say("Removed %s. It was %s.\n", r.Server, where)
 	}
-	switch {
-	case r.Key:
+	if r.Key {
 		say("  Its key %s. The backup keeps it, encrypted.\n", gone)
-	case r.SignedOut:
+	}
+	switch {
+	case r.SignIn && r.Key:
+		say("  The sign-in that it had before the key %s too, and no backup keeps it.\n", gone)
+	case r.SignIn:
 		say("  Its sign-in %s.\n", gone)
 	}
 	if len(r.SharedWith) > 0 {
@@ -76,8 +88,13 @@ func printRemoval(r *migrate.RemoveReport, srv manifest.ServerConfig) {
 	}
 	if !throughService(srv) {
 		say("  Each agent connects to %s by itself, and MCPScope does not change that.\n", r.Server)
-	} else if startedByAgent(srv) && len(r.On) > 0 {
+	} else if startedByAgent(srv) && slices.ContainsFunc(r.On, func(slug string) bool {
+		return len(m.Repos[slug].Vendors) > 0 && m.Repos[slug].Servers[r.Server].EffectiveExposure() == "native"
+	}) {
 		say("  Agents that run now keep it until their session ends.\n")
+	}
+	for _, note := range r.Skipped {
+		say("  %s\n", note)
 	}
 	for _, file := range r.Left {
 		say("  %s: %s. ", tilde(file.Path), file.Reason)
@@ -91,7 +108,10 @@ func printRemoval(r *migrate.RemoveReport, srv manifest.ServerConfig) {
 		return
 	}
 	say("Undo with: mcpscope restore %s\n", r.BackupID)
-	if r.SignedOut && !r.Key {
+	switch {
+	case r.SignIn && r.Key:
+		say("That does not bring the sign-in back. To use one again after it: mcpscope vault clear-headers %s --sign-in, and then mcpscope login %s\n", r.Server, r.Server)
+	case r.SignIn:
 		say("That does not bring the sign-in back. After it, sign in again with: mcpscope login %s\n", r.Server)
 	}
 }

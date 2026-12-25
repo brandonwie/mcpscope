@@ -363,6 +363,59 @@ func TestBackupsOfVersion03FollowTheSameRules(t *testing.T) {
 			t.Errorf("wrong global config: %s", got)
 		}
 	})
+	t.Run("connect of a repository that is disconnected", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web := s.newRepo("web-app")
+		claude, codex := filepath.Join(s.home, ".claude.json"), filepath.Join(s.home, ".codex", "config.toml")
+		s.write(claude, `{"mcpServers": {`+notionEntry+`, `+linearEntry+`}}`)
+		s.write(codex, "[mcp_servers.work-notes]\nurl = \"https://mcp.notion.com/mcp\"\n")
+		id := s.connect(web, with("notion"), func(o *AdoptOptions) { o.PruneGlobal, o.Confirm = true, []string{"prune"} }).BackupID
+		s.asVersion03(id)
+		s.disconnect("web-app", true)
+		s.asVersion03(s.last().ID)
+		s.write(claude, `{"mcpServers": {}, "numStartups": 2}`) // linear left later, by its owner
+
+		rep := s.restore(id)
+		if text := s.read(claude); !strings.Contains(text, "mcp.notion.com") || strings.Contains(text, "linear") || !strings.Contains(text, `"numStartups": 2`) {
+			t.Errorf("wrong global config: %s", text)
+		}
+		if text := s.read(codex); !strings.Contains(text, "[mcp_servers.work-notes]") {
+			t.Errorf("wrong Codex config: %s", text)
+		}
+		s.says(rep, "linear was in ~/.claude.json", "did not come back")
+	})
+	t.Run("connect of a server with a later limit", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web := s.newRepo("web-app")
+		id := s.connect(web, with("notion")).BackupID
+		s.asVersion03(id)
+		m := s.settings()
+		notion := m.Servers["notion"]
+		notion.Vendors = []string{"claude", "codex"}
+		m.Servers["notion"] = notion
+		s.save(m)
+		s.restore(id)
+		if got := s.settings().Servers["notion"].Vendors; !slices.Equal(got, notion.Vendors) {
+			t.Errorf("notion is open to %q again", got)
+		}
+	})
+	t.Run("connect over a plugin that Git shares", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web := s.newRepo("web-app")
+		skill := filepath.Join(web, b3Plugin, "skills", "deploy", "SKILL.md")
+		s.write(skill, "not committed\n")
+		id := s.connect(web, with("notion"), takeover).BackupID
+		s.write(skill, "committed\n") // version 0.3 removed the folder also when Git shared it
+		s.git(web, "add", "-f", b3Plugin)
+		s.must(os.RemoveAll(filepath.Join(web, b3Plugin)))
+		s.asVersion03(id)
+		if rep := s.restore(id); s.read(skill) != "not committed\n" || len(rep.Skipped) != 0 {
+			t.Errorf("the plugin did not come back: %q", rep.Skipped)
+		}
+	})
 	t.Run("connect over another folder with the same name", func(t *testing.T) {
 		s := newSandbox(t)
 		first, second := s.newRepo("one/web-app"), s.newRepo("two/web-app")
@@ -503,6 +556,36 @@ func TestRestoreSaysWhatItLeavesAlone(t *testing.T) {
 		s.says(s.restore(id), "notion", "~/.claude.json", "stays as it is now")
 		if got := s.read(claude); got != again {
 			t.Errorf("the newer entry changed: %s", got)
+		}
+	})
+	t.Run("agents of a server", func(t *testing.T) {
+		s := newSandbox(t)
+		m := catalog("notion", "figma")
+		figma := m.Servers["figma"]
+		figma.Vendors = []string{"claude"}
+		m.Servers["figma"] = figma
+		s.save(m)
+		agents := func(agents ...string) func(*AdoptOptions) { return func(o *AdoptOptions) { o.Vendors = agents } }
+		web, api, docs := s.newRepo("web-app"), s.newRepo("api-server"), s.newRepo("docs-site")
+		s.connect(api, with("figma"), agents("claude", "codex"))
+		s.connect(web, with("figma"), agents("claude"))
+		wants := "figma was not open to Codex and OpenCode. Now it is, also in api-server."
+		var rep *AdoptReport
+		for _, change := range []func(*AdoptOptions){dryRun, func(*AdoptOptions) {}} {
+			if rep = s.connect(web, agents("claude", "codex", "opencode"), change); !slices.Equal(rep.Notes, []string{wants}) {
+				t.Errorf("%s: %q", rep.Mode, rep.Notes)
+			}
+		}
+		back := s.restore(rep.BackupID) // api-server had Codex before, and did not get figma for it
+		if got := s.settings().Servers["figma"].Vendors; !slices.Equal(got, []string{"claude"}) || len(back.Skipped) != 0 {
+			t.Errorf("figma is open to %q: %q", got, back.Skipped)
+		}
+
+		rep = s.connect(web, agents("claude", "codex", "opencode"))
+		s.connect(docs, with("figma"), agents("opencode"))
+		s.says(s.restore(rep.BackupID), "figma stays open to OpenCode, because docs-site began to use it there")
+		if got := s.settings().Servers["figma"].Vendors; !slices.Equal(got, []string{"claude", "opencode"}) {
+			t.Errorf("figma is open to %q", got)
 		}
 	})
 	t.Run("files", func(t *testing.T) {

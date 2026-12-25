@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
@@ -13,6 +14,7 @@ import (
 type pruning struct {
 	path, agent string
 	entries     []EntryRef
+	losers      []string // other connected repositories that do not get them from MCPScope
 }
 
 // planPrune finds the remote servers that the connected agents also get from their global
@@ -42,9 +44,13 @@ func (c *connection) planPrune() error {
 		p := pruning{path: src.ConfigPath, agent: src.Vendor}
 		for _, e := range g.entries() {
 			ownFolder := len(e.Object) == 1 || slices.Contains(folders, e.Object[1])
-			if ownFolder && c.answersFor(e, src.Vendor) {
-				p.entries = append(p.entries, e.EntryRef)
-				c.rep.PrunedGlobal = append(c.rep.PrunedGlobal, p.label(e.EntryRef))
+			if !ownFolder || !c.answersFor(e, src.Vendor) {
+				continue
+			}
+			p.entries = append(p.entries, e.EntryRef)
+			c.rep.PrunedGlobal = append(c.rep.PrunedGlobal, p.label(e.EntryRef))
+			if len(e.Object) == 1 {
+				p.losers = append(p.losers, c.losers(e, src.Vendor)...)
 			}
 		}
 		if len(p.entries) > 0 {
@@ -56,19 +62,37 @@ func (c *connection) planPrune() error {
 }
 
 // answersFor reports whether a global entry is a remote server that MCPScope gives this agent in
-// the repository, under the same name or the same address.
+// the repository.
 func (c *connection) answersFor(e globalEntry, agent string) bool {
 	s := e.server()
-	if s.Transport != "http" || s.Disabled || s.AlreadyBrokered {
-		return false
-	}
-	for name := range c.repo.Servers {
+	return s.Transport == "http" && !s.Disabled && !s.AlreadyBrokered &&
+		c.gives(c.repo, agent, e, func(manifest.ServerToggle) bool { return true })
+}
+
+// gives reports whether an agent has a server of MCPScope in a repository that stands for a global
+// entry: it has the same name or the same address.
+func (c *connection) gives(repo manifest.RepoConfig, agent string, e globalEntry, counts func(manifest.ServerToggle) bool) bool {
+	address := e.server().URL
+	for name, toggle := range repo.Servers {
 		srv := c.m.Servers[name]
-		if srv.UsesDaemonProxy() && srv.AllowsVendor(agent) && (name == e.Name || urlsEquivalent(srv.URL, s.URL)) {
+		if srv.UsesDaemonProxy() && srv.AllowsVendor(agent) && counts(toggle) && (name == e.Name || urlsEquivalent(srv.URL, address)) {
 			return true
 		}
 	}
 	return false
+}
+
+// losers returns the other connected repositories where an agent has a server only from its global
+// config.
+func (c *connection) losers(e globalEntry, agent string) (slugs []string) {
+	on := func(toggle manifest.ServerToggle) bool { return toggle.Enabled }
+	for _, slug := range sortedKeys(c.before.Repos) {
+		repo := c.before.Repos[slug]
+		if slug != c.folder.Name && !(slices.Contains(repo.Vendors, agent) && c.gives(repo, agent, e, on)) {
+			slugs = append(slugs, slug)
+		}
+	}
+	return slugs
 }
 
 func (p pruning) label(e EntryRef) string {
@@ -78,9 +102,10 @@ func (p pruning) label(e EntryRef) string {
 	return p.path + ":" + e.Name
 }
 
-// pruneRisk names every server and file that --prune-global changes.
+// pruneRisk names every server and file that --prune-global changes, and who else loses the servers.
 func (c *connection) pruneRisk() Risk {
-	var everywhere, here []string
+	var everywhere, here, losers []string
+	servers := 0
 	for _, p := range c.prune {
 		var global, own []string
 		for _, e := range p.entries {
@@ -90,16 +115,20 @@ func (c *connection) pruneRisk() Risk {
 				own = append(own, e.Name)
 			}
 		}
-		if len(global) > 0 {
+		if servers += len(global); len(global) > 0 {
 			everywhere = append(everywhere, inWords(global)+" from "+renderer.Tilde(p.path))
 		}
+		losers = append(losers, p.losers...)
 		if len(own) > 0 {
 			here = append(here, inWords(own)+" from Claude Code's own entry for this folder in "+renderer.Tilde(p.path))
 		}
 	}
 	text := ""
 	if len(everywhere) > 0 {
-		text = "This removes " + inWords(everywhere) + ". Repositories that are not connected lose them too."
+		text = "This removes " + inWords(everywhere) + ". Every other repository loses that too, unless it is on there in MCPScope."
+		if slices.Sort(losers); len(losers) > 0 {
+			text += map[bool]string{true: " It is not on in ", false: " Not all of them are on in "}[servers == 1] + inWords(slices.Compact(losers)) + "."
+		}
 	}
 	if len(here) > 0 {
 		text = strings.TrimSpace(text + map[bool]string{true: " It also removes ", false: "This removes "}[text != ""] + inWords(here) + ".")

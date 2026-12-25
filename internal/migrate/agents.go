@@ -1,7 +1,6 @@
 package migrate
 
 import (
-	"os"
 	"path/filepath"
 	"slices"
 
@@ -13,9 +12,13 @@ import (
 // gets each server that was open for all agents so far. One that leaves loses the entries that
 // MCPScope wrote, and nothing else.
 //
+// The command for the opposite takes that back, with two exceptions: it writes plain entries where
+// somebody had changed them, and it does not close a server that opened for an agent. Only then
+// SetAgents keeps its backup and returns the ID.
+//
 // The caller holds the lock of the settings. After an error everything is as it was. When the files
 // of an agent that comes are in the way, the error is a renderer.ErrRefused and the report has them.
-func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents []string) (*renderer.Report, error) {
+func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents []string) (rep *renderer.Report, backupID string, err error) {
 	next := cloneManifest(m)
 	repo := next.Repos[slug]
 	had := repo.Vendors
@@ -37,41 +40,67 @@ func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents
 	}
 	plan, err := render(true)
 	if err != nil {
-		return plan[slug], err
+		return plan[slug], "", err
+	}
+	changed, err := renderer.ChangedEntries(m, slug, had, renderer.Options{StateDir: stateDir})
+	if err != nil {
+		return nil, "", err
 	}
 	done := plan
-	rec := BackupRecord{Kind: "connect", RepoSlug: slug, RepoPath: repoFolder(repo), ManifestPath: manifestPath}
+	rec := BackupRecord{Kind: "agents", RepoSlug: slug, RepoPath: repoFolder(repo), ManifestPath: manifestPath}
 	id, err := withBackup(stateDir, rec, func(c *change) error {
 		if err := c.save("manifest", "", manifestPath); err != nil {
 			return err
 		}
+		if err := c.plan(next); err != nil {
+			return err
+		}
 		for _, name := range sortedKeys(plan) {
-			changed := changedAgents(plan[name])
-			if len(changed) == 0 {
+			agents := changedAgents(plan[name])
+			if len(agents) == 0 {
 				continue
 			}
-			if err := c.savePlaces(next, name, changed, renderer.Options{StateDir: stateDir}); err != nil {
+			if err := c.savePlaces(next, name, agents, renderer.Options{StateDir: stateDir}); err != nil {
 				return err
 			}
 		}
 		return nil
-	}, func() (err error) {
-		if done, err = render(false); err != nil {
-			return err
-		}
-		return manifest.Save(manifestPath, next)
+	}, func() error {
+		return inOrder(
+			func() (err error) { done, err = render(false); return err },
+			func() error { return manifest.Save(manifestPath, next) },
+		)
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	// Nobody needs this backup any more: the command for the opposite takes the change back.
-	_ = os.RemoveAll(filepath.Join(backupsRoot(stateDir), id))
+	if lost := nameLostChanges(done[slug], changed); lost || !sameJSON(next.Servers, m.Servers) {
+		backupID = id
+	} else {
+		_ = deleteBundle(filepath.Join(backupsRoot(stateDir), id)) // one that stays does no harm
+	}
 
-	all := &renderer.Report{Actions: []renderer.Action{}}
+	rep = &renderer.Report{Actions: []renderer.Action{}}
 	for _, name := range sortedKeys(done) {
-		rep := done[name]
-		all.Actions = append(all.Actions, rep.Actions...)
-		all.Drifted, all.Refused = all.Drifted || rep.Drifted, all.Refused || rep.Refused
+		rep.Actions = append(rep.Actions, done[name].Actions...)
+		rep.Drifted, rep.Refused = rep.Drifted || done[name].Drifted, rep.Refused || done[name].Refused
 	}
-	return all, nil
+	return rep, backupID, nil
+}
+
+// nameLostChanges says in the report of a change which entries went away although somebody had changed
+// them. changed has the reason for each file, from before the change.
+func nameLostChanges(rep *renderer.Report, changed map[string]string) (lost bool) {
+	for i := range rep.Actions {
+		a := &rep.Actions[i]
+		reason := changed[a.Path]
+		if reason == "" || a.Status != "removed" && a.Status != "updated" {
+			continue
+		}
+		if a.Detail != "" {
+			reason = a.Detail + ". Also, " + reason
+		}
+		a.Detail, lost = reason+". Only the backup has that now", true
+	}
+	return lost
 }

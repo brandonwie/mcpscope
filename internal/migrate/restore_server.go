@@ -53,11 +53,10 @@ func RestoreBackup(stateDir, backupID string) (*RestoreReport, error) {
 	return r.rep, nil
 }
 
-// withKeys opens the key store, and holds its lock when the backup has a key. A store that cannot
-// be read stays as it is, and everything else can still go back.
+// withKeys opens the key store and holds its lock, because a key of the server can come or go. A store
+// that cannot be read stays as it is, and everything else can still go back.
 func (r serverRestore) withKeys() (err error) {
-	vault := r.rec.item("vault")
-	if vault == nil && !hasKeyStore(r.state) {
+	if r.rec.KeysRel == "" && !hasKeyStore(r.state) {
 		return r.run()
 	}
 	if r.live, err = oauth.NewStore(r.state); err != nil {
@@ -65,17 +64,12 @@ func (r serverRestore) withKeys() (err error) {
 		r.skip("MCPScope cannot read its key store, so all keys stay in it.")
 		return r.run()
 	}
-	if vault == nil {
-		return r.run()
-	}
 	store, err := oauth.NewStore(r.state)
 	if err != nil {
 		return err
 	}
 	return store.WithWriteLock(func(w *oauth.Writer) error {
-		if w.Path() == vault.OriginalPath {
-			r.keys = w
-		}
+		r.keys = w
 		return r.run()
 	})
 }
@@ -87,25 +81,20 @@ func (r serverRestore) run() error {
 	if err := r.plan(); err != nil {
 		return err
 	}
-	var undo *change
 	rec := BackupRecord{Kind: "restore", RestoreOf: r.rec.ID, Server: r.name, ManifestPath: r.rec.ManifestPath}
-	id, err := withBackup(r.state, rec, func(c *change) error {
-		undo = c
-		return r.capture(c)
-	}, func() error {
-		for _, step := range []func() error{
-			r.putFilesBack, r.putReceiptsBack, r.putKeysBack, r.saveSettings, r.writeEntries, undo.noteFiles, r.markRestored,
-		} {
-			if err := step(); err != nil {
-				return err
-			}
-		}
-		return nil
+	id, err := withBackup(r.state, rec, r.capture, func() error {
+		return inOrder(r.hideFiles, r.putFilesBack, r.putReceiptsBack, r.saveSettings, r.writeEntries, r.showFiles)
 	})
+	if err == nil {
+		err = r.changeKeys(id)
+	}
 	if err != nil {
 		return fmt.Errorf("the restore failed: %w", err)
 	}
 	r.rep.UndoBackupID = id
+	if err := r.markRestored(); err != nil {
+		r.skip("The list of backups does not show this restore, because MCPScope cannot write into the backup: %v.", err)
+	}
 	r.reportAccount()
 	for _, path := range sortedKeys(r.notes) {
 		r.skip("%s", r.notes[path])
@@ -122,9 +111,11 @@ func (r serverRestore) plan() (err error) {
 		return fmt.Errorf("nothing was restored, because MCPScope cannot read its settings now. `mcpscope doctor` says how to repair them: %w", err)
 	}
 	if r.after == nil {
-		if err := r.guessAfter(); err != nil {
-			return err
-		}
+		return fmt.Errorf("nothing was restored, because the backup %s does not say what the change did", r.rec.ID)
+	}
+	_, had := r.before.Servers[r.name]
+	if _, came := r.after.Servers[r.name]; !had && (!came || r.rec.Kind == "remove") {
+		return fmt.Errorf("nothing was restored, because the backup %s does not have %s", r.rec.ID, r.name)
 	}
 	r.next = cloneManifest(r.now)
 	if err := r.planServer(); err != nil {
@@ -134,24 +125,6 @@ func (r serverRestore) plan() (err error) {
 		return fmt.Errorf("nothing was restored, because %s does not fit into the settings of today: %w", r.name, err)
 	}
 	r.planFiles()
-	return nil
-}
-
-// guessAfter finds out how far a change came that was stopped in the middle. Only what the later
-// settings say about this server can be from it.
-func (r serverRestore) guessAfter() error {
-	later, err := r.laterSettings()
-	if err != nil {
-		return err
-	}
-	r.after = cloneManifest(r.before)
-	if delete(r.after.Servers, r.name); later.Servers[r.name].Transport != "" {
-		r.after.Servers[r.name] = later.Servers[r.name]
-	}
-	for _, slug := range sortedKeys(r.after.Repos) {
-		toggle, listed := later.Repos[slug].Servers[r.name]
-		setSwitch(r.after, slug, r.name, toggle, listed)
-	}
 	return nil
 }
 
@@ -185,6 +158,7 @@ func (r serverRestore) planServer() error {
 		if other := sameBrokerID(r.now, r.name, old); other != "" && !r.fits(old) {
 			return r.taken(other, other+" has the address of "+r.name+" in MCPScope now")
 		}
+		r.next.Servers[r.name] = old
 	}
 	for _, slug := range usersOf(r.after, r.name) {
 		if _, kept := r.before.Repos[slug].Servers[r.name]; !kept {
@@ -281,8 +255,11 @@ func (r serverRestore) capture(c *change) error {
 	if err := c.save("manifest", "", r.rec.item("manifest").OriginalPath); err != nil {
 		return err
 	}
-	if r.keys != nil {
-		if err := c.save("vault", "", r.keys.Path()); err != nil {
+	if err := c.plan(r.next); err != nil {
+		return err
+	}
+	if srv, goes := r.gone[r.name]; goes && r.keys != nil {
+		if err := c.saveKeys(r.keys, keysOf(srv, r.next)); err != nil {
 			return err
 		}
 	}
@@ -290,6 +267,29 @@ func (r serverRestore) capture(c *change) error {
 		if err := c.savePlaces(r.next, repo.slug, r.next.Repos[repo.slug].Vendors, renderer.Options{StateDir: r.state}); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// changeKeys brings the keys of the server back, or deletes them when the server goes away again. This is
+// the last step and one write, so an error leaves the key store as it was, and everything else goes back.
+func (r serverRestore) changeKeys(id string) error {
+	if r.keys == nil {
+		return nil
+	}
+	gone := func(oauth.TokenRecord) bool { return false }
+	if srv, goes := r.gone[r.name]; goes {
+		gone = keysOf(srv, r.next)
+	}
+	var back []oauth.TokenRecord
+	if srv, comes := r.back[r.name]; comes && r.rec.KeysRel != "" {
+		// When the key store has another key for itself by now, nothing comes back: see reportAccount.
+		saved, _ := r.keys.Extracted(filepath.Join(r.bundle, r.rec.KeysRel))
+		uses := keysOf(srv, emptyManifest(r.next.Broker))
+		back = slices.DeleteFunc(saved, func(rec oauth.TokenRecord) bool { return !uses(rec) })
+	}
+	if err := r.keys.Swap(gone, back); err != nil {
+		return rollbackError(r.state, id, fmt.Errorf("cannot write the key store: %w", err))
 	}
 	return nil
 }
@@ -331,7 +331,11 @@ func (r serverRestore) reportAccount() {
 			}
 		}
 	}
-	if r.rec.SignedOut && !signedIn && srv.EffectiveAuthTier() == "broker" {
+	switch tier := srv.EffectiveAuthTier(); {
+	case !r.rec.SignedOut || signedIn:
+	case tier == "broker":
 		r.skip("The sign-in of %s did not come back. Sign in again with: mcpscope login %s", r.name, r.name)
+	case tier == "vaulted_header":
+		r.skip("The sign-in that %s had before its key did not come back. To use one again: mcpscope vault clear-headers %s --sign-in, and then mcpscope login %s", r.name, r.name, r.name)
 	}
 }

@@ -15,11 +15,14 @@ import (
 
 // agentsReport is what `agents --json` prints.
 type agentsReport struct {
-	Repo    string           `json:"repo"`
-	Agents  []string         `json:"agents"`
-	Added   []string         `json:"added"`
-	Removed []string         `json:"removed"`
-	Render  *renderer.Report `json:"render"`
+	Repo     string           `json:"repo"`
+	Agents   []string         `json:"agents"`
+	Added    []string         `json:"added"`
+	Removed  []string         `json:"removed"`
+	Render   *renderer.Report `json:"render"`
+	BackupID string           `json:"backup_id"` // "" when the opposite command takes the change back
+
+	before *manifest.Manifest // the settings before the change
 }
 
 func setupAgents(fs *flag.FlagSet) action {
@@ -108,7 +111,7 @@ func (r *agentsReport) change(path string, agents []string) error {
 		if len(added)+len(removed) == 0 {
 			return nil
 		}
-		rep, err := migrate.SetAgents(m, path, manifest.DefaultStateDir(), r.Repo, agents)
+		rep, id, err := migrate.SetAgents(m, path, manifest.DefaultStateDir(), r.Repo, agents)
 		if errors.Is(err, renderer.ErrRefused) {
 			r.Render = rep
 			return agentsInTheWay(r.Repo, repo.Path, agents, rep)
@@ -116,7 +119,7 @@ func (r *agentsReport) change(path string, agents []string) error {
 		if err != nil {
 			return err
 		}
-		r.Agents, r.Added, r.Removed, r.Render = agents, added, removed, rep
+		r.Agents, r.Added, r.Removed, r.Render, r.BackupID, r.before = agents, added, removed, rep, id, m
 		return nil
 	})
 	if err == nil {
@@ -139,7 +142,11 @@ func agentsInTheWay(slug, folder string, agents []string, rep *renderer.Report) 
 		if !refused(a) {
 			continue
 		}
-		lines = append(lines, fmt.Sprintf("  %s: %s.", tilde(a.Path), a.Detail))
+		line := fmt.Sprintf("  %s: %s.", tilde(a.Path), a.Detail)
+		if a.Repair != "" && !strings.HasPrefix(a.Repair, "mcpscope ") {
+			line += " Repair it with: " + a.Repair
+		}
+		lines = append(lines, line)
 		rest = except(rest, []string{a.Vendor})
 		for _, flag := range []string{" --takeover-foreign", " --claude-local-fallback"} {
 			if strings.HasSuffix(a.Repair, flag) && !strings.Contains(flags, flag) {
@@ -194,16 +201,41 @@ func (r *agentsReport) print(m *manifest.Manifest, asked bool) {
 			say("  %s does not get %s. Only other agents can use %s.\n", agentName(agent), inWords(closed), oneOrMany(closed, "it", "them"))
 		}
 	}
+	r.printOpened(m)
 	for _, a := range r.Render.Actions {
 		switch {
-		case a.Status == "skipped_missing":
-		case a.Status == "kept":
+		case a.Status == "skipped_missing" && a.Repo != r.Repo: // its folder is gone
+		case a.Status == "kept" && strings.Contains(a.Detail, "so the entries of MCPScope stay in it"):
 			say("  But %s still reads %s: %s.\n", agentName(a.Vendor), tilde(a.Path), a.Detail)
 		case a.Detail != "":
 			say("  %s: %s.\n", tilde(a.Path), a.Detail)
 		case a.Repo != r.Repo && a.Status == "updated":
 			say("  %s changed too, because %s can use one more server.\n", tilde(a.Path), agentName(a.Vendor))
 		}
+	}
+	if r.BackupID != "" {
+		say("Undo with: mcpscope restore %s\n", r.BackupID)
+	}
+}
+
+// printOpened names the servers that open for an agent that comes. They open in every repository, and
+// the command for the opposite does not close them again.
+func (r *agentsReport) printOpened(m *manifest.Manifest) {
+	for _, name := range slices.Sorted(maps.Keys(m.Servers)) {
+		was, now := r.before.Servers[name], m.Servers[name]
+		opened := slices.DeleteFunc(slices.Clone(r.Added), func(agent string) bool { return was.AllowsVendor(agent) || !now.AllowsVendor(agent) })
+		if len(opened) == 0 {
+			continue
+		}
+		also := ""
+		others := slices.DeleteFunc(slices.Sorted(maps.Keys(m.Repos)), func(slug string) bool {
+			repo := m.Repos[slug]
+			return slug == r.Repo || !repo.Servers[name].Enabled || len(except(opened, repo.Vendors)) == len(opened)
+		})
+		if len(others) > 0 {
+			also = ", also in " + inWords(others)
+		}
+		say("  %s was only for %s. %s can use it now too%s.\n", name, agentsInWords(was.Vendors), agentsInWords(opened), also)
 	}
 }
 

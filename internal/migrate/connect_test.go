@@ -391,7 +391,7 @@ func TestPruneRemovesExactlyWhatItNames(t *testing.T) {
 
 	plan, err := Adopt(s.options(web, with("notion", "linear"), prune, dryRun))
 	s.must(err)
-	want := "This removes notion from ~/.claude.json and work-notes from ~/.codex/config.toml. Repositories that are not connected lose them too." +
+	want := "This removes notion from ~/.claude.json and work-notes from ~/.codex/config.toml. Every other repository loses that too, unless it is on there in MCPScope." +
 		" It also removes linear from Claude Code's own entry for this folder in ~/.claude.json."
 	if len(plan.Risks) != 1 || plan.Risks[0].Code != "prune" || plan.Risks[0].Message != want {
 		t.Errorf("got  %+v\nwant %s", plan.Risks, want)
@@ -410,6 +410,35 @@ func TestPruneRemovesExactlyWhatItNames(t *testing.T) {
 		t.Errorf("the entry with the same address stays: %s", text)
 	}
 	s.same("Cursor and VS Code", s.tree(filepath.Dir(cursor), filepath.Dir(vscode)), untouched)
+}
+
+// The question said that only repositories that are not connected lose the servers. A connected one
+// without them loses them as well.
+func TestPruneSaysWhoLosesTheServersToo(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion", "linear"))
+	agents := func(agents ...string) func(*AdoptOptions) { return func(o *AdoptOptions) { o.Vendors = agents } }
+	s.write(filepath.Join(s.home, ".claude.json"), `{"mcpServers": {`+notionEntry+`}}`)
+	web := s.newRepo("web-app")
+	s.connect(s.newRepo("api-server"), with("linear"))
+	s.connect(s.newRepo("docs-site"), with("notion"))
+	s.connect(s.newRepo("mobile-app"), with("notion"), agents("codex")) // Claude Code has it only from its global config
+	question := func(servers ...string) string {
+		t.Helper()
+		plan := s.connect(web, with(servers...), dryRun, func(o *AdoptOptions) { o.PruneGlobal = true })
+		if len(plan.Risks) != 1 {
+			t.Fatalf("%+v", plan.Risks)
+		}
+		return plan.Risks[0].Message
+	}
+	want := "This removes notion from ~/.claude.json. Every other repository loses that too, unless it is on there in MCPScope. It is not on in api-server and mobile-app."
+	if got := question("notion"); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	s.write(filepath.Join(s.home, ".claude.json"), `{"mcpServers": {`+notionEntry+`, `+linearEntry+`}}`)
+	if got := question("notion", "linear"); !strings.HasSuffix(got, "Not all of them are on in api-server, docs-site and mobile-app.") {
+		t.Error(got)
+	}
 }
 
 // MCPScope writes into the main folder of a repository and into all of its worktrees. A folder

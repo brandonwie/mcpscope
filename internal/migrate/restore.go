@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/renderer"
@@ -19,7 +20,7 @@ import (
 // leaves alone what happened after it. "Goes back" means the saved text or entry, word for word.
 //
 //	                      connect, read only,         import of global          move of the old
-//	                      disconnect                  servers                   data folders
+//	                      agents, disconnect          servers                   data folders
 //	--------------------  --------------------------  ------------------------  -----------------------
 //	manifest.json         The entry of this folder    Every entry stays.        Stays as it is, because
 //	(never deleted)       goes back, or away if it                              the new folder is in
@@ -40,10 +41,11 @@ import (
 //	                      entry is written again, so
 //	                      that new worktrees get it
 //	                      too.
-//	.git/info/exclude     Loses the lines that the    Not touched.              As in the first column.
-//	                      change added, and gets
-//	                      back those that it had. A
-//	                      line stays while a file
+//	.git/info/exclude     Gets back the lines that    Not touched.              As in the first column.
+//	                      it had, before the files,
+//	                      and loses those that the
+//	                      change added, after them.
+//	                      A line stays while a file
 //	                      behind it needs it.
 //	global agent configs  A server that the change took out comes back into     Not touched.
 //	                      the file as it is now. A server with its name that
@@ -56,17 +58,19 @@ import (
 //	copied backups        -                           -                         Stay.
 //
 // Files that Git shares now, files behind a link, and files of a worktree that has its own entry
-// now are never changed. The report has a sentence for everything that did not go back. A worktree
-// that loses its own entry gets the config of its main repository, when that one is connected.
+// now are never changed. Where a link goes back to its place, later servers cannot stay: the report
+// names them. It has a sentence for everything that did not go back. A worktree that loses its own
+// entry gets the config of its main repository, when that one is connected.
 //
 // A restore makes a backup of its own first. That one follows the same table: it takes the
 // restore back, so the entry, the files, the servers and the keys come again.
 //
-// Backups up to version 0.3 say only how things were before, not what the change did. guess
-// finds it out: a server came with the change if it was not in the old settings and is in one of
-// the config files that the change read. A server left a global config if it was in the saved
-// text, is missing now, and is one of those servers. The same goes for a change that was stopped
-// in the middle.
+// A change notes its plan in the backup before it starts, so a restore also takes back one that was
+// stopped in the middle. Backups up to version 0.3 say only how things were before, not what the
+// change did, and so does one of an import that was stopped. guess finds it out: a server came with
+// the change if it was not in the old settings and is in one of the config files that the change
+// read. A server left a global config if it was in the saved text, is missing now, and is one of
+// those that MCPScope could answer for then.
 
 // RestoreReport summarizes a `mcpscope restore <id>` invocation.
 type RestoreReport struct {
@@ -99,6 +103,7 @@ type restoration struct {
 	asLeft  []string          // paths of files that are still as the change left them
 	inPlace []string          // paths that are as the backup has them
 	notes   map[string]string // sentences for the report, by path
+	covered []string          // later servers in a place that is a link again: only the undo has them
 }
 
 // takenEntries are the servers that the change took out of a global config, or put into it.
@@ -190,6 +195,9 @@ func (r *restoration) run() error {
 		return fmt.Errorf("the restore failed: %w", err)
 	}
 	r.rep.UndoBackupID = id
+	for _, where := range r.covered {
+		r.skip("%s came later. That place is a link again, so only the backup of this restore has it now. To take the restore back, run: mcpscope restore %s", where, id)
+	}
 	if r.rec.RepoPath != "" && r.next != nil {
 		handBack(r.next, realPath(r.rec.RepoPath), r.repos[0].slug, renderer.Options{StateDir: r.state})
 	}
@@ -207,6 +215,11 @@ func (r *restoration) run() error {
 func (r *restoration) capture(c *change) error {
 	if item := r.rec.item("manifest"); item != nil {
 		if err := c.save("manifest", "", item.OriginalPath); err != nil {
+			return err
+		}
+	}
+	if r.next != nil {
+		if err := c.plan(r.next); err != nil {
 			return err
 		}
 	}
@@ -231,6 +244,7 @@ func (r *restoration) capture(c *change) error {
 		if err := c.save(kind, item.Vendor, item.OriginalPath); err != nil {
 			return err
 		}
+		c.at(item.OriginalPath).AfterSHA256 = item.sum() // the plan, for a restore that fails or stops
 	}
 	for _, repo := range r.repos {
 		if err := c.savePlaces(repo.settings, repo.slug, renderer.Agents, renderer.Options{StateDir: r.state}); err != nil {
@@ -245,16 +259,13 @@ func (r *restoration) capture(c *change) error {
 	return nil
 }
 
+// apply makes the restore. The files can have the access token, so the lines that hide them from Git
+// come before them and go after them.
 func (r *restoration) apply() error {
-	for _, step := range []func() error{
-		r.cleanRepos, r.putFilesBack, r.putReceiptsBack, r.putGlobalsBack, r.putKeysBack,
-		r.saveSettings, r.writeEntries, r.putExcludesBack, r.markRestored,
-	} {
-		if err := step(); err != nil {
-			return err
-		}
-	}
-	return nil
+	return inOrder(
+		r.cleanRepos, r.hideFiles, r.putFilesBack, r.putReceiptsBack, r.putGlobalsBack, r.putKeysBack,
+		r.saveSettings, r.writeEntries, r.showFiles, r.markRestored,
+	)
 }
 
 // planRepos finds the repositories whose files go back. A connect, a disconnect and their undo
@@ -291,9 +302,16 @@ func (r *restoration) planRepos() {
 	r.repos = append(r.repos, repo)
 	r.folders = append(r.folders, dir)
 	r.folders = append(r.folders, renderer.Folders(repo.settings, repo.slug)...)
+	var others []string // the change wrote into these too, because a server opened there for an agent
+	for i := range r.rec.Items {
+		if item := &r.rec.Items[i]; item.Kind == "repo_stub" {
+			others = append(others, connectedAt(r.next, r.otherOwner(item.folder())))
+		}
+	}
 	// A repository that lost its entry to this folder comes back too: see entryBack.
 	for _, slug := range sortedKeys(r.next.Repos) {
-		if slug != repo.entry && connectedAt(r.now, repoFolder(r.next.Repos[slug])) == "" {
+		lost := connectedAt(r.now, repoFolder(r.next.Repos[slug])) == ""
+		if slug != repo.entry && (lost || slices.Contains(others, slug) || r.agentsDiffer(slug)) {
 			r.repos = append(r.repos, restoredRepo{settings: r.next, slug: slug, entry: slug})
 		}
 	}
@@ -329,23 +347,22 @@ func (item *BackedUpItem) folder() string {
 func (r *restoration) goesBack(item *BackedUpItem) bool {
 	switch item.Kind {
 	case "legacy":
-		return r.rec.RepoPath != "" || slices.ContainsFunc(r.folders, func(dir string) bool { return strings.HasPrefix(item.OriginalPath, dir+"/") })
+		if r.rec.RepoPath == "" && !within(r.folders, item.OriginalPath) {
+			return false
+		}
 	case "repo_stub", "foreign_plugin":
 	default:
 		return false
 	}
-	if r.now == nil { // a backup without settings is only about its files
-		return true
-	}
 	now, _, err := describe(item.OriginalPath)
-	if err == nil && item.sameAs(now) {
+	if err == nil && now.sum() != "" && now.sum() == item.AfterSHA256 {
+		r.asLeft = append(r.asLeft, item.OriginalPath)
+	}
+	if item.Kind == "legacy" || r.now == nil || err == nil && item.sameAs(now) { // without settings, a backup is only about its files
 		return true
 	}
-	if item.AfterSHA256 != "" && item.AfterSHA256 == item.SHA256 {
+	if item.AfterSHA256 != "" && item.AfterSHA256 == item.sum() {
 		return false // the change did not touch it, so that is later work
-	}
-	if err == nil && now.SHA256 != "" && now.SHA256 == item.AfterSHA256 {
-		r.asLeft = append(r.asLeft, item.OriginalPath)
 	}
 	about, reason := r.obstacle(item)
 	if reason != "" {
@@ -354,20 +371,36 @@ func (r *restoration) goesBack(item *BackedUpItem) bool {
 	return about == ""
 }
 
-// behindLink reports whether the file behind a saved link goes back with it: when it is gone, or
-// when it belongs to MCPScope. Any other one is the owner's, and no change touched it.
+// behindLink reports whether what a saved link leads to goes back with it: when it is gone, or when it
+// is in a folder where old versions of MCPScope kept their files. Anything else belongs to the owner,
+// who can use it in other places too, and no change touched it.
 func (r *restoration) behindLink(item *BackedUpItem) bool {
 	if item.Referent == nil {
 		return false
 	}
-	_, err := os.Lstat(item.Referent.OriginalPath)
-	return err != nil || item.Vendor == "agy" || strings.Contains(item.Referent.OriginalPath, "/mcpscope/")
+	path := item.Referent.OriginalPath
+	if _, err := os.Lstat(path); err != nil {
+		return true
+	}
+	ours := []string{realPath("~/.local/state/mcpscope/rendered"), realPath(filepath.Join(r.state, "rendered"))}
+	for _, dir := range append(slices.Clone(r.folders), realPath(item.folder())) {
+		ours = append(ours, filepath.Join(dir, ".local", "mcpscope"))
+	}
+	return within(ours, path)
+}
+
+// within reports whether a path is below one of the folders.
+func within(folders []string, path string) bool {
+	return slices.ContainsFunc(folders, func(dir string) bool { return strings.HasPrefix(path, dir+"/") })
 }
 
 // obstacle says what is in the way of a config file and why it cannot go back. about is empty when
 // nothing is.
 func (r *restoration) obstacle(item *BackedUpItem) (about, reason string) {
 	path, dir := item.OriginalPath, item.folder()
+	if r.otherOwner(dir) != "" {
+		return dir, "" // the renderer writes the files there, when it is still connected: see planRepos
+	}
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 		return dir, renderer.Tilde(dir) + " is gone, so its files did not come back."
 	}
@@ -387,8 +420,10 @@ func (r *restoration) obstacle(item *BackedUpItem) (about, reason string) {
 			return path, fmt.Sprintf("%s did not come back, because %s is a link now.", renderer.Tilde(path), renderer.Tilde(at))
 		}
 	}
-	if tracked, _ := renderer.GitTracked(dir, rel); tracked {
-		return path, fmt.Sprintf("%s stays as it is, because Git shares it now.", renderer.Tilde(path))
+	if _, err := os.Lstat(path); err == nil { // else there is nothing that Git could see change
+		if tracked, _ := renderer.GitTracked(dir, rel); tracked {
+			return path, fmt.Sprintf("%s stays as it is, because Git shares it now.", renderer.Tilde(path))
+		}
 	}
 	if item.EntryType == "symlink" {
 		entries, _ := os.ReadDir(path)
@@ -399,6 +434,24 @@ func (r *restoration) obstacle(item *BackedUpItem) (about, reason string) {
 		}
 	}
 	return "", ""
+}
+
+// otherOwner returns the folder of another repository that a folder belonged to before the change,
+// itself or as a worktree, or "". The backup of the change has files of it only when a server opened
+// there for an agent.
+func (r *restoration) otherOwner(dir string) string {
+	own := realPath(r.rec.RepoPath)
+	if r.rec.RepoPath == "" || dir == own {
+		return ""
+	}
+	owner := connectedAt(r.before, dir)
+	if place, err := gitrepo.Locate(dir); owner == "" && err == nil {
+		owner = connectedAt(r.before, place.Main)
+	}
+	if folder := repoFolder(r.before.Repos[owner]); owner != "" && folder != own {
+		return folder
+	}
+	return ""
 }
 
 // linkGoesAway reports whether the backup has a real folder where a link is now.
@@ -478,16 +531,17 @@ func (r *restoration) putFileBack(item *BackedUpItem) error {
 	}
 	var later []globalEntry
 	if !item.sameAs(now) {
-		if item.EntryType == "absent" && item.Kind == "repo_stub" && !slices.Contains(r.asLeft, path) {
+		mine := item.Kind != "repo_stub" && now.EntryType != "dir" || slices.Contains(r.asLeft, path)
+		if item.EntryType == "absent" && !mine {
 			if _, said := r.notes[path]; !said {
 				r.notes[path] = renderer.Tilde(path) + " stays, because it has other content now."
-				if r.next == nil || r.writer(item.folder(), item.Vendor) == "" {
+				if now.EntryType != "dir" && (r.next == nil || r.writer(item.folder(), item.Vendor) == "") {
 					r.notes[path] += " The entries of MCPScope are out of it."
 				}
 			}
 			return nil
 		}
-		if later, err = r.laterServers(item, text); err != nil {
+		if later, err = r.laterServers(item, now, text); err != nil {
 			return err
 		}
 		if err := item.putBack(r.bundle, now); err != nil {
@@ -501,25 +555,39 @@ func (r *restoration) putFileBack(item *BackedUpItem) error {
 	}
 	delete(r.notes, path)
 	r.inPlace = append(r.inPlace, path)
+	if item.EntryType == "symlink" { // the file behind it is not ours to change
+		for _, e := range later {
+			r.covered = append(r.covered, e.Name+" in "+renderer.Tilde(path))
+		}
+		return nil
+	}
 	return r.keep(path, later)
 }
 
 // laterServers returns the servers that somebody put into a file of a repository after the change.
-// text is the file now, without the entries of MCPScope.
-func (r *restoration) laterServers(item *BackedUpItem, text []byte) ([]globalEntry, error) {
-	if item.Kind != "repo_stub" || item.EntryType != "file" || slices.Contains(r.asLeft, item.OriginalPath) {
+// text is the file now, without the entries of MCPScope. A link can also lead to the folder of the file.
+func (r *restoration) laterServers(item *BackedUpItem, now BackedUpItem, text []byte) ([]globalEntry, error) {
+	linked := item.EntryType == "symlink" && now.EntryType != "symlink"
+	if item.Kind != "repo_stub" || item.EntryType != "file" && !linked || slices.Contains(r.asLeft, item.OriginalPath) {
 		return nil, nil
 	}
+	path := item.OriginalPath
 	saved, err := item.content(r.bundle)
+	if name := serverFile[item.Vendor]; now.EntryType == "dir" && name != "" {
+		path = filepath.Join(path, name)
+		if text, err = readFile(path); err == nil && item.Referent != nil {
+			saved, err = readFile(filepath.Join(r.bundle, item.Referent.SnapshotRel, name))
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
-	old, err := parseGlobal(item.OriginalPath, saved)
+	old, err := parseGlobal(path, saved)
 	if err != nil {
 		return nil, nil // nothing can be added to such a file
 	}
 	was := old.byKey()
-	_, others := compareGlobals(item.OriginalPath, saved, text)
+	_, others := compareGlobals(path, saved, text)
 	return slices.DeleteFunc(others, func(e globalEntry) bool {
 		_, known := was[e.key()]
 		return known || slices.ContainsFunc(item.Added, func(a EntryRef) bool { return a.key() == e.key() && a.SHA256 == e.SHA256 })
@@ -695,53 +763,60 @@ func (r *restoration) writeEntries() error {
 	return nil
 }
 
-// putExcludesBack removes the lines that the change added to hide MCPScope's files from Git, unless
-// something still needs them, and brings back those that went away since then.
-func (r *restoration) putExcludesBack() error {
+// hideFiles brings back the lines of .git/info/exclude that hid MCPScope's files from Git and that are
+// gone since then.
+func (r *restoration) hideFiles() error {
+	return r.eachExclude(func(item *BackedUpItem, had, ours []string, _ string) error {
+		lost := slices.DeleteFunc(ours, func(line string) bool { return !slices.Contains(had, line) })
+		_, err := renderer.AddExcludeLines(item.OriginalPath, lost...)
+		return err
+	})
+}
+
+// showFiles removes the lines that the change added, unless something still needs them.
+func (r *restoration) showFiles() error {
 	settings := r.next
 	if settings == nil {
 		settings = r.now
 	}
+	return r.eachExclude(func(item *BackedUpItem, had, ours []string, dir string) error {
+		added := slices.DeleteFunc(ours, func(line string) bool { return slices.Contains(had, line) })
+		if _, err := renderer.DropExcludeLines(settings, item.OriginalPath, dir, added, r.state); err != nil {
+			return err
+		}
+		now, raw, err := describe(item.OriginalPath)
+		if err != nil || item.sameAs(now) || !slices.Equal(lineSet(raw), had) {
+			return err
+		}
+		return item.putBack(r.bundle, now) // only the order or the layout differs
+	})
+}
+
+// eachExclude goes through the files with the exclude lines of the repositories. had are the lines at
+// the time of the backup, ours those that hide files of MCPScope, and dir is one of the folders.
+func (r *restoration) eachExclude(do func(item *BackedUpItem, had, ours []string, dir string) error) error {
 	for i := range r.rec.Items {
 		item := &r.rec.Items[i]
-		if _, err := os.Stat(item.OriginalPath); item.Kind != "exclude" || os.IsNotExist(err) {
-			continue
+		if _, err := os.Stat(filepath.Dir(filepath.Dir(item.OriginalPath))); item.Kind != "exclude" || err != nil {
+			continue // the repository is gone
 		}
 		saved, err := item.content(r.bundle)
 		if err != nil {
 			return err
 		}
-		had, root := lineSet(saved), ""
-		var added, lost []string
+		var ours []string
+		root := ""
 		for _, repo := range r.repos {
 			for _, dir := range renderer.Folders(repo.settings, repo.slug) {
 				for _, agent := range renderer.Agents {
-					path, line, err := renderer.ExcludeFile(dir, agent)
-					if err != nil || path != item.OriginalPath {
-						continue
-					}
-					if root = dir; slices.Contains(had, line) {
-						lost = append(lost, line)
-					} else {
-						added = append(added, line)
+					if path, line, err := renderer.ExcludeFile(dir, agent); err == nil && path == item.OriginalPath {
+						ours, root = append(ours, line), dir
 					}
 				}
 			}
 		}
-		if _, err := renderer.DropExcludeLines(settings, item.OriginalPath, root, added, r.state); err != nil {
+		if err := do(item, lineSet(saved), ours, root); err != nil {
 			return err
-		}
-		if _, err := renderer.AddExcludeLines(item.OriginalPath, lost...); err != nil {
-			return err
-		}
-		now, raw, err := describe(item.OriginalPath)
-		if err != nil {
-			return err
-		}
-		if slices.Equal(lineSet(raw), had) && !item.sameAs(now) { // only the order or the layout differs
-			if err := item.putBack(r.bundle, now); err != nil {
-				return err
-			}
 		}
 	}
 	return nil

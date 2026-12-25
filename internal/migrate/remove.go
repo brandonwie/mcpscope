@@ -1,11 +1,11 @@
 package migrate
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -30,23 +30,28 @@ type RemoveReport struct {
 	Repos     []string   `json:"repos"`      // the repositories that had it in their list, on or off
 	SignedOut bool       `json:"signed_out"` // its sign-in or its keys are gone
 	BackupID  string     `json:"backup_id"`
-	Left      []FileNote `json:"left"` // config files that still have an entry for it, and why
+	Left      []FileNote `json:"left"`    // config files that still have an entry for it, and why
+	Skipped   []string   `json:"skipped"` // what else stays, in a sentence each
 
 	On         []string `json:"-"` // of Repos: where it was on
 	Key        bool     `json:"-"` // it had a key, which the backup holds
+	SignIn     bool     `json:"-"` // it had a sign-in, which nothing brings back
 	SharedWith []string `json:"-"` // other servers with the same key, so that one stays
 }
+
+// ErrNoServer means that the settings do not have the server.
+var ErrNoServer = errors.New("MCPScope has no such server")
 
 // removal is one run of RemoveServer.
 type removal struct {
 	RemoveOptions
 	rep           *RemoveReport
 	before, after *manifest.Manifest
-	agents        map[string][]string // whose config files change, by repository
-	store         *oauth.Store        // nil when it has nothing of the server
-	keys          []string            // the references of the keys that go away
-	signIn        bool                // no other server can use its sign-in, so that one goes away too
-	signedIn      bool                // there is one
+	unlisted      *manifest.Manifest           // after, but the catalog still has the server
+	agents        map[string][]string          // whose config files change, by repository
+	store         *oauth.Store                 // nil when it has nothing of the server
+	ownKey        func(oauth.TokenRecord) bool // finds the keys that go away
+	ownSignIn     func(oauth.TokenRecord) bool // and the sign-ins
 }
 
 // RemoveServer takes a server out of the catalog and out of every repository, and forgets its
@@ -63,7 +68,7 @@ func RemoveServer(opts RemoveOptions) (*RemoveReport, error) {
 		opts.StateDir = manifest.DefaultStateDir()
 	}
 	r := &removal{RemoveOptions: opts, agents: map[string][]string{}, rep: &RemoveReport{
-		Server: opts.Server, DryRun: opts.DryRun, Repos: []string{}, Left: []FileNote{},
+		Server: opts.Server, DryRun: opts.DryRun, Repos: []string{}, Left: []FileNote{}, Skipped: []string{},
 	}}
 	run := func() error {
 		if err := r.plan(); err != nil {
@@ -83,6 +88,7 @@ func RemoveServer(opts RemoveOptions) (*RemoveReport, error) {
 	if err != nil {
 		return nil, err
 	}
+	slices.SortStableFunc(r.rep.Left, func(a, b FileNote) int { return strings.Compare(a.Path, b.Path) })
 	return r.rep, nil
 }
 
@@ -91,8 +97,9 @@ func (r *removal) plan() (err error) {
 	if r.before, err = manifest.Load(r.ManifestPath); err != nil {
 		return err
 	}
-	if _, known := r.before.Servers[r.Server]; !known {
-		return fmt.Errorf("unknown server %q in manifest catalog", r.Server)
+	srv, known := r.before.Servers[r.Server]
+	if !known {
+		return fmt.Errorf("%w: %s", ErrNoServer, r.Server)
 	}
 	r.after = cloneManifest(r.before)
 	delete(r.after.Servers, r.Server)
@@ -105,21 +112,25 @@ func (r *removal) plan() (err error) {
 		delete(repo.Servers, r.Server)
 		r.after.Repos[slug] = repo
 	}
-	for _, slug := range r.rep.Repos {
+	r.unlisted = cloneManifest(r.after)
+	r.unlisted.Servers[r.Server] = srv
+	for _, slug := range sortedKeys(r.before.Repos) {
 		opts := r.renderOptions()
 		opts.DryRun = true
-		dry, err := renderer.RenderChange(r.before, r.after, slug, opts)
+		dry, left, err := renderer.RenderWithout(r.before, r.unlisted, slug, r.Server, opts)
 		if err != nil {
 			return err
 		}
-		if agents := changedAgents(dry); len(agents) > 0 {
+		agents := changedAgents(dry)
+		if len(agents) > 0 {
 			r.agents[slug] = agents
 		}
-		if r.DryRun {
-			r.addLeft(dry)
+		if r.DryRun || len(agents) == 0 { // else the change itself tells
+			r.addLeft(left)
 		}
 	}
-	return r.planAccount()
+	r.planAccount(srv)
+	return nil
 }
 
 // changedAgents returns the agents whose config files a plan of the renderer is about.
@@ -137,37 +148,45 @@ func (r *removal) renderOptions() renderer.Options {
 }
 
 // planAccount finds the sign-in and the keys that nobody needs without the server.
-func (r *removal) planAccount() error {
-	srv := r.before.Servers[r.Server]
+func (r *removal) planAccount(srv manifest.ServerConfig) {
 	if srv.Transport != "http" || !hasKeyStore(r.StateDir) {
-		return nil
+		return
 	}
 	store, err := oauth.NewStore(r.StateDir)
 	if err != nil {
-		return fmt.Errorf("nothing was removed, because MCPScope cannot read its sign-ins and keys: %w", err)
+		r.rep.Skipped = append(r.rep.Skipped, fmt.Sprintf("MCPScope cannot read its key store, so a sign-in or a key of %s stays in it: %v", r.Server, err))
+		return
 	}
 	for _, ref := range vaultedRefs(srv) {
-		if _, stored := store.GetHeader(ref, srv.URL); !stored {
-			continue
+		if _, stored := store.GetHeader(ref, srv.URL); stored {
+			r.rep.SharedWith = append(r.rep.SharedWith, keyUsers(r.after, ref, srv.URL)...)
 		}
-		if users := keyUsers(r.after, ref, srv.URL); len(users) > 0 {
-			r.rep.SharedWith = users
-			continue
-		}
-		r.keys = append(r.keys, ref)
 	}
+	r.rep.SharedWith = slices.Compact(slices.Sorted(slices.Values(r.rep.SharedWith)))
 	id := srv.EffectiveBrokerID(r.Server)
-	r.signIn = !slices.ContainsFunc(sortedKeys(r.after.Servers), func(name string) bool {
+	shared := slices.ContainsFunc(sortedKeys(r.after.Servers), func(name string) bool {
 		other := r.after.Servers[name]
 		return other.UsesDaemonProxy() && other.EffectiveBrokerID(name) == id
 	})
+	r.ownKey = keysOf(srv, r.after)
+	r.ownSignIn = func(rec oauth.TokenRecord) bool { return !shared && rec.ServerID == id }
 	_, signedIn := store.Get(id, srv.URL)
-	r.signedIn = r.signIn && signedIn
-	r.rep.Key, r.rep.SignedOut = len(r.keys) > 0, len(r.keys) > 0 || r.signedIn
-	if len(r.keys) > 0 || r.signIn {
+	r.rep.Key, r.rep.SignIn = store.Has(r.ownKey), !shared && signedIn
+	r.rep.SignedOut = r.rep.Key || r.rep.SignIn
+	if r.rep.Key || store.Has(r.ownSignIn) {
 		r.store = store
 	}
-	return nil
+}
+
+// keysOf finds the keys of a server that no other server in these settings uses, also those for an
+// address that it had before.
+func keysOf(srv manifest.ServerConfig, others *manifest.Manifest) func(oauth.TokenRecord) bool {
+	refs := vaultedRefs(srv)
+	return func(rec oauth.TokenRecord) bool {
+		return slices.ContainsFunc(refs, func(ref string) bool {
+			return rec.ServerID == oauth.HeaderServerID(ref) && len(keyUsers(others, ref, rec.UpstreamURL)) == 0
+		})
+	}
 }
 
 // keyUsers returns the servers that send a stored key to an address.
@@ -191,57 +210,49 @@ func hasKeyStore(stateDir string) bool {
 // save makes the change. The caller holds the locks. keys is nil when nothing of the server is in
 // the key store.
 func (r *removal) save(keys *oauth.Writer) error {
-	srv := r.before.Servers[r.Server]
-	var backup *change
 	id, err := withBackup(r.StateDir, BackupRecord{
-		Kind: "remove", Server: r.Server, SignedOut: r.signedIn, ManifestPath: r.ManifestPath,
+		Kind: "remove", Server: r.Server, SignedOut: r.rep.SignIn, ManifestPath: r.ManifestPath,
 		RepoSlug: "remove-" + r.Server, // only for the id of the backup, which people read
 	}, func(c *change) error {
-		backup, c.RepoSlug = c, ""
+		c.RepoSlug = ""
 		return r.capture(c, keys)
 	}, func() error {
+		var steps []func() error
 		for _, slug := range sortedKeys(r.agents) {
-			rep, err := renderer.RenderChange(r.before, r.after, slug, r.renderOptions())
-			if err != nil {
+			steps = append(steps, func() error {
+				_, left, err := renderer.RenderWithout(r.before, r.unlisted, slug, r.Server, r.renderOptions())
+				r.addLeft(left)
 				return err
-			}
-			r.addLeft(rep)
+			})
 		}
-		if err := backup.noteFiles(); err != nil {
-			return err
-		}
-		if err := manifest.Save(r.ManifestPath, r.after); err != nil {
-			return err
-		}
-		for _, ref := range r.keys {
-			if err := keys.DeleteHeader(ref, srv.URL); err != nil {
-				return fmt.Errorf("cannot delete the key of %s: %w", r.Server, err)
-			}
-		}
-		return nil
+		return inOrder(append(steps, func() error { return manifest.Save(r.ManifestPath, r.after) })...)
 	})
 	if err != nil {
 		return err
 	}
-	if r.signIn {
-		// No backup holds the sign-in, so it goes away last, when nothing else can fail.
-		if err := keys.Forget(srv.EffectiveBrokerID(r.Server)); err != nil {
-			return rollbackError(r.StateDir, id, fmt.Errorf("cannot delete the sign-in of %s: %w", r.Server, err))
+	if keys != nil {
+		// No backup holds the sign-in, so this comes last, when nothing else can fail.
+		gone := func(rec oauth.TokenRecord) bool { return r.ownKey(rec) || r.ownSignIn(rec) }
+		if err := keys.Swap(gone, nil); err != nil {
+			return rollbackError(r.StateDir, id, fmt.Errorf("cannot delete what the key store has of %s: %w", r.Server, err))
 		}
 	}
 	r.rep.BackupID = id
 	return nil
 }
 
-// capture saves everything that the removal changes, and the key store only for a key: somebody
-// typed it, and many services show a key only once. A sign-in is made again in a moment, and one
-// that somebody ends must not stay in a copy.
+// capture saves everything that the removal changes. Of the key store it saves only the keys of the
+// server: somebody typed them, and many services show a key only once. A sign-in is made again in a
+// moment, and one that somebody ends must not stay in a copy.
 func (r *removal) capture(c *change, keys *oauth.Writer) error {
 	if err := c.save("manifest", "", r.ManifestPath); err != nil {
 		return err
 	}
-	if len(r.keys) > 0 {
-		if err := c.save("vault", "", keys.Path()); err != nil {
+	if err := c.plan(r.after); err != nil {
+		return err
+	}
+	if keys != nil {
+		if err := c.saveKeys(keys, r.ownKey); err != nil {
 			return err
 		}
 	}
@@ -253,51 +264,29 @@ func (r *removal) capture(c *change, keys *oauth.Writer) error {
 	return nil
 }
 
-// noteFiles remembers what the change made of the config files. A restore puts a file back word
-// for word when nobody changed it since then.
-func (c *change) noteFiles() error {
-	for i := range c.Items {
-		if item := &c.Items[i]; item.Kind == "repo_stub" && item.EntryType == "file" {
-			now, _, err := describe(item.OriginalPath)
-			if err != nil {
-				return err
-			}
-			item.AfterSHA256 = now.SHA256
-		}
+// saveKeys puts some keys into the backup, encrypted as in the key store.
+func (c *change) saveKeys(keys *oauth.Writer, which func(oauth.TokenRecord) bool) error {
+	const file = "keys.enc"
+	found, err := keys.Extract(filepath.Join(c.bundle, file), which)
+	if found {
+		c.KeysRel = file
 	}
-	return nil
+	return err
 }
 
-// addLeft lists the config files that keep an entry for the server. Of the repairs that the
-// renderer names, only taking over a file helps: the others give up the agent instead.
-func (r *removal) addLeft(rep *renderer.Report) {
-	name := regexp.QuoteMeta(r.Server)
-	inText := regexp.MustCompile(`"` + name + `"\s*:|\[mcp_servers\.(?:` + name + `|"` + name + `")[.\]]`)
-	inNote := regexp.MustCompile(`^kept the .* ` + name + `(?:,| and |$)`)
-	for _, a := range rep.Actions {
-		detail, _, _ := strings.Cut(a.Detail, ", because")
-		if !strings.HasPrefix(a.Status, "refused") && !inNote.MatchString(detail) || !inText.Match(serversText(a.Path, a.Vendor)) {
-			continue
-		}
+// addLeft puts the entries that stay into the report. Of the repairs that the renderer names, only
+// taking over a file helps, because the others give up the agent instead. That finds an entry by its
+// name: without the server, the settings do not tell the ID in its address.
+func (r *removal) addLeft(left []renderer.Action) {
+	srv := r.before.Servers[r.Server]
+	for _, a := range left {
 		note := fileNote(a)
-		if !strings.HasSuffix(note.Repair, "--takeover-foreign") {
+		switch {
+		case strings.HasPrefix(note.Reason, "Git is changing this folder"): // the next change takes it out
+			note.Repair = "mcpscope render"
+		case !strings.HasSuffix(note.Repair, "--takeover-foreign") || srv.Transport == "http" && srv.EffectiveBrokerID(r.Server) != r.Server:
 			note.Repair = ""
 		}
 		r.rep.Left = append(r.rep.Left, note)
 	}
-}
-
-// serversText reads the config file of an agent that an action of the renderer is about. The action
-// can name a folder or a link above it.
-func serversText(path, agent string) []byte {
-	below := map[string][]string{
-		"codex": {"config.toml"}, "opencode": {"opencode.json"},
-		"agy": {"mcp_config.json", "mcpscope-repo/mcp_config.json", "plugins/mcpscope-repo/mcp_config.json"},
-	}
-	for _, rel := range append([]string{""}, below[agent]...) {
-		if text, err := os.ReadFile(filepath.Join(path, rel)); err == nil {
-			return text
-		}
-	}
-	return nil
 }

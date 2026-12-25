@@ -1,0 +1,137 @@
+package renderer
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+)
+
+// RenderWithout writes the config files of a repository after a server left all lists. Unlike
+// RenderChange it also looks for an entry that an earlier change could not take out, or that is in a
+// file that MCPScope does not write any more. left has each entry that stays, and why.
+//
+// The catalog of after still has the server, because an entry can lead to it under another name.
+func RenderWithout(before, after *manifest.Manifest, slug, server string, opts Options) (rep *Report, left []Action, err error) {
+	found, err := entriesOf(after, slug, server, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	var agents []string
+	for _, v := range after.Repos[slug].Vendors {
+		has := slices.ContainsFunc(found, func(entry Action) bool { return entry.Vendor == v })
+		if has || wanted(before, slug, v) != wanted(after, slug, v) {
+			agents = append(agents, v)
+		}
+	}
+	rep = &Report{Actions: []Action{}}
+	if len(agents) > 0 {
+		write := opts
+		write.RepoFilter, write.agents = slug, agents
+		if rep, err = Render(after, write); err != nil {
+			return rep, nil, err
+		}
+	}
+	for _, entry := range found {
+		note, stays := rep.outcome(entry, server)
+		if stays && note.Detail == "" {
+			if note.Detail, err = whyLeft(after, entry, opts); err != nil {
+				return rep, nil, err
+			}
+		}
+		if stays && !slices.ContainsFunc(left, func(a Action) bool { return a.Path == note.Path }) {
+			left = append(left, note)
+		}
+	}
+	return rep, left, nil
+}
+
+// entriesOf finds the entries of a server in the config files that a repository has for all agents:
+// those that lead to it in MCPScope, and those that MCPScope wrote.
+func entriesOf(m *manifest.Manifest, slug, server string, opts Options) (found []Action, err error) {
+	if opts.StateDir == "" {
+		opts.StateDir = manifest.DefaultStateDir()
+	}
+	root, err := manifest.ExpandHome(m.Repos[slug].Path)
+	if err != nil {
+		return nil, err
+	}
+	if root, err = filepath.EvalSymlinks(root); err != nil {
+		return nil, nil // the folder is gone
+	}
+	r := &reconciler{Options: opts, m: m, slug: slug, repo: m.Repos[slug], root: root}
+	if _, _, err := r.loadReceipts(); err != nil {
+		return nil, err
+	}
+	for _, dir := range r.folders() {
+		for _, v := range Agents {
+			keys := []string{filepath.Join(dir, filepath.FromSlash(agentFiles[v][0]))}
+			if v == "claude" && r.inClaudeSettings(dir) {
+				keys = append(keys, ClaudeConfigPath(opts.ClaudeConfigDir)+"#"+dir)
+			}
+			for _, key := range keys {
+				if path, _, _ := strings.Cut(key, "#"); r.holds(v, key, server) {
+					found = append(found, Action{Repo: slug, Vendor: v, Path: path, Status: "kept"})
+				}
+			}
+		}
+	}
+	return found, nil
+}
+
+// holds reports whether a config file has an entry of a server that MCPScope wrote or that leads to
+// MCPScope. key names the file as in a receipt.
+func (r *reconciler) holds(v, key, server string) bool {
+	_, known := r.files[key].Servers[server]
+	if entries := (receipt{Vendor: v}).entries(key); entries != nil {
+		entry, there := entries[server]
+		return there && (known || pointsHere(r.m, server, entry.value))
+	}
+	// MCPScope cannot read the entries of this file, but its text tells enough.
+	path, _, _ := strings.Cut(key, "#")
+	text, _ := os.ReadFile(path)
+	name, id := regexp.QuoteMeta(server), regexp.QuoteMeta(r.m.Servers[server].EffectiveBrokerID(server))
+	leads := `/mcp/(?:r/` + regexp.QuoteMeta(r.slug) + `/)?s/(?:` + name + `|` + id + `)["/?]|"--server",\s*"` + name + `"`
+	entry := `"` + name + `"\s*:|\[mcp_servers\.(?:` + name + `|"` + name + `")[.\]]`
+	return regexp.MustCompile(leads).Match(text) || known && regexp.MustCompile(entry).Match(text)
+}
+
+// outcome tells whether an entry stays after what the report says. The reason is the one of the report,
+// or empty when that says nothing about the file.
+func (r *Report) outcome(entry Action, server string) (note Action, stays bool) {
+	kept := regexp.MustCompile(`^kept the .* ` + regexp.QuoteMeta(server) + `(?:,| and )`)
+	keeps := func(note string) bool { // a file can have more than one
+		names, _, _ := strings.Cut(note, " because ")
+		return kept.MatchString(names)
+	}
+	stays = true
+	for _, a := range r.Actions {
+		same := a.Vendor == entry.Vendor && SameFolder(a.Path, entry.Path) // Claude Code's settings can be a link
+		// A link above the file or the plugin file beside it can be in the way too.
+		near := a.Vendor == entry.Vendor && (strings.HasPrefix(entry.Path, a.Path+"/") || a.Path == filepath.Join(filepath.Dir(entry.Path), "plugin.json"))
+		switch {
+		case (same || near) && a.refused(), same && slices.ContainsFunc(strings.Split(a.Detail, "; "), keeps):
+			return a, true
+		case same && a.Status != "unchanged":
+			stays = false
+		}
+	}
+	return entry, stays
+}
+
+// whyLeft says why an entry stays in a file that MCPScope did not look at, in the words of a refusal.
+func whyLeft(m *manifest.Manifest, entry Action, opts Options) (string, error) {
+	opts.DryRun = true
+	rep, err := CleanAgents(m, entry.Repo, []string{entry.Vendor}, opts)
+	if err != nil {
+		return "", err
+	}
+	if note, stays := rep.outcome(entry, ""); stays && note.Detail != "" {
+		return strings.TrimSuffix(note.Detail, ", so the entries of MCPScope stay in it"), nil
+	}
+	return fmt.Sprintf("MCPScope does not write this file for %s any more", entry.Repo), nil
+}

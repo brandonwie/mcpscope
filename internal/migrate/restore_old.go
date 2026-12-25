@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -8,11 +9,12 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/scanner"
 )
 
-// guess fills in what a backup of version 0.3 does not say, and one of a change that was stopped
-// in the middle: which servers the change added, and which ones it took out of a global config.
+// guess fills in what a backup of version 0.3 does not say, and one of an import that was stopped in
+// the middle: which servers the change added, and which ones it took out of a global config.
 // It leaves out what it cannot trace to the change, because that can be later work.
 func (r *restoration) guess() error {
 	later, err := r.laterSettings()
@@ -30,7 +32,8 @@ func (r *restoration) guess() error {
 	for name, srv := range later.Servers {
 		old, known := r.before.Servers[name]
 		if known {
-			if r.rec.Kind == "connect" && len(srv.Vendors) > len(old.Vendors) {
+			// No agents in the list means all of them, so a connect cannot add any there.
+			if r.rec.Kind == "connect" && len(old.Vendors) > 0 && len(srv.Vendors) > len(old.Vendors) {
 				old.Vendors = srv.Vendors
 				r.after.Servers[name] = old
 			}
@@ -42,11 +45,15 @@ func (r *restoration) guess() error {
 		}
 	}
 	served := added
-	if folder != "" { // the prune of a connect also took servers that MCPScope knew before
+	switch { // the prune of a connect also took servers that MCPScope knew before
+	case folder != "":
 		served = map[string]manifest.ServerConfig{}
 		for name := range later.Repos[folder].Servers {
 			served[name] = later.Servers[name]
 		}
+	case dir != "": // it is disconnected by then, so any server can have been on there
+		served = maps.Clone(r.before.Servers)
+		maps.Copy(served, later.Servers)
 	}
 	return r.guessGlobals(dir, served)
 }
@@ -57,7 +64,8 @@ func adopted(name string, srv manifest.ServerConfig) bool {
 }
 
 // guessGlobals finds the servers that the change took out of the global agent configs: they were
-// there before, they are missing now, and MCPScope serves them.
+// there before, they are missing now, and MCPScope serves them. The report names all other ones that
+// are missing, because the text that the backup has of them can be the last one.
 func (r *restoration) guessGlobals(dir string, served map[string]manifest.ServerConfig) error {
 	for i := range r.rec.Items {
 		item := &r.rec.Items[i]
@@ -81,8 +89,12 @@ func (r *restoration) guessGlobals(dir string, served map[string]manifest.Server
 		for _, e := range removed {
 			_, changed := there[e.key()]
 			ownFolder := len(e.Object) == 1 || e.Object[1] == dir
-			if !changed && ownFolder && !e.leadsToMCPScope() && servedAs(served, e) {
+			switch {
+			case changed || !ownFolder || e.leadsToMCPScope():
+			case servedAs(served, e):
 				refs = append(refs, e.EntryRef)
+			default:
+				r.skip("%s was in %s before this change and is not there now. It did not come back, because nothing says that the change removed it.", e.Name, renderer.Tilde(item.OriginalPath))
 			}
 		}
 		r.globals[item.OriginalPath] = takenEntries{removed: refs}
@@ -90,11 +102,12 @@ func (r *restoration) guessGlobals(dir string, served map[string]manifest.Server
 	return nil
 }
 
-// servedAs reports whether MCPScope has a server with the name or the address of a global entry.
+// servedAs reports whether MCPScope has a server with the name or the address of a global entry. The
+// prune of version 0.3 went by the name, also for a local server.
 func servedAs(served map[string]manifest.ServerConfig, e globalEntry) bool {
 	address := e.server().URL
 	for name, srv := range served {
-		if srv.Transport == "http" && (name == e.Name || address != "" && urlsEquivalent(srv.URL, address)) {
+		if name == e.Name || address != "" && srv.Transport == "http" && urlsEquivalent(srv.URL, address) {
 			return true
 		}
 	}

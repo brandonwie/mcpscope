@@ -2,6 +2,7 @@ package main
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -25,6 +26,20 @@ func TestVaultLooksBeforeItAsksForTheKey(t *testing.T) {
 	refuses(t, "vault set-header playwright X-Key --from-env NOPE", "runs on this computer")
 	refuses(t, "vault set-header sentry Host --from-env NOPE", "belongs to the protocol")
 	refuses(t, "vault set-header sentry X-Key --from-env NOPE", "NOPE is not set")
+
+	// A key does not belong into the command line. The error says so and does not repeat it.
+	const key = "ghp" + "_1234567890abcdefghij1234567890" // made up, and in two parts for the scanners
+	for line, want := range map[string]string{
+		"vault set-header sentry X-Key " + key:                   "there is a word too much. The key does not belong into the command: --value-stdin asks for it",
+		"vault set-header sentry X-Key --value-stdin=" + key:     "--value-stdin takes no value",
+		"vault set-header sentry " + key + " --value-stdin":      "set-header takes only the name of the header, such as X-Api-Key",
+		"vault set-header sentry X-Key=" + key + " --from-env X": "set-header takes only the name of the header, such as X-Api-Key",
+	} {
+		refuses(t, line, want)
+		if _, err := captureRun(t, strings.Fields(line)...); err == nil || strings.Contains(err.Error(), key) {
+			t.Errorf("%s repeats the key: %v", line, err)
+		}
+	}
 }
 
 // A key takes the place of a sign-in only when a person accepts that. Without the key, the server
@@ -76,6 +91,23 @@ func TestClearTheKeysOfAKeyServer(t *testing.T) {
 	succeeds(t, "vault clear-headers sentry --sign-in", "sentry had no stored key. If it needs a sign-in: mcpscope login sentry")
 	if after := readManifest(t, path).Servers["sentry"]; after.EffectiveAuthTier() != "broker" || len(after.Headers) != 0 {
 		t.Errorf("with a sign-in: %+v", after)
+	}
+}
+
+// A server that came with a key has nothing from before it. After a second key its settings still say
+// that it needs both.
+func TestClearTheKeysOfAServerThatCameWithOne(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Setenv("KEY", "private-value")
+	url := readManifest(t, path).Servers["sentry"].URL
+	if err := keyStore(t, home).PutHeader(onboard.HeaderRef("sentry", "X-Api-Key"), url, "private-value"); err != nil {
+		t.Fatal(err)
+	}
+	succeeds(t, "vault set-header sentry X-Org-Key --from-env KEY")
+	succeeds(t, "vault clear-headers sentry", "It needs new ones:\n  mcpscope vault set-header sentry X-Api-Key --value-stdin\n  mcpscope vault set-header sentry X-Org-Key --value-stdin\nIf it has")
+	if srv := readManifest(t, path).Servers["sentry"]; len(srv.Headers) != 2 || srv.BeforeKey != nil || hasKey(keyStore(t, home), srv) {
+		t.Errorf("without the keys: %+v", srv)
 	}
 }
 
