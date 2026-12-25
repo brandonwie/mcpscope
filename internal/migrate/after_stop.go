@@ -172,7 +172,7 @@ func (r *restoration) nameGone() {
 		if rel := item.target().SnapshotRel; rel != "" {
 			copied = " The backup has a copy in " + renderer.Tilde(filepath.Join(r.bundle, rel)) + "."
 		}
-		r.skip("This is gone since then, and MCPScope did not take it away, so it stays away: %s.%s", inWords(others), copied)
+		r.skip("This is gone since then, and that change did not take it away, so it stays away: %s.%s", inWords(others), copied)
 	}
 }
 

@@ -483,7 +483,8 @@ func (r *restoration) textBack(item *BackedUpItem, taken takenEntries, saved, no
 	if now == nil && r.wentAway(item) {
 		return nil, nil, nil // see nameGone
 	}
-	if now == nil && (!global || item.AfterSHA256 == "absent") {
+	whole := r.rec.Finished() || item.AfterSHA256 == "" || slices.Contains(r.asLeft, item.OriginalPath) // else its owner took his part away
+	if now == nil && (!global && whole || item.AfterSHA256 == "absent") {
 		return saved, nil, nil // it is gone, or there were only entries of MCPScope in it, so it comes back as a whole
 	}
 	taken.removed, notes = r.missing(item, taken, saved, now)

@@ -484,7 +484,7 @@ func TestWhatIsGoneAfterAStopStaysAway(t *testing.T) {
 			}
 			stopped := s.last().ID
 			work(s)
-			sentence := "This is gone since then, and MCPScope did not take it away, so it stays away: " + what + ". The backup has a copy in ~/.mcpscope/backups/" + stopped + "/objects/"
+			sentence := "This is gone since then, and that change did not take it away, so it stays away: " + what + ". The backup has a copy in ~/.mcpscope/backups/" + stopped + "/objects/"
 			if again {
 				rep := connect()
 				said := strings.Join(rep.Notes, " ")
@@ -508,5 +508,42 @@ func TestWhatIsGoneAfterAStopStaysAway(t *testing.T) {
 				t.Fatalf("%s, stopped before step %d", what, step)
 			}
 		}
+	}
+}
+
+// The record of a file that stays away stays away too. It said that the servers in the file are lost, and asked to bring them
+// back or to delete one more backup.
+func TestWhatStaysAwayIsNotLost(t *testing.T) {
+	s, _, connect := ownWork(t)
+	id := connect().BackupID
+	if !s.stopAt(3, func() { s.restore(id) }) { // the entries of MCPScope are out of the files
+		t.Fatal("it was not stopped")
+	}
+	s.must(os.Remove(s.at("web-app/.mcp.json")))
+	rep := s.restore(s.last().ID)
+	if len(rep.Skipped) != 1 || !strings.Contains(rep.Skipped[0], "so it stays away: the server postgres-local in ~/web-app/.mcp.json.") {
+		t.Errorf("%q", rep.Skipped)
+	}
+	_, err := renderer.Render(s.settings(), renderer.Options{StateDir: s.state})
+	s.must(err)
+	if lost := lostBefore(s.state); len(lost) != 0 {
+		t.Errorf("%+v", lost)
+	}
+}
+
+// After a stop the service writes its files again, also one that the owner deleted in the meantime. Then the whole old file
+// came back, because only entries of MCPScope were in the new one.
+func TestAFileThatTheServiceWroteAgain(t *testing.T) {
+	s, _, connect := ownWork(t)
+	if !s.stopAt(4, func() { connect() }) {
+		t.Fatal("it was not stopped")
+	}
+	stopped, file := s.last().ID, s.at("web-app/.mcp.json")
+	s.must(os.Remove(file))
+	_, err := renderer.Render(s.settings(), renderer.Options{StateDir: s.state})
+	s.must(err)
+	s.says(s.restore(stopped), "so it stays away: the server postgres-local in ~/web-app/.mcp.json.")
+	if text := s.read(file); !strings.Contains(text, "my-linear") || !strings.Contains(text, notionEntry[:8]) || strings.Contains(text, "postgres-local") {
+		t.Errorf("%s", text) // the change took the other two
 	}
 }

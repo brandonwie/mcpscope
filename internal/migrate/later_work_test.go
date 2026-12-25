@@ -298,6 +298,24 @@ func TestARestoreTakesOnlyItsLinesOutOfTheExcludeFile(t *testing.T) {
 	}
 }
 
+// The receipts can know a line that is not in the file any more: a disconnect left the files, and then their owner cleaned
+// one of them up. A restore put that line back, so Git did not see the file of the owner.
+func TestARestoreBringsNoOldLineBack(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"claude", "codex"} })
+	s.disconnect("web-app", false)
+	s.write(filepath.Join(web, ".codex", "config.toml"), "model = \"o3\"\n")
+	s.edit("web-app/.git/info/exclude", "/.codex/config.toml\n", "")
+	before := s.work()
+	rep := s.restore(s.connect(web, with("notion"), onlyClaude).BackupID)
+	if len(rep.Skipped) != 0 {
+		t.Errorf("%q", rep.Skipped)
+	}
+	s.same("after the restore", s.work(), before)
+}
+
 // An empty group says something too. A restore took those of the owner away, together with those that MCPScope had made.
 func TestARestoreLeavesTheEmptyGroupsOfTheOwner(t *testing.T) {
 	s := newSandbox(t)

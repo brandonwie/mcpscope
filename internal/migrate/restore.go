@@ -495,7 +495,7 @@ func (r *restoration) putReceiptsBack() error {
 }
 
 // recordGoesBack reports whether a saved record about a folder is right again after the restore, because
-// the entries that it is about come back.
+// the entries that it is about come back. The record of a file that stays away would call its servers lost.
 func (r *restoration) recordGoesBack(key, folder string) bool {
 	if strings.HasSuffix(key, "#"+folder) { // it is about Claude Code's own settings
 		return len(r.globals) > 0 && r.cleans(folder, "claude")
@@ -504,7 +504,7 @@ func (r *restoration) recordGoesBack(key, folder string) bool {
 		return true
 	}
 	return slices.ContainsFunc(r.files, func(item *BackedUpItem) bool {
-		return key == item.OriginalPath || within([]string{item.OriginalPath}, key)
+		return key == item.OriginalPath && !r.wentAway(item) || within([]string{item.OriginalPath}, key)
 	})
 }
 
@@ -639,23 +639,33 @@ func (r *restoration) hideFiles() error {
 	return err
 }
 
-// showFiles takes out the lines that the change added, unless something still needs them. All others stay as they
-// are, because in this file the order counts too.
+// showFiles takes out the lines that the change added, and those that this restore added for a while, unless something
+// still needs them. All others stay as they are, because in this file the order counts too.
 func (r *restoration) showFiles() error {
 	settings := r.next
 	if settings == nil {
 		settings = r.now
 	}
+	renderer.RemoveTemps(renderer.Options{StateDir: r.state}, r.folders...) // a folder that went away can have left something
 	return r.eachExclude(func(item *BackedUpItem, _, added []string, dir string) error {
+		saved, err := item.content(r.bundle)
+		if err != nil {
+			return err
+		}
+		was := lineSet(saved)
+		for _, line := range namesIn(r.undo.at(item.OriginalPath).Added) {
+			if !slices.Contains(was, line) {
+				added = append(added, line)
+			}
+		}
 		if _, err := r.undo.options().DropExcludeLines(settings, item.OriginalPath, dir, added); err != nil {
 			return err
 		}
-		err := r.undo.editFile(item.OriginalPath, 0, func(now []byte) ([]byte, error) {
-			saved, err := item.content(r.bundle)
-			if slices.Equal(lineSet(now), lineSet(saved)) && (r.onlyOurs(item, now) || bytes.Equal(bytes.TrimSpace(now), bytes.TrimSpace(saved))) {
-				return saved, err // word for word
+		err = r.undo.editFile(item.OriginalPath, 0, func(now []byte) ([]byte, error) {
+			if slices.Equal(lineSet(now), was) && (r.onlyOurs(item, now) || bytes.Equal(bytes.TrimSpace(now), bytes.TrimSpace(saved))) {
+				return saved, nil // word for word
 			}
-			return now, err
+			return now, nil
 		})
 		item.removeFolders()
 		return err
