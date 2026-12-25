@@ -1,3 +1,4 @@
+import Foundation
 import MCPScopeCore
 
 /// The first lines of a place. They answer "is everything fine?", and if not, what to do about it.
@@ -27,17 +28,26 @@ public struct Answer: Equatable, Sendable {
 extension AppStore {
     public func answer(for scope: Answer.Scope = .everything) -> Answer {
         guard snapshot != nil else {
-            guard let loadError else { return Answer(lines: [.init(id: "reading", glyph: .working, title: "Reading the state…")]) }
-            return Answer(lines: [.init(id: "unreadable", glyph: .critical, title: "MCPScope cannot read its state", detail: loadError)])
+            return Answer(lines: unreadable.isEmpty ? [.init(id: "reading", glyph: .working, title: "Reading the state…")] : unreadable)
         }
         if isServiceStarting {
             return Answer(lines: [.init(id: "starting", glyph: .working, title: "Starting the service…",
                                         detail: "Your servers are ready in a moment.")])
         }
         let items = attention.filter { concerns($0, scope) }
-        let problems = items.filter { $0.severity != .info }.map(line)
+        let problems = unreadable + items.filter { $0.severity != .info }.map(line)
         let choices = items.filter { $0.severity == .info }.map(line)
         return Answer(lines: (problems.isEmpty ? [fine(scope)] : problems) + choices)
+    }
+
+    /// Why the last read of the state failed, or nothing. An older state stays on the page, but nobody knows if it is
+    /// still true.
+    private var unreadable: [Answer.Line] {
+        guard let loadError else { return [] }
+        let older = snapshot == nil ? nil : lastUpdated.map { date in
+            "\nYou see the state from \(date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .abbreviated, time: .shortened))."
+        }
+        return [.init(id: "unreadable", glyph: .critical, title: "MCPScope cannot read its state", detail: loadError + (older ?? ""))]
     }
 
     /// A stopped service concerns every place. A server concerns each repo where it is on.
@@ -53,7 +63,7 @@ extension AppStore {
         }
     }
 
-    private func line(_ item: AttentionItem) -> Answer.Line {
+    func line(_ item: AttentionItem) -> Answer.Line {
         if let server = item.server, isSigningIn(to: server) {
             return .init(id: item.id, glyph: .working, title: "Signing in to \(server)",
                          detail: "Finish the sign-in in your browser.", problem: item, button: "Open Again")

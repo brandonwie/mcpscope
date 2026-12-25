@@ -9,9 +9,11 @@ struct AnswerBlock: View {
     @Environment(AppStore.self) private var store
     var scope: Answer.Scope = .everything
     var style: Style = .page
+    /// For a page that knows more than the status.
+    var answer: Answer?
 
     var body: some View {
-        let answer = store.answer(for: scope)
+        let answer = self.answer ?? store.answer(for: scope)
         VStack(alignment: .leading, spacing: style == .panel ? 8 : 12) {
             headline(answer.headline)
             ForEach(answer.lines.dropFirst()) { line in
@@ -49,7 +51,7 @@ struct AnswerBlock: View {
                         Text(detail).font(style == .panel ? .detail : .callout).foregroundStyle(.detail)
                     }
                 }
-                .lineLimit(style == .panel ? 2 : 4)
+                .lineLimit(style == .panel ? 2 : 6)
                 .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: Theme.gap)
@@ -60,7 +62,8 @@ struct AnswerBlock: View {
     }
 
     private func button(_ title: String, _ line: Answer.Line) -> some View {
-        Button(title) { if let problem = line.problem { store.fix(problem) } }
+        // Without an item of the status the only thing to do is to read the state again.
+        Button(title) { if let problem = line.problem { store.fix(problem) } else { store.refresh() } }
             .disabled(line.glyph != .working && line.problem.map(store.isFixing) == true)
     }
 
