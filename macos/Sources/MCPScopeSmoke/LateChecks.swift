@@ -9,7 +9,7 @@ extension MCPScopeSmoke {
     static func checkLateAnswers() async throws {
         let checks: [@MainActor () async throws -> Void] = [
             checkUnknownService, checkSeveralQuestions, checkOldPlan, checkListAfterImport, checkDeletedSelection,
-            checkBrokenSettings, checkMoveOfOldData, checkLastPause, checkLateAdd,
+            checkBrokenSettings, checkMoveOfOldData, checkLastPause, checkLateAdd, checkSecondUndo,
         ]
         for check in checks { try await check() }
     }
@@ -210,5 +210,38 @@ extension MCPScopeSmoke {
         let works = await store.addServer(draft).value
         try expect(works && store.server("figma") != nil && store.notices.last?.text == "Added figma.", "a new server: \(shelf.calls), \(store.notices)")
         try expect(store.route == .repos("web-app"), "the page where the user is by now: \(store.route)")
+    }
+
+    /// Undo needs a moment, first for the list of backups and then for the restore. A second click in that time does nothing.
+    private static func checkSecondUndo() async throws {
+        let cli = FakeBackend(), store = await store(cli, host: FakeHost())
+        store.surfaceAppeared(.window)
+        store.askToRemoveServer("notion")
+        store.accept(try value(of: store.confirmation))
+        try await eventually("a server that is gone") { store.notices.last?.backupID != nil && !store.isPending(.server("notion")) }
+        let notice = try value(of: store.notices.last), backup = PendingItem.backup(try value(of: notice.backupID))
+
+        cli.held = ["backups"]
+        let clicks = [store.askToUndo(notice), store.askToUndo(notice)]
+        try await eventually("a look at the backups") { cli.calls.contains("backups") }
+        let isBusy = store.isPending(backup)
+        cli.release()
+        cli.held = ["backups"]
+        await clicks[0].value
+        try expect(isBusy && !store.isPending(backup) && store.confirmation != nil, "progress until the question is there")
+        store.cancelConfirmation()
+        cli.release()
+        await clicks[1].value
+        try expect(store.confirmation == nil, "no second question after Cancel")
+
+        await store.askToUndo(notice).value
+        cli.held = ["restore"]
+        store.accept(try value(of: store.confirmation))
+        try await eventually("a restore") { cli.calls.contains { $0.hasPrefix("restore") } }
+        let late = store.askToUndo(notice)
+        cli.release()
+        await late.value
+        try await eventually("the end of the restore") { !store.isPending(backup) }
+        try expect(store.confirmation == nil && store.notices.last?.text == "The change is undone.", "no question about a change that is undone")
     }
 }
