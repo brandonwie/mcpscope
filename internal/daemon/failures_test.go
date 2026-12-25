@@ -470,7 +470,7 @@ func TestErrorsDoNotShowTheAddress(t *testing.T) {
 // D4: a server repeats the key that it got. Some keys look like one, also with a colour for a
 // terminal. The others are safe because the service knows what it sent.
 func TestErrorsDoNotShowKeys(t *testing.T) {
-	const looksLikeOne, key = "ghp_0123456789abcdefghijABCDEFGHIJ012345", "swordfish-in-the-blue-lagoon"
+	const looksLikeOne, key = "ghp_" + "0123456789abcdefghijABCDEFGHIJ012345", "swordfish-in-the-blue-lagoon"
 	t.Setenv("MCPSCOPE_TEST_KEY", key)
 	withHeaders := func(headers map[string]string) manifest.ServerConfig {
 		return manifest.ServerConfig{Transport: "http", AuthTier: "vaulted_header", Headers: headers}

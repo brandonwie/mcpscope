@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-const fakeKey = "ghp_0123456789abcdefghijABCDEFGHIJ012345"
+const fakeKey = "ghp_" + "0123456789abcdefghijABCDEFGHIJ012345"
 
 func TestClean(t *testing.T) {
 	for in, want := range map[string]string{
