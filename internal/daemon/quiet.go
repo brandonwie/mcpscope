@@ -70,7 +70,9 @@ func (d *Daemon) connect(ctx context.Context, u upstream) error {
 	}).err
 }
 
-// answerList answers a list request at the start of a chat. The tools are never an error.
+// answerList answers a list request at the start of a chat. A server that does not answer is no error for
+// the agent then. After one, Claude Code asks for the prompts three times more, and it offers no tools of
+// the server before that.
 func (d *Daemon) answerList(ctx context.Context, w http.ResponseWriter, u upstream, session, worktree string, req rpcRequest, ev ActivityEvent, started time.Time) {
 	got := u.g.inTime(ctx, d.hub.patience(session, d.agentLimit()), requestLimit, func(ctx context.Context) reply {
 		u := u
@@ -84,15 +86,22 @@ func (d *Daemon) answerList(ctx context.Context, w http.ResponseWriter, u upstre
 		raw, status, err := d.callUpstreamToolsList(ctx, u, req, false)
 		return reply{raw, status, err}
 	})
-	if req.Method == "tools/list" {
-		if got.err != nil {
-			got.raw = d.lastTools(u, session)
-		} else {
-			d.hub.owe(session, nil)
-		}
+	switch tools := req.Method == "tools/list"; {
+	case tools && got.err != nil:
+		got.raw = d.lastTools(u, session)
+	case tools:
+		d.hub.owe(session, nil)
+	case got.err != nil && !isAnswer(got.err):
+		got.raw = d.lastPrompts(u)
 	}
 	ev.CacheStatus = got.status
 	d.finishRPC(w, u, req, ev, started, got.raw, got.err)
+}
+
+// wholeLists are the last lists of a server that somebody read to their ends.
+type wholeLists struct {
+	tools   *wholeList
+	prompts json.RawMessage
 }
 
 // wholeList is the tool list of a server as one page, because nobody can ask for the next page of a
@@ -128,24 +137,59 @@ func (u upstream) home() (st *serverState, repo string) {
 	return u.st, ""
 }
 
+// put stores value at the home of server u.
+func put[V any](memory map[*serverState]map[string]V, u upstream, value V) map[*serverState]map[string]V {
+	st, repo := u.home()
+	values := memory[st]
+	if values == nil {
+		values = map[string]V{}
+	}
+	values[repo] = value
+	return remember(memory, st, values)
+}
+
 // keepWhole remembers a whole list that just came from the server. It needs Daemon.mu.
 func (p *proxyMemory) keepWhole(u upstream, tools map[string]json.RawMessage) *wholeList {
+	lists := p.last(u)
+	lists.tools = newWholeList(tools)
+	p.whole = put(p.whole, u, lists)
+	return lists.tools
+}
+
+// last returns the last lists of a server. It needs Daemon.mu.
+func (p *proxyMemory) last(u upstream) wholeLists {
 	st, repo := u.home()
-	lists := p.whole[st]
-	if lists == nil {
-		lists = map[string]*wholeList{}
+	return p.whole[st][repo]
+}
+
+// keepPrompts remembers the prompts of a server when they came as one page.
+func (d *Daemon) keepPrompts(u upstream, raw json.RawMessage) {
+	var page struct{ NextCursor json.RawMessage }
+	if json.Unmarshal(raw, &page) != nil || cursorOf(page.NextCursor) != "" {
+		return
 	}
-	lists[repo] = newWholeList(tools)
-	p.whole = remember(p.whole, st, lists)
-	return lists[repo]
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	lists := d.proxy.last(u)
+	lists.prompts = raw
+	d.proxy.whole = put(d.proxy.whole, u, lists)
+}
+
+// lastPrompts returns the last prompts of a server, or an empty list.
+func (d *Daemon) lastPrompts(u upstream) json.RawMessage {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if last := d.proxy.last(u).prompts; last != nil {
+		return last
+	}
+	return json.RawMessage(emptyLists["prompts/list"])
 }
 
 // lastTools returns the last whole list of a server, or an empty one.
 func (d *Daemon) lastTools(u upstream, session string) json.RawMessage {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	st, repo := u.home()
-	list := cmp.Or(d.proxy.whole[st][repo], noTools)
+	list := cmp.Or(d.proxy.last(u).tools, noTools)
 	d.hub.owe(session, list) // under the lock, so that no list comes unseen in between
 	return list.page
 }

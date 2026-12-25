@@ -96,7 +96,15 @@ func (c *chat) list(ctx context.Context, method, params string) string {
 	return strings.Join(names, " ")
 }
 
-func (c *chat) tools() string { return c.list(context.Background(), "tools/list", "{}") }
+func (c *chat) tools() string   { return c.first("tools/list") }
+func (c *chat) prompts() string { return c.first("prompts/list") }
+
+// first gives up after some time, because in some tests the patience of the agents never ends.
+func (c *chat) first(method string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return c.list(ctx, method, "{}")
+}
 
 // startQuiet starts a daemon that asks no server by itself. Its agents wait for a server only that long.
 func startQuiet(t *testing.T, patience time.Duration, m *manifest.Manifest) (*Daemon, *broker.Client) {
@@ -116,8 +124,30 @@ func startQuiet(t *testing.T, patience time.Duration, m *manifest.Manifest) (*Da
 	return d, client
 }
 
+const onePrompt = `"result":{"prompts":[{"name":%q}]}`
+
 func notion(url string) map[string]manifest.ServerConfig {
 	return map[string]manifest.ServerConfig{"notion": keyServer(url)}
+}
+
+// held is a request that waits at a server until the test answers it.
+type held chan func(http.ResponseWriter, json.RawMessage)
+
+// hold is the answer of a server that hangs. Call it after the start of the server, which waits for the
+// end of all requests.
+func hold(t *testing.T) (hang func(http.ResponseWriter, json.RawMessage), requests chan held) {
+	requests = make(chan held, 100)
+	end := make(chan struct{})
+	t.Cleanup(func() { close(end) })
+	return func(w http.ResponseWriter, id json.RawMessage) {
+		request := make(held)
+		requests <- request
+		select {
+		case answer := <-request:
+			answer(w, id)
+		case <-end:
+		}
+	}, requests
 }
 
 // fresh waits until the service has a whole list of server id with this tool.
@@ -126,8 +156,8 @@ func fresh(t *testing.T, d *Daemon, id, tool string) {
 	waitFor(t, "a list with "+tool, func() bool {
 		d.mu.RLock()
 		defer d.mu.RUnlock()
-		for _, list := range d.proxy.whole[d.states[id]] {
-			if strings.Contains(string(list.page), `"`+tool+`"`) {
+		for _, lists := range d.proxy.whole[d.states[id]] {
+			if lists.tools != nil && strings.Contains(string(lists.tools.page), `"`+tool+`"`) {
 				return true
 			}
 		}
@@ -223,16 +253,41 @@ func TestALateListReachesTheAgents(t *testing.T) {
 	// From now on a server that hangs costs an agent nothing but the wait.
 	end := make(chan struct{})
 	defer close(end)
-	now.Store(&answers{"tools/list": func(http.ResponseWriter, json.RawMessage) { <-end }, "prompts/list": func(http.ResponseWriter, json.RawMessage) { <-end }})
+	now.Store(&answers{"tools/list": func(http.ResponseWriter, json.RawMessage) { <-end }})
 	d.cache.InvalidateServer("notion")
 	if tools := agents[0].tools(); tools != "search write" {
 		t.Errorf("a server that hangs: %q", tools)
 	}
-	// Claude Code offers the tools of a server only after it has an answer about the prompts, too.
-	started := time.Now()
-	prompts := agents[0].list(t.Context(), "prompts/list", "{}")
-	if took := time.Since(started); took > requestLimit/2 || !strings.Contains(prompts, "notion did not answer in time") {
-		t.Errorf("the prompts of a server that hangs: %q after %s", prompts, took)
+}
+
+// Claude Code offers the tools of a server only after it has an answer about the prompts, too. After an error
+// it asks for them three times more, and each time it would wait for a server that hangs.
+func TestPromptsWithoutAnAnswerAreNoError(t *testing.T) {
+	for name, tc := range map[string]struct {
+		patience time.Duration
+		answer   func(http.ResponseWriter, json.RawMessage) // or nothing for a server that hangs
+		want     string
+		reason   string
+	}{
+		"it hangs":     {50 * time.Millisecond, nil, "", "notion did not answer in time"},
+		"it hangs up":  {time.Minute, dropped, "", "notion closed the connection"},
+		"it is broken": {time.Minute, httpAnswer(http.StatusBadGateway), "error: ", "HTTP 502"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			url, now, _ := scriptedServer(t, answers{})
+			hang, _ := hold(t)
+			if tc.answer == nil {
+				tc.answer = hang
+			}
+			now.Store(&answers{"prompts/list": tc.answer})
+			d, client := startQuiet(t, tc.patience, webApp(notion(url)))
+			if got := openChat(t, d, "web-app", "notion").prompts(); !strings.HasPrefix(got, tc.want) || tc.want == "" && got != "" {
+				t.Errorf("the agent gets %q", got)
+			}
+			if ev := lastActivity(t, client); ev.Method != "prompts/list" || !strings.Contains(ev.Reason, tc.reason) {
+				t.Errorf("the activity hides the problem: %+v", ev)
+			}
+		})
 	}
 }
 
@@ -401,9 +456,9 @@ func TestNoticesDoNotGoRoundInCircles(t *testing.T) {
 	}
 }
 
-// The last list belongs to one account at one address. Everything else that a person does leaves it.
+// The last lists belong to one account at one address. Everything else that a person does leaves them.
 func TestTheLastListBelongsToOneAccount(t *testing.T) {
-	broken := &answers{"tools/list": httpAnswer(http.StatusBadGateway)}
+	broken := &answers{"tools/list": httpAnswer(http.StatusBadGateway), "prompts/list": dropped}
 	ctx := context.Background()
 	for name, tc := range map[string]struct {
 		change func(d *Daemon, client *broker.Client, url string) error
@@ -470,16 +525,21 @@ func TestTheLastListBelongsToOneAccount(t *testing.T) {
 		}, "search write"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			url, now, _ := scriptedServer(t, answers{})
+			url, now, _ := scriptedServer(t, answers{"prompts/list": rpcAnswer(onePrompt, "search")})
 			d, client := startQuiet(t, time.Minute, webApp(notion(url)))
-			if got := openChat(t, d, "web-app", "notion").tools(); got != "search write" {
-				t.Fatalf("a server that works: %q", got)
+			agent := openChat(t, d, "web-app", "notion")
+			if tools, prompts := agent.tools(), agent.prompts(); tools != "search write" || prompts != "search" {
+				t.Fatalf("a server that works: %q and %q", tools, prompts)
 			}
 			now.Store(broken)
 			noErr(t, tc.change(d, client, url))
 			d.cache.InvalidateServer("notion")
-			if got := openChat(t, d, "web-app", "notion").tools(); got != tc.want {
+			agent = openChat(t, d, "web-app", "notion")
+			if got := agent.tools(); got != tc.want {
 				t.Errorf("the agent gets %q, want %q", got, tc.want)
+			}
+			if got := agent.prompts(); got != strings.TrimSuffix(tc.want, " write") {
+				t.Errorf("the prompts are %q", got)
 			}
 		})
 	}

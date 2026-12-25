@@ -40,9 +40,9 @@ type proxyMemory struct {
 	kept map[*serverState]bool
 	// lists has the tool lists that came in pages so far, see tools.go. Guarded by Daemon.mu.
 	lists map[*serverState]*toolList
-	// whole has the last whole tool list of each server, by the repository for a local one, see quiet.go.
+	// whole has the last whole lists of each server, by the repository for a local one, see quiet.go.
 	// Guarded by Daemon.mu.
-	whole map[*serverState]map[string]*wholeList
+	whole map[*serverState]map[string]wholeLists
 	// For tests. Zero stands for requestLimit, searchLimit and agentPatience.
 	listLimit, searchLimit, patience time.Duration
 }
@@ -446,6 +446,8 @@ func (d *Daemon) callUpstreamToolsList(ctx context.Context, u upstream, req rpcR
 		raw, err := d.forwardGranted(ctx, u, req)
 		if req.Method == "tools/list" {
 			d.learnTools(u, cursor, raw, err)
+		} else if atStart(req) && err == nil {
+			d.keepPrompts(u, raw)
 		}
 		var refusal *upstreamRPCError
 		if cursor != "" && errors.As(err, &refusal) {
