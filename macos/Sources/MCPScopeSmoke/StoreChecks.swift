@@ -302,6 +302,13 @@ extension MCPScopeSmoke {
         cli.revision += 1
         await early.refresh().value
         try expect(early.server("linear")?.signIn == .notNeeded && early.server("notion")?.signIn == .signedIn, "what a pause hides")
+
+        // Agents cannot use a server that is on nowhere.
+        cli.on = cli.on.mapValues { $0.merging(["linear": false]) { $1 } }
+        cli.revision += 1
+        await early.refresh().value
+        await early.signIn(to: "linear").value
+        try expect(early.notices.last?.text == "linear needs no sign-in. Turn it on in a repository to use it.", "what comes next: \(early.notices)")
     }
 
     // MARK: The event stream

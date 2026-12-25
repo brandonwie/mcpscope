@@ -236,13 +236,14 @@ extension MCPScopeSmoke {
         store.askToRemoveKey(of: "github")
         try expect(store.confirmation?.title == "Remove the saved key for github?" && store.confirmation?.button == "Remove Key"
                    && store.confirmation?.isDestructive == true
-                   && store.confirmation?.message == "MCPScope deletes the key and cannot show it again. If the key took the place of a sign-in, github uses that "
-                       + "sign-in again. If not, every repository and every agent on this Mac loses github until you enter a key again.",
+                   && store.confirmation?.message == "MCPScope deletes the key and cannot show it again. Every repository and every agent on this Mac loses "
+                       + "github until you enter a key again, unless github also has a sign-in or needs none.",
                    "the question before a key is gone: \(store.confirmation?.message ?? "")")
         store.confirmation.map(store.accept)
         try await eventually("a removed key") { shelf.calls == ["no key github"] && store.notices.last?.text == "Removed the key for github." }
         store.askToSignOut(of: "notion")
-        try expect(store.confirmation?.title == "Sign out of notion?" && store.confirmation?.button == "Sign Out", "the question before a sign-out")
+        try expect(store.confirmation?.title == "Sign out of notion?" && store.confirmation?.button == "Sign Out"
+            && store.confirmation?.message.hasSuffix("can use notion with your account until you sign in again.") == true, "the question before a sign-out")
     }
 
     /// What agents lose with a server, and what a restore brings back: the key, but never a sign-in.

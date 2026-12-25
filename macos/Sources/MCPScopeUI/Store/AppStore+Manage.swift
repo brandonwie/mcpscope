@@ -59,11 +59,11 @@ extension AppStore {
     }
 
     /// Asks if the saved key of this server should be deleted. The state does not tell if the key took the place of a sign-in,
-    /// so the question says what happens then and what happens else.
+    /// or if the server also lets somebody in without a key.
     public func askToRemoveKey(of server: String) {
         ask("Remove the saved key for \(server)?",
-            "MCPScope deletes the key and cannot show it again. If the key took the place of a sign-in, \(server) uses that sign-in again. "
-                + "If not, every repository and every agent on this Mac loses \(server) until you enter a key again.",
+            "MCPScope deletes the key and cannot show it again. Every repository and every agent on this Mac loses \(server) until you "
+                + "enter a key again, unless \(server) also has a sign-in or needs none.",
             button: "Remove Key", isDestructive: true, about: .server(server)) { [self] in
             change(.server(server), failure: "Could not remove the key for \(server)") { [self] in
                 try await backend.removeKeys(of: server)

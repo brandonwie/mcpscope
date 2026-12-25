@@ -256,7 +256,8 @@ extension AppStore {
         change(.server(server), failure: "Could not start the sign-in to \(server)") { [self] in
             let start = try await backend.loginBroker(server: self.server(server)?.brokerKey ?? server)
             guard !start.isNotNeeded else {
-                return post(.info, "\(server) needs no sign-in. Agents can use it already.", about: .server(server))
+                let next = use(of: server).active.isEmpty ? "Turn it on in a repository to use it." : "Agents can use it already."
+                return post(.info, "\(server) needs no sign-in. \(next)", about: .server(server))
             }
             if start.browserOpened == false { host?.open(try signInPage(start.authURL)) }
             waitForSignIn(to: server)
@@ -291,7 +292,9 @@ extension AppStore {
     /// Asks if the saved sign-in of this server should be deleted. `askToRemoveKey(of:)` does the same for a key.
     public func askToSignOut(of server: String) {
         ask("Sign out of \(server)?",
-            "MCPScope deletes the saved sign-in from this Mac. Every repository and every agent on this Mac loses \(server) until you sign in again.",
+            // Some servers also work without an account.
+            "MCPScope deletes the saved sign-in from this Mac. No repository and no agent on this Mac can use \(server) with your account "
+                + "until you sign in again.",
             button: "Sign Out", isDestructive: true, about: .server(server)) { [self] in
             change(.server(server), failure: "Could not sign out of \(server)") { [self] in
                 try await backend.logoutBroker(server: self.server(server)?.brokerKey ?? server)
