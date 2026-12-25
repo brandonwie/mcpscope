@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -115,6 +117,9 @@ func (c *change) savePlaces(m *manifest.Manifest, slug string, agents []string, 
 		if err := c.save(p.Kind, p.Agent, p.Path); err != nil {
 			return err
 		}
+		if p.Moved {
+			c.at(p.Path).Moved = true
+		}
 	}
 	return nil
 }
@@ -131,7 +136,7 @@ func (c *change) plan(after *manifest.Manifest) error {
 
 // noteSettings keeps a copy of the settings after the change.
 func (c *change) noteSettings(path string) error {
-	after, raw, err := describe(path)
+	after, raw, err := describe(realPath(path))
 	if err != nil || after.EntryType != "file" {
 		return err
 	}
@@ -204,24 +209,21 @@ func (c *change) completeVault(item *BackedUpItem, stateDir string) error {
 }
 
 // completeFile notes how the change left a file of a repository, because it also saves files that it
-// then does not have to touch. It can bring servers of the owner into a file when it is a restore.
+// then does not have to touch. The entries tell a restore what to take back when the file is another one
+// by then.
 func (c *change) completeFile(item *BackedUpItem) error {
-	saved, err := item.content(c.bundle)
+	now, _, err := describe(item.OriginalPath)
 	if err != nil {
 		return err
 	}
-	now, text, err := describe(item.OriginalPath)
-	if err != nil {
-		return err
+	if item.AfterSHA256, item.AfterMode = now.sum(), now.Mode; !item.isConfig() && item.EntryType != "symlink" {
+		return nil
 	}
-	item.AfterSHA256 = now.sum()
-	_, added := compareGlobals(item.OriginalPath, saved, text)
-	for _, e := range added {
-		if !e.server().AlreadyBrokered {
-			item.Added = append(item.Added, e.EntryRef)
-		}
+	f, saved, text, err := item.around(c.bundle)
+	if err == nil {
+		item.ByEntry = item.note(f, saved, text)
 	}
-	return nil
+	return err
 }
 
 func (c *change) completeGlobal(item *BackedUpItem) error {
@@ -229,26 +231,43 @@ func (c *change) completeGlobal(item *BackedUpItem) error {
 	if err != nil {
 		return err
 	}
-	now, err := os.ReadFile(item.OriginalPath)
-	if err != nil && !os.IsNotExist(err) {
+	now, text, err := describe(realPath(item.OriginalPath))
+	if err != nil {
 		return err
 	}
-	item.noteGlobal(saved, now) // so far it had the plan
+	item.AfterSHA256 = now.sum()
+	item.ByEntry = item.note(item.config(), saved, text) // so far it had the plan
 	return nil
 }
 
-// noteGlobal notes which servers a change takes out of a global config, and which ones it puts there.
-func (item *BackedUpItem) noteGlobal(before, after []byte) {
-	removed, added := compareGlobals(item.OriginalPath, before, after)
-	item.Removed, item.Added = nil, nil
-	for _, e := range removed {
-		item.Removed = append(item.Removed, e.EntryRef)
-	}
-	for _, e := range added {
-		if !e.leadsToMCPScope() { // MCPScope finds its own entries again without a list
-			item.Added = append(item.Added, e.EntryRef)
+// note says which entries a change takes out of a config file, and which ones it puts there. It is not ok
+// when nobody can compare the two texts.
+func (item *BackedUpItem) note(f configFile, before, after []byte) (ok bool) {
+	removed, added, ok := f.compare(before, after)
+	item.Removed, item.Added = refsOf(removed), refsOf(added)
+	return ok
+}
+
+// around returns the saved text of the config file of a repository that an item is about, and the text of
+// today. The item can also be a link to its folder. Such a folder has at least the file with the servers.
+func (item *BackedUpItem) around(bundle string) (f configFile, saved, now []byte, err error) {
+	f = configFile{item.OriginalPath, true}
+	name, behind := serverFile[item.Vendor], item.Referent
+	if item.EntryType == "symlink" && name != "" && filepath.Base(f.path) != name {
+		f.path = filepath.Join(f.path, name)
+		if behind != nil && behind.EntryType == "dir" {
+			saved, err = readFile(filepath.Join(bundle, behind.SnapshotRel, name))
 		}
+	} else {
+		saved, err = item.content(bundle)
 	}
+	if err != nil {
+		return f, nil, nil, err
+	}
+	if now, err = readFile(f.path); errors.Is(err, syscall.EISDIR) {
+		err = nil // the item is a whole folder
+	}
+	return f, saved, now, err
 }
 
 // manifests returns the settings of MCPScope before and after the change. Settings that did not
@@ -285,17 +304,32 @@ func emptyManifest(broker manifest.BrokerConfig) *manifest.Manifest {
 // content returns the saved text of a file, also when it is behind a link. It is nil when there
 // was no file.
 func (item *BackedUpItem) content(bundle string) ([]byte, error) {
-	if item.Referent != nil {
-		item = item.Referent
-	}
-	if item.EntryType != "file" {
+	if item = item.file(); item.EntryType != "file" {
 		return nil, nil
 	}
 	return os.ReadFile(filepath.Join(bundle, item.SnapshotRel))
 }
 
+// putTextBack writes the saved text of a file word for word. now is the file that has its place today, with its
+// text: it can be behind a link that the user made since then.
+func (item *BackedUpItem) putTextBack(bundle string, now BackedUpItem, text []byte) error {
+	saved, err := item.content(bundle)
+	if err != nil {
+		return err
+	}
+	return now.replace(text, saved, os.FileMode(item.file().Mode))
+}
+
+// file returns what a saved link leads to, or the item itself.
+func (item *BackedUpItem) file() *BackedUpItem {
+	if item.Referent != nil {
+		return item.Referent
+	}
+	return item
+}
+
 // rollbackError undoes a change that failed with cause. Its caller holds the locks, which
-// Restore would wait for.
+// Restore would wait for. The backup goes away only when everything is as it was before.
 func rollbackError(stateDir, id string, cause error) error {
 	rec, err := readReceipt(stateDir, id)
 	if err == nil {
@@ -309,13 +343,15 @@ func rollbackError(stateDir, id string, cause error) error {
 
 // rollback puts everything back that the backup holds. Unlike a restore it is exact, because the
 // change was stopped a moment ago and there is no later work yet. It goes on after an error, so
-// that as much as possible comes back.
+// that as much as possible comes back. At the end it looks at everything, and names what is not as
+// it was: a write that reports no error can still have gone to another place.
 func (rec *BackupRecord) rollback(bundle string) error {
 	items := rec.restoreItems(false)
 	if err := verifySnapshots(bundle, items); err != nil {
 		return err
 	}
-	var failed error
+	slices.Reverse(items) // the settings go back last
+	slices.SortStableFunc(items, func(a, b BackedUpItem) int { return foldersFirst(&a, &b) })
 	steps := []func() error{func() error { // the files that come back can have the access token
 		for _, item := range items {
 			if item.Kind == "exclude" {
@@ -325,54 +361,99 @@ func (rec *BackupRecord) rollback(bundle string) error {
 		}
 		return nil
 	}}
-	for _, item := range slices.Backward(items) {
-		steps = append(steps, func() error {
-			if err := item.goBack(bundle); err != nil {
-				failed = errors.Join(failed, renderer.FileError(item.OriginalPath, err))
-			}
-			return nil
-		})
+	reasons := make([]error, len(items))
+	for i := range items {
+		steps = append(steps, func() error { reasons[i] = items[i].goBack(bundle); return nil })
 	}
-	return errors.Join(inOrder(steps...), failed)
+	if err := inOrder(steps...); err != nil {
+		return err
+	}
+	var left []string
+	for i, item := range items {
+		if item.isBack(bundle) { // then an error in between does not matter
+			continue
+		}
+		note := renderer.Tilde(item.OriginalPath) + " is different"
+		if reasons[i] != nil {
+			note = renderer.FileError(item.OriginalPath, reasons[i]).Error()
+		}
+		left = append(left, note)
+	}
+	if len(left) == 0 {
+		return nil
+	}
+	return fmt.Errorf("not everything is as it was before the change:\n  %s\nThe backup has these files as they were. When nothing is in the way any more, put them back with: mcpscope restore %s", strings.Join(left, "\n  "), rec.ID)
+}
+
+// foldersFirst is the order in which things go back. Folders and links come first, because files belong
+// into them. While a link stands where a folder was, a file would go to the owner of another folder.
+func foldersFirst(a, b *BackedUpItem) int { return a.rank() - b.rank() }
+
+func (item *BackedUpItem) rank() int {
+	_, err := os.Readlink(item.OriginalPath)
+	switch {
+	case item.EntryType == "dir":
+		return -2
+	case item.EntryType == "symlink", err == nil:
+		return -1
+	}
+	return 0
 }
 
 // goBack makes a path what it was before the change.
 func (item *BackedUpItem) goBack(bundle string) error {
 	now, _, err := describe(item.OriginalPath)
-	if err != nil || item.sameAs(now) {
+	switch {
+	case err != nil || item.sameAs(now):
 		return err
-	}
-	if item.EntryType == "absent" && item.Kind != "destination" && now.EntryType == "dir" && now.sum() != item.AfterSHA256 {
+	case item.Kind == "referent" && now.EntryType != "absent":
+		return nil // it is behind a link of the owner, and no change writes there
+	case item.RealDir != "" && realPath(filepath.Dir(item.OriginalPath)) != item.RealDir:
+		return errors.New("its folder is a link to another one now")
+	case item.Kind == "global_config" && now.EntryType != "absent" && (item.EntryType == "symlink") != (now.EntryType == "symlink"):
+		return errors.New("another program put something else in its place") // no change does that there
+	case item.Kind == "global_config" && item.EntryType != "symlink":
+		if err = item.putGlobalBack(bundle); errors.Is(err, errNoGlobal) { // without entries, only the whole text helps
+			err = item.putBack(bundle, now)
+		}
+		return err
+	case item.EntryType == "absent" && item.Kind != "destination" && now.EntryType == "dir" && now.sum() != item.AfterSHA256:
 		return errors.New("there is a folder now that has other files") // see restoration.capture
 	}
-	if err = item.putGlobalBack(bundle); errors.Is(err, errNoGlobal) {
-		err = item.putBack(bundle, now)
-	}
-	return err
+	return item.putBack(bundle, now)
 }
 
 // putGlobalBack takes back what a change did to a global agent config, which the agent can have
-// written in the same moment. It is errNoGlobal when it is not such a file.
+// written in the same moment. The file behind a link has an item of its own.
 func (item *BackedUpItem) putGlobalBack(bundle string) error {
-	if item.Kind != "global_config" || item.EntryType != "file" {
-		return errNoGlobal
-	}
 	saved, err := item.content(bundle)
 	if err != nil {
 		return err
 	}
-	return editGlobal(item.OriginalPath, func(now []byte) ([]byte, error) {
-		var removed, added []EntryRef
-		out, in := compareGlobals(item.OriginalPath, saved, now)
-		for _, e := range out {
-			removed = append(removed, e.EntryRef)
+	return editFile(item.OriginalPath, os.FileMode(item.Mode), func(now []byte) ([]byte, error) {
+		if now == nil {
+			return saved, nil
 		}
-		for _, e := range in {
-			added = append(added, e.EntryRef)
-		}
-		text, _, err := takeBack(item.OriginalPath, saved, now, removed, added)
+		f := item.config()
+		removed, added, _ := f.compare(saved, now)
+		text, _, err := f.takeBack(saved, now, takenEntries{refsOf(removed), refsOf(added)})
 		return text, err
 	})
+}
+
+// isBack reports whether a path is as the backup has it. Of a global agent config only the servers count,
+// because its agent can have changed the rest in the meantime.
+func (item *BackedUpItem) isBack(bundle string) bool {
+	now, text, err := describe(item.OriginalPath)
+	if err != nil || item.sameAs(now) {
+		return err == nil
+	}
+	saved, err := item.content(bundle)
+	if err != nil || item.Kind != "global_config" || item.EntryType == "symlink" || now.EntryType != "file" {
+		return false
+	}
+	removed, added, ok := item.config().compare(saved, text)
+	return ok && len(removed)+len(added) == 0
 }
 
 // putBack makes a path what it was. now says what is there.
@@ -417,21 +498,26 @@ func (item *BackedUpItem) remove(now BackedUpItem) error {
 	if err := remove(item.OriginalPath); err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	item.removeFolders()
+	return nil
+}
+
+// removeFolders removes the folders above a path that were not there before the change.
+func (item *BackedUpItem) removeFolders() {
 	dir := filepath.Dir(item.OriginalPath)
 	for range item.NewFolders {
-		if os.Remove(dir) != nil { // somebody else uses it
-			return nil
+		if err := syscall.Rmdir(dir); err != nil && !os.IsNotExist(err) { // somebody else uses it, or put a link there
+			return
 		}
 		dir = filepath.Dir(dir)
 	}
-	return nil
 }
 
 // ownFiles are the files that MCPScope puts into a folder where an old version had a link, and
 // serverFile the one of them with the servers.
 var (
 	ownFiles   = map[string][]string{"codex": {"config.toml"}, "agy": {"plugin.json", "mcp_config.json"}}
-	serverFile = map[string]string{"codex": "config.toml", "agy": "mcp_config.json"}
+	serverFile = map[string]string{"claude": ".mcp.json", "codex": "config.toml", "agy": "mcp_config.json", "opencode": "opencode.json"}
 )
 
 // clear makes room for a link. A real folder goes away only when nobody else has files in it.

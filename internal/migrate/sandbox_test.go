@@ -164,6 +164,14 @@ func (s *sandbox) last() BackupRecord {
 	return list[0]
 }
 
+// forget removes backups. A test that makes many of them in a moment would get ahead of the clock.
+func (s *sandbox) forget(ids ...string) {
+	s.Helper()
+	for _, id := range ids {
+		s.must(os.RemoveAll(filepath.Join(backupsRoot(s.state), id)))
+	}
+}
+
 // tree returns all files below some folders with their mode and text, without Git's own files
 // and the backups.
 func (s *sandbox) tree(dirs ...string) map[string]string {
@@ -210,6 +218,16 @@ func (s *sandbox) files() map[string]string {
 	return all
 }
 
+// records lists the repositories of which the renderer still knows something.
+func (s *sandbox) records() (names []string) {
+	s.Helper()
+	found, _ := os.ReadDir(manifest.ReceiptsDir(s.state)) // without the folder there are none
+	for _, file := range found {
+		names = append(names, file.Name())
+	}
+	return names
+}
+
 // work returns the files of a home folder without the ones that MCPScope keeps for itself. A folder
 // that goes and comes again can get another mode.
 func (s *sandbox) work() map[string]string {
@@ -249,9 +267,13 @@ func (s *sandbox) hidden(when string, dirs ...string) {
 	for _, dir := range dirs {
 		out, err := exec.Command("git", "-C", dir, "ls-files", "-z", "--others", "--exclude-standard").Output()
 		s.must(err)
-		for _, rel := range strings.Split(string(out), "\x00") {
-			if rel != "" && strings.Contains(s.read(filepath.Join(dir, rel)), token) {
-				s.Errorf("%s: Git sees %s with the access token", when, filepath.Join(dir, rel))
+		for _, rel := range strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+			path := filepath.Join(dir, rel)
+			if _, err := os.Readlink(path); err == nil {
+				continue // Git keeps only the target of a link
+			}
+			if rel != "" && strings.Contains(s.read(path), token) {
+				s.Errorf("%s: Git sees %s with the access token", when, path)
 			}
 		}
 	}

@@ -55,7 +55,7 @@ func RestoreBackup(stateDir, backupID string) (*RestoreReport, error) {
 		rep:   &RestoreReport{BackupID: backupID, RestoredItems: []string{}, RemovedPaths: []string{}, Skipped: []string{}},
 		gone:  map[string]manifest.ServerConfig{},
 		back:  map[string]manifest.ServerConfig{},
-		notes: map[string]string{},
+		notes: map[string]string{}, rest: map[string][]byte{},
 	}}
 	if err := manifest.WithLock(settings.OriginalPath, r.withKeys); err != nil {
 		return nil, err
@@ -93,7 +93,9 @@ func (r serverRestore) run() error {
 	}
 	rec := BackupRecord{Kind: "restore", RestoreOf: r.rec.ID, Server: r.name, ManifestPath: r.rec.ManifestPath}
 	id, err := withBackup(r.state, rec, r.capture, func() error {
-		return inOrder(r.hideFiles, r.putFilesBack, r.putReceiptsBack, r.saveSettings, r.writeEntries, r.showFiles)
+		return inOrder(slices.Concat(
+			[]func() error{r.hideFiles, r.putReceiptsBack}, r.fileSteps(), []func() error{r.saveSettings, r.writeEntries, r.showFiles},
+		)...)
 	})
 	if err == nil {
 		err = r.changeKeys(id)
@@ -240,13 +242,14 @@ func (r serverRestore) planFiles() {
 	}
 	for _, slug := range sortedKeys(r.next.Repos) {
 		folders := renderer.Folders(r.next, slug)
-		known := slices.ContainsFunc(r.repos, func(repo restoredRepo) bool { return repo.slug == slug })
-		if !known && !touched(folders) {
+		n := slices.IndexFunc(r.repos, func(repo restoredRepo) bool { return repo.slug == slug })
+		if n < 0 && !touched(folders) {
 			continue
 		}
-		if !known { // the change was stopped, or the switch is the same by now
-			r.repos = append(r.repos, restoredRepo{settings: r.next, slug: slug, entry: slug})
+		if n < 0 { // the change was stopped, or the switch is the same by now
+			n, r.repos = len(r.repos), append(r.repos, restoredRepo{settings: r.next, slug: slug, entry: slug})
 		}
+		r.repos[n].folders = folders
 		r.folders = append(r.folders, folders...)
 	}
 	for i := range r.rec.Items {
@@ -319,7 +322,7 @@ func (r serverRestore) writeEntries() error {
 			case a.Status == "removed":
 				r.rep.RemovedPaths = append(r.rep.RemovedPaths, a.Path)
 			case strings.HasPrefix(a.Status, "refused") && !slices.Contains(r.inPlace, a.Path):
-				r.notes[a.Path] = fmt.Sprintf("%s: %s.", renderer.Tilde(a.Path), a.Detail)
+				r.refused(a, false)
 			}
 		}
 	}

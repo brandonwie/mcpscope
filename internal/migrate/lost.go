@@ -144,7 +144,7 @@ func (r *restoration) captureServers(c *change) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", renderer.Tilde(item.OriginalPath), err)
 		}
-		undo.noteGlobal(now, next)
+		undo.note(configFile{path: item.OriginalPath}, now, next)
 		r.rep.Skipped = append(r.rep.Skipped, notes...)
 	}
 	return nil
@@ -156,7 +156,7 @@ func (r *restoration) withServers(item *BackedUpItem, now []byte) (next []byte, 
 	if err != nil {
 		return nil, nil, err
 	}
-	return takeBack(item.OriginalPath, saved, now, item.Removed, item.Added)
+	return configFile{path: item.OriginalPath}.takeBack(saved, now, takenEntries{item.Removed, item.Added})
 }
 
 func (r *restoration) changeServers() error {

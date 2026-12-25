@@ -71,7 +71,7 @@ When installed by dragging `MCPScope.app` to `/Applications`, first launch autom
 | `mcpscope audit [--repo PATH] [--json]` | Cross-scope global + repo collision & ownership audit |
 | `mcpscope adopt [--plan-sha SHA] [--claude-local-fallback] [--takeover-foreign] [--prune-global] [--shadow] [--confirm RISKS] <repo>` | Safe backed-up migration preserving all unadopted servers. It refuses a risky effect (`worktree`, `untrack`, `prune`) until `--confirm` names it; `--dry-run` lists them |
 | `mcpscope migrate-home [--dry-run] [--json]` | Backed-up migration from legacy `~/.config/mcpscope`, `~/.local/state/mcpscope`, and `.local/mcpscope` into `~/.mcpscope/` |
-| `mcpscope restore <backup-id>` | Restore original files, symlinks, referents, and manifest from a SHA-256 backup bundle |
+| `mcpscope restore <backup-id>` | Take one change back: what it did to config files, links and settings goes away, and what you changed since then stays. The report names everything that did not come back. A restore has a backup of its own, so you can take it back too |
 | `mcpscope verify [--kill-test] <repo> <server>` | 4-stage live proxy proof + opt-in self-restoring kill-switch falsification |
 | `mcpscope render [--repo S] [--dry-run] [--check]` | Reconcile physical per-repo & linked-worktree configs with SHA-256 drift guards |
 | `mcpscope toggle <repo> <server> <on\|off> [--exposure native\|gateway] [--approve-stdio]` | Persist per-repo toggle/exposure and apply live via SSE (Plane A), `stdio-shim`, or Plane B gateway with zero repo-file churn |

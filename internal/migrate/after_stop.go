@@ -137,7 +137,7 @@ func (s *stopped) lost(item *BackedUpItem) (names []string, err error) {
 	if err != nil {
 		return nil, err
 	}
-	removed, added := compareGlobals(item.OriginalPath, saved, text)
+	removed, added, _ := configFile{path: item.OriginalPath}.compare(saved, text) // only the servers
 	for _, e := range removed {
 		has := func(ref EntryRef) bool { return ref.key() == e.key() }
 		other := slices.ContainsFunc(added, func(a globalEntry) bool { return has(a.EntryRef) && !a.server().AlreadyBrokered })

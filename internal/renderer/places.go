@@ -18,19 +18,21 @@ type Place struct {
 	Kind  string // "receipt" | "exclude" | "repo_stub" | "global_config" | "legacy", as in a backup
 	Agent string
 	Path  string
+	Moved bool // a config file of the repository that its owner put behind a link: see moved
 }
 
 // Places lists all that writing or cleaning the config of some agents may change for a
 // repository, so that a backup can hold it. Files that Git shares are never changed.
 func Places(m *manifest.Manifest, slug string, agents []string, opts Options) ([]Place, error) {
 	r := lookAt(m, slug, opts)
+	r.agents = agents
 	receipts, _, err := r.loadReceipts()
 	if err != nil {
 		return nil, err
 	}
-	list := []Place{{"receipt", "", receipts}}
+	list := []Place{{Kind: "receipt", Path: receipts}}
 	add := func(kind, agent, path string) {
-		if p := (Place{kind, agent, path}); !slices.Contains(list, p) {
+		if p := (Place{Kind: kind, Agent: agent, Path: path}); !slices.Contains(list, p) {
 			list = append(list, p)
 		}
 	}
@@ -64,6 +66,11 @@ func Places(m *manifest.Manifest, slug string, agents []string, opts Options) ([
 			add("global_config", "claude", path)
 		} else if dir != "" && !settings && !kept && slices.Contains(agents, rec.Vendor) {
 			add("repo_stub", rec.Vendor, key)
+		}
+		if dir := rec.folder(key); slices.Contains(agents, rec.Vendor) && key == ConfigFile(dir, rec.Vendor) {
+			if path := r.moved(dir, rec.Vendor); path != "" {
+				list = append(list, Place{"global_config", rec.Vendor, path, true})
+			}
 		}
 	}
 	for _, old := range r.oldNames(folders) {

@@ -91,7 +91,7 @@ func Apply(o ApplyOptions) (*ApplyResult, error) {
 				}
 				return nil
 			}
-			r.BackupID, err = migrate.OnboardTransaction(o.StateDir, o.ManifestPath, w.Path(), r.PlanSHA256, r.PrunedGlobal, check, func() error {
+			r.BackupID, err = migrate.OnboardTransaction(o.StateDir, o.ManifestPath, w.Path(), r.PlanSHA256, i.catalog, changes.updated, check, func() error {
 				for _, h := range changes.secrets {
 					if err := w.PutHeader(h.ref, h.url, h.value); err != nil {
 						return err

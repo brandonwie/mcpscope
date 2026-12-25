@@ -13,9 +13,9 @@ import (
 	"github.com/brandonwie/mcpscope/internal/scanner"
 )
 
-// guess fills in what a backup of version 0.3 does not say, and one of an import that was stopped in
-// the middle: which servers the change added, and which ones it took out of a global config.
-// It leaves out what it cannot trace to the change, because that can be later work.
+// guess fills in what a backup of version 0.3 does not say: which servers the change added, and which
+// ones it took out of a global config. It leaves out what it cannot trace to the change, because that
+// can be later work.
 func (r *restoration) guess() error {
 	later, err := r.laterSettings()
 	if err != nil {
@@ -87,14 +87,14 @@ func (r *restoration) guessGlobals(dir string, served map[string]manifest.Server
 		if g, err := parseGlobal(item.OriginalPath, now); err == nil {
 			there = g.byKey()
 		}
-		removed, _ := compareGlobals(item.OriginalPath, saved, now)
+		removed, _, _ := item.config().compare(saved, now)
 		var refs []EntryRef
 		for _, e := range removed {
 			_, changed := there[e.key()]
 			ownFolder := len(e.Object) == 1 || e.Object[1] == dir
 			switch {
-			case changed || !ownFolder || e.leadsToMCPScope():
-			case servedAs(served, e):
+			case changed || !ownFolder:
+			case e.leadsToMCPScope() || servedAs(served, e):
 				refs = append(refs, e.EntryRef)
 			default:
 				r.skip("%s was in %s before this change and is not there now. It did not come back, because nothing says that the change removed it.", e.Name, renderer.Tilde(item.OriginalPath))
@@ -126,8 +126,8 @@ func (r *restoration) laterSettings() (*manifest.Manifest, error) {
 	}
 	for i := len(list) - 1; i >= 0; i-- {
 		item := list[i].item("manifest")
-		if list[i].CreatedAt > r.rec.CreatedAt && item != nil && item.EntryType == "file" && item.OriginalPath == r.rec.item("manifest").OriginalPath {
-			return manifest.Load(filepath.Join(backupsRoot(r.state), list[i].ID, item.SnapshotRel))
+		if list[i].CreatedAt > r.rec.CreatedAt && item != nil && item.file().EntryType == "file" && item.OriginalPath == r.rec.item("manifest").OriginalPath {
+			return manifest.Load(filepath.Join(backupsRoot(r.state), list[i].ID, item.file().SnapshotRel))
 		}
 	}
 	return r.now, nil

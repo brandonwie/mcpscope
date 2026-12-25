@@ -137,7 +137,8 @@ func TestRollbackRestoresAbsentDestinationsAndSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	failure := errors.New("simulated write failure")
-	_, err := migrate.OnboardTransaction(home, path, vault, "sha", []string{link}, func() error { return nil }, func() error {
+	after := &manifest.Manifest{SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker()}
+	_, err := migrate.OnboardTransaction(home, path, vault, "sha", after, map[string][]byte{link: []byte("changed")}, func() error { return nil }, func() error {
 		for _, dest := range []string{path, vault, link} {
 			if err := os.WriteFile(dest, []byte("changed"), 0600); err != nil {
 				return err

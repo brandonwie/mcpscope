@@ -43,6 +43,11 @@ var (
 // attach brings the config of one agent in one folder in line with the manifest, or takes
 // MCPScope's entries out of it when the repository is cleaned.
 func (r *reconciler) attach(wt, v string) (err error) {
+	if r.clean {
+		if path := r.moved(wt, v); path != "" {
+			return r.cleanMoved(wt, v, path)
+		}
+	}
 	switch v {
 	case "claude":
 		err = r.attachClaude(wt)
@@ -164,8 +169,7 @@ func HasToken(text []byte) bool { return ownText.Match(text) }
 // a file without them is none of its business.
 func (r *reconciler) leave(v, wt, path, status, reason, repair string) error {
 	if r.clean {
-		raw, err := os.ReadFile(filepath.Join(wt, agentFiles[v][0]))
-		if err != nil || !ownText.Match(raw) {
+		if !r.hasOwn(ConfigFile(wt, v)) {
 			return nil
 		}
 		reason, repair = reason+", so the entries of MCPScope stay in it", ""
@@ -420,7 +424,7 @@ func (r *reconciler) cleanPlugin(text []byte, path, config string) error {
 	rec := r.files[path]
 	delete(r.files, path)
 	if text != nil && (marked("agy", path, text) || rec.SHA == digest(text)) {
-		if left, err := readFile(config); err != nil {
+		if left, err := readFile(config); err != nil && !errors.Is(err, syscall.EISDIR) {
 			return err
 		} else if left != nil && r.emptied != config {
 			return r.action("agy", path, "kept", "your own servers in "+filepath.Base(config)+" need it")

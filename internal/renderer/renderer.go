@@ -40,8 +40,10 @@ type Options struct {
 	// Takeover is set only by adoption after a verified backup. It replaces entries under the
 	// names that MCPScope answers for, and keeps every other entry.
 	Takeover bool
-	clean    bool     // take MCPScope's entries out again
-	agents   []string // only these agents; nil means those of the repository
+	// Leave tells which files cleaning does not touch. A restore cleans only what its change wrote.
+	Leave  func(dir, agent string) bool
+	clean  bool     // take MCPScope's entries out again
+	agents []string // only these agents; nil means those of the repository
 }
 
 // ErrGivenUp is the error of Options.Stopped when the caller has lost the lock of the manifest. A

@@ -60,6 +60,17 @@ func printDisconnect(rep *migrate.DisconnectReport, repo manifest.RepoConfig, cl
 	for _, note := range rep.Notes {
 		say("  note: %s\n", note)
 	}
+	for _, f := range rep.BlockedFiles {
+		who := "not for its agents" // when the whole folder is in the way
+		if f.Agent != "" {
+			who = "not for " + agentName(f.Agent)
+		}
+		say("  %s: %s: %s.", who, tilde(f.Path), f.Reason)
+		if f.Repair != "" {
+			say(" Repair it with: %s", f.Repair)
+		}
+		say("\n")
+	}
 	say("Undo with: mcpscope restore %s\n", rep.BackupID)
 }
 

@@ -2,6 +2,7 @@ package migrate
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -49,7 +50,7 @@ func (s *sandbox) asVersion03(id string) {
 	s.editBackup(id, func(rec map[string]any, items []map[string]any) {
 		delete(rec, "kind")
 		for _, item := range items {
-			for _, key := range []string{"new_folders", "after_rel", "after_sha256", "removed_entries", "added_entries", "stored_keys"} {
+			for _, key := range []string{"new_folders", "after_rel", "after_sha256", "removed_entries", "added_entries", "by_entry", "real_dir", "stored_keys"} {
 				delete(item, key)
 			}
 		}
@@ -190,7 +191,37 @@ func TestARestoreRemembersEntriesWithoutARepository(t *testing.T) {
 	last := slices.IndexFunc(list, func(rec BackupRecord) bool { return rec.Kind == "disconnect" })
 	undo = s.restore(list[last].ID).UndoBackupID
 	s.restore(undo)
-	s.same("after the second undo", s.tree(s.home), before)
+	maps.DeleteFunc(before, func(path, _ string) bool { return strings.Contains(path, "/receipts") })
+	s.same("after the second undo", s.files(), before)
+	s.git(web, "rm", "-q", "--cached", ".mcp.json")
+	s.must(os.Remove(filepath.Join(web, ".mcp.json")))
+	s.knowsItsOwn(web)
+}
+
+// Without ~/.claude.json, a connect makes one for the entries of its folder. The restore left it there, and
+// sometimes with no text in it, which is not JSON.
+func TestARestoreRemovesTheClaudeSettingsThatItsChangeMade(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {}}`)
+	s.git(web, "add", ".mcp.json")
+	claude := filepath.Join(s.home, ".claude.json")
+	fallback := func(o *AdoptOptions) { o.ClaudeLocalFallback = true }
+	id := s.connect(web, with("notion"), fallback).BackupID
+	before := s.work()
+	rep := s.restore(id)
+	if _, err := os.Lstat(claude); !os.IsNotExist(err) || !slices.Contains(rep.RemovedPaths, claude) || slices.Contains(rep.RestoredItems, claude) {
+		t.Errorf("the settings of Claude Code are still there: %q %+v", s.read(claude), rep)
+	}
+	s.restore(rep.UndoBackupID)
+	s.same("after the undo", s.work(), before)
+
+	// What Claude Code wrote into it since then stays.
+	s.write(claude, strings.Replace(s.read(claude), "{", `{"numStartups": 3,`, 1))
+	if s.restore(id); strings.Contains(s.read(claude), "127.0.0.1") || !strings.Contains(s.read(claude), `"numStartups": 3`) {
+		t.Errorf("wrong settings of Claude Code: %s", s.read(claude))
+	}
 }
 
 // Connecting again also saves the files that it does not have to change. What their owner writes
@@ -636,6 +667,16 @@ func TestRestoreSaysWhatItLeavesAlone(t *testing.T) {
 		if text := s.read(file); !strings.Contains(text, "/s/notion") || !strings.Contains(text, "postgres-mcp") || strings.Contains(strings.Join(rep.Skipped, " "), "are out of it") {
 			t.Errorf("the entries of MCPScope are in the file: %q\n%s", rep.Skipped, text)
 		}
+	})
+	t.Run("a file that MCPScope cannot write again", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion", "linear"))
+		web := s.newRepo("web-app")
+		s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+notionEntry+`}}`)
+		first := s.connect(web, with("notion"), takeover).BackupID
+		second := s.connect(web, with("linear")).BackupID
+		s.restore(first) // so the entry of the owner is there again
+		s.says(s.restore(second), "~/web-app/.mcp.json", "the entry notion", "Repair it with: mcpscope adopt ~/web-app --takeover-foreign")
 	})
 	t.Run("a worktree with an entry of its own", func(t *testing.T) {
 		s := newSandbox(t)
