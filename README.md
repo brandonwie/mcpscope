@@ -58,7 +58,8 @@ In the window:
 1. Open **Connect**. Choose the servers that your agents already have, and import them.
 2. Drop a repository on the same page. MCPScope shows what will change. Then press **Connect**.
 3. Open the page of the repository. In **Add Server…**, choose a server and then **In New Sessions**. This turns it on.
-4. Press **Sign In** where MCPScope asks for it. One sign-in is enough for all agents.
+4. Press **Sign In** where MCPScope asks for it. One sign-in is enough for all agents. A server that needs none works
+   without it.
 5. Start a new session of your agent in that repository.
 
 The same steps in the terminal:
@@ -208,8 +209,6 @@ The service listens on `127.0.0.1:8787`, only for your own computer. MCPScope ha
 
 - MCPScope does not control other computers. Only `login --ssh` reaches one, to sign in there.
 - No switch turns a server on in all repositories. You turn it on in each one.
-- A remote server that needs neither a sign-in nor a key stays signed out. It works after you give it a header that it
-  ignores: `mcpscope vault set-header docs X-Not-Used --value-stdin`. Type any text and press Return.
 
 ## More
 

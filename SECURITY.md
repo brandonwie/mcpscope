@@ -15,7 +15,7 @@ view settings of the Mac app. The folders there are `0700`: only your user can o
 | `vault/tokens.enc` | Your sign-ins, and the keys that you gave to the vault. Encrypted with AES-256-GCM |
 | `vault/vault.key` | The key for that file |
 | `run/local.token` | The access token of MCPScope, which your agents send to the local port |
-| `state/` | Paused servers, refused sign-ins, and notes on the config files that MCPScope wrote. Some notes hold a copy of your own entries, with any key in them |
+| `state/` | Paused servers, refused sign-ins, which servers need no sign-in (with a fingerprint of the address), and notes on the config files that MCPScope wrote. Some notes hold a copy of your own entries, with any key in them |
 | `backups/` | Settings and config files from before a change, with any key in them. The backup of an import also has a copy of `tokens.enc`, and that of a removed server its stored key. They stay until you delete them (`mcpscope backups delete <backup-id>`) |
 | `logs/` | Messages of the service and the error output of local servers that it started |
 
@@ -62,7 +62,9 @@ your agent sessions again. If you only delete the file, the service puts the old
 
 - the MCP servers that you add, and the sign-in servers that they name. The service also
   connects by itself: when it starts, after a failure (with pauses of up to ten minutes),
-  and to hear about changed tools;
+  to hear about changed tools, and to learn whether a remote server needs a sign-in. It
+  asks that without any key: when the server is new, after a sign-out, and when a server
+  that needed none refuses a call;
 - your own `ssh`, only for `mcpscope login <server> --ssh <host>`.
 
 There is no telemetry, no update check and no MCPScope account.
