@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -198,6 +199,7 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) (err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	removeOldTemps(dir)
 	tmp, err := os.CreateTemp(dir, ".mcpscope-*.tmp")
 	if err != nil {
 		return err
@@ -228,6 +230,17 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) (err error) {
 	}
 	tmpName = ""
 	return nil
+}
+
+// removeOldTemps removes what a write left behind when the computer stopped in the middle of it. Such
+// a file can hold the access token, and Git does not hide it.
+func removeOldTemps(dir string) {
+	files, _ := filepath.Glob(filepath.Join(dir, ".mcpscope-*.tmp"))
+	for _, path := range files {
+		if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() && time.Since(fi.ModTime()) > time.Hour {
+			_ = os.Remove(path)
+		}
+	}
 }
 
 // IsGitTracked reports whether rel is tracked by git inside repoAbs. Without an answer from Git
