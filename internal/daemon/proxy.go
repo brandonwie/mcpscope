@@ -299,7 +299,8 @@ type upstream struct {
 	writes  bool   // the request can change something at the server
 	tool    string // that the request calls, or empty
 	account int64  // the credentialStamp when the request came, so nobody gets an answer for another account
-	epoch   uint64 // of the cache when the service asked for a tool list, see trust
+	// epoch is the one of the cache when the service asked for a tool list, see trust.
+	epoch *uint64
 }
 
 func (u upstream) cacheKey(method string, params json.RawMessage) string {
@@ -419,7 +420,8 @@ func (d *Daemon) callUpstreamToolsList(ctx context.Context, u upstream, req rpcR
 	if err := u.g.ctx.Err(); err != nil {
 		return nil, "SKIP", err
 	}
-	u.epoch = d.cache.Epoch(u.key.server)
+	epoch := d.cache.Epoch(u.key.server)
+	u.epoch = &epoch
 	key := u.cacheKey(req.Method, req.Params)
 	var params struct{ Cursor json.RawMessage }
 	_ = json.Unmarshal(req.Params, &params)
@@ -608,7 +610,6 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) error {
 		st.hasResources = initRes.Capabilities != nil && len(initRes.Capabilities["resources"]) > 0 && string(initRes.Capabilities["resources"]) != "null"
 		st.hasPrompts = initRes.Capabilities != nil && len(initRes.Capabilities["prompts"]) > 0 && string(initRes.Capabilities["prompts"]) != "null"
 		st.listChanged = tools.ListChanged
-		d.proxy.distrust(st) // the server told the old session what changes, and not this one
 		st.connected = true
 		if !u.listing && !d.proxy.kept[st] {
 			st.lastError = ""
@@ -654,14 +655,22 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 				st.upstreamSession = ""
 				st.connected = false
 			})
+			d.toolsChanged(serverID) // the server told the old session what changes, and not the next one
 			if ierr := d.ensureUpstreamSession(ctx, u); ierr != nil {
 				return nil, ierr
+			}
+			if u.epoch != nil { // this list comes from the new session
+				*u.epoch = d.cache.Epoch(serverID)
 			}
 			st.mu.Lock()
 			sessID = st.upstreamSession
 			st.mu.Unlock()
 			raw, newSess, err = d.postUpstreamOnce(ctx, serverID, srv, sessID, req.Method, req.Params, false)
 		}
+	}
+	if newSess != "" && newSess != sessID { // the server goes on in another session by itself
+		d.changeServer(serverID, st, func() { st.upstreamSession = newSess })
+		d.toolsChanged(serverID)
 	}
 	var refusal *upstreamRPCError
 	if errors.As(err, &refusal) && refusal.aboutTheRequest() {
@@ -682,12 +691,7 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 		return nil, err
 	}
 	d.setRefused(serverID, 0)
-	d.changeServer(serverID, st, func() {
-		if newSess != "" {
-			st.upstreamSession = newSess
-		}
-		st.callWorks(req.Method, u.tool)
-	})
+	d.changeServer(serverID, st, func() { st.callWorks(req.Method, u.tool) })
 	if !u.listing {
 		d.works(u)
 	}
@@ -929,7 +933,12 @@ func scanEvents(body io.Reader, visit func([]byte) bool) error {
 
 func (d *Daemon) listenUpstream(ctx context.Context, id string, srv manifest.ServerConfig, sid, proto string) {
 	backoff := 2 * time.Second
-	forceRefresh := false
+	forceRefresh, again := false, false
+	defer func() {
+		if again && ctx.Err() == nil { // the server refuses what it took before, so it does not know the session any more
+			d.toolsChanged(id)
+		}
+	}()
 	for ctx.Err() == nil {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
 		if err != nil {
@@ -962,6 +971,9 @@ func (d *Daemon) listenUpstream(ctx context.Context, id string, srv manifest.Ser
 			case resp.StatusCode == http.StatusOK && strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream"):
 				forceRefresh = false
 				backoff = 2 * time.Second
+				if got := resp.Header.Get("Mcp-Session-Id"); got != "" && got != sid {
+					d.toolsChanged(id)
+				}
 				_ = scanEvents(resp.Body, func(data []byte) bool {
 					var msg struct{ Method string }
 					if json.Unmarshal(data, &msg) == nil && msg.Method == "notifications/tools/list_changed" && ctx.Err() == nil {
@@ -982,6 +994,7 @@ func (d *Daemon) listenUpstream(ctx context.Context, id string, srv manifest.Ser
 		case <-ctx.Done():
 			return
 		case <-time.After(backoff):
+			again = true
 			if backoff < 30*time.Second {
 				backoff *= 2
 				if backoff > 30*time.Second {

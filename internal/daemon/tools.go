@@ -188,17 +188,11 @@ func (l *toolList) show(st *serverState, tools map[string]bool) {
 }
 
 // listChanged forgets the pages of a list that is no longer the one of the server. So the rest of it
-// does not count. The status keeps its numbers until somebody reads the new list.
+// does not count. Each call of a tool goes to the server, until it says again that the tool only reads.
+// The status keeps its numbers until somebody reads the new list.
 func (p *proxyMemory) listChanged(st *serverState) {
 	if list := p.lists[st]; list != nil {
 		list.toolPage = toolPage{}
-	}
-	p.distrust(st)
-}
-
-// distrust forgets which tools only read. Each of their calls then goes to the server, until it says so again.
-func (p *proxyMemory) distrust(st *serverState) {
-	if list := p.lists[st]; list != nil {
 		clear(list.sure)
 	}
 }
@@ -216,7 +210,7 @@ func (d *Daemon) onlyReads(st *serverState, tool string) bool {
 func (d *Daemon) trust(u upstream, page toolPage) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	sure, current := d.proxy.listOf(u.st).sure, d.cache.Epoch(u.key.server) == u.epoch
+	sure, current := d.proxy.listOf(u.st).sure, d.cache.Epoch(u.key.server) == *u.epoch
 	for name, reads := range page.tools {
 		if !reads {
 			delete(sure, name)

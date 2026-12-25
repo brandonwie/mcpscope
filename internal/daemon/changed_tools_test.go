@@ -271,18 +271,106 @@ func TestOldListAfterAChange(t *testing.T) {
 	}
 }
 
-// A server that begins again knows nobody, so it cannot tell that its tools are other ones now.
-func TestToolsOfAServerThatBeginsAgain(t *testing.T) {
+// The same for a list from the session before. Nobody else gets it either.
+func TestOldListAfterANewSession(t *testing.T) {
 	up, d, _ := startChanging(t, remoteServer)
-	ask(d, "tools/list", "{}")
-	if from, calls := up.getPage(d, 2); from != "MISS HIT" || calls != 1 {
-		t.Fatalf("a tool that only reads: %s, and %d calls", from, calls)
-	}
+	there, goOn := up.holdFirst(t, "tools/list")
+	late := make(chan string, 1)
+	go func() { late <- ask(d, "tools/list", "{}") }()
+	reached(t, there, late)
 	up.writesNow()
 	up.change(func() { up.gone = true })
-	ask(d, "resources/read", `{"uri":"page:7"}`) // the service hears that its session is gone, and gets another one
+	ask(d, "resources/read", `{"uri":"page:7"}`)
+	goOn()
+	if list := <-late; !strings.Contains(list, `"readOnlyHint":true`) {
+		t.Fatalf("the late list is %s", list)
+	}
 	if from, calls := up.getPage(d, 2); from != "BYPASS BYPASS" || calls != 2 {
-		t.Errorf("after the new session: %s, and only %d calls reached the server", from, calls)
+		t.Errorf("after the late list: %s, and only %d calls reached the server", from, calls)
+	}
+	if list := ask(d, "tools/list", "{}"); !strings.Contains(list, `"readOnlyHint":false`) {
+		t.Errorf("the next agent gets the old list: %s", list)
+	}
+}
+
+// A server that begins again knows nobody, so it cannot tell that its tools are other ones now. The service hears of that in many
+// ways, and each of them ends what rests on the old list. The status stays as it is until somebody reads the new one.
+func TestToolsOfAServerThatBeginsAgain(t *testing.T) {
+	const page7 = `{"uri":"page:7"}`
+	nextStream := func(change func(up *changingServer)) func(up *changingServer, d *Daemon) {
+		return func(up *changingServer, d *Daemon) {
+			up.news <- "{}" // so the stream is open
+			up.change(func() { change(up) })
+			epoch := d.cache.Epoch("notion")
+			up.news <- ""
+			// The service waits 2 s before it asks for another one.
+			for end := time.Now().Add(20 * time.Second); d.cache.Epoch("notion") == epoch && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			}
+		}
+	}
+	for name, begin := range map[string]func(up *changingServer, d *Daemon){
+		"a request gets a 404": func(up *changingServer, d *Daemon) {
+			up.change(func() { up.gone = true })
+			ask(d, "resources/read", page7)
+		},
+		"it takes no new session yet": func(up *changingServer, d *Daemon) {
+			up.change(func() { up.gone, up.away = true, true })
+			ask(d, "resources/read", page7)
+			up.change(func() { up.away = false })
+		},
+		"an answer names another session": func(up *changingServer, d *Daemon) {
+			up.change(func() { up.session = "session-2" })
+			ask(d, "resources/read", page7)
+		},
+		"an error names another session": func(up *changingServer, d *Daemon) {
+			up.change(func() { up.session = "session-2" })
+			ask(d, "prompts/get", `{"name":"hello"}`)
+		},
+		"the stream of events gets a 404":            nextStream(func(up *changingServer) { up.refuses = http.StatusNotFound }),
+		"the stream of events gets a 400":            nextStream(func(up *changingServer) { up.refuses = http.StatusBadRequest }), // from older servers
+		"the stream of events names another session": nextStream(func(up *changingServer) { up.session = "session-2" }),
+	} {
+		t.Run(name, func(t *testing.T) {
+			up, d, client := startChanging(t, remoteServer)
+			ask(d, "tools/list", "{}")
+			if from, calls := up.getPage(d, 2); from != "MISS HIT" || calls != 1 {
+				t.Fatalf("a tool that only reads: %s, and %d calls", from, calls)
+			}
+			before := serverStatus(t, client, "notion")
+			up.writesNow()
+			begin(up, d)
+			if from, calls := up.getPage(d, 2); from != "BYPASS BYPASS" || calls != 2 {
+				t.Errorf("after that: %s, and only %d calls reached the server", from, calls)
+			}
+			if now := serverStatus(t, client, "notion"); now.ToolCount != before.ToolCount || now.ReadOnlyToolCount != before.ReadOnlyToolCount {
+				t.Errorf("the status had %d tools, %d only read, and now %d and %d", before.ToolCount, before.ReadOnlyToolCount, now.ToolCount, now.ReadOnlyToolCount)
+			}
+			if list := ask(d, "tools/list", "{}"); !strings.Contains(list, `"readOnlyHint":false`) {
+				t.Errorf("an agent asks for the list again and gets %s", list)
+			}
+		})
+	}
+}
+
+// Many servers forget a session that nobody used for a while, and nothing else is new. The next list brings the cache back, also when
+// the request for it is the one that finds out.
+func TestCacheAfterANewSession(t *testing.T) {
+	for name, first := range map[string]func(d *Daemon){
+		"another request finds out": func(d *Daemon) { ask(d, "resources/read", `{"uri":"page:7"}`) },
+		"the list itself":           func(d *Daemon) { d.cache.Clear() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			up, d, _ := startChanging(t, remoteServer)
+			ask(d, "tools/list", "{}")
+			up.change(func() { up.gone = true })
+			first(d)
+			if list := ask(d, "tools/list", "{}"); !strings.HasPrefix(list, "MISS") {
+				t.Errorf("the list is from the session before: %s", list)
+			}
+			if from, calls := up.getPage(d, 2); from != "MISS HIT" || calls != 1 {
+				t.Errorf("a tool that only reads: %s, and %d calls", from, calls)
+			}
+		})
 	}
 }
 
