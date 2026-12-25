@@ -81,6 +81,49 @@ extension MCPScopeSmoke {
         try expect(kept?.kind == .warning && kept?.detail?.hasSuffix("stay in it.") == true && kept?.detail?.contains("\n") == false, "a file that stays")
     }
 
+    /// The same with the real command line tool, in the temporary home of `run()`.
+    static func checkLeftovers(with cli: CLIRunner, in home: URL) async throws {
+        let root = home.appendingPathComponent("docs-site"), git = try CLIRunner(binaryURL: URL(fileURLWithPath: "/usr/bin/git"))
+        _ = try await git.runRaw(["init", "--quiet", root.path])
+        func write(_ text: String, to file: String) throws { try text.write(to: root.appendingPathComponent(file), atomically: true, encoding: .utf8) }
+        try write(#"{"mcpServers": {"linear": {"type": "http", "url": "https://linear.example/mcp"}}}"#, to: ".mcp.json")
+        try write("!.mcp.json\n", to: ".gitignore")
+        let store = AppStore(backend: cli, preferences: AppPreferences(defaults: MemoryDefaults()))
+        await store.refresh().value
+
+        // Git would see the access token in .mcp.json, so Claude Code gets the servers from its own settings.
+        await store.scan(folder: root).value
+        guard let found = store.scan.value?.repos.first else { throw Failure(description: "expected a repo: \(store.scan)") }
+        let review = ConnectReview(found, connected: store.repos)
+        try expect(!review.isBlocked && review.agents.allSatisfy(\.isOn)
+            && review.ownClaudeSettings?.hasPrefix("Git sees .mcp.json, because .gitignore has the rule !.mcp.json in line 1, so") == true,
+                   "another way for Claude Code: \(review.text) \(review.ownClaudeSettings ?? "none")")
+        await store.connect(found).value
+        let settings = try String(contentsOf: home.appendingPathComponent(".claude/.claude.json"), encoding: .utf8)
+        let config = try String(contentsOf: root.appendingPathComponent(".mcp.json"), encoding: .utf8)
+        try expect(settings.contains("/r/docs-site/") && !config.contains("/r/docs-site/") && store.repo("docs-site") != nil,
+                   "the servers in the own settings only: \(store.notices)")
+        await store.checkAgain(found).value
+        guard let after = store.scan.value?.repos.first else { throw Failure(description: "expected a repo") }
+        try expect(ConnectReview(after, connected: store.repos).glyph == .fine, "nothing left to repair: \(ConnectReview(after, connected: store.repos).text)")
+
+        // Git tracks the file of an agent that leaves, so the entries stay in it.
+        _ = try await git.runRaw(["-C", root.path, "add", "--force", ".codex/config.toml"])
+        await store.setAgents(["claude", "agy", "opencode"], of: "docs-site").value
+        try expect(store.notices.last?.kind == .warning && store.notices.last?.text == "Changed the agents of docs-site."
+            && store.notices.last?.detail?.hasSuffix(".codex/config.toml: \(tracked), so the entries of MCPScope stay in it.") == true,
+                   "a file that stays: \(store.notices)")
+
+        store.askToDisconnect("docs-site", removingFiles: true)
+        let goodbye = try await accept(store, "docs-site is disconnected.")
+        try expect(goodbye.backupID != nil, "a way back: \(goodbye)")
+        try await eventually("a repo that is gone") { store.repo("docs-site") == nil }
+        await store.askToUndo(goodbye).value
+        guard let undo = store.confirmation else { throw Failure(description: "expected a question before the undo") }
+        store.accept(undo)
+        try await eventually("a repo that is back") { store.repo("docs-site")?.vendors.count == 3 }
+    }
+
     /// The Connect page can do what the command says, so the notice leads there.
     private static func checkReviewOfRefusal() async throws {
         let cli = FakeBackend(), store = await store(cli)

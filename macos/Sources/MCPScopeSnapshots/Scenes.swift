@@ -85,7 +85,7 @@ struct Scene {
         .connect("new", "api-gateway"),
         .connect("tracked", "marketing-site"),
         .connect("no-agent", "marketing-site") { store in
-            await choose(in: store) { ($0.agents, $0.keepsTrackedClaudeConfig) = (["claude"], false) }
+            await choose(in: store) { ($0.agents, $0.usesOwnClaudeSettings) = (["claude"], false) }
         },
         .connect("one-found", "clients"),
         .connect("only-reading", "clients/storefront") { await choose(in: $0) { $0.readOnly = true } },
@@ -93,6 +93,9 @@ struct Scene {
         .connect("not-git", "meeting-notes"),
         .connect("failed", "old-prototype"),
         .connect("refused", "search-service"),
+        .connect("in-the-way", "image-resizer"),
+        .connect("left-out", "image-resizer") { await choose(in: $0) { $0.setAgent("codex", on: false) } },
+        .connect("rule", "status-page"),
         .connect("subfolder", "admin-panel/packages/api"),
         .connect("worktree", "web-app-checkout"),
         .connect("nothing", "../Downloads"),

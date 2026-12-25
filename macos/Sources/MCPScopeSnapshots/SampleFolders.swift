@@ -25,13 +25,22 @@ struct SampleFolder {
     var kept: [String] = []
     /// The name in MCPScope, when it is not the name of the folder.
     var slug: String?
-    /// The check fails, or connecting is refused.
+    /// The check fails.
     var error: String?
-    var refusal: String?
+    /// What the check says, for example when a file is in the way.
+    var explanation = ""
+    /// The files that MCPScope may not write.
+    var blocked: [[String: Any]] = []
+    /// What connecting it does besides its config files.
+    var notes: [String] = []
 
     static func global(_ server: String, _ vendor: String, _ file: String) -> [String: Any] {
         ["severity": "critical", "code": "global_direct_shadows_or_duplicates", "vendor": vendor, "server": server, "matched_server": server,
          "global_config_path": NSHomeDirectory() + "/" + file, "message": "\(server) is also in the global settings."]
+    }
+    /// A file that MCPScope may not write. The path starts at the home folder.
+    static func blocked(_ agent: String, _ file: String, _ reason: String, repair: String) -> [String: Any] {
+        ["agent": agent, "path": NSHomeDirectory() + "/" + file, "reason": reason, "repair": repair]
     }
     static func conflict(_ code: String, _ vendor: String, server: String = "", file: String, message: String? = nil) -> [String: Any] {
         ["severity": "warning", "code": code, "vendor": vendor, "server": server, "repo_config_path": file, "message": message ?? code]
@@ -53,6 +62,13 @@ struct SampleFolder {
                     File(path: ".cursor/mcp.json", vendor: "cursor", servers: [], isBroken: true),
                     File(path: ".codex/config.toml", vendor: "codex", servers: ["sentry"], part: "../storefront-login")],
             state: "unmanaged_direct", adopted: ["linear", "notion"], kept: ["slack"], slug: "storefront"),
+        "image-resizer": SampleFolder(
+            files: [File(path: ".mcp.json", vendor: "claude", servers: ["linear", "sentry"])], state: "unmanaged_direct", adopted: ["linear", "sentry"],
+            explanation: "MCPScope cannot connect this folder yet. Codex has a command for linear in ~/.codex/config.toml, and MCPScope would give "
+                + "it an address. Codex does not start in a folder with both. Remove it there with `codex mcp remove linear`, or connect "
+                + "without Codex: `mcpscope adopt ~/dev/image-resizer --takeover-foreign --vendors agy,claude,opencode`.",
+            blocked: [blocked("codex", ".codex/config.toml", "it has a command for linear, and MCPScope has an address for it. Codex does not start in "
+                              + "a folder with both", repair: "codex mcp remove linear")]),
         "design-tokens": SampleFolder(
             files: [File(path: ".mcp.json", vendor: "claude", servers: ["figma"]), File(path: ".codex/config.toml", vendor: "codex", servers: ["figma"])],
             state: "foreign_managed",
@@ -78,8 +94,15 @@ struct SampleFolder {
                 + "The same file is also open in another program, which may have saved only a part of it. MCPScope looks at a repository only when it can "
                 + "read all of its settings, so that nothing gets lost."),
         "search-service": SampleFolder(
-            files: [File(path: ".mcp.json", vendor: "claude", servers: ["sentry"])], state: "unmanaged_direct",
-            refusal: "Remove the comments and trailing commas from .mcp.json, because MCPScope would lose them."),
+            files: [File(path: ".mcp.json", vendor: "claude", servers: [], isBroken: true)], state: "unmanaged_direct",
+            explanation: "MCPScope cannot connect this folder yet. Repair .mcp.json: line 2: a comment is not allowed in this file.",
+            blocked: [blocked("claude", "dev/search-service/.mcp.json", "it is not plain JSON (it has comments or an error), so MCPScope cannot edit it "
+                              + "without losing something", repair: "mcpscope adopt ~/dev/search-service --vendors agy,codex,opencode")]),
+        "status-page": SampleFolder(
+            files: [File(path: ".mcp.json", vendor: "claude", servers: ["linear", "notion"])], state: "unmanaged_direct", adopted: ["linear", "notion"],
+            blocked: [blocked("claude", "dev/status-page/.mcp.json", "Git sees this file, because .gitignore has the rule !.mcp.json in line 2, so "
+                              + "MCPScope does not write its access token into it", repair: "mcpscope adopt ~/dev/status-page --claude-local-fallback")],
+            notes: ["~/dev/status-page/.codex/config.toml: it replaces a link to ../../shared/codex.toml."]),
         "web-app": SampleFolder(
             files: [File(path: ".mcp.json", vendor: "claude", servers: ["figma", "linear", "notion", "sentry"])], state: "proxied",
             conflicts: [conflict("codex_missing_trust_row", "codex", file: ".codex/config.toml")]),

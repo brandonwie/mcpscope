@@ -536,7 +536,8 @@ final class Sample: PartialBackend {
             "timestamp": time(0), "conflicts": [],
             "summary": ["global_sources": 3, "repos_audited": 1, "critical_count": 0, "warning_count": 1, "direct_remote_hits": 0],
             "repos": [["repo_path": path, "slug": name, "in_manifest": isConnected, "migration_state": state,
-                       "can_adopt_safe": true, "requires_takeover": false, "recommended_action": "adopt", "explanation": "", "plan_sha256": "plan",
+                       "can_adopt_safe": true, "requires_takeover": false, "recommended_action": "adopt", "plan_sha256": "plan",
+                       "explanation": isConnected ? "" : folder.explanation,
                        "git_root": !folder.isInGit ? "" : folder.main == nil || folder.isWorktree ? path : main,
                        "main_worktree": folder.isInGit ? main : "",
                        "sources": files.map { file in
@@ -554,7 +555,13 @@ final class Sample: PartialBackend {
     func adopt(repoPath: String, agents: [String], fromConfig: String?, planSHA: String?, claudeLocalFallback: Bool, takeoverForeign: Bool,
                pruneGlobal: Bool, shadowOnly: Bool, confirm: [String], dryRun: Bool) async throws -> AdoptResult {
         let name = key(repoPath), folder = SampleFolder.all[name] ?? SampleFolder(), isConnected = repos.contains { $0.slug == name }
-        if let refusal = folder.refusal { throw CLIRunnerError.executionFailed(code: 1, stderr: refusal) }
+        let blocked = folder.blocked.filter { file in
+            let agent = file["agent"] as? String ?? ""
+            return !shadowOnly && (agents.isEmpty || agents.contains(agent)) && !(agent == "claude" && claudeLocalFallback)
+        }
+        guard blocked.isEmpty else {
+            throw BlockedFiles(try answer(blocked), message: "MCPScope may not change these config files, so nothing changed.")
+        }
         if !dryRun {
             connected.append((name, folder.adopted))
             if shadowOnly { readOnly.insert(name) }
@@ -564,7 +571,7 @@ final class Sample: PartialBackend {
             "mode": shadowOnly ? "track_only" : "adopted", "slug": folder.slug ?? name, "repo_path": repoPath, "plan_sha256": "plan",
             // To look at a new repository changes nothing, so there is no backup.
             "backup_id": dryRun || shadowOnly && !isConnected ? "" : "backup-0",
-            "adopted_servers": isConnected ? [] : folder.adopted, "preserved_direct": folder.kept,
+            "adopted_servers": isConnected ? [] : folder.adopted, "preserved_direct": folder.kept, "notes": folder.notes,
             "risks": pruneGlobal && confirm.isEmpty ? [["code": "prune", "message": "This removes linear and notion from ~/.claude.json and "
                 + "notion from ~/.codex/config.toml. Repositories that are not connected lose them too."]] : [],
         ] as [String: Any])

@@ -182,6 +182,17 @@ public struct CLIRunner: Sendable {
     /// is over or when the calling task is cancelled.
     public func runRaw(_ args: [String], input: String? = nil, timeout: Duration = .seconds(30),
                        allowNonZeroWithStdout: Bool = false) async throws -> Data {
+        let exit = try await run(args, input: input, timeout: timeout)
+        guard exit.status == 0 || (allowNonZeroWithStdout && !exit.stdout.isEmpty) else { throw failure(exit) }
+        return exit.stdout
+    }
+
+    private func failure(_ exit: ChildProcess.Exit) -> CLIRunnerError {
+        .executionFailed(code: exit.status, stderr: String(decoding: exit.stderr, as: UTF8.self))
+    }
+
+    /// The same, also when the command fails.
+    private func run(_ args: [String], input: String? = nil, timeout: Duration) async throws -> ChildProcess.Exit {
         try Task.checkCancellation()
         let child = ChildProcess(binaryURL, args, text: input.map { Data($0.utf8) })
         try child.start()
@@ -196,10 +207,7 @@ public struct CLIRunner: Sendable {
             let command = args.prefix { !$0.hasPrefix("-") }.prefix(2).joined(separator: " ")
             throw CLIRunnerError.timedOut(command: command, seconds: Int(timeout.seconds.rounded(.up)))
         }
-        guard exit.status == 0 || (allowNonZeroWithStdout && !exit.stdout.isEmpty) else {
-            throw CLIRunnerError.executionFailed(code: exit.status, stderr: String(decoding: exit.stderr, as: UTF8.self))
-        }
-        return exit.stdout
+        return exit
     }
 
     public func runJSON<T: Decodable>(_ args: [String], timeout: Duration = .seconds(30),
@@ -375,7 +383,13 @@ public struct CLIRunner: Sendable {
         if dryRun {
             args.append("--dry-run")
         }
-        return try decode(await change(args))
+        // Like `change(_:)`, a cancelled caller does not stop it.
+        let exit = try await Task { [args] in try await run(args, timeout: Self.longLimit) }.value
+        guard exit.status != 0 else { return try decode(exit.stdout) }
+        // The command still prints which files are in the way, and what helps.
+        let error = failure(exit), result: AdoptResult? = try? decode(exit.stdout)
+        guard let files = result?.blockedFiles, !files.isEmpty else { throw error }
+        throw BlockedFiles(files, message: error.localizedDescription)
     }
 
     public func restore(backupID: String) async throws -> RestoreResult {

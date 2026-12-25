@@ -50,6 +50,9 @@ struct ReviewRows: View {
                 Spacer(minLength: Theme.gap)
                 if review.isBlocked || !isOpen { LateProgress(isActive: store.isPending(item)) }
                 if review.isBlocked {
+                    if let title = review.leaveOutButton {
+                        Button(title) { change { for agent in review.agentsInTheWay { $0.setAgent(agent, on: false) } } }
+                    }
                     Button("Check Again") { store.checkAgain(repo) }
                 } else if !isOpen, let title = review.reviewButton {
                     Button(title) { openReview() }.disabled(store.isPending(item))
@@ -119,10 +122,9 @@ struct ReviewRows: View {
     @ViewBuilder
     private func options(_ review: ConnectReview) -> some View {
         if !repo.options.readOnly {
-            if repo.hasTrackedClaudeConfig {
-                OptionRow("Leave the shared .mcp.json alone and use my own Claude Code settings",
-                          "MCPScope writes to ~/.claude.json for this repository. Without this, Claude Code is left out.",
-                          isOn: option(repo.options.keepsTrackedClaudeConfig) { $0.keepsTrackedClaudeConfig = $1 })
+            if let reason = review.ownClaudeSettings {
+                OptionRow("Leave .mcp.json alone and use my own Claude Code settings", reason,
+                          isOn: option(repo.options.usesOwnClaudeSettings) { $0.usesOwnClaudeSettings = $1 })
             }
             if let removal = review.removal {
                 OptionRow(removal, "MCPScope makes a backup first. Every repository that MCPScope does not manage loses them.",

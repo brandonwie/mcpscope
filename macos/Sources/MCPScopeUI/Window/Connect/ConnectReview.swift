@@ -22,8 +22,8 @@ public struct ConnectReview: Equatable, Sendable {
     /// What the user has to choose before a button can connect it. Nil when nothing is missing.
     public var missingChoice: String? {
         guard repo.lacksAgents, obstacle == nil else { return nil }
-        return "Choose at least one agent" + (repo.hasTrackedClaudeConfig && !repo.options.keepsTrackedClaudeConfig
-            ? ", or leave the shared .mcp.json alone." : ".")
+        return "Choose at least one agent" + (repo.offersOwnClaudeSettings && !repo.options.usesOwnClaudeSettings
+            ? ", or use your own Claude Code settings." : ".")
     }
 
     /// Whether a button can connect it now, as `button` says. Read only needs less than the rest.
@@ -106,20 +106,63 @@ public struct ConnectReview: Equatable, Sendable {
             problem = "Its config files are missing. Connect it again to write them."
         } else if hasWrongAddress {
             problem = "Some of its entries have a wrong address. Connect it again to repair them."
+        } else if let file = repo.refusedClaudeFile {
+            problem = "MCPScope can no longer change \(self.file(at: file.path)). Connect it again to use your own Claude Code settings instead."
         } else {
-            problem = "MCPScope can no longer change \(blockedFiles.inWords). Connect it again to repair that."
+            problem = "MCPScope can no longer change \(changedFiles.inWords). Connect it again to repair that."
         }
-        return blockedFiles.isEmpty ? problem
-            : problem + " Your own changes in \(blockedFiles.inWords) are replaced. The backup keeps them."
+        return changedFiles.isEmpty ? problem
+            : problem + " Your own changes in \(changedFiles.inWords) are replaced. The backup keeps them."
     }
 
+    // MARK: What is in the way
+
     /// Why MCPScope cannot write its files here. The check says it in plain words, and it also knows files that the dry
-    /// run does not mind. The dry run has only the words of the command line tool.
+    /// run does not mind.
     private var obstacle: String? {
-        guard repo.isInGit, !repo.options.readOnly, row?.isReadOnly != true, let reason = reasonOfCheck else { return repo.refusal }
+        guard repo.isInGit, !repo.options.readOnly, row?.isReadOnly != true, let reason = reasonOfCheck else { return refusal }
         // One way out is to leave an agent out. Then its file is no longer in the way, unless the dry run says no.
-        let places = ["claude": ".mcp.json", "codex": ".codex", "agy": ".agents", "opencode": ".opencode"].filter { reason.contains($0.value) }
-        return repo.refusal != nil || places.isEmpty || places.keys.contains(where: repo.agents.contains) ? reason : nil
+        guard repo.refusal != nil || agentsOfCheck.isEmpty || agentsOfCheck.contains(where: repo.agents.contains) else { return nil }
+        let repairs = repo.blockedFiles.compactMap(command).filter { !reason.contains($0) }
+        return ([Self.inApp(reason)] + repairs.map { "Repair it with: \($0)" }).joined(separator: " ")
+    }
+
+    /// The dry run names each file with its reason. Any other refusal has only the words of the command line tool.
+    private var refusal: String? {
+        repo.blockedFiles.isEmpty ? repo.refusal : repo.blockedFiles.map(line).joined(separator: " ")
+    }
+
+    /// The button that connects the repo without the agents whose files are in the way, such as "Leave Codex Out". Nil when
+    /// no other agent would be left.
+    public var leaveOutButton: String? { agentsInTheWay.isEmpty ? nil : "Leave \(agentsInTheWay.map(Agent.name(of:)).inWords) Out" }
+    public var agentsInTheWay: [String] {
+        guard obstacle != nil else { return [] }
+        let found = repo.blockedFiles.isEmpty ? agentsOfCheck : repo.blockedFiles.map(\.agent)
+        let agents = repo.agents.filter(found.contains)
+        return agents.count < repo.agents.count ? agents : []
+    }
+
+    /// The agents whose files the check names.
+    private var agentsOfCheck: [String] {
+        let places = ["claude": ".mcp.json", "codex": ".codex", "agy": ".agents", "opencode": ".opencode"], reason = reasonOfCheck ?? ""
+        return Agent.connectable.filter { places[$0].map(reason.contains) == true }
+    }
+
+    /// The command that repairs a file. One of MCPScope itself only leaves the agent out, and that is a button here.
+    private func command(for note: FileNote) -> String? {
+        note.repair.flatMap { $0.isEmpty || $0.hasPrefix("mcpscope ") ? nil : $0 }
+    }
+
+    /// A file that MCPScope leaves alone, why, and what helps.
+    private func line(_ note: FileNote) -> String {
+        "\(file(at: note.path)): \(note.reason)." + (command(for: note).map { " Repair it with: \($0)" } ?? "")
+    }
+
+    /// The check names commands of MCPScope for the Terminal. Here a button and a check box do the same.
+    private static func inApp(_ reason: String) -> String {
+        reason.replacing(#/connect without ([^:`]+): `mcpscope [^`]+`/#) { "leave \($0.1) out" }
+            .replacing(#/connect read only: `mcpscope [^`]+`/#) { _ in "connect read only" }
+            .replacing(#/`([^`]+)`/#) { "\u{201C}\($0.1)\u{201D}" }
     }
 
     private var reasonOfCheck: String? {
@@ -131,10 +174,14 @@ public struct ConnectReview: Equatable, Sendable {
     }
 
     /// Something in a connected repo does not go through MCPScope. Connecting it again repairs that.
-    private var needsRepair: Bool { row?.isReadOnly == false && (!handled.isEmpty || lacksFiles || hasWrongAddress || !blockedFiles.isEmpty) }
+    private var needsRepair: Bool {
+        guard row?.isReadOnly == false else { return false }
+        return !handled.isEmpty || lacksFiles || hasWrongAddress || !changedFiles.isEmpty || repo.refusedClaudeFile != nil
+    }
     private var hasWrongAddress: Bool { !conflicts("wrong_broker_endpoint").isEmpty || !conflicts("legacy_broker_endpoint").isEmpty }
-    /// The files that a switch cannot change any more, for example after a change by hand.
-    private var blockedFiles: [String] { Set(conflicts("blocked_file").map(file(of:))).sorted() }
+    /// The files that a switch cannot change any more, for example after a change by hand. Files in Git stay as they are.
+    private var changedFiles: [String] { Set(conflicts("blocked_file").map(file(of:))).subtracting(filesInGit).sorted() }
+    private var filesInGit: [String] { Agent.connectable.compactMap(repo.fileInGit).map { file(at: $0.path) } }
     /// The repo uses servers, but no config file of an agent leads to MCPScope.
     private var lacksFiles: Bool {
         guard let row, !row.isReadOnly, row.servers.contains(where: \.enabled), let audit = repo.audit else { return false }
@@ -245,18 +292,29 @@ public struct ConnectReview: Equatable, Sendable {
         }
     }
 
-    /// Why an agent cannot be chosen.
+    /// Why an agent cannot be chosen. The option for Claude Code says it itself.
     public var leftOut: [String] {
-        Agent.connectable.filter(isLeftOut).map { id in
-            "\(Agent.name(of: id)) is left out, because \(repo.trackedFile(of: id) ?? "") is shared in Git."
-        }
+        Agent.connectable.filter { $0 != "claude" }.compactMap(repo.fileInGit).map { "\(Agent.name(of: $0.agent)) is left out. \(sentence($0))" }
     }
 
     private func isLeftOut(_ id: String) -> Bool {
-        repo.trackedFile(of: id) != nil && !(id == "claude" && repo.options.keepsTrackedClaudeConfig)
+        repo.fileInGit(of: id) != nil && !(id == "claude" && repo.options.usesOwnClaudeSettings)
+    }
+
+    /// Why MCPScope does not write this file: Git shares it, or would see the access token in it.
+    private func sentence(_ note: FileNote) -> String {
+        let reason = note.reason.isEmpty ? "Git shares this file, so MCPScope does not change it" : note.reason
+        return reason.replacing("this file", with: file(at: note.path)) + "."
     }
 
     // MARK: Options
+
+    /// What the option to use the own settings of Claude Code is for. Nil when nothing stops MCPScope from writing .mcp.json.
+    public var ownClaudeSettings: String? {
+        repo.fileInGit(of: "claude").map {
+            "\(sentence($0)) This writes the servers to ~/.claude.json instead. Without it, Claude Code is left out."
+        }
+    }
 
     /// The option to remove the global copies too. Nil when MCPScope would remove nothing.
     public var removal: String? {
@@ -281,7 +339,13 @@ public struct ConnectReview: Equatable, Sendable {
         if repo.isManagedByOtherTool, !(repo.state == .managedByOtherTool && repo.options.readOnly) {
             notes.append("B3 also manages this repository. It can write its own files again, unless you turn this repository off in B3 too.")
         }
-        return notes + brokenFiles + conflictNotes
+        return notes + brokenFiles + conflictNotes + planNotes
+    }
+
+    /// What else connecting it does, and the files that do not go back when an agent leaves.
+    private var planNotes: [String] {
+        let folder = (repo.root as NSString).abbreviatingWithTildeInPath + "/"
+        return (repo.plan?.notes ?? []).map { $0.replacing(folder, with: "") } + (repo.plan?.leftFiles ?? []).map(line)
     }
 
     /// The files that MCPScope could not read, unless the text is about them already.
@@ -313,9 +377,8 @@ public struct ConnectReview: Equatable, Sendable {
         let told = ["global_direct_shadows_or_duplicates", "claude_project_entry_shadows", "foreign_managed_stub"]
         var notes: [String] = []
         for conflict in repo.audit?.conflicts ?? [] where !told.contains(conflict.code) {
-            if conflict.code == "git_tracked_team_config", Agent.connectable.contains(where: { repo.trackedFile(of: $0) == file(of: conflict) }) {
-                continue
-            }
+            // The option for Claude Code or the line about an agent that is left out says it.
+            if ["git_tracked_team_config", "blocked_file"].contains(conflict.code), filesInGit.contains(file(of: conflict)) { continue }
             // The text already says what to do with this file.
             if conflict.code == "blocked_file", obstacle?.contains(file(of: conflict)) == true { continue }
             // In a repo that MCPScope only watches, every server is reached directly.
@@ -342,7 +405,7 @@ public struct ConnectReview: Equatable, Sendable {
             return "Codex does not trust this folder yet, so it ignores its settings. Open the folder once in Codex and accept."
         case "blocked_file": // The message starts with the whole path.
             return conflict.message.replacingOccurrences(of: (repo.root as NSString).abbreviatingWithTildeInPath + "/", with: "")
-        default: return conflict.message
+        default: return Self.inApp(conflict.message)
         }
     }
 
@@ -410,8 +473,8 @@ public struct ConnectReview: Equatable, Sendable {
     public func effect(dataFolder: String) -> String {
         guard repo.options.readOnly else {
             func names(_ agents: [String]) -> String { agents.map(Agent.name(of:)).inWords }
-            // Next to a shared .mcp.json, Claude Code gets its servers somewhere else. The option for that says where.
-            let writes = repo.agents.filter { $0 != "claude" || !repo.hasTrackedClaudeConfig }
+            // Next to a .mcp.json in Git, Claude Code gets its servers somewhere else. The option for that says where.
+            let writes = repo.agents.filter { $0 != "claude" || !repo.offersOwnClaudeSettings }
             let leaves = row?.vendors.filter { !repo.agents.contains($0) } ?? []
             return "MCPScope makes a backup first. "
                 + (writes.isEmpty ? "" : "Then it writes small config files for \(names(writes)) in this repository and its worktrees. "

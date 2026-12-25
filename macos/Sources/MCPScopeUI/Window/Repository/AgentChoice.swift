@@ -26,8 +26,8 @@ public struct AgentChoice: Equatable, Identifiable, Sendable {
         guard let file else { return "\(name) gets the servers from its own config file." }
         return "\(name) gets the servers from \(file)."
             // Connect offers this. A click on the check box alone would only be refused.
-            + (id == "claude" ? " MCPScope does not change that file when Git tracks it. To use your own Claude Code settings instead, "
-                + "connect the repository again." : "")
+            + (id == "claude" ? " MCPScope does not write into that file when Git shares it or would see it. To use your own Claude Code "
+                + "settings instead, connect the repository again." : "")
     }
 }
 

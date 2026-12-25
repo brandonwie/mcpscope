@@ -11,6 +11,9 @@ extension Notice {
 }
 
 extension FileNote {
+    /// The repair of the tool is to use the user's own Claude Code settings instead of this file.
+    var offersOwnClaudeSettings: Bool { repair?.hasSuffix("--claude-local-fallback") == true }
+
     /// The file, why it stays, and what helps.
     func line(byHand: String? = nil) -> String {
         let help = repair.flatMap { $0.isEmpty ? nil : repairWords + $0 } ?? byHand

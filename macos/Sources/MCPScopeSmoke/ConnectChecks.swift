@@ -9,6 +9,8 @@ extension MCPScopeSmoke {
     static func checkConnectPage() async throws {
         try await checkFoundFolders()
         try await checkBlockedFolders()
+        try await checkBlockedFiles()
+        try await checkClaudeFileInGit()
         try await checkFirstChoices()
         try await checkNewRepos()
         try await checkWorktrees()
@@ -178,6 +180,78 @@ extension MCPScopeSmoke {
             "a file that only matters for more than read only")
     }
 
+    /// The dry run names the files that MCPScope may not write. One way out is to leave their agent out.
+    static func checkBlockedFiles() async throws {
+        let cli = FolderBackend(), store = makeStore(cli)
+        cli.blocked["web-app"] = [FolderBackend.note("claude", "web-app/.mcp.json", "MCPScope may not read this file", "chmod u+rw /tmp/dev/web-app/.mcp.json")]
+        var review = try await review("web-app", store)
+        try expect(review.isBlocked && review.button == nil && review.leaveOutButton == "Leave Claude Code Out"
+            && review.text == ".mcp.json: MCPScope may not read this file. Repair it with: chmod u+rw /tmp/dev/web-app/.mcp.json", "the file, the reason and the repair")
+
+        // The check has shorter words, but it does not name the command.
+        cli.facts["web-app"] = ["recommended_action": "none", "explanation": "MCPScope cannot connect this folder yet. Repair .mcp.json: your user may not read it."]
+        review = try await self.review("web-app", store)
+        try expect(review.text == "Repair .mcp.json: your user may not read it. Repair it with: chmod u+rw /tmp/dev/web-app/.mcp.json", "the words of the check: \(review.text)")
+
+        // Codex does not start with a command and an address for the same server. The settings of Codex belong to the user.
+        cli.facts["web-app"] = ["recommended_action": "none", "explanation": "MCPScope cannot connect this folder yet. Codex has a command for linear in "
+            + "~/.codex/config.toml, and MCPScope would give it an address. Codex does not start in a folder with both. Remove it there with "
+            + "`codex mcp remove linear`, or connect without Codex: `mcpscope adopt /tmp/dev/web-app --vendors claude,agy,opencode`."]
+        cli.blocked["web-app"] = [["agent": "codex", "path": NSHomeDirectory() + "/.codex/config.toml", "reason": "it has a command for linear",
+                                   "repair": "codex mcp remove linear"]]
+        review = try await self.review("web-app", store)
+        try expect(review.text.hasSuffix(" Codex does not start in a folder with both. Remove it there with \u{201C}codex mcp remove linear\u{201D}, "
+            + "or leave Codex out.")
+            && review.leaveOutButton == "Leave Codex Out" && review.agentsInTheWay == ["codex"], "a way out that the page has too: \(review.text)")
+        review = try await choose(store) { for agent in review.agentsInTheWay { $0.setAgent(agent, on: false) } }
+        try expect(!review.isBlocked && review.button == "Connect" && review.leaveOutButton == nil, "the others without Codex")
+
+        // A repair of MCPScope itself only leaves the agent out. Nobody is left without the last one.
+        cli.facts["web-app"] = nil
+        cli.blocked["web-app"] = [FolderBackend.note("opencode", "web-app/.opencode/opencode.json", "it is not plain JSON", "mcpscope adopt /tmp/dev/web-app --vendors claude")]
+        review = try await self.review("web-app", store)
+        try expect(review.text == ".opencode/opencode.json: it is not plain JSON." && review.leaveOutButton == "Leave OpenCode Out", "no command for what a button does")
+        review = try await choose(store) { $0.agents = ["opencode"] }
+        try expect(review.isBlocked && review.leaveOutButton == nil, "one agent stays")
+    }
+
+    /// Git shares .mcp.json, or would see the access token in it. Claude Code can get its servers from its own settings then.
+    static func checkClaudeFileInGit() async throws {
+        let cli = FolderBackend(), store = makeStore(cli)
+        let rule = "because .gitignore has the rule !.mcp.json in line 2"
+        cli.blocked["web-app"] = [FolderBackend.note("claude", "web-app/.mcp.json", "Git sees this file, \(rule), so MCPScope does not write its access token into it",
+                                                     "mcpscope adopt /tmp/dev/web-app --claude-local-fallback")]
+        var review = try await review("web-app", store)
+        try expect(!review.isBlocked && review.button == "Connect" && review.agents.map(\.isOn) == [true, true, true, true]
+            && cli.adopts == ["adopt web-app dry-run takeover", "adopt web-app dry-run takeover fallback"], "the other way as the first choice: \(cli.adopts)")
+        try expect(review.ownClaudeSettings == "Git sees .mcp.json, \(rule), so MCPScope does not write its access token into it. "
+            + "This writes the servers to ~/.claude.json instead. Without it, Claude Code is left out.", "why: \(review.ownClaudeSettings ?? "")")
+        cli.calls = []
+        review = try await choose(store) { $0.usesOwnClaudeSettings = false }
+        try expect(review.button == "Connect" && review.agents.map(\.isOn) == [false, true, true, true] && review.ownClaudeSettings != nil
+            && cli.adopts.last == "adopt web-app dry-run takeover agents=codex,agy,opencode", "the choice of the user stays: \(cli.adopts)")
+        review = try await choose(store) { $0.usesOwnClaudeSettings = true }
+        cli.calls = []
+        await store.connect(review.repo).value
+        try expect(cli.calls.prefix(2) == ["adopt web-app dry-run takeover fallback", "adopt web-app takeover fallback"], "the same way for the real change: \(cli.calls)")
+
+        // MCPScope has the choice now, so nothing is left to repair.
+        cli.blocked = [:]
+        review = try await self.review("web-app", store)
+        try expect(review.title == "Connected" && review.glyph == .fine && !review.isOpen && review.ownClaudeSettings == nil, "nothing to do after it")
+
+        // The file came into Git after the repository was connected.
+        cli.connect("docs-site", agents: ["claude", "codex"])
+        cli.facts["docs-site"] = ["migration_state": "proxied", "sources": [FolderBackend.file("docs-site/.mcp.json", "claude", ["notion="], isTracked: true)],
+                                  "conflicts": [FolderBackend.conflict("git_tracked_team_config", "claude").merging(["repo_config_path": FolderBackend.path("docs-site/.mcp.json")]) { $1 }]]
+        cli.blocked["docs-site"] = [FolderBackend.note("claude", "docs-site/.mcp.json", "Git tracks this file, so MCPScope does not change it",
+                                                       "mcpscope adopt /tmp/dev/docs-site --claude-local-fallback")]
+        review = try await self.review("docs-site", store)
+        try expect(review.glyph == .problem && review.isWorthwhile && review.button == "Connect Again" && review.notes.isEmpty
+            && review.text == "MCPScope can no longer change .mcp.json. Connect it again to use your own Claude Code settings instead.",
+                   "a repair, told once: \(review.text) \(review.notes)")
+    }
+
     // MARK: Choices
 
     static func checkFirstChoices() async throws {
@@ -204,21 +278,23 @@ extension MCPScopeSmoke {
         ]]
         cli.calls = []
         review = try await self.review("docs-site", store)
-        try expect(review.repo.hasTrackedClaudeConfig && review.repo.options.keepsTrackedClaudeConfig && !review.repo.options.readOnly
-            && review.leftOut == ["Codex is left out, because .codex/config.toml is shared in Git."]
+        try expect(review.repo.offersOwnClaudeSettings && review.repo.options.usesOwnClaudeSettings && !review.repo.options.readOnly
+            && review.leftOut == ["Codex is left out. Git tracks .codex/config.toml, so MCPScope does not change it."]
+            && review.ownClaudeSettings == "Git tracks .mcp.json, so MCPScope does not change it. This writes the servers to ~/.claude.json instead. "
+                + "Without it, Claude Code is left out."
             && cli.adopts == ["adopt docs-site dry-run takeover fallback agents=claude,agy,opencode"], "a shared .mcp.json stays, and Codex is left out")
         cli.calls = []
-        review = try await choose(store) { $0.keepsTrackedClaudeConfig = false }
-        try expect(review.leftOut.count == 2 && review.agents.map(\.isOn) == [false, false, true, true]
+        review = try await choose(store) { $0.usesOwnClaudeSettings = false }
+        try expect(review.leftOut.count == 1 && review.agents.map(\.isOn) == [false, false, true, true] && !review.agents[0].canChange
             && cli.adopts == ["adopt docs-site dry-run takeover agents=agy,opencode"], "no Claude Code without its own settings")
 
         // For the command line tool an empty list means "the agents from before", so the page never sends one.
         cli.plans["docs-site"] = ["adopted_servers": ["notion"]]
-        _ = try await choose(store) { ($0.keepsTrackedClaudeConfig, $0.agents) = (true, ["claude"]) }
+        _ = try await choose(store) { ($0.usesOwnClaudeSettings, $0.agents) = (true, ["claude"]) }
         cli.calls = []
-        review = try await choose(store) { $0.keepsTrackedClaudeConfig = false }
+        review = try await choose(store) { $0.usesOwnClaudeSettings = false }
         await store.connect(review.repo).value
-        try expect(review.missingChoice == "Choose at least one agent, or leave the shared .mcp.json alone." && review.button == nil && !review.isBlocked
+        try expect(review.missingChoice == "Choose at least one agent, or use your own Claude Code settings." && review.button == nil && !review.isBlocked
             && review.handled == ["notion"] && cli.adopts.isEmpty, "a choice that is missing")
         review = try await choose(store) { $0.setAgent("opencode", on: true) }
         try expect(review.missingChoice == nil && review.button == "Connect" && cli.adopts == ["adopt docs-site dry-run takeover agents=opencode"], "the choice")
@@ -229,11 +305,13 @@ extension MCPScopeSmoke {
         cli.plans = [:]
 
         // Only the dry run knows that a whole folder is a link in Git.
-        cli.plans["web-app"] = ["adopted_servers": ["notion"], "skipped_agents": [["agent": "codex", "path": FolderBackend.path("web-app/.codex"), "reason": ""]]]
+        cli.plans["web-app"] = ["adopted_servers": ["notion"], "skipped_agents": [["agent": "codex", "path": FolderBackend.path("web-app/.codex"),
+                                                                                          "reason": "Git shares this file, so MCPScope does not change it"]]]
         cli.connect("web-app", agents: ["claude"])
         cli.facts["web-app"] = ["migration_state": "proxied", "sources": [FolderBackend.file("web-app/.codex/config.toml", "codex", ["notion"])]]
         review = try await self.review("web-app", store)
-        try expect(review.isWorthwhile && review.leftOut == ["Codex is left out, because .codex is shared in Git."] && !review.agents[1].isOn
+        try expect(review.isWorthwhile && review.leftOut == ["Codex is left out. Git shares .codex, so MCPScope does not change it."]
+            && !review.agents[1].isOn
             && !review.agents[1].canChange && review.handled.isEmpty, "an agent that the dry run leaves out")
 
         // The files of a folder that somebody has moved still lead to its old entry. Only the command line tool knows the agents there.
@@ -309,6 +387,11 @@ extension MCPScopeSmoke {
         try expect(review.button == "Connect…", "a question before the global settings change")
         review = try await choose(store) { $0.readOnly = true }
         try expect(review.button == "Connect Read Only", "no question without a change")
+
+        cli.plans["web-app"] = ["notes": ["MCPScope does not keep timeout of linear in /tmp/dev/web-app/.mcp.json.", "linear was not open to Codex. Now it is."],
+                                "left_files": [["agent": "opencode", "path": FolderBackend.path("web-app/.opencode/opencode.json"), "reason": "it is a link"]]]
+        try expect(try await self.review("web-app", store).notes.suffix(3) == ["MCPScope does not keep timeout of linear in .mcp.json.",
+            "linear was not open to Codex. Now it is.", ".opencode/opencode.json: it is a link."], "what else connecting does")
     }
 
     /// MCPScope writes into every worktree. What only a worktree has stays there.
@@ -363,7 +446,7 @@ extension MCPScopeSmoke {
         try expect(fewer.isWorthwhile && fewer.effect(dataFolder: "").contains("It removes its entries for OpenCode."), "what an agent loses that leaves")
         cli.plans["web-app"] = ["left_files": [["agent": "opencode", "path": "/tmp/opencode.json", "reason": "somebody changed it"]], "preserved_direct": ["files"]]
         await store.connect(fewer.repo).value
-        try expect(store.notices.last?.detail == "1 server stays as before. /tmp/opencode.json still has entries for OpenCode: somebody changed it.",
+        try expect(store.notices.last?.kind == .warning && store.notices.last?.detail == "1 server stays as before.\n/tmp/opencode.json: somebody changed it.",
                    "a file that still has entries")
 
         // Read only ends the work for the agents, so there is a backup.
@@ -719,6 +802,8 @@ private final class FolderBackend: PartialBackend {
     var plans: [String: [String: Any]] = [:]
     /// "audit web-app" fails with this text.
     var errors: [String: String] = [:]
+    /// The files that MCPScope may not write for an agent. The own settings of Claude Code are another way.
+    var blocked: [String: [[String: String]]] = [:]
     /// "connect web-app" fails only when it is no dry run, and after this.
     var duringConnect: () -> Void = {}
     var candidates: [[String: Any]] = []
@@ -748,6 +833,10 @@ private final class FolderBackend: PartialBackend {
                     "has_inline_secrets": entry.hasSuffix("!"), "suggested_auth_tier": entry.hasSuffix("~") ? "vendor_managed" : "broker"]
         }
         return ["scope": scope, "vendor": agent, "config_path": path(file), "git_tracked": isTracked, "parse_error": error, "servers": rows]
+    }
+
+    static func note(_ agent: String, _ file: String, _ reason: String, _ repair: String) -> [String: String] {
+        ["agent": agent, "path": path(file), "reason": reason, "repair": repair]
     }
 
     static func conflict(_ code: String, _ agent: String, server: String = "", message: String = "") -> [String: Any] {
@@ -812,6 +901,10 @@ private final class FolderBackend: PartialBackend {
                      shadowOnly ? "shadow" : nil, agents == Agent.connectable || shadowOnly ? nil : "agents=" + agents.joined(separator: ",")]
         calls.append((["adopt", name] + flags.compactMap { $0 }).joined(separator: " "))
         if let error = errors["adopt \(name)"] { throw CLIRunnerError.executionFailed(code: 1, stderr: error) }
+        let inTheWay = (blocked[name] ?? []).filter { note in
+            !shadowOnly && agents.contains(note["agent"] ?? "") && !(claudeLocalFallback && note["repair"]?.hasSuffix("fallback") == true)
+        }
+        if !inTheWay.isEmpty { throw BlockedFiles(try Self.answer(inTheWay), message: "MCPScope may not change this file") }
         guard planSHA == facts[name]?["plan_sha256"] as? String ?? "plan" else {
             throw CLIRunnerError.executionFailed(code: 1, stderr: "words that the app does not know")
         }

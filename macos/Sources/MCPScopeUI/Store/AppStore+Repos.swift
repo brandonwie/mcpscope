@@ -58,6 +58,11 @@ public struct FoundRepo: Equatable, Identifiable, Sendable {
     /// then `refusal` says why.
     public internal(set) var plan: AdoptResult?
     public internal(set) var refusal: String?
+    /// The files that MCPScope may not write, when they are the reason for `refusal`.
+    public internal(set) var blockedFiles: [FileNote] = []
+    /// The .mcp.json that MCPScope may not write, because Git shares it or would see the access token in it. Claude Code
+    /// can get its servers from the user's own settings then. Only a dry run without that choice finds it.
+    public internal(set) var refusedClaudeFile: FileNote?
     /// The repo in the list of connected ones, as it was at the last check.
     var row: RepoRow?
     /// Counts the checks after the scan. Only the newest one may change this repo.
@@ -98,25 +103,36 @@ public struct FoundRepo: Equatable, Identifiable, Sendable {
         Self.ownFiles[agent].flatMap { own in files.first { $0.configPath == root + "/" + own } }
     }
 
-    /// The config file of this agent that is in Git, seen from the folder. MCPScope never changes such a file,
-    /// so it leaves the agent out.
-    public func trackedFile(of agent: String) -> String? {
-        if ownFile(of: agent)?.gitTracked == true { return Self.ownFiles[agent] }
-        // Only the dry run knows a folder that is a link in Git, and a file in Git that is missing now.
-        return plan?.skippedAgents?.first { $0.agent == agent }.map { $0.path.replacingOccurrences(of: root + "/", with: "") }
+    /// The file of this agent that MCPScope does not write, because Git shares it or would see the access token in it.
+    /// So MCPScope leaves the agent out.
+    public func fileInGit(of agent: String) -> FileNote? {
+        if let file = ownFile(of: agent), file.gitTracked {
+            return FileNote(agent: agent, path: file.configPath, reason: "Git tracks this file, so MCPScope does not change it")
+        }
+        // Only the dry run knows a rule in .gitignore, a folder that is a link in Git, and a file in Git that is missing now.
+        return agent == "claude" ? refusedClaudeFile : plan?.skippedAgents?.first { $0.agent == agent }
     }
 
     /// Whether a chosen agent goes to this server directly in a file that MCPScope writes. Connecting repairs that.
     func canRedirect(_ server: String) -> Bool {
-        agents.compactMap(ownFile).contains { file in
-            !file.gitTracked && file.servers.contains { $0.name == server && !$0.routesThroughProxy && $0.disabled != true }
+        func has(_ file: AuditSource, throughMCPScope: Bool) -> Bool {
+            file.servers.contains { $0.name == server && $0.routesThroughProxy == throughMCPScope && $0.disabled != true }
+        }
+        // Claude Code prefers the entry in its own settings, so the one in .mcp.json does not count then.
+        let isCovered = audit?.sources.contains { $0.scope == "claude_project" && has($0, throughMCPScope: true) } == true
+        return agents.contains { agent in
+            ownFile(of: agent).map { !$0.gitTracked && has($0, throughMCPScope: false) } == true && !(agent == "claude" && isCovered)
         }
     }
-    /// Whether to show the option `keepsTrackedClaudeConfig`.
-    public var hasTrackedClaudeConfig: Bool { trackedFile(of: "claude") != nil }
+
+    /// Whether to show the option `usesOwnClaudeSettings`.
+    public var offersOwnClaudeSettings: Bool { fileInGit(of: "claude") != nil }
+    /// Whether the command needs that option. A connected repo can have the choice already, and only a dry run without
+    /// the option says so.
+    var needsOwnClaudeSettings: Bool { refusedClaudeFile != nil || row == nil && offersOwnClaudeSettings }
     /// The chosen agents without those that MCPScope has to leave out.
     public var agents: [String] {
-        options.agents.filter { trackedFile(of: $0) == nil || $0 == "claude" && options.keepsTrackedClaudeConfig }
+        options.agents.filter { fileInGit(of: $0) == nil || $0 == "claude" && options.usesOwnClaudeSettings }
     }
     /// The entries in the global settings that MCPScope can remove: those of a chosen agent, for a server that this
     /// agent gets from MCPScope here.
@@ -136,17 +152,17 @@ public struct ConnectOptions: Equatable, Sendable {
     /// Also removes the same servers from the global configs of the agents, after a backup. Repos that
     /// MCPScope does not manage lose them too, so the store asks again.
     public var removesGlobalEntries: Bool
-    /// Leaves a `.mcp.json` that is in Git alone and writes to the user's own Claude Code config instead.
-    /// Without it Claude Code does not get the servers there.
-    public var keepsTrackedClaudeConfig: Bool
+    /// Leaves a `.mcp.json` alone that Git shares or would see, and writes to the user's own Claude Code settings
+    /// instead. Without it Claude Code does not get the servers there.
+    public var usesOwnClaudeSettings: Bool
     /// The agents that get the servers, as IDs of `Agent.connectable`.
     public var agents: [String]
 
-    public init(readOnly: Bool = false, removesGlobalEntries: Bool = false, keepsTrackedClaudeConfig: Bool = false,
+    public init(readOnly: Bool = false, removesGlobalEntries: Bool = false, usesOwnClaudeSettings: Bool = false,
                 agents: [String] = Agent.connectable) {
         self.readOnly = readOnly
         self.removesGlobalEntries = removesGlobalEntries
-        self.keepsTrackedClaudeConfig = keepsTrackedClaudeConfig
+        self.usesOwnClaudeSettings = usesOwnClaudeSettings
         self.agents = Self.inOrder(agents)
     }
 
@@ -299,7 +315,7 @@ extension AppStore {
     /// Reads the current state of a repo, and finds out what connecting it would do.
     private func check(_ old: FoundRepo) async -> FoundRepo {
         var repo = old
-        (repo.audit, repo.checkError, repo.plan, repo.refusal) = (nil, nil, nil, nil)
+        (repo.audit, repo.checkError, repo.plan, repo.refusal, repo.blockedFiles, repo.refusedClaudeFile) = (nil, nil, nil, nil, [], nil)
         do {
             guard let audit = try await backend.audit(repoPath: repo.root).repos.first else { throw NoAudit() }
             repo.audit = audit
@@ -315,11 +331,17 @@ extension AppStore {
             repo.options = firstOptions(for: repo)
         } else if let row = repo.row, row.vendors != old.row?.vendors {
             // It is connected in another way now, for example after Undo. The older choices were made for the way before.
-            repo.options = ConnectOptions(readOnly: row.isReadOnly, keepsTrackedClaudeConfig: old.options.keepsTrackedClaudeConfig,
+            repo.options = ConnectOptions(readOnly: row.isReadOnly, usesOwnClaudeSettings: old.options.usesOwnClaudeSettings,
                                           agents: row.isReadOnly ? old.options.agents : row.vendors)
         }
         // Outside Git there may be something to look at, but nothing to change.
         guard repo.isInGit || !repo.files.isEmpty else { return repo }
+        return await plan(repo, after: old, isFirstLook: isFirstLook)
+    }
+
+    /// Finds out what connecting a repo with its options would do.
+    private func plan(_ checked: FoundRepo, after old: FoundRepo, isFirstLook: Bool) async -> FoundRepo {
+        var repo = checked
         // The files of a folder that somebody has moved or copied still lead to its old entry. The agents of that entry
         // are the first choice here too, and only the CLI knows them.
         let hasOldEntry = isFirstLook && repo.row == nil && repo.files.contains { !$0.gitTracked && $0.servers.contains(where: \.routesThroughProxy) }
@@ -332,12 +354,18 @@ extension AppStore {
         do {
             let plan = try await adopt(repo, agents: hasOldEntry ? [] : repo.agents, dryRun: true)
             if hasOldEntry, let agents = plan.agents, !agents.isEmpty {
-                repo.options = ConnectOptions(keepsTrackedClaudeConfig: repo.options.keepsTrackedClaudeConfig,
+                repo.options = ConnectOptions(usesOwnClaudeSettings: repo.options.usesOwnClaudeSettings,
                                               agents: agents + (plan.skippedAgents ?? []).map(\.agent))
             }
             repo.plan = plan
+        } catch let blocked as BlockedFiles where repo.refusedClaudeFile == nil && blocked.files.contains(where: \.offersOwnClaudeSettings) {
+            repo.refusedClaudeFile = blocked.files.first(where: \.offersOwnClaudeSettings)
+            // Claude Code is the agent that most people use, so the other way is the first choice. Then the user decides.
+            if old.refusedClaudeFile == nil { repo.options.usesOwnClaudeSettings = true }
+            return await plan(repo, after: old, isFirstLook: isFirstLook)
         } catch {
             repo.refusal = describe(error)
+            repo.blockedFiles = (error as? BlockedFiles)?.files ?? []
         }
         return repo
     }
@@ -346,7 +374,7 @@ extension AppStore {
     /// the files, and the only way outside Git. One that is connected read only can only be connected fully.
     private func firstOptions(for repo: FoundRepo) -> ConnectOptions {
         ConnectOptions(readOnly: !repo.isInGit || repo.isManagedByOtherTool && repo.row == nil,
-                       keepsTrackedClaudeConfig: repo.hasTrackedClaudeConfig,
+                       usesOwnClaudeSettings: repo.offersOwnClaudeSettings,
                        agents: repo.row.flatMap { $0.isReadOnly ? nil : $0.vendors } ?? Agent.connectable)
     }
 
@@ -468,12 +496,13 @@ extension AppStore {
         let options = repo.options, writes = !options.readOnly
         return try await backend.adopt(
             repoPath: repo.root, agents: writes ? agents ?? repo.agents : [], fromConfig: nil, planSHA: repo.audit?.planSHA256,
-            claudeLocalFallback: writes && options.keepsTrackedClaudeConfig && repo.hasTrackedClaudeConfig,
+            claudeLocalFallback: writes && options.usesOwnClaudeSettings && repo.needsOwnClaudeSettings,
             // The user has seen the files that MCPScope takes over.
             takeoverForeign: writes, pruneGlobal: writes && options.removesGlobalEntries && !repo.removableEntries.isEmpty,
             shadowOnly: options.readOnly, confirm: confirm, dryRun: dryRun
         )
     }
+
     private func postConnected(_ result: AdoptResult, _ item: PendingItem) {
         guard result.mode != "track_only" else {
             post(.success, "\(result.slug) is connected read only.", detail: "MCPScope changed no file in it.", about: item,
@@ -482,14 +511,11 @@ extension AppStore {
         }
         // The result names only the servers that are new in this repo.
         let count = repo(result.slug).map { row in row.servers.filter { $0.enabled && hasSwitch($0, in: row) }.count } ?? result.adoptedServers.count
-        let direct = result.preservedDirect?.count ?? 0
-        let details = (direct == 0 ? [] : ["\(direct) \(direct == 1 ? "server stays" : "servers stay") as before."])
-            + (result.leftFiles ?? []).map { file in
-                "\((file.path as NSString).abbreviatingWithTildeInPath) still has entries for \(Agent.name(of: file.agent)): \(file.reason)."
-            }
-        post(.success, "\(result.slug) is connected. " + (count == 0 ? "None of its servers is on yet."
+        let direct = result.preservedDirect?.count ?? 0, left = result.leftFiles ?? []
+        let lines = (direct == 0 ? [] : ["\(direct) \(direct == 1 ? "server stays" : "servers stay") as before."]) + left.map { $0.line() }
+        post(left.isEmpty ? .success : .warning, "\(result.slug) is connected. " + (count == 0 ? "None of its servers is on yet."
                  : "\(count) \(count == 1 ? "server goes" : "servers go") through MCPScope."),
-             detail: details.isEmpty ? nil : details.joined(separator: " "), about: item, backupID: result.backupID)
+             detail: noticeDetail(lines), about: item, backupID: result.backupID)
     }
 
     /// Asks if MCPScope should forget this repo.

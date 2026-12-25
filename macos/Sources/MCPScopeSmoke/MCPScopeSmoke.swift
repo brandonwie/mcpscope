@@ -361,5 +361,6 @@ struct MCPScopeSmoke {
 
         // 6. The app's store does the same through the real CLI, first without and then with a service.
         try await checkLiveStore(runner, in: tmpDir)
+        try await checkLeftovers(with: runner, in: tmpDir)
     }
 }

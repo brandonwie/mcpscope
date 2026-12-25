@@ -62,6 +62,21 @@ public struct FileNote: Codable, Equatable, Sendable {
     public let reason: String
     /// The command that repairs it. Nil or empty when there is none.
     public let repair: String?
+
+    public init(agent: String, path: String, reason: String, repair: String? = nil) {
+        (self.agent, self.path, self.reason, self.repair) = (agent, path, reason, repair)
+    }
+}
+
+/// MCPScope may not write these files, so it has changed nothing.
+public struct BlockedFiles: LocalizedError {
+    public let files: [FileNote]
+    /// The words of the command line tool, with the files in them.
+    public let errorDescription: String?
+
+    public init(_ files: [FileNote], message: String) {
+        (self.files, errorDescription) = (files, message)
+    }
 }
 
 extension CLIRunner {

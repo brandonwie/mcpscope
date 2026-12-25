@@ -590,18 +590,24 @@ public struct AdoptResult: Codable, Equatable, Sendable {
     public let risks: [AdoptRisk]?
     /// The agents that get the servers. When the user has chosen none, these are the ones that the CLI proposes.
     public let agents: [String]?
-    /// The agents that get no servers, because their file is shared in Git.
+    /// The agents that get no servers, because Git shares their file or would see the access token in it. This is never
+    /// Claude Code, which has another way.
     public let skippedAgents: [FileNote]?
     /// The files that still have entries for an agent that the user has taken out.
     public let leftFiles: [FileNote]?
+    /// The files that stop the change, see `BlockedFiles`.
+    public let blockedFiles: [FileNote]?
+    /// What else happens, in a sentence each, such as a setting of a server that MCPScope does not keep.
+    public let notes: [String]?
 
     enum CodingKeys: String, CodingKey {
-        case mode, slug, risks, agents
+        case mode, slug, risks, agents, notes
         case repoPath = "repo_path"
         case planSHA256 = "plan_sha256"
         case backupID = "backup_id"
         case skippedAgents = "skipped_agents"
         case leftFiles = "left_files"
+        case blockedFiles = "blocked_files"
         case adoptedServers = "adopted_servers"
         case preservedDirect = "preserved_direct"
         case skippedSecretServers = "skipped_secret_servers"
