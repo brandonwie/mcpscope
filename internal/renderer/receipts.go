@@ -298,7 +298,8 @@ func Folders(m *manifest.Manifest, slug string) []string {
 
 // folders returns the folders that hold the config files of the repository. Only its main
 // folder answers for the linked worktrees: a worktree that is connected on its own changes
-// nothing outside itself. Such a worktree belongs to its own entry alone.
+// nothing outside itself. Such a worktree belongs to its own entry alone. One that somebody still makes
+// is not among them.
 func (r *reconciler) folders() []string {
 	if r.root == "" { // the folder is gone
 		return nil
@@ -307,12 +308,17 @@ func (r *reconciler) folders() []string {
 	if place, err := gitrepo.Locate(r.root); err != nil || place.Main != r.root || r.repo.Worktrees == "none" {
 		return folders
 	}
-	for _, wt := range LinkedWorktrees(r.root) {
-		// Git also lists the folder of a bare repository, which has no files to work with.
-		if _, linked := gitrepo.CommonDir(wt); linked && r.ownEntry(wt) == "" {
-			folders = append(folders, wt)
+	common, _ := gitrepo.CommonDir(r.root)
+	for _, wt := range gitrepo.Worktrees(common) {
+		if wt.Folder == "" || wt.BeingMade() {
+			continue // The service writes there as soon as it is complete.
+		}
+		dir, err := filepath.EvalSymlinks(wt.Folder)
+		if _, linked := gitrepo.CommonDir(dir); err == nil && linked && dir != r.root && r.ownEntry(dir) == "" {
+			folders = append(folders, dir)
 		}
 	}
+	slices.Sort(folders[1:])
 	return folders
 }
 
