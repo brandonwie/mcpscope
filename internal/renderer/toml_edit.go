@@ -1,6 +1,7 @@
 package renderer
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"regexp"
@@ -295,6 +296,15 @@ func (d tomlDoc) unowned(ids []string) []string {
 		if p.id != "" && !p.answer && !d.owned[p.id] && slices.Contains(ids, p.id) && !slices.Contains(out, p.id) {
 			out = append(out, p.id)
 		}
+	}
+	return out
+}
+
+// others returns the text of each server that is not MCPScope's.
+func (d tomlDoc) others() map[string]json.RawMessage {
+	texts, out := d.entries(), map[string]json.RawMessage{}
+	for _, id := range d.unowned(sortedKeys(texts)) {
+		out[id], _ = json.Marshal(texts[id])
 	}
 	return out
 }

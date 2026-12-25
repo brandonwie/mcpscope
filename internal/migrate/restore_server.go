@@ -37,6 +37,16 @@ func RestoreBackup(stateDir, backupID string) (*RestoreReport, error) {
 		return nil, err
 	}
 	settings := rec.item("manifest")
+	if rec.item(lostServers) != nil {
+		r, err := newRestoration(stateDir, backupID)
+		if err == nil {
+			err = r.restoreServers()
+		}
+		if err != nil {
+			return nil, err
+		}
+		return r.rep, nil
+	}
 	if rec.Server == "" || settings == nil {
 		return Restore(stateDir, backupID)
 	}
@@ -301,6 +311,7 @@ func (r serverRestore) writeEntries() error {
 		if err != nil {
 			return err
 		}
+		r.rep.Skipped = append(r.rep.Skipped, rep.News()...)
 		for _, a := range rep.Actions {
 			switch {
 			case a.Status == "updated":

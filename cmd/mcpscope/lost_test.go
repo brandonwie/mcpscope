@@ -1,0 +1,97 @@
+package main
+
+import (
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+)
+
+// MCPScope hides its config files from Git, so Git replaces and deletes them without a question. A connect says
+// that, and whoever comes first after it happened says which servers of the owner are gone, and who has a copy.
+func TestLostServers(t *testing.T) {
+	const (
+		file  = "mobile-app/.mcp.json"
+		hides = "  note: ~/mobile-app: from now on Git can replace or delete ~/mobile-app/.mcp.json without a question, because MCPScope hides that file from it. Your servers in it would go into a backup.\n"
+		gone  = "~/mobile-app: this server of yours is gone, because Git or somebody else replaced or deleted the file: figma in ~/mobile-app/.mcp.json."
+	)
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Chdir(home)
+	writeFile(t, file, `{"mcpServers": {"figma": {"command": "my-figma"}}}`)
+	succeeds(t, "adopt mobile-app --servers notion --dry-run", hides)
+	succeeds(t, "adopt mobile-app --servers notion", hides)
+	lose := func(command string) {
+		t.Helper()
+		succeeds(t, "render") // the command before this one can have no reason to write the file again
+		if text := readFile(t, file); !strings.Contains(text, command) {
+			writeFile(t, file, strings.Replace(text, `"mcpServers": {`, `"mcpServers": {"figma": {"command": "`+command+`"}, `, 1))
+		}
+		if out := succeeds(t, "render"); strings.Contains(out, "note") {
+			t.Fatal(out)
+		}
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// health returns what a line says, also when it fails: there is no service here.
+	health := func(line string) string {
+		t.Helper()
+		out, _ := captureRun(t, strings.Fields(line)...)
+		return out
+	}
+	lose("my-figma")
+	succeeds(t, "render --dry-run", "  note: "+gone+" A copy would go into a backup.\n")
+	const next = "Put a copy into a backup with: mcpscope render --repo mobile-app"
+	succeeds(t, "audit mobile-app", gone, next, "1 warning")
+	if out := health("doctor"); !strings.Contains(out, "config files  "+gone) || !strings.Contains(out, next) {
+		t.Error(out)
+	}
+	if out := health("doctor --json"); !strings.Contains(out, `"name": "render.lost",`+"\n"+`      "status": "warn"`) {
+		t.Error(out)
+	}
+
+	out := succeeds(t, "render", "  note: "+gone+" A backup has a copy: `mcpscope restore ")
+	id := backupIDs(t)[0]
+	way := "A backup has a copy: `mcpscope restore " + id + "` puts it back, or says where it is. To go on without it: `mcpscope backups delete " + id + "`."
+	succeeds(t, "audit mobile-app", gone, way)
+	if out := health("doctor"); !strings.Contains(out, gone) || !strings.Contains(out, way) {
+		t.Error(out)
+	}
+	if again := succeeds(t, "render"); strings.Contains(again, "note") || !strings.Contains(out, id) || strings.Count(out, "figma in ") != 1 {
+		t.Errorf("%s, and then again: %s", out, again)
+	}
+	succeeds(t, "backups", "kept lost servers of mobile-app")
+	undo := restoreID(t, succeeds(t, "restore "+id, "Put servers of mobile-app back that had gone away with their file.\n  put back: ~/"+file+"\n"))
+	if text := readFile(t, file); !strings.Contains(text, "my-figma") || strings.Contains(health("doctor"), "figma") {
+		t.Error(text)
+	}
+	succeeds(t, "restore "+undo)
+	succeeds(t, "backups delete "+id)
+	if text := readFile(t, file); strings.Contains(text, "my-figma") || strings.Contains(health("doctor"), "figma") {
+		t.Error(text)
+	}
+
+	m := readManifest(t, path)
+	srv := m.Servers["playwright"]
+	srv.AllowDaemonStdio = true
+	m.Servers["playwright"] = srv
+	m.Repos["mobile-app"].Servers["playwright"] = manifest.ServerToggle{Enabled: true, Exposure: "gateway"}
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{
+		"on linear --repo mobile-app", "agents claude opencode --repo mobile-app", "add-repo mobile-app --servers postgres-local",
+		"adopt mobile-app", "disallow playwright", "remove notion", "restore --last",
+	} {
+		lose("my-figma")
+		if out := health(line); !strings.Contains(out, gone+" A backup has a copy: `mcpscope restore ") {
+			t.Errorf("%s: %s", line, out)
+		}
+	}
+	lose("another-figma")
+	succeeds(t, "remove-repo mobile-app --clean", "~/mobile-app: "+gone[len("~/mobile-app: "):len(gone)-1])
+	// The newest change is the disconnect, although a backup of lost servers came after its backup.
+	succeeds(t, "restore --last", "This took back: disconnected mobile-app.")
+}

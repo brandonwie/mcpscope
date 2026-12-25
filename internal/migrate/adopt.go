@@ -345,10 +345,12 @@ func (c *connection) checkFiles() error {
 	review := false
 	rendered.Actions = append(rendered.Actions, renderer.CodexClashes(c.before, c.m, c.folder.Name, opts)...)
 	for _, a := range rendered.Actions {
-		if strings.HasPrefix(a.Status, "refused") {
+		switch {
+		case strings.HasPrefix(a.Status, "refused"):
 			c.rep.BlockedFiles = append(c.rep.BlockedFiles, fileNote(a))
 			review = review || strings.HasSuffix(a.Repair, "--takeover-foreign")
-		} else if a.Detail != "" {
+		case a.IsNews() && !c.DryRun: // writeFiles names the backup too
+		case a.Detail != "":
 			c.rep.Notes = append(c.rep.Notes, renderer.Tilde(a.Path)+": "+a.Detail+".")
 		}
 	}
@@ -407,7 +409,7 @@ func (c *connection) findLeft() error {
 	c.left = slices.DeleteFunc(c.others(), func(agent string) bool {
 		return !slices.Contains(c.was.Vendors, agent) && !slices.ContainsFunc(found.Actions, func(a renderer.Action) bool { return a.Vendor == agent })
 	})
-	c.rep.LeftFiles = LeftFiles(found)
+	c.rep.LeftFiles = slices.DeleteFunc(LeftFiles(found), func(f FileNote) bool { return f.Status == "lost" }) // checkFiles named them
 	return nil
 }
 
@@ -462,6 +464,7 @@ func (c *connection) writeFiles() (err error) {
 	if c.rep.Render, err = renderer.Render(c.m, c.renderOptions()); err != nil {
 		return err
 	}
+	c.rep.Notes = append(c.rep.Notes, c.rep.Render.News()...)
 	return c.rep.Render.RefusedError()
 }
 
@@ -481,7 +484,7 @@ func (c *connection) cleanFiles() error {
 func LeftFiles(rep *renderer.Report) []FileNote {
 	left := []FileNote{}
 	for _, a := range rep.Actions {
-		if slices.Contains([]string{"kept", "replaced_link", "skipped_missing"}, a.Status) || strings.HasPrefix(a.Status, "refused") {
+		if slices.Contains([]string{"kept", "replaced_link", "skipped_missing", "lost"}, a.Status) || strings.HasPrefix(a.Status, "refused") {
 			left = append(left, fileNote(a))
 		}
 	}

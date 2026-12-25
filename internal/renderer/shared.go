@@ -29,14 +29,14 @@ type sharedJSON struct {
 	note      bool      // first is a comment that also goes into a file of the owner
 	removable bool      // a file that MCPScope made goes away when nothing else is left in it
 
-	link      bool           // the path is a link that the file replaces
-	linkedDir string         // the folder of the file is a link that a real one replaces
-	target    string         // where that link of the owner leads
-	whole     bool           // an old version wrote everything except passed
-	unknown   bool           // MCPScope wrote into the file, and no receipt tells what
-	passed    map[string]any // see receipt.Passthrough
-	extra     map[string]any // entries of a plugin that this file replaces
-	effect    string         // what else goes away, for the report
+	link      bool                       // the path is a link that the file replaces
+	linkedDir string                     // the folder of the file is a link that a real one replaces
+	target    string                     // where that link of the owner leads
+	whole     bool                       // an old version wrote everything except passed
+	unknown   bool                       // MCPScope wrote into the file, and no receipt tells what
+	passed    map[string]json.RawMessage // see receipt.Passthrough
+	extra     map[string]json.RawMessage // entries of a plugin that this file replaces
+	effect    string                     // what else goes away, for the report
 }
 
 func (r *reconciler) reconcileShared(t sharedJSON, desired map[string]any) error {
@@ -140,8 +140,9 @@ func (r *reconciler) applyShared(t sharedJSON, old, next []byte, rec receipt, pl
 			rec.Servers[name] = entryHash(value)
 		}
 	}
-	if t.note {
-		rec.ByEntry, rec.Passthrough = true, plan.others
+	rec.ByEntry = t.note
+	if t.removable {
+		rec.Passthrough = plan.others
 	}
 	if len(desired) > 0 && t.removable {
 		if err := r.hide(t.wt, t.vendor); err != nil {
@@ -188,16 +189,16 @@ func (r *reconciler) leaveText(t sharedJSON, text []byte, reason string) error {
 // entryPlan says what happens to the entries of a shared file.
 type entryPlan struct {
 	set, drop []string
-	changed   []string       // MCPScope's own, but somebody changed them: it must not write them
-	foreign   []string       // somebody else's under a name that MCPScope needs
-	kept      []string       // once MCPScope's own, now somebody else's
-	equal     []string       // somebody else's, and just what MCPScope would write
-	unsure    []string       // the same while cleaning, when nothing tells whose they are
-	others    map[string]any // everything that is not MCPScope's
+	changed   []string                   // MCPScope's own, but somebody changed them: it must not write them
+	foreign   []string                   // somebody else's under a name that MCPScope needs
+	kept      []string                   // once MCPScope's own, now somebody else's
+	equal     []string                   // somebody else's, and just what MCPScope would write
+	unsure    []string                   // the same while cleaning, when nothing tells whose they are
+	others    map[string]json.RawMessage // everything that is not MCPScope's
 }
 
 func (r *reconciler) planEntries(t sharedJSON, rec receipt, old []byte, names []string, entries map[string]json.RawMessage, desired map[string]any) entryPlan {
-	plan := entryPlan{others: map[string]any{}}
+	plan := entryPlan{others: map[string]json.RawMessage{}}
 	served := r.served(t.vendor)
 	for _, name := range names {
 		value := decodeEntry(entries[name])
@@ -230,7 +231,7 @@ func (r *reconciler) planEntries(t sharedJSON, rec receipt, old []byte, names []
 			plan.kept = append(plan.kept, name)
 		}
 		if !mine {
-			plan.others[name] = value
+			plan.others[name] = entries[name]
 		}
 	}
 	for _, name := range sortedKeys(desired) {
@@ -462,24 +463,19 @@ func passthrough(link string) string {
 
 // takeOver reads the MCP entries of a file that goes away, so that they move into the one of MCPScope.
 // It is not ok when nobody can read them, because they would be lost.
-func (r *reconciler) takeOver(v, path string, object ...string) (servers map[string]any, ok bool, err error) {
+func (r *reconciler) takeOver(v, path string, object ...string) (servers map[string]json.RawMessage, ok bool, err error) {
 	raw, err := readFile(path)
 	if err != nil {
 		return nil, false, r.unreadable(v, path, err)
 	}
 	doc, err := ParseJSON(raw)
-	var entries map[string]json.RawMessage
 	if err == nil {
-		_, entries, err = doc.Entries(object...)
+		_, servers, err = doc.Entries(object...)
 	} else {
 		err = fmt.Errorf("it is %w", err)
 	}
 	if err != nil {
 		return nil, false, r.refuse(v, path, "refused_foreign", err.Error()+", so MCPScope cannot take over the servers in it", r.withoutCommand(v))
-	}
-	servers = map[string]any{}
-	for name, value := range entries {
-		servers[name] = decodeEntry(value)
 	}
 	return servers, true, nil
 }

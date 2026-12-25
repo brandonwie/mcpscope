@@ -325,6 +325,7 @@ func TestPhysicalAttachmentsOwnershipAndFallback(t *testing.T) {
 	}
 	codex := filepath.Join(repo, ".codex/config.toml")
 	keep := filepath.Join(repo, ".codex/skills/keep.md")
+	keeps(t) // Git shares .mcp.json later
 	original := `# root
 model = "local"
 instructions = """

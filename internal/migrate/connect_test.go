@@ -57,15 +57,17 @@ func TestConnectNamesTheSettingsThatGo(t *testing.T) {
 	const claude = "MCPScope does not keep timeout of notion in ~/web-app/.mcp.json."
 	const codex = "MCPScope does not keep enabled_tools and tool_timeout_sec of notion in ~/web-app/.codex/config.toml."
 	const global = "MCPScope does not keep enabled_tools and tool_timeout_sec of notion in ~/.codex/config.toml."
+	const hides = "~/web-app: from now on Git can replace or delete ~/web-app/.mcp.json without a question, because MCPScope hides that file from it. Your servers in it would go into a backup."
+	const hidesBoth = "~/web-app: from now on Git can replace or delete ~/web-app/.mcp.json and ~/web-app/.codex/config.toml without a question, because MCPScope hides these files from it. Your servers in them would go into a backup."
 	prune := func(o *AdoptOptions) { o.PruneGlobal, o.Confirm = true, []string{"prune"} }
 	agents := func(names ...string) func(*AdoptOptions) { return func(o *AdoptOptions) { o.Vendors = names } }
 	for _, c := range []struct {
 		change func(*AdoptOptions)
 		want   []string
 	}{
-		{agents("claude"), []string{claude}},
-		{agents("claude", "codex"), []string{claude, codex}},
-		{prune, []string{claude, codex, global}},
+		{agents("claude"), []string{claude, hides}},
+		{agents("claude", "codex"), []string{claude, codex, hidesBoth}},
+		{prune, []string{claude, codex, global, hidesBoth}},
 	} {
 		for _, mode := range []func(*AdoptOptions){dryRun, func(o *AdoptOptions) {}} {
 			rep := s.connect(web, takeover, c.change, mode)

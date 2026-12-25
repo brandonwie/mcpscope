@@ -333,9 +333,7 @@ func (r *newRepo) print() {
 	for _, reason := range reasons {
 		say("  %s.\n", reason)
 	}
-	for _, note := range r.notes {
-		say("  note: %s\n", note)
-	}
+	sayNotes(r.notes)
 	if len(r.left) > 0 {
 		say(notAsBefore)
 		sayLeft(r.left)
@@ -399,6 +397,8 @@ func (r *newRepo) add(path string) (rendered *renderer.Report, err error) {
 		})
 		if err != nil {
 			rendered = nil // the files are as they were
+		} else if rendered != nil {
+			r.notes = append(r.notes, rendered.News()...)
 		}
 		return err
 	})

@@ -111,3 +111,9 @@ func Settled(dir string, wait time.Duration) (lock string) {
 		}
 	}
 }
+
+// Untracked returns those of some files that Git sees in a working tree and does not share. Without a question it
+// neither replaces nor deletes them.
+func Untracked(dir string, paths ...string) ([]string, error) {
+	return ask(dir, append([]string{"ls-files", "-z", "--others", "--exclude-standard", "--"}, paths...)...)
+}

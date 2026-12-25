@@ -145,14 +145,22 @@ func Exposes(dir, agent string, text []byte) string {
 // hide keeps the config of an agent out of Git. It remembers the line when it was not there: every
 // other one belongs to the owner.
 func (r *reconciler) hide(wt, v string) error {
-	if !r.EnsureExclude || r.DryRun || r.CheckOnly {
+	if !r.EnsureExclude {
 		return nil
 	}
 	path, line, err := ExcludeFile(wt, v)
-	if err := errors.Join(err, r.stopped()); err != nil {
+	if err != nil {
 		return err
 	}
-	if len(linesIn(path, []string{line})) > 0 {
+	hidden := len(linesIn(path, []string{line})) > 0
+	r.expose(filepath.Join(wt, agentFiles[v][0]), hidden)
+	if r.DryRun || r.CheckOnly {
+		return nil
+	}
+	if err := r.stopped(); err != nil {
+		return err
+	}
+	if hidden {
 		r.note(path)
 	} else {
 		r.note(path, line) // before it is there, because somebody can kill the program right after that
@@ -162,6 +170,45 @@ func (r *reconciler) hide(wt, v string) error {
 		_, err = AddExcludeLines(path, line)
 	}
 	return err
+}
+
+// expose notes a file of the owner that Git sees until now: see lost. All folders of a repository share the
+// lines, so the first one that is missing is the last moment to ask Git about all of them.
+func (r *reconciler) expose(path string, hidden bool) {
+	if !hidden && r.seenNow == nil {
+		r.seenNow = []string{}
+		for _, dir := range r.folders() {
+			var own []string
+			for _, v := range Agents {
+				rec := r.files[filepath.Join(dir, agentFiles[v][0])]
+				made := rec.SHA != "" && rec.Preimage == "" && len(rec.Passthrough) == 0 // by MCPScope, and nothing else is in it
+				if fi, err := os.Lstat(filepath.Join(dir, agentFiles[v][0])); err == nil && fi.Mode().IsRegular() && !made {
+					own = append(own, agentFiles[v][0])
+				}
+			}
+			if len(own) == 0 {
+				continue
+			}
+			seen, _ := gitrepo.Untracked(dir, own...)
+			for _, rel := range seen {
+				r.seenNow = append(r.seenNow, filepath.Join(dir, rel))
+			}
+		}
+	}
+	if slices.Contains(r.seenNow, path) && !slices.Contains(r.exposed, path) {
+		r.exposed = append(r.exposed, path)
+	}
+}
+
+func exposedNote(paths []string) string {
+	files, these, them := []string{}, "that file", "it"
+	for _, path := range paths {
+		files = append(files, Tilde(path))
+	}
+	if len(files) > 1 {
+		these, them = "these files", "them"
+	}
+	return fmt.Sprintf("from now on Git can replace or delete %s without a question, because MCPScope hides %s from it. Your servers in %s would go into a backup", inWords(files), these, them)
 }
 
 // note remembers lines of MCPScope in an exclude file.

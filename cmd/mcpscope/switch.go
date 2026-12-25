@@ -135,6 +135,9 @@ func (s serverSwitch) run(asJSON bool) error {
 		blocked = blocker(s.manifestPath, s.server)
 	}
 	res.print(term.New(os.Stdout), blocked)
+	if res.Render != nil {
+		sayNotes(res.Render.News())
+	}
 	if res.stale != nil {
 		fmt.Fprintln(os.Stderr, cleanLines(res.stale.Error()))
 	}

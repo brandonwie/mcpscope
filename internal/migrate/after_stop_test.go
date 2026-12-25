@@ -214,6 +214,7 @@ func TestLater(t *testing.T) {
 		"of another folder":          {[]BackupRecord{change("new", "2026-01-03", func(rec *BackupRecord) { rec.RepoPath = "/api-server" })}, ""},
 		"it is taken back":           {[]BackupRecord{change("new", "2026-01-03", func(rec *BackupRecord) { rec.RestoredAt = "2026-01-04" }), change("undo", "2026-01-04", undoOf("new"))}, ""},
 		"one before it is back now":  {[]BackupRecord{change("old", "2026-01-01", nil), change("undo", "2026-01-03", undoOf("old"))}, "undo"},
+		"servers were lost after it": {[]BackupRecord{change("lost", "2026-01-03", func(rec *BackupRecord) { rec.Kind = "lost" })}, ""},
 		"that restore was the first": {[]BackupRecord{change("undo", "2026-01-03", undoOf("stopped"))}, "undo"},
 	} {
 		later, id := stopped.Later(append(c.others, stopped)), ""
@@ -303,7 +304,7 @@ func TestAStoppedDisconnect(t *testing.T) {
 	connected, settings := s.read(file), s.read(s.path)
 	s.editBackup(s.disconnect("web-app", true).BackupID, unfinished)
 	s.write(s.path, settings) // it was stopped before it saved them
-	if rep := s.connect(web); len(rep.Notes) != 0 || s.read(file) != connected || !strings.Contains(connected, "playwright") {
+	if rep := s.connect(web); len(aboutStops(rep.Notes)) != 0 || s.read(file) != connected || !strings.Contains(connected, "playwright") {
 		t.Errorf("%q %s", rep.Notes, s.read(file))
 	}
 }

@@ -22,7 +22,7 @@ import (
 
 // BackedUpItem records how one file, folder or link was before a change.
 type BackedUpItem struct {
-	Kind          string        `json:"kind"` // "manifest" | "vault" | "repo_stub" | "global_config" | "receipt" | "exclude" | "legacy" | "source" | "destination" | "referent"
+	Kind          string        `json:"kind"` // "manifest" | "vault" | "repo_stub" | "global_config" | "receipt" | "exclude" | "legacy" | "source" | "destination" | "referent" | "lost_servers"
 	Vendor        string        `json:"vendor,omitempty"`
 	OriginalPath  string        `json:"original_path"`
 	EntryType     string        `json:"entry_type"` // "absent" | "file" | "symlink" | "dir"
@@ -54,7 +54,7 @@ type KeyRef struct {
 type BackupRecord struct {
 	SchemaVersion int            `json:"schema_version"`
 	ID            string         `json:"id"`
-	Kind          string         `json:"kind"`                 // "connect" | "read_only" | "disconnect" | "agents" | "import" | "move" | "remove" | "restore"
+	Kind          string         `json:"kind"`                 // "connect" | "read_only" | "disconnect" | "agents" | "import" | "move" | "remove" | "restore" | "lost"
 	RestoreOf     string         `json:"restore_of,omitempty"` // of kind restore: the backup that was restored
 	Server        string         `json:"server,omitempty"`     // of kind remove, and of the restore of one: the server that left all repositories
 	SignedOut     bool           `json:"signed_out,omitempty"` // of kind remove: a sign-in went away, and no restore brings it back
@@ -94,7 +94,7 @@ func (rec *BackupRecord) Finished() bool {
 
 // Later returns the first change of the same thing that finished after a change that did not. A restore
 // of the older one would only break what works since then. It is nil when there is none. One that is taken back
-// does not count, and neither does the restore that did this.
+// does not count, and neither does the restore that did this. Lost servers are no change at all.
 func (rec *BackupRecord) Later(all []BackupRecord) (later *BackupRecord) {
 	if rec.Finished() {
 		return nil
@@ -102,7 +102,7 @@ func (rec *BackupRecord) Later(all []BackupRecord) (later *BackupRecord) {
 	after := func(b BackupRecord) bool { return b.CreatedAt > rec.CreatedAt }
 	for i, b := range all {
 		same := b.RepoPath == rec.RepoPath && (rec.RepoPath != "" || b.RepoSlug == rec.RepoSlug && b.Server == rec.Server)
-		undone := b.RestoredAt != "" || slices.ContainsFunc(all, func(first BackupRecord) bool { return first.ID == b.RestoreOf && after(first) })
+		undone := b.Kind == "lost" || b.RestoredAt != "" || slices.ContainsFunc(all, func(first BackupRecord) bool { return first.ID == b.RestoreOf && after(first) })
 		if same && b.Finished() && after(b) && !undone && (later == nil || b.CreatedAt < later.CreatedAt) {
 			later = &all[i]
 		}

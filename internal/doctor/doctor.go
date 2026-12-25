@@ -68,6 +68,7 @@ func Run(ctx context.Context, m *manifest.Manifest) *Report {
 	rep.checkKeyStore()
 	rep.checkService(ctx, m)
 	rep.checkFiles(m)
+	rep.checkLost(m)
 	rep.checkCodexTrust(m)
 	rep.checkClaudeCache()
 	return rep
@@ -195,6 +196,18 @@ func (r *Report) checkFiles(m *manifest.Manifest) {
 		c = CheckResult{"render.drift", g.status, g.detail, message, g.remediation + words.Some(g.commands)}
 	}
 	r.add(c)
+}
+
+// checkLost names servers of the user that went away with a config file: see internal/migrate/lost.go.
+func (r *Report) checkLost(m *manifest.Manifest) {
+	var notes []string
+	list := migrate.Lost(m, "")
+	for _, lost := range list {
+		notes = append(notes, lost.Note)
+	}
+	if len(list) > 0 {
+		r.add(CheckResult{"render.lost", "warn", "config files with servers of their owner were replaced or deleted", strings.Join(notes, " "), list[0].Repair})
+	}
 }
 
 // look reviews a connected folder.

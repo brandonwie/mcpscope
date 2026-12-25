@@ -220,6 +220,7 @@ func (r *restoration) run() error {
 	for _, path := range sortedKeys(r.notes) {
 		r.skip("%s", r.notes[path])
 	}
+	r.nameLost()
 	return nil
 }
 

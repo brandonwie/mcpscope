@@ -483,7 +483,7 @@ func (r *reconciler) attachCodex(wt string) error {
 		if was, _ := parseCodex(string(old)); was.marked && !r.Takeover && was.sameServers(written) {
 			next = old // only the order differs, because the owner added something behind our tables
 		}
-		rec.Servers = written.serverHashes(written.owned)
+		rec.Servers, rec.Passthrough = written.serverHashes(written.owned), written.others()
 		if err := r.hide(wt, "codex"); err != nil {
 			return err
 		}

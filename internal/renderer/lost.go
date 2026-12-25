@@ -1,0 +1,177 @@
+package renderer
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+)
+
+// hide keeps the config files out of Git, because the access token is in them. But what Git ignores, it replaces
+// and deletes without a question: a pull, a checkout or the end of a worktree is enough. The servers that the
+// owner has in such a file go with it, and then only the receipts still know them.
+
+// LostFile is a config file that somebody replaced or deleted, with the servers of its owner that went with it.
+type LostFile struct {
+	Agent, Path string
+	Servers     []string
+	Text        []byte // a config file that has only these servers
+}
+
+// KeepLost puts such files into a backup and returns its name. The package with the backups sets it, because
+// that one needs this one.
+var KeepLost = func(stateDir, slug, folder string, files []LostFile) (backupID string, err error) {
+	return "", errors.New("this program has no backups")
+}
+
+// LostServers returns what the next Render of a repository puts into a backup.
+func LostServers(m *manifest.Manifest, slug string, opts Options) []LostFile {
+	r := lookAt(m, slug, opts)
+	_, _, _ = r.loadReceipts() // when nobody can read them, the next Render says so
+	folders := r.folders()
+	r.followMoves(folders)
+	files, _ := r.lost(append(folders, r.removedFolders()...)...)
+	return files
+}
+
+// LostNote names the servers in one sentence.
+func LostNote(files []LostFile) string {
+	var servers []string
+	for _, f := range files {
+		servers = append(servers, inWords(f.Servers)+" in "+Tilde(f.Path))
+	}
+	what, file := "this server of yours is gone", "the file"
+	if len(files) > 1 {
+		file = "the files"
+	}
+	if len(files) > 1 || len(files[0].Servers) > 1 {
+		what = "these servers of yours are gone"
+	}
+	return fmt.Sprintf("%s, because Git or somebody else replaced or deleted %s: %s", what, file, strings.Join(servers, "; "))
+}
+
+// keepLost puts the lost servers of some folders into a backup, and says so. After that the receipts do not know
+// them any more, so this happens only once.
+func (r *reconciler) keepLost(dirs ...string) error {
+	files, receipts := r.lost(dirs...)
+	if len(files) == 0 {
+		maps.Copy(r.files, receipts)
+		return nil
+	}
+	if r.DryRun || r.CheckOnly {
+		return r.action("all", r.root, "lost", LostNote(files)+". A copy would go into a backup")
+	}
+	id, err := "", r.stopped()
+	if err == nil {
+		id, err = KeepLost(r.StateDir, r.slug, r.root, files)
+	}
+	if err != nil {
+		return err // the receipts still know them
+	}
+	maps.Copy(r.files, receipts)
+	if err := r.save(); err != nil {
+		return err
+	}
+	return r.action("all", r.root, "lost", fmt.Sprintf("%s. A backup has a copy: `mcpscope restore %s` puts it back, or says where it is", LostNote(files), id))
+}
+
+// lost finds the servers of the owner that went away with their file in some folders. When a file is there and Git
+// does not share it, the owner took them out. receipts are those that change, without these servers.
+func (r *reconciler) lost(dirs ...string) (files []LostFile, receipts map[string]receipt) {
+	receipts = map[string]receipt{}
+	for _, key := range sortedKeys(r.files) {
+		rec := r.files[key]
+		dir := rec.folder(key)
+		if len(rec.Passthrough) == 0 || !slices.Contains(dirs, dir) {
+			continue
+		}
+		gone := rec.missing(key, rec.Passthrough)
+		text, err := readFile(key)
+		if text != nil && err == nil && len(gone) > 0 {
+			var shared bool
+			if shared, err = GitTracked(dir, strings.TrimPrefix(key, dir+"/")); !shared {
+				continue
+			}
+		}
+		if len(gone) == 0 || err != nil {
+			continue
+		}
+		rec.Passthrough = maps.Clone(rec.Passthrough)
+		maps.DeleteFunc(rec.Passthrough, func(name string, _ json.RawMessage) bool { return gone[name] != nil })
+		receipts[key] = rec
+		if _, err := os.Stat(dir); err != nil { // no agent works there any more, so only the text of a server counts
+			for _, other := range r.folders() {
+				gone = rec.missing(filepath.Join(other, agentFiles[rec.Vendor][0]), gone)
+			}
+		} else if text == nil {
+			for name, entry := range r.desired(dir, rec.Vendor) { // MCPScope writes this one too
+				if entryHash(entry) == entryHash(rec.server(name, gone[name])) {
+					delete(gone, name)
+				}
+			}
+		}
+		if len(gone) > 0 {
+			files = append(files, LostFile{rec.Vendor, key, sortedKeys(gone), rec.config(gone)})
+		}
+	}
+	return files, receipts
+}
+
+// removedFolders returns the worktrees that only the receipts know. One that Git still knows can come back.
+func (r *reconciler) removedFolders() (dirs []string) {
+	for _, key := range sortedKeys(r.files) {
+		rec := r.files[key]
+		if _, err := os.Stat(rec.folder(key)); len(rec.Passthrough) > 0 && errors.Is(err, os.ErrNotExist) {
+			dirs = append(dirs, rec.folder(key))
+		}
+	}
+	if len(dirs) == 0 || r.root == "" { // with the whole repository, all its files are gone
+		return nil
+	}
+	away := awayWorktrees(r.root)
+	return slices.DeleteFunc(dirs, func(dir string) bool { return slices.Contains(away, dir) })
+}
+
+// missing returns those of some servers that a config file does not have, or not in the same form.
+func (rec receipt) missing(key string, servers map[string]json.RawMessage) map[string]json.RawMessage {
+	now, gone := rec.entries(key), maps.Clone(servers)
+	maps.DeleteFunc(gone, func(name string, text json.RawMessage) bool {
+		entry, there := now[name]
+		return there && entryHash(entry.value) == entryHash(rec.server(name, text))
+	})
+	return gone
+}
+
+// server returns what an agent sees in the text of a server that a receipt remembers. The one of Codex is TOML.
+func (rec receipt) server(name string, text json.RawMessage) any {
+	value := decodeEntry(text)
+	if toml, ok := value.(string); ok && rec.Vendor == "codex" {
+		tables, _ := CodexServerTables(toml)
+		return tables[name]
+	}
+	return value
+}
+
+// config returns a config file that has only some servers.
+func (rec receipt) config(servers map[string]json.RawMessage) []byte {
+	doc, _ := ParseJSON(nil)
+	tables := map[string]string{}
+	for _, name := range sortedKeys(servers) {
+		if toml, ok := decodeEntry(servers[name]).(string); ok && rec.Vendor == "codex" {
+			tables[name] = toml
+		} else {
+			_, _ = doc.Set(rec.object(""), name, servers[name])
+		}
+	}
+	if rec.Vendor == "codex" {
+		text, _ := AddCodexServers("", tables)
+		return []byte(text)
+	}
+	return doc.Bytes()
+}

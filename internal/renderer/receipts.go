@@ -26,21 +26,23 @@ import (
 // Versions up to 0.3 wrote .mcp.json and the Antigravity config as a whole. Their receipts
 // for these files have no Servers, and Passthrough lists the entries that are not
 // MCPScope's. Passthrough and SHA are still written: an older service can run beside a newer
-// command, and without them it would refuse the file or drop these entries.
+// command, and without them it would refuse the file or drop these entries. And when the file
+// goes away, only Passthrough knows them: see lost.
 type receipt struct {
-	Path        string            `json:"path"`
-	Folder      string            `json:"folder,omitempty"` // that the entries are for, in Claude Code's own settings
-	Vendor      string            `json:"vendor"`
-	SHA         string            `json:"sha256"`
-	Marker      string            `json:"managed_marker"`
-	Preimage    string            `json:"preimage_sha256,omitempty"` // empty when MCPScope made the file
-	Mode        uint32            `json:"mode,omitempty"`            // of the file before MCPScope wrote its access token into it
-	Link        string            `json:"link,omitempty"`            // where a link led that the file, or its folder, replaced
-	Passthrough map[string]any    `json:"passthrough,omitempty"`
-	Servers     map[string]string `json:"server_hashes,omitempty"`
-	ByEntry     bool              `json:"by_entry,omitempty"`      // Servers is complete, also when it is empty
-	Made        int               `json:"made_objects,omitempty"`  // groups that MCPScope made around its entries
-	Lines       []string          `json:"exclude_lines,omitempty"` // for .git/info/exclude
+	Path     string            `json:"path"`
+	Folder   string            `json:"folder,omitempty"` // that the entries are for, in Claude Code's own settings
+	Vendor   string            `json:"vendor"`
+	SHA      string            `json:"sha256"`
+	Marker   string            `json:"managed_marker"`
+	Preimage string            `json:"preimage_sha256,omitempty"` // empty when MCPScope made the file
+	Mode     uint32            `json:"mode,omitempty"`            // of the file before MCPScope wrote its access token into it
+	Link     string            `json:"link,omitempty"`            // where a link led that the file, or its folder, replaced
+	Servers  map[string]string `json:"server_hashes,omitempty"`
+	ByEntry  bool              `json:"by_entry,omitempty"`      // Servers is complete, also when it is empty
+	Made     int               `json:"made_objects,omitempty"`  // groups that MCPScope made around its entries
+	Lines    []string          `json:"exclude_lines,omitempty"` // for .git/info/exclude
+
+	Passthrough map[string]json.RawMessage `json:"passthrough,omitempty"` // for Codex, each is a string with TOML
 
 	// Somebody can kill the program at any moment. So a change notes here first what it is about to do, and
 	// then the next command knows it whether it came to that or not: see settled and linkAt.
@@ -95,6 +97,8 @@ type reconciler struct {
 	settings          *JSONDoc     // Claude Code's own, as they were at first
 	lock              string       // of a Git command that still changes the folder
 	unlinked          bool         // an old link is gone, and the files in its place have to come
+	seenNow           []string     // files of the owner that Git saw before hide added its first line
+	exposed           []string     // those that are hidden now
 }
 
 const pluginDir = ".agents/plugins/" + agyPluginName
@@ -152,6 +156,9 @@ func (r *reconciler) run() (retErr error) {
 	r.followMoves(folders)
 	r.noReceipts = len(r.files) == 0
 	r.noteOldLines(folders)
+	if err := r.keepLost(r.removedFolders()...); err != nil {
+		return err
+	}
 	for _, dir := range folders {
 		write := func() ([]Action, error) { return r.attachAll(dir, agents) }
 		if r.EachFolder == nil {
@@ -165,6 +172,9 @@ func (r *reconciler) run() (retErr error) {
 		if err != nil {
 			return err
 		}
+	}
+	if len(r.exposed) > 0 {
+		_ = r.action("all", r.root, "hidden", exposedNote(r.exposed))
 	}
 	if !r.clean {
 		return nil
@@ -189,6 +199,11 @@ func (r *reconciler) attachAll(dir string, agents []string) ([]Action, error) {
 	}
 	if err := r.removeTemps(writtenIn(dir)...); err != nil {
 		return r.report.Actions[before:], err
+	}
+	if r.lock == "" { // else Git is just about to replace the files
+		if err := r.keepLost(dir); err != nil {
+			return r.report.Actions[before:], err
+		}
 	}
 	r.traces = tracesIn(dir) // now, because cleaning takes them away
 	for _, v := range agents {
@@ -237,7 +252,7 @@ func (r *reconciler) saveReceipts(path string, old []byte) ([]byte, error) {
 		}
 		return nil, os.Remove(path)
 	}
-	data := encode(r.files)
+	data := encodeNoEscape(r.files) // the text of the owner's servers is in them
 	if bytes.Equal(old, data) {
 		return old, nil
 	}
@@ -558,6 +573,9 @@ func (r *reconciler) cleanRest(done []string) error {
 			continue
 		}
 		err := r.removeTemps(writtenIn(dir)...)
+		if err == nil {
+			err = r.keepLost(dir)
+		}
 		if err == nil {
 			err = r.attach(dir, rec.Vendor)
 		}
