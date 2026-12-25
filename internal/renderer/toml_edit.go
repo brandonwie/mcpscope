@@ -201,8 +201,7 @@ func parseCodex(src string) (tomlDoc, error) {
 // Marker-like strings inside values and multiline arrays remain untouched.
 func (d *tomlDoc) removeB3Markers() {
 	for i, p := range d.parts {
-		line := strings.TrimSpace(p.raw)
-		if strings.HasPrefix(line, "# b3-managed-mcp-ids-v1:") || strings.HasPrefix(line, "# b3-generated") {
+		if isB3Mark(strings.TrimSpace(p.raw)) {
 			d.parts[i].raw = ""
 		}
 	}

@@ -49,7 +49,7 @@ func (s *sandbox) asVersion03(id string) {
 	s.editBackup(id, func(rec map[string]any, items []map[string]any) {
 		delete(rec, "kind")
 		for _, item := range items {
-			for _, key := range []string{"new_folders", "after_rel", "after_sha256", "removed_entries", "added_entries", "stored_keys"} {
+			for _, key := range []string{"new_folders", "after_rel", "after_sha256", "removed_entries", "added_entries", "by_entry", "real_dir", "stored_keys"} {
 				delete(item, key)
 			}
 		}
@@ -191,6 +191,32 @@ func TestARestoreRemembersEntriesWithoutARepository(t *testing.T) {
 	undo = s.restore(list[last].ID).UndoBackupID
 	s.restore(undo)
 	s.same("after the second undo", s.tree(s.home), before)
+}
+
+// Without ~/.claude.json, a connect makes one for the entries of its folder. The restore left it there, and
+// sometimes with no text in it, which is not JSON.
+func TestARestoreRemovesTheClaudeSettingsThatItsChangeMade(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {}}`)
+	s.git(web, "add", ".mcp.json")
+	claude := filepath.Join(s.home, ".claude.json")
+	fallback := func(o *AdoptOptions) { o.ClaudeLocalFallback = true }
+	id := s.connect(web, with("notion"), fallback).BackupID
+	before := s.work()
+	rep := s.restore(id)
+	if _, err := os.Lstat(claude); !os.IsNotExist(err) || !slices.Contains(rep.RemovedPaths, claude) || slices.Contains(rep.RestoredItems, claude) {
+		t.Errorf("the settings of Claude Code are still there: %q %+v", s.read(claude), rep)
+	}
+	s.restore(rep.UndoBackupID)
+	s.same("after the undo", s.work(), before)
+
+	// What Claude Code wrote into it since then stays.
+	s.write(claude, strings.Replace(s.read(claude), "{", `{"numStartups": 3,`, 1))
+	if s.restore(id); strings.Contains(s.read(claude), "127.0.0.1") || !strings.Contains(s.read(claude), `"numStartups": 3`) {
+		t.Errorf("wrong settings of Claude Code: %s", s.read(claude))
+	}
 }
 
 // Connecting again also saves the files that it does not have to change. What their owner writes

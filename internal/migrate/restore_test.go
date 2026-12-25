@@ -237,7 +237,7 @@ func TestRestoreIsAllOrNothing(t *testing.T) {
 		t.Fatal("the restore could not write a file, and said nothing")
 	}
 	s.same("after a restore that failed", s.tree(s.home), before)
-	if !strings.Contains(err.Error(), "rolled back") || !strings.Contains(err.Error(), "~/web-app/.codex/config.toml") {
+	if !strings.Contains(err.Error(), "rolled back") || strings.Count(err.Error(), "~/web-app/.codex/config.toml") != 1 {
 		t.Errorf("the error does not say what happened: %v", err)
 	}
 

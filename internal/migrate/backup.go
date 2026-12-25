@@ -38,9 +38,10 @@ type BackedUpItem struct {
 	// from later work.
 	NewFolders  int        `json:"new_folders,omitempty"`     // folders above an absent file that were absent too
 	AfterRel    string     `json:"after_rel,omitempty"`       // the settings of MCPScope after the change
-	AfterSHA256 string     `json:"after_sha256,omitempty"`    // the key store, or a file or a folder of a repository, after the change
-	Removed     []EntryRef `json:"removed_entries,omitempty"` // servers that left a global agent config, or that the change was going to take out
-	Added       []EntryRef `json:"added_entries,omitempty"`   // servers of the owner that came into an agent config
+	AfterSHA256 string     `json:"after_sha256,omitempty"`    // the key store after the change, or an agent config: see sum. Empty when nobody noted it
+	Removed     []EntryRef `json:"removed_entries,omitempty"` // entries that left an agent config, or that the change was going to take out
+	Added       []EntryRef `json:"added_entries,omitempty"`   // entries that came into an agent config
+	ByEntry     bool       `json:"by_entry,omitempty"`        // of a file in a repository: Removed and Added have all entries
 	StoredKeys  []KeyRef   `json:"stored_keys,omitempty"`     // keys that came into the key store
 }
 
@@ -135,7 +136,7 @@ func newBackupID(slug string) string {
 func describe(path string) (item BackedUpItem, raw []byte, err error) {
 	item.OriginalPath = path
 	fi, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+	if noFile(err) {
 		item.EntryType = "absent"
 		return item, nil, nil
 	}
@@ -166,12 +167,24 @@ func (item *BackedUpItem) sameAs(now BackedUpItem) bool {
 	return item.EntryType == now.EntryType && item.SHA256 == now.SHA256 && item.SymlinkTarget == now.SymlinkTarget && sameMode
 }
 
-// sum tells what is at a path in one word, also for a link. It is empty when there is nothing.
+// sum tells what is at a path in one word, also for a link and for nothing.
 func (item *BackedUpItem) sum() string {
-	if item.EntryType == "symlink" {
+	switch item.EntryType {
+	case "absent":
+		return "absent"
+	case "symlink":
 		return digest([]byte("link to " + item.SymlinkTarget))
 	}
 	return item.SHA256
+}
+
+// touched reports whether the change behind the backup did something to a path, as far as the backup
+// knows it. The global config of an agent changes behind its link.
+func (item *BackedUpItem) touched() bool {
+	if item.Kind == "global_config" && item.Referent != nil {
+		return item.AfterSHA256 != item.Referent.sum()
+	}
+	return item.AfterSHA256 != item.sum()
 }
 
 // snapshotPath captures the exact pre-change state of origPath into bundleDir/objects/.
@@ -302,10 +315,16 @@ func readReceipt(stateDir, backupID string) (*BackupRecord, error) {
 // readFile returns the text of a file, or nil when there is none.
 func readFile(path string) ([]byte, error) {
 	raw, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
+	if noFile(err) {
 		return nil, nil
 	}
 	return raw, err
+}
+
+// noFile reports whether an error says that nothing is at a path. A file can also be in the place of a
+// folder above it.
+func noFile(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
 func writePrivateFile(path string, data []byte, mode os.FileMode) error {

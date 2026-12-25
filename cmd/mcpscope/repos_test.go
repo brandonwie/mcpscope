@@ -255,7 +255,7 @@ func TestAdoptWithTheClaudeFallback(t *testing.T) {
 	refuses(t, line, "~/api-server/.mcp.json: Git tracks this file", "mcpscope adopt ~/api-server --claude-local-fallback")
 	succeeds(t, line+" --claude-local-fallback --dry-run", "writes ~/.claude.json")
 	succeeds(t, line+" --claude-local-fallback", "Connected api-server.")
-	succeeds(t, "restore --last", "put back: ~/.claude.json, ")
+	succeeds(t, "restore --last", "removed, because it was not there: ~/.claude.json\n")
 	succeeds(t, line+" --claude-local-fallback")
 	git(t, "api-server", "rm", "-q", "--cached", ".mcp.json")
 	uses := func() bool { return readManifest(t, path).Repos["api-server"].ClaudeLocalFallback }

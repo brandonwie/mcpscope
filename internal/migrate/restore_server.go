@@ -45,7 +45,7 @@ func RestoreBackup(stateDir, backupID string) (*RestoreReport, error) {
 		rep:   &RestoreReport{BackupID: backupID, RestoredItems: []string{}, RemovedPaths: []string{}, Skipped: []string{}},
 		gone:  map[string]manifest.ServerConfig{},
 		back:  map[string]manifest.ServerConfig{},
-		notes: map[string]string{},
+		notes: map[string]string{}, rest: map[string][]byte{},
 	}}
 	if err := manifest.WithLock(settings.OriginalPath, r.withKeys); err != nil {
 		return nil, err
