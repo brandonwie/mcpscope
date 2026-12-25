@@ -361,6 +361,11 @@ func verdictWords(rep *migrate.VerifyReport, text string) string {
 	case strings.HasPrefix(text, "repo is in Track-Only mode"):
 		return rep.RepoSlug + " is connected read only, so its agents have no entries of MCPScope"
 	}
+	for _, c := range rep.Conflicts {
+		if c.Message == text && slices.Contains([]string{"codex_does_not_start", "own_key_in_codex", "off_in_codex"}, c.Code) {
+			return text + " " + c.Remediation
+		}
+	}
 	return text
 }
 

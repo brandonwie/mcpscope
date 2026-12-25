@@ -32,6 +32,9 @@ func setupRemoveRepo(fs *flag.FlagSet) action {
 			return printJSON(rep)
 		}
 		printDisconnect(rep, repo, *clean)
+		if !*clean {
+			sayStopped(m, rep.Removed) // by the files that are still there
+		}
 		return nil
 	}
 }

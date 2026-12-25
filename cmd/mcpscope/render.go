@@ -56,8 +56,8 @@ func setupRender(fs *flag.FlagSet) action {
 				}
 			}
 			for _, slug := range slices.Sorted(maps.Keys(m.Repos)) {
-				if why := codexStopped(m, slug); why != "" && (*repo == "" || *repo == slug) {
-					say("%s\n", why) // although the files are as they should be
+				if *repo == "" || *repo == slug {
+					sayStopped(m, slug) // although the files are as they should be
 				}
 			}
 		}

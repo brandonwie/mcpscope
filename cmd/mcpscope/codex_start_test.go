@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-const stopsHere = "Codex does not start with the settings of web-app, because its own ones reach linear in another way. To change that: codex mcp remove linear"
+const stopsHere = "Codex does not start with the settings of web-app, because its own ones reach linear in another way. To take linear out of Codex in every folder, with its keys: codex mcp remove linear"
 
 // A person said yes to the settings of a folder, and after that Codex did not start there. The yes comes last.
 func TestTrustComesAfterTheRepair(t *testing.T) {

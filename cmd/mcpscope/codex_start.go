@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -15,8 +16,15 @@ func codexStops(m *manifest.Manifest, slug, dir string) string {
 	if len(clashes) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("Codex does not start with the settings of %s, because its own ones reach %s in another way. To change that: %s",
-		slug, inWords(renderer.ClashingServers(clashes)), renderer.RemoveFromCodex(clashes...))
+	why := fmt.Sprintf("Codex does not start with the settings of %s, because its own ones reach %s in another way.", slug, inWords(renderer.ClashingServers(clashes)))
+	if audit.CodexFileStayed(m.Repos[slug]) {
+		return why + " To take away what MCPScope left there: mcpscope adopt " + shellPath(dir)
+	}
+	return why + " " + outOfCodex(clashes...)
+}
+
+func outOfCodex(clashes ...renderer.CodexClash) string {
+	return "To take " + renderer.OutOfCodex(clashes...) + ": " + renderer.RemoveFromCodex(clashes...)
 }
 
 // codexStopped is codexStops for a repository. Where Codex does not trust the folder, it ignores these
@@ -27,4 +35,22 @@ func codexStopped(m *manifest.Manifest, slug string) string {
 		return ""
 	}
 	return codexStops(m, slug, dir)
+}
+
+// sayStopped prints that line below what a command changed in a repository.
+func sayStopped(m *manifest.Manifest, slug string) {
+	if why := codexStopped(m, slug); why != "" {
+		say("%s\n", why)
+	}
+}
+
+// codexRefused says that Codex cannot use a server in a repository, because its own settings have another key
+// for it. Where Codex ignores the folder, that does not matter yet.
+func codexRefused(m *manifest.Manifest, slug, server string) string {
+	trust, repo := audit.LoadCodexTrust(), m.Repos[slug]
+	dir, err := manifest.ExpandHome(repo.Path)
+	if err != nil || trust.Of(repo) != audit.Trusted || !slices.Contains(trust.Servers().WithOwnKey(m, slug, dir), server) {
+		return ""
+	}
+	return fmt.Sprintf("Codex cannot use %s in %s, because its own settings have another key for it. %s", server, slug, outOfCodex(renderer.CodexClash{Server: server}))
 }

@@ -54,6 +54,9 @@ func setupRestore(fs *flag.FlagSet) action {
 			return printJSON(rep)
 		}
 		printRestore(rep, rec, backups)
+		if m, _ := loadManifest(path); m != nil {
+			sayStopped(m, rec.RepoSlug)
+		}
 		return nil
 	}
 }

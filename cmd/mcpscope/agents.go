@@ -225,6 +225,7 @@ func (r *agentsReport) print(m *manifest.Manifest, asked bool) {
 	if r.BackupID != "" {
 		say("Undo with: mcpscope restore %s\n", r.BackupID)
 	}
+	sayStopped(m, r.Repo)
 }
 
 // printOpened names the servers that open for an agent that comes. They open in every repository, and
