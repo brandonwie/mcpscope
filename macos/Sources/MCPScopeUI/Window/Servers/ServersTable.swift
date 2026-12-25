@@ -23,9 +23,8 @@ struct ServersTable: View {
         table(columns.all)
             .tableStyle(.inset(alternatesRowBackgrounds: false))
             .environment(\.defaultMinListRowHeight, 28)
-            // A server that the search hides has no row that could come into sight.
             .background(TableBridge(columns: columns.all.map { .init(name: $0.kind.name, width: $0.width) }, spacing: columns.spacing,
-                                    selection: rows.first { $0.name == selection }?.name) { chosenWidths = $0 })
+                                    selection: selectedRow) { chosenWidths = $0 })
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
             // The user can plug in a mouse.
             .onReceive(NotificationCenter.default.publisher(for: NSScroller.preferredScrollerStyleDidChangeNotification)) { _ in scrollBar = scrollBarWidth }
@@ -36,6 +35,11 @@ struct ServersTable: View {
             }
             .onDeleteCommand { if let selection { store.askToRemoveServer(selection) } }
             .accessibilityLabel("Servers")
+    }
+
+    /// Nil when the search hides the selected server, because then it has no row that could come into sight.
+    private var selectedRow: TableBridge.Row? {
+        rows.firstIndex { $0.name == selection }.map { .init(id: rows[$0].name, index: $0, count: rows.count) }
     }
 
     @ViewBuilder

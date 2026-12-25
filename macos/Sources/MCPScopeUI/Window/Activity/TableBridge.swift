@@ -14,11 +14,20 @@ struct TableBridge: NSViewRepresentable {
         let width: CGFloat
     }
 
+    /// A row and its place. SwiftUI selects a row in the AppKit table only while the row is in sight, so the table itself
+    /// does not know where to look for it.
+    struct Row: Equatable {
+        let id: String
+        let index: Int
+        /// The number of all rows. The table has another one until it knows this row.
+        let count: Int
+    }
+
     /// From left to right.
     let columns: [Column]
     /// The room between two columns, when it is not the normal one.
     var spacing: CGFloat?
-    var selection: String?
+    var selection: Row?
     /// Learns where the table stands.
     var scroll: TableScroll?
     /// Gets the width of each column by its name after the user has dragged one, and nothing when the table chooses the
@@ -41,12 +50,13 @@ struct TableBridge: NSViewRepresentable {
 final class TableFinder: NSView {
     var columns: [TableBridge.Column] = []
     var spacing: CGFloat?
-    var selection: String?
+    var selection: TableBridge.Row?
     var scroll: TableScroll?
     var onResize: ([String: CGFloat]) -> Void = { _ in }
 
     private weak var table: NSTableView?
     private var widths: ColumnWidths?
+    /// The ID of the row that has come into sight. The user can scroll away from it again.
     private var shown: String?
 
     override func viewDidMoveToWindow() {
@@ -83,17 +93,18 @@ final class TableFinder: NSView {
         }
     }
 
-    /// The result is false while the table does not have its columns yet.
+    /// The result is false while the table does not have its columns or rows yet.
     private func settle() -> Bool {
         if table?.window == nil { follow(find()) }
         guard let table, let view = table.enclosingScrollView else { return true }
         scroll?.follow(view)
         guard table.tableColumns.count == columns.count else { return false }
         widths?.settle(columns, spacing: spacing, in: view.contentView)
-        if shown != selection, table.selectedRow >= 0 {
-            shown = selection
-            table.scrollRowToVisible(table.selectedRow)
+        if let selection, shown != selection.id {
+            guard table.numberOfRows == selection.count else { return false }
+            table.scrollRowToVisible(selection.index)
         }
+        shown = selection?.id
         return true
     }
 
