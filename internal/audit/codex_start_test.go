@@ -41,7 +41,7 @@ func TestReviewTellsThatCodexDoesNotStart(t *testing.T) {
 		t.Errorf("nothing is wrong yet: %q %q", text, rows)
 	}
 	text, rows = look(webApp, command)
-	if want := "critical|codex_does_not_start|notion|Codex does not start in ~/web-app, because ~/.codex/config.toml has a command for notion and MCPScope has an address for it.|Take it out there: codex mcp remove notion"; len(rows) != 1 || rows[0] != want {
+	if want := "critical|codex_does_not_start|notion|Codex does not start in ~/web-app, because ~/.codex/config.toml has a command for notion and MCPScope has an address for it.|Take notion out of Codex in every folder, with its keys: codex mcp remove notion"; len(rows) != 1 || rows[0] != want {
 		t.Errorf("the conflicts are %q, not %q", rows, want)
 	}
 	if want := "web-app is already connected. But Codex does not start here because of notion."; text != want {
@@ -51,7 +51,7 @@ func TestReviewTellsThatCodexDoesNotStart(t *testing.T) {
 	// Codex ignores the settings of this folder, so it starts. It would not after a yes.
 	text, rows = look(docs, command)
 	if want := "warning|codex_missing_trust_row||Codex does not trust ~/docs-site yet, so it ignores the settings in its .codex/config.toml.|" +
-		"First run `codex mcp remove notion`, because Codex would not start there otherwise. Open Codex once in that folder and accept its question, or run: mcpscope trust docs-site"; len(rows) != 1 || rows[0] != want {
+		"First run `codex mcp remove notion`, because Codex would not start there otherwise. That takes notion out of Codex in every folder, with its keys. Open Codex once in that folder and accept its question, or run: mcpscope trust docs-site"; len(rows) != 1 || rows[0] != want {
 		t.Errorf("the conflicts are %q, not %q", rows, want)
 	}
 	if strings.Contains(text, "does not start") {

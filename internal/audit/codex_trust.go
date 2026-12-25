@@ -111,11 +111,11 @@ func (t *CodexTrust) Level(folder string) string {
 }
 
 // FolderOf returns the folder whose level counts for dir, with the name that Codex looks for. A linked
-// worktree follows the main folder of its repository unless it has a level of its own.
+// worktree follows its repository unless it has a level of its own: see codexRoot.
 func (t *CodexTrust) FolderOf(dir string) string {
 	dir = onDisk(dir)
 	if place, err := gitrepo.Locate(dir); t.levels[dir] == "" && err == nil {
-		return onDisk(place.Main)
+		return onDisk(codexRoot(place.Top))
 	}
 	return dir
 }

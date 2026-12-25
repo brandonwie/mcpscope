@@ -40,7 +40,7 @@ func (f *folder) findConflicts() {
 	f.addGlobalEntries()
 	f.findLost()
 	for _, r := range f.roots {
-		f.addClashes(r.dir)
+		f.addCodexServers(r.dir)
 		f.addUntrusted(r.dir)
 	}
 }
