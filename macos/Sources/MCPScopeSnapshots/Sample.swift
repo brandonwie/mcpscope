@@ -507,7 +507,7 @@ final class Sample: PartialBackend {
     private func key(_ path: String) -> String { path.replacingOccurrences(of: NSHomeDirectory() + "/dev/", with: "") }
 
     func scan(rootPath: String, depth: Int) async throws -> ScanReport {
-        if rootPath.hasSuffix("/huge") { try await Task.sleep(for: .seconds(60)) }
+        if rootPath.hasSuffix("/huge") { try await Task.sleep(for: .seconds(3600)) }
         if rootPath.hasSuffix("/gone") { throw CLIRunnerError.executionFailed(code: 1, stderr: "find the folder ~/dev/gone: no such file or directory") }
         let top = (rootPath as NSString).lastPathComponent, names = SampleFolder.found[top] ?? [key(rootPath)]
         let configs = names.flatMap { name -> [[String: Any]] in
@@ -584,7 +584,7 @@ final class Sample: PartialBackend {
     }
 
     func onboardPlan() async throws -> OnboardPlan {
-        if importsHang { try await Task.sleep(for: .seconds(60)) }
+        if importsHang { try await Task.sleep(for: .seconds(3600)) }
         importsRead += 1
         if importsFailLater, importsRead > 1 { throw CLIRunnerError.executionFailed(code: 1, stderr: "~/.claude.json cannot be read: permission denied.") }
         func candidate(_ name: String, _ agents: [String], _ more: [String: Any] = [:]) -> [String: Any] {

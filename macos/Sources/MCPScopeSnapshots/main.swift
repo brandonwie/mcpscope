@@ -97,12 +97,12 @@ private func window(for scene: Scene, store: AppStore, _ options: Options) -> NS
     return window
 }
 
-/// All windows are made before the first picture, and that takes longer than a notice stays or a service starts. Here
-/// neither of them ends.
+/// All windows are made before the first picture. With all scenes that takes longer than a notice stays, a service starts
+/// or the store waits for a sign-in. Here none of them ends.
 private let endless: AppStore.Timing = {
     var timing = AppStore.Timing()
     let hour = Duration.seconds(3600)
-    (timing.success, timing.info, timing.warning, timing.undo, timing.serviceStart) = (hour, hour, hour, hour, hour)
+    (timing.success, timing.info, timing.warning, timing.undo, timing.serviceStart, timing.signIn) = (hour, hour, hour, hour, hour, hour)
     return timing
 }()
 
