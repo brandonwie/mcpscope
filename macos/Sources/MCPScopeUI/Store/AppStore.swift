@@ -69,6 +69,8 @@ public final class AppStore {
     public internal(set) var connection: Connection = .connecting
     /// The app starts or restarts the service at this moment.
     public internal(set) var isServiceStarting = false
+    /// The service has started a moment ago. A server that it does not know yet is no problem then.
+    public private(set) var isServiceNew = false
 
     // MARK: - Results
 
@@ -172,6 +174,7 @@ public final class AppStore {
     @ObservationIgnored private var listening: Task<Void, Never>?
     @ObservationIgnored private var polling: Task<Void, Never>?
     @ObservationIgnored private var debounce: Task<Void, Never>?
+    @ObservationIgnored private var settling: Task<Void, Never>?
     @ObservationIgnored private var streamInstance: String?
     @ObservationIgnored private var announcedRevision: UInt64 = 0
 
@@ -229,8 +232,8 @@ public final class AppStore {
     /// Stops the listener and the timers. Call it when the app quits. A change that already runs still
     /// finishes.
     public func stop() {
-        for task in [starting, listening, polling, debounce] { task?.cancel() }
-        (starting, listening, polling, debounce) = (nil, nil, nil, nil)
+        for task in [starting, listening, polling, debounce, settling] { task?.cancel() }
+        (starting, listening, polling, debounce, settling) = (nil, nil, nil, nil, nil)
         cancelScan()
     }
 
@@ -348,6 +351,8 @@ extension AppStore {
         public var info: Duration = .seconds(8)
         public var warning: Duration = .seconds(20)
         public var undo: Duration = .seconds(60)
+        /// How long the service can need after its start until it knows all servers.
+        public var serviceStart: Duration = .seconds(10)
         /// How long the store waits for the user to finish a sign-in in the browser.
         public var signIn: Duration = .seconds(300)
         public init() {}
@@ -361,6 +366,7 @@ extension AppStore {
     func publish() {
         var facts = confirmed
         for edit in edits { edit.apply(&facts) }
+        if isServiceNew { facts.snapshot?.attention.removeAll(where: \.isAboutUnknownServer) }
         func set<T: Equatable>(_ property: ReferenceWritableKeyPath<AppStore, T>, _ value: T) {
             if self[keyPath: property] != value { self[keyPath: property] = value }
         }
@@ -526,11 +532,26 @@ extension AppStore {
             fresh.attention = []
         }
         let before = confirmed.snapshot?.attention ?? []
+        noticeStart(of: fresh)
         confirmed.snapshot = fresh
         publish()
         removeErrors(aboutSolved: before.filter { old in !fresh.attention.contains { $0.id == old.id } })
         finishSignIns()
         lookForImportsOnFirstRun()
+    }
+
+    /// Another service answers now, or one that did not answer before.
+    private func noticeStart(of fresh: StatusSnapshot) {
+        guard fresh.brokerReachable, let before = confirmed.snapshot,
+              !before.brokerReachable || before.instanceID != fresh.instanceID else { return }
+        isServiceNew = true
+        settling?.cancel()
+        settling = Task {
+            try? await Task.sleep(for: timing.serviceStart)
+            guard !Task.isCancelled else { return }
+            isServiceNew = false
+            publish()
+        }
     }
 
     /// Two readers can answer in the wrong order. Revisions only compare within one daemon instance.

@@ -8,7 +8,7 @@ public struct ServerRow: Identifiable, Equatable, Sendable {
     /// What the State column says. Nil when there is nothing to say.
     public let state: ServerState?
     /// A shorter word for a narrow column. Nil when the word of the state is short itself.
-    public let shortState: String?
+    public var shortState: String? { state.flatMap { $0.shortWord == $0.word ? nil : $0.shortWord } }
     public let type: String
     /// The web address, or the command of a local server.
     public let target: String
@@ -20,10 +20,9 @@ public struct ServerRow: Identifiable, Equatable, Sendable {
     /// MCPScope has no switch for a server with own sign-in.
     private let hasSwitch: Bool
 
-    init(_ server: CatalogServerRow, state: ServerState?, shortState: String?, usedBy: [String]) {
+    init(_ server: CatalogServerRow, state: ServerState?, usedBy: [String]) {
         name = server.name
         self.state = state
-        self.shortState = shortState
         type = server.isRemote ? "Remote" : "Local"
         target = server.isRemote ? server.url ?? "" : server.commandPreview
         toolCount = server.toolCount.flatMap { $0 > 0 ? $0 : nil }
@@ -53,10 +52,9 @@ extension AppStore {
     /// The servers for the table, sorted by name.
     public var serverRows: [ServerRow] {
         servers.map { server in
-            let state = server.signIn == .byAgent ? ServerState("Signs in inside each agent")
+            let state = server.signIn == .byAgent ? .ownSignIn
                 : state(of: server) ?? (failedTests(of: server).isEmpty ? nil : ServerState("Test failed", .problem))
-            let short = server.signIn == .byAgent ? "Own sign-in" : isSigningIn(to: server.name) ? "Signing in…" : nil
-            return ServerRow(server, state: state, shortState: short, usedBy: use(of: server.name).all)
+            return ServerRow(server, state: state, usedBy: use(of: server.name).all)
         }
     }
 

@@ -10,6 +10,7 @@ extension MCPScopeSmoke {
         try checkRepositoryAgents()
         try await checkRepositoryPages()
         try await checkRepositoryAnswers()
+        try await checkRepositoryNewService()
         try await checkRepositoryUnreadable()
         try await checkRepositoryModes()
         try await checkRepositoryTestReasons()
@@ -227,6 +228,31 @@ extension MCPScopeSmoke {
                    "one line for one server")
     }
 
+    /// Shortly after its start the service may not know all servers yet. It is a problem only when it stays so.
+    static func checkRepositoryNewService() async throws {
+        let cli = RepositoryBackend()
+        var timing = AppStore.Timing()
+        timing.serviceStart = .milliseconds(60)
+        let store = makeStore(cli, timing: timing)
+        cli.repos = [cli.repo("web-app", servers: [cli.remote("linear"), cli.remote("notion", ["oauth_status": "unregistered"])])]
+        cli.attention = [["code": "server_error", "severity": "warning", "title": "The service has not loaded notion", "server": "notion",
+                          "action": "restart_service"]]
+        func notion() throws -> ServerState? { store.state(of: try row(store, "notion", "web-app"), in: store.repo("web-app")!) }
+        await store.refresh().value
+        try expect(try notion()?.word == "Not loaded" && notion()?.glyph == .problem && store.answer().headline.button == "Restart",
+                   "a service that has been there before the app: \(String(describing: try notion()))")
+
+        cli.isRunning = false
+        await store.refresh().value
+        cli.isRunning = true
+        await store.refresh().value
+        try expect(try notion()?.word == "Starting…" && notion()?.glyph == nil && store.attention.isEmpty && store.glyph(of: store.repo("web-app")!) == nil,
+                   "a service that has just started: \(String(describing: try notion()))")
+        try expect(store.answer().headline.detail == "1 server ready in 1 repository", "only what the service knows is ready: \(store.answer())")
+        try await eventually("the problem after some time") { store.attention.count == 1 }
+        try expect(try notion()?.word == "Not loaded", "a server that the service still does not know")
+    }
+
     static func checkRepositoryUnreadable() async throws {
         let cli = RepositoryBackend()
         cli.repos = [cli.repo("web-app", servers: [cli.remote("notion")])]
@@ -414,7 +440,8 @@ extension MCPScopeSmoke {
         await store.setServer("notion", in: "web-app", on: false).value
         try expect(result("notion") == nil && result("linear") != nil, "no result after a switch")
         try expect(try fact("notion") == nil, "no facts about a server that is off")
-        try expect(store.state(of: try row(store, "notion", "web-app"), in: repo)?.word == "Off from the next session", "sessions that run keep it")
+        try expect(store.state(of: try row(store, "notion", "web-app"), in: repo) == ServerState("Off from the next session", short: "Off next session"),
+                   "sessions that run keep it")
         store.undoLastSwitch()
         try await eventually("the old switch") { store.repo("web-app")?.servers.first { $0.name == "notion" }?.enabled == true }
         try expect(result("notion") == nil, "no old result, although the switch is back")

@@ -17,6 +17,16 @@ extension Scene {
             state.warn("notion", "The service has not loaded notion", "Agents in docs-site and web-app cannot use it until the service restarts.", "restart_service")
         },
         page("new", "notion") { $0.set("notion", ["tool_count": 0, "connected": false]) },
+        Scene(name: "window-servers-just-started", surface: .window(.servers("notion")), mood: .fine, prepare: { store in
+            await store.refresh().value
+        }, sample: { _ in
+            let sample = EditedSample { state in
+                state.set("notion", ["oauth_status": "unregistered", "tool_count": 0, "connected": false])
+                state.warn("notion", "The service has not loaded notion", "Agents cannot use it until the service restarts.", "restart_service")
+            }
+            sample.hasJustStarted = true
+            return sample
+        }),
         Scene(name: "window-servers-starting", surface: .window(.servers("notion")), mood: .fine, prepare: { store in
             store.restartService()
         }, sample: { _ in

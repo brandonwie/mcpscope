@@ -134,8 +134,8 @@ extension AppStore {
 
 extension RepoRow {
     /// The servers that agents can use here. MCPScope cannot promise anything about a server that each agent signs in
-    /// to on its own. No agent gets a live server without the gateway.
+    /// to on its own. No agent gets a live server without the gateway, or one that the service does not know yet.
     var readyServers: [RepoServerRow] {
-        servers.filter { $0.enabled && !$0.isPaused && $0.signIn != .byAgent && (isGatewayEnabled || !$0.isGateway) }
+        servers.filter { $0.enabled && !$0.isPaused && !$0.isUnknownToService && $0.signIn != .byAgent && (isGatewayEnabled || !$0.isGateway) }
     }
 }

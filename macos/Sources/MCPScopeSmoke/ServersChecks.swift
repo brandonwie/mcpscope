@@ -213,7 +213,7 @@ extension MCPScopeSmoke {
         shelf.set("linear", ["oauth_status": "expired_somehow"])
         let store = await shelf.open()
         func why(_ name: String) throws -> String { store.whyNoAccount(of: try server(store, name)) }
-        try expect(try why("notion") == "The service does not know this server yet." && !store.canSignIn(to: "notion"),
+        try expect(try why("notion") == "The service has not loaded this server." && !store.canSignIn(to: "notion"),
                    "no sign-in at a service that does not know the server")
         try expect(store.firstLinesOffer(.restartService, for: "notion") && !store.firstLinesOffer(.restartService, for: "linear"), "one button for a restart")
         try expect(try why("linear") == "Unknown state: expired_somehow", "a state of a newer service")

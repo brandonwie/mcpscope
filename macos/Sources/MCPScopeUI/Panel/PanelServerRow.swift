@@ -112,15 +112,3 @@ struct PanelServerRow: View {
         store.setServer(server.name, in: repo.slug, on: true, exposure: .gateway)
     }
 }
-
-extension ServerState {
-    /// The word for a row without much room.
-    package var shortWord: String {
-        switch word {
-        case "From the next session": return "Next session"
-        case "Waiting for the browser…": return "Waiting…"
-        case "Signs in inside each agent": return "Own sign-in"
-        default: return word
-        }
-    }
-}

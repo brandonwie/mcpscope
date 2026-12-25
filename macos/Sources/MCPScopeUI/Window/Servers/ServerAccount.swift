@@ -49,7 +49,7 @@ struct ServerAccount: View {
     @ViewBuilder
     private var buttons: some View {
         if server.isUnknownToService {
-            if !store.firstLinesOffer(.restartService, for: server.name) {
+            if !store.isServiceNew, !store.firstLinesOffer(.restartService, for: server.name) {
                 Button("Restart Service") { store.restartService() }.disabled(store.isPending(.global(.service)))
             }
         } else {
@@ -83,6 +83,7 @@ extension AppStore {
     public func whyNoAccount(of server: CatalogServerRow) -> String {
         if let serviceObstacle { return serviceObstacle }
         if server.isPaused { return "Resume the server to see more." }
-        return server.isUnknownToService ? "The service does not know this server yet." : "Unknown state: \(server.oauthStatus ?? "none")"
+        if server.isUnknownToService { return isServiceNew ? "The service is starting." : "The service has not loaded this server." }
+        return "Unknown state: \(server.oauthStatus ?? "none")"
     }
 }

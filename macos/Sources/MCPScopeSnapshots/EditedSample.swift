@@ -43,6 +43,9 @@ final class EditedSample: PartialBackend {
 
     /// The service does not come up again after a restart.
     var hangsAtStart = false
+    /// The service does not answer yet when the store looks for the first time.
+    var hasJustStarted = false
+    private var looks = 0
     /// Half of the requests are from yesterday.
     var hasOldRequests = false
     private let sample: Sample
@@ -53,7 +56,9 @@ final class EditedSample: PartialBackend {
     }
 
     func status() async throws -> StatusSnapshot {
-        try changed(await sample.status()) { json in
+        looks += 1
+        return try changed(await sample.status()) { json in
+            if hasJustStarted, looks == 1 { json["broker_reachable"] = false }
             var state = State(catalog: Self.rows(json["catalog"]), repos: Self.rows(json["repos"]))
             edit(&state)
             (json["catalog"], json["repos"], json["attention"]) = (state.catalog, state.repos, state.attention)
