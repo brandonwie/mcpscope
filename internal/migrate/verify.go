@@ -290,8 +290,9 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 	if probe.InstanceHeader == "" {
 		fail("loopback endpoint missing X-MCPScope-Instance header (another service may be on this port)")
 	}
-	if probe.ServerInfoName != "mcpscope" && probe.ServerInfoName != "mcpproxy-go" {
-		fail(fmt.Sprintf("unexpected MCP serverInfo.name %q (expected mcpscope)", probe.ServerInfoName))
+	// An older service has the same name at each address.
+	if name := probe.ServerInfoName; name != broker.NameForAgents(opts.Server) && name != "mcpscope" && name != "mcpproxy-go" {
+		fail(fmt.Sprintf("unexpected MCP serverInfo.name %q (expected mcpscope)", name))
 	}
 	if gateway && !probe.GatewayServerPresent {
 		fail(fmt.Sprintf("mcpscope_list does not include %q", opts.Server))

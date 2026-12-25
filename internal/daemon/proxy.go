@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/cache"
 	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -173,7 +174,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	authOK, _, _ := d.serverAuthState(serverID, srv)
 	ev := ActivityEvent{Server: serverID, Repo: slug, Method: req.Method, CacheStatus: "SKIP"}
 
-	// Handle `initialize` directly so we always stamp serverInfo.name="mcpscope"
+	// Handle `initialize` directly so we always stamp our own serverInfo
 	// and never trigger 401 OAuth storms when kill-switched or awaiting login.
 	if req.Method == "initialize" {
 		var instructions string
@@ -231,9 +232,19 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 func (d *Daemon) initializeMCP(w http.ResponseWriter, key scope, req rpcRequest, instructions string, hasResources, hasPrompts bool) {
 	var initParams struct {
 		ProtocolVersion string `json:"protocolVersion"`
+		ClientInfo      struct{ Name string }
 	}
 	_ = json.Unmarshal(req.Params, &initParams)
 	proto := negotiateProtocol(initParams.ProtocolVersion)
+
+	info := map[string]any{"name": manifest.GatewayServerName, "version": version.Version}
+	// An older `mcpscope verify`, which calls itself mcpscope-verify, knows no other name.
+	if key.server != gatewayScopeID && initParams.ClientInfo.Name != "mcpscope-verify" {
+		info["name"] = broker.NameForAgents(d.describe(key.server).Name)
+		if proto >= "2025-06-18" { // the first version that has a title
+			info["title"] = info["name"]
+		}
+	}
 
 	caps := map[string]any{
 		"tools":        map[string]any{"listChanged": true},
@@ -248,10 +259,7 @@ func (d *Daemon) initializeMCP(w http.ResponseWriter, key scope, req rpcRequest,
 	resObj := map[string]any{
 		"protocolVersion": proto,
 		"capabilities":    caps,
-		"serverInfo": map[string]any{
-			"name":    manifest.GatewayServerName,
-			"version": version.Version,
-		},
+		"serverInfo":      info,
 	}
 	if instructions != "" {
 		resObj["instructions"] = instructions

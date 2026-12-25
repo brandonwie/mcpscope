@@ -116,7 +116,7 @@ func TestStandaloneDaemonProxyCacheKillSwitchAndWriteBarrier(t *testing.T) {
 	if unauthProbe.Error != "" || unauthProbe.HTTPStatus != 200 || unauthProbe.UpstreamToolCount != 0 {
 		t.Fatalf("expected clean 0-tool unauth probe, got %+v", unauthProbe)
 	}
-	if unauthProbe.ServerInfoName != "mcpscope" || unauthProbe.InstanceHeader == "" {
+	if unauthProbe.ServerInfoName != "notion (MCPScope)" || unauthProbe.InstanceHeader == "" {
 		t.Fatalf("expected mcpscope fingerprint, got %+v", unauthProbe)
 	}
 
