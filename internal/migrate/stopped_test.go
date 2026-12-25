@@ -34,11 +34,12 @@ func (s *sandbox) stopAt(step int, change func()) (stopped bool) {
 }
 
 // A change can also stop between the note about a write and the write itself, or right after the write. The notes end in the
-// middle then, and the file has to tell which of the two it was.
+// middle then, and the file has to tell which of the two it was. It cannot do that any more when the next change wrote there
+// too, so that one asks before it begins.
 func TestAStopInTheMiddleOfAWrite(t *testing.T) {
 	s := newSandbox(t)
 	s.save(catalog("notion"))
-	web := s.newRepo("web-app")
+	web, other := s.newRepo("web-app"), s.newRepo("api-server")
 	file := filepath.Join(web, ".mcp.json")
 	before := s.work()
 	s.stopAt(4, func() { s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"claude"} }) })
@@ -59,7 +60,20 @@ func TestAStopInTheMiddleOfAWrite(t *testing.T) {
 	s.write(notes, whole[:len(whole)-9])
 	s.write(file, wrote)
 	touched("the disk did not get the whole line, so the write did not begin", false)
-	s.write(notes, whole)
+	receipt := filepath.Join(filepath.Dir(notes), "receipt.json")
+	saved := s.read(receipt)
+	for _, came := range []bool{false, true} {
+		s.write(receipt, saved)
+		if s.write(notes, whole); !came {
+			s.must(os.Remove(file))
+		}
+		s.restore(s.connect(other, with("notion")).BackupID)
+		if s.write(file, wrote); came {
+			s.must(os.Remove(file))
+		}
+		touched("the next change asked in time", came)
+	}
+	s.write(file, wrote)
 	s.restore(id)
 	s.same("after the restore", s.work(), before)
 }

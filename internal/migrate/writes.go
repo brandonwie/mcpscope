@@ -163,6 +163,23 @@ func (rec *BackupRecord) catchUp(bundle string) error {
 	return err
 }
 
+// settle takes the notes of the changes that stopped into their backups, and then this change begins. After it nobody could
+// tell any more whether the last write of one of them was made. None of them is still at work, because this change has the
+// lock of the settings. When the disk is full, a restore has to ask later.
+func (c *change) settle() {
+	all, _ := ListBackups(c.state)
+	for _, rec := range all {
+		bundle := filepath.Join(backupsRoot(c.state), rec.ID)
+		notes := filepath.Join(bundle, notesFile)
+		if _, err := os.Stat(notes); err != nil || rec.CompletedAt != "" || realPath(rec.ManifestPath) != realPath(c.ManifestPath) {
+			continue
+		}
+		if rec.catchUp(bundle) == nil && saveReceipt(bundle, &rec) == nil {
+			_ = os.Remove(notes)
+		}
+	}
+}
+
 // made reports whether a write took place although nobody noted its end. It did when the path is as the write leaves it, and
 // not when it is as before. When somebody works in the file after the stop, it is neither. Then its entries tell: one that
 // the write brings is there, or it only takes some away, and they are gone.

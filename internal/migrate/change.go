@@ -159,6 +159,9 @@ func (c *change) prepare() error {
 	if err := verifySnapshots(c.bundle, c.restoreItems(true)); err != nil {
 		return err
 	}
+	if c.item("manifest") != nil {
+		c.settle()
+	}
 	return saveReceipt(c.bundle, c.BackupRecord)
 }
 
