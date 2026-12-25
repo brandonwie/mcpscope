@@ -97,6 +97,8 @@ type restoration struct {
 
 	globals map[string]takenEntries // by path
 	repos   []restoredRepo
+	served  bool                // MCPScope keeps the files of the folder up to date now
+	keeps   map[string][]string // see writer
 	folders []string            // of these repositories and their worktrees
 	files   []*BackedUpItem     // of these folders: they go back
 	asLeft  []string            // paths of files that are still as the change left them
@@ -112,7 +114,7 @@ type restoredRepo struct {
 	settings *manifest.Manifest // to clean it with: these have an entry for it
 	slug     string             // its name there
 	keeper   string             // the repository that keeps this worktree up to date now, or ""
-	clean    []string           // agents that lose the entries of MCPScope first
+	clean    bool               // the entries of MCPScope go out of its files first: see cleans
 	entry    string             // its name after the restore when its entry is written again
 }
 
@@ -307,27 +309,23 @@ func (r *restoration) planRepos() {
 	if r.rec.RepoPath == "" {
 		for _, slug := range sortedKeys(r.now.Repos) {
 			folders := renderer.Folders(r.now, slug)
-			agents := r.agents(func(item *BackedUpItem) bool { return slices.Contains(folders, item.folder()) })
-			if len(agents) > 0 {
-				r.repos = append(r.repos, restoredRepo{settings: r.now, slug: slug, clean: agents})
+			if slices.ContainsFunc(r.rec.Items, func(item BackedUpItem) bool {
+				return item.Kind == "repo_stub" && slices.Contains(folders, item.folder())
+			}) {
+				r.repos = append(r.repos, restoredRepo{settings: r.now, slug: slug, clean: true})
 				r.folders = append(r.folders, folders...)
 			}
 		}
 		return
 	}
 	dir := realPath(r.rec.RepoPath)
-	repo := restoredRepo{settings: r.now, slug: connectedAt(r.now, dir), entry: connectedAt(r.next, dir)}
+	repo := restoredRepo{settings: r.now, slug: connectedAt(r.now, dir), entry: connectedAt(r.next, dir), clean: true}
+	r.served = repo.slug != "" || keeperOf(r.now, dir) != ""
 	if repo.slug == "" { // MCPScope can still have entries there
 		repo.keeper = keeperOf(r.now, dir)
 		repo.settings, repo.slug = cloneManifest(r.now), freeName(r.now, r.rec.RepoSlug)
 		old := r.after.Repos[connectedAt(r.after, dir)]
 		repo.settings.Repos[repo.slug] = manifest.RepoConfig{Path: manifest.ContractHome(dir), Worktrees: old.Worktrees, Vendors: renderer.Agents}
-	}
-	saved := r.agents(func(*BackedUpItem) bool { return true })
-	for _, agent := range renderer.Agents {
-		if slices.Contains(saved, agent) || !slices.Contains(r.next.Repos[repo.entry].Vendors, agent) {
-			repo.clean = append(repo.clean, agent)
-		}
 	}
 	r.repos = append(r.repos, repo)
 	r.folders = append(r.folders, dir)
@@ -347,15 +345,24 @@ func (r *restoration) planRepos() {
 	}
 }
 
-// agents returns the agents that have such config files in the backup.
-func (r *restoration) agents(wanted func(*BackedUpItem) bool) (agents []string) {
-	for i := range r.rec.Items {
-		item := &r.rec.Items[i]
-		if item.Kind == "repo_stub" && !slices.Contains(agents, item.Vendor) && wanted(item) {
-			agents = append(agents, item.Vendor)
-		}
+// cleans reports whether the entries of MCPScope for an agent go out of a folder before its files go back.
+// They do when the change touched them. Else they do only when MCPScope wrote them later, for an entry that
+// goes away now, because nobody would keep them up to date. The files of a repository that is read only
+// again stay, and so does what was there before the change.
+func (r *restoration) cleans(dir, agent string) bool {
+	if slices.ContainsFunc(r.rec.Items, func(item BackedUpItem) bool { return item.holds(dir, agent) && item.touched() }) {
+		return true
 	}
-	return agents
+	if !r.served || r.writer(dir, agent) != "" {
+		return false
+	}
+	if entry := r.repos[0].entry; entry != "" && len(r.next.Repos[entry].Vendors) == 0 {
+		return false
+	}
+	return !slices.ContainsFunc(r.rec.Items, func(item BackedUpItem) bool {
+		saved, _ := item.content(r.bundle)
+		return item.Kind == "receipt" && renderer.Knows(saved, dir, agent)
+	})
 }
 
 // cleanRepos takes out what MCPScope has in the files now.
@@ -380,10 +387,11 @@ func (r *restoration) cleanRepos() error {
 				return err
 			}
 		}
-		if len(repo.clean) == 0 {
+		if !repo.clean {
 			continue
 		}
-		rep, err := renderer.CleanAgents(repo.settings, repo.slug, repo.clean, renderer.Options{StateDir: r.state})
+		leave := func(dir, agent string) bool { return !r.cleans(dir, agent) }
+		rep, err := renderer.CleanAgents(repo.settings, repo.slug, renderer.Agents, renderer.Options{StateDir: r.state, Leave: leave})
 		if err != nil {
 			return err
 		}
@@ -433,10 +441,16 @@ func (r *restoration) putReceiptsBack() error {
 }
 
 // writer returns the repository that writes the config of an agent in a folder after the restore,
-// or "".
+// or "". Git has to tell the folders of each repository, so it asks only once.
 func (r *restoration) writer(dir, agent string) string {
+	if r.keeps == nil {
+		r.keeps = map[string][]string{}
+		for slug := range r.next.Repos {
+			r.keeps[slug] = renderer.Folders(r.next, slug)
+		}
+	}
 	for slug, repo := range r.next.Repos {
-		if slices.Contains(repo.Vendors, agent) && slices.Contains(renderer.Folders(r.next, slug), dir) {
+		if slices.Contains(repo.Vendors, agent) && slices.Contains(r.keeps[slug], dir) {
 			return slug
 		}
 	}

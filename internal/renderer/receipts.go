@@ -86,7 +86,7 @@ func (r *reconciler) run() (retErr error) {
 		agents = r.repo.Vendors
 	}
 	var legacy map[string]string
-	if r.clean && r.root != "" && len(agents) == len(Agents) {
+	if r.clean && r.root != "" && len(agents) == len(Agents) && r.Leave == nil {
 		// Now, because the links into the old folder tell which of its files are MCPScope's.
 		if legacy, err = LegacyFiles(r.root); err != nil {
 			return err
@@ -99,6 +99,9 @@ func (r *reconciler) run() (retErr error) {
 			r.lock = gitrepo.Settled(dir, time.Second)
 		}
 		for _, v := range agents {
+			if r.leaves(dir, v) {
+				continue
+			}
 			if err := r.attach(dir, v); err != nil {
 				return err
 			}
@@ -115,8 +118,13 @@ func (r *reconciler) run() (retErr error) {
 			return err
 		}
 	}
+	r.agents = slices.DeleteFunc(slices.Clone(r.agents), func(v string) bool { // one line hides the files of all folders
+		return slices.ContainsFunc(folders, func(dir string) bool { return r.leaves(dir, v) })
+	})
 	return r.unhide()
 }
+
+func (r *reconciler) leaves(dir, v string) bool { return r.Leave != nil && r.Leave(dir, v) }
 
 func (r *reconciler) saveReceipts(path string, old []byte) error {
 	if len(r.files) == 0 {
@@ -175,6 +183,18 @@ func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved [][]byte, ba
 		path, old = filepath.Join(manifest.ReceiptsDir(opts.StateDir), name+".json"), nil
 	}
 	return r.saveReceipts(path, old)
+}
+
+// Knows reports whether receipts tell of entries that MCPScope wrote for an agent in a folder.
+func Knows(receipts []byte, dir, agent string) bool {
+	var files map[string]receipt
+	_ = json.Unmarshal(receipts, &files) // what nobody can read tells nothing
+	for key, rec := range files {
+		if rec.Vendor == agent && rec.folder(key) == dir {
+			return true
+		}
+	}
+	return false
 }
 
 // TakeReceipts tells a repository what MCPScope wrote into its files while they belonged to another
@@ -298,7 +318,7 @@ func (r *reconciler) cleanRest(done []string) error {
 	for _, key := range slices.Sorted(maps.Keys(r.files)) {
 		rec, open := r.files[key]
 		dir := rec.folder(key)
-		if !open || dir == "" || !slices.Contains(r.agents, rec.Vendor) || slices.Contains(done, dir) {
+		if !open || dir == "" || !slices.Contains(r.agents, rec.Vendor) || slices.Contains(done, dir) || r.leaves(dir, rec.Vendor) {
 			continue
 		}
 		if _, err := os.Stat(dir); err != nil && !strings.Contains(key, "#") && (r.root == "" || slices.Contains(away, dir)) {

@@ -187,6 +187,22 @@ func (item *BackedUpItem) touched() bool {
 	return item.AfterSHA256 != item.sum()
 }
 
+// holds reports whether an item is a file that can have entries of MCPScope for an agent in a folder.
+func (item *BackedUpItem) holds(dir, agent string) bool {
+	if item.Vendor != agent {
+		return false
+	}
+	switch item.Kind {
+	case "repo_stub", "foreign_plugin":
+		return item.folder() == dir
+	case "global_config": // Claude Code's own settings for a folder
+		return agent == "claude" && (item.AfterSHA256 == "" || slices.ContainsFunc(slices.Concat(item.Removed, item.Added), func(e EntryRef) bool {
+			return len(e.Object) > 1 && e.Object[1] == dir
+		}))
+	}
+	return false
+}
+
 // snapshotPath captures the exact pre-change state of origPath into bundleDir/objects/.
 func snapshotPath(bundleDir, kind, vendor, origPath string) (BackedUpItem, error) {
 	item, raw, err := describe(origPath)
