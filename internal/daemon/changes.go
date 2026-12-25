@@ -19,9 +19,9 @@ import (
 // the repositories.
 //
 // Lock order: the lock of manifest.json, serverState.initMu, Daemon.reloadMu or
-// Daemon.folderMu, then Daemon.mu, then one of serverState.mu, sessionHub.mu, learned.mu, the
-// cache and the vault. eventHub.mu is always the last one, also after actMu: its holder takes no
-// other lock. A command can keep the lock of manifest.json for seconds, so nobody waits for it
+// Daemon.folderMu, then Daemon.mu, then one of serverState.mu, sessionHub.mu, learned.mu,
+// listEvents.mu, the cache and the vault. eventHub.mu is always the last one, also after actMu: its
+// holder takes no other lock. A command can keep the lock of manifest.json for seconds, so nobody waits for it
 // with a lock of the daemon in hand.
 
 // statusView holds the values of `mcpscope status --json` that this daemon can move.
@@ -366,6 +366,8 @@ type repoFolder struct {
 	since      time.Time     // the start of that look
 	next       chan struct{} // closed at the end of the look that follows, nil when nobody needs one
 	writing    bool          // the daemon writes config files there
+	heard      bool          // an event came that no look has followed yet
+	followed   bool          // follow runs
 }
 
 // silent reports whether the folder has not answered for that long. It needs Daemon.folderMu.
@@ -412,6 +414,7 @@ func (d *Daemon) lookAtFolders() []chan struct{} {
 		case wanted[path]:
 		case f.look == nil && !f.writing:
 			delete(d.folders, path)
+			d.lists.forget(path)
 		default: // Somebody still waits for this folder.
 			f.shown = ""
 		}
@@ -450,7 +453,7 @@ func (d *Daemon) lookLocked(path string, f *repoFolder) chan struct{} {
 
 // lookOnce reports whether one more look has to follow.
 func (d *Daemon) lookOnce(path string, f *repoFolder) bool {
-	view := readFolder(path)
+	view := readFolder(path, func(folder string) bool { return d.lists.watch(path, folder) })
 	d.folderMu.Lock()
 	defer d.folderMu.Unlock()
 	// The first look is no news for a client that waited for it, because the client read the
@@ -461,7 +464,9 @@ func (d *Daemon) lookOnce(path string, f *repoFolder) bool {
 	if f.shown != "" && !view.sameWorktrees(f.folderView) { // After first looks the watcher starts anyway.
 		tell(d.changed)
 	}
-	f.folderView = view
+	if f.folderView = view; len(view.making) > 0 {
+		d.followLocked(path, f)
+	}
 	close(f.look)
 	f.look, f.since, f.next = f.next, time.Now(), nil
 	return f.look != nil

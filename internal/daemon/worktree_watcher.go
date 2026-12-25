@@ -36,6 +36,7 @@ func (d *Daemon) startWatcher() {
 	if d.opts.WorktreeWatchInterval < 0 {
 		return
 	}
+	d.startEvents()
 	looked := make(chan struct{}, 1)
 	d.watchWG.Add(2)
 	go func() {
@@ -514,8 +515,10 @@ func (d *Daemon) endWriting(path string) {
 
 // folderView is what a look at the folder of a repository finds.
 type folderView struct {
-	shown     string           // what status shows, empty before the first look
-	worktrees map[string]int64 // the complete ones and when Git made them, nil when the repository is gone
+	shown     string             // what status shows, empty before the first look
+	worktrees map[string]int64   // the complete ones and when Git made them, nil when the repository is gone
+	making    []gitrepo.Worktree // those that somebody still makes
+	awaited   string             // the folder that Git makes for the first worktree, "" when it is there
 }
 
 func (v folderView) sameWorktrees(o folderView) bool {
@@ -523,8 +526,9 @@ func (v folderView) sameWorktrees(o folderView) bool {
 }
 
 // readFolder looks whether the folder of a repository exists, and at its other checkouts and their
-// branches. It reads Git's files, because an idle tick must not spawn a `git` subprocess.
-func readFolder(path string) folderView {
+// branches. It reads Git's files, because an idle tick must not spawn a `git` subprocess. watch asks
+// for the events of a folder, and it comes before the look, so that no change gets lost in between.
+func readFolder(path string, watch func(folder string) bool) folderView {
 	folder, err := manifest.ExpandHome(path)
 	if err != nil {
 		folder = path
@@ -541,6 +545,12 @@ func readFolder(path string) folderView {
 		if linked {
 			checkouts = append(checkouts, "main "+branchOf(common))
 		}
+		if list := filepath.Join(common, "worktrees"); !watch(list) {
+			watch(common)
+			if !watch(list) { // Git can have made it since the line before.
+				view.awaited = list
+			}
+		}
 		for _, w := range gitrepo.Worktrees(common) {
 			checkouts = append(checkouts, view.add(w, folder)...)
 		}
@@ -552,10 +562,14 @@ func readFolder(path string) folderView {
 // add notes a worktree of the repository at root. It returns what status shows about it, or nothing when its
 // folder is not there.
 func (v *folderView) add(w gitrepo.Worktree, root string) []string {
+	making := w.BeingMade()
+	if making {
+		v.making = append(v.making, w)
+	}
 	if fi, err := os.Stat(w.Folder); err != nil || !fi.IsDir() || w.Folder == root {
 		return nil
 	}
-	if !w.BeingMade() {
+	if !making {
 		v.worktrees[w.Folder] = 0
 		if fi, err := os.Stat(filepath.Join(w.Folder, ".git")); err == nil { // Git writes this file once.
 			v.worktrees[w.Folder] = fi.ModTime().UnixNano()

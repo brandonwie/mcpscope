@@ -136,6 +136,8 @@ type Daemon struct {
 	folderMu   sync.Mutex
 	folders    map[string]*repoFolder // by the path in the manifest
 	folderNews bool                   // a look found a change that no event told yet
+	follows    bool                   // the watcher runs, see startEvents
+	lists      listEvents             // see worktree_events.go
 	changed    chan struct{}          // a look found other worktrees than the one before
 	turnEnded  time.Time              // of the watcher, see syncWorktrees
 
@@ -213,6 +215,7 @@ func New(opts Options) (*Daemon, error) {
 		manifestFile: fi,
 		states:       map[string]*serverState{},
 		folders:      map[string]*repoFolder{},
+		lists:        listEvents{folders: map[string]eventFolder{}},
 		changed:      make(chan struct{}, 1),
 		lostAfter:    2 * time.Second,
 		quiet:        5 * opts.watchInterval(),
