@@ -19,6 +19,7 @@ extension String {
     }
 
     private static let firstWords: Set<String> = [
-        "a", "another", "cannot", "could", "each", "no", "only", "some", "something", "the", "there", "this", "your",
+        "a", "an", "another", "cannot", "corrupt", "could", "each", "invalid", "look", "needs", "no", "not", "nothing", "only", "refusing",
+        "some", "something", "the", "there", "these", "this", "unknown", "unsupported", "your",
     ]
 }

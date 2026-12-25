@@ -19,6 +19,9 @@ extension MCPScopeSmoke {
             == "MCPScope needs the name mcpscope for itself. Choose another one", "nobody types a command in the app")
         try expect(text("mcpscope: the header \"Host\" belongs to the protocol, so MCPScope cannot set it" + usage)
             == "The header \"Host\" belongs to the protocol, so MCPScope cannot set it", "a sentence of its own")
+        for said in ["nothing was restored, because the backup does not have linear", "not everything is as it was before the change"] {
+            try expect(text("mcpscope: \(said)\n") == said.prefix(1).uppercased() + said.dropFirst(), "a sentence too: \(said)")
+        }
         try expect(text("mcpscope: wiki is already in MCPScope. Choose another name\n") == "wiki is already in MCPScope. Choose another name", "the name of a server stays")
         try expect(text("mcpscope: open ~/.mcpscope/manifest.json: permission denied\n") == "open ~/.mcpscope/manifest.json: permission denied", "no sentence")
         try expect(text("  \n") == "mcpscope exited with code 2", "an error without words")
