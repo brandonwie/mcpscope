@@ -31,6 +31,7 @@ type proxyMemory struct {
 	userPath stdio.UserPath
 	retries  retries
 	refused  refusedAccounts
+	saver    saver
 	// kept has the servers whose last error is the answer to a request such as tools/call. No check
 	// makes such a request, so only an agent can show that it works again. Guarded by Daemon.mu.
 	kept map[*serverState]bool
@@ -1038,29 +1039,6 @@ var errNoVariable = errors.New("missing header environment variable")
 
 func vaultRejected(id string) error {
 	return fmt.Errorf("upstream %s rejected vaulted header (HTTP 401)", id)
-}
-
-// renewalGrace is how long the end of the service waits for a token server. The app and the commands
-// wait about 5 seconds for the end of the service.
-const renewalGrace = 4 * time.Second
-
-// renewal returns the context for a request that can renew a sign-in. A token server can replace the
-// old tokens as soon as it has that request, so without its answer the sign-in is lost. An agent that
-// gives up does not end it, and Shutdown waits for done, but not much longer than grace.
-func (d *Daemon) renewal(grace time.Duration) (ctx context.Context, done func(), err error) {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	if err := d.root.Err(); err != nil {
-		return nil, nil, err
-	}
-	d.bridgeWG.Add(1)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	stop := context.AfterFunc(d.root, func() { time.AfterFunc(grace, cancel) })
-	return ctx, func() {
-		stop()
-		cancel()
-		d.bridgeWG.Done()
-	}, nil
 }
 
 func (d *Daemon) applyUpstreamAuth(req *http.Request, serverID string, srv manifest.ServerConfig, forceRefresh bool) error {
