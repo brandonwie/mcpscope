@@ -37,8 +37,9 @@ type proxyMemory struct {
 	// makes such a request, so only an agent can show that it works again. Guarded by Daemon.mu.
 	kept map[*serverState]bool
 	// lists has the tool lists that came in pages so far, see tools.go. Guarded by Daemon.mu.
-	lists     map[*serverState]*toolList
-	listLimit time.Duration // for tests. Zero stands for requestLimit.
+	lists map[*serverState]*toolList
+	// For tests. Zero stands for requestLimit and searchLimit.
+	listLimit, searchLimit time.Duration
 }
 
 func (p *proxyMemory) keep(st *serverState) { p.kept = remember(p.kept, st, true) }

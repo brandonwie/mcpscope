@@ -2,8 +2,10 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -307,14 +309,31 @@ func (d *Daemon) gatewayTools(ctx context.Context, u upstream, worktree string, 
 	return tools, err
 }
 
+// searchLimit is how long a search over all servers waits. Most agents give up after a minute, and one
+// server that takes long must not keep the tools of the others from them.
+const searchLimit = 15 * time.Second
+
+// found is the answer of one server to a search.
+type found struct {
+	name, id string
+	tools    []gatewayTool
+	err      error
+}
+
+// gatewaySearch asks the servers side by side. The first ones by name fill the answer up to its limit.
 func (d *Daemon) gatewaySearch(ctx context.Context, slug, worktree string, server *string, query string, limit int, bypass bool) (map[string]any, error) {
 	names := d.gatewayNames(slug)
+	patience, stop := context.WithCancel(ctx)
+	defer stop()
 	if server != nil {
 		names = []string{*server}
+	} else {
+		// This is no deadline, because a server that needs longer did not fail. What it still answers
+		// comes into the cache, and lookAfter plans a check.
+		defer time.AfterFunc(cmp.Or(d.proxy.searchLimit, searchLimit), stop).Stop()
 	}
-	tools := []map[string]any{}
 	skipped := []string{}
-	skippedErrors := map[string]string{}
+	var answers []chan found
 	for _, name := range names {
 		u, err := d.gatewayTarget(slug, name)
 		if err != nil {
@@ -327,23 +346,36 @@ func (d *Daemon) gatewaySearch(ctx context.Context, slug, worktree string, serve
 			skipped = append(skipped, name)
 			continue
 		}
-		if len(tools) >= limit {
-			continue
+		answer := make(chan found, 1)
+		answers = append(answers, answer)
+		go func() {
+			tools, err := d.gatewayTools(patience, u, worktree, bypass)
+			answer <- found{name, u.key.server, tools, err}
+		}()
+	}
+	tools := []map[string]any{}
+	skippedErrors := map[string]string{}
+	for _, answer := range answers {
+		if len(tools) == limit {
+			break
 		}
-		found, err := d.gatewayTools(ctx, u, worktree, bypass)
-		if err != nil {
-			if server != nil && len(found) == 0 {
-				return nil, err
+		from := <-answer
+		if from.err != nil {
+			if server != nil && len(from.tools) == 0 {
+				return nil, from.err
 			}
-			words, _ := d.inWords(u.key.server, err)
-			skippedErrors[name] = words.String()
+			words, _ := d.inWords(from.id, from.err)
+			if errors.Is(from.err, context.Canceled) && patience.Err() != nil && ctx.Err() == nil {
+				words = failure.Words{Cause: from.name + " did not answer in time", Fix: "Search only in " + from.name + " to wait longer for it"}
+			}
+			skippedErrors[from.name] = words.String()
 		}
-		for _, t := range found {
+		for _, t := range from.tools {
 			if !strings.Contains(strings.ToLower(t.Name), query) && !strings.Contains(strings.ToLower(t.Description), query) {
 				continue
 			}
 			tools = append(tools, map[string]any{
-				"server": name, "name": t.Name, "description": t.Description,
+				"server": from.name, "name": t.Name, "description": t.Description,
 				"inputSchema": t.InputSchema, "readOnlyHint": t.Annotations.ReadOnlyHint,
 			})
 			if len(tools) == limit {

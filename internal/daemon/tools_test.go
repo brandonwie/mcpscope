@@ -648,3 +648,88 @@ func TestTimeForAList(t *testing.T) {
 		})
 	}
 }
+
+// A search without a server asks all of them at the same time. The order of the answer is still the
+// order of the names.
+func TestSearchAsksSideBySide(t *testing.T) {
+	figma, linear := startPages(t, threePages()), startPages(t, map[string]string{"": page("", "get_issue", "add_issue")})
+	d, _ := startGateways(t, map[string]*pagedServer{"figma": figma, "linear": linear}, func(*Daemon) {})
+	asked := make(chan struct{})
+	linear.react(func(string, *http.Request) { close(asked) })
+	figma.react(func(cursor string, _ *http.Request) {
+		if cursor == "b" {
+			select {
+			case <-asked:
+			case <-time.After(20 * time.Second):
+				t.Error("linear waits until figma is done")
+			}
+		}
+	})
+	const want = "figma/get_page figma/add_page figma/get_user figma/drop_page linear/get_issue"
+	if got, words := searchAll(t, d, `{"limit":5}`); got != want || len(words) != 0 {
+		t.Errorf("got %s %v, want %s", got, words, want)
+	}
+}
+
+// Most agents give up after a minute. A server that takes long must not keep the tools of the others from
+// them, and it did nothing wrong. Its answer is there for the next search. The process of playwright
+// never answers.
+func TestSearchDoesNotWaitForSlowServers(t *testing.T) {
+	figma, linear := startPages(t, threePages()), startPages(t, map[string]string{"": page("", "get_issue")})
+	late := make(chan struct{})
+	answer := sync.OnceFunc(func() { close(late) })
+	t.Cleanup(answer)
+	d, client := startGateways(t, map[string]*pagedServer{"figma": figma, "linear": linear}, func(d *Daemon) {
+		d.proxy.searchLimit = 2 * time.Second
+		noErr(t, edit(d, func(m *manifest.Manifest) {
+			m.Servers["playwright"] = manifest.ServerConfig{Transport: "stdio", Command: "sleep", Args: []string{"60"}, AllowDaemonStdio: true}
+			repo := m.Repos["web-app"]
+			repo.Path = t.TempDir()
+			repo.Servers["playwright"] = manifest.ServerToggle{Enabled: true, Exposure: "gateway"}
+			m.Repos["web-app"] = repo
+		}))
+	})
+	figma.react(func(cursor string, _ *http.Request) {
+		if cursor == "a" {
+			<-late
+		}
+	})
+	got, words := searchAll(t, d, `{}`)
+	if got != "figma/get_page figma/add_page linear/get_issue" || len(words) != 2 {
+		t.Errorf("got %s %v", got, words)
+	}
+	for _, slow := range []string{"figma", "playwright"} {
+		if want := slow + " did not answer in time. Search only in " + slow + " to wait longer for it"; words[slow] != want {
+			t.Errorf("an agent reads %q, want %q", words[slow], want)
+		}
+		if s := serverStatus(t, client, slow); s.LastError != "" {
+			t.Errorf("a server that is only slow: %+v", s)
+		}
+	}
+	answer()
+	// Five tools are enough, so nobody waits for playwright.
+	if got, words := searchAll(t, d, `{"limit":5}`); got != "figma/get_page figma/add_page figma/get_user figma/drop_page linear/get_issue" || len(words) != 0 {
+		t.Errorf("the next search: %s %v", got, words)
+	}
+	if asked := figma.news(); asked != "<><a><b>" {
+		t.Errorf("asked for %s", asked)
+	}
+}
+
+// A server that hangs causes no error for an agent that searches everywhere, so the service has a look.
+func TestServerThatHangsInASearchIsNoticed(t *testing.T) {
+	up := startPages(t, threePages())
+	d, client := startGateways(t, map[string]*pagedServer{"figma": up}, func(d *Daemon) {
+		d.proxy.searchLimit, d.proxy.retries.limit = 100*time.Millisecond, 50*time.Millisecond
+		d.proxy.retries.first, d.proxy.retries.longest = 20*time.Millisecond, time.Hour
+	})
+	up.react(func(cursor string, req *http.Request) {
+		if cursor == "a" {
+			<-req.Context().Done()
+		}
+	})
+	searchAll(t, d, `{}`)
+	waitFor(t, "the reason in the status", func() bool {
+		return serverStatus(t, client, "figma").LastError == "context deadline exceeded"
+	})
+}
