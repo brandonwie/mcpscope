@@ -92,7 +92,10 @@ func TestDisconnectNamesAFileWithTheToken(t *testing.T) {
 	end := strings.LastIndex(s.read(file), "\n  }\n}")
 	s.write(file, s.read(file)[:end]+",\n    \"notion\": {\"command\": \"my-notion\"}\n  }\n}\n")
 	rep := s.disconnect("web-app", true)
-	if rep.Cleaned || len(rep.Left) != 1 || rep.Left[0].Path != file || !strings.Contains(rep.Left[0].Reason, "still has the access token of MCPScope") {
+	named := func(f FileNote) bool {
+		return f.Path == file && strings.Contains(f.Reason, "line 5 still has the access token of MCPScope")
+	}
+	if rep.Cleaned || !slices.ContainsFunc(rep.Left, named) {
 		t.Errorf("%+v\n%s", rep, s.read(file))
 	}
 }
