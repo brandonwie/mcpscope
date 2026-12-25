@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -39,6 +40,7 @@ func isolatedHome(t *testing.T) string {
 		t.Setenv(name, filepath.Join(home, dir))
 	}
 	t.Setenv("MCPSCOPE_MANIFEST", "")
+	t.Setenv("T3CODE_HOME", "")
 	return home
 }
 
@@ -516,5 +518,45 @@ func TestABlockedServiceIsNotAStoppedOne(t *testing.T) {
 	c := find(t, doctor.Run(context.Background(), newManifest()), "broker.health")
 	if c.Status != "warn" || !strings.Contains(c.Message, "blocks the connection") || !strings.Contains(c.Remediation, "normal terminal") {
 		t.Errorf("%+v", c)
+	}
+}
+
+// T3 Code can keep servers from its agents, and nobody without it reads its name.
+func TestHealthNamesWhatIsOffInT3Code(t *testing.T) {
+	home := isolatedHome(t)
+	m := newManifest()
+	connect(m, "web-app", newRepo(t, filepath.Join(home, "web-app")), "claude", "codex")
+	check := func(settings string) (lines []string) {
+		if settings != "" {
+			write(t, filepath.Join(home, ".t3", "userdata", "settings.json"), settings)
+		}
+		rep := doctor.Run(context.Background(), m)
+		for _, c := range rep.Checks {
+			if c.Name == "t3code.servers" {
+				lines = append(lines, c.Status+": "+c.Message+" "+c.Remediation)
+			} else if strings.Contains(c.Message+c.Remediation+c.Detail, "T3 Code") {
+				t.Errorf("%s: %+v", settings, c)
+			}
+		}
+		return lines
+	}
+	for settings, want := range map[string][]string{
+		"":                 nil,
+		`{"mcpServers": `:  nil, // T3 Code cannot use that either
+		`{"theme": "dark"`: nil,
+		`{}`:               {"ok: T3 Code leaves your servers as they are. "},
+		`{"disabledAgentMcpServers": ["notion", "linear"]}`: {
+			"warn: notion is turned off in T3 Code. Agents in T3 Code do not load it, in any repository. Turn it on there: Settings > Tools > Found in your agents."},
+		`{"mcpServers": {"notion": {"transport": {"type": "http", "url": "https://mcp.example.com"}}}}`: {
+			"warn: T3 Code has its own notion. Agents in T3 Code use that one, so the switches of MCPScope do not count there. Take it out or rename it in T3 Code: Settings > Tools."},
+	} {
+		if settings == "" {
+			if err := os.RemoveAll(filepath.Join(home, ".t3")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := check(settings); !slices.Equal(got, want) {
+			t.Errorf("%s:\n got  %q\n want %q", settings, got, want)
+		}
 	}
 }

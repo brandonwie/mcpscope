@@ -18,6 +18,8 @@ import (
 	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/renderer"
+	"github.com/brandonwie/mcpscope/internal/status"
+	"github.com/brandonwie/mcpscope/internal/t3code"
 	"github.com/brandonwie/mcpscope/internal/words"
 )
 
@@ -55,7 +57,7 @@ func RunFile(ctx context.Context, path string) *Report {
 }
 
 // Run checks the settings, the service and its servers, the config files in the repositories, and
-// what Codex and Claude Code remember about them.
+// what Codex, Claude Code and T3 Code have set for them.
 func Run(ctx context.Context, m *manifest.Manifest) *Report {
 	rep := &Report{OK: true, Checks: []CheckResult{}}
 	if err := m.Validate(); err != nil {
@@ -69,6 +71,7 @@ func Run(ctx context.Context, m *manifest.Manifest) *Report {
 	rep.checkFiles(m)
 	rep.checkCodexTrust(m)
 	rep.checkClaudeCache()
+	rep.checkT3Code(m)
 	return rep
 }
 
@@ -296,4 +299,19 @@ func (r *Report) checkClaudeCache() {
 			"Claude Code remembers old sign-in problems and may skip servers.", "Delete " + words.Path(path) + "."}
 	}
 	r.add(c)
+}
+
+// checkT3Code finds servers that agents in T3 Code do not get as MCPScope gives them, in the words of
+// mcpscope status. Nobody without T3 Code reads about it.
+func (r *Report) checkT3Code(m *manifest.Manifest) {
+	if t3code.Read() == nil {
+		return
+	}
+	rows := status.InT3Code(m)
+	for _, a := range rows {
+		r.add(CheckResult{"t3code.servers", "warn", a.Code + ": " + a.Server, a.Title + ".", a.Detail})
+	}
+	if len(rows) == 0 {
+		r.add(CheckResult{"t3code.servers", "ok", "no server is off or has a namesake there", "T3 Code leaves your servers as they are.", ""})
+	}
 }
