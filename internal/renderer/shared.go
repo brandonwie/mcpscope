@@ -368,6 +368,7 @@ func (r *reconciler) entry(wt, v, name string, srv manifest.ServerConfig) map[st
 		entry = r.httpEntry(v, r.m.BrokerRepoEndpointURL(r.slug, name, srv), "")
 	} else {
 		cmd, args, env := r.stdio(name, srv)
+		env = environment(v, srv, env)
 		entry["command"] = cmd
 		entry["args"] = args
 		if len(env) > 0 {

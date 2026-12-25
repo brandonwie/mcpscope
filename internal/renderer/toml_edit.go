@@ -324,6 +324,8 @@ func (d tomlDoc) render(r *reconciler, wt string, activeNames []string, srvs map
 			}
 		} else {
 			cmd, args, env := r.stdio(id, srv)
+			passed := stdio.Variables(args, env)
+			env = environment("codex", srv, env)
 			b.WriteString(fmt.Sprintf("command = %q\n", cmd))
 			b.WriteString("args = [")
 			for i, a := range args {
@@ -349,8 +351,8 @@ func (d tomlDoc) render(r *reconciler, wt string, activeNames []string, srvs map
 				b.WriteString(" }\n")
 			}
 			// Codex passes on only a few variables of its environment, and these.
-			if vars := stdio.Variables(args, env); len(vars) > 0 {
-				fmt.Fprintf(&b, "env_vars = [\"%s\"]\n", strings.Join(vars, `", "`))
+			if len(passed) > 0 {
+				fmt.Fprintf(&b, "env_vars = [\"%s\"]\n", strings.Join(passed, `", "`))
 			}
 			if srv.StartupTimeout > 0 {
 				b.WriteString(fmt.Sprintf("startup_timeout_sec = %d\n", srv.StartupTimeout))

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -126,7 +127,11 @@ func (o Options) command() (*exec.Cmd, error) {
 	if m, err := manifest.Load(o.ManifestPath); err == nil {
 		_, _, env := m.Servers[o.Server].ExpandStdio()
 		for name, text := range env {
-			if os.Getenv(name) == text {
+			value, set := os.LookupEnv(name)
+			// Most config files leave out PATH=/opt/bin:${PATH}, and then this is still the PATH of the agent.
+			before, after, itself := strings.Cut(text, "${"+name+"}")
+			outer := itself && !(strings.HasPrefix(value, before) && strings.HasSuffix(value, after))
+			if !set || value == text || outer {
 				texts[name] = text
 			}
 		}

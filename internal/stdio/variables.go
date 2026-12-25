@@ -72,12 +72,18 @@ func (f *filler) value(name string) string {
 
 // Variables returns the names of the variables that a local server needs from outside.
 func Variables(command []string, env map[string]string) (names []string) {
-	for _, text := range slices.Concat(command, slices.Collect(maps.Values(env))) {
+	find := func(of, text string) {
 		for _, found := range variable.FindAllStringSubmatch(text, -1) {
-			if _, own := env[found[1]]; !own {
+			if _, own := env[found[1]]; !own || found[1] == of {
 				names = append(names, found[1])
 			}
 		}
+	}
+	for _, word := range command {
+		find("", word)
+	}
+	for name, text := range env {
+		find(name, text)
 	}
 	slices.Sort(names)
 	return slices.Compact(names)

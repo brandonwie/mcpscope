@@ -58,7 +58,7 @@ func TestFillIn(t *testing.T) {
 
 func TestVariables(t *testing.T) {
 	got := Variables([]string{"figma-mcp", "${B}", "sh", "-c", "echo ${A} ${B}"}, map[string]string{"C": "${D}", "D": "1", "PATH": "/opt:${PATH}"})
-	if want := []string{"A", "B"}; !slices.Equal(got, want) {
+	if want := []string{"A", "B", "PATH"}; !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 	if got := Variables([]string{"figma-mcp"}, nil); len(got) > 0 {
