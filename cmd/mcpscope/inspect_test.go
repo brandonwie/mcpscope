@@ -218,6 +218,33 @@ func TestDoctorWithoutUsableSettings(t *testing.T) {
 	check("MCPScope's settings file ~/manifest.json is damaged in line 2", "Correct the file.")
 }
 
+// The service manager starts a service that ends at once again and again. Nothing but the log said why.
+func TestAServiceThatCannotStartSaysWhy(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	succeeds(t, "render")
+	log := filepath.Join(home, "logs", "daemon.log")
+	const why = "node (process 4242) has the address of the service, 127.0.0.1:8787. Quit that program"
+	writeFile(t, log, "mcpscope: "+why+"\n")
+	shows := func(want bool) {
+		t.Helper()
+		out, _ := captureRun(t, "doctor")
+		text := succeeds(t, "status")
+		for _, sentence := range []string{"fail  service       The service cannot start. It ended with this error: " + why + ".\n", "! The MCPScope service cannot start\n"} {
+			if strings.Contains(out+text, sentence) != want {
+				t.Errorf("%q, want %t:\n%s\n%s", sentence, want, out, text)
+			}
+		}
+	}
+	shows(false) // no service is installed, so the log is an old one
+	for _, file := range []string{"Library/LaunchAgents/dev.brandonwie.mcpscope.daemon.plist", ".config/systemd/user/dev.brandonwie.mcpscope.daemon.service"} {
+		writeFile(t, filepath.Join(home, file), "")
+	}
+	shows(true)
+	writeFile(t, log, readFile(t, log)+"mcpscope service 0.4.0 listens on http://127.0.0.1:8787\n")
+	shows(false) // it ran since then
+}
+
 // Without its key store the service ends at once, and only its log said so. The advice was to start it.
 func TestADamagedKeyStoreIsNamed(t *testing.T) {
 	home := testHome(t)

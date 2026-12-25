@@ -88,6 +88,15 @@ var rules = []struct {
 		command: "mcpscope service restart",
 	},
 	{
+		applies: func(s subject) bool {
+			return s.service != nil && !s.service.BrokerReachable && s.service.lastWords != ""
+		},
+		code: "service_offline", severity: Critical, action: "start_service",
+		title:   "The MCPScope service cannot start",
+		detail:  "It ended with this error: {last}.",
+		command: "{start}",
+	},
+	{
 		applies: func(s subject) bool { return s.service != nil && !s.service.BrokerReachable },
 		code:    "service_offline", severity: Critical, action: "start_service",
 		title:   "The MCPScope service is not running",
@@ -240,7 +249,7 @@ func (s subject) words() *strings.Replacer {
 			start = "mcpscope serve"
 		}
 		return strings.NewReplacer("{build}", build, "{start}", start, "{damage}", s.service.damaged,
-			"{why}", s.service.keys.Why, "{way}", s.service.keys.Way, "{repair}", s.service.keys.Command)
+			"{why}", s.service.keys.Why, "{way}", s.service.keys.Way, "{repair}", s.service.keys.Command, "{last}", s.service.lastWords)
 	case s.server != nil:
 		header, headers := "<header>", "its key"
 		if names := s.server.toSave; len(names) > 0 {

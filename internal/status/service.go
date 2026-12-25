@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/version"
 )
 
@@ -54,4 +55,9 @@ func CanInstallService(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	return exec.CommandContext(ctx, "systemctl", "--user", "show-environment").Run() == nil
+}
+
+// ServiceLog returns the file for what the service prints.
+func ServiceLog() string {
+	return filepath.Join(manifest.LogsDir(manifest.DefaultStateDir()), "daemon.log")
 }

@@ -51,10 +51,11 @@ type Snapshot struct {
 	newer     bool   // a newer MCPScope wrote the manifest, so nothing in it is wrong
 	oldData   bool   // the folders of an older version wait for migrate-home
 	keys      oauth.Damage
-	stuck     bool // the daemon runs but does not answer
-	blocked   bool // the system does not let this process connect to the daemon
-	installed bool // launchd or systemd runs the daemon
-	byHand    bool // nothing on this computer can keep the daemon running
+	stuck     bool   // the daemon runs but does not answer
+	lastWords string // the error with which it ended
+	blocked   bool   // the system does not let this process connect to the daemon
+	installed bool   // launchd or systemd runs the daemon
+	byHand    bool   // nothing on this computer can keep the daemon running
 }
 
 // ServerInfo is what a catalog row and a repo row both say about a server.
@@ -168,6 +169,9 @@ func snapshot(ctx context.Context, manifestPath string) (*Snapshot, error) {
 	if !s.BrokerReachable || !s.installed { // else nobody has to know it
 		// A daemon that hangs has used up the time of ctx.
 		s.byHand = !CanInstallService(context.WithoutCancel(ctx))
+	}
+	if s.installed || s.byHand { // else an old log says nothing about now
+		s.lastWords = failure.LastWords(ServiceLog())
 	}
 	s.addServers(m, live)
 	s.addRepos(m)

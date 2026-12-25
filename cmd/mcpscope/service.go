@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/status"
@@ -631,15 +632,19 @@ func startedService(before *broker.DaemonInfo) (*broker.DaemonInfo, error) {
 	now, err := askService(manifest.DefaultManifestPath())
 	switch {
 	case err != nil:
-		return nil, fmt.Errorf("the service is installed, but it does not answer. Its log says why: %s", tilde(serviceLog()))
+		return nil, fmt.Errorf("the service is installed, but it does not answer. %s", whyNoAnswer())
 	case before != nil && before.InstanceID != "" && before.InstanceID == now.InstanceID:
 		return nil, fmt.Errorf("the service that runs now is not the installed one, so it did not restart. First %s, then try again", howToStop())
 	}
 	return now, nil
 }
 
-func serviceLog() string {
-	return filepath.Join(manifest.LogsDir(manifest.DefaultStateDir()), "daemon.log")
+// whyNoAnswer names the error with which an installed service ended, or the file where it is.
+func whyNoAnswer() string {
+	if last := failure.LastWords(status.ServiceLog()); last != "" {
+		return "It ended with this error: " + last
+	}
+	return "Its log says why: " + tilde(status.ServiceLog())
 }
 
 // lostProgram reports that the installed service starts a program that is not there any more.
@@ -661,7 +666,7 @@ func (s serviceStatus) print(p *term.Printer) {
 	case here && s.CanInstall && s.SocketAlive:
 		p.Printf("The service is %s. It starts by itself when you log in.\n", p.Green("running"))
 	case here && s.CanInstall:
-		p.Printf("The service is installed, but it %s. Read %s, then run: mcpscope service restart\n", p.Red("does not answer"), tilde(serviceLog()))
+		p.Printf("The service is installed, but it %s. %s.\nThen run: mcpscope service restart\n", p.Red("does not answer"), whyNoAnswer())
 	case s.Reason == otherSetup && s.SocketAlive:
 		p.Printf("The service is %s. It stops with the program that started it.\n", p.Green("running"))
 	case s.Reason == otherSetup:
