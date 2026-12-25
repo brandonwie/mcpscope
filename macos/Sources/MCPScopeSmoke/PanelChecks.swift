@@ -11,7 +11,7 @@ extension MCPScopeSmoke {
         try checkPlacesOfRows()
         try checkHeldLines()
         let checks: [@MainActor () async throws -> Void] = [
-            checkPanelLines, checkPanelWords, checkUnreadableState, checkSolvedLines, checkOldErrors, checkPauseLine,
+            checkPanelLines, checkPanelWords, checkLostState, checkSolvedLines, checkOldErrors, checkPauseLine,
             checkRepoSummaries, checkPanelContent, checkDamagedSettings, checkPanelSearch, checkSearchWithoutSwitch,
             checkPanelKeys, checkHeldKeys, checkKeyboardOnButton, checkSpokenHighlight, checkUseNow, checkFailedUseNow,
             checkFailedSwitch, checkLeavingThePanel,
@@ -144,7 +144,8 @@ extension MCPScopeSmoke {
         }
     }
 
-    static func checkUnreadableState() async throws {
+    /// A state that could be read before.
+    static func checkLostState() async throws {
         let cli = FakeBackend()
         let (panel, store, host) = await makePanel(cli)
         panel.remember(panel.lines)
