@@ -699,9 +699,9 @@ func (r *restoration) putReceiptsBack() error {
 			saved = append(saved, raw)
 		}
 	}
-	back := func(path string) bool {
-		if _, dir, settings := strings.Cut(path, "#"); settings { // Claude Code's own settings for a folder
-			return r.next != nil && !r.usesClaudeSettings(dir)
+	back := func(path, folder string) bool {
+		if folder != "" { // Claude Code's own settings for a folder
+			return r.next != nil && !r.usesClaudeSettings(folder)
 		}
 		return slices.ContainsFunc(r.inPlace, func(p string) bool { return path == p || strings.HasPrefix(path, p+"/") })
 	}

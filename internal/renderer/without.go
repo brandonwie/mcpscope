@@ -69,12 +69,12 @@ func entriesOf(m *manifest.Manifest, slug, server string, opts Options) (found [
 	}
 	for _, dir := range r.folders() {
 		for _, v := range Agents {
-			keys := []string{filepath.Join(dir, filepath.FromSlash(agentFiles[v][0]))}
+			files := map[string]receipt{filepath.Join(dir, filepath.FromSlash(agentFiles[v][0])): {Vendor: v}}
 			if v == "claude" && r.inClaudeSettings(dir) {
-				keys = append(keys, ClaudeConfigPath(opts.ClaudeConfigDir)+"#"+dir)
+				files[settingsKey(ClaudeConfigPath(opts.ClaudeConfigDir), dir)] = receipt{Vendor: v, Folder: dir}
 			}
-			for _, key := range keys {
-				if path, _, _ := strings.Cut(key, "#"); r.holds(v, key, server) {
+			for _, key := range sortedKeys(files) {
+				if path, _, _ := files[key].split(key); r.holds(files[key], key, server) {
 					found = append(found, Action{Repo: slug, Vendor: v, Path: path, Status: "kept"})
 				}
 			}
@@ -84,15 +84,15 @@ func entriesOf(m *manifest.Manifest, slug, server string, opts Options) (found [
 }
 
 // holds reports whether a config file has an entry of a server that MCPScope wrote or that leads to
-// MCPScope. key names the file as in a receipt.
-func (r *reconciler) holds(v, key, server string) bool {
+// MCPScope. rec and key name the file as a receipt does.
+func (r *reconciler) holds(rec receipt, key, server string) bool {
 	_, known := r.files[key].Servers[server]
-	if entries := (receipt{Vendor: v}).entries(key); entries != nil {
+	if entries := rec.entries(key); entries != nil {
 		entry, there := entries[server]
 		return there && (known || pointsHere(r.m, server, entry.value))
 	}
 	// MCPScope cannot read the entries of this file, but its text tells enough.
-	path, _, _ := strings.Cut(key, "#")
+	path, _, _ := rec.split(key)
 	text, _ := os.ReadFile(path)
 	name, id := regexp.QuoteMeta(server), regexp.QuoteMeta(r.m.Servers[server].EffectiveBrokerID(server))
 	leads := `/mcp/(?:r/` + regexp.QuoteMeta(r.slug) + `/)?s/(?:` + name + `|` + id + `)["/?]|"--server",\s*"` + name + `"`

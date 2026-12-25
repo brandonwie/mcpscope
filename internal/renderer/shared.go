@@ -128,6 +128,9 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 
 func (r *reconciler) applyShared(t sharedJSON, old, next []byte, rec receipt, plan entryPlan, desired map[string]any) error {
 	rec.Marker = t.marker
+	if !t.removable { // Claude Code's own settings, with the entries of many folders
+		rec.Folder = t.wt
+	}
 	rec.Servers = map[string]string{}
 	for name, value := range desired {
 		if !slices.Contains(plan.equal, name) {

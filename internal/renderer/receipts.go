@@ -29,6 +29,7 @@ import (
 // command, and without them it would refuse the file or drop these entries.
 type receipt struct {
 	Path        string            `json:"path"`
+	Folder      string            `json:"folder,omitempty"` // that the entries are for, in Claude Code's own settings
 	Vendor      string            `json:"vendor"`
 	SHA         string            `json:"sha256"`
 	Marker      string            `json:"managed_marker"`
@@ -40,6 +41,35 @@ type receipt struct {
 	ByEntry     bool              `json:"by_entry,omitempty"`      // Servers is complete, also when it is empty
 	Made        int               `json:"made_objects,omitempty"`  // groups that MCPScope made around its entries
 	Lines       []string          `json:"exclude_lines,omitempty"` // for .git/info/exclude
+}
+
+// settingsKey names the receipt for the entries of one folder in Claude Code's own settings. That of any
+// other file has the name of the file.
+func settingsKey(path, dir string) string { return path + "#" + dir }
+
+// split takes the name of a receipt apart: the file, and the folder when it is Claude Code's own settings.
+// A # can be in every path, so the receipt says which folder it is. One of version 0.3 does not, and
+// there only the # right behind the name of the settings counts.
+func (rec receipt) split(key string) (path, dir string, settings bool) {
+	if rec.Folder != "" {
+		return strings.TrimSuffix(key, settingsKey("", rec.Folder)), rec.Folder, true
+	}
+	const name = "/.claude.json"
+	if path, dir, settings = strings.Cut(key, settingsKey(name, "")); settings {
+		path += name
+	}
+	return path, dir, settings
+}
+
+// object says where the servers are in a JSON file. dir is the folder that split returned.
+func (rec receipt) object(dir string) []string {
+	switch {
+	case dir != "":
+		return []string{"projects", dir, "mcpServers"}
+	case rec.Vendor == "opencode":
+		return []string{"mcp", "servers"}
+	}
+	return []string{"mcpServers"}
 }
 
 type reconciler struct {
@@ -185,14 +215,22 @@ func (r *reconciler) saveReceipts(path string, old []byte) ([]byte, error) {
 // PutReceiptsBack restores what MCPScope knows about the files of a repository after a backup put
 // them back. saved are the receipts of that time, back tells which files are in that state, and name
 // is what the repository is called from now on. The lines that hid the files from Git come back too,
-// because the files can hold the access token. Receipts for other folders are left out.
-func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved [][]byte, back func(path string) bool, opts Options) error {
+// because the files can hold the access token. Receipts for other folders are left out. folder is
+// "", or the one that the entries are for when the file is Claude Code's own settings.
+func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved [][]byte, back func(path, folder string) bool, opts Options) error {
+	return putReceiptsBack(m, slug, name, saved, func(key string, rec receipt) bool {
+		path, folder, _ := rec.split(key)
+		return back(path, folder)
+	}, opts)
+}
+
+func putReceiptsBack(m *manifest.Manifest, slug, name string, saved [][]byte, back func(key string, rec receipt) bool, opts Options) error {
 	r := &reconciler{Options: opts, m: m, slug: slug, repo: m.Repos[slug]}
 	path, old, err := r.loadReceipts()
 	if err != nil {
 		return err
 	}
-	maps.DeleteFunc(r.files, func(key string, rec receipt) bool { return rec.Vendor != "git" && back(key) })
+	maps.DeleteFunc(r.files, func(key string, rec receipt) bool { return rec.Vendor != "git" && back(key, rec) })
 	folders := Folders(m, slug)
 	if dir, err := manifest.ExpandHome(r.repo.Path); err == nil && len(folders) == 0 {
 		folders = []string{dir} // it is gone, and its files come back together with it
@@ -205,7 +243,7 @@ func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved [][]byte, ba
 		for _, key := range sortedKeys(was) {
 			rec := was[key]
 			if rec.Vendor != "git" {
-				if back(key) && slices.Contains(folders, rec.folder(key)) {
+				if back(key, rec) && slices.Contains(folders, rec.folder(key)) {
 					r.files[key] = rec
 				}
 				continue
@@ -241,7 +279,7 @@ func TakeReceipts(m *manifest.Manifest, from, slug string, opts Options) error {
 	if raw == nil || err != nil {
 		return err
 	}
-	theyWrote := func(key string) bool { // when both know a file, the receipt of the last one fits better
+	theyWrote := func(key string, _ receipt) bool { // when both know a file, the receipt of the last one fits better
 		rec, known := theirs.files[key]
 		return known && rec.fit(key) >= ours.files[key].fit(key)
 	}
@@ -251,12 +289,12 @@ func TakeReceipts(m *manifest.Manifest, from, slug string, opts Options) error {
 			theirs.files[key] = rec
 		}
 	}
-	return PutReceiptsBack(m, slug, slug, [][]byte{encode(theirs.files)}, theyWrote, opts)
+	return putReceiptsBack(m, slug, slug, [][]byte{encode(theirs.files)}, theyWrote, opts)
 }
 
 // fit counts the entries that are in the file as the receipt says.
 func (rec receipt) fit(key string) (n int) {
-	path, dir, settings := strings.Cut(key, "#")
+	path, dir, _ := rec.split(key)
 	text, _ := os.ReadFile(path) // without the file nothing fits
 	now := map[string]string{}
 	if rec.Vendor == "codex" {
@@ -264,13 +302,7 @@ func (rec receipt) fit(key string) (n int) {
 			now = doc.serverHashes(nil)
 		}
 	} else if doc, err := ParseJSON(text); err == nil {
-		object := []string{"mcpServers"}
-		if settings {
-			object = []string{"projects", dir, "mcpServers"}
-		} else if rec.Vendor == "opencode" {
-			object = []string{"mcp", "servers"}
-		}
-		_, entries, _ := doc.Entries(object...)
+		_, entries, _ := doc.Entries(rec.object(dir)...)
 		for name, raw := range entries {
 			now[name] = entryHash(decodeEntry(raw))
 		}
@@ -353,7 +385,8 @@ func (r *reconciler) cleanRest(done []string) error {
 		if !open || dir == "" || !slices.Contains(r.agents, rec.Vendor) || slices.Contains(done, dir) {
 			continue
 		}
-		if _, err := os.Stat(dir); err != nil && !strings.Contains(key, "#") && (r.root == "" || slices.Contains(away, dir)) {
+		_, _, settings := rec.split(key)
+		if _, err := os.Stat(dir); err != nil && !settings && (r.root == "" || slices.Contains(away, dir)) {
 			// It can come back, with the access token in it. So the receipt stays, and with it the
 			// lines that hide the files: see DropExcludeLines.
 			if r.root != "" && !slices.Contains(told, dir) {
@@ -386,14 +419,15 @@ func (r *reconciler) cleanRest(done []string) error {
 
 // leadsHere reports whether a file sends its agent to MCPScope for this repository.
 func (r *reconciler) leadsHere(key string) bool {
-	path, dir, settings := strings.Cut(key, "#")
+	rec := r.files[key]
+	path, dir, settings := rec.split(key)
 	text, _ := os.ReadFile(path)
 	if settings { // only the entries for one folder count
 		doc, err := ParseJSON(text)
 		if err != nil {
 			return false
 		}
-		_, entries, _ := doc.Entries("projects", dir, "mcpServers")
+		_, entries, _ := doc.Entries(rec.object(dir)...)
 		text = encode(entries)
 	}
 	slug := regexp.QuoteMeta(r.slug)
@@ -402,7 +436,7 @@ func (r *reconciler) leadsHere(key string) bool {
 
 // folder returns the folder of the repository or worktree that a receipt belongs to.
 func (rec receipt) folder(key string) string {
-	if _, dir, ok := strings.Cut(key, "#"); ok { // Claude Code's own settings
+	if _, dir, settings := rec.split(key); settings {
 		return dir
 	}
 	for _, rel := range agentFiles[rec.Vendor] {

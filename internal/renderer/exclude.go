@@ -293,7 +293,7 @@ func awayLines(root, stateDir string) (lines []string) {
 		return nil
 	}
 	for key, rec := range everyReceipt(stateDir) {
-		if !strings.Contains(key, "#") && slices.Contains(away, rec.folder(key)) {
+		if _, _, settings := rec.split(key); !settings && slices.Contains(away, rec.folder(key)) {
 			lines = append(lines, "/"+hiddenFiles[rec.Vendor])
 		}
 	}

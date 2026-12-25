@@ -208,7 +208,7 @@ func (r *reconciler) fallbackPaths(wt string, wanted bool) []string {
 	today := ClaudeConfigPath(r.ClaudeConfigDir)
 	var paths []string
 	for _, key := range sortedKeys(r.files) {
-		if path, dir, ok := strings.Cut(key, "#"); ok && dir == wt && (r.clean || path == today) {
+		if path, dir, settings := r.files[key].split(key); settings && dir == wt && (r.clean || path == today) {
 			paths = append(paths, path)
 		}
 	}
@@ -222,8 +222,8 @@ func (r *reconciler) fallbackPaths(wt string, wanted bool) []string {
 // that shares its .mcp.json in Git.
 func (r *reconciler) fallback(path, wt string, desired map[string]any) error {
 	return r.reconcileShared(sharedJSON{
-		vendor: "claude", wt: wt, path: realFile(path), key: path + "#" + wt,
-		object: []string{"projects", wt, "mcpServers"}, marker: "projects.mcpServers",
+		vendor: "claude", wt: wt, path: realFile(path), key: settingsKey(path, wt),
+		object: receipt{Vendor: "claude"}.object(wt), marker: "projects.mcpServers",
 	}, desired)
 }
 
