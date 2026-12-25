@@ -38,9 +38,9 @@ func unwritten(slug, repair string) Repo {
 	return r
 }
 
-// withOldKey is a repo with an agent that has an old key. outdated says that its config files are not right.
-func withOldKey(r Repo, outdated bool) Repo {
-	r.oldKey, r.outdated = true, outdated
+// withOldKey is a repo with an agent that has an old key. repair is for its config files when they have it too.
+func withOldKey(r Repo, repair string) Repo {
+	r.oldKey, r.repair = true, repair
 	return r
 }
 
@@ -190,11 +190,11 @@ func TestAttention(t *testing.T) {
 			online(last("upstream RPC error -32602: upstream linear rejected vaulted header (HTTP 401)", true, 5), repo("web-app", "linear")), nil,
 		},
 		"agents with an old key": {
-			online(nil, withOldKey(repo("web-app"), false), withOldKey(repo("api-server"), true)),
+			online(nil, withOldKey(repo("web-app"), ""), withOldKey(repo("api-server"), "mcpscope render --repo api-server")),
 			[]string{"old_local_key/warning//api-server//mcpscope render --repo api-server", "old_local_key/warning//web-app//"},
 		},
 		"an old key where something else comes first": {
-			online(nil, withOldKey(moved, true), withOldKey(unwritten("web-app", ""), true)),
+			online(nil, withOldKey(moved, "mcpscope render"), withOldKey(unwritten("web-app", ""), "mcpscope render")),
 			[]string{"repo_missing/warning//mobile-app/remove_repo/mcpscope remove-repo mobile-app", "files_not_written/warning//web-app//mcpscope doctor"},
 		},
 		"an agent that gave up on one request": {
@@ -239,11 +239,11 @@ func TestWordsForAnotherBuild(t *testing.T) {
 
 // Nobody can close an agent in T3 Code. A new chat has the new key there.
 func TestWordsForAnOldKey(t *testing.T) {
-	for outdated, want := range map[bool]string{
-		false: "It gets no servers. Close and start it again.",
-		true:  "It gets no servers. Write its config files again, then close and start it.",
+	for repair, want := range map[string]string{
+		"":                "It gets no servers. Close and start it again.",
+		"mcpscope render": "It gets no servers. Write its config files again, then close and start it.",
 	} {
-		s := online(nil, withOldKey(repo("web-app"), outdated))
+		s := online(nil, withOldKey(repo("web-app"), repair))
 		if got := attention(s); len(got) != 1 || got[0].Detail != want {
 			t.Errorf("got %+v, want %q", got, want)
 		}

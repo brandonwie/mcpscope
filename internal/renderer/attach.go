@@ -1,6 +1,7 @@
 package renderer
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"maps"
@@ -121,6 +122,17 @@ var ownText = regexp.MustCompile(`//(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?/
 
 // HasToken reports whether a config file has entries of MCPScope, and with them its access token.
 func HasToken(text []byte) bool { return ownText.Match(text) }
+
+// HasOldKey reports whether a config file in a folder of a repository can have another access token than the one of
+// now. Entries for local servers have none, and Claude Code's own settings hold those of many repositories. So only a
+// check of the folder can say more.
+func HasOldKey(m *manifest.Manifest, slug, dir string) bool {
+	token, err := manifest.ReadLocalToken(manifest.DefaultStateDir(), m.Broker.LocalTokenFile)
+	return err != nil || m.Repos[slug].ClaudeLocalFallback || slices.ContainsFunc(m.Repos[slug].Vendors, func(v string) bool {
+		text, _ := os.ReadFile(filepath.Join(dir, agentFiles[v][0]))
+		return ownText.Match(text) && !bytes.Contains(text, []byte(token))
+	})
+}
 
 // leave refuses a place. While cleaning it does so only when entries of MCPScope stay there:
 // a file without them is none of its business.
