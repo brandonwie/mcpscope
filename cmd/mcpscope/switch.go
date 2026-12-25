@@ -293,9 +293,11 @@ func (s serverSwitch) apply() (*switchResult, error) {
 		}
 		res.Removed = s.remove
 		if rewrite {
-			res.Render, err = renderer.Render(m, renderer.Options{RepoFilter: s.repo, EnsureExclude: true})
+			if res.Render, err = renderer.Render(m, renderer.Options{RepoFilter: s.repo, EnsureExclude: true}); err != nil {
+				return outdated(err)
+			}
 		}
-		return err
+		return nil
 	})
 	if err != nil {
 		if res.Render != nil && res.Render.Refused {
