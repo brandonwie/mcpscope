@@ -338,3 +338,43 @@ func TestAWriteErrorNamesTheFile(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A file that MCPScope cannot open, and a file where a folder belongs, ended in the words of the system
+// without a way out.
+func TestFilesThatCannotBeOpenedHaveARepair(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read everything")
+	}
+	r := newSharedRepo(t)
+	r.write(".mcp.json", "{}")
+	r.chmod(".mcp.json", 0)
+	r.write(".codex", "x")
+	r.write(".agents", "x")
+	r.write(".opencode/opencode.json", "{}")
+	r.chmod(".opencode", 0)
+	t.Cleanup(func() { r.chmod(".opencode", 0o755) })
+	rep, err := Render(r.m, Options{Takeover: true})
+	if err != nil || !rep.Refused {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	for _, want := range []string{
+		"these 4 files",
+		"~/web-app/.mcp.json: MCPScope may not read this file. Repair it with: chmod u+rw ~/web-app/.mcp.json\n",
+		"~/web-app/.codex: it is a file, and a folder has to be here. Repair it with: mv -n ~/web-app/.codex ~/web-app/.codex-old\n",
+		"~/web-app/.agents: it is a file, and a folder has to be here. Repair it with: mv -n ~/web-app/.agents ~/web-app/.agents-old\n",
+		"~/web-app/.opencode/opencode.json: MCPScope may not read this file. Repair it with: chmod u+rwx ~/web-app/.opencode",
+	} {
+		if text := rep.RefusedError().Error(); !strings.Contains(text, want) {
+			t.Errorf("the refusal does not say %q:\n%s", want, text)
+		}
+	}
+	rep, err = CleanRepo(r.m, "web-app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{".mcp.json", ".opencode/opencode.json"} {
+		if a := r.about(rep, rel); a.Detail != "MCPScope may not read this file, so the entries of MCPScope can still be in it" {
+			t.Errorf("%+v", a)
+		}
+	}
+}

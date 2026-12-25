@@ -1,6 +1,7 @@
 package renderer
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -43,8 +44,8 @@ type Action struct {
 	Repo   string `json:"repo"`
 	Vendor string `json:"vendor"`
 	Path   string `json:"path"`
-	// "unchanged" | "updated" | "removed" | "kept" | "would_update" | "drift" | "skipped_missing" |
-	// "refused_foreign" | "refused_drift" | "refused_tracked" | "refused_no_git"
+	// "unchanged" | "updated" | "removed" | "kept" | "replaced_link" | "would_update" | "drift" |
+	// "skipped_missing" | "refused_foreign" | "refused_drift" | "refused_tracked" | "refused_no_git"
 	Status string `json:"status"`
 	Detail string `json:"detail,omitempty"` // the reason in plain words
 	Repair string `json:"repair,omitempty"` // the command that lets MCPScope write the file
@@ -190,7 +191,35 @@ func CleanAgents(m *manifest.Manifest, slug string, agents []string, opts Option
 	return Render(m, opts)
 }
 
-func atomicWriteFile(path string, data []byte, mode os.FileMode) (err error) {
+// ErrFileChanged reports that another program wrote a file while MCPScope was editing it. The edit
+// starts again from the new text then, at most FileTries times.
+var ErrFileChanged = errors.New("another program changed the file at the same time")
+
+const FileTries = 10
+
+// ReplaceFile writes a new text for a file. old is the text that it was made from, nil without a file,
+// and when the file has another one by now, it is ErrFileChanged. The look at the file comes last, when
+// the new text is complete on the disk. That takes some time, and Claude Code writes its settings all
+// day: a change in between would be gone without a word.
+func ReplaceFile(path string, old, data []byte, mode os.FileMode) error {
+	return writeFile(path, data, mode, func() error { return unchanged(path, old) })
+}
+
+func unchanged(path string, old []byte) error {
+	now, err := readFile(path)
+	if err == nil && !bytes.Equal(now, old) {
+		err = ErrFileChanged
+	}
+	return err
+}
+
+func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
+	return writeFile(path, data, mode, func() error { return nil })
+}
+
+// writeFile writes a file in one step, so that nobody can read a part of it. ready gets its turn right
+// before that, and its error leaves everything as it is.
+func writeFile(path string, data []byte, mode os.FileMode, ready func() error) (err error) {
 	defer func() {
 		if err != nil {
 			err = FileError(path, err)
@@ -224,6 +253,9 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) (err error) {
 		return err
 	}
 	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := ready(); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpName, path); err != nil {

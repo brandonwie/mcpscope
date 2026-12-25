@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
 // ErrRefused reports config files that MCPScope may not write.
@@ -63,11 +65,68 @@ func keptNote(names []string) string {
 	return "kept " + entryList(names) + ", because somebody changed " + itOrThem(names) + " and MCPScope is no longer behind " + itOrThem(names)
 }
 
+// lostNote names the entries of MCPScope that a file loses because it has no such servers. Nobody would
+// look for them in the backup otherwise.
+func (r *reconciler) lostNote(names []string) string {
+	names = slices.DeleteFunc(slices.Clone(names), func(name string) bool {
+		_, known := r.m.Servers[name]
+		return known || name == manifest.GatewayServerName
+	})
+	if len(names) == 0 || r.clean {
+		return ""
+	}
+	return "it loses " + entryList(names) + ", because MCPScope has no server with such a name"
+}
+
+// linkNote says where a link leads that MCPScope replaces, and what the folder loses with it. known are
+// the files that MCPScope writes there itself.
+func linkNote(path string, known ...string) (target, note string) {
+	target, err := os.Readlink(path)
+	if err != nil {
+		return "", ""
+	}
+	note = "it replaces a link to " + Tilde(target)
+	if others := otherFiles(path, known...); others != "" {
+		note += ", so the agent no longer finds " + others + " from there"
+	}
+	return target, note
+}
+
+// otherFiles names what a folder has besides some files.
+func otherFiles(dir string, known ...string) string {
+	entries, _ := os.ReadDir(dir)
+	var names []string
+	for _, e := range entries {
+		if e.Name() != ".DS_Store" && !slices.Contains(known, e.Name()) {
+			names = append(names, e.Name())
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	if more := len(names) - 3; more > 1 {
+		names = append(names[:3], fmt.Sprintf("%d more", more))
+	}
+	return inWords(names)
+}
+
+// sentence joins the notes about a file.
+func sentence(notes ...string) string {
+	return strings.Join(slices.DeleteFunc(notes, func(note string) bool { return note == "" }), "; ")
+}
+
 func entryList(names []string) string {
 	if len(names) == 1 {
 		return "the entry " + names[0]
 	}
-	return "the entries " + strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
+	return "the entries " + inWords(names)
+}
+
+func inWords(names []string) string {
+	if last := len(names) - 1; last > 0 {
+		return strings.Join(names[:last], ", ") + " and " + names[last]
+	}
+	return strings.Join(names, "")
 }
 
 func itOrThem(names []string) string {
@@ -75,6 +134,30 @@ func itOrThem(names []string) string {
 		return "it"
 	}
 	return "them"
+}
+
+// unreadable refuses a file that MCPScope may not read. Any other error stays one.
+func (r *reconciler) unreadable(v, path string, err error) error {
+	if !errors.Is(err, os.ErrPermission) {
+		return err
+	}
+	reason := "MCPScope may not read this file"
+	if r.clean {
+		reason += ", so the entries of MCPScope can still be in it"
+	}
+	return r.refuse(v, path, "refused_foreign", reason, OpenCommand(path))
+}
+
+// OpenCommand returns the command that lets MCPScope read and write a file or a folder again.
+func OpenCommand(path string) string {
+	fi, err := os.Lstat(path)
+	if err != nil { // the folder around it is closed
+		path = filepath.Dir(path)
+	}
+	if err != nil || fi.IsDir() {
+		return "chmod u+rwx " + ShellPath(path)
+	}
+	return "chmod u+rw " + ShellPath(path)
 }
 
 // adoptCommand connects the repository again, which keeps its agents and switches.

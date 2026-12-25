@@ -2,9 +2,14 @@ package renderer
 
 import (
 	"bytes"
+	"cmp"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"iter"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -38,7 +43,87 @@ func ExcludeFile(dir, agent string) (path, line string, err error) {
 	return filepath.Join(common, "info", "exclude"), "/" + filepath.ToSlash(filepath.Join(below, hiddenFiles[agent])), nil
 }
 
-// hide keeps the config of an agent out of Git and remembers the line that it added.
+// seenByGit tells which config files Git would see although hide has added their lines, and why. The
+// keys are agents. A rule in a .gitignore file that begins with ! takes a file in again, and such rules
+// count more than .git/info/exclude. The lines there also do not reach into another repository, such as
+// a submodule. Git gets the lines here as rules that count less than all others, so the answer does not
+// depend on whether they are there already.
+func seenByGit(dir string) (map[string]string, error) {
+	lines, err := os.CreateTemp("", "mcpscope-*.exclude")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(lines.Name())
+	why := map[string]string{}
+	var files strings.Builder
+	for _, v := range Agents {
+		fmt.Fprintf(lines, "**/%s\n", hiddenFiles[v])
+		switch link, repo := above(dir, agentFiles[v][0]); {
+		case link: // Git gives no answer there
+		case repo != "":
+			why[v] = repo + " is a Git repository of its own"
+		default:
+			fmt.Fprintf(&files, "%s\x00%s\x00", agentFiles[v][0], hiddenFiles[v])
+		}
+	}
+	if err := lines.Close(); err != nil {
+		return nil, err
+	}
+	cmd := gitrepo.Command(dir, "-c", "core.excludesFile="+lines.Name(), "check-ignore", "--no-index", "--verbose", "--non-matching", "-z", "--stdin")
+	cmd.Stdin = strings.NewReader(files.String())
+	out, err := cmd.Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() != 1 { // 1 means that Git sees all of them
+		if inside, err := gitrepo.Command(dir, "rev-parse", "--is-inside-work-tree").Output(); err == nil && strings.TrimSpace(string(inside)) == "false" {
+			return why, nil // the folder of a bare repository, where Git has no files
+		}
+		return nil, errors.New(strings.Join(strings.Fields(string(exit.Stderr)), " "))
+	} else if exit == nil && err != nil {
+		return nil, err
+	}
+	shows := map[string]string{} // the rule that shows a path, "" for one that is hidden
+	for answer := strings.Split(string(out), "\x00"); len(answer) >= 4; answer = answer[4:] {
+		file, line, rule, path := answer[0], answer[1], answer[2], answer[3]
+		if rule == "" {
+			shows[path] = "a rule in .gitignore shows its folder"
+		} else if strings.HasPrefix(rule, "!") {
+			shows[path] = fmt.Sprintf("%s has the rule %s in line %s", Tilde(file), rule, line)
+		}
+	}
+	for _, v := range Agents {
+		if shows[agentFiles[v][0]] != "" { // a rule for the folder of the plugin shows the files in it
+			why[v] = cmp.Or(shows[hiddenFiles[v]], shows[agentFiles[v][0]])
+		}
+	}
+	return why, nil
+}
+
+// above looks at the folders between dir and a file: whether one of them is a link, and which one is a
+// Git repository of its own.
+func above(dir, file string) (link bool, repo string) {
+	for up := filepath.Dir(file); up != "."; up = filepath.Dir(up) {
+		if fi, err := os.Lstat(filepath.Join(dir, up)); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return true, ""
+		}
+		if _, err := os.Lstat(filepath.Join(dir, up, ".git")); err == nil {
+			repo = up
+		}
+	}
+	return false, repo
+}
+
+// Exposes says why Git would see the access token when a file with this text is the config of an agent
+// in a folder. It is "" without the token, or when Git would not see it.
+func Exposes(dir, agent string, text []byte) string {
+	if !ownText.Match(text) {
+		return ""
+	}
+	why, _ := seenByGit(dir)
+	return why[agent]
+}
+
+// hide keeps the config of an agent out of Git. It remembers the line when it was not there: every
+// other one belongs to the owner.
 func (r *reconciler) hide(wt, v string) error {
 	if !r.EnsureExclude || r.DryRun || r.CheckOnly {
 		return nil
@@ -48,18 +133,88 @@ func (r *reconciler) hide(wt, v string) error {
 		return err
 	}
 	added, err := AddExcludeLines(path, line)
-	if len(added) == 0 || err != nil {
-		return err
+	if err == nil {
+		r.note(path, added...)
 	}
+	return err
+}
+
+// note remembers lines of MCPScope in an exclude file.
+func (r *reconciler) note(path string, lines ...string) {
 	rec := r.files[path]
 	rec.Path, rec.Vendor, rec.Marker = path, "git", "exclude"
-	rec.Lines = append(rec.Lines, line)
+	for _, line := range lines {
+		if !slices.Contains(rec.Lines, line) {
+			rec.Lines = append(rec.Lines, line)
+		}
+	}
 	r.files[path] = rec
-	return nil
+}
+
+// noteOldLines finds the lines of MCPScope that this repository does not remember. Another entry can have
+// noted them, such as the one of a worktree. Version 0.3 noted none, and the receipts can be gone: then
+// there was one for each file that MCPScope wrote.
+func (r *reconciler) noteOldLines(folders []string) {
+	if len(folders) == 0 {
+		return
+	}
+	path, _, err := ExcludeFile(folders[0], "claude") // all of them share it
+	if _, known := r.files[path]; known || err != nil {
+		return // without Git there is no such file
+	}
+	exclude, _ := os.ReadFile(path)
+	var there, wrote []string // the lines in it, and those of the files that MCPScope wrote
+	for _, dir := range folders {
+		for _, v := range Agents {
+			_, line, err := ExcludeFile(dir, v)
+			if err != nil || !hasLine(string(exclude), line) {
+				continue
+			}
+			file := filepath.Join(dir, agentFiles[v][0])
+			if text, _ := os.ReadFile(file); r.files[file].SHA != "" || ownText.Match(text) {
+				wrote = append(wrote, line)
+			}
+			there = append(there, line)
+		}
+	}
+	if len(there) == 0 {
+		return // most repositories have none, so that nothing has to read the receipts of all others
+	}
+	noted, others := false, []string{}
+	for key, rec := range everyReceipt(r.StateDir) {
+		if key == path {
+			noted, others = true, append(others, rec.Lines...)
+		}
+	}
+	if noted {
+		wrote = slices.DeleteFunc(there, func(line string) bool { return !slices.Contains(others, line) })
+	}
+	if len(wrote) > 0 {
+		r.note(path, wrote...)
+	}
+}
+
+// linesIn returns those of the lines that a file has.
+func linesIn(path string, lines []string) []string {
+	text, _ := os.ReadFile(path)
+	return slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return !hasLine(string(text), line) })
+}
+
+func hasLine(text, line string) bool {
+	return slices.ContainsFunc(strings.Split(text, "\n"), func(l string) bool { return strings.TrimSpace(l) == line })
+}
+
+// realFile returns the file that a link leads to, so that a write does not replace the link.
+func realFile(path string) string {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return real
+	}
+	return path
 }
 
 // AddExcludeLines appends the lines that an exclude file does not have yet, and returns them.
 func AddExcludeLines(path string, lines ...string) (added []string, err error) {
+	path = realFile(path)
 	old, err := readFile(path)
 	if err != nil {
 		return nil, err
@@ -69,7 +224,7 @@ func AddExcludeLines(path string, lines ...string) (added []string, err error) {
 		text += "\n"
 	}
 	for _, line := range lines {
-		if !slices.ContainsFunc(strings.Split(text, "\n"), func(l string) bool { return strings.TrimSpace(l) == line }) {
+		if !hasLine(text, line) {
 			text += line + "\n"
 			added = append(added, line)
 		}
@@ -105,11 +260,63 @@ func (r *reconciler) unhide() error {
 		}
 		// A line that stays for a file keeps its record too, so that a later clean can take it back.
 		rec.Lines = slices.DeleteFunc(rec.Lines, func(line string) bool { return slices.Contains(gone, line) && !slices.Contains(left, line) })
-		if r.files[path] = rec; len(rec.Lines) == 0 {
-			delete(r.files, path)
+		if r.files[path] = rec; len(rec.Lines) == 0 && len(r.agents) == len(Agents) {
+			delete(r.files, path) // else it still says that the other lines are the owner's
 		}
 	}
 	return nil
+}
+
+// awayWorktrees returns the folders of linked worktrees that Git knows and that are not there now:
+// somebody renamed them, or their disk is not connected. dir is a folder of the repository.
+func awayWorktrees(dir string) (folders []string) {
+	place, err := gitrepo.Locate(dir)
+	if err != nil {
+		return nil
+	}
+	common, _ := gitrepo.CommonDir(place.Top)
+	names, _ := os.ReadDir(filepath.Join(common, "worktrees"))
+	for _, name := range names {
+		wt := filepath.Dir(gitrepo.ReadPath(filepath.Join(common, "worktrees", name.Name(), "gitdir"), ""))
+		if _, err := os.Stat(wt); err != nil {
+			folders = append(folders, wt)
+		}
+	}
+	return folders
+}
+
+// awayLines returns the lines that hide files in worktrees that are not there now. Only the receipts
+// know these files.
+func awayLines(root, stateDir string) (lines []string) {
+	away := awayWorktrees(root)
+	if len(away) == 0 {
+		return nil
+	}
+	for key, rec := range everyReceipt(stateDir) {
+		if !strings.Contains(key, "#") && slices.Contains(away, rec.folder(key)) {
+			lines = append(lines, "/"+hiddenFiles[rec.Vendor])
+		}
+	}
+	return lines
+}
+
+// everyReceipt goes through the receipts of all repositories, also of those that are not connected any
+// more and whose files stayed.
+func everyReceipt(stateDir string) iter.Seq2[string, receipt] {
+	return func(yield func(string, receipt) bool) {
+		dir := manifest.ReceiptsDir(stateDir)
+		names, _ := os.ReadDir(dir)
+		for _, name := range names {
+			raw, _ := os.ReadFile(filepath.Join(dir, name.Name()))
+			var files map[string]receipt
+			_ = json.Unmarshal(raw, &files) // what nobody can read has no answer
+			for key, rec := range files {
+				if !yield(key, rec) {
+					return
+				}
+			}
+		}
+	}
 }
 
 // DropExcludeLines removes lines of MCPScope from an exclude file, which the main folder of a
@@ -135,12 +342,13 @@ func DropExcludeLines(m *manifest.Manifest, path, root string, lines []string, s
 		}
 	}
 	token, _ := manifest.ReadLocalToken(stateDir, m.Broker.LocalTokenFile) // without one, no file has it
-	folders := append(LinkedWorktrees(filepath.Dir(filepath.Dir(path))), root)
+	folders, away := append(LinkedWorktrees(filepath.Dir(filepath.Dir(path))), root), awayLines(root, stateDir)
 	for _, line := range lines {
-		if !needed[line] && slices.ContainsFunc(folders, func(dir string) bool { return hides(dir, line, token) }) {
+		if !needed[line] && (slices.Contains(away, line) || slices.ContainsFunc(folders, func(dir string) bool { return hides(dir, line, token) })) {
 			left = append(left, line)
 		}
 	}
+	path = realFile(path)
 	kept := strings.Builder{}
 	for _, line := range strings.SplitAfter(string(old), "\n") {
 		if text := strings.TrimSpace(line); needed[text] || slices.Contains(left, text) || !slices.Contains(lines, text) {
@@ -162,9 +370,13 @@ func hides(dir, line, token string) bool {
 			continue
 		}
 		raw, err := os.ReadFile(filepath.Join(dir, below, agentFiles[v][0]))
-		if errors.Is(err, os.ErrPermission) || ownText.Match(raw) || token != "" && bytes.Contains(raw, []byte(token)) {
+		if errors.Is(err, os.ErrPermission) || hasToken(raw, token) {
 			return true
 		}
 	}
 	return false
+}
+
+func hasToken(text []byte, token string) bool {
+	return ownText.Match(text) || token != "" && bytes.Contains(text, []byte(token))
 }

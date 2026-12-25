@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/scanner"
@@ -30,31 +31,35 @@ type sharedJSON struct {
 
 	link      bool           // the path is a link that the file replaces
 	linkedDir string         // the folder of the file is a link that a real one replaces
+	target    string         // where that link of the owner leads
 	whole     bool           // an old version wrote everything except passed
 	passed    map[string]any // see receipt.Passthrough
 	extra     map[string]any // entries of a plugin that this file replaces
+	effect    string         // what else goes away, for the report
 }
 
 func (r *reconciler) reconcileShared(t sharedJSON, desired map[string]any) error {
 	for try := 1; ; try++ {
 		// Claude Code rewrites its settings all day. Then the edit starts again from the new text.
-		if err := r.editShared(t, desired); !errors.Is(err, errFileChanged) || try == 4 {
+		if err := r.editShared(t, desired); !errors.Is(err, ErrFileChanged) || try == FileTries {
 			return err
 		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
 func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
-	if fi, err := os.Lstat(t.path); err == nil && !fi.Mode().IsRegular() && !t.link {
-		return r.leaveText(t, nil, "it is not a regular file")
-	}
 	old, err := readFile(t.path)
+	if fi, err := os.Lstat(t.path); err == nil && !fi.Mode().IsRegular() && !t.link {
+		return r.leaveText(t, old, "it is not a regular file")
+	}
 	if err != nil {
-		return err
+		return r.unreadable(t.vendor, t.path, err)
 	}
 	if old == nil && len(desired) == 0 && t.linkedDir == "" {
+		rec := r.files[t.key]
 		if delete(r.files, t.key); r.clean {
-			return nil
+			return r.reportLink(t.vendor, t.path, rec.Link)
 		}
 		return r.action(t.vendor, t.path, "unchanged", "")
 	}
@@ -100,7 +105,7 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 		}
 		plan.others[name] = t.extra[name]
 	}
-	made := t.removable && old != nil && rec.Preimage == "" && (t.whole || rec.SHA != "" || marked(t.vendor, t.path, old))
+	made := t.removable && old != nil && rec.Preimage == "" && (t.whole || rec.SHA != "" || marked(t.vendor, t.path, old) || r.forgot(t.vendor) && len(plan.drop) > 0)
 	if r.clean && t.note && marked(t.vendor, t.path, doc.Bytes()) {
 		doc.Drop(nil, t.first[0])
 	} else if _, there := doc.member(doc.root().at, t.first[0]); t.note && (b3 && r.Takeover || !there && len(plan.set) > 0) {
@@ -111,8 +116,12 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 		rec.Made = 0
 	}
 	next := doc.Bytes()
-	if r.clean && made && doc.blank(t) {
+	switch {
+	case !r.clean || !doc.blank(t):
+	case made:
 		next = nil
+	case rec.Preimage == digest(nil):
+		next = []byte{} // it was empty
 	}
 	return r.applyShared(t, old, next, rec, plan, desired)
 }
@@ -134,18 +143,21 @@ func (r *reconciler) applyShared(t sharedJSON, old, next []byte, rec receipt, pl
 		}
 	}
 	if t.linkedDir != "" {
-		if err := r.unlink(t.linkedDir); err != nil {
+		if ok, err := r.unlink(t.vendor, t.wt, t.linkedDir); !ok {
 			return err
 		}
 		old = nil
 	}
-	if err := r.apply(t.vendor, t.key, t.path, old, next, rec, t.link, keptNote(plan.kept)); err != nil {
+	if t.target != "" {
+		rec.Link = t.target
+	}
+	if err := r.apply(t.vendor, t.key, t.path, old, next, rec, t.link, sentence(keptNote(plan.kept), r.lostNote(plan.drop), t.effect)); err != nil {
 		return err
 	}
 	if len(desired) == 0 && !t.removable {
 		delete(r.files, t.key) // nothing of MCPScope is left in the settings
 	}
-	return nil
+	return r.reportLink(t.vendor, t.path, rec.Link)
 }
 
 // leaveText refuses a file that MCPScope cannot edit. While cleaning it does so only when
@@ -255,6 +267,10 @@ func (r *reconciler) author(t sharedJSON, rec receipt, old []byte, name string, 
 		return ours
 	case whole: // somebody changed it since, so the receipt no longer tells: compare
 		if srv, ok := r.m.Servers[name]; ok && entryHash(value) == entryHash(r.entry(t.wt, t.vendor, name, srv)) {
+			return ours
+		}
+	case r.forgot(t.vendor):
+		if want, ok := r.servers(t.wt, t.vendor)[name]; ok && entryHash(value) == entryHash(want) {
 			return ours
 		}
 	}

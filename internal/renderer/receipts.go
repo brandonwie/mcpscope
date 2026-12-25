@@ -32,6 +32,8 @@ type receipt struct {
 	SHA         string            `json:"sha256"`
 	Marker      string            `json:"managed_marker"`
 	Preimage    string            `json:"preimage_sha256,omitempty"` // empty when MCPScope made the file
+	Mode        uint32            `json:"mode,omitempty"`            // of the file before MCPScope wrote its access token into it
+	Link        string            `json:"link,omitempty"`            // where a link led that the file, or its folder, replaced
 	Passthrough map[string]any    `json:"passthrough,omitempty"`
 	Servers     map[string]string `json:"server_hashes,omitempty"`
 	ByEntry     bool              `json:"by_entry,omitempty"`      // Servers is complete, also when it is empty
@@ -41,6 +43,11 @@ type receipt struct {
 
 type reconciler struct {
 	Options
+	noReceipts bool              // nothing tells what MCPScope wrote for the repository
+	emptied    string            // the last file that lost everything, or would lose it
+	seenIn     string            // the folder that seen is about
+	seen       map[string]string // see seenByGit
+
 	m                 *manifest.Manifest
 	slug, root, token string
 	repo              manifest.RepoConfig
@@ -73,6 +80,7 @@ func (r *reconciler) run() (retErr error) {
 		// Also after an error, because some files are written by then.
 		defer func() { retErr = errors.Join(retErr, r.saveReceipts(path, old)) }()
 	}
+	r.noReceipts = old == nil
 	agents := r.agents
 	if agents == nil {
 		agents = r.repo.Vendors
@@ -85,6 +93,7 @@ func (r *reconciler) run() (retErr error) {
 		}
 	}
 	folders := r.folders()
+	r.noteOldLines(folders)
 	for _, dir := range folders {
 		if !r.CheckOnly && !r.DryRun {
 			r.lock = gitrepo.Settled(dir, time.Second)
@@ -156,12 +165,7 @@ func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved [][]byte, ba
 			if _, err := AddExcludeLines(key, rec.Lines...); err != nil {
 				return err
 			}
-			for _, line := range r.files[key].Lines {
-				if !slices.Contains(rec.Lines, line) {
-					rec.Lines = append(rec.Lines, line)
-				}
-			}
-			r.files[key] = rec
+			r.note(key, rec.Lines...)
 		}
 	}
 	if name != slug {
@@ -189,7 +193,13 @@ func TakeReceipts(m *manifest.Manifest, from, slug string, opts Options) error {
 		rec, known := theirs.files[key]
 		return known && rec.fit(key) >= ours.files[key].fit(key)
 	}
-	return PutReceiptsBack(m, slug, slug, [][]byte{raw}, theyWrote, opts)
+	for key, rec := range theirs.files {
+		if rec.Vendor == "git" { // a line that went away since then does not come back
+			rec.Lines = linesIn(key, rec.Lines)
+			theirs.files[key] = rec
+		}
+	}
+	return PutReceiptsBack(m, slug, slug, [][]byte{encode(theirs.files)}, theyWrote, opts)
 }
 
 // fit counts the entries that are in the file as the receipt says.
@@ -281,10 +291,27 @@ func SameFolder(a, b string) bool {
 // cleanRest takes MCPScope's entries out of the places that only the receipts still know,
 // such as Claude Code's settings for a worktree that is gone.
 func (r *reconciler) cleanRest(done []string) error {
+	var away, told []string
+	if r.root != "" {
+		away = awayWorktrees(r.root)
+	}
 	for _, key := range slices.Sorted(maps.Keys(r.files)) {
 		rec, open := r.files[key]
 		dir := rec.folder(key)
 		if !open || dir == "" || !slices.Contains(r.agents, rec.Vendor) || slices.Contains(done, dir) {
+			continue
+		}
+		if _, err := os.Stat(dir); err != nil && !strings.Contains(key, "#") && (r.root == "" || slices.Contains(away, dir)) {
+			// It can come back, with the access token in it. So the receipt stays, and with it the
+			// lines that hide the files: see DropExcludeLines.
+			if r.root != "" && !slices.Contains(told, dir) {
+				told = append(told, dir)
+				detail := "this worktree is not there now, so the entries of MCPScope stay in its files. To remove them when it is back, connect the repository again"
+				if len(r.agents) == len(Agents) {
+					detail += ", and then disconnect it"
+				}
+				_ = r.action("all", dir, "skipped_missing", detail)
+			}
 			continue
 		}
 		if other := r.ownEntry(dir); other != "" {
@@ -388,28 +415,30 @@ func marked(v, p string, raw []byte) bool {
 	return strings.HasPrefix(doc.Comment, marker+":")
 }
 
-// errFileChanged reports that another program wrote a file while MCPScope was editing it.
-var errFileChanged = errors.New("another program changed the file at the same time")
-
 // apply brings one file from old to next and records it under key. next is nil to remove the
 // file, and old is nil when there is none. force also writes the same text again, to replace
 // a link by a file. note says what the reader should know about the result.
 func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, force bool, note string) error {
+	if !r.clean {
+		if old == nil {
+			rec.Preimage = ""
+		} else if rec.SHA == "" && !marked(v, p, old) {
+			rec.Preimage, rec.Mode = digest(old), uint32(modeOf(p, 0))
+		}
+	}
 	status := "unchanged"
 	if force || !bytes.Equal(old, next) || (old == nil) != (next == nil) {
 		var err error
-		if status, err = r.write(p, old, next); err != nil {
+		if status, err = r.write(p, old, next, r.mode(rec, next)); err != nil {
 			return err
 		}
+	}
+	if len(next) == 0 {
+		r.emptied = p
 	}
 	if r.clean {
 		delete(r.files, key)
 	} else {
-		if old == nil {
-			rec.Preimage = ""
-		} else if rec.SHA == "" && !marked(v, p, old) {
-			rec.Preimage = digest(old)
-		}
 		rec.Path = p
 		rec.Vendor = v
 		rec.SHA = digest(next)
@@ -421,25 +450,53 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 	return r.action(v, p, status, note)
 }
 
-func (r *reconciler) write(p string, old, next []byte) (status string, err error) {
+func (r *reconciler) write(p string, old, next []byte, mode os.FileMode) (status string, err error) {
 	switch {
 	case r.CheckOnly:
 		return "drift", nil
 	case r.DryRun:
 		return "would_update", nil
+	case next != nil:
+		return "updated", ReplaceFile(p, old, next, mode)
 	}
-	if now, err := os.ReadFile(p); err != nil && !os.IsNotExist(err) {
-		return "", err
-	} else if !bytes.Equal(now, old) {
-		return "", errFileChanged
+	if err = unchanged(p, old); err == nil {
+		err = os.Remove(p)
 	}
-	if next == nil {
-		if err := os.Remove(p); err != nil {
-			return "", FileError(p, err)
-		}
-		return "removed", nil
+	if err != nil {
+		return "", FileError(p, err)
 	}
-	return "updated", atomicWriteFile(p, next, 0600)
+	return "removed", nil
+}
+
+// forgot reports whether a repository gets clean although nothing tells any more what MCPScope wrote for
+// an agent: the folder with the receipts is gone. Then an entry that is just as MCPScope writes it counts
+// as its own.
+func (r *reconciler) forgot(v string) bool {
+	return r.noReceipts && r.clean && len(r.agents) == len(Agents) && slices.Contains(r.repo.Vendors, v)
+}
+
+// reportLink says what cleaning cannot take back: MCPScope put a file or a folder where a link was.
+func (r *reconciler) reportLink(v, path, target string) error {
+	if !r.clean || target == "" {
+		return nil
+	}
+	if v == "codex" || v == "agy" {
+		path = filepath.Dir(path)
+	}
+	return r.action(v, path, "replaced_link", "MCPScope replaced a link to "+Tilde(target)+" here, and only a restore of that change brings it back")
+}
+
+// mode returns the permissions for a file. Only its owner may read it while the access token is in it,
+// and after that it gets the old ones back.
+func (r *reconciler) mode(rec receipt, text []byte) os.FileMode {
+	if !r.clean || rec.Mode == 0 {
+		return 0o600
+	}
+	token, _ := manifest.ReadLocalToken(r.StateDir, r.m.Broker.LocalTokenFile)
+	if hasToken(text, token) {
+		return 0o600
+	}
+	return os.FileMode(rec.Mode)
 }
 
 // removeEmpty removes folders, the innermost first, as long as they are empty.

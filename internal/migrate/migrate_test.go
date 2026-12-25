@@ -567,15 +567,18 @@ func TestAdoptRejectsReservedMCPScopeServerCollision(t *testing.T) {
 	if err := manifest.Save(mPath, m); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Adopt(AdoptOptions{
+	rep, err := Adopt(AdoptOptions{
 		ManifestPath:    mPath,
 		StateDir:        stateDir,
 		RepoPath:        repo,
 		TakeoverForeign: true,
 		HomeDir:         tmp,
 	})
-	if err == nil || !strings.Contains(err.Error(), "reserved for MCPScope Plane B gateway") {
+	if err == nil || !strings.Contains(err.Error(), "collide-repo/.mcp.json: it has a server with the name mcpscope already") || !strings.Contains(err.Error(), "another name") {
 		t.Fatalf("expected Adopt to reject non-brokered 'mcpscope' collision, got err=%v", err)
+	}
+	if len(rep.BlockedFiles) != 1 || filepath.Base(rep.BlockedFiles[0].Path) != ".mcp.json" || rep.BlockedFiles[0].Agent != "claude" {
+		t.Errorf("the file in the way: %+v", rep.BlockedFiles)
 	}
 }
 

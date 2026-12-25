@@ -124,7 +124,9 @@ func (c *connection) pickServers() error {
 				continue
 			}
 			if s.Name == manifest.GatewayServerName && !c.ShadowOnly {
-				return fmt.Errorf("repository already defines a non-brokered server named %q (reserved for MCPScope Plane B gateway); rename it before adopting or use --shadow", manifest.GatewayServerName)
+				note := FileNote{Agent: src.Vendor, Path: src.ConfigPath, Reason: "it has a server with the name mcpscope already, and MCPScope needs this name for its own entry. Give yours another name"}
+				c.rep.BlockedFiles = append(c.rep.BlockedFiles, note)
+				return fmt.Errorf("%w this file:\n  %s: %s. Or connect read only with --shadow", renderer.ErrRefused, renderer.Tilde(note.Path), note.Reason)
 			}
 			if why := c.keepServer(s); why != nil {
 				why.name, why.agent = s.Name, src.Vendor

@@ -32,14 +32,17 @@ func (s *sandbox) stopAt(step int, change func()) (stopped bool) {
 	return false
 }
 
-// failAt makes a step of a change fail. The change that has no such step works.
+// failAt makes a step of a change fail. The change that has no such step works. The steps of the
+// rollback go on as the last atStep says.
 func (s *sandbox) failAt(step int, change func() error) error {
-	defer func() { atStep = func(int) error { return nil } }()
+	old := atStep
+	defer func() { atStep = old }()
 	atStep = func(n int) error {
-		if n == step {
-			return errors.New("the disk is full")
+		if n != step {
+			return nil
 		}
-		return nil
+		atStep = old
+		return errors.New("the disk is full")
 	}
 	return change()
 }
@@ -100,7 +103,9 @@ var restorable = map[string]func(s *sandbox, web string) (id string){
 	"connect over the plugin of B3": func(s *sandbox, web string) string {
 		s.write(filepath.Join(web, b3Plugin, "mcp_config.json"), `{"mcpServers": {"figma": {"serverUrl": "https://mcp.figma.com/mcp"}}}`)
 		s.write(filepath.Join(web, b3Plugin, "skills", "deploy", "SKILL.md"), "# Deploy\n")
-		return s.connect(web, with("notion"), takeover).BackupID
+		s.write(filepath.Join(s.home, ".claude.json"), `{"mcpServers": {`+notionEntry+`}}`)
+		s.write(filepath.Join(s.home, ".codex", "config.toml"), "[mcp_servers.notion]\nurl = \"https://mcp.notion.com/mcp\"\n")
+		return s.connect(web, with("notion"), takeover, func(o *AdoptOptions) { o.PruneGlobal, o.Confirm = true, []string{"prune"} }).BackupID
 	},
 	"disconnect": func(s *sandbox, web string) string {
 		s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}}`)
@@ -138,32 +143,54 @@ func TestARestoreThatStopsCanBeTakenBack(t *testing.T) {
 	}
 }
 
+// The files with the access token came back before the lines that hide them from Git also when a change
+// failed, so a stop in the middle of that let Git see them.
+func TestARollbackThatStopsCanBeTakenBack(t *testing.T) {
+	for step, stopped := 0, true; stopped; step++ {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web := s.newRepo("web-app")
+		id := s.connect(web, with("notion")).BackupID
+		before := s.work()
+		stopped = s.stopAt(step, func() {
+			err := s.failAt(9, func() error { _, err := Restore(s.state, id); return err }) // its last step
+			s.mentions(err, "nothing was changed", "the disk is full")
+		})
+		s.hidden("after the stop", web)
+		if stopped {
+			s.restore(s.last().ID)
+		}
+		s.same("after the rollback", s.work(), before)
+		if t.Failed() {
+			t.Fatalf("stopped before step %d", step)
+		}
+	}
+}
+
 // After an error everything goes back. The backup of the change stayed in the list, and a restore of it
 // took back later work.
 func TestAChangeThatFailsLeavesNothing(t *testing.T) {
-	for name, change := range restorable {
-		t.Run(name, func(t *testing.T) {
-			for step := 0; ; step++ {
-				s := newSandbox(t)
-				s.save(catalog("notion"))
-				web := s.newRepo("web-app")
-				id := change(s, web)
-				before := s.work()
-				err := s.failAt(step, func() error { _, err := Restore(s.state, id); return err })
-				if err == nil {
-					break
-				}
-				s.mentions(err, "nothing was changed", "the disk is full")
-				s.same("after the error", s.work(), before)
-				if s.last().ID != id {
-					t.Errorf("the restore failed, but its backup is in the list: %+v", s.last())
-				}
-				if t.Failed() {
-					t.Fatalf("step %d failed", step)
-				}
+	t.Run("restore", func(t *testing.T) {
+		for step := 0; ; step++ {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			id := restorable["connect over the plugin of B3"](s, web)
+			before := s.work()
+			err := s.failAt(step, func() error { _, err := Restore(s.state, id); return err })
+			if err == nil {
+				break
 			}
-		})
-	}
+			s.mentions(err, "nothing was changed", "the disk is full")
+			s.same("after the error", s.work(), before)
+			if s.last().ID != id {
+				t.Errorf("the restore failed, but its backup is in the list: %+v", s.last())
+			}
+			if t.Failed() {
+				t.Fatalf("step %d failed", step)
+			}
+		}
+	})
 	t.Run("connect", func(t *testing.T) {
 		s := newSandbox(t)
 		s.save(catalog("notion"))

@@ -56,7 +56,7 @@ func (s *sandbox) must(err error) {
 func (s *sandbox) write(path, text string) {
 	s.Helper()
 	s.must(os.MkdirAll(filepath.Dir(path), 0o755))
-	s.must(os.WriteFile(path, []byte(text), 0o600))
+	s.must(os.WriteFile(path, []byte(text), 0o644)) // others may read it: that has to come back too
 }
 
 // read returns the text of a file, or "" when there is none.

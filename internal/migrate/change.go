@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -233,8 +234,14 @@ func (c *change) completeGlobal(item *BackedUpItem) error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	removed, added := compareGlobals(item.OriginalPath, saved, now)
-	item.Removed = nil // so far it had the plan
+	item.noteGlobal(saved, now) // so far it had the plan
+	return nil
+}
+
+// noteGlobal notes which servers a change takes out of a global config, and which ones it puts there.
+func (item *BackedUpItem) noteGlobal(before, after []byte) {
+	removed, added := compareGlobals(item.OriginalPath, before, after)
+	item.Removed, item.Added = nil, nil
 	for _, e := range removed {
 		item.Removed = append(item.Removed, e.EntryRef)
 	}
@@ -243,7 +250,6 @@ func (c *change) completeGlobal(item *BackedUpItem) error {
 			item.Added = append(item.Added, e.EntryRef)
 		}
 	}
-	return nil
 }
 
 // manifests returns the settings of MCPScope before and after the change. Settings that did not
@@ -311,44 +317,63 @@ func (rec *BackupRecord) rollback(bundle string) error {
 		return err
 	}
 	var failed error
-	for i := len(items) - 1; i >= 0; i-- {
-		item := &items[i]
-		now, raw, err := describe(item.OriginalPath)
-		if err == nil && !item.sameAs(now) {
-			if err = item.putGlobalBack(bundle, raw); err != nil {
-				err = item.putBack(bundle, now)
+	steps := []func() error{func() error { // the files that come back can have the access token
+		for _, item := range items {
+			if item.Kind == "exclude" {
+				saved, _ := item.content(bundle)
+				_, _ = renderer.AddExcludeLines(item.OriginalPath, lineSet(saved)...) // an error comes again below
 			}
 		}
-		if err != nil {
-			failed = errors.Join(failed, renderer.FileError(item.OriginalPath, err))
-		}
+		return nil
+	}}
+	for _, item := range slices.Backward(items) {
+		steps = append(steps, func() error {
+			if err := item.goBack(bundle); err != nil {
+				failed = errors.Join(failed, renderer.FileError(item.OriginalPath, err))
+			}
+			return nil
+		})
 	}
-	return failed
+	return errors.Join(inOrder(steps...), failed)
+}
+
+// goBack makes a path what it was before the change.
+func (item *BackedUpItem) goBack(bundle string) error {
+	now, _, err := describe(item.OriginalPath)
+	if err != nil || item.sameAs(now) {
+		return err
+	}
+	if item.EntryType == "absent" && item.Kind != "destination" && now.EntryType == "dir" && now.sum() != item.AfterSHA256 {
+		return errors.New("there is a folder now that has other files") // see restoration.capture
+	}
+	if err = item.putGlobalBack(bundle); errors.Is(err, errNoGlobal) {
+		err = item.putBack(bundle, now)
+	}
+	return err
 }
 
 // putGlobalBack takes back what a change did to a global agent config, which the agent can have
-// written in the same moment. It is an error when it is not such a file.
-func (item *BackedUpItem) putGlobalBack(bundle string, now []byte) error {
+// written in the same moment. It is errNoGlobal when it is not such a file.
+func (item *BackedUpItem) putGlobalBack(bundle string) error {
 	if item.Kind != "global_config" || item.EntryType != "file" {
-		return errors.New("not a file with servers")
+		return errNoGlobal
 	}
 	saved, err := item.content(bundle)
 	if err != nil {
 		return err
 	}
-	var removed, added []EntryRef
-	out, in := compareGlobals(item.OriginalPath, saved, now)
-	for _, e := range out {
-		removed = append(removed, e.EntryRef)
-	}
-	for _, e := range in {
-		added = append(added, e.EntryRef)
-	}
-	text, _, err := takeBack(item.OriginalPath, saved, now, removed, added)
-	if err != nil {
-		return err
-	}
-	return WriteGlobalConfig(item.OriginalPath, text)
+	return editGlobal(item.OriginalPath, func(now []byte) ([]byte, error) {
+		var removed, added []EntryRef
+		out, in := compareGlobals(item.OriginalPath, saved, now)
+		for _, e := range out {
+			removed = append(removed, e.EntryRef)
+		}
+		for _, e := range in {
+			added = append(added, e.EntryRef)
+		}
+		text, _, err := takeBack(item.OriginalPath, saved, now, removed, added)
+		return text, err
+	})
 }
 
 // putBack makes a path what it was. now says what is there.
@@ -383,16 +408,11 @@ func (item *BackedUpItem) putBack(bundle string, now BackedUpItem) error {
 	return fmt.Errorf("unknown entry type %q", item.EntryType)
 }
 
-// remove deletes what was not there before, and the folders above it that were not there either. A
-// whole folder goes away only when it is still as the change left it: see restoration.capture.
+// remove deletes what was not there before, and the folders above it that were not there either. When it
+// is a whole folder, the caller knows that nobody else has files in it.
 func (item *BackedUpItem) remove(now BackedUpItem) error {
 	remove := os.Remove
-	switch {
-	case item.Kind == "destination": // a copy that the move of the old data made
-		remove = os.RemoveAll
-	case now.EntryType == "dir" && now.sum() != item.AfterSHA256:
-		return errors.New("there is a folder now that has other files")
-	case now.EntryType == "dir":
+	if now.EntryType == "dir" {
 		remove = os.RemoveAll
 	}
 	if err := remove(item.OriginalPath); err != nil && !os.IsNotExist(err) {

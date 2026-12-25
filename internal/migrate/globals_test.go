@@ -1,0 +1,84 @@
+package migrate
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/renderer"
+)
+
+// Claude Code writes its settings all day. A write in the middle of an edit was gone when that happened
+// more than three times in a row.
+func TestAnEditOfAGlobalConfigLosesNoOtherWrite(t *testing.T) {
+	s := newSandbox(t)
+	path := filepath.Join(s.home, ".claude.json")
+	edit := func(writes int) (reads int, err error) {
+		s.write(path, "start 0")
+		err = editGlobal(path, func(now []byte) ([]byte, error) {
+			if reads++; reads <= writes {
+				s.write(path, fmt.Sprintf("start %d", reads))
+			}
+			return append(now, " and MCPScope"...), nil
+		})
+		return reads, err
+	}
+	if _, err := edit(6); err != nil || s.read(path) != "start 6 and MCPScope" {
+		t.Errorf("%q %v", s.read(path), err)
+	}
+	reads, err := edit(1000)
+	if !errors.Is(err, renderer.ErrFileChanged) || s.read(path) != fmt.Sprintf("start %d", reads) {
+		t.Errorf("%q after %d reads: %v", s.read(path), reads, err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(s.home, ".mcpscope-*")); len(left) > 0 {
+		t.Errorf("%v", left)
+	}
+}
+
+// The settings of Claude Code can move into a folder with dotfiles after a connect. Its restore did
+// nothing there, and reported nothing.
+func TestARestoreReachesSettingsBehindALink(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {}}`)
+	s.git(web, "add", ".mcp.json")
+	settings, dotfile := filepath.Join(s.home, ".claude.json"), filepath.Join(s.home, "dotfiles", "claude.json")
+	s.write(settings, `{"numStartups": 1}`)
+	id := s.connect(web, with("notion"), func(o *AdoptOptions) { o.ClaudeLocalFallback = true }).BackupID
+	s.write(dotfile, s.read(settings))
+	s.must(os.Remove(settings))
+	s.must(os.Symlink("dotfiles/claude.json", settings))
+
+	rep := s.restore(id)
+	if text := s.read(dotfile); strings.Contains(text, "/web-app/s/") || !strings.Contains(text, `"numStartups": 1`) {
+		t.Errorf("%s\n%q", text, rep.Skipped)
+	}
+	if target, err := os.Readlink(settings); target != "dotfiles/claude.json" {
+		t.Errorf("the link of the owner is gone: %v", err)
+	}
+	s.restore(rep.UndoBackupID)
+	if text := s.read(dotfile); !strings.Contains(text, "/web-app/s/notion") {
+		t.Errorf("after the undo: %s", text)
+	}
+}
+
+// A file has other permissions while the access token is in it. The same text with those is not yet what
+// the backup has.
+func TestARestoreBringsThePermissionsBack(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	file, text := filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}}`
+	s.write(file, text)
+	s.must(os.Chmod(file, 0o644))
+	id := s.connect(web, with("notion")).BackupID
+	s.write(file, text) // the owner took the entries out by hand
+	s.restore(id)
+	if fi, err := os.Stat(file); err != nil || fi.Mode().Perm() != 0o644 || s.read(file) != text {
+		t.Errorf("%v %v: %s", fi, err, s.read(file))
+	}
+}

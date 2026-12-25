@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/scanner"
@@ -182,7 +183,7 @@ func (e globalEntry) leadsToMCPScope() bool { return len(e.Object) > 1 && e.serv
 func takeBack(path string, saved, now []byte, removed, added []EntryRef) (text []byte, notes []string, err error) {
 	old, err := parseGlobal(path, saved)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("%w: the one in the backup is %w", errNoGlobal, err)
 	}
 	g, err := parseGlobal(path, now)
 	if err != nil {
@@ -243,35 +244,27 @@ var errNoGlobal = errors.New("the file cannot be changed")
 // time, and then the edit starts again from the new text.
 func editGlobal(path string, edit func(now []byte) ([]byte, error)) error {
 	for try := 1; ; try++ {
-		now, err := os.ReadFile(path)
-		if os.IsNotExist(err) {
-			return fmt.Errorf("%w: it is gone", errNoGlobal)
-		}
+		target := realPath(path) // a write must not replace a link of the owner
+		file, now, err := describe(target)
 		if err != nil {
 			return err
+		}
+		if file.EntryType != "file" {
+			return fmt.Errorf("%w: it is gone", errNoGlobal)
 		}
 		next, err := edit(now)
 		if err != nil || bytes.Equal(now, next) {
 			return err
 		}
-		if again, err := os.ReadFile(path); err == nil && !bytes.Equal(now, again) && try < 4 {
-			continue
+		mode := os.FileMode(file.Mode)
+		if renderer.HasToken(next) {
+			mode = 0o600 // only the owner may read it
 		}
-		return WriteGlobalConfig(path, next)
+		if err = renderer.ReplaceFile(target, now, next, mode); !errors.Is(err, renderer.ErrFileChanged) || try == renderer.FileTries {
+			return err
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-}
-
-// WriteGlobalConfig replaces the referent, preserving a user's symlink.
-func WriteGlobalConfig(path string, raw []byte) error {
-	target, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return err
-	}
-	mode := os.FileMode(0600)
-	if fi, err := os.Stat(target); err == nil && fi.Mode().Perm() != 0 {
-		mode = fi.Mode().Perm()
-	}
-	return writePrivateFile(target, raw, mode)
 }
 
 // WriteGlobalConfigVerified verifies the resolved symlink referent has not swapped since snapshotting

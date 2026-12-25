@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 // BackedUpItem records how one file, folder or link was before a change.
@@ -136,7 +137,8 @@ func describe(path string) (item BackedUpItem, raw []byte, err error) {
 
 // sameAs reports whether what is at a path now is what a backup saved.
 func (item *BackedUpItem) sameAs(now BackedUpItem) bool {
-	return item.EntryType == now.EntryType && item.SHA256 == now.SHA256 && item.SymlinkTarget == now.SymlinkTarget
+	sameMode := item.EntryType != "file" || item.Mode == 0 || item.Mode == now.Mode
+	return item.EntryType == now.EntryType && item.SHA256 == now.SHA256 && item.SymlinkTarget == now.SymlinkTarget && sameMode
 }
 
 // sum tells what is at a path in one word, also for a link. It is empty when there is nothing.
@@ -151,6 +153,10 @@ func (item *BackedUpItem) sum() string {
 func snapshotPath(bundleDir, kind, vendor, origPath string) (BackedUpItem, error) {
 	item, raw, err := describe(origPath)
 	item.Kind, item.Vendor = kind, vendor
+	var file *os.PathError
+	if errors.Is(err, os.ErrPermission) && errors.As(err, &file) {
+		err = fmt.Errorf("nothing was changed, because MCPScope may not read %s for the backup. Repair it with: %s", renderer.Tilde(file.Path), renderer.OpenCommand(file.Path))
+	}
 	if err != nil {
 		return item, err
 	}
