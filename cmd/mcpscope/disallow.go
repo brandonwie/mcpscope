@@ -22,6 +22,7 @@ type disallowReport struct {
 	Allowed      bool               `json:"allowed"`
 	ChangedRepos []string           `json:"changed_repos"` // where it was live and is for new sessions now
 	Left         []migrate.FileNote `json:"left"`          // config files that MCPScope could not give the server
+	Notes        []string           `json:"notes"`         // what else it found out about the config files
 
 	had      bool  // the service had the permission
 	outdated error // why a config file does not have the change yet
@@ -38,7 +39,7 @@ func setupDisallow(fs *flag.FlagSet) action {
 		if m.Servers[args[0]].Transport != "stdio" {
 			return fmt.Errorf("%s is a remote server, so the service runs no command for it", args[0])
 		}
-		r := &disallowReport{Server: args[0], ChangedRepos: []string{}, Left: []migrate.FileNote{}}
+		r := &disallowReport{Server: args[0], ChangedRepos: []string{}, Left: []migrate.FileNote{}, Notes: []string{}}
 		if err := r.change(*path); err != nil {
 			return err
 		}
@@ -102,6 +103,7 @@ func (r *disallowReport) change(path string) error {
 				r.outdated = outdated(err)
 				continue
 			}
+			r.Notes = append(r.Notes, rep.News()...)
 			for _, a := range rep.Actions {
 				if refused(a) {
 					r.Left = append(r.Left, migrate.FileNote{Agent: a.Vendor, Path: a.Path, Reason: a.Detail, Repair: a.Repair})
@@ -128,4 +130,5 @@ func (r *disallowReport) print() {
 		}
 		say("\n")
 	}
+	sayNotes(r.Notes)
 }

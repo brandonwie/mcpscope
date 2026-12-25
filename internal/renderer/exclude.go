@@ -43,6 +43,16 @@ func ExcludeFile(dir, agent string) (path, line string, err error) {
 	return filepath.Join(common, "info", "exclude"), "/" + filepath.ToSlash(filepath.Join(below, hiddenFiles[agent])), nil
 }
 
+// commonDir returns the Git folder that a folder shares with all worktrees of its repository, or "".
+func commonDir(dir string) string {
+	place, err := gitrepo.Locate(dir)
+	if dir == "" || err != nil {
+		return ""
+	}
+	common, _ := gitrepo.CommonDir(place.Top)
+	return common
+}
+
 // seenByGit tells which config files Git would see although hide has added their lines, and why. The
 // keys are agents. A rule in a .gitignore file that begins with ! takes a file in again, and such rules
 // count more than .git/info/exclude. The lines there also do not reach into another repository, such as
@@ -55,18 +65,20 @@ func seenByGit(dir string) (map[string]string, error) {
 	}
 	defer os.Remove(lines.Name())
 	why := map[string]string{}
-	var files strings.Builder
+	var files, rules strings.Builder
+	fmt.Fprintln(&rules, TempLine)
 	for _, v := range Agents {
-		fmt.Fprintf(lines, "**/%s\n", hiddenFiles[v])
+		fmt.Fprintf(&rules, "**/%s\n", hiddenFiles[v])
 		switch link, repo := above(dir, agentFiles[v][0]); {
 		case link: // Git gives no answer there
 		case repo != "":
 			why[v] = repo + " is a Git repository of its own"
 		default:
-			fmt.Fprintf(&files, "%s\x00%s\x00", agentFiles[v][0], hiddenFiles[v])
+			fmt.Fprintf(&files, "%s\x00%s\x00%s\x00", agentFiles[v][0], hiddenFiles[v], tempBeside(v))
 		}
 	}
-	if err := lines.Close(); err != nil {
+	_, err = lines.WriteString(rules.String())
+	if err := errors.Join(err, lines.Close()); err != nil { // the disk is full, for example
 		return nil, err
 	}
 	cmd := gitrepo.Command(dir, "-c", "core.excludesFile="+lines.Name(), "check-ignore", "--no-index", "--verbose", "--non-matching", "-z", "--stdin")
@@ -91,11 +103,16 @@ func seenByGit(dir string) (map[string]string, error) {
 		}
 	}
 	for _, v := range Agents {
-		if shows[agentFiles[v][0]] != "" { // a rule for the folder of the plugin shows the files in it
-			why[v] = cmp.Or(shows[hiddenFiles[v]], shows[agentFiles[v][0]])
+		if shown := cmp.Or(shows[agentFiles[v][0]], shows[tempBeside(v)]); shown != "" {
+			why[v] = cmp.Or(shows[hiddenFiles[v]], shown) // a rule for the folder of the plugin shows the files in it
 		}
 	}
 	return why, nil
+}
+
+// tempBeside returns a name that a file of an agent can have before its own one.
+func tempBeside(v string) string {
+	return filepath.ToSlash(filepath.Join(filepath.Dir(agentFiles[v][0]), ".mcpscope-1.tmp"))
 }
 
 // above looks at the folders between dir and a file: whether one of them is a link, and which one is a
@@ -113,30 +130,87 @@ func above(dir, file string) (link bool, repo string) {
 }
 
 // Exposes says why Git would see the access token when a file with this text is the config of an agent
-// in a folder. It is "" without the token, or when Git would not see it.
+// in a folder, or why nobody knows that. It is "" without the token, or when Git would not see it.
 func Exposes(dir, agent string, text []byte) string {
 	if !ownText.Match(text) {
 		return ""
 	}
-	why, _ := seenByGit(dir)
+	why, err := seenByGit(dir)
+	if err != nil {
+		return "Git gives no answer (" + err.Error() + ")"
+	}
 	return why[agent]
 }
 
 // hide keeps the config of an agent out of Git. It remembers the line when it was not there: every
 // other one belongs to the owner.
 func (r *reconciler) hide(wt, v string) error {
-	if !r.EnsureExclude || r.DryRun || r.CheckOnly {
+	if !r.EnsureExclude {
 		return nil
 	}
 	path, line, err := ExcludeFile(wt, v)
-	if err := errors.Join(err, r.stopped()); err != nil {
+	if err != nil {
 		return err
 	}
-	added, err := AddExcludeLines(path, line)
+	hidden := len(linesIn(path, []string{line})) > 0
+	r.expose(filepath.Join(wt, agentFiles[v][0]), hidden)
+	if r.DryRun || r.CheckOnly {
+		return nil
+	}
+	if err := r.stopped(); err != nil {
+		return err
+	}
+	if hidden {
+		r.note(path)
+	} else {
+		r.note(path, line) // before it is there, because somebody can kill the program right after that
+		err = r.noted()
+	}
 	if err == nil {
-		r.note(path, added...)
+		_, err = AddExcludeLines(path, line)
 	}
 	return err
+}
+
+// expose notes a file of the owner that Git sees until now: see lost. All folders of a repository share the
+// lines, so the first one that is missing is the last moment to ask Git about all of them.
+func (r *reconciler) expose(path string, hidden bool) {
+	if !hidden && r.seenNow == nil {
+		r.seenNow, r.exposed = []string{}, map[string]bool{}
+		for _, dir := range Folders(r.m, r.slug) { // also those that the caller leaves out: see Options.New
+			var own []string
+			for _, v := range Agents {
+				rec := r.files[filepath.Join(dir, agentFiles[v][0])]
+				made := rec.SHA != "" && rec.Preimage == "" && len(rec.Passthrough) == 0 // by MCPScope, and nothing else is in it
+				if fi, err := os.Lstat(filepath.Join(dir, agentFiles[v][0])); err == nil && fi.Mode().IsRegular() && !made {
+					own = append(own, agentFiles[v][0])
+				}
+			}
+			if len(own) == 0 {
+				continue
+			}
+			seen, _ := gitrepo.Untracked(dir, own...)
+			for _, rel := range own {
+				if slices.Contains(seen, rel) {
+					r.seenNow = append(r.seenNow, filepath.Join(dir, rel))
+				}
+			}
+		}
+	}
+	if slices.Contains(r.seenNow, path) {
+		r.exposed[path] = true
+	}
+}
+
+func exposedNote(paths []string) string {
+	files, these, them := []string{}, "that file", "it"
+	for _, path := range paths {
+		files = append(files, Tilde(path))
+	}
+	if len(files) > 1 {
+		these, them = "these files", "them"
+	}
+	return fmt.Sprintf("from now on Git can replace or delete %s without a question, because MCPScope hides %s from it. Your servers in %s would go into a backup", inWords(files), these, them)
 }
 
 // note remembers lines of MCPScope in an exclude file.
@@ -172,7 +246,7 @@ func (r *reconciler) noteOldLines(folders []string) {
 				continue
 			}
 			file := filepath.Join(dir, agentFiles[v][0])
-			if text, _ := os.ReadFile(file); r.files[file].SHA != "" || ownText.Match(text) {
+			if text, _ := os.ReadFile(file); r.files[file].SHA != "" || traced(v, file, text) || r.forgot(v) && tracesIn(dir) {
 				wrote = append(wrote, line)
 			}
 			there = append(there, line)
@@ -213,7 +287,8 @@ func realFile(path string) string {
 	return path
 }
 
-// AddExcludeLines appends the lines that an exclude file does not have yet, and returns them.
+// AddExcludeLines appends the lines that an exclude file does not have yet, and returns them. TempLine comes
+// before the first of them.
 func AddExcludeLines(path string, lines ...string) (added []string, err error) {
 	path = realFile(path)
 	old, err := readFile(path)
@@ -224,13 +299,17 @@ func AddExcludeLines(path string, lines ...string) (added []string, err error) {
 	if text != "" && !strings.HasSuffix(text, "\n") {
 		text += "\n"
 	}
+	was := text
+	if len(lines) > 0 && !hasLine(text, TempLine) {
+		text += TempLine + "\n"
+	}
 	for _, line := range lines {
 		if !hasLine(text, line) {
 			text += line + "\n"
 			added = append(added, line)
 		}
 	}
-	if len(added) == 0 {
+	if text == was {
 		return nil, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -241,27 +320,35 @@ func AddExcludeLines(path string, lines ...string) (added []string, err error) {
 
 // unhide takes back the lines that hide added for the agents that were cleaned.
 func (r *reconciler) unhide() error {
-	others := *r.m
-	others.Repos = maps.Clone(r.m.Repos)
-	delete(others.Repos, r.slug)
+	if path, _, err := ExcludeFile(r.root, "claude"); err == nil {
+		r.note(path) // the lines of the agents can all be the owner's, but TempLine is not
+	}
+	last := true // no config file of the repository is left on record
+	for key, rec := range r.files {
+		last = last && (rec.Vendor == "git" || r.foreign(key, rec))
+	}
+	rest, repo := *r.m, r.repo
+	repo.Vendors = slices.DeleteFunc(slices.Clone(repo.Vendors), func(v string) bool { return slices.Contains(r.agents, v) })
+	rest.Repos = maps.Clone(r.m.Repos)
+	rest.Repos[r.slug] = repo
 	for _, path := range sortedKeys(r.files) {
 		rec := r.files[path]
-		if rec.Vendor != "git" {
+		if rec.Vendor != "git" || r.foreign(path, rec) {
 			continue
 		}
-		var gone []string
+		gone := []string{TempLine}
 		for _, line := range rec.Lines {
 			if slices.ContainsFunc(r.agents, func(v string) bool { return strings.HasSuffix(line, "/"+hiddenFiles[v]) }) {
 				gone = append(gone, line)
 			}
 		}
-		left, err := DropExcludeLines(&others, path, r.root, gone, r.StateDir)
+		left, err := DropExcludeLines(&rest, path, r.root, gone, r.StateDir)
 		if err != nil {
 			return err
 		}
 		// A line that stays for a file keeps its record too, so that a later clean can take it back.
 		rec.Lines = slices.DeleteFunc(rec.Lines, func(line string) bool { return slices.Contains(gone, line) && !slices.Contains(left, line) })
-		if r.files[path] = rec; len(rec.Lines) == 0 && len(r.agents) == len(Agents) {
+		if r.files[path] = rec; len(rec.Lines) == 0 && last {
 			delete(r.files, path) // else it still says that the other lines are the owner's
 		}
 	}
@@ -269,13 +356,11 @@ func (r *reconciler) unhide() error {
 }
 
 // awayWorktrees returns the folders of linked worktrees that Git knows and that are not there now:
-// somebody renamed them, or their disk is not connected. dir is a folder of the repository.
-func awayWorktrees(dir string) (folders []string) {
-	place, err := gitrepo.Locate(dir)
-	if err != nil {
+// somebody renamed them, or their disk is not connected. common is the Git folder that they share.
+func awayWorktrees(common string) (folders []string) {
+	if common == "" {
 		return nil
 	}
-	common, _ := gitrepo.CommonDir(place.Top)
 	for _, wt := range gitrepo.Worktrees(common) {
 		if _, err := os.Stat(wt.Folder); err != nil && wt.Folder != "" {
 			folders = append(folders, wt.Folder)
@@ -287,12 +372,12 @@ func awayWorktrees(dir string) (folders []string) {
 // awayLines returns the lines that hide files in worktrees that are not there now. Only the receipts
 // know these files.
 func awayLines(root, stateDir string) (lines []string) {
-	away := awayWorktrees(root)
+	away := awayWorktrees(commonDir(root))
 	if len(away) == 0 {
 		return nil
 	}
 	for key, rec := range everyReceipt(stateDir) {
-		if !strings.Contains(key, "#") && slices.Contains(away, rec.folder(key)) {
+		if _, _, settings := rec.split(key); !settings && slices.Contains(away, rec.folder(key)) {
 			lines = append(lines, "/"+hiddenFiles[rec.Vendor])
 		}
 	}
@@ -322,7 +407,7 @@ func everyReceipt(stateDir string) iter.Seq2[string, receipt] {
 // repository shares with all its worktrees. A line stays when one of these folders is connected and
 // needs it. It also stays when it hides a file with entries of MCPScope: a disconnect can leave such
 // a file, and the access token is in it. left are the lines that stay only for that. root is one of
-// the folders, because Git does not list the one of a submodule.
+// the folders, because Git does not list the one of a submodule. TempLine stays as long as another line does.
 func DropExcludeLines(m *manifest.Manifest, path, root string, lines []string, stateDir string) (left []string, err error) {
 	old, err := readFile(path)
 	if old == nil || err != nil || len(lines) == 0 {
@@ -335,7 +420,11 @@ func DropExcludeLines(m *manifest.Manifest, path, root string, lines []string, s
 			continue
 		}
 		for _, v := range repo.Vendors {
-			if p, line, err := ExcludeFile(dir, v); err == nil && p == path {
+			p, line, err := ExcludeFile(dir, v)
+			if err != nil || p != path {
+				continue
+			}
+			if _, shared := SharedInGit(dir, v); shared == "" { // else MCPScope does not write it
 				needed[line] = true
 			}
 		}
@@ -347,6 +436,7 @@ func DropExcludeLines(m *manifest.Manifest, path, root string, lines []string, s
 			left = append(left, line)
 		}
 	}
+	needed[TempLine] = len(needed)+len(left) > 0 || slices.ContainsFunc(folders, func(dir string) bool { return len(tempsIn(writtenIn(dir)...)) > 0 })
 	path = realFile(path)
 	kept := strings.Builder{}
 	for _, line := range strings.SplitAfter(string(old), "\n") {

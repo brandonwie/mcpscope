@@ -1,0 +1,310 @@
+package renderer
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+)
+
+// direct gives the repository two servers that each agent starts itself. No entry of them shows that it is
+// from MCPScope. The owner has postgres-local already in two files, just as MCPScope writes it.
+func (r *sharedRepo) direct(dirs ...string) {
+	r.t.Helper()
+	for name, args := range map[string][]string{"playwright": nil, "postgres-local": {"--port", "5432"}} {
+		r.m.Servers[name] = manifest.ServerConfig{Transport: "stdio", Command: name, Args: args, StdioMode: "direct", AuthTier: "none"}
+		r.m.Repos["web-app"].Servers[name] = manifest.ServerToggle{Enabled: true}
+	}
+	for _, dir := range dirs {
+		r.write(dir+"/.mcp.json", `{"mcpServers": {"postgres-local": `+r.postgres+`}}`)
+		r.write(dir+"/"+OpenCodeConfigRel, `{"mcp": {"servers": {"postgres-local": {"type": "local", "command": ["postgres-local", "--port", "5432"]}}}}`)
+	}
+}
+
+// onlyDirect turns everything else off, so that no address in a file shows that it is from MCPScope.
+func (r *sharedRepo) onlyDirect() {
+	off, repo := false, r.m.Repos["web-app"]
+	repo.Gateway = &off
+	delete(repo.Servers, "notion")
+	r.m.Repos["web-app"] = repo
+}
+
+// has fails when a config of a folder misses a server.
+func (r *sharedRepo) has(dir, server string) {
+	r.t.Helper()
+	for _, rel := range r.configs {
+		if text := r.read(dir + "/" + rel); !strings.Contains(text, server) {
+			r.t.Errorf("%s is not in %s/%s:\n%s", server, dir, rel, text)
+		}
+	}
+}
+
+// Somebody moves a connected repository or a worktree. MCPScope knew its files only under their old names. So
+// a plain command that it had written counted as the owner's: it stayed after a disconnect, or the next
+// connect refused the file. And a server of the owner that looks like one of MCPScope counted as its own.
+func TestAMovedFolder(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		move func(r *sharedRepo, back bool) (slug, dir string) // the name and the folder after it
+	}{
+		{"the repository", func(r *sharedRepo, back bool) (string, string) {
+			if back {
+				r.moveTo("web-app")
+			} else {
+				r.moveTo("work/web-app")
+			}
+			return "web-app", "."
+		}},
+		{"the repository, connected under another name", func(r *sharedRepo, back bool) (string, string) {
+			old := r.m.Repos["web-app"]
+			if back {
+				r.moveTo("web-app")
+				return "", ""
+			}
+			r.moveTo("work/shop")
+			r.m.Repos["shop"], r.m.Repos["web-app"] = r.m.Repos["web-app"], old
+			return "shop", "."
+		}},
+		{"a worktree", func(r *sharedRepo, back bool) (string, string) {
+			from, to := "../web-app-login", "../web-app-signup"
+			if back {
+				from, to = to, from
+			}
+			runGit(r.t, r.dir, "worktree", "move", from, to)
+			return "web-app", to
+		}},
+	} {
+		for _, between := range []bool{true, false} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := newSharedRepo(t)
+				runGit(t, r.dir, "worktree", "add", "-q", "-b", "login", filepath.Join(r.home, "web-app-login"))
+				r.direct(".", "../web-app-login")
+				r.write(".git/info/exclude", "/.mcp.json\n") // the owner has this line too
+				before := r.files()
+				r.render(Options{})
+
+				slug, dir := tc.move(r, false)
+				if rep, err := Render(r.m, Options{RepoFilter: slug, CheckOnly: true}); err != nil || rep.Refused {
+					t.Errorf("a check after the move: %+v %v", rep, err)
+				}
+				if between {
+					if rep, err := Render(r.m, Options{RepoFilter: slug, EnsureExclude: true}); err != nil || rep.Refused {
+						t.Fatalf("%+v %v", rep, err)
+					}
+					for _, server := range []string{"notion", "playwright", "postgres-local"} {
+						r.has(dir, server)
+					}
+				}
+				if rep, err := CleanRepo(r.m, slug); err != nil || len(leftOf(rep)) > 0 {
+					t.Fatalf("%+v %v", rep, err)
+				}
+				tc.move(r, true)
+				if slug != "web-app" { // the worktree still belongs to the old name
+					delete(r.m.Repos, slug)
+					r.clean()
+				}
+				r.same("after the clean", r.files(), before)
+			})
+		}
+	}
+}
+
+// Many folders can move at once, and the files in them can be so much alike that only a few signs tell which
+// folder was which. Here the owner has postgres-local in one of them only.
+func TestFoldersThatMovedAtOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		agents    []string
+		worktrees []string // the owner has postgres-local in the first one
+		move      func(r *sharedRepo)
+		back      func(r *sharedRepo)
+	}{
+		{"a repository with worktrees in it, to the name of one of them", []string{"claude", "opencode"}, []string{".worktrees/login", ".worktrees/signup"},
+			func(r *sharedRepo) {
+				r.moveTo("work/login")
+				runGit(r.t, r.dir, "worktree", "repair", ".worktrees/login", ".worktrees/signup")
+			},
+			func(r *sharedRepo) {
+				r.moveTo("web-app")
+				runGit(r.t, r.dir, "worktree", "repair", ".worktrees/login", ".worktrees/signup")
+			}},
+		{"two worktrees that take each other's name", Agents, []string{"../a/login", "../a/signup"},
+			func(r *sharedRepo) {
+				r.must(os.Mkdir(filepath.Join(r.home, "b"), 0o755))
+				runGit(r.t, r.dir, "worktree", "move", "../a/login", "../b/signup")
+				runGit(r.t, r.dir, "worktree", "move", "../a/signup", "../b/login")
+			},
+			func(r *sharedRepo) {
+				runGit(r.t, r.dir, "worktree", "move", "../b/signup", "../a/login")
+				runGit(r.t, r.dir, "worktree", "move", "../b/login", "../a/signup")
+			}},
+		{"a worktree that is gone, and one that stays", []string{"claude", "opencode"}, []string{"../a/login", "../a/signup"},
+			func(r *sharedRepo) { runGit(r.t, r.dir, "worktree", "remove", "--force", "../a/signup") },
+			func(r *sharedRepo) { runGit(r.t, r.dir, "worktree", "add", "-q", "../a/signup", "wt1") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSharedRepo(t)
+			r.write(".gitignore", "/.worktrees/\n")
+			for i, dir := range tc.worktrees {
+				runGit(t, r.dir, "worktree", "add", "-q", "-b", fmt.Sprintf("wt%d", i), dir)
+			}
+			off, repo := false, r.m.Repos["web-app"]
+			repo.Gateway, repo.Vendors = &off, tc.agents
+			r.m.Repos["web-app"] = repo
+			r.direct(tc.worktrees[0])
+			before := r.files()
+			r.render(Options{})
+			tc.move(r)
+			r.render(Options{})
+			r.clean()
+			tc.back(r)
+			r.same("after the clean", r.files(), before)
+		})
+	}
+}
+
+// Some tools copy files that Git ignores into a new worktree, and so do people. MCPScope refused a copy
+// of its own file, and a plain command in it stayed after a disconnect.
+func TestCopiedFiles(t *testing.T) {
+	r := newSharedRepo(t)
+	login := filepath.Join(r.home, "web-app-login")
+	runGit(t, r.dir, "worktree", "add", "-q", "-b", "login", login)
+	r.direct(".")
+	before := r.files()
+	repo := r.m.Repos["web-app"]
+	repo.Worktrees = "none"
+	r.m.Repos["web-app"] = repo
+	r.render(Options{})
+	repo.Worktrees = "auto"
+	r.m.Repos["web-app"] = repo
+	for _, rel := range append(r.configs, pluginDir+"/plugin.json") {
+		r.write("../web-app-login/"+rel, r.read(rel))
+	}
+	r.render(Options{})
+	for _, rel := range r.configs {
+		if text := r.read("../web-app-login/" + rel); !strings.Contains(text, "playwright") || strings.Contains(text, r.dir+`"`) {
+			t.Errorf("%s is not for this worktree:\n%s", rel, text)
+		}
+	}
+
+	runGit(t, r.dir, "worktree", "add", "-q", "-b", "signup", "../web-app-signup")
+	r.must(os.Rename(login, login+"-away")) // a copy of the files of a worktree that can come back
+	for _, rel := range r.configs {
+		r.write("../web-app-signup/"+rel, r.read("../web-app-login-away/"+rel))
+	}
+	r.render(Options{})
+	r.clean()
+	r.must(os.Rename(login+"-away", login))
+	if files := r.shown(login); len(files) > 0 {
+		t.Errorf("the worktree is back, and Git sees the access token in %v", files)
+	}
+	r.clean()
+	runGit(t, r.dir, "worktree", "remove", "../web-app-signup")
+	for _, rel := range []string{".mcp.json", OpenCodeConfigRel} { // nothing tells that the owner of the copy had it
+		before[filepath.Join(login, rel)] = ""
+	}
+	r.same("after the clean", r.files(), before)
+}
+
+// The owner can change a file before the move. A file with plain commands only shows nothing of MCPScope. And
+// the receipts of version 0.3 do not name the servers in every file.
+func TestSignsOfAMove(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		agent string
+		do    func(r *sharedRepo)
+	}{
+		{"a changed file", "claude", func(r *sharedRepo) {
+			r.write(".mcp.json", strings.Replace(r.read(".mcp.json"), `"mcpServers": {`, `"mcpServers": {"figma": {"command": "figma"},`, 1))
+		}},
+		{"only plain commands", "opencode", func(r *sharedRepo) {}},
+		{"a receipt of version 0.3", "claude", func(r *sharedRepo) {
+			r.receipts(func(files map[string]any) {
+				rec := files[filepath.Join(r.dir, ".mcp.json")].(map[string]any)
+				delete(rec, "server_hashes")
+				delete(rec, "by_entry")
+			})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSharedRepo(t)
+			r.direct(".")
+			off, repo := false, r.m.Repos["web-app"]
+			if repo.Vendors = []string{tc.agent}; tc.agent == "opencode" {
+				repo.Gateway = &off
+				delete(repo.Servers, "notion")
+			}
+			r.m.Repos["web-app"] = repo
+			r.render(Options{})
+			tc.do(r)
+			r.moveTo("work/web-app")
+			r.clean()
+			for _, rel := range []string{".mcp.json", OpenCodeConfigRel} {
+				if text := r.read(rel); !strings.Contains(text, "postgres-local") || strings.Contains(text, "playwright") {
+					t.Errorf("after the clean, %s has\n%s", rel, text)
+				}
+			}
+		})
+	}
+}
+
+// A plain command in the file of OpenCode shows nothing of MCPScope. The files beside it do.
+func TestPlainCommandsWithoutTheReceipts(t *testing.T) {
+	r := newSharedRepo(t)
+	before := r.files()
+	r.direct()
+	r.onlyDirect()
+	r.render(Options{})
+	r.must(os.Remove(filepath.Join(manifest.ReceiptsDir(manifest.DefaultStateDir()), "web-app.json")))
+	r.clean()
+	r.same("after the clean", r.files(), before)
+}
+
+// leftOf returns what a report says about files that are not clean.
+func leftOf(rep *Report) (left []Action) {
+	for _, a := range rep.Actions {
+		if a.Status != "removed" && a.Status != "updated" {
+			left = append(left, a)
+		}
+	}
+	return left
+}
+
+// A repository is gone, and another one has a server of its owner that MCPScope wrote just so into the first.
+func TestAFolderThatIsNoMovedOne(t *testing.T) {
+	r := newSharedRepo(t)
+	r.direct()
+	r.render(Options{})
+	r.must(os.RemoveAll(r.dir))
+	other := filepath.Join(r.home, "docs-site")
+	r.must(os.Mkdir(other, 0o755))
+	initGitRepo(t, other)
+	repo := r.m.Repos["web-app"]
+	repo.Path = "$HOME/docs-site"
+	r.m.Repos["web-app"], r.dir = repo, other
+	r.direct(".")
+	before := r.files()
+	r.render(Options{})
+	r.clean()
+	r.same("after the clean", r.files(), before)
+}
+
+// A command can be stopped after it cleaned everything. The next one knew nothing any more, and took a server
+// of the owner for one of MCPScope.
+func TestCleanAfterAClean(t *testing.T) {
+	r := newSharedRepo(t)
+	r.direct(".")
+	before := r.files()
+	r.render(Options{})
+	r.clean()
+	rep := r.clean()
+	r.same("after the second clean", r.files(), before)
+	for _, rel := range []string{".mcp.json", OpenCodeConfigRel} {
+		if a := r.about(rep, rel); a.Status != "kept" || a.Detail != "kept the entry postgres-local, because nothing tells whether MCPScope wrote it" {
+			t.Errorf("%+v", a)
+		}
+	}
+}

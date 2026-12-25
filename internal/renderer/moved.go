@@ -1,0 +1,155 @@
+package renderer
+
+import (
+	"cmp"
+	"errors"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
+)
+
+// followMoves finds what MCPScope wrote into the folders while they had another name, or before somebody moved them.
+// Without that nothing tells whose a plain command is: one of MCPScope looks like one of the owner. It returns the
+// receipts of the old names as they are after that.
+func (r *reconciler) followMoves(folders []string) (names []*reconciler) {
+	names = r.oldNames(folders)
+	for _, old := range names {
+		common, others := commonDir(r.root), false
+		for key, rec := range old.files {
+			own, known := r.files[key]
+			switch {
+			case rec.Vendor == "git" && rec.gitFolder(key) == common:
+				r.note(key, linesIn(key, rec.Lines)...)
+			case slices.Contains(folders, rec.folder(key)):
+				if !known || rec.fit(key) > own.fit(key) { // that name wrote the file last
+					r.files[key] = rec
+				}
+				delete(old.files, key)
+			case rec.Vendor != "git":
+				others = true
+			}
+		}
+		if !others {
+			clear(old.files) // the lines for Git alone hide nothing
+		}
+	}
+	known := map[string]bool{}
+	for key, rec := range r.files {
+		known[rec.folder(key)] = true
+	}
+	for _, dir := range folders {
+		if known[dir] {
+			continue
+		}
+		from, was := r.movedFrom(dir)
+		for key, rec := range was {
+			path := dir + strings.TrimPrefix(key, from)
+			if rec.Vendor == "git" {
+				r.note(path, rec.Lines...)
+				continue
+			}
+			rec.Path = path
+			r.files[path] = rec
+		}
+		if from != "" && !slices.Contains(awayWorktrees(commonDir(r.root)), from) { // else it can still come back
+			maps.DeleteFunc(r.files, func(key string, _ receipt) bool { _, moved := was[key]; return moved })
+		}
+	}
+	return names
+}
+
+// forget saves the receipts of old names without what is in those of the repository now.
+func (r *reconciler) forget(names []*reconciler) error {
+	if len(names) == 0 || r.CheckOnly || r.DryRun {
+		return nil
+	}
+	err := r.save()
+	for _, old := range names {
+		if err == nil {
+			err = old.save()
+		}
+	}
+	return err
+}
+
+// oldNames returns the receipts of the names that know some folders and that are not connected. A disconnect can leave the
+// files of a folder, and a connect after that can give it another name.
+func (r *reconciler) oldNames(folders []string) (names []*reconciler) {
+	entries, _ := os.ReadDir(manifest.ReceiptsDir(r.StateDir))
+	for _, e := range entries {
+		old := &reconciler{Options: r.Options, slug: strings.TrimSuffix(e.Name(), ".json")}
+		if _, connected := r.m.Repos[old.slug]; connected {
+			continue
+		}
+		path, text, _ := old.loadReceipts() // what nobody can read has no answer
+		old.save = func() error { _, err := old.saveReceipts(path, text); return err }
+		if slices.ContainsFunc(sortedKeys(old.files), func(key string) bool { return slices.Contains(folders, old.files[key].folder(key)) }) {
+			names = append(names, old)
+		}
+	}
+	return names
+}
+
+// movedFrom finds the folder that dir was, and the receipts of that one. It is gone, and the files here are
+// as MCPScope left them there. Many worktrees have the same files. So the one with the most of them counts,
+// then the one that was a main folder or a worktree too, and then the one whose path ends in the same way.
+func (r *reconciler) movedFrom(dir string) (from string, was map[string]receipt) {
+	if !slices.ContainsFunc(Agents, func(v string) bool { _, err := os.Stat(filepath.Join(dir, agentFiles[v][0])); return err == nil }) {
+		return "", nil // so that nothing has to read all receipts for a new worktree
+	}
+	all := maps.Collect(everyReceipt(r.StateDir))
+	alike := map[string]int{}
+	for key, rec := range all {
+		if folder := rec.folder(key); folder != "" && rec.Folder == "" && rec.leftAt(filepath.Join(dir, strings.TrimPrefix(key, folder))) {
+			alike[folder]++
+		}
+	}
+	exclude := func(folder string) string { return filepath.Join(folder, ".git", "info", "exclude") }
+	git, err := os.Stat(filepath.Join(dir, ".git"))
+	main := err == nil && git.IsDir()
+	sameKind := func(folder string) int {
+		if _, was := all[exclude(folder)]; was == main {
+			return 1
+		}
+		return 0
+	}
+	for _, folder := range sortedKeys(alike) {
+		if _, err := os.Stat(folder); !errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if from == "" || cmp.Or(
+			cmp.Compare(alike[folder], alike[from]), cmp.Compare(sameKind(folder), sameKind(from)), cmp.Compare(sameEnd(folder, dir), sameEnd(from, dir)),
+		) > 0 {
+			from = folder
+		}
+	}
+	maps.DeleteFunc(all, func(key string, rec receipt) bool {
+		return from == "" || rec.Folder != "" || rec.folder(key) != from && key != exclude(from)
+	})
+	return from, all
+}
+
+// leftAt reports whether a file at another place is as MCPScope left the one of the receipt. Two of three
+// signs have to be there, because the owner can have a server that looks like one of MCPScope.
+func (rec receipt) leftAt(path string) bool {
+	text, err := os.ReadFile(path)
+	if err != nil || filepath.Base(path) == "plugin.json" { // that one is the same everywhere
+		return false
+	}
+	same, trace := digest(text) == rec.SHA, traced(rec.Vendor, path, text)
+	fits := len(rec.Servers) > 0 && rec.fit(path) == len(rec.Servers)
+	return same && trace || same && fits || trace && fits
+}
+
+// sameEnd counts the names at the end that two paths have in common.
+func sameEnd(a, b string) (n int) {
+	x, y := strings.Split(a, "/"), strings.Split(b, "/")
+	for n < min(len(x), len(y)) && x[len(x)-1-n] == y[len(y)-1-n] {
+		n++
+	}
+	return n
+}

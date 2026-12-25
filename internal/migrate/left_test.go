@@ -78,6 +78,18 @@ func TestARemovalNamesEveryEntryThatStays(t *testing.T) {
 				"web-app/.mcp.json":          "somebody changed the entry linear after MCPScope wrote it",
 			},
 		},
+		"an entry with another name": {
+			manifest.RepoConfig{Vendors: all, Servers: on("notion", "linear")},
+			func(s *sandbox) {
+				s.edit("web-app/.mcp.json", `"linear": {`, `"linear-mine": {`)
+				s.update() // the one of MCPScope comes back beside it
+				s.edit("web-app/.codex/config.toml", "[mcp_servers.linear]\n", "[mcp_servers.linear-mine]\n")
+			},
+			map[string]string{
+				"web-app/.codex/config.toml": "the entry linear-mine leads to it too, and MCPScope did not give it this name",
+				"web-app/.mcp.json":          "the entry linear-mine leads to it too, and MCPScope did not give it this name",
+			},
+		},
 		"files that MCPScope has no record of": {
 			manifest.RepoConfig{Vendors: all, Servers: on("notion", "linear")},
 			func(s *sandbox) { s.must(os.Remove(s.at(".mcpscope/state/receipts/web-app.json"))) },

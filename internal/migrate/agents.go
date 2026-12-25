@@ -3,6 +3,7 @@ package migrate
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
@@ -46,6 +47,10 @@ func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents
 	if err != nil {
 		return nil, "", err
 	}
+	gone, err := GoneSinceStop(stateDir, manifestPath, repoFolder(repo))
+	if err != nil {
+		return nil, "", err
+	}
 	done := plan
 	rec := BackupRecord{Kind: "agents", RepoSlug: slug, RepoPath: repoFolder(repo), ManifestPath: manifestPath}
 	id, err := withBackup(stateDir, rec, func(c *change) error {
@@ -84,6 +89,11 @@ func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents
 	for _, name := range sortedKeys(done) {
 		rep.Actions = append(rep.Actions, done[name].Actions...)
 		rep.Drifted, rep.Refused = rep.Drifted || done[name].Drifted, rep.Refused || done[name].Refused
+	}
+	for _, note := range gone {
+		if backupID != "" { // else the next change can still say it
+			rep.Actions = append(rep.Actions, renderer.Action{Repo: slug, Vendor: "all", Path: repoFolder(repo), Status: "kept", Detail: strings.TrimSuffix(note, ".")})
+		}
 	}
 	return rep, backupID, nil
 }

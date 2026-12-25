@@ -600,7 +600,10 @@ func TestHasLegacyHomeFalseWhenOnlyUnknownUserFileRemains(t *testing.T) {
 }
 
 func TestRestoreModifiedSymlinkReferentDirWithSymlinks(t *testing.T) {
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "home") // behind a link, as every temporary folder of macOS is
+	if err := os.Symlink(t.TempDir(), dir); err != nil {
+		t.Fatal(err)
+	}
 	state := filepath.Join(dir, "state")
 	refDir := filepath.Join(dir, "web-app", ".local", "mcpscope", "agy", "mcpscope-repo") // as an old version made it
 	if err := os.MkdirAll(refDir, 0o700); err != nil {

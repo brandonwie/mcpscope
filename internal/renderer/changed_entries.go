@@ -12,20 +12,17 @@ import (
 // after MCPScope wrote them, in the words of a refusal. They still lead to MCPScope, so they go away
 // with their agent, and the changes in them too.
 func ChangedEntries(m *manifest.Manifest, slug string, agents []string, opts Options) (map[string]string, error) {
-	if opts.StateDir == "" {
-		opts.StateDir = manifest.DefaultStateDir()
-	}
-	r := &reconciler{Options: opts, m: m, slug: slug, repo: m.Repos[slug]}
+	r := lookAt(m, slug, opts)
 	if _, _, err := r.loadReceipts(); err != nil {
 		return nil, err
 	}
 	names := map[string][]string{} // Claude Code keeps the entries of many folders in one file
 	for _, key := range sortedKeys(r.files) {
 		rec := r.files[key]
-		if !slices.Contains(agents, rec.Vendor) {
+		if !slices.Contains(agents, rec.Vendor) || r.foreign(key, rec) {
 			continue
 		}
-		path, _, _ := strings.Cut(key, "#")
+		path, _, _ := rec.split(key)
 		for name, now := range rec.entries(key) {
 			hash, ours := rec.Servers[name]
 			if ours && !slices.Contains(now.hashes, hash) && pointsHere(m, name, now.value) && !r.forAnother(name, now.value) {
@@ -50,7 +47,7 @@ type fileEntry struct {
 
 // entries reads the servers in the file of a receipt. There are none when MCPScope cannot read it.
 func (rec receipt) entries(key string) map[string]fileEntry {
-	path, dir, settings := strings.Cut(key, "#")
+	path, dir, _ := rec.split(key)
 	text, _ := os.ReadFile(path)
 	found := map[string]fileEntry{}
 	if rec.Vendor == "codex" {
@@ -68,13 +65,7 @@ func (rec receipt) entries(key string) map[string]fileEntry {
 	if err != nil {
 		return nil
 	}
-	object := []string{"mcpServers"}
-	if settings {
-		object = []string{"projects", dir, "mcpServers"}
-	} else if rec.Vendor == "opencode" {
-		object = []string{"mcp", "servers"}
-	}
-	_, entries, _ := doc.Entries(object...)
+	_, entries, _ := doc.Entries(rec.object(dir)...)
 	for name, raw := range entries {
 		value := decodeEntry(raw)
 		found[name] = fileEntry{value, []string{entryHash(value), digest(encode(value))}}

@@ -1,6 +1,7 @@
 package renderer
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"regexp"
@@ -201,8 +202,7 @@ func parseCodex(src string) (tomlDoc, error) {
 // Marker-like strings inside values and multiline arrays remain untouched.
 func (d *tomlDoc) removeB3Markers() {
 	for i, p := range d.parts {
-		line := strings.TrimSpace(p.raw)
-		if strings.HasPrefix(line, "# b3-managed-mcp-ids-v1:") || strings.HasPrefix(line, "# b3-generated") {
+		if isB3Mark(strings.TrimSpace(p.raw)) {
 			d.parts[i].raw = ""
 		}
 	}
@@ -295,6 +295,15 @@ func (d tomlDoc) unowned(ids []string) []string {
 		if p.id != "" && !p.answer && !d.owned[p.id] && slices.Contains(ids, p.id) && !slices.Contains(out, p.id) {
 			out = append(out, p.id)
 		}
+	}
+	return out
+}
+
+// others returns the text of each server that is not MCPScope's.
+func (d tomlDoc) others() map[string]json.RawMessage {
+	texts, out := d.entries(), map[string]json.RawMessage{}
+	for _, id := range d.unowned(sortedKeys(texts)) {
+		out[id], _ = json.Marshal(texts[id])
 	}
 	return out
 }

@@ -34,11 +34,13 @@ func TestResolve(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(worktree, "src"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	login := filepath.Join(base, "elsewhere", "login")
+	git(t, web, "worktree", "add", "-q", "-b", "login", login)
 	link := filepath.Join(base, "link")
 	if err := os.Symlink(web, link); err != nil {
 		t.Fatal(err)
 	}
-	m := &manifest.Manifest{Repos: map[string]manifest.RepoConfig{"web-app": {Path: web}, "api-server": {Path: api}}}
+	m := &manifest.Manifest{Repos: map[string]manifest.RepoConfig{"web-app": {Path: web}, "api-server": {Path: api}, "a-login": {Path: login, Worktrees: "none"}}}
 
 	for _, tc := range []struct{ name, ref, dir, want string }{
 		{"slug", "web-app", outside, "web-app"},
@@ -46,6 +48,7 @@ func TestResolve(t *testing.T) {
 		{"folder below the root", "", filepath.Join(web, "src", "ui"), "web-app"},
 		{"repo inside another repo", "", api, "api-server"},
 		{"linked worktree", "", filepath.Join(worktree, "src"), "web-app"},
+		{"worktree with an entry of its own", "", login, "a-login"}, // it does not answer for the other one
 		{"path through a symlink", link, outside, "web-app"},
 		{"relative path", "../web-app", outside, "web-app"},
 	} {

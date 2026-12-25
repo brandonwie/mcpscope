@@ -89,7 +89,9 @@ There is no telemetry, no update check and no MCPScope account.
 - **In a connected repository and its worktrees:** `.mcp.json`, `.codex/config.toml`,
   `.agents/plugins/mcpscope-repo/` or `.opencode/opencode.json`, depending on your
   agents. These files hold the access token. They are `0600` and are listed in
-  `.git/info/exclude`, so Git does not add them. A file that Git tracks is left alone.
+  `.git/info/exclude`, so Git does not add them. A line there also hides
+  `.mcpscope-*.tmp`, the files that are not finished yet. A file that Git tracks is left
+  alone, and so is one that is also the global config of an agent.
   Your own entries stay, unless you let MCPScope replace them. The service also updates
   these files by itself, for example in a new worktree.
 - **In your home folder:** the link `~/.local/bin/mcpscope` and, if you turn it on, the
@@ -103,7 +105,14 @@ There is no telemetry, no update check and no MCPScope account.
 Connecting, disconnecting, importing, removing and starting over make a backup first.
 `mcpscope backups` lists them with their IDs. `mcpscope restore <backup-id>`, or `--last`
 for the newest one, takes back only that change and keeps your later work. A deleted
-sign-in does not come back.
+sign-in does not come back. When somebody stops a change in the middle, the next one in
+that repository takes it back first, or it names what is gone and the backup that has it.
+
+Git replaces and deletes a file that it ignores without a question. A pull, a checkout or
+the end of a worktree is enough. So when you have servers of your own in one of these
+files, `mcpscope adopt` tells you. If Git takes them away, MCPScope puts a copy into a
+backup, `mcpscope render`, `doctor` and `audit` name them, and
+`mcpscope restore <backup-id>` puts them back.
 
 ## What it cannot do for you
 

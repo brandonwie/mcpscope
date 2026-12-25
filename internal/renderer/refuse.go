@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/words"
 )
 
 // ErrRefused reports config files that MCPScope may not write.
@@ -136,16 +137,16 @@ func itOrThem(names []string) string {
 	return "them"
 }
 
-// unreadable refuses a file that MCPScope may not read. Any other error stays one.
+// unreadable refuses a file that MCPScope cannot read. The other files still get their turn.
 func (r *reconciler) unreadable(v, path string, err error) error {
+	reason, repair := "MCPScope may not read this file", OpenCommand(path)
 	if !errors.Is(err, os.ErrPermission) {
-		return err
+		reason, repair = "MCPScope cannot read this file ("+words.FileError(err)+")", r.withoutCommand(v)
 	}
-	reason := "MCPScope may not read this file"
 	if r.clean {
 		reason += ", so the entries of MCPScope can still be in it"
 	}
-	return r.refuse(v, path, "refused_foreign", reason, OpenCommand(path))
+	return r.refuse(v, path, "refused_foreign", reason, repair)
 }
 
 // OpenCommand returns the command that lets MCPScope read and write a file or a folder again.
@@ -167,8 +168,11 @@ func (r *reconciler) adoptCommand(flags string) string {
 
 func (r *reconciler) takeoverCommand() string { return r.adoptCommand("--takeover-foreign") }
 
-// withoutCommand connects the repository again without one agent.
+// withoutCommand connects the repository again without one agent. While cleaning, nobody wants that.
 func (r *reconciler) withoutCommand(v string) string {
+	if r.clean {
+		return ""
+	}
 	rest := slices.DeleteFunc(slices.Clone(r.repo.Vendors), func(a string) bool { return a == v })
 	if len(rest) == 0 {
 		return r.adoptCommand("--shadow")
@@ -179,6 +183,10 @@ func (r *reconciler) withoutCommand(v string) string {
 // FileError says that MCPScope could not change a file. The error of the system can name a
 // temporary file instead.
 func FileError(path string, err error) error {
+	about := "cannot change " + Tilde(path) + ": "
+	if strings.HasPrefix(err.Error(), about) { // a caller further in has said it
+		return err
+	}
 	var file *os.PathError
 	var link *os.LinkError
 	switch {
@@ -187,7 +195,7 @@ func FileError(path string, err error) error {
 	case errors.As(err, &link):
 		err = link.Err
 	}
-	return fmt.Errorf("cannot change %s: %w", Tilde(path), err)
+	return fmt.Errorf("%s%w", about, err)
 }
 
 // Tilde shortens a path in the home folder for people.

@@ -68,6 +68,7 @@ func Run(ctx context.Context, m *manifest.Manifest) *Report {
 	rep.add(CheckResult{"manifest.validate", "ok", counts, fmt.Sprintf("The settings file is fine. Servers: %d, repositories: %d.", len(m.Servers), len(m.Repos)), ""})
 	rep.checkService(ctx, m)
 	rep.checkFiles(m)
+	rep.checkLost(m)
 	rep.checkCodexTrust(m)
 	rep.checkClaudeCache()
 	rep.checkT3Code(m)
@@ -159,7 +160,11 @@ func savedSettings(path string) (saved, when string) {
 func (r *Report) checkFiles(m *manifest.Manifest) {
 	rep, err := renderer.Render(m, renderer.Options{CheckOnly: true})
 	if err != nil {
-		r.add(CheckResult{"render.drift", "fail", err.Error(), "MCPScope could not check the config files: " + err.Error() + ".", "See what you can do with: mcpscope audit"})
+		next := "See what you can do with: mcpscope audit"
+		if errors.Is(err, renderer.ErrRecord) { // the review stops there too, and the message has the repair
+			next = "Then check again with: mcpscope doctor"
+		}
+		r.add(CheckResult{"render.drift", "fail", err.Error(), "MCPScope could not check the config files: " + err.Error() + ".", next})
 		return
 	}
 	var blocked, changed, outdated, refused, gone found
@@ -208,6 +213,18 @@ func (r *Report) checkFiles(m *manifest.Manifest) {
 		c = CheckResult{"render.drift", g.status, g.detail, message, g.remediation + words.Some(g.commands)}
 	}
 	r.add(c)
+}
+
+// checkLost names servers of the user that went away with a config file: see internal/migrate/lost.go.
+func (r *Report) checkLost(m *manifest.Manifest) {
+	var notes []string
+	list := migrate.Lost(m, "")
+	for _, lost := range list {
+		notes = append(notes, lost.Note)
+	}
+	if len(list) > 0 {
+		r.add(CheckResult{"render.lost", "warn", "config files with servers of their owner were replaced or deleted", strings.Join(notes, " "), list[0].Repair})
+	}
 }
 
 // look reviews a connected folder.

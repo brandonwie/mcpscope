@@ -135,7 +135,7 @@ func (r *removal) plan() (err error) {
 // changedAgents returns the agents whose config files a plan of the renderer is about.
 func changedAgents(plan *renderer.Report) (agents []string) {
 	for _, a := range plan.Actions {
-		if a.Status != "skipped_missing" && !slices.Contains(agents, a.Vendor) {
+		if a.Vendor != "all" && !slices.Contains(agents, a.Vendor) {
 			agents = append(agents, a.Vendor)
 		}
 	}
@@ -211,8 +211,10 @@ func (r *removal) save(keys *oauth.Writer) error {
 		var steps []func() error
 		for _, slug := range sortedKeys(r.agents) {
 			steps = append(steps, func() error {
-				_, left, err := renderer.RenderWithout(r.before, r.unlisted, slug, r.Server, r.renderOptions())
-				r.addLeft(left)
+				rep, left, err := renderer.RenderWithout(r.before, r.unlisted, slug, r.Server, r.renderOptions())
+				if r.addLeft(left); err == nil {
+					r.rep.Skipped = append(r.rep.Skipped, rep.News()...)
+				}
 				return err
 			})
 		}

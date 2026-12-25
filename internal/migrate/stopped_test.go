@@ -2,6 +2,7 @@ package migrate
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -97,15 +98,69 @@ func TestAConnectThatStopsLosesNothing(t *testing.T) {
 	}
 }
 
+// The restore of an import that was stopped left out the servers that MCPScope had before. It only guessed what
+// the import had taken out of the global settings.
+func TestAnImportThatStopsCanBeTakenBack(t *testing.T) {
+	for step, stopped := 0, true; stopped; step++ {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		claude := filepath.Join(s.home, ".claude.json")
+		s.write(claude, `{"mcpServers": {`+notionEntry+`, "sentry": {"type": "http", "url": "https://mcp.sentry.dev/mcp", "headers": {"X-Api-Key": "key-1"}}}}`)
+		before, settings := s.read(claude), s.read(s.path)
+		stopped = s.stopAt(step, func() { s.importSentry(claude) })
+		rep := s.restore(s.last().ID)
+		if len(rep.Skipped) != 0 || s.read(claude) != before || s.read(s.path) != settings {
+			t.Fatalf("stopped before step %d: %q\n%s\n%s", step, rep.Skipped, s.read(claude), s.read(s.path))
+		}
+	}
+}
+
+// shareFiles puts links to a folder of the owner where the agents have their config files. Several
+// repositories can use such a folder.
+func (s *sandbox) shareFiles(web string) (shared string) {
+	s.Helper()
+	shared = filepath.Join(s.home, "shared")
+	s.write(filepath.Join(shared, "web-app.mcp.json"), `{"mcpServers": {`+postgresEntry+`}}`)
+	s.write(filepath.Join(shared, "codex", "config.toml"), "model = \"o3\"\n\n[mcp_servers.playwright]\ncommand = \"playwright-mcp\"\n")
+	s.write(filepath.Join(shared, "plugin", "plugin.json"), `{"name": "mine"}`)
+	s.write(filepath.Join(shared, "plugin", "mcp_config.json"), `{"mcpServers": {`+postgresEntry+`}}`)
+	for path, target := range map[string]string{".mcp.json": "web-app.mcp.json", ".codex": "codex", ".agents/plugins/mcpscope-repo": "plugin"} {
+		link := filepath.Join(web, path)
+		s.must(os.MkdirAll(filepath.Dir(link), 0o755))
+		s.must(os.Symlink(filepath.Join(shared, target), link))
+	}
+	return shared
+}
+
 // restorable are changes with a restore that writes many files. Some have the access token in them,
-// and one is a whole folder.
+// one is a whole folder, and links lead to files of the owner.
 var restorable = map[string]func(s *sandbox, web string) (id string){
+	"connect over links": func(s *sandbox, web string) string {
+		s.shareFiles(web)
+		return s.connect(web, with("notion"), takeover).BackupID
+	},
 	"connect over the plugin of B3": func(s *sandbox, web string) string {
 		s.write(filepath.Join(web, b3Plugin, "mcp_config.json"), `{"mcpServers": {"figma": {"serverUrl": "https://mcp.figma.com/mcp"}}}`)
 		s.write(filepath.Join(web, b3Plugin, "skills", "deploy", "SKILL.md"), "# Deploy\n")
 		s.write(filepath.Join(s.home, ".claude.json"), `{"mcpServers": {`+notionEntry+`}}`)
 		s.write(filepath.Join(s.home, ".codex", "config.toml"), "[mcp_servers.notion]\nurl = \"https://mcp.notion.com/mcp\"\n")
 		return s.connect(web, with("notion"), takeover, func(o *AdoptOptions) { o.PruneGlobal, o.Confirm = true, []string{"prune"} }).BackupID
+	},
+	"connect before the owner moved files": func(s *sandbox, web string) string {
+		s.write(filepath.Join(web, ".mcp.json"), configs[".mcp.json"])
+		id := s.connect(web, with("notion")).BackupID
+		s.moveAway(web, ".mcp.json", ".mcp.json")
+		s.moveAway(web, ".codex/config.toml", ".codex")
+		return id
+	},
+	"connect of a file that has only another mode now": func(s *sandbox, web string) string {
+		file := filepath.Join(web, ".mcp.json")
+		s.write(file, `{"mcpServers": {`+postgresEntry+`}}`)
+		s.must(os.Chmod(file, 0o644))
+		id := s.connect(web, with("notion")).BackupID
+		s.disconnect("web-app", true)
+		s.must(os.Chmod(file, 0o600))
+		return id
 	},
 	"disconnect": func(s *sandbox, web string) string {
 		s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}}`)
@@ -119,27 +174,51 @@ var restorable = map[string]func(s *sandbox, web string) (id string){
 func TestARestoreThatStopsCanBeTakenBack(t *testing.T) {
 	for name, change := range restorable {
 		t.Run(name, func(t *testing.T) {
-			for step, stopped := 0, true; stopped; step++ {
-				s := newSandbox(t)
-				s.save(catalog("notion"))
-				web := s.newRepo("web-app")
-				id := change(s, web)
-				before := s.work()
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			id := change(s, web)
+			before := s.work()
+			for step, stopped := 0, true; stopped; step++ { // each one begins where the undo of the last one ended
 				stopped = s.stopAt(step, func() { s.restore(id) })
 				s.hidden("after the stop", web)
 				undo := s.last()
 				if undo.RestoreOf != id || (undo.CompletedAt == "") != stopped {
 					t.Errorf("%+v", undo)
 				}
-				if rep := s.restore(undo.ID); len(rep.Skipped) != 0 {
+				rep := s.restore(undo.ID)
+				if len(rep.Skipped) != 0 {
 					t.Errorf("%q", rep.Skipped)
 				}
 				s.same("after the undo", s.work(), before)
 				if t.Failed() {
 					t.Fatalf("stopped before step %d", step)
 				}
+				s.forget(undo.ID, rep.UndoBackupID)
 			}
 		})
+	}
+}
+
+// Who sees that a restore stopped makes it again, and then there are two backups to take it back with.
+func TestARestoreThatIsMadeAgainCanBeTakenBack(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	id := restorable["connect over links"](s, web)
+	before := s.work()
+	for step := 0; s.stopAt(step, func() { s.restore(id) }); step++ {
+		first := s.last().ID
+		second := s.restore(id).UndoBackupID
+		again, rep := s.restore(second), s.restore(first)
+		if len(rep.Skipped) != 0 {
+			t.Errorf("%q", rep.Skipped)
+		}
+		s.same("after both ways back", s.work(), before)
+		if t.Failed() {
+			t.Fatalf("stopped before step %d", step)
+		}
+		s.forget(first, second, again.UndoBackupID, rep.UndoBackupID)
 	}
 }
 
@@ -153,7 +232,7 @@ func TestARollbackThatStopsCanBeTakenBack(t *testing.T) {
 		id := s.connect(web, with("notion")).BackupID
 		before := s.work()
 		stopped = s.stopAt(step, func() {
-			err := s.failAt(9, func() error { _, err := Restore(s.state, id); return err }) // its last step
+			err := s.failAt(13, func() error { _, err := Restore(s.state, id); return err }) // its last step
 			s.mentions(err, "nothing was changed", "the disk is full")
 		})
 		s.hidden("after the stop", web)
@@ -170,27 +249,29 @@ func TestARollbackThatStopsCanBeTakenBack(t *testing.T) {
 // After an error everything goes back. The backup of the change stayed in the list, and a restore of it
 // took back later work.
 func TestAChangeThatFailsLeavesNothing(t *testing.T) {
-	t.Run("restore", func(t *testing.T) {
-		for step := 0; ; step++ {
+	for name, change := range restorable {
+		t.Run("restore of a "+name, func(t *testing.T) {
 			s := newSandbox(t)
 			s.save(catalog("notion"))
 			web := s.newRepo("web-app")
-			id := restorable["connect over the plugin of B3"](s, web)
-			before := s.work()
-			err := s.failAt(step, func() error { _, err := Restore(s.state, id); return err })
-			if err == nil {
-				break
+			id := change(s, web)
+			before, newest := s.work(), s.last().ID
+			for step := 0; ; step++ {
+				err := s.failAt(step, func() error { _, err := Restore(s.state, id); return err })
+				if err == nil {
+					break
+				}
+				s.mentions(err, "nothing was changed", "the disk is full")
+				s.same("after the error", s.work(), before)
+				if last := s.last(); last.ID != newest {
+					t.Errorf("the restore failed, but its backup is in the list: %+v", last)
+				}
+				if t.Failed() {
+					t.Fatalf("step %d failed", step)
+				}
 			}
-			s.mentions(err, "nothing was changed", "the disk is full")
-			s.same("after the error", s.work(), before)
-			if s.last().ID != id {
-				t.Errorf("the restore failed, but its backup is in the list: %+v", s.last())
-			}
-			if t.Failed() {
-				t.Fatalf("step %d failed", step)
-			}
-		}
-	})
+		})
+	}
 	t.Run("connect", func(t *testing.T) {
 		s := newSandbox(t)
 		s.save(catalog("notion"))
@@ -204,4 +285,44 @@ func TestAChangeThatFailsLeavesNothing(t *testing.T) {
 			t.Errorf("%+v %v", list, err)
 		}
 	})
+}
+
+// A command that is killed in the middle of a write leaves a file or a folder with the access token in it. The next
+// restore took it for a file of the owner, so a link did not come back.
+func TestARestoreRemovesWhatAStoppedOneLeft(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.write(s.at("shared/codex/config.toml"), "model = \"o3\"\n")
+	s.must(os.Symlink(s.at("shared/codex"), filepath.Join(web, ".codex")))
+	before := s.work()
+	id := s.connect(web, with("notion"), takeover).BackupID
+	s.write(filepath.Join(web, ".codex", ".mcpscope-17.tmp"), "Bearer 1")
+	s.write(filepath.Join(web, ".agents", "plugins", ".mcpscope-bk-4.tmp", "mcpscope-repo", "mcp_config.json"), "Bearer 1")
+	s.write(filepath.Join(web, ".git", "info", ".mcpscope-5.tmp"), "/.mcp.json\n")
+	if rep := s.restore(id); len(rep.Skipped) != 0 {
+		t.Errorf("%q", rep.Skipped)
+	}
+	s.same("after the restore", s.work(), before)
+
+	// An import is about no repository, and it writes the settings that the agents use for all work.
+	global, left := s.at(".gemini/config/mcp_config.json"), s.at(".gemini/config/.mcpscope-17.tmp")
+	s.write(global, `{"mcpServers": {`+notionEntry+`}}`)
+	id = s.importSentry(global)
+	s.write(left, `{"mcpServers": {}}`)
+	s.restore(id)
+	if _, err := os.Lstat(left); !os.IsNotExist(err) || !strings.Contains(s.read(global), "notion") {
+		t.Errorf("after the restore of an import: %v %s", err, s.read(global))
+	}
+}
+
+// The error of a full disk had a second line about a file that never came.
+func TestAPlanThatCannotBeSaved(t *testing.T) {
+	bundle := filepath.Join(t.TempDir(), "backup")
+	if err := os.WriteFile(bundle, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&change{&BackupRecord{}, bundle}).plan(catalog("notion")); err == nil || strings.Contains(err.Error(), "remove") || strings.Contains(err.Error(), "\n") {
+		t.Errorf("%v", err)
+	}
 }

@@ -1,7 +1,9 @@
 package renderer
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -52,5 +54,41 @@ func TestRenderAfterItsReceiptWasLost(t *testing.T) {
 	}
 	if got := r.read(".mcp.json"); !strings.Contains(got, r.postgres) {
 		t.Errorf("the server of the owner is gone:\n%s", got)
+	}
+}
+
+// MCPScope could not go on with a damaged record of the files that it wrote, and only named the file.
+func TestADamagedRecordHasARepair(t *testing.T) {
+	for _, text := range []string{"", "null", "{\"/web-app/.mcp"} {
+		r := newSharedRepo(t)
+		before := r.files()
+		r.direct()
+		r.render(Options{})
+		want := r.files()
+		path := filepath.Join(manifest.ReceiptsDir(manifest.DefaultStateDir()), "web-app.json")
+		r.must(os.WriteFile(path, []byte(text), 0o600))
+		_, err := Render(r.m, Options{EnsureExclude: true})
+		if !errors.Is(err, ErrRecord) || !strings.HasPrefix(err.Error(), "web-app: MCPScope cannot read its record of the files that it wrote for web-app. Set it aside with `mv ") {
+			t.Fatalf("%q: %v", text, err)
+		}
+		_, command, _ := strings.Cut(err.Error(), "`")
+		command, _, _ = strings.Cut(command, "`")
+		if out, err := exec.Command("sh", "-c", command).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v %s", command, err, out)
+		}
+		r.render(Options{})
+		r.same("after the repair", r.files(), want)
+		r.clean()
+		r.same("after the clean", r.files(), before)
+	}
+	if os.Geteuid() == 0 {
+		return // root can read everything
+	}
+	r := newSharedRepo(t)
+	r.render(Options{})
+	path := filepath.Join(manifest.ReceiptsDir(manifest.DefaultStateDir()), "web-app.json")
+	r.must(os.Chmod(path, 0))
+	if _, err := Render(r.m, Options{}); !errors.Is(err, ErrRecord) || !strings.HasSuffix(err.Error(), "Allow it with `chmod u+rw "+ShellPath(path)+"`, and try again") {
+		t.Error(err)
 	}
 }

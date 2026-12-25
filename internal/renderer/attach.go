@@ -1,6 +1,7 @@
 package renderer
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -9,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -40,18 +42,28 @@ var (
 
 // attach brings the config of one agent in one folder in line with the manifest, or takes
 // MCPScope's entries out of it when the repository is cleaned.
-func (r *reconciler) attach(wt, v string) error {
+func (r *reconciler) attach(wt, v string) (err error) {
+	if r.clean {
+		if path := r.moved(wt, v); path != "" {
+			return r.cleanMoved(wt, v, path)
+		}
+	}
 	switch v {
 	case "claude":
-		return r.attachClaude(wt)
+		err = r.attachClaude(wt)
 	case "codex":
-		return r.attachCodex(wt)
+		err = r.attachCodex(wt)
 	case "agy":
-		return r.attachAGY(wt)
+		err = r.attachAGY(wt)
 	case "opencode":
-		return r.attachOpenCode(wt)
+		err = r.attachOpenCode(wt)
+	default:
+		return fmt.Errorf("unsupported vendor %q", v)
 	}
-	return fmt.Errorf("unsupported vendor %q", v)
+	if r.unlinked && r.files[filepath.Join(wt, agentFiles[v][0])].Gone != "" { // no file came in its place
+		err = errors.Join(err, r.relink(v, wt))
+	}
+	return err
 }
 
 // place is what stands where the config of an agent belongs.
@@ -63,18 +75,40 @@ type place struct {
 	blocked bool   // MCPScope must leave it alone, and the report says why if that matters
 }
 
+// forAllWork returns the config file that an agent uses in every folder, when it can also be the one of a repository.
+func (o Options) forAllWork(v string) string {
+	home, err := os.UserHomeDir()
+	switch {
+	case err != nil:
+	case v == "codex":
+		return filepath.Join(cmp.Or(o.CodexHome, os.Getenv("CODEX_HOME"), filepath.Join(home, ".codex")), "config.toml")
+	case v == "opencode":
+		return filepath.Join(cmp.Or(os.Getenv("XDG_CONFIG_HOME"), filepath.Join(home, ".config")), "opencode", "opencode.json")
+	}
+	return ""
+}
+
 // look checks a place before anything is written. top is what a link can replace, below wt. part is
 // what a link of an old version leads to.
 func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
 	path := filepath.Join(wt, top)
-	target, err := os.Readlink(path)
-	if at.link = err == nil; at.link {
-		at.legacy = part != "" && r.legacyTarget(path, target, part)
-	}
 	if r.lock != "" {
 		// A switch to a branch that shares this file writes the file first and the index last.
 		at.blocked = true
 		return at, r.leave(v, wt, path, "refused_tracked", "Git is changing this folder at the moment. Try again when it has finished. If no Git command runs here, delete "+r.lock, "")
+	}
+	target, err := r.linkAt(v, wt, path)
+	if err != nil {
+		return at, err
+	}
+	if at.link = target != ""; at.link {
+		at.legacy = part != "" && r.legacyTarget(path, target, part)
+	}
+	file, own := filepath.Join(wt, agentFiles[v][0]), r.forAllWork(v)
+	if !at.link && !r.clean && own != "" && (SameFolder(file, own) || SameFolder(filepath.Dir(file), filepath.Dir(own))) {
+		// Some people keep it in a repository, and have a link to it in their home folder.
+		at.blocked = true
+		return at, r.refuse(v, file, "refused_foreign", "the agent uses this file for all your work, so it cannot have the servers of one repository", r.withoutCommand(v))
 	}
 	git := r.askGit(wt)
 	git.open.Wait()
@@ -126,8 +160,7 @@ func HasToken(text []byte) bool { return ownText.Match(text) }
 // a file without them is none of its business.
 func (r *reconciler) leave(v, wt, path, status, reason, repair string) error {
 	if r.clean {
-		raw, err := os.ReadFile(filepath.Join(wt, agentFiles[v][0]))
-		if err != nil || !ownText.Match(raw) {
+		if !r.hasOwn(ConfigFile(wt, v)) {
 			return nil
 		}
 		reason, repair = reason+", so the entries of MCPScope stay in it", ""
@@ -166,9 +199,11 @@ func (r *reconciler) attachClaude(wt string) error {
 	}
 	if at.legacy {
 		t.whole = true
-		if t.passed, err = legacyPassthrough(path); err != nil {
+		passed, ok, err := r.takeOver("claude", passthrough(path))
+		if !ok {
 			return err
 		}
+		t.passed = passed
 	} else if at.link {
 		t.target, t.effect = linkNote(path)
 	}
@@ -199,7 +234,7 @@ func (r *reconciler) fallbackPaths(wt string, wanted bool) []string {
 	today := ClaudeConfigPath(r.ClaudeConfigDir)
 	var paths []string
 	for _, key := range sortedKeys(r.files) {
-		if path, dir, ok := strings.Cut(key, "#"); ok && dir == wt && (r.clean || path == today) {
+		if path, dir, settings := r.files[key].split(key); settings && dir == wt && (r.clean || path == today) {
 			paths = append(paths, path)
 		}
 	}
@@ -213,8 +248,8 @@ func (r *reconciler) fallbackPaths(wt string, wanted bool) []string {
 // that shares its .mcp.json in Git.
 func (r *reconciler) fallback(path, wt string, desired map[string]any) error {
 	return r.reconcileShared(sharedJSON{
-		vendor: "claude", wt: wt, path: realFile(path), key: path + "#" + wt,
-		object: []string{"projects", wt, "mcpServers"}, marker: "projects.mcpServers",
+		vendor: "claude", wt: wt, path: realFile(path), key: settingsKey(path, wt),
+		object: receipt{Vendor: "claude"}.object(wt), marker: "projects.mcpServers",
 	}, desired)
 }
 
@@ -312,9 +347,11 @@ func (r *reconciler) attachAGY(wt string) error {
 		}
 	}
 	if replaced {
-		if t.extra, err = pluginServers(b3Plugin); err != nil {
-			return r.unreadable("agy", filepath.Join(b3Plugin, "mcp_config.json"), err)
+		extra, ok, err := r.takeOver("agy", filepath.Join(b3Plugin, "mcp_config.json"), "mcpServers")
+		if !ok {
+			return err
 		}
+		t.extra = extra
 		t.effect = sentence(t.effect, replacedPlugin(b3Plugin))
 	}
 	before, desired := len(r.report.Actions), r.desired(wt, "agy")
@@ -378,7 +415,7 @@ func (r *reconciler) cleanPlugin(text []byte, path, config string) error {
 	rec := r.files[path]
 	delete(r.files, path)
 	if text != nil && (marked("agy", path, text) || rec.SHA == digest(text)) {
-		if left, err := readFile(config); err != nil {
+		if left, err := readFile(config); err != nil && !errors.Is(err, syscall.EISDIR) {
 			return err
 		} else if left != nil && r.emptied != config {
 			return r.action("agy", path, "kept", "your own servers in "+filepath.Base(config)+" need it")
@@ -461,7 +498,7 @@ func (r *reconciler) attachCodex(wt string) error {
 		if was, _ := parseCodex(string(old)); was.marked && !r.Takeover && was.sameServers(written) {
 			next = old // only the order differs, because the owner added something behind our tables
 		}
-		rec.Servers = written.serverHashes(written.owned)
+		rec.Servers, rec.Passthrough = written.serverHashes(written.owned), written.others()
 		if err := r.hide(wt, "codex"); err != nil {
 			return err
 		}
@@ -502,7 +539,7 @@ func (r *reconciler) claimTables(d *tomlDoc, rec receipt, wt string, wanted []st
 	newer := next.serverHashes(nil)
 	for _, id := range sortedKeys(hashes) {
 		table, _ := CodexServerTables(d.tables(id)) // without an address it is not MCPScope's
-		here := pointsHere(r.m, id, table[id])
+		here := pointsHere(r.m, id, table[id]) || r.clean && leadsHere(table[id])
 		take := r.Takeover && r.served("codex")[id]
 		hash, known := rec.Servers[id]
 		switch {
@@ -538,14 +575,17 @@ func (r *reconciler) gatewayName() []string {
 }
 
 // unlink removes a linked folder, so that a real one can take its place. Git says only then whether it
-// sees the files there, and when it does, the link comes back.
+// sees the files there. Until the file is there the receipt says where the link led, and attach puts it back.
 func (r *reconciler) unlink(v, wt, dir string) (ok bool, err error) {
 	if r.DryRun || r.CheckOnly {
 		return true, nil
 	}
-	target, err := os.Readlink(dir)
-	if err == nil {
-		err = r.stopped()
+	key := filepath.Join(wt, agentFiles[v][0])
+	rec := r.files[key]
+	rec.Path, rec.Vendor = key, v
+	if rec.Gone, err = os.Readlink(dir); err == nil {
+		r.files[key] = rec
+		err = r.noted()
 	}
 	if err == nil {
 		err = os.Remove(dir)
@@ -555,13 +595,57 @@ func (r *reconciler) unlink(v, wt, dir string) (ok bool, err error) {
 	}
 	r.unlinked = true
 	seen, err := seenByGit(wt)
-	if err == nil && seen[v] == "" {
-		return true, nil
+	if err == nil && seen[v] != "" {
+		return false, r.refuse(v, dir, "refused_tracked", seenReason(seen[v]), r.withoutCommand(v))
 	}
-	if err == nil {
-		err = r.refuse(v, dir, "refused_tracked", seenReason(seen[v]), r.withoutCommand(v))
+	return err == nil, err
+}
+
+// linkAt returns where the link at a place leads, or "". When somebody killed a command after it took the link
+// away, the servers behind it would be gone for the agent, so it comes back first.
+func (r *reconciler) linkAt(v, wt, path string) (target string, err error) {
+	target, _ = os.Readlink(path)
+	key := filepath.Join(wt, agentFiles[v][0])
+	rec := r.files[key]
+	gone, status := rec.Gone, "updated"
+	if gone == "" {
+		return target, nil
 	}
-	return false, errors.Join(err, os.Symlink(target, dir))
+	rec.Gone = ""
+	switch entries, err := os.ReadDir(path); {
+	case target != "": // it never went away, or somebody put it back
+		r.files[key] = rec
+		return target, nil
+	case len(entries) > 0 || err != nil && !errors.Is(err, os.ErrNotExist): // the owner made something new there
+		rec.Link = gone
+		r.files[key] = rec
+		return "", r.action(v, path, "replaced_link", replacedLink(gone))
+	case r.CheckOnly:
+		status = "drift"
+	case r.DryRun:
+		status = "would_update"
+	default:
+		if err := r.stopped(); err != nil {
+			return "", err
+		}
+		if err := r.relink(v, wt); err != nil {
+			return "", err
+		}
+	}
+	return gone, r.action(v, path, status, "a command that was stopped had taken the link to "+Tilde(gone)+" away, so it comes back")
+}
+
+// relink puts a link back that unlink removed. Only an empty folder goes away for it.
+func (r *reconciler) relink(v, wt string) error {
+	key := filepath.Join(wt, agentFiles[v][0])
+	rec, link := r.files[key], filepath.Dir(key)
+	_ = syscall.Rmdir(link)
+	if err := os.Symlink(rec.Gone, link); err != nil {
+		return FileError(link, err)
+	}
+	rec.Gone = ""
+	r.files[key] = rec
+	return nil
 }
 
 // removeLink removes a link that an old version made.

@@ -62,12 +62,12 @@ func (r *restoration) undoStartOver(item *BackedUpItem) error {
 	if err := r.readAround(item); err != nil {
 		return err
 	}
-	now, _, err := describe(item.OriginalPath)
+	now, text, err := describe(realPath(item.OriginalPath)) // a link of the user to the settings stays
 	if err != nil {
 		return err
 	}
-	write := func() error { return item.putBack(r.bundle, now) } // word for word
-	if item.AfterRel != filepath.Join("objects", now.SHA256) {   // somebody worked with the new settings
+	write := func() error { return item.putTextBack(r.bundle, now, text) } // word for word
+	if item.AfterRel != filepath.Join("objects", now.SHA256) {             // somebody worked with the new settings
 		if err := r.mergeSettings(); err != nil {
 			return err
 		}
@@ -83,7 +83,7 @@ func (r *restoration) undoStartOver(item *BackedUpItem) error {
 	if err != nil {
 		return fmt.Errorf("the restore failed: %w", err)
 	}
-	if after, _, err := describe(item.OriginalPath); err == nil && !after.sameAs(now) {
+	if after, _, err := describe(realPath(item.OriginalPath)); err == nil && !after.sameAs(now) {
 		r.rep.RestoredItems = append(r.rep.RestoredItems, item.OriginalPath)
 		r.noteOldFiles(item.OriginalPath)
 	}

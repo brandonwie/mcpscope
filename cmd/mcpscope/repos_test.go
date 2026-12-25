@@ -83,6 +83,23 @@ func TestConnectAWorktreeOfAConnectedRepository(t *testing.T) {
 	}
 }
 
+// A worktree goes back to its main repository, but its owner can have a server there with the same name. The
+// report said that all of its agents get the servers.
+func TestRemoveRepoNamesWhatTheMainRepositoryCannotWrite(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	addWorktree(t, "web-app", filepath.Join(home, "web-app-fix"))
+	succeeds(t, "render")
+	succeeds(t, "adopt web-app-fix --confirm worktree")
+	succeeds(t, "off linear --repo web-app-fix")
+	text := readFile(t, "web-app-fix/.mcp.json")
+	writeFile(t, "web-app-fix/.mcp.json", strings.Replace(text, `"mcpServers": {`, `"mcpServers": {"linear": {"command": "linear-mcp"},`, 1))
+	succeeds(t, "remove-repo web-app-fix --clean", "It is a worktree of web-app, so its agents get the servers of web-app now.\n"+
+		"  not for Claude Code: ~/web-app-fix/.mcp.json: it already has the entry linear, and MCPScope did not write it. Repair it with: mcpscope adopt ~/web-app --takeover-foreign\n"+
+		"Undo with: mcpscope restore ")
+}
+
 func TestTwoFoldersWithOneName(t *testing.T) {
 	home := testHome(t)
 	path := saveFixture(t, home)
@@ -255,7 +272,7 @@ func TestAdoptWithTheClaudeFallback(t *testing.T) {
 	refuses(t, line, "~/api-server/.mcp.json: Git tracks this file", "mcpscope adopt ~/api-server --claude-local-fallback")
 	succeeds(t, line+" --claude-local-fallback --dry-run", "writes ~/.claude.json")
 	succeeds(t, line+" --claude-local-fallback", "Connected api-server.")
-	succeeds(t, "restore --last", "put back: ~/.claude.json, ")
+	succeeds(t, "restore --last", "removed, because it was not there: ~/.claude.json\n")
 	succeeds(t, line+" --claude-local-fallback")
 	git(t, "api-server", "rm", "-q", "--cached", ".mcp.json")
 	uses := func() bool { return readManifest(t, path).Repos["api-server"].ClaudeLocalFallback }

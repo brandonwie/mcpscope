@@ -2,6 +2,7 @@ package renderer
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,29 +18,21 @@ type Place struct {
 	Kind  string // "receipt" | "exclude" | "repo_stub" | "global_config" | "legacy", as in a backup
 	Agent string
 	Path  string
+	Moved bool // a config file of the repository that its owner put behind a link: see moved
 }
 
 // Places lists all that writing or cleaning the config of some agents may change for a
 // repository, so that a backup can hold it. Files that Git shares are never changed.
 func Places(m *manifest.Manifest, slug string, agents []string, opts Options) ([]Place, error) {
-	if opts.StateDir == "" {
-		opts.StateDir = manifest.DefaultStateDir()
-	}
-	root, err := manifest.ExpandHome(m.Repos[slug].Path)
-	if err != nil {
-		return nil, err
-	}
-	if root, err = filepath.EvalSymlinks(root); err != nil {
-		root = "" // the folder is gone
-	}
-	r := &reconciler{Options: opts, m: m, slug: slug, repo: m.Repos[slug], root: root}
+	r := lookAt(m, slug, opts)
+	r.agents = agents
 	receipts, _, err := r.loadReceipts()
 	if err != nil {
 		return nil, err
 	}
-	list := []Place{{"receipt", "", receipts}}
+	list := []Place{{Kind: "receipt", Path: receipts}}
 	add := func(kind, agent, path string) {
-		if p := (Place{kind, agent, path}); !slices.Contains(list, p) {
+		if p := (Place{Kind: kind, Agent: agent, Path: path}); !slices.Contains(list, p) {
 			list = append(list, p)
 		}
 	}
@@ -62,16 +55,29 @@ func Places(m *manifest.Manifest, slug string, agents []string, opts Options) ([
 	}
 	for _, key := range sortedKeys(r.files) { // also of worktrees that are gone
 		rec := r.files[key]
+		dir := rec.folder(key)
+		kept := slices.Contains(folders, dir)
+		if r.foreign(key, rec) || !kept && r.handedOver(key) {
+			continue
+		}
 		if rec.Vendor == "git" {
 			add("exclude", "", key)
-		} else if path, _, settings := strings.Cut(key, "#"); settings && slices.Contains(agents, "claude") {
+		} else if path, _, settings := rec.split(key); settings && slices.Contains(agents, "claude") {
 			add("global_config", "claude", path)
-		} else if dir := rec.folder(key); dir != "" && !settings && slices.Contains(agents, rec.Vendor) && !slices.Contains(folders, dir) {
+		} else if dir != "" && !settings && !kept && slices.Contains(agents, rec.Vendor) {
 			add("repo_stub", rec.Vendor, key)
 		}
+		if dir := rec.folder(key); slices.Contains(agents, rec.Vendor) && key == ConfigFile(dir, rec.Vendor) {
+			if path := r.moved(dir, rec.Vendor); path != "" {
+				list = append(list, Place{"global_config", rec.Vendor, path, true})
+			}
+		}
 	}
-	if root != "" {
-		legacy, err := LegacyFiles(root)
+	for _, old := range r.oldNames(folders) {
+		add("receipt", "", filepath.Join(filepath.Dir(receipts), old.slug+".json"))
+	}
+	if r.root != "" {
+		legacy, err := LegacyFiles(r.root)
 		if err != nil {
 			return nil, err
 		}
@@ -162,16 +168,27 @@ func (r *reconciler) inClaudeSettings(dir string) bool {
 	return len(names) > 0
 }
 
+// ErrRecord reports that nobody can read the receipts of a repository. Without them, MCPScope goes by
+// what is in the config files.
+var ErrRecord = errors.New("MCPScope cannot read its record")
+
 // loadReceipts reads what MCPScope wrote for the repository. It returns the path and the text of
 // the file too.
 func (r *reconciler) loadReceipts() (path string, raw []byte, err error) {
 	path = filepath.Join(manifest.ReceiptsDir(r.StateDir), r.slug+".json")
 	r.files = map[string]receipt{}
-	if raw, err = readFile(path); raw == nil || err != nil {
+	raw, err = readFile(path)
+	switch {
+	case errors.Is(err, os.ErrPermission):
+		return path, nil, fmt.Errorf("%w of the files that it wrote for %s. Allow it with `%s`, and try again", ErrRecord, r.slug, OpenCommand(path))
+	case raw == nil || err != nil:
 		return path, nil, err
 	}
 	if err := json.Unmarshal(raw, &r.files); err != nil || r.files == nil {
-		return path, nil, fmt.Errorf("invalid receipt %s", path)
+		return path, nil, fmt.Errorf("%w of the files that it wrote for %s. Set it aside with `mv %s %s`, and try again. MCPScope finds its entries without it", ErrRecord, r.slug, ShellPath(path), ShellPath(path+"-old"))
+	}
+	for key, rec := range r.files {
+		r.files[key] = rec.settled(key)
 	}
 	return path, raw, nil
 }

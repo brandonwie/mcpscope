@@ -253,7 +253,7 @@ func TestHealthSaysWhatIsWrongWithTheConfigFiles(t *testing.T) {
 	if err := os.Chmod(receipts, 0); err != nil {
 		t.Fatal(err)
 	}
-	check("fail", "permission denied", "MCPScope could not check the config files: ")
+	check("fail", "cannot read its record", "MCPScope could not check the config files: ", "Allow it with `chmod u+rw ~/.mcpscope/state/receipts/web-app.json`, and try again.")
 }
 
 // The first step has to work. For a damaged file it was a command that failed, and for a changed one it
@@ -262,7 +262,7 @@ func TestTheAdviceRepairsTheConfigFiles(t *testing.T) {
 	home := isolatedHome(t)
 	path, state := manifest.DefaultManifestPath(), manifest.DefaultStateDir()
 	webApp := newRepo(t, filepath.Join(home, "web-app"))
-	config := filepath.Join(webApp, ".mcp.json")
+	config, record := filepath.Join(webApp, ".mcp.json"), filepath.Join(manifest.ReceiptsDir(state), "web-app.json")
 	adopt := func(agents string) {
 		t.Helper()
 		if _, err := migrate.Adopt(migrate.AdoptOptions{ManifestPath: path, StateDir: state, RepoPath: webApp, Vendors: strings.Split(agents, ","), TakeoverForeign: true}); err != nil {
@@ -309,6 +309,9 @@ func TestTheAdviceRepairsTheConfigFiles(t *testing.T) {
 			"Look at them, then let MCPScope write them again after a backup: mcpscope adopt ~/web-app --takeover-foreign --vendors claude", nil},
 		{"a damaged file", func() { write(t, config, "{oops") }, "fail", "so that MCPScope cannot write them any more: ~/web-app/.mcp.json.",
 			"In ~/web-app: Repair .mcp.json: line 1: a name in double quotes is missing. If you need nothing else in it, you can also delete it and run `mcpscope render --repo web-app`.", func() { _ = os.Remove(config) }},
+		{"a damaged record", func() { write(t, record, "{oops") }, "fail",
+			"Set it aside with `mv ~/.mcpscope/state/receipts/web-app.json ~/.mcpscope/state/receipts/web-app.json-old`, and try again.",
+			"Then check again with: mcpscope doctor", func() { _ = os.Rename(record, record+"-old") }},
 	} {
 		tc.do()
 		c := find(t, doctor.Run(context.Background(), load()), "render.drift")

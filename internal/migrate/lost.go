@@ -1,0 +1,274 @@
+package migrate
+
+import (
+	"bytes"
+	"cmp"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/brandonwie/mcpscope/internal/audit"
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
+	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/renderer"
+)
+
+// MCPScope hides its config files from Git, so Git replaces and deletes them without a question, together with
+// the servers of the owner in them. The renderer finds that out, and the backup for these servers is here. No
+// change of MCPScope is behind it. A restore puts the servers into the files as they are by then.
+
+const lostServers = "lost_servers" // the kind of the items in such a backup, and in the one of its restore
+
+func init() { renderer.KeepLost = keepLost }
+
+// keepLost makes a backup of lost servers. When a command that was stopped made it already, that one is enough.
+func keepLost(stateDir, slug, folder string, files []renderer.LostFile) (id string, err error) {
+	rec := BackupRecord{SchemaVersion: 1, Kind: "lost", ID: newBackupID(slug), RepoSlug: slug, RepoPath: folder}
+	for i, f := range files {
+		g, err := parseGlobal(f.Path, f.Text)
+		if err != nil {
+			return "", err
+		}
+		name := fmt.Sprintf("%d-%s", i+1, strings.TrimPrefix(filepath.Base(f.Path), ".")) // for a person who looks there
+		item := BackedUpItem{Kind: lostServers, Vendor: f.Agent, OriginalPath: f.Path, EntryType: "file", SHA256: digest(f.Text), SnapshotRel: filepath.Join("servers", name)}
+		for _, e := range g.entries() {
+			item.Removed = append(item.Removed, e.EntryRef)
+		}
+		rec.Items = append(rec.Items, item)
+	}
+	list, err := ListBackups(stateDir)
+	if err != nil {
+		return "", err
+	}
+	same := func(a, b BackedUpItem) bool { return a.OriginalPath == b.OriginalPath && a.SHA256 == b.SHA256 }
+	for _, b := range list {
+		if b.Kind == "lost" && b.RestoredAt == "" && slices.EqualFunc(b.Items, rec.Items, same) {
+			return b.ID, nil
+		}
+	}
+	bundle := filepath.Join(backupsRoot(stateDir), rec.ID)
+	for i, f := range files {
+		err = errors.Join(err, writePrivateFile(filepath.Join(bundle, rec.Items[i].SnapshotRel), f.Text, 0o600))
+	}
+	rec.CreatedAt = nextBackupTime(stateDir)
+	rec.CompletedAt = rec.CreatedAt
+	if err = errors.Join(err, saveReceipt(bundle, &rec)); err != nil {
+		return "", errors.Join(err, os.RemoveAll(bundle))
+	}
+	return rec.ID, nil
+}
+
+// restoreServers puts the servers of such a backup into their files, or takes back that a restore did it.
+func (r *restoration) restoreServers() error {
+	settings := cmp.Or(r.rec.ManifestPath, manifest.DefaultManifestPath())
+	return manifest.WithLock(settings, func() error {
+		if err := verifySnapshots(r.bundle, r.rec.Items); err != nil {
+			return err
+		}
+		r.planServers()
+		if len(r.files) == 0 {
+			return errors.New("nothing was restored. " + strings.Join(r.rep.Skipped, " "))
+		}
+		undo := BackupRecord{Kind: "restore", RestoreOf: r.rec.ID, RepoSlug: r.rec.RepoSlug, RepoPath: r.rec.RepoPath, ManifestPath: settings}
+		id, err := withBackup(r.state, undo, r.captureServers, func() error { return inOrder(r.changeServers, r.markRestored) })
+		if err != nil {
+			return fmt.Errorf("the restore failed: %w", err)
+		}
+		r.rep.UndoBackupID = id
+		if m, err := manifest.Load(settings); err == nil && connectedAt(m, r.rec.RepoPath) != "" {
+			// The receipts have to know these servers too, because Git can take them away again.
+			opts := renderer.Options{RepoFilter: connectedAt(m, r.rec.RepoPath), EnsureExclude: true, StateDir: r.state}
+			if rep, err := renderer.Render(m, opts); err == nil {
+				r.rep.Skipped = append(r.rep.Skipped, rep.News()...)
+			}
+		}
+		return nil
+	})
+}
+
+// planServers finds the files that MCPScope may change. For all others, the report says where the text is.
+func (r *restoration) planServers() {
+	for i := range r.rec.Items {
+		item := &r.rec.Items[i]
+		path := renderer.Tilde(item.OriginalPath)
+		switch why := item.inTheWay(); {
+		case why == "":
+			r.files = append(r.files, item)
+		case len(item.Removed) > 0:
+			r.skip("%s did not come back into %s, because %s. The copy is in %s.", namesOf(item.Removed), path, why, renderer.Tilde(filepath.Join(r.bundle, item.SnapshotRel)))
+		default:
+			r.skip("%s did not go out of %s, because %s.", namesOf(item.Added), path, why)
+		}
+	}
+}
+
+func namesOf(refs []EntryRef) string {
+	var names []string
+	for _, e := range refs {
+		names = append(names, e.Name)
+	}
+	return inWords(names)
+}
+
+// inTheWay says why MCPScope may not change a config file any more, or "".
+func (item *BackedUpItem) inTheWay() string {
+	path, dir := item.OriginalPath, item.folder()
+	if _, err := os.Stat(dir); err != nil {
+		return "its folder is gone"
+	}
+	for at := path; at != dir; at = filepath.Dir(at) {
+		if fi, err := os.Lstat(at); err == nil && (at == path && !fi.Mode().IsRegular() || at != path && !fi.IsDir()) {
+			return "there is something else in its place"
+		}
+	}
+	if _, err := gitrepo.Locate(dir); !errors.Is(err, gitrepo.ErrNotGit) && renderer.IsGitTracked(dir, strings.TrimPrefix(path, dir+"/")) {
+		return "Git shares that file"
+	}
+	return ""
+}
+
+func (r *restoration) captureServers(c *change) error {
+	for _, item := range r.files {
+		if err := c.save(lostServers, item.Vendor, item.OriginalPath); err != nil {
+			return err
+		}
+		undo := c.at(item.OriginalPath)
+		now, err := undo.content(c.bundle)
+		if err != nil {
+			return err
+		}
+		next, notes, err := r.withServers(item, now)
+		if err != nil {
+			return fmt.Errorf("%s: %w", renderer.Tilde(item.OriginalPath), err)
+		}
+		undo.note(configFile{path: item.OriginalPath}, now, next)
+		r.rep.Skipped = append(r.rep.Skipped, notes...)
+	}
+	return nil
+}
+
+// withServers returns the text of a file after the restore.
+func (r *restoration) withServers(item *BackedUpItem, now []byte) (next []byte, notes []string, err error) {
+	saved, err := item.content(r.bundle)
+	if err != nil {
+		return nil, nil, err
+	}
+	return configFile{path: item.OriginalPath}.takeBack(saved, now, takenEntries{item.Removed, item.Added})
+}
+
+func (r *restoration) changeServers() error {
+	for _, item := range r.files {
+		path := item.OriginalPath
+		there, now, err := describe(path)
+		if err != nil {
+			return err
+		}
+		next, _, err := r.withServers(item, now)
+		switch {
+		case err != nil || bytes.Equal(now, next):
+		case item.EntryType == "absent" && len(next) == 0: // that restore made the file
+			r.rep.RemovedPaths = append(r.rep.RemovedPaths, path)
+			err = item.remove(there)
+		case there.EntryType == "absent":
+			r.rep.RestoredItems = append(r.rep.RestoredItems, path)
+			err = renderer.ReplaceFile(path, nil, next, 0o600)
+		default:
+			r.rep.RestoredItems = append(r.rep.RestoredItems, path)
+			err = editGlobal(path, func(now []byte) ([]byte, error) {
+				next, _, err := r.withServers(item, now)
+				return next, err
+			})
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// LostServers are servers of the owner that went away with a config file, and that nobody brought back.
+type LostServers struct {
+	RepoPath     string
+	Note, Repair string // which ones they are, and what a person can do
+}
+
+// Lost finds them: those in a backup, and those of connected repositories that no render found yet.
+func Lost(m *manifest.Manifest, stateDir string) []LostServers {
+	list := lostBefore(stateDir)
+	for _, slug := range sortedKeys(m.Repos) {
+		if files := renderer.LostServers(m, slug, renderer.Options{StateDir: stateDir}); len(files) > 0 {
+			list = append(list, lostIn(repoFolder(m.Repos[slug]), files, "Put a copy into a backup with: mcpscope render --repo "+slug))
+		}
+	}
+	return list
+}
+
+func lostIn(folder string, files []renderer.LostFile, repair string) LostServers {
+	return LostServers{folder, renderer.Tilde(folder) + ": " + renderer.LostNote(files) + ".", repair}
+}
+
+// lostBefore finds those in a backup.
+func lostBefore(stateDir string) (list []LostServers) {
+	backups, _ := ListBackups(stateDir) // `mcpscope backups` says when nobody can read them
+	for _, rec := range backups {
+		if files := rec.stillLost(); rec.Kind == "lost" && rec.RestoredAt == "" && len(files) > 0 {
+			repair := fmt.Sprintf("A backup has a copy: `mcpscope restore %s` puts it back, or says where it is. To go on without it: `mcpscope backups delete %s`.", rec.ID, rec.ID)
+			list = append(list, lostIn(rec.RepoPath, files, repair))
+		}
+	}
+	return list
+}
+
+// nameLost says which servers are still only in a backup after a restore of the repository. Its clean can have
+// found some, and a file that went back can have brought others back.
+func (r *restoration) nameLost() {
+	for _, lost := range lostBefore(r.state) {
+		if renderer.SameFolder(lost.RepoPath, r.rec.RepoPath) {
+			r.skip("%s %s", lost.Note, lost.Repair)
+		}
+	}
+}
+
+// stillLost returns the servers of the backup that their files do not have.
+func (rec *BackupRecord) stillLost() (files []renderer.LostFile) {
+	for _, item := range rec.Items {
+		f, now := renderer.LostFile{Agent: item.Vendor, Path: item.OriginalPath}, map[string]globalEntry{}
+		if text, err := readFile(item.OriginalPath); err == nil {
+			if g, err := parseGlobal(item.OriginalPath, text); err == nil {
+				now = g.byKey()
+			}
+		}
+		for _, e := range item.Removed {
+			if now[e.key()].SHA256 != e.SHA256 {
+				f.Servers = append(f.Servers, e.Name)
+			}
+		}
+		if len(f.Servers) > 0 {
+			files = append(files, f)
+		}
+	}
+	return files
+}
+
+// AddLost adds the lost servers to the review of their repository. all says that the review is about every repository.
+// Then it returns those of a folder that is gone, because the review leaves that one out.
+func AddLost(rep *audit.Report, m *manifest.Manifest, all bool) (gone []audit.ShadowConflict) {
+	for _, lost := range Lost(m, "") {
+		c := audit.ShadowConflict{Severity: "warning", Code: "lost_servers", RepoPath: lost.RepoPath, Message: lost.Note, Remediation: lost.Repair}
+		switch i := slices.IndexFunc(rep.Repos, func(r audit.RepoAudit) bool { return renderer.SameFolder(lost.RepoPath, r.RepoPath) }); {
+		case i >= 0:
+			c.RepoPath = rep.Repos[i].RepoPath
+			rep.Repos[i].Conflicts = append(rep.Repos[i].Conflicts, c)
+		case all:
+			gone = append(gone, c)
+		default:
+			continue
+		}
+		rep.Conflicts = append(rep.Conflicts, c)
+		rep.Summary.WarningCount++
+	}
+	return gone
+}
