@@ -17,6 +17,8 @@ public struct Answer: Equatable, Sendable {
         public var problem: AttentionItem?
         /// The title of the button that repairs it.
         public var button: String?
+        /// False when nobody can say whether it works. Then the line has no symbol.
+        public var showsGlyph = true
     }
 
     /// The headline, then one line for each further problem, then one for each pause. Never empty.
@@ -87,13 +89,7 @@ extension AppStore {
             title = "Everything works"
             detail = ready == 0 ? "No server is on here." : "\(count(ready, "server")) ready for your agents"
         case let .server(name):
-            let usedBy = server(name)?.usedBy ?? []
-            if usedBy.isEmpty, let state = server(name).flatMap(state(of:)), let glyph = state.glyph {
-                // `attention` is only about servers that somebody uses.
-                return .init(id: "unused", glyph: glyph, title: state.word, detail: "It is off in every repository, so no agent misses it.")
-            }
-            title = usedBy.isEmpty ? "Not in use" : "Works"
-            detail = usedBy.isEmpty ? "It is off in every repository." : "On in \(usedBy.formatted())"
+            return standing(of: name)
         }
         return .init(id: "fine", glyph: .fine, title: title, detail: detail)
     }

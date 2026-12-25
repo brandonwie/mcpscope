@@ -42,7 +42,7 @@ private struct ServerRepositoryRow: View {
                     ServerSwitch(server: row, repo: repo, label: "\(server.name) in \(repo.slug)").controlSize(.small)
                 }
             }
-            if row.enabled { TestLine(server: server.name, repo: repo.slug) }
+            if row.enabled { TestLine(server: server, repo: repo) }
         }
         .contextMenu {
             Button("Open \(repo.slug)") { store.route = .repos(repo.slug) }
@@ -101,40 +101,6 @@ private struct ModeMenu: View {
             server.isGateway == (exposure == .gateway)
         } set: { _ in
             store.setServer(server.name, in: repo.slug, on: true, exposure: exposure)
-        }
-    }
-}
-
-/// The result of the last test of this server in this repository.
-private struct TestLine: View {
-    @Environment(AppStore.self) private var store
-    let server: String
-    let repo: String
-
-    var body: some View {
-        let test = store.connectionTest(of: server, in: repo)
-        if test.isLoading {
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.mini)
-                Text("Testing…").font(.detail).foregroundStyle(.detail)
-            }
-        } else if let time = test.loadedAt {
-            let summary = test.value.map(TestSummary.init)
-            let works = test.error == nil && summary?.works == true
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                GlyphView(glyph: works ? .fine : .problem, size: 12).frame(width: 14)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(test.error ?? summary?.text ?? "").lineLimit(6).textSelection(.enabled)
-                    HStack(spacing: 10) {
-                        Text("Tested at \(RequestRow.time(time, seconds: false))").foregroundStyle(.detail)
-                        if !works {
-                            Button("Copy") { Clipboard.copy(test.error ?? summary?.source ?? "") }.buttonStyle(.link)
-                        }
-                    }
-                }
-                .font(.detail)
-            }
-            .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

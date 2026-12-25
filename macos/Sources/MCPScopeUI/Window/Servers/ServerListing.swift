@@ -17,13 +17,13 @@ public struct ServerQuery: Equatable {
 
     public init() {}
 
-    /// Each word of the search must be in one of the things that the table or the inspector shows.
+    /// Each word of the search must be in one of the things that the table shows, or in the address or the command.
     public func matches(_ row: ServerRow) -> Bool {
         switch filter {
         case .inUse where row.usedBy.isEmpty, .needsAttention where !row.needsAttention: return false
         default: break
         }
-        let texts = [row.name, row.target, row.type, row.state?.word ?? ""]
+        let texts = [row.name, row.target, row.type, row.state?.word ?? "", row.shortState ?? ""] + row.usedBy
         return search.split(whereSeparator: \.isWhitespace).allSatisfy { word in
             texts.contains { $0.localizedStandardContains(word) }
         }

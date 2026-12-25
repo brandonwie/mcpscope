@@ -38,7 +38,7 @@ struct ServerAccount: View {
         case .secretStored, .secretMissing:
             return server.keyHeaders.isEmpty ? nil : "Sent in \(server.keyHeaders.formatted())"
         case .unknown:
-            return server.isPaused ? "Resume the server to see more." : "Start the service to see more."
+            return store.whyNoAccount(of: server)
         case .required:
             return "One sign-in for every agent"
         case .notNeeded, .byAgent:
@@ -48,26 +48,42 @@ struct ServerAccount: View {
 
     @ViewBuilder
     private var buttons: some View {
+        if server.isUnknownToService {
+            if !store.firstLinesOffer(.restartService, for: server.name) {
+                Button("Restart Service") { store.restartService() }.disabled(store.isPending(.global(.service)))
+            }
+        } else {
+            signInOrKey
+        }
+    }
+
+    @ViewBuilder
+    private var signInOrKey: some View {
         switch store.controls(of: server).key {
         case .replace?:
             HStack {
                 Button("Replace Key…") { store.keyRequest = server.name }
                 Button("Remove Key…") { store.askToSignOut(of: server.name) }
             }
-        case .enter? where !headlineOffers(.setHeader):
+        case .enter? where !store.firstLinesOffer(.setHeader, for: server.name):
             Button("Enter Key…") { store.keyRequest = server.name }
         case .enter?, nil:
             if server.signIn == .signedIn {
                 Button("Sign Out…") { store.askToSignOut(of: server.name) }
-            } else if store.canSignIn(to: server.name), !headlineOffers(.signIn) {
+            } else if store.canSignIn(to: server.name), !store.firstLinesOffer(.signIn, for: server.name) {
                 Button(store.isSigningIn(to: server.name) ? "Open Again" : "Sign In") { store.signIn(to: server.name) }
-                    .disabled(store.isPending(.server(server.name)))
+                    .disabled(store.isPending(.server(server.name)) || store.isServiceStarting)
             }
         }
     }
+}
 
-    /// The first lines of the inspector have the button already when an agent misses the server.
-    private func headlineOffers(_ action: AttentionItem.Action) -> Bool {
-        store.attention.contains { $0.server == server.name && $0.action == action }
+extension AppStore {
+    /// Why nobody can say now if a server has its account or its key.
+    public func whyNoAccount(of server: CatalogServerRow) -> String {
+        if isServiceStarting { return "The service is starting." }
+        guard snapshot?.brokerReachable == true else { return "Start the service to see more." }
+        if server.isPaused { return "Resume the server to see more." }
+        return server.isUnknownToService ? "The service does not know this server yet." : "Unknown state: \(server.oauthStatus ?? "none")"
     }
 }

@@ -35,13 +35,18 @@ private struct AnswerLine: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.gap) {
             // The symbols are not equally wide, and the sentences start at one line.
-            GlyphView(glyph: line.glyph, size: 15).frame(width: 20, alignment: .leading)
+            if line.showsGlyph { GlyphView(glyph: line.glyph, size: 15).frame(width: 20, alignment: .leading) }
             VStack(alignment: .leading, spacing: 4) {
                 Text(line.title).font(isHeadline ? .headline : .body)
                 if let detail = line.detail { Text(detail).font(.detail).foregroundStyle(.detail) }
                 if isAboutServer, let error = server.lastError, !error.isEmpty { ErrorText(error).padding(.top, 4) }
                 if isAboutServer { LastFailure(server: server) }
-                if let problem = line.problem { remedy(for: problem).padding(.top, 4) }
+                if let problem = line.problem {
+                    remedy(for: problem).padding(.top, 4)
+                } else if !line.showsGlyph {
+                    // Nobody knows yet if it works. A test tells.
+                    testButton.padding(.top, 4)
+                }
             }
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -58,15 +63,22 @@ private struct AnswerLine: View {
             .disabled(line.glyph != .working && store.isFixing(problem))
         if problem.action == nil {
             // Nothing repairs it from here. A test tells if it still fails.
-            let can = store.controls(of: server)
-            if can.testObstacle == nil {
-                RepoChoice(title: "Test", repos: can.testRepos) { store.testConnection(of: server.name, in: $0) }.fixedSize()
-            }
+            testButton
         } else if isHeadline, line.glyph != .paused {
             fix.buttonStyle(.borderedProminent)
         } else {
             // A pause is a choice, so its button is quiet.
             fix
+        }
+    }
+
+    @ViewBuilder
+    private var testButton: some View {
+        let can = store.controls(of: server)
+        if can.testObstacle == nil {
+            RepoChoice(title: "Test", repos: can.testRepos) { store.testConnection(of: server.name, in: $0) }
+                .fixedSize()
+                .disabled(store.isTesting(server))
         }
     }
 }
