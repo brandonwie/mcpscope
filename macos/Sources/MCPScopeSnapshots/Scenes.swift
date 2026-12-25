@@ -140,6 +140,7 @@ struct Scene {
         Scene(name: "window-health-unusual", surface: .window(.health), mood: .unusual) { await $0.loadHealth().value },
         Scene(name: "window-health-many", surface: .window(.health), mood: .many) { await $0.loadHealth().value },
         Scene(name: "window-health-damaged", surface: .window(.health), mood: .damagedSettings) { await $0.loadHealth().value },
+        Scene(name: "window-health-old-data", surface: .window(.health), mood: .oldData) { await $0.loadHealth().value },
         Scene(name: "window-backups", surface: .window(.backups("backup-1")), mood: .fine) { await $0.loadBackups().value },
         Scene(name: "window-backups-failed", surface: .window(.backups("backup-6")), mood: .fine) { await $0.loadBackups().value },
         Scene(name: "window-backups-empty", surface: .window(.backups()), mood: .empty) { await $0.loadBackups().value },

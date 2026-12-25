@@ -39,8 +39,8 @@ extension MCPScopeSmoke {
         var health = store.healthSummary
         try expect(health.findings.map(\.title) == ["Sign in to linear", "Codex does not trust these folders yet", "sentry needs a sign-in"],
                    "each problem once, in the words of the status, and an unused server last: \(health.findings.map(\.title))")
-        try expect(health.findings.map(\.button) == ["Sign In", nil, "Sign In"] && health.findings.map(\.glyph) == [.problem, .problem, nil],
-                   "a symbol only for what needs somebody")
+        try expect(health.findings.map(\.button) == ["Sign In", nil, "Sign In"] && health.findings.map(\.glyph) == [.problem, .note, nil],
+                   "an alarm only for what needs somebody")
         try expect(health.findings[1].detail == "/tmp/web-app\nOpen Codex once." && health.findings[2].detail == "No agent uses it through MCPScope now.",
                    "what to do about it: \(health.findings.map(\.detail))")
         try expect(health.findings.map(\.command) == ["mcpscope login linear", nil, "mcpscope login sentry"], "the command that does the same")
@@ -51,7 +51,7 @@ extension MCPScopeSmoke {
         await store.refresh().value
         health = store.healthSummary
         try expect(health.findings.map(\.title) == ["Codex does not trust these folders yet", "linear needs a sign-in", "sentry needs a sign-in"]
-            && health.findings.map(\.glyph) == [.problem, nil, nil], "a server of a read-only repo needs nobody: \(health.findings)")
+            && health.findings.map(\.glyph) == [.note, nil, nil], "a server of a read-only repo needs nobody: \(health.findings)")
 
         // The user signs in. The checks have not run again yet.
         cli.readOnly = []
@@ -61,10 +61,13 @@ extension MCPScopeSmoke {
         try expect(store.healthSummary.findings.map(\.title) == ["Codex does not trust these folders yet"], "the newer state: \(store.healthSummary.findings.map(\.title))")
 
         cli.state.paused = ["notion"]
+        cli.checks.append(("claude.needs_auth_cache", "warn", "x in /tmp/cache.json", "Claude Code remembers old sign-in problems.", "Delete it."))
         cli.state.revision += 1
         await store.refresh().value
+        await store.loadHealth().value
         health = store.healthSummary
-        try expect(health.findings.map(\.button) == [nil, "Resume"] && health.findings[1].glyph == .paused, "a choice comes after the problems")
+        try expect(health.findings.map(\.button) == ["Show in Finder", "Resume", nil] && health.findings.map(\.glyph) == [.problem, .paused, .note],
+                   "a choice comes after the problems, and what is only good to know comes last: \(health.findings)")
 
         cli.state.paused = []
         cli.checks = [("manifest.validate", "ok", "", "a", ""), ("broker.server.notion", "warn", "not registered in mcpscope daemon",
@@ -290,7 +293,16 @@ extension MCPScopeSmoke {
         await store.loadHealth().value
         let old = store.healthSummary.findings
         try expect(old.map(\.button) == ["Move Data…"] && old[0].detail == nil && old[0].command == "mcpscope migrate-home", "data that must move first: \(old)")
-        cli.state.hasLegacyHome = false
+        // The status knows it too. There is no line about the service, because it can only start after that.
+        cli.problem = ["code": "old_data", "title": "Your settings are still in the folders of an older version", "action": "move_data"]
+        cli.checks.append(("broker.health", "fail", "x", "The service is not running.", "Open the MCPScope app, or run: mcpscope service install"))
+        cli.state.isRunning = false
+        cli.state.revision += 1
+        await store.refresh().value
+        await store.loadHealth().value
+        try expect(store.healthSummary.findings.map(\.title) == ["Your data must move once"], "one line about old data: \(store.healthSummary.findings)")
+        (cli.problem, cli.state.isRunning, cli.state.hasLegacyHome) = (nil, true, false)
+        cli.checks.removeLast()
 
         // The status cannot read the file either.
         cli.state.hasManifest = false

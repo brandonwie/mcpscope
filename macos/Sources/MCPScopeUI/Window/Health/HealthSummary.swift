@@ -115,7 +115,7 @@ extension AppStore {
                                   command: check.advisedCommand)]
         // The service has started since the check. While it does not run, the status says so, with the right button, or it
         // says what has to be repaired first.
-        case "broker.health" where snapshot?.brokerReachable == true || startObstacle != nil:
+        case "broker.health" where snapshot?.brokerReachable == true || startObstacle != nil || hasLegacyHome:
             return []
         case "service.program":
             return [HealthFinding(check, repair: canKeepRunning ? .repairService : nil)]
@@ -128,6 +128,9 @@ extension AppStore {
             return []
         case "codex.trust" where attention.contains { $0.code == "codex_not_trusted" }:
             return []
+        // The status calls it a note too. It leaves out the worktrees, and a repository where nothing is on.
+        case "codex.trust" where check.detail.hasPrefix("missing"):
+            return [HealthFinding(check, glyph: .note)]
         case "claude.needs_auth_cache":
             let file = check.detail.firstMatch(of: #/ in (.+\.json)/#).map { String($0.1) }
             return [HealthFinding(check, help: check.remediation, repair: file.map { .showInFinder(path: $0) })]

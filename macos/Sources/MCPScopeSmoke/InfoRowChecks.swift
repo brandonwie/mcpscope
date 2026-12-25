@@ -112,6 +112,7 @@ extension MCPScopeSmoke {
         await store.refresh().value
         await store.loadHealth().value
         try expect(headline(.everything) == "Everything works" && store.healthSummary.fine.first == "T3 Code leaves your servers as they are."
-            && store.healthSummary.findings.map(\.title) == ["Codex does not trust these folders yet", "linear is paused"], "a pause says enough itself: \(store.healthSummary)")
+            && store.healthSummary.findings.map(\.title) == ["linear is paused", "Codex does not trust these folders yet"]
+            && store.healthSummary.findings.map(\.glyph) == [.paused, .note], "a pause says enough itself, and the trust is a note as in the status: \(store.healthSummary)")
     }
 }
