@@ -40,27 +40,44 @@ struct ReloadButton: View {
     /// The page loads its results. Loads that the user did not ask for show nothing.
     let isLoading: Bool
     @State private var wasAsked = false
+
+    var body: some View {
+        ProgressButton(title: title, symbol: "arrow.clockwise", isBusy: isBusy) {
+            wasAsked = true
+            store.refresh()
+        }
+        .help(title)
+        .onChange(of: isBusy) { if !isBusy { wasAsked = false } }
+    }
+
+    private var isBusy: Bool { store.isPending(.global(.refresh)) || wasAsked && isLoading }
+}
+
+/// A button for the toolbar. The progress of work that takes longer than a moment stands in the place of its symbol.
+struct ProgressButton: View {
+    let title: String
+    let symbol: String
+    let isBusy: Bool
+    let action: () -> Void
     @State private var isLate = false
 
     var body: some View {
-        Button {
-            wasAsked = true
-            store.refresh()
-        } label: {
+        Button(action: action) {
             Label {
                 Text(title)
             } icon: {
-                if isLate { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") }
+                // The symbol keeps its place. The system would draw the button in another way without it, and then the
+                // whole toolbar moves.
+                Image(systemName: symbol)
+                    .opacity(isLate ? 0 : 1)
+                    .overlay { if isLate { ProgressView().controlSize(.small) } }
             }
         }
-        .help(title)
         .task(id: isBusy) {
             isLate = false
-            guard isBusy else { return wasAsked = false }
+            guard isBusy else { return }
             try? await Task.sleep(for: .milliseconds(600))
             isLate = !Task.isCancelled
         }
     }
-
-    private var isBusy: Bool { store.isPending(.global(.refresh)) || wasAsked && isLoading }
 }
