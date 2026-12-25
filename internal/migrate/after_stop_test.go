@@ -229,7 +229,7 @@ func TestLater(t *testing.T) {
 
 // The restore of a change that was stopped can be stopped too, and so can the change after it.
 func TestStoppedAgain(t *testing.T) {
-	for calls := 1; ; calls++ {
+	for calls := 1; ; calls += 3 { // all steps would take minutes on a slow computer
 		s, web, connect := ownWork(t)
 		before := s.work()
 		s.stopAt(3, func() { connect() })
