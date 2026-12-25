@@ -2,7 +2,9 @@ package renderer
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -74,5 +76,70 @@ func TestLeavesAWorktreeThatSomebodyMakes(t *testing.T) {
 	runGit(t, root, "worktree", "unlock", making)
 	if render(Options{}); len(here(making)) != 4 {
 		t.Fatalf("the worktree is complete, but it has only the files of %v", here(making))
+	}
+}
+
+// The first agent in a new worktree reads its file as soon as Git is done. So the files come in the order in
+// which the agents ask for them, and Git answers for all agents at once. The report has the usual order.
+func TestTheSoonestAgentGetsItsFileFirst(t *testing.T) {
+	root, render := forAllAgents(t)
+	folder := filepath.Join(filepath.Dir(root), "new")
+	render(Options{})
+	runGit(t, root, "worktree", "add", "--detach", folder)
+
+	bin, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls")
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" >>'%s'\nexec '%s' \"$@\"\n", calls, git)
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	var order []string
+	note := func() error {
+		for _, v := range here(folder) {
+			if !slices.Contains(order, v) {
+				order = append(order, v)
+			}
+		}
+		return nil
+	}
+	rep := render(Options{Stopped: note})
+	_ = note()
+	if want := []string{"codex", "claude", "opencode", "agy"}; !slices.Equal(order, want) {
+		t.Errorf("the files came in the order %v, want %v", order, want)
+	}
+	var told []string
+	for _, a := range rep.Actions {
+		if strings.HasPrefix(a.Path, folder) {
+			told = append(told, a.Vendor)
+		}
+	}
+	if want := []string{"agy", "agy", "claude", "codex", "opencode"}; !slices.Equal(told, want) {
+		t.Errorf("the report has the order %v, want %v", told, want)
+	}
+	raw, _ := os.ReadFile(calls)
+	asked := slices.DeleteFunc(strings.Split(string(raw), "\n"), func(call string) bool { return !strings.Contains(call, " "+folder+" ") })
+	if len(asked) != 2 {
+		t.Errorf("%d questions to Git about one folder, want 2:\n%s", len(asked), strings.Join(asked, "\n"))
+	}
+}
+
+// Somebody removes a worktree while its files are written. The answers of Git are from before that.
+func TestARemovedWorktreeStaysAway(t *testing.T) {
+	root, render := forAllAgents(t)
+	folder := filepath.Join(filepath.Dir(root), "gone")
+	runGit(t, root, "worktree", "add", "--detach", folder)
+	render(Options{Stopped: func() error {
+		if len(here(folder)) == 1 {
+			return os.RemoveAll(folder)
+		}
+		return nil
+	}})
+	if _, err := os.Stat(folder); !os.IsNotExist(err) {
+		t.Errorf("the worktree is back with the files of %v", here(folder))
 	}
 }

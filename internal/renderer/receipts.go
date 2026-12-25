@@ -44,10 +44,9 @@ type receipt struct {
 
 type reconciler struct {
 	Options
-	noReceipts bool              // nothing tells what MCPScope wrote for the repository
-	emptied    string            // the last file that lost everything, or would lose it
-	seenIn     string            // the folder that seen is about
-	seen       map[string]string // see seenByGit
+	noReceipts bool       // nothing tells what MCPScope wrote for the repository
+	emptied    string     // the last file that lost everything, or would lose it
+	git        gitAnswers // about the folder at hand
 
 	m                 *manifest.Manifest
 	slug, root, token string
@@ -140,21 +139,33 @@ func (r *reconciler) attachAll(dir string, agents []string, save func() error) (
 	if !r.CheckOnly && !r.DryRun {
 		r.lock = gitrepo.Settled(dir, time.Second)
 	}
-	for _, v := range agents {
+	var err error
+	for _, v := range slices.SortedStableFunc(slices.Values(agents), byPlaceIn(soonest)) {
 		r.unlinked = false
-		err := r.stopped()
-		if err == nil {
-			done := len(r.report.Actions)
-			err = r.attach(dir, v)
-			if slices.ContainsFunc(r.report.Actions[done:], Action.changed) {
-				_ = save() // When this does not work, the last one tells it.
-			}
+		err = r.stopped()
+		if _, gone := os.Stat(dir); err != nil || errors.Is(gone, fs.ErrNotExist) {
+			break // Somebody can remove a worktree at any moment, and it must not come back.
+		}
+		done := len(r.report.Actions)
+		err = r.attach(dir, v)
+		if slices.ContainsFunc(r.report.Actions[done:], Action.changed) {
+			_ = save() // When this does not work, the last one tells it.
 		}
 		if err != nil {
-			return r.report.Actions[before:], err
+			break
 		}
 	}
-	return r.report.Actions[before:], nil
+	actions := r.report.Actions[before:]
+	slices.SortStableFunc(actions, func(a, b Action) int { return byPlaceIn(agents)(a.Vendor, b.Vendor) })
+	return actions, err
+}
+
+// soonest are the agents in the order in which they read their files in a new worktree. A Codex that
+// runs already does it at once, and Claude Code has to start before that.
+var soonest = []string{"codex", "claude", "opencode", "agy"}
+
+func byPlaceIn(list []string) func(a, b string) int {
+	return func(a, b string) int { return slices.Index(list, a) - slices.Index(list, b) }
 }
 
 // stopped asks the caller, except when an old link is gone already: the new file has the

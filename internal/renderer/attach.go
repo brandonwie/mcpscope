@@ -76,14 +76,11 @@ func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
 		at.blocked = true
 		return at, r.leave(v, wt, path, "refused_tracked", "Git is changing this folder at the moment. Try again when it has finished. If no Git command runs here, delete "+r.lock, "")
 	}
-	ask := top
-	if v == "codex" && !at.link {
-		ask = agentFiles[v][0] // the owner may share other files in .codex
-	}
-	if at.tracked, err = GitTracked(wt, ask); at.tracked {
+	r.askGit(wt)
+	if at.tracked, err = r.git.shares(v), r.git.sharedErr; at.tracked {
 		at.seen = trackedReason
 	} else if err == nil && !r.clean {
-		at.seen, err = r.whySeen(wt, v)
+		at.seen, err = r.whySeen(wt, v), r.git.seenErr
 	}
 	if err != nil {
 		if _, e := gitrepo.Locate(wt); !errors.Is(e, gitrepo.ErrNotGit) && !errors.Is(e, os.ErrNotExist) {
@@ -103,19 +100,13 @@ func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
 }
 
 // whySeen says why MCPScope may not write its access token into the config of an agent in a folder,
-// although Git does not share the file. It asks Git once for all agents.
-func (r *reconciler) whySeen(wt, v string) (string, error) {
-	if r.seenIn != wt {
-		seen, err := seenByGit(wt)
-		if err != nil {
-			return "", err
-		}
-		r.seenIn, r.seen = wt, seen
+// although Git does not share the file.
+func (r *reconciler) whySeen(wt, v string) string {
+	seen := r.git.seen[v]
+	if text, _ := os.ReadFile(filepath.Join(wt, agentFiles[v][0])); seen != "" && ownText.Match(text) {
+		return "Git sees this file with the access token of MCPScope in it, because " + seen // a rule came later
 	}
-	if text, _ := os.ReadFile(filepath.Join(wt, agentFiles[v][0])); r.seen[v] != "" && ownText.Match(text) {
-		return "Git sees this file with the access token of MCPScope in it, because " + r.seen[v], nil // a rule came later
-	}
-	return seenReason(r.seen[v]), nil
+	return seenReason(seen)
 }
 
 func seenReason(why string) string {
