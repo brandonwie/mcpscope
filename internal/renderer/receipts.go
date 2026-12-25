@@ -399,7 +399,7 @@ func Knows(receipts []byte, dir, agent string) bool {
 	var files map[string]receipt
 	_ = json.Unmarshal(receipts, &files) // what nobody can read tells nothing
 	for key, rec := range files {
-		if rec.Vendor == agent && rec.folder(key) == dir {
+		if rec.Vendor == agent && SameFolder(rec.folder(key), dir) {
 			return true
 		}
 	}
@@ -422,9 +422,9 @@ func TakeReceipts(m *manifest.Manifest, from, slug string, opts Options) error {
 	theyWrote := func(key, folder string) bool { // when both know a file, the receipt of the last one fits better
 		rec, known := theirs.files[key]
 		if rec.Vendor == "git" {
-			return slices.ContainsFunc(folders, func(dir string) bool { p, _, _ := ExcludeFile(dir, "claude"); return p == key })
+			return slices.ContainsFunc(folders, func(dir string) bool { p, _, _ := ExcludeFile(dir, "claude"); return SameFolder(p, key) })
 		}
-		return known && slices.Contains(folders, folder) && rec.fit(key) >= ours.files[key].fit(key)
+		return known && isAmong(folders, folder) && rec.fit(key) >= ours.files[key].fit(key)
 	}
 	for key, rec := range theirs.files {
 		if rec.Vendor == "git" { // a line that went away since then does not come back
@@ -550,7 +550,7 @@ func (r *reconciler) folders() []string {
 			continue // The service writes there as soon as it is complete.
 		}
 		dir, err := filepath.EvalSymlinks(wt.Folder)
-		if _, linked := gitrepo.CommonDir(dir); err == nil && linked && dir != r.root && r.ownEntry(dir) == "" {
+		if _, linked := gitrepo.CommonDir(dir); err == nil && linked && !SameFolder(dir, r.root) && r.ownEntry(dir) == "" {
 			folders = append(folders, dir)
 		}
 	}
@@ -655,17 +655,6 @@ func KnownAs(stateDir, name, folder string) (other string) {
 	return other
 }
 
-// SameFolder reports whether two paths lead to the same folder. Their text can differ, because of
-// links and because most Mac disks ignore upper and lower case in names.
-func SameFolder(a, b string) bool {
-	if filepath.Clean(a) == filepath.Clean(b) {
-		return true
-	}
-	x, errA := os.Stat(a)
-	y, errB := os.Stat(b)
-	return errA == nil && errB == nil && os.SameFile(x, y)
-}
-
 // cleanRest takes MCPScope's entries out of the places that only the receipts still know,
 // such as Claude Code's settings for a worktree that is gone.
 func (r *reconciler) cleanRest(done []string) error {
@@ -679,7 +668,7 @@ func (r *reconciler) cleanRest(done []string) error {
 		}
 		_, _, settings := rec.split(key)
 		_, gone := os.Stat(dir)
-		if gone != nil && !settings && (r.root == "" || slices.Contains(away, dir)) {
+		if gone != nil && !settings && (r.root == "" || isAmong(away, dir)) {
 			// It can come back, with the access token in it. So the receipt stays, and with it the
 			// lines that hide the files: see DropExcludeLines.
 			if r.root != "" && !slices.Contains(told, dir) {

@@ -4,8 +4,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
@@ -58,6 +60,42 @@ func TestALineForASharedFileGoes(t *testing.T) {
 		if now := linesIn(path, append(lines, TempLine)); len(left) != 0 || !slices.Equal(now, []string{"/.codex/config.toml", TempLine}) {
 			t.Errorf("with %s: left %v, and in the file: %v", name, left, now)
 		}
+	}
+}
+
+// Two connected folders of a repository share the lines. MCPScope compared their paths letter by letter. So when one was
+// connected through a link or with other letters, the other one took the lines away with it, and Git saw the files.
+func TestALineForAFolderWithAnotherName(t *testing.T) {
+	for _, what := range []string{"through a link", "with other letters", "with all three of it"} {
+		t.Run(what, func(t *testing.T) {
+			r := newSharedRepo(t)
+			runGit(t, r.dir, "worktree", "add", "-q", "-b", "login", filepath.Join(r.home, "web-app-login"))
+			name, there := r.otherNames(r.dir)[what]
+			if !there {
+				t.Skip("this disk tells the two names apart")
+			}
+			before := r.files()
+			r.direct()
+			r.onlyDirect() // nothing in the files shows that MCPScope needs the lines
+			main := r.m.Repos["web-app"]
+			main.Worktrees = "none"
+			login := main
+			main.Path, login.Path = strings.Replace(name, r.home, "$HOME", 1), "$HOME/web-app-login"
+			r.m.Repos["web-app"], r.m.Repos["web-app-login"] = main, login
+			r.render(Options{RepoFilter: "web-app-login"}) // it adds the lines
+			r.render(Options{RepoFilter: "web-app"})
+			if _, line, err := ExcludeFile(name, "claude"); err != nil || line != "/.mcp.json" {
+				t.Errorf("%q %v", line, err)
+			}
+			_, err := CleanRepo(r.m, "web-app-login")
+			r.must(err)
+			delete(r.m.Repos, "web-app-login")
+			if seen, err := gitrepo.Untracked(r.dir, r.configs...); err != nil || len(seen) > 0 {
+				t.Errorf("Git sees %v %v", seen, err)
+			}
+			r.clean()
+			r.same("after the last clean", r.files(), before)
+		})
 	}
 }
 

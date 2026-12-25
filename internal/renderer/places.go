@@ -56,7 +56,7 @@ func Places(m *manifest.Manifest, slug string, agents []string, opts Options) ([
 	for _, key := range sortedKeys(r.files) { // also of worktrees that are gone
 		rec := r.files[key]
 		dir := rec.folder(key)
-		kept := slices.Contains(folders, dir)
+		kept := isAmong(folders, dir)
 		if r.foreign(key, rec) || !kept && r.handedOver(key) {
 			continue
 		}

@@ -68,6 +68,96 @@ func TestAWorktreeThatIsAwayStaysHidden(t *testing.T) {
 	}
 }
 
+// otherNames returns paths that lead to a folder below the home folder too, and says how they differ. Which ones
+// there are depends on the disk.
+func (r *sharedRepo) otherNames(dir string) map[string]string {
+	r.t.Helper()
+	parent, name := filepath.Split(dir)
+	link := filepath.Join(r.home, "link-to-"+name)
+	r.must(os.Symlink(filepath.Clean(parent), link))
+	names := map[string]string{
+		"through a link":       filepath.Join(link, name),
+		"with other letters":   filepath.Join(parent, strings.ToUpper(name)),
+		"in its other form":    strings.ReplaceAll(dir, "\u00e9", "e\u0301"),
+		"with all three of it": filepath.Join(link, strings.ToUpper(strings.ReplaceAll(name, "\u00e9", "e\u0301"))),
+	}
+	want, err := os.Stat(dir)
+	r.must(err)
+	maps.DeleteFunc(names, func(_, path string) bool {
+		got, err := os.Stat(path)
+		return path == dir || err != nil || !os.SameFile(got, want)
+	})
+	return names
+}
+
+// A folder that is there has one place on the disk, whatever its path looks like. One that is away has only its path.
+func TestSameFolder(t *testing.T) {
+	r := newSharedRepo(t)
+	disk := filepath.Join(r.home, "disk")
+	dir := filepath.Join(disk, "caf\u00e9", "login")
+	r.must(os.MkdirAll(dir, 0o755))
+	names := r.otherNames(dir)
+	r.must(os.Symlink("disk/caf\u00e9", filepath.Join(r.home, "relative")))
+	names["through a relative link"] = filepath.Join(r.home, "relative", "login")
+	r.must(os.Symlink("loop", filepath.Join(r.home, "loop")))
+	other := filepath.Join(disk, "caf\u00e9", "signup")
+	for _, away := range []bool{false, true} {
+		if away {
+			r.must(os.Rename(disk, disk+"-away"))
+			r.must(os.MkdirAll(filepath.Join(r.home, "signup"), 0o755))
+		}
+		for what, name := range names {
+			if !SameFolder(dir, name) || !SameFolder(name, dir) {
+				t.Errorf("%s, away: %t: %q", what, away, name)
+			}
+			if SameFolder(other, name) || SameFolder(name, r.home) || SameFolder(filepath.Dir(name), dir) {
+				t.Errorf("%s, away: %t: %q is another folder", what, away, name)
+			}
+		}
+		for _, path := range []string{"", "login", filepath.Join(r.home, "loop", "login"), filepath.Join(r.home, "signup")} {
+			if SameFolder(dir, path) {
+				t.Errorf("away: %t: %q is another folder", away, path)
+			}
+		}
+	}
+}
+
+// Git writes down where a worktree is, and MCPScope does too. The two can use other names for the same folder: somebody
+// made a link in its place, or typed other letters. Then MCPScope did not know that such a worktree was only away. It
+// said that everything is clean, and when the disk was back, Git showed the files with the access token in them.
+func TestAWorktreeThatIsAwayUnderAnotherName(t *testing.T) {
+	for _, what := range []string{"through a link", "with other letters", "in its other form", "with all three of it"} {
+		t.Run(what, func(t *testing.T) {
+			r := newSharedRepo(t)
+			disk := filepath.Join(r.home, "disk")
+			worktree := filepath.Join(disk, "caf\u00e9")
+			runGit(t, r.dir, "worktree", "add", "-q", "-b", "login", worktree)
+			r.write("../disk/caf\u00e9/.mcp.json", `{"mcpServers": {"postgres-local": `+r.postgres+`}}`)
+			name, there := r.otherNames(worktree)[what]
+			if !there {
+				t.Skip("this disk tells the two names apart")
+			}
+			before, lost := r.files(), keeps(t)
+			noted, err := filepath.Glob(filepath.Join(r.dir, ".git/worktrees/*/gitdir"))
+			r.must(err)
+			r.render(Options{})
+			r.must(os.WriteFile(noted[0], []byte(name+"/.git\n"), 0o644))
+
+			r.must(os.Rename(disk, disk+"-away"))
+			if left := leftOf(r.clean()); len(left) != 1 || left[0].Status != "skipped_missing" || len(lost) > 0 {
+				t.Errorf("the report does not say that the worktree is away: %+v %v", left, lost)
+			}
+			r.must(os.Rename(disk+"-away", disk))
+			if files := r.shown(worktree); len(files) > 0 {
+				t.Errorf("the worktree is back, and Git sees the access token in %v", files)
+			}
+			r.clean()
+			r.must(os.WriteFile(noted[0], []byte(before[noted[0]]), 0o644))
+			r.same("after the clean", r.files(), before)
+		})
+	}
+}
+
 // Git forgets a worktree that somebody removed. Then nobody waits for its folder any more.
 func TestAWorktreeThatIsRemovedLeavesNothing(t *testing.T) {
 	r := newSharedRepo(t)

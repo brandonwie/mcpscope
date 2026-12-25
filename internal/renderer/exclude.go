@@ -35,7 +35,7 @@ func ExcludeFile(dir, agent string) (path, line string, err error) {
 		return "", "", err
 	}
 	common, _ := gitrepo.CommonDir(place.Top)
-	below, err := filepath.Rel(place.Top, dir)
+	below, err := filepath.Rel(place.Top, realFile(dir))
 	if err != nil {
 		return "", "", err
 	}
@@ -264,7 +264,7 @@ func (r *reconciler) noteOldLines(folders []string) {
 	}
 	noted, others := false, []string{}
 	for key, rec := range everyReceipt(r.StateDir) {
-		if key == path {
+		if SameFolder(key, path) {
 			noted, others = true, append(others, rec.Lines...)
 		}
 	}
@@ -384,7 +384,7 @@ func awayLines(root, stateDir string) (lines []string) {
 		return nil
 	}
 	for key, rec := range everyReceipt(stateDir) {
-		if _, _, settings := rec.split(key); !settings && slices.Contains(away, rec.folder(key)) {
+		if _, _, settings := rec.split(key); !settings && isAmong(away, rec.folder(key)) {
 			lines = append(lines, "/"+hiddenFiles[rec.Vendor])
 		}
 	}
@@ -428,7 +428,7 @@ func DropExcludeLines(m *manifest.Manifest, path, root string, lines []string, s
 		}
 		for _, v := range repo.Vendors {
 			p, line, err := ExcludeFile(dir, v)
-			if err != nil || p != path {
+			if err != nil || !SameFolder(p, path) {
 				continue
 			}
 			if _, shared := SharedInGit(dir, v); shared == "" { // else MCPScope does not write it

@@ -147,7 +147,7 @@ func (r *reconciler) removedFolders() (dirs []string) {
 		return nil
 	}
 	away := awayWorktrees(common)
-	return slices.DeleteFunc(dirs, func(dir string) bool { return slices.Contains(away, dir) })
+	return slices.DeleteFunc(dirs, func(dir string) bool { return isAmong(away, dir) })
 }
 
 // gitFolder returns the Git folder of the repository. When its own folder is gone, only the receipts know that.

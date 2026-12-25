@@ -112,6 +112,44 @@ func TestAMovedFolder(t *testing.T) {
 	}
 }
 
+// A folder can have many names: through a link, or with other letters on most Mac disks. MCPScope knew its files only
+// under the name that somebody typed first. So a plain command that it had written counted as the owner's.
+func TestAFolderUnderAnotherName(t *testing.T) {
+	const slug = "web-app-login"
+	for name, order := range map[string][2]string{
+		"the repository": {"web-app", "web-app"},
+		"a worktree that was connected on its own": {slug, "web-app"},
+	} {
+		for _, what := range []string{"through a link", "with other letters", "with all three of it"} {
+			t.Run(name+" "+what, func(t *testing.T) {
+				r := newSharedRepo(t)
+				worktree := filepath.Join(r.home, slug)
+				runGit(t, r.dir, "worktree", "add", "-q", "-b", "login", worktree)
+				r.direct(".", "../"+slug)
+				r.onlyDirect()
+				folder := map[string]string{"web-app": r.dir, slug: worktree}[order[0]]
+				other, there := r.otherNames(folder)[what]
+				if !there {
+					t.Skip("this disk tells the two names apart")
+				}
+				before, main := r.files(), r.m.Repos["web-app"]
+				first := main
+				first.Path = strings.Replace(other, r.home, "$HOME", 1)
+				r.m.Repos[order[0]] = first
+				r.render(Options{})
+
+				if delete(r.m.Repos, order[0]); order[0] == slug {
+					r.must(TakeReceipts(r.m, slug, "web-app", Options{}))
+				}
+				r.m.Repos["web-app"] = main
+				r.render(Options{})
+				r.clean()
+				r.same("after the clean", r.files(), before)
+			})
+		}
+	}
+}
+
 // Many folders can move at once, and the files in them can be so much alike that only a few signs tell which
 // folder was which. Here the owner has postgres-local in one of them only.
 func TestFoldersThatMovedAtOnce(t *testing.T) {

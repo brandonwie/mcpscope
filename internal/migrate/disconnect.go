@@ -116,7 +116,7 @@ func handBack(m *manifest.Manifest, folder, was string, opts renderer.Options) (
 		var rep *renderer.Report
 		rep, err = renderer.Render(m, opts)
 		if rep != nil {
-			others := slices.DeleteFunc(renderer.Folders(m, keeper), func(dir string) bool { return dir == folder })
+			others := slices.DeleteFunc(renderer.Folders(m, keeper), func(dir string) bool { return renderer.SameFolder(dir, folder) })
 			for _, a := range rep.Actions {
 				if strings.HasPrefix(a.Status, "refused") && (within([]string{folder}, a.Path) || !within(others, a.Path)) {
 					blocked = append(blocked, fileNote(a))

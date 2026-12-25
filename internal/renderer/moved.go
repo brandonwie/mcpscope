@@ -16,18 +16,20 @@ import (
 // Without that nothing tells whose a plain command is: one of MCPScope looks like one of the owner. It returns the
 // receipts of the old names as they are after that.
 func (r *reconciler) followMoves(folders []string) (names []*reconciler) {
+	for _, key := range sortedKeys(r.files) {
+		rec := r.files[key]
+		delete(r.files, key)
+		r.take(key, rec, folders)
+	}
 	names = r.oldNames(folders)
 	for _, old := range names {
 		common, others := commonDir(r.root), false
 		for key, rec := range old.files {
-			own, known := r.files[key]
 			switch {
-			case rec.Vendor == "git" && rec.gitFolder(key) == common:
+			case rec.Vendor == "git" && SameFolder(rec.gitFolder(key), common):
 				r.note(key, linesIn(key, rec.Lines)...)
-			case slices.Contains(folders, rec.folder(key)):
-				if !known || rec.fit(key) > own.fit(key) { // that name wrote the file last
-					r.files[key] = rec
-				}
+			case isAmong(folders, rec.folder(key)):
+				r.take(key, rec, folders)
 				delete(old.files, key)
 			case rec.Vendor != "git":
 				others = true
@@ -55,11 +57,26 @@ func (r *reconciler) followMoves(folders []string) (names []*reconciler) {
 			rec.Path = path
 			r.files[path] = rec
 		}
-		if from != "" && !slices.Contains(awayWorktrees(commonDir(r.root)), from) { // else it can still come back
+		if from != "" && !isAmong(awayWorktrees(commonDir(r.root)), from) { // else it can still come back
 			maps.DeleteFunc(r.files, func(key string, _ receipt) bool { _, moved := was[key]; return moved })
 		}
 	}
 	return names
+}
+
+// take keeps a receipt under the path that its folder has among these: see SameFolder. When there are two about one file,
+// the last one that wrote it fits better. The entries in Claude Code's own settings have the path of their folder in them.
+func (r *reconciler) take(key string, rec receipt, folders []string) {
+	dir := rec.folder(key)
+	if _, _, settings := rec.split(key); !settings && !slices.Contains(folders, dir) {
+		if i := slices.IndexFunc(folders, func(f string) bool { return SameFolder(f, dir) }); i >= 0 {
+			key = folders[i] + strings.TrimPrefix(key, dir)
+			rec.Path = key
+		}
+	}
+	if own, known := r.files[key]; !known || rec.fit(key) > own.fit(key) {
+		r.files[key] = rec
+	}
 }
 
 // forget saves the receipts of old names without what is in those of the repository now.
@@ -87,7 +104,7 @@ func (r *reconciler) oldNames(folders []string) (names []*reconciler) {
 		}
 		path, text, _ := old.loadReceipts() // what nobody can read has no answer
 		old.save = func() error { _, err := old.saveReceipts(path, text); return err }
-		if slices.ContainsFunc(sortedKeys(old.files), func(key string) bool { return slices.Contains(folders, old.files[key].folder(key)) }) {
+		if slices.ContainsFunc(sortedKeys(old.files), func(key string) bool { return isAmong(folders, old.files[key].folder(key)) }) {
 			names = append(names, old)
 		}
 	}
