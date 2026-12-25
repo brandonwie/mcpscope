@@ -16,8 +16,7 @@ struct PanelRepo: View {
                 .contextMenu {
                     Button("Show in MCPScope") { store.leavePanel(for: .repos(repo.slug)) }
                     Divider()
-                    FolderMenuItems(path: repo.fullPath)
-                    CopyCommandButton(store.command(for: .repo(repo.slug)))
+                    RepositoryFolderItems(store: store, repo: repo)
                 }
                 .accessibilityLabel(repo.slug)
                 .accessibilityValue(isOpen ? "Open" : store.summary(of: repo).spoken)
