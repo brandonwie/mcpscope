@@ -8,7 +8,7 @@ final class StatusItemController: NSObject {
     private let host: any AppHost
     private let panel: PanelController
 
-    init(store: AppStore, host: any AppHost) {
+    init(store: AppStore, host: any AppHost, activator: WindowActivator) {
         self.store = store
         self.host = host
         panel = PanelController(name: "MCPScope", autosaveName: "MCPScope", width: Theme.panelWidth, maxHeight: Theme.panelMaxHeight) {
@@ -17,6 +17,7 @@ final class StatusItemController: NSObject {
         super.init()
         panel.onOpen = { store.surfaceAppeared(.panel) }
         panel.onClose = { store.surfaceDisappeared(.panel) }
+        panel.onQuestion = { activator.takeFocus(for: $0) }
         panel.secondaryMenu = { [unowned self] in smallMenu() }
         follow { [weak self] in self?.showState() }
     }

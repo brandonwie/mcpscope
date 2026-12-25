@@ -14,7 +14,9 @@ final class WindowActivator: NSObject {
         super.init()
         remember(NSWorkspace.shared.frontmostApplication)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(appActivated), name: NSWorkspace.didActivateApplicationNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(windowWillClose), name: NSWindow.willCloseNotification, object: nil)
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(windowWillClose), name: NSWindow.willCloseNotification, object: nil)
+        center.addObserver(self, selector: #selector(appHidden), name: NSApplication.didHideNotification, object: nil)
     }
 
     func present(_ window: NSWindow) {
@@ -35,10 +37,12 @@ final class WindowActivator: NSObject {
     /// True right after this object has opened the app again. Then no person has asked for a window.
     var hasReopenedApp: Bool { ProcessInfo.processInfo.systemUptime - lastReopen < 2 }
 
+    /// Brings the app to the front with this window, which must be on the screen already or appear right after this.
+    ///
     /// `NSApp.activate()` is only a request. macOS 27 refuses it after a click on the status item, after a key
     /// press in a panel, and a second after a click. Naming the app that is in front works in all these cases.
     /// `NSApp.isActive` is no help: it is true while a non-activating panel has the keyboard.
-    private func takeFocus(for window: NSWindow) {
+    func takeFocus(for window: NSWindow) {
         guard let front = NSWorkspace.shared.frontmostApplication, front != .current else { return NSApp.activate() }
         NSRunningApplication.current.activate(from: front, options: [])
 
@@ -75,6 +79,12 @@ final class WindowActivator: NSObject {
         guard !hasWindow else { return }
         giveFocusBack()
         NSApp.setActivationPolicy(.accessory)
+    }
+
+    /// An app that came to the front with a link or by opening it again stays in front after ⌘H, and the keyboard
+    /// works nowhere.
+    @objc private func appHidden() {
+        giveFocusBack()
     }
 
     /// Left alone, macOS sometimes picks another app than the one the user came from, or none.

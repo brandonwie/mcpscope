@@ -11,6 +11,8 @@ final class PanelController: NSObject {
     /// Runs before the first frame of the panel.
     var onOpen: () -> Void = {}
     var onClose: () -> Void = {}
+    /// Runs instead of opening while the app asks a question. The click on the icon has taken the keyboard from it.
+    var onQuestion: (NSWindow) -> Void = { _ in }
     /// Makes the menu for a right click or Control-click on the icon. Without it these clicks open the panel too.
     var secondaryMenu: (() -> NSMenu)?
 
@@ -50,8 +52,11 @@ final class PanelController: NSObject {
 
     func open() {
         guard !isOpen, let (icon, screen) = statusItem.place else { return }
-        // While the app asks a question, the panel would not react to anything.
-        guard NSApp.modalWindow == nil else { return MenuBarSession.end(on: statusItem) }
+        if let question = NSApp.modalWindow {
+            // The panel would not react to anything now.
+            MenuBarSession.end(on: statusItem)
+            return onQuestion(question)
+        }
         let place = PanelPlacement.place(under: icon, on: screen, width: width)
         topLeft = place.topLeft
         visit.maxHeight = min(maxHeight, place.maxHeight)
@@ -130,6 +135,8 @@ final class PanelController: NSObject {
     }
 
     private func showSecondaryMenu() {
+        // While the app asks a question, the menu would wait and open after the answer.
+        guard NSApp.modalWindow == nil else { return }
         // After the current event: macOS 27 loses a later click when a menu tracks inside the button's action.
         RunLoop.main.perform(inModes: [.default]) { [weak self] in
             MainActor.assumeIsolated {

@@ -10,7 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let loginItem = LoginItem()
     private lazy var store = AppStore(daemon: service, host: self)
     private lazy var menu = MainMenu(store: store, host: self)
-    private lazy var statusItem = StatusItemController(store: store, host: self)
+    private lazy var statusItem = StatusItemController(store: store, host: self, activator: activator)
     private lazy var mainWindow = WindowController(.window, store: store) { [unowned self] in .main(store: store) }
     private lazy var settingsWindow = WindowController(.settings, store: store) { [unowned self] in
         .settings(store: store, loginItem: loginItem)
