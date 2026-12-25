@@ -250,13 +250,10 @@ func (d *Daemon) initializeMCP(w http.ResponseWriter, key scope, req rpcRequest,
 	_ = json.Unmarshal(req.Params, &initParams)
 	proto := negotiateProtocol(initParams.ProtocolVersion)
 
-	info := map[string]any{"name": manifest.GatewayServerName, "version": version.Version}
+	info := map[string]string{"name": manifest.GatewayServerName, "version": version.Version}
 	// An older `mcpscope verify`, which calls itself mcpscope-verify, knows no other name.
 	if key.server != gatewayScopeID && initParams.ClientInfo.Name != "mcpscope-verify" {
-		info["name"] = broker.NameForAgents(d.describe(key.server).Name)
-		if proto >= "2025-06-18" { // the first version that has a title
-			info["title"] = info["name"]
-		}
+		info = broker.InfoForAgents(d.describe(key.server).Name, proto)
 	}
 
 	caps := map[string]any{

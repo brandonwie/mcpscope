@@ -472,8 +472,17 @@ func (c *Client) SyncCatalog(ctx context.Context, m *manifest.Manifest) (*SyncRe
 	return res, nil
 }
 
-// NameForAgents is the name that the address of one server has for an agent. A person can read it.
+// NameForAgents is the name that a server behind MCPScope has for an agent. A person can read it.
 func NameForAgents(server string) string { return server + " (MCPScope)" }
+
+// InfoForAgents is how such a server introduces itself in this version of the protocol.
+func InfoForAgents(server, protocol string) map[string]string {
+	info := map[string]string{"name": NameForAgents(server), "version": version.Version}
+	if protocol >= "2025-06-18" { // the first one that has a title
+		info["title"] = info["name"]
+	}
+	return info
+}
 
 // ProbeEndpointMCP sends a real Streamable HTTP MCP `initialize` + `tools/list` probe
 // directly over loopback TCP to the exact rendered endpoint URL (never via UDS).
