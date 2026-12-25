@@ -90,7 +90,7 @@ var reasons = []struct {
 	{regexp.MustCompile(`deadline exceeded|timed? ?out|[Tt]imeout`), Words{Cause: "{server} did not answer in time", Fix: "Try again later, or check your network"}},
 	{regexp.MustCompile(`^refresh token failed .*: parse |^refresh token failed .*missing access_token`), wrongLogin},
 	{regexp.MustCompile(`^decode upstream JSON-RPC: EOF$`), notMCP},
-	{regexp.MustCompile(`connection reset|broken pipe|EOF|closed network connection|server closed`), Words{Cause: "{server} closed the connection", Fix: "Try again later"}},
+	{regexp.MustCompile(`connection reset|connection lost|stream error|broken pipe|EOF|closed network connection|closed the connection|server closed`), Words{Cause: "{server} closed the connection", Fix: "Try again later"}},
 	{regexp.MustCompile(`session expired`), Words{Cause: "{server} ended the session", Fix: "Try again"}},
 	{regexp.MustCompile(`JSON-RPC|SSE|malformed|invalid character|^json: `), notMCP},
 	{regexp.MustCompile(`^refresh token failed`), wrongLogin},

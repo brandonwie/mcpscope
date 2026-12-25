@@ -34,6 +34,9 @@ func SignInRefused(raw string) bool { return signInRefused.MatchString(raw) }
 // KeyRefused reports that the server did not accept the saved key.
 func KeyRefused(raw string) bool { return keyRefused.MatchString(raw) }
 
+// NotMCP reports an answer that is no reply of an MCP server, such as a web page.
+func NotMCP(raw string) bool { return Server{}.Explain(raw) == Server{}.words(notMCP, "") }
+
 // Matters reports whether the last error of a server can keep agents from using it. While the
 // server is connected and has tools, one request that it refused or that an agent gave up is
 // harmless.

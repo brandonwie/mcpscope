@@ -108,6 +108,30 @@ func TestSignInRefused(t *testing.T) {
 	}
 }
 
+// A connection that broke says nothing about the server, and a whole answer of the wrong kind does.
+func TestNotMCP(t *testing.T) {
+	for raw, want := range map[string]bool{
+		"decode upstream JSON-RPC: invalid character '<' looking for beginning of value": true,
+		"decode upstream JSON-RPC: EOF":                                 true,
+		"unexpected upstream JSON-RPC ID":                               true,
+		"missing upstream JSON-RPC result":                              true,
+		"json: cannot unmarshal string into Go struct field .Tools":     true,
+		"decode upstream JSON-RPC: unexpected EOF":                      false,
+		"decode upstream JSON-RPC: context deadline exceeded":           false,
+		"decode upstream JSON-RPC: http2: client connection lost":       false,
+		"reading upstream SSE response 7: EOF":                          false,
+		"EOF":                                                           false,
+		"upstream linear HTTP 503":                                      false,
+		"upstream RPC error -32000: missing upstream JSON-RPC result":   false,
+		"dial tcp: lookup linear.example on 1.1.1.1:53: no such host":   false,
+		"http2: server sent GOAWAY and closed the connection; NO_ERROR": false,
+	} {
+		if got := NotMCP(raw); got != want {
+			t.Errorf("NotMCP(%q) = %v", raw, got)
+		}
+	}
+}
+
 func TestMatters(t *testing.T) {
 	const refused, noList = "upstream RPC error -32000: not ready", "upstream RPC error -32601: Method not found"
 	for _, tc := range []struct {
@@ -150,6 +174,8 @@ func TestExplain(t *testing.T) {
 		{"connection refused", "dial tcp 127.0.0.1:9: connect: connection refused", "linear refused the connection. Check that it runs, and the address with: mcpscope status"},
 		{"connection lost", "read tcp 192.0.2.7:52344->192.0.2.1:443: read: connection reset by peer", "linear closed the connection. Try again later"},
 		{"no answer at all", "EOF", "linear closed the connection. Try again later"},
+		{"HTTP/2 connection lost", "decode upstream JSON-RPC: http2: client connection lost", "linear closed the connection. Try again later"},
+		{"HTTP/2 stream lost", "decode upstream JSON-RPC: stream error: stream ID 5; INTERNAL_ERROR; received from peer", "linear closed the connection. Try again later"},
 		{"time limit", "context deadline exceeded", "linear did not answer in time. Try again later, or check your network"},
 		{"slow connection", "dial tcp 192.0.2.1:443: i/o timeout", "linear did not answer in time. Try again later, or check your network"},
 		{"slow encryption", "net/http: TLS handshake timeout", "linear did not answer in time. Try again later, or check your network"},
