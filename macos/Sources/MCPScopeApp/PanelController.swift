@@ -141,10 +141,9 @@ final class PanelController: NSObject {
         RunLoop.main.perform(inModes: [.default]) { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, let menu = self.secondaryMenu?() else { return }
-                if MenuBarSession.isAvailable(on: self.statusItem) {
+                if MenuBarSession.isAvailable(on: self.statusItem), let icon = self.statusItem.place?.icon {
                     // Lending the menu to the status item would also open the panel here. The offsets put it
                     // where macOS 27 puts the menu of a status item.
-                    let icon = self.statusItem.iconFrame
                     menu.popUp(positioning: nil, at: NSPoint(x: icon.minX - 5, y: icon.minY - 18), in: nil)
                 } else {
                     self.statusItem.menu = menu
