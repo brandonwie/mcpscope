@@ -70,9 +70,12 @@ type LoginOptions struct {
 }
 
 type pendingLogin struct {
-	cancel  context.CancelFunc
-	servers []*http.Server
+	cancel    context.CancelFunc
+	listeners []net.Listener
 }
+
+// lastAnswer is how long the browser has to load the page that says what came of a sign-in.
+const lastAnswer = 2 * time.Second
 
 // Manager coordinates OAuth 2.1 discovery, PKCE browser login, and singleflight token refresh.
 type Manager struct {
@@ -441,7 +444,7 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 	for range listeners {
 		servers = append(servers, &http.Server{Handler: mux})
 	}
-	pl := &pendingLogin{cancel: cancel, servers: servers}
+	pl := &pendingLogin{cancel: cancel, listeners: listeners}
 	m.mu.Lock()
 	m.activeLogins[serverID] = pl
 	m.mu.Unlock()
@@ -455,14 +458,18 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 	}
 	go func() {
 		<-loginCtx.Done()
-		for _, srv := range servers {
-			_ = srv.Close()
-		}
 		m.mu.Lock()
 		if cur, ok := m.activeLogins[serverID]; ok && cur == pl {
 			delete(m.activeLogins, serverID)
 		}
 		m.mu.Unlock()
+		ctx, done := context.WithTimeout(context.Background(), lastAnswer)
+		defer done()
+		for _, srv := range servers {
+			if srv.Shutdown(ctx) != nil {
+				_ = srv.Close()
+			}
+		}
 	}()
 
 	browserOpened := false
@@ -488,10 +495,10 @@ func (m *Manager) CancelLogin(serverID string) {
 	delete(m.activeLogins, serverID)
 	m.mu.Unlock()
 	if ok && pl != nil {
-		pl.cancel()
-		for _, srv := range pl.servers {
-			_ = srv.Close()
+		for _, l := range pl.listeners {
+			_ = l.Close() // The next sign-in can need the same port at once.
 		}
+		pl.cancel()
 	}
 }
 

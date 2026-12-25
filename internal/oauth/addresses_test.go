@@ -171,6 +171,45 @@ func TestASignInPageOfAnotherServer(t *testing.T) {
 	}
 }
 
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Somebody ends a sign-in while the browser loads its last page. The browser gets a page that says why, and
+// not a connection that breaks off.
+func TestEndedSignInStillAnswers(t *testing.T) {
+	m, own := signInServer(t, false, nil)
+	web, asked := m.HTTPClient.Transport, make(chan struct{})
+	m.HTTPClient.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/token" {
+			return web.RoundTrip(r)
+		}
+		close(asked)
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})
+	start, err := m.StartLogin(context.Background(), "notion", own+"/mcp", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := url.Parse(start.AuthURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		<-asked
+		m.CancelLogin("notion")
+	}()
+	resp, err := http.Get(start.RedirectURI + "?" + url.Values{"code": {"code-1"}, "state": {page.Query().Get("state")}}.Encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if text, err := io.ReadAll(resp.Body); err != nil || resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(text), "Token exchange failed") {
+		t.Errorf("HTTP %d, error %v: %s", resp.StatusCode, err, text)
+	}
+}
+
 // TestOpenBrowserOpensOnlyWebPages uses addresses for which nothing would happen without the check.
 func TestOpenBrowserOpensOnlyWebPages(t *testing.T) {
 	for _, address := range []string{"no-such-program://x", "/no/such/file", "-no-such-option"} {
