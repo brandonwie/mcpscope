@@ -121,7 +121,7 @@ func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
 	if err != nil {
 		if _, e := gitrepo.Locate(wt); !errors.Is(e, gitrepo.ErrNotGit) && !errors.Is(e, os.ErrNotExist) {
 			at.blocked = true
-			return at, r.leave(v, wt, path, "refused_tracked", fmt.Sprintf(unknownReason, err), "")
+			return at, r.leave(v, wt, path, "refused_tracked", fmt.Sprintf(unknownReason, err), repairWorktree(wt))
 		}
 		if !r.clean { // else nothing is shared without Git
 			at.blocked = true

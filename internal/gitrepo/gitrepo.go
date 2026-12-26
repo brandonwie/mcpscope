@@ -71,13 +71,18 @@ func CommonDir(root string) (dir string, linked bool) {
 	if _, err := os.Stat(filepath.Join(own, "HEAD")); err != nil {
 		return "", false
 	}
-	if common := ReadPath(filepath.Join(own, "commondir"), ""); common != "" {
-		if real, err := filepath.EvalSymlinks(common); err == nil {
-			common = real
-		}
-		return common, true
+	way := filepath.Join(own, "commondir") // only a linked worktree has it
+	if _, err := os.Lstat(way); errors.Is(err, os.ErrNotExist) {
+		return own, false
 	}
-	return own, false
+	common := ReadPath(way, "")
+	if common == "" { // the computer went down while Git wrote it, or nobody may read it
+		common = filepath.Dir(filepath.Dir(own)) // of .git/worktrees/<name>
+	}
+	if real, err := filepath.EvalSymlinks(common); err == nil {
+		common = real
+	}
+	return common, true
 }
 
 // gitDir returns the Git folder of the working tree at root alone, or "".

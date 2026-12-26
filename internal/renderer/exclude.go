@@ -430,7 +430,7 @@ func everyReceipt(stateDir string) iter.Seq2[string, receipt] {
 // repository shares with all its worktrees. A line stays when one of these folders is connected and
 // needs it. It also stays when it hides a file with entries of MCPScope: a disconnect can leave such
 // a file, and the access token is in it. left are the lines that stay only for that. root is one of
-// the folders, because Git does not list the one of a submodule. TempLine stays as long as another line does.
+// the folders, because Git does not note the one of a submodule. TempLine stays as long as another line does.
 func (o Options) DropExcludeLines(m *manifest.Manifest, path, root string, lines []string) (left []string, err error) {
 	if text, err := readFile(path); text == nil || err != nil || len(lines) == 0 {
 		return nil, err
@@ -452,7 +452,13 @@ func (o Options) DropExcludeLines(m *manifest.Manifest, path, root string, lines
 		}
 	}
 	token, _ := manifest.ReadLocalToken(o.StateDir, m.Broker.LocalTokenFile) // without one, no file has it
-	folders, away := append(LinkedWorktrees(filepath.Dir(filepath.Dir(path))), root), awayLines(root, o.StateDir)
+	common, away := filepath.Dir(filepath.Dir(path)), awayLines(root, o.StateDir)
+	folders := []string{root, strings.TrimSuffix(common, "/.git")}
+	for _, wt := range gitrepo.Worktrees(common) { // Git itself lists none of them when it cannot read one
+		if wt.Folder != "" {
+			folders = append(folders, wt.Folder)
+		}
+	}
 	for _, line := range lines {
 		if !needed[line] && (slices.Contains(away, line) || slices.ContainsFunc(folders, func(dir string) bool { return hides(dir, line, token) })) {
 			left = append(left, line)

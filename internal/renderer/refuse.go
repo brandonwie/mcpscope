@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/words"
 )
@@ -155,6 +156,20 @@ func OpenCommand(path string) string {
 		return "chmod u+rwx " + ShellPath(path)
 	}
 	return "chmod u+rw " + ShellPath(path)
+}
+
+// repairWorktree returns the command after which Git works in a linked worktree again, when the way from there to the shared
+// folder is lost. Else it returns "".
+func repairWorktree(wt string) string {
+	own := gitrepo.ReadPath(filepath.Join(wt, ".git"), "gitdir:")
+	way := filepath.Join(own, "commondir")
+	switch text, err := os.ReadFile(way); {
+	case own == "" || errors.Is(err, os.ErrNotExist) || len(text) > 0:
+		return ""
+	case err != nil:
+		return OpenCommand(way)
+	}
+	return "echo ../.. > " + ShellPath(way)
 }
 
 // Advice says how to repair a file, at the end of a line about it. It is empty when there is no way.
