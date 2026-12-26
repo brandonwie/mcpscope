@@ -103,7 +103,10 @@ extension MCPScopeSmoke {
         try expect(!new.isFirstStart && new.repos.isEmpty, "damaged settings are no first start")
         (cli.problem, cli.state.hasLegacyHome) = (nil, true)
         await new.refresh().value
-        try expect(!new.isFirstStart && new.repos.isEmpty, "the data of an old version must move before anything else")
+        try expect(!new.isFirstStart && new.repos.isEmpty && !new.canUseSettings, "the data of an old version must move before anything else")
+        cli.state.hasLegacyHome = false
+        await new.refresh().value
+        try expect(new.isFirstStart && new.canUseSettings, "after the move Connect works")
     }
 
     private static func checkLastBackup(_ cli: PageBackend, _ store: AppStore) async throws {

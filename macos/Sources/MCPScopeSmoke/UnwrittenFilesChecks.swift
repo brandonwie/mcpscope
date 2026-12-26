@@ -59,9 +59,15 @@ extension MCPScopeSmoke {
         cli.checks = [("render.drift", "fail", "x", "Some config files are out of date: a.", "x")]
         cli.files = [("docs-site", "claude", ".mcp.json", "refused_drift", "somebody changed the entry notion")]
         try expect(await titles() == [unwritten["title"]!, "A config file of docs-site was changed by hand"], "another repository is another problem")
+        try expect(headline("web-app", store).button == "Rewrite Config Files", "and says nothing about the files of this one")
         cli.files = [("web-app", "claude", ".mcp.json", "refused_drift", "somebody changed the entry notion")]
         try expect(await titles() == ["A config file of web-app was changed by hand"], "only the line that names the file")
         try expect(store.overviewAnswer.lines.map(\.title) == [unwritten["title"]!] && fact().value == "1 needs a look", "once on Overview: \(store.overviewAnswer)")
+        try expect(headline("web-app", store).button == "Review…" && store.repairsInAnswer(for: store.repo("web-app")!) == [.review],
+                   "Health and the page offer the same, because MCPScope would only leave the file alone")
+        cli.files.append(("web-app", "codex", ".codex/config.toml", "would_update", ""))
+        await store.loadConfigFiles().value
+        try expect(headline("web-app", store).button == "Rewrite Config Files", "there is another file to write")
     }
 
     private static func checkRewriteOfOne(_ cli: PageBackend, _ store: AppStore) async throws {

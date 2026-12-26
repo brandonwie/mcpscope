@@ -24,17 +24,20 @@ public struct ServerDraft: Equatable, Sendable {
     public func problem(names taken: [String]) -> String? {
         let name = name.trimmed
         if name.isEmpty { return "Enter a name." }
-        guard name.wholeMatch(of: #/[A-Za-z0-9][A-Za-z0-9._-]{0,63}/#) != nil else {
+        guard name.wholeMatch(of: #/[A-Za-z0-9._-]+/#) != nil else {
             return "A name has letters, digits, dots, hyphens and underscores, and no spaces."
         }
+        if name.hasPrefix(".") || name.hasPrefix("-") || name.hasPrefix("_") { return "A name starts with a letter or a digit." }
+        if name.count > 64 { return "A name has 64 characters at most." }
         if taken.contains(name) { return "There is a server called \(name) already." }
         switch kind {
         case .remote:
             if address.trimmed.isEmpty { return "Enter the web address of the server." }
+            guard address.contains("://") else { return "The address must start with https://." }
             guard let url = URL(string: address.trimmed), let host = url.host(), !host.isEmpty else { return "This is not a web address." }
             let isLocal = ["localhost", "127.0.0.1", "::1"].contains(host)
             guard url.scheme == "https" || (url.scheme == "http" && isLocal) else { return "The address must start with https://." }
-            if usesKey, keyHeader.trimmed.isEmpty { return "Enter the name of the header." }
+            if usesKey, let problem = HeaderName.problem(keyHeader) { return problem }
             if usesKey, key.trimmed.isEmpty { return "Enter the key." }
         case .local:
             if command.trimmed.isEmpty { return "Enter the command that starts the server." }

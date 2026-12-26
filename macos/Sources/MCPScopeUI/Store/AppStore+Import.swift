@@ -108,10 +108,11 @@ extension AppStore {
             runImport(draft, removing: false)
             return
         }
-        ask("Add these servers and remove them from your global settings?",
-            "MCPScope makes a backup first. Then it removes the chosen remote servers from the global settings of Claude Code, "
-                + "Codex and Antigravity. Every repository that MCPScope does not manage loses them.\n\n"
-                + "Local servers stay. The settings of Cursor, VS Code and Claude Desktop do not change.",
+        let only = draft.selected.count == 1 ? draft.selected[0].name : nil
+        ask("Add \(only ?? "these servers") and remove \(only == nil ? "them" : "it") from your global settings?",
+            "MCPScope makes a backup first. Then it removes \(only ?? "the chosen remote servers") from the global settings of Claude Code, "
+                + "Codex and Antigravity. Every repository that MCPScope does not manage loses \(only == nil ? "them" : "it").\n\n"
+                + "\(only == nil ? "Local servers stay. " : "")The settings of Cursor, VS Code and Claude Desktop do not change.",
             button: "Import and Remove", isDestructive: true, about: .global(.importing)) { [self] in
             runImport(draft, removing: true)
         }

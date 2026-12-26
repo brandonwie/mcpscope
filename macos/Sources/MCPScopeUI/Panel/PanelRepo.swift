@@ -119,6 +119,8 @@ private struct SummaryLine: View {
             }
             if last + 1 < summary.names.count { Text("+\(summary.names.count - last - 1)") }
         }
+        // A symbol makes one part wider than its share, and SwiftUI would cut the name beside it, also when there is room.
+        .fixedSize()
     }
 
     @ViewBuilder

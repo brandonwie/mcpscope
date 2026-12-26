@@ -12,10 +12,8 @@ extension Notice {
 
 extension AppStore {
     /// The repo of the first of these files that the Connect page can repair, as the command of the tool does.
-    func repoToReview(for files: [FileNote]?) -> String? {
-        files?.first { $0.repair?.hasPrefix("mcpscope adopt ") == true }.flatMap { file in
-            repos.first { file.path.hasPrefix($0.fullPath + "/") }?.slug
-        }
+    func repoToReview(for files: [FileNote]?) -> RepoRow? {
+        files?.first { $0.repair?.hasPrefix("mcpscope adopt ") == true }.flatMap { file in repos.first { file.isIn($0.fullPath) } }
     }
 }
 
@@ -23,17 +21,19 @@ extension FileNote {
     /// The repair of the tool is to use the user's own Claude Code settings instead of this file.
     var offersOwnClaudeSettings: Bool { repair?.hasSuffix("--claude-local-fallback") == true }
 
-    /// The file, why it stays, and what helps.
-    func line(byHand: String? = nil) -> String { line(place, byHand) }
+    /// The file, why it stays, and what helps. The notice has the button Review… for the folder `reviewed`, which needs no command.
+    func line(byHand: String? = nil, reviewed: String? = nil) -> String { line(place, byHand, reviewed) }
 
     /// The same about a file that could not get these servers.
-    func line(without servers: String) -> String {
-        line("\(place) is out of date, so \(agent.isEmpty ? "its agents do" : "\(Agent.name(of: agent)) does") not get \(servers) there", nil)
+    func line(without servers: String, reviewed: String? = nil) -> String {
+        line("\(place) is out of date, so \(agent.isEmpty ? "its agents do" : "\(Agent.name(of: agent)) does") not get \(servers) there", nil, reviewed)
     }
 
+    fileprivate func isIn(_ folder: String) -> Bool { path.hasPrefix(folder + "/") }
     private var place: String { (path as NSString).abbreviatingWithTildeInPath }
-    private func line(_ what: String, _ byHand: String?) -> String {
-        let help = repair.flatMap { $0.isEmpty ? nil : repairWords + $0 } ?? byHand
+    private func line(_ what: String, _ byHand: String?, _ reviewed: String?) -> String {
+        var help = byHand
+        if let repair, !repair.isEmpty { help = reviewed.map(isIn) == true ? nil : repairWords + repair }
         return "\(what): \(reason)." + (help.map { " \($0)" } ?? "")
     }
 }
@@ -49,15 +49,17 @@ extension RemoveRepoResult {
 }
 
 extension DisallowResult {
-    var lines: [String] {
+    func lines(reviewed: String?) -> [String] {
         (changedRepos.isEmpty ? [] : ["Agents in \(changedRepos.inWords) start it themselves, in new sessions."])
-            + (left ?? []).map { $0.line(without: server) } + (notes ?? [])
+            + (left ?? []).map { $0.line(without: server, reviewed: reviewed) } + (notes ?? [])
     }
     var isIncomplete: Bool { left?.isEmpty == false || notes?.isEmpty == false }
 }
 
 extension RemoveServerResult {
-    var lines: [String] { (skipped ?? []) + (left ?? []).map { $0.line(byHand: "Take \(server) out of it by hand.") } }
+    func lines(reviewed: String?) -> [String] {
+        (skipped ?? []) + (left ?? []).map { $0.line(byHand: "Take \(server) out of it by hand.", reviewed: reviewed) }
+    }
 }
 
 extension AgentsResult {

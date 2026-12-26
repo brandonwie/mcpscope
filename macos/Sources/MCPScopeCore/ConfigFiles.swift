@@ -4,6 +4,8 @@ import Foundation
 /// them. The check changes nothing.
 public struct ConfigFilesReport: Codable, Equatable, Sendable {
     public let files: [ConfigFile]
+    /// Why a rewrite broke off, such as a folder that nobody may write to. The files after that one are not in the list.
+    public var problem: String?
 
     enum CodingKeys: String, CodingKey {
         case files = "actions"

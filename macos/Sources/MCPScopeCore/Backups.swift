@@ -10,6 +10,11 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
         case disconnectedRepo(String)
         /// Other agents get the servers of the repo since then.
         case changedAgents(String)
+        /// Git or somebody else replaced or deleted config files of the repo, and with them servers of the user. The backup has
+        /// only these servers.
+        case lostServers(String)
+        /// A restore put such servers back.
+        case foundServers(String)
         case importedServers
         case movedHome
         /// The server left the catalog and all repos.
@@ -52,6 +57,8 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
         case "read_only": return .madeReadOnly(repoSlug)
         case "disconnect": return .disconnectedRepo(repoSlug)
         case "agents": return .changedAgents(repoSlug)
+        case "lost": return .lostServers(repoSlug)
+        case "restore" where items.contains(where: \.isLost): return .foundServers(repoSlug)
         case "remove": return .removedServer(server ?? "a server")
         case "start_over": return .startedOver
         case "trust": return .trustedRepo(repoSlug)
@@ -95,6 +102,15 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
 }
 
 public struct BackupItem: Codable, Equatable, Sendable {
+    /// One server in a config file.
+    public struct Entry: Codable, Equatable, Sendable { public let name: String }
+
+    /// The servers of the user in a file that Git or somebody else replaced or deleted.
+    public var isLost: Bool { kind == "lost_servers" }
+    /// The names of these servers. In the backup of a restore they are the ones that it put back.
+    public var lostServers: [String] { isLost ? (removedEntries ?? addedEntries ?? []).map(\.name) : [] }
+    let removedEntries, addedEntries: [Entry]?
+
     public let kind: String
     public let vendor: String?
     public let originalPath: String
@@ -109,6 +125,7 @@ public struct BackupItem: Codable, Equatable, Sendable {
     public var isGlobalConfig: Bool { kind == "global_config" || isCodexTrust }
 
     enum CodingKeys: String, CodingKey {
+        case removedEntries = "removed_entries", addedEntries = "added_entries"
         case kind, vendor
         case originalPath = "original_path"
         case entryType = "entry_type"

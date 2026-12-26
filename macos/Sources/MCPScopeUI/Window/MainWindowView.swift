@@ -15,9 +15,11 @@ public struct MainWindowView: View {
         }
         .showsQuestions(of: store)
         .environment(store)
-        // Somebody may have moved a folder in the Finder, or turned a server off in T3 Code. No event of the service says so.
+        // Somebody may have moved a folder in the Finder, repaired a config file, or turned a server off in T3 Code. No event of
+        // the service says so.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             store.reload(includingSetup: true)
+            if !store.configFiles.isLoading { store.loadConfigFiles() }
         }
     }
 

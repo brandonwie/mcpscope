@@ -11,6 +11,7 @@ extension MCPScopeSmoke {
         try await checkStartingService()
         try await checkFileFindings()
         try await checkRewrite()
+        try await checkLostServers()
         try await checkUnreadableState()
         try await checkSupportReport()
     }
@@ -39,8 +40,8 @@ extension MCPScopeSmoke {
         var health = store.healthSummary
         try expect(health.findings.map(\.title) == ["Sign in to linear", "Codex does not trust these folders yet", "sentry needs a sign-in"],
                    "each problem once, in the words of the status, and an unused server last: \(health.findings.map(\.title))")
-        try expect(health.findings.map(\.button) == ["Sign In", nil, "Sign In"] && health.findings.map(\.glyph) == [.problem, .problem, nil],
-                   "a symbol only for what needs somebody")
+        try expect(health.findings.map(\.button) == ["Sign In", nil, "Sign In"] && health.findings.map(\.glyph) == [.problem, .note, nil],
+                   "an alarm only for what needs somebody")
         try expect(health.findings[1].detail == "/tmp/web-app\nOpen Codex once." && health.findings[2].detail == "No agent uses it through MCPScope now.",
                    "what to do about it: \(health.findings.map(\.detail))")
         try expect(health.findings.map(\.command) == ["mcpscope login linear", nil, "mcpscope login sentry"], "the command that does the same")
@@ -51,7 +52,7 @@ extension MCPScopeSmoke {
         await store.refresh().value
         health = store.healthSummary
         try expect(health.findings.map(\.title) == ["Codex does not trust these folders yet", "linear needs a sign-in", "sentry needs a sign-in"]
-            && health.findings.map(\.glyph) == [.problem, nil, nil], "a server of a read-only repo needs nobody: \(health.findings)")
+            && health.findings.map(\.glyph) == [.note, nil, nil], "a server of a read-only repo needs nobody: \(health.findings)")
 
         // The user signs in. The checks have not run again yet.
         cli.readOnly = []
@@ -61,10 +62,13 @@ extension MCPScopeSmoke {
         try expect(store.healthSummary.findings.map(\.title) == ["Codex does not trust these folders yet"], "the newer state: \(store.healthSummary.findings.map(\.title))")
 
         cli.state.paused = ["notion"]
+        cli.checks.append(("claude.needs_auth_cache", "warn", "x in /tmp/cache.json", "Claude Code remembers old sign-in problems.", "Delete it."))
         cli.state.revision += 1
         await store.refresh().value
+        await store.loadHealth().value
         health = store.healthSummary
-        try expect(health.findings.map(\.button) == [nil, "Resume"] && health.findings[1].glyph == .paused, "a choice comes after the problems")
+        try expect(health.findings.map(\.button) == ["Show in Finder", "Resume", nil] && health.findings.map(\.glyph) == [.problem, .paused, .note],
+                   "a choice comes after the problems, and what is only good to know comes last: \(health.findings)")
 
         cli.state.paused = []
         cli.checks = [("manifest.validate", "ok", "", "a", ""), ("broker.server.notion", "warn", "not registered in mcpscope daemon",
@@ -194,6 +198,16 @@ extension MCPScopeSmoke {
         }
         cli.readOnly = []
 
+        // Connect removes it only for a repository that has the server, and no repository has this one.
+        cli.conflicts = [("web-app", "global_direct_shadows_or_duplicates", "claude", "sentry", "x")]
+        cli.state.revision += 1
+        await store.refresh().value
+        await store.loadConfigFiles().value
+        await store.loadAudit().value
+        try expect(store.healthSummary.findings.map(\.button) == [nil] && store.healthSummary.findings[0].glyph == .problem
+            && store.healthSummary.findings[0].detail?.hasSuffix(" does not stop it. Remove it there if no other repository needs it.") == true,
+            "what to do without a button: \(store.healthSummary.findings)")
+
         // MCPScope does not serve Cursor, so nothing is wrong there.
         cli.conflicts = [("web-app", "global_direct_shadows_or_duplicates", "cursor", "notion", "x"), ("web-app", "direct_url_bypassing_broker", "cursor", "linear", "x")]
         cli.state.revision += 1
@@ -231,6 +245,76 @@ extension MCPScopeSmoke {
         try expect(first.title == "Some config files are out of date" && first.detail == "a" && first.button == "Rewrite", "the words of the check: \(first)")
     }
 
+    /// Git replaces or deletes a config file that MCPScope hides from it, and servers of the user are gone with it.
+    private static func checkLostServers() async throws {
+        let cli = PageBackend(), store = await makePageStore(cli)
+        cli.state.signedOut = []
+        cli.state.revision += 1
+        await store.refresh().value
+        let text = "/tmp/web-app: these servers of yours are gone, because Git or somebody else replaced or deleted the file: figma and wiki in /tmp/web-app/.mcp.json."
+        cli.checks = [("render.lost", "warn", "x", text, "Put a copy into a backup with: mcpscope render --repo web-app")]
+        cli.conflicts = [("web-app", "lost_servers", "", "", text)]
+        cli.remedies["lost_servers"] = "Put a copy into a backup with: mcpscope render --repo web-app"
+        await loadChecks(store)
+        var found = store.healthSummary.findings
+        try expect(found.map(\.title) == ["Servers of yours are gone from web-app"] && found.map(\.button) == ["Rewrite"]
+            && found[0].detail?.hasPrefix("Git or somebody else replaced or deleted the file: figma and wiki in /tmp/web-app/.mcp.json.\n") == true,
+            "which servers are gone, told once: \(found)")
+
+        // The rewrite puts them into a backup, and then the page of that backup brings them back.
+        cli.remedies["lost_servers"] = "A backup has a copy: `mcpscope restore backup-9` puts it back, or says where it is. To go on without it: `mcpscope backups delete backup-9`."
+        await store.rewriteConfigFiles().value
+        try await eventually("a new look at the agents after a rewrite") { store.healthSummary.findings.map(\.repair) == [.open(.backups("backup-9"))] }
+        found = store.healthSummary.findings
+        try expect(found[0].detail?.hasSuffix("\nA backup has a copy.") == true, "no command for the terminal: \(found)")
+
+        // The report about each repository leaves out one that is not connected any more.
+        let one = "/tmp/old-app: this server of yours is gone, because Git or somebody else replaced or deleted the file: wiki in /tmp/old-app/.mcp.json."
+        cli.conflicts.append(("old-app", "lost_servers", "", "", one))
+        await store.loadAudit().value
+        found = store.healthSummary.findings
+        try expect(found.map(\.title) == ["Servers of yours are gone from web-app", "A server of yours is gone from old-app"], "one server, and two: \(found)")
+
+        cli.conflicts = []
+        await store.loadAudit().value
+        found = store.healthSummary.findings
+        try expect(found.map(\.title) == ["Servers of yours are gone"] && found[0].detail == text + "\nPut a copy into a backup with: mcpscope render --repo web-app",
+                   "the words of the check, when nothing else knows it: \(found)")
+        cli.checks = [("render.lost", "warn", "x", one, cli.remedies["lost_servers"] ?? "")]
+        await store.loadHealth().value
+        found = store.healthSummary.findings
+        try expect(found.map(\.title) == ["A server of yours is gone"] && found[0].detail == one + "\nA backup has a copy.", "one server, and no command: \(found)")
+        try await checkBackupsOfLostServers(cli, store)
+    }
+
+    private static func checkBackupsOfLostServers(_ cli: PageBackend, _ store: AppStore) async throws {
+        func record(_ id: String, _ kind: String, _ entries: String, _ servers: [String], _ more: [String: Any] = [:]) -> [String: Any] {
+            let item: [String: Any] = ["kind": "lost_servers", "vendor": "claude", "original_path": "/tmp/web-app/.mcp.json", "entry_type": "file",
+                                       entries: servers.map { ["name": $0, "sha256": "x"] }]
+            return ["id": id, "kind": kind, "created_at": "2026-01-02T03:04:05Z", "completed_at": "2026-01-02T03:04:05Z", "repo_slug": "web-app",
+                    "repo_path": "/tmp/web-app", "items": [item]].merging(more) { $1 }
+        }
+        cli.records = [record("4", "restore", "added_entries", ["figma", "wiki"]), record("3", "lost", "removed_entries", ["figma", "wiki"]),
+                       record("2", "restore", "added_entries", ["wiki"]), record("1", "lost", "removed_entries", ["wiki"], ["restored_at": "2026-01-02T04:04:05Z"])]
+        await store.loadBackups().value
+        let backups = store.backups.value ?? []
+        try expect(backups.map(\.changeTitle) == ["Put back lost servers of web-app", "Kept lost servers of web-app", "Put back a lost server of web-app",
+                                                  "Kept a lost server of web-app"], "a backup of these servers, and one of its restore: \(backups)")
+        try expect(backups[1].files.map(\.name) == [".mcp.json"] && backups[1].files[0].lostServers == ["figma", "wiki"], "which ones they are")
+        try expect(backups[1].explanation(canRestore: true) == "Git or somebody else replaced or deleted this file. A restore puts your servers back into it, "
+            + "and you can undo it. To go on without these servers, delete this backup.", "two ways to go on")
+        try expect(backups[3].explanation(canRestore: true).hasSuffix("A restore puts your server back into it, and you can undo it."), "only one after a restore")
+
+        var question = RestoreQuestion(backups[1])
+        try expect(question.title.hasPrefix("Put back the lost servers of web-app (") && question.done == "The lost servers of web-app are back."
+            && question.message.hasPrefix("figma and wiki come back into the file that Git or somebody else replaced or deleted. What this file has now stays.")
+            && !question.message.contains("goes back"), "a restore only adds servers: \(question)")
+        try expect(RestoreQuestion(backups[0]).message.hasPrefix("figma and wiki leave the config file of web-app again, and later edits stay."), "and back")
+        question = RestoreQuestion(backups[3])
+        try expect(question.title.hasPrefix("Put back the lost server of web-app (") && question.message.hasPrefix("wiki comes back into the file")
+            && question.done == "The lost server of web-app is back.", "one server is one: \(question)")
+    }
+
     private static func checkRewrite() async throws {
         let cli = PageBackend()
         cli.state.signedOut = []
@@ -257,6 +341,13 @@ extension MCPScopeSmoke {
         cli.broken = []
         await store.rewriteConfigFiles().value
         try expect(store.notices.map(\.text) == ["The config files of all repositories are up to date."], "good news only when it is true: \(store.notices)")
+
+        // The real command prints a report next to its error, and that is no good news.
+        cli.rewriteProblem = "web-app: cannot change ~/web-app/.mcp.json: permission denied"
+        await store.rewriteConfigFiles().value
+        try expect(store.notices.count == 1 && store.notices[0].kind == .error && store.notices[0].text == "Could not rewrite all config files."
+            && store.notices[0].detail == cli.rewriteProblem, "a file that MCPScope could not write: \(store.notices)")
+        cli.rewriteProblem = nil
 
         func words(_ states: [String]) throws -> Rewrite {
             Rewrite(try cli.report(states.enumerated().map { ("a", "claude", "\($0)", $1, "a link") }))
@@ -290,7 +381,16 @@ extension MCPScopeSmoke {
         await store.loadHealth().value
         let old = store.healthSummary.findings
         try expect(old.map(\.button) == ["Move Data…"] && old[0].detail == nil && old[0].command == "mcpscope migrate-home", "data that must move first: \(old)")
-        cli.state.hasLegacyHome = false
+        // The status knows it too. There is no line about the service, because it can only start after that.
+        cli.problem = ["code": "old_data", "title": "Your settings are still in the folders of an older version", "action": "move_data"]
+        cli.checks.append(("broker.health", "fail", "x", "The service is not running.", "Open the MCPScope app, or run: mcpscope service install"))
+        cli.state.isRunning = false
+        cli.state.revision += 1
+        await store.refresh().value
+        await store.loadHealth().value
+        try expect(store.healthSummary.findings.map(\.title) == ["Your data must move once"], "one line about old data: \(store.healthSummary.findings)")
+        (cli.problem, cli.state.isRunning, cli.state.hasLegacyHome) = (nil, true, false)
+        cli.checks.removeLast()
 
         // The status cannot read the file either.
         cli.state.hasManifest = false

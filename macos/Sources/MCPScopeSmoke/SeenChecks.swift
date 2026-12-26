@@ -115,7 +115,7 @@ extension MCPScopeSmoke {
         store.askToRemoveServer("linear")
         cli.on = ["web-app": ["notion": true]]
         store.accept(try value(of: store.confirmation))
-        try await eventually("the words of the tool") { store.notices.last?.detail == "there is no server linear" }
+        try await eventually("the words of the tool") { store.notices.last?.detail == "There is no server linear" }
     }
 
     private static func checkRestoreOfSomethingElse() async throws {

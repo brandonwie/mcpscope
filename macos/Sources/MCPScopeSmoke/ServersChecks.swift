@@ -8,8 +8,8 @@ extension MCPScopeSmoke {
     static func checkServersAndActivity() async throws {
         let checks: [@MainActor () async throws -> Void] = [
             checkServerRows, checkServerListing, checkServerControls, checkServerKinds, checkPauseQuestion, checkServerStanding, checkServerAccount,
-            checkKeyRemoval, checkRemovalQuestion, checkServiceProblem, checkKeyQuestion, checkKeyEntries, checkServerColumns, checkShortNames, checkServerTests,
-            checkActivityPage,
+            checkKeyRemoval, checkRemovalQuestion, checkServiceProblem, checkKeyQuestion, checkKeyEntries, checkToolWords, checkServerColumns,
+            checkShortNames, checkServerTests, checkActivityPage,
         ]
         for check in checks { try await check() }
     }
@@ -282,7 +282,7 @@ extension MCPScopeSmoke {
     private static func checkServiceProblem() async throws {
         let shelf = Shelf()
         let store = await shelf.open()
-        try expect(store.serviceProblem == nil && store.problemHidingServers == nil, "a pause is no problem of the service")
+        try expect(store.serviceProblem == nil && store.problemHidingServers == nil && store.canUseSettings, "a pause is no problem of the service")
         func show(_ code: String, _ action: String) async {
             shelf.attention = [["code": "server_error", "severity": "critical", "title": "t", "server": "linear", "action": "", "command": ""],
                                ["code": code, "severity": "critical", "title": "t", "action": action, "command": ""]]
@@ -290,6 +290,7 @@ extension MCPScopeSmoke {
         }
         await show("settings_damaged", "")
         try expect(store.serviceProblem?.code == "settings_damaged" && store.problemHidingServers == nil, "servers that are there are not hidden")
+        try expect(store.settingsObstacle == "t." && !store.canUseSettings, "no command could connect a repository now")
         shelf.catalog = []
         await show("settings_damaged", "")
         try expect(store.problemHidingServers?.code == "settings_damaged", "why there seems to be no server")
@@ -297,7 +298,7 @@ extension MCPScopeSmoke {
         try expect(store.problemHidingServers?.buttonTitle == "Move Data…", "the servers wait in the old folder")
         for action in ["start_service", "restart_service"] {
             await show("service_offline", action)
-            try expect(store.serviceProblem?.code == "service_offline" && store.problemHidingServers == nil, "a stopped service hides no servers")
+            try expect(store.serviceProblem?.code == "service_offline" && store.problemHidingServers == nil && store.canUseSettings, "a stopped service hides no servers")
         }
     }
 

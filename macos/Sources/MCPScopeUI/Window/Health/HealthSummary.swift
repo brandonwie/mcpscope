@@ -87,9 +87,9 @@ extension AppStore {
         switch line.problem {
         case let item? where item.code == "settings_damaged": repair = settingsFile
         case nil where line.id == Answer.Line.unreadable: repair = .readAgain
-        case let item? where item.missesConfigFiles || item.code == "off_in_codex" || item.tokenRepair == .rewriteFiles:
+        case let item? where item.missesConfigFiles || item.code == "off_in_codex" || item.fileRepair == .rewriteFiles:
             repair = .rewriteConfigFiles
-        case let item? where item.tokenRepair == .review: repair = item.repo.flatMap(review)
+        case let item? where item.fileRepair == .review: repair = item.repo.flatMap(review)
         case let item? where item.action != nil || item.server != nil || item.repo != nil: repair = .fix(item)
         // The button would be Show Details, and it leads to this page.
         default: repair = nil
@@ -105,6 +105,7 @@ extension AppStore {
     /// Empty when the check is fine, or when the status says that it is fine by now.
     private func findings(from check: DoctorCheck) -> [HealthFinding] {
         if check.name == "render.drift" { return fileFindings(check) }
+        if check.name == "render.lost" { return lostServers(check) }
         guard check.result != .ok, !(isServiceStarting && check.name == "broker.servers") else { return [] }
         if let server = check.server.flatMap(server) { return [finding(about: server, check)].compactMap { $0 } }
         switch check.name {
@@ -122,7 +123,7 @@ extension AppStore {
                                   command: check.advisedCommand)]
         // The service has started since the check. While it does not run, the status says so, with the right button, or it
         // says what has to be repaired first.
-        case "broker.health" where snapshot?.brokerReachable == true || startObstacle != nil:
+        case "broker.health" where snapshot?.brokerReachable == true || startObstacle != nil || hasLegacyHome:
             return []
         case "service.program":
             return [HealthFinding(check, repair: canKeepRunning ? .repairService : nil)]
@@ -135,6 +136,9 @@ extension AppStore {
             return []
         case "codex.trust" where attention.contains { $0.ignoredByCodex != nil }:
             return []
+        // The status calls it a note too. It leaves out the worktrees, and a repository where nothing is on.
+        case "codex.trust" where check.detail.hasPrefix("missing"):
+            return [HealthFinding(check, glyph: .note)]
         case "codex.servers" where attention.contains { ["codex_does_not_start", "own_key_in_codex"].contains($0.code) }:
             return []
         case "claude.needs_auth_cache":

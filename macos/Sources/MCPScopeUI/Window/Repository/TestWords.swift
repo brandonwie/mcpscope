@@ -6,9 +6,7 @@ extension VerifyReport {
     /// Such as "14 tools, 212 ms". Nil when the test failed.
     public var success: String? {
         guard ok, let probe = liveProbe else { return ok ? "Works" : nil }
-        let time = probe.latencyMS < 1000 ? "\(probe.latencyMS) ms"
-            : "\((Double(probe.latencyMS) / 1000).formatted(.number.precision(.fractionLength(1)))) s"
-        return "\(probe.upstreamToolCount) \(probe.upstreamToolCount == 1 ? "tool" : "tools"), \(time)"
+        return "\(probe.upstreamToolCount) \(probe.upstreamToolCount == 1 ? "tool" : "tools"), \(RequestWords.duration(Int64(probe.latencyMS)))"
     }
 
     /// Why the test failed. Agents with the same problem are in one line, because one click repairs all of them.
@@ -65,31 +63,49 @@ extension VerifyReport {
     /// The test itself speaks to people who know how MCPScope works inside.
     private func words(for text: String) -> TestProblem {
         // First, because the answer of a server can hold any other text.
-        if let answer = text.prefixMatch(of: #/loopback MCP probe failed:\s*/#) {
-            return .init("\(server) did not answer: \(text[answer.range.upperBound...])", .tryAgain)
-        }
+        if let answer = text.prefixMatch(of: #/loopback MCP probe failed:\s*/#) { return words(forRequest: String(text[answer.range.upperBound...])) }
         if let killTest, killTest.detail == text {
             guard killTest.restoredEnabled else { return .init("\(server) is still paused after the test.", .resume) }
             return .init("The pause test of \(server) failed: \(text)", .tryAgain)
         }
         if text.hasPrefix("daemon unreachable") { return .init("The service is not running.", .startService) }
+        if text.hasPrefix("read local token") { return .init("MCPScope cannot read its local key.", .restartService) }
         if text.hasPrefix("server ") {
             if text.contains("is not registered in daemon") { return .init("The service does not know \(server) yet.", .restartService) }
             if text.contains("kill switch ON") { return .init("\(server) is paused everywhere.", .resume) }
             if text.contains("requires sign-in") { return .init("\(server) needs a sign-in.", .signIn) }
             if text.contains("missing a vaulted header secret") { return .init("\(server) needs a key.", .enterKey) }
         }
-        if text.hasPrefix("loopback endpoint returned 0 upstream tools") {
-            return .init("\(server) offers no tools. Is it on in this repository?", .tryAgain)
-        }
+        if text.hasPrefix("loopback endpoint returned 0 upstream tools") { return .init("\(server) has no tools.", .tryAgain) }
         if text.hasPrefix("mcpscope_list does not include") { return .init("The gateway does not offer \(server) here.", .tryAgain) }
         if text.hasPrefix("loopback endpoint missing X-MCPScope-Instance") || text.hasPrefix("unexpected MCP serverInfo.name") {
-            return .init("Another program answers on MCPScope's port.", .tryAgain)
+            return .init("Another program answers on MCPScope’s port.", .tryAgain)
         }
         if let agent = text.prefixMatch(of: #/(\w+) uses a legacy unscoped broker endpoint/#) {
             return .init("The settings of \(Agent.name(of: String(agent.1))) here are from an older version of MCPScope.", .rewriteFiles)
         }
         return .init(text, .tryAgain)
+    }
+
+    /// Why the service could not answer the request of the test. It says itself what has happened and what helps, for agents and
+    /// for people: "MCPScope: linear is signed out. Open MCPScope and choose Sign In for linear, or run: mcpscope login linear".
+    /// The user is in the app already, so here a button says the second part.
+    private func words(forRequest error: String) -> TestProblem {
+        let mark = "MCPScope: ", advice = ". Open MCPScope and "
+        guard error.hasPrefix(mark) else {
+            let isLate = error.contains("context deadline exceeded") // The test itself ends after fifteen seconds.
+            return .init(isLate ? "\(server) did not answer in time. Try again later, or check your network." : "\(server) did not answer: \(error)", .tryAgain)
+        }
+        let words = String(error.dropFirst(mark.count))
+        if let start = words.range(of: advice, options: .backwards) {
+            let buttons: [(String, TestProblem.Repair)] = [("choose Sign In", .signIn), ("choose Enter Key", .enterKey), ("choose Resume", .resume)]
+            let button = buttons.first { words[start.upperBound...].hasPrefix($0.0) }
+            return .init(words[..<start.lowerBound] + ".", button?.1 ?? .tryAgain)
+        }
+        let restart = " with: mcpscope service restart"
+        if words.hasSuffix(restart) { return .init(words.dropLast(restart.count) + ".", .restartService) }
+        // The page of the server shows its address.
+        return .init(words.replacing(" with: mcpscope status", with: "") + ".", .tryAgain)
     }
 }
 

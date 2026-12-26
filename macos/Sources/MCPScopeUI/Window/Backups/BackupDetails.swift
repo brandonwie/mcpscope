@@ -8,16 +8,13 @@ struct BackupDetails: View {
     var body: some View {
         if backups.count == 1 {
             OneBackup(backup: backups[0])
+        } else if backups.isEmpty {
+            NoSelection("Select a backup to see its files.")
         } else {
             VStack(spacing: 12) {
-                if backups.isEmpty {
-                    Text("Select a backup to see its files.").foregroundStyle(.detail)
-                } else {
-                    Text("\(backups.count) backups selected").font(.headline)
-                    DeleteButton(backups: backups)
-                }
+                Text("\(backups.count) backups selected").font(.headline)
+                DeleteButton(backups: backups)
             }
-            .multilineTextAlignment(.center)
             .padding(Theme.pageEdge)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -86,6 +83,9 @@ private struct FileList: View {
                         // A path breaks after a slash, so the second line often is the name of the file.
                         Text(file.name).lineLimit(2).truncationMode(.middle)
                         Text(words(for: file)).font(.detail).foregroundStyle(.detail)
+                        if !file.lostServers.isEmpty {
+                            Text("Your \(file.lostServers.count == 1 ? "server" : "servers"): \(file.lostServers.inWords)").font(.detail).foregroundStyle(.detail)
+                        }
                     }
                     .accessibilityElement(children: .combine)
                     .help(file.path)

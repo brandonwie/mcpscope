@@ -67,17 +67,15 @@ extension Scene {
         }
         sample.reports = [
             "figma": ["failures": ["claude", "codex"].map { "\($0) config check failed: missing or stale Authorization Bearer header" }],
-            "sentry": ["failures": ["loopback MCP probe failed: upstream HTTP 502: {\"error\":\"bad_gateway\",\"message\":\"The upstream server closed "
-                + "the connection before it sent a complete answer. The request was tried three times within thirty seconds. If this goes on, look "
-                + "at the status page of the provider, or send the request ID to its support.\",\"request_id\":\"req-0001-example\"}"]],
+            "sentry": ["failures": ["loopback MCP probe failed: MCPScope: sentry has a problem of its own (HTTP 502). Try again later"]],
         ]
         return sample
     }
 
-    /// The service has found a file that somebody else has changed.
+    /// The service has found a file that somebody else has changed. MCPScope can still write another one.
     private static func missingFiles() -> RepositorySample {
         let sample = RepositorySample { $0["attention"] = [unwritten] }
-        sample.refusedFiles = ["claude"]
+        (sample.refusedFiles, sample.oldFiles) = (["claude"], ["codex"])
         return sample
     }
 

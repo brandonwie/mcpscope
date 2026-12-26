@@ -18,7 +18,7 @@ struct ServersView: View {
             .searchable(text: $query.search, placement: .toolbar, prompt: "Search Servers")
             .toolbar { tools }
             .inspector(isPresented: showsInspector) {
-                ServerInspector(name: selection.wrappedValue)
+                ServerInspector(name: selection.wrappedValue, canSelect: !rows.isEmpty)
                     .inspectorColumnWidth(min: 280, ideal: 300, max: 420)
                     .toolbar { details }
             }
@@ -90,7 +90,7 @@ struct ServersView: View {
         guard all > 0 else { return "" }
         guard rows.count == all else { return "\(rows.count) of \(all) servers" }
         let tools = rows.compactMap(\.toolCount).reduce(0, +)
-        return "\(all) \(all == 1 ? "server" : "servers")" + (tools == 0 ? "" : ", \(tools) tools")
+        return "\(all) \(all == 1 ? "server" : "servers")" + (tools == 0 ? "" : ", \(tools) \(tools == 1 ? "tool" : "tools")")
     }
 }
 

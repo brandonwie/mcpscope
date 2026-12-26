@@ -182,6 +182,8 @@ guard CommandLine.arguments.count > 1 else {
 private let folder = CommandLine.arguments[1]
 try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
 if CommandLine.arguments.contains("--contrast") { increaseContrast() }
+// A Mac with a mouse draws scroll bars all the time. The pictures are to be the same on every Mac.
+UserDefaults.standard.setVolatileDomain(["AppleShowScrollBars": "WhenScrolling"], forName: UserDefaults.argumentDomain)
 NSApplication.shared.setActivationPolicy(.accessory)
 Task { @MainActor in
     let missing = await render(to: folder, Options(Array(CommandLine.arguments.dropFirst(2))))

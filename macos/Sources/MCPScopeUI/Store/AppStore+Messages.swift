@@ -68,8 +68,22 @@ extension AppStore {
 
     func report(_ error: any Error, as failure: String, about item: PendingItem) {
         guard !(error is CancellationError) else { return }
-        let text = describe(error)
-        post(.error, failure + ".", detail: text, about: item, review: text.contains("mcpscope adopt ") ? connectedRepo(of: item) : nil)
+        let text = describe(error), review = text.contains("mcpscope adopt ") ? connectedRepo(of: item) : nil
+        post(.error, failure + ".", detail: singleFile(review == nil ? text : withoutRepairs(text)), about: item, review: review)
+    }
+
+    /// Review does what the command behind a file or in the last line says.
+    private func withoutRepairs(_ text: String) -> String {
+        text.replacing(#/ Repair it with: mcpscope adopt [^\n]+/#, with: "")
+            .replacing(#/\nTo (let|use) [^\n]+: mcpscope adopt [^\n]+/#, with: "")
+    }
+
+    /// A single file needs no line of its own.
+    private func singleFile(_ text: String) -> String {
+        text.replacing("MCPScope may not change this file:\n  ", with: "MCPScope may not change this file: ")
+            .replacing(#/^MCPScope may not change these config files, so nothing changed:\n  ([^\n]+)$/#) {
+                "MCPScope may not change this config file, so nothing changed: \($0.1)"
+            }
     }
 
     /// The repo that this is about. When the tool names the command that connects it again, the Connect page can do the same.
@@ -146,7 +160,7 @@ extension AppStore {
     /// Repairs a problem with one click: starts the service, signs in, resumes the server. For a problem
     /// that needs more from the user it opens the window at the right place.
     public func fix(_ item: AttentionItem) {
-        if let slug = item.ignoredByCodex { return askToLetCodexUse(slug, about: item) }
+        if let slug = item.ignoredByCodex, !item.wouldStopCodex { return askToLetCodexUse(slug, about: item) }
         switch (item.action, item.server, item.repo) {
         case (.startService, _, _): startService()
         case (.restartService, _, _): restartService()
@@ -252,10 +266,10 @@ extension AttentionItem {
     /// Some config files of `repo` could not be written. The servers are fine, but agents in these folders miss them.
     var missesConfigFiles: Bool { code == "files_not_written" }
 
-    /// Git sees the access token of MCPScope in config files of `repo`. This is the button that does what the command does.
-    /// The app runs no Git command, so there can be none.
-    var tokenRepair: TestProblem.Repair? {
-        guard code == "git_sees_token" else { return nil }
+    /// The button that does what the command does, when the command is about the config files of `repo`: an agent there has an old
+    /// key, or Git sees the access token of MCPScope in one. Nil for any other command, because the app runs none in a terminal.
+    var fileRepair: TestProblem.Repair? {
+        guard repo != nil else { return nil }
         return command.hasPrefix("mcpscope adopt ") ? .review : command.hasPrefix("mcpscope render") ? .rewriteFiles : nil
     }
 
@@ -269,7 +283,7 @@ extension AttentionItem {
         case .setHeader: return "Enter Key…"
         case .removeRepo: return "Disconnect…"
         case .moveData: return "Move Data…"
-        case nil: return ignoredByCodex == nil ? "Show Details" : "Let Codex Use It…"
+        case nil: return ignoredByCodex == nil || wouldStopCodex ? "Show Details" : "Let Codex Use It…"
         }
     }
 }

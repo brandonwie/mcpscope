@@ -25,6 +25,14 @@ extension MCPScopeSmoke {
                 try expect(text.contains("name"), "the name of the field in: \(text)")
             }
 
+            // The command writes some files, then one does not work. It says what it has done and why it ended.
+            func rewrite(_ error: String) async throws -> String? {
+                try await cli("echo '{\"actions\": []}'; echo 'mcpscope: \(error)' >&2; exit 1").renderAll().problem
+            }
+            let denied = "web-app: cannot change ~/web-app/.mcp.json: permission denied"
+            try expect(try await rewrite(denied) == denied, "the error next to the report")
+            try expect(try await rewrite("MCPScope may not change this file: ~/a: x.") == nil, "files that stay as they are, which the report has")
+
             // It ignores SIGTERM, so only SIGKILL ends it.
             let begin = ContinuousClock.now
             do {

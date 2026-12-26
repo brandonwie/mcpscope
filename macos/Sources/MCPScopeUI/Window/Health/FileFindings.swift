@@ -56,6 +56,41 @@ extension AppStore {
     }
 }
 
+// MARK: - Lost servers
+
+extension AppStore {
+    /// Git or somebody else replaced or deleted a config file, and with it servers of the user. The check has one text for
+    /// all repositories. The look at each of them says which backup has a copy.
+    func lostServers(_ check: DoctorCheck) -> [HealthFinding] {
+        guard check.result != .ok else { return [] }
+        let code = "lost_servers", repos = audit.value?.repos ?? [], folders = Set(repos.map(\.repoPath))
+        var lost = repos.flatMap { repo in repo.conflicts.filter { $0.code == code }.map { lostServers(of: repo.slug, $0) } }
+        // A folder that is not connected any more is only in the list of all conflicts.
+        lost += (audit.value?.conflicts ?? []).compactMap { conflict in
+            guard conflict.code == code, let folder = conflict.repoPath, !folders.contains(folder) else { return nil }
+            return lostServers(of: (folder as NSString).lastPathComponent, conflict)
+        }
+        guard lost.isEmpty else { return lost }
+        return [HealthFinding(id: check.name, glyph: .problem, title: AppStore.serversAreGone(check.message ?? ""),
+                              detail: check.wholeText.withoutCommands.withoutBackticks)]
+    }
+
+    /// The tool says "this server of yours is gone" or "these servers of yours are gone", once for each repository.
+    private static func serversAreGone(_ message: String) -> String {
+        let isOne = message.contains("this server of yours") && message.components(separatedBy: " of yours ").count == 2
+        return isOne ? "A server of yours is gone" : "Servers of yours are gone"
+    }
+
+    private func lostServers(of repo: String, _ conflict: ShadowConflict) -> HealthFinding {
+        // "~/dev/web-app: these servers of yours are gone, because Git or somebody else replaced or deleted the file: linear in …"
+        let reason = conflict.message.range(of: " because ").map { String(conflict.message[$0.upperBound...]) } ?? conflict.message
+        let backup = conflict.remediation?.firstMatch(of: #/`mcpscope restore ([^`]+)`/#).map { String($0.1) }
+        let copy = backup == nil ? "MCPScope keeps a copy in a backup when it writes the config files again." : "A backup has a copy."
+        return HealthFinding(id: "lost \(repo) \(backup ?? "")", glyph: .problem, title: AppStore.serversAreGone(conflict.message) + " from \(repo)",
+                             detail: "\(reason.asSentence)\n\(copy)", repair: backup.map { .open(.backups($0)) } ?? .rewriteConfigFiles)
+    }
+}
+
 // MARK: - Around MCPScope
 
 extension AppStore {
@@ -77,21 +112,25 @@ extension AppStore {
             }
         }
         return servers.sorted { ($0.key.code, $0.key.agent, $0.key.repo) < ($1.key.code, $1.key.agent, $1.key.repo) }.map { kind, names in
-            let words = AppStore.detour(kind.code, names.sorted(), agent: kind.agent, repo: kind.repo)
+            var words = AppStore.detour(kind.code, names.sorted(), agent: kind.agent, repo: kind.repo)
             // Connect offers to remove the global entry, but not for a repository that is read only or gone.
             let writtenRepos = repos.filter { !$0.isReadOnly && !$0.isMissing }
             let anyRepo = kind.repo.isEmpty ? writtenRepos.first { repo in repo.servers.contains { names.contains($0.name) } }?.slug : kind.repo
             let isRewritable = AppStore.wrongAddresses.contains(kind.code)
             let isNote = words != nil && !isRewritable && !served.contains(kind)
+            let repair: HealthFinding.Repair? = isNote ? nil : isRewritable ? .rewriteConfigFiles : anyRepo.flatMap(review)
+            if !isNote, repair == nil {
+                let them = names.count == 1 ? "it" : "them"
+                words?.detail += " Remove \(them) there if no other repository needs \(them)."
+            }
             return HealthFinding(id: "around \(kind.code) \(kind.agent) \(kind.repo)", glyph: isNote ? .note : .problem,
                                  title: words?.title ?? messages[kind] ?? kind.code, detail: words?.detail,
-                                 repair: isNote ? nil : isRewritable ? .rewriteConfigFiles : anyRepo.flatMap(review),
-                                 command: isRewritable ? command(for: .global(.configFiles)) : nil)
+                                 repair: repair, command: isRewritable ? command(for: .global(.configFiles)) : nil)
         }
     }
 
     /// The checks of the config files and of Codex say the same already.
-    private static let toldByChecks: Set = ["blocked_file", "codex_missing_trust_row", "foreign_managed_stub", "git_tracked_team_config",
+    private static let toldByChecks: Set = ["blocked_file", "codex_missing_trust_row", "foreign_managed_stub", "git_tracked_team_config", "lost_servers",
                                             "codex_does_not_start", "own_key_in_codex", "off_in_codex"]
 
     /// These entries stand in a file of MCPScope, so it repairs them when it writes the file again.

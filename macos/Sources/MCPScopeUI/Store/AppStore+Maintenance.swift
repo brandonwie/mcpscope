@@ -37,13 +37,17 @@ extension AppStore {
             defer { recheckConfigFiles() }
             let rewrite = Rewrite(try await backend.renderAll())
             refusedFiles = Dictionary(grouping: rewrite.left, by: \.repo)
-            post(rewrite.left.isEmpty ? .success : .warning, rewrite.title, detail: rewrite.detail, about: .global(.configFiles))
+            let kind: Notice.Kind = rewrite.problem != nil ? .error : rewrite.left.isEmpty ? .success : .warning
+            post(kind, rewrite.title, detail: rewrite.detail, about: .global(.configFiles))
         }
     }
 
-    /// Looks again after a rewrite, if somebody has looked before. Some files can be new also when it has ended with an error.
+    /// Looks again after a rewrite or a restore, if somebody has looked before. Some files can be new also when it has ended
+    /// with an error.
     func recheckConfigFiles() {
         if health.hasEnded { loadHealth() } else if configFiles.hasEnded { loadConfigFiles() }
+        // It names wrong entries in these files, and servers that got lost with them.
+        if audit.hasEnded { loadAudit() }
     }
 
     /// Reads the versions of the app, the command line tool and the service. The result is in `versions`.
@@ -87,7 +91,7 @@ extension AppStore {
                 }
                 if backups.value != nil { loadBackups() }
                 if imports.value != nil { loadImports() }
-                if health.value != nil { loadHealth() }
+                recheckConfigFiles()
                 // What the Connect page offers depends on how a repo is connected now.
                 await reload().value
                 await checkFoundRepos()

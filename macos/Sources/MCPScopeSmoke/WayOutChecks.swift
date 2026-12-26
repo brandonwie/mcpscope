@@ -1,13 +1,14 @@
 import MCPScopeCore
 import MCPScopeUI
 
-// Rows of the status that need more than one click: the own settings of Codex are in the way of a server, or Git sees the
-// access token of MCPScope in a config file. Each row is there once, at the right repositories, and where it leads there is
+// Rows of the status that need more than one click: the own settings of Codex are in the way of a server, now or as soon as it
+// trusts the folder, or Git sees the access token of MCPScope in a config file. Each row is there once, at the right repositories, and where it leads there is
 // a button or the command.
 @MainActor
 extension MCPScopeSmoke {
     static func checkWaysOut() async throws {
         try await checkServersInCodex()
+        try await checkCodexThatWouldStop()
         try await checkTokenInGit()
     }
 
@@ -47,6 +48,26 @@ extension MCPScopeSmoke {
         await store.loadHealth().value
         let check = store.healthSummary.findings
         try expect(check.map(\.button) == [nil] && check.map(\.command) == ["codex mcp remove linear"], "only the check knows it: \(check)")
+    }
+
+    /// Codex ignores web-app now, and its own settings have linear too. The question would only end in an error.
+    private static func checkCodexThatWouldStop() async throws {
+        func row(_ command: String) -> [String: Any] {
+            ["code": "codex_not_trusted", "severity": "info", "title": "Codex does not use the servers of web-app", "repo": "web-app", "command": command]
+        }
+        let cli = PageBackend(), command = "codex mcp remove linear && mcpscope trust web-app"
+        cli.state.signedOut = []
+        cli.state.attention = [row(command)]
+        let store = await makePageStore(cli), first = try value(of: store.attention.first)
+        let line = store.answer(for: .repo("web-app")).lines.last
+        try expect(line?.problem == first && line?.button == nil && first.command == command, "the page of the repository has the command: \(String(describing: line))")
+        store.fix(first)
+        try expect(first.buttonTitle == "Show Details" && store.confirmation == nil && store.route == .repos("web-app"), "every other page leads there: \(store.route)")
+
+        cli.state.attention = [row("mcpscope trust web-app")]
+        cli.state.revision += 1
+        await store.refresh().value
+        try expect(store.answer(for: .repo("web-app")).lines.last?.button == "Let Codex Use It…", "the user has run the first command: \(store.attention)")
     }
 
     private static func checkTokenInGit() async throws {

@@ -60,6 +60,18 @@ extension MCPScopeSmoke {
         let panel = store.panelLines
         try expect(panel.map(\.button) == ["Show Details", "Show Details"] && panel.allSatisfy { store.solved($0) == nil }, "nobody knows what is better after that: \(panel)")
         try expect(store.answer(for: .repo("web-app")).lines.map(\.button) == ["Show Details", nil], "the way to the server, and none to the same page")
+
+        // The page of the repository does what these commands do. Then the config files need no line of their own.
+        cli.files = [("web-app", "claude", ".mcp.json", "drift", "")]
+        await store.loadConfigFiles().value
+        for (command, button) in [("mcpscope render --repo web-app", "Rewrite Config Files"), ("mcpscope adopt ~/web-app --claude-local-fallback", "Review…")] {
+            cli.state.attention = [["code": "old_local_key", "severity": "warning", "title": "An agent in web-app uses an old key", "repo": "web-app", "command": command]]
+            cli.state.revision += 1
+            await store.refresh().value
+            let page = store.answer(for: .repo("web-app")).lines
+            try expect(page.map(\.button) == [button] && page[0].problem?.command == command, "\(command): \(page)")
+            try expect(store.overviewAnswer.lines.map(\.button) == ["Show Details"], "one line, and the way to that button: \(store.overviewAnswer)")
+        }
     }
 
     /// notion is signed out here, and T3 Code has its own notion. What happens to the one row does not happen to the other.
@@ -112,6 +124,7 @@ extension MCPScopeSmoke {
         await store.refresh().value
         await store.loadHealth().value
         try expect(headline(.everything) == "Everything works" && store.healthSummary.fine.first == "T3 Code leaves your servers as they are."
-            && store.healthSummary.findings.map(\.title) == ["Codex does not trust these folders yet", "linear is paused"], "a pause says enough itself: \(store.healthSummary)")
+            && store.healthSummary.findings.map(\.title) == ["linear is paused", "Codex does not trust these folders yet"]
+            && store.healthSummary.findings.map(\.glyph) == [.paused, .note], "a pause says enough itself, and the trust is a note as in the status: \(store.healthSummary)")
     }
 }

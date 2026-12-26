@@ -114,4 +114,10 @@ extension ConnectReview {
         guard !servers.isEmpty else { return nil }
         return "Also remove \(servers.count > 3 ? "these \(servers.count) servers" : servers.inWords) from my global settings"
     }
+
+    /// What that option means for other repositories.
+    public var removalEffect: String {
+        let isOne = Self.servers(repo.removableEntries).count == 1
+        return "MCPScope makes a backup first. Every repository that MCPScope does not manage loses \(isOne ? "it" : "them")."
+    }
 }

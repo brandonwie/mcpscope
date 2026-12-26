@@ -9,14 +9,14 @@ public enum CLIRunnerError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .binaryNotFound:
-            return "Could not find the `mcpscope` helper binary. Build with scripts/build-app.sh or set MCPSCOPE_BIN."
+            return "MCPScope cannot find its command line tool. Install MCPScope again, or set MCPSCOPE_BIN when you build it yourself."
         case let .executionFailed(code, stderr):
             let trimmed = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? "mcpscope exited with code \(code)" : trimmed
+            return trimmed.isEmpty ? "The command line tool of MCPScope ended with code \(code)." : trimmed.inWordsOfApp
         case let .decodeFailed(msg):
-            return "Failed to decode mcpscope output: \(msg)"
+            return "MCPScope does not understand the answer of its command line tool: \(msg)"
         case let .timedOut(command, seconds):
-            return "`mcpscope \(command)` did not finish within \(seconds) seconds, so it was stopped."
+            return "The command mcpscope \(command) did not finish within \(seconds) seconds, so MCPScope stopped it."
         }
     }
 }
@@ -316,10 +316,17 @@ public struct CLIRunner: Sendable {
         try await runJSON(["cache", "mode", "--tier2", enabled ? "on" : "off", "--json"] + manifestArgs())
     }
 
-    /// Ends with 1 when it has to leave a file alone, and still writes the others and prints the report.
+    /// Ends with 1 when it has to leave a file alone, and still writes the others and prints the report. It also ends with 1 at
+    /// the first file that it cannot write, and then the report has only what came before.
     @discardableResult
     public func renderAll() async throws -> ConfigFilesReport {
-        try decode(await change(["render", "--json"] + manifestArgs(), allowNonZeroWithStdout: true))
+        let args = ["render", "--json"] + manifestArgs()
+        let exit = try await Task { try await run(args, timeout: Self.longLimit, grace: Self.timeToEndWell) }.value
+        guard exit.status == 0 || !exit.stdout.isEmpty else { throw failure(exit) }
+        var report: ConfigFilesReport = try decode(exit.stdout)
+        // The report has the files that it leaves alone, so only another error is news.
+        if exit.status != 0, let error = failure(exit).errorDescription, !error.hasPrefix("MCPScope may not change") { report.problem = error }
+        return report
     }
 
     public func render(repo: String) async throws {

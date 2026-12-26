@@ -47,6 +47,10 @@ extension AppStore {
     /// What the user has to repair before the service can start. A button that starts it would only fail. The service can still
     /// run, with what it has in its memory. Then a restart would end it for good.
     public var startObstacle: AttentionItem? { attention.first(where: \.keepsServiceFromStarting) }
+
+    /// False while MCPScope could not connect a repository, import a server or write a config file: its settings are damaged or
+    /// from a newer version, or they wait in an old folder.
+    public var canUseSettings: Bool { !hasLegacyHome && settingsObstacle == nil }
 }
 
 extension AttentionItem {

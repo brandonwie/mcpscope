@@ -165,7 +165,7 @@ extension MCPScopeSmoke {
         try letCodexUse(item, store)
         try await eventually("the error") { !store.isFixing(item) && !store.notices.isEmpty }
         let notice = try value(of: store.notices.last)
-        try expect(notice.kind == .error && notice.text == "Could not let Codex use the settings of web-app." && notice.detail == reason,
+        try expect(notice.kind == .error && notice.text == "Could not let Codex use the settings of web-app." && notice.detail == "N" + reason.dropFirst(),
                    "the reason, and nothing else: \(notice)")
         try expect(store.panelLines.map { store.failure(of: $0) != nil } == [false, true] && store.place(of: notice) == .repos("web-app"),
                    "the error belongs to this row: \(store.panelLines)")

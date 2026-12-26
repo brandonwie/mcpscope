@@ -4,12 +4,13 @@ import MCPScopeCore
 extension AppStore {
     /// The result of the last test. Nil before the first one, and as soon as something has changed since.
     public func testResult(of server: String, in repo: String) -> TestResult? {
-        TestResult(connectionTest(of: server, in: repo), refused: refusedFiles[repo] ?? filesThatStay(in: repo))
+        TestResult(connectionTest(of: server, in: repo), refused: filesThatStay(in: repo))
     }
 
-    /// What a rewrite would leave alone, when it has no other file to write. The page has looked at the files, so it knows
-    /// before the first click that this would change nothing.
-    private func filesThatStay(in slug: String) -> [ConfigFile] {
+    /// What the last rewrite has left alone, or what the next one would, when it has no other file to write. The page has looked
+    /// at the files, so it knows before the first click that this would change nothing.
+    func filesThatStay(in slug: String) -> [ConfigFile] {
+        if let refused = refusedFiles[slug] { return refused }
         guard configFiles.error == nil, let files = configFiles.value?.files.filter({ $0.repo == slug }) else { return [] }
         return files.contains { $0.state == .outOfDate } ? [] : files.filter(\.isLeftAlone)
     }

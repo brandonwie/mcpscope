@@ -39,6 +39,7 @@ struct Scene {
         Scene(name: "window-overview-old-data", surface: .window(.overview), mood: .oldData),
         Scene(name: "window-overview-damaged", surface: .window(.overview), mood: .damagedSettings),
         Scene(name: "window-servers", surface: .window(.servers("linear")), mood: .attention),
+        Scene(name: "window-servers-none-selected", surface: .window(.servers()), mood: .fine),
         Scene(name: "window-servers-many", surface: .window(.servers("google-analytics-reporting")), mood: .many),
         Scene(name: "window-servers-last", surface: .window(.servers("zapier")), mood: .many),
         Scene(name: "window-servers-paused", surface: .window(.servers("sentry")), mood: .attention),
@@ -112,19 +113,24 @@ struct Scene {
             await connectFirst(in: $0)
             await removeCopies(in: $0)
         },
-        .connect("repair", "docs-site"),
+        .connect("repair", "docs-site", setUp: changeFile),
+        // Git took a config file with a server of the user.
+        .connect("lost-server", "mobile-app"),
+        // The user connects it again in the open window. The sidebar must not keep its signs.
+        .connect("repaired", "docs-site", act: { store, _ in await connectFirst(in: store) }, setUp: changeFile),
         .connect("read-only", "design-tokens", then: connectFirst),
         Scene(name: "window-connect-loading", surface: .window(.connect), mood: .fine, setUp: { $0.importsHang = true }),
         .connect("question", "admin-panel", then: removeCopies),
         Scene(name: "window-connect-many", surface: .window(.connect), mood: .many) { await $0.loadImports().value },
-        Scene(name: "window-connect-long-name", surface: .window(.connect), mood: .many) {
+        Scene(name: "window-connect-long-name", surface: .window(.connect), mood: .many, prepare: {
             await $0.scan(folder: dev("customer-support-dashboard-next")).value
             await $0.loadImports().value
-        },
+        }, setUp: { $0.leftFiles = [] }),
         // The page reads the settings again when it opens.
         Scene(name: "window-connect-old-list", surface: .window(.connect), mood: .fine, prepare: { await $0.loadImports().value },
               setUp: { $0.importsFailLater = true }),
         Scene(name: "window-connect-old-data", surface: .window(.connect), mood: .oldData),
+        Scene(name: "window-connect-damaged", surface: .window(.connect), mood: .damagedSettings),
         Scene(name: "window-connect-removal", surface: .window(.connect), mood: .fine) {
             await $0.loadImports().value
             $0.setImportRemovesGlobalEntries(true)
@@ -140,6 +146,7 @@ struct Scene {
         Scene(name: "window-health-unusual", surface: .window(.health), mood: .unusual) { await $0.loadHealth().value },
         Scene(name: "window-health-many", surface: .window(.health), mood: .many) { await $0.loadHealth().value },
         Scene(name: "window-health-damaged", surface: .window(.health), mood: .damagedSettings) { await $0.loadHealth().value },
+        Scene(name: "window-health-old-data", surface: .window(.health), mood: .oldData) { await $0.loadHealth().value },
         Scene(name: "window-backups", surface: .window(.backups("backup-1")), mood: .fine) { await $0.loadBackups().value },
         Scene(name: "window-backups-failed", surface: .window(.backups("backup-6")), mood: .fine) { await $0.loadBackups().value },
         Scene(name: "window-backups-empty", surface: .window(.backups()), mood: .empty) { await $0.loadBackups().value },
@@ -149,6 +156,11 @@ struct Scene {
         Scene(name: "settings-other-copy", surface: .settings, mood: .empty, prepare: { await $0.loadVersions().value },
               setUp: { $0.link = link(installed: false, otherCopy: "/opt/homebrew/bin/mcpscope") }),
         Scene(name: "settings-old-data", surface: .settings, mood: .oldData) { await $0.loadVersions().value },
+        Scene(name: "settings-outdated", surface: .settings, mood: .trouble([Trouble(kind: .outdated, name: "")])) { await $0.loadVersions().value },
+        Scene(name: "settings-unreadable", surface: .settings, mood: .lost) {
+            await $0.loadVersions().value
+            await $0.refresh().value
+        },
         // Clearing the cache fails, because the sample has no such command.
         Scene(name: "settings-in-the-way", surface: .settings, mood: .fine, prepare: { store in
             await store.loadVersions().value
@@ -158,13 +170,19 @@ struct Scene {
 
     /// The Connect page after the user has chosen this folder below ~/dev.
     @MainActor
-    private static func connect(_ name: String, _ folder: String, then next: @escaping @MainActor (AppStore) async -> Void = { _ in }) -> Scene {
-        Scene(name: "window-connect-\(name)", surface: .window(.connect), mood: .fine) { store in
+    private static func connect(_ name: String, _ folder: String, then next: @escaping @MainActor (AppStore) async -> Void = { _ in },
+                                act: @escaping @MainActor (AppStore, NSWindow) async -> Void = { _, _ in },
+                                setUp: @escaping @MainActor (Sample) -> Void = { _ in }) -> Scene {
+        Scene(name: "window-connect-\(name)", surface: .window(.connect), mood: .fine, prepare: { store in
             await store.loadImports().value
             await store.scan(folder: dev(folder)).value
             await next(store)
-        }
+        }, act: act, setUp: setUp)
     }
+
+    /// Somebody has changed the file of Claude Code in docs-site.
+    @MainActor
+    private static func changeFile(in sample: Sample) { sample.leftFiles = [.changed(repo: "docs-site", agent: "claude", server: "notion")] }
 
     @MainActor
     private static func connectFirst(in store: AppStore) async {

@@ -61,8 +61,9 @@ private struct ServerWithSwitch: View {
                 }
             }
             if let result, let own, !(own.problems.isEmpty && own.notes.isEmpty) {
+                let above = offered.union(store.repairsInAnswer(for: repo, server: server.name))
                 TestFindings(problems: own.problems, notes: own.notes, repo: repo,
-                             offered: offered.union(shared.problems.filter(result.problems.contains).map(\.repair)), first: first)
+                             offered: above.union(shared.problems.filter(result.problems.contains).map(\.repair)), first: first)
             }
             if let reason { Text(reason).detailText() }
         }

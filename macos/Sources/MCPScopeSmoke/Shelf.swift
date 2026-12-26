@@ -15,6 +15,7 @@ final class Shelf: PartialBackend {
     /// The service needs as long as the check wants.
     var isSlow = false
     var calls: [String] = []
+    var cachedAnswers = 3
     private var revision = 0
 
     var catalog = [
@@ -116,6 +117,7 @@ final class Shelf: PartialBackend {
     }
 
     func removeKeys(of server: String) async throws { calls.append("no key \(server)") }
+    func clearCache(server: String?) async throws -> ClearCacheResult { try decode(["cleared": cachedAnswers]) }
 
     private func decode<T: Decodable>(_ json: [String: Any]) throws -> T {
         try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: json))

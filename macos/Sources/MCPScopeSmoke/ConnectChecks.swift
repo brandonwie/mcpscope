@@ -373,7 +373,7 @@ extension MCPScopeSmoke {
             FolderBackend.conflict(global, "claude", server: "notion"), FolderBackend.conflict(global, "codex", server: "notion"),
             FolderBackend.conflict(global, "vscode", server: "linear"), FolderBackend.conflict(global, "cursor", server: "linear"),
             FolderBackend.conflict(global, "claude", server: "sentry"),
-            FolderBackend.conflict("codex_missing_trust_row", "codex"), FolderBackend.conflict("something_new", "codex", message: "A new kind of conflict."),
+            FolderBackend.conflict("codex_missing_trust_row", "codex"), FolderBackend.conflict("something_new", "codex", message: "/tmp/dev/web-app: a new kind of conflict in /tmp/dev/web-app/.mcp.json."),
         ]]
         cli.plans["web-app"] = ["slug": "web-app-2", "adopted_servers": ["notion", "linear"],
                                 "preserved_direct": ["github", "github (catalog URL mismatch)", "postgres-local", "slack",
@@ -389,10 +389,11 @@ extension MCPScopeSmoke {
         try expect(review.text == "linear, notion and sentry are also in the global settings of Claude Code, Codex, Cursor and VS Code. "
             + "Agents could load them twice or go around MCPScope.", "the servers that agents also get from somewhere else")
         try expect(review.removal == "Also remove notion from my global settings", "only what these agents get from MCPScope, and nothing from Cursor or VS Code")
+        try expect(review.removalEffect.hasSuffix(" loses it."), "what one server means for the others: \(review.removalEffect)")
         try expect(review.notes == [
             "MCPScope calls it web-app-2, because another repository has the name web-app.",
             "Codex does not trust this folder yet, so it ignores its settings. Open the folder once in Codex and accept.",
-            "A new kind of conflict.",
+            "A new kind of conflict in .mcp.json.",
         ], "what else the user should know")
         try expect(review.effect(dataFolder: "~/.mcpscope").contains(" for Claude Code, Codex, Antigravity and OpenCode in this repository"), "the agents that get files")
         review = try await choose(store) { $0.removesGlobalEntries = true }
@@ -400,10 +401,12 @@ extension MCPScopeSmoke {
         review = try await choose(store) { $0.readOnly = true }
         try expect(review.button == "Connect Read Only", "no question without a change")
 
-        cli.plans["web-app"] = ["notes": ["MCPScope does not keep timeout of linear in /tmp/dev/web-app/.mcp.json.", "linear was not open to Codex. Now it is."],
+        cli.plans["web-app"] = ["notes": ["/tmp/dev/web-app: from now on Git can delete /tmp/dev/web-app/.mcp.json without a question.",
+                                          "MCPScope does not keep timeout of linear in /tmp/dev/web-app/.mcp.json.", "linear was not open to Codex. Now it is."],
                                 "left_files": [["agent": "opencode", "path": FolderBackend.path("web-app/.opencode/opencode.json"), "reason": "it is a link"]]]
-        try expect(try await self.review("web-app", store).notes.suffix(3) == ["MCPScope does not keep timeout of linear in .mcp.json.",
-            "linear was not open to Codex. Now it is.", ".opencode/opencode.json: it is a link."], "what else connecting does")
+        try expect(try await self.review("web-app", store).notes.suffix(4) == ["From now on Git can delete .mcp.json without a question.",
+            "MCPScope does not keep timeout of linear in .mcp.json.", "linear was not open to Codex. Now it is.",
+            ".opencode/opencode.json: it is a link."], "what else connecting does")
     }
 
     /// MCPScope writes into every worktree. What only a worktree has stays there.
@@ -452,6 +455,8 @@ extension MCPScopeSmoke {
         let review = try currentReview(store)
         try expect(review.title == "Connected" && review.row?.vendors == ["claude", "agy", "opencode"] && !review.isOpen
             && !store.isPending(.repo(review.repo.root)), "a review that closes when its work is done")
+        try expect(!cli.calls.contains("check"), "no look at the config files before somebody wants to know")
+        await store.loadConfigFiles().value
 
         // The agents that leave lose their entries, and the notice names a file that MCPScope could not clean. It does not say
         // again what the page said before.
@@ -459,13 +464,17 @@ extension MCPScopeSmoke {
         let fewer = try await choose(store) { $0.setAgent("opencode", on: false) }
         try expect(fewer.isWorthwhile && fewer.effect(dataFolder: "").contains("It removes its entries for OpenCode."), "what an agent loses that leaves")
         cli.plans["web-app"] = ["left_files": [["agent": "opencode", "path": "/tmp/opencode.json", "reason": "somebody changed it"]], "preserved_direct": ["files"],
-                                "notes": ["linear had a time limit.", "The last change was stopped, and since then `github` is gone."]]
+                                "notes": ["linear had a time limit.", "The last change was stopped, and since then `github` is gone.",
+                                          "/tmp/web-app: wiki is gone. A backup has a copy: `mcpscope restore 1` puts it back, or says where it is."]]
         await store.connect(fewer.repo).value
         try expect(store.notices.last?.kind == .warning && store.notices.last?.detail == """
             1 server stays as before.
             The last change was stopped, and since then \u{201C}github\u{201D} is gone.
+            /tmp/web-app: wiki is gone. A backup has a copy.
             /tmp/opencode.json: somebody changed it.
             """, "what is new, and a file that still has entries: \(store.notices.last?.detail ?? "")")
+        // The sidebar shows what the first look has found, until somebody looks again.
+        try await eventually("a second look at the config files") { cli.calls.filter { $0 == "check" }.count == 2 }
 
         // Read only ends the work for the agents, so there is a backup.
         cli.plans["web-app"] = ["backup_id": "before"]
@@ -548,7 +557,8 @@ extension MCPScopeSmoke {
             try await eventually("new plans after \(change)") {
                 waiting["audit api-server"] != nil && !store.isPending(item) && store.scan.value?.repos.contains(where: \.isBeingChecked) == false
             }
-            try expect(waiting["audit api-server"] == 6, "no Connect with an old plan after \(change): \(waiting)")
+            // Several checks run at the same time, so any of them can be the first.
+            try expect(waiting.filter { $0.key.hasPrefix("audit ") }.values.max() == 6, "no Connect with an old plan after \(change): \(waiting)")
             waiting = [:]
         }
         (cli.calls, cli.candidates) = ([], [FolderBackend.candidate("notion", ["claude"], ["already_in_catalog": true])])
@@ -633,7 +643,7 @@ extension MCPScopeSmoke {
         cli.facts["web-app"] = ["migration_state": "shadowed", "sources": [], "conflicts": [
             FolderBackend.conflict("global_direct_shadows_or_duplicates", "claude", server: "notion"),
         ]]
-        try expect(try await self.review("web-app", store).text == "None of its servers is on. Open it to turn some on. notion is in the global settings of "
+        try expect(try await self.review("web-app", store).text == "None of its servers is on. Open it to turn some on.\nnotion is in the global settings of "
             + "Claude Code. Agents reach it here without MCPScope. Connect Again can remove it there.", "a server that is off here, but not for the agents")
 
         cli.connect("notes", agents: [])
@@ -714,6 +724,13 @@ extension MCPScopeSmoke {
         cli.connect("web-app", agents: [])
         try expect(try await self.review("web-app", store).notes.isEmpty, "nothing about it for read only, because every server is like that")
         cli.connect("web-app", agents: ["claude", "agy", "opencode"])
+        let folder = FolderBackend.path("web-app"), remedy = ["remediation": "A backup has a copy: `mcpscope restore 1` puts it back, or says where it is."]
+        let gone = "\(folder): this server of yours is gone, because Git or somebody else replaced or deleted the file: wiki in \(folder)/.mcp.json."
+        cli.facts["web-app"]?["conflicts"] = [FolderBackend.conflict("lost_servers", "", message: gone).merging(remedy) { $1 }]
+        review = try await self.review("web-app", store)
+        try expect(review.glyph == .problem && review.title == "Connected, with a problem" && review.notes.isEmpty
+            && review.text == "This server of yours is gone, because Git or somebody else replaced or deleted the file: wiki in .mcp.json. A copy is in Backups.",
+            "a server of the user that went away, as on the Health page: \(review.text) \(review.notes)")
 
         cli.facts["web-app"] = ["migration_state": "shadowed", "sources": [FolderBackend.file("web-app/.mcp.json", "claude", ["notion"])], "conflicts": [
             FolderBackend.conflict("direct_url_bypassing_broker", "claude", server: "notion"),
@@ -826,7 +843,7 @@ extension MCPScopeSmoke {
                                       "socket_alive": true])
         }
         let background = try service(installed: true, loaded: true)
-        try expect(ServiceNote(background, state: .needsRestart).text.hasPrefix("The service runs in the background."), "a background service")
+        try expect(ServiceNote(background, state: .running).text.hasPrefix("The service runs in the background."), "a background service")
         try expect(ServiceNote(try service(installed: false, loaded: false), state: .running).text.hasPrefix("The service stops when you quit"), "a service of the app")
         try expect(ServiceNote(nil, state: .running).text == "Reading the state…", "no promise before anybody has looked")
         try expect(ServiceNote(background, state: .notRunning).repair == .start && ServiceNote(background, state: .starting).repair == nil,
@@ -834,7 +851,7 @@ extension MCPScopeSmoke {
         try expect(ServiceNote(try service(installed: true, loaded: false), state: .running).repair == .register, "a service that macOS did not load")
         try expect(ServiceNote(nil, state: .cannotStart, hasOldData: true).repair == .moveData, "no start before the old data has moved")
         let unreadable = ServiceNote(background, state: .unknown)
-        try expect(unreadable.repair == nil && unreadable.text.hasPrefix("MCPScope cannot read its state"), "nobody knows if the service runs")
+        try expect(unreadable.repair == .showDetails && unreadable.text.hasPrefix("MCPScope cannot read its state"), "nobody knows if the service runs")
 
         func link(installed: Bool = false, conflict: Bool = false, inPath: Bool = true, other: String? = nil) -> CommandLineToolNote {
             CommandLineToolNote(CLILinkStatus(linkPath: NSHomeDirectory() + "/.local/bin/mcpscope", targetPath: "", installed: installed,
@@ -939,6 +956,11 @@ private final class FolderBackend: PartialBackend {
         calls.append("status")
         return try Self.answer(["version": "0.4.0", "manifest_path": "", "broker_reachable": true, "broker_transport": "unix", "broker_url": "",
                                 "catalog": [], "attention": [], "repos": rows.keys.sorted().map { rows[$0]! }] as [String: Any])
+    }
+
+    func checkConfigFiles() async throws -> ConfigFilesReport {
+        calls.append("check")
+        return try Self.answer(["actions": [Any]()])
     }
 
     func scan(rootPath: String, depth: Int) async throws -> ScanReport {

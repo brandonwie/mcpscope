@@ -52,6 +52,13 @@ final class Sample: PartialBackend {
     var importsFailLater = false
     /// Each of them has an error.
     var importsAreBroken = false
+    /// The config files that MCPScope does not write over.
+    lazy var leftFiles: [LeftFile] = mood != .many ? [] : [
+        LeftFile(repo: "design-system", agent: "claude", status: "refused_tracked", reason: "Git tracks this file, so MCPScope does not change it"),
+        LeftFile(repo: "design-system", agent: "codex", status: "refused_foreign",
+                 reason: "it already has the entry github, and MCPScope did not write it"),
+        .changed(repo: "customer-support-dashboard-next", agent: "codex", server: "linear"),
+    ]
     private var importsRead = 0
 
     // MARK: Servers
@@ -87,6 +94,9 @@ final class Sample: PartialBackend {
 
     /// The service does not start before the old data has moved.
     private var isRunning: Bool { mood != .stopped && mood != .oldData }
+    /// The app was updated, and the service still runs the version before.
+    private var isOutdated: Bool { troubles.contains { $0.kind == .outdated } }
+    private var serviceVersion: String { isOutdated ? "0.3.2" : isRunning ? "0.4.0" : "" }
     private var isLarge: Bool { mood == .many || mood == .outage || !troubles.isEmpty }
     private var troubles: [Trouble] {
         guard case let .trouble(all) = mood else { return [] }
@@ -237,15 +247,22 @@ final class Sample: PartialBackend {
              }] as [String: Any]
         }
         return try answer([
-            "version": "0.4.0", "cli_version": "0.4.0", "daemon_version": isRunning ? "0.4.0" : "", "daemon_outdated": false,
+            "version": "0.4.0", "cli_version": "0.4.0", "daemon_version": serviceVersion, "daemon_outdated": isOutdated,
             "manifest_path": NSHomeDirectory() + "/.mcpscope/manifest.json", "home_dir": NSHomeDirectory() + "/.mcpscope",
             "has_legacy_home": mood == .oldData, "broker_reachable": isRunning, "broker_transport": "unix", "broker_url": "http://127.0.0.1:8787",
             "socket_path": NSHomeDirectory() + "/.mcpscope/run/mcpscope.sock", "instance_id": isRunning ? "sample" : "", "revision": isRunning ? 1 : 0,
             "catalog": catalog, "repos": rows.map { row in row.merging(special(row["slug"] as? String ?? "")) { $1 } }, "attention": attention,
-        ].merging(isRunning ? ["cache": [
-            "entries": 38, "max_entries": 512, "hits": 1204, "misses": 391, "coalesced": 57, "shadow_hits": 0,
-            "invalidations": 12, "bytes_saved": 4_812_331, "tier2_enabled": true,
-        ] as [String: Any]] : [:]) { $1 })
+        ].merging(isRunning ? ["cache": cache] : [:]) { $1 })
+    }
+
+    private var cache: [String: Any] {
+        // Nothing has asked a server yet.
+        guard !isEmpty else {
+            return ["entries": 0, "max_entries": 512, "hits": 0, "misses": 0, "coalesced": 0, "shadow_hits": 0, "invalidations": 0,
+                    "bytes_saved": 0, "tier2_enabled": true]
+        }
+        return ["entries": 38, "max_entries": 512, "hits": 1204, "misses": 391, "coalesced": 57, "shadow_hits": 0, "invalidations": 12,
+                "bytes_saved": 4_812_331, "tier2_enabled": true]
     }
 
     static let damagedSettings: [String: Any] = [
@@ -329,8 +346,8 @@ final class Sample: PartialBackend {
     }
 
     func version() async throws -> VersionInfo {
-        try answer(["cli_version": "0.4.0", "cli_commit": "3f2a91c", "cli_path": "~/.local/bin/mcpscope", "daemon_version": isRunning ? "0.4.0" : "",
-                    "daemon_commit": "3f2a91c", "daemon_outdated": false, "app_version": "0.4.0", "app_path": "/Applications/MCPScope.app",
+        try answer(["cli_version": "0.4.0", "cli_commit": "3f2a91c", "cli_path": "~/.local/bin/mcpscope", "daemon_version": serviceVersion,
+                    "daemon_commit": "3f2a91c", "daemon_outdated": isOutdated, "app_version": "0.4.0", "app_path": "/Applications/MCPScope.app",
                     "app_outdated": false] as [String: Any])
     }
 
@@ -342,6 +359,12 @@ final class Sample: PartialBackend {
                 "name": "manifest.validate", "status": "fail", "detail": "invalid character '\"' after object key:value pair",
                 "message": "MCPScope's settings file ~/.mcpscope/manifest.json is damaged in line 41: a comma or a } is missing.",
                 "remediation": "Correct the file, or put back the copy from 2026-06-12 09:12 (later changes are lost): cp \(copy) ~/.mcpscope/manifest.json",
+            ]]] as [String: Any])
+        }
+        guard mood != .oldData else {
+            return try answer(["ok": false, "checks": [[
+                "name": "manifest.validate", "status": "fail", "detail": "open ~/.mcpscope/manifest.json: no such file or directory",
+                "message": "The settings are still in the folders of an older version.", "remediation": "Move them with: mcpscope migrate-home",
             ]]] as [String: Any])
         }
         var checks: [Check] = [
@@ -396,9 +419,13 @@ final class Sample: PartialBackend {
         ("agy", ".agents/plugins/mcpscope-repo/mcp_config.json"), ("opencode", ".opencode/opencode.json"),
     ]
 
-    /// No command works without settings.
-    private func readSettings() throws {
+    /// No command works with a damaged settings file, and most of them do not want one that still is in an old folder.
+    private func readSettings(orOldOnes: Bool = false) throws {
         if mood == .damagedSettings { throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: the settings file is damaged") }
+        if mood == .oldData, !orOldOnes {
+            throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: your settings are still in the folders of MCPScope 0.2. "
+                + "Move them first with: mcpscope migrate-home")
+        }
     }
 
     func checkConfigFiles() async throws -> ConfigFilesReport {
@@ -417,24 +444,18 @@ final class Sample: PartialBackend {
             actions.removeAll { ["docs-site", "mobile-app"].contains($0["repo"] as? String) }
             actions.append(["repo": "mobile-app", "vendor": "all", "path": "\(NSHomeDirectory())/dev/mobile-app", "status": "skipped_missing"])
         }
-        if mood == .many {
-            func set(_ repo: String, _ agent: String, _ status: String, _ detail: String) {
-                for index in actions.indices where actions[index]["repo"] as? String == repo && actions[index]["vendor"] as? String == agent {
-                    (actions[index]["status"], actions[index]["detail"]) = (status, detail)
-                    actions[index]["repair"] = "mcpscope adopt ~/dev/\(repo) --takeover-foreign"
-                }
+        for file in leftFiles {
+            for index in actions.indices where actions[index]["repo"] as? String == file.repo && actions[index]["vendor"] as? String == file.agent {
+                (actions[index]["status"], actions[index]["detail"]) = (file.status, file.reason)
+                actions[index]["repair"] = "mcpscope adopt ~/dev/\(file.repo) --takeover-foreign"
             }
-            set("design-system", "claude", "refused_tracked", "Git tracks this file, so MCPScope does not change it")
-            set("design-system", "codex", "refused_foreign", "it already has the entry github, and MCPScope did not write it")
-            set("customer-support-dashboard-next", "codex", "refused_drift", "somebody changed the entry linear after MCPScope wrote it")
         }
-        return try answer(["actions": actions, "drifted": mood == .attention, "refused": mood == .many])
+        return try answer(["actions": actions, "drifted": mood == .attention, "refused": !leftFiles.isEmpty])
     }
 
     /// The review of all connected repositories: two servers are also in the global settings of an agent, and one in those of
     /// an agent that MCPScope does not serve.
     private func auditOfAll() throws -> AuditReport {
-        try readSettings()
         let copies = mood == .many ? [("figma", "claude"), ("notion", "claude"), ("notion", "cursor")] : []
         let conflicts: [[String: Any]] = copies.map { server, agent in
             ["severity": "critical", "code": "global_direct_shadows_or_duplicates", "vendor": agent, "server": server,
@@ -534,6 +555,7 @@ final class Sample: PartialBackend {
     }
 
     func audit(repoPath: String?) async throws -> AuditReport {
+        try readSettings(orOldOnes: true)
         guard let path = repoPath else { return try auditOfAll() }
         let name = key(path)
         let folder = SampleFolder.all[name]
@@ -542,7 +564,9 @@ final class Sample: PartialBackend {
         let isConnected = repos.contains { $0.slug == name }, main = NSHomeDirectory() + "/dev/" + (folder.main ?? name)
         let files = isConnected && folder.files.isEmpty ? [SampleFolder.File(path: ".mcp.json", vendor: "claude", servers: ["notion"])] : folder.files
         // Connecting repairs everything in the repository. The global settings change only when the user wants it.
-        let stays = ["codex_missing_trust_row", "blocked_file"] + (withoutCopies.contains(name) ? [] : ["global_direct_shadows_or_duplicates"])
+        var stays = ["codex_missing_trust_row", "lost_servers"]
+        if !withoutCopies.contains(name) { stays.append("global_direct_shadows_or_duplicates") }
+        if leftFiles.contains(where: { $0.repo == name }) { stays.append("blocked_file") }
         let conflicts = folder.conflicts.filter { !isConnected || stays.contains($0["code"] as? String ?? "") }
         let state = !isConnected ? folder.state : conflicts.contains { $0["global_config_path"] != nil } ? "shadowed" : "proxied"
         return try answer([
@@ -576,7 +600,9 @@ final class Sample: PartialBackend {
             throw BlockedFiles(try answer(blocked), message: "MCPScope may not change these config files, so nothing changed.")
         }
         if !dryRun {
-            connected.append((name, folder.adopted))
+            if !isConnected { connected.append((name, folder.adopted)) }
+            // The user has agreed to it, so MCPScope writes over them now.
+            leftFiles.removeAll { $0.repo == name }
             if shadowOnly { readOnly.insert(name) }
             if pruneGlobal { withoutCopies.insert(name) }
         }
@@ -584,13 +610,14 @@ final class Sample: PartialBackend {
             "mode": shadowOnly ? "track_only" : "adopted", "slug": folder.slug ?? name, "repo_path": repoPath, "plan_sha256": "plan",
             // To look at a new repository changes nothing, so there is no backup.
             "backup_id": dryRun || shadowOnly && !isConnected ? "" : "backup-0",
-            "adopted_servers": isConnected ? [] : folder.adopted, "preserved_direct": folder.kept, "notes": folder.notes,
+            "adopted_servers": isConnected ? [] : folder.adopted, "preserved_direct": folder.kept, "notes": isConnected ? [] : folder.notes,
             "risks": pruneGlobal && confirm.isEmpty ? [["code": "prune", "message": "This removes linear and notion from ~/.claude.json and "
                 + "notion from ~/.codex/config.toml. Repositories that are not connected lose them too."]] : [],
         ] as [String: Any])
     }
 
     func onboardPlan() async throws -> OnboardPlan {
+        try readSettings()
         if importsHang { try await Task.sleep(for: .seconds(3600)) }
         importsRead += 1
         if importsFailLater, importsRead > 1 { throw CLIRunnerError.executionFailed(code: 1, stderr: "~/.claude.json cannot be read: permission denied.") }

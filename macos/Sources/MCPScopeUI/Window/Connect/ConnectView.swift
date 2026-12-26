@@ -10,6 +10,8 @@ struct ConnectView: View {
         PageForm {
             if store.hasLegacyHome {
                 OldData()
+            } else if store.settingsObstacle != nil, let problem = store.serviceProblem {
+                Section { AnswerBlock(answer: Answer(lines: [store.line(problem)])) }
             } else {
                 FolderSection(isFirstStart: store.isFirstStart, isDropTarget: isDropTarget)
                 ImportSection()
@@ -17,9 +19,9 @@ struct ConnectView: View {
             }
         }
         .navigationTitle(Route.Section.connect.title)
-        .dropDestination(for: URL.self) { items, _ in !store.hasLegacyHome && store.scan(dropped: items) } isTargeted: { isDropTarget = $0 }
-        // Somebody can also import servers and connect repositories in the Terminal while the page is open.
-        .task(id: store.servers.map(\.name)) { store.loadImports() }
+        .dropDestination(for: URL.self) { items, _ in store.canUseSettings && store.scan(dropped: items) } isTargeted: { isDropTarget = $0 }
+        // Somebody can also import servers and connect repositories in the Terminal while the page is open, or repair the settings.
+        .task(id: store.canUseSettings ? store.servers.map(\.name) : nil) { if store.canUseSettings { store.loadImports() } }
         .task(id: store.repos.map { [$0.slug] + $0.vendors }) { await store.checkChangedRepos() }
         // The user comes back, perhaps from Codex and with a yes there.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
