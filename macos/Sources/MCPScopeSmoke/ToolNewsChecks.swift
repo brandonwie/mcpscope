@@ -237,14 +237,18 @@ extension MCPScopeSmoke {
 
     /// `render --repo` exits 1 on a refused file, and still writes other files and reports lost servers on stdout.
     private static func checkRenderRepoReport(_ cli: CLIRunner, in home: URL) async throws {
-        let dir = home.appendingPathComponent("docs-site")
+        // Use a fresh folder so earlier checks' `home/docs-site` (`!.mcp.json` fallback, git-tracked `.codex/config.toml`) do not leak in.
+        let dir = home.appendingPathComponent("render-report/docs-site")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try await git(["init", "--quiet", dir.path])
-        _ = try await cli.adopt(repoPath: dir.path, agents: ["claude", "codex"])
-        _ = try await cli.toggle(repo: "docs-site", server: "linear", enabled: true)
+        let adopted = try await cli.adopt(repoPath: dir.path, agents: ["claude", "codex"])
+        let slug = adopted.slug
+        try expect(adopted.agents == ["claude", "codex"], "fresh folder adopts both agents: \(adopted)")
+        _ = try await cli.toggle(repo: slug, server: "linear", enabled: true)
         let codex = dir.appendingPathComponent(".codex/config.toml")
         let withOwner = (try String(contentsOf: codex, encoding: .utf8)) + "\n[mcp_servers.own-tool]\ncommand = \"/bin/echo\"\nargs = [\"hi\"]\n"
         try withOwner.write(to: codex, atomically: true, encoding: .utf8)
-        _ = try await cli.render(repo: "docs-site")
+        _ = try await cli.render(repo: slug)
         // Hand-edit .mcp.json so render exits 1, and delete .codex/config.toml so own-tool is lost at the same time.
         try #"{"mcpServers":{"linear":{"type":"http","url":"https://edited.example/mcp"}}}"#
             .write(to: dir.appendingPathComponent(".mcp.json"), atomically: true, encoding: .utf8)
@@ -252,12 +256,11 @@ extension MCPScopeSmoke {
 
         let store = AppStore(backend: cli, preferences: AppPreferences(defaults: MemoryDefaults()))
         await store.refresh().value
-        await store.rewriteConfigFiles(of: "docs-site").value
+        await store.rewriteConfigFiles(of: slug).value
         let notice = store.notices.last
-        try expect(notice?.kind == .error && notice?.review == "docs-site"
+        try expect(notice?.kind == .error && notice?.review == slug
             && notice?.detail?.contains("own-tool") == true, "real CLI exit-1 report keeps lost-server news: \(String(describing: notice))")
-        // Clean up docs-site so later checks see the original repos only.
-        _ = try await cli.removeRepo(slug: "docs-site", clean: false)
+        _ = try await cli.removeRepo(slug: slug, clean: false)
     }
 
     /// Real CLI: turning off a customized direct local server keeps the entry (`starts: true`), and every surface shows it.
