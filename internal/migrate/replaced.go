@@ -116,9 +116,9 @@ func (c *change) giveBack(which whichServers) (back []replaced, err error) {
 	return back, nil
 }
 
-// whereabouts says where the servers of the owner are that repositories which leave MCPScope do not have in their files.
-// m has the settings from before that, and after those from then on.
-func whereabouts(m, after *manifest.Manifest, stateDir string, slugs ...string) []string {
+// whereabouts says where the servers of the owner are that repositories which leave MCPScope do not have in their files,
+// or that Git can still take away there. m has the settings from before that, and after those from then on.
+func whereabouts(m, after *manifest.Manifest, stateDir string, slugs ...string) (notes []string) {
 	var folders []string
 	for _, slug := range slugs {
 		repo := repoFolder(m.Repos[slug])
@@ -127,13 +127,18 @@ func whereabouts(m, after *manifest.Manifest, stateDir string, slugs ...string) 
 		}
 		folders = append(folders, repo)
 		folders = append(folders, renderer.Folders(m, slug)...)
+		hidden, err := keepHidden(m, stateDir, slug)
+		if err != nil {
+			hidden = append(hidden, fmt.Sprintf("There is no copy of your own servers in %s: %v.", renderer.Tilde(repo), err))
+		}
+		notes = append(notes, hidden...)
 	}
 	theirs := inFolders(folders, renderer.Agents)
-	return awayNotes(after, replacedServers(stateDir, func(rec *BackupRecord, item *BackedUpItem, e globalEntry) bool {
+	return append(awayNotes(after, replacedServers(stateDir, func(rec *BackupRecord, item *BackedUpItem, e globalEntry) bool {
 		// A connect can also take servers out of the settings for all repositories, and so can an import.
 		forAll := item.Kind == "global_config" && len(e.Object) == 1
 		return theirs(rec, item, e) || forAll && (len(after.Repos) == 0 || slices.Contains(folders, rec.RepoPath))
-	}))
+	})), notes...)
 }
 
 // backNotes names the servers that are in their files again.

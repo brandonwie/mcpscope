@@ -527,7 +527,7 @@ func TestWhatStaysAwayIsNotLost(t *testing.T) {
 	}
 	_, err := renderer.Render(s.settings(), renderer.Options{StateDir: s.state})
 	s.must(err)
-	if lost := lostBefore(s.state); len(lost) != 0 {
+	if lost := lostBefore(s.settings(), s.state); len(lost) != 0 {
 		t.Errorf("%+v", lost)
 	}
 }

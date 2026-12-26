@@ -41,12 +41,74 @@ func LostServers(m *manifest.Manifest, slug string, opts Options) []LostFile {
 	return files
 }
 
+// HiddenServers returns the servers of the owner in the config files that Git ignores, as they are now. It notes them in
+// the receipts too, because a disconnect that leaves these files needs that: no Render looks at them any more.
+func HiddenServers(m *manifest.Manifest, slug string, opts Options) (files []LostFile, err error) {
+	r := lookAt(m, slug, opts)
+	path, old, err := r.loadReceipts()
+	if err != nil {
+		return nil, err
+	}
+	folders := r.folders()
+	for _, key := range sortedKeys(r.files) {
+		rec := r.files[key]
+		dir := rec.folder(key)
+		if _, _, settings := rec.split(key); settings || !slices.Contains(folders, dir) {
+			continue
+		}
+		if _, err := os.Stat(key); err != nil { // what it had is lost already
+			continue
+		}
+		if own, ok := rec.own(key); ok {
+			rec.Passthrough = own
+			r.files[key] = rec
+		}
+		if len(rec.Passthrough) > 0 && ignored(dir, strings.TrimPrefix(key, dir+"/")) {
+			files = append(files, rec.lostFile(key, rec.Passthrough))
+		}
+	}
+	_, err = r.saveReceipts(path, old)
+	return files, err
+}
+
+// own returns the text of each server that a config file has and that is not as MCPScope wrote it. ok is false when
+// MCPScope cannot read the file.
+func (rec receipt) own(key string) (own map[string]json.RawMessage, ok bool) {
+	own = map[string]json.RawMessage{}
+	keep := func(name string, text []byte, now fileEntry) {
+		if !slices.Contains(now.hashes, rec.Servers[name]) && !leadsHere(now.value) {
+			own[name] = text
+		}
+	}
+	text, err := readFile(key)
+	if err != nil {
+		return nil, false
+	}
+	if rec.Vendor == "codex" {
+		doc, err := parseCodex(string(text))
+		doc.owned = nil // the marker line can name one that somebody changed since then
+		hashes := doc.serverHashes(nil)
+		for name, text := range doc.others() {
+			keep(name, text, fileEntry{doc.table(name), []string{hashes[name]}})
+		}
+		return own, err == nil
+	}
+	doc, err := ParseJSON(text)
+	if err != nil {
+		return nil, false
+	}
+	_, entries, err := doc.Entries(rec.object("")...)
+	for name, text := range entries {
+		keep(name, text, jsonEntry(text))
+	}
+	if rec.Vendor == "opencode" {
+		maps.Copy(own, oldForm(doc))
+	}
+	return own, err == nil
+}
+
 // LostNote names the servers in one sentence.
 func LostNote(files []LostFile) string {
-	var servers []string
-	for _, f := range files {
-		servers = append(servers, inWords(f.Servers)+" in "+Tilde(f.Path))
-	}
 	what, file := "this server of yours is gone", "the file"
 	if len(files) > 1 {
 		file = "the files"
@@ -54,7 +116,16 @@ func LostNote(files []LostFile) string {
 	if len(files) > 1 || len(files[0].Servers) > 1 {
 		what = "these servers of yours are gone"
 	}
-	return fmt.Sprintf("%s, because Git or somebody else replaced or deleted %s: %s", what, file, strings.Join(servers, "; "))
+	return fmt.Sprintf("%s, because Git or somebody else replaced or deleted %s: %s", what, file, InFiles(files))
+}
+
+// InFiles names the servers with their files.
+func InFiles(files []LostFile) string {
+	var servers []string
+	for _, f := range files {
+		servers = append(servers, inWords(f.Servers)+" in "+Tilde(f.Path))
+	}
+	return strings.Join(servers, "; ")
 }
 
 // keepLost puts the lost servers of some folders into a backup, and says so. After that the receipts do not know

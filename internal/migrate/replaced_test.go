@@ -204,6 +204,9 @@ func TestAStartOverNamesReplacedServers(t *testing.T) {
 	if got := about(notes, "mcpscope restore "+connect); len(got) != 1 || !strings.Contains(got[0], "notion in ") {
 		t.Fatalf("%q", notes)
 	}
+	if got := about(notes, "Git ignores these files"); len(got) != 1 || !strings.Contains(got[0], "github in ~/web-app/.mcp.json") {
+		t.Errorf("%q", notes)
+	}
 	s.restore(connect)
 	s.same("after the restore", treeBelow(s.work(), web), treeBelow(work, web)) // the settings are the new ones
 }

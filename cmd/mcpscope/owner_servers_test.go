@@ -2,8 +2,11 @@ package main
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/migrate"
 )
 
 const theirNotion = `{"mcpServers": {"notion": {"type": "http", "url": "https://notion.example/own"}}}`
@@ -57,4 +60,35 @@ func TestAnEntryThatStillStartsIsNamed(t *testing.T) {
 		t.Error(out)
 	}
 	succeeds(t, "remove-repo docs-site --clean", "Disconnected docs-site, but not everything there is as it was before MCPScope:\n", "  "+note+"\n")
+}
+
+// A disconnect without --clean and a start over leave files that Git still ignores, with servers of the owner in them.
+func TestTheWayOutNamesHiddenServers(t *testing.T) {
+	for _, line := range []string{"remove-repo api-server", "init --force"} {
+		t.Run(line, func(t *testing.T) {
+			home := testHome(t)
+			saveFixture(t, home)
+			t.Chdir(home)
+			writeFile(t, "api-server/.mcp.json", `{"mcpServers": {"figma": {"command": "my-figma"}}}`)
+			succeeds(t, "adopt api-server --servers notion")
+			out := succeeds(t, line, "  note: Git ignores this file, so a pull or a clean can still take your own servers away with it: figma in ~/api-server/.mcp.json. A backup has a copy. When they are gone, bring them back with: mcpscope restore ")
+			succeeds(t, "backups", "copied your servers in api-server")
+			if err := os.Remove("api-server/.mcp.json"); err != nil {
+				t.Fatal(err)
+			}
+			list := decode[[]migrate.BackupRecord](t, succeeds(t, "backups --json"))
+			i := slices.IndexFunc(list, func(rec migrate.BackupRecord) bool { return rec.Ahead })
+			if i < 0 || !strings.Contains(out, list[i].ID) {
+				t.Fatalf("%s\n%+v", out, list)
+			}
+			doctor, _ := captureRun(t, "doctor")
+			if !strings.Contains(doctor, "~/api-server: this server of yours is gone") || !strings.Contains(doctor, "mcpscope restore "+list[i].ID) {
+				t.Error(doctor)
+			}
+			succeeds(t, "restore "+list[i].ID, "Put servers of api-server back that had gone away with their file.")
+			if text := readFile(t, "api-server/.mcp.json"); !strings.Contains(text, "my-figma") {
+				t.Error(text)
+			}
+		})
+	}
 }

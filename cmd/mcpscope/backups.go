@@ -145,6 +145,8 @@ func changeOf(b migrate.BackupRecord, all []migrate.BackupRecord) string {
 		words = b.Kind
 	}
 	switch {
+	case b.Ahead:
+		return "copied your servers in " + b.RepoSlug // nothing of them is lost yet
 	case b.RepoPath != "", b.Kind == "trust": // the other kinds are not about one repository
 		return words + " " + b.RepoSlug
 	case b.Server != "":
