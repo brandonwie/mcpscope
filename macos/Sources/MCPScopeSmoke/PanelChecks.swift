@@ -133,6 +133,12 @@ extension MCPScopeSmoke {
             ("server_error", ["server": "linear"], "linear is not working", "A long reason."),
             ("repo_missing", ["repo": "web-app", "action": "remove_repo"], "web-app is missing", "/tmp/web-app was moved or deleted."),
             ("service_outdated", ["action": "restart_service"], "The service needs a restart", "It runs a different version of MCPScope."),
+            // The status names the repositories, which can be others than those with a switch that is on.
+            ("codex_does_not_start", ["server": "linear", "repos": ["docs-site", "web-app"]], "A long title", "Codex can’t start in docs-site and web-app."),
+            ("own_key_in_codex", ["server": "linear", "repos": ["web-app"]], "A long title", "Codex can’t use it in web-app."),
+            ("off_in_codex", ["server": "linear", "repos": ["web-app"]], "A long title", "Codex leaves it out in web-app."),
+            ("off_in_codex", ["server": "postgres-local", "repos": [String]()], "A long title", "Codex leaves it out in your repositories."),
+            ("git_sees_token", ["repo": "web-app"], "Git sees the access token in web-app", "Repair this before you commit."),
             // Nobody knows whether this service runs. A code of a newer tool is unknown here too.
             ("service_offline", [:], "A long title", "A long reason."), ("something_new", ["server": "linear"], "A long title", "A long reason."),
         ]

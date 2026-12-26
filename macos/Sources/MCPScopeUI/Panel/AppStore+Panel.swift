@@ -38,12 +38,18 @@ extension AppStore {
         case ("files_not_written", _):
             guard let slug = line.problem?.repo else { break }
             (words.title, words.detail) = ("\(slug) misses config files", "Agents there may miss servers.")
+        case ("git_sees_token", _):
+            guard let slug = line.problem?.repo else { break }
+            (words.title, words.detail) = ("Git sees the access token in \(slug)", "Repair this before you commit.")
+        case ("codex_does_not_start", _): words.detail = "Codex can’t start in \(names(ofReposIn: line.problem))."
+        case ("own_key_in_codex", _): words.detail = "Codex can’t use it in \(names(ofReposIn: line.problem))."
+        case ("off_in_codex", _): words.detail = "Codex leaves it out in \(names(ofReposIn: line.problem))."
         default:
             guard line.glyph == .problem, let problem = line.problem, let server = problem.server else { break }
             words.title = title(for: problem, of: server) ?? words.title
             // Without a click that repairs it, the reason is worth more than who misses the server.
             guard let action = problem.action else { break }
-            words.detail = "\(names(ofReposUsing: server)) can’t use it" + (action == .restartService ? " until the service restarts." : ".")
+            words.detail = "\(names(ofReposIn: problem, fallback: "Agents")) can’t use it" + (action == .restartService ? " until the service restarts." : ".")
             if isOnlyProblem { words.addition = "Everything else works." }
         }
         return words
@@ -91,9 +97,10 @@ extension AppStore {
         return problem.action == .removeRepo ? ("The folder of \(slug) is back", nil) : nil
     }
 
-    private func names(ofReposUsing server: String) -> String {
-        let slugs = use(of: server).active
-        return slugs.isEmpty ? "Agents" : slugs.count > 2 ? "\(slugs.count) repositories" : slugs.inWords
+    /// The repositories that the status names, or those that use the server.
+    private func names(ofReposIn problem: AttentionItem?, fallback: String = "your repositories") -> String {
+        let slugs = problem?.repos ?? problem?.server.map { use(of: $0).active } ?? []
+        return slugs.isEmpty ? fallback : slugs.count > 2 ? "\(slugs.count) repositories" : slugs.inWords
     }
 
     /// The servers that somebody uses or that are paused already. Only these are worth a pause everywhere.
