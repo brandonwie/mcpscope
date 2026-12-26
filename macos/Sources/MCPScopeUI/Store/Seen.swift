@@ -21,6 +21,20 @@ public struct Seen: Equatable, Sendable {
     /// The user has told Codex not to trust the folder.
     fileprivate var isRefusal: Bool?
 
+    /// The result of a switch that Undo is allowed to change. A nil position
+    /// means the row was removed. A nil mode leaves a later mode choice alone.
+    struct Switch: Equatable, Sendable {
+        let enabled: Bool?
+        let mode: Exposure?
+    }
+    var expected: Switch?
+
+    func switchChanged(in status: StatusSnapshot) -> Bool {
+        guard let expected else { return false }
+        let row = status.repos.first { $0.slug == repo }?.servers.first { $0.name == server }
+        return row?.enabled != expected.enabled || (expected.mode != nil && (row?.exposure ?? "native") != expected.mode?.rawValue)
+    }
+
     /// What is different by now, in one sentence. Something that is gone is no news: there the command line tool says it.
     fileprivate func news(in now: Seen) -> String? {
         let server = server ?? "", repo = repo ?? ""
@@ -63,14 +77,16 @@ extension AppStore {
     /// Asks the command line tool what is different since then, and says it in one sentence. Do this in the work of a change,
     /// before the call that changes something. When there is news, the store has the new state already.
     func whatChanged(since seen: Seen) async throws -> String? {
-        var now = self.seen(seen.item, in: try await backend.status())
+        let fresh = try await backend.status()
+        var now = self.seen(seen.item, in: fresh)
         if case let .codexTrust(slug) = seen.item, now.isRefusal == nil,
            let root = scan.value?.repos.first(where: { $0.connectedSlug == slug })?.root {
             // While no server is on there, only a look at the folder knows it.
             await checkAgain(root)
             now.isRefusal = self[found: root].flatMap(rowAboutCodex)?.isRefusal
         }
-        guard let news = seen.news(in: now) else { return nil }
+        let changed = seen.switchChanged(in: fresh) ? "The switch changed in the meantime. Nothing was undone." : nil
+        guard let news = seen.news(in: now) ?? changed else { return nil }
         await reload().value
         return news
     }

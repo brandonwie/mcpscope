@@ -409,6 +409,16 @@ extension MCPScopeSmoke {
                        "the reason for \(what): \(store.notices)")
         }
 
+        for removed in [true, false] {
+            let cli = FakeBackend(), store = await store(cli)
+            await store.setServer("notion", in: "web-app", on: false).value
+            if removed { cli.on["web-app"]?["notion"] = nil } else { cli.gateway.insert("web-app/notion") }
+            store.undoLastSwitch()
+            try await eventually("the switch was checked again") { !store.isPending(.serverInRepo(server: "notion", repo: "web-app")) }
+            try expect(cli.on["web-app"]?["notion"] == (removed ? nil : true) && !cli.calls.contains("toggle web-app notion on native"),
+                       "Undo respects a removed row and a later Live choice")
+        }
+
         // The same server is still there, and Undo works as before.
         let cli = FakeBackend(), store = await store(cli)
         await store.setServer("sentry", in: "web-app", on: true).value

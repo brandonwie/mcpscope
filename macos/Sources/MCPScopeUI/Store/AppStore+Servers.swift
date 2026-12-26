@@ -54,13 +54,15 @@ extension AppStore {
         let item = PendingItem.serverInRepo(server: server, repo: repo), key = ServerInRepo(server: server, repo: repo)
         let before = self.repo(repo)?.servers.first { $0.name == server }
         let isOnlyMode = before?.enabled == on && exposure != nil
+        var after = self.seen(item)
+        after.expected = .init(enabled: on, mode: exposure ?? (before == nil ? .native : nil))
         let undo = SwitchUndo(
             text: isOnlyMode
                 ? "\(server) is \(exposure == .gateway ? "live" : "for new sessions") in \(repo)"
                 : "\(server) is \(on ? "on" : "off") in \(repo)",
             item: item,
-            before: .server(server, repo: repo, wasOn: before?.enabled, exposure: before?.exposure.flatMap(Exposure.init)),
-            seen: self.seen(item)
+            before: .server(server, repo: repo, wasOn: before?.enabled, exposure: exposure == nil ? nil : before?.exposure.flatMap(Exposure.init)),
+            seen: after
         )
         remember(undo)
         final class Outcome { var isForNewSessions = false }
