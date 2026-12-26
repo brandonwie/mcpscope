@@ -154,6 +154,7 @@ private struct LineButton: View {
     var body: some View {
         if let title = line.button {
             Button(title) { store.fixFromPanel(line) }
+                .accessibilityLabel("\(title), \(line.fullTitle)")
                 .disabled(!store.canFix(line))
                 .fixedSize()
         }
