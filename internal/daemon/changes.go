@@ -6,9 +6,11 @@ import (
 	"maps"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
@@ -491,9 +493,39 @@ func (d *Daemon) lookLocked(path string, f *repoFolder) chan struct{} {
 	return f.next
 }
 
+// Look at trust with the folders, outside the daemon locks. A terminal can
+// grant or undo trust without changing the manifest. A comment is no news.
+func (d *Daemon) lookAtTrust(path string, f *repoFolder, view *folderView) {
+	if view.shown == missing {
+		return
+	}
+	for _, repo := range d.currentManifest().Repos {
+		if repo.Path != path || !slices.Contains(repo.Vendors, "codex") {
+			continue
+		}
+		view.trustFile, _ = os.Stat(audit.CodexSettings())
+		d.folderMu.Lock()
+		last := f.folderView
+		d.folderMu.Unlock()
+		if last.trust != nil && sameVersion(last.trustFile, view.trustFile) && last.sameWorktrees(*view) {
+			view.trust = last.trust
+			return
+		}
+		trust := audit.LoadCodexTrust()
+		view.trust = map[string]string{path: trust.Of(repo)}
+		if repo.Worktrees != "none" {
+			for dir := range view.worktrees {
+				view.trust[dir] = trust.In(dir)
+			}
+		}
+		return
+	}
+}
+
 // lookOnce reports whether one more look has to follow.
 func (d *Daemon) lookOnce(path string, f *repoFolder) bool {
 	view := readFolder(path, func(folder string) bool { return d.lists.watch(path, folder) })
+	d.lookAtTrust(path, f, &view)
 	d.lookForRules(path, f)
 	fresh, left := d.compare(path, f, view)
 	d.folderMu.Lock()
@@ -502,7 +534,7 @@ func (d *Daemon) lookOnce(path string, f *repoFolder) bool {
 	f.left = f.left || left
 	// The first look is no news for a client that waited for it, because the client read the
 	// folder after that. A client that did not wait can have read something older.
-	if view.shown != f.shown && (f.shown != "" || f.silent(folderWait)) {
+	if (view.shown != f.shown || !maps.Equal(view.trust, f.trust)) && (f.shown != "" || f.silent(folderWait)) {
 		d.folderNews = true
 	}
 	if f.shown != "" && !view.sameWorktrees(f.folderView) { // After first looks the watcher starts anyway.

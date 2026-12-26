@@ -1584,3 +1584,28 @@ func TestEventStreamUnderLoad(t *testing.T) {
 		t.Fatalf("%d changes gave revision %d", servers, got)
 	}
 }
+
+func TestReloadReportsCodexTrustAndItsUndo(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	dir := filepath.Join(home, "web-app")
+	noErr(t, os.Mkdir(dir, 0o700))
+	dir, err := filepath.EvalSymlinks(dir)
+	noErr(t, err)
+	config := filepath.Join(home, "config.toml")
+	noErr(t, os.WriteFile(config, nil, 0o600))
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, &manifest.Manifest{
+		Repos: map[string]manifest.RepoConfig{"web-app": {Path: dir, Vendors: []string{"codex"}}},
+	})
+	d.refreshFolders()
+	log := readEvents(t, d)
+	log.next("hello")
+	trusted := fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"\n", dir)
+	for _, tc := range []struct{ text, topics string }{{trusted, "config"}, {trusted + "# a comment\n", ""}, {"", "config"}} {
+		noErr(t, os.WriteFile(config, []byte(tc.text), 0o600))
+		noErr(t, client.Reload(context.Background()))
+		if got := log.catchUp(client); got != tc.topics {
+			t.Errorf("topics %q, want %q", got, tc.topics)
+		}
+	}
+}
