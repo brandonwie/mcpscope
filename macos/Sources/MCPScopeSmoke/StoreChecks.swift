@@ -63,9 +63,14 @@ extension MCPScopeSmoke {
         let store = makeStore(cli)
         cli.revision = 5
         await store.refresh().value
+        cli.failures["status"] = "broken"
+        await store.refresh().value
+        let before = store.lastUpdated
+        cli.failures = [:]
         (cli.revision, cli.paused) = (4, ["notion"])
         await store.refresh().value
         try expect(store.server("notion")?.isPaused == false, "the newer state instead of an old answer")
+        try expect(store.loadError != nil && store.lastUpdated == before, "no recovery on the strength of an older answer")
         cli.revision = 5
         await store.refresh().value
         try expect(store.server("notion")?.isPaused == true, "an answer of the same revision")

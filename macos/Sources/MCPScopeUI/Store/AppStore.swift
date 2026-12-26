@@ -541,15 +541,17 @@ extension AppStore {
 
     /// False when a change has ended meanwhile. The answer can be from before it, so somebody has to ask again.
     private func readState() async -> Bool {
-        let changesBefore = changesDone, hadTimer = needsTimer
+        let changesBefore = changesDone
         do {
             let fresh = try await readStatus()
             guard changesBefore == changesDone else { return false }
             accept(fresh)
         } catch {
+            guard changesBefore == changesDone else { return false }
             loadError = describe(error)
         }
-        if needsTimer, !hadTimer { poll() }
+        // A hello can have stopped the timer while the command was on its way.
+        if listening != nil, needsTimer, polling == nil { poll() }
         guard wantsSetup else { return true }
         // Who asks from now on wants a newer answer than this one.
         wantsSetup = false
@@ -582,10 +584,10 @@ extension AppStore {
     }
 
     private func accept(_ answer: StatusSnapshot) {
+        guard !isOutdated(answer) else { return }
         let last = lastUpdated
         loadError = nil
         lastUpdated = Date()
-        guard !isOutdated(answer) else { return }
         var fresh = answer
         if isServiceStarting, !fresh.brokerReachable {
             // The app starts or restarts the service at this moment, so no answer from it is no alarm.
@@ -699,8 +701,12 @@ extension AppStore {
                 try? await Task.sleep(for: pause)
                 guard !Task.isCancelled, let self else { return }
                 await reload(includingSetup: true).value
+                guard !Task.isCancelled else { return }
                 if !visible.isEmpty { loadActivity() }
-                guard needsTimer else { return }
+                guard needsTimer else {
+                    polling = nil
+                    return
+                }
             }
         }
     }

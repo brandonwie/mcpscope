@@ -12,7 +12,7 @@ extension MCPScopeSmoke {
             checkListFromBeforeImport, checkHealthFromBeforeTrust, checkOneLoadForMany, checkBusyService, checkStalledService, checkSetupDuringRead, checkTwoStarts,
             checkQuickModes, checkActivityRetries, checkTestBeforePauseTest, checkPauseAnswer, checkUndoOfReplacedServer, checkUndoAfterRemoval,
             checkReplacedServer, checkQuitAfterChanges, checkSlowQuit, checkQuitWithService,
-            checkEndOfSession,
+            checkEndOfSession, checkManySwitches,
         ]
         for check in checks { try await check() }
     }
@@ -34,6 +34,26 @@ extension MCPScopeSmoke {
 
     /// Lets everything run that needs no answer.
     private static func settle() async { for _ in 0..<200 { await Task.yield() } }
+
+    /// With many rows a click still shows at once, without waiting for the tool or starting a read of its own.
+    private static func checkManySwitches() async throws {
+        let cli = FakeBackend()
+        let servers = Dictionary(uniqueKeysWithValues: (1...40).map { ("linear-\($0)", false) })
+        cli.on = Dictionary(uniqueKeysWithValues: (1...50).map { ("web-app-\($0)", servers) })
+        let store = await store(cli)
+        let reads = cli.count("status")
+        cli.held = ["toggle"]
+        let first = store.setServer("linear-1", in: "web-app-1", on: true)
+        let last = store.setServer("linear-40", in: "web-app-50", on: true)
+        try expect(isOn(store, "linear-1", "web-app-1") == true && isOn(store, "linear-40", "web-app-50") == true
+            && cli.count("status") == reads, "both switches before the first answer")
+        try await eventually("the first of two switches") { cli.waits }
+        try expect(cli.calls.filter { $0.hasPrefix("toggle ") }.count == 1, "one change at a time")
+        cli.release()
+        await first.value
+        await last.value
+        try expect(cli.on["web-app-50"]?["linear-40"] == true && !store.isChanging, "the last change was written")
+    }
 
     // MARK: Connect
 
