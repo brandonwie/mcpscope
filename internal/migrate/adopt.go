@@ -288,7 +288,7 @@ func (c *connection) renderOptions() renderer.Options {
 	}
 	return renderer.Options{
 		RepoFilter: c.folder.Name, StateDir: c.StateDir, ClaudeConfigDir: claudeDir, CodexHome: codexDir,
-		Takeover: c.TakeoverForeign, EnsureExclude: true,
+		Takeover: c.TakeoverForeign, Fallback: c.ClaudeLocalFallback && !c.was.ClaudeLocalFallback, EnsureExclude: true,
 	}
 }
 
@@ -309,9 +309,12 @@ func (c *connection) checkFiles() error {
 	for _, a := range rendered.Actions {
 		if strings.HasPrefix(a.Status, "refused") {
 			c.rep.BlockedFiles = append(c.rep.BlockedFiles, fileNote(a))
-			review = review || strings.HasSuffix(a.Repair, "--takeover-foreign")
-		} else if a.Detail != "" && (!a.Exposed || slices.Contains(c.repo.Vendors, a.Vendor)) { // cleanFiles does the others
-			c.rep.Notes = append(c.rep.Notes, renderer.Tilde(a.Path)+": "+a.Detail+".")
+			review = review || !c.TakeoverForeign && strings.HasSuffix(a.Repair, "--takeover-foreign")
+		} else if a.Detail != "" && (!a.Exposed || a.Status == "unchanged" && slices.Contains(c.repo.Vendors, a.Vendor)) { // connecting does the others
+			if a.Exposed && strings.HasPrefix(a.Repair, "mcpscope adopt ") { // This is that command. Only the part for a person is left.
+				a.Repair = "mcpscope render --repo " + c.folder.Name
+			}
+			c.rep.Notes = append(c.rep.Notes, strings.TrimSpace(renderer.Tilde(a.Path)+": "+a.Detail+". "+a.Advice()))
 		}
 	}
 	err = rendered.RefusedError()

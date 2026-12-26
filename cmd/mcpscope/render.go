@@ -52,7 +52,7 @@ func setupRender(fs *flag.FlagSet) action {
 			printRender(term.New(os.Stdout), rep)
 			for _, a := range rep.Actions {
 				if a.Exposed && !refused(a) { // the error names the others
-					say("%s: %s. Repair it with: %s\n", tilde(a.Path), a.Detail, a.Repair)
+					say("%s: %s. %s\n", tilde(a.Path), a.Detail, a.Advice())
 				}
 			}
 			for _, slug := range slices.Sorted(maps.Keys(m.Repos)) {
