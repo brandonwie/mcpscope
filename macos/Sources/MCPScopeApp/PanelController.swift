@@ -182,7 +182,11 @@ final class PanelController: NSObject {
         contentHeight = height
         guard isOpen else { return }
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            panel.setFrame(panelFrame, display: true)
+            // SwiftUI reports the height in the middle of its layout. Resizing the window there breaks the glass layout on macOS 26 and 27.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.isOpen else { return }
+                self.panel.setFrame(self.panelFrame, display: true)
+            }
             return
         }
         NSAnimationContext.runAnimationGroup { context in
