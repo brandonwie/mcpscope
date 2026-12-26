@@ -108,10 +108,10 @@ func (r *reconciler) run() (retErr error) {
 		r.beginAll(folders[1:], agents, save)
 	}
 	for i, dir := range slices.Concat(folders, r.rest(folders)) {
-		if i == len(folders) {
-			agents = nil // The rest only gets a look for the access token.
-		}
 		write := func() ([]Action, error) { return r.attachAll(dir, agents, save) }
+		if i >= len(folders) {
+			write = func() ([]Action, error) { return r.lookOnly(dir) }
+		}
 		if r.EachFolder == nil {
 			_, err = write()
 		} else {

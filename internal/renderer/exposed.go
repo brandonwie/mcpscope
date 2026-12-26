@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -186,4 +187,14 @@ func (r *reconciler) rest(folders []string) (dirs []string) {
 		}
 	}
 	return dirs
+}
+
+// lookOnly looks for the access token in a folder that gets no files: see rest.
+func (r *reconciler) lookOnly(dir string) ([]Action, error) {
+	if !r.CheckOnly && !r.DryRun {
+		r.lock = gitrepo.Settled(dir, time.Second)
+	}
+	before := len(r.report.Actions)
+	err := r.tellExposed(dir, before)
+	return r.report.Actions[before:], err
 }
