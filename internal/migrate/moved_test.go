@@ -202,7 +202,7 @@ func TestARestoreGoesAroundWhatIsInItsPlace(t *testing.T) {
 				"~/web-app/.codex did not come back, because it is " + now + " now. Repair it with: " + tc.repair,
 				"~/web-app/.mcp.json did not come back, because it is a folder now. Repair it with: mcpscope adopt ~/web-app --vendors agy,codex,opencode",
 			}
-			if !slices.Equal(rep.Skipped, want) {
+			if !slices.Equal(leftAlone(rep.Skipped), want) {
 				t.Errorf("%q", rep.Skipped)
 			}
 			if _, there := s.settings().Repos["web-app"]; !there {
@@ -311,7 +311,7 @@ func TestARestoreWritesTheSettingsThroughTheirLink(t *testing.T) {
 }
 
 // Git makes .git/info/exclude only from a template. When MCPScope had made it, and the user put a link to a file of
-// his own there, a restore removed that link together with the lines.
+// his own there, a restore removed that link together with the lines. MCPScope does not change that file.
 func TestARestoreLeavesALinkInThePlaceOfTheExcludeFile(t *testing.T) {
 	s := newSandbox(t)
 	s.save(catalog("notion"))
@@ -319,12 +319,16 @@ func TestARestoreLeavesALinkInThePlaceOfTheExcludeFile(t *testing.T) {
 	exclude, own := filepath.Join(web, ".git", "info", "exclude"), filepath.Join(s.home, "dot", "ignore")
 	s.must(os.RemoveAll(filepath.Dir(exclude)))
 	id := s.connect(web, with("notion")).BackupID
-	s.write(own, "*.swp\n"+s.read(exclude))
+	text := "*.swp\n" + s.read(exclude)
+	s.write(own, text)
 	s.must(os.Remove(exclude))
 	s.must(os.Symlink(own, exclude))
-	s.restore(id)
-	if to, err := os.Readlink(exclude); err != nil || to != own || s.read(own) != "*.swp\n" {
+	rep := s.restore(id)
+	if to, err := os.Readlink(exclude); err != nil || to != own || s.read(own) != text {
 		t.Errorf("%q, %v: %q", to, err, s.read(own))
+	}
+	if len(rep.Skipped) != 1 || !strings.Contains(rep.Skipped[0], "You can take out these lines of MCPScope yourself: .mcpscope-*.tmp, /.") {
+		t.Errorf("%q", rep.Skipped)
 	}
 }
 

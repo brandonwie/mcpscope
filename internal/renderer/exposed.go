@@ -132,19 +132,25 @@ func (r *reconciler) tellExposed(wt string, first int) error {
 	return r.hideAgain(wt, first)
 }
 
+// toldExposed reports whether tellExposed says more about a file with the access token. It does so for a repository that
+// stays connected.
+func (r *reconciler) toldExposed(v, key string) bool {
+	_, seen := r.exposures(receipt{Vendor: v}.folder(key))[v]
+	return seen && r.agents == nil
+}
+
 // hideAgain brings back a line of MCPScope in .git/info/exclude that is gone while the file still has the access
-// token. Somebody can empty the file with the lines, and a new `git init` makes another one. A check only tells it.
+// token. Somebody can empty the file with the lines, and a new `git init` makes another one. Git tells it, because a
+// line can also look like ours and hide something else. A check only says so.
 func (r *reconciler) hideAgain(wt string, first int) error {
-	exclude, _, err := ExcludeFile(wt, "claude")
-	lines := r.files[exclude].Lines
-	if err != nil || len(linesIn(exclude, lines)) == len(lines) {
+	if exclude, _, err := ExcludeFile(wt, "claude"); err != nil || LeadsOut(exclude) != "" {
 		return nil
 	}
-	token := r.accessToken()
+	git, token := r.askGit(wt), r.accessToken()
+	git.open.Wait()
 	for _, v := range Agents {
-		_, line, _ := ExcludeFile(wt, v)
 		path := filepath.Join(wt, agentFiles[v][0])
-		if !slices.Contains(lines, line) || len(linesIn(exclude, []string{line})) > 0 || !r.hasInside(path, token) {
+		if !git.unhidden[v] || git.shares(v) || !(Options{}).hasInside(path, token) { // on the disk, not after this pass
 			continue
 		}
 		if !r.CheckOnly && !r.DryRun {
@@ -153,8 +159,9 @@ func (r *reconciler) hideAgain(wt string, first int) error {
 			}
 			continue
 		}
+		exclude, _, _ := ExcludeFile(wt, v)
 		a := Action{Repo: r.slug, Vendor: v, Path: path, Status: "would_update", Exposed: true, Repair: "mcpscope render --repo " + r.slug,
-			Detail: "Git sees this file with the access token of MCPScope in it, because " + Tilde(exclude) + " has no line for it any more"}
+			Detail: "Git sees this file with the access token of MCPScope in it, because no line in " + Tilde(exclude) + " hides it"}
 		if r.CheckOnly {
 			a.Status, r.report.Drifted = "drift", true
 		}
@@ -206,4 +213,38 @@ func (r *reconciler) lookOnly(dir string) ([]Action, error) {
 	before := len(r.report.Actions)
 	err := r.tellExposed(dir, before)
 	return r.report.Actions[before:], err
+}
+
+// ExposedNotes names each config file of a repository in which Git sees the access token of MCPScope right now.
+// A disconnect without --clean leaves the files in place, so without this nobody warns before the next commit.
+func ExposedNotes(m *manifest.Manifest, slug string, opts Options) (notes []string) {
+	r := lookAt(m, slug, opts)
+	token := r.accessToken()
+	if token == "" {
+		return nil
+	}
+	for _, wt := range r.folders() {
+		found := r.exposures(wt)
+		for _, v := range sortedKeys(found) {
+			path := filepath.Join(wt, agentFiles[v][0])
+			if shared := r.sharedToken(v, wt); shared != "" {
+				notes = append(notes, Tilde(path)+": "+shared+".")
+				continue
+			}
+			notes = append(notes, Tilde(path)+": "+found[v].reason()+", so the entries of MCPScope stay in it. Take them out before the next commit.")
+		}
+		git := r.askGit(wt)
+		git.open.Wait()
+		for _, v := range Agents {
+			if _, told := found[v]; told || !git.unhidden[v] || git.shares(v) {
+				continue
+			}
+			path := filepath.Join(wt, agentFiles[v][0])
+			if (Options{}).hasInside(path, token) {
+				exclude, _, _ := ExcludeFile(wt, v)
+				notes = append(notes, Tilde(path)+": Git sees this file with the access token of MCPScope in it, because no line in "+Tilde(exclude)+" hides it. Take the entries of MCPScope out before the next commit.")
+			}
+		}
+	}
+	return notes
 }

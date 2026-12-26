@@ -102,7 +102,7 @@ extension AppStore {
             message = "MCPScope forgets this repository. No file in it changes."
         } else if removingFiles {
             message = "MCPScope makes a backup first. Then it deletes the entries that it wrote in this repository and its worktrees. "
-                + "Servers that it replaced do not come back. To get those, restore the backup from the time when you connected it."
+                + "Servers of yours that it replaced come back."
         } else {
             message = "The config files stay in the repository, but their MCPScope servers stop working until you connect it again."
         }

@@ -89,6 +89,11 @@ extension NSWindow {
     /// The window opens where it was, the first time in the middle of the screen.
     private func restorePlace(_ name: String) {
         if !setFrameUsingName(name) { center() }
+        // A screen can be narrower or shorter than the window, or a saved place can lie outside it.
+        if let visible = (screen ?? .main)?.visibleFrame {
+            let fitted = WindowPlacement.fit(frame, in: visible)
+            if fitted != frame { setFrame(fitted, display: false) }
+        }
         setFrameAutosaveName(name)
     }
 }

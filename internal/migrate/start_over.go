@@ -17,14 +17,22 @@ const startOver = "start-over"
 
 // StartOver replaces the whole settings of MCPScope with new ones, after a backup of the old ones.
 // The config files, the keys and the sign-ins stay as they are. The caller holds the lock of the
-// settings.
-func StartOver(stateDir, path string, m *manifest.Manifest) (backupID string, err error) {
-	return withBackup(stateDir, BackupRecord{Kind: "start_over", RepoSlug: startOver, ManifestPath: path}, func(c *change) error {
+// settings. notes say where the servers of the owner are that the old repositories can lose or do not have.
+func StartOver(stateDir, path string, m *manifest.Manifest) (backupID string, notes []string, err error) {
+	old, err := manifest.Load(path)
+	if err != nil {
+		return "", nil, err
+	}
+	backupID, err = withBackup(stateDir, BackupRecord{Kind: "start_over", RepoSlug: startOver, ManifestPath: path}, func(c *change) error {
 		if err := c.save("manifest", "", path); err != nil {
 			return err
 		}
 		return c.plan(m)
-	}, func(*change) error { return manifest.Save(path, m) })
+	}, func(*change) error {
+		notes = whereabouts(old, m, stateDir, sortedKeys(old.Repos)...)
+		return manifest.Save(path, m)
+	})
+	return backupID, notes, err
 }
 
 // Undo takes back the change behind a backup, whatever it was. RestoreBackup does that for changes of

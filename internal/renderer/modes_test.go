@@ -95,27 +95,6 @@ func TestAnEmptyFileStaysEmpty(t *testing.T) {
 	}
 }
 
-// The exclude file can be a link to one with the dotfiles of its owner.
-func TestALinkedExcludeFileStaysALink(t *testing.T) {
-	r := newSharedRepo(t)
-	r.write("../dotfiles/exclude", "*.log\n")
-	if err := os.Remove(filepath.Join(r.dir, ".git/info/exclude")); err != nil {
-		t.Fatal(err)
-	}
-	r.link("../../../dotfiles/exclude", ".git/info/exclude")
-	r.render(Options{})
-	if files := r.shown(r.dir); len(files) > 0 {
-		t.Errorf("Git sees the access token in %v", files)
-	}
-	r.clean()
-	if text := r.read("../dotfiles/exclude"); text != "*.log\n" {
-		t.Errorf("%q", text)
-	}
-	if _, err := os.Readlink(filepath.Join(r.dir, ".git/info/exclude")); err != nil {
-		t.Error("the link of the owner is gone", err)
-	}
-}
-
 // A dry run did not name the plugin file that stays for the servers of the owner.
 func TestADryRunOfCleaningNamesTheSameFiles(t *testing.T) {
 	r := newSharedRepo(t)

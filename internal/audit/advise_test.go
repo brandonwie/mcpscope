@@ -137,7 +137,7 @@ func TestReviewRecommendsTheFolderThatCanBeConnected(t *testing.T) {
 		{"connected", webApp, repos{"web-app": on(webApp, "claude")}, webApp, webApp, "verify", true, "already connected", "onnect with"},
 		{"connected read only", webApp, repos{"web-app": on(webApp)}, webApp, webApp, "none", true, "already connected read only", "onnect with"},
 		{"connected subfolder", sub, repos{"api-server": on(sub, "claude")}, webApp, webApp, "none", false, "Disconnect it and connect that folder", ""},
-		{"connected outside Git", outside, repos{"docs-site": on(outside, "claude")}, "", "", "none", false, "its folder has no Git repository of its own", ""},
+		{"connected outside Git", outside, repos{"docs-site": on(outside, "claude")}, "", "", "none", false, "its folder has no Git repository of its own, so MCPScope cannot write its files. Run `git init` there and at once `mcpscope render --repo docs-site`, which hides", ""},
 		{"covered worktree", worktree, repos{"web-app": on(webApp, "claude")}, worktree, webApp, "none", false, "You do not need to connect it", ""},
 		{"subfolder of a connected one", sub, repos{"web-app": on(webApp, "claude")}, webApp, webApp, "none", false, "a part of web-app, which is already connected", ""},
 		{"worktree of a read-only one", worktree, repos{"web-app": on(webApp)}, worktree, webApp, "none", false, "connected read only", ""},
@@ -371,6 +371,20 @@ func TestReviewTellsWhatConnectDoes(t *testing.T) {
 			return os.Chmod(info, 0o500)
 		}, "clean", false, "/.git/info/exclude, where it hides its files from Git. Allow it with: `chmod u+rwx ~/"},
 		{"a file that nobody may read", files{".mcp.json": mcpJSON(notionEntry)}, chmod(".mcp.json", 0), "unmanaged_direct", false, "Repair .mcp.json: your user may not read it."},
+		{"exclude file outside of the Git folder", nil, func(repo string) error {
+			out := filepath.Join(home, "outside-exclude.txt")
+			write(t, out, "notes.txt\n")
+			exclude := filepath.Join(repo, ".git", "info", "exclude")
+			_ = os.Remove(exclude)
+			return os.Symlink(out, exclude)
+		}, "clean", false, "leads out of the Git folder to ~/outside-exclude.txt"},
+		{"exclude file outside, hidden in .gitignore", files{".gitignore": ".mcpscope-*.tmp\n/.mcp.json\n/.codex/config.toml\n/.agents/plugins/mcpscope-repo\n/.opencode/opencode.json\n"}, func(repo string) error {
+			out := filepath.Join(home, "outside-exclude-ok.txt")
+			write(t, out, "notes.txt\n")
+			exclude := filepath.Join(repo, ".git", "info", "exclude")
+			_ = os.Remove(exclude)
+			return os.Symlink(out, exclude)
+		}, "clean", true, "Nothing is in the way"},
 		// The last one, because it leaves the settings of Codex behind.
 		{"a server that would stop Codex", files{".mcp.json": mcpJSON(notionEntry)}, func(string) error {
 			write(t, filepath.Join(home, ".codex", "config.toml"), "[mcp_servers.notion]\ncommand = \"notion-mcp\"\n")

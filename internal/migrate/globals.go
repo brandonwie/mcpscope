@@ -42,6 +42,14 @@ type EntryRef struct {
 
 func (e EntryRef) key() string { return strings.Join(append(slices.Clone(e.Object), e.Name), "\x00") }
 
+// folder returns the folder that an entry in Claude Code's own settings is for, or "".
+func (e EntryRef) folder() string {
+	if len(e.Object) > 1 && e.Object[0] == "projects" {
+		return e.Object[1]
+	}
+	return ""
+}
+
 func (e EntryRef) is(o EntryRef) bool { return e.key() == o.key() && e.SHA256 == o.SHA256 }
 
 // takenEntries are the entries that a change took out of a config file, or put into it.
@@ -116,7 +124,7 @@ func (g *globalConfig) entries() []globalEntry {
 	add := func(doc *renderer.JSONDoc, object []string, below ...string) {
 		names, values, _ := doc.Entries(below...)
 		for _, name := range names {
-			if len(object) == 0 && slices.Contains(serverGroups, name) {
+			if len(object) == 0 && slices.Contains(serverGroups, name) || slices.Equal(object, []string{"mcp"}) && !scanner.OpenCodeServer(name) {
 				continue
 			}
 			out = append(out, globalEntry{EntryRef{object, name, entrySum(values[name])}, string(values[name])})
@@ -127,8 +135,9 @@ func (g *globalConfig) entries() []globalEntry {
 	}
 	add(g.doc, []string{"mcpServers"}, "mcpServers")
 	add(g.doc, []string{"servers"}, "servers")
-	add(g.doc, []string{"mcp", "servers"}, "mcp", "servers") // OpenCode, in a repository
-	folders, settings, _ := g.doc.Entries("projects")        // Claude Code's own entries for a folder
+	add(g.doc, []string{"mcp"}, "mcp") // OpenCode, in a repository: see scanner.OpenCodeServer
+	add(g.doc, []string{"mcp", "servers"}, "mcp", "servers")
+	folders, settings, _ := g.doc.Entries("projects") // Claude Code's own entries for a folder
 	for _, dir := range folders {
 		if doc, err := renderer.ParseJSON(settings[dir]); err == nil {
 			add(doc, []string{"projects", dir, "mcpServers"}, "mcpServers")

@@ -69,6 +69,11 @@ func TestFoldersThatTheSettingsLost(t *testing.T) {
 			_, err := Disconnect(DisconnectOptions{ManifestPath: s.path, StateDir: s.state, Slug: "web-app"})
 			s.must(err)
 		}, ""},
+		"such a disconnect, and a server of the owner came back": {func(s *sandbox) {
+			s.disconnect("web-app", false)
+			s.must(os.Remove(s.at("web-app/.mcp.json")))
+			s.takeBack(s.ahead()[0].ID)
+		}, ""},
 		"a disconnect that takes them away": {func(s *sandbox) {
 			_, err := Disconnect(DisconnectOptions{ManifestPath: s.path, StateDir: s.state, Slug: "web-app", Clean: true})
 			s.must(err)

@@ -14,7 +14,7 @@ There is no signed release. You build the app on your own Mac, or only the comma
 
 ### Mac app
 
-You need macOS 14 or newer, Go 1.24 or newer, and Xcode or the Command Line Tools (`xcode-select --install`).
+You need macOS 14 or newer, Go 1.24 or newer, and Xcode 16 or newer (or its Command Line Tools, `xcode-select --install`).
 
 ```sh
 git clone https://github.com/brandonwie/mcpscope.git
@@ -104,6 +104,7 @@ web-app  ~/dev/web-app  all agents
   add any server yourself with `mcpscope add`.
 - **A repository can have its own remote servers.** Then `adopt` stops and changes nothing. With `--takeover-foreign`
   it makes a backup and moves them to MCPScope. Local servers, and servers with a key in the file, stay as they are.
+  When you disconnect the repository with `--clean`, its own servers are back.
 
 ## Everyday use
 

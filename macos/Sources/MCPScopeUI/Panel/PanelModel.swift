@@ -12,8 +12,9 @@ package enum PanelRow: Hashable {
 @MainActor
 @Observable
 package final class PanelModel {
+    // public, not package: Xcode 16.2's @Observable expands stored package properties to "private package var".
     /// The text in the search field, also letters that an input method has not finished yet.
-    package var query: String {
+    public var query: String {
         didSet {
             guard query != oldValue else { return }
             highlight = nil
@@ -24,10 +25,10 @@ package final class PanelModel {
     private var lastTyping: TypedText?
     /// The keys for Undo take back the last switch. Typing that is newer goes first, and that is the work of the main menu.
     package var undoesSwitch: Bool { store.undoStep(text: lastTyping) == .lastSwitch }
-    package var isPointerInside = false
+    public var isPointerInside = false
     /// A button has the keyboard, and not the search field. With "Keyboard navigation" on in the System Settings, the
     /// Tab key brings it there.
-    package var isKeyboardOnButton = false
+    public var isKeyboardOnButton = false
     /// The row that the arrow keys have reached. Read `current` instead.
     var highlight: PanelRow?
     /// The user has closed the repository that would be open.

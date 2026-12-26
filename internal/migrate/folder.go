@@ -48,8 +48,9 @@ func CheckFolder(m *manifest.Manifest, stateDir, path, name string, readOnly boo
 	if err == nil && isHome(place.Top) && !isHome(f.Path) { // somebody keeps the settings of the home folder in Git
 		err = gitrepo.ErrNotGit
 	}
+	var borrowed *gitrepo.Borrowed
 	bare, lost := "", ""
-	if errors.Is(err, gitrepo.ErrNotGit) && !readOnly {
+	if errors.Is(err, gitrepo.ErrNotGit) && !errors.As(err, &borrowed) && !readOnly {
 		bare, f.Use = renderer.BareRepository(m, f.Path)
 		lost = renderer.LostRepository(f.Path)
 	}
@@ -60,6 +61,8 @@ func CheckFolder(m *manifest.Manifest, stateDir, path, name string, readOnly boo
 		return f, fmt.Errorf("%w: %s belongs to a repository that is not in its old place any more. %s", ErrWrongFolder, renderer.Tilde(f.Path), lost)
 	case isHome(f.Path) && !f.Known && !readOnly:
 		return f, fmt.Errorf("%w: %s is your home folder. Agents use the files there for all your work, so connect the repositories in it one by one", ErrWrongFolder, renderer.Tilde(f.Path))
+	case borrowed != nil && !readOnly:
+		return f, fmt.Errorf("%w: the .git of %s leads into the Git folder of %s, so it is not a repository of its own. MCPScope would write into that other repository. To connect the folder itself, remove its .git and run `git init` there", ErrWrongFolder, renderer.Tilde(f.Path), renderer.Tilde(borrowed.Folder))
 	case errors.Is(err, gitrepo.ErrNotGit) && !readOnly:
 		return f, fmt.Errorf("%w: %s is not a Git repository. MCPScope needs Git to keep its access token out of your commits. Run `git init` there first, or connect it read only with --shadow", ErrWrongFolder, renderer.Tilde(f.Path))
 	case err != nil && !errors.Is(err, gitrepo.ErrNotGit):
@@ -105,7 +108,7 @@ func isHome(path string) bool {
 }
 
 func (f Folder) worktreeRisk() *Risk {
-	name, others := filepath.Base(f.Path), "The files in the other folders stay as they are."
+	name, others := filepath.Base(f.Path), "The files in the other folders stay as they are. Git ignores a config file for an agent that you make there later."
 	if f.Keeper != "" {
 		return &Risk{"worktree", fmt.Sprintf("%s is a worktree of %s, and MCPScope already keeps its config files up to date. This connects the worktree on its own: it starts with the switches of %s and has its own from then on. %s", name, f.Keeper, f.Keeper, others)}
 	}

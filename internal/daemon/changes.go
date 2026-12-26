@@ -398,7 +398,8 @@ type repoFolder struct {
 	heard      bool          // an event came that no look has followed yet
 	followed   bool          // follow runs
 
-	git map[string]gitLook // the last look at Git in each folder with config files, see lookAgain
+	git    map[string]gitLook // the last look at Git and at the config files in each folder with such files, see lookAgain
+	wanted wantedFiles        // see configState
 	// See worktree_begin.go.
 	early     bool              // it was connected before the daemon started
 	beginning map[string]bool   // new worktrees that get their first files now
@@ -493,7 +494,7 @@ func (d *Daemon) lookLocked(path string, f *repoFolder) chan struct{} {
 // lookOnce reports whether one more look has to follow.
 func (d *Daemon) lookOnce(path string, f *repoFolder) bool {
 	view := readFolder(path, func(folder string) bool { return d.lists.watch(path, folder) })
-	d.lookForRules(f)
+	d.lookForRules(path, f)
 	fresh, left := d.compare(path, f, view)
 	d.folderMu.Lock()
 	defer d.folderMu.Unlock()

@@ -188,7 +188,8 @@ func TestWorktreesInWhichGitSeesTheToken(t *testing.T) {
 			t.Errorf("%s: %q\nwant %q", file, found, want)
 		}
 	}
-	if rep, err := CleanRepo(r.m, "web-app"); err != nil || len(r.exposed(rep)) > 0 {
+	// The two files that Git shares stay as they are, and the token with them.
+	if rep, err := CleanRepo(r.m, "web-app"); err != nil || len(r.exposed(rep)) != 2 {
 		t.Errorf("%+v %v", rep, err)
 	}
 }

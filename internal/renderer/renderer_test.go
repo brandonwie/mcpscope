@@ -660,7 +660,7 @@ func TestStdioPlanes(t *testing.T) {
 		"managed": {Transport: "stdio", Command: "hidden", StdioMode: "daemon_managed", AllowDaemonStdio: true},
 		"dynamic": {Transport: "stdio", Command: "hidden", AllowDaemonStdio: true},
 	}}
-	opts := Options{StateDir: t.TempDir(), BinaryPath: "/opt/bin/mcpscope"}
+	opts := Options{StateDir: t.TempDir(), BinaryPath: "/opt/bin/mcpscope", EnsureExclude: true}
 	if report, err := Render(m, opts); err != nil || report.Refused {
 		t.Fatal(report, err)
 	}

@@ -322,6 +322,10 @@ func walkRoot(root, cleanHome string, maxDepth int, visited map[devIno]bool, see
 			for _, wt := range LinkedWorktrees(dir) {
 				checkKnownConfigs(wt, seenFolders, report)
 			}
+			var borrowed *gitrepo.Borrowed
+			if _, err := gitrepo.Locate(dir); errors.As(err, &borrowed) {
+				report.Warnings = append(report.Warnings, fmt.Sprintf("%s is not a repository of its own: its .git leads into the Git folder of %s.", words.Path(dir), words.Path(borrowed.Folder)))
+			}
 		}
 
 		entries, err := os.ReadDir(dir)
@@ -573,9 +577,20 @@ func ParseCodexMCPTableServerID(section string) (string, bool) {
 	return id, id != ""
 }
 
-// LinkedWorktrees returns realpaths of all linked git worktrees OTHER than repoAbs.
+// LinkedWorktrees returns realpaths of all linked git worktrees OTHER than repoAbs. repoAbs can also be the
+// Git folder of the repository.
 func LinkedWorktrees(repoAbs string) []string {
 	main, _ := os.Stat(repoAbs)
+	place, err := gitrepo.Locate(repoAbs)
+	if errors.As(err, new(*gitrepo.Borrowed)) {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(repoAbs, "HEAD")); err == nil && place.Top != repoAbs {
+		place.Common = repoAbs
+	}
+	if place.Common == "" {
+		return nil
+	}
 	var wts []string
 	for _, line := range worktreeList(repoAbs) {
 		wt, ok := strings.CutPrefix(line, "worktree ")
@@ -583,7 +598,7 @@ func LinkedWorktrees(repoAbs string) []string {
 			continue
 		}
 		fi, err := os.Stat(wt)
-		if realWT, e := filepath.EvalSymlinks(wt); err == nil && e == nil && !os.SameFile(fi, main) {
+		if realWT, e := filepath.EvalSymlinks(wt); err == nil && e == nil && !os.SameFile(fi, main) && gitrepo.Belongs(realWT, place.Common) {
 			wts = append(wts, realWT)
 		}
 	}

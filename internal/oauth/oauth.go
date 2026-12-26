@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -14,6 +15,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -40,8 +42,10 @@ type ASMetadata struct {
 	RegistrationEndpoint    string   `json:"registration_endpoint,omitempty"`
 	ScopesSupported         []string `json:"scopes_supported,omitempty"`
 	CodeChallengeMethods    []string `json:"code_challenge_methods_supported,omitempty"`
+	NamesIssuer             bool     `json:"authorization_response_iss_parameter_supported,omitempty"`
 	Resource                string   `json:"-"`
 	ResourceScopesSupported []string `json:"-"`
+	asked                   string   // the address that the issuer has to be, see fits
 }
 
 // LoginStartResult is returned immediately when a browser PKCE OAuth login is initiated.
@@ -127,7 +131,12 @@ func (m *Manager) Discover(ctx context.Context, upstreamURL string) (*ASMetadata
 			AuthorizationServers []string `json:"authorization_servers"`
 			ScopesSupported      []string `json:"scopes_supported"`
 		}
-		if err := m.getJSON(ctx, prmURL, &prm); err == nil && len(prm.AuthorizationServers) > 0 {
+		err := m.getJSON(ctx, prmURL, &prm)
+		var bad refusedAddress
+		if errors.As(err, &bad) {
+			return nil, bad
+		}
+		if err == nil && len(prm.AuthorizationServers) > 0 {
 			authServerBase = strings.TrimRight(prm.AuthorizationServers[0], "/")
 			if err := checkAddress(authServerBase, u); err != nil {
 				return nil, err
@@ -173,11 +182,26 @@ func (m *Manager) Discover(ctx context.Context, upstreamURL string) (*ASMetadata
 	var lastErr error
 	for _, cand := range asCandidates {
 		var meta ASMetadata
-		if err := m.getJSON(ctx, cand, &meta); err == nil && meta.AuthorizationEndpoint != "" && meta.TokenEndpoint != "" {
+		err := m.getJSON(ctx, cand, &meta)
+		var bad refusedAddress
+		if errors.As(err, &bad) {
+			return nil, bad
+		}
+		if err == nil && meta.AuthorizationEndpoint != "" && meta.TokenEndpoint != "" {
 			for _, address := range []string{meta.AuthorizationEndpoint, meta.TokenEndpoint, meta.RegistrationEndpoint} {
 				if err := checkAddress(address, u); address != "" && err != nil {
 					return nil, err
 				}
+			}
+			originOnly := cand == asOrigin+"/.well-known/oauth-authorization-server" || cand == asOrigin+"/.well-known/openid-configuration"
+			if meta.asked = authServerBase; originOnly && sameIssuer(meta.Issuer, asOrigin) { // only the host has an answer
+				meta.asked = asOrigin
+			}
+			// These metadata are of another server (RFC 8414, 3.3). Some servers hand out such a copy, and then the code goes
+			// back to the host of the page that gives it.
+			page, err := url.Parse(meta.AuthorizationEndpoint)
+			if err != nil || !sameIssuer(meta.Issuer, meta.asked) && !sameHost(meta.TokenEndpoint, page) {
+				return nil, fmt.Errorf("the server offers the sign-in of another address, %s", cmp.Or(meta.Issuer, meta.AuthorizationEndpoint))
 			}
 			meta.Resource = resourceVal
 			meta.ResourceScopesSupported = prmScopes
@@ -191,20 +215,101 @@ func (m *Manager) Discover(ctx context.Context, upstreamURL string) (*ASMetadata
 
 // checkAddress refuses an address of a sign-in that is no web address with https. The server names
 // these addresses, so each one could be anything: a file, or a link that starts a program of this
-// computer. Only a server that has no https itself may name addresses without it.
+// computer. Only a server that has no https itself may name addresses without it, and only one on
+// this computer may name others here.
+// refusedAddress is an error for a sign-in address or redirect that MCPScope refuses to follow or open.
+type refusedAddress string
+
+func (e refusedAddress) Error() string { return string(e) }
+
 func checkAddress(raw string, server *url.URL) error {
 	u, err := url.Parse(raw)
-	if err == nil && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http" && server.Scheme == "http") {
-		return nil
+	if err != nil || u.Host == "" || u.Scheme != "https" && (u.Scheme != "http" || server.Scheme != "http") {
+		return refusedAddress(fmt.Sprintf("the sign-in leads to %s, which is not a secure web address", raw))
 	}
-	return fmt.Errorf("the sign-in leads to %s, which is not a secure web address", raw)
+	if isHere(u) && !isHere(server) {
+		return refusedAddress(fmt.Sprintf("the sign-in leads to %s, which is an address of this computer", raw))
+	}
+	return nil
+}
+
+// isHere tells whether an address is on this computer, including IPv6 zones and short IPv4 forms that resolvers accept.
+func isHere(u *url.URL) bool {
+	name := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if name == "localhost" || strings.HasSuffix(name, ".localhost") {
+		return true
+	}
+	if addr, err := netip.ParseAddr(name); err == nil {
+		a := addr.Unmap()
+		return a.IsLoopback() || a.IsUnspecified()
+	}
+	if addr, ok := parseLegacyIPv4(name); ok {
+		return addr.IsLoopback() || addr.IsUnspecified()
+	}
+	return false
+}
+
+// parseLegacyIPv4 parses 1- to 4-part decimal, octal or hex IPv4 forms (inet_aton) such as 127.1 or 0x7f000001.
+func parseLegacyIPv4(name string) (netip.Addr, bool) {
+	parts := strings.Split(name, ".")
+	if len(parts) < 1 || len(parts) > 4 {
+		return netip.Addr{}, false
+	}
+	var nums [4]uint64
+	for i, p := range parts {
+		if p == "" || strings.ContainsAny(p, "+-_") {
+			return netip.Addr{}, false
+		}
+		v, err := strconv.ParseUint(p, 0, 32)
+		if err != nil {
+			return netip.Addr{}, false
+		}
+		nums[i] = v
+	}
+	var v uint32
+	switch len(parts) {
+	case 1:
+		v = uint32(nums[0])
+	case 2:
+		if nums[0] > 0xff || nums[1] > 0xffffff {
+			return netip.Addr{}, false
+		}
+		v = uint32(nums[0]<<24 | nums[1])
+	case 3:
+		if nums[0] > 0xff || nums[1] > 0xff || nums[2] > 0xffff {
+			return netip.Addr{}, false
+		}
+		v = uint32(nums[0]<<24 | nums[1]<<16 | nums[2])
+	case 4:
+		if nums[0] > 0xff || nums[1] > 0xff || nums[2] > 0xff || nums[3] > 0xff {
+			return netip.Addr{}, false
+		}
+		v = uint32(nums[0]<<24 | nums[1]<<16 | nums[2]<<8 | nums[3])
+	}
+	return netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)}), true
+}
+
+// sameIssuer compares two names of a sign-in server. Some have a slash at the end in one place only.
+func sameIssuer(a, b string) bool {
+	return a != "" && strings.TrimRight(a, "/") == strings.TrimRight(b, "/")
+}
+
+// fits tells whether the page that answers with this iss is the one of this sign-in (RFC 9207). A hostile server can
+// name the page of another one, or lead on to it, and would get the code here that opens the account there. So iss is
+// the address that MCPScope asked. In a copy of the metadata of another server it is that one, and it gets the code.
+func (meta *ASMetadata) fits(iss string) bool {
+	if iss == "" {
+		return !meta.NamesIssuer
+	}
+	owner, err := url.Parse(iss)
+	return sameIssuer(iss, meta.asked) || err == nil && sameIssuer(iss, meta.Issuer) && sameHost(meta.TokenEndpoint, owner)
 }
 
 // sameHost tells whether an address belongs to the host of the server. localhost has more names than one.
 func sameHost(raw string, server *url.URL) bool {
 	host := func(u *url.URL) string {
 		name, port := strings.ToLower(u.Hostname()), u.Port()
-		if ip := net.ParseIP(name); name == "localhost" || ip != nil && ip.IsLoopback() {
+		if isHere(u) {
 			name = "localhost"
 		}
 		if port == "" {
@@ -217,6 +322,23 @@ func sameHost(raw string, server *url.URL) bool {
 	return err == nil && host(u) == host(server)
 }
 
+// send sends a request of a sign-in. Only a question for metadata (GET) follows a redirect, because real servers move
+// them. The next address would also get what is in every other request, such as a code or a refresh token.
+func (m *Manager) send(req *http.Request) (*http.Response, error) {
+	client := *m.HTTPClient
+	client.CheckRedirect = func(next *http.Request, before []*http.Request) error {
+		to := (&url.URL{Scheme: next.URL.Scheme, Host: next.URL.Host, Path: next.URL.Path, RawPath: next.URL.RawPath}).String() // the rest can have the code in it
+		switch {
+		case req.Method != http.MethodGet:
+			return refusedAddress(fmt.Sprintf("the sign-in leads to %s, which is not the address that the server named", to))
+		case len(before) > 3:
+			return refusedAddress(fmt.Sprintf("the sign-in leads to %s, which is one redirect too many", to))
+		}
+		return checkAddress(to, before[len(before)-1].URL)
+	}
+	return client.Do(req)
+}
+
 func (m *Manager) probeResourceMetadataHint(ctx context.Context, upstreamURL string) string {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, upstreamURL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"mcpscope","version":"`+version.Version+`"}}}`))
 	if err != nil {
@@ -224,7 +346,7 @@ func (m *Manager) probeResourceMetadataHint(ctx context.Context, upstreamURL str
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	resp, err := m.HTTPClient.Do(req)
+	resp, err := m.send(req)
 	if err != nil {
 		return ""
 	}
@@ -244,7 +366,7 @@ func (m *Manager) getJSON(ctx context.Context, target string, out any) error {
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := m.HTTPClient.Do(req)
+	resp, err := m.send(req)
 	if err != nil {
 		return err
 	}
@@ -397,16 +519,23 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 			http.Error(w, "Invalid OAuth state parameter.", http.StatusBadRequest)
 			return
 		}
-		// The page says who it is (RFC 9207). A hostile server can name the sign-in page of another one,
-		// and would get the code here that opens the account there.
-		if iss := r.URL.Query().Get("iss"); iss != "" && strings.TrimRight(iss, "/") != strings.TrimRight(meta.Issuer, "/") {
-			http.Error(w, "This sign-in page belongs to another server, so MCPScope did not finish the sign-in.", http.StatusBadRequest)
-			login.end(nil)
-			return
-		}
 		if errCode := r.URL.Query().Get("error"); errCode != "" {
 			desc := r.URL.Query().Get("error_description")
 			http.Error(w, fmt.Sprintf("OAuth error: %s (%s)", errCode, desc), http.StatusBadRequest)
+			login.end(nil)
+			return
+		}
+		issValues := r.URL.Query()["iss"]
+		iss := ""
+		if len(issValues) == 1 {
+			iss = issValues[0]
+		}
+		if len(issValues) > 1 || !meta.fits(iss) {
+			why := "This sign-in page belongs to another server"
+			if len(issValues) == 0 || len(issValues) == 1 && iss == "" {
+				why = "This sign-in page does not say which server it belongs to, although its server promised that"
+			}
+			http.Error(w, why+", so MCPScope did not finish the sign-in.", http.StatusBadRequest)
 			login.end(nil)
 			return
 		}
@@ -505,7 +634,7 @@ func (m *Manager) registerClient(ctx context.Context, regEndpoint, redirectURI s
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	resp, err := m.HTTPClient.Do(req)
+	resp, err := m.send(req)
 	if err != nil {
 		return "", err
 	}
@@ -713,7 +842,7 @@ func (m *Manager) sendTokenForm(ctx context.Context, endpoint string, form url.V
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	resp, err := m.HTTPClient.Do(req)
+	resp, err := m.send(req)
 	if err != nil {
 		return nil, err
 	}

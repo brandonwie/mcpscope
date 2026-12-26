@@ -32,6 +32,8 @@ package enum PanelPlacement {
     /// The icon that the user has clicked, and its screen. Each menu bar shows the icon, but AppKit knows the place
     /// of only one of them, on the screen `home`. The pointer tells where the others are.
     package static func icon(_ icon: NSRect, home: Screen, screens: [Screen], pointer: NSPoint) -> (icon: NSRect, screen: Screen) {
+        // While the icon goes to another screen, its window names one screen and still has its place on the other.
+        let home = screens.first { $0.frame.intersects(icon) } ?? home
         guard let screen = screens.first(where: { NSMouseInRect(pointer, $0.frame, false) }), screen != home else { return (icon, home) }
         let isBarHidden = screen.visible.maxY == screen.frame.maxY
         let barEnd = isBarHidden ? screen.frame.maxY - (home.frame.maxY - icon.minY) : screen.visible.maxY

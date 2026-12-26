@@ -20,7 +20,9 @@ func LeftFolders(m *manifest.Manifest, stateDir string) (folders []LeftFolder) {
 	}
 	backups, _ := ListBackups(stateDir) // `mcpscope backups` says when nobody can read them
 	for _, l := range left {
-		last := slices.IndexFunc(backups, func(b BackupRecord) bool { return b.RestoredAt == "" && renderer.SameFolder(b.RepoPath, l.Folder) })
+		last := slices.IndexFunc(backups, func(b BackupRecord) bool { // a copy of servers that Git can take is no change of the settings
+			return b.RestoredAt == "" && b.item("manifest") != nil && renderer.SameFolder(b.RepoPath, l.Folder)
+		})
 		if last >= 0 && backups[last].Kind == "disconnect" {
 			continue
 		}

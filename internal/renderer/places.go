@@ -11,6 +11,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/scanner"
 )
 
 // Place is a file, a folder or a link that MCPScope may change for a repository.
@@ -126,20 +127,30 @@ func SharedInGit(dir, agent string) (path, why string) {
 			}
 		}
 	}
-	if seen, _ := seenByGit(dir); seen[agent] != "" {
+	if seen, _, _ := seenByGit(dir); seen[agent] != "" {
 		return filepath.Join(dir, rel), seenReason(seen[agent])
 	}
 	return "", ""
 }
 
 // UsesClaudeSettings reports whether the entries for a folder of a repository are in Claude Code's
-// own settings, because Git sees the .mcp.json there.
+// own settings, because Git sees the .mcp.json there. Without the line that hides it, MCPScope writes none: see hidesOther.
 func UsesClaudeSettings(repo manifest.RepoConfig, dir string) bool {
 	if !repo.ClaudeLocalFallback {
 		return false
 	}
-	shared, _ := SharedInGit(dir, "claude")
-	return shared != ""
+	if shared, _ := SharedInGit(dir, "claude"); shared != "" {
+		return true
+	}
+	path, line, err := ExcludeFile(dir, "claude")
+	text, _ := os.ReadFile(ConfigFile(dir, "claude"))
+	return err == nil && len(linesIn(path, []string{line})) == 0 && !HasToken(text)
+}
+
+// HidesOther returns a function that says why MCPScope cannot write the config of an agent into a folder of a repository,
+// although Git does not share or see it there: see hidesOther.
+func HidesOther(m *manifest.Manifest, slug string) (why func(dir, agent string) string) {
+	return lookAt(m, slug, Options{}).otherReason
 }
 
 // sharedFiles returns the config files of all agents that Git shares in a folder.
@@ -167,6 +178,20 @@ func (r *reconciler) inClaudeSettings(dir string) bool {
 	}
 	names, _, _ := r.settings.Entries("projects", dir, "mcpServers")
 	return len(names) > 0
+}
+
+// ClaudeServers returns the text of the servers that Claude Code's own settings have for each folder.
+func ClaudeServers() map[string]string {
+	var settings struct {
+		Projects map[string]struct{ MCPServers json.RawMessage }
+	}
+	raw, _ := os.ReadFile(ClaudeConfigPath(""))
+	_ = json.Unmarshal(scanner.WithoutMark(raw), &settings) // what nobody can read has none
+	servers := map[string]string{}
+	for dir, project := range settings.Projects {
+		servers[dir] = string(project.MCPServers)
+	}
+	return servers
 }
 
 // ErrRecord reports that nobody can read the receipts of a repository. Without them, MCPScope goes by
