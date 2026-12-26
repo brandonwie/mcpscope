@@ -10,6 +10,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -108,14 +109,25 @@ func updateManifest(path string, update func(m *manifest.Manifest) error) error 
 	return err
 }
 
-// tellService asks a running service to read the manifest again now. It is best effort:
-// without a service there is nobody to tell.
+// tellService asks a running service to read the manifest again now. It is best effort: without a service there is
+// nobody to tell, and a slow one notices the change by itself. Only one that refuses the settings never does.
 func tellService(path, stateDir string) {
 	cfg := manifest.DefaultBroker()
 	if m, err := manifest.Load(path); err == nil {
 		cfg = m.Broker
 	}
-	onboard.Reload(cfg, stateDir)
+	if err := refusal(onboard.Reload(cfg, stateDir)); err != nil {
+		warn("For now, agents get the same as before, because %s\n", err)
+	}
+}
+
+// refusal says why a running service does not take the settings over, or nothing. An older version can know less than
+// this program saves, and then it goes on with what it had.
+func refusal(err error) error {
+	if err == nil || answered(err) == "" {
+		return nil
+	}
+	return fmt.Errorf("the MCPScope service does not accept the new settings: %s%s", strings.TrimRight(answered(err), "."), restartHint())
 }
 
 // serviceClient also works without a manifest, because the control socket has a usual place.
@@ -257,7 +269,10 @@ func restartHint() string {
 // outage says why the service cannot be reached, and how to change that. It returns nothing
 // for an error that means something else.
 func outage(err error) (reason, fix string) {
+	var long *manifest.LongSocketError
 	switch {
+	case errors.As(err, &long):
+		return long.Reason, ". " + long.Fix
 	case notRunning(err):
 		fix = ". Start it with: " + startCommand()
 		if keys := oauth.FindDamage(""); keys.Err != nil && !keys.Hidden {
@@ -279,7 +294,8 @@ func cutOff(err error) bool {
 
 // notRunning reports that nothing listens on the socket.
 func notRunning(err error) bool {
-	return errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED)
+	var long *manifest.LongSocketError
+	return errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) || errors.As(err, &long)
 }
 
 // startCommand names what starts the service on this computer.

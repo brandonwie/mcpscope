@@ -40,7 +40,7 @@ type change struct {
 func withBackup(stateDir string, rec BackupRecord, capture, do func(*change) error, last ...func() error) (id string, err error) {
 	rec.SchemaVersion, rec.ID, rec.CreatedAt = 1, newBackupID(rec.idName()), nextBackupTime(stateDir)
 	c := &change{BackupRecord: &rec, state: stateDir, bundle: filepath.Join(backupsRoot(stateDir), rec.ID), wrote: map[string]string{}, first: map[string]BackedUpItem{}}
-	if err := os.MkdirAll(c.bundle, 0o700); err != nil {
+	if err := errors.Join(manifest.PrivateDir(backupsRoot(stateDir)), os.MkdirAll(c.bundle, 0o700)); err != nil {
 		return "", fmt.Errorf("create backup bundle: %w", err)
 	}
 	err = capture(c)

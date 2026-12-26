@@ -47,6 +47,9 @@ func run(args []string) error {
 	case "-h", "-help", "--help":
 		name = "help"
 	case "-version", "--version":
+		if err := checkArgs(nil, rest); err != nil {
+			return err
+		}
 		fmt.Printf("mcpscope %s\n", version.Version)
 		return nil
 	case "__complete": // for the scripts of `mcpscope completion`, so it is in no list

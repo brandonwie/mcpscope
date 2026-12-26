@@ -126,8 +126,7 @@ func (r *restoration) undoTrust(item *BackedUpItem) error {
 	if err != nil {
 		return fmt.Errorf("the restore failed: %w", err)
 	}
-	r.rep.UndoBackupID = id
-	r.markRestored(true)
+	r.finish(id, true)
 	saved, err := item.content(r.bundle)
 	switch {
 	case now != next:

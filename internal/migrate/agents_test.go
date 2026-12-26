@@ -161,8 +161,12 @@ func TestAnAgentLeavesWithEntriesThatSomebodyChanged(t *testing.T) {
 	s.same("after the restore", s.tree(s.home), before)
 	second := s.takeBack(first.UndoBackupID)
 	s.same("after the undo", s.tree(s.home), after)
-	if len(first.Skipped)+len(second.Skipped) > 0 {
-		t.Errorf("%q, %q", first.Skipped, second.Skipped)
+	if len(first.Skipped) > 0 {
+		t.Errorf("%q", first.Skipped)
+	}
+	const only = " after MCPScope wrote it. Only the backup " // the changes are gone once more
+	if n := len(second.Skipped); n != 4 || strings.Count(strings.Join(second.Skipped, "\n"), only+second.UndoBackupID+" has that now.") != n {
+		t.Errorf("%d of 4: %q", n, second.Skipped)
 	}
 }
 

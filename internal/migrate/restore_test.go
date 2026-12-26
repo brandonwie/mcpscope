@@ -76,6 +76,7 @@ func TestRestoreRemovesTheServersOfTheChange(t *testing.T) {
 	}
 	delete(after, filepath.Join(s.state, "state"))
 	delete(after, filepath.Join(s.state, "state", "receipts"))
+	delete(after, filepath.Join(s.state, "state", ".gitignore"))
 	s.same("after the restore", after, before)
 }
 

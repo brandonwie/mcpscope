@@ -26,14 +26,15 @@ func setupTrust(fs *flag.FlagSet) action {
 	yes := fs.Bool("yes", false, "do not ask")
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
-		if len(args) > 0 {
-			*repo = args[0]
+		ref, err := oneOf(args, "repo", *repo)
+		if err != nil {
+			return err
 		}
 		m, err := loadManifest(*path)
 		if err != nil {
 			return err
 		}
-		slug, dir, err := codexFolder(m, *repo)
+		slug, dir, err := codexFolder(m, ref)
 		if err != nil {
 			return err
 		}

@@ -2,6 +2,7 @@ package renderer
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -119,6 +120,7 @@ type reconciler struct {
 	exposed           map[string]bool // those that are hidden now
 	way, effect       string          // see wayOut
 	begins            bool            // see Begin
+	second            bool            // a second MCPScope writes the same files
 	fresh             []newFile
 }
 
@@ -211,6 +213,11 @@ func (r *reconciler) run() (retErr error) {
 	}
 	if exposed := slices.DeleteFunc(r.seenNow, func(path string) bool { return !r.exposed[path] }); len(exposed) > 0 {
 		_ = r.action("all", r.root, "hidden", exposedNote(exposed))
+	}
+	if r.second {
+		r.report.Actions = append(r.report.Actions, Action{Repo: r.slug, Vendor: "all", Path: r.root, Status: "two_writers",
+			Detail: "another MCPScope, for example of a second computer, also writes the config files here, and agents can use only the last one",
+			Effect: "Disconnect the folder on one of the two.", Repair: "mcpscope remove-repo " + r.slug})
 	}
 	if !r.clean {
 		return nil
@@ -347,6 +354,9 @@ func (r *reconciler) saveReceipts(path string, old []byte) ([]byte, error) {
 	data := encodeNoEscape(r.files) // the text of the owner's servers is in them
 	if bytes.Equal(old, data) {
 		return old, nil
+	}
+	if err := manifest.PrivateDir(filepath.Dir(filepath.Dir(path))); err != nil {
+		return nil, FileError(path, err)
 	}
 	return data, atomicWriteFile(path, data, 0600)
 }
@@ -990,11 +1000,11 @@ func tracesIn(dir string) bool {
 
 // reportLink says what cleaning cannot take back: MCPScope put a file or a folder where a link was.
 func (r *reconciler) reportLink(v, path, target string) error {
-	if !r.clean || target == "" {
-		return nil
-	}
 	if v == "codex" || v == "agy" {
 		path = filepath.Dir(path)
+	}
+	if target = cmp.Or(target, r.Links[path]); !r.clean || target == "" {
+		return nil
 	}
 	return r.action(v, path, "replaced_link", replacedLink(target))
 }

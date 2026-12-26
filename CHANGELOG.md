@@ -67,3 +67,6 @@
 Build MCPScope again and restart the service, as the README says under "Update". `mcpscope status` says when the service
 is still the old one. Your settings, sign-ins, keys, switches and pauses stay. The new service brings the config files
 up to date at its first start. Run `mcpscope doctor` once: it names the files that MCPScope may not change, and why.
+
+To go back to 0.3, first take out each local server that gets a key as `Bearer ${NAME}` or `${NAME:-default}`, with
+`mcpscope remove <server>`. 0.3 takes that for a key in plain text, and then its service does not start.
