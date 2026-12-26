@@ -20,6 +20,7 @@ type stopped struct {
 	did  bool     // it came to something
 	as   bool     // everything is still as MCPScope left it
 	gone []string // what it took from the owner
+	away []string // global servers that are gone since then. Version 0.3 did not note whether it took them
 }
 
 const stoppedNote = "The last change of this folder was stopped in the middle, "
@@ -78,13 +79,15 @@ func (s *stopped) look(folder string) error {
 				others = append(others, item.OriginalPath)
 			}
 		}
-		took, _, err := s.lost(item)
+		took, away, err := s.lost(item)
 		if err != nil {
 			return err
 		}
-		s.gone = append(s.gone, took...)
+		if s.gone = append(s.gone, took...); item.Kind == "global_config" && s.rec.item("manifest").AfterRel == "" {
+			s.away = append(s.away, away...)
+		}
 	}
-	s.did = s.did || len(s.gone) > 0
+	s.did = s.did || len(s.gone)+len(s.away) > 0
 	s.as = s.as && !slices.ContainsFunc(others, func(path string) bool { return !within(left, path) }) // such as one behind a link
 	return nil
 }
@@ -181,6 +184,9 @@ func goneNotes(list []*stopped) (notes []string) {
 	for _, s := range list {
 		if len(s.gone) > 0 {
 			notes = append(notes, fmt.Sprintf("%sand since then this is gone: %s. After an undo of this change, `mcpscope restore %s` brings it back.", stoppedNote, inWords(s.gone), s.rec.ID))
+		}
+		if len(s.away) > 0 {
+			notes = append(notes, fmt.Sprintf("%sand it can have taken this away: %s. After an undo of this change, `mcpscope restore %s` brings it back.", stoppedNote, inWords(s.away), s.rec.ID))
 		}
 	}
 	return notes
