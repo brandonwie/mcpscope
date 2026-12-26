@@ -294,12 +294,12 @@ func TestAddAsksNothingOfAServiceThatHangs(t *testing.T) {
 	setPatience(t, 50*time.Millisecond)
 	fakeService(t, home, func(_ http.ResponseWriter, r *http.Request) {
 		m, err := manifest.Load(path)
-		if err != nil || strings.HasSuffix(r.URL.Path, "/enable") || m.Servers["figma"].URL == "" && r.URL.Path != "/healthz" {
+		if err != nil || r.URL.Path == "/api/v1/servers" || strings.HasSuffix(r.URL.Path, "/enable") || m.Servers["figma"].URL == "" && r.URL.Path != "/healthz" {
 			t.Errorf("the service got %s (%v)", r.URL.Path, err)
 		}
 		<-r.Context().Done() // until add gives up
 	})
-	succeeds(t, "add figma https://figma.example.com/mcp", stillPaused)
+	succeeds(t, "add figma https://figma.example.com/mcp", stillPaused, "service did not answer")
 }
 
 // Everybody can pause the new server from the moment that the settings have it. So add ends an old pause before

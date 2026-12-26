@@ -229,11 +229,11 @@ func (a addition) run(stdin, asJSON bool) error {
 	if err := manifest.WithLock(a.path, func() error { return a.save(key) }); err != nil {
 		return err
 	}
-	tellService(a.path, a.state)
+	timedOut := tellService(a.path, a.state)
 	if asJSON {
 		return printJSON(map[string]string{"server": a.name, "transport": a.srv.Transport, "auth_tier": a.srv.EffectiveAuthTier()})
 	}
-	a.print(key)
+	a.print(key, timedOut)
 	return nil
 }
 
@@ -292,7 +292,7 @@ func (a addition) endOldPause() (ended, stays bool) {
 	return err == nil, err != nil
 }
 
-func (a addition) print(key string) {
+func (a addition) print(key string, timedOut bool) {
 	with := ""
 	if key != "" {
 		with = ". Its key is in the encrypted vault"
@@ -314,6 +314,10 @@ func (a addition) print(key string) {
 	}
 	if a.paused {
 		say("  It is paused, because MCPScope remembers a pause for this name. Allow it with: mcpscope resume %s\n", a.name)
+	}
+	if timedOut {
+		say("The service did not answer. Check it with: mcpscope service status\n")
+		return
 	}
 	if a.srv.EffectiveAuthTier() == "broker" {
 		if !a.needsNoSignIn() {

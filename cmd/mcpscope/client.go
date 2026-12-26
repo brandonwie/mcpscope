@@ -111,14 +111,19 @@ func updateManifest(path string, update func(m *manifest.Manifest) error) error 
 
 // tellService asks a running service to read the manifest again now. It is best effort: without a service there is
 // nobody to tell, and a slow one notices the change by itself. Only one that refuses the settings never does.
-func tellService(path, stateDir string) {
+func tellService(path, stateDir string) (timedOut bool) {
 	cfg := manifest.DefaultBroker()
 	if m, err := manifest.Load(path); err == nil {
 		cfg = m.Broker
 	}
-	if err := refusal(onboard.Reload(cfg, stateDir)); err != nil {
+	err := onboard.Reload(cfg, stateDir)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	if err := refusal(err); err != nil {
 		warn("For now, agents get the same as before, because %s\n", err)
 	}
+	return false
 }
 
 // refusal says why a running service does not take the settings over, or nothing. An older version can know less than
