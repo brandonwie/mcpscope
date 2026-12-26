@@ -427,7 +427,7 @@ func (p *syncPass) write(dir string, write func() ([]renderer.Action, error)) {
 		if p.exposed++; p.exposed == 1 { // This counts more than a file that agents miss.
 			p.told.Problem = renderer.Tilde(a.Path) + ": " + a.Detail
 		}
-		p.told.Repair = a.Repair // The one of the last file is for all folders.
+		p.told.Repair, p.told.Effect = a.Repair, a.Effect // Those of the last file are for all folders.
 	}
 	if _, gone := os.Stat(dir); err == nil || errors.Is(gone, fs.ErrNotExist) {
 		p.right[dir] = true

@@ -31,8 +31,9 @@ func TestStatusHearsAtOnceThatGitSeesTheToken(t *testing.T) {
 	runGitCmd(t, folders[1], "add", "-f", ".mcp.json", ".opencode/opencode.json")
 	noErr(t, os.WriteFile(filepath.Join(folders[2], ".gitignore"), []byte("!.mcp.json\n"), 0o600))
 	clear(all)
-	again := "mcpscope adopt " + folders[0] + " --claude-local-fallback"
-	want := broker.Unwritten{Repo: "web-app", Folders: 3, Exposed: 3, Repair: "git -C " + folders[1] + " rm --cached -f .mcp.json .opencode/opencode.json && " + again,
+	again := "mcpscope adopt " + folders[0] + " --takeover-foreign --claude-local-fallback"
+	const effect = "The command replaces entries that MCPScope did not write, after a backup."
+	want := broker.Unwritten{Repo: "web-app", Folders: 3, Exposed: 3, Repair: "git -C " + folders[1] + " rm --cached -f .mcp.json .opencode/opencode.json && " + again, Effect: effect,
 		Problem: filepath.Join(folders[1], ".mcp.json") + ": Git tracks this file with the access token of MCPScope in it, so MCPScope does not change it"}
 	if told := look(); len(told) != 1 || told[0] != want {
 		t.Fatalf("status tells %+v\nwant %+v", told, want)
@@ -41,7 +42,7 @@ func TestStatusHearsAtOnceThatGitSeesTheToken(t *testing.T) {
 	// The file goes out of Git, and connecting again gives the service new settings. The other problems stay.
 	runGitCmd(t, folders[1], "rm", "-q", "--cached", "-f", ".mcp.json", ".opencode/opencode.json")
 	noErr(t, d.reloadManifest())
-	want = broker.Unwritten{Repo: "web-app", Folders: 2, Exposed: 1, Repair: again,
+	want = broker.Unwritten{Repo: "web-app", Folders: 2, Exposed: 1, Repair: again, Effect: effect,
 		Problem: filepath.Join(folders[2], ".mcp.json") + ": Git sees this file with the access token of MCPScope in it, because .gitignore has the rule !.mcp.json in line 1"}
 	if told := look(); len(told) != 1 || told[0] != want {
 		t.Fatalf("status tells %+v\nwant %+v", told, want)

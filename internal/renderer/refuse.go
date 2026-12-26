@@ -27,11 +27,7 @@ func (r *Report) RefusedError() error {
 			continue
 		}
 		paths[a.Path] = true
-		line := Tilde(a.Path) + ": " + a.Detail + "."
-		if a.Repair != "" {
-			line += " Repair it with: " + a.Repair
-		}
-		lines = append(lines, line)
+		lines = append(lines, strings.TrimSpace(Tilde(a.Path)+": "+a.Detail+". "+a.Advice()))
 	}
 	if len(lines) == 0 {
 		return nil
@@ -160,8 +156,24 @@ func OpenCommand(path string) string {
 	return "chmod u+rw " + ShellPath(path)
 }
 
-// adoptCommand connects the repository again, which keeps its agents and switches.
+// Advice says how to repair a file, at the end of a line about it. It is empty when there is no way.
+func (a Action) Advice() string {
+	if a.Repair == "" {
+		return a.Effect
+	}
+	return strings.TrimSpace(a.Effect + " Repair it with: " + a.Repair)
+}
+
+// adoptCommand connects the repository again, which keeps its agents and switches. While it gets connected, it also
+// repeats what the person chose for that. Else one refusal leads to the next one and back again. The new flag is
+// the last one: the app looks there.
 func (r *reconciler) adoptCommand(flags string) string {
+	if r.Fallback && !strings.Contains(flags, "--claude-local-fallback") {
+		flags = "--claude-local-fallback " + flags
+	}
+	if r.Takeover && !strings.Contains(flags, "--takeover-foreign") {
+		flags = "--takeover-foreign " + flags
+	}
 	return "mcpscope adopt " + ShellPath(r.root) + " " + flags
 }
 
@@ -171,7 +183,7 @@ func (r *reconciler) takeoverCommand() string { return r.adoptCommand("--takeove
 func (r *reconciler) withoutCommand(v string) string {
 	rest := slices.DeleteFunc(slices.Clone(r.repo.Vendors), func(a string) bool { return a == v })
 	if len(rest) == 0 {
-		return r.adoptCommand("--shadow")
+		return "mcpscope adopt " + ShellPath(r.root) + " --shadow"
 	}
 	return r.adoptCommand("--vendors " + strings.Join(rest, ","))
 }

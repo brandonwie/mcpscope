@@ -48,8 +48,14 @@ type Options struct {
 	// Takeover is set only by adoption after a verified backup. It replaces entries under the
 	// names that MCPScope answers for, and keeps every other entry.
 	Takeover bool
-	clean    bool     // take MCPScope's entries out again
-	agents   []string // only these agents; nil means those of the repository
+	// Fallback is set by an adoption that turns on the settings of Claude Code for its servers. The commands in the
+	// report repeat it like Takeover: nothing is saved yet, so the next adoption would not know it.
+	Fallback bool
+	clean    bool                   // take MCPScope's entries out again
+	agents   []string               // only these agents; nil means those of the repository
+	trial    bool                   // see wayOut
+	git      map[string]*gitAnswers // the answers of Git about each folder
+	texts    map[string][]byte      // what a pass that only looks would write, nil for a file that goes away
 }
 
 // ErrGivenUp is the error of Options.Stopped when the caller has lost the lock of the manifest. A
@@ -66,6 +72,7 @@ type Action struct {
 	Status string `json:"status"`
 	Detail string `json:"detail,omitempty"` // the reason in plain words
 	Repair string `json:"repair,omitempty"` // the command that lets MCPScope write the file
+	Effect string `json:"effect,omitempty"` // what Repair does besides that, and what it needs
 	// Git sees the access token of MCPScope in the file. Repair takes it out, also when MCPScope does not need the file.
 	Exposed bool `json:"exposed,omitempty"`
 }
@@ -95,6 +102,9 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 			}
 			opts.BinaryPath = exe
 		}
+	}
+	if opts.texts == nil {
+		opts.texts = map[string][]byte{}
 	}
 	var localToken string
 	report := &Report{Actions: []Action{}}

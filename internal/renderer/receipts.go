@@ -44,9 +44,8 @@ type receipt struct {
 
 type reconciler struct {
 	Options
-	noReceipts bool                   // nothing tells what MCPScope wrote for the repository
-	emptied    string                 // the last file that lost everything, or would lose it
-	git        map[string]*gitAnswers // the answers of Git about each folder
+	noReceipts bool   // nothing tells what MCPScope wrote for the repository
+	emptied    string // the last file that lost everything, or would lose it
 
 	m                 *manifest.Manifest
 	slug, root, token string
@@ -57,7 +56,7 @@ type reconciler struct {
 	settings          *JSONDoc // Claude Code's own, as they were at first
 	lock              string   // of a Git command that still changes the folder
 	unlinked          bool     // an old link is gone, and the files in its place have to come
-	way               string   // see wayOut
+	way, effect       string   // see wayOut
 }
 
 const pluginDir = ".agents/plugins/" + agyPluginName
@@ -108,7 +107,10 @@ func (r *reconciler) run() (retErr error) {
 	if r.New != nil {
 		r.beginAll(folders[1:], agents, save)
 	}
-	for _, dir := range folders {
+	for i, dir := range slices.Concat(folders, r.rest(folders)) {
+		if i == len(folders) {
+			agents = nil // The rest only gets a look for the access token.
+		}
 		write := func() ([]Action, error) { return r.attachAll(dir, agents, save) }
 		if r.EachFolder == nil {
 			_, err = write()
@@ -180,7 +182,9 @@ func (r *reconciler) attachAll(dir string, agents []string, save func() error) (
 			break
 		}
 	}
-	r.tellExposed(dir, before)
+	if e := r.tellExposed(dir, before); err == nil {
+		err = e
+	}
 	actions := r.report.Actions[before:]
 	slices.SortStableFunc(actions, func(a, b Action) int { return byPlaceIn(agents)(a.Vendor, b.Vendor) })
 	return actions, err
@@ -552,6 +556,9 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 }
 
 func (r *reconciler) write(p string, old, next []byte, mode os.FileMode) (status string, err error) {
+	if r.CheckOnly || r.DryRun {
+		r.texts[p] = next
+	}
 	switch {
 	case r.CheckOnly:
 		return "drift", nil

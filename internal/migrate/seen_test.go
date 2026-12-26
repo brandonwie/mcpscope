@@ -24,7 +24,7 @@ func TestConnectKeepsTheTokenOutOfFilesThatGitWouldSee(t *testing.T) {
 	}
 	for _, change := range []func(*AdoptOptions){dryRun, takeover} {
 		rep, err := Adopt(s.options(web, with("notion"), change))
-		s.mentions(err, "~/web-app/.mcp.json: "+reason("!.mcp.json", 1), "mcpscope adopt ~/web-app --claude-local-fallback")
+		s.mentions(err, "~/web-app/.mcp.json: "+reason("!.mcp.json", 1), "Repair it with: mcpscope adopt ~/web-app ")
 		if len(rep.BlockedFiles) != 1 || rep.BlockedFiles[0].Agent != "claude" || !strings.HasSuffix(rep.BlockedFiles[0].Repair, " --claude-local-fallback") {
 			t.Errorf("%+v", rep.BlockedFiles)
 		}
