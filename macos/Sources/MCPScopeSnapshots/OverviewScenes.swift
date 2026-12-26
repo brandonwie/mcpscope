@@ -78,6 +78,11 @@ extension Scene {
             await store.loadBackups().value
             if let backup = store.backups.value?.first(where: { $0.id == "lost" }) { store.askToRestore(backup) }
         },
+        // The longest question of the app.
+        page("backups-question", .backups("backup-1"), { ChangedSample() }) { store in
+            await store.loadBackups().value
+            if let backup = store.backups.value?.first { store.askToRestore(backup) }
+        },
         page("backups-failed-before", .backups("failed-before"), changes),
         page("backups-restored", .backups("backup-1"), { ChangedSample() }) { store in
             await store.loadBackups().value
