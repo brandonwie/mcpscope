@@ -238,6 +238,7 @@ func Run(parent context.Context, o Options, in io.Reader, out io.Writer) error {
 	}
 	enc := json.NewEncoder(out)
 	var active session
+	var calls stdio.Calls
 	var init json.RawMessage
 	var reapers sync.WaitGroup
 	defer reapers.Wait()
@@ -296,14 +297,14 @@ func Run(parent context.Context, o Options, in io.Reader, out io.Writer) error {
 					continue
 				}
 				reply = stdio.Message{JSONRPC: "2.0", ID: req.ID, Error: json.RawMessage(`{"code":-32601,"message":"method not found"}`)}
+			case req.Method == "notifications/cancelled":
+				calls.Cancel(req.Params)
+				continue
 			case isNotificationID(req.ID) || req.Method == "":
 				if on && active.child != nil {
-					switch {
-					case req.Method == "":
+					if req.Method == "" {
 						go active.child.SendResponse(active.ctx, req)
-					case req.Method == "notifications/cancelled":
-						go active.child.CancelRequest(active.ctx, req)
-					default:
+					} else {
 						go active.child.Send(active.ctx, req)
 					}
 				}
@@ -334,9 +335,14 @@ func Run(parent context.Context, o Options, in io.Reader, out io.Writer) error {
 						break
 					}
 				}
+				ctx, done := calls.Begin(active.ctx, req.ID) // here, so that no cancel comes before it
 				go func(g context.Context, c *stdio.Client) {
-					res, err := c.Call(g, req)
+					defer done()
+					res, err := c.Call(ctx, req)
 					if err != nil {
+						if ctx.Err() != nil && g.Err() == nil {
+							return // the agent cancelled it and waits for no answer
+						}
 						res = stdio.Message{JSONRPC: "2.0", ID: req.ID, Error: json.RawMessage(`{"code":-32002,"message":"stdio request failed"}`)}
 					}
 					deliver(response{g, req, res})

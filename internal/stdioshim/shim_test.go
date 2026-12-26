@@ -394,8 +394,12 @@ done
 	req(`{"jsonrpc":"2.0","id":"req-42","method":"tools/call","params":{"name":"slow"}}`)
 	time.Sleep(80 * time.Millisecond)
 	req(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"req-42","reason":"user"}}`)
-	_ = next() // tools/call response
-	cancelBytes, err := os.ReadFile(cancelFile)
+	// The agent waits for no answer any more, so the next message below is the one about the tools.
+	var cancelBytes []byte
+	for ctx.Err() == nil && len(cancelBytes) == 0 {
+		time.Sleep(10 * time.Millisecond)
+		cancelBytes, err = os.ReadFile(cancelFile)
+	}
 	if err != nil || !strings.Contains(string(cancelBytes), `"requestId":4`) {
 		t.Fatalf("expected translated numeric requestId:4, got %q err=%v", string(cancelBytes), err)
 	}
@@ -497,4 +501,61 @@ func askServer(t *testing.T, settings, agent map[string]string) (reply string) {
 	go io.Copy(io.Discard, out)
 	<-ended
 	return reply
+}
+
+// A person can stop a call before the server has started for it. The tool must not run after that.
+func TestACallThatIsCancelledBeforeTheServerIsThere(t *testing.T) {
+	dir := t.TempDir()
+	got, path := filepath.Join(dir, "got"), filepath.Join(dir, "manifest.json")
+	m := &manifest.Manifest{
+		SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker(),
+		Servers: map[string]manifest.ServerConfig{"s": {Transport: "stdio", Command: "sh"}},
+		Repos:   map[string]manifest.RepoConfig{"r": {Path: dir, Vendors: []string{"codex"}, Servers: map[string]manifest.ServerToggle{"s": {Enabled: true}}}},
+	}
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	const script = `
+while read -r line; do
+  echo "$line" >> "$1"
+  id=${line#*\"id\":}
+  id=${id%%,*}
+  case "$line" in *notifications/*) continue;; esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[]}}\n' "$id"
+done`
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	in, write := io.Pipe()
+	out, send := io.Pipe()
+	ended := make(chan error, 1)
+	go func() {
+		ended <- Run(ctx, Options{Repo: "r", Server: "s", ManifestPath: path, StateDir: dir, Command: []string{"sh", "-c", script, "script", got}}, in, send)
+		send.Close()
+	}()
+	go func() {
+		for _, msg := range []string{
+			`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}`,
+			`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"write"}}`,
+			`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}`,
+			`{"jsonrpc":"2.0","id":3,"method":"tools/list"}`,
+		} {
+			fmt.Fprintln(write, msg)
+		}
+	}()
+	lines, answers := bufio.NewScanner(out), []string{}
+	for len(answers) < 2 && lines.Scan() {
+		if strings.Contains(lines.Text(), `"id":`) {
+			answers = append(answers, lines.Text())
+		}
+	}
+	if len(answers) != 2 || !strings.Contains(answers[1], `"id":3,`) {
+		t.Errorf("the agent gets %q", answers)
+	}
+	calls, err := os.ReadFile(got)
+	if err != nil || strings.Contains(string(calls), "tools/call") {
+		t.Errorf("the server gets the call all the same: %s %v", calls, err)
+	}
+	cancel()
+	go io.Copy(io.Discard, out)
+	<-ended
 }
