@@ -22,21 +22,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Start
 
+    private var earlierCopy: NSRunningApplication?
+    private var firstLink: URL?
+
     func applicationWillFinishLaunching(_ notification: Notification) {
+        // A copy with its own state folder can run alongside the regular one.
+        if service.supportsLaunchAgent, let id = Bundle.main.bundleIdentifier {
+            let current = NSRunningApplication.current.launch
+            earlierCopy = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+                .filter { !$0.isTerminated && $0.launch.precedes(current) }
+                .min { $0.launch.precedes($1.launch) }
+        }
+        if earlierCopy == nil { installMenus() }
+    }
+
+    private func installMenus() {
         menu.install()
         // The icon is there at once. It does not wait for the service.
         _ = statusItem
     }
 
     func application(_ application: NSApplication, open links: [URL]) {
-        if let link = links.first { store.open(link) }
+        if earlierCopy != nil { firstLink = links.first }
+        else if let link = links.first { store.open(link) }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let background = LoginItem.startsAppNow || CommandLine.arguments.contains("--background")
+        if let other = earlierCopy {
+            if !other.isTerminated {
+                if let request = other.launch.request(link: firstLink, background: background) {
+                    do { _ = try request.sendEvent(options: [.noReply, .neverInteract], timeout: 1) }
+                    catch { other.activate(from: .current, options: []) }
+                }
+                NSApp.terminate(nil)
+                return
+            }
+            // The other copy quit between the two launch events.
+            earlierCopy = nil
+            installMenus()
+            if let firstLink { store.open(firstLink) }
+        }
         store.start()
-        // At login and for the installer the icon is enough. A link that starts the app comes before this
-        // moment, and has opened a window already.
-        guard !LoginItem.startsAppNow, !CommandLine.arguments.contains("--background"), !activator.hasWindow else { return }
+        guard !background, !activator.hasWindow else { return }
         Task { await openFirstWindow() }
     }
 
@@ -59,7 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if !activator.hasReopenedApp { openWindow() }
+        if earlierCopy == nil, !activator.hasReopenedApp { openWindow() }
         return false
     }
 
@@ -70,7 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The app first writes what the user has seen on the screen. The Dock sends its Quit in the same way as the installer, but there
     /// a person has chosen it, who can also say what happens to the service.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if isReadyToQuit { return .terminateNow }
+        if earlierCopy != nil || isReadyToQuit { return .terminateNow }
         if isEndOfSession { return endWithSession() }
         if service.ownsService, quitSender == "com.apple.dock" {
             quit()
@@ -118,6 +146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        guard earlierCopy == nil else { return }
         store.stop(sessionEnded: sessionEnd)
         service.stopIfOwned()
     }
@@ -194,4 +223,9 @@ extension AppDelegate: AppHost {
             (isQuitting, isReadyToQuit) = (false, false)
         }
     }
+}
+
+
+private extension NSRunningApplication {
+    var launch: AppLaunch { AppLaunch(pid: processIdentifier, date: launchDate) }
 }

@@ -1,5 +1,6 @@
-import Foundation
+import AppKit
 import MCPScopeCore
+import MCPScopeUI
 
 // End-to-end Swift <-> Go JSON contract smoke test (runs with Command Line Tools; no Xcode required).
 @main
@@ -241,6 +242,17 @@ struct MCPScopeSmoke {
         try await checkUndoStep()
         try await checkOpenForm()
         try await checkRoutes()
+
+        // Build the events only. No copy of the app runs in these checks.
+        let date = Date(), first = AppLaunch(pid: 42, date: date), second = AppLaunch(pid: 21, date: date.addingTimeInterval(1))
+        try expect(first.precedes(second) && !second.precedes(first) && !first.precedes(first), "the earliest copy keeps the service")
+        try expect(first.precedes(AppLaunch(pid: 43, date: date)), "one winner even when two copies start together")
+        try expect(first.request(link: nil, background: true) == nil, "no window at login")
+        try expect(first.request(link: nil, background: false)?.eventID == AEEventID(kAEReopenApplication), "a window of the first copy")
+        let link = URL(string: "mcpscope://show/repos/web-app")!
+        let request = first.request(link: link, background: false)
+        try expect(request?.eventID == AEEventID(kAEGetURL) && request?.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue == link.absoluteString,
+                   "the first copy gets the link too")
         try await checkRunner()
         try await checkCancellation()
         try await checkLinkToTool()
