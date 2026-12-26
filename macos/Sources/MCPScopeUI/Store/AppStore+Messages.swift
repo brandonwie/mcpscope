@@ -58,7 +58,7 @@ extension AppStore {
     /// These problems are gone, no matter who has repaired them. So nobody needs to know any more why an earlier
     /// try has failed.
     func removeErrors(aboutSolved problems: [AttentionItem]) {
-        let items = Set(problems.flatMap(\.pendingItems)), written = Set(problems.filter(\.missesConfigFiles).compactMap(\.repo))
+        let items = Set(problems.flatMap(\.pendingItems)), written = Set(problems.filter { $0.missesConfigFiles || $0.isAboutConfigFiles }.compactMap(\.repo))
         func isOld(_ notice: Notice) -> Bool {
             notice.kind == .error && (notice.item.map(items.contains) == true || notice.review.map(written.contains) == true)
         }

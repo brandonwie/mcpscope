@@ -66,13 +66,19 @@ extension AppStore {
             let left = files.filter(\.isLeftAlone).count
             // The service could not write some of them, for a reason that the report does not know.
             let isMissingSome = attention.contains(where: \.missesConfigFiles)
-            isFine = old + left == 0 && !isMissingSome
+            let hasChanged = attention.contains { $0.code == "file_changed" }
+            let hasOld = attention.contains { $0.code == "files_old" }
+            isFine = old + left == 0 && !isMissingSome && !hasChanged && !hasOld
             if old > 0 {
                 value = "\(old) out of date"
             } else if left > 0 {
                 value = "\(left) \(ConfigFile.needLook(left))"
             } else if isMissingSome {
                 value = "Some are missing"
+            } else if hasChanged {
+                value = "Some need a look"
+            } else if hasOld {
+                value = "Out of date"
             } else {
                 value = files.isEmpty ? "None yet" : "Up to date"
             }

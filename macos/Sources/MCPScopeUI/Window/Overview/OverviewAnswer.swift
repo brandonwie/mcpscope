@@ -22,9 +22,10 @@ extension AppStore {
     /// What is wrong with the config files, of all repositories or of one. The Health page names them and repairs them. A newer
     /// status says it itself.
     func fileProblems(in slug: String? = nil) -> [AttentionItem] {
-        guard var files = configFiles.value?.files, configFiles.error == nil, !attention.contains(where: \.isAboutConfigFiles) else { return [] }
+        guard var files = configFiles.value?.files, configFiles.error == nil,
+              !attention.contains(where: { $0.isAboutConfigFiles && $0.repo == nil }) else { return [] }
         // The access token is in single files, so `isTold` leaves out only these.
-        let told = Set(attention.filter { $0.missesConfigFiles || $0.fileRepair != nil && $0.code != "git_sees_token" }.compactMap(\.repo))
+        let told = Set(attention.filter { $0.isAboutConfigFiles || $0.missesConfigFiles || $0.fileRepair != nil && $0.code != "git_sees_token" }.compactMap(\.repo))
         let ofRepo = slug.map { " --repo \($0)" } ?? ""
         files.removeAll { told.contains($0.repo) || isTold($0) }
         if let slug { files.removeAll { $0.repo != slug } }

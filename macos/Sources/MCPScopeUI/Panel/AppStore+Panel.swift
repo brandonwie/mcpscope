@@ -40,6 +40,13 @@ extension AppStore {
         case ("files_not_written", _):
             guard let slug = line.problem?.repo else { break }
             (words.title, words.detail) = ("\(slug) misses config files", "Agents there may miss servers.")
+        case ("files_old", _):
+            let isGone = line.title.hasSuffix(" is gone") || line.title.hasSuffix(" are gone")
+                || line.title.contains(" is gone or ") || line.title.contains(" are gone or ")
+            words.detail = isGone ? "Agents there may miss servers." : "Agents there may not get the right servers."
+        case ("file_changed", _):
+            let isOne = line.title.hasPrefix("A ") || line.title.hasPrefix("1 ")
+            words.detail = "MCPScope leaves \(isOne ? "it" : "them") alone. Agents there may not follow the switches."
         case ("git_sees_token", _):
             if let slug = line.problem?.repo { words.title = "Git sees the access token in \(slug)" }
             words.detail = "Whoever gets a commit with it gets the token too."
@@ -77,6 +84,7 @@ extension AppStore {
     /// signed out, and that is still the same line. A remark has a line of its own.
     private func subject(of item: AttentionItem) -> String {
         if item.isRemark { return item.id }
+        if item.isAboutConfigFiles { return item.repo.map { "files \($0)" } ?? item.code }
         return item.server.map { "server \($0)" } ?? item.repo.map { "repo \($0)" } ?? item.code
     }
 
@@ -100,9 +108,11 @@ extension AppStore {
             let isNewSignIn = problem.code == "sign_in_required" && server.signIn == .signedIn
             return (isNewSignIn ? "\(name) is signed in" : "\(name) works again", "Agents can use it now.")
         }
-        guard let slug = problem.repo else { return ("The service works again", nil) }
+        guard let slug = problem.repo else {
+            return problem.isAboutConfigFiles ? ("Config files are up to date", nil) : ("The service works again", nil)
+        }
         if repo(slug) == nil { return ("\(slug) is disconnected", nil) }
-        if problem.missesConfigFiles { return ("\(slug) has its config files", nil) }
+        if problem.missesConfigFiles || problem.isAboutConfigFiles { return ("\(slug) has its config files", nil) }
         return problem.action == .removeRepo ? ("The folder of \(slug) is back", nil) : nil
     }
 
