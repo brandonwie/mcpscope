@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
@@ -138,11 +137,16 @@ func Restore(stateDir, backupID string, look ...func(all []BackupRecord) error) 
 		return nil, err
 	}
 	// The manifest lock comes first, as in an import, so that the two cannot wait for each other.
-	err = r.locked(func() error {
+	err = r.locked(func() (err error) {
 		if vault := r.rec.item("vault"); vault != nil {
-			return r.withKeyStore(vault)
+			err = r.withKeyStore(vault)
+		} else {
+			err = r.run()
 		}
-		return r.run()
+		if err == nil {
+			r.nameSame() // this can finish the receipt of a previous attempt
+		}
+		return err
 	}, look...)
 	if err != nil {
 		return nil, err
@@ -338,14 +342,8 @@ func (r *restoration) capture(c *change) error {
 			c.at(item.OriginalPath).Moved = item.Moved // else a restore of this restore takes it for the settings of all work
 		}
 	}
-	for _, item := range r.files {
-		kind := item.Kind
-		if kind == "referent" {
-			kind = "legacy"
-		}
-		if err := c.save(kind, item.Vendor, item.OriginalPath); err != nil {
-			return err
-		}
+	if err := r.captureFiles(c); err != nil {
+		return err
 	}
 	for _, repo := range r.repos {
 		if err := c.savePlaces(repo.settings, repo.slug, renderer.Agents, renderer.Options{StateDir: r.state}); err != nil {
@@ -358,6 +356,20 @@ func (r *restoration) capture(c *change) error {
 		}
 	}
 	r.toMain.save(c)
+	return nil
+}
+
+// captureFiles saves the files that go back. A repository can have fewer agents by now, so its places are not enough.
+func (r *restoration) captureFiles(c *change) error {
+	for _, item := range r.files {
+		kind := item.Kind
+		if kind == "referent" {
+			kind = "legacy"
+		}
+		if err := c.save(kind, item.Vendor, item.OriginalPath); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -925,7 +937,7 @@ func (rec *BackupRecord) changedAnything() bool {
 // is true only when nothing can take the restore back any more, so it is no part of the change.
 func (r *restoration) markRestored(whole bool) {
 	if r.rec.RestoredAt = ""; whole {
-		r.rec.RestoredAt = time.Now().UTC().Format(time.RFC3339)
+		r.rec.RestoredAt = nextBackupTime(r.state) // after a restore that was stopped before this one: see madeAgain
 	}
 	err := saveReceipt(r.bundle, r.rec)
 	if r.rec.RestoreOf != "" { // that restore is taken back now

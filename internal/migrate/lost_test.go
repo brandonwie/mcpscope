@@ -57,7 +57,7 @@ func (s *sandbox) lostNow() (notes []string) {
 }
 
 func (s *sandbox) lostIn(id string) string {
-	return figmaIsGone + " A backup has a copy: `mcpscope restore " + id + "` puts it back, or says where it is. To go on without it: `mcpscope backups delete " + id + "`."
+	return figmaIsGone + " A backup has a copy: `mcpscope restore " + id + "` puts it back, or says where it is. To go on without it: `mcpscope backups delete " + id + " --confirm lost`."
 }
 
 // What Git took away was gone for good, and no command said a word.
@@ -473,6 +473,18 @@ func TestAPartOfTheLostServersComesBack(t *testing.T) {
 	s.git(web, "rm", "-q", "--cached", ".codex/config.toml")
 	if back(); !strings.Contains(s.read(codex), "playwright-mcp") || len(s.lostNow()) != 0 || s.backup(id).RestoredAt == "" {
 		t.Errorf("%q: %s", s.lostNow(), s.read(codex))
+	}
+}
+
+// The first backup after an upgrade can come from the renderer before any command makes a change.
+func TestLostServersInANewBackupFolder(t *testing.T) {
+	s := newSandbox(t)
+	web := s.newRepo("web-app")
+	file := renderer.LostFile{Agent: "claude", Path: filepath.Join(web, ".mcp.json"), Text: []byte(`{"mcpServers": {` + figmaEntry + `}}`)}
+	_, err := keepLost(s.state, "web-app", web, []renderer.LostFile{file})
+	s.must(err)
+	if got := s.read(filepath.Join(backupsRoot(s.state), ".gitignore")); got != "*\n" {
+		t.Errorf("the first backup is not hidden from Git: %q", got)
 	}
 }
 

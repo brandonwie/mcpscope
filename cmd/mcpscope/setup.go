@@ -242,6 +242,7 @@ func setupOnboard(fs *flag.FlagSet) action {
 				return printJSON(plan)
 			}
 			printPlan(term.New(os.Stdout), plan)
+			sayUnfinished(o.StateDir, o.ManifestPath, "")
 			return nil
 		}
 		o.Servers = splitList(*servers)

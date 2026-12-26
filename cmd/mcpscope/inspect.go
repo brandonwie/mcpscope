@@ -133,7 +133,7 @@ func setupAudit(fs *flag.FlagSet) action {
 			return err
 		}
 		audit.AddBlockedFiles(rep, m)
-		gone := migrate.AddLost(rep, m, target == "")
+		gone := migrate.AddLost(rep, m, target == "", migrate.UnfinishedChanges("", *path)...)
 		if *asJSON {
 			return printJSON(rep)
 		}
@@ -418,6 +418,7 @@ func setupDoctor(fs *flag.FlagSet) action {
 }
 
 var checkNames = map[string]string{
+	"change.stopped":    "changes",
 	"manifest.validate": "settings", "vault.open": "key store", "vault.save": "key store", "broker.config": "service", "broker.health": "service", "service.program": "service", "broker.servers": "servers",
 	"render.drift": "config files", "render.lost": "config files", "render.left": "config files", "render.published": "config files",
 	"render.two_writers": "config files", "codex.servers": "Codex", "codex.trust": "Codex", "codex.start": "Codex", "claude.needs_auth_cache": "Claude Code", "t3code.servers": "T3 Code",

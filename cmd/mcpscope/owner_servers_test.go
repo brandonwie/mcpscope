@@ -26,7 +26,7 @@ func TestOldBackupsWithTheOnlyCopyStay(t *testing.T) {
 	if i := slices.IndexFunc(list, func(b listedBackup) bool { return b.ID == id }); i < 0 || !slices.Equal(list[i].OnlyCopyOf, []string{"the server notion in ~/api-server/.mcp.json"}) {
 		t.Errorf("%+v", list)
 	}
-	succeeds(t, "backups delete --older-than 30d", "Deleted 1 backup for good.\n"+id+" stays, because only this backup has the server notion in ~/api-server/.mcp.json. To delete it too: mcpscope backups delete "+id+"\n")
+	succeeds(t, "backups delete --older-than 30d", "Deleted 1 backup for good.\n"+id+" stays, because only this backup has the server notion in ~/api-server/.mcp.json. To delete it too: mcpscope backups delete "+id+" --confirm lost\n")
 	got := decode[struct {
 		Deleted []string
 		Kept    []keptBackup

@@ -110,6 +110,9 @@ func (rec *BackupRecord) Later(all []BackupRecord) (later *BackupRecord) {
 	}
 	after := func(b BackupRecord) bool { return b.CreatedAt > rec.CreatedAt }
 	for i, b := range all {
+		if !b.replaces(rec) {
+			continue // it leaves the older one alone
+		}
 		same := b.RepoPath == rec.RepoPath && (rec.RepoPath != "" || b.RepoSlug == rec.RepoSlug && b.Server == rec.Server)
 		undone := b.Kind == "lost" || b.RestoredAt != "" || slices.ContainsFunc(all, func(first BackupRecord) bool { return first.ID == b.RestoreOf && after(first) })
 		if same && b.Finished() && after(b) && !undone && (later == nil || b.CreatedAt < later.CreatedAt) && b.changedAnything() {
@@ -117,6 +120,47 @@ func (rec *BackupRecord) Later(all []BackupRecord) (later *BackupRecord) {
 		}
 	}
 	return later
+}
+
+// replaces reports whether the work of an older change of the same thing is over. After a change that did nothing it
+// is not. Neither is it after an import that took other servers out of the global configs: only the older backup has
+// its ones, and to bring them back breaks nothing.
+func (rec *BackupRecord) replaces(old *BackupRecord) bool {
+	if taken := old.pruned(); old.isImport() && len(taken) > 0 {
+		return slices.ContainsFunc(rec.pruned(), func(entry string) bool { return slices.Contains(taken, entry) })
+	}
+	return slices.ContainsFunc(rec.Items, func(item BackedUpItem) bool { return item.changed() })
+}
+
+// changed reports whether a finished change left something else at a place, also when a backup of an older version
+// cannot tell. The records of MCPScope about its files do not count.
+func (item *BackedUpItem) changed() bool {
+	switch item.Kind {
+	case "receipt":
+		return false
+	case "manifest":
+		return item.AfterRel != filepath.Join("objects", item.file().SHA256)
+	case "vault":
+		return item.AfterSHA256 != item.SHA256
+	}
+	return item.touched()
+}
+
+// isImport reports whether a change is an import from the global configs, or the restore of one.
+func (rec *BackupRecord) isImport() bool {
+	return rec.RepoPath == "" && rec.RepoSlug == "" && rec.Server == ""
+}
+
+// pruned returns the servers that a change took out of the global configs, each with its file.
+func (rec *BackupRecord) pruned() (entries []string) {
+	for _, item := range rec.Items {
+		for _, e := range item.Removed {
+			if item.Kind == "global_config" {
+				entries = append(entries, item.OriginalPath+"\x00"+e.key())
+			}
+		}
+	}
+	return entries
 }
 
 func backupsRoot(stateDir string) string {

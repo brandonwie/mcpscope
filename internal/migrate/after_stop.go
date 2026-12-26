@@ -17,6 +17,8 @@ import (
 // what it replaced, and the next change begins with what it left.
 type stopped struct {
 	*restoration
+	redo  string   // of a restore: the backup that it restored, when that is still there
+	half  bool     // the settings are the old ones, so it did not come to its end
 	did   bool     // it came to something
 	as    bool     // nobody but MCPScope worked there since then
 	gone  []string // what it took from the owner
@@ -35,16 +37,13 @@ func stoppedChanges(stateDir, manifestPath, folder string) (list []*stopped, err
 	}
 	for i := range all {
 		rec := &all[i]
-		if rec.Finished() || rec.RestoredAt != "" || rec.RepoPath == "" || !renderer.SameFolder(rec.RepoPath, folder) ||
-			rec.item("manifest") == nil || realPath(rec.ManifestPath) != realPath(manifestPath) || rec.Later(all) != nil {
+		if rec.RepoPath == "" || !renderer.SameFolder(rec.RepoPath, folder) || !rec.isOpen(all, manifestPath) {
 			continue
 		}
-		s := &stopped{}
-		if s.restoration, err = newRestoration(stateDir, rec.ID); err == nil {
-			err = s.look(folder)
-		}
+		s, err := lookAt(stateDir, rec, all)
 		if err != nil {
-			return nil, wayOn(rec.ID, err)
+			// Until the backup can be read, nobody can tell what would go away with it.
+			return nil, fmt.Errorf("%sand MCPScope cannot take it back: %w. Keep the backup. It may have the only copy of your files. After fixing the problem, run: mcpscope restore %s", stoppedNote, err, rec.ID)
 		}
 		if s.did {
 			list = append(list, s)
@@ -53,18 +52,64 @@ func stoppedChanges(stateDir, manifestPath, folder string) (list []*stopped, err
 	return list, nil
 }
 
-// wayOn says how to go on when MCPScope cannot take back a change that was stopped.
-func wayOn(id string, err error) error {
-	return fmt.Errorf("%sand MCPScope cannot take it back: %w. Keep the backup. It may have the only copy of your files. After fixing the problem, run: mcpscope restore %s", stoppedNote, err, id)
+// isOpen reports whether a change was stopped, and nothing since then settles it.
+func (rec *BackupRecord) isOpen(all []BackupRecord, manifestPath string) bool {
+	return !rec.Finished() && rec.RestoredAt == "" && rec.item("manifest") != nil && realPath(rec.ManifestPath) == realPath(manifestPath) &&
+		rec.Later(all) == nil && !rec.madeAgain(all)
 }
 
-// look compares the folder with the backup of the change.
+// madeAgain reports whether a restore that was stopped ran again later, to its end.
+func (rec *BackupRecord) madeAgain(all []BackupRecord) bool {
+	return slices.ContainsFunc(all, func(first BackupRecord) bool { return first.ID == rec.RestoreOf && first.RestoredAt > rec.CreatedAt })
+}
+
+// lookAt finds out what a change left. Next to an error it has what it knows so far.
+func lookAt(stateDir string, rec *BackupRecord, all []BackupRecord) (s *stopped, err error) {
+	s = &stopped{restoration: &restoration{state: stateDir, rec: rec}}
+	if slices.ContainsFunc(all, func(first BackupRecord) bool { return first.ID == rec.RestoreOf }) {
+		s.redo = rec.RestoreOf
+	}
+	r, err := newRestoration(stateDir, rec.ID)
+	if err != nil {
+		return s, err
+	}
+	s.restoration = r
+	err = s.look(rec.RepoPath)
+	s.as = s.as && (rec.RestoreOf == "" || s.redo != "") // else nobody can finish it: see takeBack
+	return s, err
+}
+
+// wayOn says how to go on when MCPScope cannot take back a change that was stopped. It names what only the backup of
+// that change has, because nobody else tells its owner.
+func (s *stopped) wayOn(err error) error {
+	how, why, last, id := "take it back", err.Error(), "", s.rec.ID
+	if s.redo != "" {
+		how = "finish it"
+	}
+	if errors.Is(err, syscall.ENOSPC) {
+		why = "the disk is full"
+	} else if _, cause, found := strings.Cut(why, rolledBack); found { // that nothing was changed is no help
+		why = cause
+	}
+	if only, _ := OnlyCopies(s.state); len(only[id]) > 0 {
+		last, id = " Only its backup still has "+inWords(only[id])+".", id+" --confirm lost"
+	}
+	return fmt.Errorf("%sand MCPScope cannot %s yet: %s. Repair that, and run the same command again.%s To go on without that: mcpscope backups delete %s", stoppedNote, how, why, last, id)
+}
+
+// look compares the folder with the backup of the change. Without a folder, it takes all settings.
 func (s *stopped) look(folder string) error {
 	if err := s.planSettings(); err != nil {
 		return err
 	}
-	entry := func(m *manifest.Manifest) manifest.RepoConfig { return m.Repos[connectedAt(m, folder)] }
+	entry := func(m *manifest.Manifest) any {
+		if folder == "" {
+			return []any{m.Servers, m.Repos}
+		}
+		return m.Repos[connectedAt(m, folder)]
+	}
 	s.did = !sameJSON(entry(s.now), entry(s.before))
+	s.half = !s.did && s.rec.item("manifest").AfterRel != "" && !sameJSON(entry(s.before), entry(s.after))
 	s.as = s.rec.item("manifest").AfterRel != "" && (!s.did || sameJSON(entry(s.now), entry(s.after)))
 	var left, others []string // files and folders in which only MCPScope worked since the backup, and those of others
 	for i := range s.rec.Items {
@@ -95,7 +140,8 @@ func (s *stopped) look(folder string) error {
 		}
 	}
 	s.did = s.did || len(s.gone)+len(s.maybe) > 0
-	s.as = s.as && !slices.ContainsFunc(others, func(path string) bool { return !within(left, path) }) // such as one behind a link
+	// One of the others can be behind a link. And a restore leaves alone what somebody else did, also when it runs again.
+	s.as = s.as && (s.rec.RestoreOf != "" || !slices.ContainsFunc(others, func(path string) bool { return !within(left, path) }))
 	return nil
 }
 
@@ -261,8 +307,11 @@ func (r *restoration) copyOf(item *BackedUpItem) string {
 // goneNotes names what is gone since these changes.
 func goneNotes(list []*stopped) (notes []string) {
 	for _, s := range list {
-		if len(s.gone) > 0 {
+		switch {
+		case len(s.gone) > 0:
 			notes = append(notes, fmt.Sprintf("%sand since then this is gone: %s. After an undo of this change, `mcpscope restore %s` brings it back.", stoppedNote, inWords(s.gone), s.rec.ID))
+		case s.redo != "" && !slices.ContainsFunc(list, func(first *stopped) bool { return first.rec.ID == s.redo && len(first.gone) > 0 }):
+			notes = append(notes, fmt.Sprintf("%sso a part of it can be missing. After an undo of this change, `mcpscope restore %s` finishes it.", stoppedNote, s.redo))
 		}
 		if len(s.maybe) > 0 {
 			notes = append(notes, fmt.Sprintf("%sand it can have taken this away: %s. After an undo of this change, `mcpscope restore %s` brings it back.", stoppedNote, inWords(s.maybe), s.rec.ID))
@@ -271,18 +320,59 @@ func goneNotes(list []*stopped) (notes []string) {
 	return notes
 }
 
-// takeBack brings back what was there before the change. note says so. A folder that leaves gets no entry of MCPScope
-// back.
+// endSame ends the same restore that was stopped before, when it had left nothing to do for this one. The backup of that
+// one, and not of this one, takes the restore back.
+func (r *restoration) endSame() (id string) {
+	if r.rep.UndoBackupID != "" {
+		return ""
+	}
+	all, _ := ListBackups(r.state)
+	// A second try can itself stop before its first write. Its backup would give nothing back.
+	i := slices.IndexFunc(all, func(b BackupRecord) bool {
+		return b.RestoreOf == r.rec.ID && !b.Finished() && b.RestoredAt == "" && b.changedAnything()
+	})
+	if i < 0 {
+		return ""
+	}
+	all[i].CompletedAt = nextBackupTime(r.state)
+	if err := saveReceipt(filepath.Join(backupsRoot(r.state), all[i].ID), &all[i]); err != nil {
+		r.skip("The list of backups cannot say that %s is complete (%s).", all[i].ID, err)
+	}
+	return all[i].ID
+}
+
+func (r *restoration) nameSame() {
+	if id := r.endSame(); id != "" {
+		r.skip("A restore of it was stopped in the middle, and it had done that already. Take that one back with: mcpscope restore %s", id)
+	}
+}
+
+// takeBack brings back what was there before the change. A restore ends instead: its owner asked for what was there
+// before that, and has a part of it already, which would go away again. note says so. A folder that leaves gets no
+// entry of MCPScope back.
 func (s *stopped) takeBack(leaves bool) (rep *RestoreReport, note string, err error) {
-	r, err := newRestoration(s.state, s.rec.ID)
+	id, how := s.rec.ID, "so MCPScope took it back first."
+	if s.redo != "" {
+		id, how = s.redo, "so MCPScope finished it first."
+	}
+	r, err := newRestoration(s.state, id)
 	if err == nil {
 		r.leaves = leaves
 		err = r.run()
 	}
-	if err != nil {
-		return nil, "", wayOn(s.rec.ID, err)
+	if err == nil && s.redo != "" {
+		if same := r.endSame(); same != "" {
+			r.rep.UndoBackupID = same
+		}
+		rec, e := readReceipt(s.state, s.rec.ID)
+		if all, _ := ListBackups(s.state); e != nil || rec.isOpen(all, rec.ManifestPath) { // the next look would find it again, and so on
+			err = errors.New("it cannot write into the backup " + s.redo)
+		}
 	}
-	return r.rep, strings.Join(append([]string{stoppedNote + "so MCPScope took it back first."}, r.rep.Skipped...), " "), nil
+	if err != nil {
+		return nil, "", s.wayOn(err)
+	}
+	return r.rep, strings.Join(append([]string{stoppedNote + how}, r.rep.Skipped...), " "), nil
 }
 
 // GoneSinceStop has a sentence for each last change of a folder that was stopped in the middle, when something
@@ -305,9 +395,12 @@ func LostSinceStop(stateDir string) (list []LostServers) {
 		folders = append(folders, rec.RepoPath)
 		stops, _ := stoppedChanges(stateDir, rec.ManifestPath, rec.RepoPath) // the next change says when nobody can take them back
 		for _, s := range stops {
-			if gone := slices.Concat(s.gone, s.away); len(gone) > 0 {
+			// UnfinishedChanges already names what the command took, including possible 0.3 prunes.
+			// Here the owner needs to hear about files that somebody else took after the stop.
+			gone := slices.DeleteFunc(slices.Clone(s.away), func(name string) bool { return slices.Contains(s.maybe, name) })
+			if len(gone) > 0 {
 				note := fmt.Sprintf("%s: %sand since then this is gone: %s.", renderer.Tilde(rec.RepoPath), stoppedNote, inWords(gone))
-				repair := fmt.Sprintf("`mcpscope restore %s` takes that change back, and brings it back or says where a copy is. To go on without it: `mcpscope backups delete %s`.", s.rec.ID, s.rec.ID)
+				repair := fmt.Sprintf("`mcpscope restore %s` takes that change back, and brings it back or says where a copy is. To go on without it: `mcpscope backups delete %s --confirm lost`.", s.rec.ID, s.rec.ID)
 				list = append(list, LostServers{rec.RepoPath, note, repair})
 			}
 		}
@@ -315,7 +408,7 @@ func LostSinceStop(stateDir string) (list []LostServers) {
 	return list
 }
 
-// disconnect takes the change back at first. When that was the connect, nothing is left to do.
+// disconnect takes the change back at first, or finishes it. When nothing is connected then, nothing is left to do.
 func (s *stopped) disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 	back, note, err := s.takeBack(true)
 	if err != nil {

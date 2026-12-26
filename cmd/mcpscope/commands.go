@@ -252,9 +252,9 @@ asks Git about them.`,
 			summary: "List the backups of changed config files, or delete old ones",
 			about: `Connecting, disconnecting, importing, moving, removing, starting over and mcpscope trust make a
 backup. mcpscope agents makes one only when naming the agents again does not bring everything back.
-A switch makes none: take it back with mcpscope on or off. delete takes backups away for good: those
-that you name, or all that are older than --older-than. Of the old ones, those stay that have the
-only copy of a server of yours.`,
+A switch makes none: take it back with mcpscope on or off. delete takes backups away for good.
+--older-than keeps the last copy of a server of yours. To delete that copy too, name its backup and
+add --confirm lost.`,
 			example: "mcpscope backups delete --older-than 30d",
 		},
 		{

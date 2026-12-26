@@ -28,6 +28,8 @@ type change struct {
 	wrote         map[string]string       // the sum of what this change left at a path
 	first         map[string]BackedUpItem // the items as they were before somebody else worked there too, by path
 	failed        bool                    // it goes back now
+	met           func() error            // is called when somebody else worked at a path that this change is about to write
+	names         map[string]string       // the folders that a step names in its own way, and their names in the backup
 }
 
 // withBackup makes a change that a backup can take back. capture saves everything that the
@@ -36,11 +38,13 @@ type change struct {
 // sign-in, so it comes when nothing else can fail. The caller holds the locks. The id of the
 // backup is empty when the change was not made.
 func withBackup(stateDir string, rec BackupRecord, capture, do func(*change) error, last ...func() error) (id string, err error) {
+	_, _ = dropLeftovers(stateDir) // one that stays harms nobody, and `mcpscope backups delete` names it
 	rec.SchemaVersion, rec.ID, rec.CreatedAt = 1, newBackupID(rec.idName()), nextBackupTime(stateDir)
 	c := &change{BackupRecord: &rec, state: stateDir, bundle: filepath.Join(backupsRoot(stateDir), rec.ID), wrote: map[string]string{}, first: map[string]BackedUpItem{}}
 	if err := errors.Join(manifest.PrivateDir(backupsRoot(stateDir)), os.MkdirAll(c.bundle, 0o700)); err != nil {
 		return "", fmt.Errorf("create backup bundle: %w", err)
 	}
+	defer holdBundle(c.bundle)()
 	err = capture(c)
 	if err == nil {
 		err = c.prepare()
@@ -98,8 +102,20 @@ func nextBackupTime(stateDir string) string {
 	return now.Format(time.RFC3339)
 }
 
+// named returns a path as the backup has it. Git and the settings can write the same folder in two ways, because most
+// disks of a Mac take upper and lower case for the same. Under two names, a restore would take a file back twice.
+func (c *change) named(path string) string {
+	for dir, name := range c.names {
+		if rel, inside := strings.CutPrefix(path, dir+"/"); inside {
+			return filepath.Join(name, rel)
+		}
+	}
+	return path
+}
+
 // save puts a path into the backup as it is now.
 func (c *change) save(kind, vendor, path string) error {
+	path = c.named(path)
 	if c.at(path) != nil {
 		return nil
 	}

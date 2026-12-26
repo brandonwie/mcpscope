@@ -59,6 +59,9 @@ func setupDisallow(fs *flag.FlagSet) action {
 			}
 		} else {
 			r.print()
+			if len(r.ChangedRepos) > 0 {
+				sayUnfinished(manifest.DefaultStateDir(), *path, foldersOf(m, r.ChangedRepos...)...)
+			}
 		}
 		return errors.Join(late, r.outdated)
 	}

@@ -167,20 +167,27 @@ type handBack struct {
 	m       *manifest.Manifest // without the entry
 	was     string             // the name of the entry
 	folder  string
-	folders []string // that the entry kept up to date
-	keeper  string   // the main repository, "" when it is not connected
+	folders map[string]string // that the entry kept up to date, by the name that Git has for them
+	keeper  string            // the main repository, "" when it is not connected
 	opts    renderer.Options
 	blocked []FileNote // the files that the main repository cannot write, or the folder. That is no error of the change
 }
 
 func newHandBack(m *manifest.Manifest, was, folder string, folders []string, opts renderer.Options) *handBack {
-	return &handBack{m: m, was: was, folder: folder, folders: folders, keeper: renderer.KeptBy(m, folder), opts: opts}
+	h := &handBack{m: m, was: was, folder: folder, folders: map[string]string{}, keeper: renderer.KeptBy(m, folder), opts: opts}
+	for _, dir := range renderer.Folders(m, h.keeper) {
+		if n := slices.IndexFunc(folders, func(had string) bool { return renderer.SameFolder(had, dir) }); n >= 0 {
+			h.folders[dir] = folders[n]
+		}
+	}
+	return h
 }
 
 // save puts everything into the backup that write can change.
 func (h *handBack) save(c *change) {
 	if h.keeper != "" {
-		h.failed(c.savePlaces(h.m, h.keeper, h.m.Repos[h.keeper].Vendors, h.opts, h.folders...))
+		c.names = h.folders
+		h.failed(c.savePlaces(h.m, h.keeper, h.m.Repos[h.keeper].Vendors, h.opts, sortedKeys(h.folders)...))
 	}
 }
 
@@ -198,7 +205,7 @@ func (h *handBack) write(c *change) {
 	opts := h.opts
 	opts.Writing, opts.RepoFilter, opts.EnsureExclude = c.writing, h.keeper, true
 	opts.EachFolder = func(dir string, write func() ([]renderer.Action, error)) (err error) {
-		if slices.Contains(h.folders, dir) {
+		if h.folders[dir] != "" {
 			_, err = write()
 		}
 		return err

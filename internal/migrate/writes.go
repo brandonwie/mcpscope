@@ -40,6 +40,7 @@ func (c *change) options() renderer.Options {
 
 // writing makes a write of the renderer.
 func (c *change) writing(w renderer.Write, do func() error) error {
+	w.Path = c.named(w.Path)
 	if c.placeOf(w.Path) == nil && w.Agent != "" { // in a worktree that somebody made a moment ago
 		if err := c.save("repo_stub", w.Agent, w.Path); err != nil {
 			return err
@@ -310,6 +311,11 @@ func (c *change) meet(item *BackedUpItem, path string, now BackedUpItem, old []b
 		return apart, nil
 	case item.EntryType == "dir" && now.EntryType == "dir" && c.onlyOneIn(item):
 		return apart, nil
+	}
+	if c.met != nil && !c.failed {
+		if err := c.met(); err != nil {
+			return false, err
+		}
 	}
 	if _, met := c.first[item.OriginalPath]; !met {
 		c.first[item.OriginalPath] = *item

@@ -53,5 +53,8 @@ func cmdStatus(args []string) error {
 		return printJSON(snap)
 	}
 	status.WriteText(term.New(os.Stdout), snap, slug)
+	if m != nil {
+		sayUnfinished(manifest.DefaultStateDir(), *mPath, foldersOf(m, splitList(slug)...)...)
+	}
 	return nil
 }

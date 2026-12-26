@@ -123,11 +123,14 @@ There is no telemetry, no update check and no MCPScope account.
 
 Connecting, disconnecting, importing, removing, starting over and `mcpscope trust` make a
 backup first. `mcpscope backups` lists them with their IDs. `mcpscope restore <backup-id>`,
-or `--last` for the last change, takes back only that change and keeps your later work.
-A deleted sign-in does not come back. If MCPScope cannot read its old settings, starting
-over makes no backup: it renames the old file, with any key in it, to
-`manifest.json.<date>-<time>`. If somebody stops a change in the middle, the next one in
-that repository takes it back first, or it names what is gone and the backup that has it.
+or `--last` for the last change, takes back only that change and keeps your later work,
+also what came while MCPScope was at work. A deleted sign-in does not come back. If
+MCPScope cannot read its old settings, starting over makes no backup: it renames the old
+file, with any key in it, to `manifest.json.<date>-<time>`. If somebody stops a change in
+the middle, the next one in that repository takes it back first, or it names what is gone
+and the backup that has it. Until then, `mcpscope status`, `render`, `audit` and `doctor`
+name that change and the command that helps. A backup with the only copy of something of
+yours goes away only with `mcpscope backups delete <backup-id> --confirm lost`.
 
 Git replaces and deletes a file that it ignores without a question, for example in a pull
 or a checkout. So `mcpscope adopt` names each file of yours that Git saw until then. If

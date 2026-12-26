@@ -54,6 +54,9 @@ func setupRemove(fs *flag.FlagSet) action {
 			return printJSON(rep)
 		}
 		printRemoval(rep, m)
+		if len(rep.Repos) > 0 {
+			sayUnfinished(*state, *path, foldersOf(m, rep.Repos...)...)
+		}
 		if warning != "" {
 			warn("%s\n", warning)
 		}

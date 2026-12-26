@@ -204,3 +204,38 @@ func TestAgentsThatCannotCome(t *testing.T) {
 		"\nTo leave Claude Code out: mcpscope agents codex --repo docs-site\nTo use your own Claude Code settings instead of the shared file: "+local)
 	succeeds(t, strings.TrimPrefix(local, "mcpscope "))
 }
+
+// While the command waits for the lock, the worktree can get its own connection. Its main folder must keep
+// its agents and switches.
+func TestAWorktreeConnectedWhileTheCommandWaits(t *testing.T) {
+	for _, line := range []string{"agents claude", "off linear"} {
+		t.Run(line, func(t *testing.T) {
+			home := testHome(t)
+			path := saveFixture(t, home)
+			dir := filepath.Join(home, "feature")
+			addWorktree(t, filepath.Join(home, "web-app"), dir)
+			t.Chdir(dir)
+			before := readManifest(t, path).Repos["web-app"]
+			err := whileItWaits(t, path, line, func() {
+				m := readManifest(t, path)
+				repo := m.Repos["web-app"]
+				repo.Path, repo.Worktrees = dir, "none"
+				m.Repos["feature"] = repo
+				if err := manifest.Save(path, m); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := readManifest(t, path)
+			if !reflect.DeepEqual(m.Repos["web-app"], before) {
+				t.Errorf("the command changed the main folder: %+v", m.Repos["web-app"])
+			}
+			if repo := m.Repos["feature"]; line == "agents claude" && !slices.Equal(repo.Vendors, []string{"claude"}) ||
+				line == "off linear" && repo.Servers["linear"].Enabled {
+				t.Errorf("the command missed the worktree: %+v", repo)
+			}
+		})
+	}
+}
