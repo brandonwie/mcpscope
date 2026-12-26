@@ -242,3 +242,43 @@ func TestOnlyCopyOfEachProject(t *testing.T) {
 		t.Error("a project did not get its original entry back")
 	}
 }
+
+// Saving the restored settings does not put an original entry back into a file that the restore left alone.
+func TestSkippedOriginalStaysInBackups(t *testing.T) {
+	for _, why := range []string{"shared", "link"} {
+		t.Run(why, func(t *testing.T) {
+			home := testHome(t)
+			saveFixture(t, home)
+			t.Chdir(home)
+			const file = "mobile-app/.mcp.json"
+			writeFile(t, file, theirNotion)
+			id := restoreID(t, succeeds(t, "adopt mobile-app --vendors claude --servers notion --takeover-foreign"))
+			ageBackup(t, id, 31)
+			const team = `{"team":true}`
+			if why == "shared" {
+				writeFile(t, file, team)
+				git(t, "mobile-app", "add", "-f", ".mcp.json")
+			} else {
+				writeFile(t, "mine.json", team)
+				if err := os.Remove(file); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("../mine.json", file); err != nil {
+					t.Fatal(err)
+				}
+			}
+			refuses(t, "backups delete "+id, "notion")
+			succeeds(t, "restore "+id)
+			if readFile(t, file) != team {
+				t.Fatal("the later file changed")
+			}
+			list := decode[[]listedBackup](t, succeeds(t, "backups --json"))
+			i := slices.IndexFunc(list, func(b listedBackup) bool { return b.ID == id })
+			if i < 0 || list[i].RestoredAt != "" || !slices.Equal(list[i].OnlyCopyOf, []string{"the server notion in ~/mobile-app/.mcp.json"}) {
+				t.Error("a restore that skipped the original looks complete")
+			}
+			refuses(t, "backups delete "+id, "notion", "--confirm lost")
+			succeeds(t, "backups delete --older-than 30d", id+" stays")
+		})
+	}
+}
