@@ -302,7 +302,8 @@ func TestStoppedChangesThatDoNotCount(t *testing.T) {
 // Of two changes that are over, the one that nobody took back since then tells how things are.
 func TestLater(t *testing.T) {
 	change := func(id, at string, edit func(*BackupRecord)) BackupRecord {
-		rec := BackupRecord{ID: id, Kind: "connect", RepoPath: "/web-app", CreatedAt: at, CompletedAt: at}
+		rec := BackupRecord{ID: id, Kind: "connect", RepoPath: "/web-app", CreatedAt: at, CompletedAt: at,
+			Items: []BackedUpItem{{Kind: "config", OriginalPath: "/web-app/.mcp.json", EntryType: "absent", AfterSHA256: "new"}}}
 		if edit != nil {
 			edit(&rec)
 		}
@@ -321,6 +322,7 @@ func TestLater(t *testing.T) {
 		"nothing":                    {nil, ""},
 		"one before it":              {[]BackupRecord{change("old", "2026-01-01", nil)}, ""},
 		"one after it":               {[]BackupRecord{change("newest", "2026-01-04", nil), change("new", "2026-01-03", nil)}, "new"},
+		"one that changed nothing":   {[]BackupRecord{change("newest", "2026-01-04", nil), change("new", "2026-01-03", func(rec *BackupRecord) { rec.Items[0].AfterSHA256 = "absent" })}, "newest"},
 		"of another folder":          {[]BackupRecord{change("new", "2026-01-03", func(rec *BackupRecord) { rec.RepoPath = "/api-server" })}, ""},
 		"it is taken back":           {[]BackupRecord{change("new", "2026-01-03", func(rec *BackupRecord) { rec.RestoredAt = "2026-01-04" }), change("undo", "2026-01-04", undoOf("new"))}, ""},
 		"one before it is back now":  {[]BackupRecord{change("old", "2026-01-01", nil), change("undo", "2026-01-03", undoOf("old"))}, "undo"},

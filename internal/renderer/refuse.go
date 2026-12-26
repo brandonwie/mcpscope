@@ -64,6 +64,12 @@ func keptNote(names []string) string {
 	return "kept " + entryList(names) + ", because somebody changed " + itOrThem(names) + " and MCPScope is no longer behind " + itOrThem(names)
 }
 
+// loses begins every note about something that no other command writes again.
+const loses = "it loses "
+
+// Loses reports whether there is such a note. Then only a backup has it.
+func (a Action) Loses() bool { return strings.Contains(a.Detail, loses) }
+
 // lostNote names the entries of MCPScope that a file loses because it has no such servers. Nobody would
 // look for them in the backup otherwise.
 func (r *reconciler) lostNote(names []string) string {
@@ -74,7 +80,20 @@ func (r *reconciler) lostNote(names []string) string {
 	if len(names) == 0 || r.clean {
 		return ""
 	}
-	return "it loses " + entryList(names) + ", because MCPScope has no server with such a name"
+	return loses + entryList(names) + ", because MCPScope has no server with such a name"
+}
+
+// offNote names the entries of the owner that a takeover takes out although their servers are off here. No agent has
+// them then, and the list of servers that MCPScope answers for does not show them.
+func (r *reconciler) offNote(names []string) string {
+	names = slices.DeleteFunc(slices.Clone(names), func(name string) bool { return r.repo.Servers[name].Enabled || name == manifest.GatewayServerName })
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return "it loses your own entry " + names[0] + ", because " + names[0] + " is off here. The backup keeps it"
+	}
+	return "it loses your own entries " + inWords(names) + ", because these servers are off here. The backup keeps them"
 }
 
 // linkNote says where a link leads that MCPScope replaces, and what the folder loses with it. known are
@@ -205,7 +224,18 @@ func (r *reconciler) adoptCommand(flags string) string {
 	if r.Takeover && !strings.Contains(flags, "--takeover-foreign") {
 		flags = "--takeover-foreign " + flags
 	}
-	return "mcpscope adopt " + ShellPath(r.root) + " " + flags
+	return "mcpscope adopt " + ShellPath(r.root) + " " + r.chosen(flags) + flags
+}
+
+// chosen are the flags to repeat before the ones that a command has already.
+func (o Options) chosen(flags string) (more string) {
+	for _, flag := range o.Chosen {
+		name, _, _ := strings.Cut(strings.Replace(flag, "--no-", "--", 1), " ") // nobody wants both
+		if !strings.Contains(flags, name) {
+			more += flag + " "
+		}
+	}
+	return more
 }
 
 func (r *reconciler) takeoverCommand() string { return r.adoptCommand("--takeover-foreign") }
@@ -217,7 +247,7 @@ func (r *reconciler) withoutCommand(v string) string {
 	}
 	rest := slices.DeleteFunc(slices.Clone(r.repo.Vendors), func(a string) bool { return a == v })
 	if len(rest) == 0 {
-		return "mcpscope adopt " + ShellPath(r.root) + " --shadow"
+		return "mcpscope adopt " + ShellPath(r.root) + " " + r.chosen("--vendors") + "--shadow"
 	}
 	return r.adoptCommand("--vendors " + strings.Join(rest, ","))
 }
@@ -237,7 +267,24 @@ func FileError(path string, err error) error {
 	case errors.As(err, &link):
 		err = link.Err
 	}
+	if open := OpenFolder(path); open != "" && errors.Is(err, os.ErrPermission) {
+		return fmt.Errorf("%s%w. Allow it with: %s", about, err, open)
+	}
 	return fmt.Errorf("%s%w", about, err)
+}
+
+// OpenFolder returns the command that lets MCPScope write into the folder of a file, or "" when the mode of the folder
+// allows that already.
+func OpenFolder(path string) string {
+	dir := filepath.Dir(realFile(path))
+	fi, err := os.Stat(dir)
+	if errors.Is(err, os.ErrNotExist) { // MCPScope makes it, in the one above
+		return OpenFolder(dir)
+	}
+	if err != nil || fi.Mode()&0o200 != 0 {
+		return ""
+	}
+	return OpenCommand(dir)
 }
 
 // Tilde shortens a path in the home folder for people.

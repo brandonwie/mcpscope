@@ -122,9 +122,7 @@ func (o Options) disabled(req stdio.Message) stdio.Message {
 func (o Options) initialize(req stdio.Message, hello json.RawMessage) stdio.Message {
 	var p struct{ ProtocolVersion string }
 	_ = json.Unmarshal(req.Params, &p)
-	if p.ProtocolVersion == "" {
-		p.ProtocolVersion = "2025-11-25"
-	}
+	p.ProtocolVersion = stdio.NegotiateProtocol(p.ProtocolVersion)
 	var own struct {
 		Instructions string
 		Capabilities map[string]any

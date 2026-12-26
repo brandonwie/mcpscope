@@ -498,7 +498,7 @@ func TestTakesBackTheRestLater(t *testing.T) {
 			open := closed(t, filepath.Join(w.folder, tc.folder), tc.mode)
 			for range 2 {
 				err := begun.TakeBack(nil)
-				if err == nil || !strings.HasPrefix(err.Error(), "MCPScope cannot take its config files out of "+Tilde(w.folder)+": ") || !strings.HasSuffix(err.Error(), ": permission denied") {
+				if err == nil || !strings.HasPrefix(err.Error(), "MCPScope cannot take its config files out of "+Tilde(w.folder)+": ") || !strings.Contains(err.Error(), ": permission denied") {
 					t.Fatal(err)
 				}
 			}
@@ -577,7 +577,7 @@ func TestAStuckFolderHoldsUpNoOther(t *testing.T) {
 	}
 	open := closed(t, w.folder, 0o500)
 	rep := w.render(Options{})
-	if err := rep.Stuck[w.folder]; len(rep.Stuck) != 1 || err == nil || !strings.HasSuffix(err.Error(), ": permission denied") {
+	if err := rep.Stuck[w.folder]; len(rep.Stuck) != 1 || err == nil || !strings.Contains(err.Error(), ": permission denied") {
 		t.Errorf("stuck: %v", rep.Stuck)
 	}
 	if !slices.ContainsFunc(rep.Actions, func(a Action) bool {

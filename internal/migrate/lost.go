@@ -1,7 +1,6 @@
 package migrate
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -62,9 +61,9 @@ func keepLost(stateDir, slug, folder string, files []renderer.LostFile) (id stri
 }
 
 // restoreServers puts the servers of such a backup into their files, or takes back that a restore did it.
-func (r *restoration) restoreServers() error {
-	settings := cmp.Or(r.rec.ManifestPath, manifest.DefaultManifestPath())
-	return manifest.WithLock(settings, func() error {
+func (r *restoration) restoreServers(look ...func(all []BackupRecord) error) error {
+	settings := r.rec.lock()
+	return r.locked(func() error {
 		if err := verifySnapshots(r.bundle, r.rec.Items); err != nil {
 			return err
 		}
@@ -81,8 +80,7 @@ func (r *restoration) restoreServers() error {
 		if err != nil {
 			return fmt.Errorf("the restore failed: %w", err)
 		}
-		r.rep.UndoBackupID = id
-		r.markRestored(len(r.files) == len(r.rec.Items)) // else the rest is still lost
+		r.finish(id, len(r.files) == len(r.rec.Items)) // else the rest is still lost
 		if slug := connectedAt(r.now, r.rec.RepoPath); slug != "" {
 			// The receipts have to know these servers too, because Git can take them away again.
 			opts := renderer.Options{RepoFilter: slug, EnsureExclude: true, StateDir: r.state}
@@ -91,7 +89,7 @@ func (r *restoration) restoreServers() error {
 			}
 		}
 		return nil
-	})
+	}, look...)
 }
 
 // planServers finds the files that MCPScope may change. For all others, the report says where the text is.
@@ -250,12 +248,19 @@ func (rec *BackupRecord) stillLost() (files []renderer.LostFile) {
 	return files
 }
 
-// AddLost adds the lost servers to the review of their repository. all says that the review is about every repository.
-// Then it returns those of a folder that is gone, because the review leaves that one out.
+// AddLost adds the lost servers to the review of their repository, and what MCPScope left in a folder that is not connected
+// any more. all says that the review is about every repository. Then it returns those of a folder that the review leaves
+// out, because it is gone or not connected.
 func AddLost(rep *audit.Report, m *manifest.Manifest, all bool) (gone []audit.ShadowConflict) {
+	var found []audit.ShadowConflict
 	for _, lost := range Lost(m, "") {
-		c := audit.ShadowConflict{Severity: "warning", Code: "lost_servers", RepoPath: lost.RepoPath, Message: lost.Note, Remediation: lost.Repair}
-		switch i := slices.IndexFunc(rep.Repos, func(r audit.RepoAudit) bool { return renderer.SameFolder(lost.RepoPath, r.RepoPath) }); {
+		found = append(found, audit.ShadowConflict{Severity: "warning", Code: "lost_servers", RepoPath: lost.RepoPath, Message: lost.Note, Remediation: lost.Repair})
+	}
+	for _, left := range LeftFolders(m, "") {
+		found = append(found, audit.ShadowConflict{Severity: "warning", Code: "left_behind", RepoPath: left.Path, Message: left.Note, Remediation: left.Repair})
+	}
+	for _, c := range found {
+		switch i := slices.IndexFunc(rep.Repos, func(r audit.RepoAudit) bool { return renderer.SameFolder(c.RepoPath, r.RepoPath) }); {
 		case i >= 0:
 			c.RepoPath = rep.Repos[i].RepoPath
 			rep.Repos[i].Conflicts = append(rep.Repos[i].Conflicts, c)

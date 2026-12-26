@@ -22,25 +22,35 @@ func setupRestore(fs *flag.FlagSet) action {
 		case len(args) > 0 && *last:
 			return usagef("name a backup or use --last, but not both")
 		}
+		choose := func(backups []migrate.BackupRecord) (rec migrate.BackupRecord, err error) {
+			if *last {
+				rec, err = lastChange(*stateDir, backups)
+			} else if i := slices.IndexFunc(backups, func(b migrate.BackupRecord) bool { return b.ID == args[0] }); i >= 0 {
+				rec = backups[i]
+			} else {
+				err = unknownBackup(backups, args[0])
+			}
+			if err == nil {
+				err = nothingToRestore(rec, backups)
+			}
+			return rec, err
+		}
 		backups, err := migrate.ListBackups(*stateDir)
 		if err != nil {
 			return err
 		}
-		var rec migrate.BackupRecord
-		if *last {
-			rec, err = lastChange(*stateDir, backups)
-		} else if i := slices.IndexFunc(backups, func(b migrate.BackupRecord) bool { return b.ID == args[0] }); i >= 0 {
-			rec = backups[i]
-		} else {
-			err = unknownBackup(backups, args[0])
-		}
-		if err == nil {
-			err = nothingToRestore(rec, backups)
-		}
+		rec, err := choose(backups)
 		if err != nil {
 			return err
 		}
-		rep, err := migrate.Undo(*stateDir, rec.ID)
+		rep, err := migrate.Undo(*stateDir, rec.ID, func(now []migrate.BackupRecord) error {
+			again, err := choose(now) // another command can have been at work until this moment
+			if err == nil && again.ID != rec.ID {
+				err = fmt.Errorf("nothing was restored, because another command made a change just now (%s). To take that one back, run this command again", changeOf(again, now))
+			}
+			rec, backups = again, now
+			return err
+		})
 		if err != nil {
 			return err
 		}

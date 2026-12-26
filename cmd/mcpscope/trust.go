@@ -26,14 +26,15 @@ func setupTrust(fs *flag.FlagSet) action {
 	yes := fs.Bool("yes", false, "do not ask")
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
-		if len(args) > 0 {
-			*repo = args[0]
+		ref, err := oneOf(args, "repo", *repo)
+		if err != nil {
+			return err
 		}
 		m, err := loadManifest(*path)
 		if err != nil {
 			return err
 		}
-		slug, dir, err := codexFolder(m, *repo)
+		slug, dir, err := codexFolder(m, ref)
 		if err != nil {
 			return err
 		}
@@ -48,7 +49,7 @@ func setupTrust(fs *flag.FlagSet) action {
 		if r.CodexTrust == audit.NotTrusted || r.CodexTrust == audit.Refused {
 			agreed, err := r.explain(folder, *yes)
 			if agreed && err == nil {
-				r.BackupID, err = r.trust(*path, dir, folder)
+				r.BackupID, err = migrate.TrustCodex(manifest.DefaultStateDir(), *path, slug, dir, r.CodexTrust, folder)
 				r.CodexTrust = audit.Trusted
 			}
 			if err != nil {
@@ -103,19 +104,6 @@ func (r trustReport) explain(folder string, yes bool) (agreed bool, err error) {
 		err = fmt.Errorf("there is no terminal to ask you, so nothing changed. Say yes with: mcpscope trust %s --yes", r.Repo)
 	}
 	return slices.Contains([]string{"y", "yes"}, strings.ToLower(strings.TrimSpace(answer))), err
-}
-
-// trust does what the person agreed to. Codex can get another answer while the question is open, and also one
-// for the folder of a worktree.
-func (r trustReport) trust(path, dir, folder string) (backupID string, err error) {
-	state, now, err := migrate.PlanTrust(dir)
-	if err != nil {
-		return "", err
-	}
-	if state != audit.Trusted && (state != r.CodexTrust || now != folder) {
-		return "", errors.New("the settings of Codex changed while the question was open, so nothing changed here. Run the command again")
-	}
-	return migrate.TrustCodex(manifest.DefaultStateDir(), path, r.Repo, dir)
 }
 
 func (r trustReport) print(folder string) {

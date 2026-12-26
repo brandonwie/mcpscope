@@ -76,6 +76,7 @@ func TestRestoreRemovesTheServersOfTheChange(t *testing.T) {
 	}
 	delete(after, filepath.Join(s.state, "state"))
 	delete(after, filepath.Join(s.state, "state", "receipts"))
+	delete(after, filepath.Join(s.state, "state", ".gitignore"))
 	s.same("after the restore", after, before)
 }
 
@@ -446,7 +447,7 @@ func TestRestoreRefusesABackupOfVersion02(t *testing.T) {
 	_, err := MigrateHome(s.path, false)
 	s.must(err)
 	before := s.tree(s.home)
-	for name, restore := range map[string]func(state, id string) (*RestoreReport, error){"Restore": Restore, "Undo": Undo} {
+	for name, restore := range map[string]func(state, id string, look ...func([]BackupRecord) error) (*RestoreReport, error){"Restore": Restore, "Undo": Undo} {
 		rep, err := restore(s.state, id)
 		s.mentions(err, "nothing was restored", "version 0.2", "~/.mcpscope/backups/"+id)
 		s.same("after "+name, s.tree(s.home), before)
