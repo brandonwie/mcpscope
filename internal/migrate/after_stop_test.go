@@ -658,3 +658,28 @@ func TestAStopOfVersion03NamesTheGlobalServers(t *testing.T) {
 	s.restore(rep.BackupID)
 	s.ownWorkIsBack(web, before, []string{first})
 }
+
+// If a saved file is out of reach, deleting the backup could lose the only copy of
+// the owner's servers. Once the file is readable again the same backup still works.
+func TestAStoppedChangeKeepsItsOnlyCopy(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	file := filepath.Join(web, ".mcp.json")
+	s.write(file, twoServers)
+	before := s.work()
+	if !s.stopAt(4, func() { s.connect(web, with("notion"), takeover) }) {
+		t.Fatal("the change did not stop")
+	}
+	rec := s.last()
+	saved := filepath.Join(backupsRoot(s.state), rec.ID, rec.at(file).SnapshotRel)
+	s.must(os.Rename(saved, saved+".away"))
+	_, err := Adopt(s.options(web, with("notion"), takeover))
+	s.mentions(err, "mcpscope restore "+rec.ID)
+	if err != nil && strings.Contains(err.Error(), "backups delete") {
+		t.Errorf("unsafe advice: %v", err)
+	}
+	s.must(os.Rename(saved+".away", saved))
+	s.restore(rec.ID)
+	s.same("after the restore", s.work(), before)
+}

@@ -54,7 +54,7 @@ func stoppedChanges(stateDir, manifestPath, folder string) (list []*stopped, err
 
 // wayOn says how to go on when MCPScope cannot take back a change that was stopped.
 func wayOn(id string, err error) error {
-	return fmt.Errorf("%sand MCPScope cannot take it back: %w. To go on without that, delete its backup: mcpscope backups delete %s", stoppedNote, err, id)
+	return fmt.Errorf("%sand MCPScope cannot take it back: %w. Keep the backup. It may have the only copy of your files. After fixing the problem, run: mcpscope restore %s", stoppedNote, err, id)
 }
 
 // look compares the folder with the backup of the change.
