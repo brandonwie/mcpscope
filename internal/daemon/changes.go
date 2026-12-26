@@ -336,6 +336,15 @@ func (d *Daemon) authOf(id string, srv manifest.ServerConfig) authView {
 	return v
 }
 
+// account tells the accounts at srv apart, by the time of the sign-in or of the keys. A sign-in that gets
+// new tokens stays the same account.
+func (d *Daemon) account(id string, srv manifest.ServerConfig) int64 {
+	if rec, ok := d.oauth.Store.Get(id, srv.URL); ok && srv.EffectiveAuthTier() != "vaulted_header" {
+		return rec.Since().UnixNano()
+	}
+	return d.credentialStamp(id, srv)
+}
+
 // credentialStamp moves with every write of a credential that srv uses.
 func (d *Daemon) credentialStamp(id string, srv manifest.ServerConfig) int64 {
 	if srv.EffectiveAuthTier() != "vaulted_header" {

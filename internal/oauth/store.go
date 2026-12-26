@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"cmp"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -35,7 +36,12 @@ type TokenRecord struct {
 	ClientID      string    `json:"client_id,omitempty"`
 	RedirectURI   string    `json:"redirect_uri,omitempty"`
 	UpdatedAt     time.Time `json:"updated_at"`
+	SignedInAt    time.Time `json:"signed_in_at,omitzero"` // see Since
 }
+
+// Since is when the person signed in or saved the key. New tokens for the same sign-in do not move it. A
+// record of MCPScope 0.3 has only the time of its last change.
+func (r TokenRecord) Since() time.Time { return cmp.Or(r.SignedInAt, r.UpdatedAt) }
 
 // IsExpired reports whether the access token is expired or within the proactive refresh window.
 func (r TokenRecord) IsExpired(skew time.Duration) bool {
@@ -214,6 +220,7 @@ func (w *Writer) CanSave() error {
 
 func (w *Writer) put(rec TokenRecord) error {
 	rec.UpdatedAt = time.Now().UTC()
+	rec.SignedInAt = rec.UpdatedAt
 	w.s.records[BindingKey(rec.ServerID, rec.UpstreamURL)] = rec
 	return w.s.saveLocked()
 }

@@ -137,6 +137,37 @@ func TestRefusedCallKeepsThePlanForAProblem(t *testing.T) {
 	})
 }
 
+// The refusal can come from a session that the server does not know any more, while it takes no new one
+// yet. The next call then begins with another session.
+func TestRefusedCallFromTheSessionBefore(t *testing.T) {
+	there, let := make(chan struct{}), make(chan struct{})
+	up := startOpenServer(t, answers{"initialize": withSession, "tools/call private": func(w http.ResponseWriter, id json.RawMessage) {
+		close(there)
+		<-let
+		httpAnswer(401)(w, id)
+	}})
+	d, _ := startWith(t, up.url)
+	setPauses(d, time.Hour, time.Hour)
+	refused := make(chan string, 1)
+	go func() {
+		answer, _ := agentAsks(context.Background(), d, "deepwiki", "tools/call", `{"name":"private"}`)
+		refused <- answer
+	}()
+	reached(t, there, refused)
+	up.now.Store(&answers{"initialize": httpAnswer(503), "": httpAnswer(404)})
+	post(t, d, wikiPath, "tools/call", `{"name":"write"}`)
+	up.now.Store(&answers{"initialize": withSession})
+	close(let)
+	if got := <-refused; !strings.Contains(got, "refused the tool") {
+		t.Fatalf("the slow agent got %s", got)
+	}
+	up.requests()
+	post(t, d, wikiPath, "tools/call", `{"name":"write"}`)
+	if got := up.requests(); got != "POST initialize, POST notifications/initialized, POST tools/call" {
+		t.Errorf("for the next call the server got %q", got)
+	}
+}
+
 // Where somebody can sign in, that is the way to the tool.
 func TestRefusedCallWhereSomebodyCanSignIn(t *testing.T) {
 	up := startOpenServer(t, answers{})

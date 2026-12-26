@@ -301,11 +301,15 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 	if opts.CallbackPort > 0 {
 		listenAddr = fmt.Sprintf("127.0.0.1:%d", opts.CallbackPort)
 	}
-	var boundPort int
-	if err := login.step(func() error {
-		// End any prior pending login for this server FIRST so a fixed callback port is freed cleanly.
+	endOlder := func() {
 		for _, l := range older {
 			l.end(newerLogin)
+		}
+	}
+	var boundPort int
+	if err := login.step(func() error {
+		if opts.CallbackPort > 0 { // an older sign-in to this server can have this port
+			endOlder()
 		}
 		ln4, err := net.Listen("tcp4", listenAddr)
 		if err != nil {
@@ -470,6 +474,7 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 
 	browserOpened := false
 	if err := login.step(func() error {
+		endOlder() // and not before, because until here the server can refuse this one
 		browserOpened = !opts.NoBrowser && OpenBrowser(authURL) == nil
 		return nil
 	}); err != nil {

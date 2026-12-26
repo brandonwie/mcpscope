@@ -105,7 +105,7 @@ func (d *Daemon) attachGateway(u *upstream, worktree string) (release func(), er
 	if signedIn, _, _ := d.serverAuthState(u.key.server, u.srv); !signedIn {
 		return nil, d.blocked(u.key, u.srv, "gateway")
 	}
-	u.account = d.credentialStamp(u.key.server, u.srv)
+	u.account = d.account(u.key.server, u.srv)
 	if u.srv.Transport != "stdio" {
 		return func() {}, nil
 	}
