@@ -6,8 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
 func (s *sandbox) backupIDs() (ids []string) {
@@ -122,15 +120,11 @@ func TestBackupSize(t *testing.T) {
 func TestAFailedChangeLeavesNoBackup(t *testing.T) {
 	s := newSandbox(t)
 	s.save(catalog("notion"))
-	before := s.read(s.path)
-	err := manifest.WithLock(s.path, func() error {
-		_, err := StartOver(s.state, s.path, &manifest.Manifest{SchemaVersion: 99})
-		return err
-	})
-	if err == nil || !strings.Contains(err.Error(), "nothing was changed") || !strings.Contains(err.Error(), "rolled back") {
-		t.Errorf("%v", err)
-	}
-	if ids := s.backupIDs(); len(ids) != 0 || s.read(s.path) != before {
-		t.Errorf("backups %v", ids)
+	web := s.newRepo("web-app")
+	before := s.work()
+	err := s.failAt(4, func() error { _, err := Adopt(s.options(web, with("notion"))); return err })
+	s.mentions(err, "nothing was changed", "rolled back")
+	if s.same("after the error", s.work(), before); len(s.backupIDs()) != 0 {
+		t.Errorf("backups %v", s.backupIDs())
 	}
 }

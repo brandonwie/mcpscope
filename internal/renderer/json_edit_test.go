@@ -4,9 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
+	"path/filepath"
 	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/scanner"
 )
 
 func mustParse(t *testing.T, src string) *JSONDoc {
@@ -110,7 +115,7 @@ func TestJSONEditPutsAnEntryBackInItsPlace(t *testing.T) {
 }
 
 func TestJSONEditRefusesWhatItCannotEdit(t *testing.T) {
-	for _, src := range []string{"{\n // note\n}", "[1]", `{"a":1,}`, "nothing", "\ufeff{}"} {
+	for _, src := range []string{"{\n // note\n}", "[1]", `{"a":1,}`, "nothing"} {
 		if _, err := ParseJSON([]byte(src)); err == nil {
 			t.Errorf("accepted %q", src)
 		}
@@ -122,11 +127,15 @@ func TestJSONEditRefusesWhatItCannotEdit(t *testing.T) {
 	if made, err := d.Set([]string{"none"}, "a", 1); err != nil || made != 1 {
 		t.Error(made, err)
 	}
-	if !d.Drop(nil, "twice") || strings.Contains(string(d.Bytes()), "twice") {
-		t.Errorf("a key that was there twice stayed: %s", d.Bytes())
+	if !d.Drop(nil, "twice") || string(d.Bytes()) != `{"mcpServers":["x"],"none":{"a":1},"twice":1}` {
+		t.Errorf("not the last one left: %s", d.Bytes())
 	}
-	if string(d.Bytes()) != `{"mcpServers":["x"],"none":{"a":1}}` {
+	if !d.Drop(nil, "twice") || d.Drop(nil, "twice") || string(d.Bytes()) != `{"mcpServers":["x"],"none":{"a":1}}` {
 		t.Errorf("%s", d.Bytes())
+	}
+	d = mustParse(t, `{"mcp":{"servers":{"a":1}},"mcp":{"servers":{}}}`)
+	if d.DropEmpty([]string{"mcp", "servers"}, 2); string(d.Bytes()) != `{"mcp":{"servers":{"a":1}}}` {
+		t.Errorf("a group that is not empty is gone: %s", d.Bytes())
 	}
 }
 
@@ -205,4 +214,102 @@ func roundTrip(v any) (out any) {
 	raw, _ := json.Marshal(v)
 	_ = json.Unmarshal(raw, &out)
 	return out
+}
+
+// A whole group can be there twice too. A disconnect took both of them, also the one that MCPScope never wrote into.
+func TestCleanLeavesAGroupWithTheSameName(t *testing.T) {
+	r := newSharedRepo(t)
+	const draft = `"mcpServers": {"figma": {"command": "my-figma"}}`
+	files := map[string]string{".mcp.json": `{` + draft + `, "mcpServers": null}`, OpenCodeConfigRel: `{"mcp": {"servers": {"figma": {}}}, "mcp": {"timeout": 5}}`}
+	for rel, text := range files {
+		r.write(rel, text)
+	}
+	r.render(Options{})
+	r.write(agyConfig, strings.Replace(r.read(agyConfig), "{", `{"_comment": "mine", `+draft+`,`, 1))
+	r.clean()
+	files[".mcp.json"] = `{` + draft + `}`
+	for rel, want := range files {
+		if text := r.read(rel); text != want {
+			t.Errorf("%s after the clean:\n%s", rel, text)
+		}
+	}
+	if text := r.read(agyConfig); !strings.Contains(text, `"mine"`) || !strings.Contains(text, draft) || strings.Contains(text, marker) {
+		t.Errorf("%s after the clean:\n%s", agyConfig, text)
+	}
+}
+
+// The other way round, an agent does not see the entry of MCPScope. Then a disconnect said that the file is clean, and
+// the access token was still in it. It can also be somewhere else, for example in a comment.
+func TestCleanSaysWhereTheTokenIsLeft(t *testing.T) {
+	r := newSharedRepo(t)
+	r.render(Options{})
+	entry := regexp.MustCompile(`(?s)"notion": \{.*?\n    \}`)
+	r.write(".mcp.json", entry.ReplaceAllString(r.read(".mcp.json"), `$0, "notion": {"command": "my-notion"}`))
+	r.write(".codex/config.toml", strings.ReplaceAll(r.read(".codex/config.toml"), "http_headers", "# http_headers"))
+	want := map[string]string{}
+	for _, rel := range []string{".mcp.json", ".codex/config.toml"} {
+		at := strings.Index(r.read(rel), "Bearer ")
+		if rel == ".mcp.json" {
+			at = strings.LastIndex(r.read(rel), "Bearer ")
+		}
+		want[rel] = r.read(rel)[at:][:len("Bearer ")+64]
+	}
+	rep := r.clean()
+	for rel, token := range want {
+		lines := strings.Split(r.read(rel), "\n")
+		at := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, token) })
+		if left := r.leftIn(rep, rel); at < 0 || !strings.HasPrefix(left, fmt.Sprintf("line %d still has the access token of MCPScope", at+1)) {
+			t.Errorf("%s: %q\n%s", rel, left, r.read(rel))
+		}
+	}
+	if files := r.shown(r.dir); len(files) > 0 {
+		t.Errorf("Git sees the access token in %v", files)
+	}
+}
+
+// leftIn returns what a report says about something that stays in a file.
+func (r *sharedRepo) leftIn(rep *Report, rel string) string {
+	for _, a := range rep.Actions {
+		if a.Path == filepath.Join(r.dir, rel) && a.Status == "kept" {
+			return a.Detail
+		}
+	}
+	return ""
+}
+
+// Some programs on Windows put a byte order mark in front of a text. MCPScope refused such a file.
+func TestAByteOrderMarkStaysInItsPlace(t *testing.T) {
+	r := newSharedRepo(t)
+	files := map[string]string{
+		".mcp.json":          `{"mcpServers": {"figma": {"command": "my-figma"}}}`,
+		".codex/config.toml": "model = \"gpt\"\r\n",
+		agyConfig:            `{"mcpServers": {"figma": {"command": "my-figma"}}}`,
+		OpenCodeConfigRel:    "",
+	}
+	for rel, text := range files {
+		files[rel] = "\ufeff" + text
+		r.write(rel, files[rel])
+	}
+	r.render(Options{})
+	for rel, own := range files {
+		text := r.read(rel)
+		if !strings.HasPrefix(text, "\ufeff") || strings.Count(text, "\ufeff") != 1 || !strings.Contains(text, "/s/notion") || strings.Contains(own, "figma") && !strings.Contains(text, "my-figma") {
+			t.Errorf("%s: %q", rel, text)
+		}
+		if entries, err := scanner.Entries(map[string]string{".codex/config.toml": "codex", OpenCodeConfigRel: "opencode"}[rel], []byte(text)); err != nil || entries["notion"] == nil {
+			t.Errorf("%s: the scan finds %v, %v", rel, entries, err)
+		}
+	}
+	if rep := r.render(Options{CheckOnly: true}); rep.Drifted {
+		t.Errorf("not in its final state: %+v", rep)
+	}
+	r.clean()
+	for rel, own := range files {
+		if text := r.read(rel); text != own && !(own == "\ufeff" && text == "\ufeff{}\n") {
+			t.Errorf("%s after the clean: %q, want %q", rel, text, own)
+		}
+	}
+	if text, err := SetCodexTrust("\ufeffmodel = \"gpt\"\n", "/web-app", "trusted"); err != nil || !strings.HasPrefix(text, "\ufeffmodel = \"gpt\"\n") || !strings.Contains(text, `[projects."/web-app"]`) {
+		t.Errorf("the settings of Codex: %q %v", text, err)
+	}
 }

@@ -25,6 +25,8 @@ func (r *sharedRepo) version03(rel, receipt string, edit func(servers map[string
 	servers := map[string]any{
 		"mcpscope": address("/gateway"), "notion": address("/s/notion"), "figma": own["figma"],
 		"sentry": map[string]any{"command": "sentry-mcp", "args": []string{}, "env": map[string]any{"API_KEY": "${API_KEY}"}},
+		"playwright": map[string]any{"command": "/old/place/mcpscope", "env": map[string]any{"DEBUG": "off", "TEAM": "${TEAM}"},
+			"args": []string{"stdio-shim", "--repo", "web-app", "--server", "playwright", "--", "npx", "@playwright/mcp"}},
 	}
 	servers["mcpscope"].(map[string]any)["headers"].(map[string]any)["X-MCPScope-Worktree"] = r.dir
 	write := func() string {
@@ -51,7 +53,7 @@ func (r *sharedRepo) version03(rel, receipt string, edit func(servers map[string
 
 // Version 0.3 wrote two files as a whole, so for MCPScope an entry in them was its own. What somebody had added to it, such
 // as a timeout, was gone after the update without a word. And after a way back to version 0.3 and a second update,
-// MCPScope said that somebody else had changed the files.
+// MCPScope said that somebody else had changed the files. Later it looked for additions, and another value was still gone.
 func TestAFileOfVersion03(t *testing.T) {
 	of := func(servers map[string]any, name string) map[string]any { return servers[name].(map[string]any) }
 	for name, c := range map[string]struct {
@@ -64,13 +66,26 @@ func TestAFileOfVersion03(t *testing.T) {
 		"with a header":               {func(s map[string]any) { of(of(s, "notion"), "headers")["X-Team"] = "web" }, "notion"},
 		"with a timeout of a command": {func(s map[string]any) { of(s, "sentry")["timeout"] = 60000 }, "sentry"},
 		"with a variable":             {func(s map[string]any) { of(of(s, "sentry"), "env")["DEBUG"] = "1" }, "sentry"},
+		"with another type":           {func(s map[string]any) { of(s, "notion")["type"] = "sse" }, "notion"},
+		"with a command beside it":    {func(s map[string]any) { of(s, "notion")["command"] = "notion" }, "notion"},
+		"with another token":          {func(s map[string]any) { of(of(s, "notion"), "headers")["Authorization"] = "Bearer ${TEAM_KEY}" }, "notion"},
+		"with another command":        {func(s map[string]any) { of(s, "sentry")["command"] = "my-sentry" }, "sentry"},
+		"with an argument":            {func(s map[string]any) { of(s, "sentry")["args"] = []string{"--read-only"} }, "sentry"},
+		"with another value":          {func(s map[string]any) { of(of(s, "sentry"), "env")["API_KEY"] = "${TEAM_KEY}" }, "sentry"},
+		"with an argument behind MCPScope": {func(s map[string]any) {
+			of(s, "playwright")["args"] = append(of(s, "playwright")["args"].([]string), "--headless")
+		}, "playwright"},
+		"with another value behind MCPScope": {func(s map[string]any) { of(of(s, "playwright"), "env")["DEBUG"] = "on" }, "playwright"},
 	} {
 		for _, rel := range []string{".mcp.json", agyConfig} {
 			for _, receipt := range []string{"its receipt", "its receipt after a way back", "no receipt"} {
 				t.Run(name+" "+rel+" with "+receipt, func(t *testing.T) {
 					r := newSharedRepo(t)
 					r.m.Servers["sentry"] = manifest.ServerConfig{Transport: "stdio", StdioMode: "direct", Command: "sentry-mcp", Env: map[string]string{"API_KEY": "${API_KEY}"}}
-					r.m.Repos["web-app"].Servers["sentry"] = manifest.ServerToggle{Enabled: true}
+					r.m.Servers["playwright"] = manifest.ServerConfig{Transport: "stdio", Command: "npx", Args: []string{"@playwright/mcp"}, Env: map[string]string{"DEBUG": "off", "TEAM": "${TEAM}"}}
+					for _, name := range []string{"sentry", "playwright"} {
+						r.m.Repos["web-app"].Servers[name] = manifest.ServerToggle{Enabled: true}
+					}
 					r.render(Options{})
 					text := r.version03(rel, receipt, c.edit)
 					servers := func() map[string]any { return readJSON(t, filepath.Join(r.dir, rel))["mcpServers"].(map[string]any) }
@@ -84,7 +99,7 @@ func TestAFileOfVersion03(t *testing.T) {
 						}
 						// A disconnect takes an address out also when somebody changed it, and it says that before.
 						reasons, err := ChangedEntries(r.m, "web-app", Agents, r.opts)
-						if named := reasons[filepath.Join(r.dir, rel)] == want; err != nil || named != (c.changed == "notion" && receipt != "no receipt") {
+						if named := reasons[filepath.Join(r.dir, rel)] == want; err != nil || named != (c.changed != "sentry" && receipt != "no receipt") {
 							t.Errorf("before a disconnect: %q %v", reasons, err)
 						}
 						rep = r.render(Options{Takeover: true})
@@ -108,12 +123,15 @@ func TestAFileOfVersion03(t *testing.T) {
 }
 
 // Version 0.2 wrote its tables first and the text of the owner behind them, so the model of the owner became a part of
-// its last table. With the update, that line was gone. The update takes over the whole table, as in the other files that
-// version 0.2 made.
+// its last table. With the update, that line was gone. The update takes its tables over as a whole, as it does with the
+// other files that version 0.2 made.
 func TestACodexFileOfVersion02(t *testing.T) {
 	r := newSharedRepo(t)
-	r.write(".local/mcpscope/codex/config.toml", `# mcpscope-managed-mcp-ids-v1: notion
+	r.write(".local/mcpscope/codex/config.toml", `# mcpscope-managed-mcp-ids-v1: notion, sentry
 # mcpscope-generated: managed by mcpscope; unrelated tables are preserved.
+
+[mcp_servers.sentry]
+enabled = false
 
 [mcp_servers.notion]
 url = "http://127.0.0.1:8787/mcp/s/notion"
@@ -135,7 +153,7 @@ command = "figma"
 	if !strings.Contains(own, "# mine\nmodel = \"o3\"\nnotify = [\n  \"say\",\n]\n") || !strings.HasPrefix(tables, "figma]\ncommand = \"figma\"\n") {
 		t.Errorf("the settings of the owner are not at the top:\n%s", text)
 	}
-	if strings.Contains(text, "tool_timeout_sec") || !strings.Contains(text, "/mcp/r/web-app/s/notion") {
-		t.Errorf("the table is still the one of version 0.2:\n%s", text)
+	if strings.Contains(text, "tool_timeout_sec") || strings.Contains(text, "sentry") || !strings.Contains(text, "/mcp/r/web-app/s/notion") {
+		t.Errorf("the tables are still those of version 0.2:\n%s", text)
 	}
 }

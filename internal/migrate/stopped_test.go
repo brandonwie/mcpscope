@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
 type stop struct{}
@@ -31,6 +33,157 @@ func (s *sandbox) stopAt(step int, change func()) (stopped bool) {
 	}
 	change()
 	return false
+}
+
+// A change can also stop between the note about a write and the write itself, or right after the write. The notes end in the
+// middle then, and the file has to tell which of the two it was. It cannot do that any more when the next change wrote there
+// too, so that one asks before it begins.
+func TestAStopInTheMiddleOfAWrite(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web, other := s.newRepo("web-app"), s.newRepo("api-server")
+	file := filepath.Join(web, ".mcp.json")
+	before := s.work()
+	s.stopAt(4, func() { s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"claude"} }) })
+	id := s.last().ID
+	notes := filepath.Join(backupsRoot(s.state), id, notesFile)
+	whole, wrote := strings.TrimSuffix(s.read(notes), "\n"), s.read(file)
+	touched := func(when string, want bool) {
+		t.Helper()
+		rec, err := readReceipt(s.state, id)
+		if s.must(err); rec.at(file).touched() != want {
+			t.Errorf("%s: %+v", when, rec.at(file))
+		}
+	}
+	s.write(notes, whole)
+	touched("the write came", true)
+	s.must(os.Remove(file))
+	touched("it did not come", false)
+	s.write(notes, whole[:len(whole)-9])
+	s.write(file, wrote)
+	touched("the disk did not get the whole line, so the write did not begin", false)
+	receipt, elsewhere := filepath.Join(filepath.Dir(notes), "receipt.json"), s.at("other/manifest.json")
+	saved := s.read(receipt)
+	s.write(notes, whole)
+	s.must(manifest.Save(elsewhere, catalog("notion")))
+	s.restore(s.connect(other, with("notion"), func(o *AdoptOptions) { o.ManifestPath = elsewhere }).BackupID)
+	if s.read(notes) != whole { // it does not have the lock of these settings, so the first change can still be at work
+		t.Error("a change with other settings asked too")
+	}
+	s.must(os.RemoveAll(filepath.Dir(elsewhere)))
+	for _, came := range []bool{false, true} {
+		s.write(receipt, saved)
+		if s.write(notes, whole); !came {
+			s.must(os.Remove(file))
+		}
+		s.restore(s.connect(other, with("notion")).BackupID)
+		if s.write(file, wrote); came {
+			s.must(os.Remove(file))
+		}
+		touched("the next change asked in time", came)
+	}
+	s.write(file, wrote)
+	s.restore(id)
+	s.same("after the restore", s.work(), before)
+}
+
+// cutOff makes a change, and leaves its backup as if the computer had stopped right behind the last write.
+func (s *sandbox) cutOff(change func()) (id, bundle string) {
+	s.Helper()
+	receipt := ""
+	s.meanwhile(0, func() {
+		id = s.last().ID
+		bundle = filepath.Join(backupsRoot(s.state), id)
+		receipt = s.read(filepath.Join(bundle, "receipt.json"))
+	}, change)
+	s.write(filepath.Join(bundle, "receipt.json"), receipt)
+	return id, bundle
+}
+
+const twoServers = "{\n  \"mcpServers\": {\n    " + notionEntry + ",\n    " + postgresEntry + "\n  },\n  \"inputs\": []\n}\n"
+
+func onlyClaude(o *AdoptOptions) {
+	o.Vendors, o.PruneGlobal, o.Confirm = []string{"claude"}, true, []string{"prune"}
+}
+
+// Whoever works in the file after such a stop leaves neither the old text nor the new one. A server that its owner took out
+// came back then, because the notes say that the change was about to do that.
+func TestLaterWorkAfterAStopInTheMiddleOfAWrite(t *testing.T) {
+	const mcp, global = "web-app/.mcp.json", ".claude.json"
+	replace := func(old, new string) func(text string) string {
+		return func(text string) string { return strings.Replace(text, old, new, 1) }
+	}
+	setting := replace(`"inputs": []`, `"inputs": ["mine"]`)
+	for name, c := range map[string]struct {
+		file string // of the last write
+		came bool   // that write
+		work func(text string) string
+		gone string
+	}{
+		"it did not come": {mcp, false, setting, ""},
+		"it came":         {mcp, true, setting, ""},
+		"it did not come, and a server went away":       {mcp, false, replace(notionEntry+",\n    ", ""), "the server notion in ~/web-app/.mcp.json"},
+		"a server did not leave the global config":      {global, false, setting, ""},
+		"a server left the global config":               {global, true, setting, ""},
+		"the global config lost another one since then": {global, false, replace(",\n    "+postgresEntry, ""), "the server postgres-local in ~/.claude.json"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web, file := s.newRepo("web-app"), s.at(c.file)
+			s.write(file, twoServers)
+			id, bundle := s.cutOff(func() { s.connect(web, with("notion"), takeover, onlyClaude) })
+			s.write(filepath.Join(bundle, notesFile), strings.TrimSuffix(s.read(filepath.Join(bundle, notesFile)), "\n"))
+			if !c.came {
+				s.write(file, twoServers)
+			}
+			s.write(file, c.work(s.read(file)))
+			rep := s.restore(id)
+			if got, want := s.read(file), c.work(twoServers); got != want {
+				t.Errorf("got  %s\nwant %s", got, want)
+			}
+			if said := strings.Join(rep.Skipped, " "); c.gone == "" && said != "" || !strings.Contains(said, c.gone) {
+				t.Errorf("the report does not name %q: %q", c.gone, said)
+			}
+		})
+	}
+}
+
+// A rollback can stop there too. It was about to leave nothing of the change in the file, and its note says so.
+func TestLaterWorkAfterARollbackThatStopsInTheMiddleOfAWrite(t *testing.T) {
+	for name, c := range map[string]struct {
+		file  string
+		begin func(s *sandbox, web string) (change func())
+	}{
+		"of a connect": {"web-app/.mcp.json", func(s *sandbox, web string) func() {
+			return func() { s.connect(web, with("notion"), takeover, onlyClaude) }
+		}},
+		"of a restore": {".claude.json", func(s *sandbox, web string) func() {
+			id := s.connect(web, with("notion"), takeover, onlyClaude).BackupID
+			return func() { s.restore(id) }
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web, file := s.newRepo("web-app"), s.at(c.file)
+			s.write(s.at("web-app/.mcp.json"), twoServers)
+			s.write(s.at(".claude.json"), twoServers)
+			begin := c.begin(s, web)
+			work := func() { s.edit(c.file, `"inputs": []`, `"inputs": ["mine"]`) }
+			want := s.theirs(work)
+			id, bundle := s.cutOff(begin)
+			rec, err := readReceipt(s.state, id)
+			s.must(err)
+			back := &change{BackupRecord: rec, bundle: bundle, wrote: map[string]string{file: rec.at(file).AfterSHA256}}
+			if !s.stopAt(-1, func() { s.must(back.put(file, rec.at(file), nil, func() error { panic(stop{}) })) }) {
+				t.Fatal("it was not stopped")
+			}
+			work()
+			s.restore(id)
+			s.same("after the restore", s.work(), want)
+		})
+	}
 }
 
 // failAt makes a step of a change fail. The change that has no such step works. The steps of the
@@ -185,7 +338,7 @@ func TestARestoreThatStopsCanBeTakenBack(t *testing.T) {
 			s.save(catalog("notion"))
 			web := s.newRepo("web-app")
 			id := change(s, web)
-			before := s.work()
+			before, records := s.work(), s.records()
 			for step, stopped := 0, true; stopped; step++ { // each one begins where the undo of the last one ended
 				stopped = s.stopAt(step, func() { s.restore(id) })
 				s.hidden("after the stop", web)
@@ -193,11 +346,18 @@ func TestARestoreThatStopsCanBeTakenBack(t *testing.T) {
 				if undo.RestoreOf != id || (undo.CompletedAt == "") != stopped {
 					t.Errorf("%+v", undo)
 				}
+				notes := filepath.Join(backupsRoot(s.state), undo.ID, notesFile)
+				if text, _ := os.ReadFile(notes); stopped && len(text) > 0 { // nobody noted the end of the last write
+					s.write(notes, strings.TrimSuffix(string(text), "\n"))
+				}
 				rep := s.restore(undo.ID)
 				if len(rep.Skipped) != 0 {
 					t.Errorf("%q", rep.Skipped)
 				}
 				s.same("after the undo", s.work(), before)
+				if left := s.records(); !slices.Equal(left, records) {
+					t.Errorf("the records are %q, and they were %q", left, records)
+				}
 				if t.Failed() {
 					t.Fatalf("stopped before step %d", step)
 				}
@@ -205,6 +365,19 @@ func TestARestoreThatStopsCanBeTakenBack(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The report said that a file of MCPScope has to stay, although the link of the owner was in the place of its folder again.
+func TestARestoreOverLinksNeedsNoWords(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.shareFiles(web)
+	before := s.work()
+	if rep := s.restore(s.connect(web, with("notion"), takeover).BackupID); len(rep.Skipped) != 0 {
+		t.Errorf("%q", rep.Skipped)
+	}
+	s.same("after the restore", s.work(), before)
 }
 
 // Who sees that a restore stopped makes it again, and then there are two backups to take it back with.
@@ -239,7 +412,7 @@ func TestARollbackThatStopsCanBeTakenBack(t *testing.T) {
 		id := s.connect(web, with("notion")).BackupID
 		before := s.work()
 		stopped = s.stopAt(step, func() {
-			err := s.failAt(13, func() error { _, err := Restore(s.state, id); return err }) // its last step
+			err := s.failAt(12, func() error { _, err := Restore(s.state, id); return err }) // its last step
 			s.mentions(err, "nothing was changed", "the disk is full")
 		})
 		s.hidden("after the stop", web)
@@ -329,7 +502,7 @@ func TestAPlanThatCannotBeSaved(t *testing.T) {
 	if err := os.WriteFile(bundle, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := (&change{&BackupRecord{}, bundle}).plan(catalog("notion")); err == nil || strings.Contains(err.Error(), "remove") || strings.Contains(err.Error(), "\n") {
+	if err := (&change{BackupRecord: &BackupRecord{}, bundle: bundle}).plan(catalog("notion")); err == nil || strings.Contains(err.Error(), "remove") || strings.Contains(err.Error(), "\n") {
 		t.Errorf("%v", err)
 	}
 }

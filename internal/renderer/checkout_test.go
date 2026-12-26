@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
 // Git writes the index of a new worktree last. A checkout can take long, for example with Git
@@ -120,5 +122,28 @@ func TestLeavesAFolderThatGitChanges(t *testing.T) {
 	}
 	if rep, err = Render(m, Options{EnsureExclude: true}); err != nil || rep.Refused {
 		t.Fatalf("after the end of the command: %+v, %v", rep, err)
+	}
+}
+
+// Each folder has a lock of its own. A clean also goes to folders that no longer are among those of the repository, and
+// there the lock of the last folder before it decided.
+func TestALockCountsForItsOwnFolder(t *testing.T) {
+	r := newSharedRepo(t)
+	fix := r.dir + "-fix"
+	runGit(t, r.dir, "worktree", "add", "-q", "-b", "fix", fix)
+	for _, lock := range []string{".git/index.lock", ".git/worktrees/web-app-fix/index.lock"} {
+		r.render(r.opts)
+		r.write(lock, "")
+		alone := r.changed(func(_ *manifest.Manifest, repo *manifest.RepoConfig) { repo.Worktrees = "none" })
+		rep, err := CleanRepo(alone, "web-app")
+		r.must(err)
+		r.must(os.Remove(filepath.Join(r.dir, lock)))
+		for i, dir := range []string{r.dir, fix} {
+			_, err := os.Stat(filepath.Join(dir, ".mcp.json"))
+			locked := strings.Contains(lock, "fix") == (i == 1)
+			if locked != (err == nil) {
+				t.Errorf("%s, and in %s the file is there: %v\n%+v", lock, dir, err == nil, rep.Actions)
+			}
+		}
 	}
 }

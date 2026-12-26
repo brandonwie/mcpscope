@@ -78,9 +78,11 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 			return err
 		}
 		return c.savePlaces(m, opts.Slug, renderer.Agents, render)
-	}, func() (err error) {
+	}, func(c *change) (err error) {
 		if opts.Clean {
-			if rep.Clean, err = renderer.CleanAgents(m, opts.Slug, renderer.Agents, render); err != nil {
+			clean := render
+			clean.Writing = c.writing
+			if rep.Clean, err = renderer.CleanAgents(m, opts.Slug, renderer.Agents, clean); err != nil {
 				return err
 			}
 		}
@@ -116,7 +118,7 @@ func handBack(m *manifest.Manifest, folder, was string, opts renderer.Options) (
 		var rep *renderer.Report
 		rep, err = renderer.Render(m, opts)
 		if rep != nil {
-			others := slices.DeleteFunc(renderer.Folders(m, keeper), func(dir string) bool { return dir == folder })
+			others := slices.DeleteFunc(renderer.Folders(m, keeper), func(dir string) bool { return renderer.SameFolder(dir, folder) })
 			for _, a := range rep.Actions {
 				if strings.HasPrefix(a.Status, "refused") && (within([]string{folder}, a.Path) || !within(others, a.Path)) {
 					blocked = append(blocked, fileNote(a))

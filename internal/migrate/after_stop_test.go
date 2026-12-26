@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -66,6 +67,9 @@ func TestAStoppedChangeGoesBackFirst(t *testing.T) {
 			t.Errorf("step %d: %q", step, rep.Skipped)
 		}
 		s.same("after one restore", s.work(), before)
+		if left := s.records(); len(left) != 0 {
+			t.Errorf("after one restore MCPScope still remembers %q", left)
+		}
 		connect()
 		s.same("connected as if nothing had been stopped", after, s.work())
 		if t.Failed() {
@@ -88,6 +92,9 @@ func TestADisconnectAfterAStop(t *testing.T) {
 			t.Errorf("%+v", rep)
 		}
 		s.same("after the disconnect", s.work(), before)
+		if left := s.records(); len(left) != 0 {
+			t.Errorf("after the disconnect MCPScope still remembers %q", left)
+		}
 		if s.restore(rep.BackupID); !sameManifest(s.settings(), half) {
 			t.Errorf("after the undo: %+v", s.settings().Repos)
 		}
@@ -349,7 +356,8 @@ func (s *sandbox) ownWorkIsBack(web string, before map[string]string, ids []stri
 	}
 }
 
-// A disconnect that was stopped took out what MCPScope wrote, plain commands too. None of it was the owner's.
+// A disconnect that was stopped took out what MCPScope wrote, plain commands too. None of it was the owner's, so the next
+// connect names nothing.
 func TestAStoppedDisconnect(t *testing.T) {
 	s := newSandbox(t)
 	m := catalog("linear")
@@ -362,7 +370,7 @@ func TestAStoppedDisconnect(t *testing.T) {
 	connected, settings := s.read(file), s.read(s.path)
 	s.editBackup(s.disconnect("web-app", true).BackupID, unfinished)
 	s.write(s.path, settings) // it was stopped before it saved them
-	if rep := s.connect(web); len(aboutStops(rep.Notes)) != 0 || s.read(file) != connected || !strings.Contains(connected, "playwright") {
+	if rep := s.connect(web); !slices.Equal(aboutStops(rep.Notes), []string{tookBack}) || s.read(file) != connected || !strings.Contains(connected, "playwright") {
 		t.Errorf("%q %s", rep.Notes, s.read(file))
 	}
 }
@@ -400,12 +408,7 @@ func TestOtherAgentsAfterAStop(t *testing.T) {
 }
 
 // unfinished makes of a complete backup one of a change that was stopped right before its end.
-func unfinished(rec map[string]any, items []map[string]any) {
-	delete(rec, "completed_at")
-	for _, item := range items {
-		delete(item, "after_sha256")
-	}
-}
+func unfinished(rec map[string]any, items []map[string]any) { delete(rec, "completed_at") }
 
 // Whoever works on after a stop must not lose that. So everything stays, and the report names what is gone.
 func TestLaterWorkAfterAStop(t *testing.T) {
@@ -462,5 +465,100 @@ func TestLaterWorkAfterAStop(t *testing.T) {
 			}
 			s.ownWorkIsBack(web, before, []string{first})
 		})
+	}
+}
+
+// After a stop, the owner works on. What he takes away then is no work of the change, so it has to stay away. The next
+// connect takes the change back first, and that brought it back without a word, and so did a restore.
+func TestWhatIsGoneAfterAStopStaysAway(t *testing.T) {
+	for what, work := range map[string]func(s *sandbox){
+		"the file ~/web-app/.mcp.json":                     func(s *sandbox) { s.must(os.Remove(s.at("web-app/.mcp.json"))) },
+		"the server postgres-local in ~/web-app/.mcp.json": func(s *sandbox) { s.edit("web-app/.mcp.json", "postgres-local", "postgres-mine") },
+		"the server linear in ~/.claude.json":              func(s *sandbox) { s.edit(".claude.json", linearEntry+", ", "") },
+		"the file ~/.codex/config.toml":                    func(s *sandbox) { s.must(os.Remove(s.at(".codex/config.toml"))) },
+	} {
+		for step, again := range map[int]bool{2: false, 4: true} { // before the files change, and before the global configs do
+			s, web, connect := ownWork(t)
+			want := s.theirs(func() { work(s) })
+			if !s.stopAt(step, func() { connect() }) {
+				t.Fatalf("no step %d", step)
+			}
+			stopped := s.last().ID
+			work(s)
+			sentence := "This is gone since then, and that change did not take it away, so it stays away: " + what + ". The backup has a copy in ~/.mcpscope/backups/" + stopped + "/objects/"
+			if again {
+				rep := connect()
+				said := strings.Join(rep.Notes, " ")
+				if strings.Contains(what, "postgres") { // that is new work in the file, so nothing goes back first
+					if strings.Contains(said, tookBack) || strings.Contains(s.read(s.at("web-app/.mcp.json")), "postgres-local") {
+						t.Errorf("%q", said)
+					}
+					continue
+				}
+				if !strings.Contains(said, tookBack+" "+sentence) {
+					t.Errorf("the report does not say %q: %q", sentence, said)
+				}
+				s.hidden("connected again", web)
+				s.restore(rep.BackupID)
+			} else if rep := s.restore(stopped); !slices.ContainsFunc(rep.Skipped, func(note string) bool { return strings.HasPrefix(note, sentence) }) {
+				t.Errorf("the report does not say %q: %q", sentence, rep.Skipped)
+			}
+			now, file := s.work(), s.at("web-app/.mcp.json")
+			now[file], want[file] = strings.ReplaceAll(now[file], ", ", ","), strings.ReplaceAll(want[file], ", ", ",") // the layout is MCPScope's
+			if s.same("after the restore", now, want); t.Failed() {
+				t.Fatalf("%s, stopped before step %d", what, step)
+			}
+		}
+	}
+}
+
+// The record of a file that stays away stays away too. It said that the servers in the file are lost, and asked to bring them
+// back or to delete one more backup.
+func TestWhatStaysAwayIsNotLost(t *testing.T) {
+	s, _, connect := ownWork(t)
+	id := connect().BackupID
+	if !s.stopAt(3, func() { s.restore(id) }) { // the entries of MCPScope are out of the files
+		t.Fatal("it was not stopped")
+	}
+	s.must(os.Remove(s.at("web-app/.mcp.json")))
+	rep := s.restore(s.last().ID)
+	if len(rep.Skipped) != 1 || !strings.Contains(rep.Skipped[0], "so it stays away: the server postgres-local in ~/web-app/.mcp.json.") {
+		t.Errorf("%q", rep.Skipped)
+	}
+	_, err := renderer.Render(s.settings(), renderer.Options{StateDir: s.state})
+	s.must(err)
+	if lost := lostBefore(s.state); len(lost) != 0 {
+		t.Errorf("%+v", lost)
+	}
+}
+
+// After a stop the service writes its files again, also one that the owner deleted in the meantime. Then the whole old file
+// came back, because only entries of MCPScope were in the new one.
+func TestAFileThatTheServiceWroteAgain(t *testing.T) {
+	for name, had := range map[string]string{"the change took nothing": "", "the change took a server": notionEntry + ", "} {
+		s, _, connect := ownWork(t)
+		file := s.at("web-app/.mcp.json")
+		s.write(file, `{"mcpServers": {`+had+postgresEntry+`}}`)
+		if !s.stopAt(4, func() { connect() }) {
+			t.Fatal("it was not stopped")
+		}
+		stopped := s.last().ID
+		s.must(os.Remove(file))
+		_, err := renderer.Render(s.settings(), renderer.Options{StateDir: s.state})
+		s.must(err)
+		rep := s.restore(stopped)
+		text, err := readFile(file)
+		s.must(err)
+		if had == "" {
+			s.says(rep, "so it stays away: the file ~/web-app/.mcp.json.")
+			if text != nil {
+				t.Errorf("%s: %s", name, text)
+			}
+			continue
+		}
+		s.says(rep, "so it stays away: the server postgres-local in ~/web-app/.mcp.json.")
+		if !bytes.Contains(text, []byte("mcp.notion.com")) || bytes.Contains(text, []byte("postgres")) {
+			t.Errorf("%s: %s", name, text)
+		}
 	}
 }

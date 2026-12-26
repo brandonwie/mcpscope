@@ -82,6 +82,24 @@ func TestDisconnectSaysWhichFilesStay(t *testing.T) {
 	}
 }
 
+// It said that too when a name was twice in a file. Claude Code reads the last one, and the first still had the token.
+func TestDisconnectNamesAFileWithTheToken(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.connect(web, with("notion"))
+	file := filepath.Join(web, ".mcp.json")
+	end := strings.LastIndex(s.read(file), "\n  }\n}")
+	s.write(file, s.read(file)[:end]+",\n    \"notion\": {\"command\": \"my-notion\"}\n  }\n}\n")
+	rep := s.disconnect("web-app", true)
+	named := func(f FileNote) bool {
+		return f.Path == file && strings.Contains(f.Reason, "line 5 still has the access token of MCPScope")
+	}
+	if rep.Cleaned || !slices.ContainsFunc(rep.Left, named) {
+		t.Errorf("%+v\n%s", rep, s.read(file))
+	}
+}
+
 // The entry of a server that the agent starts itself is a plain command, without an address of MCPScope. When
 // such an entry had to stay, the answer said "cleaned" too.
 func TestDisconnectNamesACommandThatStays(t *testing.T) {

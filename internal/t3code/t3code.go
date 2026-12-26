@@ -4,7 +4,6 @@
 package t3code
 
 import (
-	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -97,7 +96,7 @@ func Read() *Settings {
 	if err != nil {
 		return nil
 	}
-	raw = scanner.StripJSONC(bytes.TrimPrefix(raw, []byte("\ufeff"))) // T3 Code allows both
+	raw = scanner.StripJSONC(scanner.WithoutMark(raw)) // T3 Code allows both
 	var s Settings
 	if json.Unmarshal(raw, &s) != nil {
 		return nil // T3 Code does not use such a file either

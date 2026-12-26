@@ -366,16 +366,13 @@ func TestARestoreFindsARepositoryBehindALink(t *testing.T) {
 // agent back found the link as it was, and did not say that the servers are missing behind it.
 func TestARestoreNamesAMovedFileWithoutItsServers(t *testing.T) {
 	s := newSandbox(t)
-	s.save(catalog("notion", "linear"))
+	s.save(catalog("notion"))
 	web := s.newRepo("web-app")
+	s.write(filepath.Join(web, ".codex", "config.toml"), "model = \"o3\"\n")
 	s.connect(web, with("notion"))
-	second := s.connect(web, with("linear")).BackupID
-	place := s.moveAway(web, ".codex/config.toml", ".codex/config.toml")
-	undo := s.restore(second).UndoBackupID
-	if _, _, err := s.setAgents("web-app", "opencode"); err != nil || strings.Contains(s.read(place), "/s/") {
-		t.Fatalf("%v\n%s", err, s.read(place))
-	}
-	rep := s.restore(undo)
+	id := s.connect(web, func(o *AdoptOptions) { o.Vendors = []string{"opencode"} }).BackupID
+	s.moveAway(web, ".codex/config.toml", ".codex/config.toml")
+	rep := s.restore(id)
 	if agents := s.settings().Repos["web-app"].Vendors; !slices.Contains(agents, "codex") {
 		t.Fatalf("%q", agents)
 	}
@@ -454,6 +451,94 @@ func TestEntriesLeaveAFileThatWorktreesShare(t *testing.T) {
 				t.Errorf("%q", rep.Skipped)
 			}
 			s.same("after the way back", s.files(), before)
+		})
+	}
+}
+
+// anotherPlace puts something else where a worktree of web-app was. says is how a report calls it.
+var anotherPlace = map[string]func(s *sandbox, dir string) (says string){
+	"another repository": func(s *sandbox, dir string) string {
+		s.newRepo(filepath.Base(dir))
+		return " is another repository now"
+	},
+	"a worktree of another one": func(s *sandbox, dir string) string {
+		s.worktree(s.newRepo("docs-site"), filepath.Base(dir))
+		return " belongs to ~/docs-site now"
+	},
+	"a folder without Git": func(s *sandbox, dir string) string {
+		s.must(os.MkdirAll(dir, 0o755))
+		return " is no worktree of this repository any more"
+	},
+}
+
+// The folder of a worktree can belong to another repository by the time of a restore. The restore wrote old entries of
+// MCPScope into it, and no disconnect took them out again.
+func TestARestoreLeavesTheFolderOfAnotherRepository(t *testing.T) {
+	for what, change := range map[string]func(s *sandbox, web, login string) (id string){
+		"the restore of a disconnect": func(s *sandbox, web, _ string) string {
+			s.connect(web, with("notion"))
+			return s.disconnect("web-app", true).BackupID
+		},
+		"the restore of a connect": func(s *sandbox, web, login string) string {
+			s.write(filepath.Join(login, ".codex", "config.toml"), "model = \"o3\"\n\n[mcp_servers.notion]\nurl = \"https://mcp.notion.com/mcp\"\n")
+			id := s.connect(web, with("notion"), takeover).BackupID
+			s.disconnect("web-app", true)
+			return id
+		},
+		"the restore of a server": func(s *sandbox, web, _ string) string { // it goes to the worktrees of today
+			s.connect(web, with("notion"))
+			return s.remove("notion").BackupID
+		},
+	} {
+		for now, put := range anotherPlace {
+			t.Run(what+" and "+now, func(t *testing.T) {
+				s := newSandbox(t)
+				s.save(catalog("notion"))
+				web := s.newRepo("web-app")
+				login := s.worktree(web, "web-app-login")
+				id := change(s, web, login)
+				s.git(web, "worktree", "remove", "--force", login)
+				want := []string{"~/web-app-login" + put(s, login) + ", so its files stay as they are."}
+				if what == "the restore of a server" {
+					want = nil
+				}
+				s.write(filepath.Join(login, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}}`)
+				s.write(filepath.Join(login, ".codex", "config.toml"), "model = \"o4\"\n")
+				before := s.tree(login)
+				rep := s.undo(id)
+				if s.same("the other folder", s.tree(login), before); !slices.Equal(rep.Skipped, want) {
+					t.Errorf("%q, want %q", rep.Skipped, want)
+				}
+				if rep = s.undo(rep.UndoBackupID); len(rep.Skipped) != 0 {
+					t.Errorf("after the undo: %q", rep.Skipped)
+				}
+				s.same("the other folder after the undo", s.tree(login), before)
+			})
+		}
+	}
+}
+
+// The folder that was connected can be the worktree of another repository too. The restore of its disconnect connected it.
+func TestARestoreConnectsNoFolderOfAnotherRepository(t *testing.T) {
+	for name, connected := range map[string]bool{"that is connected": true, "that is not": false} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web, api := s.newRepo("web-app"), s.newRepo("api-server")
+			s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}}`)
+			s.connect(web, with("notion"))
+			id := s.disconnect("web-app", true).BackupID
+			s.must(os.Rename(web, web+"-old"))
+			s.worktree(api, "web-app")
+			if connected {
+				s.connect(api, with("notion"))
+			}
+			before := s.files()
+			rep := s.restore(id)
+			want := []string{"~/web-app belongs to ~/api-server now, so MCPScope does not connect it again.", "~/web-app belongs to ~/api-server now, so its files stay as they are."}
+			if s.same("after the restore", s.files(), before); !slices.Equal(rep.Skipped, want) || len(rep.RestoredItems)+len(rep.RemovedPaths) != 0 {
+				t.Errorf("%q %+v", rep.Skipped, rep)
+			}
 		})
 	}
 }

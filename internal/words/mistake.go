@@ -31,17 +31,14 @@ var jsonMistakes = []struct{ from, to string }{
 
 var jsonKinds = map[string]string{"array": "a list", "object": "a group in { }", "string": "a text", "number": "a number", "bool": "true or false"}
 
-// ByteOrderMark is the mistake of a file that some Windows programs save.
-const ByteOrderMark = "the file starts with a byte order mark (BOM), so save it as UTF-8 without one"
-
 // JSONMistake says what is wrong in a JSON text and in which line. The messages of Go itself name
 // its own types and the states of its reader.
 func JSONMistake(raw []byte, err error) string {
 	var syntax *json.SyntaxError
 	var kind *json.UnmarshalTypeError
 	text, at := err.Error(), int64(0)
-	if bytes.HasPrefix(raw, []byte("\ufeff")) {
-		return ByteOrderMark
+	if bytes.HasPrefix(raw, []byte("\ufeff")) { // some Windows programs save one
+		return "the file starts with a byte order mark (BOM), so save it as UTF-8 without one"
 	} else if errors.As(err, &syntax) {
 		at = syntax.Offset
 		for _, m := range jsonMistakes {

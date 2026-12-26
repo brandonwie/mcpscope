@@ -190,8 +190,6 @@ func (f *folder) unusable(path, agent string) string {
 		_, err := renderer.CodexServerText(string(raw))
 		if err == nil {
 			return ""
-		} else if bytes.HasPrefix(raw, []byte("\ufeff")) { // Codex reads it, but the renderer does not
-			mistake = words.ByteOrderMark
 		} else if mistake == "" {
 			return fmt.Sprintf("Write each server in %s below its own line [mcp_servers.<name>], because MCPScope cannot edit another form (%v).", file, err)
 		}
@@ -201,7 +199,7 @@ func (f *folder) unusable(path, agent string) string {
 		return fmt.Sprintf("Repair %s: %s. If you need nothing else in it, you can also delete it and run `mcpscope render --repo %s`.", file, mistake, f.Slug)
 	case mistake != "":
 		return fmt.Sprintf("Repair %s: %s.", file, mistake)
-	case agent == "opencode" && !json.Valid(raw):
+	case agent == "opencode" && !json.Valid(scanner.WithoutMark(raw)):
 		return "Remove the comments and trailing commas from " + file + ", because MCPScope would lose them."
 	}
 	return ""
