@@ -72,7 +72,15 @@ func lateNote(late map[string]bool) string {
 func (r *reconciler) dropLateAnswers(dir string) error {
 	rel := agentFiles["codex"][0]
 	path := filepath.Join(dir, rel)
+	first := true
 	return Again(func() error {
+		if !first {
+			r.settleRetry(dir)
+		}
+		first = false
+		if r.lock != "" {
+			return nil
+		}
 		old, _ := readFile(path)
 		doc, err := parseCodex(string(old))
 		if err != nil {
@@ -83,7 +91,12 @@ func (r *reconciler) dropLateAnswers(dir string) error {
 			return nil
 		}
 		fi, err := os.Lstat(path)
-		if link, _ := above(dir, rel); err != nil || link || !fi.Mode().IsRegular() || SameFolder(path, r.forAllWork("codex")) || r.lock != "" || IsGitTracked(dir, rel) {
+		if link, _ := above(dir, rel); err != nil || link || !fi.Mode().IsRegular() || SameFolder(path, r.forAllWork("codex")) {
+			return nil
+		}
+		git := r.askGit(dir)
+		git.open.Wait()
+		if git.sharedErr != nil || git.shares("codex") {
 			return nil
 		}
 		var next []byte

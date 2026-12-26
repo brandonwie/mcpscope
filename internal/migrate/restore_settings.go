@@ -231,7 +231,13 @@ func worksLive(srv manifest.ServerConfig, agents []string) bool {
 func (r *restoration) serversBack() {
 	for _, name := range sortedKeys(r.after.Servers) {
 		srv, there := r.next.Servers[name]
-		if _, old := r.before.Servers[name]; old || !there {
+		if _, old := r.before.Servers[name]; old {
+			continue
+		}
+		if !there {
+			if !r.rec.Finished() && r.hasOrphanedKey(r.after.Servers[name]) {
+				r.gone[name] = r.after.Servers[name]
+			}
 			continue
 		}
 		reason := ""
@@ -350,6 +356,23 @@ func (r *restoration) keyChanged(name string, srv manifest.ServerConfig) bool {
 	return false
 }
 
+// hasOrphanedKey reports whether the live vault contains a header key planned for srv that no
+// server in r.next uses, such as from an import stopped between writing the vault and manifest.
+func (r *restoration) hasOrphanedKey(srv manifest.ServerConfig) bool {
+	if r.live == nil {
+		return false
+	}
+	for _, ref := range vaultedRefs(srv) {
+		if len(keyUsers(r.next, ref, srv.URL)) > 0 {
+			continue
+		}
+		if _, ok := r.live.GetHeader(ref, srv.URL); ok {
+			return true
+		}
+	}
+	return false
+}
+
 // putKeysBack removes the keys of the servers that went away with their import, and brings back
 // the keys of servers that came again. Sign-ins and all other keys stay.
 func (r *restoration) putKeysBack() error {
@@ -365,23 +388,38 @@ func (r *restoration) putKeysBack() error {
 		return err
 	}
 	if !r.kept && item.EntryType == "file" && item.AfterSHA256 != "" && item.AfterSHA256 == now.SHA256 {
-		return item.putBack(r.bundle, now) // nothing else changed, so the whole file can go back
+		if err := item.putBack(r.bundle, now); err != nil {
+			return err
+		}
+		if !item.sameAs(now) {
+			r.report(item.OriginalPath, false)
+		}
+		return nil
 	}
 	saved, err := r.savedKeys(item)
 	if err != nil {
 		return err
 	}
+	changed := false
 	for _, name := range sortedKeys(r.gone) {
 		srv := r.gone[name]
 		for _, ref := range vaultedRefs(srv) {
+			cur, there := r.live.GetHeader(ref, srv.URL)
 			if value, had := saved[KeyRef{Ref: ref, URL: srv.URL}]; had {
+				if there && cur == value {
+					continue
+				}
 				err = r.keys.PutHeader(ref, srv.URL, value)
 			} else {
+				if !there || len(keyUsers(r.next, ref, srv.URL)) > 0 {
+					continue
+				}
 				err = r.keys.DeleteHeader(ref, srv.URL)
 			}
 			if err != nil {
 				return err
 			}
+			changed = true
 		}
 	}
 	for _, name := range sortedKeys(r.back) {
@@ -394,7 +432,11 @@ func (r *restoration) putKeysBack() error {
 			if err := r.keys.PutHeader(ref, srv.URL, value); err != nil {
 				return err
 			}
+			changed = true
 		}
+	}
+	if changed {
+		r.report(item.OriginalPath, false)
 	}
 	return nil
 }

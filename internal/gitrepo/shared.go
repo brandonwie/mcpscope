@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -208,7 +209,78 @@ func IndexState(dir string) string {
 	if err != nil {
 		return ""
 	}
-	return fmt.Sprint(fi.ModTime().UnixNano(), fi.Size())
+	return fileStamp(fi)
+}
+
+func fileStamp(fi os.FileInfo) string {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		return fmt.Sprintf("%d:%d:%d", fi.ModTime().UnixNano(), fi.Size(), st.Ino)
+	}
+	return fmt.Sprintf("%d:%d", fi.ModTime().UnixNano(), fi.Size())
+}
+
+// IndexWatch remembers the index and lock state of one working tree from the moment Git was asked,
+// so a caller can check right before a write with stat calls alone whether Git changed it or started
+// a command in the meantime. Each linked worktree uses its own index and index.lock.
+type IndexWatch struct {
+	index, lock, head string
+	state             string
+	hasIndex, hadLock bool
+}
+
+// WatchIndex snapshots the index and lock state of the working tree that holds dir.
+func WatchIndex(dir string) IndexWatch {
+	place, err := Locate(dir)
+	if err != nil {
+		return IndexWatch{}
+	}
+	gd := gitDir(place.Top)
+	if gd == "" {
+		return IndexWatch{}
+	}
+	w := IndexWatch{
+		index: filepath.Join(gd, "index"),
+		lock:  filepath.Join(gd, "index.lock"),
+		head:  filepath.Join(gd, "HEAD"),
+	}
+	w.state, w.hasIndex = w.current()
+	w.hadLock = w.locked()
+	return w
+}
+
+func (w IndexWatch) current() (state string, hasIndex bool) {
+	fi, err := os.Stat(w.index)
+	if err == nil {
+		return "i:" + fileStamp(fi), true
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "err:" + err.Error(), false
+	}
+	if hfi, herr := os.Stat(w.head); herr == nil {
+		return "no-index:" + fileStamp(hfi), false
+	}
+	return "no-index", false
+}
+
+func (w IndexWatch) locked() bool {
+	if w.lock == "" {
+		return false
+	}
+	_, err := os.Stat(w.lock)
+	return err == nil
+}
+
+// Changed reports whether Git modified the working tree's index (or HEAD when there is no index)
+// or created index.lock since WatchIndex ran. It performs only stat calls.
+func (w IndexWatch) Changed() bool {
+	if w.index == "" {
+		return false
+	}
+	if w.locked() && (w.hasIndex || !w.hadLock) {
+		return true
+	}
+	now, _ := w.current()
+	return now != w.state
 }
 
 // Settled waits until Git has finished a change of the working tree that holds dir, for example
@@ -219,7 +291,24 @@ func Settled(dir string, wait time.Duration) (lock string) {
 	if err != nil || !hasIndex(dir) {
 		return ""
 	}
-	lock = filepath.Join(gitDir(place.Top), "index.lock")
+	return waitLock(filepath.Join(gitDir(place.Top), "index.lock"), wait)
+}
+
+// WaitLock waits up to wait for index.lock of the working tree that holds dir to disappear,
+// even when the working tree has no index yet. It returns the lock path if it is still present.
+func WaitLock(dir string, wait time.Duration) string {
+	place, err := Locate(dir)
+	if err != nil {
+		return ""
+	}
+	gd := gitDir(place.Top)
+	if gd == "" {
+		return ""
+	}
+	return waitLock(filepath.Join(gd, "index.lock"), wait)
+}
+
+func waitLock(lock string, wait time.Duration) string {
 	for end := time.Now().Add(wait); ; time.Sleep(5 * time.Millisecond) {
 		if _, err := os.Stat(lock); err != nil {
 			return ""

@@ -147,3 +147,274 @@ func TestALockCountsForItsOwnFolder(t *testing.T) {
 		}
 	}
 }
+
+// Switching to a branch that tracks an agent's config file during a render must never write
+// MCPScope's access token into the tracked file, for any agent or in a linked worktree.
+func TestBranchSwitchDuringWriteNeverWritesTrackedFile(t *testing.T) {
+	cases := []struct {
+		vendor  string
+		rel     string
+		content string
+	}{
+		{"claude", ".mcp.json", `{"branch":"tracked","mcpServers":{"postgres-local":{"command":"pg-mcp"}}}` + "\n"},
+		{"opencode", ".opencode/opencode.json", `{"branch":"tracked","mcp":{"servers":{"postgres-local":{"type":"local","command":["pg-mcp"]}}}}` + "\n"},
+		{"codex", ".codex/config.toml", "model = \"tracked\"\n"},
+		{"agy", ".agents/plugins/mcpscope-repo/mcp_config.json", `{"branch":"tracked","mcpServers":{"postgres-local":{"command":"pg-mcp"}}}` + "\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.vendor, func(t *testing.T) {
+			t.Setenv("MCPSCOPE_STATE_DIR", t.TempDir())
+			repo := t.TempDir()
+			initGitRepo(t, repo)
+			runGit(t, repo, "commit", "--allow-empty", "-m", "main")
+			runGit(t, repo, "checkout", "-q", "-b", "tracked")
+			target := filepath.Join(repo, filepath.FromSlash(tc.rel))
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(target, []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			runGit(t, repo, "add", tc.rel)
+			runGit(t, repo, "commit", "-m", "track config")
+			runGit(t, repo, "checkout", "-q", "main")
+
+			m := openCodeManifest(repo)
+			web := m.Repos["demo"]
+			web.Vendors = []string{tc.vendor}
+			m.Repos["demo"] = web
+
+			repoReal, _ := filepath.EvalSymlinks(repo)
+			targetReal := filepath.Join(repoReal, filepath.FromSlash(tc.rel))
+			switched := false
+			opts := Options{
+				EnsureExclude: true,
+				Writing: func(w Write, do func() error) error {
+					if !switched && filepath.ToSlash(w.Path) == filepath.ToSlash(targetReal) {
+						switched = true
+						runGit(t, repo, "checkout", "-q", "-f", "tracked")
+					}
+					return do()
+				},
+			}
+			rep, err := Render(m, opts)
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			if !switched {
+				t.Fatal("checkout hook did not fire")
+			}
+			if !rep.Refused {
+				t.Fatalf("expected refusal after branch switch, got %+v", rep.Actions)
+			}
+			if out, err := exec.Command("git", "-C", repo, "status", "--porcelain").Output(); err != nil || len(out) != 0 {
+				t.Fatalf("tracked file modified: git status = %q (err=%v)", out, err)
+			}
+			raw, err := os.ReadFile(target)
+			if err != nil || string(raw) != tc.content {
+				t.Fatalf("tracked file content changed: got %q, want %q (err=%v)", raw, tc.content, err)
+			}
+		})
+	}
+}
+
+// A linked worktree has its own index. Switching the linked worktree to a branch tracking .mcp.json
+// during a render must refuse the linked worktree while still rendering the main working tree.
+func TestWorktreeBranchSwitchUsesOwnIndex(t *testing.T) {
+	t.Setenv("MCPSCOPE_STATE_DIR", t.TempDir())
+	base := t.TempDir()
+	repo, wt := filepath.Join(base, "web-app"), filepath.Join(base, "docs-site")
+	if err := os.Mkdir(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, repo)
+	runGit(t, repo, "commit", "--allow-empty", "-m", "main")
+	runGit(t, repo, "checkout", "-q", "-b", "tracked")
+	trackedContent := `{"branch":"tracked","mcpServers":{}}` + "\n"
+	if err := os.WriteFile(filepath.Join(repo, ".mcp.json"), []byte(trackedContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", ".mcp.json")
+	runGit(t, repo, "commit", "-m", "track mcp")
+	runGit(t, repo, "checkout", "-q", "main")
+	runGit(t, repo, "worktree", "add", "-q", "--detach", wt, "main")
+
+	m := openCodeManifest(repo)
+	web := m.Repos["demo"]
+	web.Vendors = []string{"claude"}
+	m.Repos["demo"] = web
+
+	wtReal, _ := filepath.EvalSymlinks(wt)
+	wtTarget := filepath.Join(wtReal, ".mcp.json")
+	switched := false
+	rep, err := Render(m, Options{
+		EnsureExclude: true,
+		Writing: func(w Write, do func() error) error {
+			if !switched && w.Path == wtTarget {
+				switched = true
+				runGit(t, wt, "checkout", "-q", "-f", "tracked")
+			}
+			return do()
+		},
+	})
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if !switched || !rep.Refused {
+		t.Fatalf("expected worktree switch refusal (switched=%v, rep=%+v)", switched, rep)
+	}
+	if out, err := exec.Command("git", "-C", wt, "status", "--porcelain").Output(); err != nil || len(out) != 0 {
+		t.Fatalf("worktree tracked .mcp.json modified: %q (%v)", out, err)
+	}
+	if raw, err := os.ReadFile(wtTarget); err != nil || string(raw) != trackedContent {
+		t.Fatalf("worktree .mcp.json changed: %q", raw)
+	}
+	if raw, err := os.ReadFile(filepath.Join(repo, ".mcp.json")); err != nil || !strings.Contains(string(raw), "127.0.0.1") {
+		t.Fatalf("main worktree should still be rendered: err=%v raw=%q", err, raw)
+	}
+}
+
+// A stale index.lock that appears right before the rename must stop after one bounded wait
+// with a refusal naming the lock file instead of retrying endlessly.
+func TestStaleIndexLockDuringWriteRefusesBounded(t *testing.T) {
+	t.Setenv("MCPSCOPE_STATE_DIR", t.TempDir())
+	repo := t.TempDir()
+	initGitRepo(t, repo)
+	runGit(t, repo, "commit", "--allow-empty", "-m", "main")
+
+	m := openCodeManifest(repo)
+	web := m.Repos["demo"]
+	web.Vendors = []string{"claude"}
+	m.Repos["demo"] = web
+
+	lock := filepath.Join(repo, ".git", "index.lock")
+	target, _ := filepath.EvalSymlinks(repo)
+	target = filepath.Join(target, ".mcp.json")
+	created := false
+	start := time.Now()
+	rep, err := Render(m, Options{
+		EnsureExclude: true,
+		Writing: func(w Write, do func() error) error {
+			if !created && w.Path == target {
+				created = true
+				if err := os.WriteFile(lock, nil, 0o644); err != nil {
+					return err
+				}
+			}
+			return do()
+		},
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if !created || !rep.Refused {
+		t.Fatalf("expected refusal on stale index.lock (created=%v, rep=%+v)", created, rep)
+	}
+	if !strings.Contains(rep.RefusedError().Error(), "index.lock") {
+		t.Fatalf("refusal should name index.lock: %v", rep.RefusedError())
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("stale lock retry took too long (%v); expected one bounded wait", elapsed)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf(".mcp.json should not be written while index.lock is held: %v", err)
+	}
+}
+
+// In a repository without an index file yet, creating the index with a tracked file during
+// a write must still be detected before the rename.
+func TestIndexlessRepoSwitchDuringWriteRefuses(t *testing.T) {
+	t.Setenv("MCPSCOPE_STATE_DIR", t.TempDir())
+	repo := t.TempDir()
+	initGitRepo(t, repo)
+	trackedContent := `{"branch":"tracked","mcpServers":{}}` + "\n"
+	if err := os.WriteFile(filepath.Join(repo, ".mcp.json"), []byte(trackedContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", ".mcp.json")
+	runGit(t, repo, "commit", "-m", "track mcp")
+	runGit(t, repo, "checkout", "-q", "--orphan", "empty")
+	runGit(t, repo, "rm", "-rfq", ".")
+	// Remove .git/index so the repository has no index file when askGit runs.
+	_ = os.Remove(filepath.Join(repo, ".git", "index"))
+
+	m := openCodeManifest(repo)
+	web := m.Repos["demo"]
+	web.Vendors = []string{"claude"}
+	m.Repos["demo"] = web
+
+	target, _ := filepath.EvalSymlinks(repo)
+	target = filepath.Join(target, ".mcp.json")
+	switched := false
+	rep, err := Render(m, Options{
+		EnsureExclude: true,
+		Writing: func(w Write, do func() error) error {
+			if !switched && w.Path == target {
+				switched = true
+				runGit(t, repo, "checkout", "-q", "-f", "main")
+			}
+			return do()
+		},
+	})
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if !switched || !rep.Refused {
+		t.Fatalf("expected refusal after checkout from indexless repo (switched=%v, rep=%+v)", switched, rep)
+	}
+	if out, err := exec.Command("git", "-C", repo, "status", "--porcelain").Output(); err != nil || len(out) != 0 {
+		t.Fatalf("tracked .mcp.json modified: %q (%v)", out, err)
+	}
+}
+
+// Begin (lockless worktree setup) must abort before publishing if the worktree's index
+// changes or index.lock appears after askGit ran.
+func TestBeginAbortsWhenWorktreeIndexChanges(t *testing.T) {
+	t.Setenv("MCPSCOPE_STATE_DIR", t.TempDir())
+	base := t.TempDir()
+	repo, wt := filepath.Join(base, "web-app"), filepath.Join(base, "docs-site")
+	if err := os.Mkdir(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, repo)
+	runGit(t, repo, "commit", "--allow-empty", "-m", "main")
+	runGit(t, repo, "checkout", "-q", "-b", "tracked")
+	trackedContent := `{"branch":"tracked","mcpServers":{}}` + "\n"
+	if err := os.WriteFile(filepath.Join(repo, ".mcp.json"), []byte(trackedContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", ".mcp.json")
+	runGit(t, repo, "commit", "-m", "track mcp")
+	runGit(t, repo, "checkout", "-q", "main")
+
+	m := openCodeManifest(repo)
+	web := m.Repos["demo"]
+	web.Vendors = []string{"claude"}
+	m.Repos["demo"] = web
+	if _, err := Render(m, Options{EnsureExclude: true}); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "worktree", "add", "-q", "--detach", wt, "main")
+	wtReal, _ := filepath.EvalSymlinks(wt)
+
+	switched := false
+	begun := Begin(m, "demo", wtReal, Options{
+		Stopped: func() error {
+			if !switched {
+				switched = true
+				runGit(t, wtReal, "checkout", "-q", "-f", "tracked")
+			}
+			return nil
+		},
+	})
+	if !switched {
+		t.Fatal("Begin did not invoke Stopped hook")
+	}
+	if begun != nil {
+		t.Fatalf("expected Begin to abort after worktree branch switch, got %+v", begun)
+	}
+	if raw, err := os.ReadFile(filepath.Join(wtReal, ".mcp.json")); err != nil || string(raw) != trackedContent {
+		t.Fatalf("tracked worktree .mcp.json modified by Begin: err=%v raw=%q", err, raw)
+	}
+}

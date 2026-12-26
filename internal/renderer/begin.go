@@ -61,10 +61,10 @@ func Begin(m *manifest.Manifest, slug, folder string, opts Options) *Begun {
 	if len(agents) == 0 {
 		return nil
 	}
-	r.askGit(dir)
 	if r.lock = gitrepo.Settled(dir, time.Second); r.lock != "" {
 		return nil
 	}
+	r.askGit(dir)
 	for _, v := range agents {
 		done := len(r.report.Actions)
 		r.fresh = nil
@@ -102,13 +102,16 @@ func (r *reconciler) place(dir, v string) error {
 		}
 		ready = append(ready, tmp.Name())
 	}
-	// The last look comes right before the files, because a command can be about to disconnect the repository.
-	if err := r.stopped(); err != nil || !r.canBegin(dir, v) {
+	// The last look comes right before the files, because a command can be about to disconnect the repository,
+	// or Git can have changed the worktree index or created index.lock.
+	if err := r.stopped(); err != nil || !r.canBegin(dir, v) || r.gitChanged(dir) {
 		return cmp.Or(err, errThere)
 	}
 	for i, f := range r.fresh {
-		err := os.MkdirAll(filepath.Dir(f.path), 0o700)
-		if err == nil {
+		var err error
+		if r.gitChanged(dir) {
+			err = ErrFileChanged
+		} else if err = os.MkdirAll(filepath.Dir(f.path), 0o700); err == nil {
 			err = publish(ready[i], f.path)
 		}
 		if err != nil {
@@ -212,7 +215,7 @@ func (b *Begun) TakeBack(stopped func() error) error {
 // for each of these why, and the receipts still name the files.
 func (r *reconciler) takeBack(keys []string) (stuck map[string]error) {
 	out := *r
-	out.clean, out.agents, out.Takeover, out.begins = true, Agents, false, false
+	out.clean, out.agents, out.Takeover, out.begins, out.git, out.lock = true, Agents, false, false, nil, ""
 	stuck = map[string]error{}
 	for _, key := range keys {
 		rec, known := r.files[key]
@@ -222,7 +225,9 @@ func (r *reconciler) takeBack(keys []string) (stuck map[string]error) {
 		dir := rec.folder(key)
 		left, done := r.leftBehind(dir), len(r.report.Actions)
 		if left { // Git does not know the folder, so it shares nothing there.
-			out.knowGit(dir, &gitAnswers{index: gitrepo.IndexState(dir)})
+			out.knowGit(dir, &gitAnswers{watch: gitrepo.WatchIndex(dir)})
+		} else {
+			out.settle(dir)
 		}
 		err := out.attach(dir, rec.Vendor)
 		if err == nil && left && !r.CheckOnly && !r.DryRun {
