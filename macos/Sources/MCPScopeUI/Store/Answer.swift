@@ -20,8 +20,11 @@ public struct Answer: Equatable, Sendable {
         public var button: String?
         /// What the button does where `fix(_:)` would only open the page that the user is on.
         package var repair: TestProblem.Repair?
-        /// The detail says what the command does, so Copy Command stands here, also beside a button.
-        package var showsCommand = false
+        /// The answer block shows the whole explanation beside Copy Command, even when a review is also possible.
+        package var commandToCopy: String? {
+            guard let problem, !problem.command.isEmpty, button == nil || repair != nil && problem.effect != nil else { return nil }
+            return problem.command
+        }
         /// False when nobody can say whether it works, or when there is nothing yet that could. Then the line has no symbol.
         public var showsGlyph = true
 

@@ -21,13 +21,13 @@ struct AnswerBlock: View {
                             Text(line.title)
                             // A pause needs no reason, because the user chose it.
                             if line.glyph != .paused, let detail = line.detail {
-                                Text(detail).font(.detail).foregroundStyle(.detail).lineLimit(line.showsCommand ? nil : 2)
+                                Text(detail).font(.detail).foregroundStyle(.detail).lineLimit(line.commandToCopy != nil ? nil : 2)
                             }
                         }
                     }
                     .help(line.detail ?? "")
                     Spacer(minLength: Theme.gap)
-                    if line.button == nil || line.showsCommand { CopyCommandButton(line.problem?.command) }
+                    CopyCommandButton(line.commandToCopy)
                     if let title = line.button { button(title, line) }
                 }
             }
@@ -49,11 +49,11 @@ struct AnswerBlock: View {
                         Text(detail).font(.callout).foregroundStyle(.detail)
                     }
                 }
-                .lineLimit(line.showsCommand ? nil : 6)
+                .lineLimit(line.commandToCopy != nil ? nil : 6)
                 .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: Theme.gap)
-            if line.button == nil || line.showsCommand { CopyCommandButton(line.problem?.command) }
+            CopyCommandButton(line.commandToCopy)
             if let title = line.button { button(title, line).buttonStyle(.borderedProminent) }
         }
         // The same height with and without a problem, so that the list below does not jump.

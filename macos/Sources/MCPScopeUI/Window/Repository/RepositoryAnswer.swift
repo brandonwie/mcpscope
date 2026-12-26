@@ -47,7 +47,6 @@ extension AppStore {
         }
         if let more, !item.command.isEmpty {
             line.detail = [line.detail, more].compactMap { $0 }.joined(separator: " ")
-            line.showsCommand = true
         }
         return line
     }

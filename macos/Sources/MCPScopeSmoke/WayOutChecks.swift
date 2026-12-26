@@ -46,7 +46,7 @@ extension MCPScopeSmoke {
         let detail = store.attention[0].detail, page = store.answer(for: .server("linear")).headline
         try expect(page.detail == "\(detail) \(effect)" && page.problem?.command == "codex mcp remove linear", "the page of the server: \(page)")
         let others = [store.overviewAnswer.headline.detail, store.answer(for: .repo("web-app")).headline.detail, findings[0].detail]
-        try expect(others == [detail, detail, detail], "the pages without the command: \(others)")
+        try expect(others == [detail, detail, detail] && store.overviewAnswer.headline.commandToCopy == nil, "the pages without the command: \(others)")
         let panel = store.panelLines[0]
         try expect(panel.detail == "Codex does not start in api-server and web-app." && panel.fullDetail == detail && panel.button == "Show Details",
                    "the panel has less room: \(panel)")
@@ -70,7 +70,8 @@ extension MCPScopeSmoke {
         cli.state.attention = [row(command)]
         let store = await makePageStore(cli), first = try value(of: store.attention.first)
         let line = store.answer(for: .repo("web-app")).lines.last
-        try expect(line?.problem == first && line?.button == nil && first.command == command, "the page of the repository has the command: \(String(describing: line))")
+        try expect(line?.problem == first && line?.button == nil && line?.commandToCopy == command,
+                   "the repository shows the command and its full warning: \(String(describing: line))")
         store.fix(first)
         try expect(first.buttonTitle == "Show Details" && store.confirmation == nil && store.route == .repos("web-app"), "every other page leads there: \(store.route)")
 
@@ -111,7 +112,7 @@ extension MCPScopeSmoke {
             try expect(page.title == title && page.button == onPage && page.problem?.command == command, "\(command) on the page: \(page)")
             try expect(health.map(\.title) == [title] + files && health[0].button == inHealth, "\(command) in Health: \(health)")
             // Beside such a sentence there is always Copy Command, also when there is another button.
-            try expect(page.detail == (["Git sees it.", effect].compactMap { $0 }.joined(separator: " ")) && page.showsCommand == (effect != nil),
+            try expect(page.detail == (["Git sees it.", effect].compactMap { $0 }.joined(separator: " ")) && page.commandToCopy == (effect == nil ? nil : command),
                        "\(command) and what it does: \(page)")
             try expect([health[0].detail, store.overviewAnswer.headline.detail] == ["Git sees it.", "Git sees it."]
                 && store.panelLines[0].detail == "Whoever gets a commit with it gets the token too.", "\(command) is not there: \(health[0])")
