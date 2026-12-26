@@ -419,6 +419,15 @@ func TestGatewaySaysWhenMoreToolsMatch(t *testing.T) {
 	}
 }
 
+// The gateway cannot start a task, so a tool that runs only as one is of no use there.
+func TestGatewayLeavesOutWhatItCannotCall(t *testing.T) {
+	d, _ := startGateway(t, startPages(t, map[string]string{"": `"result":{"tools":[{"name":"look"},
+		{"name":"export","execution":{"taskSupport":"required"}},{"name":"count","execution":{"taskSupport":"optional"}},{"name":"draw","execution":"soon"}]}`}), 0)
+	if names, found := searchFor(t, d, `{"server":"figma"}`); names != "figma/look figma/count figma/draw" || found.Matches != 3 {
+		t.Errorf("got %s, %d match", names, found.Matches)
+	}
+}
+
 // verify said that a server works when the gateway had only a part of its tools, and it counted no more than 50.
 func TestTheCheckOfTheGatewaySeesAllTools(t *testing.T) {
 	check := func(pages map[string]string) *broker.MCPProbeResult {
