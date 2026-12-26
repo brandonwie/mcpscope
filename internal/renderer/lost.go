@@ -149,7 +149,7 @@ func (r *reconciler) removedFolders() (dirs []string) {
 	if _, err := os.Stat(common); r.root == "" && err != nil { // with the whole repository, all its files are gone
 		return nil
 	}
-	away := finder(awayWorktrees(common))
+	away := comesBack(awayWorktrees(common))
 	return slices.DeleteFunc(dirs, func(dir string) bool { return away(dir) != "" })
 }
 

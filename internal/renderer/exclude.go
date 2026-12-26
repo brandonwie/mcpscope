@@ -398,7 +398,7 @@ func awayLines(root, stateDir string) (lines []string) {
 	if len(away) == 0 {
 		return nil
 	}
-	find := finder(away)
+	find := comesBack(away)
 	for key, rec := range everyReceipt(stateDir) {
 		if _, _, settings := rec.split(key); !settings && find(rec.folder(key)) != "" {
 			lines = append(lines, "/"+hiddenFiles[rec.Vendor])

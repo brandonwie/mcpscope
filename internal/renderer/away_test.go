@@ -109,7 +109,14 @@ func TestSameFolder(t *testing.T) {
 		if away {
 			r.must(os.Rename(disk, disk+"-away"))
 			r.must(os.MkdirAll(filepath.Join(r.home, "signup"), 0o755))
-			names["with other letters"] = filepath.Join(disk, "caf\u00e9", "LOGIN") // only the disk that is away tells them apart
+			// Most disks of Linux have room for both. A worktree that is away can be on another one, so it can come back.
+			loud := filepath.Join(disk, "caf\u00e9", "LOGIN")
+			if _, folds := names["with other letters"]; !folds && SameFolder(dir, loud) {
+				t.Errorf("%q is another folder on this disk", loud)
+			}
+			if find := comesBack([]string{other, dir}); find(loud) != dir || find(filepath.Dir(loud)) != "" {
+				t.Errorf("%q can be the same folder: %q", loud, find(loud))
+			}
 		}
 		for what, name := range names {
 			if !SameFolder(dir, name) || !SameFolder(name, dir) {

@@ -647,7 +647,7 @@ func KnownAs(stateDir, name, folder string) (other string) {
 func (r *reconciler) cleanRest(done []string) error {
 	var told []string
 	var last string
-	away := finder(awayWorktrees(commonDir(r.root)))
+	away := comesBack(awayWorktrees(commonDir(r.root)))
 	for _, key := range slices.Sorted(maps.Keys(r.files)) {
 		rec, open := r.files[key]
 		dir := rec.folder(key)
