@@ -357,9 +357,9 @@ func verdictWords(rep *migrate.VerifyReport, text string) string {
 	case strings.Contains(text, " is missing a vaulted header secret "):
 		return srv.Blocked(failure.KeyMissing, "").String()
 	case strings.HasSuffix(text, " is not registered in daemon"):
-		return "The service does not know " + rep.Server + " yet. Start it again with: mcpscope service restart"
+		return "The service does not know " + rep.Server + " yet" + restartHint()
 	case strings.HasPrefix(text, "read local token: "):
-		return "MCPScope cannot read its local key. Start the service again with: mcpscope service restart"
+		return "MCPScope cannot read the local key of its service" + restartHint()
 	case strings.HasPrefix(text, "loopback endpoint returned 0"):
 		return rep.Server + " has no tools"
 	case strings.HasPrefix(text, "loopback endpoint missing"), strings.HasPrefix(text, "unexpected MCP serverInfo"):

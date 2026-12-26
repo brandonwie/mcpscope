@@ -19,7 +19,13 @@ import (
 	"github.com/brandonwie/mcpscope/internal/words"
 )
 
-const restartService = "Restart it with: mcpscope service restart"
+// restartService names the command only for an installed service. Every other one belongs to the program that started it.
+func restartService() string {
+	if status.ServiceInstalled() {
+		return "Restart it with: mcpscope service restart"
+	}
+	return "Quit the MCPScope app or stop the service in the terminal that runs it, then start it again."
+}
 
 // checkService asks the service how it is, and how each server is that goes through it. While the service runs, it can
 // do without the key store, so the check of that one belongs to this.
@@ -33,7 +39,7 @@ func (r *Report) checkService(ctx context.Context, m *manifest.Manifest) {
 	err = client.Health(ctx)
 	opens := r.checkKeyStore(err == nil)
 	if err != nil {
-		c := CheckResult{"broker.health", "warn", fmt.Sprintf("mcpscope daemon not reachable (%s): %v", client.Transport, err), "The service does not answer.", restartService}
+		c := CheckResult{"broker.health", "warn", fmt.Sprintf("mcpscope daemon not reachable (%s): %v", client.Transport, err), "The service does not answer.", restartService()}
 		var dial *net.OpError
 		var long *manifest.LongSocketError
 		switch {
@@ -55,7 +61,7 @@ func (r *Report) checkService(ctx context.Context, m *manifest.Manifest) {
 	r.add(CheckResult{"broker.health", "ok", "connected via " + client.Transport, "The service is running.", ""})
 	list, err := client.ListServers(ctx)
 	if err != nil {
-		r.add(CheckResult{"broker.servers", "warn", err.Error(), "The service did not list its servers.", restartService})
+		r.add(CheckResult{"broker.servers", "warn", err.Error(), "The service did not list its servers.", restartService()})
 		return
 	}
 	live := map[string]broker.ServerStatus{}

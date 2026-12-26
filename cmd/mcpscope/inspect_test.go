@@ -368,6 +368,7 @@ func TestStoppedPauseTestAllowsTheServer(t *testing.T) {
 
 // The report of a check has texts for programs. A person gets a cause and a command.
 func TestVerifySpeaksToPeople(t *testing.T) {
+	testHome(t)
 	rep := &migrate.VerifyReport{
 		RepoSlug: "web-app", Server: "linear",
 		VendorChecks: []migrate.VendorConfigCheck{{Vendor: "claude", OK: true, Detail: "points to MCPScope"}, {Vendor: "codex", Detail: "the entry is switched off in the file"}},
@@ -394,7 +395,7 @@ func TestVerifySpeaksToPeople(t *testing.T) {
 		}
 	}
 	for _, words := range []string{
-		"fail  Codex        the entry is switched off in the file\n", "mcpscope service restart", "linear is paused everywhere", "mcpscope login linear",
+		"fail  Codex        the entry is switched off in the file\n", "The service does not know linear yet. Quit the MCPScope app or the terminal that runs it, then start it again", "linear is paused everywhere", "mcpscope login linear",
 		"mcpscope vault set-header linear", "linear did not answer in time", "Another program answers", "linear has no tools", "web-app is connected read only",
 		"Claude Code uses an address of an older version. Write its config files again with: mcpscope render --repo web-app",
 	} {
@@ -404,5 +405,9 @@ func TestVerifySpeaksToPeople(t *testing.T) {
 	}
 	if n := strings.Count(out, "did not answer in time"); n != 1 {
 		t.Errorf("it says %d times that the server did not answer:\n%s", n, out)
+	}
+	installServiceFile(t) // only then a command can restart the service
+	if out, _ := capture(t, func() error { printVerdict(term.New(os.Stdout), rep); return nil }); strings.Count(out, "Restart it with: mcpscope service restart") != 2 {
+		t.Errorf("an installed service:\n%s", out)
 	}
 }
