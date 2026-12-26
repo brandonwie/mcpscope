@@ -398,8 +398,8 @@ func TestAStoppedDisconnect(t *testing.T) {
 	}
 }
 
-// Other agents are a change too, and it can keep no backup of its own. Then the next one still finds the change that
-// was stopped.
+// Other agents are a change too, and it can keep no backup of its own. Then the next one finds the change that was
+// stopped as well.
 func TestOtherAgentsAfterAStop(t *testing.T) {
 	for name, opens := range map[string]bool{"no server opens": false, "a server opens": true} {
 		t.Run(name, func(t *testing.T) {
@@ -420,7 +420,7 @@ func TestOtherAgentsAfterAStop(t *testing.T) {
 			said := slices.ContainsFunc(rep.Actions, func(a renderer.Action) bool {
 				return a.Path == web && strings.Contains(a.Detail, "the server notion in ~/web-app/.mcp.json") && strings.Contains(a.Detail, "mcpscope restore "+first)
 			})
-			if (id != "") != opens || said != opens {
+			if (id != "") != opens || !said {
 				t.Errorf("the backup %q, %+v", id, rep.Actions)
 			}
 			if named := namedBackups(s.connect(web).Notes); slices.Contains(named, first) == opens {

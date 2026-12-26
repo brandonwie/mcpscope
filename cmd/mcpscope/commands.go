@@ -243,7 +243,8 @@ func inspectCommands() []command {
 			summary: "List the backups of changed config files, or delete old ones",
 			about: `Connecting, disconnecting, importing, moving, removing, starting over and mcpscope trust make a
 backup. A switch makes none: take it back with mcpscope on or off. delete takes backups away for
-good: those that you name, or all that are older than --older-than.`,
+good: those that you name, or all that are older than --older-than. When a backup has the only copy
+of a server of yours, it asks for --confirm lost.`,
 			example: "mcpscope backups delete --older-than 30d",
 		},
 		{

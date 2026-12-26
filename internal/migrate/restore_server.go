@@ -91,6 +91,7 @@ func (r serverRestore) run() error {
 		r.skip("%s", r.notes[path])
 	}
 	r.nameGone()
+	r.nameSame()
 	return nil
 }
 

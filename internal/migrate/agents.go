@@ -91,10 +91,16 @@ func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents
 		rep.Actions = append(rep.Actions, done[name].Actions...)
 		rep.Drifted, rep.Refused = rep.Drifted || done[name].Drifted, rep.Refused || done[name].Refused
 	}
-	for _, note := range gone {
-		if backupID != "" { // else the next change can still say it
-			rep.Actions = append(rep.Actions, renderer.Action{Repo: slug, Vendor: "all", Path: repoFolder(repo), Status: "kept", Detail: strings.TrimSuffix(note, ".")})
+	if backupID == "" { // nothing puts that change behind it, so it can go back at once
+		gone = nil
+		for _, u := range openChanges(stateDir, manifestPath) {
+			if renderer.SameFolder(u.RepoPath, repoFolder(repo)) {
+				gone = append(gone, u.Note+" "+u.Repair)
+			}
 		}
+	}
+	for _, note := range gone {
+		rep.Actions = append(rep.Actions, renderer.Action{Repo: slug, Vendor: "all", Path: repoFolder(repo), Status: "kept", Detail: strings.TrimSuffix(note, ".")})
 	}
 	return rep, backupID, nil
 }

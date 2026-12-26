@@ -212,7 +212,7 @@ func lostBefore(stateDir string) (list []LostServers) {
 	backups, _ := ListBackups(stateDir) // `mcpscope backups` says when nobody can read them
 	for _, rec := range backups {
 		if files := rec.stillLost(); rec.Kind == "lost" && rec.RestoredAt == "" && len(files) > 0 {
-			repair := fmt.Sprintf("A backup has a copy: `mcpscope restore %s` puts it back, or says where it is. To go on without it: `mcpscope backups delete %s`.", rec.ID, rec.ID)
+			repair := fmt.Sprintf("A backup has a copy: `mcpscope restore %s` puts it back, or says where it is. To go on without it: `mcpscope backups delete %s --confirm lost`.", rec.ID, rec.ID)
 			list = append(list, lostIn(rec.RepoPath, files, repair))
 		}
 	}

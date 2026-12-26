@@ -238,7 +238,8 @@ func (c *connection) review() error {
 	return nil
 }
 
-// errAgain ends a connect that has to begin again, with what was there before a change that was stopped.
+// errAgain ends a connect that has to begin again, with what was there before a change that was stopped, or with what a
+// restore brings back that was stopped.
 var errAgain = errors.New("take back the change that was stopped, and begin again")
 
 func (c *connection) lookAtStop() (err error) {
@@ -251,7 +252,11 @@ func (c *connection) lookAtStop() (err error) {
 	case !c.DryRun:
 		return errAgain
 	default:
-		c.rep.Notes = append(c.rep.Notes, stoppedNote+"so MCPScope takes it back first.")
+		how := "so MCPScope takes it back first."
+		if c.stops[0].redo != "" {
+			how = "so MCPScope finishes it first."
+		}
+		c.rep.Notes = append(c.rep.Notes, stoppedNote+how)
 	}
 	return nil
 }

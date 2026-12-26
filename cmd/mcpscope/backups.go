@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/migrate"
@@ -23,16 +24,20 @@ type listedBackup struct {
 func setupBackups(fs *flag.FlagSet) action {
 	stateDir := stateDirFlag(fs)
 	olderThan := fs.String("older-than", "", "with delete: all backups older than this `age`, such as 30d")
+	confirm := fs.String("confirm", "", "with delete: accept this `effect`: lost, when nothing else has what is in a backup")
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
 		if len(args) > 0 && args[0] == "delete" {
-			return deleteBackups(*stateDir, args[1:], *olderThan, *asJSON)
+			return deleteBackups(*stateDir, args[1:], *olderThan, slices.Contains(splitList(*confirm), "lost"), *asJSON)
 		}
 		if len(args) > 1 {
 			return usagef("unexpected argument %q", args[1])
 		}
 		if *olderThan != "" {
 			return usagef("--older-than is only for: mcpscope backups delete")
+		}
+		if *confirm != "" {
+			return usagef("--confirm is only for: mcpscope backups delete")
 		}
 		list, err := migrate.ListBackups(*stateDir)
 		if err != nil {
@@ -79,8 +84,9 @@ func printBackups(p *term.Printer, list []migrate.BackupRecord) {
 	p.Printf("Take one of these changes back with: mcpscope restore <backup-id>\nDelete old ones with: mcpscope backups delete --older-than 30d\n")
 }
 
-// deleteBackups deletes the named backups, or all that are older than age.
-func deleteBackups(stateDir string, ids []string, age string, asJSON bool) error {
+// deleteBackups deletes the named backups, or all that are older than age. lost says that it may delete what nothing
+// else has.
+func deleteBackups(stateDir string, ids []string, age string, lost, asJSON bool) error {
 	switch {
 	case len(ids) == 0 && age == "":
 		return usagef("missing <backup-id>, or --older-than 30d for all old ones")
@@ -107,6 +113,19 @@ func deleteBackups(stateDir string, ids []string, age string, asJSON bool) error
 		if !slices.ContainsFunc(list, func(b migrate.BackupRecord) bool { return b.ID == id }) && !migrate.IsLeftover(stateDir, id) {
 			return unknownBackup(list, id)
 		}
+	}
+	only, err := migrate.OnlyCopies(stateDir)
+	if err != nil {
+		return err
+	}
+	var last []string
+	for _, id := range ids {
+		if len(only[id]) > 0 {
+			last = append(last, fmt.Sprintf("\n  %s: %s. Bring it back with: mcpscope restore %s", id, inWords(only[id]), id))
+		}
+	}
+	if len(last) > 0 && !lost {
+		return fmt.Errorf("nothing was deleted, because nothing else has this of yours:%s\nTo delete it for good, add: --confirm lost", strings.Join(last, ""))
 	}
 	deleted, err := migrate.DeleteBackups(stateDir, ids)
 	switch {

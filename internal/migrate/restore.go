@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
@@ -144,6 +143,7 @@ func Restore(stateDir, backupID string) (*RestoreReport, error) {
 	if err := run(); err != nil {
 		return nil, err
 	}
+	r.nameSame()
 	return r.rep, nil
 }
 
@@ -732,7 +732,7 @@ func lineSet(text []byte) []string {
 // is true only when nothing can take the restore back any more, so it is no part of the change.
 func (r *restoration) markRestored(whole bool) {
 	if r.rec.RestoredAt = ""; whole {
-		r.rec.RestoredAt = time.Now().UTC().Format(time.RFC3339)
+		r.rec.RestoredAt = nextBackupTime(r.state) // after a restore that was stopped before this one: see madeAgain
 	}
 	err := saveReceipt(r.bundle, r.rec)
 	if r.rec.RestoreOf != "" { // that restore is taken back now
