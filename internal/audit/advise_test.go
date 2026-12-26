@@ -371,6 +371,20 @@ func TestReviewTellsWhatConnectDoes(t *testing.T) {
 			return os.Chmod(info, 0o500)
 		}, "clean", false, "/.git/info/exclude, where it hides its files from Git. Allow it with: `chmod u+rwx ~/"},
 		{"a file that nobody may read", files{".mcp.json": mcpJSON(notionEntry)}, chmod(".mcp.json", 0), "unmanaged_direct", false, "Repair .mcp.json: your user may not read it."},
+		{"exclude file outside of the Git folder", nil, func(repo string) error {
+			out := filepath.Join(home, "outside-exclude.txt")
+			write(t, out, "notes.txt\n")
+			exclude := filepath.Join(repo, ".git", "info", "exclude")
+			_ = os.Remove(exclude)
+			return os.Symlink(out, exclude)
+		}, "clean", false, "leads out of the Git folder to ~/outside-exclude.txt"},
+		{"exclude file outside, hidden in .gitignore", files{".gitignore": ".mcpscope-*.tmp\n/.mcp.json\n/.codex/config.toml\n/.agents/plugins/mcpscope-repo\n/.opencode/opencode.json\n"}, func(repo string) error {
+			out := filepath.Join(home, "outside-exclude-ok.txt")
+			write(t, out, "notes.txt\n")
+			exclude := filepath.Join(repo, ".git", "info", "exclude")
+			_ = os.Remove(exclude)
+			return os.Symlink(out, exclude)
+		}, "clean", true, "Nothing is in the way"},
 		// The last one, because it leaves the settings of Codex behind.
 		{"a server that would stop Codex", files{".mcp.json": mcpJSON(notionEntry)}, func(string) error {
 			write(t, filepath.Join(home, ".codex", "config.toml"), "[mcp_servers.notion]\ncommand = \"notion-mcp\"\n")

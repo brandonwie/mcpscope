@@ -88,9 +88,12 @@ func (d *Daemon) begin(path string, f *repoFolder, folder string) {
 	tell(d.changed)
 }
 
+// begunIn returns what new worktrees got since the last pass. A pass asks for it, so it also takes care of the folders
+// that Git gave up.
 func (d *Daemon) begunIn(path string) []*renderer.Begun {
 	d.folderMu.Lock()
 	defer d.folderMu.Unlock()
+	d.folders[path].left = false
 	return slices.Clone(d.folders[path].begun)
 }
 

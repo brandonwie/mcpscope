@@ -41,8 +41,9 @@ type DaemonInfo struct {
 	InstanceID string `json:"instance_id"`
 	Revision   uint64 `json:"revision,omitempty"`
 
-	Unwritten []Unwritten `json:"unwritten,omitempty"`
-	OldKeys   []OldKey    `json:"old_keys,omitempty"`
+	Unwritten   []Unwritten  `json:"unwritten,omitempty"`
+	ConfigFiles []ConfigFile `json:"config_files,omitempty"`
+	OldKeys     []OldKey     `json:"old_keys,omitempty"`
 }
 
 // OldKey says that an agent of a repository came with a key that MCPScope does not have any more.
@@ -63,6 +64,21 @@ type Unwritten struct {
 	Exposed int `json:"exposed,omitempty"`
 	// Codex misses its file in one of these folders, or nobody knows which files are missing.
 	Codex bool `json:"codex,omitempty"`
+}
+
+// ConfigFile is one that is not as the settings want it: `mcpscope render --check` complains about it too. Something changed it
+// after MCPScope wrote it, or it did not follow the settings.
+type ConfigFile struct {
+	Repo   string `json:"repo"`
+	Folder string `json:"folder"` // the one of the repository, or a worktree
+	Agent  string `json:"agent,omitempty"`
+	Path   string `json:"path"`
+	Gone   bool   `json:"gone,omitempty"`
+	// Why MCPScope does not write it. When that is empty, `mcpscope render` writes the file again.
+	Problem string `json:"problem,omitempty"`
+	Repair  string `json:"repair,omitempty"` // the command that lets MCPScope write it, when there is one
+	Effect  string `json:"effect,omitempty"` // what the command does besides that, and what it needs
+	Copy    string `json:"copy,omitempty"`   // it is right for this other copy of MCPScope, and starts that one
 }
 
 // Info reads the identity and the current revision of a running daemon.

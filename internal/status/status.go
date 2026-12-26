@@ -66,6 +66,8 @@ type Snapshot struct {
 	oldKeys   []broker.OldKey
 	t3        *t3code.Settings // nil when T3 Code has nothing to say
 	hasT3     bool             // T3 Code is on this computer
+
+	configFiles []broker.ConfigFile // those that are not as the settings want them
 }
 
 // ServerInfo is what a catalog row and a repo row both say about a server.
@@ -131,6 +133,8 @@ type Repo struct {
 	repair    string           // for its config files, which have an old key too. A new start alone does not help then
 	trust     string           // whether Codex uses its config files, in the words of audit.CodexTrust.Of
 	codexRow
+
+	files []broker.ConfigFile // see addConfigFiles
 }
 
 // Collect reads the manifest, the repo folders and the daemon. When no daemon answers
@@ -228,6 +232,7 @@ func (s *Snapshot) askDaemon(ctx context.Context, client *broker.Client) map[str
 	s.DaemonVersion, s.DaemonCommit = info.Version, info.Commit
 	s.DaemonOutdated = OtherBuild(info, version.Commit())
 	s.InstanceID, s.Revision, s.unwritten, s.oldKeys = info.InstanceID, info.Revision, info.Unwritten, info.OldKeys
+	s.configFiles = info.ConfigFiles
 	if stats, err := client.CacheStats(ctx); err == nil {
 		s.Cache = stats
 	}

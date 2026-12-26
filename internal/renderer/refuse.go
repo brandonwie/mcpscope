@@ -49,6 +49,20 @@ func (r *reconciler) refuse(v, path, status, reason, repair string) error {
 	return nil
 }
 
+// A connect reads the main folder for servers to import. Even a takeover cannot import a different
+// server named mcpscope. The review explains how to free the name without losing that server.
+func (r *reconciler) refuseEntries(v, wt, path, status string, names []string, gateway any) error {
+	reason, command := foreignReason(names), r.takeoverCommand()
+	if status == "refused_drift" {
+		reason = changedReason(names)
+	}
+	if wt == r.root && slices.Contains(names, manifest.GatewayServerName) && !leadsHere(gateway) {
+		reason += ". Rename the server mcpscope, because MCPScope needs that name for itself"
+		command = "mcpscope audit " + ShellPath(r.root)
+	}
+	return r.refuse(v, path, status, reason, command)
+}
+
 func changedReason(names []string) string {
 	return "somebody changed " + entryList(names) + " after MCPScope wrote " + itOrThem(names)
 }

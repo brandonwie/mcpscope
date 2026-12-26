@@ -83,6 +83,14 @@ func GitFiles(dir string) (files []string) {
 	}
 }
 
+// AgentFiles returns the files that MCPScope keeps for some agents, below each folder of a repository.
+func AgentFiles(agents []string) (files []string) {
+	for _, v := range agents {
+		files = append(files, agentFiles[v]...)
+	}
+	return files
+}
+
 // shares reports whether Git shares the config of an agent, a file in its folder, or a link in the place of a
 // folder above it.
 func (g *gitAnswers) shares(v string) bool {

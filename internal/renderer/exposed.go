@@ -143,6 +143,9 @@ func (r *reconciler) toldExposed(v, key string) bool {
 // token. Somebody can empty the file with the lines, and a new `git init` makes another one. Git tells it, because a
 // line can also look like ours and hide something else. A check only says so.
 func (r *reconciler) hideAgain(wt string, first int) error {
+	if exclude, _, err := ExcludeFile(wt, "claude"); err != nil || LeadsOut(exclude) != "" {
+		return nil
+	}
 	git, token := r.askGit(wt), r.accessToken()
 	git.open.Wait()
 	for _, v := range Agents {

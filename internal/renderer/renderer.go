@@ -206,15 +206,37 @@ func (o Options) complete() Options {
 		o.StateDir = manifest.DefaultStateDir()
 	}
 	if o.BinaryPath == "" {
-		o.BinaryPath = "mcpscope"
-		if exe, err := os.Executable(); err == nil && !strings.HasSuffix(exe, ".test") {
-			if real, e := filepath.EvalSymlinks(exe); e == nil {
-				exe = real
-			}
-			o.BinaryPath = exe
-		}
+		o.BinaryPath = OwnProgram()
 	}
 	return o
+}
+
+// OwnProgram returns the path of this copy of MCPScope, as it is in the config files.
+func OwnProgram() string {
+	exe, err := os.Executable()
+	if err != nil || strings.HasSuffix(exe, ".test") {
+		return "mcpscope"
+	}
+	if real, e := filepath.EvalSymlinks(exe); e == nil {
+		exe = real
+	}
+	return exe
+}
+
+// ProgramIn returns the copy of MCPScope that the entries for a folder start in a config file, or "" when they start none.
+func ProgramIn(path, agent, dir string) string {
+	rec, key := receipt{Vendor: agent}, path
+	if path != ConfigFile(dir, agent) {
+		rec.Folder, key = dir, settingsKey(path, dir)
+	}
+	for _, entry := range rec.entries(key) {
+		for _, server := range scanner.ExtractJSONServerMap(map[string]any{"": entry.value}) {
+			if server.Transport != "http" && leadsHere(entry.value) {
+				return server.Command
+			}
+		}
+	}
+	return ""
 }
 
 func needsLocalToken(m *manifest.Manifest, repo manifest.RepoConfig) bool {

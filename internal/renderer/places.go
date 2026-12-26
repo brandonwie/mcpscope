@@ -11,6 +11,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/scanner"
 )
 
 // Place is a file, a folder or a link that MCPScope may change for a repository.
@@ -177,6 +178,20 @@ func (r *reconciler) inClaudeSettings(dir string) bool {
 	}
 	names, _, _ := r.settings.Entries("projects", dir, "mcpServers")
 	return len(names) > 0
+}
+
+// ClaudeServers returns the text of the servers that Claude Code's own settings have for each folder.
+func ClaudeServers() map[string]string {
+	var settings struct {
+		Projects map[string]struct{ MCPServers json.RawMessage }
+	}
+	raw, _ := os.ReadFile(ClaudeConfigPath(""))
+	_ = json.Unmarshal(scanner.WithoutMark(raw), &settings) // what nobody can read has none
+	servers := map[string]string{}
+	for dir, project := range settings.Projects {
+		servers[dir] = string(project.MCPServers)
+	}
+	return servers
 }
 
 // ErrRecord reports that nobody can read the receipts of a repository. Without them, MCPScope goes by

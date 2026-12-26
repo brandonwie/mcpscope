@@ -311,7 +311,7 @@ func TestARestoreWritesTheSettingsThroughTheirLink(t *testing.T) {
 }
 
 // Git makes .git/info/exclude only from a template. When MCPScope had made it, and the user put a link to a file of
-// his own there, a restore removed that link together with the lines.
+// his own there, a restore removed that link together with the lines. MCPScope does not change that file.
 func TestARestoreLeavesALinkInThePlaceOfTheExcludeFile(t *testing.T) {
 	s := newSandbox(t)
 	s.save(catalog("notion"))
@@ -319,12 +319,16 @@ func TestARestoreLeavesALinkInThePlaceOfTheExcludeFile(t *testing.T) {
 	exclude, own := filepath.Join(web, ".git", "info", "exclude"), filepath.Join(s.home, "dot", "ignore")
 	s.must(os.RemoveAll(filepath.Dir(exclude)))
 	id := s.connect(web, with("notion")).BackupID
-	s.write(own, "*.swp\n"+s.read(exclude))
+	text := "*.swp\n" + s.read(exclude)
+	s.write(own, text)
 	s.must(os.Remove(exclude))
 	s.must(os.Symlink(own, exclude))
-	s.restore(id)
-	if to, err := os.Readlink(exclude); err != nil || to != own || s.read(own) != "*.swp\n" {
+	rep := s.restore(id)
+	if to, err := os.Readlink(exclude); err != nil || to != own || s.read(own) != text {
 		t.Errorf("%q, %v: %q", to, err, s.read(own))
+	}
+	if len(rep.Skipped) != 1 || !strings.Contains(rep.Skipped[0], "You can take out these lines of MCPScope yourself: .mcpscope-*.tmp, /.") {
+		t.Errorf("%q", rep.Skipped)
 	}
 }
 

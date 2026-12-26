@@ -1,6 +1,7 @@
 package gitrepo
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,8 +15,9 @@ type Worktree struct {
 }
 
 // Worktrees lists the linked worktrees of the repository whose Git folder is common, also those that
-// are gone or not complete yet. It reads Git's files: `git worktree list` fails for the whole
-// repository at the moment in which somebody makes one more worktree.
+// are gone or not complete yet. But it leaves out a folder that belongs to another repository by now,
+// because somebody removed the worktree by hand. It reads Git's files: `git worktree list` fails for the
+// whole repository at the moment in which somebody makes one more worktree.
 func Worktrees(common string) (list []Worktree) {
 	entries, _ := os.ReadDir(filepath.Join(common, "worktrees")) // sorted by name
 	for _, e := range entries {
@@ -25,6 +27,11 @@ func Worktrees(common string) (list []Worktree) {
 		w := Worktree{Meta: filepath.Join(common, "worktrees", e.Name())}
 		if dotGit := ReadPath(filepath.Join(w.Meta, "gitdir"), ""); dotGit != "" {
 			w.Folder = filepath.Dir(dotGit)
+			if ReadPath(dotGit, "gitdir:") != w.Meta { // else it is quick
+				if place, err := Locate(w.Folder); errors.As(err, new(*Borrowed)) || err == nil && !same(place.Common, common) {
+					continue
+				}
+			}
 		}
 		list = append(list, w)
 	}

@@ -68,8 +68,7 @@ var reasons = []struct {
 	{regexp.MustCompile(`tls: |HTTP response to HTTPS client`), Words{Cause: "{server} did not open a secure connection", Fix: "Check {address}"}},
 
 	// The start of a sign-in.
-	{regexp.MustCompile(`^the sign-in leads to (.+), which is not a secure web address$`), Words{Cause: "{server} sends the sign-in to {found}, which is not a secure web address",
-		Fix: "Check {address}"}},
+	{regexp.MustCompile(`^(?:refresh token failed \(oauth sign-in required\): |dynamic client registration for \S+: )?the sign-in leads to (.+, which is .+)$`), Words{Cause: "{server} sends the sign-in to {found}", Fix: "Check {address}"}},
 	{regexp.MustCompile(`^the server offers the sign-in of another address, (.+)$`), Words{Cause: "{server} offers the sign-in of another address, {found}", Fix: "Check {address}"}},
 	{noSignIn, Words{Cause: "{server} does not say where to sign in ({found})",
 		Fix: "Check {address}. If it uses an API key, save one", Command: setKey}},

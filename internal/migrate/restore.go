@@ -843,7 +843,7 @@ func (r *restoration) showFiles() error {
 func (r *restoration) eachExclude(do func(item *BackedUpItem, removed, added []string, dir string) error) error {
 	for i := range r.rec.Items {
 		item := &r.rec.Items[i]
-		if item.Kind != "exclude" {
+		if item.Kind != "exclude" || renderer.LeadsOut(item.OriginalPath) != "" {
 			continue
 		}
 		saved, err := item.content(r.bundle)
