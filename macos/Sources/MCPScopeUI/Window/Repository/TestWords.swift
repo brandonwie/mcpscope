@@ -48,8 +48,11 @@ extension VerifyReport {
         // that Codex alone does not trust.
         case "codex_missing_trust_row":
             return nil
+        case "off_in_codex":
+            return .init("The settings of Codex turn \(server) off, so Codex leaves it out here.", .rewriteFiles)
         default:
-            return .init(conflict.message, .tryAgain)
+            if conflict.remediation?.contains("mcpscope adopt ") == true { return .init(conflict.message, .review) }
+            return .init(conflict.advice(for: conflict.message), .tryAgain)
         }
     }
 
@@ -92,6 +95,7 @@ extension VerifyReport {
     /// The user is in the app already, so here a button says the second part.
     private func words(forRequest error: String) -> TestProblem {
         let mark = "MCPScope: ", advice = ". Open MCPScope and "
+        if error == "the server has more than 100 pages of tools" { return .init("\(server) has more than 100 pages of tools.", .tryAgain) }
         guard error.hasPrefix(mark) else {
             let isLate = error.contains("context deadline exceeded") // The test itself ends after fifteen seconds.
             return .init(isLate ? "\(server) did not answer in time. Try again later, or check your network." : "\(server) did not answer: \(error)", .tryAgain)

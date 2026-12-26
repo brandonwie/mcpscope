@@ -15,7 +15,10 @@ public enum Agent {
         case "opencode": return "OpenCode"
         case "cursor": return "Cursor"
         case "vscode": return "VS Code"
-        default: return vendor
+        // A folder that belongs to no agent alone.
+        case "all": return "All agents"
+        // One that only a newer CLI knows.
+        default: return vendor.replacing("_", with: " ").capitalized
         }
     }
 }
