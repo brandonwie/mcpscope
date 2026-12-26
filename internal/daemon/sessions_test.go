@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -226,6 +228,86 @@ func TestStreamsOfFortyFolders(t *testing.T) {
 		end()
 		waitFor(t, "the end of the others", func() bool { return ended.Load() == all })
 	}
+}
+
+// An agent that connects again can still have its old stream. It got each change on both, and asked twice for its tools.
+func TestAChangeComesOnOneStreamOfASession(t *testing.T) {
+	d, _ := startSessions(t)
+	key := scope{"web-app", "notion"}
+	session, other := meet(t, d, notionPath), openStream(t, d, notionPath, meet(t, d, notionPath))
+	old, fresh := openStream(t, d, notionPath, session), openStream(t, d, notionPath, session)
+	d.hub.broadcast(key)
+	first := fresh.change()
+	if got := other.change(); got != first {
+		t.Errorf("another agent hears %s, want %s", got, first)
+	}
+	noErr(t, fresh.close())
+	waitFor(t, "the end of the new stream", func() bool {
+		d.hub.mu.Lock()
+		defer d.hub.mu.Unlock()
+		return len(d.hub.streams) == 2
+	})
+	d.hub.broadcast(key)
+	if got, want := old.change(), other.change(); got != want {
+		t.Errorf("the old stream has %s first, and not only %s", got, want)
+	}
+}
+
+// listener is an agent with a stream. A broken one is gone, and nobody knows it before the next message.
+type listener struct {
+	*httptest.ResponseRecorder
+	broken bool
+	heard  chan string
+}
+
+func (l listener) Write(p []byte) (int, error) {
+	if l.broken && strings.Contains(string(p), "list_changed") {
+		return 0, io.ErrClosedPipe
+	}
+	l.heard <- string(p)
+	return len(p), nil
+}
+
+func TestAChangeThatOneStreamLosesComesOnAnother(t *testing.T) {
+	h, key := newSessionHub(), scope{"web-app", "notion"}
+	s, _ := h.use(h.create(key, ""), key, http.MethodPost)
+	root, end := context.WithCancel(context.Background())
+	var ended sync.WaitGroup
+	defer ended.Wait()
+	defer end()
+	listen := func(broken bool) (heard chan string) {
+		l := listener{httptest.NewRecorder(), broken, make(chan string, 10)}
+		ended.Add(1)
+		go func() {
+			defer ended.Done()
+			h.serve(root, l, httptest.NewRequest(http.MethodGet, "/", nil), key, s)
+		}()
+		<-l.heard // it is connected
+		return l.heard
+	}
+	listen(true)
+	h.broadcast(key)
+	waitFor(t, "the end of the broken stream", func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return len(h.streams) == 0
+	})
+	next := listen(false)
+	hears := func(which string) {
+		t.Helper()
+		select {
+		case got := <-next:
+			if !strings.Contains(got, "list_changed") {
+				t.Errorf("%s hears %q", which, got)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatalf("%s hears nothing", which)
+		}
+	}
+	hears("the next stream")
+	listen(true)
+	h.broadcast(key)
+	hears("the older stream")
 }
 
 // What this process ended stays ended, also for the sessions of the process before. This one does not know

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -139,4 +140,44 @@ func TestBackupsSayWhatHappened(t *testing.T) {
 	succeeds(t, "backups", "  took a restore back")
 	succeeds(t, "backups delete "+undo+" "+id)
 	succeeds(t, "backups", "  restored a backup") // which one it was, nobody knows any more
+}
+
+// The list has the changes of one second in any order, and it leaves out what it cannot read. So restore --last could
+// disconnect another repository than the one that somebody had connected last.
+func TestRestoreLastDoesNotGuess(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Chdir(home)
+	receipt := func(id string) string { return filepath.Join(home, "backups", id, "receipt.json") }
+	first := restoreID(t, succeeds(t, "adopt api-server --servers notion"))
+	last := restoreID(t, succeeds(t, "adopt mobile-app --servers notion"))
+	connected := func(want ...string) {
+		t.Helper()
+		m := readManifest(t, path)
+		for _, name := range []string{"api-server", "mobile-app"} {
+			if _, there := m.Repos[name]; there != slices.Contains(want, name) {
+				t.Errorf("%s is connected: %t", name, there)
+			}
+		}
+	}
+	created := func(id string) string {
+		return `"created_at": "` + decode[migrate.BackupRecord](t, readFile(t, receipt(id))).CreatedAt + `"`
+	}
+
+	text := readFile(t, receipt(last))
+	writeFile(t, receipt(last), text[:len(text)/2])
+	refuses(t, "restore --last", "nothing was restored", "cannot read a backup that can be the newest one: ", last+".", "mcpscope backups")
+	writeFile(t, receipt(last), text)
+	writeFile(t, receipt("20200102-030405-docs-site-1a2b3c4d"), "{") // this one cannot be the last
+
+	// Version 0.3 could make both in one second.
+	text = strings.Replace(readFile(t, receipt(first)), created(first), created(last), 1)
+	writeFile(t, receipt(first), text)
+	refuses(t, "restore --last", "in the same second", "connected api-server (mcpscope restore "+first+")", "connected mobile-app (mcpscope restore "+last+")")
+	connected("api-server", "mobile-app")
+
+	// The first one failed and went back, and then somebody tried again.
+	writeFile(t, receipt(first), strings.Replace(text, `"completed_at"`, `"restored_at"`, 1))
+	succeeds(t, "restore --last", "This took back: connected mobile-app.")
+	connected("api-server")
 }

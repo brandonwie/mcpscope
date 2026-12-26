@@ -6,7 +6,7 @@ import MCPScopeCore
 extension AppStore {
     /// The check only says that something is wrong. The report about the files says which ones.
     func fileFindings(_ check: DoctorCheck) -> [HealthFinding] {
-        guard let files = configFiles.value?.files, configFiles.error == nil else {
+        guard let files = configFiles.value?.files.filter({ !isTold($0) }), configFiles.error == nil else {
             let isRewritable = check.detail.contains("drifted from manifest")
             return check.result == .ok ? [] : [HealthFinding(check, repair: isRewritable ? .rewriteConfigFiles : nil)]
         }
@@ -34,6 +34,15 @@ extension AppStore {
         return found
     }
 
+    /// The status says it already: Git sees the access token in this file, or Codex leaves out a server until MCPScope has
+    /// written its file again.
+    func isTold(_ file: ConfigFile) -> Bool {
+        attention.contains { item in
+            item.code == "git_sees_token" && item.repo == file.repo && file.exposed == true
+                || item.code == "off_in_codex" && item.repos?.contains(file.repo) == true && file.vendor == "codex" && file.state == .outOfDate
+        }
+    }
+
     private func place(_ file: ConfigFile) -> HealthFinding.Place {
         // The CLI writes the reason as a part of a sentence.
         let reason = file.state == .outOfDate ? nil : file.detail.map { $0.prefix(1).uppercased() + $0.dropFirst() }
@@ -44,7 +53,7 @@ extension AppStore {
         Dictionary(grouping: files, by: \.repo).sorted { $0.key < $1.key }.map(finding)
     }
 
-    private func review(_ slug: String) -> HealthFinding.Repair? {
+    func review(_ slug: String) -> HealthFinding.Repair? {
         repo(slug).map { .review(folder: $0.fullPath) }
     }
 }
@@ -80,7 +89,8 @@ extension AppStore {
     }
 
     /// The checks of the config files and of Codex say the same already.
-    private static let toldByChecks: Set = ["blocked_file", "codex_missing_trust_row", "foreign_managed_stub", "git_tracked_team_config"]
+    private static let toldByChecks: Set = ["blocked_file", "codex_missing_trust_row", "foreign_managed_stub", "git_tracked_team_config",
+                                            "codex_does_not_start", "own_key_in_codex", "off_in_codex"]
 
     /// These entries stand in a file of MCPScope, so it repairs them when it writes the file again.
     private static let wrongAddresses: Set = ["wrong_broker_endpoint", "legacy_broker_endpoint"]

@@ -40,7 +40,7 @@ func (o Options) halves(d tomlDoc) (names []string) {
 	if len(names) == 0 {
 		return nil
 	}
-	own, err := o.codexServers()
+	own, err := codexServers(o.forAllWork("codex"))
 	return slices.DeleteFunc(names, func(name string) bool { return err != nil || codexForm(own[name]) != "" })
 }
 

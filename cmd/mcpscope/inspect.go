@@ -322,6 +322,9 @@ func printVerdict(p *term.Printer, rep *migrate.VerifyReport) {
 		shown := fmt.Sprintf("%s in %d ms", count(probe.UpstreamToolCount, "tool", "tools"), probe.LatencyMS)
 		if probe.Error != "" {
 			shown = failure.Server{Name: rep.Server}.Explain(probe.Error).String()
+			if words, own := strings.CutPrefix(failure.Clean(probe.Error), "MCPScope: "); own { // the service explained it already
+				shown = words
+			}
 		}
 		add(probe.Error == "", "test call", probe.Error, shown)
 	}
@@ -366,6 +369,11 @@ func verdictWords(rep *migrate.VerifyReport, text string) string {
 	case strings.HasPrefix(text, "repo is in Track-Only mode"):
 		return rep.RepoSlug + " is connected read only, so its agents have no entries of MCPScope"
 	}
+	for _, c := range rep.Conflicts {
+		if c.Message == text && slices.Contains([]string{"codex_does_not_start", "own_key_in_codex", "off_in_codex"}, c.Code) {
+			return text + " " + c.Remediation
+		}
+	}
 	return text
 }
 
@@ -405,7 +413,7 @@ func setupDoctor(fs *flag.FlagSet) action {
 
 var checkNames = map[string]string{
 	"manifest.validate": "settings", "vault.open": "key store", "vault.save": "key store", "broker.config": "service", "broker.health": "service", "service.program": "service", "broker.servers": "servers",
-	"render.drift": "config files", "render.lost": "config files", "codex.trust": "Codex", "codex.start": "Codex", "claude.needs_auth_cache": "Claude Code", "t3code.servers": "T3 Code",
+	"render.drift": "config files", "render.lost": "config files", "codex.servers": "Codex", "codex.trust": "Codex", "codex.start": "Codex", "claude.needs_auth_cache": "Claude Code", "t3code.servers": "T3 Code",
 }
 
 func printHealth(p *term.Printer, rep *doctor.Report) {

@@ -48,13 +48,19 @@ type Options struct {
 	// Takeover is set only by adoption after a verified backup. It replaces entries under the
 	// names that MCPScope answers for, and keeps every other entry.
 	Takeover bool
+	// Fallback is set by an adoption that turns on the settings of Claude Code for its servers. The commands in the
+	// report repeat it like Takeover: nothing is saved yet, so the next adoption would not know it.
+	Fallback bool
 	// Leave tells which files cleaning does not touch. A restore cleans only what its change wrote.
 	Leave func(dir, agent string) bool
 	// Writing gets each change of a place that other programs and people use too, right before it happens, and do
 	// makes it. So a backup knows what MCPScope did, and does not have to look for it afterwards.
 	Writing func(w Write, do func() error) error
-	clean   bool     // take MCPScope's entries out again
-	agents  []string // only these agents; nil means those of the repository
+	clean   bool                   // take MCPScope's entries out again
+	agents  []string               // only these agents; nil means those of the repository
+	trial   bool                   // see wayOut
+	git     map[string]*gitAnswers // the answers of Git about each folder
+	texts   map[string][]byte      // what a pass that only looks would write, nil for a file that goes away
 }
 
 // Write is such a change.
@@ -87,6 +93,9 @@ type Action struct {
 	Status string `json:"status"`
 	Detail string `json:"detail,omitempty"` // the reason in plain words
 	Repair string `json:"repair,omitempty"` // the command that lets MCPScope write the file
+	Effect string `json:"effect,omitempty"` // what Repair does besides that, and what it needs
+	// Git sees the access token of MCPScope in the file. Repair takes it out, also when MCPScope does not need the file.
+	Exposed bool `json:"exposed,omitempty"`
 }
 
 func (a Action) changed() bool { return a.Status == "updated" || a.Status == "removed" }
@@ -122,6 +131,9 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 		return nil, err
 	}
 	opts = opts.complete()
+	if opts.texts == nil {
+		opts.texts = map[string][]byte{}
+	}
 	var localToken string
 	report := &Report{Actions: []Action{}, Stuck: map[string]error{}}
 
@@ -133,6 +145,7 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 		slugs = append(slugs, slug)
 	}
 	sort.Strings(slugs)
+	codex, _ := codexServers(opts.forAllWork("codex"))
 
 	for _, slug := range slugs {
 		repo := m.Repos[slug]
@@ -168,7 +181,7 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 				return nil, err
 			}
 		}
-		r := &reconciler{Options: opts, m: m, slug: slug, repo: repo, root: repoAbs, token: localToken, report: report}
+		r := &reconciler{Options: opts, m: m, slug: slug, repo: repo, root: repoAbs, token: localToken, codex: codex, report: report}
 		if err := r.run(); err != nil {
 			return report, fmt.Errorf("%s: %w", slug, err)
 		}

@@ -109,6 +109,52 @@ func TestAKeyInPlaceOfASignIn(t *testing.T) {
 	succeeds(t, "vault clear-headers linear", "linear has no stored key.")
 }
 
+// Version 0.3 does not know before_key, so each switch there drops it from the settings. After the return, nothing said any
+// more how the server knew its user before the key, not even clear-headers --sign-in.
+func TestAKeyInPlaceOfASignInAfterVersion03(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Setenv("KEY", "private-value")
+	saved := func(srv manifest.ServerConfig) {
+		t.Helper()
+		m := readManifest(t, path)
+		m.Servers["linear"] = srv
+		if err := manifest.Save(path, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	asVersion03 := func() {
+		t.Helper()
+		srv := readManifest(t, path).Servers["linear"]
+		if srv.BeforeKey == nil {
+			t.Fatal("the settings do not say what was there before the key")
+		}
+		srv.BeforeKey = nil
+		saved(srv)
+	}
+	before := readManifest(t, path).Servers["linear"]
+	before.OAuth = &manifest.OAuthConfig{ClientID: "client-of-the-team", CallbackPort: 27771, Scopes: []string{"read"}}
+	saved(before)
+	succeeds(t, "vault set-header linear X-Api-Key --from-env KEY --confirm sign-in")
+	asVersion03()
+	succeeds(t, "vault set-header linear X-Api-Key --from-env KEY") // it still knows what the first key replaced
+	asVersion03()
+	succeeds(t, "vault clear-headers linear", "Removed the stored keys of linear. If it needs a sign-in: mcpscope login linear")
+	if after := readManifest(t, path).Servers["linear"]; !reflect.DeepEqual(after, before) {
+		t.Errorf("without the key: %+v, want %+v", after, before)
+	}
+
+	// A new server in its place came with its key, so it has nothing from before that.
+	succeeds(t, "vault set-header linear X-Api-Key --from-env KEY --confirm sign-in")
+	succeeds(t, "remove linear")
+	input(t, "private-value\n")
+	succeeds(t, "add linear "+before.URL+" --key-header X-Api-Key --value-stdin")
+	succeeds(t, "vault clear-headers linear", "It needs a new one: ")
+	if after := readManifest(t, path).Servers["linear"]; after.EffectiveAuthTier() != "vaulted_header" || after.OAuth != nil {
+		t.Errorf("the new server without its key: %+v", after)
+	}
+}
+
 // Agents use a new key only where the server is on, and not during a pause.
 func TestWhoUsesANewKey(t *testing.T) {
 	home := testHome(t)
