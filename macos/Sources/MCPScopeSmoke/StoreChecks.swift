@@ -266,6 +266,7 @@ extension MCPScopeSmoke {
 
     static func checkCommandApproval() async throws {
         let cli = FakeBackend(), host = FakeHost()
+        cli.serverFacts["playwright"] = ["env_names": ["COLOR", "REGION"]]
         let store = makeStore(cli, host: host)
         await store.refresh().value
         store.surfaceAppeared(.panel)
@@ -279,6 +280,8 @@ extension MCPScopeSmoke {
 
         store.setServer("playwright", in: "web-app", on: true, exposure: .gateway)
         guard let question = store.confirmation else { throw Failure(description: "expected a question") }
+        try expect(["web-app", "every repository", "worktree", "Servers", "COLOR", "REGION"].allSatisfy { question.message.contains($0) },
+                   "the permission covers all folders and names the environment variables")
         // SwiftUI can clear the binding first, and a fast double click can accept twice.
         store.cancelConfirmation()
         store.accept(question)

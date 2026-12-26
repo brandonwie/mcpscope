@@ -34,8 +34,11 @@ extension AppStore {
     private func askToRun(_ server: String, in repo: String, on: Bool, after news: String? = nil) -> Bool {
         guard let row = repoServer(server, in: repo), !row.isRemote, row.allowDaemonStdio != true, canRunLive(server, in: repo) else { return false }
         let item = PendingItem.serverInRepo(server: server, repo: repo), seen = seen(item)
+        let names = self.server(server)?.envNames ?? []
+        let environment = names.isEmpty ? "" : " MCPScope also sets \(names.inWords) in its environment."
         ask("Let MCPScope run \(server)?",
-            "MCPScope will run this command on your Mac, in the folder of \(repo), so that running sessions can use it. "
+            "MCPScope will run this command on your Mac in the folder of \(repo).\(environment) "
+                + "Permission applies to \(server) in every repository and worktree until you withdraw it in Servers. "
                 + "Allow it only when you know this command.",
             after: news, command: row.commandPreview.isEmpty ? "(command unavailable)" : row.commandPreview,
             button: on ? "Allow and Turn On" : "Allow", about: item) { [self] in
