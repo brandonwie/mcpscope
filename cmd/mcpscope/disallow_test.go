@@ -152,3 +152,29 @@ func TestDisallowWaitsForTheService(t *testing.T) {
 		t.Error("the service would still have the permission after it starts again")
 	}
 }
+
+// The permission is gone as soon as the settings have the change. So a program gets the report also with an
+// error, and it says what can still run and which files are as before.
+func TestDisallowWithAFolderThatCannotChange(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	succeeds(t, "toggle web-app playwright on --exposure gateway --approve-stdio")
+	defer func(limit time.Duration) { disallowTimeout = limit }(disallowTimeout)
+	disallowTimeout = 50 * time.Millisecond
+	fakeService(t, home, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	readOnly(t, filepath.Join(home, "web-app"))
+	out, err := captureRun(t, "disallow", "playwright", "--json")
+	res := decode[disallowReport](t, out)
+	if !strings.HasPrefix(res.StillRuns, "the command of playwright can still run, because the MCPScope service does not answer") {
+		t.Errorf("about the service it says %q", res.StillRuns)
+	}
+	if !strings.HasPrefix(res.Outdated, "the settings changed, but not every config file did: web-app: ") {
+		t.Errorf("about the files it says %q", res.Outdated)
+	}
+	if err == nil || err.Error() != res.StillRuns+"\n"+res.Outdated {
+		t.Errorf("the error does not say both: %v", err)
+	}
+	if !slices.Equal(res.ChangedRepos, []string{"web-app"}) || readManifest(t, path).Servers["playwright"].AllowDaemonStdio {
+		t.Errorf("the permission is still there: %+v", res)
+	}
+}

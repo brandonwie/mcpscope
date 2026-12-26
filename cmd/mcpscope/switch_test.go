@@ -100,11 +100,14 @@ func TestASwitchWithAFolderThatCannotChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	restore := readOnly(t, folder)
-	_, err := captureRun(t, "on", "notion", "--repo", "web-app")
+	out, err := captureRun(t, "on", "notion", "--repo", "web-app", "--json")
 	for _, want := range []string{"the settings changed, but not every config file did: ", "~/web-app/.codex", "mcpscope render"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("it does not say %q: %v", want, err)
 		}
+	}
+	if res := decode[switchResult](t, out); err == nil || res.Outdated != err.Error() || !res.Enabled || res.Applies != "new_sessions" {
+		t.Errorf("the answer for a program is %s", out)
 	}
 	if !readManifest(t, path).Repos["web-app"].Servers["notion"].Enabled {
 		t.Error("the settings did not change")
@@ -142,7 +145,7 @@ func TestASwitchWithAFileThatSomebodyChangesAtThatMoment(t *testing.T) {
 			t.Errorf("it does not say %q: %v", want, err)
 		}
 	}
-	if render, _ := decode[map[string]any](t, out)["render"].(map[string]any); render["refused"] != true {
+	if res := decode[switchResult](t, out); !res.Render.Refused || err == nil || res.Outdated != err.Error() {
 		t.Errorf("the answer for a program is %s", out)
 	}
 	if !readManifest(t, path).Repos["web-app"].Servers["notion"].Enabled {
@@ -380,6 +383,33 @@ func TestRenderNamesTheFilesInTheWay(t *testing.T) {
 	const says, repair = "~/docs-site/.mcp.json: it already has the entry linear, and MCPScope did not write it", "mcpscope adopt ~/docs-site --takeover-foreign"
 	refuses(t, "render --repo docs-site", says, repair)
 	refuses(t, "render --repo docs-site --check", says, repair) // render cannot repair it
+}
+
+// The report can look fine when MCPScope could not write a file, because the rest never had its turn. So it has the error too.
+func TestRenderThatStopsInTheMiddle(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	stopped := func(line string) (says string) {
+		t.Helper()
+		out, err := captureRun(t, strings.Fields(line)...)
+		says, _ = decode[map[string]any](t, out)["error"].(string)
+		if says != "" && (err == nil || err.Error() != says) {
+			t.Errorf("%s: the report says %q, and the error is %v", line, says, err)
+		}
+		return says
+	}
+	restore := readOnly(t, "docs-site")
+	if says := stopped("render --json"); !strings.Contains(says, "docs-site") || !strings.Contains(says, "permission denied") {
+		t.Errorf("the report does not say what stopped it: %q", says)
+	}
+	if says := stopped("render --check --json"); says != "" { // a file that is out of date is an answer
+		t.Errorf("a check: %q", says)
+	}
+	restore()
+	if says := stopped("render --json"); says != "" {
+		t.Errorf("nothing is wrong any more, but it says %q", says)
+	}
 }
 
 // Scripts that worked with version 0.3 still get a report, now next to an error.

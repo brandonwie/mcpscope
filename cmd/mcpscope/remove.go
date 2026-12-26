@@ -42,15 +42,21 @@ func setupRemove(fs *flag.FlagSet) action {
 		if !*dryRun {
 			late = reloadService(m.Broker, *state, switchTimeout)
 		}
-		if *asJSON {
-			err = printJSON(rep)
-		} else {
-			printRemoval(rep, m)
-		}
+		warning := ""
 		if late != nil {
-			warn("Agents that run now can still reach %s, because %s\n", name, late)
+			warning = fmt.Sprintf("Agents that run now can still reach %s, because %s", name, late)
 		}
-		return err
+		if *asJSON {
+			if warning != "" { // a program reads only the answer
+				rep.Skipped = append(rep.Skipped, warning)
+			}
+			return printJSON(rep)
+		}
+		printRemoval(rep, m)
+		if warning != "" {
+			warn("%s\n", warning)
+		}
+		return nil
 	}
 }
 
