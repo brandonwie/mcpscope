@@ -57,7 +57,10 @@ func CodexServerText(src string) (string, error) {
 
 // CodexServerTables uses the editor's statement boundaries so discovery and
 // removal agree even when comments or strings contain table-like text.
-func CodexServerTables(src string) (map[string]any, error) {
+func CodexServerTables(src string) (map[string]any, error) { return codexTables(src, false) }
+
+// codexTables also notes which other settings a table has when all of them count.
+func codexTables(src string, all bool) (map[string]any, error) {
 	doc, err := parseCodex(src)
 	if err != nil {
 		return nil, err
@@ -98,6 +101,9 @@ func CodexServerTables(src string) (map[string]any, error) {
 			obj["oauth"] = true
 			continue
 		default:
+			if all {
+				obj[path[0]] = true
+			}
 			continue
 		}
 		for _, key := range path[:len(path)-1] {

@@ -272,25 +272,70 @@ func (r *reconciler) author(t sharedJSON, rec receipt, old []byte, name string, 
 	if _, foreign := passed[name]; foreign {
 		return theirs
 	}
-	// An old version wrote this file as a whole.
-	whole := t.note && !rec.ByEntry && rec.SHA != ""
-	switch {
-	case t.whole, whole && rec.SHA == digest(old), pointsHere(r.m, name, value):
-		return ours
-	case (whole || t.unknown) && r.writes(t, name, value): // somebody changed the file since, so compare
+	whole := rec.whole(t.key)
+	if t.whole || whole && rec.SHA == digest(old) {
 		return ours
 	}
-	return theirs
+	own := r.ownPart(t, rec, name, value) // somebody changed the file since, so compare
+	switch {
+	case !pointsHere(r.m, name, value) && !((whole || t.unknown) && r.writes(t, name, own)):
+		return theirs
+	case entryHash(own) != entryHash(value):
+		return changed
+	}
+	return ours
 }
 
 // writes reports whether an entry is just as MCPScope writes it for a server that it knows.
 func (r *reconciler) writes(t sharedJSON, name string, value any) bool {
 	srv, known := r.m.Servers[name]
-	wt := t.wt
-	if entry, _ := value.(map[string]any); t.vendor == "agy" && entry["cwd"] != nil {
-		wt = fmt.Sprint(entry["cwd"]) // of the folder that the file was made for
+	want := r.entry(t.wt, t.vendor, name, srv)
+	if entry, _ := value.(map[string]any); t.vendor == "agy" && want["command"] != nil {
+		if want["cwd"] = entry["cwd"]; entry["cwd"] == nil { // version 0.3 wrote no folder, and all variables
+			delete(want, "cwd")
+			if _, _, env := r.stdio(name, srv); len(env) > 0 {
+				want["env"] = env
+			}
+		}
 	}
-	return known && entryHash(value) == entryHash(r.entry(wt, t.vendor, name, srv))
+	return known && entryHash(value) == entryHash(want)
+}
+
+// ownNames are the names that MCPScope writes into an entry, and into the headers in it. What Codex saves about
+// tools stays with every change, so it counts here too.
+var ownNames = map[string][]string{
+	"claude":   {"type", "url", "headers", "command", "args", "env"},
+	"codex":    {"enabled", "url", "http_headers", "command", "args", "env", "env_vars", "startup_timeout_sec", "tools"},
+	"agy":      {"url", "headers", "command", "args", "env", "cwd"},
+	"opencode": {"type", "url", "headers", "oauth", "command", "environment"},
+	"headers":  {"Authorization", "X-MCPScope-Worktree"},
+}
+
+// ownPart returns an entry without what somebody added to it, such as a timeout.
+func (r *reconciler) ownPart(t sharedJSON, rec receipt, name string, value any) any {
+	own := only(value, ownNames[t.vendor])
+	own["headers"], own["http_headers"] = only(own["headers"], ownNames["headers"]), only(own["http_headers"], ownNames["headers"])
+	if srv, known := r.m.Servers[name]; known {
+		variables := sortedKeys(srv.Env)
+		own["env"], own["environment"] = only(own["env"], variables), only(own["environment"], variables)
+	}
+	if rec.whole(t.key) && own["cwd"] != any(t.wt) { // version 0.3 wrote no folder
+		delete(own, "cwd")
+	}
+	maps.DeleteFunc(own, func(_ string, value any) bool { group, ok := value.(map[string]any); return ok && len(group) == 0 })
+	return own
+}
+
+// only returns a group of settings without other names than these.
+func only(value any, names []string) map[string]any {
+	all, _ := value.(map[string]any)
+	group := map[string]any{}
+	for _, name := range names {
+		if all[name] != nil {
+			group[name] = all[name]
+		}
+	}
+	return group
 }
 
 func decodeEntry(raw []byte) (value any) {

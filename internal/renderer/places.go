@@ -67,7 +67,7 @@ func Places(m *manifest.Manifest, slug string, agents []string, opts Options) ([
 		} else if dir != "" && !settings && !kept && slices.Contains(agents, rec.Vendor) {
 			add("repo_stub", rec.Vendor, key)
 		}
-		if dir := rec.folder(key); slices.Contains(agents, rec.Vendor) && key == ConfigFile(dir, rec.Vendor) {
+		if slices.Contains(agents, rec.Vendor) && key == ConfigFile(dir, rec.Vendor) {
 			if path := r.moved(dir, rec.Vendor); path != "" {
 				list = append(list, Place{"global_config", rec.Vendor, path, true})
 			}
@@ -188,7 +188,10 @@ func (r *reconciler) loadReceipts() (path string, raw []byte, err error) {
 		return path, nil, fmt.Errorf("%w of the files that it wrote for %s. Set it aside with `mv %s %s`, and try again. MCPScope finds its entries without it", ErrRecord, r.slug, ShellPath(path), ShellPath(path+"-old"))
 	}
 	for key, rec := range r.files {
-		r.files[key] = rec.settled(key)
+		if rec = rec.settled(key); rec.whole(key) {
+			rec.Servers = nil // version 0.3 carries the hashes along that a newer one noted before it
+		}
+		r.files[key] = rec
 	}
 	return path, raw, nil
 }

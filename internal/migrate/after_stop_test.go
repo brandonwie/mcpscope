@@ -97,6 +97,35 @@ func TestADisconnectAfterAStop(t *testing.T) {
 	}
 }
 
+// An earlier disconnect can have left its entries in the files. They come back with the files when the connect goes
+// back, and a removal has to take them out too.
+func TestADisconnectAfterAStopTakesOutOldEntries(t *testing.T) {
+	for step := 2; ; step++ { // before that nothing is connected
+		s := newSandbox(t)
+		s.save(withDirect())
+		web := s.newRepo("web-app")
+		s.write(filepath.Join(web, ".opencode/opencode.json"), `{"theme": "mine"}`)
+		before := s.work()
+		s.connect(web, with("notion", "postgres-local"))
+		s.disconnect("web-app", false)
+		if !s.stopAt(step, func() { s.connect(web, with("notion")) }) {
+			break
+		}
+		half := s.settings()
+		rep := s.disconnect("web-app", true)
+		if !rep.Cleaned || !slices.Equal(rep.Notes, []string{tookBack}) || len(rep.Left) != 0 {
+			t.Errorf("%+v", rep)
+		}
+		s.same("after the disconnect", s.work(), before)
+		if s.restore(rep.BackupID); !sameManifest(s.settings(), half) {
+			t.Errorf("after the undo: %+v", s.settings().Repos)
+		}
+		if t.Failed() {
+			t.Fatalf("stopped before step %d", step)
+		}
+	}
+}
+
 // Without a removal, a disconnect changes no file, so it only says what is gone.
 func TestADisconnectThatLeavesTheFilesAfterAStop(t *testing.T) {
 	s, _, connect := ownWork(t)

@@ -70,6 +70,8 @@ Once endpoints are permanent (toggles mutate daemon state rather than rewriting 
 - Track every rendered file's SHA-256 and pre-image in `~/.mcpscope/state/receipts/<repo-id>.json`; foreign user edits surface as drift conflicts instead of being silently overwritten.
 - Note in the receipt what a file is about to be before it is written (`next`), so that after a kill the next command knows whose text is in it. It also has the digest of the last text by somebody else (`from_sha256`): the next change takes a stopped one back only when nobody worked on its files since then. Unfinished files are called `.mcpscope-*.tmp`; one line in the exclude file hides them, and every render, clean and restore removes those that a stopped command left.
 - Remember the owner's own servers in these files (`passthrough`). Git replaces and deletes an ignored file without a question, and then the next render puts them into a backup of the kind `lost`.
+- Remember the servers that left a Codex file (`had`). Codex can write an answer about one of their tools later ("always allow"), and a table without a command or an address stops Codex in that folder, so the next render takes it out.
+- Leave a file alone when somebody added something to an entry of MCPScope, such as a timeout, also when no receipt tells about the entry. `--takeover-foreign` writes the entry again.
 - One connected folder keeps all worktrees of a common Git folder up to date, also when that one is bare: the first that was connected. A name stays taken while receipts under it belong to another folder. They follow the folder: when it is connected again under another name, that name takes them over.
 
 ---

@@ -24,7 +24,7 @@ import (
 // MCPScope's own; everything else in the file belongs to somebody else.
 //
 // Versions up to 0.3 wrote .mcp.json and the Antigravity config as a whole. Their receipts
-// for these files have no Servers, and Passthrough lists the entries that are not
+// for these files have no Servers that count, and Passthrough lists the entries that are not
 // MCPScope's. Passthrough and SHA are still written: an older service can run beside a newer
 // command, and without them it would refuse the file or drop these entries. And when the file
 // goes away, only Passthrough knows them: see lost.
@@ -39,6 +39,7 @@ type receipt struct {
 	Mode     uint32            `json:"mode,omitempty"`            // of the file before MCPScope wrote its access token into it
 	Link     string            `json:"link,omitempty"`            // where a link led that the file, or its folder, replaced
 	Servers  map[string]string `json:"server_hashes,omitempty"`
+	Had      []string          `json:"had,omitempty"`           // for Codex: the servers that MCPScope took out of the file. See lateAnswers
 	ByEntry  bool              `json:"by_entry,omitempty"`      // Servers is complete, also when it is empty
 	Made     int               `json:"made_objects,omitempty"`  // groups that MCPScope made around its entries
 	Lines    []string          `json:"exclude_lines,omitempty"` // for .git/info/exclude
@@ -68,6 +69,12 @@ func (rec receipt) split(key string) (path, dir string, settings bool) {
 		path += name
 	}
 	return path, dir, settings
+}
+
+// whole reports whether version 0.3 or an older one wrote the file, which they did as a whole for two agents.
+func (rec receipt) whole(key string) bool {
+	_, _, settings := rec.split(key)
+	return rec.SHA != "" && !rec.ByEntry && (rec.Vendor == "claude" && !settings || rec.Vendor == "agy")
 }
 
 // object says where the servers are in a JSON file. dir is the folder that split returned.
@@ -162,7 +169,7 @@ func (r *reconciler) run() (retErr error) {
 	if err := r.keepLost(r.removedFolders()...); err != nil {
 		return err
 	}
-	if r.New != nil {
+	if r.New != nil && len(folders) > 1 { // none, when the folder of the repository is gone
 		r.beginAll(folders[1:], agents)
 	}
 	for _, dir := range folders {
@@ -270,7 +277,10 @@ func (r *reconciler) attachEach(dir string, agents []string) error {
 			return err
 		}
 	}
-	return nil
+	if r.clean || slices.Contains(r.repo.Vendors, "codex") {
+		return nil
+	}
+	return r.dropLateAnswers(dir)
 }
 
 // soonest are the agents in the order in which they read their files in a new worktree. A Codex that
@@ -331,25 +341,25 @@ func (r *reconciler) saveReceipts(path string, old []byte) ([]byte, error) {
 }
 
 // PutReceiptsBack restores what MCPScope knows about the files of a repository when a backup puts them
-// back. saved are the receipts of that time, back tells which of them are right again, and name is what
-// the repository is called from now on. back gets the key of a receipt and the folder of the repository
-// or worktree that it is about, or an exclude file and "". The lines there come back too, because the
-// files that they hide can hold the access token.
-func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved [][]byte, back func(key, folder string) bool, opts Options) error {
+// back. saved are the receipts of that time by the name of their repository, back tells which of them are
+// right again, and name is what the repository is called from now on. back gets the name that a receipt is
+// from, its key, and the folder of the repository or worktree that it is about, or an exclude file and "".
+// The lines there come back too, because the files that they hide can hold the access token.
+func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved map[string][]byte, back func(from, key, folder string) bool, opts Options) error {
 	r := lookAt(m, slug, opts)
 	path, old, err := r.loadReceipts()
 	if err != nil {
 		return err
 	}
-	maps.DeleteFunc(r.files, func(key string, rec receipt) bool { return rec.Vendor != "git" && back(key, rec.folder(key)) })
-	for _, text := range saved {
+	maps.DeleteFunc(r.files, func(key string, rec receipt) bool { return rec.Vendor != "git" && back(name, key, rec.folder(key)) })
+	for _, from := range sortedKeys(saved) {
 		var was map[string]receipt
-		if err := json.Unmarshal(text, &was); err != nil {
+		if err := json.Unmarshal(saved[from], &was); err != nil {
 			return fmt.Errorf("invalid receipt in the backup: %w", err)
 		}
 		for _, key := range sortedKeys(was) {
 			rec := was[key]
-			if !back(key, rec.folder(key)) {
+			if !back(from, key, rec.folder(key)) {
 				continue
 			}
 			if rec.Vendor != "git" {
@@ -409,20 +419,22 @@ func TakeReceipts(m *manifest.Manifest, from, slug string, opts Options) error {
 		return err
 	}
 	folders := Folders(m, slug)
-	theyWrote := func(key, folder string) bool { // when both know a file, the receipt of the last one fits better
+	theyWrote := func(_, key, folder string) bool {
 		rec, known := theirs.files[key]
 		if rec.Vendor == "git" {
 			return slices.ContainsFunc(folders, func(dir string) bool { p, _, _ := ExcludeFile(dir, "claude"); return p == key })
 		}
-		return known && slices.Contains(folders, folder) && rec.fit(key) >= ours.files[key].fit(key)
+		return known && slices.Contains(folders, folder)
 	}
 	for key, rec := range theirs.files {
 		if rec.Vendor == "git" { // a line that went away since then does not come back
 			rec.Lines = linesIn(key, rec.Lines)
-			theirs.files[key] = rec
+		} else {
+			rec = rec.and(ours.files[key], key)
 		}
+		theirs.files[key] = rec
 	}
-	return PutReceiptsBack(m, slug, slug, [][]byte{encode(theirs.files)}, theyWrote, opts)
+	return PutReceiptsBack(m, slug, slug, map[string][]byte{from: encode(theirs.files)}, theyWrote, opts)
 }
 
 // ForgetOutdated makes a repository forget the files of a folder in which nothing is left of what it wrote. The folder
@@ -443,7 +455,7 @@ func ForgetOutdated(m *manifest.Manifest, slug, folder string, opts Options) err
 func (rec receipt) outdated(key string) bool {
 	path, _, _ := rec.split(key)
 	text, _ := os.ReadFile(path)
-	return rec.Gone == "" && rec.fit(key) == 0 && digest(text) != rec.SHA
+	return rec.Gone == "" && len(rec.fit(key)) == 0 && digest(text) != rec.SHA
 }
 
 // Wrote reports whether a config file is still as MCPScope wrote it last, and whether nobody else worked on it since it
@@ -481,8 +493,25 @@ func ServersIn(receipts []byte, path string) []string {
 	return sortedKeys(files[path].Servers)
 }
 
-// fit counts the entries that are in the file as the receipt says.
-func (rec receipt) fit(key string) (n int) {
+// and joins two receipts about one file, because MCPScope can have written into it under two names. The one that fits
+// better is the newer one, and it knows what the other name had written. Version 0.3 did not look at that. There, what is
+// still in the file as the other one says is MCPScope's too, and a plain command does not show it.
+func (rec receipt) and(other receipt, key string) receipt {
+	fits, more := rec.fit(key), other.fit(key)
+	if len(more) > len(fits) {
+		rec, other, more = other, rec, fits
+	}
+	if rec.From == "" || other.From == "" {
+		all := map[string]string{}
+		maps.Copy(all, rec.Servers)
+		maps.Copy(all, more)
+		rec.Servers = all
+	}
+	return rec
+}
+
+// fit returns the entries that are in the file as the receipt says.
+func (rec receipt) fit(key string) map[string]string {
 	path, dir, _ := rec.split(key)
 	text, _ := os.ReadFile(path) // without the file nothing fits
 	now := map[string]string{}
@@ -496,12 +525,9 @@ func (rec receipt) fit(key string) (n int) {
 			now[name] = entryHash(decodeEntry(raw))
 		}
 	}
-	for name, hash := range rec.Servers {
-		if now[name] == hash {
-			n++
-		}
-	}
-	return n
+	fits := maps.Clone(rec.Servers)
+	maps.DeleteFunc(fits, func(name, hash string) bool { return now[name] != hash })
+	return fits
 }
 
 // Folders returns the folders whose config files MCPScope keeps for a connected repository: its
@@ -857,7 +883,7 @@ func (rec receipt) settled(key string) receipt {
 	}
 	path, _, _ := rec.split(key)
 	text, _ := os.ReadFile(path)
-	if now := digest(text); now != rec.Was && (now == rec.Next.SHA || rec.Next.fit(key) > rec.fit(key)) {
+	if now := digest(text); now != rec.Was && (now == rec.Next.SHA || len(rec.Next.fit(key)) > len(rec.fit(key))) {
 		return *rec.Next
 	}
 	rec.Next, rec.Was = nil, ""

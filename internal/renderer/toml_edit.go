@@ -208,6 +208,22 @@ func (d *tomlDoc) removeB3Markers() {
 	}
 }
 
+// giveBack takes the first settings of the owner, such as the model, out of the tables of MCPScope. Version 0.2 wrote
+// its tables first and the text of the owner behind them, after an empty line, so its last table had them.
+func (d *tomlDoc) giveBack() {
+	apart := false
+	for i, p := range d.parts {
+		switch {
+		case strings.HasPrefix(p.raw, "["):
+			apart = false
+		case p.id == "":
+			apart = true
+		case apart && d.owned[p.id]:
+			d.parts[i].id = ""
+		}
+	}
+}
+
 func (d tomlDoc) without(ids map[string]bool) string {
 	var b strings.Builder
 	for _, p := range d.parts {
@@ -430,9 +446,16 @@ func (d *tomlDoc) serverHashes(ids map[string]bool) map[string]string {
 	return out
 }
 
+// onlyAnswers returns the servers of which a config has nothing but answers.
+func (d *tomlDoc) onlyAnswers() []string {
+	servers, whole := d.entries(), d.serverHashes(nil)
+	maps.DeleteFunc(servers, func(id, _ string) bool { return whole[id] != "" })
+	return sortedKeys(servers)
+}
+
 // sameServers reports whether two configs have the same servers, and the same ones of MCPScope.
 func (d *tomlDoc) sameServers(o tomlDoc) bool {
-	return maps.Equal(d.owned, o.owned) && maps.Equal(d.serverHashes(nil), o.serverHashes(nil))
+	return maps.Equal(d.owned, o.owned) && maps.Equal(d.serverHashes(nil), o.serverHashes(nil)) && slices.Equal(d.onlyAnswers(), o.onlyAnswers())
 }
 
 func formatTomlKey(id string) string {

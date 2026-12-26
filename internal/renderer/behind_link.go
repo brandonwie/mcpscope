@@ -56,7 +56,7 @@ func (r *reconciler) moved(wt, v string) string {
 // command does not show whose it is, so there the receipt has to tell.
 func (r *reconciler) hasOwn(path string) bool {
 	text, _ := os.ReadFile(path)
-	return ownText.Match(text) || r.files[path].fit(path) > 0
+	return ownText.Match(text) || len(r.files[path].fit(path)) > 0
 }
 
 // forgetReplaced drops the records of files that a clean left alone because the owner has a link there now, when
@@ -138,6 +138,6 @@ func (r *reconciler) cleanMovedCodex(wt, v, key, path string) error {
 		return fmt.Errorf("MCPScope cannot edit it safely (%w)", err)
 	}
 	names, servers := enabledServersForVendor(r.m, r.repo, v)
-	_, kept := r.claimTables(&doc, r.files[key], wt, names, servers)
+	_, kept := r.claimTables(&doc, r.files[key], sharedJSON{vendor: v, wt: wt}, names, servers)
 	return r.apply(v, key, path, old, []byte(doc.without(doc.owned)), r.files[key], false, keptNote(kept))
 }
