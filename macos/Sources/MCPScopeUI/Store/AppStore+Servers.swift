@@ -23,9 +23,10 @@ extension AppStore {
         return setServer(server, in: repo, on: on, exposure: exposure, approved: nil)
     }
 
-    /// Asks before MCPScope may run the command of a local server. Returns false when nobody has to allow it.
+    /// Asks before MCPScope may run the command of a local server. Returns false when nobody has to allow it, and when the
+    /// server cannot run live: then the tool says why.
     private func askToRun(_ server: String, in repo: String, on: Bool, after news: String? = nil) -> Bool {
-        guard let row = repoServer(server, in: repo), !row.isRemote, row.allowDaemonStdio != true else { return false }
+        guard let row = repoServer(server, in: repo), !row.isRemote, row.allowDaemonStdio != true, canRunLive(server, in: repo) else { return false }
         let item = PendingItem.serverInRepo(server: server, repo: repo), seen = seen(item)
         ask("Let MCPScope run \(server)?",
             "MCPScope will run this command on your Mac, in the folder of \(repo), so that running sessions can use it. "
@@ -83,7 +84,8 @@ extension AppStore {
     /// Whether this server can reach sessions of this repo that already run (`Exposure.gateway`).
     public func canRunLive(_ server: String, in repo: String) -> Bool {
         guard let row = repoServer(server, in: repo), let repo = self.repo(repo) else { return false }
-        return (repo.isGatewayEnabled || row.isGateway) && (!row.isRemote || row.isDaemonProxied)
+        // The gateway serves every agent of the repo.
+        return (repo.isGatewayEnabled || row.isGateway) && (!row.isRemote || row.isDaemonProxied) && repo.agents(without: row).isEmpty
     }
 
     /// The row of the repo, or the row that the server would get there.

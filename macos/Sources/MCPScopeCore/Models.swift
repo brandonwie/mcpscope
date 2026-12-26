@@ -93,6 +93,8 @@ public protocol ServerFacts {
     var oauthStatus: String? { get }
     /// As `oauthStatus`, but also right for a paused server. Only the catalog of a newer tool has it.
     var accountStatus: String? { get }
+    /// The agents that may use this server, as in `RepoRow.vendors`. Nil when all may, and from an older tool.
+    var allowedAgents: [String]? { get }
 }
 
 extension ServerFacts {
@@ -172,6 +174,7 @@ public struct CatalogServerRow: Codable, Equatable, Identifiable, Sendable, Serv
     public let keyHeaders: [String]
     /// The names of the environment values of a local server. The values never leave the CLI.
     public let envNames: [String]
+    public let allowedAgents: [String]?
     public var isConnected: Bool { connected ?? brokerAlive }
     public var tokenExpiryDate: Date? { tokenExpiresAt.flatMap(Date.init(goTimestamp:)) }
 
@@ -191,6 +194,7 @@ public struct CatalogServerRow: Codable, Equatable, Identifiable, Sendable, Serv
         case usedBy = "used_by"
         case keyHeaders = "key_headers"
         case envNames = "env_names"
+        case allowedAgents = "vendors"
     }
 }
 
@@ -213,6 +217,10 @@ public struct RepoRow: Codable, Equatable, Identifiable, Sendable {
     public let worktrees: [Worktree]
     /// The folder is gone. An older CLI does not say, and then this is false.
     public var isMissing: Bool { pathExists == false }
+    /// The agents here that may not use this server.
+    public func agents(without server: some ServerFacts) -> [String] {
+        server.allowedAgents.map { allowed in vendors.filter { !allowed.contains($0) } } ?? []
+    }
 
     enum CodingKeys: String, CodingKey {
         case slug, path, vendors, servers, worktrees
@@ -248,9 +256,11 @@ public struct RepoServerRow: Codable, Equatable, Identifiable, Sendable, ServerF
     public let brokerAlive: Bool
     public var killed: Bool
     public let oauthStatus: String?
+    public let allowedAgents: [String]?
 
     enum CodingKeys: String, CodingKey {
         case name, transport, command, args, account, enabled, exposure, killed
+        case allowedAgents = "vendors"
         case stdioMode = "stdio_mode"
         case allowDaemonStdio = "allow_daemon_stdio"
         case authTier = "auth_tier"
@@ -268,7 +278,7 @@ extension RepoServerRow {
             allowDaemonStdio: server.allowDaemonStdio, command: server.command, args: server.args,
             authTier: server.authTier, account: server.account, enabled: enabled, exposure: exposure,
             brokerID: server.brokerID, brokerAlive: server.brokerAlive, killed: server.killed,
-            oauthStatus: server.oauthStatus
+            oauthStatus: server.oauthStatus, allowedAgents: server.allowedAgents
         )
     }
 }
