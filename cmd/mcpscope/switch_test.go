@@ -481,3 +481,38 @@ func TestRenderOfAnUnknownRepository(t *testing.T) {
 		t.Errorf("%s", out)
 	}
 }
+
+// Retrying `off <server> --remove` after a stop between saving the manifest and rendering must
+// finish updating drifted config files and remove leftover temporary files instead of reporting
+// that nothing changed.
+func TestOffRemoveRetryFinishesDriftedConfigAndTemp(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Chdir(home)
+	succeeds(t, "on postgres-local --repo web-app")
+
+	// Simulate a stop right after manifest.Save deleted postgres-local from web-app, while
+	// .mcp.json and .codex/config.toml still contain it and a temp file sits beside them.
+	m := readManifest(t, path)
+	delete(m.Repos["web-app"].Servers, "postgres-local")
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	tmp := filepath.Join(home, "web-app", ".codex", ".mcpscope-12345.tmp")
+	writeFile(t, tmp, "partial")
+
+	out := succeeds(t, "off postgres-local --remove --repo web-app", "Took postgres-local off the list of web-app.")
+	if strings.Contains(out, "nothing changed") {
+		t.Fatalf("retry reported nothing changed: %s", out)
+	}
+	for _, rel := range []string{".mcp.json", ".codex/config.toml"} {
+		if text := readFile(t, filepath.Join(home, "web-app", rel)); strings.Contains(text, "postgres-local") {
+			t.Errorf("stale postgres-local remained in %s:\n%s", rel, text)
+		}
+	}
+	if _, err := os.Stat(tmp); !os.IsNotExist(err) {
+		t.Errorf("leftover temp file still exists: %v", err)
+	}
+	// A subsequent retry with clean files reports nothing changed.
+	succeeds(t, "off postgres-local --remove --repo web-app", "postgres-local is not on the list of web-app, so nothing changed.")
+}

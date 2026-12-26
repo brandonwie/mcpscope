@@ -81,6 +81,37 @@ func (r *disallowReport) change(path string) error {
 		}
 		srv := after.Servers[r.Server]
 		if r.had = srv.AllowDaemonStdio; !r.had {
+			var failed error
+			for _, slug := range slices.Sorted(maps.Keys(after.Repos)) {
+				repo := after.Repos[slug]
+				toggle, listed := repo.Servers[r.Server]
+				if !listed || len(repo.Vendors) == 0 {
+					continue
+				}
+				check, err := renderer.Render(after, renderer.Options{RepoFilter: slug, CheckOnly: true})
+				if err != nil || !check.Drifted {
+					continue
+				}
+				r.had = true
+				if toggle.Enabled {
+					r.ChangedRepos = append(r.ChangedRepos, slug)
+				}
+				rep, err := renderer.Render(after, renderer.Options{RepoFilter: slug, EnsureExclude: true})
+				if err != nil {
+					failed = errors.Join(failed, err)
+					continue
+				}
+				r.Notes = append(r.Notes, rep.News()...)
+				for _, a := range rep.Actions {
+					if refused(a) {
+						r.Left = append(r.Left, migrate.FileNote{Agent: a.Vendor, Path: a.Path, Reason: a.Detail, Repair: a.Repair})
+					}
+				}
+			}
+			if failed != nil {
+				r.outdated = outdated(failed)
+				r.Outdated = r.outdated.Error()
+			}
 			return nil
 		}
 		managed := srv.UsesDaemonStdio()

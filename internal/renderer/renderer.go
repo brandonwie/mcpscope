@@ -61,11 +61,14 @@ type Options struct {
 	// Writing gets each change of a place that other programs and people use too, right before it happens, and do
 	// makes it. So a backup knows what MCPScope did, and does not have to look for it afterwards.
 	Writing func(w Write, do func() error) error
-	clean   bool                   // take MCPScope's entries out again
-	agents  []string               // only these agents; nil means those of the repository
-	trial   bool                   // see wayOut
-	git     map[string]*gitAnswers // the answers of Git about each folder
-	texts   map[string][]byte      // what a pass that only looks would write, nil for a file that goes away
+	// Ready is asked directly before ReplaceFile renames or removes a file, so a caller can abort with
+	// ErrFileChanged if Git changed the working tree's index or lock since Git was asked.
+	Ready  func() error
+	clean  bool                   // take MCPScope's entries out again
+	agents []string               // only these agents; nil means those of the repository
+	trial  bool                   // see wayOut
+	git    map[string]*gitAnswers // the answers of Git about each folder
+	texts  map[string][]byte      // what a pass that only looks would write, nil for a file that goes away
 }
 
 // Write is such a change.
@@ -319,7 +322,14 @@ func Again(edit func() error) error {
 // file comes last, when the new text is complete on the disk. That takes some time, and Claude Code writes its
 // settings all day: a change in between would be gone without a word.
 func (o Options) ReplaceFile(path string, old, data []byte, mode os.FileMode) error {
-	ready := func() error { return unchanged(path, old) }
+	ready := func() error {
+		if o.Ready != nil {
+			if err := o.Ready(); err != nil {
+				return err
+			}
+		}
+		return unchanged(path, old)
+	}
 	_, link := os.Readlink(path) // one that leads nowhere reads like no file, and the new one takes its place
 	return o.writing(Write{Path: path, Text: data, Mode: mode}, func() error {
 		if data != nil {
@@ -347,6 +357,18 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
 // NewFile writes a file where nothing is. When something is there by now, it is ErrFileChanged.
 func NewFile(path string, data []byte, mode os.FileMode) error {
 	return writeFile(path, data, mode, true, true, func() error { return nil })
+}
+
+// WriteFile writes a file atomically, using exclusive publication when free is true and running
+// o.Ready right before the rename or link.
+func (o Options) WriteFile(path string, data []byte, mode os.FileMode, free bool) error {
+	ready := func() error {
+		if o.Ready != nil {
+			return o.Ready()
+		}
+		return nil
+	}
+	return writeFile(path, data, mode, free, true, ready)
 }
 
 // writeFile writes a file in one step, so that nobody can read a part of it. free says that the caller saw nothing at

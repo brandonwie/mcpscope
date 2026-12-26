@@ -142,6 +142,7 @@ extension AppStore {
             do {
                 try await checkNothingElse(since: seen)
                 let result = try await backend.takeOff(server: server, repo: slug)
+                recordSwitchRender(result, in: slug)
                 warn(undo.text, about: item, after: result)
             } catch {
                 forget(undo)

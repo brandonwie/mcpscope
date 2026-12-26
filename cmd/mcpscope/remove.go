@@ -27,14 +27,13 @@ func setupRemove(fs *flag.FlagSet) action {
 		_, known := m.Servers[name]
 		if _, repo := m.Repos[name]; !known && repo {
 			return fmt.Errorf("%s is a repository and not a server. Disconnect it with: mcpscope remove-repo %s", name, name)
-		} else if !known {
-			return unknownServer(m, name)
 		}
 		rep, err := migrate.RemoveServer(migrate.RemoveOptions{ManifestPath: *path, StateDir: *state, Server: name, DryRun: *dryRun})
-		if errors.Is(err, migrate.ErrNoServer) { // another command took it out just now
+		if errors.Is(err, migrate.ErrNoServer) { // not in settings (or another command took it out just now)
 			if _, gone := loadServer(*path, name); gone != nil {
 				return gone
 			}
+			return unknownServer(m, name)
 		}
 		if err != nil {
 			return err
@@ -66,7 +65,7 @@ func setupRemove(fs *flag.FlagSet) action {
 
 // printRemoval says what a removal did. m has the settings from before it.
 func printRemoval(r *migrate.RemoveReport, m *manifest.Manifest) {
-	srv := m.Servers[r.Server]
+	srv, had := m.Servers[r.Server]
 	where, off := "in no repository", except(r.Repos, r.On)
 	switch {
 	case len(r.On) > 0 && len(off) > 0:
@@ -95,9 +94,9 @@ func printRemoval(r *migrate.RemoveReport, m *manifest.Manifest) {
 	if len(r.SharedWith) > 0 {
 		say("  Its key stays, because %s %s it too.\n", inWords(r.SharedWith), oneOrMany(r.SharedWith, "uses", "use"))
 	}
-	if !throughService(srv) {
+	if had && !throughService(srv) {
 		say("  Each agent connects to %s by itself, and MCPScope does not change that.\n", r.Server)
-	} else if startedByAgent(srv) && slices.ContainsFunc(r.On, func(slug string) bool {
+	} else if had && startedByAgent(srv) && slices.ContainsFunc(r.On, func(slug string) bool {
 		return len(m.Repos[slug].Vendors) > 0 && m.Repos[slug].Servers[r.Server].EffectiveExposure() == "native"
 	}) {
 		say("  Agents that run now keep it until their session ends.\n")

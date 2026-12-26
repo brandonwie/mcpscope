@@ -176,6 +176,7 @@ func (r *restoration) inTheWay(item *BackedUpItem) string {
 			return "there is something else in its place"
 		}
 	}
+	r.watchDir(dir)
 	if _, err := gitrepo.Locate(dir); !errors.Is(err, gitrepo.ErrNotGit) && renderer.IsGitTracked(dir, strings.TrimPrefix(path, dir+"/")) {
 		return "Git shares that file"
 	}
@@ -213,11 +214,25 @@ func (r *restoration) changeServers(c *change) error {
 		var text []byte
 		var notes []string
 		changed := false
-		err := c.editFile(item.OriginalPath, 0, func(now []byte) (_ []byte, err error) {
-			text, notes, err = r.withServers(item, now)
-			changed = !sameText(text, now)
-			return text, err
+		skipped := false
+		retry := false
+		err := renderer.Again(func() error {
+			ready, gitNote := r.gitGuard(item, nil, retry)
+			retry = true
+			if gitNote != "" {
+				r.rep.Skipped = append(r.rep.Skipped, gitNote)
+				skipped = true
+				return nil
+			}
+			return c.editFileOnce(item.OriginalPath, 0, ready, func(now []byte) (_ []byte, err error) {
+				text, notes, err = r.withServers(item, now)
+				changed = !sameText(text, now)
+				return text, err
+			})
 		})
+		if skipped {
+			continue
+		}
 		if err != nil {
 			return err
 		}

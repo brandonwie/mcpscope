@@ -43,6 +43,9 @@ private struct ServerRepositoryRow: View {
                 }
             }
             if row.enabled { TestLine(server: server, repo: repo) }
+            if !row.enabled, let kept = store.stillStartedNote(of: server.name, in: repo.slug) {
+                Text(kept).font(.detail).foregroundStyle(.detail).fixedSize(horizontal: false, vertical: true)
+            }
         }
         .contextMenu {
             Button("Open \(repo.slug)") { store.route = .repos(repo.slug) }
@@ -60,8 +63,17 @@ private struct ServerRepositoryRow: View {
         } else if repo.isMissing {
             Text("\(isOn), but the folder is missing").help(repo.shortPath)
         } else if row.enabled, store.hasSwitch(row, in: repo) {
-            ServerModeMenu(server: row, repo: repo, label: "Changes in \(repo.slug)",
-                           title: store.waitsForNewSession(server.name, in: repo.slug) ? "From the next session" : nil)
+            HStack(spacing: 5) {
+                if repo.isCutOff(row) { GlyphView(glyph: .problem, size: 12) }
+                ServerModeMenu(server: row, repo: repo, label: "Changes in \(repo.slug)",
+                               title: repo.isCutOff(row) ? "Live, gateway off"
+                                   : store.waitsForNewSession(server.name, in: repo.slug) ? "From the next session" : nil)
+            }
+        } else if let state = store.state(of: row, in: repo), let glyph = state.glyph {
+            HStack(spacing: 5) {
+                GlyphView(glyph: glyph, size: 12)
+                Text(state.word)
+            }
         } else {
             Text(row.signIn == .byAgent ? isOn : store.state(of: row, in: repo)?.word ?? isOn)
         }

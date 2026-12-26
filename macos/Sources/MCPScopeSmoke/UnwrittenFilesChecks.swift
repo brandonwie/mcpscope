@@ -90,5 +90,44 @@ extension MCPScopeSmoke {
         cli.state.revision += 1
         await store.refresh().value
         try expect(headline("web-app", store).button == "Rewrite Config Files", "the next time it can have another cause")
+        try await checkRepoScopedFileStatus(cli, store)
+    }
+
+    /// A repo-scoped `file_changed` or `files_old` status item must only suppress config-file lines of that repo,
+    /// keep concise non-terminal wording in the panel, and hold its place when solved under the pointer.
+    private static func checkRepoScopedFileStatus(_ cli: PageBackend, _ store: AppStore) async throws {
+        cli.files = [("docs-site", "claude", ".mcp.json", "refused_drift", "somebody changed the entry notion")]
+        cli.checks = [("render.drift", "fail", "x", "Some config files are out of date: a.", "x")]
+        cli.problem = [
+            "code": "file_changed", "severity": "warning", "repo": "web-app",
+            "command": "mcpscope adopt ~/web-app --vendors codex",
+            "title": "A config file of web-app needs a look",
+            "detail": "~/web-app/.mcp.json: somebody changed the entry notion. MCPScope leaves it alone, so Claude Code may not get the right servers there. Put it right yourself, or use the command: it connects web-app without Claude Code.",
+        ]
+        cli.state.revision += 1
+        await store.refresh().value
+        await store.loadHealth().value
+        await store.loadAudit().value
+
+        try expect(headline("docs-site", store).title == "1 config file needs a look" && headline("docs-site", store).glyph == .problem,
+                   "another repo's config-file problem is not hidden: \(headline("docs-site", store))")
+        try expect(store.overviewAnswer.lines.map(\.title) == ["A config file of web-app needs a look", "1 config file needs a look"],
+                   "Overview shows both repositories: \(store.overviewAnswer)")
+        try expect(store.healthSummary.findings.map(\.title) == ["A config file of web-app needs a look", "A config file of docs-site was changed by hand"],
+                   "Health keeps web-app status item when configFiles only covers docs-site: \(store.healthSummary.findings)")
+
+        let panel = PanelModel(store: store)
+        panel.remember(panel.lines)
+        panel.isPointerInside = true
+        let first = panel.lines[0].line
+        try expect(first.detail == "MCPScope leaves it alone. Agents there may not follow the switches."
+            && first.detail?.contains("use the command") == false, "no raw terminal prose in panel: \(first)")
+
+        cli.problem = nil
+        cli.state.revision += 1
+        await store.refresh().value
+        try expect(panel.lines.count == 1 && panel.lines[0].line.title == "web-app has its config files"
+            && panel.lines[0].line.glyph == .fine && panel.lines[0].solvedFrom == first,
+                   "resolved file_changed holds its place and room while pointer is inside: \(panel.lines)")
     }
 }

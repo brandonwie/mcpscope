@@ -212,6 +212,29 @@ extension MCPScopeSmoke {
         try says("sentry", "Paused", "On only in docs-site (read only), so no agent misses it.", .paused)
         try says("linear", "Signed out", "Off in every repository, so no agent misses it.", nil)
         try says("github", "Not in use", "Off in every repository.", nil)
+
+        // A live server cut off by a disabled gateway must not report green Works on the Servers page.
+        shelf.repos = [
+            ["slug": "api-server", "gateway_enabled": true, "servers": [Shelf.use("notion", on: true, "gateway")]],
+            ["slug": "web-app", "gateway_enabled": false, "servers": [Shelf.use("notion", on: true, "gateway")]],
+        ]
+        shelf.attention = [
+            ["code": "gateway_off", "severity": "warning", "title": "No agent gets notion in web-app", "repo": "web-app",
+             "detail": "The gateway is off. Agents need it for live servers.",
+             "command": "mcpscope toggle web-app notion on --exposure native",
+             "effect": "After the command, new sessions get notion without the gateway."],
+        ]
+        await store.refresh().value
+        let cutRow = try row(store, "notion")
+        try expect(cutRow.state == ServerState("Not working", .problem) && cutRow.needsAttention,
+                   "table row and Needs Attention agree with Repository: \(cutRow)")
+        try says("notion", "No agent gets notion in web-app",
+                 "The gateway is off. Agents need it for live servers. Choose In New Sessions below.", .problem)
+        try expect(lines("notion")[0].button == nil, "no jump button when In New Sessions is right below")
+        shelf.attention = []
+        await store.refresh().value
+        try says("notion", "No agent gets notion in web-app",
+                 "The gateway is off. Agents need it for live servers. Choose In New Sessions below.", .problem)
     }
 
     private static func checkServerAccount() async throws {
@@ -329,7 +352,13 @@ extension MCPScopeSmoke {
 
     private static func checkKeyEntries() throws {
         var one = KeyEntries(headers: [])
-        try expect(one.missing == "Enter the key." && one.fields.count == 1, "a header that the user can name")
+        try expect(one.missing == "Enter the key." && one.fields.count == 1 && one.initialFocus == "" && one.prompt(for: "") == "Enter key",
+                   "a header that the user can name")
+        var several = KeyEntries(headers: ["X-Api-Key", "X-Application-Key"])
+        try expect(several.initialFocus == "X-Api-Key" && several.prompt(for: "X-Api-Key") == "Enter key", "first focus and prompt on multi-key form")
+        several["X-Api-Key"] = "abc"
+        several.markSaved(("X-Api-Key", "abc"))
+        try expect(several.prompt(for: "X-Api-Key") == "Saved" && several.prompt(for: "X-Application-Key") == "Enter key", "saved prompt stays distinct")
         one[""] = " abc\n"
         try expect(one.hint != nil && one.missing == nil, "a hint for a key without Bearer")
         one.newHeader = " X-API-Key "

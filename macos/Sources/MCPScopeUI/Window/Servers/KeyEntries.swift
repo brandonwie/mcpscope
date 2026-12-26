@@ -21,6 +21,12 @@ public struct KeyEntries: Equatable, Sendable {
 
     public var fields: [String] { headers.isEmpty ? [""] : headers }
 
+    /// The field that gets the keyboard when the form opens.
+    public var initialFocus: String? { fields.first }
+
+    /// A quiet placeholder for a `SecureField` inside a grouped form, where empty fields have no border of their own.
+    public func prompt(for field: String) -> String { saved.contains(field) ? "Saved" : "Enter key" }
+
     /// What the user still has to enter. An empty field beside another one keeps the key that is saved for it.
     public var missing: String? {
         if headers.isEmpty, let problem = HeaderName.problem(newHeader) { return problem }

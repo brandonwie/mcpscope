@@ -365,8 +365,10 @@ public struct CLIRunner: Sendable {
         try report(await runToEnd(["render", "--json"] + manifestArgs()))
     }
 
+    /// Ends with 1 when it has to leave a file alone, and still writes the others and prints the report.
+    @discardableResult
     public func render(repo: String) async throws -> ConfigFilesReport {
-        try decode(await change(["render", "--repo", repo, "--json"] + manifestArgs()))
+        try report(await runToEnd(["render", "--repo", repo, "--json"] + manifestArgs()))
     }
 
     public func migrateHome(dryRun: Bool = false) async throws -> MigrateHomeResult {

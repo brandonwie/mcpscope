@@ -54,7 +54,12 @@ extension AppStore {
         guard let server = server(name) else { return line("Not in use", use.sentence + ".") }
         if let state = state(of: server) {
             if state.glyph == .working { return line("Signing in to \(name)", "Finish the sign-in in your browser.", .working) }
-            return line(state.word, use.active.isEmpty ? "\(use.sentence), so no agent misses it." : use.sentence, state.glyph)
+            if !use.cutOff.isEmpty, trouble(with: server) == nil {
+                return line("No agent gets \(name) in \(use.cutOff.inWords)",
+                            "The gateway is off. Agents need it for live servers. Choose In New Sessions below.", .problem)
+            }
+            let isMissed = !use.active.isEmpty || !use.cutOff.isEmpty
+            return line(state.word, isMissed ? use.sentence : "\(use.sentence), so no agent misses it.", state.glyph)
         }
         let failed = failedTests(of: server)
         if let repo = failed.first {

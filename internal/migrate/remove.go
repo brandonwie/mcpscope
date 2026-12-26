@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
@@ -52,6 +53,7 @@ type removal struct {
 	store         *oauth.Store                 // nil when it cannot have anything of the server
 	ownKey        func(oauth.TokenRecord) bool // finds the keys that go away
 	ownSignIn     func(oauth.TokenRecord) bool // and the sign-ins
+	finishRec     *BackupRecord                // non-nil when finishing a stopped removal's vault cleanup
 }
 
 // RemoveServer takes a server out of the catalog and out of every repository, and forgets its
@@ -107,7 +109,7 @@ func (r *removal) plan() (err error) {
 	}
 	srv, known := r.before.Servers[r.Server]
 	if !known {
-		return fmt.Errorf("%w: %s", ErrNoServer, r.Server)
+		return r.planStopped()
 	}
 	r.after = cloneManifest(r.before)
 	delete(r.after.Servers, r.Server)
@@ -139,6 +141,46 @@ func (r *removal) plan() (err error) {
 	}
 	r.planAccount(srv)
 	return nil
+}
+
+// planStopped checks whether an earlier removal of r.Server stopped after saving the manifest and
+// left the server's key or sign-in in the vault, so retrying remove can finish it cleanly.
+func (r *removal) planStopped() error {
+	all, err := ListBackups(r.StateDir)
+	if err != nil {
+		return fmt.Errorf("%w: %s", ErrNoServer, r.Server)
+	}
+	for i := range all {
+		rec := &all[i]
+		if rec.Kind != "remove" || rec.Server != r.Server || !rec.isOpen(all, r.ManifestPath) {
+			continue
+		}
+		bundle := filepath.Join(backupsRoot(r.StateDir), rec.ID)
+		before, _, err := rec.manifests(bundle)
+		if err != nil {
+			continue
+		}
+		srv, had := before.Servers[r.Server]
+		if !had {
+			continue
+		}
+		r.after = cloneManifest(r.before)
+		r.before = before
+		for _, slug := range usersOf(before, r.Server) {
+			r.rep.Repos = append(r.rep.Repos, slug)
+			if before.Repos[slug].Servers[r.Server].Enabled {
+				r.rep.On = append(r.rep.On, slug)
+			}
+		}
+		r.planAccount(srv)
+		if !r.rep.SignedOut {
+			return fmt.Errorf("%w: %s", ErrNoServer, r.Server)
+		}
+		r.rep.BackupID = rec.ID
+		r.finishRec = rec
+		return nil
+	}
+	return fmt.Errorf("%w: %s", ErrNoServer, r.Server)
 }
 
 // changedAgents returns the agents whose config files a plan of the renderer is about.
@@ -219,6 +261,9 @@ func keyUsers(m *manifest.Manifest, ref, address string) (names []string) {
 
 // save makes the change. The caller holds the locks. keys is nil when the key store stays as it is.
 func (r *removal) save(keys *oauth.Writer) (err error) {
+	if r.finishRec != nil {
+		return r.finishStopped(keys)
+	}
 	if keys != nil {
 		r.look(keys.Has) // the service can have saved an account while this waited for the lock
 	}
@@ -250,15 +295,16 @@ func (r *removal) save(keys *oauth.Writer) (err error) {
 				return err
 			})
 		}
-		return inOrder(append(steps, func() error { return manifest.Save(r.ManifestPath, r.after) })...)
-	}, func() error { // No backup holds the sign-in.
-		if keys == nil {
-			return nil
+		steps = append(steps, func() error { return manifest.Save(r.ManifestPath, r.after) })
+		if keys != nil {
+			steps = append(steps, func() error { // No backup holds the sign-in.
+				if err := keys.Swap(r.own, nil); err != nil {
+					return fmt.Errorf("cannot delete what the key store has of %s: %w", r.Server, err)
+				}
+				return nil
+			})
 		}
-		if err := keys.Swap(r.own, nil); err != nil {
-			return fmt.Errorf("cannot delete what the key store has of %s: %w", r.Server, err)
-		}
-		return nil
+		return inOrder(steps...)
 	})
 	if err != nil {
 		return err
@@ -269,6 +315,19 @@ func (r *removal) save(keys *oauth.Writer) (err error) {
 		return e.Name == r.Server || srv.URL != "" && urlsEquivalent(e.server().URL, srv.URL)
 	}))...)
 	return nil
+}
+
+// finishStopped deletes leftover vault entries from an interrupted removal and marks its backup complete.
+func (r *removal) finishStopped(keys *oauth.Writer) error {
+	if keys != nil {
+		r.look(keys.Has)
+		if err := keys.Swap(r.own, nil); err != nil {
+			return fmt.Errorf("cannot delete what the key store has of %s: %w", r.Server, err)
+		}
+	}
+	r.finishRec.SignedOut = r.finishRec.SignedOut || r.rep.SignIn
+	r.finishRec.CompletedAt = time.Now().UTC().Format(time.RFC3339)
+	return saveReceipt(filepath.Join(backupsRoot(r.StateDir), r.finishRec.ID), r.finishRec)
 }
 
 // capture saves everything that the removal changes. Of the key store it saves only the keys of the

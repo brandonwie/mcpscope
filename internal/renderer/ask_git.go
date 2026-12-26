@@ -6,15 +6,16 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 )
 
 // gitAnswers is what Git says about the config files of all agents in one folder.
 type gitAnswers struct {
-	index     string            // see gitrepo.IndexState, from before the questions
-	asked     map[string]string // what Git was asked about for each agent
-	shared    []string          // see gitrepo.Shared
+	watch     gitrepo.IndexWatch // from before the questions
+	asked     map[string]string  // what Git was asked about for each agent
+	shared    []string           // see gitrepo.Shared
 	sharedErr error
 	seen      map[string]string // see seenByGit
 	unhidden  map[string]bool   // the same
@@ -27,11 +28,10 @@ type gitAnswers struct {
 // is done. It does not wait for the answers. After a change of the index, such as a switch to a branch that
 // shares a config file, it asks again.
 func (r *reconciler) askGit(wt string) *gitAnswers {
-	index := gitrepo.IndexState(wt)
-	if g := r.git[wt]; g != nil && g.index == index {
+	if g := r.git[wt]; g != nil && !g.watch.Changed() {
 		return g
 	}
-	g := &gitAnswers{index: index, asked: map[string]string{}}
+	g := &gitAnswers{watch: gitrepo.WatchIndex(wt), asked: map[string]string{}}
 	var paths []string
 	for _, v := range Agents {
 		path := hiddenFiles[v]
@@ -61,6 +61,25 @@ func (r *reconciler) knowGit(wt string, g *gitAnswers) {
 		r.git = map[string]*gitAnswers{}
 	}
 	r.git[wt] = g
+}
+
+// gitChanged reports whether Git's index or index.lock for wt changed since askGit ran.
+func (r *reconciler) gitChanged(wt string) bool {
+	if wt == "" {
+		return false
+	}
+	g := r.git[wt]
+	return g != nil && g.watch.Changed()
+}
+
+// settleRetry drops cached Git answers for wt and waits a bounded time for any index.lock
+// before the next attempt asks Git again.
+func (r *reconciler) settleRetry(wt string) {
+	delete(r.git, wt)
+	r.seenNow = nil
+	if !r.CheckOnly && !r.DryRun {
+		r.lock = gitrepo.WaitLock(wt, time.Second)
+	}
 }
 
 // GitFiles returns the files that decide which config files Git can see in a folder: the index, and each place for

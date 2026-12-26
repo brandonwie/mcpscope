@@ -65,6 +65,7 @@ private struct ServerWithSwitch: View {
                 TestFindings(problems: own.problems, notes: own.notes, repo: repo,
                              offered: above.union(shared.problems.filter(result.problems.contains).map(\.repair)), first: first)
             }
+            if let kept = store.stillStartedNote(of: server.name, in: repo.slug) { Text(kept).detailText() }
             if let reason { Text(reason).detailText() }
         }
     }

@@ -538,3 +538,132 @@ func TestARestoreOfAMoveLeavesTheEntriesBehindTheLinks(t *testing.T) {
 		t.Errorf("%q", rep.Skipped)
 	}
 }
+
+// Switching to a branch that tracks .mcp.json during a restore of a disconnect must not write
+// MCPScope's access token into the tracked file.
+func TestRestoreRefusesTrackedFileAfterBranchSwitch(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.git(web, "checkout", "-q", "-b", "tracked")
+	tracked := `{"branch":"tracked","mcpServers":{` + postgresEntry + `}}` + "\n"
+	s.write(filepath.Join(web, ".mcp.json"), tracked)
+	s.git(web, "add", ".mcp.json")
+	s.git(web, "commit", "-q", "-m", "track mcp")
+	s.git(web, "checkout", "-q", "main")
+
+	s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"claude"} })
+	disc := s.disconnect("web-app", true)
+
+	// Switch to the tracked branch right before putFileBack runs (step 3 in restoration.apply).
+	oldStep := atStep
+	defer func() { atStep = oldStep }()
+	switched := false
+	atStep = func(n int) error {
+		if n == 3 && !switched {
+			switched = true
+			s.git(web, "checkout", "-q", "-f", "tracked")
+		}
+		return nil
+	}
+	rep := s.restore(disc.BackupID)
+	if !switched {
+		t.Fatal("checkout hook did not fire")
+	}
+	if got := s.read(filepath.Join(web, ".mcp.json")); got != tracked {
+		t.Fatalf("tracked .mcp.json was modified during restore: got %q, want %q", got, tracked)
+	}
+	if !slices.ContainsFunc(rep.Skipped, func(note string) bool {
+		return strings.Contains(note, "Git shares") || strings.Contains(note, "Git tracks")
+	}) {
+		t.Errorf("expected refusal note in Skipped, got %q", rep.Skipped)
+	}
+}
+
+// Restoring a connect backup that replaces a gitignored user config must keep .mcpscope-*.tmp
+// in .git/info/exclude while fileSteps writes temporary files, and remove it again at the end.
+func TestRestoreKeepsTempLineDuringFileWrites(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.write(filepath.Join(web, ".gitignore"), ".mcp.json\n")
+	s.git(web, "add", ".gitignore")
+	s.git(web, "commit", "-q", "-m", "ignore mcp")
+	mine := `{"mcpServers":{"notion":{"type":"http","url":"https://mcp.notion.com/mcp"},` + postgresEntry + `}}` + "\n"
+	s.write(filepath.Join(web, ".mcp.json"), mine)
+	before := s.work()
+
+	connect := s.connect(web, with("notion"), func(o *AdoptOptions) {
+		o.Vendors = []string{"claude"}
+		o.TakeoverForeign = true
+	})
+
+	exclude := filepath.Join(web, ".git", "info", "exclude")
+	oldStep := atStep
+	defer func() { atStep = oldStep }()
+	seen := ""
+	atStep = func(n int) error {
+		if n == 3 && seen == "" {
+			seen = s.read(exclude)
+		}
+		return nil
+	}
+	rep := s.restore(connect.BackupID)
+	if !strings.Contains(seen, renderer.TempLine) {
+		t.Fatalf("expected %q in .git/info/exclude before fileSteps, got %q", renderer.TempLine, seen)
+	}
+	if got := s.read(exclude); strings.Contains(got, renderer.TempLine) {
+		t.Fatalf("expected %q removed from .git/info/exclude after restore, got %q", renderer.TempLine, got)
+	}
+	if len(rep.Skipped) != 0 {
+		t.Errorf("unexpected skipped notes: %q", rep.Skipped)
+	}
+	s.same("after restore", s.work(), before)
+	again := s.restore(connect.BackupID)
+	if again.UndoBackupID != "" || len(again.RestoredItems)+len(again.RemovedPaths) != 0 {
+		t.Errorf("expected second restore to do nothing, got %+v", again)
+	}
+}
+
+// Restoring an import stopped after writing a key to the vault and before saving manifest.json
+// must remove the orphaned key from the vault, report the change, and not leave an unfinished warning.
+func TestRestoreStoppedOnboardRemovesOrphanedKey(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	claude := filepath.Join(s.home, ".claude.json")
+	s.write(claude, `{"mcpServers": {`+notionEntry+`, "sentry": {"type": "http", "url": "https://mcp.sentry.dev/mcp", "headers": {"X-Api-Key": "key-1"}}}}`)
+
+	// Step 0 writes sentry's key to the vault; step 1 saves manifest.json.
+	if !s.stopAt(1, func() { s.importSentry(claude) }) {
+		t.Fatal("importSentry did not stop before manifest.Save")
+	}
+	last := s.last()
+	if _, ok := s.settings().Servers["sentry"]; ok {
+		t.Fatal("expected sentry to be absent from manifest.json after stop before step 1")
+	}
+	if _, ok := s.keys().GetHeader(sentryRef, "https://mcp.sentry.dev/mcp"); !ok {
+		t.Fatal("expected sentry key to be in vault after step 0")
+	}
+	if unfinished := UnfinishedChanges(s.state, s.path); len(unfinished) == 0 || !strings.Contains(unfinished[0].Note, "import") {
+		t.Fatalf("expected unfinished import warning, got %+v", unfinished)
+	}
+
+	rep := s.restore(last.ID)
+	if len(rep.Skipped) != 0 {
+		t.Errorf("unexpected skipped notes: %q", rep.Skipped)
+	}
+	if len(rep.RestoredItems) == 0 || rep.UndoBackupID == "" {
+		t.Errorf("expected restore to report vault cleanup, got %+v", rep)
+	}
+	if _, ok := s.keys().GetHeader(sentryRef, "https://mcp.sentry.dev/mcp"); ok {
+		t.Error("orphaned sentry key remained in vault after restore")
+	}
+	if unfinished := UnfinishedChanges(s.state, s.path); len(unfinished) != 0 {
+		t.Errorf("unexpected unfinished changes after restore: %+v", unfinished)
+	}
+	// A second restore does nothing.
+	again := s.restore(last.ID)
+	if again.UndoBackupID != "" || len(again.RestoredItems)+len(again.RemovedPaths) != 0 {
+		t.Errorf("expected second restore to do nothing, got %+v", again)
+	}
+}

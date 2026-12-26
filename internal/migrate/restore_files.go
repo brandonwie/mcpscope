@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -199,6 +200,10 @@ func (r *restoration) obstacle(item *BackedUpItem, now BackedUpItem, text []byte
 	case now.EntryType == "file" && item.EntryType == "dir" && !left:
 		return path, item.unlikeBefore() + ", because it is a file now."
 	}
+	if lock := gitrepo.Settled(dir, time.Second); lock != "" {
+		return path, fmt.Sprintf("%s stays as it is, because Git is changing this folder at the moment. If no Git command runs here, delete %s.", renderer.Tilde(path), lock)
+	}
+	r.watchDir(dir)
 	tracked, _ := renderer.GitTracked(dir, rel)
 	switch {
 	case !tracked, now.EntryType == "absent" && item.EntryType == "dir" && item.AfterSHA256 == "": // version 0.3 took such a plugin away
@@ -364,6 +369,76 @@ func (r *restoration) fileSteps() (steps []func() error) {
 	return steps
 }
 
+// watchDir remembers the working tree index state before Git is asked, unless a fresh snapshot is already recorded.
+func (r *restoration) watchDir(dir string) gitrepo.IndexWatch {
+	if r.watches == nil {
+		r.watches = map[string]gitrepo.IndexWatch{}
+	}
+	if w, ok := r.watches[dir]; ok && !w.Changed() {
+		return w
+	}
+	w := gitrepo.WatchIndex(dir)
+	r.watches[dir] = w
+	return w
+}
+
+// gitGuard checks that Git has not started changing or tracking item's folder since plan time.
+// In the normal case (no retry and index unchanged) it runs only stat calls; on a change or retry
+// it waits a bounded time for index.lock and re-asks Git before returning a pre-rename guard.
+func (r *restoration) gitGuard(item *BackedUpItem, saved []byte, retry bool) (ready func() error, note string) {
+	if item.Kind == "global_config" {
+		return nil, ""
+	}
+	dir, path := item.folder(), item.OriginalPath
+	if dir == "" {
+		return nil, ""
+	}
+	if r.watches == nil {
+		r.watches = map[string]gitrepo.IndexWatch{}
+	}
+	w, ok := r.watches[dir]
+	if !retry && ok && !w.Changed() {
+		return func() error {
+			if w.Changed() {
+				return renderer.ErrFileChanged
+			}
+			return nil
+		}, ""
+	}
+	var lock string
+	if retry || (ok && w.Changed()) {
+		lock = gitrepo.WaitLock(dir, time.Second)
+	} else {
+		lock = gitrepo.Settled(dir, time.Second)
+	}
+	if lock != "" {
+		return nil, fmt.Sprintf("%s stays as it is, because Git is changing this folder at the moment. If no Git command runs here, delete %s.", renderer.Tilde(path), lock)
+	}
+	w = gitrepo.WatchIndex(dir)
+	r.watches[dir] = w
+	if rel, err := filepath.Rel(dir, path); err == nil {
+		if _, locErr := gitrepo.Locate(dir); !errors.Is(locErr, gitrepo.ErrNotGit) {
+			if tracked, err := renderer.GitTracked(dir, rel); err != nil || tracked {
+				return nil, fmt.Sprintf("%s stays as it is, because Git shares it now.", renderer.Tilde(path))
+			}
+		}
+		if item.EntryType == "file" && len(saved) > 0 && renderer.HasToken(saved) {
+			if why := renderer.Exposes(dir, item.Vendor, saved); why != "" {
+				return nil, fmt.Sprintf("%s, because it has the access token of MCPScope in it, and Git would see that: %s.", item.unlikeBefore(), why)
+			}
+			if _, _, err := renderer.ExcludeFile(dir, item.Vendor); err != nil {
+				return nil, fmt.Sprintf("%s, because it has the access token of MCPScope in it, and MCPScope cannot hide that from Git there: %v.", item.unlikeBefore(), err)
+			}
+		}
+	}
+	return func() error {
+		if w.Changed() {
+			return renderer.ErrFileChanged
+		}
+		return nil
+	}, ""
+}
+
 // putFileBack makes one path what it has to be after the restore.
 func (r *restoration) putFileBack(item *BackedUpItem) (err error) {
 	path := item.OriginalPath
@@ -380,24 +455,47 @@ func (r *restoration) putFileBack(item *BackedUpItem) (err error) {
 		return r.putEntriesBack(item, takenEntries{item.Removed, item.Added})
 	}
 	if !item.sameAs(now) {
-		why := item.crowded() // somebody can have worked there since the plan
-		if why == "" && !r.mayGo(item, now) {
-			why = r.stays(item)
-		}
-		if why != "" {
-			if _, said := r.notes[path]; !said {
-				r.notes[path] = why
-			}
-			return nil
-		}
-		if item.EntryType == "symlink" {
-			if err := r.nameCovered(item); err != nil {
-				return err
-			}
-		}
 		text, err := item.content(r.bundle)
-		if err == nil {
-			err = r.undo.putBack(r.undo.at(path).place(), item, text, r.bundle, now)
+		if err != nil {
+			return err
+		}
+		retry := false
+		skipped := false
+		err = renderer.Again(func() error {
+			cur, _, derr := describe(path)
+			if derr != nil {
+				return derr
+			}
+			if item.sameAs(cur) {
+				return nil
+			}
+			ready, gitNote := r.gitGuard(item, text, retry)
+			retry = true
+			if gitNote != "" {
+				r.notes[path] = gitNote
+				skipped = true
+				return nil
+			}
+			why := item.crowded() // somebody can have worked there since the plan
+			if why == "" && !r.mayGo(item, cur) {
+				why = r.stays(item)
+			}
+			if why != "" {
+				if _, said := r.notes[path]; !said {
+					r.notes[path] = why
+				}
+				skipped = true
+				return nil
+			}
+			if item.EntryType == "symlink" {
+				if err := r.nameCovered(item); err != nil {
+					return err
+				}
+			}
+			return r.undo.putBackGuarded(r.undo.at(path).place(), item, text, r.bundle, cur, ready)
+		})
+		if skipped {
+			return nil
 		}
 		if errors.Is(err, renderer.ErrFileChanged) { // somebody made a file there a moment ago
 			r.notes[path] = r.stays(item)
@@ -491,11 +589,33 @@ func (r *restoration) putEntriesBack(item *BackedUpItem, taken takenEntries) err
 	var text []byte
 	var notes []string
 	changed := len(r.took(path)) > 0 // the entries of MCPScope went out of it at first
-	err = r.undo.editFile(path, mode, func(now []byte) (_ []byte, err error) {
-		text, notes, err = r.textBack(item, taken, saved, now)
-		changed = changed || err == nil && !sameText(text, now)
-		return text, err
-	})
+	skipped := false
+	if global {
+		err = r.undo.editFile(path, mode, func(now []byte) (_ []byte, err error) {
+			text, notes, err = r.textBack(item, taken, saved, now)
+			changed = changed || err == nil && !sameText(text, now)
+			return text, err
+		})
+	} else {
+		retry := false
+		err = renderer.Again(func() error {
+			ready, gitNote := r.gitGuard(item, saved, retry)
+			retry = true
+			if gitNote != "" {
+				r.notes[path] = gitNote
+				skipped = true
+				return nil
+			}
+			return r.undo.editFileOnce(path, mode, ready, func(now []byte) (_ []byte, err error) {
+				text, notes, err = r.textBack(item, taken, saved, now)
+				changed = changed || err == nil && !sameText(text, now)
+				return text, err
+			})
+		})
+	}
+	if skipped {
+		return nil
+	}
 	if errors.Is(err, errNoGlobal) {
 		r.notes[path] = fmt.Sprintf("The servers of %s did not come back: %v.", renderer.Tilde(path), err)
 		return nil

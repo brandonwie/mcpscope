@@ -248,11 +248,15 @@ extension MCPScopeSmoke {
         try expect(store.overviewAnswer.lines.map(text) == ["\(lost)|The gateway is off. Agents need it for live servers."] && store.overviewProblemCount == 1
             && store.healthSummary.findings.map(\.title) == [lost] && store.overviewAnswer.headline.button == "Show Details", "one warning on each page")
         let use = store.use(of: "linear"), standing = store.answer(for: .server("linear")).headline
-        try expect(use.active.isEmpty && use.all == ["web-app"] && standing.title == "On only in web-app (gateway off)", "no agent gets it: \(standing)")
+        try expect(use.active.isEmpty && use.all == ["web-app"] && standing.title == lost && standing.glyph == .problem
+            && store.state(of: store.server("linear")!) == ServerState("Not working", .problem),
+                   "Servers agrees with Overview, Panel, and Repository: \(standing)")
         cli.repos.append(cli.repo("docs-site", servers: [linear]))
         await store.refresh().value
-        try expect(store.use(of: "linear").active == ["docs-site"] && store.answer(for: .server("linear")).headline.detail == "On in docs-site",
-                   "only the repository with a gateway gets linear")
+        let withOther = store.answer(for: .server("linear")).headline
+        try expect(store.use(of: "linear").active == ["docs-site"] && withOther.title == lost && withOther.glyph == .problem
+            && withOther.detail == "The gateway is off. Agents need it for live servers. Choose In New Sessions below." && withOther.button == nil,
+                   "another working repository must not hide the cut-off one: \(withOther)")
         cli.attention.append(["code": "sign_in_required", "severity": "warning", "title": "linear needs a sign-in", "server": "linear", "action": "sign_in"])
         await store.refresh().value
         try expect(store.answer(for: .repo("web-app")).lines.map(\.title) == [lost], "only docs-site misses the sign-in")

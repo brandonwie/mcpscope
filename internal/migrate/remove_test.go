@@ -1057,3 +1057,73 @@ func TestRemovalTakesTheSettingsFromBeforeTheKey(t *testing.T) {
 		t.Error("the restore lost the previous settings")
 	}
 }
+
+// A server removal stopped after saving the manifest and before deleting its vault key must not
+// mark the backup finished, must show up as an unfinished change, and retrying remove must delete
+// the leftover key and complete the backup.
+func TestStoppedRemovalBeforeVaultSwapIsUnfinishedAndFinishesOnRetry(t *testing.T) {
+	s := newSandbox(t)
+	s.keyed()
+
+	// Stop right after manifest.Save has removed sentry and before the vault key is deleted.
+	old := atStep
+	stopped := false
+	func() {
+		defer func() {
+			atStep = old
+			if r := recover(); r != nil && r != any(stop{}) {
+				panic(r)
+			}
+		}()
+		atStep = func(int) error {
+			if m, err := manifest.Load(s.path); err == nil {
+				if _, ok := m.Servers["sentry"]; !ok {
+					stopped = true
+					panic(stop{})
+				}
+			}
+			return nil
+		}
+		_, _ = RemoveServer(RemoveOptions{ManifestPath: s.path, StateDir: s.state, Server: "sentry"})
+	}()
+	if !stopped {
+		t.Fatal("removal did not pause between manifest.Save and vault key deletion")
+	}
+	last := s.last()
+	if last.Finished() {
+		t.Fatalf("backup %s was marked finished before vault key deletion: %+v", last.ID, last)
+	}
+	if _, ok := s.keys().GetHeader(sentryRef, sentry.URL); !ok {
+		t.Fatal("expected key to still be in vault after stop before vault swap")
+	}
+	unfinished := UnfinishedChanges(s.state, s.path)
+	if len(unfinished) == 0 || !strings.Contains(unfinished[0].Note, "removal of sentry") {
+		t.Fatalf("expected unfinished removal warning for sentry, got %+v", unfinished)
+	}
+
+	// Retrying remove deletes the leftover key and marks the backup complete.
+	rep, err := RemoveServer(RemoveOptions{ManifestPath: s.path, StateDir: s.state, Server: "sentry"})
+	if err != nil {
+		t.Fatalf("retry RemoveServer failed: %v", err)
+	}
+	if !rep.Key || !rep.SignedOut || rep.BackupID != last.ID {
+		t.Errorf("unexpected retry report: %+v", rep)
+	}
+	if _, ok := s.keys().GetHeader(sentryRef, sentry.URL); ok {
+		t.Error("key still remained in vault after retry RemoveServer")
+	}
+	if s.backup(last.ID).CompletedAt == "" {
+		t.Error("backup was not marked finished after retry RemoveServer")
+	}
+	if got := UnfinishedChanges(s.state, s.path); len(got) != 0 {
+		t.Errorf("unexpected unfinished changes after retry: %+v", got)
+	}
+	// Restoring the finished backup still brings back both the server and its key.
+	s.takeBack(last.ID)
+	if _, ok := s.settings().Servers["sentry"]; !ok {
+		t.Error("sentry was not restored")
+	}
+	if key, ok := s.keys().GetHeader(sentryRef, sentry.URL); !ok || key != "key-1" {
+		t.Errorf("sentry key was not restored: %q %v", key, ok)
+	}
+}

@@ -20,7 +20,12 @@ extension AppStore {
     public func state(of server: RepoServerRow, in repo: RepoRow) -> ServerState? {
         if server.signIn == .byAgent { return .ownSignIn }
         let isLate = waitsForNewSession(server.name, in: repo.slug)
-        guard server.enabled else { return isLate ? ServerState("Off from the next session", short: "Off next session") : nil }
+        guard server.enabled else {
+            if !stillStartedFiles(of: server.name, in: repo.slug).isEmpty {
+                return ServerState("Still started", short: "Still starts", .problem)
+            }
+            return isLate ? ServerState("Off from the next session", short: "Off next session") : nil
+        }
         if let state = trouble(with: server) { return state }
         if repo.isCutOff(server) { return ServerState("Not working", .problem) }
         return isLate ? ServerState("From the next session", short: "Next session") : nil
@@ -30,8 +35,14 @@ extension AppStore {
     /// trouble is no alarm, so the word stands alone.
     public func state(of server: CatalogServerRow) -> ServerState? {
         if server.isPaused && server.effectiveStdioMode == "direct" { return ServerState("Paused for Live sessions", short: "Live paused", .paused) }
-        let state = trouble(with: server)
-        return state?.glyph == .problem && use(of: server.name).active.isEmpty ? state.map { ServerState($0.word, short: $0.shortWord) } : state
+        let use = use(of: server.name)
+        if let state = trouble(with: server) {
+            return state.glyph == .problem && use.active.isEmpty && use.cutOff.isEmpty
+                ? ServerState(state.word, short: state.shortWord) : state
+        }
+        if !use.cutOff.isEmpty { return ServerState("Not working", .problem) }
+        if !stillStartedFiles(of: server.name).isEmpty { return ServerState("Still started", short: "Still starts", .problem) }
+        return nil
     }
 
     /// Whether the server has a switch at all. Agents sign in to some servers on their own, and then
@@ -40,7 +51,7 @@ extension AppStore {
         repo.hasSwitches && server.signIn != .byAgent
     }
 
-    private func trouble(with server: some ServerFacts) -> ServerState? {
+    func trouble(with server: some ServerFacts) -> ServerState? {
         if isSigningIn(to: server.name) { return ServerState("Waiting for the browser…", short: "Signing in…", .working) }
         if server.isPaused { return ServerState("Paused", .paused) }
         switch server.signIn {

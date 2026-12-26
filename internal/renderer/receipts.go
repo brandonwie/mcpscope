@@ -916,7 +916,12 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 			err = r.announce(key, rec, old)
 		}
 		if err == nil {
-			status, err = r.write(v, p, old, next, r.mode(rec, next), old == nil && !force)
+			_, _, settings := receipt{Vendor: v, Folder: rec.Folder}.split(key)
+			wt := ""
+			if !settings {
+				wt = receipt{Vendor: v}.folder(key)
+			}
+			status, err = r.write(v, wt, p, old, next, r.mode(rec, next), old == nil && !force)
 		}
 		if err != nil { // so whatever is there now is not from MCPScope
 			if r.files[key] = was; !known {
@@ -1057,7 +1062,7 @@ func (rec receipt) settled(key string) receipt {
 	return rec
 }
 
-func (r *reconciler) write(v, p string, old, next []byte, mode os.FileMode, free bool) (status string, err error) {
+func (r *reconciler) write(v, wt, p string, old, next []byte, mode os.FileMode, free bool) (status string, err error) {
 	if r.CheckOnly || r.DryRun {
 		r.texts[p] = next
 	}
@@ -1070,7 +1075,7 @@ func (r *reconciler) write(v, p string, old, next []byte, mode os.FileMode, free
 		r.fresh = append(r.fresh, newFile{p, next})
 		return "updated", nil
 	}
-	ready := func() error { return r.ready(p, old) }
+	ready := func() error { return r.ready(wt, p, old) }
 	err = r.writing(Write{Agent: v, Path: p, Text: next, Mode: mode}, func() error {
 		if next != nil {
 			// The disk needs a hundredth of a second right after a checkout, and an agent can wait for a new file.
@@ -1093,9 +1098,17 @@ func (r *reconciler) write(v, p string, old, next []byte, mode os.FileMode, free
 	return "updated", nil
 }
 
-// ready has the last word before a change. It asks the caller last, because a drive that does not
-// answer can hold up everything before that.
-func (r *reconciler) ready(p string, old []byte) error {
+// ready has the last word before a change. It checks Git's index and lock with stat calls first,
+// then verifies the file bytes, and asks the caller last because a slow drive can hold up everything before that.
+func (r *reconciler) ready(wt, p string, old []byte) error {
+	if r.gitChanged(wt) {
+		return ErrFileChanged
+	}
+	if r.Ready != nil {
+		if err := r.Ready(); err != nil {
+			return err
+		}
+	}
 	if err := unchanged(p, old); err != nil {
 		return err
 	}
