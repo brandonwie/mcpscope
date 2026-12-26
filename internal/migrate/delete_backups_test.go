@@ -286,3 +286,22 @@ func TestOnlyCopyWhileRestoringARemovedServer(t *testing.T) {
 		t.Fatalf("the retry finished: %v", only)
 	}
 }
+
+// A receipt names the entry MCPScope wrote, but somebody can add settings to that entry later.
+func TestOnlyCopyOfAPersonalEdit(t *testing.T) {
+	for _, edit := range []bool{false, true} {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		s.connect(s.newRepo("web-app"), with("notion"))
+		if edit {
+			s.edit("web-app/.mcp.json", `"notion": {`, `"notion": {"timeout": 30000,`)
+		}
+		_, id, err := s.setAgents("web-app", "codex")
+		s.must(err)
+		only, err := OnlyCopies(s.state)
+		s.must(err)
+		if edit != slices.Contains(only[id], "the server notion in ~/web-app/.mcp.json") {
+			t.Errorf("edited %v, protected %v", edit, only[id])
+		}
+	}
+}

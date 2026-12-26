@@ -203,14 +203,24 @@ func (r *restoration) missingEntries(item *BackedUpItem) ([]EntryRef, error) {
 	}
 	var mine []EntryRef
 	for _, e := range before.entries() {
-		if e.server().AlreadyBrokered {
-			continue
+		ours, known := false, false
+		for _, note := range r.rec.Items {
+			if note.Kind != "receipt" {
+				continue
+			}
+			text, err := note.content(r.bundle)
+			if err != nil {
+				return nil, err
+			}
+			if found, same := renderer.SavedServer(text, item.OriginalPath, e.folder(), e.Name, e.text); found {
+				known = true
+				if same {
+					ours = true
+					break
+				}
+			}
 		}
-		ours, err := r.own(item.OriginalPath, e.folder())
-		if err != nil {
-			return nil, err
-		}
-		if !slices.Contains(ours, e.Name) {
+		if !ours && (known || !e.server().AlreadyBrokered) {
 			mine = append(mine, e.EntryRef)
 		}
 	}

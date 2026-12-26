@@ -507,12 +507,29 @@ func (rec receipt) outdated(key string) bool {
 // ServersIn returns the servers that MCPScope wrote into a config file, as the text of saved receipts says. In Claude Code's
 // own settings it wrote them for a folder.
 func ServersIn(receipts []byte, path, folder string) []string {
+	return sortedKeys(savedServers(receipts, path, folder))
+}
+
+// SavedServer reports whether a receipt names this server and whether the entry still matches what
+// MCPScope wrote. The renderer has used two encodings for a JSON entry.
+func SavedServer(receipts []byte, path, folder, name, text string) (known, unchanged bool) {
+	sum, ok := savedServers(receipts, path, folder)[name]
+	if !ok {
+		return false, false
+	}
+	if filepath.Ext(path) == ".toml" {
+		return true, digest([]byte(strings.TrimSpace(text))) == sum
+	}
+	return true, slices.Contains(jsonEntry([]byte(text)).hashes, sum)
+}
+
+func savedServers(receipts []byte, path, folder string) map[string]string {
 	var files map[string]receipt
 	_ = json.Unmarshal(receipts, &files) // what nobody can read names none
 	if folder != "" {
 		path = settingsKey(path, folder)
 	}
-	return sortedKeys(files[path].Servers)
+	return files[path].Servers
 }
 
 // MadeAgain returns how often MCPScope made a config file again, because it was gone, as the text of saved receipts says.

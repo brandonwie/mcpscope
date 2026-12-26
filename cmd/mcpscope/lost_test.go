@@ -24,6 +24,7 @@ func TestLostServers(t *testing.T) {
 	writeFile(t, file, `{"mcpServers": {"figma": {"command": "my-figma"}}}`)
 	succeeds(t, "adopt mobile-app --servers notion --dry-run", hides)
 	succeeds(t, "adopt mobile-app --servers notion", hides)
+	ageBackup(t, backupIDs(t)[0], 32) // keep the original connection older than the lost-server backup below
 	lose := func(command string) {
 		t.Helper()
 		succeeds(t, "render") // the command before this one can have no reason to write the file again
@@ -69,7 +70,10 @@ func TestLostServers(t *testing.T) {
 	if text := readFile(t, file); !strings.Contains(text, "my-figma") || strings.Contains(health("doctor"), "figma") {
 		t.Error(text)
 	}
-	succeeds(t, "restore "+undo)
+	// Undo itself saved the same original. Its newer copy protects the entry until that backup goes away.
+	newer := restoreID(t, succeeds(t, "restore "+undo))
+	refuses(t, "backups delete "+newer, "the server figma", "--confirm lost")
+	succeeds(t, "backups delete "+newer+" --confirm lost")
 	refuses(t, "backups delete "+id, "nothing was deleted", id+": the server figma in ~/"+file+". Bring it back with: mcpscope restore "+id, "--confirm lost")
 	ageBackup(t, id, 31)
 	succeeds(t, "backups delete --older-than 30d", id+" stays, because only this backup has the server figma", "mcpscope backups delete "+id+" --confirm lost")
