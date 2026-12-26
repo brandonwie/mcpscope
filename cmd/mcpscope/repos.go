@@ -375,7 +375,9 @@ func (r *newRepo) add(path string) (rendered *renderer.Report, err error) {
 		if r.before, err = loadOrNew(path); err != nil { // apply works on the maps of m
 			return err
 		}
-		r.chosen = migrate.Chosen(r.confirm, r.slug, splitList(r.agents), r.servers, r.fromConfig)
+		// adopt reads no config file from outside of the repository, so it does not know the servers that only this import has.
+		known := slices.DeleteFunc(slices.Clone(r.servers), func(name string) bool { _, ok := m.Servers[name]; return !ok })
+		r.chosen = migrate.Chosen(r.confirm, r.slug, splitList(r.agents), known, "")
 		if err := r.apply(m); err != nil {
 			return err
 		}

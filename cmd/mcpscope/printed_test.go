@@ -92,13 +92,14 @@ func TestTheRepairOfAConnectRepeatsWhatThePersonChose(t *testing.T) {
 		{"foreign", "adopt fix --slug shop --vendors claude,codex --servers linear", "adopt ~/fix --confirm worktree --slug shop --vendors claude,codex --servers linear --takeover-foreign"},
 		{"shared", "adopt fix --slug shop --vendors claude,codex --servers linear", "adopt ~/fix --confirm worktree --slug shop --vendors claude,codex --servers linear --claude-local-fallback"},
 		{"foreign", "adopt fix --dry-run", "adopt ~/fix --confirm worktree --takeover-foreign"},
-		{"foreign", "add-repo fix --confirm worktree --slug shop --vendors claude,codex --servers linear,notion", "adopt ~/fix --confirm worktree --slug shop --vendors claude,codex --servers linear,notion --takeover-foreign"},
+		{"foreign", "add-repo fix --confirm worktree --slug shop --vendors claude,codex --servers linear,notion,figma --from-config figma.json", "adopt ~/fix --confirm worktree --slug shop --vendors claude,codex --servers linear,notion --takeover-foreign"},
 	} {
 		home := testHome(t)
 		path := saveFixture(t, home)
 		t.Chdir(home)
 		addWorktree(t, "api-server", filepath.Join(home, "fix"))
 		writeFile(t, "fix/.mcp.json", own)
+		writeFile(t, "figma.json", `{"mcpServers": {"figma": {"type": "http", "url": "https://figma.example.com/mcp"}}}`)
 		if tt.name == "shared" {
 			git(t, "fix", "add", ".mcp.json")
 		}
