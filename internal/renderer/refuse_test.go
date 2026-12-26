@@ -401,7 +401,7 @@ func TestAWriteErrorNamesTheFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := Render(r.m, Options{})
-	if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "cannot change ~/web-app/.codex/config.toml: ") {
+	if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "cannot change ~/web-app/.codex/config.toml: ") || !strings.HasSuffix(err.Error(), ". Allow it with: chmod u+rwx ~/web-app/.codex") {
 		t.Fatal(err)
 	}
 }
