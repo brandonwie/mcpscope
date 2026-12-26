@@ -4,7 +4,8 @@ import Foundation
 /// them. The check changes nothing.
 public struct ConfigFilesReport: Codable, Equatable, Sendable {
     public let files: [ConfigFile]
-    /// Why the command stopped before it had seen all files. Nil when it has seen them, and from an older CLI.
+    /// Why the command broke off, such as a folder that nobody may write to. The files after that one are not in the list. Nil when
+    /// it has seen all files, and from an older CLI.
     public let error: String?
 
     enum CodingKeys: String, CodingKey {
@@ -40,6 +41,8 @@ public struct ConfigFile: Codable, Equatable, Identifiable, Sendable {
     public let detail: String?
     /// The command that lets MCPScope write the file.
     public let repair: String?
+    /// Git sees the access token of MCPScope in it.
+    public let exposed: Bool?
 
     public var state: State {
         switch status {

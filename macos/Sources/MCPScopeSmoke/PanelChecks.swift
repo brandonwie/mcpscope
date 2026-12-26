@@ -163,7 +163,7 @@ extension MCPScopeSmoke {
         cli.failures["status"] = "a comma is missing"
         await store.refresh().value
         let line = panel.lines[0].line
-        try expect(line.title == "MCPScope cannot read its state" && line.detail?.hasSuffix("a comma is missing") == true && line.button == "Show Details",
+        try expect(line.title == "MCPScope cannot read its state" && line.detail?.hasSuffix("A comma is missing") == true && line.button == "Show Details",
                    "the reason at once, also under the pointer")
         try expect(panel.lines.count == 2 && panel.lines[1].line.problem?.server == "linear" && panel.content == .list && !panel.isDimmed,
                    "the last state below it")
@@ -237,7 +237,7 @@ extension MCPScopeSmoke {
         panel.isPointerInside = true
         cli.failures["kill"] = "no"
         await store.setPaused(true, server: "notion").value
-        try expect(panel.lines.map(\.line.title) == ["Everything works"] && panel.otherFailures.map(\.detail) == ["no"], "a pause that failed")
+        try expect(panel.lines.map(\.line.title) == ["Everything works"] && panel.otherFailures.map(\.detail) == ["No"], "a pause that failed")
         try expect(store.serversToPause.map(\.name) == ["linear", "notion"], "only servers in use can be paused")
     }
 
@@ -473,7 +473,7 @@ extension MCPScopeSmoke {
         try expect(offers() && undo?.text == "sentry is on in web-app from the next session", "what the switch offers")
         cli.failures = ["toggle": "no answer", "kill": "no answer"]
         await store.setServer("sentry", in: "web-app", on: true, exposure: .gateway).value
-        try expect(offers() && store.lastSwitch == undo && store.notices.last?.detail == "no answer", "the same offers after a failed Use Now")
+        try expect(offers() && store.lastSwitch == undo && store.notices.last?.detail == "No answer", "the same offers after a failed Use Now")
         await store.setPaused(true, server: "notion").value
         try expect(store.lastSwitch == undo, "the same after a failed pause")
 
@@ -502,7 +502,7 @@ extension MCPScopeSmoke {
         let (panel, store, host) = await makePanel(cli)
         await store.setServer("notion", in: "web-app", on: false).value
         let item = PendingItem.serverInRepo(server: "notion", repo: "web-app")
-        try expect(panel.isOn("notion", in: "web-app") && store.failure(of: item)?.detail == "the disk is full",
+        try expect(panel.isOn("notion", in: "web-app") && store.failure(of: item)?.detail == "The disk is full",
                    "the switch is back, and the row says why")
         try expect(panel.otherFailures.isEmpty, "the reason stands only once")
         panel.query = "linear"

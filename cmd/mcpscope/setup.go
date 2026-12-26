@@ -46,7 +46,7 @@ func createManifest(path string, force bool, m *manifest.Manifest) (old oldManif
 		switch now, loadErr := manifest.Load(path); {
 		case errors.Is(loadErr, os.ErrNotExist):
 			return save()
-		case !force && errors.Is(loadErr, manifest.ErrNewer):
+		case errors.Is(loadErr, manifest.ErrNewer): // also with force: they are not damaged, and no backup could keep them
 			return loadErr
 		case !force && loadErr != nil:
 			return fmt.Errorf("there is already a manifest, but MCPScope cannot read it. Repair it, or start over with --force, which keeps the old file: %w", loadErr)
@@ -103,6 +103,7 @@ func setupInit(fs *flag.FlagSet) action {
 		}
 		say("Created %s.\n", tilde(*path))
 		old.print()
+		sayLeftFolders(m)
 		say("Next, import the servers that your agents already have: mcpscope onboard\nOr connect a repository: mcpscope adopt <folder>\n")
 		return nil
 	}
@@ -143,7 +144,7 @@ func setupImportB3(fs *flag.FlagSet) action {
 
 func setupMigrateHome(fs *flag.FlagSet) action {
 	path := manifestFlag(fs)
-	dry := fs.Bool("dry-run", false, "show what would move, and change nothing")
+	dry := fs.Bool("dry-run", false, "show what would happen, and change nothing")
 	asJSON := jsonFlag(fs)
 	return func([]string) error {
 		r, err := migrate.MigrateHome(*path, *dry)
@@ -196,8 +197,8 @@ func setupOnboard(fs *flag.FlagSet) action {
 	fs.StringVar(&o.ManifestPath, "manifest", manifest.DefaultManifestPath(), "manifest `file`")
 	fs.StringVar(&o.StateDir, "state-dir", manifest.DefaultStateDir(), "state `folder`")
 	fs.StringVar(&o.PlanSHA, "plan-sha", "", "stop if the plan is not the one with this `hash`")
-	fs.BoolVar(&o.VaultHeaders, "vault-headers", false, "also import servers with a key, and move the key to the encrypted vault")
-	fs.BoolVar(&o.PruneGlobal, "prune-global", false, "take the servers that MCPScope has out of the global settings of Claude Code, Codex and Antigravity")
+	fs.BoolVar(&o.VaultHeaders, "vault-headers", false, "also import servers with a key, and copy the key to the encrypted vault")
+	fs.BoolVar(&o.PruneGlobal, "prune-global", false, "take the remote servers that MCPScope has out of the global settings of Claude Code, Codex and Antigravity")
 	fs.BoolVar(&o.DryRun, "dry-run", false, "show the result of --apply, and change nothing")
 	servers := fs.String("servers", "", "import only these `servers`, separated by commas")
 	apply := fs.Bool("apply", false, "import the servers")

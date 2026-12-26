@@ -55,7 +55,9 @@ func TestRefusalNamesEachFileTheReasonAndTheRepair(t *testing.T) {
 		"these 4 files",
 		"~/web-app/.mcp.json: somebody changed the entry notion after MCPScope wrote it. Repair it with: mcpscope adopt ~/web-app --takeover-foreign\n",
 		"~/web-app/.codex/config.toml: somebody changed the entry notion after MCPScope wrote it. Repair it with: mcpscope adopt ~/web-app --takeover-foreign\n",
-		"~/web-app/.agents/plugins/mcpscope-repo: Git tracks this file, so MCPScope does not change it. Repair it with: mcpscope adopt ~/web-app --vendors claude,codex,opencode\n",
+		"~/web-app/.agents/plugins/mcpscope-repo: Git tracks this file with the access token of MCPScope in it, so MCPScope does not change it. " +
+			"The command takes OpenCode out of web-app and replaces entries that MCPScope did not write, after a backup. " +
+			"Repair it with: git -C ~/web-app rm --cached -f " + agyConfig + " && mcpscope adopt ~/web-app --vendors claude,codex,agy --takeover-foreign\n",
 		"~/web-app/.opencode/opencode.json: it is not plain JSON (it has comments or an error), so MCPScope cannot edit it without losing something. Repair it with: mcpscope adopt ~/web-app --vendors claude,codex,agy",
 	} {
 		if !strings.Contains(err.Error(), want) {
@@ -399,7 +401,7 @@ func TestAWriteErrorNamesTheFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := Render(r.m, Options{})
-	if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "cannot change ~/web-app/.codex/config.toml: ") {
+	if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "cannot change ~/web-app/.codex/config.toml: ") || !strings.HasSuffix(err.Error(), ". Allow it with: chmod u+rwx ~/web-app/.codex") {
 		t.Fatal(err)
 	}
 }
@@ -475,7 +477,7 @@ func TestAFileThatNobodyCanReadIsRefused(t *testing.T) {
 			if err != nil || !rep.Refused {
 				t.Fatalf("%+v %v", rep, err)
 			}
-			if a := r.about(rep, tc.path); a.Detail != tc.reason || !strings.HasPrefix(a.Repair, "mcpscope adopt ~/web-app --vendors ") {
+			if a := r.about(rep, tc.path); a.Detail != tc.reason || !strings.HasPrefix(a.Repair, "mcpscope adopt ~/web-app --takeover-foreign --vendors ") {
 				t.Errorf("%+v", a)
 			}
 			if !strings.Contains(r.read(OpenCodeConfigRel), "/mcp/r/") {

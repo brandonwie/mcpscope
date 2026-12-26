@@ -6,15 +6,14 @@ import SwiftUI
 struct ServerInspector: View {
     @Environment(AppStore.self) private var store
     let name: String?
+    /// False when the table has nothing to select, also while the first answer of the service is on its way.
+    let canSelect: Bool
 
     var body: some View {
         if let server = name.flatMap(store.server) {
             ServerDetails(server: server).id(server.name)
-        } else if store.snapshot == nil {
-            // The first answer of the service is on its way, and the selected server is in it.
-            Color.clear
         } else {
-            EmptyPage("No Server Selected", symbol: "server.rack", text: "Select a server to see if it works, who uses it and where it is.")
+            NoSelection(canSelect ? "Select a server to see if it works and who uses it." : "")
         }
     }
 }

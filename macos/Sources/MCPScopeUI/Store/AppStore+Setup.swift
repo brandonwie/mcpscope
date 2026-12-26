@@ -142,6 +142,7 @@ extension AppStore {
     public func clearCache(of server: String? = nil) -> Task<Void, Never> {
         change(.global(.cache), failure: "Could not clear the cache") { [self] in
             let count = try await backend.clearCache(server: server.map(wordForTool)).cleared
+            guard count > 0 else { return post(.info, "Nothing was cached.", about: .global(.cache)) }
             post(.success, "Cleared \(count) cached \(count == 1 ? "answer" : "answers").", about: .global(.cache))
         }
     }

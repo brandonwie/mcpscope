@@ -40,11 +40,13 @@ extension AppStore {
     func line(_ item: AttentionItem, in scope: Answer.Scope) -> Answer.Line {
         var line = line(item)
         // The button of this one asks a question, and that works on every page.
-        if item.ignoredByCodex != nil { return line }
+        if item.ignoredByCodex != nil, !item.wouldStopCodex { return line }
         guard case let .repo(slug) = scope, item.repo == slug, item.server == nil, item.action == nil else { return line }
         if item.missesConfigFiles || item.isAboutConfigFiles {
-            // MCPScope has left some of them alone, and a second try would end the same way.
-            line.repair = item.code == "file_changed" || refusedFiles[slug]?.isEmpty == false ? .review : .rewriteFiles
+            // MCPScope leaves files alone that somebody has changed, so another try would end the same way.
+            line.repair = item.code == "file_changed" || !filesThatStay(in: slug).isEmpty ? .review : .rewriteFiles
+        } else {
+            line.repair = item.fileRepair
         }
         line.button = line.repair?.title
         return line
@@ -68,8 +70,12 @@ extension AppStore {
         return line.glyph != .working && line.problem.map(isFixing) == true
     }
 
-    /// The repairs that the first lines of the page offer. No row needs the same button.
-    package func repairsInAnswer(for repo: RepoRow) -> Set<TestProblem.Repair> {
-        Set(answer(for: .repo(repo.slug)).lines.compactMap(\.repair))
+    /// The repairs that the first lines of the page offer for the whole repository, or for one of its servers. No row needs the
+    /// same button.
+    package func repairsInAnswer(for repo: RepoRow, server: String? = nil) -> Set<TestProblem.Repair> {
+        let lines = answer(for: .repo(repo.slug)).lines
+        let items = lines.compactMap(\.problem).filter { $0.server == server }
+        let known = TestProblem.Repair.allCases.filter { repair in repair.action != nil && items.contains { $0.action == repair.action } }
+        return Set(known).union(server == nil ? lines.compactMap(\.repair) : [])
     }
 }

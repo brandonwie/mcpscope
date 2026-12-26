@@ -90,7 +90,7 @@ func TestRemoveSaysWhatStays(t *testing.T) {
 			"\nThat does not bring the sign-in back. After it, sign in again with: mcpscope login linear\n"},
 		"remove github":         {"Removed github. It was in no repository.\n", "\n  Each agent connects to github by itself, and MCPScope does not change that.\n"},
 		"remove postgres-local": {"\n  Agents that run now keep it until their session ends.\n"},
-		"remove playwright":     {"\n  ~/docs-site/.mcp.json: Git tracks this file, so MCPScope does not change it. Take playwright out of it by hand.\n"},
+		"remove playwright":     {"\n  ~/docs-site/.mcp.json: Git tracks this file with the access token of MCPScope in it, so MCPScope does not change it. Take playwright out of it by hand.\n"},
 	} {
 		if out := succeeds(t, line, wants...); strings.Contains(line, "github") && strings.Contains(out, "sign") {
 			t.Errorf("%s talks about a sign-in:\n%s", line, out)

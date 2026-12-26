@@ -49,6 +49,7 @@ extension MCPScopeSmoke {
         try expect(try report(more: ["kill_test": pause]).notes == ["The pause of notion works too."], "a test with a pause")
         try expect(try report(more: ["ok": false]).problems.map(\.text) == ["The test failed."], "a failure without a reason")
         try expect(try report(tools: 1, time: 2310).success == "1 tool, \(2.3.formatted(.number.precision(.fractionLength(1)))) s", "one tool, seconds")
+        try expect(try report(tools: 3, time: 0).success == "3 tools, < 1 ms", "the same words as in Activity")
 
         // The texts of `mcpscope verify`, and what the page says instead.
         let words: [(String, String, TestProblem.Repair)] = [
@@ -60,14 +61,37 @@ extension MCPScopeSmoke {
              "notion needs a key.", .enterKey),
             // The answer of a server can hold any other text.
             ("loopback MCP probe failed: server says it requires sign-in", "notion did not answer: server says it requires sign-in", .tryAgain),
-            ("loopback endpoint returned 0 upstream tools", "notion offers no tools. Is it on in this repository?", .tryAgain),
+            (#"loopback MCP probe failed: Post "http://127.0.0.1:8787/mcp/r/web-app/s/notion": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"#,
+             "notion did not answer in time. Try again later, or check your network.", .tryAgain),
+            ("read local token: lstat /tmp/run/local: no such file or directory", "MCPScope cannot read its local key.", .restartService),
+            ("loopback endpoint returned 0 upstream tools", "notion has no tools.", .tryAgain),
             (#"mcpscope_list does not include "notion""#, "The gateway does not offer notion here.", .tryAgain),
             ("loopback endpoint missing X-MCPScope-Instance header (another service may be on this port)",
-             "Another program answers on MCPScope's port.", .tryAgain),
+             "Another program answers on MCPScope’s port.", .tryAgain),
             ("something new", "something new", .tryAgain),
         ]
         for (failure, text, repair) in words {
             let problems = try report([failure]).problems
+            try expect(problems.map(\.text) == [text] && problems.map(\.repair) == [repair], "\(text), not \(problems)")
+        }
+
+        // The service has words for people already. What the app can do is a button, and not a command.
+        let ofService: [(String, String, TestProblem.Repair)] = [
+            ("notion has a problem of its own (HTTP 503). Try again later", "notion has a problem of its own (HTTP 503). Try again later.", .tryAgain),
+            ("notion does not accept the sign-in any more. Open MCPScope and choose Sign In for notion, or run: mcpscope login notion",
+             "notion does not accept the sign-in any more.", .signIn),
+            ("notion does not accept the saved API key. Open MCPScope and choose Enter Key for notion, or run: mcpscope vault set-header notion X --value-stdin",
+             "notion does not accept the saved API key.", .enterKey),
+            ("notion is paused everywhere. Open MCPScope and choose Resume for notion, or run: mcpscope resume notion", "notion is paused everywhere.", .resume),
+            ("notion is off in web-app. Open MCPScope and turn it on for web-app, or run: mcpscope on notion --repo web-app", "notion is off in web-app.", .tryAgain),
+            ("The service does not have the environment variable KEY, and notion needs it. Set it for the service, and restart the service with: mcpscope service restart",
+             "The service does not have the environment variable KEY, and notion needs it. Set it for the service, and restart the service.", .restartService),
+            ("notion refused the connection. Check that it runs, and the address with: mcpscope status",
+             "notion refused the connection. Check that it runs, and the address.", .tryAgain),
+            ("notion.example was not found. Check the address with: mcpscope status, or your network", "notion.example was not found. Check the address, or your network.", .tryAgain),
+        ]
+        for (error, text, repair) in ofService {
+            let problems = try report(["loopback MCP probe failed: MCPScope: " + error]).problems
             try expect(problems.map(\.text) == [text] && problems.map(\.repair) == [repair], "\(text), not \(problems)")
         }
         let two = "Claude Code and Codex"
@@ -558,6 +582,18 @@ extension MCPScopeSmoke {
         cli.calls = []
         store.repair(stuck, in: "web-app")
         try await eventually("no pause, then the same test") { cli.calls == ["kill notion off", "verify web-app notion"] }
+
+        // The first lines of the page have some of these buttons already.
+        let repo = store.repo("web-app")!
+        try expect(store.repairsInAnswer(for: repo).isEmpty && store.repairsInAnswer(for: repo, server: "notion").isEmpty, "no button above the list")
+        cli.attention = [["code": "server_error", "severity": "warning", "title": "x", "server": "notion", "action": "set_header"]]
+        await store.refresh().value
+        try expect(store.repairsInAnswer(for: repo, server: "notion") == [.enterKey] && store.repairsInAnswer(for: repo, server: "figma").isEmpty,
+                   "Enter Key for this server only")
+        cli.attention = [["code": "service_offline", "severity": "critical", "title": "x", "action": "start_service"]]
+        cli.isRunning = false
+        await store.refresh().value
+        try expect(store.repairsInAnswer(for: repo) == [.startService], "one button that starts the service")
     }
 
     /// MCPScope does not write over the work of somebody else. The same button again would lead nowhere.
@@ -604,7 +640,7 @@ extension MCPScopeSmoke {
         // Another error is no refusal, and new files end one.
         cli.files = []
         await store.rewriteConfigFiles(of: "web-app").value
-        try expect(store.notices.last?.detail == "could not write 1 file" && store.notices.last?.review == nil, "another error")
+        try expect(store.notices.last?.detail == "Could not write 1 file" && store.notices.last?.review == nil, "another error")
         cli.renderError = nil
         await store.rewriteConfigFiles(of: "web-app").value
         try expect(store.notices.last?.text == "The config files of web-app are up to date.", "new files")

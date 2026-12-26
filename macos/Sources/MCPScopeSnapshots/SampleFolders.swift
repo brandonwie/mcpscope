@@ -34,6 +34,12 @@ struct SampleFolder {
     /// What connecting it does besides its config files.
     var notes: [String] = []
 
+    /// A server of the user went away with a config file, and a backup has it.
+    static func lostServer(_ server: String, of repo: String) -> [String: Any] {
+        ["severity": "warning", "code": "lost_servers", "vendor": "",
+         "message": "~/dev/\(repo): this server of yours is gone, because Git or somebody else replaced or deleted the file: \(server) in ~/dev/\(repo)/.mcp.json.",
+         "remediation": "A backup has a copy: `mcpscope restore lost` puts it back, or says where it is."]
+    }
     static func global(_ server: String, _ vendor: String, _ file: String) -> [String: Any] {
         ["severity": "critical", "code": "global_direct_shadows_or_duplicates", "vendor": vendor, "server": server, "matched_server": server,
          "global_config_path": NSHomeDirectory() + "/" + file, "message": "\(server) is also in the global settings."]
@@ -56,7 +62,9 @@ struct SampleFolder {
             state: "shadowed",
             conflicts: [global("notion", "claude", ".claude.json"), global("notion", "codex", ".codex/config.toml"),
                         global("linear", "claude", ".claude.json")],
-            adopted: ["linear", "notion"], kept: ["github", "postgres-local"]),
+            adopted: ["linear", "notion"], kept: ["github", "postgres-local"],
+            notes: ["~/dev/admin-panel: from now on Git can replace or delete ~/dev/admin-panel/.mcp.json and ~/dev/admin-panel/.codex/config.toml "
+                + "without a question, because MCPScope hides these files from it. Your servers in them would go into a backup."]),
         "admin-panel-login": SampleFolder(state: "unmanaged_direct", main: "admin-panel", isWorktree: true),
         "api-gateway": SampleFolder(),
         "clients/storefront": SampleFolder(
@@ -90,6 +98,9 @@ struct SampleFolder {
                         conflict("git_tracked_team_config", "cursor", file: ".cursor/mcp.json")],
             adopted: ["figma", "sentry"]),
         "meeting-notes": SampleFolder(files: [File(path: ".mcp.json", vendor: "claude", servers: ["notion"])], state: "unmanaged_direct", isInGit: false),
+        "mobile-app": SampleFolder(
+            files: [File(path: ".mcp.json", vendor: "claude", servers: ["notion"])], state: "proxied",
+            conflicts: [global("notion", "claude", ".claude.json"), lostServer("playwright-local", of: "mobile-app")]),
         "old-prototype": SampleFolder(
             files: [File(path: ".mcp.json", vendor: "claude", servers: ["notion"])],
             error: "~/dev/old-prototype/.mcp.json cannot be read: invalid character '}' looking for beginning of object key string (line 14, column 3). "
@@ -121,6 +132,15 @@ struct SampleFolder {
     ]
     /// What the scan cannot read there.
     static let unreadable = ["dev": "~/dev/archive", "clients": "~/dev/clients/archive", "locked": "~/dev/locked"]
+}
+
+/// A config file that MCPScope does not write over.
+struct LeftFile {
+    let repo, agent, status, reason: String
+
+    static func changed(repo: String, agent: String, server: String) -> LeftFile {
+        LeftFile(repo: repo, agent: agent, status: "refused_drift", reason: "somebody changed the entry \(server) after MCPScope wrote it")
+    }
 }
 
 extension SampleFolder.File {

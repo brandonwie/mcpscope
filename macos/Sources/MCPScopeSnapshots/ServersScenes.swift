@@ -143,7 +143,7 @@ extension Scene {
     }
 
     @MainActor private static func twoKeys() -> EditedSample {
-        EditedSample { $0.set("github", ["oauth_status": "header_missing", "key_headers": ["DD-API-KEY", "DD-APPLICATION-KEY"]]) }
+        EditedSample { $0.set("github", ["oauth_status": "header_missing", "key_headers": ["X-Api-Key", "X-Application-Key"]]) }
     }
 
     /// A server that the made-up backend refuses to add.

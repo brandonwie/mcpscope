@@ -13,6 +13,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/term"
@@ -41,6 +42,7 @@ type switchResult struct {
 
 	agents   []string // that can use the server in this repository
 	trust    string   // whether Codex uses its config files there, in the words of audit.CodexTrust.Of
+	stopped  string   // why Codex does not start there, and what to do
 	unlisted bool     // it was not on the list before
 	unseen   error    // why no agent gets the server from MCPScope
 	problem  string   // why the service does not have the switch yet, and what to do
@@ -49,8 +51,8 @@ type switchResult struct {
 
 func setupToggle(fs *flag.FlagSet) action {
 	path := manifestFlag(fs)
-	approveStdio := fs.Bool("approve-stdio", false, "allow the service to run the command of this local server")
-	exposure := fs.String("exposure", "", "how agents get the server: `native|gateway`")
+	approveStdio := fs.Bool("approve-stdio", false, "with --exposure gateway: allow the service to run the command of this local server")
+	exposure := fs.String("exposure", "", "how agents get the server: `native|gateway` (default: no change, or native for a server that is new there)")
 	noRender := fs.Bool("no-render", false, "change only the manifest, and write no config files")
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
@@ -204,6 +206,9 @@ func (r *switchResult) print(p *term.Printer, blocked string) {
 	if r.Enabled && r.unseen == nil && slices.Contains(r.agents, "codex") {
 		sayTrust(r.Repo, r.trust)
 	}
+	if r.stopped != "" {
+		p.Printf("%s\n", r.stopped)
+	}
 }
 
 // noticed says when the agents notice a switch that works at once. Codex asks for the tools of a server
@@ -220,7 +225,7 @@ func (r *switchResult) noticed() string {
 	if soon := except(r.agents, []string{"codex"}); len(soon) > 0 {
 		words = append(words, fmt.Sprintf("%s %s it with the next message.", agentsInWords(soon), oneOrMany(soon, "has", "have")))
 	}
-	if slices.Contains(r.agents, "codex") && noTrust[r.trust] == "" {
+	if slices.Contains(r.agents, "codex") && noTrust[r.trust] == "" && r.stopped == "" {
 		words = append(words, "Codex has it in the next chat."+inT3Code("it"))
 	}
 	return strings.Join(words, " ")
@@ -234,7 +239,8 @@ func (s serverSwitch) apply() (*switchResult, error) {
 	var (
 		m         *manifest.Manifest
 		wasNative bool
-		rewrite   bool             // the config files change, and only a new session reads them
+		rewrite   bool             // the config files change
+		waits     bool             // only a new session reads what changes
 		looked    *renderer.Report // at all files, before the settings changed
 		late      error            // the settings changed, and a config file did not
 	)
@@ -292,7 +298,15 @@ func (s serverSwitch) apply() (*switchResult, error) {
 			if looked, err = renderer.Render(m, renderer.Options{RepoFilter: s.repo, DryRun: true}); err != nil {
 				return err
 			}
-			rewrite = slices.ContainsFunc(looked.Actions, func(a renderer.Action) bool { return a.Status == "would_update" })
+			updates := func(rep *renderer.Report, codexToo bool) bool {
+				return slices.ContainsFunc(rep.Actions, func(a renderer.Action) bool {
+					return a.Status == "would_update" && (codexToo || a.Vendor != "codex")
+				})
+			}
+			rewrite = updates(looked, true)
+			// The file of Codex can also change because of another server that its own settings turn off. And the
+			// others have the server at once when only Codex needs its file for it.
+			waits = updates(looked, false) || updates(needed, true) && !slices.ContainsFunc(res.agents, func(agent string) bool { return agent != "codex" })
 		}
 		if err := manifest.Save(s.manifestPath, m); err != nil {
 			return err
@@ -313,6 +327,10 @@ func (s serverSwitch) apply() (*switchResult, error) {
 		}
 		return nil, err
 	}
+	res.stopped = codexStopped(audit.LoadCodexTrust(), m, s.repo)
+	if res.stopped == "" && s.enabled {
+		res.stopped = codexRefused(m, s.repo, s.server)
+	}
 	if res.unlisted {
 		res.Applies = "live" // it is off the list already
 		return res, nil
@@ -320,7 +338,7 @@ func (s serverSwitch) apply() (*switchResult, error) {
 	srv := m.Servers[s.server]
 	// Agents read their files only at the start, but they reach the server through MCPScope, so they
 	// lose one at once that leaves their files.
-	nativeLive := (!rewrite || s.remove) && (!s.noRender || wasNative) && srv.EffectiveStdioMode() != "direct"
+	nativeLive := (!waits || s.remove) && (!s.noRender || wasNative) && srv.EffectiveStdioMode() != "direct"
 	res.Applies = "new_sessions"
 	served, err := s.tell(m, res.Exposure)
 	// Without the service, what MCPScope puts in front of a local server reads the settings itself.
@@ -389,13 +407,18 @@ func notServed(m *manifest.Manifest, slug, server string) error {
 // noAgents says why no agent gets anything from MCPScope in a repository, or returns nil.
 func noAgents(m *manifest.Manifest, slug string) error {
 	repo := m.Repos[slug]
-	if len(repo.Vendors) == 0 {
-		return fmt.Errorf("%s is connected read only, so its agents get nothing from MCPScope. To change that: mcpscope adopt %s", slug, shellPath(repo.Path))
-	}
-	if _, err := repoFolder(repo.Path); err != nil {
+	dir, err := repoFolder(repo.Path)
+	if err != nil {
 		return fmt.Errorf("the folder of %s is gone: %s. If it moved, connect the new place with mcpscope adopt <folder>. To forget it: mcpscope remove-repo %s", slug, tilde(repo.Path), slug)
 	}
-	return nil
+	if len(repo.Vendors) > 0 {
+		return nil
+	}
+	change := "To change that: mcpscope adopt " + shellPath(repo.Path)
+	if _, err := locate(dir); errors.Is(err, gitrepo.ErrNotGit) {
+		change = "It writes config files only in a repository with a work tree, and " + tilde(dir) + " is none"
+	}
+	return fmt.Errorf("%s is connected read only, so its agents get nothing from MCPScope. %s", slug, change)
 }
 
 func (s serverSwitch) change(m *manifest.Manifest) error {

@@ -14,6 +14,7 @@ struct RepositoryView: View {
             RepositoryInvitation(title: "No Repository Yet", text: "Connect one to choose its servers.")
         case let .notConnected(name):
             RepositoryInvitation(title: "\(name) Is Not Connected", text: "Connect it to choose its servers.")
+                .loadsResults { store.loadConfigFiles() }
         case let .missing(repo):
             PageForm { MissingRepository(repo: repo) }.isPage(of: repo, store)
         case let .readOnly(repo):

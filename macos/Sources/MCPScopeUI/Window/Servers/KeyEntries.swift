@@ -23,7 +23,7 @@ public struct KeyEntries: Equatable, Sendable {
 
     /// What the user still has to enter. An empty field beside another one keeps the key that is saved for it.
     public var missing: String? {
-        if headers.isEmpty, newHeader.trimmingCharacters(in: .whitespaces).isEmpty { return "Enter the name of the header." }
+        if headers.isEmpty, let problem = HeaderName.problem(newHeader) { return problem }
         guard fields.allSatisfy({ key(in: $0).isEmpty }) else { return nil }
         return headers.count > 1 ? "Enter a key." : "Enter the key."
     }
@@ -47,6 +47,16 @@ public struct KeyEntries: Equatable, Sendable {
     private func name(of field: String) -> String { field.isEmpty ? newHeader.trimmingCharacters(in: .whitespaces) : field }
 
     private func key(in field: String) -> String { self[field].trimmingCharacters(in: .whitespacesAndNewlines) }
+}
+
+/// The name of a header that somebody has typed. The command line tool has the same rule, and answers with its own options.
+enum HeaderName {
+    static func problem(_ name: String) -> String? {
+        let name = name.trimmingCharacters(in: .whitespaces)
+        if name.isEmpty { return "Enter the name of the header." }
+        guard name.wholeMatch(of: #/[A-Za-z0-9!#$%&'*+.^_`|~-]+/#) == nil else { return nil }
+        return "The name of a header has letters, digits and hyphens, and no spaces."
+    }
 }
 
 /// The word that people forget in front of a key. A server that wants it says only that the key is wrong.

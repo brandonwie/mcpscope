@@ -28,18 +28,18 @@ type serverRestore struct {
 }
 
 // RestoreBackup takes back the change behind a backup of any kind.
-func RestoreBackup(stateDir, backupID string) (*RestoreReport, error) {
+func RestoreBackup(stateDir, backupID string, look ...func(all []BackupRecord) error) (*RestoreReport, error) {
 	r, err := newRestoration(stateDir, backupID)
 	if err != nil {
 		return nil, err
 	}
-	switch settings := r.rec.item("manifest"); {
+	switch {
 	case r.rec.item(lostServers) != nil:
-		err = r.restoreServers()
-	case r.rec.Server != "" && settings != nil:
-		err = manifest.WithLock(settings.OriginalPath, serverRestore{r, r.rec.Server}.withKeys)
+		err = r.restoreServers(look...)
+	case r.rec.Server != "" && r.rec.item("manifest") != nil:
+		err = r.locked(serverRestore{r, r.rec.Server}.withKeys, look...)
 	default:
-		return Restore(stateDir, backupID)
+		return Restore(stateDir, backupID, look...)
 	}
 	if err != nil {
 		return nil, err
@@ -84,8 +84,7 @@ func (r serverRestore) run() error {
 	if err != nil {
 		return fmt.Errorf("the restore failed: %w", err)
 	}
-	r.rep.UndoBackupID = id
-	r.markRestored(true)
+	r.finish(id, true)
 	r.reportAccount()
 	for _, path := range sortedKeys(r.notes) {
 		r.skip("%s", r.notes[path])
@@ -278,9 +277,12 @@ func (r serverRestore) changeKeys() error {
 		uses := keysOf(srv, emptyManifest(r.next.Broker))
 		back = slices.DeleteFunc(saved, func(rec oauth.TokenRecord) bool { return !uses(rec) })
 	}
+	before, _, _ := describe(r.keys.Path())
 	if err := r.keys.Swap(gone, back); err != nil {
 		return fmt.Errorf("cannot write the key store: %w", err)
 	}
+	now, _, _ := describe(r.keys.Path())
+	r.newKeys = !before.sameAs(now)
 	return nil
 }
 

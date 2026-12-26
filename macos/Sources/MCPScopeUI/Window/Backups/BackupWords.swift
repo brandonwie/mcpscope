@@ -34,6 +34,8 @@ extension BackupRecord {
         case let .madeReadOnly(slug): return ("Made \(slug) read only", "Making \(slug) read only")
         case let .disconnectedRepo(slug): return ("Disconnected \(slug)", "Disconnecting \(slug)")
         case let .changedAgents(slug): return ("Changed agents of \(slug)", "Changing agents of \(slug)")
+        case let .lostServers(slug): return ("Kept \(lost) of \(slug)", "Keeping \(lost) of \(slug)")
+        case let .foundServers(slug): return ("Put back \(lost) of \(slug)", "Putting back \(lost) of \(slug)")
         case .importedServers: return ("Imported servers", "Importing servers")
         case .movedHome: return ("Moved the old data folders", "Moving the old data folders")
         case let .removedServer(name): return ("Removed \(name)", "Removing \(name)")
@@ -47,6 +49,10 @@ extension BackupRecord {
         case let .other(slug): return ("Changed \(slug ?? "the settings")", "Changing \(slug ?? "the settings")")
         }
     }
+
+    /// The servers of the user that went away with a config file, or that a restore put back.
+    var lostServers: [String] { Set(items.flatMap(\.lostServers)).sorted() }
+    private var lost: String { lostServers.count == 1 ? "a lost server" : "lost servers" }
 
     /// A few words beside the title. Nil when there is nothing more to say.
     public var note: String? {
@@ -81,6 +87,11 @@ extension BackupRecord {
     public func explanation(canRestore: Bool) -> String {
         if !canRestore, let whyNot { return whyNot }
         switch (outcome, reason) {
+        case (.finished, .lostServers):
+            let isOne = lostServers.count == 1, isOneFile = files.count == 1
+            let gone = "Git or somebody else replaced or deleted \(isOneFile ? "this file" : "these files"). "
+            let restore = "A restore puts your \(isOne ? "server" : "servers") back into \(isOneFile ? "it" : "them"), and you can undo it."
+            return gone + restore + (restoredAt == nil ? " To go on without \(isOne ? "this server" : "these servers"), delete this backup." : "")
         case (.finished, _): return "A restore takes back only this change, and you can undo it."
         case (.takenBack, _): return "This change failed, and MCPScope took it back. There is nothing to restore."
         case (.unfinished, _) where !canRestore: return "This change did not finish, and a later one worked. There is nothing to restore."
@@ -92,7 +103,7 @@ extension BackupRecord {
 
     public var files: [BackedUpFile] {
         let paths = Set(configFiles)
-        return items.filter { paths.contains($0.originalPath) }.map(BackedUpFile.init)
+        return items.filter { paths.contains($0.originalPath) || $0.isLost }.map(BackedUpFile.init)
     }
 }
 
@@ -115,6 +126,8 @@ public struct BackedUpFile: Identifiable, Equatable, Sendable {
     public let isGlobal: Bool
     /// The file was not there before the change, so a restore removes it.
     public let wasNew: Bool
+    /// The backup has only these servers of the file.
+    public let lostServers: [String]
 
     init(_ item: BackupItem) {
         path = item.originalPath
@@ -122,6 +135,7 @@ public struct BackedUpFile: Identifiable, Equatable, Sendable {
         wasNew = item.entryType == "absent"
         let vendor = item.vendor.flatMap { $0.isEmpty ? nil : $0 } ?? BackedUpFile.vendor(of: path)
         agent = vendor.map(Agent.name(of:))
+        lostServers = item.lostServers
         guard !isGlobal else {
             (group, name) = ("Global Settings", (path as NSString).abbreviatingWithTildeInPath)
             return

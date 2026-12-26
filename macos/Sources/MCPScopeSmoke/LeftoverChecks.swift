@@ -77,10 +77,9 @@ extension MCPScopeSmoke {
         await store.disallowCommand(of: "linear").value
         try expect(store.notices.last?.kind == .warning && store.notices.last?.detail == """
             Agents in web-app start it themselves, in new sessions.
-            /tmp/web-app/.mcp.json is out of date, so Claude Code does not get linear there: \(tracked). \
-            Repair it with: mcpscope adopt /tmp/web-app --claude-local-fallback
+            /tmp/web-app/.mcp.json is out of date, so Claude Code does not get linear there: \(tracked).
             """, "an agent that has it no longer: \(store.notices.last?.detail ?? "")")
-        try expect(store.notices.last?.review == "web-app", "the page Connect can do that")
+        try expect(store.notices.last?.review == "web-app", "the page Connect can do that, so nobody needs the command")
 
         // Somebody has to read a command before he can use it.
         var timing = AppStore.Timing()
@@ -95,14 +94,17 @@ extension MCPScopeSmoke {
 
     private static func checkRemovalNotice() async throws {
         let cli = FakeBackend(), store = await store(cli)
-        cli.left = [file("claude", "/tmp/web-app/.mcp.json", "somebody changed the entry notion after MCPScope wrote it", "mcpscope adopt /tmp/web-app --takeover-foreign"),
+        let changed = "somebody changed the entry notion after MCPScope wrote it"
+        cli.left = [file("claude", "/tmp/web-app/.mcp.json", changed, "mcpscope adopt /tmp/web-app --takeover-foreign"),
+                    file("claude", "/tmp/web-app-login/.mcp.json", changed, "mcpscope adopt /tmp/web-app-login --takeover-foreign"),
                     file("codex", "/tmp/web-app/.codex/config.toml", tracked)]
         cli.skipped = ["The key of notion stays."]
         store.askToRemoveServer("notion")
         let notice = try await accept(store, "Removed notion.")
-        try expect(notice.kind == .warning && notice.backupID == "backup-5" && notice.detail == """
+        try expect(notice.kind == .warning && notice.backupID == "backup-5" && notice.review == "web-app" && notice.detail == """
             The key of notion stays.
-            /tmp/web-app/.mcp.json: somebody changed the entry notion after MCPScope wrote it. Repair it with: mcpscope adopt /tmp/web-app --takeover-foreign
+            /tmp/web-app/.mcp.json: \(changed).
+            /tmp/web-app-login/.mcp.json: \(changed). Repair it with: mcpscope adopt /tmp/web-app-login --takeover-foreign
             /tmp/web-app/.codex/config.toml: \(tracked). Take notion out of it by hand.
             """, "where the server still is: \(notice.detail ?? "")")
     }
@@ -169,10 +171,17 @@ extension MCPScopeSmoke {
     /// The Connect page can do what the command says, so the notice leads there.
     private static func checkReviewOfRefusal() async throws {
         let cli = FakeBackend(), store = await store(cli)
-        cli.failures = ["agents": "MCPScope may not change these config files, so nothing changed:\n  /tmp/web-app/.mcp.json: \(tracked).\n"
+        let claude = "/tmp/web-app/.mcp.json: \(tracked).", codex = "/tmp/web-app/.codex/config.toml: somebody changed the entry linear after MCPScope wrote it."
+        cli.failures = ["agents": "MCPScope may not change these config files, so nothing changed:\n  \(claude)\n"
             + "To use your own Claude Code settings instead of the shared file: mcpscope adopt /tmp/web-app --vendors claude --claude-local-fallback"]
         await store.setAgents(["claude"], of: "web-app").value
-        try expect(store.notices.last?.kind == .error && store.notices.last?.review == "web-app", "Review for a file that MCPScope may not write")
+        try expect(store.notices.last?.kind == .error && store.notices.last?.review == "web-app"
+            && store.notices.last?.detail == "MCPScope may not change this config file, so nothing changed: \(claude)", "Review in place of the command: \(store.notices)")
+        cli.failures = ["agents": "MCPScope may not change these config files, so nothing changed:\n  \(claude)\n  \(codex)\n"
+            + "To let MCPScope write them, after a backup: mcpscope adopt /tmp/web-app --vendors claude,codex --claude-local-fallback --takeover-foreign"]
+        await store.setAgents(["claude", "codex"], of: "web-app").value
+        try expect(store.notices.last?.review == "web-app"
+            && store.notices.last?.detail == "MCPScope may not change these config files, so nothing changed:\n  \(claude)\n  \(codex)", "a line for each file: \(store.notices)")
         cli.failures = ["agents": "permission denied"]
         await store.setAgents(["claude"], of: "web-app").value
         try expect(store.notices.last?.detail == "permission denied" && store.notices.last?.review == nil, "no review of another error")

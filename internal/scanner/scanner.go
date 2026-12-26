@@ -358,9 +358,13 @@ func walkRoot(root, cleanHome string, maxDepth int, visited map[devIno]bool, see
 func GlobalAGYPaths(home string) []string {
 	dir := filepath.Join(home, ".gemini", "config")
 	paths := []string{filepath.Join(dir, "mcp_config.json"), filepath.Join(home, ".gemini", "antigravity", "mcp_config.json")}
-	entries, _ := os.ReadDir(filepath.Join(dir, "plugins"))
+	plugins := filepath.Join(dir, "plugins")
+	entries, err := os.ReadDir(plugins)
+	if errors.Is(err, os.ErrPermission) { // nobody can tell which files are in it, so it stands for them
+		paths = append(paths, plugins)
+	}
 	for _, e := range entries {
-		paths = append(paths, filepath.Join(dir, "plugins", e.Name(), "mcp_config.json"))
+		paths = append(paths, filepath.Join(plugins, e.Name(), "mcp_config.json"))
 	}
 	return paths
 }

@@ -185,7 +185,7 @@ func TestRestoreAChangeThatDidNotFinish(t *testing.T) {
 	refuses(t, "restore "+failed, "there is nothing to restore. This change did not finish (", ": connected mobile-app), and it is taken back already")
 	listed("There is nothing to restore. This change did not finish, and it is taken back already.")
 
-	later := restoreID(t, succeeds(t, "adopt mobile-app"))
+	later := restoreID(t, succeeds(t, "adopt mobile-app --servers linear"))
 	edit(func(rec map[string]any) { delete(rec, "restored_at") })
 	refuses(t, "restore "+failed, "there is nothing to restore. ", "and a later one worked (", "Take that one back with: mcpscope restore "+later)
 	listed("There is nothing to restore. This change did not finish, and a later one worked (")

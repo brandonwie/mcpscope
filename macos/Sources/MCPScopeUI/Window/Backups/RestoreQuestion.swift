@@ -1,9 +1,9 @@
 import Foundation
 import MCPScopeCore
 
-/// The question before a restore. A restore takes back what one change did and nothing that came later: the files
-/// of a repo get their saved content, all other files get only their entries back, and sign-ins, keys and other
-/// repos stay as they are now.
+/// The question before a restore. A restore takes back what one change did and nothing that came later: in a config file
+/// that somebody has edited since then, only the entries of the change go back. Sign-ins, keys and other repos stay as
+/// they are now.
 public struct RestoreQuestion: Equatable, Sendable {
     public let title: String
     public let message: String
@@ -25,7 +25,8 @@ extension RestoreQuestion {
         let words = Words(backup), time = isUndo ? nil : backup.date.map { " (\(DayWords.short($0, inSentence: true)))" }
         let last = [words.kept, "You can undo this."].compactMap { $0 }.joined(separator: " ")
         let isRestore = backup.kind == "restore"
-        title = (isRestore ? "Undo this restore" : isUndo ? "Undo \(backup.doing)" : "Take back “\(backup.change)”") + (time ?? "") + "?"
+        let change = words.title ?? "Take back “\(backup.change)”"
+        title = (isRestore ? "Undo this restore" : isUndo ? "Undo \(backup.doing)" : change) + (time ?? "") + "?"
         message = [words.effect, words.files, last].compactMap { $0 }.joined(separator: "\n\n")
         button = isRestore || isUndo ? "Undo" : "Restore"
         done = isRestore ? "The restore is undone." : words.done ?? "Took back “\(backup.change)”."
@@ -39,12 +40,16 @@ private struct Words {
     var kept: String? = "Other repositories, sign-ins and keys stay as they are now."
     /// What the notice says afterwards, when the name of the change would promise too much.
     var done: String?
+    /// The question, when there is no change to take back.
+    var title: String?
 
     init(_ backup: BackupRecord) {
         let agents = Set(backup.files.filter(\.isGlobal).compactMap(\.agent)).sorted().inWords
         let global = agents.isEmpty ? nil : "the global settings of \(agents)"
         var parts = [Words.sentence(about: backup.files.filter { !$0.isGlobal }), global.map { "In \($0), only the changes of MCPScope go back." }]
         let before = "gets back the agents and switches that it had before, or leaves MCPScope if it was not connected then."
+        let lost = backup.lostServers, isOne = lost.count == 1, isOneFile = backup.files.count == 1
+        let servers = lost.isEmpty ? "Your servers" : lost.inWords
         switch backup.reason {
         case let .connectedRepo(slug):
             effect = "\(slug) \(before) Servers that came with it leave too, unless a repository uses them."
@@ -59,10 +64,21 @@ private struct Words {
         case let .disconnectedRepo(slug):
             effect = "\(slug) is connected again, with the agents and switches that it had."
         case let .changedAgents(slug):
-            effect = "\(slug) gets back the agents and switches that it had. A server that this change opened for an agent closes again, "
+            effect = "\(slug) gets back the agents that it had. A server that this change opened for an agent closes again, "
                 + "also in other repositories, unless a newer repository needs it."
-            // The backup can also have files of these other repositories, and they keep later edits.
-            parts = ["The config files of \(slug) go back to how they were, and later edits go away."]
+            // The backup can also have files of these other repositories, so nobody counts the files.
+            parts = ["The config files of \(slug) go back to how they were, but later edits stay."]
+            kept = "Everything else stays as it is now."
+        case let .lostServers(slug):
+            title = "Put back the lost \(isOne ? "server" : "servers") of \(slug)"
+            effect = "\(servers) \(isOne ? "comes" : "come") back into the \(isOneFile ? "file" : "files") that Git or somebody else replaced or deleted. "
+                + "What \(isOneFile ? "this file has" : "these files have") now stays."
+            parts = []
+            kept = "Everything else stays as it is now."
+            done = "The lost \(isOne ? "server of \(slug) is" : "servers of \(slug) are") back."
+        case let .foundServers(slug):
+            effect = "\(servers) \(isOne ? "leaves" : "leave") the config \(isOneFile ? "file" : "files") of \(slug) again, and later edits stay."
+            parts = []
             kept = "Everything else stays as it is now."
         case .importedServers:
             effect = "The servers and keys that this import added leave MCPScope, except servers that a repository uses now."
@@ -75,7 +91,7 @@ private struct Words {
         case .movedHome, .restoredHome:
             // The new folder is in use, so only the repos go back.
             effect = nil
-            parts = ["The config files of your repositories go back to how they were before, and later edits go away."]
+            parts = ["The config files of your repositories go back to how they were before, but later edits stay."]
             kept = "MCPScope stays in its new folder, with all repositories, sign-ins and keys."
             done = "The config files are as they were before the move."
         case let .removedServer(name):
@@ -121,7 +137,7 @@ private struct Words {
         switch (saved > 0, saved < files.count) {
         case (false, false): return nil
         case (false, true): return new
-        case (true, let hasNew): return back + ", and later edits go away." + (hasNew ? " " + new : "")
+        case (true, let hasNew): return back + ", but later edits stay." + (hasNew ? " " + new : "")
         }
     }
 }

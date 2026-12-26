@@ -17,6 +17,9 @@ import (
 // ownNote is the comment in a file that MCPScope writes into. JSON has no other place for it.
 const ownNote = marker + ": MCPScope keeps its own servers here up to date and leaves the others alone"
 
+// ownNotes are this one and those of the versions 0.3 and 0.2.
+var ownNotes = []string{ownNote, marker + ": managed by MCPScope", marker + ": do not hand-edit; edit manifest.json and run `mcpscope render`."}
+
 // sharedJSON names a JSON file that MCPScope edits together with its owner. Only the entries
 // that MCPScope wrote belong to it. Every other server and key stays as it is.
 type sharedJSON struct {
@@ -94,7 +97,10 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 		rec.Made = max(rec.Made, made)
 	}
 	for _, name := range sortedKeys(t.extra) {
-		if _, there := entries[name]; there || r.served(t.vendor)[name] {
+		if _, there := entries[name]; there {
+			continue
+		} else if r.served(t.vendor)[name] {
+			plan.taken = append(plan.taken, name)
 			continue
 		}
 		if _, err := doc.Set(t.object, name, t.extra[name]); err != nil {
@@ -152,7 +158,7 @@ func (r *reconciler) applyShared(t sharedJSON, old, next []byte, rec receipt, pl
 	if t.target != "" {
 		rec.Link = t.target
 	}
-	if err := r.apply(t.vendor, t.key, t.path, old, next, rec, t.link, sentence(keptNote(plan.kept), r.lostNote(plan.drop), t.effect)); err != nil {
+	if err := r.apply(t.vendor, t.key, t.path, old, next, rec, t.link, sentence(keptNote(plan.kept), r.lostNote(plan.drop), t.effect, r.offNote(plan.taken))); err != nil {
 		return err
 	}
 	if len(desired) == 0 && !t.removable {
@@ -191,6 +197,7 @@ type entryPlan struct {
 	twice     []string                   // the same, and the name is there twice
 	both      []string                   // no more needed, but the name is there twice, and MCPScope did not write the last one
 	kept      []string                   // once MCPScope's own, now somebody else's
+	taken     []string                   // the owner's, and a takeover takes them out
 	equal     []string                   // somebody else's, and just what MCPScope would write
 	unsure    []string                   // the same while cleaning, when nothing tells whose they are
 	others    map[string]json.RawMessage // everything that is not MCPScope's
@@ -217,6 +224,9 @@ func (r *reconciler) planEntries(t sharedJSON, rec receipt, old []byte, names []
 				plan.set = append(plan.set, name)
 			} else {
 				plan.drop = append(plan.drop, name)
+			}
+			if author != ours && !leadsHere(value) {
+				plan.taken = append(plan.taken, name)
 			}
 		case author == theirs:
 			if wanted {
@@ -268,10 +278,14 @@ const (
 // author tells who wrote an entry. old is the text of the file.
 func (r *reconciler) author(t sharedJSON, rec receipt, old []byte, name string, now fileEntry) author {
 	if hash, known := rec.Servers[name]; known {
-		if slices.Contains(now.hashes, hash) || r.asWritten(t.vendor, t.wt, name, now.value) {
+		if slices.Contains(now.hashes, hash) {
 			return ours
 		}
-		return changed
+		if !r.asWritten(t.vendor, t.wt, name, now.value) {
+			return changed
+		}
+		r.second = r.second || r.fromAnother(now.value)
+		return ours
 	}
 	passed := rec.Passthrough
 	if t.whole {
@@ -281,7 +295,7 @@ func (r *reconciler) author(t sharedJSON, rec receipt, old []byte, name string, 
 		return theirs
 	}
 	whole := rec.whole(t.key)
-	if t.whole || whole && rec.SHA == digest(old) {
+	if t.whole || whole && rec.isOf(old) {
 		return ours
 	}
 	here, wrote := pointsHere(r.m, name, now.value), whole || t.unknown // MCPScope wrote into the file
@@ -294,6 +308,14 @@ func (r *reconciler) author(t sharedJSON, rec receipt, old []byte, name string, 
 		return changed
 	}
 	return theirs
+}
+
+// fromAnother reports whether an entry has the access token of another MCPScope.
+func (r *reconciler) fromAnother(value any) bool {
+	entry, _ := value.(map[string]any)
+	headers, _ := entry["headers"].(map[string]any)
+	token, _ := headers["Authorization"].(string)
+	return !r.clean && token != "" && token != "Bearer "+r.token
 }
 
 func decodeEntry(raw []byte) (value any) {
@@ -424,7 +446,7 @@ func (r *reconciler) entry(wt, v, name string, srv manifest.ServerConfig) map[st
 func (r *reconciler) httpEntry(v, endpoint, wt string) map[string]any {
 	headers := map[string]string{"Authorization": "Bearer " + r.token}
 	if wt != "" {
-		headers["X-MCPScope-Worktree"] = wt
+		headers["X-MCPScope-Worktree"] = manifest.InHeader(wt)
 	}
 	entry := map[string]any{"url": endpoint, "headers": headers}
 	if v == "claude" {

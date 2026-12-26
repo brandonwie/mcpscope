@@ -133,7 +133,7 @@ func (s *Snapshot) tables(p *term.Printer, items []Attention) [][][]string {
 		digits = max(digits, len(strconv.Itoa(row.ToolCount)))
 	}
 	for _, a := range items {
-		if !a.aboutT3Code() {
+		if !a.aboutT3Code() && !a.aboutCodex() {
 			problems[a.Server] = a.Code
 		}
 	}

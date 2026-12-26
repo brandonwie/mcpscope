@@ -131,7 +131,7 @@ extension MCPScopeSmoke {
     /// app may not say that it could not do it, and it says what is missing.
     private static func checkSettingsAheadOfFiles() async throws {
         let reason = "the settings changed, but not every config file did: web-app: permission denied. Try the rest again with: mcpscope render"
-        let sentence = "The" + reason.dropFirst(3)
+        let sentence = "The settings changed, but not every config file did: web-app: permission denied. Try the rest again."
         try await withFolder { folder in
             func cli(_ answer: String) throws -> CLIRunner {
                 try CLIRunner(binaryURL: script("echo '\(answer)'; echo 'mcpscope: \(reason)' >&2; exit 1", in: folder))
@@ -266,7 +266,7 @@ extension MCPScopeSmoke {
         let cli = FakeBackend(), store = AppStore(backend: cli, preferences: AppPreferences(defaults: MemoryDefaults()))
         (cli.hasManifest, cli.failures) = (false, ["init": "cannot create /tmp/manifest.json: permission denied"])
         await store.refresh().value
-        try expect(store.loadError == "cannot create /tmp/manifest.json: permission denied", "why there are no settings, not: \(store.loadError ?? "nothing")")
+        try expect(store.loadError == "Cannot create /tmp/manifest.json: permission denied", "why there are no settings, not: \(store.loadError ?? "nothing")")
         cli.failures = [:]
         await store.refresh().value
         try expect(store.loadError == nil && store.snapshot != nil, "settings after the next try: \(store.loadError ?? "")")

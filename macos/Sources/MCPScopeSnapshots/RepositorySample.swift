@@ -11,6 +11,8 @@ final class RepositorySample: PartialBackend {
     var reports: [String: Row] = [:]
     /// The config files that MCPScope may not write again, by agent.
     var refusedFiles: [String] = []
+    /// Those that are out of date until MCPScope writes them again.
+    var oldFiles: [String] = []
     /// How often the state can be read before somebody damages the settings file.
     var readableTimes = Int.max
     private let sample: Sample
@@ -60,11 +62,15 @@ final class RepositorySample: PartialBackend {
     }
 
     func render(repo: String) async throws {
+        oldFiles = []
         if !refusedFiles.isEmpty { throw refusal("could not write all files") }
     }
 
     func checkConfigFiles() async throws -> ConfigFilesReport {
-        try decode(["actions": refusedFiles.map { ["repo": "web-app", "vendor": $0, "path": "~/dev/web-app/.mcp.json", "status": "refused_drift"] }])
+        let files = refusedFiles.map { ($0, "refused_drift") } + oldFiles.map { ($0, "would_update") }
+        return try decode(["actions": files.map { agent, status in
+            ["repo": "web-app", "vendor": agent, "path": "~/dev/web-app/" + (agent == "claude" ? ".mcp.json" : ".codex/config.toml"), "status": status]
+        }])
     }
 
     private func refusal(_ text: String) -> CLIRunnerError { .executionFailed(code: 1, stderr: text) }

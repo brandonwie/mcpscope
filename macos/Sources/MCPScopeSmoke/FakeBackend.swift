@@ -344,11 +344,6 @@ final class FakeBackend: PartialBackend {
         return try answer(["server": name, "repos": [], "backup_id": "backup-5", "left": left, "skipped": skipped] as [String: Any])
     }
 
-    func takeOff(server: String, repo: String) async throws {
-        try await run("off \(repo) \(server)")
-        on[repo]?[server] = nil
-    }
-
     func setAgents(repo: String, agents: [String]) async throws -> AgentsResult {
         try await run("agents \(repo) \(agents.joined(separator: ","))")
         return try answer(["repo": repo, "agents": agents, "render": ["actions": files], "backup_id": files.isEmpty ? "" : "backup-6"] as [String: Any])

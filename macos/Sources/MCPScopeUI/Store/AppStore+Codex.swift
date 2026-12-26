@@ -8,6 +8,10 @@ extension AttentionItem {
     /// The repository whose settings Codex ignores, when this row is about that. `AppStore.fix(_:)` can change it.
     var ignoredByCodex: String? { code == "codex_not_trusted" ? repo : nil }
 
+    /// With a yes Codex would not start there, because its own settings reach a server in another way. The command takes that
+    /// server out of them first. The app runs no command of Codex, so the user has to.
+    var wouldStopCodex: Bool { ignoredByCodex != nil && command.hasPrefix("codex ") }
+
     /// The user has told Codex not to trust the folder. The row has no field for that, but this sentence.
     var isRefusal: Bool { detail.hasPrefix("You told Codex") }
 

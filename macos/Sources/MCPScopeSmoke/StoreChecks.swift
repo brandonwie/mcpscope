@@ -206,7 +206,7 @@ extension MCPScopeSmoke {
         let on = store.setServer("notion", in: "web-app", on: true)
         try expect(isOn(store, "notion", "web-app") == true && store.notices.isEmpty, "the new position, without the old notice")
         await on.value
-        try expect(isOn(store, "notion", "web-app") == false && store.notices.map(\.detail) == ["the file is in Git"]
+        try expect(isOn(store, "notion", "web-app") == false && store.notices.map(\.detail) == ["The file is in Git"]
             && store.notices.first?.kind == .error, "the old position and the reason")
         try expect(store.lastSwitch?.text == "notion is off in web-app from the next session" && store.waitsForNewSession("notion", in: "web-app"),
                    "Undo for the switch before, and the note about it")
@@ -543,6 +543,8 @@ extension MCPScopeSmoke {
         store.importSelected()
         guard let question = store.confirmation else { throw Failure(description: "expected a question") }
         try expect(cli.calls.allSatisfy { !$0.hasPrefix("import") }, "no import before the answer")
+        try expect(question.title == "Add notion and remove it from your global settings?" && question.message.contains(" loses it.")
+            && !question.message.contains("Local servers"), "a question about one server: \(question.message)")
 
         // The global configs change while the question is open.
         (cli.planSHA, cli.candidates) = ("plan-2", ["sentry"])
@@ -550,6 +552,8 @@ extension MCPScopeSmoke {
         try await eventually("a new list to review") { store.imports.value?.plan.planSHA256 == "plan-2" }
         try expect(names() == [] && store.imports.value?.removesGlobalEntries == false, "the same choices, but the user must agree again")
         try await eventually("the reason") { store.notices.last?.kind == .warning }
+        // The button is off until then, and the store takes no second import.
+        try await eventually("the end of that import") { !store.isPending(.global(.importing)) }
 
         store.setImport(try candidate("sentry"), selected: true)
         (cli.importWarnings, cli.importSkips) = (["MCPScope does not keep timeout of sentry in ~/.claude.json."], ["github"])

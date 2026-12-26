@@ -25,7 +25,7 @@ func setupServe(fs *flag.FlagSet) action {
 	path := manifestFlag(fs)
 	stateDir := fs.String("state-dir", manifest.DefaultStateDir(), "`folder` for the socket, the encrypted vault and the backups")
 	listen := fs.String("listen", "", "`address` for the agents, on this computer only (default: base_url in the manifest)")
-	socket := fs.String("socket", "", "`file` of the control socket (default: socket_path in the manifest)")
+	socket := fs.String("socket", "", "`file` of the control socket (default: run/mcpscope.sock in the state folder, or socket_path in the manifest if you changed it)")
 	return func([]string) error {
 		if err := checkOldHome(*path); err != nil {
 			return err
@@ -54,8 +54,8 @@ func setupServe(fs *flag.FlagSet) action {
 // are also what "mcpscope status" shows then, because they are the last ones in the log.
 func startError(path, socket string, err error) error {
 	taken := errors.Is(err, syscall.EADDRINUSE)
-	if longest := len(syscall.RawSockaddrUnix{}.Path) - 1; errors.Is(err, syscall.EINVAL) && len(socket) > longest {
-		return fmt.Errorf("the path of the control socket is too long (%d characters, and the system allows %d). Choose a folder with a shorter path in MCPSCOPE_STATE_DIR: %s", len(socket), longest, tilde(socket))
+	if long := manifest.CheckSocketPath(socket); long != nil && errors.Is(err, syscall.EINVAL) {
+		return long
 	}
 	if !taken && !strings.Contains(err.Error(), "already listening") {
 		return err

@@ -69,6 +69,7 @@ func Run(ctx context.Context, m *manifest.Manifest) *Report {
 	rep.checkService(ctx, m)
 	outdated := rep.checkFiles(m)
 	rep.checkLost(m)
+	rep.checkCodexServers(m)
 	rep.checkCodexTrust(m)
 	rep.checkCodexStart(m, outdated)
 	rep.checkClaudeCache()
@@ -179,11 +180,15 @@ func (r *Report) checkFiles(m *manifest.Manifest) (repairs []string) {
 			} else if blocked.add(file, "In "+folder+": "+review.InTheWay); len(blocked.commands) > 1 {
 				blocked.commands = blocked.commands[:1] // people repair one repository after the other
 			}
+		case a.Status == "drift" && a.Exposed: // The file itself is right.
+			outdated.add(file+" ("+a.Detail+")", "mcpscope render")
 		case a.Status == "drift":
 			outdated.add(file, "mcpscope render")
 			repairs = append(repairs, a.Path)
-		case strings.HasPrefix(a.Status, "refused"):
+		case strings.HasPrefix(a.Status, "refused"), a.Exposed:
 			refused.add(file+" ("+a.Detail+")", "mcpscope audit "+folder)
+		case a.Status == "two_writers":
+			r.add(CheckResult{"render.two_writers", "warn", "another access token in the config files of " + a.Repo, file + ": " + a.Detail + ".", a.Advice()})
 		case a.Status == "skipped_missing":
 			gone.add(a.Repo, "mcpscope remove-repo "+a.Repo)
 		}
@@ -218,7 +223,8 @@ func (r *Report) checkFiles(m *manifest.Manifest) (repairs []string) {
 	return repairs
 }
 
-// checkLost names servers of the user that went away with a config file: see internal/migrate/lost.go.
+// checkLost names servers of the user that went away with a config file: see internal/migrate/lost.go. It also names
+// places where the access token stays, or where it can go, that Git does not show.
 func (r *Report) checkLost(m *manifest.Manifest) {
 	var notes []string
 	list := migrate.Lost(m, "")
@@ -227,6 +233,14 @@ func (r *Report) checkLost(m *manifest.Manifest) {
 	}
 	if len(list) > 0 {
 		r.add(CheckResult{"render.lost", "warn", "config files with servers of their owner were replaced or deleted", strings.Join(notes, " "), list[0].Repair})
+	}
+	for _, left := range migrate.LeftFolders(m, "") {
+		r.add(CheckResult{"render.left", "warn", "entries of MCPScope in a folder that is not connected: " + left.Path, left.Note, left.Repair})
+	}
+	for _, slug := range slices.Sorted(maps.Keys(m.Repos)) {
+		if note, repair := renderer.Published(m, slug, renderer.Options{}); note != "" {
+			r.add(CheckResult{"render.published", "warn", "npm publish would send the access token: " + slug, note, repair})
+		}
 	}
 }
 
@@ -258,6 +272,7 @@ func (r *Report) checkCodexTrust(m *manifest.Manifest) {
 	trust, mistake := audit.ReadCodexTrust(string(raw))
 	var used bool
 	var untrusted, open []string
+	var clashes []renderer.CodexClash // servers because of which Codex would not start there
 	for _, slug := range slices.Sorted(maps.Keys(m.Repos)) {
 		repo := m.Repos[slug]
 		if !slices.Contains(repo.Vendors, "codex") {
@@ -273,13 +288,18 @@ func (r *Report) checkCodexTrust(m *manifest.Manifest) {
 				continue
 			}
 			untrusted = append(untrusted, dir)
+			for _, c := range trust.Servers().Clashes(m, slug, dir) {
+				if !slices.Contains(clashes, c) {
+					clashes = append(clashes, c)
+				}
+			}
 			// A worktree follows its main folder, so accepting that one is enough.
 			if dir == root || trust.In(root) == audit.Trusted {
 				open = append(open, words.Path(dir))
 			}
 		}
 	}
-	c := CheckResult{"codex.trust", "warn", "", "", "Open Codex once in each of these folders and accept its question, or run there: mcpscope trust"}
+	c := CheckResult{"codex.trust", "warn", "", "", audit.BeforeTrust(clashes) + "Open Codex once in each of these folders and accept its question, or run there: mcpscope trust"}
 	switch {
 	case !used:
 		c = CheckResult{c.Name, "ok", "no managed repo uses Codex", "No connected repository uses Codex.", ""}

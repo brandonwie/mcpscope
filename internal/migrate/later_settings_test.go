@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -87,6 +88,67 @@ func TestARestoreLeavesLaterSettingsAlone(t *testing.T) {
 			if !slices.Equal(r.rep.Skipped, gone) {
 				t.Errorf("%s and then %s: %q", what, name, r.rep.Skipped)
 			}
+		}
+	}
+}
+
+// The backup of version 0.3 does not say what the connect did. MCPScope took the whole entry of today for its work, so a
+// restore turned a server on again that somebody had turned off since then.
+func TestARestoreOfVersion03LeavesLaterSettingsAlone(t *testing.T) {
+	agents := func(agents ...string) func(*AdoptOptions) { return func(o *AdoptOptions) { o.Vendors = agents } }
+	on, off, live := manifest.ServerToggle{Enabled: true}, manifest.ServerToggle{}, manifest.ServerToggle{Enabled: true, Exposure: "gateway"}
+	s := newSandbox(t)
+	s.save(catalog("notion", "linear", "sentry", "figma"))
+	web := s.newRepo("web-app")
+	s.connect(web, with("notion", "sentry", "linear"), agents("claude", "codex"))
+	m := s.settings()
+	setSwitch(m, "web-app", "linear", off, true) // the connect turns it on
+	setSwitch(m, "web-app", "sentry", live, true)
+	s.save(m)
+	before := s.read(s.path)
+	id := s.connect(web, with("notion", "linear", "sentry", "figma"), agents("agy", "codex")).BackupID
+	s.asVersion03(id)
+	s.editBackup(id, func(rec map[string]any, items []map[string]any) { // it saved only the files of the agents that it connected
+		rec["items"] = slices.DeleteFunc(items, func(item map[string]any) bool { return item["vendor"] == "claude" })
+	})
+	m = s.settings()
+	setSwitch(m, "web-app", "sentry", on, true) // it knew no live server here
+	s.save(m)
+	after := s.read(s.path)
+
+	later := maps.Clone(laterSettings)
+	delete(later, "a server came") // figma: below
+	for name, toggle := range map[string]manifest.ServerToggle{"off": off, "live": live} {
+		later["the new server is "+name] = func(m *manifest.Manifest) { setSwitch(m, "web-app", "figma", toggle, true) }
+		later["the server that came back is "+name] = func(m *manifest.Manifest) { setSwitch(m, "web-app", "linear", toggle, true) }
+	}
+	for name, change := range later {
+		s.write(s.path, before)
+		want := s.settings()
+		change(want)
+		var says []string
+		switch name {
+		case "the new server is off": // it was not in the list before
+			setSwitch(want, "web-app", "figma", off, false)
+		case "the new server is live":
+			says = []string{"figma stays live in ~/web-app, because nothing says whether this change turned it on."}
+		case "the server that came back is live":
+			says = []string{"linear stays live in ~/web-app, because nothing says whether this change turned it on."}
+		case "it is disconnected":
+			says = []string{"Somebody disconnected ~/web-app after this change, so it stays disconnected."}
+		}
+		s.write(s.path, after)
+		m := s.settings()
+		change(m)
+		s.save(m)
+		r, err := newRestoration(s.state, id)
+		s.must(err)
+		s.must(r.planSettings())
+		if !sameManifest(r.next, want) {
+			t.Errorf("%s\n got  %+v\n want %+v", name, r.next.Repos, want.Repos)
+		}
+		if !slices.Equal(r.rep.Skipped, append([]string{}, says...)) {
+			t.Errorf("%s: %q", name, r.rep.Skipped)
 		}
 	}
 }

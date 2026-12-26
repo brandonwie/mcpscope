@@ -576,11 +576,14 @@ public struct ShadowConflict: Codable, Equatable, Identifiable, Sendable {
     public let matchedServer: String?
     public let globalConfigPath: String?
     public let repoConfigPath: String?
+    /// The folder of the repository that this is about.
+    public let repoPath: String?
     public let message: String
     public let remediation: String?
 
     enum CodingKeys: String, CodingKey {
         case severity, code, vendor, server, message, remediation
+        case repoPath = "repo_path"
         case matchedServer = "matched_server"
         case globalConfigPath = "global_config_path"
         case repoConfigPath = "repo_config_path"

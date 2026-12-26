@@ -40,7 +40,7 @@ func TestASwitchNeedsOnlyTheFilesThatItChanges(t *testing.T) {
 
 	git(t, "docs-site", "add", "-f", ".mcp.json")
 	succeeds(t, "off linear --repo docs-site", "Turned linear off")
-	refuses(t, "on notion --repo docs-site", "~/docs-site/.mcp.json: Git tracks this file", "mcpscope adopt ~/docs-site --claude-local-fallback")
+	refuses(t, "on notion --repo docs-site", "~/docs-site/.mcp.json: Git tracks this file", "git -C ~/docs-site rm --cached -f .mcp.json && mcpscope adopt ~/docs-site")
 }
 
 // A switch also writes a config file again that somebody deleted, because without it no agent sees

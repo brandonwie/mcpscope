@@ -10,16 +10,20 @@ final class PageBackend: PartialBackend {
     let state = FakeBackend()
     var checks: [(name: String, status: String, detail: String, message: String, remediation: String)] = []
     var files: [File] = []
+    /// Those in which Git sees the access token, such as `web-app/.mcp.json`.
+    var exposed: Set<String> = []
     /// What `render` says about the files that it writes and leaves alone.
     var rewrite: [File] = []
-    /// Why `render` stopped after the files that it names.
-    var stopped: String?
+    /// Why `render` breaks off after these files.
+    var rewriteProblem: String?
     /// The commands that do not work: `status`, `doctor`, `check` for the look at the config files, `render` and `backups`.
     var broken: Set<String> = []
     /// The one problem that the status names instead of its own.
     var problem: [String: String]?
     var readOnly: Set<String> = []
     var conflicts: [(repo: String, code: String, agent: String, server: String, message: String)] = []
+    /// What the user can do about a conflict, for each of these codes.
+    var remedies: [String: String] = [:]
     var auditError: String?
     var syncErrors: [String] = []
     var records: [[String: Any]] = []
@@ -86,27 +90,33 @@ final class PageBackend: PartialBackend {
             return file
         }
         try run("render")
-        return try report(rewrite, stopped: stopped)
+        return try report(rewrite, problem: rewriteProblem)
     }
 
-    func report(_ files: [File], stopped: String? = nil) throws -> ConfigFilesReport {
+    func report(_ files: [File], problem: String? = nil) throws -> ConfigFilesReport {
         var report: [String: Any] = ["actions": files.map {
-            ["repo": $0.repo, "vendor": $0.agent, "path": "/tmp/\($0.repo)/\($0.path)", "status": $0.status, "detail": $0.detail]
+            ["repo": $0.repo, "vendor": $0.agent, "path": "/tmp/\($0.repo)/\($0.path)", "status": $0.status, "detail": $0.detail,
+             "exposed": exposed.contains("\($0.repo)/\($0.path)")] as [String: Any]
         }]
-        report["error"] = stopped
+        report["error"] = problem
         return try answer(report)
     }
 
     func audit(repoPath: String?) async throws -> AuditReport {
         if let auditError { throw CLIRunnerError.executionFailed(code: 1, stderr: auditError) }
+        func rows(_ found: [(repo: String, code: String, agent: String, server: String, message: String)]) -> [[String: Any]] {
+            found.map { conflict in
+                ["severity": "warning", "code": conflict.code, "vendor": conflict.agent, "server": conflict.server, "message": conflict.message,
+                 "repo_path": "/tmp/\(conflict.repo)"].merging(remedies[conflict.code].map { ["remediation": $0] } ?? [:]) { $1 }
+            }
+        }
         return try answer([
-            "timestamp": "", "conflicts": [], "summary": ["global_sources": 0, "repos_audited": 2, "critical_count": 0, "warning_count": 0, "direct_remote_hits": 0],
+            // This list has every conflict, also one of a repository that is not connected any more.
+            "timestamp": "", "conflicts": rows(conflicts), "summary": ["global_sources": 0, "repos_audited": 2, "critical_count": 0, "warning_count": 0, "direct_remote_hits": 0],
             "repos": state.on.keys.sorted().map { slug in
                 ["repo_path": "/tmp/\(slug)", "slug": slug, "in_manifest": true, "migration_state": "proxied", "can_adopt_safe": true,
                  "requires_takeover": false, "recommended_action": "verify", "explanation": "", "plan_sha256": "",
-                 "conflicts": conflicts.filter { $0.repo == slug }.map {
-                     ["severity": "warning", "code": $0.code, "vendor": $0.agent, "server": $0.server, "message": $0.message]
-                 }] as [String: Any]
+                 "conflicts": rows(conflicts.filter { $0.repo == slug })] as [String: Any]
             },
         ] as [String: Any])
     }

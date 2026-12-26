@@ -114,7 +114,7 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 		if sc.Transport == "stdio" && gateway && !sc.AllowDaemonStdio {
 			return nil, fmt.Errorf("server %q is stdio on gateway without allow_daemon_stdio approval", opts.Server)
 		}
-		return nil, fmt.Errorf("server %q is %s/%s (not a daemon-proxied HTTP or daemon-managed stdio server)", opts.Server, sc.Transport, sc.EffectiveAuthTier())
+		return nil, fmt.Errorf("each agent connects to %s by itself, so MCPScope has no part in it and cannot check it", opts.Server)
 	}
 
 	brokerID := sc.EffectiveBrokerID(opts.Server)
@@ -131,7 +131,7 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 	}
 	wantWorktree := ""
 	if gateway || sc.UsesDaemonStdio() {
-		wantWorktree = repoAbs
+		wantWorktree = manifest.InHeader(repoAbs)
 	}
 
 	rep := &VerifyReport{
@@ -226,12 +226,13 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 	})
 	if err == nil {
 		for _, c := range auditRep.Conflicts {
-			matchesServer := c.Server == "" || c.Server == entryName || c.Server == opts.Server || c.MatchedServer == opts.Server
+			matchesServer := c.Server == "" || c.Server == entryName || c.Server == opts.Server || c.MatchedServer == opts.Server ||
+				c.Code == "codex_does_not_start" // because of another server too, and then Codex has none
 			if !matchesServer {
 				continue
 			}
 			switch c.Code {
-			case "direct_url_bypassing_broker", "wrong_broker_endpoint", "global_direct_shadows_or_duplicates":
+			case "direct_url_bypassing_broker", "wrong_broker_endpoint", "global_direct_shadows_or_duplicates", "codex_does_not_start", "own_key_in_codex", "off_in_codex":
 				rep.Conflicts = append(rep.Conflicts, c)
 				if !slices.Contains(agents, c.Vendor) {
 					rep.Warnings = append(rep.Warnings, c.Message)
@@ -391,7 +392,7 @@ func (t pauseTest) toolsComeBack(ctx context.Context, kt *KillTestResult, probe 
 	for end := time.Now().Add(8 * time.Second); ctx.Err() == nil && time.Now().Before(end); {
 		after := probe(ctx)
 		kt.ToolsAfterRestore = after.UpstreamToolCount
-		if after.UpstreamToolCount > 0 && (!t.gateway || after.Error == "" && after.GatewayServerPresent) {
+		if after.UpstreamToolCount > 0 && after.Error == "" && (!t.gateway || after.GatewayServerPresent) {
 			return true
 		}
 		select {

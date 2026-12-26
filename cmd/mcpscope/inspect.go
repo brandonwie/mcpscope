@@ -32,6 +32,9 @@ func setupScan(fs *flag.FlagSet) action {
 	allowHome := fs.Bool("allow-home", false, allow)
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
+		if *depth < 1 {
+			return usagef("--depth starts at 1, which is the folder and those directly in it")
+		}
 		rep, err := scanner.ScanRoots(args, scanner.Options{MaxDepth: *depth, AllowHome: *allowHome})
 		if err != nil {
 			return err
@@ -112,9 +115,9 @@ func setupAudit(fs *flag.FlagSet) action {
 	repo := fs.String("repo", "", "the `repo`, by name or path; the same as the argument")
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
-		target := *repo
-		if target == "" && len(args) > 0 {
-			target = args[0]
+		target, err := oneOf(args, "repo", *repo)
+		if err != nil {
+			return err
 		}
 		m, err := loadOrNew(*path) // an audit also works before there is a manifest
 		if err != nil {
@@ -230,11 +233,14 @@ func setupVerify(fs *flag.FlagSet) action {
 		if err != nil {
 			return err
 		}
-		if err := notOn(m, slug, args[1]); err != nil {
+		failed := func(err error) error { // the check could not start
 			if *asJSON { // like every other check that fails
 				err = errors.Join(printJSON(failedVerify(m, slug, args[1], err)), err)
 			}
 			return err
+		}
+		if err := notOn(m, slug, args[1]); err != nil {
+			return failed(err)
 		}
 		if !*asJSON { // a person starts the service first; the JSON also has the config files then
 			if _, err := askService(*path); err != nil {
@@ -256,7 +262,7 @@ func setupVerify(fs *flag.FlagSet) action {
 			return stoppedVerify(rep, args[1])
 		}
 		if err != nil {
-			return err
+			return failed(err)
 		}
 		if *asJSON {
 			err = printJSON(rep)
@@ -322,6 +328,9 @@ func printVerdict(p *term.Printer, rep *migrate.VerifyReport) {
 		shown := fmt.Sprintf("%s in %d ms", count(probe.UpstreamToolCount, "tool", "tools"), probe.LatencyMS)
 		if probe.Error != "" {
 			shown = failure.Server{Name: rep.Server}.Explain(probe.Error).String()
+			if words, own := strings.CutPrefix(failure.Clean(probe.Error), "MCPScope: "); own { // the service explained it already
+				shown = words
+			}
 		}
 		add(probe.Error == "", "test call", probe.Error, shown)
 	}
@@ -351,9 +360,9 @@ func verdictWords(rep *migrate.VerifyReport, text string) string {
 	case strings.Contains(text, " is missing a vaulted header secret "):
 		return srv.Blocked(failure.KeyMissing, "").String()
 	case strings.HasSuffix(text, " is not registered in daemon"):
-		return "The service does not know " + rep.Server + " yet. Start it again with: mcpscope service restart"
+		return "The service does not know " + rep.Server + " yet" + restartHint()
 	case strings.HasPrefix(text, "read local token: "):
-		return "MCPScope cannot read its local key. Start the service again with: mcpscope service restart"
+		return "MCPScope cannot read the local key of its service" + restartHint()
 	case strings.HasPrefix(text, "loopback endpoint returned 0"):
 		return rep.Server + " has no tools"
 	case strings.HasPrefix(text, "loopback endpoint missing"), strings.HasPrefix(text, "unexpected MCP serverInfo"):
@@ -365,6 +374,11 @@ func verdictWords(rep *migrate.VerifyReport, text string) string {
 		return agentName(agent) + " uses an address of an older version. " + render
 	case strings.HasPrefix(text, "repo is in Track-Only mode"):
 		return rep.RepoSlug + " is connected read only, so its agents have no entries of MCPScope"
+	}
+	for _, c := range rep.Conflicts {
+		if c.Message == text && slices.Contains([]string{"codex_does_not_start", "own_key_in_codex", "off_in_codex"}, c.Code) {
+			return text + " " + c.Remediation
+		}
 	}
 	return text
 }
@@ -405,7 +419,8 @@ func setupDoctor(fs *flag.FlagSet) action {
 
 var checkNames = map[string]string{
 	"manifest.validate": "settings", "vault.open": "key store", "vault.save": "key store", "broker.config": "service", "broker.health": "service", "service.program": "service", "broker.servers": "servers",
-	"render.drift": "config files", "render.lost": "config files", "codex.trust": "Codex", "codex.start": "Codex", "claude.needs_auth_cache": "Claude Code", "t3code.servers": "T3 Code",
+	"render.drift": "config files", "render.lost": "config files", "render.left": "config files", "render.published": "config files",
+	"render.two_writers": "config files", "codex.servers": "Codex", "codex.trust": "Codex", "codex.start": "Codex", "claude.needs_auth_cache": "Claude Code", "t3code.servers": "T3 Code",
 }
 
 func printHealth(p *term.Printer, rep *doctor.Report) {

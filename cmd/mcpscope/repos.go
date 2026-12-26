@@ -39,13 +39,13 @@ func setupAdopt(fs *flag.FlagSet) action {
 	vendors := vendorsFlag(fs)
 	servers := fs.String("servers", "", "also turn on these `servers`, separated by commas")
 	fs.BoolVar(&o.ClaudeLocalFallback, "claude-local-fallback", false, "when Git shares or shows .mcp.json, use your own Claude Code settings instead")
-	fs.BoolVar(&o.NoClaudeLocalFallback, "no-claude-local-fallback", false, "take that back, and use .mcp.json again")
+	fs.BoolVar(&o.NoClaudeLocalFallback, "no-claude-local-fallback", false, "take --claude-local-fallback back, and use .mcp.json again")
 	fs.StringVar(&o.FromConfig, "from-config", "", "take the servers from this `file` only")
 	fs.StringVar(&o.PlanSHA256, "plan-sha", "", "stop if the files changed since the audit with this `hash`")
 	fs.BoolVar(&o.TakeoverForeign, "takeover-foreign", false, "replace the entries of the servers that MCPScope takes over; the backup keeps them")
-	fs.BoolVar(&o.PruneGlobal, "prune-global", false, "remove these servers from the global settings of your agents")
+	fs.BoolVar(&o.PruneGlobal, "prune-global", false, "remove the remote servers of this repository from the global settings of your agents")
 	fs.BoolVar(&o.ShadowOnly, "shadow", false, "connect it read only: show its servers, and never write to it")
-	confirm := fs.String("confirm", "", "accept these `effects`: worktree, untrack, prune")
+	confirm := fs.String("confirm", "", "accept the `effects` that the command warns about: worktree, untrack, prune")
 	fs.BoolVar(&o.DryRun, "dry-run", false, "show what would happen, and change nothing")
 	asJSON := jsonFlag(fs)
 	return func(args []string) (err error) {
@@ -73,7 +73,11 @@ func setupAdopt(fs *flag.FlagSet) action {
 		if err != nil || *asJSON {
 			return adoptError(err, o, rep, before)
 		}
-		return printAdoption(term.New(os.Stdout), o, rep, before)
+		err = printAdoption(term.New(os.Stdout), o, rep, before)
+		if after, _ := loadManifest(o.ManifestPath); after != nil && !o.DryRun {
+			sayStopped(after, rep.Slug)
+		}
+		return err
 	}
 }
 
@@ -267,8 +271,8 @@ func setupAddRepo(fs *flag.FlagSet) action {
 	vendors := vendorsFlag(fs)
 	servers := fs.String("servers", "", "turn on these `servers`, separated by commas")
 	fromConfig := fs.String("from-config", "", "also import the servers of this MCP config `file`")
-	noRender := fs.Bool("no-render", false, "change only the manifest, and write no config files")
-	confirm := fs.String("confirm", "", "accept this `effect`: worktree")
+	noRender := fs.Bool("no-render", false, "change only the manifest, and write no config files; a running service still writes those of a new repository")
+	confirm := fs.String("confirm", "", "accept the `effect` that the command warns about: worktree")
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
 		dir, err := repoFolder(args[0])
@@ -299,6 +303,7 @@ func setupAddRepo(fs *flag.FlagSet) action {
 			sayName(r.before, r.slug, dir)
 		}
 		r.print()
+		sayStopped(r.after, r.slug)
 		return nil
 	}
 }
@@ -442,10 +447,10 @@ func (r *newRepo) write(m *manifest.Manifest, opts renderer.Options) (*renderer.
 	if err != nil || len(leaving) == 0 {
 		return rendered, err
 	}
-	cleaned, err := renderer.CleanAgents(m, r.slug, leaving, opts)
+	cleaned, lost, err := migrate.CleanAgents(m, r.slug, leaving, opts)
 	if cleaned != nil {
 		rendered.Actions = append(rendered.Actions, cleaned.Actions...)
-		r.left = migrate.LeftFiles(cleaned)
+		r.left, r.notes = migrate.LeftFiles(cleaned), append(r.notes, lost...)
 	}
 	return rendered, err
 }
@@ -458,7 +463,7 @@ func (r *newRepo) check(m *manifest.Manifest) (f migrate.Folder, err error) {
 	f, err = migrate.CheckFolder(m, manifest.DefaultStateDir(), r.dir, r.slug, false)
 	here := shellPath(r.dir)
 	switch {
-	case errors.Is(err, migrate.ErrWrongFolder) && f.Use == "": // it is not in Git, and --shadow is not a flag of this command
+	case errors.Is(err, migrate.ErrWrongFolder) && strings.HasSuffix(err.Error(), "--shadow"): // that is not a flag of this command
 		return f, fmt.Errorf("%w: mcpscope adopt %s --shadow", err, here)
 	case err != nil:
 		return f, err
@@ -541,7 +546,9 @@ func (r *newRepo) importServers(m *manifest.Manifest, repo manifest.RepoConfig) 
 	for _, s := range cfg.Servers {
 		known, exists := m.Servers[s.Name]
 		switch {
-		case s.Disabled || s.AlreadyBrokered:
+		case s.AlreadyBrokered:
+		case s.Disabled:
+			r.notes = append(r.notes, fmt.Sprintf("%s is turned off in %s, so it was left out.", s.Name, tilde(file)))
 		case s.HasInlineSecrets:
 			r.secret = append(r.secret, s.Name)
 		case exists && !sameServer(known, catalogEntry(s)):
