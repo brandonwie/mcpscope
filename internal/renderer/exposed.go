@@ -131,7 +131,7 @@ func (r *reconciler) tellExposed(wt string, first int) error {
 func (r *reconciler) hideAgain(wt string, first int) error {
 	exclude, _, err := ExcludeFile(wt, "claude")
 	lines := r.files[exclude].Lines
-	if err != nil || len(linesIn(exclude, lines)) == len(lines) {
+	if err != nil || LeadsOut(exclude) != "" || len(linesIn(exclude, lines)) == len(lines) {
 		return nil
 	}
 	token := r.accessToken()

@@ -135,9 +135,26 @@ func (f *folder) block(reason string) {
 // cannotHide says that MCPScope may not write the lines that hide its files from Git, or "". A connected folder has them.
 func (f *folder) cannotHide(dir string) string {
 	path, line, err := renderer.ExcludeFile(dir, "claude")
+	if err != nil || f.InManifest {
+		return ""
+	}
+	if outside := renderer.LeadsOut(path); outside != "" {
+		var agents []string
+		for _, agent := range renderer.Agents {
+			if slices.Contains(f.agents(), agent) && !(agent == "claude" && f.repo.ClaudeLocalFallback) && f.shared[agent] == "" {
+				agents = append(agents, agent)
+			}
+		}
+		need := renderer.UnhiddenByGit(dir, agents)
+		if len(need) == 0 {
+			return ""
+		}
+		return fmt.Sprintf("%s leads out of the Git folder to %s, and MCPScope does not change that file. Add these lines to it or to .gitignore yourself: %s.",
+			words.Path(path), words.Path(outside), words.List(append([]string{renderer.TempLine}, need...)))
+	}
 	text, _ := os.ReadFile(path)
 	open := renderer.OpenFolder(path)
-	if err != nil || f.InManifest || open == "" || renderer.WithLines(string(text), line) == string(text) {
+	if open == "" || renderer.WithLines(string(text), line) == string(text) {
 		return ""
 	}
 	return fmt.Sprintf("MCPScope may not write into %s, where it hides its files from Git. Allow it with: `%s`.", words.Path(path), open)

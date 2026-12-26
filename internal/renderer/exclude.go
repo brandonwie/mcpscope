@@ -92,8 +92,11 @@ func seenByGit(dir string) (map[string]string, error) {
 		return nil, err
 	}
 	ask := []string{"-c", "core.excludesFile=" + lines.Name(), "check-ignore", "--no-index", "--verbose", "--non-matching", "-z", "--stdin"}
-	exclude := filepath.Join(commonDir(dir), "info", "exclude")
-	outside := LeadsOut(exclude)
+	exclude, outside := "", ""
+	if common := commonDir(dir); common != "" {
+		exclude = filepath.Join(common, "info", "exclude")
+		outside = LeadsOut(exclude)
+	}
 	if outside != "" {
 		ask = ask[2:]
 	}
@@ -377,12 +380,14 @@ func (r *reconciler) unhide() error {
 				gone = append(gone, line)
 			}
 		}
-		left, err := r.DropExcludeLines(&rest, path, r.root, gone)
+		left, removable, err := r.dropExcludeLines(&rest, path, r.root, gone)
 		if err != nil {
 			return err
 		}
-		if stay := linesIn(path, gone); LeadsOut(path) != "" && len(stay) > 0 {
-			_ = r.action("all", path, "kept", "it leads out of the Git folder to "+Tilde(LeadsOut(path))+", and MCPScope does not change that file. You can take out these lines of MCPScope yourself: "+inWords(stay))
+		if outside := LeadsOut(path); outside != "" {
+			if stay := linesIn(path, removable); len(stay) > 0 {
+				_ = r.action("all", path, "kept", "it leads out of the Git folder to "+Tilde(outside)+", and MCPScope does not change that file. You can take out these lines of MCPScope yourself: "+inWords(stay))
+			}
 		}
 		// A line that stays for a file keeps its record too, so that a later clean can take it back.
 		rec.Lines = slices.DeleteFunc(rec.Lines, func(line string) bool { return slices.Contains(gone, line) && !slices.Contains(left, line) })
@@ -459,8 +464,13 @@ func notedElsewhere(stateDir, path, server, hash string) bool {
 // a file, and the access token is in it. left are the lines that stay only for that. root is one of
 // the folders, because Git does not list the one of a submodule. TempLine stays as long as another line does.
 func (o Options) DropExcludeLines(m *manifest.Manifest, path, root string, lines []string) (left []string, err error) {
+	left, _, err = o.dropExcludeLines(m, path, root, lines)
+	return left, err
+}
+
+func (o Options) dropExcludeLines(m *manifest.Manifest, path, root string, lines []string) (left, removable []string, err error) {
 	if text, err := readFile(path); text == nil || err != nil || len(lines) == 0 {
-		return nil, err
+		return nil, nil, err
 	}
 	needed := map[string]bool{}
 	for _, repo := range m.Repos {
@@ -486,9 +496,14 @@ func (o Options) DropExcludeLines(m *manifest.Manifest, path, root string, lines
 		}
 	}
 	needed[TempLine] = len(needed)+len(left) > 0 || slices.ContainsFunc(folders, func(dir string) bool { return len(tempsIn(writtenIn(dir)...)) > 0 })
-	return left, o.EditExclude(path, func(text string) string {
+	for _, line := range lines {
+		if !needed[line] && !slices.Contains(left, line) {
+			removable = append(removable, line)
+		}
+	}
+	return left, removable, o.EditExclude(path, func(text string) string {
 		return WithoutLines(text, func(line string) bool {
-			return slices.Contains(lines, line) && !needed[line] && !slices.Contains(left, line)
+			return slices.Contains(removable, line)
 		})
 	})
 }

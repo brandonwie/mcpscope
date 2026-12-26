@@ -138,3 +138,125 @@ func TestAFileInAFolderWithTheGitFolderOfAnotherOne(t *testing.T) {
 		t.Errorf("the access token would go into it: %q", why)
 	}
 }
+
+// A chain of links to a file or folder that does not exist yet still leads out of the Git folder.
+func TestMultiHopExcludeLinksLeadOut(t *testing.T) {
+	t.Run("a link through a link to a missing file", func(t *testing.T) {
+		r := newSharedRepo(t)
+		away := filepath.Join(r.home, "dotfiles")
+		r.must(os.MkdirAll(away, 0o755))
+		info := filepath.Join(r.dir, ".git", "info")
+		r.must(os.Remove(filepath.Join(info, "exclude")))
+		r.must(os.Symlink(away, filepath.Join(info, "hop")))
+		r.must(os.Symlink("hop/new.txt", filepath.Join(info, "exclude")))
+		rep, err := Render(r.m, r.opts)
+		if err != nil || rep.RefusedError() == nil || !strings.Contains(rep.RefusedError().Error(), "leads out of the Git folder to ~/dotfiles/new.txt") {
+			t.Fatalf("got %+v %v", rep, err)
+		}
+		if _, err := os.Readlink(filepath.Join(info, "exclude")); err != nil {
+			t.Errorf("the link was replaced: %v", err)
+		}
+		if entries, _ := os.ReadDir(away); len(entries) != 0 {
+			t.Errorf("something was written outside: %v", entries)
+		}
+	})
+	t.Run("a link through a link for the info folder", func(t *testing.T) {
+		r := newSharedRepo(t)
+		away := filepath.Join(r.home, "dotfiles")
+		r.must(os.MkdirAll(away, 0o755))
+		git := filepath.Join(r.dir, ".git")
+		r.must(os.RemoveAll(filepath.Join(git, "info")))
+		r.must(os.Symlink(filepath.Join(away, "sub"), filepath.Join(git, "hop")))
+		r.must(os.Symlink("hop", filepath.Join(git, "info")))
+		rep, err := Render(r.m, r.opts)
+		if err != nil || rep.RefusedError() == nil || !strings.Contains(rep.RefusedError().Error(), "leads out of the Git folder to ~/dotfiles/sub/exclude") {
+			t.Fatalf("got %+v %v", rep, err)
+		}
+		if entries, _ := os.ReadDir(away); len(entries) != 0 {
+			t.Errorf("something was written outside: %v", entries)
+		}
+	})
+	t.Run("a link loop", func(t *testing.T) {
+		r := newSharedRepo(t)
+		info := filepath.Join(r.dir, ".git", "info")
+		r.must(os.Remove(filepath.Join(info, "exclude")))
+		r.must(os.Symlink("b", filepath.Join(info, "a")))
+		r.must(os.Symlink("a", filepath.Join(info, "b")))
+		r.must(os.Symlink("a", filepath.Join(info, "exclude")))
+		if LeadsOut(filepath.Join(info, "exclude")) == "" {
+			t.Error("a link loop was not treated as leading out")
+		}
+	})
+}
+
+// Cleaning only one agent must not tell a person to take out lines that still hide the files of other agents.
+func TestLinesThatMCPScopeWroteOutsideKeepsNeededLines(t *testing.T) {
+	r := newSharedRepo(t)
+	r.render(Options{})
+	before := r.read(".git/info/exclude")
+	r.outside(false, before)
+	rep, err := CleanAgents(r.m, "web-app", []string{"codex"}, r.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var said string
+	for _, a := range rep.Actions {
+		if a.Status == "kept" {
+			said = a.Detail
+		}
+	}
+	if !strings.Contains(said, "/.codex/config.toml") {
+		t.Fatalf("expected codex line in kept advice, got %q", said)
+	}
+	if strings.Contains(said, TempLine) || strings.Contains(said, "/.mcp.json") {
+		t.Errorf("advised removing lines still hiding other agents: %q", said)
+	}
+}
+
+// A check must not overwrite a LeadsOut exposure with advice to run mcpscope render, which does not change that file.
+func TestCheckDoesNotAdviseRenderWhenExcludeLeadsOut(t *testing.T) {
+	r := newSharedRepo(t)
+	r.render(Options{})
+	r.outside(false, "notes.txt\n")
+	opts := r.opts
+	opts.CheckOnly = true
+	rep, err := Render(r.m, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawExposed := false
+	for _, a := range rep.Actions {
+		if a.Exposed {
+			sawExposed = true
+			if strings.Contains(a.Repair, "mcpscope render") {
+				t.Errorf("check advised mcpscope render for an outside exclude link: %+v", a)
+			}
+			if !strings.Contains(a.Detail, "leads out of the Git folder to ~/dotfiles/exclude") {
+				t.Errorf("unexpected exposed detail: %+v", a)
+			}
+		}
+	}
+	if !sawExposed {
+		t.Fatalf("expected exposed actions, got %+v", rep.Actions)
+	}
+}
+
+// Refusal advice only names the exclude lines for agents that were actually refused.
+func TestNameLinesMatchesRefusedAgents(t *testing.T) {
+	r := newSharedRepo(t)
+	repo := r.m.Repos["web-app"]
+	repo.ClaudeLocalFallback = true
+	r.m.Repos["web-app"] = repo
+	r.outside(false, "notes.txt\n")
+	rep, err := Render(r.m, r.opts)
+	if err != nil || rep.RefusedError() == nil {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	text := rep.RefusedError().Error()
+	if strings.Contains(text, "/.mcp.json") {
+		t.Errorf("named /.mcp.json although claude uses fallback:\n%s", text)
+	}
+	if !strings.Contains(text, "/.codex/config.toml") {
+		t.Errorf("missing /.codex/config.toml:\n%s", text)
+	}
+}
