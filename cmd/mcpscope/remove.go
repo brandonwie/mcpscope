@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -129,5 +130,5 @@ func reloadService(cfg manifest.BrokerConfig, stateDir string, limit time.Durati
 	if err = bc.Reload(ctx); notRunning(err) {
 		return nil
 	}
-	return serviceError(tooSlow(bc, "the MCPScope service", err))
+	return cmp.Or(refusal(err), serviceError(tooSlow(bc, "the MCPScope service", err)))
 }

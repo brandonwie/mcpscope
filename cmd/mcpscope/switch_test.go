@@ -261,6 +261,36 @@ func TestASwitchWithoutAnAnswer(t *testing.T) {
 	succeeds(t, "off linear --repo web-app", "the MCPScope service does not answer. Restart it with: mcpscope service restart")
 }
 
+// An older version can still run after an update, and it can know less than the new command saves. It says so, and goes on
+// with the settings that it had. So nothing changed for the agents.
+func TestAServiceThatRefusesTheSettings(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	installServiceFile(t)
+	fakeService(t, home, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"success":false,"error":"manifest x rejected: potential inline secret"}`, http.StatusBadRequest)
+	})
+	const why = "because the MCPScope service does not accept the new settings: manifest x rejected: potential inline secret. Restart it with: mcpscope service restart\n"
+	succeeds(t, "off linear --repo web-app", "Turned linear off in web-app. Agents do not see it yet, "+why)
+	if res := decode[switchResult](t, succeeds(t, "off linear --repo web-app --json")); "because "+res.Problem+"\n" != why {
+		t.Errorf("the report is %+v", res)
+	}
+
+	defer func(f *os.File) { os.Stderr = f }(os.Stderr)
+	warnings, err := os.Create(filepath.Join(home, "warnings"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer warnings.Close()
+	os.Stderr = warnings
+	succeeds(t, "remove linear")
+	succeeds(t, "remove-repo web-app")
+	want := "Agents that run now can still reach linear, " + why + "Agents can still work with the settings from before, " + why
+	if text := readFile(t, warnings.Name()); text != want {
+		t.Errorf("the warnings are %q", text)
+	}
+}
+
 // Agents start a local server themselves. What MCPScope puts in front of it reads the settings, so a
 // switch works at once without the service.
 func TestASwitchOfALocalServerWithoutTheService(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -108,14 +109,25 @@ func updateManifest(path string, update func(m *manifest.Manifest) error) error 
 	return err
 }
 
-// tellService asks a running service to read the manifest again now. It is best effort:
-// without a service there is nobody to tell.
+// tellService asks a running service to read the manifest again now. It is best effort: without a service there is
+// nobody to tell, and a slow one notices the change by itself. Only one that refuses the settings never does.
 func tellService(path, stateDir string) {
 	cfg := manifest.DefaultBroker()
 	if m, err := manifest.Load(path); err == nil {
 		cfg = m.Broker
 	}
-	onboard.Reload(cfg, stateDir)
+	if err := refusal(onboard.Reload(cfg, stateDir)); err != nil {
+		warn("Agents can still work with the settings from before, because %s\n", err)
+	}
+}
+
+// refusal says why a running service does not take the settings over, or nothing. An older version can know less than
+// this program saves, and then it goes on with what it had.
+func refusal(err error) error {
+	if err == nil || answered(err) == "" {
+		return nil
+	}
+	return fmt.Errorf("the MCPScope service does not accept the new settings: %s%s", strings.TrimRight(answered(err), "."), restartHint())
 }
 
 // serviceClient also works without a manifest, because the control socket has a usual place.
