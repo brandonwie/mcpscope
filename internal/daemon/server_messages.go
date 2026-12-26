@@ -14,7 +14,8 @@ import (
 )
 
 // This file is about what a remote server says by itself: on the stream with the answer to a request, or on the one for news,
-// which the service keeps open for all agents together. A part of it is only for one agent.
+// which the service keeps open for all agents together. A part of it is only for one agent, and that is the same for a local
+// server.
 
 // mostAnswers is how many answers of the service to one stream are on their way at the same time. A server asks once in some
 // seconds whether the service is still there, so only a flood gets no answer.
@@ -47,11 +48,7 @@ func (d *Daemon) hear(ctx context.Context, from serverStream, msg rpcRequest) {
 	case otherListChanged(msg.Method):
 		d.cache.InvalidateServer(from.id)
 	case msg.Method == "notifications/progress":
-		var news map[string]json.RawMessage
-		_ = json.Unmarshal(hide(msg.Params, from.keys), &news)
-		if a, waits := d.proxy.askers.Load(progressOf{from.id, string(news["progressToken"])}); waits {
-			a.(*asker).tell(news)
-		}
+		d.hearProgress(from.id, hide(msg.Params, from.keys))
 	default:
 		if len(msg.ID) > 0 && string(msg.ID) != "null" {
 			d.answerServer(ctx, from, msg)
@@ -131,6 +128,15 @@ func (d *Daemon) followProgress(ctx context.Context, server string, params json.
 		d.proxy.askers.Store(progressOf{server, token}, a)
 	}
 	return params, func() { d.proxy.askers.Delete(progressOf{server, token}) }
+}
+
+// hearProgress takes news about a request, and drops those for one that has its answer.
+func (d *Daemon) hearProgress(server string, params json.RawMessage) {
+	var news map[string]json.RawMessage
+	_ = json.Unmarshal(params, &news)
+	if a, waits := d.proxy.askers.Load(progressOf{server, string(news["progressToken"])}); waits {
+		a.(*asker).tell(news)
+	}
 }
 
 // tell sends news of the progress to the agent. An agent that takes nothing any more must not hold up the stream of the server

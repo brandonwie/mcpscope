@@ -876,3 +876,28 @@ func TestTheDataOfAnErrorOfALocalServer(t *testing.T) {
 		t.Errorf("the agent gets %s", got)
 	}
 }
+
+// The agents of one folder share the process of a local server, and each hears of its own call only.
+func TestProgressOfALocalServer(t *testing.T) {
+	d := startLocal(t, `*tools/call*)
+      token=${line#*\"progressToken\":}
+      who=${line#*\"who\":}
+      printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":%s,"progress":1,"message":%s}}\n' "${token%%[,\}]*}" "${who%%\}*}";;`)
+	agents := []*chat{openChat(t, d, "web-app", "postgres-local"), openChat(t, d, "web-app", "postgres-local")}
+	got := make([][]string, len(agents))
+	var all sync.WaitGroup
+	for i, agent := range agents {
+		all.Add(1)
+		go func() {
+			defer all.Done()
+			got[i] = agent.progressing(t, "7", fmt.Sprintf(`{"name":"query","arguments":{"who":"agent %d"},"_meta":{"progressToken":"p"}}`, i))
+		}()
+	}
+	all.Wait()
+	for i, messages := range got {
+		news := fmt.Sprintf(`{"jsonrpc":"2.0","method":"notifications/progress","params":{"message":"agent %d","progress":1,"progressToken":"p"}}`, i)
+		if len(messages) != 2 || messages[0] != news || !strings.Contains(messages[1], `"id":7,"result"`) {
+			t.Errorf("agent %d gets %q", i, messages)
+		}
+	}
+}

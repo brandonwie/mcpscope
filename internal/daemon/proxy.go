@@ -365,7 +365,9 @@ func (d *Daemon) forwardGranted(ctx context.Context, u upstream, req rpcRequest)
 // callLocal asks the process of a local server. A process that failed is often gone before
 // somebody looks at the status, so the server itself keeps the error until a request works.
 func (d *Daemon) callLocal(ctx context.Context, u upstream, req rpcRequest) (json.RawMessage, error) {
-	reply, err := u.child.Call(ctx, stdio.Message{Method: req.Method, Params: req.Params})
+	params, done := d.followProgress(ctx, u.key.server, req.Params)
+	defer done()
+	reply, err := u.child.Call(ctx, stdio.Message{Method: req.Method, Params: params})
 	if err != nil {
 		if u.g.ctx.Err() == nil { // else its process had to end
 			d.failed(u.key.server, u.local, err, nil)
