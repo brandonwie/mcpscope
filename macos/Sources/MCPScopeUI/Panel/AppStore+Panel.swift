@@ -6,7 +6,13 @@ import MCPScopeCore
 extension AppStore {
     /// The lines of `answer()` in the words of the panel.
     package var panelLines: [PanelLine] {
-        let lines = answer().lines, problems = lines.filter { $0.problem.map { $0.severity != .info } ?? false }.count
+        var lines = answer().lines
+        let started = snapshot == nil || isServiceStarting ? [] : stillStartedProblems().map(line)
+        if !started.isEmpty {
+            lines.removeAll { $0.glyph == .fine }
+            lines.insert(contentsOf: started, at: lines.firstIndex { $0.problem?.severity == .info } ?? lines.count)
+        }
+        let problems = lines.filter { $0.problem.map { $0.severity != .info } ?? false }.count
         return lines.map { shortened($0, isOnlyProblem: problems == 1) }
     }
 
@@ -40,6 +46,13 @@ extension AppStore {
         case ("files_not_written", _):
             guard let slug = line.problem?.repo else { break }
             (words.title, words.detail) = ("\(slug) misses config files", "Agents there may miss servers.")
+        case ("files_old", _):
+            let isGone = line.title.hasSuffix(" is gone") || line.title.hasSuffix(" are gone")
+                || line.title.contains(" is gone or ") || line.title.contains(" are gone or ")
+            words.detail = isGone ? "Agents there may miss servers." : "Agents there may not get the right servers."
+        case ("file_changed", _):
+            let isOne = line.title.hasPrefix("A ") || line.title.hasPrefix("1 ")
+            words.detail = "MCPScope leaves \(isOne ? "it" : "them") alone. Agents there may not follow the switches."
         case ("git_sees_token", _):
             if let slug = line.problem?.repo { words.title = "Git sees the access token in \(slug)" }
             words.detail = "Whoever gets a commit with it gets the token too."
@@ -77,6 +90,8 @@ extension AppStore {
     /// signed out, and that is still the same line. A remark has a line of its own.
     private func subject(of item: AttentionItem) -> String {
         if item.isRemark { return item.id }
+        if item.code == "server_still_starts" { return item.repo.map { "starts \($0)" } ?? item.code }
+        if item.isAboutConfigFiles { return item.repo.map { "files \($0)" } ?? item.code }
         return item.server.map { "server \($0)" } ?? item.repo.map { "repo \($0)" } ?? item.code
     }
 
@@ -100,9 +115,13 @@ extension AppStore {
             let isNewSignIn = problem.code == "sign_in_required" && server.signIn == .signedIn
             return (isNewSignIn ? "\(name) is signed in" : "\(name) works again", "Agents can use it now.")
         }
-        guard let slug = problem.repo else { return ("The service works again", nil) }
+        guard let slug = problem.repo else {
+            return problem.isAboutConfigFiles || problem.code == "server_still_starts" ? ("Config files are up to date", nil) : ("The service works again", nil)
+        }
         if repo(slug) == nil { return ("\(slug) is disconnected", nil) }
-        if problem.missesConfigFiles { return ("\(slug) has its config files", nil) }
+        if problem.missesConfigFiles || problem.isAboutConfigFiles || problem.code == "server_still_starts" {
+            return ("\(slug) has its config files", nil)
+        }
         return problem.action == .removeRepo ? ("The folder of \(slug) is back", nil) : nil
     }
 
@@ -167,8 +186,10 @@ extension AppStore {
         let on = repo.servers.filter(\.enabled)
         // Agents in a read-only repository do not use MCPScope, so its state says nothing about them.
         if repo.isReadOnly { return RepoSummary(note: "Read only", names: on.map { .init(name: $0.name, glyph: nil) }) }
-        if on.isEmpty { return RepoSummary(note: "Nothing is on") }
-        let names = on.map { RepoSummary.Name(name: $0.name, glyph: state(of: $0, in: repo)?.glyph) }
+        let kept = repo.servers.filter { !$0.enabled && !stillStartedFiles(of: $0.name, in: repo.slug).isEmpty }
+        let shown = on + kept
+        if shown.isEmpty { return RepoSummary(note: "Nothing is on") }
+        let names = shown.map { RepoSummary.Name(name: $0.name, glyph: state(of: $0, in: repo)?.glyph) }
         // First what does not work, then what the user has paused.
         return RepoSummary(names: names.filter { $0.glyph != nil && $0.glyph != .paused }
             + names.filter { $0.glyph == .paused } + names.filter { $0.glyph == nil })

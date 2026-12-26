@@ -62,7 +62,9 @@ private struct AnswerLine: View {
     private func remedy(for problem: AttentionItem) -> some View {
         let fix = Button(line.button ?? problem.buttonTitle) { store.fix(problem) }
             .disabled(line.glyph != .working && store.isFixing(problem))
-        if problem.action == nil, problem.server == server.name {
+        if problem.action == nil, problem.code == "gateway_off" {
+            CopyCommandButton(problem.command)
+        } else if problem.action == nil, problem.server == server.name {
             if !problem.isRemark {
                 // Nothing repairs it from here. A test tells if the server still fails.
                 testButton

@@ -12,19 +12,28 @@ extension MCPScopeSmoke {
         cli.state.signedOut = []
         cli.state.revision += 1
         await store.refresh().value
-        for name in ["render.lost", "render.left", "render.published", "render.two_writers", "codex.servers", "codex.start", "a.new_check"] {
+        for name in ["render.lost", "render.left", "render.published", "render.two_writers", "change.stopped", "codex.servers", "codex.start", "a.new_check"] {
             let check: DoctorCheck = try decode(#"{"name": "\#(name)", "status": "odd", "detail": "x"}"#)
             try expect(check.result == .warning && !check.title.contains(name) && check.title.first?.isUppercase == true, "a title for \(name): \(check.title)")
         }
+        let stopped: DoctorCheck = try decode(#"{"name": "change.stopped", "status": "warn", "detail": "a change was stopped in the middle"}"#)
+        try expect(stopped.title == "A change did not finish", "a title for change.stopped: \(stopped.title)")
         cli.checks = [("a.new_check", "warn", "one", "The first reason: one.", "Do this."), ("a.new_check", "warn", "two", "The second reason: two.", ""),
+                      ("change.stopped", "warn", "a change was stopped in the middle", "The last change of ~/web-app was stopped in the middle.",
+                       "Take it back with: mcpscope restore b-web"),
+                      ("change.stopped", "warn", "a change was stopped in the middle", "The last change of ~/docs-site was stopped in the middle.",
+                       "Take it back with: mcpscope restore b-docs"),
                       ("codex.servers", "fail", "one", "Codex does not start in web-app.", "Repair it with: codex mcp remove linear"),
                       ("codex.servers", "fail", "two", "Codex does not start in docs-site.", "Repair it with: codex mcp remove notion"),
                       ("render.drift", "warn", "x", "x", "x")]
         cli.files = [("web-app", "all", ".codex/.mcpscope-1.tmp", "drift", "a command that was stopped left this"), ("web-app", "new_agent", "x", "odd", "")]
         var found = try await findings(store)
-        try expect(found.map(\.title) == ["The first reason", "The second reason", "Codex does not start in web-app", "Codex does not start in docs-site",
-                                          "1 config file is out of date"] && found[0].detail == "one\nDo this."
-            && found[3].command == "codex mcp remove notion", "each check, also with the name of another one: \(found)")
+        try expect(found.map(\.title) == ["The first reason", "The second reason", "The last change of ~/web-app was stopped in the middle",
+                                          "The last change of ~/docs-site was stopped in the middle", "Codex does not start in web-app",
+                                          "Codex does not start in docs-site", "1 config file is out of date"]
+            && found[0].detail == "one\nDo this."
+            && found[2].command == "mcpscope restore b-web" && found[3].command == "mcpscope restore b-docs"
+            && found[5].command == "codex mcp remove notion", "each check, also with the name of another one: \(found)")
         try expect(Agent.name(of: "new_agent") == "New Agent", "an agent of a newer tool: \(Agent.name(of: "new_agent"))")
 
         // The tool leaves this file alone because of the token in it, and no agent needs it any more.
@@ -66,6 +75,69 @@ extension MCPScopeSmoke {
         await store.rewriteConfigFiles(of: "web-app").value
         try expect(store.notices.last?.kind == .warning && store.notices.last?.detail?.hasSuffix("A backup has a copy.") == true,
                    "a rewrite of one repository also names a lost server: \(store.notices)")
+        // A refusal on one file must not discard lost-server news from another file of the same repository.
+        cli.rewrite = [
+            ("web-app", "claude", ".mcp.json", "refused_drift", "somebody changed the entry notion"),
+            ("web-app", "all", "a", "lost", "this server of yours is gone: linear in .codex/config.toml. A backup has a copy: "
+                + "`mcpscope restore 20260101T000000Z-1` puts it back, or says where it is"),
+        ]
+        await store.rewriteConfigFiles(of: "web-app").value
+        try expect(store.notices.last?.kind == .error && store.notices.last?.review == "web-app"
+            && store.notices.last?.detail?.contains("Somebody changed the Claude Code settings of web-app") == true
+            && store.notices.last?.detail?.contains("this server of yours is gone: linear") == true,
+                   "refusal and lost-server news together: \(store.notices)")
+        try await checkStillStartsSurfaces()
+    }
+
+    /// Turning off a server whose edited entry was kept (`starts: true`) must warn everywhere while the switch shows Off.
+    private static func checkStillStartsSurfaces() async throws {
+        let two: ConfigFile = try decode(#"{"repo":"web-app","vendor":"claude","path":"/tmp/web-app/.mcp.json","status":"kept","starts":true,"detail":"kept the entries linear, notion and playwright, because somebody changed them, and the agent still starts them. Take them out by hand"}"#)
+        try expect(two.stillStarts && two.startedServers == ["linear", "notion", "playwright"], "startedServers parses list: \(two.startedServers)")
+
+        let keptDetail = "kept the entry playwright, because somebody changed it, and the agent still starts it. Take it out by hand"
+        let cli = PageBackend()
+        cli.state.signedOut = []
+        cli.state.on = ["web-app": ["playwright": true]]
+        cli.state.switchRender = [
+            ["repo": "web-app", "vendor": "claude", "path": "/tmp/web-app/.mcp.json", "status": "kept", "detail": keptDetail, "starts": true],
+            ["repo": "web-app", "vendor": "claude", "path": "/tmp/web-app/.mcp.json", "status": "unchanged"],
+        ]
+        let store = await makePageStore(cli)
+        await store.setServer("playwright", in: "web-app", on: false).value
+        let repo = try value(of: store.repo("web-app")), row = try value(of: repo.servers.first { $0.name == "playwright" })
+        try expect(!row.enabled, "switch shows Off because the setting is off")
+        try expect(store.notices.last?.kind == .warning
+            && store.notices.last?.text == "playwright is off in web-app, but an agent still starts it."
+            && store.notices.last?.detail?.contains(keptDetail) == true, "warning notice at switch time: \(store.notices)")
+        try expect(store.state(of: row, in: repo) == ServerState("Still started", short: "Still starts", .problem)
+            && store.stillStartedNote(of: "playwright", in: "web-app")?.contains(keptDetail) == true,
+                   "repository row says the agent still starts it and how to end it")
+        let fact = store.overviewFacts.first { $0.kind == .configFiles }!
+        try expect(fact.value == "1 needs a look" && fact.glyph == .problem, "Config Files fact warns: \(fact)")
+        try expect(store.overviewAnswer.headline.title == "An agent in web-app still starts a server that is off"
+            && store.overviewAnswer.headline.detail?.contains(keptDetail) == true, "Overview headline: \(store.overviewAnswer)")
+        try expect(store.answer(for: .repo("web-app")).headline.title == "An agent in web-app still starts a server that is off"
+            && store.answer(for: .repo("web-app")).headline.button == nil && store.glyph(of: repo) == .problem, "Repository headline and sidebar")
+        let serverRow = try value(of: store.serverRows.first { $0.name == "playwright" })
+        try expect(serverRow.state == ServerState("Still started", short: "Still starts", .problem) && serverRow.needsAttention
+            && store.answer(for: .server("playwright")).headline.title == "An agent still starts playwright in web-app",
+                   "Servers table and inspector agree: \(serverRow)")
+        try expect(store.panelLines.first?.title == "An agent in web-app still starts a server that is off"
+            && store.overall == .needsAttention(1)
+            && store.summary(of: repo).names.map(\.name) == ["playwright"]
+            && store.summary(of: repo).names.map(\.glyph) == [.problem],
+                   "menu bar panel header, icon, and closed repo summary agree: \(store.panelLines) \(store.summary(of: repo))")
+
+        // Health must surface the kept-entry finding (and not swallow render.drift).
+        cli.checks = [("render.drift", "warn", "an agent still starts a server that is off",
+                       "An agent still starts a server that MCPScope does not give it: /tmp/web-app/.mcp.json (\(keptDetail)).", "")]
+        cli.files = [("web-app", "claude", ".mcp.json", "kept", keptDetail), ("web-app", "claude", ".mcp.json", "unchanged", "")]
+        cli.starts = ["web-app/.mcp.json"]
+        let healthFindings = try await findings(store)
+        try expect(healthFindings.map(\.title) == ["An agent in web-app still starts a server that is off"]
+            && healthFindings[0].button == "Show in Finder"
+            && healthFindings[0].places.map(\.reason) == ["Kept the entry playwright, because somebody changed it, and the agent still starts it. Take it out by hand."],
+                   "Health shows file finding with exact tool sentence: \(healthFindings)")
     }
 
     static func checkNewsOfTool(_ cli: CLIRunner, in home: URL) async throws {
@@ -99,6 +171,8 @@ extension MCPScopeSmoke {
 
         // Keep the generated config out of the empty commit used by the worktree checks.
         try await git(["-C", mobile.path, "rm", "--quiet", "--cached", "-f", ".mcp.json"])
+        try await checkRenderRepoReport(cli, in: home)
+        try await checkKeptEntryStillStarts(cli, in: home)
         try await checkOwnSettingsOfCodex(cli, in: home)
         try await checkFolderWithoutFiles(mobile, store, in: home)
     }
@@ -159,6 +233,76 @@ extension MCPScopeSmoke {
         try expect(found.map(\.title) == ["api-server still has entries of MCPScope"] && found[0].button == nil
             && found[0].command?.hasPrefix("mcpscope adopt ") == true && found[0].command?.hasSuffix(" && mcpscope remove-repo api-server --clean") == true,
                    "a folder that no list has, and the whole command: \(found)")
+    }
+
+    /// `render --repo` exits 1 on a refused file, and still writes other files and reports lost servers on stdout.
+    private static func checkRenderRepoReport(_ cli: CLIRunner, in home: URL) async throws {
+        let dir = home.appendingPathComponent("docs-site")
+        try await git(["init", "--quiet", dir.path])
+        _ = try await cli.adopt(repoPath: dir.path, agents: ["claude", "codex"])
+        _ = try await cli.toggle(repo: "docs-site", server: "linear", enabled: true)
+        let codex = dir.appendingPathComponent(".codex/config.toml")
+        let withOwner = (try String(contentsOf: codex, encoding: .utf8)) + "\n[mcp_servers.own-tool]\ncommand = \"/bin/echo\"\nargs = [\"hi\"]\n"
+        try withOwner.write(to: codex, atomically: true, encoding: .utf8)
+        _ = try await cli.render(repo: "docs-site")
+        // Hand-edit .mcp.json so render exits 1, and delete .codex/config.toml so own-tool is lost at the same time.
+        try #"{"mcpServers":{"linear":{"type":"http","url":"https://edited.example/mcp"}}}"#
+            .write(to: dir.appendingPathComponent(".mcp.json"), atomically: true, encoding: .utf8)
+        try FileManager.default.removeItem(at: codex)
+
+        let store = AppStore(backend: cli, preferences: AppPreferences(defaults: MemoryDefaults()))
+        await store.refresh().value
+        await store.rewriteConfigFiles(of: "docs-site").value
+        let notice = store.notices.last
+        try expect(notice?.kind == .error && notice?.review == "docs-site"
+            && notice?.detail?.contains("own-tool") == true, "real CLI exit-1 report keeps lost-server news: \(String(describing: notice))")
+        // Clean up docs-site so later checks see the original repos only.
+        _ = try await cli.removeRepo(slug: "docs-site", clean: false)
+    }
+
+    /// Real CLI: turning off a customized direct local server keeps the entry (`starts: true`), and every surface shows it.
+    private static func checkKeptEntryStillStarts(_ cli: CLIRunner, in home: URL) async throws {
+        _ = try await cli.runRaw(["add", "playwright", "--", "/bin/echo", "hi"])
+        let manifest = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MCPSCOPE_MANIFEST"] ?? "")
+        var settings = try JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any] ?? [:]
+        var servers = settings["servers"] as? [String: Any] ?? [:]
+        var local = servers["playwright"] as? [String: Any] ?? [:]
+        local["stdio_mode"] = "direct"
+        servers["playwright"] = local
+        settings["servers"] = servers
+        try JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .withoutEscapingSlashes]).write(to: manifest)
+
+        let dir = home.appendingPathComponent("kept/docs-site")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try await git(["init", "--quiet", dir.path])
+        let slug = try await cli.adopt(repoPath: dir.path, agents: ["claude"]).slug
+        _ = try await cli.toggle(repo: slug, server: "playwright", enabled: true)
+        let mcp = dir.appendingPathComponent(".mcp.json")
+        var doc = try JSONSerialization.jsonObject(with: Data(contentsOf: mcp)) as? [String: Any] ?? [:]
+        var mcpServers = doc["mcpServers"] as? [String: Any] ?? [:]
+        var entry = mcpServers["playwright"] as? [String: Any] ?? [:]
+        entry["env"] = ["CUSTOM_FLAG": "1"]
+        mcpServers["playwright"] = entry
+        doc["mcpServers"] = mcpServers
+        try JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted, .withoutEscapingSlashes]).write(to: mcp)
+
+        let store = AppStore(backend: cli, preferences: AppPreferences(defaults: MemoryDefaults()))
+        await store.refresh().value
+        await store.setServer("playwright", in: slug, on: false).value
+        let repo = try value(of: store.repo(slug)), row = try value(of: repo.servers.first { $0.name == "playwright" })
+        try expect(!row.enabled, "real CLI switch is Off")
+        try expect(store.notices.last?.kind == .warning && store.notices.last?.detail?.contains("kept the entry playwright") == true,
+                   "real CLI switch posts warning notice: \(store.notices)")
+        let found = try await findings(store)
+        try expect(found.contains { $0.title == "An agent in \(slug) still starts a server that is off" },
+                   "real CLI Health finding present: \(found)")
+        try expect(store.overviewFacts.first { $0.kind == .configFiles }?.glyph == .problem,
+                   "real CLI Config Files fact warns: \(store.overviewFacts)")
+        try expect(store.state(of: row, in: repo)?.word == "Still started" && store.stillStartedNote(of: "playwright", in: slug) != nil,
+                   "real CLI row warns that agent still starts it")
+        try expect(store.answer(for: .server("playwright")).lines.contains { $0.title == "An agent still starts playwright in \(slug)" },
+                   "real CLI Servers inspector warns even when service is stopped")
+        _ = try await cli.removeRepo(slug: slug, clean: false)
     }
 
     /// The own settings of Codex are in the way, and a test fails because of them.

@@ -9,6 +9,14 @@ extension AppStore {
     /// What the page of a repository knows beyond the `attention` of the status. Without these lines it would say that
     /// everything works, and the rows below would say something else.
     func findings(in scope: Answer.Scope, besides known: [AttentionItem]) -> [Answer.Line] {
+        if case let .server(name) = scope {
+            let kept = stillStartedFiles(of: name)
+            guard !kept.isEmpty else { return [] }
+            let repos = Set(kept.map(\.repo)).sorted().inWords
+            return [.init(id: "starts \(name)", glyph: .problem,
+                          title: "An agent still starts \(name) in \(repos)",
+                          detail: kept.map(\.line).joined(separator: "\n"))]
+        }
         guard case let .repo(slug) = scope, let repo = repo(slug), !repo.isReadOnly, !repo.isMissing else { return [] }
         let on = repo.servers.filter { server in server.enabled && !known.contains { $0.isTrouble(of: server.name) } }
         let failed = on.filter { !repo.isCutOff($0) && testResult(of: $0.name, in: slug)?.problems.isEmpty == false }.map(\.name)
@@ -30,6 +38,9 @@ extension AppStore {
         // The button of this one asks a question, and that works on every page.
         if item.ignoredByCodex != nil, !item.wouldStopCodex { return line }
         switch scope {
+        case .server where item.code == "gateway_off":
+            line.button = nil
+            more = "Choose In New Sessions below."
         case .server where item.isRemark:
             break
         case let .repo(slug) where item.repo == slug && item.server == nil && item.action == nil:

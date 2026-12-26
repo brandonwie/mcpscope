@@ -139,6 +139,8 @@ extension MCPScopeSmoke {
             ("off_in_codex", ["server": "linear", "repos": ["web-app"]], "A long title", "Codex leaves it out in web-app."),
             ("off_in_codex", ["server": "postgres-local", "repos": [String]()], "A long title", "Codex leaves it out in your repositories."),
             ("git_sees_token", ["repo": "web-app"], "Git sees the access token in web-app", "Whoever gets a commit with it gets the token too."),
+            ("files_old", ["repo": "web-app"], "A long title", "Agents there may not get the right servers."),
+            ("file_changed", ["repo": "web-app"], "A long title", "MCPScope leaves it alone. Agents there may not follow the switches."),
             ("service_offline", ["detail": "Agents cannot use the servers that go through MCPScope, because the path of the control socket is too long."],
              "A long title", "The path of the control socket is too long."),
             // Nobody knows whether this service runs. A code of a newer tool is unknown here too.

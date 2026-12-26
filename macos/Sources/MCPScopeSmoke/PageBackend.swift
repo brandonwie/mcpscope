@@ -12,6 +12,8 @@ final class PageBackend: PartialBackend {
     var files: [File] = []
     /// Those in which Git sees the access token, such as `web-app/.mcp.json`.
     var exposed: Set<String> = []
+    /// Those where MCPScope kept a changed entry so the agent still starts a server that is off.
+    var starts: Set<String> = []
     /// What `render` says about the files that it writes and leaves alone.
     var rewrite: [File] = []
     var fileRepairs: [String: (command: String, effect: String)] = [:]
@@ -51,6 +53,9 @@ final class PageBackend: PartialBackend {
     func serviceStatus() async throws -> ServiceStatus { try await state.serviceStatus() }
     func installService() async throws -> ServiceStatus { try await state.installService() }
     func cliLinkStatus() async -> CLILinkStatus { await state.cliLinkStatus() }
+    func toggle(repo: String, server: String, enabled: Bool, exposure: String?, approveStdio: Bool) async throws -> ToggleResult {
+        try await state.toggle(repo: repo, server: server, enabled: enabled, exposure: exposure, approveStdio: approveStdio)
+    }
 
     /// Like the real status, this one only has the problems of servers that agents get from MCPScope.
     func status() async throws -> StatusSnapshot {
@@ -77,17 +82,16 @@ final class PageBackend: PartialBackend {
         return try report(files)
     }
 
-    /// Like the real command, this one ends with an error when it has left a file alone.
+    /// Like the real command, this one prints its report also when it leaves a file alone.
     func render(repo: String) async throws -> ConfigFilesReport {
         try run("render \(repo)")
         // A refusal leaves the other files of this repository up to date.
         for i in files.indices where files[i].repo == repo && ["drift", "would_update"].contains(files[i].status) {
             files[i].status = "unchanged"
         }
-        if files.contains(where: { $0.repo == repo && $0.status.hasPrefix("refused") }) {
-            throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: could not write 1 file\n")
-        }
-        return try report(rewrite.filter { $0.repo == repo })
+        let own = rewrite.filter { $0.repo == repo }
+        if !own.isEmpty { return try report(own, problem: rewriteProblem) }
+        return try report(files.filter { $0.repo == repo && $0.status.hasPrefix("refused") }, problem: rewriteProblem)
     }
 
     func renderAll() async throws -> ConfigFilesReport {
@@ -105,6 +109,7 @@ final class PageBackend: PartialBackend {
             let path = "\($0.repo)/\($0.path)"
             var row: [String: Any] = ["repo": $0.repo, "vendor": $0.agent, "path": "/tmp/\(path)", "status": $0.status,
                                       "detail": $0.detail, "exposed": exposed.contains(path)]
+            if starts.contains(path) && $0.status == "kept" { row["starts"] = true }
             if let repair = fileRepairs[path] {
                 row["repair"] = repair.command
                 row["effect"] = repair.effect

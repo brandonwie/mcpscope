@@ -19,7 +19,11 @@ extension AppStore {
     /// `configFiles`.
     @discardableResult
     public func loadConfigFiles() -> Task<Void, Never> {
-        load(\.configFiles) { [self] in try await settled { try await backend.checkConfigFiles() } }
+        load(\.configFiles) { [self] in
+            let report = try await settled { try await backend.checkConfigFiles() }
+            toggleStarts = [:]
+            return report
+        }
     }
 
     /// Checks all connected repos for servers that agents also get from somewhere else, such as a global

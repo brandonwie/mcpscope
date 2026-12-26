@@ -44,7 +44,8 @@ extension AppStore {
             let named = Set((configFiles.value?.files ?? []).filter { $0.state == .outOfDate || $0.isLeftAlone }.map(\.repo))
             lines.removeAll { line in
                 guard let problem = line.problem else { return false }
-                return problem.isAboutConfigFiles || problem.missesConfigFiles && problem.repo.map(named.contains) == true
+                let covered = problem.repo.map(named.contains) ?? !named.isEmpty
+                return (problem.isAboutConfigFiles || problem.missesConfigFiles) && covered
             }
         }
         var findings = lines.map(finding), fine: [String] = []
@@ -200,6 +201,7 @@ extension HealthSummary {
 
     fileprivate static func subject(of item: AttentionItem) -> String {
         if item.isRemark { return item.id }
+        if item.isAboutConfigFiles { return item.repo.map { "files \($0)" } ?? item.code }
         if let server = item.server { return "server \(server)" }
         if let repo = item.repo { return "repository \(repo)" }
         if item.code.hasPrefix("service") { return "service" }

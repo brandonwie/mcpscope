@@ -79,7 +79,8 @@ extension AppStore {
             guard let repo = repo(slug), repo.hasSwitches else { return false }
             return repo.servers.contains { $0.name == name && $0.enabled && !repo.isCutOff($0) }
         case let .server(name):
-            return item.server == name
+            if item.server == name { return true }
+            return item.code == "gateway_off" && item.repo.map(use(of: name).cutOff.contains) == true
         }
     }
 

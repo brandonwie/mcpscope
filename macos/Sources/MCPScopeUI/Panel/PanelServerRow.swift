@@ -18,6 +18,14 @@ struct PanelServerRow: View {
             line(state)
             if let failure = store.failure(of: item) {
                 FailureText(notice: failure, text: failure.detail ?? failure.text).padding(.bottom, 6)
+            } else if let note = store.stillStartedNote(of: server.name, in: repo.slug) {
+                Text(note)
+                    .font(.detail)
+                    .foregroundStyle(.detail)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, Theme.gutter + Theme.gap)
+                    .padding(.bottom, 6)
             }
         }
         .padding(.horizontal, Theme.panelEdge)
@@ -32,7 +40,7 @@ struct PanelServerRow: View {
     private var item: PendingItem { .serverInRepo(server: server.name, repo: repo.slug) }
     private var hasSwitch: Bool { store.hasSwitch(server, in: repo) }
     /// A server that is off steps back, but not in a search, because there it is what the user looks for.
-    private var isQuiet: Bool { hasSwitch && !server.enabled && !isResult }
+    private func isQuiet(_ state: ServerState?) -> Bool { hasSwitch && !server.enabled && !isResult && state?.glyph == nil }
 
     private func line(_ state: ServerState?) -> some View {
         HStack(spacing: 0) {
@@ -46,10 +54,10 @@ struct PanelServerRow: View {
             // The names are what people look for, so the word beside them gets shorter first, and then it goes. The
             // symbol, the button or the line about Undo says the same.
             ViewThatFits(in: .horizontal) {
-                words(state?.word)
-                words(state?.shortWord)
-                words(nil).help(sentence(state))
-                words(isResult ? nil : state?.shortWord, cutsNames: true).help(sentence(state))
+                words(state?.word, quiet: isQuiet(state))
+                words(state?.shortWord, quiet: isQuiet(state))
+                words(nil, quiet: isQuiet(state)).help(sentence(state))
+                words(isResult ? nil : state?.shortWord, quiet: isQuiet(state), cutsNames: true).help(sentence(state))
             }
             if store.canUseNow(server, in: repo) {
                 Button("Use Now", action: useNow)
@@ -65,11 +73,11 @@ struct PanelServerRow: View {
         .accessibilityRepresentation { spoken(state).accessibilityAddTraits(isHighlighted ? .isSelected : []) }
     }
 
-    private func words(_ word: String?, cutsNames: Bool = false) -> some View {
+    private func words(_ word: String?, quiet: Bool, cutsNames: Bool = false) -> some View {
         HStack(spacing: 0) {
             Text(server.name)
                 .font(.panelBody)
-                .foregroundStyle(isQuiet ? AnyShapeStyle(.detail) : AnyShapeStyle(.primary))
+                .foregroundStyle(quiet ? AnyShapeStyle(.detail) : AnyShapeStyle(.primary))
                 .fixedSize(horizontal: !cutsNames, vertical: false)
             if isResult {
                 Text(repo.slug)
