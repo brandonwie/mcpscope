@@ -41,7 +41,8 @@ func (r *Report) checkService(ctx context.Context, m *manifest.Manifest) {
 		return
 	}
 	info, err := client.Info(ctx)
-	opens := r.checkKeyStore(err == nil)
+	r.BrokerReachable = err == nil
+	opens := r.checkKeyStore(r.BrokerReachable)
 	if err != nil {
 		c := CheckResult{"broker.health", "warn", fmt.Sprintf("mcpscope daemon not reachable (%s): %v", client.Transport, err), "The service does not answer.", restartService()}
 		var dial *net.OpError

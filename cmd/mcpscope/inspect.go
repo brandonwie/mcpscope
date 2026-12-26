@@ -397,7 +397,7 @@ func setupDoctor(fs *flag.FlagSet) action {
 		defer cancel()
 		rep := doctor.RunFile(ctx, *path)
 		for i := range rep.Checks { // without the service, no agent reaches a server
-			if c := &rep.Checks[i]; c.Name == "broker.health" && c.Status != "ok" {
+			if c := &rep.Checks[i]; c.Name == "broker.health" && !rep.BrokerReachable {
 				c.Status, rep.OK = "fail", false
 			}
 		}

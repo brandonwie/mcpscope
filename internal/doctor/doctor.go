@@ -35,8 +35,9 @@ type CheckResult struct {
 
 // Report aggregates all doctor checks.
 type Report struct {
-	OK     bool          `json:"ok"`
-	Checks []CheckResult `json:"checks"`
+	BrokerReachable bool          `json:"-"`
+	OK              bool          `json:"ok"`
+	Checks          []CheckResult `json:"checks"`
 }
 
 func (r *Report) add(c CheckResult) {
