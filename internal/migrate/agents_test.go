@@ -3,6 +3,7 @@ package migrate
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -158,8 +159,12 @@ func TestAnAgentLeavesWithEntriesThatSomebodyChanged(t *testing.T) {
 	s.same("after the restore", s.tree(s.home), before)
 	second := s.takeBack(first.UndoBackupID)
 	s.same("after the undo", s.tree(s.home), after)
-	if len(first.Skipped)+len(second.Skipped) > 0 {
-		t.Errorf("%q, %q", first.Skipped, second.Skipped)
+	if len(first.Skipped) > 0 {
+		t.Errorf("%q", first.Skipped)
+	}
+	const only = " after MCPScope wrote it. Only the backup " // the changes are gone once more
+	if n := len(second.Skipped); n != 4 || strings.Count(strings.Join(second.Skipped, "\n"), only+second.UndoBackupID+" has that now.") != n {
+		t.Errorf("%d of 4: %q", n, second.Skipped)
 	}
 }
 
@@ -179,6 +184,123 @@ func TestAnAgentLeavesWithTheAnswersOfTheUser(t *testing.T) {
 	}
 	if s.takeBack(id); s.read(file) != before {
 		t.Errorf("after the restore: %s", s.read(file))
+	}
+}
+
+// What an agent loses is more than the entries that lead to MCPScope: Codex saves the same answers for a plain command,
+// and somebody can write into the other places that MCPScope made. The only backup of that was deleted.
+func TestAnAgentLeavesWithWorkOfTheOwner(t *testing.T) {
+	const answer = "\n[mcp_servers.NAME.tools.search]\napproval_mode = \"approve\"\n"
+	for _, c := range []struct{ name, agent, file, old, new, says string }{
+		{"an answer for a plain command", "codex", ".codex/config.toml", "", strings.ReplaceAll(answer, "NAME", "playwright"), "somebody changed the entry playwright "},
+		{"an answer for a server that is gone", "codex", ".codex/config.toml", "", strings.ReplaceAll(answer, "NAME", "linear"), "somebody changed the entry linear "},
+		{"an entry for a server that is gone", "claude", ".mcp.json", "", "", "it loses the entry playwright, "},
+		{"another name for an entry", "claude", ".mcp.json", `"notion": {`, `"my-notion": {`, "somebody changed the entry my-notion "},
+		{"the comment", "claude", ".mcp.json", "leaves the others alone", "leaves the others alone. Ask me before you change it", "somebody changed the comment "},
+		{"the file of the plugin", "agy", ".agents/plugins/mcpscope-repo/plugin.json", "{", `{"author": "me",`, "somebody changed the file "},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.spread("playwright", manifest.ServerConfig{Transport: "stdio", Command: "npx", Args: []string{"-y", "@playwright/mcp"}, StdioMode: "direct", AllowDaemonStdio: true})
+			file, gone := s.at("web-app/"+c.file), strings.HasSuffix(c.name, "for a server that is gone")
+			if c.old == "" { // Codex writes at the end
+				s.write(file, s.read(file)+c.new)
+			} else {
+				s.edit("web-app/"+c.file, c.old, c.new)
+			}
+			if m := s.settings(); !gone {
+				s.update() // that notes the file as it is now
+			} else if c.new == "" {
+				delete(m.Servers, "playwright")
+				for _, repo := range m.Repos {
+					delete(repo.Servers, "playwright")
+				}
+				s.save(m) // by hand
+			}
+			before, text := s.tree(s.home), s.read(file)
+			agents := slices.DeleteFunc(slices.Clone(renderer.Agents), func(agent string) bool { return agent == c.agent })
+			rep, id, err := s.setAgents("web-app", agents...)
+			s.must(err)
+			said := ""
+			for _, a := range rep.Actions {
+				if a.Path == file {
+					said += a.Detail
+				}
+			}
+			if id == "" || !strings.Contains(said, c.says) || !strings.Contains(said, "Only the backup has that now") {
+				t.Fatalf("the work of the owner is gone, and nobody says where it is: %q, %q", id, said)
+			}
+			if gone { // the next update takes it out of the file again
+				rec := s.backup(id)
+				if saved := s.read(filepath.Join(s.state, "backups", id, rec.at(file).SnapshotRel)); saved != text {
+					t.Errorf("the backup has: %s", saved)
+				}
+				return
+			}
+			s.takeBack(id)
+			s.same("after the restore", s.tree(s.home), before)
+		})
+	}
+}
+
+// Codex can have saved an answer for a server that had left, and then the repository has no Codex for a while.
+func TestAnAgentComesBackToAnAnswer(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion", "linear"))
+	web := s.newRepo("web-app")
+	s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"claude"} })
+	file, answer := filepath.Join(web, ".codex/config.toml"), "[mcp_servers.linear.tools.search]\napproval_mode = \"approve\"\n"
+	s.write(file, answer)
+	rep, id, err := s.setAgents("web-app", "claude", "codex")
+	s.must(err)
+	if id == "" || strings.Contains(s.read(file), answer) || !slices.ContainsFunc(rep.Actions, func(a renderer.Action) bool {
+		return a.Path == file && strings.Contains(a.Detail, "it loses what Codex saved about linear ") && strings.Contains(a.Detail, "Only the backup has that now")
+	}) {
+		t.Errorf("the answer is gone, and nobody says where it is: %q, %+v\n%s", id, rep.Actions, s.read(file))
+	}
+}
+
+// The settings of Claude Code can be a link to a file in another place. The report names the file there, so nobody saw that
+// the change in it was lost.
+func TestAnAgentLeavesWithAChangeBehindALink(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {}}`)
+	s.git(web, "add", ".mcp.json")
+	settings := s.at("dotfiles/claude.json")
+	s.write(settings, `{"theme": "dark"}`)
+	s.must(os.Symlink("dotfiles/claude.json", s.at(".claude.json")))
+	s.connect(web, with("notion"), func(o *AdoptOptions) { o.ClaudeLocalFallback = true })
+	s.edit("dotfiles/claude.json", `"mcpscope":{`, `"mcpscope":{"disabledTools":["search"],`)
+	before := s.read(settings)
+	rep, id, err := s.setAgents("web-app", "codex")
+	s.must(err)
+	if id == "" || !slices.ContainsFunc(rep.Actions, func(a renderer.Action) bool {
+		return a.Path == settings && strings.Contains(a.Detail, "somebody changed the entry mcpscope ") && strings.Contains(a.Detail, "Only the backup has that now")
+	}) {
+		t.Fatalf("the change is gone, and nobody says where it is: %q, %+v", id, rep.Actions)
+	}
+	if s.takeBack(id); s.read(settings) != before {
+		t.Errorf("after the restore: %s", s.read(settings))
+	}
+}
+
+// A name for the owner's own way to MCPScope stays in the file of an agent that stays.
+func TestAnAgentThatStaysLosesNothing(t *testing.T) {
+	s := newSandbox(t)
+	s.restricted()
+	file := s.at("api-server/.agents/plugins/mcpscope-repo/mcp_config.json")
+	s.write(file, strings.Replace(s.read(file), `"mcpServers": {`, `"mcpServers": {"my-notion": {"url": "http://127.0.0.1:8787/mcp/r/api-server/s/notion"},`, 1))
+	rep, id, err := s.setAgents("web-app", "claude", "codex", "agy") // figma opens for Antigravity in both
+	s.must(err)
+	if text := s.read(file); id == "" || !strings.Contains(text, "my-notion") || !strings.Contains(text, "/s/figma") {
+		t.Fatalf("%q, %s", id, text)
+	}
+	for _, a := range rep.Actions {
+		if strings.Contains(a.Detail, "Only the backup") {
+			t.Errorf("nothing is lost: %+v", a)
+		}
 	}
 }
 

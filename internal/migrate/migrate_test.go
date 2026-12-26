@@ -703,7 +703,7 @@ func TestVerifyGatewayStdioWithWorktreeAndKillTest(t *testing.T) {
 	t.Setenv("CODEX_HOME", filepath.Join(dir, ".codex"))
 	t.Setenv("CLAUDE_CONFIG_DIR", dir)
 
-	repo := filepath.Join(dir, "repo")
+	repo := filepath.Join(dir, "저장소") // as it is, Node and Bun cannot send this name
 	if err := os.MkdirAll(repo, 0o755); err != nil {
 		t.Fatal(err)
 	}

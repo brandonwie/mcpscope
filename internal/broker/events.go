@@ -130,7 +130,7 @@ func openStream(ctx context.Context, socket, path string, headerTimeout time.Dur
 		DisableKeepAlives:     true,
 		ResponseHeaderTimeout: headerTimeout,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", socket)
+			return dialSocket(ctx, socket, time.Second)
 		},
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost"+path, nil)

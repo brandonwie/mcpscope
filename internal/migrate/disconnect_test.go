@@ -304,6 +304,87 @@ func TestAWorktreeGoesBackToItsMainRepository(t *testing.T) {
 	})
 }
 
+// With its own entry go the entries of the worktree, and what Codex saved below them. The main repository wrote its own
+// ones in their place after the change had ended, so no backup had the answers. It also wrote into the other worktrees.
+func TestTheUndoKnowsWhatTheMainRepositoryWrote(t *testing.T) {
+	prepare := func(t *testing.T) (s *sandbox, login, codex, id string) {
+		s = newSandbox(t)
+		s.save(catalog("notion", "linear"))
+		web := s.newRepo("web-app")
+		login, docs := s.worktree(web, "web-app-login"), s.worktree(web, "web-app-docs")
+		id = s.connect(login, with("notion"), func(o *AdoptOptions) { o.Confirm, o.Vendors = []string{"worktree"}, []string{"claude", "codex"} }).BackupID
+		s.connect(web, with("linear"))
+		s.must(os.Remove(filepath.Join(docs, ".mcp.json")))
+		return s, login, filepath.Join(login, ".codex", "config.toml"), id
+	}
+	after := func(s *sandbox, login, id string) {
+		s.Helper()
+		if text := s.read(filepath.Join(login, ".mcp.json")); !strings.Contains(text, "/mcp/r/web-app/s/linear") {
+			s.Fatalf("the worktree does not belong to the main repository: %s", text)
+		}
+		if text := s.read(s.at("web-app-docs/.mcp.json")); text != "" {
+			s.Errorf("another worktree got a file: %s", text)
+		}
+		rec := s.backup(id)
+		for _, agent := range renderer.Agents {
+			path := renderer.ConfigFile(login, agent)
+			if item := rec.at(path); item == nil || item.AfterSHA256 != digest([]byte(s.read(path))) {
+				s.Errorf("the backup does not say what the change left in %s: %+v", path, item)
+			}
+		}
+	}
+	for _, clean := range []bool{false, true} {
+		t.Run(map[bool]string{false: "disconnect", true: "disconnect with cleaning"}[clean], func(t *testing.T) {
+			s, login, codex, _ := prepare(t)
+			s.write(codex, s.read(codex)+"\n[mcp_servers.notion.tools.search]\napproval_mode = \"approve\"\n")
+			before := s.files()
+			rep := s.disconnect("web-app-login", clean)
+			after(s, login, rep.BackupID)
+			without := s.files()
+
+			back := s.takeBack(rep.BackupID)
+			s.same("after the undo", s.files(), before)
+			again := s.takeBack(back.UndoBackupID)
+			s.same("after the undo of the undo", s.files(), without)
+			lost := "~/web-app-login/.codex/config.toml: somebody changed the entry notion after MCPScope wrote it. Only the backup " + again.UndoBackupID + " has that now."
+			if len(back.Skipped) > 0 || !slices.Equal(again.Skipped, []string{lost}) {
+				t.Errorf("%q, %q", back.Skipped, again.Skipped)
+			}
+		})
+	}
+	t.Run("restore", func(t *testing.T) {
+		s, login, codex, id := prepare(t)
+		s.write(codex, s.read(codex)+"\n[mcp_servers.notion.tools.search]\napproval_mode = \"approve\"\n")
+		before := s.files()
+		undo := s.takeBack(id).UndoBackupID
+		after(s, login, undo)
+		if back := s.takeBack(undo); len(back.Skipped) > 0 {
+			t.Errorf("%q", back.Skipped)
+		}
+		s.same("after the undo", s.files(), before)
+	})
+}
+
+// What the main repository remembers can be damaged. That is no reason to keep a worktree connected.
+func TestAWorktreeLeavesAMainRepositoryWithADamagedRecord(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion", "linear"))
+	web := s.newRepo("web-app")
+	login := s.worktree(web, "web-app-login")
+	s.connect(login, with("notion"), func(o *AdoptOptions) { o.Confirm = []string{"worktree"} })
+	s.connect(web, with("linear"))
+	record := filepath.Join(manifest.ReceiptsDir(s.state), "web-app.json")
+	s.write(record, "{")
+	files := s.tree(login)
+	rep := s.disconnect("web-app-login", false)
+	if len(s.settings().Repos) != 1 || rep.WorktreeOf != "web-app" || len(rep.BlockedFiles) != 1 || !strings.Contains(rep.BlockedFiles[0].Reason, "cannot read its record") {
+		t.Errorf("%+v, connected are %v", rep, s.settings().Repos)
+	}
+	if s.same("the worktree", s.tree(login), files); s.read(record) != "{" {
+		t.Error("the record changed")
+	}
+}
+
 // While a worktree is connected read only, its files stay as its main folder left them. So what that one remembers is still
 // right when the worktree belongs to it again. Nothing else tells which files the owner made.
 func TestAReadOnlyWorktreeGoesBackToItsMainRepository(t *testing.T) {

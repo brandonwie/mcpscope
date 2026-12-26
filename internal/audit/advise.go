@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/scanner"
 	"github.com/brandonwie/mcpscope/internal/words"
 )
@@ -79,11 +80,13 @@ func (f *folder) classify() (state, action, text string) {
 func (f *folder) connected() string {
 	switch {
 	case scanner.HoldsHome(f.RepoPath):
-		return fmt.Sprintf("%s is your home folder. Its settings belong to all your projects, so disconnect it with: mcpscope remove-repo %s --clean", f.Slug, f.Slug)
+		return fmt.Sprintf("%s is your home folder. Its settings belong to all your projects, so disconnect it with: `mcpscope remove-repo %s --clean`.", f.Slug, f.Slug)
 	case len(f.repo.Vendors) == 0:
 		return f.Slug + " is already connected read only. MCPScope changes no files here."
 	case f.GitRoot == "" && f.lostRepository() != "":
 		return f.Slug + " is connected, but its repository is not in its old place any more. " + f.lostRepository()
+	case f.GitRoot == "" && gitrepo.Bare(f.RepoPath) != "":
+		return fmt.Sprintf("%s is connected, but its folder is a bare Git repository, so no agent works in it. Disconnect it with: `mcpscope remove-repo %s --clean`.", f.Slug, f.Slug)
 	case f.GitRoot == "":
 		return f.Slug + " is connected, but its folder has no Git repository of its own, so MCPScope cannot write its files. Run `git init` there, or disconnect it."
 	case !f.inGitRoot():

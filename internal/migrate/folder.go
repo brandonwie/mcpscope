@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -20,7 +21,7 @@ type Folder struct {
 	Known  bool   // it is connected
 	Risk   *Risk  // what the user has to accept first, for a linked worktree
 	Alone  bool   // it keeps only its own files: it is a linked worktree, or another one keeps all worktrees
-	Use    string // the folder to connect instead, for a linked worktree and for a part of a repository
+	Use    string // the folder to connect instead, for a linked worktree, a part of a repository and a bare one
 	Note   string // why it does not get the name that it has, or ""
 	Keeper string // the connected repository that has kept this worktree up to date so far, or ""
 }
@@ -37,6 +38,9 @@ func CheckFolder(m *manifest.Manifest, stateDir, path, name string, readOnly boo
 	if fi, err := os.Stat(f.Path); err != nil || !fi.IsDir() {
 		return f, fmt.Errorf("repo path %s is not a readable directory", f.Path)
 	}
+	if !utf8.ValidString(f.Path) {
+		return f, fmt.Errorf("%w: the path %q has bytes that are not UTF-8, so MCPScope cannot save it. Give the folder another name", ErrWrongFolder, renderer.Tilde(f.Path))
+	}
 	if f.Name = connectedAt(m, f.Path); f.Name != "" {
 		f.Known, f.Path = true, repoFolder(m.Repos[f.Name]) // as MCPScope spells it
 	}
@@ -44,7 +48,16 @@ func CheckFolder(m *manifest.Manifest, stateDir, path, name string, readOnly boo
 	if err == nil && isHome(place.Top) && !isHome(f.Path) { // somebody keeps the settings of the home folder in Git
 		err = gitrepo.ErrNotGit
 	}
+	bare, lost := "", ""
+	if errors.Is(err, gitrepo.ErrNotGit) && !readOnly {
+		bare, f.Use = renderer.BareRepository(m, f.Path)
+		lost = renderer.LostRepository(f.Path)
+	}
 	switch {
+	case bare != "":
+		return f, fmt.Errorf("%w: %s is %s", ErrWrongFolder, renderer.Tilde(f.Path), bare)
+	case lost != "":
+		return f, fmt.Errorf("%w: %s belongs to a repository that is not in its old place any more. %s", ErrWrongFolder, renderer.Tilde(f.Path), lost)
 	case isHome(f.Path) && !f.Known && !readOnly:
 		return f, fmt.Errorf("%w: %s is your home folder. Agents use the files there for all your work, so connect the repositories in it one by one", ErrWrongFolder, renderer.Tilde(f.Path))
 	case errors.Is(err, gitrepo.ErrNotGit) && !readOnly:

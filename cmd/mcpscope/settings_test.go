@@ -149,15 +149,18 @@ func TestForceKeepsTheOldManifest(t *testing.T) {
 	}
 }
 
-// Settings of a newer version are not damaged, so init does not name the way that loses them.
+// Settings of a newer version are not damaged, so no command starts over with them, also not with --force, and
+// init does not name that way.
 func TestInitWithSettingsOfANewerVersion(t *testing.T) {
-	path := filepath.Join(testHome(t), "manifest.json")
+	home := testHome(t)
+	path, b3 := filepath.Join(home, "manifest.json"), filepath.Join(home, "b3.json")
+	writeFile(t, b3, `{"servers":{}}`)
 	const newer = `{"schema_version": 99, "servers": []}`
 	if err := os.WriteFile(path, []byte(newer), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range []string{"init", "status", "onboard"} {
-		_, err := captureRun(t, line)
+	for _, line := range []string{"init", "init --force", "import-b3 " + b3, "import-b3 " + b3 + " --force", "status", "onboard"} {
+		_, err := captureRun(t, strings.Fields(line)...)
 		if err == nil || !strings.Contains(err.Error(), "from a newer MCPScope. Open the newer one again, or update this one") || strings.Contains(err.Error(), "--force") {
 			t.Errorf("%s: %v", line, err)
 		}
