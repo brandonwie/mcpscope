@@ -430,7 +430,7 @@ func Save(path string, m *Manifest) error {
 	if err != nil {
 		return err
 	}
-	encoded = append(encoded, '\n')
+	encoded = append(knownBefore(string(encoded)), '\n')
 	if err := CheckNoSecrets(string(encoded)); err != nil {
 		return fmt.Errorf("refusing to write manifest containing secret pattern: %w", err)
 	}
@@ -947,8 +947,7 @@ func CheckNoSecrets(raw string) error {
 		key := strings.ToLower(raw[loc[2]:loc[3]])
 		sep := raw[loc[4]:loc[5]]
 		val := strings.Trim(raw[loc[6]:loc[7]], `"'`)
-		// The settings of a repository or a server with such a name. What is in them comes next.
-		if strings.TrimSpace(raw[loc[4]:loc[6]]) == ":" && raw[loc[6]] == '{' {
+		if namesSettings(raw, loc) { // what is in them comes next
 			continue
 		}
 		if safePlaceholderValues[strings.ToLower(val)] {
@@ -973,6 +972,24 @@ func CheckNoSecrets(raw string) error {
 		return fmt.Errorf("the value of %q looks like a secret; write a reference such as ${NAME} instead", key)
 	}
 	return nil
+}
+
+// namesSettings reports whether a match of kvSecretRe is the name of a repository or a server, with its settings behind it.
+func namesSettings(raw string, loc []int) bool {
+	return strings.TrimSpace(raw[loc[4]:loc[6]]) == ":" && raw[loc[6]] == '{'
+}
+
+// knownBefore writes the last letter of such a name as its number. JSON says the same with it, but the versions before 0.4
+// take the name for that of a key, and they refuse the whole file. Then nothing works after a way back.
+func knownBefore(raw string) (text []byte) {
+	at := 0
+	for _, loc := range kvSecretRe.FindAllStringSubmatchIndex(raw, -1) {
+		if last := loc[3] - 1; namesSettings(raw, loc) {
+			text = fmt.Appendf(append(text, raw[at:last]...), `\u%04x`, raw[last])
+			at = last + 1
+		}
+	}
+	return append(text, raw[at:]...)
 }
 
 // CheckNoSecretsKeyValue validates an individual env/header key-value pair.
