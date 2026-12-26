@@ -420,7 +420,9 @@ func TestImportLeavesAnIncompleteKeyInPlace(t *testing.T) {
 }
 
 func TestPruneRetriesOnlyAnUnrelatedAgentSave(t *testing.T) {
-	const before = `{"uses":1,"mcpServers":{"notion":{"url":"https://notion.example.org/mcp"}}}`
+	const notion = `"notion":{"url":"https://notion.example.org/mcp"}`
+	const linear = `"linear":{"url":"https://linear.example.org/mcp"}`
+	const before = `{"uses":1,"mcpServers":{` + notion + "," + linear + "}}"
 	for _, changed := range []bool{false, true} {
 		o := newOptions(t, map[string]string{".claude.json": before}, nil)
 		i, err := inspect(o)
@@ -432,7 +434,7 @@ func TestPruneRetriesOnlyAnUnrelatedAgentSave(t *testing.T) {
 			t.Fatal(err)
 		}
 		file := filepath.Join(o.HomeDir, ".claude.json")
-		saved := strings.Replace(before, "uses\":1", "uses\":2", 1)
+		saved := `{"uses":2,"mcpServers":{` + linear + "," + notion + "}}"
 		if changed {
 			saved = strings.Replace(saved, "notion.example", "linear.example", 1)
 		}
