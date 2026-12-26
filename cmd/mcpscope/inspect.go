@@ -233,11 +233,14 @@ func setupVerify(fs *flag.FlagSet) action {
 		if err != nil {
 			return err
 		}
-		if err := notOn(m, slug, args[1]); err != nil {
+		failed := func(err error) error { // the check could not start
 			if *asJSON { // like every other check that fails
 				err = errors.Join(printJSON(failedVerify(m, slug, args[1], err)), err)
 			}
 			return err
+		}
+		if err := notOn(m, slug, args[1]); err != nil {
+			return failed(err)
 		}
 		if !*asJSON { // a person starts the service first; the JSON also has the config files then
 			if _, err := askService(*path); err != nil {
@@ -259,7 +262,7 @@ func setupVerify(fs *flag.FlagSet) action {
 			return stoppedVerify(rep, args[1])
 		}
 		if err != nil {
-			return err
+			return failed(err)
 		}
 		if *asJSON {
 			err = printJSON(rep)

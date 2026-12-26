@@ -178,6 +178,12 @@ func TestVerifyNeedsAServerThatIsOn(t *testing.T) {
 	if rep := decode[migrate.VerifyReport](t, out); rep.OK || rep.RepoSlug != "web-app" || len(rep.Failures) != 1 || !strings.HasPrefix(rep.Failures[0], "notion is off in web-app.") {
 		t.Errorf("the JSON says %+v", rep)
 	}
+
+	succeeds(t, "on playwright --repo web-app") // each agent starts it, so the service has no answer for it
+	out, err := captureRun(t, "verify", "web-app", "playwright", "--json")
+	if rep := decode[migrate.VerifyReport](t, out); err == nil || rep.OK || rep.Verdict != "FAILED" || rep.Server != "playwright" || len(rep.Failures) != 1 || rep.Failures[0] != err.Error() {
+		t.Errorf("the JSON says %+v, and the error %v", rep, err)
+	}
 }
 
 func TestDoctorCountsAMissingService(t *testing.T) {
