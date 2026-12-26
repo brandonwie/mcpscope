@@ -17,11 +17,12 @@ extension MCPScopeSmoke {
 
     /// Without a kind it is a backup of version 0.2 or 0.3.
     private static func backup(_ slug: String, path: String = "", _ items: [[String: String]] = [], kind: String? = nil, server: String? = nil,
-                               isSignedOut: Bool = false, isFinished: Bool = true, isRestored: Bool = false,
+                               hasKey: Bool = false, isSignedOut: Bool = false, isFinished: Bool = true, isRestored: Bool = false,
                                at time: String = "2026-01-02T03:04:05Z") throws -> BackupRecord {
         var record: [String: Any] = ["id": "backup \(time)", "created_at": time, "repo_slug": slug, "repo_path": path, "items": items]
         record["kind"] = kind
         record["server"] = server
+        if hasKey { record["keys_rel"] = "saved" }
         if isSignedOut { record["signed_out"] = true }
         if isFinished { record["completed_at"] = time }
         if isRestored { record["restored_at"] = time }
@@ -215,8 +216,7 @@ extension MCPScopeSmoke {
 
     private static func checkQuestionsOfNewKinds(_ file: [String: String]) throws {
         let last = "Other servers, sign-ins and keys stay as they are now. You can undo this."
-        let vault = item("vault", "/tmp/state/vault")
-        let removed = RestoreQuestion(try backup("", [vault, file], kind: "remove", server: "github"))
+        let removed = RestoreQuestion(try backup("", [file], kind: "remove", server: "github", hasKey: true))
         try expect(removed.title.hasPrefix("Take back “Removed github” (") && removed.message == """
             github comes back, in the repositories that used it. Its saved key comes back too.
 

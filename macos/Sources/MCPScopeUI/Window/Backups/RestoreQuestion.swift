@@ -96,7 +96,7 @@ private struct Words {
             done = "The config files are as they were before the move."
         case let .removedServer(name):
             effect = ["\(name) comes back, in the repositories that used it.",
-                      backup.items.contains { $0.kind == "vault" } ? "Its saved key comes back too." : nil,
+                      backup.keysRel?.isEmpty == false || backup.items.contains { $0.kind == "vault" } ? "Its saved key comes back too." : nil,
                       backup.signedOut == true ? "Then sign in to it again." : nil].compactMap { $0 }.joined(separator: " ")
             parts = [backup.files.isEmpty ? nil : "Their config files get its entry again, and later edits stay."]
             kept = "Other servers, sign-ins and keys stay as they are now."
