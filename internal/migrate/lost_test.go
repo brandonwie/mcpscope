@@ -453,3 +453,15 @@ func TestAPartOfTheLostServersComesBack(t *testing.T) {
 		t.Errorf("%q: %s", s.lostNow(), s.read(codex))
 	}
 }
+
+// The first backup after an upgrade can come from the renderer before any command makes a change.
+func TestLostServersInANewBackupFolder(t *testing.T) {
+	s := newSandbox(t)
+	web := s.newRepo("web-app")
+	file := renderer.LostFile{Agent: "claude", Path: filepath.Join(web, ".mcp.json"), Text: []byte(`{"mcpServers": {` + figmaEntry + `}}`)}
+	_, err := keepLost(s.state, "web-app", web, []renderer.LostFile{file})
+	s.must(err)
+	if got := s.read(filepath.Join(backupsRoot(s.state), ".gitignore")); got != "*\n" {
+		t.Errorf("the first backup is not hidden from Git: %q", got)
+	}
+}

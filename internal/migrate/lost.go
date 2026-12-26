@@ -49,6 +49,9 @@ func keepLost(stateDir, slug, folder string, files []renderer.LostFile) (id stri
 		}
 	}
 	bundle := filepath.Join(backupsRoot(stateDir), rec.ID)
+	if err := manifest.PrivateDir(backupsRoot(stateDir)); err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(bundle, 0o700); err != nil {
 		return "", err
 	}
