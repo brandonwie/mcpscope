@@ -398,6 +398,7 @@ public struct CLIRunner: Sendable {
         guard exit.status != 0 else { return try decode(exit.stdout) }
         // The command still prints which files are in the way, and what helps.
         let error = failure(exit), result: AdoptResult? = try? decode(exit.stdout)
+        if let folder = result?.usePath, !folder.isEmpty { throw WrongFolder(folderToUse: folder, message: error.localizedDescription) }
         guard let files = result?.blockedFiles, !files.isEmpty else { throw error }
         throw BlockedFiles(files, message: error.localizedDescription)
     }
