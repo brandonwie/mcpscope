@@ -38,6 +38,7 @@ type receipt struct {
 	Mode     uint32            `json:"mode,omitempty"`            // of the file before MCPScope wrote its access token into it
 	Link     string            `json:"link,omitempty"`            // where a link led that the file, or its folder, replaced
 	Servers  map[string]string `json:"server_hashes,omitempty"`
+	Joined   bool              `json:"joined,omitempty"`        // Servers has what another name wrote there too. Version 0.3 did not look at that
 	Had      []string          `json:"had,omitempty"`           // for Codex: the servers that MCPScope took out of the file. See lateAnswers
 	ByEntry  bool              `json:"by_entry,omitempty"`      // Servers is complete, also when it is empty
 	Made     int               `json:"made_objects,omitempty"`  // groups that MCPScope made around its entries
@@ -465,16 +466,19 @@ func ServersIn(receipts []byte, path string) []string {
 }
 
 // and joins two receipts about one file, because MCPScope can have written into it under two names. The one that fits
-// better is the newer one. What is still there as the other one says is MCPScope's too: a plain command does not show it.
+// better is the newer one, and it knows what the other name had written. Version 0.3 did not look at that. There, what is
+// still in the file as the other one says is MCPScope's too, and a plain command does not show it.
 func (rec receipt) and(other receipt, key string) receipt {
 	fits, more := rec.fit(key), other.fit(key)
 	if len(more) > len(fits) {
-		rec, more = other, fits
+		rec, other, more = other, rec, fits
 	}
-	all := map[string]string{}
-	maps.Copy(all, rec.Servers)
-	maps.Copy(all, more)
-	rec.Servers = all
+	if !rec.Joined || !other.Joined {
+		all := map[string]string{}
+		maps.Copy(all, rec.Servers)
+		maps.Copy(all, more)
+		rec.Servers = all
+	}
 	return rec
 }
 
@@ -796,7 +800,7 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 		} else if rec.SHA == "" && !traced(v, p, old) {
 			rec.Preimage, rec.Mode = digest(old), uint32(modeOf(p, 0))
 		}
-		rec.Path, rec.Vendor, rec.SHA, rec.Next, rec.Was = p, v, digest(next), nil, ""
+		rec.Path, rec.Vendor, rec.SHA, rec.Joined, rec.Next, rec.Was = p, v, digest(next), true, nil, ""
 	}
 	status := "unchanged"
 	if force || !bytes.Equal(old, next) || (old == nil) != (next == nil) {
