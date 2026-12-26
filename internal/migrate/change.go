@@ -466,6 +466,9 @@ func (item *BackedUpItem) putBack(bundle string, now BackedUpItem) error {
 		if mode == 0 {
 			mode = 0o600
 		}
+		if now.EntryType == "absent" {
+			return renderer.NewFile(item.OriginalPath, raw, mode)
+		}
 		return writePrivateFile(item.OriginalPath, raw, mode)
 	case "dir":
 		return copyDir(filepath.Join(bundle, item.SnapshotRel), item.OriginalPath)

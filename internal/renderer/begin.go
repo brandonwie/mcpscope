@@ -3,6 +3,7 @@ package renderer
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -19,7 +20,10 @@ import (
 // folder can use at the same moment: no file that exists, no line for Git, no receipt and no settings of an agent.
 
 // Begun is what Begin wrote into one worktree. The next Render of the repository has to get it, see Options.Begun.
-type Begun struct{ by *reconciler }
+type Begun struct {
+	Repo, Folder string
+	by           *reconciler
+}
 
 // errThere is the answer to Begin when a command was faster.
 var errThere = errors.New("the file is there already")
@@ -78,7 +82,7 @@ func Begin(m *manifest.Manifest, slug, folder string, opts Options) *Begun {
 	if len(r.files) == 0 {
 		return nil
 	}
-	return &Begun{r}
+	return &Begun{slug, dir, r}
 }
 
 // place puts the fresh files of an agent into the worktree. Git empties a worktree folder by folder. At one that gets a
@@ -105,7 +109,7 @@ func (r *reconciler) place(dir, v string) error {
 	for i, f := range r.fresh {
 		err := os.MkdirAll(filepath.Dir(f.path), 0o700)
 		if err == nil {
-			err = os.Rename(ready[i], f.path)
+			err = publish(ready[i], f.path)
 		}
 		if err != nil {
 			for up := filepath.Dir(f.path); up != dir; up = filepath.Dir(up) {
@@ -187,37 +191,58 @@ func (r *reconciler) join(folders, agents []string) (visit, unwanted []string) {
 	return folders, unwanted
 }
 
-// TakeBack removes the files again. The repository is not connected any more. stopped is like Options.Stopped.
+// Ours reports whether MCPScope still has to take the files back. The worktree can be gone, and with the settings of
+// now it can have an entry of its own, or its repository has one again. Then a Render looks after the files.
+func (b *Begun) Ours(m *manifest.Manifest) bool {
+	_, err := os.Stat(b.Folder)
+	now := reconciler{m: m} // it has no name, so an entry with the old name counts too
+	return !errors.Is(err, fs.ErrNotExist) && now.ownEntry(b.Folder) == "" && Keeper(m, b.Folder) == ""
+}
+
+// TakeBack removes the files again. The repository is not connected any more. stopped is like Options.Stopped. After an
+// error it can be asked again: what is gone by then stays gone.
 func (b *Begun) TakeBack(stopped func() error) error {
-	b.by.Stopped = stopped
-	return b.by.takeBack(sortedKeys(b.by.files))
+	b.by.Stopped, b.by.report = stopped, &Report{}
+	return b.by.takeBack(sortedKeys(b.by.files))[b.Folder]
 }
 
 // takeBack takes MCPScope's entries out of files that nobody looks after any more. A folder that is no worktree any
-// more goes away too when nothing else is in it.
-func (r *reconciler) takeBack(keys []string) error {
+// more goes away too when nothing else is in it. One that cannot be changed does not hold up the others. stuck says
+// for each of these why, and the receipts still name the files.
+func (r *reconciler) takeBack(keys []string) (stuck map[string]error) {
 	out := *r
 	out.clean, out.agents, out.Takeover, out.begins = true, Agents, false, false
+	stuck = map[string]error{}
 	for _, key := range keys {
 		rec, known := r.files[key]
 		if !known { // it went with the file before it
 			continue
 		}
 		dir := rec.folder(key)
-		left := r.leftBehind(dir)
+		left, done := r.leftBehind(dir), len(r.report.Actions)
 		if left { // Git does not know the folder, so it shares nothing there.
 			out.knowGit(dir, &gitAnswers{index: gitrepo.IndexState(dir)})
 		}
-		if err := out.attach(dir, rec.Vendor); err != nil {
-			return err
+		err := out.attach(dir, rec.Vendor)
+		if err == nil && left && !r.CheckOnly && !r.DryRun {
+			err = removeEmpty(dir)
 		}
-		if left && !r.CheckOnly && !r.DryRun {
-			if err := removeEmpty(dir); err != nil {
-				return err
-			}
+		refused := slices.IndexFunc(r.report.Actions[done:], Action.refused)
+		if _, closed := readFile(key); err == nil && errors.Is(closed, fs.ErrPermission) { // nobody can tell what is in it
+			err = FileError(key, closed)
 		}
+		switch {
+		case err == nil && refused < 0 || stuck[dir] != nil:
+			continue
+		case refused >= 0:
+			at := r.report.Actions[done+refused]
+			err = fmt.Errorf("%w %s: %s", ErrRefused, Tilde(at.Path), at.Detail)
+		default: // nothing else in the report says it
+			_ = r.action(rec.Vendor, key, "kept", err.Error())
+		}
+		stuck[dir] = fmt.Errorf("MCPScope cannot take its config files out of %s: %w", Tilde(dir), err)
 	}
-	return nil
+	return stuck
 }
 
 // leftFiles returns the files of MCPScope in the folders that Git has given up. A file that comes at the moment in
