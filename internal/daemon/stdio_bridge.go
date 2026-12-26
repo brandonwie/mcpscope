@@ -278,6 +278,10 @@ func (d *Daemon) attachStdio(u *upstream, header string) (func(), error) {
 				d.cache.InvalidateServer(key.server)
 				return
 			}
+			if msg.Method == "notifications/progress" {
+				d.hearProgress(key.server, msg.Params)
+				return
+			}
 			trimmedID := bytes.TrimSpace(msg.ID)
 			if len(trimmedID) > 0 && !bytes.Equal(trimmedID, []byte("null")) {
 				go func(m stdio.Message) {

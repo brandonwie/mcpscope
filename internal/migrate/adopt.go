@@ -360,24 +360,31 @@ func (c *connection) renderOptions() renderer.Options {
 	return opts
 }
 
-// flags are what a command in the report needs to connect the folder in the way that the person asked for.
-func (c *connection) flags() (flags []string) {
-	add := func(flag string, values ...string) {
-		if value := strings.Join(values, ","); value != "" {
-			flags = append(flags, flag+" "+renderer.ShellPath(value))
+// Chosen are the flags that adopt and add-repo share, for a command that connects a folder in the way that the person
+// asked for. An empty value has none.
+func Chosen(confirm []string, slug string, vendors, servers []string, fromConfig string) (flags []string) {
+	for _, f := range [][2]string{
+		{"--confirm", strings.Join(confirm, ",")}, {"--slug", slug}, {"--vendors", strings.Join(vendors, ",")},
+		{"--servers", strings.Join(servers, ",")}, {"--from-config", fromConfig},
+	} {
+		if f[1] != "" {
+			flags = append(flags, f[0]+" "+renderer.ShellPath(f[1]))
 		}
 	}
+	return flags
+}
+
+// flags are what a command in the report needs to connect the folder in the way that the person asked for.
+func (c *connection) flags() (flags []string) {
 	var codes []string
 	for _, r := range c.rep.Risks {
 		codes = append(codes, r.Code)
 	}
-	add("--confirm", codes...)
+	slug := ""
 	if c.Slug != "" && !c.folder.Known {
-		add("--slug", c.folder.Name)
+		slug = c.folder.Name
 	}
-	add("--vendors", c.Vendors...)
-	add("--servers", c.Servers...)
-	add("--from-config", c.FromConfig)
+	flags = Chosen(codes, slug, c.Vendors, c.Servers, c.FromConfig)
 	if c.PruneGlobal {
 		flags = append(flags, "--prune-global")
 	}

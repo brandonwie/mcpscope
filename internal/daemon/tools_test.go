@@ -156,7 +156,7 @@ func TestStatusCountsAllPagesOfAList(t *testing.T) {
 		{"its second page after a change", nil, nil, "a", 1, 1, false},
 		{"its last page after a change", nil, nil, "b", 4, 2, true},
 		{"a later page fails", map[string]string{"": page(`"a"`, "get_page", "add_page"), "a": failure}, nil, "a", 4, 2, true},
-		{"its first page works", nil, nil, "", 4, 2, true},
+		{"its first page alone does not clear the error", nil, nil, "", 4, 2, false},
 		{"the server forgot the cursor", nil, nil, "b", 4, 2, false},
 		{"no list at all", map[string]string{"": failure}, nil, "", 0, 0, true},
 		{"a part is more than nothing", threePages(), nil, "", 2, 1, true},
@@ -421,10 +421,17 @@ func TestGatewaySaysWhenMoreToolsMatch(t *testing.T) {
 
 // The gateway cannot start a task, so a tool that runs only as one is of no use there.
 func TestGatewayLeavesOutWhatItCannotCall(t *testing.T) {
-	d, _ := startGateway(t, startPages(t, map[string]string{"": `"result":{"tools":[{"name":"look"},
+	d, client := startGateway(t, startPages(t, map[string]string{
+		"": `"result":{"tools":[{"name":"build","execution":{"taskSupport":"required"}}],"nextCursor":"more"}`,
+		"more": `"result":{"tools":[{"name":"look"},
 		{"name":"export","execution":{"taskSupport":"required"}},{"name":"count","execution":{"taskSupport":"optional"}},{"name":"draw","execution":"soon"}]}`}), 0)
-	if names, found := searchFor(t, d, `{"server":"figma"}`); names != "figma/look figma/count figma/draw" || found.Matches != 3 {
-		t.Errorf("got %s, %d match", names, found.Matches)
+	for range 2 { // the second answer comes from the cache
+		if names, found := searchFor(t, d, `{"server":"figma"}`); names != "figma/look figma/count figma/draw" || found.Matches != 3 {
+			t.Errorf("got %s, %d match", names, found.Matches)
+		}
+		if s := serverStatus(t, client, "figma"); s.ToolCount != 3 || s.LastError != "" {
+			t.Errorf("status: %d tools, error %q", s.ToolCount, s.LastError)
+		}
 	}
 }
 
@@ -570,9 +577,16 @@ func TestForgottenCursorLeavesTheCache(t *testing.T) {
 	if text := list(`{"cursor":"a"}`); text != "unknown cursor" {
 		t.Fatalf("the server knows the old cursor: %q", text)
 	}
-	list(`{}`)
+	// An unrelated answer cannot replace the missing tools.
+	asAgent(t, d, "notion", "prompts/list", "{}")
+	for _, params := range []string{`{}`, `{"cursor":"old"}`} {
+		list(params)
+		if s := serverStatus(t, client, "notion"); !strings.Contains(s.LastError, "incomplete tool list") {
+			t.Errorf("the list is still incomplete: %q", s.LastError)
+		}
+	}
 	list(`{"cursor":"c"}`)
-	if asked, s := up.news(), serverStatus(t, client, "notion"); asked != "<><a><><c>" || s.ToolCount != 2 {
+	if asked, s := up.news(), serverStatus(t, client, "notion"); asked != "<><a><><old><c>" || s.ToolCount != 2 || s.LastError != "" {
 		t.Fatalf("asked for %s, status %+v", asked, s)
 	}
 }
@@ -804,4 +818,36 @@ func TestServerThatHangsInASearchIsNoticed(t *testing.T) {
 	waitFor(t, "the reason in the status", func() bool {
 		return serverStatus(t, client, "figma").LastError == "context deadline exceeded"
 	})
+}
+
+// An error on a later page leaves tools that still work. Status must nevertheless warn about the
+// missing ones and the service must keep trying until the server gives the whole list.
+func TestStatusWarnsAboutAnIncompleteList(t *testing.T) {
+	for name, last := range map[string]string{
+		"the server forgot its own cursor": `"error":{"code":-32602,"message":"cursor expired"}`,
+		"the server refused the page":      `"error":{"code":-32603,"message":"out of order"}`,
+		"the page has no list":             `"result":{}`,
+		"an entry has no name":             `"result":{"tools":[null]}`,
+		"the list is unreadable":           `"result":{"tools":"broken"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			up := startPages(t, map[string]string{"": page(`"a"`, "get_page"), "a": last})
+			d, client := startGateway(t, up, 0)
+			setPauses(d, time.Hour, 2*time.Hour)
+			if got, words := search(t, d, ""); got != "get_page" || words == "" {
+				t.Errorf("partial search: %q %q", got, words)
+			}
+			s := serverStatus(t, client, "figma")
+			if useful, _ := d.mayTry("figma", false); !useful || s.LastError == "" || s.ToolCount != 1 {
+				t.Errorf("retry %t, tools %d, error %q", useful, s.ToolCount, s.LastError)
+			}
+			up.set(threePages())
+			if got, words := search(t, d, ""); got != "get_page add_page get_user drop_page" || words != "" {
+				t.Errorf("after repair: %q %q", got, words)
+			}
+			if s := serverStatus(t, client, "figma"); s.LastError != "" || s.ToolCount != 4 {
+				t.Errorf("after repair: %d tools, error %q", s.ToolCount, s.LastError)
+			}
+		})
+	}
 }

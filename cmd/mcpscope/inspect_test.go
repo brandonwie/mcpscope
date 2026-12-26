@@ -151,6 +151,10 @@ func TestOnboardSaysWhatHappensToEachServer(t *testing.T) {
 		"shop": {"type":"http","url":"https://shop.example.com/mcp","headers":{"X-Api-Key":"made-up-value"}}}}`)
 	out := succeeds(t, "onboard", "Found 3 servers", "figma-design  remote  Claude Code  Ready to import.", "Already in MCPScope", "--vault-headers", "Import 1 server with: mcpscope onboard --apply --plan-sha ")
 	sha := strings.Fields(out[strings.Index(out, "--plan-sha "):])[1]
+	succeeds(t, "onboard --servers shop", "Found 3 servers") // it needs --vault-headers, so there is no command yet
+	for flags, want := range map[string]string{"--servers figma-design --prune-global": "1 server", "--vault-headers": "2 servers", "--servers shop --vault-headers": "1 server"} {
+		succeeds(t, "onboard "+flags, "Import "+want+" with: mcpscope onboard --apply --plan-sha "+sha+" "+flags+"\n")
+	}
 	succeeds(t, "onboard --apply --prune-global --plan-sha "+sha, "Imported 1 server.", "removed from: ~/.claude.json", "mcpscope restore ")
 	if m := readManifest(t, path); m.Servers["figma-design"].URL == "" {
 		t.Errorf("it is not in the settings: %+v", m.Servers)
@@ -166,6 +170,8 @@ func TestVerifyNeedsAServerThatIsOn(t *testing.T) {
 	if rep := decode[migrate.VerifyReport](t, out); rep.OK || len(rep.VendorChecks) != 2 {
 		t.Errorf("without a service the JSON says %+v", rep)
 	}
+	succeeds(t, "on playwright --repo web-app") // each agent starts it, so the service has no answer for it
+	refuses(t, "verify web-app playwright", "each agent connects to playwright by itself")
 	service := &serviceState{}
 	fakeService(t, home, service.ServeHTTP)
 	refuses(t, "verify web-app notion --kill-test", "notion is off in web-app. Turn it on with: mcpscope on notion --repo web-app")
@@ -174,13 +180,17 @@ func TestVerifyNeedsAServerThatIsOn(t *testing.T) {
 	succeeds(t, "adopt mobile-app --shadow")
 	refuses(t, "verify mobile-app linear", "mobile-app is connected read only")
 
+	out, err := captureRun(t, "verify", "api-server", "linear", "--json")
+	if rep := decode[migrate.VerifyReport](t, out); err == nil || rep.OK || rep.RepoSlug != "api-server" || rep.RepoPath != filepath.Join(home, "api-server") || len(rep.Failures) != 1 || rep.Failures[0] != err.Error() {
+		t.Errorf("for a repository that is not connected the JSON says %+v, and the error %v", rep, err)
+	}
+
 	out, _ = captureRun(t, "verify", "web-app", "notion", "--json")
 	if rep := decode[migrate.VerifyReport](t, out); rep.OK || rep.RepoSlug != "web-app" || len(rep.Failures) != 1 || !strings.HasPrefix(rep.Failures[0], "notion is off in web-app.") {
 		t.Errorf("the JSON says %+v", rep)
 	}
 
-	succeeds(t, "on playwright --repo web-app") // each agent starts it, so the service has no answer for it
-	out, err := captureRun(t, "verify", "web-app", "playwright", "--json")
+	out, err = captureRun(t, "verify", "web-app", "playwright", "--json")
 	if rep := decode[migrate.VerifyReport](t, out); err == nil || rep.OK || rep.Verdict != "FAILED" || rep.Server != "playwright" || len(rep.Failures) != 1 || rep.Failures[0] != err.Error() {
 		t.Errorf("the JSON says %+v, and the error %v", rep, err)
 	}

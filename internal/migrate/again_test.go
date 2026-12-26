@@ -174,5 +174,5 @@ func TestABareRepositoryNamesItsWorktree(t *testing.T) {
 	s.git(bare, "worktree", "add", "-q", "-b", "work", work)
 	refuses("Connect one of its worktrees with: `mcpscope adopt ~/bare-work`")
 	s.connect(work, with("notion"), func(o *AdoptOptions) { o.Confirm = []string{"worktree"} })
-	refuses("Its worktrees are connected already, as bare-work")
+	refuses("Use one of its worktrees, which are connected as bare-work")
 }

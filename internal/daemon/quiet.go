@@ -78,7 +78,8 @@ func (d *Daemon) connect(ctx context.Context, u upstream) error {
 	}
 	limit := d.agentLimit()
 	return d.share(ctx, u, "", limit-limit/6, d.checkTime(), func(ctx context.Context) reply {
-		return reply{err: d.ensureUpstreamSession(ctx, u)}
+		_, _, err := d.ensureUpstreamSession(ctx, u)
+		return reply{err: err}
 	}).err
 }
 

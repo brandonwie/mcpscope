@@ -34,7 +34,7 @@ func (r *refused) Error() string {
 
 // mayHaveWorked is for a request that the server got before its answer was lost, and that can change something there.
 func mayHaveWorked(words failure.Words) failure.Words {
-	words.Cause += ". The request may have worked, so check before you repeat it"
+	words.Cause += ". " + failure.MayHaveWorked
 	if strings.HasPrefix(words.Fix, tryAgain) {
 		words.Fix = ""
 	}
