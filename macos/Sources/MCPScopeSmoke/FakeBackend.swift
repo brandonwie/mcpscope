@@ -209,7 +209,8 @@ final class FakeBackend: PartialBackend {
         try await run("take off \(repo) \(server)")
         on[repo]?[server] = nil
         revision += 1
-        return try answer(["repo": repo, "server": server, "enabled": false, "applies_to": "live", "outdated": outdated ?? NSNull(), "problem": switchProblem ?? NSNull()] as [String: Any])
+        return try answer(["repo": repo, "server": server, "enabled": false, "applies_to": "live",
+                           "outdated": outdated ?? NSNull(), "problem": switchProblem ?? NSNull()] as [String: Any])
     }
 
     func setKill(server: String, killed: Bool) async throws -> KillResult {

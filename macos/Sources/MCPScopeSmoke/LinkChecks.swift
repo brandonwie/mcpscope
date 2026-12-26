@@ -176,8 +176,8 @@ extension MCPScopeSmoke {
             try await withFolder { folder in
                 let tool = try CLIRunner(binaryURL: script("echo 'warning before the answer' >&2; echo '\(answer)'; exit \(late ? 1 : 0)", in: folder))
                 let result = try await tool.toggle(repo: "web-app", server: "notion", enabled: false)
-                let fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(result)) as? [String: Any]
-                try expect(fields?["problem"] as? String == service, "the reason a service did not follow the switch")
+                try expect(result.problem == service && result.outdated == (late ? "permission denied" : nil),
+                           "the reason a service did not follow the switch: \(result)")
             }
         }
 
