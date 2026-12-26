@@ -147,6 +147,9 @@ behind the gateway, that is closed for this agent, or that each agent reaches by
 - With `native`, Codex gets a server that you turn on only in its next session (`noticed` in `switch.go`).
 - A local server with the `stdio_mode` `direct` (section 6) has an entry only while it is on. For Codex, the entry stays
   with `enabled = false`: without it, Codex would load a global server of that name (`internal/renderer/toml_edit.go`).
+- If your own settings of Codex turn off a server that is on in a repository, and have no key for it, its entry there
+  gets `enabled = true` and keeps it. Codex puts both files together, and the one in the repository counts more
+  (`internal/renderer/codex_own.go`).
 
 **How MCPScope writes them.** Only its own entries change. All others stay as they are (`json_edit.go`, `toml_edit.go`).
 
@@ -155,6 +158,9 @@ behind the gateway, that is closed for this agent, or that each agent reaches by
 - The files hold the access token. So MCPScope gives them mode 0600, lists them in `.git/info/exclude`, and writes none
   that Git tracks or still shows (`exclude.go`). If that is `.mcp.json`, `mcpscope adopt --claude-local-fallback` uses
   `~/.claude.json` instead, or `.claude.json` in `CLAUDE_CONFIG_DIR`.
+- A rule in `.gitignore`, or `git add -f`, can show such a file to Git later. The service notices that, and
+  `mcpscope status` names the file with the command that takes the token out of Git (`internal/daemon/look_again.go`,
+  `exposed.go` and `way_out.go` in `internal/renderer/`).
 - It writes a new file and renames it, so nobody reads half of one. If another program changes the file just then,
   MCPScope starts again from the new text (`reconcileShared` in `shared.go`). For Codex, the command fails instead.
 - The service writes the files for a new worktree by itself (`internal/daemon/worktree_watcher.go`).
@@ -169,11 +175,17 @@ folders and lines in `.git/info/exclude` that MCPScope made go away, and an olde
 - **An address for each server**, `/mcp/r/<repository>/s/<server>` (`internal/daemon/proxy.go`). The tools keep the
   names that the server gives them. If the server is off or paused, the list of tools is empty, and a call gets an error
   that says how to turn it on (`refusal.go`).
+- **One connection to each remote server** for all chats. The service gives each request a number of its own, and a token
+  of its own for the news of its progress. So a cancel ends only the call of the agent that sent it, and the progress
+  goes only to the agent that asked for it (`server_messages.go`). When a server says that its tools, prompts or resources
+  changed, the next agent gets a fresh list.
 - **The gateway**, `/mcp/r/<repository>/gateway`, with three tools: `mcpscope_list`, `mcpscope_search_tools` and
   `mcpscope_call_tool`. A server that you add there works at once, also in a session that runs. The gateway refuses a
-  server that the repository gets at its own address (`gateway.go`).
+  server that the repository gets at its own address (`gateway.go`). A search gives up to 50 tools: `more` says that
+  there can be others, and for one server `matches` is the number of all.
 - **Local servers.** `stdio_mode` in `manifest.json` says who starts one. `shim` is the default: `mcpscope stdio-shim`
-  starts it for the agent and follows the switches, also without the service (`internal/stdioshim/shim.go`). With
+  starts it for the agent and follows the switches, also without the service (`internal/stdioshim/shim.go`). It waits
+  up to 5 seconds for the instructions and the capabilities of the server, and then answers the agent without them. With
   `direct`, the agent starts it without MCPScope. With `daemon_managed`, or behind the gateway, the service runs it,
   once for each repository and worktree (`internal/daemon/stdio_bridge.go`). You must allow that: `toggle` with
   `--exposure gateway --approve-stdio` sets `allow_daemon_stdio`, and `mcpscope disallow <server>` takes it back.

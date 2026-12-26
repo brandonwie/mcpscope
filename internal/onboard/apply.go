@@ -126,20 +126,22 @@ func Apply(o ApplyOptions) (*ApplyResult, error) {
 	if err := manifest.WithLock(o.ManifestPath, apply); err != nil {
 		return nil, err
 	}
-	Reload(cfg, o.StateDir)
+	_ = Reload(cfg, o.StateDir)
 	return r, nil
 }
 
 // Reload is best effort. Offline daemons read the new state on startup.
-func Reload(cfg manifest.BrokerConfig, stateDir string) {
+func Reload(cfg manifest.BrokerConfig, stateDir string) error {
 	if cfg.SocketPath == "" || cfg.SocketPath == manifest.DefaultBroker().SocketPath {
 		cfg.SocketPath = manifest.SocketPath(stateDir)
 	}
-	if bc, err := broker.NewClient(cfg); err == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = bc.Reload(ctx)
+	bc, err := broker.NewClient(cfg)
+	if err != nil {
+		return err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return bc.Reload(ctx)
 }
 
 func (i *inventory) prepare(o ApplyOptions, r *ApplyResult) (*changeSet, error) {

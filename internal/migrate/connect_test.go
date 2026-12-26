@@ -507,6 +507,41 @@ func TestPruneNamesAFileThatItCannotChange(t *testing.T) {
 	}
 }
 
+func pruned(o *AdoptOptions) { o.PruneGlobal, o.Confirm = true, []string{"prune"} }
+
+// In a folder that nobody may open, a connect did not see the config, and it did not say so. Then the server stayed in the
+// global settings, and its agent had it twice.
+func TestPruneNamesAFolderThatIsClosed(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read everything")
+	}
+	const codex, agy = "[mcp_servers.notion]\nurl = \"https://mcp.notion.com/mcp\"\n", `{"mcpServers": {"notion": {"serverUrl": "https://mcp.notion.com/mcp"}}}`
+	for _, c := range []struct{ rel, text, closed, named string }{
+		{".codex/config.toml", codex, ".codex", ".codex/config.toml"},
+		{".gemini/config/mcp_config.json", agy, ".gemini/config", ".gemini/config/mcp_config.json"},
+		{".gemini/config/plugins/notes/mcp_config.json", agy, ".gemini/config/plugins", ".gemini/config/plugins"},
+		{".gemini/config/plugins/notes/mcp_config.json", agy, ".gemini/config/plugins/notes", ".gemini/config/plugins/notes/mcp_config.json"},
+	} {
+		t.Run(c.closed, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			s.write(s.at(c.rel), c.text)
+			open := func() error { return os.Chmod(s.at(c.closed), 0o700) }
+			t.Cleanup(func() { _ = open() })
+			s.must(os.Chmod(s.at(c.closed), 0))
+			for _, change := range []func(*AdoptOptions){dryRun, func(*AdoptOptions) {}} {
+				_, err := Adopt(s.options(web, with("notion"), pruned, change))
+				s.mentions(err, "MCPScope may not change this file:\n  ~/"+c.named+": MCPScope may not read this file. Repair it with: chmod u+rwx ~/"+c.closed+"\nOr connect without --prune-global")
+			}
+			s.must(open())
+			if rep := s.connect(web, with("notion"), pruned); len(rep.PrunedGlobal) != 1 || strings.Contains(s.read(s.at(c.rel)), "notion") {
+				t.Errorf("after the repair: %q %s", rep.PrunedGlobal, s.read(s.at(c.rel)))
+			}
+		})
+	}
+}
+
 // The question said that only repositories that are not connected lose the servers. A connected one
 // without them loses them as well.
 func TestPruneSaysWhoLosesTheServersToo(t *testing.T) {
@@ -692,7 +727,7 @@ func TestConnectNamesTheFilesInTheWay(t *testing.T) {
 	before := s.tree(s.home)
 	for _, change := range []func(*AdoptOptions){dryRun, func(*AdoptOptions) {}} {
 		_, err := Adopt(s.options(web, with("notion"), change))
-		s.mentions(err, "~/web-app/.mcp.json", "~/web-app-login/.codex/config.toml", "the entry notion", "mcpscope adopt ~/web-app --takeover-foreign")
+		s.mentions(err, "~/web-app/.mcp.json", "~/web-app-login/.codex/config.toml", "the entry notion", "mcpscope adopt ~/web-app --servers notion --takeover-foreign")
 		if !errors.Is(err, ErrTakeoverRequired) {
 			t.Errorf("wrong error: %v", err)
 		}

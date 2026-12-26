@@ -52,7 +52,7 @@ type AdoptReport struct {
 	Mode                 string           `json:"mode"` // "dry_run" | "track_only" | "adopted"
 	Slug                 string           `json:"slug"`
 	RepoPath             string           `json:"repo_path"`
-	UsePath              string           `json:"use_path"` // the folder to connect instead, for a linked worktree or a part of a repository
+	UsePath              string           `json:"use_path"` // the folder to connect instead, for a linked worktree, a part of a repository or a bare one
 	PlanSHA256           string           `json:"plan_sha256"`
 	BackupID             string           `json:"backup_id"`
 	Agents               []string         `json:"agents"`         // MCPScope writes config files for them
@@ -164,7 +164,14 @@ func adopt(opts AdoptOptions) (*AdoptReport, error) {
 		}
 	}
 	c.listRisks()
+	asks := unconfirmed(c.rep.Risks, opts.Confirm)
+	if asks != nil && !opts.DryRun {
+		return c.rep, asks
+	}
 	if err := c.checkFiles(); err != nil {
+		if asks != nil { // the commands in the report accept it
+			err = fmt.Errorf("%w\n%w", err, asks)
+		}
 		return c.rep, err
 	}
 	if err := c.findLeft(); err != nil {
@@ -173,9 +180,6 @@ func adopt(opts AdoptOptions) (*AdoptReport, error) {
 	if opts.DryRun {
 		c.rep.Mode = "dry_run"
 		return c.rep, nil
-	}
-	if err := unconfirmed(c.rep.Risks, opts.Confirm); err != nil {
-		return c.rep, err
 	}
 	if opts.ShadowOnly {
 		return c.rep, c.saveReadOnly()
@@ -328,12 +332,40 @@ func (c *connection) renderOptions() renderer.Options {
 	}
 	opts := renderer.Options{
 		RepoFilter: c.folder.Name, StateDir: c.StateDir, ClaudeConfigDir: claudeDir, CodexHome: codexDir,
-		Takeover: c.TakeoverForeign, EnsureExclude: true,
+		Takeover: c.TakeoverForeign, Fallback: c.ClaudeLocalFallback && !c.was.ClaudeLocalFallback, EnsureExclude: true,
+		Chosen: c.flags(),
 	}
 	if c.backup != nil {
 		opts.Writing = c.backup.writing
 	}
 	return opts
+}
+
+// flags are what a command in the report needs to connect the folder in the way that the person asked for.
+func (c *connection) flags() (flags []string) {
+	add := func(flag string, values ...string) {
+		if value := strings.Join(values, ","); value != "" {
+			flags = append(flags, flag+" "+renderer.ShellPath(value))
+		}
+	}
+	var codes []string
+	for _, r := range c.rep.Risks {
+		codes = append(codes, r.Code)
+	}
+	add("--confirm", codes...)
+	if c.Slug != "" && !c.folder.Known {
+		add("--slug", c.folder.Name)
+	}
+	add("--vendors", c.Vendors...)
+	add("--servers", c.Servers...)
+	add("--from-config", c.FromConfig)
+	if c.PruneGlobal {
+		flags = append(flags, "--prune-global")
+	}
+	if c.NoClaudeLocalFallback {
+		flags = append(flags, "--no-claude-local-fallback")
+	}
+	return flags
 }
 
 // checkFiles finds the files that MCPScope may not write, before anything is written.
@@ -354,10 +386,13 @@ func (c *connection) checkFiles() error {
 		switch {
 		case strings.HasPrefix(a.Status, "refused"):
 			c.rep.BlockedFiles = append(c.rep.BlockedFiles, fileNote(a))
-			review = review || strings.HasSuffix(a.Repair, "--takeover-foreign")
+			review = review || !c.TakeoverForeign && strings.HasSuffix(a.Repair, "--takeover-foreign")
 		case a.IsNews() && !c.DryRun: // writeFiles names the backup too
-		case a.Detail != "":
-			c.rep.Notes = append(c.rep.Notes, renderer.Tilde(a.Path)+": "+a.Detail+".")
+		case a.Detail != "" && (!a.Exposed || a.Status == "unchanged" && slices.Contains(c.repo.Vendors, a.Vendor)): // connecting does the others
+			if a.Exposed && strings.HasPrefix(a.Repair, "mcpscope adopt ") { // This is that command. Only the part for a person is left.
+				a.Repair = "mcpscope render --repo " + c.folder.Name
+			}
+			c.rep.Notes = append(c.rep.Notes, strings.TrimSpace(renderer.Tilde(a.Path)+": "+a.Detail+". "+a.Advice()))
 		}
 	}
 	err = rendered.RefusedError()
@@ -471,6 +506,9 @@ func (c *connection) writeFiles() (err error) {
 		return err
 	}
 	c.rep.Notes = append(c.rep.Notes, c.rep.Render.News()...)
+	if note, repair := renderer.Published(c.m, c.folder.Name, c.renderOptions()); note != "" {
+		c.rep.Notes = append(c.rep.Notes, note+" "+repair)
+	}
 	return c.rep.Render.RefusedError()
 }
 
@@ -478,11 +516,11 @@ func (c *connection) cleanFiles() error {
 	if len(c.left)+len(c.rep.LeftFiles) == 0 {
 		return nil
 	}
-	cleaned, err := renderer.CleanAgents(c.m, c.folder.Name, c.others(), c.renderOptions())
+	cleaned, lost, err := CleanAgents(c.m, c.folder.Name, c.others(), c.renderOptions())
 	if err != nil {
 		return err
 	}
-	c.rep.LeftFiles = LeftFiles(cleaned)
+	c.rep.LeftFiles, c.rep.Notes = LeftFiles(cleaned), append(c.rep.Notes, lost...)
 	return nil
 }
 

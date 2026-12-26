@@ -100,7 +100,8 @@ func (d *Daemon) answerList(ctx context.Context, w http.ResponseWriter, u upstre
 	}
 	var got reply
 	wait, tools := d.hub.patience(session, d.agentLimit()), req.Method == "tools/list"
-	switch cached := d.cache.Has(u.cacheKey(req.Method, req.Params)); {
+	key := u.cacheKey(req.Method, req.Params)
+	switch cached := d.cache.Has(key); {
 	case cached:
 		got = u.g.inTime(ctx, wait, requestLimit, ask)
 	case tools:
@@ -111,6 +112,11 @@ func (d *Daemon) answerList(ctx context.Context, w http.ResponseWriter, u upstre
 	switch {
 	case tools && (got.err != nil || got.raw == nil):
 		got.raw = d.lastTools(u, session)
+		// The first page can come in this moment, and then learnTools did not see that the agent waits. The process of a
+		// local server is not in u.
+		if d.cache.Has(key) && !u.srv.UsesDaemonStdio() {
+			d.readOn(u)
+		}
 	case tools:
 		d.hub.owe(session, place{}, nil)
 	case got.err != nil && !isAnswer(got.err):
@@ -318,4 +324,28 @@ func (h *sessionHub) renew(server string, home place, list *wholeList) {
 	for scope := range behind {
 		h.broadcast(scope)
 	}
+}
+
+// waits reports whether an agent has another list of this server than a fresh one, and does not know that yet.
+func (h *sessionHub) waits(server string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, s := range h.sessions {
+		if s.server == server && s.lists.owed != nil && !s.lists.told {
+			return true
+		}
+	}
+	return false
+}
+
+// readOn reads a tool list to its end, because its first page came too late for an agent. That one did not get the cursor of
+// the next page, and it hears only of a whole list.
+func (d *Daemon) readOn(u upstream) {
+	u.g.goOn(d.root, requestLimit, func(ctx context.Context) reply {
+		_, err := d.allTools(ctx, u, false)
+		if err != nil && u.child == nil {
+			d.proxy.retries.gaveUp(u.key.server, requestLimit) // the good first page dropped the plan for a try
+		}
+		return reply{err: err}
+	})
 }

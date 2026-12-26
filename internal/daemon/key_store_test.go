@@ -158,3 +158,16 @@ func TestSignInAndSignOutWithADamagedKeyStore(t *testing.T) {
 func refusedWith(err error, words string) bool {
 	return err != nil && strings.HasSuffix(err.Error(), ` returned HTTP 500: {"error":"`+words+`","success":false}`)
 }
+
+// The home folder of MCPScope can be in a repository. The folders of an earlier version have nothing that hides them there.
+func TestTheServiceHidesItsPrivateFolders(t *testing.T) {
+	d := newEventDaemon(t, Options{WorktreeWatchInterval: -1}, watched(realRepo(t)[0]))
+	backups := manifest.BackupsDir(d.opts.StateDir)
+	noErr(t, os.MkdirAll(backups, 0o700))
+	start(t, d)
+	for _, dir := range []string{backups, manifest.VaultDir(d.opts.StateDir), manifest.RunDir(d.opts.StateDir)} {
+		if text, err := os.ReadFile(filepath.Join(dir, ".gitignore")); string(text) != "*\n" {
+			t.Errorf("%s: %q %v", dir, text, err)
+		}
+	}
+}

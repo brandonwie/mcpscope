@@ -53,6 +53,8 @@ func (d *Daemon) handleGatewayMCP(w http.ResponseWriter, r *http.Request, slug s
 	case "tools/call":
 		ctx, done := d.hub.begin(r, req.ID)
 		defer done()
+		ctx, w, end := withAsker(ctx, w, r, req.Params)
+		defer end()
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
 		bypass := bypassed(r)
@@ -274,7 +276,11 @@ func (d *Daemon) gatewayCall(ctx context.Context, w http.ResponseWriter, slug, w
 			return
 		}
 		defer release()
-		req.Params, _ = json.Marshal(map[string]any{"name": args.Tool, "arguments": json.RawMessage(innerArgs)})
+		inner := map[string]any{"name": args.Tool, "arguments": json.RawMessage(innerArgs)}
+		if _, meta := metaOf(req.Params); meta["progressToken"] != nil {
+			inner["_meta"] = map[string]any{"progressToken": meta["progressToken"]}
+		}
+		req.Params, _ = json.Marshal(inner)
 		ctx, cancel := u.g.bind(ctx)
 		defer cancel()
 		d.callUpstreamTool(ctx, w, u, req, args.Tool, bypass, started)
@@ -287,6 +293,7 @@ type gatewayTool struct {
 	Name, Description string
 	InputSchema       json.RawMessage
 	Annotations       struct{ ReadOnlyHint bool }
+	Execution         any // of any form, because a list must not fail for it
 }
 
 // gatewayTools lists the tools of one server behind the gateway. It can return some of them together
@@ -319,7 +326,8 @@ type found struct {
 	err      error
 }
 
-// gatewaySearch asks the servers side by side. The first ones by name fill the answer up to its limit.
+// gatewaySearch asks the servers side by side. The first ones by name fill the answer up to its limit. In
+// each server, the tool that has the query as its name comes first: many longer names can contain it.
 func (d *Daemon) gatewaySearch(ctx context.Context, slug, worktree string, server *string, query string, limit int, bypass bool) (map[string]any, error) {
 	names := d.gatewayNames(slug)
 	patience, stop := context.WithCancel(ctx)
@@ -352,10 +360,11 @@ func (d *Daemon) gatewaySearch(ctx context.Context, slug, worktree string, serve
 			answer <- found{name, u.key.server, tools, err}
 		}()
 	}
-	tools := []map[string]any{}
-	skippedErrors := map[string]string{}
+	tools, cut := []map[string]any{}, false
+	result, skippedErrors := map[string]any{}, map[string]string{}
 	for _, answer := range answers {
 		if len(tools) == limit {
+			cut = true
 			break
 		}
 		from := <-answer
@@ -369,20 +378,33 @@ func (d *Daemon) gatewaySearch(ctx context.Context, slug, worktree string, serve
 			}
 			skippedErrors[from.name] = words.String()
 		}
+		matches := []map[string]any{}
 		for _, t := range from.tools {
-			if !strings.Contains(strings.ToLower(t.Name), query) && !strings.Contains(strings.ToLower(t.Description), query) {
+			name, place := strings.ToLower(t.Name), len(matches)
+			execution, _ := t.Execution.(map[string]any)
+			switch {
+			case execution["taskSupport"] == "required": // mcpscope_call_tool cannot start a task
+				continue
+			case name == query:
+				place = 0
+			case !strings.Contains(name, query) && !strings.Contains(strings.ToLower(t.Description), query):
 				continue
 			}
-			tools = append(tools, map[string]any{
+			matches = slices.Insert(matches, place, map[string]any{
 				"server": from.name, "name": t.Name, "description": t.Description,
 				"inputSchema": t.InputSchema, "readOnlyHint": t.Annotations.ReadOnlyHint,
 			})
-			if len(tools) == limit {
-				break
-			}
 		}
+		if server != nil {
+			result["matches"] = len(matches)
+		}
+		room := min(limit-len(tools), len(matches))
+		tools, cut = append(tools, matches[:room]...), room < len(matches)
 	}
-	result := map[string]any{"tools": tools}
+	result["tools"] = tools
+	if cut {
+		result["more"] = "There can be more tools that match. Search for other words, name one server, or set the limit to 50"
+	}
 	if server == nil {
 		result["skipped_unauthenticated"] = skipped
 	}

@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -182,6 +183,10 @@ func TestNamesThatLookLikeTheNameOfAKey(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		} else if m, err := Load(path); err != nil || m.Repos[name].Path != "$HOME/dev/"+name {
 			t.Errorf("%s: %+v, %v", name, m, err)
+		}
+		// The older versions take each match for a key, and then their service does not even start.
+		if text, _ := os.ReadFile(path); kvSecretRe.Match(text) {
+			t.Errorf("%s: version 0.3 refuses %s", name, text)
 		}
 		for _, text := range []string{
 			`{"mcpServers": {"` + name + `": {"command": "npx", "args": ["-y", "mcp"]}}}`,
@@ -549,5 +554,22 @@ func TestValidateSaysTheSameEachTime(t *testing.T) {
 		if got := m.Validate().Error(); got != want {
 			t.Fatalf("got  %s\nwant %s", got, want)
 		}
+	}
+}
+
+// Somebody removes the whole folder at the moment in which a running daemon puts its token back.
+func TestKeepLocalTokenMakesNoFolder(t *testing.T) {
+	dir := t.TempDir()
+	if token, err := KeepLocalToken(dir, "", "own"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("token %q, %v", token, err)
+	}
+	if _, err := os.Lstat(RunDir(dir)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the folder came back: %v", err)
+	}
+	if err := os.Mkdir(RunDir(dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if token, err := KeepLocalToken(dir, "", "own"); err != nil || token != "own" {
+		t.Errorf("token %q, %v", token, err)
 	}
 }

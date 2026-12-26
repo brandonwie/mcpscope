@@ -1,7 +1,10 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
+	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"time"
@@ -103,10 +106,11 @@ func (d *Daemon) forgetBegun(path string, done []*renderer.Begun) {
 	defer d.folderMu.Unlock()
 	f := d.folders[path]
 	f.begun = slices.DeleteFunc(f.begun, func(b *renderer.Begun) bool { return slices.Contains(done, b) })
+	maps.DeleteFunc(f.stuck, func(b *renderer.Begun, _ *repoSync) bool { return slices.Contains(done, b) })
 }
 
 // takeBackBegun removes the first files of new worktrees whose repository gets none any more. The command that
-// disconnected it did not know them.
+// disconnected it did not know them. Where that does not work, they get another try after a pause.
 func (d *Daemon) takeBackBegun(m *manifest.Manifest) {
 	connected := func(m *manifest.Manifest, path string) bool {
 		for _, repo := range m.Repos {
@@ -116,28 +120,60 @@ func (d *Daemon) takeBackBegun(m *manifest.Manifest) {
 		}
 		return false
 	}
-	var paths []string
+	waiting := map[string][]*renderer.Begun{}
 	d.folderMu.Lock()
 	for path, f := range d.folders {
-		if len(f.begun) > 0 && !connected(m, path) {
-			paths = append(paths, path)
+		for _, b := range f.begun {
+			if s := f.stuck[b]; !connected(m, path) && (s == nil || !time.Now().Before(s.next)) {
+				waiting[path] = append(waiting[path], b)
+			}
 		}
 	}
 	d.folderMu.Unlock()
-	for _, path := range paths {
-		_ = d.withLock(d.root, func() error {
-			if now, err := manifest.Load(d.opts.ManifestPath); err != nil || connected(now, path) {
-				return err // The next look at the manifest finds the same.
+	for path, begun := range waiting {
+		errs, took := make([]error, len(begun)), time.Duration(0)
+		err := d.withLock(d.root, func() error {
+			now, err := manifest.Load(d.opts.ManifestPath)
+			if err != nil || connected(now, path) {
+				return cmp.Or(err, errNotNow)
 			}
 			return d.writeIn(path, func(stopped func() error) error {
-				begun := d.begunIn(path)
-				for _, b := range begun {
-					_ = b.TakeBack(stopped)
+				started := time.Now()
+				for i, b := range begun {
+					if b.Ours(now) {
+						errs[i] = b.TakeBack(stopped)
+					}
 				}
-				d.forgetBegun(path, begun)
-				return nil
+				took = time.Since(started)
+				return stopped()
 			})
 		})
+		if err != nil {
+			continue // The next look at the manifest finds the same, and errs can still change in a lost folder.
+		}
+		for i, b := range begun {
+			d.tookBack(path, b, errs[i], took)
+		}
+	}
+}
+
+// tookBack notes how that ended in one worktree. The log gets the first error too: the service knows these files only
+// until its end, and then a person has to remove them.
+func (d *Daemon) tookBack(path string, b *renderer.Begun, err error, took time.Duration) {
+	d.folderMu.Lock()
+	f := d.folders[path]
+	s := cmp.Or(f.stuck[b], &repoSync{})
+	f.stuck[b] = s
+	d.folderMu.Unlock()
+	p := &syncPass{wrong: map[string]bool{}, known: s.wrong, took: took}
+	if err != nil {
+		p.fail(b.Folder, err, "")
+	}
+	if p.news.Problem != "" {
+		fmt.Fprintln(os.Stderr, "mcpscope:", p.news.Problem)
+	}
+	if d.passEnded(b.Repo, s, p); err == nil {
+		d.forgetBegun(path, []*renderer.Begun{b})
 	}
 }
 

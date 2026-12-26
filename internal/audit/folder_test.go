@@ -70,7 +70,7 @@ func TestReviewNeverRecommendsTheHomeFolder(t *testing.T) {
 	}{
 		{home, nil, "This is your home folder. Its settings belong to all your projects."},
 		{webApp, nil, "This folder has no Git repository of its own."},
-		{home, map[string]manifest.RepoConfig{"home": {Path: home, Vendors: []string{"codex"}}}, "home is your home folder. Its settings belong to all your projects, so disconnect it with: mcpscope remove-repo home --clean"},
+		{home, map[string]manifest.RepoConfig{"home": {Path: home, Vendors: []string{"codex"}}}, "home is your home folder. Its settings belong to all your projects, so disconnect it with: `mcpscope remove-repo home --clean`."},
 	} {
 		got := review(t, tc.dir, newManifest(tc.connected))
 		if text := texts(got); !strings.Contains(text, tc.says) || strings.Contains(text, "mcpscope adopt") {
@@ -112,6 +112,27 @@ func TestReviewBringsAMovedRepositoryBack(t *testing.T) {
 	if text := texts(review(t, worktree, newManifest(nil))); !strings.Contains(text, "This is a worktree of the repository ~/dev/web-app. Connect that folder instead") {
 		t.Errorf("after %s: %s", command, text)
 	}
+}
+
+// The advice for a bare repository was `git init`, which makes a second repository in the first one.
+func TestReviewNeverWantsGitInitInABareRepository(t *testing.T) {
+	home := isolatedHome(t)
+	webApp, bare, worktree := newRepo(t, filepath.Join(home, "web-app")), filepath.Join(home, "bare.git"), filepath.Join(home, "web-app-login")
+	git(t, "clone", "-q", "--bare", webApp, bare)
+	says := func(connected map[string]manifest.RepoConfig, want string) {
+		t.Helper()
+		got := review(t, bare, newManifest(connected))
+		if text := texts(got); !strings.Contains(text, want) || strings.Contains(text, "git init") || got["recommended_action"] != "none" {
+			t.Errorf("%v: %s\nwant %s", got["recommended_action"], text, want)
+		}
+	}
+	const why = "This folder is a bare Git repository, so no agent works in it. "
+	says(nil, why+"Make a worktree of it with `git worktree add`, and connect that one.")
+	git(t, "-C", bare, "worktree", "add", "-q", "-b", "login", worktree)
+	says(nil, why+"Connect one of its worktrees with: `mcpscope adopt ~/web-app-login`.")
+	says(map[string]manifest.RepoConfig{"web-app-login": {Path: worktree, Vendors: []string{"claude"}}}, why+"Its worktrees are connected already, as web-app-login.")
+	says(map[string]manifest.RepoConfig{"old": {Path: bare, Vendors: []string{"claude"}}},
+		"old is connected, but its folder is a bare Git repository, so no agent works in it. Disconnect it with: `mcpscope remove-repo old --clean`.")
 }
 
 // The files of a folder that somebody moved still lead to MCPScope. A connect brings these servers along,

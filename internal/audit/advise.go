@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/scanner"
 	"github.com/brandonwie/mcpscope/internal/words"
 )
@@ -79,11 +80,13 @@ func (f *folder) classify() (state, action, text string) {
 func (f *folder) connected() string {
 	switch {
 	case scanner.HoldsHome(f.RepoPath):
-		return fmt.Sprintf("%s is your home folder. Its settings belong to all your projects, so disconnect it with: mcpscope remove-repo %s --clean", f.Slug, f.Slug)
+		return fmt.Sprintf("%s is your home folder. Its settings belong to all your projects, so disconnect it with: `mcpscope remove-repo %s --clean`.", f.Slug, f.Slug)
 	case len(f.repo.Vendors) == 0:
 		return f.Slug + " is already connected read only. MCPScope changes no files here."
 	case f.GitRoot == "" && f.lostRepository() != "":
 		return f.Slug + " is connected, but its repository is not in its old place any more. " + f.lostRepository()
+	case f.GitRoot == "" && gitrepo.Bare(f.RepoPath) != "":
+		return fmt.Sprintf("%s is connected, but its folder is a bare Git repository, so no agent works in it. Disconnect it with: `mcpscope remove-repo %s --clean`.", f.Slug, f.Slug)
 	case f.GitRoot == "":
 		return f.Slug + " is connected, but its folder has no Git repository of its own, so MCPScope cannot write its files. Run `git init` there, or disconnect it."
 	case !f.inGitRoot():
@@ -95,6 +98,8 @@ func (f *folder) connected() string {
 		text += "But MCPScope cannot update its files. " + f.inWay
 	case f.linked != "":
 		text += fmt.Sprintf("But %s is a link now, and MCPScope does not write through links. Let MCPScope replace it after a backup: `%s`.", f.linked, f.command())
+	case len(f.stops) > 0:
+		text += "But Codex does not start here because of " + strings.Join(f.stops, ", ") + "."
 	case len(f.around) > 0:
 		text += "But agents still go around MCPScope with " + names(f.around) + "."
 	case len(f.wrong) > 0:
@@ -103,8 +108,10 @@ func (f *folder) connected() string {
 		text += fmt.Sprintf("But the entries of MCPScope are missing in: %s. Write them again with `mcpscope render --repo %s`.", words.Some(f.lost), f.Slug)
 	case len(f.twice)+len(f.project) > 0:
 		text += f.twiceText()
+	case len(f.refused) > 0:
+		text += "But Codex cannot use " + strings.Join(f.refused, ", ") + " here."
 	case f.proxied:
-		text += "Its config files point to MCPScope. Test a server to be sure."
+		text += allFine
 	default:
 		text += "None of its servers goes through MCPScope."
 	}

@@ -34,6 +34,7 @@ type Client struct {
 	done    chan struct{}
 	endErr  error // why the process is gone, set before done closes
 	ready   chan struct{}
+	hello   json.RawMessage // the answer to "initialize"
 	initErr error
 	out     chan Message
 
@@ -175,7 +176,9 @@ func Start(parent context.Context, cmd *exec.Cmd, init json.RawMessage, notify f
 		if err != nil {
 			c.initErr = err
 			cancel(nil)
+			return
 		}
+		c.hello = reply.Result
 	}()
 	return c, nil
 }
@@ -223,6 +226,16 @@ func terminateGroup(pid int) {
 
 func (c *Client) Done() <-chan struct{} { return c.done }
 func (c *Client) Close()                { c.cancel(nil); <-c.done }
+
+// Hello returns the answer of the command to "initialize", or nothing when it does not come within limit.
+func (c *Client) Hello(limit time.Duration) json.RawMessage {
+	select {
+	case <-c.ready:
+		return c.hello
+	case <-time.After(limit):
+		return nil
+	}
+}
 
 // StartError waits for the first answer of the command. It says why there was none, also when no
 // request waited for it.

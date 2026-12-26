@@ -48,13 +48,24 @@ type Options struct {
 	// Takeover is set only by adoption after a verified backup. It replaces entries under the
 	// names that MCPScope answers for, and keeps every other entry.
 	Takeover bool
+	// Fallback is set by an adoption that turns on the settings of Claude Code for its servers. The commands in the
+	// report repeat it like Takeover: nothing is saved yet, so the next adoption would not know it.
+	Fallback bool
+	// Chosen are the other flags of such an adoption, each with its value.
+	Chosen []string
 	// Leave tells which files cleaning does not touch. A restore cleans only what its change wrote.
 	Leave func(dir, agent string) bool
+	// Links are the links that version 0.3 replaced, by their places. Its receipts do not tell, and cleaning reports them
+	// like those that this version replaced.
+	Links map[string]string
 	// Writing gets each change of a place that other programs and people use too, right before it happens, and do
 	// makes it. So a backup knows what MCPScope did, and does not have to look for it afterwards.
 	Writing func(w Write, do func() error) error
-	clean   bool     // take MCPScope's entries out again
-	agents  []string // only these agents; nil means those of the repository
+	clean   bool                   // take MCPScope's entries out again
+	agents  []string               // only these agents; nil means those of the repository
+	trial   bool                   // see wayOut
+	git     map[string]*gitAnswers // the answers of Git about each folder
+	texts   map[string][]byte      // what a pass that only looks would write, nil for a file that goes away
 }
 
 // Write is such a change.
@@ -83,23 +94,28 @@ type Action struct {
 	Vendor string `json:"vendor"`
 	Path   string `json:"path"`
 	// "unchanged" | "updated" | "removed" | "kept" | "replaced_link" | "would_update" | "drift" | "hidden" |
-	// "lost" | "skipped_missing" | "refused_foreign" | "refused_drift" | "refused_tracked" | "refused_no_git"
+	// "lost" | "two_writers" | "skipped_missing" | "refused_foreign" | "refused_drift" | "refused_tracked" | "refused_no_git"
 	Status string `json:"status"`
 	Detail string `json:"detail,omitempty"` // the reason in plain words
 	Repair string `json:"repair,omitempty"` // the command that lets MCPScope write the file
+	Effect string `json:"effect,omitempty"` // what Repair does besides that, and what it needs
+	// Git sees the access token of MCPScope in the file. Repair takes it out, also when MCPScope does not need the file.
+	Exposed bool `json:"exposed,omitempty"`
 }
 
 func (a Action) changed() bool { return a.Status == "updated" || a.Status == "removed" }
 
 // IsNews reports whether an action is something that a Render found out besides its own work: Git may replace
-// some files from now on, or did that already. See lost.go.
-func (a Action) IsNews() bool { return a.Status == "hidden" || a.Status == "lost" }
+// some files from now on, or did that already, or another MCPScope writes them too. See lost.go.
+func (a Action) IsNews() bool {
+	return a.Status == "hidden" || a.Status == "lost" || a.Status == "two_writers"
+}
 
 // News has a sentence for each of these actions.
 func (r *Report) News() (notes []string) {
 	for _, a := range r.Actions {
 		if a.IsNews() {
-			notes = append(notes, Tilde(a.Path)+": "+a.Detail+".")
+			notes = append(notes, strings.TrimSpace(Tilde(a.Path)+": "+a.Detail+". "+a.Advice()))
 		}
 	}
 	return notes
@@ -110,6 +126,10 @@ type Report struct {
 	Actions []Action `json:"actions"`
 	Drifted bool     `json:"drifted"`
 	Refused bool     `json:"refused"`
+
+	// Stuck are the folders that no agent of the repository uses any more, but that still have files of MCPScope, and
+	// why these files cannot go away now. The service tries it again.
+	Stuck map[string]error `json:"-"`
 }
 
 // Render reconciles per-repo and linked-worktree configs for Claude Code, Codex CLI, AGY, and OpenCode.
@@ -118,8 +138,11 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 		return nil, err
 	}
 	opts = opts.complete()
+	if opts.texts == nil {
+		opts.texts = map[string][]byte{}
+	}
 	var localToken string
-	report := &Report{Actions: []Action{}}
+	report := &Report{Actions: []Action{}, Stuck: map[string]error{}}
 
 	slugs := make([]string, 0, len(m.Repos))
 	for slug := range m.Repos {
@@ -129,6 +152,7 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 		slugs = append(slugs, slug)
 	}
 	sort.Strings(slugs)
+	codex, _ := codexServers(opts.forAllWork("codex"))
 
 	for _, slug := range slugs {
 		repo := m.Repos[slug]
@@ -164,7 +188,7 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 				return nil, err
 			}
 		}
-		r := &reconciler{Options: opts, m: m, slug: slug, repo: repo, root: repoAbs, token: localToken, report: report}
+		r := &reconciler{Options: opts, m: m, slug: slug, repo: repo, root: repoAbs, token: localToken, codex: codex, report: report}
 		if err := r.run(); err != nil {
 			return report, fmt.Errorf("%s: %w", slug, err)
 		}
@@ -271,9 +295,10 @@ func Again(edit func() error) error {
 // settings all day: a change in between would be gone without a word.
 func (o Options) ReplaceFile(path string, old, data []byte, mode os.FileMode) error {
 	ready := func() error { return unchanged(path, old) }
+	_, link := os.Readlink(path) // one that leads nowhere reads like no file, and the new one takes its place
 	return o.writing(Write{Path: path, Text: data, Mode: mode}, func() error {
 		if data != nil {
-			return writeFile(path, data, mode, true, ready)
+			return writeFile(path, data, mode, old == nil && link != nil, true, ready)
 		}
 		if err := ready(); err != nil {
 			return err
@@ -291,13 +316,18 @@ func unchanged(path string, old []byte) error {
 }
 
 func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
-	return writeFile(path, data, mode, true, func() error { return nil })
+	return writeFile(path, data, mode, false, true, func() error { return nil })
 }
 
-// writeFile writes a file in one step, so that nobody can read a part of it. ready gets its turn right
-// before that, and its error leaves everything as it is. With flush the disk has the new text before that,
-// so not even a power failure takes the old one away.
-func writeFile(path string, data []byte, mode os.FileMode, flush bool, ready func() error) (err error) {
+// NewFile writes a file where nothing is. When something is there by now, it is ErrFileChanged.
+func NewFile(path string, data []byte, mode os.FileMode) error {
+	return writeFile(path, data, mode, true, true, func() error { return nil })
+}
+
+// writeFile writes a file in one step, so that nobody can read a part of it. free says that the caller saw nothing at
+// the path: see publish. ready gets its turn right before that step, and its error leaves everything as it is. With
+// flush the disk has the new text before that, so not even a power failure takes the old one away.
+func writeFile(path string, data []byte, mode os.FileMode, free, flush bool, ready func() error) (err error) {
 	defer func() {
 		if err != nil {
 			err = FileError(path, err)
@@ -343,11 +373,30 @@ func writeFile(path string, data []byte, mode os.FileMode, flush bool, ready fun
 	if err := ready(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpName, path); err != nil {
+	name := os.Rename
+	if free {
+		name = publish
+	}
+	if err := name(tmpName, path); err != nil {
 		return err
 	}
 	tmpName = ""
 	return nil
+}
+
+// publish gives a complete file its name when nothing else has it. An editor can save a file there after the last look,
+// and a rename would take that one away without a word. A link counts too, wherever it leads. Some file systems, such as
+// exFAT, cannot give a file two names. There a look and a rename have to do, and only what comes between the two gets lost.
+func publish(tmp, path string) error {
+	err := os.Link(tmp, path)
+	if err == nil {
+		_ = os.Remove(tmp) // when that fails, or somebody kills the program here, the next command does it: see tempsIn
+		return nil
+	}
+	if _, there := os.Lstat(path); there == nil || errors.Is(err, os.ErrExist) {
+		return ErrFileChanged
+	}
+	return os.Rename(tmp, path)
 }
 
 // modeOf returns the permissions of a file, because a rewrite must not change them. A new file gets

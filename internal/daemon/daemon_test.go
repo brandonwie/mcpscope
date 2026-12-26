@@ -1191,7 +1191,7 @@ func TestVaultedHeaderBothPlanes(t *testing.T) {
 	if calls.Load() != 2 {
 		t.Fatal("unexpected call count", calls.Load())
 	}
-	_, _, err = d.postUpstreamOnce(ctx, "reject", makeServer("reject"), "", "initialize", nil, false)
+	_, _, err = d.postUpstreamOnce(ctx, "reject", makeServer("reject"), "", "", "initialize", nil, false)
 	if err == nil || err.Error() != "upstream reject rejected vaulted header (HTTP 401)" || rejected.Load() != 1 {
 		t.Fatal("unexpected 401 behavior", err, rejected.Load())
 	}

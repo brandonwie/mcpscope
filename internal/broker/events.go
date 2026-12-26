@@ -51,12 +51,18 @@ type OldKey struct {
 	Last time.Time `json:"last"`
 }
 
-// Unwritten says that a repository misses config files, which the daemon could not write.
+// Unwritten says that a repository misses config files, which the daemon could not write, or that it still has some that
+// nobody uses any more, and the daemon could not take them away.
 type Unwritten struct {
 	Repo    string `json:"repo"`
-	Folders int    `json:"folders"`          // how many of its folders miss files, 0 when that is not known
+	Folders int    `json:"folders"`          // how many of its folders this is about, 0 when that is not known
 	Problem string `json:"problem"`          // the first one
 	Repair  string `json:"repair,omitempty"` // the command for it, when there is one
+	Effect  string `json:"effect,omitempty"` // what the command does besides that, and what it needs
+	// In so many files Git sees the access token of MCPScope. Then Problem is about the first of them.
+	Exposed int `json:"exposed,omitempty"`
+	// Codex misses its file in one of these folders, or nobody knows which files are missing.
+	Codex bool `json:"codex,omitempty"`
 }
 
 // Info reads the identity and the current revision of a running daemon.
@@ -124,7 +130,7 @@ func openStream(ctx context.Context, socket, path string, headerTimeout time.Dur
 		DisableKeepAlives:     true,
 		ResponseHeaderTimeout: headerTimeout,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", socket)
+			return dialSocket(ctx, socket, time.Second)
 		},
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost"+path, nil)

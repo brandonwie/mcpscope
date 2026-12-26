@@ -2,6 +2,7 @@ package renderer
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -28,7 +29,8 @@ import (
 // for these files have no Servers that count, and Passthrough lists the entries that are not
 // MCPScope's. Passthrough and SHA are still written: an older service can run beside a newer
 // command, and without them it would refuse the file or drop these entries. And when the file
-// goes away, only Passthrough knows them: see lost.
+// goes away, only Passthrough knows them: see lost. SHA has no fitting sum for a file with more in
+// it than the older service would write again: see beyond03.
 type receipt struct {
 	Path     string            `json:"path"`
 	Folder   string            `json:"folder,omitempty"` // that the entries are for, in Claude Code's own settings
@@ -52,6 +54,15 @@ type receipt struct {
 	Next *receipt `json:"next,omitempty"`       // what is right as soon as the file is written
 	Was  string   `json:"was_sha256,omitempty"` // the file before that
 	Gone string   `json:"gone,omitempty"`       // where the link led that goes away before the file comes
+}
+
+// beyond03 stands in front of the sum of a file with something in it that version 0.3 does not know. That one compares
+// the whole word, and then it refuses the file and does not write over it. It also keeps the word as it is.
+const beyond03 = "not-for-0.3:"
+
+// isOf reports whether a receipt is about just this text.
+func (rec receipt) isOf(text []byte) bool {
+	return strings.TrimPrefix(rec.SHA, beyond03) == digest(text)
 }
 
 // settingsKey names the receipt for the entries of one folder in Claude Code's own settings. That of any
@@ -91,14 +102,14 @@ func (rec receipt) object(dir string) []string {
 
 type reconciler struct {
 	Options
-	noReceipts bool                   // nothing tells what MCPScope wrote for the repository
-	traces     bool                   // a file in the folder at hand shows that MCPScope wrote it
-	emptied    string                 // the last file that lost everything, or would lose it
-	git        map[string]*gitAnswers // the answers of Git about each folder
+	noReceipts bool   // nothing tells what MCPScope wrote for the repository
+	traces     bool   // a file in the folder at hand shows that MCPScope wrote it
+	emptied    string // the last file that lost everything, or would lose it
 
 	m                 *manifest.Manifest
 	slug, root, token string
 	repo              manifest.RepoConfig
+	codex             CodexServers // the settings of the person
 	report            *Report
 	files             map[string]receipt
 	save              func() error    // writes files down
@@ -107,7 +118,9 @@ type reconciler struct {
 	unlinked          bool            // an old link is gone, and the files in its place have to come
 	seenNow           []string        // files of the owner that Git saw before hide added its first line
 	exposed           map[string]bool // those that are hidden now
+	way, effect       string          // see wayOut
 	begins            bool            // see Begin
+	second            bool            // a second MCPScope writes the same files
 	fresh             []newFile
 }
 
@@ -173,10 +186,19 @@ func (r *reconciler) run() (retErr error) {
 		return err
 	}
 	if !r.clean && r.root != "" { // else the repository can come back
-		_ = r.takeBack(append(unwanted, r.leftFiles()...)) // The next Render tries it again.
+		stuck := r.takeBack(append(unwanted, r.leftFiles()...))
+		for _, b := range r.Begun {
+			if stuck[b.Folder] != nil { // it comes here again, and one report about its files is enough
+				b.by.report.Actions = nil
+			}
+		}
+		maps.Copy(r.report.Stuck, stuck)
 	}
-	for _, dir := range folders {
+	for i, dir := range slices.Concat(folders, r.rest(folders)) {
 		write := func() ([]Action, error) { return r.attachAll(dir, agents) }
+		if i >= len(folders) {
+			write = func() ([]Action, error) { return r.lookOnly(dir) }
+		}
 		if r.EachFolder == nil {
 			_, err = write()
 		} else {
@@ -191,6 +213,11 @@ func (r *reconciler) run() (retErr error) {
 	}
 	if exposed := slices.DeleteFunc(r.seenNow, func(path string) bool { return !r.exposed[path] }); len(exposed) > 0 {
 		_ = r.action("all", r.root, "hidden", exposedNote(exposed))
+	}
+	if r.second {
+		r.report.Actions = append(r.report.Actions, Action{Repo: r.slug, Vendor: "all", Path: r.root, Status: "two_writers",
+			Detail: "another MCPScope, for example of a second computer, also writes the config files here, and agents can use only the last one",
+			Effect: "Disconnect the folder on one of the two.", Repair: "mcpscope remove-repo " + r.slug})
 	}
 	if !r.clean {
 		return nil
@@ -216,6 +243,9 @@ func (r *reconciler) leaves(dir, v string) bool { return r.Leave != nil && r.Lea
 func (r *reconciler) attachAll(dir string, agents []string) ([]Action, error) {
 	before := len(r.report.Actions)
 	err := r.attachEach(dir, agents)
+	if e := r.tellExposed(dir, before); err == nil {
+		err = e
+	}
 	actions := r.report.Actions[before:]
 	slices.SortStableFunc(actions, func(a, b Action) int { return byPlaceIn(agents)(a.Vendor, b.Vendor) })
 	return actions, err
@@ -324,6 +354,9 @@ func (r *reconciler) saveReceipts(path string, old []byte) ([]byte, error) {
 	data := encodeNoEscape(r.files) // the text of the owner's servers is in them
 	if bytes.Equal(old, data) {
 		return old, nil
+	}
+	if err := manifest.PrivateDir(filepath.Dir(filepath.Dir(path))); err != nil {
+		return nil, FileError(path, err)
 	}
 	return data, atomicWriteFile(path, data, 0600)
 }
@@ -445,7 +478,7 @@ func ForgetOutdated(m *manifest.Manifest, slug, folder string, opts Options) err
 func (rec receipt) outdated(key string) bool {
 	path, _, _ := rec.split(key)
 	text, _ := os.ReadFile(path)
-	return rec.Gone == "" && len(rec.fit(key)) == 0 && digest(text) != rec.SHA
+	return rec.Gone == "" && len(rec.fit(key)) == 0 && !rec.isOf(text)
 }
 
 // ServersIn returns the servers that MCPScope wrote into a config file, as the text of saved receipts says.
@@ -786,9 +819,13 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 			rec.Preimage, rec.Mode = digest(old), uint32(modeOf(p, 0))
 		}
 		rec.Path, rec.Vendor, rec.SHA, rec.Joined, rec.Next, rec.Was = p, v, digest(next), true, nil, ""
+		if !r.knownTo03(v, key, next, rec) {
+			rec.SHA = beyond03 + rec.SHA
+		}
 	}
 	status := "unchanged"
 	if force || !bytes.Equal(old, next) || (old == nil) != (next == nil) {
+		was, known := r.files[key]
 		err := r.stopped()
 		if err == nil && old == nil && r.files[key].SHA != "" && r.Missing != nil {
 			err = r.Missing()
@@ -799,10 +836,13 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 		if err == nil && !r.clean {
 			err = r.announce(key, rec, old)
 		}
-		if err != nil {
-			return err
+		if err == nil {
+			status, err = r.write(v, p, old, next, r.mode(rec, next), old == nil && !force)
 		}
-		if status, err = r.write(v, p, old, next, r.mode(rec, next)); err != nil {
+		if err != nil { // so whatever is there now is not from MCPScope
+			if r.files[key] = was; !known {
+				delete(r.files, key)
+			}
 			return err
 		}
 	}
@@ -820,6 +860,37 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 	return r.tokenLeft(v, key, p, next, rec)
 }
 
+// knownTo03 reports whether version 0.3 would write all that is in a file again. It writes .mcp.json and the two files for
+// Antigravity as a whole: its own comment and the servers, or three fixed words about the plugin. In every other
+// file it changes only single entries.
+func (r *reconciler) knownTo03(v, key string, text []byte, rec receipt) bool {
+	_, _, settings := rec.split(key)
+	switch {
+	case v != "agy" && (v != "claude" || settings):
+		return true
+	case filepath.Base(key) == "plugin.json":
+		return entryHash(decodeEntry(text)) == entryHash(agyPlugin)
+	}
+	doc, err := ParseJSON(text)
+	if err != nil {
+		return false
+	}
+	known := map[string]bool{"_comment": marked(v, key, text), "mcpServers": true}
+	for _, m := range doc.members(doc.root().at) {
+		if !known[m.key] {
+			return false
+		}
+		known[m.key] = false // a second one would be gone
+	}
+	for name, raw := range rec.Passthrough {
+		var value any // it reads each number as a float, and it drops a server that MCPScope offers live under that name
+		if _ = json.Unmarshal(raw, &value); entryHash(value) != entryHash(decodeEntry(raw)) || r.repo.Servers[name].EffectiveExposure() == "gateway" {
+			return false
+		}
+	}
+	return len(doc.Twice("mcpServers")) == 0
+}
+
 // tokenLeft says where the access token still is in a file without the entries of MCPScope: in one that comes a second
 // time below it, or in what somebody made of an entry. The settings of Claude Code have the ones of other folders too.
 func (r *reconciler) tokenLeft(v, key, p string, text []byte, rec receipt) error {
@@ -828,7 +899,14 @@ func (r *reconciler) tokenLeft(v, key, p string, text []byte, rec receipt) error
 	if _, _, settings := rec.split(key); token == "" || !there || settings {
 		return nil
 	}
-	return r.action(v, p, "kept", fmt.Sprintf("line %d still has the access token of MCPScope. It stays, because the text around it can be yours. Delete the token there", 1+bytes.Count(before, []byte("\n"))))
+	return r.action(v, p, "kept", fmt.Sprintf("line %d "+stillToken+". It stays, because the text around it can be yours. Delete the token there", 1+bytes.Count(before, []byte("\n"))))
+}
+
+const stillToken = "still has the access token of MCPScope"
+
+// tokenStays reports whether this is the action of tokenLeft.
+func (a Action) tokenStays() bool {
+	return a.Status == "kept" && strings.Contains(a.Detail, stillToken)
 }
 
 // announce notes what a file is about to be. Without that, one that is written just before somebody kills the
@@ -852,14 +930,17 @@ func (rec receipt) settled(key string) receipt {
 	}
 	path, _, _ := rec.split(key)
 	text, _ := os.ReadFile(path)
-	if now := digest(text); now != rec.Was && (now == rec.Next.SHA || len(rec.Next.fit(key)) > len(rec.fit(key))) {
+	if digest(text) != rec.Was && (rec.Next.isOf(text) || len(rec.Next.fit(key)) > len(rec.fit(key))) {
 		return *rec.Next
 	}
 	rec.Next, rec.Was = nil, ""
 	return rec
 }
 
-func (r *reconciler) write(v, p string, old, next []byte, mode os.FileMode) (status string, err error) {
+func (r *reconciler) write(v, p string, old, next []byte, mode os.FileMode, free bool) (status string, err error) {
+	if r.CheckOnly || r.DryRun {
+		r.texts[p] = next
+	}
 	switch {
 	case r.CheckOnly:
 		return "drift", nil
@@ -875,7 +956,7 @@ func (r *reconciler) write(v, p string, old, next []byte, mode os.FileMode) (sta
 			// The disk needs a hundredth of a second right after a checkout, and an agent can wait for a new file.
 			// Nothing gets lost with such a file: when it is empty after a power failure, the next pass fills it. But
 			// one that takes the place of a link has the servers that were behind it.
-			return writeFile(p, next, mode, old != nil || r.unlinked, ready)
+			return writeFile(p, next, mode, free, old != nil || r.unlinked, ready)
 		}
 		if err := ready(); err != nil {
 			return err
@@ -919,11 +1000,11 @@ func tracesIn(dir string) bool {
 
 // reportLink says what cleaning cannot take back: MCPScope put a file or a folder where a link was.
 func (r *reconciler) reportLink(v, path, target string) error {
-	if !r.clean || target == "" {
-		return nil
-	}
 	if v == "codex" || v == "agy" {
 		path = filepath.Dir(path)
+	}
+	if target = cmp.Or(target, r.Links[path]); !r.clean || target == "" {
+		return nil
 	}
 	return r.action(v, path, "replaced_link", replacedLink(target))
 }
