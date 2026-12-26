@@ -42,6 +42,7 @@ func setupRender(fs *flag.FlagSet) action {
 			err = work()
 		} else { // so that the files never go back to a manifest that is no longer the newest
 			err = manifest.WithLock(*path, work)
+			tellService(*path, manifest.DefaultStateDir()) // the files can have a new access token
 		}
 		if *asJSON && rep != nil { // also next to an error: some files can be written by then
 			err = errors.Join(err, printJSON(rep))

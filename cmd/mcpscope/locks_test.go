@@ -157,6 +157,7 @@ func TestWritersTellTheRunningService(t *testing.T) {
 		{"add figma https://figma.example.com/mcp", reload, func(m *manifest.Manifest) bool { return m.Servers["figma"].URL != "" }},
 		{"remove figma", reload, func(m *manifest.Manifest) bool { return m.Servers["figma"].URL == "" }},
 		{"agents claude --repo web-app", reload, func(m *manifest.Manifest) bool { return len(m.Repos["web-app"].Vendors) == 1 }},
+		{"render --repo web-app", reload, func(m *manifest.Manifest) bool { return len(m.Repos["web-app"].Vendors) == 1 }},
 		{"toggle web-app playwright on --exposure gateway --approve-stdio", "/api/v1/repos/web-app/servers/playwright/enable", func(m *manifest.Manifest) bool { return m.Servers["playwright"].AllowDaemonStdio }},
 		{"disallow playwright", reload, func(m *manifest.Manifest) bool { return !m.Servers["playwright"].AllowDaemonStdio }},
 		{"off playwright --remove --repo web-app", reload, func(m *manifest.Manifest) bool { return len(m.Repos["web-app"].Servers) == 1 }},
