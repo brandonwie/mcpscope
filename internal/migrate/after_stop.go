@@ -93,6 +93,8 @@ func (s *stopped) wayOn(err error) error {
 	}
 	if only, _ := OnlyCopies(s.state); len(only[id]) > 0 {
 		last, id = " Only its backup still has "+inWords(only[id])+".", id+" --confirm lost"
+	} else {
+		id += " --confirm delete"
 	}
 	return fmt.Errorf("%sand MCPScope cannot %s yet: %s. Repair that, and run the same command again.%s To go on without that: mcpscope backups delete %s", stoppedNote, how, why, last, id)
 }
@@ -331,10 +333,15 @@ func (r *restoration) endSame() (id string) {
 	all, _ := ListBackups(r.state)
 	// A second try can itself stop before its first write. Its backup would give nothing back.
 	i := slices.IndexFunc(all, func(b BackupRecord) bool {
-		return b.RestoreOf == r.rec.ID && !b.Finished() && b.RestoredAt == "" && b.changedAnything()
+		// Older versions completed the undo before restoring a saved key.
+		retryKey := r.newKeys && r.rec.KeysRel != "" && r.rec.RestoredAt == ""
+		return b.RestoreOf == r.rec.ID && (!b.Finished() || retryKey) && b.RestoredAt == "" && b.changedAnything()
 	})
 	if i < 0 {
 		return ""
+	}
+	if all[i].Finished() {
+		return all[i].ID
 	}
 	all[i].CompletedAt = nextBackupTime(r.state)
 	if err := saveReceipt(filepath.Join(backupsRoot(r.state), all[i].ID), &all[i]); err != nil {

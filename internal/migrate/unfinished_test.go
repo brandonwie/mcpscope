@@ -322,6 +322,9 @@ func TestAStoppedRetryNamesTheRestoreThatDidTheWork(t *testing.T) {
 		t.Fatal("the second restore did not stop")
 	}
 	rep := s.restore(id)
+	if s.backup(id).RestoredAt == "" {
+		t.Fatal("the retry did not mark the original restored")
+	}
 	s.says(rep, "Take that one back with: mcpscope restore "+first)
 	s.repair(strings.Join(rep.Skipped, " "))
 	s.same("after taking the restore back", s.work(), before)

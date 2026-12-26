@@ -908,11 +908,18 @@ func lineSet(text []byte) []string {
 // because then nobody has to look at it any more.
 func (r *restoration) finish(undo string, whole bool) {
 	r.rep.UndoBackupID = undo
-	if rec, err := readReceipt(r.state, undo); err == nil && !r.newKeys && !rec.changedAnything() {
-		_ = deleteBundle(filepath.Join(backupsRoot(r.state), undo)) // one that stays does no harm
-		r.rep.UndoBackupID, r.rep.RestoredItems, r.rep.RemovedPaths = "", []string{}, []string{}
-		if r.rec.Finished() {
-			return
+	if rec, err := readReceipt(r.state, undo); err == nil && !rec.changedAnything() {
+		r.rep.UndoBackupID = ""
+		if r.newKeys {
+			// A retry that only wrote the missing key needs the original undo.
+			r.rep.UndoBackupID = r.endSame()
+			if r.rep.UndoBackupID == "" {
+				r.rep.UndoBackupID = undo
+			}
+		}
+		if r.rep.UndoBackupID != undo {
+			_ = deleteBundle(filepath.Join(backupsRoot(r.state), undo))
+			r.rep.RestoredItems, r.rep.RemovedPaths = []string{}, []string{}
 		}
 	}
 	// Saving the settings can succeed while a tracked file or a new link keeps an original entry out.

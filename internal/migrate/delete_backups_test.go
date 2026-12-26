@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
@@ -249,7 +250,7 @@ func TestOnlyCopyOfAnEntryThatWasLeftAlone(t *testing.T) {
 	}
 	check()
 	s.write(file, strings.Replace(own, "first", "second", 1))
-	check("the server notion in ~/web-app/.mcp.json")
+	check() // the owner replaced it
 	s.must(os.Rename(web, web+".away"))
 	check("the server notion in ~/web-app/.mcp.json")
 	s.must(os.Rename(web+".away", web))
@@ -276,7 +277,9 @@ func TestOnlyCopyWhileRestoringARemovedServer(t *testing.T) {
 	if !strings.Contains(strings.Join(only[id], " "), "key for sentry") || len(only[undo]) == 0 {
 		t.Fatalf("the two receipts of the interrupted restore: %v", only)
 	}
-	s.takeBack(id)
+	if retry := s.takeBack(id); retry.UndoBackupID != undo {
+		t.Errorf("the key retry needs the original undo, got %q", retry.UndoBackupID)
+	}
 	if _, ok := s.keys().GetHeader(sentryRef, sentry.URL); !ok {
 		t.Fatal("the retry could not recover the key")
 	}
@@ -303,5 +306,163 @@ func TestOnlyCopyOfAPersonalEdit(t *testing.T) {
 		if edit != slices.Contains(only[id], "the server notion in ~/web-app/.mcp.json") {
 			t.Errorf("edited %v, protected %v", edit, only[id])
 		}
+	}
+}
+
+func TestBackupListAfterMovingTheMainRepository(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	fix := s.worktree(web, "mobile-app")
+	file := filepath.Join(fix, ".mcp.json")
+	s.write(file, `{"mcpServers":{`+figmaEntry+`}}`)
+	s.connect(fix, onlyClaude, with("notion"), func(o *AdoptOptions) { o.Confirm = []string{"worktree"} })
+	s.disconnect("mobile-app", false)
+	s.must(os.Rename(web, s.at("docs-site")))
+	s.must(os.Remove(file))
+	ahead := s.ahead()
+	if len(ahead) != 1 {
+		t.Fatal("the backup in advance is missing")
+	}
+	_ = ahead[0].AheadRestoreProblem()
+	_, err := OnlyCopies(s.state)
+	s.must(err)
+}
+
+func TestBackupKeepsEditsAroundTheServers(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.write(filepath.Join(web, ".codex/config.toml"), "# my settings\nmodel = \"o3\"\n")
+	s.write(filepath.Join(web, ".opencode/opencode.json"), `{"theme":"dark","mcp":{"servers":{}}}`)
+	id := s.connect(web, with("notion")).BackupID
+	s.must(os.Remove(filepath.Join(web, ".codex/config.toml")))
+	s.must(os.Remove(filepath.Join(web, ".opencode/opencode.json")))
+	only, err := OnlyCopies(s.state)
+	s.must(err)
+	for _, path := range []string{"config.toml", "opencode.json"} {
+		if !strings.Contains(strings.Join(only[id], " "), path) {
+			t.Errorf("missing %s in %v", path, only[id])
+		}
+	}
+}
+
+func TestBackupDoesNotRelyOnADamagedOrUnfinishedCopy(t *testing.T) {
+	for _, problem := range []string{"unfinished", "damaged"} {
+		t.Run(problem, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			file := filepath.Join(web, ".mcp.json")
+			save := func() string {
+				s.write(file, `{"mcpServers":{"notion":{"command":"mine"}}}`)
+				return s.connect(web, onlyClaude, with("notion"), takeover).BackupID
+			}
+			first, newer := save(), save()
+			if problem == "unfinished" {
+				s.editBackup(newer, func(rec map[string]any, _ []map[string]any) { delete(rec, "completed_at") })
+			} else {
+				rec := s.backup(newer)
+				s.write(filepath.Join(backupsRoot(s.state), newer, rec.item("manifest").SnapshotRel), "damaged")
+			}
+			only, err := OnlyCopies(s.state)
+			s.must(err)
+			if len(only[first]) == 0 || len(only[newer]) == 0 {
+				t.Fatalf("the older original needs protection too: %v", only)
+			}
+		})
+	}
+}
+
+func TestBackupKeepsAReplacedLinkAndFolder(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	link := filepath.Join(web, ".mcp.json")
+	s.write(s.at("mine.json"), `{"mcpServers":{"notion":{"command":"mine"}}}`)
+	s.must(os.Symlink("../mine.json", link))
+	folder := filepath.Join(web, ".agents/plugins/b3-repo-mcp")
+	s.write(filepath.Join(folder, "mcp_config.json"), `{"mcpServers":{}}`)
+	s.write(filepath.Join(folder, "SKILL.md"), "my instructions")
+	id := s.connect(web, with("notion"), takeover).BackupID
+	s.must(os.Remove(link))
+	s.must(os.Symlink("../other.json", link))
+	s.must(os.MkdirAll(folder, 0o700))
+	only, err := OnlyCopies(s.state)
+	s.must(err)
+	for _, what := range []string{"the link", "the folder"} {
+		if !strings.Contains(strings.Join(only[id], " "), what) {
+			t.Errorf("missing %s in %v", what, only)
+		}
+	}
+}
+
+// All checks use the same view of the store, even when a settings folder is gone.
+func TestDeleteChecksTheSelectionOnceUnderOneLock(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	file := filepath.Join(web, ".mcp.json")
+	own := `{"mcpServers":{"figma":{"command":"mine"}}}`
+	s.write(file, own)
+	first := s.connect(web, with("notion")).BackupID
+	second := s.connect(web, with("notion")).BackupID
+	s.editBackup(first, func(_ map[string]any, items []map[string]any) {
+		for _, it := range items {
+			if it["kind"] == "manifest" {
+				it["original_path"] = s.at("gone/manifest.json")
+			}
+		}
+	})
+	s.must(os.Remove(file))
+	var checks int
+	_, err := DeleteBackups(s.state, []string{first, second}, func(id string, only []string) error {
+		checks++
+		if !manifest.Locked(backupsRoot(s.state)) || !manifest.Locked(s.path) {
+			t.Fatal("a lock was missing during the checks")
+		}
+		if id == first {
+			s.write(file, own)
+			return nil
+		}
+		if len(only) == 0 || !slices.Contains(s.backupIDs(), first) {
+			t.Fatal("the checks did not share one view of the selection")
+		}
+		return ErrKeepBackup
+	})
+	s.must(err)
+	if checks != 2 || !slices.Equal(s.backupIDs(), []string{second}) {
+		t.Fatalf("checked %d, left %v", checks, s.backupIDs())
+	}
+}
+
+func TestRetryRestoresTheOriginalAndUsesTheFirstUndo(t *testing.T) {
+	s := newSandbox(t)
+	s.keyed()
+	id := s.remove("sentry").BackupID
+	undo := s.takeBack(id).UndoBackupID
+	s.must(s.keys().DeleteHeader(sentryRef, sentry.URL))
+	s.editBackup(id, func(rec map[string]any, _ []map[string]any) { delete(rec, "restored_at") })
+	s.editBackup(undo, func(rec map[string]any, _ []map[string]any) { delete(rec, "completed_at") })
+	before := s.backupIDs()
+	rep := s.takeBack(id)
+	if rep.UndoBackupID != undo || s.backup(id).RestoredAt == "" || !slices.Equal(before, s.backupIDs()) {
+		t.Errorf("the retry left another undo: %s, %v", rep.UndoBackupID, s.backupIDs())
+	}
+}
+
+func TestMissingKeyStaysProtectedWithoutTheUndo(t *testing.T) {
+	s := newSandbox(t)
+	s.keyed()
+	id := s.remove("sentry").BackupID
+	undo := s.takeBack(id).UndoBackupID
+	s.must(s.keys().DeleteHeader(sentryRef, sentry.URL))
+	s.editBackup(id, func(rec map[string]any, _ []map[string]any) { delete(rec, "restored_at") })
+	_, err := DeleteBackups(s.state, []string{undo})
+	s.must(err)
+	only, err := OnlyCopies(s.state)
+	s.must(err)
+	if len(only[id]) == 0 {
+		t.Fatal("the only key could be discarded")
 	}
 }
