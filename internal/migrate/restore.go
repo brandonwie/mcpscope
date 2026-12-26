@@ -453,20 +453,26 @@ func (r *restoration) refused(a renderer.Action, hasEntries bool) {
 		r.tokens = append(r.tokens, a)
 		return
 	}
-	note, said := r.notes[a.Path]
+	about := a.Path
+	for path := range r.globals {
+		if realPath(path) == a.Path { // the owner has a link there
+			about = path
+		}
+	}
+	note, said := r.notes[about]
 	if !said {
 		note = renderer.Tilde(a.Path) + ": " + a.Detail + "."
 	} else if hasEntries && !strings.Contains(note, still) {
 		note += still
 	}
-	r.notes[a.Path] = withRepair(note, a.Repair)
+	r.notes[about] = withRepair(note, a.Repair)
 }
 
 // nameTokens says which of these files still have the access token now, and in which line, when nobody writes them any
 // more. Since the cleaning they can have got other lines back.
 func (r *restoration) nameTokens() {
 	for _, a := range r.tokens {
-		token, _ := manifest.ReadLocalToken(r.state, r.now.Broker.LocalTokenFile)
+		token := r.accessToken()
 		text, _ := os.ReadFile(a.Path)
 		for _, dir := range r.folders {
 			part, file := dir, renderer.ConfigFile(dir, a.Vendor)
@@ -483,6 +489,16 @@ func (r *restoration) nameTokens() {
 			}
 		}
 	}
+}
+
+// accessToken is the one that MCPScope writes into the config files, or "".
+func (r *restoration) accessToken() string {
+	var file string
+	if r.now != nil {
+		file = r.now.Broker.LocalTokenFile
+	}
+	token, _ := manifest.ReadLocalToken(r.state, file)
+	return token
 }
 
 // putReceiptsBack tells the renderer again what is MCPScope's own in the files that are back.

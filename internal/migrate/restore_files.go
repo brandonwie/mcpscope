@@ -13,6 +13,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
+	"github.com/brandonwie/mcpscope/internal/words"
 )
 
 // A config file that is still as the change left it goes back as a whole. In every other one a restore
@@ -520,18 +521,20 @@ func (r *restoration) wentAway(item *BackedUpItem) bool {
 // missing returns the entries of a saved file that have to come back: those that the change took out, and
 // those that this restore cleaned away. When nobody noted what the change did to a file of a repository, or to the
 // entries for its folder in the settings of Claude Code, those come back that it can have replaced. notes names the
-// others.
+// others, and those with the access token of MCPScope that Git would share now.
 func (r *restoration) missing(item *BackedUpItem, taken takenEntries, saved, now []byte) (refs []EntryRef, notes []string) {
 	f := item.config()
+	var shared string
+	if item.Kind == "global_config" {
+		shared = renderer.WhyShared(realPath(f.path))
+	}
+	token, open := r.accessToken(), []string{}
 	gone, _, _ := f.compare(saved, now)
 	there := map[string]globalEntry{}
 	if g, err := f.parse(now); err == nil {
 		there = g.byKey()
 	}
 	for _, e := range gone {
-		if item.Kind == "global_config" && e.server().AlreadyBrokered && renderer.WhyShared(realPath(f.path)) != "" {
-			continue // the access token is in it, and writeEntries says why it stays away
-		}
 		unknown := f.whole && !item.ByEntry
 		if len(e.Object) > 1 && !f.whole {
 			if r.hasOwnEntry(e.Object[1]) {
@@ -545,9 +548,16 @@ func (r *restoration) missing(item *BackedUpItem, taken takenEntries, saved, now
 			notes = append(notes, item.notTraced(e))
 			continue
 		}
-		if unknown || took {
+		switch {
+		case !unknown && !took:
+		case shared != "" && token != "" && strings.Contains(e.text, token) && !slices.ContainsFunc(r.took(f.path), e.is): // it was not there right before
+			open = append(open, e.Name)
+		default:
 			refs = append(refs, e.EntryRef)
 		}
+	}
+	if slices.Sort(open); len(open) > 0 {
+		notes = append(notes, fmt.Sprintf("%s did not come back into %s: %s.", words.List(slices.Compact(open)), renderer.Tilde(realPath(f.path)), shared))
 	}
 	return refs, notes
 }
