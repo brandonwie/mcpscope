@@ -105,6 +105,7 @@ func TestSameFolder(t *testing.T) {
 		if away {
 			r.must(os.Rename(disk, disk+"-away"))
 			r.must(os.MkdirAll(filepath.Join(r.home, "signup"), 0o755))
+			names["with other letters"] = filepath.Join(disk, "caf\u00e9", "LOGIN") // only the disk that is away tells them apart
 		}
 		for what, name := range names {
 			if !SameFolder(dir, name) || !SameFolder(name, dir) {

@@ -80,15 +80,15 @@ func lastThere(path string) spot {
 	return spot{}
 }
 
-// sameNames asks a disk whether it takes two paths without a folder for the same one.
+// sameNames compares two paths of which nothing is there. Upper and lower case do not count, because only the disk that is
+// away could tell: a folder that counts as away for too long does no harm, but when one counts as gone, Git sees the
+// access token as soon as it is back. The two forms of a letter with an accent are one name on the disks of a Mac only,
+// so the temporary folder tells about them.
 func sameNames(a, b string) bool {
-	if a == b {
-		return true
-	}
-	// Names of plain letters are the same one only when they differ in nothing but upper and lower case.
+	a, b = strings.ToLower(a), strings.ToLower(b)
 	plain := !strings.ContainsFunc(a+b, func(r rune) bool { return r > unicode.MaxASCII })
-	if a == "" || b == "" || strings.Count(a, "/") != strings.Count(b, "/") || plain && !strings.EqualFold(a, b) {
-		return false
+	if a == b || a == "" || b == "" || plain || strings.Count(a, "/") != strings.Count(b, "/") {
+		return a == b
 	}
 	dir, err := os.MkdirTemp("", "mcpscope-*")
 	if err != nil {
