@@ -1,6 +1,7 @@
 package renderer
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -85,7 +86,8 @@ func (r *reconciler) keepLost(dirs ...string) error {
 }
 
 // lost finds the servers of the owner that went away with their file in some folders. When a file is there and Git
-// does not share it, the owner took them out. receipts are those that change, without these servers.
+// does not share it, the owner took them out. But an empty one can come from a power failure, or from a program that
+// was stopped while it wrote. receipts are those that change, without these servers.
 func (r *reconciler) lost(dirs ...string) (files []LostFile, receipts map[string]receipt) {
 	receipts = map[string]receipt{}
 	for _, key := range sortedKeys(r.files) {
@@ -96,7 +98,8 @@ func (r *reconciler) lost(dirs ...string) (files []LostFile, receipts map[string
 		}
 		gone := rec.missing(key, rec.Passthrough)
 		text, err := readFile(key)
-		if text != nil && err == nil && len(gone) > 0 {
+		there := len(bytes.TrimSpace(text)) > 0
+		if there && err == nil && len(gone) > 0 {
 			var shared bool
 			if shared, err = GitTracked(dir, strings.TrimPrefix(key, dir+"/")); !shared {
 				continue
@@ -116,7 +119,7 @@ func (r *reconciler) lost(dirs ...string) (files []LostFile, receipts map[string
 			for _, other := range others {
 				gone = rec.missing(filepath.Join(other, agentFiles[rec.Vendor][0]), gone)
 			}
-		} else if text == nil {
+		} else if !there {
 			for name, entry := range r.desired(dir, rec.Vendor) { // MCPScope writes this one too
 				if entryHash(entry) == entryHash(rec.server(name, gone[name])) {
 					delete(gone, name)

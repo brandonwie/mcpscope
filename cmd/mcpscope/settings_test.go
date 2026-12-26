@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -163,6 +164,28 @@ func TestInitWithSettingsOfANewerVersion(t *testing.T) {
 	}
 	if readFile(t, path) != newer {
 		t.Error("the settings changed")
+	}
+}
+
+// The old file moved away before the new one was there. When somebody killed the command in between, MCPScope had no settings
+// at all. A link of the owner moved too, and then his own file was not the settings any more.
+func TestForceLeavesTheSettingsInTheirPlace(t *testing.T) {
+	home := testHome(t)
+	path, mine := filepath.Join(home, "manifest.json"), filepath.Join(home, "dotfiles", "mcpscope.json")
+	const damaged = `{"servers": {`
+	if err := errors.Join(os.Mkdir(filepath.Dir(mine), 0o755), os.WriteFile(mine, []byte(damaged), 0o600), os.Symlink(mine, path)); err != nil {
+		t.Fatal(err)
+	}
+	succeeds(t, "init --force")
+	if target, err := os.Readlink(path); target != mine {
+		t.Errorf("the link is gone: %v", err)
+	}
+	if m := readManifest(t, mine); len(m.Servers) != 1 {
+		t.Errorf("%+v", m)
+	}
+	kept, _ := filepath.Glob(path + ".2*")
+	if len(kept) != 1 || readFile(t, kept[0]) != damaged {
+		t.Errorf("kept %v", kept)
 	}
 }
 

@@ -54,14 +54,8 @@ func createManifest(path string, force bool, m *manifest.Manifest) (old oldManif
 			return fmt.Errorf("there is already a manifest at %s, with %s and %s. Add to it with mcpscope onboard or mcpscope adopt <folder>",
 				tilde(path), count(len(now.Repos), "repository", "repositories"), count(len(now.Servers), "server", "servers"))
 		case loadErr != nil: // a restore could not read it either
-			old.file = freePath(path + time.Now().Format(".20060102-150405"))
-			if err := os.Rename(path, old.file); err != nil {
-				return err
-			}
-			if err := save(); err != nil {
-				return errors.Join(err, os.Rename(old.file, path))
-			}
-			return nil
+			old.file, err = replaceDamaged(path, save)
+			return err
 		}
 		old.backup, err = migrate.StartOver(manifest.DefaultStateDir(), path, m)
 		return err
@@ -70,6 +64,27 @@ func createManifest(path string, force bool, m *manifest.Manifest) (old oldManif
 		tellService(path, manifest.DefaultStateDir())
 	}
 	return old, err
+}
+
+// replaceDamaged saves new settings in the place of a file that nobody can read, and returns the other name that this one
+// has then. It gets that name first, so that there are settings at each moment.
+func replaceDamaged(path string, save func() error) (kept string, err error) {
+	kept = freePath(path + time.Now().Format(".20060102-150405"))
+	real, err := filepath.EvalSymlinks(path)
+	if err == nil {
+		err = os.Link(real, kept)
+	}
+	undo := func() error { return os.Remove(kept) }
+	if err != nil { // not every disk can give a file two names
+		if err := os.Rename(path, kept); err != nil {
+			return "", err
+		}
+		undo = func() error { return os.Rename(kept, path) }
+	}
+	if err := save(); err != nil {
+		return "", errors.Join(err, undo())
+	}
+	return kept, nil
 }
 
 // freePath returns path, or the first of path-2, path-3 and so on that nothing has yet. Without that, the

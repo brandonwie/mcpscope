@@ -144,6 +144,40 @@ func (c *change) note(w written) (end func(made bool), err error) {
 	return finish, nil
 }
 
+func init() { renderer.StoppedIn = stoppedIn }
+
+// stoppedIn returns the folders of the writes that began and of which nobody noted the end. An unfinished file or folder can
+// be there, with the access token in it.
+func stoppedIn(stateDir string) (folders []string) {
+	bundles, _ := os.ReadDir(backupsRoot(stateDir))
+	for _, b := range bundles {
+		var w written
+		if json.Unmarshal(openNote(filepath.Join(backupsRoot(stateDir), b.Name(), notesFile)), &w) == nil {
+			folders = append(folders, filepath.Dir(w.Path))
+		}
+	}
+	return folders
+}
+
+// openNote returns the last line of some notes when it has no end. Most have one, and then a look at one byte is enough.
+func openNote(path string) (line []byte) {
+	notes, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer notes.Close()
+	info, err := notes.Stat()
+	last := make([]byte, 1)
+	if err != nil || info.Size() == 0 {
+		return nil
+	}
+	if _, err := notes.ReadAt(last, info.Size()-1); err != nil || last[0] == '\n' {
+		return nil
+	}
+	text, _ := readFile(path)
+	return text[bytes.LastIndexByte(text, '\n')+1:]
+}
+
 // catchUp brings the items of a change that did not finish up to date with its notes.
 func (rec *BackupRecord) catchUp(bundle string) error {
 	notes, err := readFile(filepath.Join(bundle, notesFile))
@@ -165,8 +199,10 @@ func (rec *BackupRecord) catchUp(bundle string) error {
 
 // settle takes the notes of the changes that stopped into their backups, and then this change begins. After it nobody could
 // tell any more whether the last write of one of them was made. None of them is still at work, because this change has the
-// lock of the settings. When the disk is full, a restore has to ask later.
+// lock of the settings. When the disk is full, a restore has to ask later. The notes also tell where an unfinished file
+// can be, so that one goes away at first.
 func (c *change) settle() {
+	renderer.RemoveTemps(renderer.Options{StateDir: c.state})
 	all, _ := ListBackups(c.state)
 	for _, rec := range all {
 		bundle := filepath.Join(backupsRoot(c.state), rec.ID)
