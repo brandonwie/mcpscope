@@ -429,6 +429,11 @@ func (c *Client) Activity(ctx context.Context) ([]ActivityEvent, error) {
 	return res.Activities, nil
 }
 
+// BackupsChanged tells readers that a command deleted backups without changing the manifest.
+func (c *Client) BackupsChanged(ctx context.Context) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/backups/changed", nil, nil)
+}
+
 // Reload tells the running daemon to re-read manifest.json immediately.
 func (c *Client) Reload(ctx context.Context) error {
 	return c.doJSON(ctx, http.MethodPost, "/api/v1/reload", nil, nil)

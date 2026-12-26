@@ -3,10 +3,12 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -313,5 +315,31 @@ func TestBackupAdviceKeepsTheStore(t *testing.T) {
 	t.Setenv("MCPSCOPE_STATE_DIR", other)
 	if !slices.Equal(backupIDs(t), []string{keep}) {
 		t.Errorf("cleanup missed %s", second)
+	}
+}
+
+func TestBackupDeletionTellsOnlyItsService(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	other := filepath.Join(home, "other")
+	id := restoreID(t, succeeds(t, "adopt mobile-app --state-dir "+other))
+	var changes atomic.Int32
+	fakeService(t, home, func(w http.ResponseWriter, r *http.Request) { t.Error("not the default store") })
+	fakeService(t, other, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/api/v1/backups/changed" {
+			t.Errorf("unexpected change: %s %s", r.Method, r.URL.Path)
+		}
+		changes.Add(1)
+		_, _ = w.Write([]byte(`{"success":true}`))
+	})
+	succeeds(t, "backups delete --older-than 30d --state-dir "+other)
+	refuses(t, "backups delete missing --state-dir "+other, "no backup")
+	if changes.Load() != 0 {
+		t.Fatal("a deletion that took nothing announced a change")
+	}
+	succeeds(t, "backups delete "+id+" --state-dir "+other)
+	if changes.Load() != 1 {
+		t.Errorf("got %d announcements, want one", changes.Load())
 	}
 }

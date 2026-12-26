@@ -843,6 +843,10 @@ func (d *Daemon) routes(admin bool) http.Handler {
 		mux.HandleFunc("/api/v1/cache/clear", d.handleCacheClear)
 		mux.HandleFunc("/api/v1/cache/mode", d.handleCacheMode)
 		mux.HandleFunc("/api/v1/activity", d.handleActivity)
+		mux.HandleFunc("POST /api/v1/backups/changed", func(w http.ResponseWriter, _ *http.Request) {
+			d.events.publish(topicBackups)
+			writeAPIJSON(w, http.StatusOK, map[string]any{"success": true})
+		})
 		mux.HandleFunc("/api/v1/reload", d.handleReload)
 	} else {
 		mux.HandleFunc("/mcp/", d.secureProxy)

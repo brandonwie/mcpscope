@@ -17,13 +17,14 @@ type topics uint8
 
 const (
 	topicAuth topics = 1 << iota
+	topicBackups
 	topicCache
 	topicConfig
 	topicServers
 )
 
 // The order of the bits is the alphabetical order of their names.
-var topicNames = []string{"auth", "cache", "config", "servers"}
+var topicNames = []string{"auth", "backups", "cache", "config", "servers"}
 
 func (t topics) names() []string {
 	var names []string

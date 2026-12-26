@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"math"
@@ -176,6 +177,20 @@ func deleteBackups(stateDir string, ids []string, age string, lost, asJSON bool)
 		}
 		return nil
 	})
+	if len(deleted) > 0 {
+		// A different store has its own socket. The usual settings may override the default one.
+		cfg := manifest.DefaultBroker()
+		if stateDir == manifest.DefaultStateDir() {
+			if m, err := manifest.Load(manifest.DefaultManifestPath()); err == nil {
+				cfg = m.Broker
+			}
+		}
+		if client, err := clientOf(cfg, stateDir); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = client.BackupsChanged(ctx) // an older or stopped service has no readers to tell
+		}
+	}
 	switch {
 	case asJSON: // also next to an error, because some can be gone by then
 		if e := printJSON(map[string]any{"deleted": deleted, "kept": kept}); err == nil {
