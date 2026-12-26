@@ -136,16 +136,20 @@ func Restore(stateDir, backupID string, look ...func(all []BackupRecord) error) 
 		return nil, err
 	}
 	// The manifest lock comes first, as in an import, so that the two cannot wait for each other.
-	err = r.locked(func() error {
+	err = r.locked(func() (err error) {
 		if vault := r.rec.item("vault"); vault != nil {
-			return r.withKeyStore(vault)
+			err = r.withKeyStore(vault)
+		} else {
+			err = r.run()
 		}
-		return r.run()
+		if err == nil {
+			r.nameSame() // this can finish the receipt of a previous attempt
+		}
+		return err
 	}, look...)
 	if err != nil {
 		return nil, err
 	}
-	r.nameSame()
 	return r.rep, nil
 }
 

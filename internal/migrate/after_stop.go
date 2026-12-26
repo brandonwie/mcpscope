@@ -243,11 +243,14 @@ func goneNotes(list []*stopped) (notes []string) {
 // endSame ends the same restore that was stopped before, when it had left nothing to do for this one. The backup of that
 // one, and not of this one, takes the restore back.
 func (r *restoration) endSame() (id string) {
-	if len(r.rep.RestoredItems)+len(r.rep.RemovedPaths) > 0 {
+	if r.rep.UndoBackupID != "" {
 		return ""
 	}
 	all, _ := ListBackups(r.state)
-	i := slices.IndexFunc(all, func(b BackupRecord) bool { return b.RestoreOf == r.rec.ID && !b.Finished() && b.RestoredAt == "" })
+	// A second try can itself stop before its first write. Its backup would give nothing back.
+	i := slices.IndexFunc(all, func(b BackupRecord) bool {
+		return b.RestoreOf == r.rec.ID && !b.Finished() && b.RestoredAt == "" && b.changedAnything()
+	})
 	if i < 0 {
 		return ""
 	}

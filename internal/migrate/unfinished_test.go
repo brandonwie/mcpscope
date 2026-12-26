@@ -306,3 +306,23 @@ func TestAStoppedPruneOfVersion03(t *testing.T) {
 	s.restore(id)
 	s.same("after the restore", s.configs(), before)
 }
+
+// The first restore had done all its work. The next try stopped before it did anything, so its backup
+// cannot take that work back.
+func TestAStoppedRetryNamesTheRestoreThatDidTheWork(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	id := s.connect(web, with("notion")).BackupID
+	before := s.work()
+	first := s.restore(id).UndoBackupID
+	s.editBackup(first, unfinished)
+	s.editBackup(id, func(rec map[string]any, _ []map[string]any) { delete(rec, "restored_at") })
+	if !s.stopAt(0, func() { s.restore(id) }) {
+		t.Fatal("the second restore did not stop")
+	}
+	rep := s.restore(id)
+	s.says(rep, "Take that one back with: mcpscope restore "+first)
+	s.repair(strings.Join(rep.Skipped, " "))
+	s.same("after taking the restore back", s.work(), before)
+}
