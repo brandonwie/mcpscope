@@ -165,3 +165,14 @@ func TestOnlyCopies(t *testing.T) {
 	s.takeBack(lost)
 	only()
 }
+
+// A connect backup that holds the only copy of a replaced server must still count when Git later deletes the config file.
+func TestOnlyCopiesKeepsReplacedServerWhenFileIsGone(t *testing.T) {
+	s, web, _, connect := replacing(t)
+	s.must(os.Remove(filepath.Join(web, ".mcp.json")))
+	got, err := OnlyCopies(s.state)
+	s.must(err)
+	if !slices.Contains(got[connect], "the server notion in ~/web-app/.mcp.json") {
+		t.Errorf("OnlyCopies dropped replaced notion after file deletion: %v", got)
+	}
+}

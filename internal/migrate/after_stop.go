@@ -126,11 +126,14 @@ func (r *restoration) lost(item *BackedUpItem) (took, others []string, err error
 		}
 		add(false, "the file "+path+with)
 	}
+	for _, e := range servers {
+		add(true, "the server "+e.Name+" in "+path)
+	}
 	if len(others) > 0 {
 		return took, others, nil
 	}
-	for i, e := range slices.Concat(servers, notOurs) {
-		add(i < len(servers), "the server "+e.Name+" in "+path)
+	for _, e := range notOurs {
+		add(false, "the server "+e.Name+" in "+path)
 	}
 	return took, others, err
 }
