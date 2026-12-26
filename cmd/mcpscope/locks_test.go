@@ -157,6 +157,7 @@ func TestWritersTellTheRunningService(t *testing.T) {
 		{"add figma https://figma.example.com/mcp", reload, func(m *manifest.Manifest) bool { return m.Servers["figma"].URL != "" }},
 		{"remove figma", reload, func(m *manifest.Manifest) bool { return m.Servers["figma"].URL == "" }},
 		{"agents claude --repo web-app", reload, func(m *manifest.Manifest) bool { return len(m.Repos["web-app"].Vendors) == 1 }},
+		{"render --repo web-app", reload, func(m *manifest.Manifest) bool { return len(m.Repos["web-app"].Vendors) == 1 }},
 		{"toggle web-app playwright on --exposure gateway --approve-stdio", "/api/v1/repos/web-app/servers/playwright/enable", func(m *manifest.Manifest) bool { return m.Servers["playwright"].AllowDaemonStdio }},
 		{"disallow playwright", reload, func(m *manifest.Manifest) bool { return !m.Servers["playwright"].AllowDaemonStdio }},
 		{"off playwright --remove --repo web-app", reload, func(m *manifest.Manifest) bool { return len(m.Repos["web-app"].Servers) == 1 }},
@@ -189,4 +190,15 @@ func TestWritersTellTheRunningService(t *testing.T) {
 		}
 		mu.Unlock()
 	}
+	mu.Lock()
+	calls = nil
+	mu.Unlock()
+	if _, err := captureRun(t, "render", "--repo", "no-such-repo"); err == nil {
+		t.Error("render --repo no-such-repo succeeded")
+	}
+	mu.Lock()
+	if len(calls) != 0 {
+		t.Errorf("failed render told the service: %v", calls)
+	}
+	mu.Unlock()
 }

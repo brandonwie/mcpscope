@@ -127,13 +127,18 @@ func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
 		at.seen, err = seenReason(git.seen[v]), git.seenErr
 	}
 	if err != nil {
-		if _, e := gitrepo.Locate(wt); !errors.Is(e, gitrepo.ErrNotGit) && !errors.Is(e, os.ErrNotExist) {
+		_, e := gitrepo.Locate(wt)
+		if !errors.Is(e, gitrepo.ErrNotGit) && !errors.Is(e, os.ErrNotExist) {
 			at.blocked = true
 			return at, r.leave(v, wt, path, "refused_tracked", fmt.Sprintf(unknownReason, err), repairWorktree(wt))
 		}
 		if !r.clean { // else nothing is shared without Git
 			at.blocked = true
-			return at, r.refuse(v, path, "refused_no_git", "this folder is not a Git repository, so MCPScope cannot keep its access token out of Git", "")
+			reason := "this folder is not a Git repository, so MCPScope cannot keep its access token out of Git"
+			if other := (*gitrepo.Borrowed)(nil); errors.As(e, &other) {
+				reason = fmt.Sprintf("the .git of this folder leads into the Git folder of %s, and MCPScope does not write into another repository", Tilde(other.Folder))
+			}
+			return at, r.refuse(v, path, "refused_no_git", reason, "")
 		}
 	}
 	if at.link && !at.legacy && at.seen == "" && (r.clean || !r.Takeover) {
