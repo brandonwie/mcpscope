@@ -360,6 +360,10 @@ func (r *restoration) putFileBack(item *BackedUpItem) (err error) {
 		if err == nil {
 			err = r.undo.putBack(r.undo.at(path).place(), item, text, r.bundle, now)
 		}
+		if errors.Is(err, renderer.ErrFileChanged) { // somebody made a file there a moment ago
+			r.notes[path] = r.stays(item)
+			return nil
+		}
 		if err != nil {
 			return err
 		}
