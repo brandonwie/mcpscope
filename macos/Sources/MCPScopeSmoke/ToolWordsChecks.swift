@@ -57,6 +57,7 @@ extension MCPScopeSmoke {
     }
 
     private static func checkNamesAndAddresses() throws {
+        try expect(CLIRunnerError.binaryNotFound.localizedDescription.contains("quit and reopen"), "a repaired installation needs a new lookup")
         var draft = ServerDraft()
         draft.address = "https://mcp.example.com/mcp"
         let names: [(String, String?)] = [

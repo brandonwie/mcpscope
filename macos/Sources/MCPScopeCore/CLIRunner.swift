@@ -9,7 +9,7 @@ public enum CLIRunnerError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .binaryNotFound:
-            return "MCPScope cannot find its command line tool. Install MCPScope again, or set MCPSCOPE_BIN when you build it yourself."
+            return "MCPScope cannot find its command line tool. Install MCPScope again, or set MCPSCOPE_BIN when you build it yourself. Then quit and reopen MCPScope."
         case let .executionFailed(code, stderr):
             let trimmed = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? "The command line tool of MCPScope ended with code \(code)." : trimmed.inWordsOfApp
