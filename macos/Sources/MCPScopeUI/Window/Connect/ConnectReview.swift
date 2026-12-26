@@ -100,7 +100,8 @@ public struct ConnectReview: Equatable, Sendable {
             if !row.servers.contains(where: \.enabled) { facts.append("None of its servers is on. Open it to turn some on.") }
             if repo.state == .overlapsGlobalConfig { facts.append(copies) }
             facts += troubles
-            return facts.isEmpty ? "The config files point to MCPScope. Test a server to be sure." : facts.joined(separator: " ")
+            // Each fact has a repair of its own, so each one starts a line.
+            return facts.isEmpty ? "The config files point to MCPScope. Test a server to be sure." : facts.joined(separator: "\n")
         }
         let problem: String
         if !handled.isEmpty {

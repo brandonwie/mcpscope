@@ -98,7 +98,7 @@ struct SampleFolder {
         "meeting-notes": SampleFolder(files: [File(path: ".mcp.json", vendor: "claude", servers: ["notion"])], state: "unmanaged_direct", isInGit: false),
         "mobile-app": SampleFolder(
             files: [File(path: ".mcp.json", vendor: "claude", servers: ["notion"])], state: "proxied",
-            conflicts: [lostServer("playwright-local", of: "mobile-app")]),
+            conflicts: [global("notion", "claude", ".claude.json"), lostServer("playwright-local", of: "mobile-app")]),
         "old-prototype": SampleFolder(
             files: [File(path: ".mcp.json", vendor: "claude", servers: ["notion"])],
             error: "~/dev/old-prototype/.mcp.json cannot be read: invalid character '}' looking for beginning of object key string (line 14, column 3). "

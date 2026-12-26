@@ -598,7 +598,7 @@ extension MCPScopeSmoke {
         cli.facts["web-app"] = ["migration_state": "shadowed", "sources": [], "conflicts": [
             FolderBackend.conflict("global_direct_shadows_or_duplicates", "claude", server: "notion"),
         ]]
-        try expect(try await self.review("web-app", store).text == "None of its servers is on. Open it to turn some on. notion is in the global settings of "
+        try expect(try await self.review("web-app", store).text == "None of its servers is on. Open it to turn some on.\nnotion is in the global settings of "
             + "Claude Code. Agents reach it here without MCPScope. Connect Again can remove it there.", "a server that is off here, but not for the agents")
 
         cli.connect("notes", agents: [])
