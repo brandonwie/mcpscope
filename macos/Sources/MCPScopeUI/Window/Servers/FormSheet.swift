@@ -31,6 +31,8 @@ struct FormSheet<Fields: View>: View {
     @State private var submission: Task<Void, Never>?
     /// The news that the user has had a moment to see.
     @State private var seenNews = 0
+    /// Return ends editing in a field before it presses the default button.
+    @State private var left: EditedField?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -83,7 +85,14 @@ struct FormSheet<Fields: View>: View {
             speech.accessibilitySpeechAnnouncementPriority = .high
             AccessibilityNotification.Announcement(speech).post()
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSControl.textDidEndEditingNotification)) { end in
+            if holdsFields, let field = EditedField(end) { left = field }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSControl.textDidBeginEditingNotification)) { _ in
+            left = nil
+        }
         .onDisappear {
+            left = nil
             forgetFailure()
             submission?.cancel()
         }
@@ -97,7 +106,9 @@ struct FormSheet<Fields: View>: View {
 
     private func start() {
         forgetFailure()
-        let edited = holdsFields ? EditedField() : nil
+        let isClick = NSApp.currentEvent.map { [.leftMouseDown, .leftMouseUp].contains($0.type) } ?? false
+        let edited = holdsFields ? EditedField() ?? (isClick ? nil : left) : nil
+        left = nil
         (attempt, isRunning) = ((item, .now), true)
         submission = Task {
             let works = await submit()
@@ -116,7 +127,8 @@ struct FormSheet<Fields: View>: View {
 /// The text field that the user types in. The keyboard leaves a field that is off, and after an error the user goes on there.
 @MainActor
 private struct EditedField {
-    private let field: NSTextField, selection: NSRange
+    private weak var field: NSTextField?
+    private let selection: NSRange
 
     init?() {
         guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isFieldEditor, let field = editor.delegate as? NSTextField
@@ -124,11 +136,21 @@ private struct EditedField {
         (self.field, selection) = (field, editor.selectedRange())
     }
 
+    /// The field in the sheet where Return just ended editing.
+    init?(_ end: Notification) {
+        guard end.userInfo?[NSText.movementUserInfoKey] as? Int == NSTextMovement.return.rawValue,
+              let field = end.object as? NSTextField,
+              let window = field.window, window.isSheet, window === NSApp.keyWindow,
+              let editor = end.userInfo?["NSFieldEditor"] as? NSTextView else { return nil }
+        (self.field, selection) = (field, editor.selectedRange())
+    }
+
     func resume() async {
         // SwiftUI turns the fields on again a moment later.
-        for _ in 0..<50 where !field.isEnabled { try? await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<50 where field?.isEnabled == false { try? await Task.sleep(for: .milliseconds(10)) }
         // All windows share one text editor, and the user can type in the panel by now.
-        guard !Task.isCancelled, let window = field.window, window.firstResponder === window, NSApp.keyWindow ?? window === window else { return }
+        guard !Task.isCancelled, let field, let window = field.window, window.firstResponder === window,
+              NSApp.keyWindow ?? window === window else { return }
         window.makeFirstResponder(field)
         field.currentEditor()?.selectedRange = selection
     }

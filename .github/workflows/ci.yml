@@ -38,7 +38,8 @@ jobs:
       fail-fast: false
       matrix:
         # Newer API sits behind #if compiler(>=6.2). The default Xcode of macos-15 (16.4) compiles
-        # one side, and the default Xcode of macos-26 (26.x) compiles the other.
+        # one side, and the default Xcode of macos-26 (26.x) compiles the other. macos-15 also
+        # builds with Xcode 16.2, the newest Xcode for macOS 14.
         os: [macos-15, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -75,3 +76,11 @@ jobs:
           name: screens-${{ matrix.os }}
           path: ${{ steps.screens.outputs.dir }}
           if-no-files-found: error
+      - name: Build with Xcode 16.2 (newest Xcode for macOS 14)
+        if: matrix.os == 'macos-15'
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
+        run: |
+          # Xcode 16.2 is the newest compiler for macOS 14. Clear the 16.4 .build state first.
+          rm -rf macos/.build
+          bash scripts/build-app.sh

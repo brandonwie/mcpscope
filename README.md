@@ -14,7 +14,7 @@ There is no signed release. You build the app on your own Mac, or only the comma
 
 ### Mac app
 
-You need macOS 14 or newer, Go 1.24 or newer, and Xcode or the Command Line Tools (`xcode-select --install`).
+You need macOS 14 or newer, Go 1.24 or newer, and Xcode 16 or newer (or its Command Line Tools, `xcode-select --install`).
 
 ```sh
 git clone https://github.com/brandonwie/mcpscope.git
