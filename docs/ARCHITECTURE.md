@@ -147,6 +147,9 @@ behind the gateway, that is closed for this agent, or that each agent reaches by
 - With `native`, Codex gets a server that you turn on only in its next session (`noticed` in `switch.go`).
 - A local server with the `stdio_mode` `direct` (section 6) has an entry only while it is on. For Codex, the entry stays
   with `enabled = false`: without it, Codex would load a global server of that name (`internal/renderer/toml_edit.go`).
+- If your own settings of Codex turn off a server that is on in a repository, and have no key for it, its entry there
+  gets `enabled = true` and keeps it. Codex puts both files together, and the one in the repository counts more
+  (`internal/renderer/codex_own.go`).
 
 **How MCPScope writes them.** Only its own entries change. All others stay as they are (`json_edit.go`, `toml_edit.go`).
 
@@ -155,6 +158,9 @@ behind the gateway, that is closed for this agent, or that each agent reaches by
 - The files hold the access token. So MCPScope gives them mode 0600, lists them in `.git/info/exclude`, and writes none
   that Git tracks or still shows (`exclude.go`). If that is `.mcp.json`, `mcpscope adopt --claude-local-fallback` uses
   `~/.claude.json` instead, or `.claude.json` in `CLAUDE_CONFIG_DIR`.
+- A rule in `.gitignore`, or `git add -f`, can show such a file to Git later. The service notices that, and
+  `mcpscope status` names the file with the command that takes the token out of Git (`internal/daemon/look_again.go`,
+  `exposed.go` and `way_out.go` in `internal/renderer/`).
 - It writes a new file and renames it, so nobody reads half of one. If another program changes the file just then,
   MCPScope starts again from the new text (`reconcileShared` in `shared.go`). For Codex, the command fails instead.
 - The service writes the files for a new worktree by itself (`internal/daemon/worktree_watcher.go`).

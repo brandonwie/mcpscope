@@ -40,6 +40,7 @@ func (f *folder) findConflicts() {
 	f.addGlobalEntries()
 	f.findLost()
 	for _, r := range f.roots {
+		f.addCodexServers(r.dir)
 		f.addUntrusted(r.dir)
 	}
 }
@@ -285,13 +286,16 @@ func (f *folder) addUntrusted(dir string) {
 	if _, err := os.Lstat(config); err != nil || f.trust == nil || f.trust.In(dir) == Trusted {
 		return
 	}
-	orElse := fmt.Sprintf("add [projects.%q] trust_level = \"trusted\" to %s.", dir, words.Path(global))
+	first, orElse := "", fmt.Sprintf("add [projects.%q] trust_level = \"trusted\" to %s.", dir, words.Path(global))
+	if f.InManifest {
+		first = BeforeTrust(f.trust.Servers().Clashes(f.m, f.Slug, dir))
+	}
 	if f.InManifest && dir == f.RepoPath && slices.Contains(f.repo.Vendors, "codex") {
 		orElse = "run: mcpscope trust " + f.Slug
 	}
 	c := f.conflict("warning", "codex_missing_trust_row", "codex", "",
 		fmt.Sprintf("Codex does not trust %s yet, so it ignores the settings in its .codex/config.toml.", words.Path(dir)),
-		"Open Codex once in that folder and accept its question, or "+orElse)
+		first+"Open Codex once in that folder and accept its question, or "+orElse)
 	c.RepoPath, c.GlobalConfigPath, c.RepoConfigPath = dir, global, config
 }
 

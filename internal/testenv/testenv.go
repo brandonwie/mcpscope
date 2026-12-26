@@ -1,9 +1,10 @@
-// Package testenv keeps a developer's Git settings and other computers out of tests. Import it for its
-// side effect from each test package that runs git. One that starts the service also gives it Dial.
+// Package testenv keeps a developer's settings of Git and agents, and other computers, out of tests. Import it for
+// its side effect from each test package that runs git. One that starts the service also gives it Dial.
 package testenv
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -14,6 +15,11 @@ import (
 func init() {
 	if err := os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull); err != nil {
 		panic(err)
+	}
+	if os.Getenv("MCPSCOPE_TEST_MAIN") == "" { // else a test runs the command itself, with folders of its own
+		if err := errors.Join(os.Setenv("CODEX_HOME", os.DevNull), os.Unsetenv("CLAUDE_CONFIG_DIR")); err != nil {
+			panic(err)
+		}
 	}
 	http.DefaultTransport.(*http.Transport).DialContext = Dial // for the sign-ins of the service
 }

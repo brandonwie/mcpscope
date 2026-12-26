@@ -89,6 +89,8 @@ type repoSync struct {
 	tries     int                // how many passes in a row left such a folder
 	next      time.Time          // when they get the next one
 	repair    time.Time          // when every folder gets one, zero when nothing changed since then
+	git       map[string]gitLook // what the last pass found in each folder, see lookAgain
+	again     time.Time          // when a change of that can start the next one
 	lasting   broker.Unwritten   // what a person has to know, empty as long as it can go away by itself
 	pass      *syncPass          // the one that is not finished, nil without one
 }
@@ -129,8 +131,11 @@ func (s *repoSync) begin(settings *manifest.Manifest, right map[string]bool) {
 		s.tries = 0
 	}
 	s.settings = settings
-	s.pass = &syncPass{right: map[string]bool{}, wrong: map[string]bool{}, first: map[string]bool{}, known: s.wrong}
+	s.pass = &syncPass{right: map[string]bool{}, wrong: map[string]bool{}, first: map[string]bool{}, known: s.wrong, git: map[string]gitLook{}}
 	maps.Copy(s.pass.right, right)
+	for folder := range right { // The pass looks at the others.
+		s.pass.git[folder] = s.git[folder]
+	}
 }
 
 // syncWorktrees writes the config files of each repository whose worktrees changed since they
@@ -161,6 +166,7 @@ func (d *Daemon) syncWorktrees(syncs map[string]*repoSync) {
 			*syncs[slug] = repoSync{}
 		default:
 			syncs[slug].update(found, more, m, d.quiet)
+			syncs[slug].lookAgain(d.gitLooks(repo.Path), m, d.retries[len(d.retries)-1])
 		}
 	}
 	d.tellUnwritten(syncs)
@@ -233,10 +239,14 @@ type syncPass struct {
 	first   map[string]bool  // the new worktrees that still wait, as Git names them
 	repair  bool             // it looks for files that somebody removed
 	emptied bool             // it left a folder alone in which somebody does that right now
-	told    broker.Unwritten // the first problem of this pass
+	codex   bool             // the file of Codex can be missing in a folder
+	told    broker.Unwritten // the first problem of this pass, or the first file in which Git sees the access token
 	news    broker.Unwritten // the first one that the activity does not know
+	exposed int              // files in which Git sees the access token
 	updated int              // files
 	took    time.Duration
+
+	git map[string]gitLook // see repoSync
 }
 
 // goFirst puts new worktrees before all others. A pass that repairs ends with them, and its folders wait
@@ -274,11 +284,11 @@ func (d *Daemon) syncTurn(slug string, s *repoSync) {
 		return
 	}
 	if err != nil { // The receipts may miss what this turn wrote, so the next pass looks at every folder.
-		p.right = nil
+		p.right, p.codex = nil, true
 		p.fail("", err, "")
 	}
 	d.recordSync(slug, p)
-	s.right, s.wrong = p.right, p.wrong
+	s.right, s.wrong, s.git = p.right, p.wrong, p.git
 	if p.emptied {
 		s.repair = time.Now().Add(max(d.quiet, 10*p.took))
 	}
@@ -291,9 +301,10 @@ func (d *Daemon) syncTurn(slug string, s *repoSync) {
 	if s.tries >= last { // Many folders can stay wrong for good. They must not keep the computer busy.
 		pause = max(pause, 100*p.took)
 	}
-	if s.tries >= last || s.lasting.Problem != "" { // Before that a Git command can still be at work there.
+	// Before the last try a Git command can still be at work there. No try takes the access token out of Git.
+	if s.tries >= last || s.lasting.Problem != "" || p.exposed > 0 {
 		s.lasting = p.told
-		s.lasting.Repo, s.lasting.Folders = slug, p.folders()
+		s.lasting.Repo, s.lasting.Folders, s.lasting.Exposed, s.lasting.Codex = slug, p.folders(), p.exposed, p.codex
 	}
 	s.next = time.Now().Add(pause)
 	s.tries++
@@ -308,7 +319,12 @@ func (d *Daemon) takeTurn(slug string, p *syncPass) error {
 	if err != nil || !getsFiles(m.Repos[slug]) {
 		return errNotNow // The next look at the manifest finds the same.
 	}
-	return d.writeIn(m.Repos[slug].Path, func(stopped func() error) error { return d.render(m, slug, p, stopped) })
+	path := m.Repos[slug].Path
+	return d.writeIn(path, func(stopped func() error) error {
+		err := d.render(m, slug, p, stopped)
+		d.keepLooks(path, p.git)
+		return err
+	})
 }
 
 // writeIn does some work in the folder of a repository, and gives up when that folder gets lost. After that a
@@ -411,19 +427,29 @@ func (d *Daemon) render(m *manifest.Manifest, slug string, p *syncPass, stopped 
 // the meantime misses nothing.
 func (p *syncPass) write(dir string, write func() ([]renderer.Action, error)) {
 	actions, err := write()
+	p.git[dir] = lookAtGit(renderer.GitFiles(dir)) // now, because MCPScope can have written its lines for Git
 	if errors.Is(err, errEmptied) {
 		p.right[dir], p.emptied = true, true
 		return
 	}
 	if err != nil {
+		p.codex = true
 		err = fmt.Errorf("MCPScope cannot write all config files in %s: %w", renderer.Tilde(dir), err)
 	}
 	repair := ""
 	for _, a := range actions {
-		if err == nil && strings.HasPrefix(a.Status, "refused") {
+		if err == nil && (a.Exposed || strings.HasPrefix(a.Status, "refused")) {
 			err = fmt.Errorf("%w %s: %s", renderer.ErrRefused, renderer.Tilde(a.Path), a.Detail)
 			repair = a.Repair
 		}
+		p.codex = p.codex || a.Vendor == "codex" && strings.HasPrefix(a.Status, "refused")
+		if !a.Exposed {
+			continue
+		}
+		if p.exposed++; p.exposed == 1 { // This counts more than a file that agents miss.
+			p.told.Problem = renderer.Tilde(a.Path) + ": " + a.Detail
+		}
+		p.told.Repair, p.told.Effect = a.Repair, a.Effect // Those of the last file are for all folders.
 	}
 	if _, gone := os.Stat(dir); err == nil || errors.Is(gone, fs.ErrNotExist) {
 		p.right[dir] = true

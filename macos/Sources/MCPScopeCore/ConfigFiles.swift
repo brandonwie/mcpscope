@@ -37,6 +37,8 @@ public struct ConfigFile: Codable, Equatable, Identifiable, Sendable {
     public let detail: String?
     /// The command that lets MCPScope write the file.
     public let repair: String?
+    /// Git sees the access token of MCPScope in it.
+    public let exposed: Bool?
 
     public var state: State {
         switch status {

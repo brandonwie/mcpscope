@@ -158,12 +158,12 @@ func agentsInTheWay(slug, folder string, agents []string, rep *renderer.Report) 
 		}
 		line := fmt.Sprintf("  %s: %s.", tilde(a.Path), a.Detail)
 		if a.Repair != "" && !strings.HasPrefix(a.Repair, "mcpscope ") {
-			line += " Repair it with: " + a.Repair
+			line += " " + a.Advice()
 		}
 		lines = append(lines, line)
 		rest = except(rest, []string{a.Vendor})
 		for _, flag := range []string{" --takeover-foreign", " --claude-local-fallback"} {
-			if strings.HasSuffix(a.Repair, flag) && !strings.Contains(flags, flag) {
+			if strings.Contains(a.Repair, flag) && !strings.Contains(flags, flag) {
 				flags += flag
 			}
 		}
@@ -238,6 +238,7 @@ func (r *agentsReport) print(m *manifest.Manifest, asked bool) {
 	if r.BackupID != "" {
 		say("Undo with: mcpscope restore %s\n", r.BackupID)
 	}
+	sayStopped(m, r.Repo)
 }
 
 // printOpened names the servers that open for an agent that comes. They open in every repository, and
