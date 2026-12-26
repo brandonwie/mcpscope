@@ -44,7 +44,7 @@ func TestTheNextCommandAfterAStop(t *testing.T) {
 		return out
 	}
 	commands := []string{"render", "render --check", "render --repo mobile-app", "on linear --repo mobile-app", "off linear --repo mobile-app",
-		"agents claude --repo mobile-app", "status", "status --repo mobile-app", "audit", "audit mobile-app", "doctor"}
+		"agents --repo mobile-app", "agents claude,codex --repo mobile-app", "agents claude --repo mobile-app", "status", "status --repo mobile-app", "audit", "audit mobile-app", "doctor"}
 	quiet := func(when string) {
 		t.Helper()
 		for _, line := range commands {
