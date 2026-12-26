@@ -254,7 +254,7 @@ func (s *Snapshot) addServers(m *manifest.Manifest, live map[string]broker.Serve
 		}
 	}
 	slugs := slices.Sorted(maps.Keys(m.Repos))
-	refused := refusedSignIns()
+	refused := RefusedSignIns()
 	s.Catalog = make([]Server, 0, len(m.Servers))
 	for _, name := range slices.Sorted(maps.Keys(m.Servers)) {
 		srv := m.Servers[name]
@@ -314,9 +314,9 @@ func accountState(st broker.ServerStatus, tier string, refused bool) string {
 	return state
 }
 
-// refusedSignIns tells which sign-ins in the vault their server does not accept any more. The
+// RefusedSignIns tells which sign-ins in the vault their server does not accept any more. The
 // daemon keeps them in a file, each with the time at which that sign-in got into the vault.
-func refusedSignIns() func(id, url string) bool {
+func RefusedSignIns() func(id, url string) bool {
 	var times map[string]int64
 	if raw, err := os.ReadFile(filepath.Join(manifest.DefaultStateDir(), "state", "refused.json")); err == nil {
 		_ = json.Unmarshal(raw, &times)

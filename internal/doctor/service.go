@@ -7,15 +7,16 @@ import (
 	"io/fs"
 	"maps"
 	"net"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/status"
+	"github.com/brandonwie/mcpscope/internal/version"
 	"github.com/brandonwie/mcpscope/internal/words"
 )
 
@@ -39,7 +40,7 @@ func (r *Report) checkService(ctx context.Context, m *manifest.Manifest) {
 		r.add(CheckResult{"broker.config", "fail", err.Error(), "The address of the service in the settings file is wrong.", "Correct the part \"broker\" of the settings file."})
 		return
 	}
-	err = client.Health(ctx)
+	info, err := client.Info(ctx)
 	opens := r.checkKeyStore(err == nil)
 	if err != nil {
 		c := CheckResult{"broker.health", "warn", fmt.Sprintf("mcpscope daemon not reachable (%s): %v", client.Transport, err), "The service does not answer.", restartService()}
@@ -61,7 +62,12 @@ func (r *Report) checkService(ctx context.Context, m *manifest.Manifest) {
 		r.add(c)
 		return
 	}
-	r.add(CheckResult{"broker.health", "ok", "connected via " + client.Transport, "The service is running.", ""})
+	health := CheckResult{"broker.health", "ok", "connected via " + client.Transport, "The service is running.", ""}
+	if info.Version != "" && status.OtherBuild(info, version.Commit()) {
+		health.Status, health.Remediation = "warn", restartService()
+		health.Message = "The service runs a different build of MCPScope (" + failure.Clean(info.Version) + ")."
+	}
+	r.add(health)
 	list, err := client.ListServers(ctx)
 	if err != nil {
 		r.add(CheckResult{"broker.servers", "warn", err.Error(), "The service did not list its servers.", restartService()})
@@ -71,11 +77,16 @@ func (r *Report) checkService(ctx context.Context, m *manifest.Manifest) {
 	for _, st := range list {
 		live[st.Name] = st
 	}
+	refused := status.RefusedSignIns()
 	for _, name := range slices.Sorted(maps.Keys(m.Servers)) {
 		srv := m.Servers[name]
 		st, known := live[srv.EffectiveBrokerID(name)]
 		if srv.UsesDaemonProxy() || srv.UsesDaemonStdio() || srv.Transport == "stdio" && known {
-			r.add(checkServer(name, srv, st, known))
+			result := checkServer(name, srv, st, known, refused)
+			if known && !st.Enabled && srv.EffectiveStdioMode() == "direct" {
+				result.Message = strings.TrimSpace(name + " is paused for Live sessions. " + status.DirectNotice(status.DirectRepos(m, name)))
+			}
+			r.add(result)
 		}
 	}
 }
@@ -87,23 +98,8 @@ func startService() string {
 	return "Start it with: mcpscope service install. On a computer without systemd: mcpscope serve"
 }
 
-// The service keeps the error of the last request to each server. A remote server writes a part of that
-// text, so a pattern for the words of the service starts at the beginning. `mcpscope status` reads it by
-// the same rules.
-const refusal = "upstream RPC error " // the server itself refused a request
-
-var (
-	// After these only a new sign-in helps. The service keeps the old one and still calls the server
-	// signed in.
-	signInRefused = regexp.MustCompile(`^(oauth sign-in required|upstream rejected OAuth token|upstream \S+ HTTP 401)$|` +
-		`^refresh token failed \(oauth sign-in required\): token endpoint (HTTP 40[013]|error)`)
-	keyRefused = regexp.MustCompile(`^upstream \S+ rejected vaulted header`)
-	requestURL = regexp.MustCompile(`\b\w+ "https?://(?:[^"\\]|\\.)*": `)
-	urlQuery   = regexp.MustCompile(`(?i)(https?://[^\s"'?#]+)[?#][^\s"']*`)
-)
-
 // checkServer says what stands between the agents and a server.
-func checkServer(name string, srv manifest.ServerConfig, st broker.ServerStatus, known bool) CheckResult {
+func checkServer(name string, srv manifest.ServerConfig, st broker.ServerStatus, known bool, refused func(string, string) bool) CheckResult {
 	check := func(status, detail, message, remediation string) CheckResult {
 		return CheckResult{"broker.server." + name, status, detail, message, remediation}
 	}
@@ -111,7 +107,7 @@ func checkServer(name string, srv manifest.ServerConfig, st broker.ServerStatus,
 	remote := srv.Transport != "stdio"
 	unsigned := slices.Contains([]string{"sign_in_required", "expired", "error"}, signIn) ||
 		!st.Authenticated && strings.Contains(strings.ToLower(st.LastError), "auth") ||
-		signIn == "authenticated" && signInRefused.MatchString(st.LastError)
+		signIn == "authenticated" && (failure.SignInRefused(st.LastError) || refused(id, srv.URL))
 	switch {
 	case !known:
 		return check("warn", "not registered in mcpscope daemon; run `mcpscope broker sync`",
@@ -122,14 +118,14 @@ func checkServer(name string, srv manifest.ServerConfig, st broker.ServerStatus,
 	case remote && signIn == "header_missing":
 		return check("warn", "missing vaulted header secret; run mcpscope vault set-header",
 			name+" needs a key.", "Save it with: "+saveKeys(name, missingKeys(srv)))
-	case remote && signIn == "vaulted_header" && keyRefused.MatchString(st.LastError):
+	case remote && signIn == "vaulted_header" && failure.KeyRefused(st.LastError):
 		return check("warn", fmt.Sprintf("upstream rejected vaulted header (HTTP 401); rotate via `mcpscope vault set-header %s <HeaderName> --value-stdin`", name),
 			"The key for "+name+" was rejected.", "Save a new one with: "+saveKeys(name, headersWith(srv, manifest.VaultedHeaderPrefix)))
 	case remote && unsigned:
 		return check("warn", fmt.Sprintf("needs login (oauth=%s); run `mcpscope broker login %s`", signIn, id),
 			name+" needs a sign-in.", "Sign in with: mcpscope login "+name)
-	case failing(st):
-		text := readable(st.LastError)
+	case failure.Matters(st.LastError, st.Connected, st.ToolCount):
+		text := failure.Clean(st.LastError)
 		return check("warn", "last request failed: "+text,
 			"The last request to "+name+" failed: "+text+".", "Test it with: mcpscope verify <repository> "+name)
 	}
@@ -140,29 +136,6 @@ func checkServer(name string, srv manifest.ServerConfig, st broker.ServerStatus,
 		detail += "stdio_mode=" + srv.EffectiveStdioMode()
 	}
 	return check("ok", detail, name+" is fine.", "")
-}
-
-// failing reports a last error that can keep agents from using the server. While the server is connected
-// and has tools, one request that it refused or that an agent gave up is harmless.
-func failing(st broker.ServerStatus) bool {
-	switch {
-	case st.LastError == "":
-		return false
-	case !st.Connected:
-		return true
-	case st.ToolCount == 0: // agents get nothing from it, unless it has no tools at all
-		return !strings.HasPrefix(st.LastError, refusal+"-32601")
-	}
-	return !strings.HasPrefix(st.LastError, refusal) && !strings.HasSuffix(st.LastError, context.Canceled.Error())
-}
-
-// readable leaves out what must not get on a screen: the address of a request, which can hold a key,
-// and the characters on which a terminal acts.
-func readable(lastError string) string {
-	text := strings.Join(strings.Fields(words.Printable(lastError)), " ")
-	text = urlQuery.ReplaceAllString(requestURL.ReplaceAllString(text, ""), "$1")
-	text, _ = manifest.RedactText(text)
-	return text
 }
 
 // headersWith names the headers of a server whose values start with prefix.

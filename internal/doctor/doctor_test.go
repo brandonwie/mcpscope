@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/doctor"
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -449,6 +450,11 @@ func TestHealthNamesWhatStopsCodex(t *testing.T) {
 // startService answers like the service of MCPScope.
 func startService(t *testing.T, servers string) {
 	t.Helper()
+	startServiceWithInfo(t, servers, "{}")
+}
+
+func startServiceWithInfo(t *testing.T, servers, info string) {
+	t.Helper()
 	socket := manifest.SocketPath(manifest.DefaultStateDir())
 	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
 		t.Fatal(err)
@@ -458,7 +464,7 @@ func startService(t *testing.T, servers string) {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("{}")) })
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(info)) })
 	mux.HandleFunc("GET /api/v1/servers", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(servers)) })
 	srv := &http.Server{Handler: mux}
 	go func() { _ = srv.Serve(ln) }()
@@ -554,7 +560,7 @@ func TestHealthReadsTheLastErrorWithCare(t *testing.T) {
 		"sentry":     {`"oauth_status":"authenticated","connected":true`, "upstream RPC error -32001: not allowed", "The last request to sentry failed: upstream RPC error -32001: not allowed."},
 		// An agent gave up, because the server never answered.
 		"notion":      {`"oauth_status":"authenticated"`, `Post "https://mcp.example.com/mcp?key=FAKE": context canceled`, "The last request to notion failed: context canceled."},
-		"notion-work": {`"oauth_status":"authenticated"`, "see https://mcp.example.com/help?id=FAKE\x1b[2J\r\nfor help", "The last request to notion-work failed: see https://mcp.example.com/help [2J for help."},
+		"notion-work": {`"oauth_status":"authenticated"`, "see https://mcp.example.com/help?id=FAKE\x1b[2J\r\nfor help", "The last request to notion-work failed: see https://mcp.example.com/help for help."},
 	}
 	var live []string
 	for name, tc := range cases {
@@ -650,5 +656,32 @@ func TestHealthNamesWhatIsOffInT3Code(t *testing.T) {
 		if got := check(settings); !slices.Equal(got, want) {
 			t.Errorf("%s:\n got  %q\n want %q", settings, got, want)
 		}
+	}
+}
+
+func TestHealthReportsAnOldServiceAndARefusedSignIn(t *testing.T) {
+	isolatedHome(t)
+	m := newManifest()
+	state := manifest.DefaultStateDir()
+	store, err := oauth.NewStore(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := m.Servers["notion"].URL
+	if err := store.Put(oauth.TokenRecord{ServerID: "notion", UpstreamURL: url, AccessToken: "made-up", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	record, ok := store.Get("notion", url)
+	if !ok {
+		t.Fatal("could not read the fixture")
+	}
+	write(t, filepath.Join(state, "state", "refused.json"), fmt.Sprintf(`{"notion":%d}`, record.UpdatedAt.UnixNano()))
+	startServiceWithInfo(t, `{"servers":[{"name":"notion","enabled":true,"authenticated":true,"oauth_status":"authenticated"}]}`, `{"version":"0.3.0"}`)
+	report := doctor.Run(context.Background(), m)
+	if c := find(t, report, "broker.health"); c.Status != "warn" || !strings.Contains(c.Message, "0.3.0") {
+		t.Errorf("the running version: %+v", c)
+	}
+	if c := find(t, report, "broker.server.notion"); c.Status != "warn" || !strings.Contains(c.Remediation, "mcpscope login notion") {
+		t.Errorf("the refused sign-in: %+v", c)
 	}
 }
