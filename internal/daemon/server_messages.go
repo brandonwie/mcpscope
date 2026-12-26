@@ -33,12 +33,20 @@ func newServerStream(req *http.Request, id string, srv manifest.ServerConfig, se
 	return serverStream{id, srv, session, proto, sentKeys(req, srv), make(chan struct{}, mostAnswers)}
 }
 
+// otherListChanged is for the lists that the service keeps beside the tools. No agent waits for this news, see initializeMCP. So it
+// is enough that the next one gets a fresh list.
+func otherListChanged(method string) bool {
+	return method == "notifications/prompts/list_changed" || method == "notifications/resources/list_changed"
+}
+
 // hear takes a message that a server sent by itself.
 func (d *Daemon) hear(ctx context.Context, from serverStream, msg rpcRequest) {
-	switch msg.Method {
-	case "notifications/tools/list_changed":
+	switch {
+	case msg.Method == "notifications/tools/list_changed":
 		d.upstreamChanged(from.id)
-	case "notifications/progress":
+	case otherListChanged(msg.Method):
+		d.cache.InvalidateServer(from.id)
+	case msg.Method == "notifications/progress":
 		var news map[string]json.RawMessage
 		_ = json.Unmarshal(hide(msg.Params, from.keys), &news)
 		if a, waits := d.proxy.askers.Load(progressOf{from.id, string(news["progressToken"])}); waits {

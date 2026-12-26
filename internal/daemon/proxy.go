@@ -656,15 +656,19 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) error {
 		d.failed(serverID, st, err, func() { st.connected = false })
 		return err
 	}
-	var tools struct{ ListChanged bool }
-	_ = json.Unmarshal(initRes.Capabilities["tools"], &tools)
+	tells := false // when a list changes
+	for _, kind := range []string{"tools", "prompts", "resources"} {
+		var list struct{ ListChanged bool }
+		_ = json.Unmarshal(initRes.Capabilities[kind], &list)
+		tells = tells || list.ListChanged
+	}
 	d.changeServer(serverID, st, func() {
 		st.upstreamSession = sessID
 		st.upstreamProto = proto
 		st.instructions = initRes.Instructions
 		st.hasResources = initRes.Capabilities != nil && len(initRes.Capabilities["resources"]) > 0 && string(initRes.Capabilities["resources"]) != "null"
 		st.hasPrompts = initRes.Capabilities != nil && len(initRes.Capabilities["prompts"]) > 0 && string(initRes.Capabilities["prompts"]) != "null"
-		st.listChanged = tools.ListChanged
+		st.listChanged = tells
 		st.connected = true
 		if !u.listing && !d.proxy.kept[st] {
 			st.lastError = ""

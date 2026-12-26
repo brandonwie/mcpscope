@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -707,5 +708,87 @@ func TestAServerGetsAnAnswerToItsQuestions(t *testing.T) {
 	}
 	if got := server.asks("9"); string(got.Result) != "{}" || got.session != "session-1" || got.version != "2025-11-25" {
 		t.Errorf("a ping on the stream for news gets %+v", got)
+	}
+}
+
+// The service keeps the prompts and the resources of a server like its tools, so it has to hear of a change of them too. A
+// server tells it on the stream of an answer or on the one for news, also when it never tells of other tools.
+func TestAChangeOfPromptsOrResourcesReachesTheAgent(t *testing.T) {
+	for method, kind := range map[string]string{"prompts/list": "prompts", "resources/list": "resources", "resources/templates/list": "resources"} {
+		for _, news := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, stream for news %t", method, news), func(t *testing.T) {
+				changed := fmt.Sprintf(`{"jsonrpc":"2.0","method":"notifications/%s/list_changed"}`, kind)
+				version := atomic.Int32{}
+				server := &wireServer{abilities: fmt.Sprintf(`"tools":{},%q:{"listChanged":true}`, kind)}
+				server.special = func(w http.ResponseWriter, msg message) bool {
+					switch msg.Method {
+					case method:
+						rpcAnswer(`"result":{"version":%d}`, version.Load())(w, msg.ID)
+					case "tools/call":
+						w.Header().Set("Content-Type", "text/event-stream")
+						fmt.Fprintf(w, "data: %s\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}\n\n", changed, msg.ID)
+					default:
+						return false
+					}
+					return true
+				}
+				_, agent := startWire(t, server)
+				list := func(want string) {
+					t.Helper()
+					if got := answerOf(t, agent.calling(t, "5", method, "{}")); !strings.Contains(got, want) {
+						t.Errorf("the agent gets %s, want %s", got, want)
+					}
+				}
+				list(`"version":0`)
+				version.Add(1)
+				list(`"version":0`)
+				if news {
+					server.news <- changed
+					server.asks("read") // so the service has read all before it
+				} else {
+					answerOf(t, agent.calling(t, "6", "tools/call", `{"name":"write"}`))
+				}
+				list(`"version":1`)
+				if n := len(server.heard(method)); n != 2 {
+					t.Errorf("the server gets %d requests for the list", n)
+				}
+			})
+		}
+	}
+}
+
+// The same for a local server, whose news comes from its process.
+func TestALocalServerChangesItsPrompts(t *testing.T) {
+	m := webApp(map[string]manifest.ServerConfig{"postgres-local": {Transport: "stdio", Command: "sh", StdioMode: "daemon_managed", AllowDaemonStdio: true, Args: []string{"-c", `
+i=0
+while [ "$i" -lt 40 ] && read -r line; do
+  i=$((i+1))
+  id=${line#*\"id\":}
+  id=${id%%,*}
+  case "$line" in
+    *notifications/initialized*) continue;;
+    *tools/call*) echo '{"jsonrpc":"2.0","method":"notifications/prompts/list_changed"}';;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":{"message":%s}}\n' "$id" "$i"
+done
+`}}})
+	repo := m.Repos["web-app"]
+	repo.Path = t.TempDir()
+	m.Repos["web-app"] = repo
+	d, _ := startQuiet(t, time.Minute, m)
+	list := func() string {
+		_, answer, _ := strings.Cut(askAt(d, "s/postgres-local", "prompts/list", "{}"), " ")
+		return answer
+	}
+	first := list()
+	if !strings.Contains(first, `"message"`) {
+		t.Fatalf("the agent gets %s", first)
+	}
+	if again := list(); again != first {
+		t.Errorf("without news the agent gets %s after %s", again, first)
+	}
+	askAt(d, "s/postgres-local", "tools/call", `{"name":"write"}`)
+	if next := list(); next == first || !strings.Contains(next, `"message"`) {
+		t.Errorf("after the news the agent gets %s", next)
 	}
 }
