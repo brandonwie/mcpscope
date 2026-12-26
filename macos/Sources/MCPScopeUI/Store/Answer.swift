@@ -69,6 +69,7 @@ extension AppStore {
         case _ where item.server == nil && item.repo == nil:
             return item.severity == .critical || snapshot?.brokerReachable == false
         case let .repo(slug):
+            if let repos = item.repos { return repos.contains(slug) }
             guard let name = item.server else { return item.repo == slug }
             // In a read-only repo agents keep their own configs, and in a missing folder there are none.
             guard let repo = repo(slug), !repo.isReadOnly, !repo.isMissing else { return false }

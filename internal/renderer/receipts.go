@@ -90,14 +90,14 @@ func (rec receipt) object(dir string) []string {
 
 type reconciler struct {
 	Options
-	noReceipts bool                   // nothing tells what MCPScope wrote for the repository
-	traces     bool                   // a file in the folder at hand shows that MCPScope wrote it
-	emptied    string                 // the last file that lost everything, or would lose it
-	git        map[string]*gitAnswers // the answers of Git about each folder
+	noReceipts bool   // nothing tells what MCPScope wrote for the repository
+	traces     bool   // a file in the folder at hand shows that MCPScope wrote it
+	emptied    string // the last file that lost everything, or would lose it
 
 	m                 *manifest.Manifest
 	slug, root, token string
 	repo              manifest.RepoConfig
+	codex             CodexServers // the settings of the person
 	report            *Report
 	files             map[string]receipt
 	save              func() error    // writes files down
@@ -106,6 +106,7 @@ type reconciler struct {
 	unlinked          bool            // an old link is gone, and the files in its place have to come
 	seenNow           []string        // files of the owner that Git saw before hide added its first line
 	exposed           map[string]bool // those that are hidden now
+	way, effect       string          // see wayOut
 	begins            bool            // see Begin
 	fresh             []newFile
 }
@@ -174,8 +175,11 @@ func (r *reconciler) run() (retErr error) {
 	if !r.clean && r.root != "" { // else the repository can come back
 		_ = r.takeBack(append(unwanted, r.leftFiles()...)) // The next Render tries it again.
 	}
-	for _, dir := range folders {
+	for i, dir := range slices.Concat(folders, r.rest(folders)) {
 		write := func() ([]Action, error) { return r.attachAll(dir, agents) }
+		if i >= len(folders) {
+			write = func() ([]Action, error) { return r.lookOnly(dir) }
+		}
 		if r.EachFolder == nil {
 			_, err = write()
 		} else {
@@ -215,6 +219,9 @@ func (r *reconciler) leaves(dir, v string) bool { return r.Leave != nil && r.Lea
 func (r *reconciler) attachAll(dir string, agents []string) ([]Action, error) {
 	before := len(r.report.Actions)
 	err := r.attachEach(dir, agents)
+	if e := r.tellExposed(dir, before); err == nil {
+		err = e
+	}
 	actions := r.report.Actions[before:]
 	slices.SortStableFunc(actions, func(a, b Action) int { return byPlaceIn(agents)(a.Vendor, b.Vendor) })
 	return actions, err
@@ -875,6 +882,9 @@ func (rec receipt) settled(key string) receipt {
 }
 
 func (r *reconciler) write(p string, old, next []byte, mode os.FileMode) (status string, err error) {
+	if r.CheckOnly || r.DryRun {
+		r.texts[p] = next
+	}
 	switch {
 	case r.CheckOnly:
 		return "drift", nil

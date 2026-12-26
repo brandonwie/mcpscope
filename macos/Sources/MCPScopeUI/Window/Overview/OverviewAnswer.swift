@@ -18,7 +18,7 @@ extension AppStore {
     private var fileProblems: [AttentionItem] {
         guard var files = configFiles.value?.files, configFiles.error == nil, !attention.contains(where: \.isAboutConfigFiles) else { return [] }
         let told = Set(attention.filter(\.missesConfigFiles).compactMap(\.repo))
-        files.removeAll { told.contains($0.repo) }
+        files.removeAll { told.contains($0.repo) || isTold($0) }
         let old = files.filter { $0.state == .outOfDate }, left = files.filter(\.isLeftAlone)
         var problems: [AttentionItem] = []
         if !old.isEmpty {

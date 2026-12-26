@@ -1,0 +1,200 @@
+package renderer
+
+import (
+	"bytes"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
+	"github.com/brandonwie/mcpscope/internal/manifest"
+)
+
+// exposure says how Git sees a config file with the access token in it.
+type exposure struct {
+	added     []string // the files that somebody added to Git
+	unwatched bool     // somebody told Git not to look at the changes in them
+	committed bool     // the last commit has them
+	rule      string   // that shows the file, see seenByGit
+}
+
+func (e exposure) reason() string {
+	if len(e.added) > 0 {
+		return "Git tracks this file with the access token of MCPScope in it, so MCPScope does not change it"
+	}
+	return "Git sees this file with the access token of MCPScope in it, because " + e.rule
+}
+
+// exposures finds the config files in a folder in which Git sees the access token. MCPScope writes no such file, but
+// version 0.3 did when a rule in .gitignore shows it, and it left the files of an agent that went. And anybody can
+// add a file to Git. The keys are agents, also those that the repository does not have.
+func (r *reconciler) exposures(wt string) map[string]exposure {
+	token := r.accessToken()
+	found := map[string]exposure{}
+	for _, v := range Agents {
+		if !r.hasInside(filepath.Join(wt, agentFiles[v][0]), token) {
+			continue
+		}
+		git := r.askGit(wt)
+		git.open.Wait()
+		e := exposure{rule: git.seen[v]}
+		if slices.Contains(git.shared, agentFiles[v][0]) && !e.inIndex(wt, v, git.shared, token) {
+			continue
+		}
+		if e.rule != "" || len(e.added) > 0 {
+			found[v] = e
+		}
+	}
+	return found
+}
+
+// accessToken is the one that is in the config files. It is "" when there is none yet.
+func (r *reconciler) accessToken() string {
+	token, _ := manifest.ReadLocalToken(r.StateDir, r.m.Broker.LocalTokenFile)
+	return token
+}
+
+// hasInside looks into a file as it is after this pass, also when the pass writes nothing. It does not look behind a
+// link: Git sees only where that leads.
+func (o Options) hasInside(path, token string) bool {
+	text, planned := o.texts[path]
+	if fi, err := os.Lstat(path); !planned && err == nil && fi.Mode().IsRegular() {
+		text, _ = os.ReadFile(path)
+	}
+	return token != "" && bytes.Contains(text, []byte(token))
+}
+
+// inIndex looks at the files of an agent that somebody added to Git. It returns false when no commit can take the
+// token along: a person can tell Git not to look at the changes in a file, with git update-index --skip-worktree or
+// --assume-unchanged, and Git has the file without the token.
+func (e *exposure) inIndex(wt, v string, shared []string, token string) bool {
+	ask := func(args ...string) string {
+		out, _ := gitrepo.Command(wt, args...).Output()
+		return string(out)
+	}
+	file := agentFiles[v][0]
+	// The flag is S for the first of these options and a small letter for the second one.
+	flag, _, _ := strings.Cut(ask("ls-files", "-v", "--", file), " ")
+	if e.unwatched = flag == "S" || flag != strings.ToUpper(flag); e.unwatched && !strings.Contains(ask("cat-file", "blob", ":./"+file), token) {
+		return false
+	}
+	e.committed = ask("cat-file", "-t", "HEAD:./"+file) != ""
+	for _, file := range shared {
+		if strings.HasPrefix(file+"/", hiddenFiles[v]+"/") {
+			e.added = append(e.added, ShellPath(file))
+		}
+	}
+	return true
+}
+
+// tellExposed names these files in the report. first is where the actions for the folder begin.
+func (r *reconciler) tellExposed(wt string, first int) error {
+	if r.clean || r.lock != "" || r.trial {
+		return nil
+	}
+	found := r.exposures(wt)
+	if r.agents != nil {
+		maps.DeleteFunc(found, func(v string, _ exposure) bool { return !slices.Contains(r.agents, v) })
+	}
+	if len(found) == 0 {
+		return r.hideAgain(wt, first)
+	}
+	if r.way == "" {
+		r.way, r.effect = r.wayOut()
+	}
+	actions := r.report.Actions[first:]
+	for i, a := range actions {
+		if e, ok := found[a.Vendor]; ok && a.refused() || a.Status == "refused_tracked" {
+			if a.Repair, a.Effect, a.Exposed = r.way, r.effect, ok; ok {
+				a.Detail = e.reason()
+			}
+			actions[i] = a
+			delete(found, a.Vendor)
+		}
+	}
+	for _, v := range sortedKeys(found) { // MCPScope does not need these files
+		r.report.Actions = append(r.report.Actions, Action{Repo: r.slug, Vendor: v, Path: filepath.Join(wt, hiddenFiles[v]),
+			Status: "unchanged", Detail: found[v].reason(), Repair: r.way, Effect: r.effect, Exposed: true})
+	}
+	return r.hideAgain(wt, first)
+}
+
+// hideAgain brings back a line of MCPScope in .git/info/exclude that is gone while the file still has the access
+// token. Somebody can empty the file with the lines, and a new `git init` makes another one. A check only tells it.
+func (r *reconciler) hideAgain(wt string, first int) error {
+	exclude, _, err := ExcludeFile(wt, "claude")
+	lines := r.files[exclude].Lines
+	if err != nil || len(linesIn(exclude, lines)) == len(lines) {
+		return nil
+	}
+	token := r.accessToken()
+	for _, v := range Agents {
+		_, line, _ := ExcludeFile(wt, v)
+		path := filepath.Join(wt, agentFiles[v][0])
+		if !slices.Contains(lines, line) || len(linesIn(exclude, []string{line})) > 0 || !r.hasInside(path, token) {
+			continue
+		}
+		if !r.CheckOnly && !r.DryRun {
+			if err := r.hide(wt, v); err != nil {
+				return err
+			}
+			continue
+		}
+		a := Action{Repo: r.slug, Vendor: v, Path: path, Status: "would_update", Exposed: true, Repair: "mcpscope render --repo " + r.slug,
+			Detail: "Git sees this file with the access token of MCPScope in it, because " + Tilde(exclude) + " has no line for it any more"}
+		if r.CheckOnly {
+			a.Status, r.report.Drifted = "drift", true
+		}
+		actions := r.report.Actions[first:]
+		switch i := slices.IndexFunc(actions, func(a Action) bool { return a.Path == path }); {
+		case ignored(wt, agentFiles[v][0]) || i >= 0 && actions[i].refused():
+		case i >= 0:
+			actions[i] = a
+		default:
+			r.report.Actions = append(r.report.Actions, a)
+		}
+	}
+	return nil
+}
+
+// ignored reports whether Git leaves a file out as things are now. The person can have a rule of their own for it.
+func ignored(wt, file string) bool {
+	return gitrepo.Command(wt, "check-ignore", "-q", "--", file).Run() == nil
+}
+
+// rest returns the folders that only the receipts know and that belong to no repository of the manifest now.
+// Version 0.3 wrote its files into the main folder and every worktree, also when only one of them was connected.
+func (r *reconciler) rest(folders []string) (dirs []string) {
+	if r.clean || r.agents != nil || r.New != nil {
+		return nil
+	}
+	for _, key := range sortedKeys(r.files) {
+		dir := r.files[key].folder(key)
+		if _, err := os.Stat(key); err == nil && dir != "" && !slices.Contains(folders, dir) && !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	if len(dirs) == 0 {
+		return nil // as nearly always
+	}
+	for slug := range r.m.Repos {
+		if slug != r.slug {
+			others := Folders(r.m, slug)
+			dirs = slices.DeleteFunc(dirs, func(dir string) bool { return slices.Contains(others, dir) })
+		}
+	}
+	return dirs
+}
+
+// lookOnly looks for the access token in a folder that gets no files: see rest.
+func (r *reconciler) lookOnly(dir string) ([]Action, error) {
+	if !r.CheckOnly && !r.DryRun {
+		r.lock = gitrepo.Settled(dir, time.Second)
+	}
+	before := len(r.report.Actions)
+	err := r.tellExposed(dir, before)
+	return r.report.Actions[before:], err
+}
