@@ -207,6 +207,9 @@ func TestNamesThatLookLikeTheNameOfAKey(t *testing.T) {
 		`{"my-secret": {"url": "x", "tokens": {"url": "` + key + `"}}}`:        `{"my-secret": {"url": "x", "tokens": {"url": "[REDACTED]"}}}`,
 		`{"secrets": {"github": "` + key + `", "ports": {"url": "x"}}}`:        `{"secrets": {"github": "[REDACTED]", "ports": {"url": "[REDACTED]"}}}`,
 		`{"my-secret": {"value": "` + key + `"}}`:                              `{"my-secret": {"value": "[REDACTED]"}}`,
+		// The address of a key makes no server of it.
+		`{"refresh_token": {"value": "` + key + `", "url": "https://example.com/refresh"}}`: `{"refresh_token": {"value": "[REDACTED]", "url": "[REDACTED]"}}`,
+		`{"secret": {"command": "op", "args": ["read"], "value": "` + key + `"}}`:           `{"secret": {"command": "[REDACTED]", "args": ["[REDACTED]"], "value": "[REDACTED]"}}`,
 	} {
 		if shown, _ := RedactText(text); shown != want {
 			t.Errorf("got  %s\nwant %s", shown, want)
