@@ -187,6 +187,8 @@ func (r *Report) checkFiles(m *manifest.Manifest) (repairs []string) {
 			repairs = append(repairs, a.Path)
 		case strings.HasPrefix(a.Status, "refused"), a.Exposed:
 			refused.add(file+" ("+a.Detail+")", "mcpscope audit "+folder)
+		case a.Status == "two_writers":
+			r.add(CheckResult{"render.two_writers", "warn", "another access token in the config files of " + a.Repo, file + ": " + a.Detail + ".", a.Advice()})
 		case a.Status == "skipped_missing":
 			gone.add(a.Repo, "mcpscope remove-repo "+a.Repo)
 		}

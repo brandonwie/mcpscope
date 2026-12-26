@@ -268,10 +268,14 @@ const (
 // author tells who wrote an entry. old is the text of the file.
 func (r *reconciler) author(t sharedJSON, rec receipt, old []byte, name string, now fileEntry) author {
 	if hash, known := rec.Servers[name]; known {
-		if slices.Contains(now.hashes, hash) || r.asWritten(t.vendor, t.wt, name, now.value) {
+		if slices.Contains(now.hashes, hash) {
 			return ours
 		}
-		return changed
+		if !r.asWritten(t.vendor, t.wt, name, now.value) {
+			return changed
+		}
+		r.second = r.second || r.fromAnother(now.value)
+		return ours
 	}
 	passed := rec.Passthrough
 	if t.whole {
@@ -294,6 +298,14 @@ func (r *reconciler) author(t sharedJSON, rec receipt, old []byte, name string, 
 		return changed
 	}
 	return theirs
+}
+
+// fromAnother reports whether an entry has the access token of another MCPScope.
+func (r *reconciler) fromAnother(value any) bool {
+	entry, _ := value.(map[string]any)
+	headers, _ := entry["headers"].(map[string]any)
+	token, _ := headers["Authorization"].(string)
+	return !r.clean && token != "" && token != "Bearer "+r.token
 }
 
 func decodeEntry(raw []byte) (value any) {

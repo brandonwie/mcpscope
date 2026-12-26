@@ -109,6 +109,7 @@ type reconciler struct {
 	exposed           map[string]bool // those that are hidden now
 	way, effect       string          // see wayOut
 	begins            bool            // see Begin
+	second            bool            // a second MCPScope writes the same files
 	fresh             []newFile
 }
 
@@ -195,6 +196,11 @@ func (r *reconciler) run() (retErr error) {
 	}
 	if exposed := slices.DeleteFunc(r.seenNow, func(path string) bool { return !r.exposed[path] }); len(exposed) > 0 {
 		_ = r.action("all", r.root, "hidden", exposedNote(exposed))
+	}
+	if r.second {
+		r.report.Actions = append(r.report.Actions, Action{Repo: r.slug, Vendor: "all", Path: r.root, Status: "two_writers",
+			Detail: "another MCPScope, for example of a second computer, also writes the config files here, and agents can use only the last one",
+			Effect: "Disconnect the folder on one of the two.", Repair: "mcpscope remove-repo " + r.slug})
 	}
 	if !r.clean {
 		return nil
@@ -332,15 +338,15 @@ func (r *reconciler) saveReceipts(path string, old []byte) ([]byte, error) {
 	if bytes.Equal(old, data) {
 		return old, nil
 	}
+	if err := manifest.PrivateDir(filepath.Dir(filepath.Dir(path))); err != nil {
+		return nil, FileError(path, err)
+	}
 	return data, atomicWriteFile(path, data, 0600)
 }
 
 // PutReceiptsBack restores what MCPScope knows about the files of a repository when a backup puts them
 // back. saved are the receipts of that time by the name of their repository, back tells which of them are
 // right again, and name is what the repository is called from now on. back gets the name that a receipt is
-	if err := manifest.PrivateDir(filepath.Dir(filepath.Dir(path))); err != nil {
-		return nil, FileError(path, err)
-	}
 // from, its key, and the folder of the repository or worktree that it is about, or an exclude file and "".
 // The lines there come back too, because the files that they hide can hold the access token.
 func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved map[string][]byte, back func(from, key, folder string) bool, opts Options) error {
