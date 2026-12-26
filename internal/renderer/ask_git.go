@@ -62,6 +62,26 @@ func (r *reconciler) knowGit(wt string, g *gitAnswers) {
 	r.git[wt] = g
 }
 
+// GitFiles returns the files that decide which config files Git can see in a folder: the index, and each place for
+// rules. As long as none of them comes, changes or goes, the last look at the folder counts.
+func GitFiles(dir string) (files []string) {
+	place, err := gitrepo.Locate(dir)
+	if err != nil {
+		return nil // MCPScope refuses to write there, so it tries again anyway.
+	}
+	files = append(files, gitrepo.IndexFile(place.Top), filepath.Join(place.Common, "info", "exclude"))
+	for _, v := range Agents {
+		for up := filepath.Dir(agentFiles[v][0]); up != "."; up = filepath.Dir(up) {
+			files = append(files, filepath.Join(dir, up, ".gitignore"))
+		}
+	}
+	for up := dir; ; up = filepath.Dir(up) {
+		if files = append(files, filepath.Join(up, ".gitignore")); len(up) <= len(place.Top) {
+			return files
+		}
+	}
+}
+
 // shares reports whether Git shares the config of an agent, a file in its folder, or a link in the place of a
 // folder above it.
 func (g *gitAnswers) shares(v string) bool {

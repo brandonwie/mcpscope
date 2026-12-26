@@ -129,6 +129,7 @@ type Repo struct {
 	oldKey    bool             // an agent there has an old key
 	repair    string           // for its config files, which have an old key too. A new start alone does not help then
 	trust     string           // whether Codex uses its config files, in the words of audit.CodexTrust.Of
+	codexRow
 }
 
 // Collect reads the manifest, the repo folders and the daemon. When no daemon answers
@@ -406,7 +407,7 @@ func (s *Snapshot) addRepos(m *manifest.Manifest) {
 		row.AbsPath, row.PathExists = locate(r.Path)
 		row.Worktrees = worktrees(row.AbsPath)
 		if row.PathExists {
-			row.trust = trust.Of(r)
+			row.askCodex(m, trust)
 		}
 		if i := slices.IndexFunc(s.unwritten, func(u broker.Unwritten) bool { return u.Repo == slug }); i >= 0 {
 			row.unwritten = s.unwritten[i]

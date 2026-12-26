@@ -63,8 +63,15 @@ private struct AnswerLine: View {
         let fix = Button(line.button ?? problem.buttonTitle) { store.fix(problem) }
             .disabled(line.glyph != .working && store.isFixing(problem))
         if problem.action == nil, problem.server == server.name {
-            // Nothing repairs it from here. A test tells if the server still fails.
-            if !problem.isRemark { testButton }
+            if !problem.isRemark {
+                // Nothing repairs it from here. A test tells if the server still fails.
+                testButton
+            } else if problem.code == "off_in_codex" {
+                Button(TestProblem.Repair.rewriteFiles.title) { store.rewriteConfigFiles() }
+                    .disabled(store.isPending(.global(.configFiles)))
+            } else {
+                CopyCommandButton(problem.command)
+            }
         } else if isHeadline, line.glyph != .paused {
             fix.buttonStyle(.borderedProminent)
         } else {

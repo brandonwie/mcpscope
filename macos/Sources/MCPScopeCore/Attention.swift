@@ -25,6 +25,8 @@ public struct AttentionItem: Codable, Equatable, Identifiable, Sendable {
     public let detail: String
     public let server: String?
     public let repo: String?
+    /// Where a problem of `server` is. Nil when that is each repository in which agents use the server.
+    public let repos: [String]?
     /// Nil when no single command repairs it, or when a newer CLI names an action this app does not know.
     public let action: Action?
     /// The CLI command that does the same as `action`.
@@ -45,17 +47,18 @@ public struct AttentionItem: Codable, Equatable, Identifiable, Sendable {
     public func isTrouble(of server: String) -> Bool { self.server == server && severity != .info && !isRemark }
 
     enum CodingKeys: String, CodingKey {
-        case code, severity, title, detail, server, repo, action, command
+        case code, severity, title, detail, server, repo, repos, action, command
     }
 
     public init(code: String, severity: Severity, title: String, detail: String, server: String? = nil, repo: String? = nil,
-                action: Action? = nil, command: String) {
+                repos: [String]? = nil, action: Action? = nil, command: String) {
         self.code = code
         self.severity = severity
         self.title = title
         self.detail = detail
         self.server = server
         self.repo = repo
+        self.repos = repos
         self.action = action
         self.command = command
     }
@@ -72,6 +75,7 @@ public struct AttentionItem: Codable, Equatable, Identifiable, Sendable {
         detail = try text(.detail) ?? ""
         server = try text(.server)
         repo = try text(.repo)
+        repos = try c.decodeIfPresent([String].self, forKey: .repos)
         action = try text(.action).flatMap(Action.init)
         command = try text(.command) ?? ""
     }

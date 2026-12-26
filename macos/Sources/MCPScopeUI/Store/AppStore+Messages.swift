@@ -252,6 +252,13 @@ extension AttentionItem {
     /// Some config files of `repo` could not be written. The servers are fine, but agents in these folders miss them.
     var missesConfigFiles: Bool { code == "files_not_written" }
 
+    /// Git sees the access token of MCPScope in config files of `repo`. This is the button that does what the command does.
+    /// The app runs no Git command, so there can be none.
+    var tokenRepair: TestProblem.Repair? {
+        guard code == "git_sees_token" else { return nil }
+        return command.hasPrefix("mcpscope adopt ") ? .review : command.hasPrefix("mcpscope render") ? .rewriteFiles : nil
+    }
+
     /// The title for the button that calls `AppStore.fix(_:)`.
     public var buttonTitle: String {
         switch action {

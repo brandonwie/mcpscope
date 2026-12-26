@@ -105,7 +105,7 @@ extension DoctorCheck {
 
     /// The command at the end of the advice, for Copy Command. Nil when there is none, or a list of several.
     var advisedCommand: String? {
-        guard let command = remediation?.firstMatch(of: #/: ((?:mcpscope|cp|mv|chmod) .+)$/#)?.1 else { return nil }
+        guard let command = remediation?.firstMatch(of: #/: ((?:mcpscope|codex mcp remove|cp|mv|chmod) .+)$/#)?.1 else { return nil }
         return command.ranges(of: "mcpscope ").count > 1 ? nil : String(command)
     }
 }

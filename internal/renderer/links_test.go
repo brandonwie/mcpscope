@@ -75,7 +75,7 @@ func TestThePluginOfB3IsNamedAndNotTakenFromGit(t *testing.T) {
 	if err != nil || !rep.Refused {
 		t.Fatalf("%+v %v", rep, err)
 	}
-	want := "~/web-app/.agents/plugins/b3-repo-mcp: Git shares the plugin b3-repo-mcp of B3, which already gives Antigravity its servers, so MCPScope does not take its place. Repair it with: mcpscope adopt ~/web-app --vendors claude,codex,opencode"
+	want := "~/web-app/.agents/plugins/b3-repo-mcp: Git shares the plugin b3-repo-mcp of B3, which already gives Antigravity its servers, so MCPScope does not take its place. Repair it with: mcpscope adopt ~/web-app --takeover-foreign --vendors claude,codex,opencode"
 	if err := rep.RefusedError(); !strings.HasSuffix(err.Error(), want) {
 		t.Error(err)
 	}

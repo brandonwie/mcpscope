@@ -120,6 +120,7 @@ func (r *reconciler) place(dir, v string) error {
 
 func beginner(m *manifest.Manifest, slug string, opts Options) *reconciler {
 	r := lookAt(m, slug, opts)
+	r.codex, _ = codexServers(opts.forAllWork("codex")) // the first file turns a server on too
 	r.begins, r.report, r.files, r.save = true, &Report{}, map[string]receipt{}, func() error { return nil }
 	return r
 }

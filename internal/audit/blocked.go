@@ -10,6 +10,9 @@ import (
 	"github.com/brandonwie/mcpscope/internal/words"
 )
 
+// allFine ends the text about a connected folder as long as nothing below it says something else.
+const allFine = "Its config files point to MCPScope. Test a server to be sure."
+
 // AddBlockedFiles adds the config files of connected repositories that MCPScope may not write any
 // more, for example after a change by hand. They stop each switch that has to change them.
 func AddBlockedFiles(rep *Report, m *manifest.Manifest) {
@@ -23,15 +26,23 @@ func AddBlockedFiles(rep *Report, m *manifest.Manifest) {
 			rep.addBlocked(r, ShadowConflict{Message: "MCPScope could not check the config files: " + err.Error() + "."})
 			continue
 		}
+		exposed := 0
 		for _, a := range plan.Actions {
-			if !strings.HasPrefix(a.Status, "refused") || r.names(a) {
+			if !a.Exposed && (!strings.HasPrefix(a.Status, "refused") || r.names(a)) {
 				continue
 			}
 			c := ShadowConflict{Vendor: a.Vendor, RepoConfigPath: a.Path, Message: fmt.Sprintf("%s: %s.", words.Path(a.Path), a.Detail)}
-			if a.Repair != "" {
-				c.Remediation = "Repair it with: " + a.Repair
-			}
+			c.Remediation = a.Advice()
 			rep.addBlocked(r, c)
+			if a.Exposed {
+				exposed++
+				r.correct(a, rep.Conflicts)
+			}
+		}
+		if exposed == 1 {
+			r.Explanation = strings.Replace(r.Explanation, allFine, "But Git sees the access token of MCPScope in one of its files.", 1)
+		} else if exposed > 1 {
+			r.Explanation = strings.Replace(r.Explanation, allFine, fmt.Sprintf("But Git sees the access token of MCPScope in %d of its files.", exposed), 1)
 		}
 	}
 }
@@ -42,6 +53,20 @@ func (rep *Report) addBlocked(r *RepoAudit, c ShadowConflict) {
 	r.Conflicts = append(r.Conflicts, c)
 	rep.Conflicts = append(rep.Conflicts, c)
 	rep.Summary.CriticalCount++
+}
+
+// correct also gives the way out for a file with the access token to the finding about a file that is shared in Git.
+// The usual one gives the agent its servers in another way, and then the token stays in Git.
+func (r *RepoAudit) correct(a renderer.Action, all []ShadowConflict) {
+	advice := words.Printable(a.Advice())
+	for _, list := range [][]ShadowConflict{r.Conflicts, all} {
+		for i, c := range list {
+			if c.Code == "git_tracked_team_config" && c.RepoConfigPath == a.Path {
+				r.Explanation = strings.Replace(r.Explanation, c.Remediation, advice, 1)
+				list[i].Remediation = advice
+			}
+		}
+	}
 }
 
 // names reports whether another finding tells the same about a file already, with a way out.
