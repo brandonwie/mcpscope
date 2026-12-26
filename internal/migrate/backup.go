@@ -76,6 +76,7 @@ type BackupRecord struct {
 	CreatedPaths  []string       `json:"created_paths,omitempty"`
 	CompletedAt   string         `json:"completed_at,omitempty"` // empty when the change was stopped in the middle
 	RestoredAt    string         `json:"restored_at,omitempty"`
+	bundle        string         // backup folder on disk, populated when read from stateDir
 }
 
 // kindOf names the change behind a backup. Up to version 0.3 the record did not say it.
@@ -123,13 +124,49 @@ func (rec *BackupRecord) Later(all []BackupRecord) (later *BackupRecord) {
 }
 
 // replaces reports whether the work of an older change of the same thing is over. After a change that did nothing it
-// is not. Neither is it after an import that took other servers out of the global configs: only the older backup has
-// its ones, and to bring them back breaks nothing.
+// is not. Neither is it after an import that covered other servers: only the older backup has its ones (or knows about
+// keys written to the vault before the stop), and to bring them back breaks nothing.
 func (rec *BackupRecord) replaces(old *BackupRecord) bool {
-	if taken := old.pruned(); old.isImport() && len(taken) > 0 {
-		return slices.ContainsFunc(rec.pruned(), func(entry string) bool { return slices.Contains(taken, entry) })
+	if rec.RestoreOf != "" && rec.RestoreOf == old.ID {
+		return slices.ContainsFunc(rec.Items, func(item BackedUpItem) bool { return item.changed() })
+	}
+	if old.isImport() {
+		if taken := old.pruned(); len(taken) > 0 {
+			return slices.ContainsFunc(rec.pruned(), func(entry string) bool { return slices.Contains(taken, entry) })
+		}
+		if planned := old.importServers(); len(planned) > 0 {
+			got := rec.importServers()
+			return len(got) > 0 && !slices.ContainsFunc(planned, func(name string) bool { return !slices.Contains(got, name) })
+		}
 	}
 	return slices.ContainsFunc(rec.Items, func(item BackedUpItem) bool { return item.changed() })
+}
+
+// importServers returns the servers that an import added or changed in manifest.json,
+// or pruned from global configs.
+func (rec *BackupRecord) importServers() (names []string) {
+	add := func(name string) {
+		if name != "" && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	for _, item := range rec.Items {
+		if item.Kind == "global_config" {
+			for _, e := range item.Removed {
+				add(e.Name)
+			}
+		}
+	}
+	if rec.bundle != "" {
+		if before, after, err := rec.manifests(rec.bundle); err == nil && before != nil && after != nil {
+			for name, srv := range after.Servers {
+				if prev, had := before.Servers[name]; !had || !sameJSON(prev, srv) {
+					add(name)
+				}
+			}
+		}
+	}
+	return names
 }
 
 // changed reports whether a finished change left something else at a place, also when a backup of an older version
@@ -361,6 +398,7 @@ func readBackups(stateDir string) (out []BackupRecord, damaged []string, err err
 			continue
 		}
 		rec.Kind = rec.kindOf()
+		rec.bundle = filepath.Join(root, e.Name())
 		out = append(out, rec)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt > out[j].CreatedAt })
@@ -401,6 +439,7 @@ func readReceipt(stateDir, backupID string) (*BackupRecord, error) {
 		return nil, fmt.Errorf("parse backup receipt: %w", err)
 	}
 	rec.Kind = rec.kindOf()
+	rec.bundle = bundleDir
 	if rec.CompletedAt == "" {
 		if err := rec.catchUp(bundleDir); err != nil {
 			return nil, fmt.Errorf("read backup receipt %s: %w", backupID, err)
