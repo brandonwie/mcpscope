@@ -88,15 +88,15 @@ func (r *disallowReport) change(path string) error {
 				if !listed || len(repo.Vendors) == 0 {
 					continue
 				}
-				check, err := renderer.Render(after, renderer.Options{RepoFilter: slug, CheckOnly: true})
-				if err != nil || !check.Drifted {
+				stale := renderer.StaleDaemonAgents(after, slug, r.Server, renderer.Options{})
+				if len(stale) == 0 {
 					continue
 				}
 				r.had = true
 				if toggle.Enabled {
 					r.ChangedRepos = append(r.ChangedRepos, slug)
 				}
-				rep, err := renderer.Render(after, renderer.Options{RepoFilter: slug, EnsureExclude: true})
+				rep, err := renderer.RenderAgents(after, slug, stale, renderer.Options{EnsureExclude: true})
 				if err != nil {
 					failed = errors.Join(failed, err)
 					continue

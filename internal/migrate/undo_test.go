@@ -736,8 +736,16 @@ func TestBackupsOfVersion03FollowTheSameRules(t *testing.T) {
 		s.git(web, "add", "-f", b3Plugin)
 		s.must(os.RemoveAll(filepath.Join(web, b3Plugin)))
 		s.asVersion03(id)
-		if rep := s.restore(id); s.read(skill) != "not committed\n" || len(rep.Skipped) != 0 {
-			t.Errorf("the plugin did not come back: %q", rep.Skipped)
+		rep := s.restore(id)
+		if s.read(skill) != "" {
+			t.Errorf("restore wrote into a tracked plugin folder: %q", s.read(skill))
+		}
+		joined := strings.Join(rep.Skipped, "\n")
+		if !strings.Contains(joined, b3Plugin) || !strings.Contains(joined, id) {
+			t.Errorf("expected refusal naming plugin and backup %s, got: %q", id, joined)
+		}
+		if s.backup(id).RestoredAt != "" {
+			t.Errorf("backup marked restored despite skipped tracked plugin")
 		}
 	})
 	t.Run("connect over files that lost a server since then", func(t *testing.T) {

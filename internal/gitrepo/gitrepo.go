@@ -5,11 +5,13 @@ package gitrepo
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // ErrNotGit reports a folder outside every Git working tree. See Borrowed for one that has only the .git of another one.
@@ -60,26 +62,32 @@ func locateFrom(top string) (Place, error) {
 }
 
 // locateAll returns the working tree that holds dir followed by every enclosing Git working tree
-// strictly above it up to the filesystem root. Walking upward performs only stat calls.
+// strictly above it up to the filesystem root that could track files under dir. Walking upward
+// performs only stat/read calls and returns an error naming the enclosing folder if an enclosing
+// .git cannot be read.
 func locateAll(dir string) ([]Place, error) {
 	first, err := Locate(dir)
 	if err != nil {
 		return nil, err
+	}
+	targetDir := first.Top
+	if abs, err := filepath.Abs(dir); err == nil {
+		if real, err := filepath.EvalSymlinks(abs); err == nil {
+			targetDir = real
+		} else {
+			targetDir = abs
+		}
 	}
 	places := []Place{first}
 	for cur := filepath.Dir(first.Top); ; {
 		if cur == first.Top {
 			return places, nil
 		}
-		common, linked, other := look(cur)
-		if other != "" {
-			return nil, &Borrowed{other}
+		outer, ok, err := lookEnclosing(cur, targetDir)
+		if err != nil {
+			return nil, err
 		}
-		if common != "" {
-			outer := Place{Top: cur, Main: cur, Common: common}
-			if main := filepath.Dir(common); linked && filepath.Join(main, ".git") == common && !isBare(common) {
-				outer.Main = main
-			}
+		if ok {
 			places = append(places, outer)
 		}
 		parent := filepath.Dir(cur)
@@ -90,6 +98,71 @@ func locateAll(dir string) ([]Place, error) {
 	}
 }
 
+// lookEnclosing checks whether cur has a Git folder that could track paths inside targetDir.
+// An unreadable .git fails closed and names cur. A Borrowed .git whose explicit core.worktree
+// does not enclose targetDir, or a bare repository without a worktree, cannot track targetDir
+// and is skipped; otherwise cur is returned so Git can be asked once whether it tracks the path.
+func lookEnclosing(cur, targetDir string) (Place, bool, error) {
+	dotGit := filepath.Join(cur, ".git")
+	fi, err := os.Stat(dotGit)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return Place{}, false, nil
+	}
+	if err != nil {
+		return Place{}, false, fmt.Errorf("cannot read Git folder in %s: %w", cur, err)
+	}
+	var own string
+	if fi.IsDir() {
+		own = dotGit
+	} else {
+		raw, readErr := os.ReadFile(dotGit)
+		if readErr != nil {
+			return Place{}, false, fmt.Errorf("cannot read Git folder in %s: %w", cur, readErr)
+		}
+		path, ok := strings.CutPrefix(string(raw), "gitdir:")
+		if path = strings.TrimSpace(path); !ok || path == "" {
+			return Place{}, false, nil
+		}
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(cur, path)
+		}
+		own = filepath.Clean(path)
+	}
+	if _, err := os.Stat(filepath.Join(own, "HEAD")); errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return Place{}, false, nil
+	} else if err != nil {
+		return Place{}, false, fmt.Errorf("cannot read Git folder in %s: %w", cur, err)
+	}
+	common, linked := own, false
+	way := filepath.Join(own, "commondir")
+	if _, err := os.Lstat(way); !errors.Is(err, os.ErrNotExist) {
+		linked = true
+		common = ReadPath(way, "")
+		if _, err := os.Stat(common); err != nil {
+			common = filepath.Dir(filepath.Dir(own))
+		}
+		if real, err := filepath.EvalSymlinks(common); err == nil {
+			common = real
+		}
+	}
+	if wt := workTree(own); wt != "" {
+		if realWT, err := filepath.EvalSymlinks(wt); err == nil {
+			wt = realWT
+		}
+		rel, relErr := filepath.Rel(wt, targetDir)
+		if relErr != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+			return Place{}, false, nil
+		}
+	} else if isBare(common) {
+		return Place{}, false, nil
+	}
+	outer := Place{Top: cur, Main: cur, Common: common}
+	if main := filepath.Dir(common); linked && filepath.Join(main, ".git") == common && !isBare(common) {
+		outer.Main = main
+	}
+	return outer, true, nil
+}
+
 // Enclosing returns every Git working tree strictly enclosing the one that holds dir.
 func Enclosing(dir string) []Place {
 	places, err := locateAll(dir)
@@ -97,6 +170,16 @@ func Enclosing(dir string) []Place {
 		return nil
 	}
 	return places[1:]
+}
+
+// EnclosingPlaces returns every Git working tree strictly enclosing the one that holds dir,
+// or an error naming the enclosing folder if an enclosing .git cannot be read.
+func EnclosingPlaces(dir string) ([]Place, error) {
+	places, err := locateAll(dir)
+	if err != nil || len(places) <= 1 {
+		return nil, err
+	}
+	return places[1:], nil
 }
 
 // Bare returns the bare repository that dir is or is in, or "". Locate finds no working tree there, unless the repository is

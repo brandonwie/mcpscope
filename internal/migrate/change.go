@@ -493,8 +493,10 @@ func (c *change) rollbackGuard(item *BackedUpItem, retry bool) (func() error, er
 	if dir == "" {
 		return nil, nil
 	}
-	if _, locErr := gitrepo.Locate(dir); errors.Is(locErr, gitrepo.ErrNotGit) {
+	if _, locErr := gitrepo.Locate(dir); gitrepo.IsOutside(locErr) {
 		return nil, nil
+	} else if locErr != nil {
+		return nil, fmt.Errorf("Git gave no answer: %w", locErr)
 	}
 	var lock string
 	if retry {

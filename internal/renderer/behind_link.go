@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
+	"syscall"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 )
@@ -49,32 +49,90 @@ func (r *reconciler) moved(wt, v string) string {
 	return path
 }
 
-// WhyShared says why MCPScope keeps its access token out of a file that can be in a repository of its owner: Git shares it
-// there, or does not say so. A file that is in no repository is shared by nobody.
-func WhyShared(path string) string {
-	dir := filepath.Dir(path)
-	var other *gitrepo.Borrowed // Git works in such a folder too
-	if _, err := gitrepo.Locate(dir); errors.Is(err, gitrepo.ErrNotGit) && !errors.As(err, &other) || errors.Is(err, os.ErrNotExist) {
-		return ""
+// ResolveTarget resolves path behind symlinks, even when the target or its parent folder does
+// not exist yet. It returns an error when the links form a loop.
+func ResolveTarget(path string) (string, error) {
+	real, ok := resolveLink(path)
+	if !ok {
+		return "", fmt.Errorf("too many symbolic links at %s", Tilde(path))
 	}
-	tracked, err := GitTracked(dir, filepath.Base(path))
+	return real, nil
+}
+
+// ExistingBase returns the deepest existing directory at or above filepath.Dir(target) and the
+// slash-separated relative path from that directory to target. It fails closed on non-ENOENT
+// stat errors or when an existing ancestor is not a directory.
+func ExistingBase(target string) (base, rel string, err error) {
+	abs, err := filepath.Abs(target)
+	if err != nil {
+		return "", "", err
+	}
+	base = filepath.Dir(abs)
+	parts := []string{filepath.Base(abs)}
+	for {
+		fi, statErr := os.Stat(base)
+		if statErr == nil {
+			if !fi.IsDir() {
+				return "", "", fmt.Errorf("%s is not a directory", Tilde(base))
+			}
+			if real, err := filepath.EvalSymlinks(base); err == nil {
+				base = real
+			}
+			slices.Reverse(parts)
+			return base, filepath.ToSlash(filepath.Join(parts...)), nil
+		}
+		if !errors.Is(statErr, os.ErrNotExist) && !errors.Is(statErr, syscall.ENOTDIR) {
+			return "", "", statErr
+		}
+		parent := filepath.Dir(base)
+		if parent == base {
+			return "", "", statErr
+		}
+		parts = append(parts, filepath.Base(base))
+		base = parent
+	}
+}
+
+// WhyShared says why MCPScope keeps its access token out of a file that can be in a repository of its owner: Git shares it
+// there, would see it there, or cannot be asked. A file that is in no repository is shared by nobody.
+// When the target's parent folder does not exist yet, Git is asked at the nearest existing ancestor
+// with the whole relative path.
+func WhyShared(path string) string {
+	target, err := ResolveTarget(path)
+	if err != nil {
+		return fmt.Sprintf(unknownReason, err)
+	}
+	base, rel, err := ExistingBase(target)
+	if err != nil {
+		return fmt.Sprintf(unknownReason, err)
+	}
+	if _, err := gitrepo.Locate(base); gitrepo.IsOutside(err) {
+		return ""
+	} else if err != nil {
+		return fmt.Sprintf(unknownReason, err)
+	}
+	tracked, err := GitTracked(base, rel)
 	switch {
 	case err != nil:
 		return fmt.Sprintf(unknownReason, err)
 	case tracked:
 		return trackedReason
 	}
-	// The file may not be there yet, so ask about its name. The answer 1 means that Git would see it.
+	// The file or its parent folder may not be there yet, so ask about its whole relative path.
+	// Exit code 1 means that Git would see it.
 	var exit *exec.ExitError
-	if err = gitrepo.Command(dir, "check-ignore", "-q", "--", filepath.Base(path)).Run(); errors.As(err, &exit) && exit.ExitCode() == 1 {
-		return openReason
+	if err = gitrepo.Command(base, "check-ignore", "-q", "--", rel).Run(); errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return OpenReason
 	} else if err != nil {
 		return fmt.Sprintf(unknownReason, err)
 	}
 	return ""
 }
 
-var openReason = seenReason("nothing hides it there")
+// OpenReason is returned by WhyShared when a file is inside a Git repository, not tracked, and not ignored.
+var OpenReason = seenReason("nothing hides it there")
+
+var openReason = OpenReason
 
 // hideCommand returns the command that hides some files below a folder from Git, and from everybody else who reads the
 // rules in file.
@@ -129,24 +187,26 @@ func (r *reconciler) cleanMoved(wt, v, path string) error {
 	r.files[key] = rec
 	first := true
 	err := Again(func() error {
-		target := realFile(key)
+		target, err := ResolveTarget(key)
+		if err != nil {
+			first = false
+			return err
+		}
 		if target == ConfigFile(realFile(wt), v) || filepath.Ext(target) != filepath.Ext(key) || r.oldFile(key, target) {
 			return errors.New("the link changed during cleanup")
 		}
-		dir := filepath.Dir(target)
+		base, _, err := ExistingBase(target)
+		if err != nil {
+			first = false
+			return err
+		}
 		if !r.DryRun && !r.CheckOnly {
-			var lock string
-			if first {
-				lock = gitrepo.Settled(dir, time.Second)
-			} else {
-				lock = gitrepo.WaitLock(dir, time.Second)
-			}
-			if lock != "" {
+			if lock := r.waitOwnLock(base, !first); lock != "" {
 				first = false
 				return fmt.Errorf("Git is changing this folder at the moment. If no Git command runs here, delete %s", lock)
 			}
 		}
-		watch := gitrepo.WatchIndex(dir)
+		watch := gitrepo.WatchIndex(base)
 		if why := WhyShared(target); why != "" && why != openReason {
 			first = false
 			return errors.New(why)

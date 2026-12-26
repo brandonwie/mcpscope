@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
@@ -784,4 +785,81 @@ func TestAStoppedChangeKeepsItsOnlyCopy(t *testing.T) {
 	s.must(os.Rename(saved+".away", saved))
 	s.restore(rec.ID)
 	s.same("after the restore", s.work(), before)
+}
+
+// A finished import of a different server must not hide an earlier stopped import
+// that already wrote a key to the vault before saving manifest.json; only a finished
+// import covering the same server (or restoring the stopped one) settles it.
+func TestStoppedImportNotHiddenByLaterImportOfDifferentServer(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("linear"))
+	global := s.at(".claude.json")
+	s.write(global, `{"mcpServers":{"sentry":{"type":"http","url":"https://sentry.example/mcp"},"github":{"type":"http","url":"https://github.example/mcp"}}}`)
+
+	store, err := oauth.NewStore(s.state)
+	s.must(err)
+
+	// Start an import of sentry that writes sentry's key to the vault, then stops before manifest.Save.
+	if !s.stopAt(1, func() { s.importSentry(global) }) {
+		t.Fatal("importSentry did not stop before manifest.Save")
+	}
+	list, err := ListBackups(s.state)
+	s.must(err)
+	if len(list) != 1 || list[0].Finished() {
+		t.Fatalf("expected 1 unfinished sentry backup, got %+v", list)
+	}
+	stoppedID := list[0].ID
+
+	// Before any later import, UnfinishedChanges reports the stopped sentry import.
+	if got := UnfinishedChanges(s.state, s.path); len(got) != 1 || !strings.Contains(got[0].Repair, stoppedID) {
+		t.Fatalf("expected stopped sentry import before github import, got %+v", got)
+	}
+
+	// Now finish an unrelated import of github.
+	githubURL := "https://github.example/mcp"
+	githubRef := manifest.VaultedHeaderPrefix + "github/x-api-key"
+	afterGithub := s.settings()
+	afterGithub.Servers["github"] = manifest.ServerConfig{
+		Transport: "http",
+		URL:       githubURL,
+		BrokerID:  "github",
+		AuthTier:  "vaulted_header",
+		Headers: map[string]string{
+			"X-Api-Key": githubRef,
+		},
+	}
+	s.must(manifest.WithLock(s.path, func() error {
+		return store.WithWriteLock(func(w *oauth.Writer) error {
+			_, err := OnboardTransaction(s.state, s.path, w.Path(), "plan-github", afterGithub, []string{global}, func() error { return nil }, func(opts renderer.Options) error {
+				if err := w.PutHeader(githubRef, githubURL, "github-secret"); err != nil {
+					return err
+				}
+				return manifest.Save(s.path, afterGithub)
+			})
+			return err
+		})
+	}))
+
+	// The stopped sentry import must STILL be open (not hidden by github's finished import).
+	list, err = ListBackups(s.state)
+	s.must(err)
+	idx := slices.IndexFunc(list, func(b BackupRecord) bool { return b.ID == stoppedID })
+	if idx < 0 {
+		t.Fatalf("stopped backup %s vanished", stoppedID)
+	}
+	if later := list[idx].Later(list); later != nil {
+		t.Fatalf("unrelated github import %s falsely replaced stopped sentry import %s", later.ID, stoppedID)
+	}
+	if got := UnfinishedChanges(s.state, s.path); len(got) != 1 || !strings.Contains(got[0].Repair, stoppedID) {
+		t.Fatalf("UnfinishedChanges hid stopped sentry import after github import: %+v", got)
+	}
+
+	// Finishing an import of sentry itself DOES settle the earlier stopped sentry import.
+	s.importSentry(global)
+	list, err = ListBackups(s.state)
+	s.must(err)
+	idx = slices.IndexFunc(list, func(b BackupRecord) bool { return b.ID == stoppedID })
+	if later := list[idx].Later(list); later == nil {
+		t.Fatalf("finished import of same server sentry did not settle stopped sentry import %s", stoppedID)
+	}
 }

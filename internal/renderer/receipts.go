@@ -140,6 +140,8 @@ type reconciler struct {
 	begins            bool            // see Begin
 	second            bool            // a second MCPScope writes the same files
 	fresh             []newFile
+	outerCache        map[string]*outerGit // per-command batch answers for enclosing repositories
+	outerErr          map[string]error     // per-folder enclosing .git read errors
 }
 
 const pluginDir = ".agents/plugins/" + agyPluginName
@@ -212,7 +214,9 @@ func (r *reconciler) run() (retErr error) {
 		}
 		maps.Copy(r.report.Stuck, stuck)
 	}
-	for i, dir := range slices.Concat(folders, r.rest(folders)) {
+	allFolders := slices.Concat(folders, r.rest(folders))
+	r.prefetchEnclosing(allFolders)
+	for i, dir := range allFolders {
 		write := func() ([]Action, error) { return r.attachAll(dir, agents) }
 		if i >= len(folders) {
 			write = func() ([]Action, error) { return r.lookOnly(dir) }
@@ -316,11 +320,35 @@ func (r *reconciler) attachEach(dir string, agents []string) error {
 }
 
 // settle waits for Git before the work in a folder, because it replaces the files there during a switch to another
-// branch. r.lock is what it still holds after that.
+// branch. r.lock is what it still holds after that. Waiting for a given owning lock happens at most once per command.
 func (r *reconciler) settle(dir string) {
-	if !r.CheckOnly && !r.DryRun {
-		r.lock = gitrepo.Settled(dir, time.Second)
+	r.lock = r.waitOwnLock(dir, false)
+}
+
+func (r *reconciler) waitOwnLock(dir string, alwaysWait bool) string {
+	if r.CheckOnly || r.DryRun {
+		return ""
 	}
+	lock := gitrepo.OwnLockPath(dir, !alwaysWait)
+	if lock == "" {
+		return ""
+	}
+	if r.timedOutLocks[lock] {
+		return lock
+	}
+	var got string
+	if alwaysWait {
+		got = gitrepo.WaitLock(dir, time.Second)
+	} else {
+		got = gitrepo.Settled(dir, time.Second)
+	}
+	if got != "" {
+		if r.timedOutLocks == nil {
+			r.timedOutLocks = map[string]bool{}
+		}
+		r.timedOutLocks[got] = true
+	}
+	return got
 }
 
 // soonest are the agents in the order in which they read their files in a new worktree. A Codex that

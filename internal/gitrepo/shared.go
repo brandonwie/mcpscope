@@ -44,37 +44,12 @@ var callersRepository = []string{
 // It also asks every enclosing Git repository above the owning root (skipping submodule gitlinks).
 func Shared(dir string, paths ...string) ([]string, error) {
 	places, err := locateAll(dir)
-	if errors.As(err, new(*Borrowed)) { // Git would tell what the other repository shares
-		return nil, err
-	}
 	if err != nil {
 		return nil, err
 	}
-	place := places[0]
-	found, err := sharedFrom(dir, paths)
+	found, err := sharedOwnPlace(places[0], dir, paths)
 	if err != nil {
 		return found, err
-	}
-	if foldsCase(dir) {
-		way, err := place.Below(dir)
-		if err != nil {
-			return found, err
-		}
-		if way != "" {
-			asked := make([]string, len(paths))
-			for i, p := range paths {
-				asked[i] = way + "/" + p
-			}
-			more, err := sharedFrom(place.Top, asked)
-			if err != nil {
-				return found, err
-			}
-			for _, name := range more {
-				if name = strings.TrimPrefix(name, way+"/"); !slices.Contains(found, name) {
-					found = append(found, name)
-				}
-			}
-		}
 	}
 	if len(places) <= 1 || len(paths) == 0 {
 		return found, nil
@@ -100,7 +75,7 @@ func Shared(dir string, paths ...string) ([]string, error) {
 		for i, p := range paths {
 			asked[i] = prefix + "/" + p
 		}
-		more, err := sharedFrom(outer.Top, asked)
+		more, err := SharedAt(outer.Top, asked...)
 		if err != nil {
 			return nil, err
 		}
@@ -113,15 +88,67 @@ func Shared(dir string, paths ...string) ([]string, error) {
 	return found, nil
 }
 
-// sharedFrom asks once, from one folder.
+// SharedOwn returns what the owning working tree of dir shares of paths, without querying
+// enclosing repositories above it.
+func SharedOwn(dir string, paths ...string) ([]string, error) {
+	place, err := Locate(dir)
+	if err != nil {
+		return nil, err
+	}
+	return sharedOwnPlace(place, dir, paths)
+}
+
+func sharedOwnPlace(place Place, dir string, paths []string) ([]string, error) {
+	found, err := sharedFromAt(place.Top, dir, paths)
+	if err != nil {
+		return found, err
+	}
+	if foldsCaseAt(place.Top) {
+		way, err := place.Below(dir)
+		if err != nil {
+			return found, err
+		}
+		if way != "" {
+			asked := make([]string, len(paths))
+			for i, p := range paths {
+				asked[i] = way + "/" + p
+			}
+			more, err := sharedFromAt(place.Top, place.Top, asked)
+			if err != nil {
+				return found, err
+			}
+			for _, name := range more {
+				if name = strings.TrimPrefix(name, way+"/"); !slices.Contains(found, name) {
+					found = append(found, name)
+				}
+			}
+		}
+	}
+	return found, nil
+}
+
+// SharedAt asks the Git working tree at top whether it shares any of paths (relative to top).
+// Errors name top so callers can report which enclosing folder could not be read.
+func SharedAt(top string, paths ...string) ([]string, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	found, err := sharedFromAt(top, top, paths)
+	if err != nil {
+		return nil, fmt.Errorf("enclosing Git repository %s: %w", top, err)
+	}
+	return found, nil
+}
+
+// sharedFromAt asks once, from one folder whose working tree root is top.
 //
 // Git writes the index of a new working tree last. During a slow checkout, or after
 // --no-checkout, there is none, and git ls-files says that nothing is shared. The commit
 // then tells what belongs there. It also names a link in the place of a parent folder: the
 // checkout has not made it yet.
-func sharedFrom(dir string, paths []string) ([]string, error) {
-	folds := foldsCase(dir)
-	if hasIndex(dir) {
+func sharedFromAt(top, dir string, paths []string) ([]string, error) {
+	folds := foldsCaseAt(top)
+	if hasIndexAt(top) {
 		return listed(dir, folds, paths)
 	}
 	found, err := committed(dir, folds, paths)
@@ -230,8 +257,12 @@ func foldsCase(dir string) bool {
 	if err != nil {
 		return false
 	}
-	name, err := os.Stat(filepath.Join(place.Top, ".git"))
-	other, errOther := os.Stat(filepath.Join(place.Top, ".GIT"))
+	return foldsCaseAt(place.Top)
+}
+
+func foldsCaseAt(top string) bool {
+	name, err := os.Stat(filepath.Join(top, ".git"))
+	other, errOther := os.Stat(filepath.Join(top, ".GIT"))
 	return err == nil && errOther == nil && os.SameFile(name, other)
 }
 
@@ -275,7 +306,15 @@ func hasIndex(dir string) bool {
 	if err != nil {
 		return true
 	}
-	_, err = os.Stat(IndexFile(place.Top))
+	return hasIndexAt(place.Top)
+}
+
+func hasIndexAt(top string) bool {
+	gd := gitDir(top)
+	if gd == "" {
+		return true
+	}
+	_, err := os.Stat(filepath.Join(gd, "index"))
 	return !errors.Is(err, os.ErrNotExist)
 }
 
@@ -347,20 +386,22 @@ type treeWatch struct {
 	index, lock, head string
 	state             string
 	hasIndex, hadLock bool
+	watchLock         bool
 }
 
-func newTreeWatch(top string) treeWatch {
+func newTreeWatch(top string, watchLock bool) treeWatch {
 	gd := gitDir(top)
 	if gd == "" {
 		return treeWatch{}
 	}
 	w := treeWatch{
-		index: filepath.Join(gd, "index"),
-		lock:  filepath.Join(gd, "index.lock"),
-		head:  filepath.Join(gd, "HEAD"),
+		index:     filepath.Join(gd, "index"),
+		lock:      filepath.Join(gd, "index.lock"),
+		head:      filepath.Join(gd, "HEAD"),
+		watchLock: watchLock,
 	}
 	w.state, w.hasIndex = w.current()
-	w.hadLock = w.locked()
+	w.hadLock = watchLock && w.locked()
 	return w
 }
 
@@ -391,35 +432,43 @@ func (w treeWatch) changed() bool {
 	if w.index == "" {
 		return false
 	}
-	if w.locked() && (w.hasIndex || !w.hadLock) {
+	if w.watchLock && w.locked() && (w.hasIndex || !w.hadLock) {
 		return true
 	}
 	now, _ := w.current()
 	return now != w.state
 }
 
-// IndexWatch remembers the index and lock state of one working tree and every enclosing Git
-// repository from the moment Git was asked, so a caller can check right before a write without
-// spawning Git whether any relevant index changed or a Git command started in the meantime.
-// Each linked worktree uses its own index and index.lock.
+// IndexWatch remembers the index state of one working tree (with its index.lock) and every
+// enclosing Git repository (by index stat only, never waiting on an enclosing repo's index.lock),
+// so a caller can check right before a write without spawning Git whether any relevant index
+// changed or a Git command started in the owning working tree.
 type IndexWatch struct {
 	trees  []treeWatch
 	failed bool
 }
 
-// WatchIndex snapshots the index and lock state of the working tree that holds dir and any
-// enclosing Git repositories above it.
+// WatchTree snapshots one working tree root directly. watchLock controls whether index.lock counts.
+func WatchTree(top string, watchLock bool) IndexWatch {
+	if tw := newTreeWatch(top, watchLock); tw.index != "" {
+		return IndexWatch{trees: []treeWatch{tw}}
+	}
+	return IndexWatch{}
+}
+
+// WatchIndex snapshots the index and lock state of the working tree that holds dir and the index
+// state (without index.lock) of any enclosing Git repositories above it.
 func WatchIndex(dir string) IndexWatch {
 	places, err := locateAll(dir)
 	if err != nil {
-		if errors.Is(err, ErrNotGit) || errors.Is(err, os.ErrNotExist) {
+		if IsOutside(err) || errors.Is(err, os.ErrNotExist) {
 			return IndexWatch{}
 		}
 		return IndexWatch{failed: true}
 	}
 	trees := make([]treeWatch, 0, len(places))
-	for _, p := range places {
-		if tw := newTreeWatch(p.Top); tw.index != "" {
+	for i, p := range places {
+		if tw := newTreeWatch(p.Top, i == 0); tw.index != "" {
 			trees = append(trees, tw)
 		}
 	}
@@ -427,7 +476,7 @@ func WatchIndex(dir string) IndexWatch {
 }
 
 // Changed reports whether Git modified any watched working tree's index (or HEAD when there is no
-// index) or created index.lock since WatchIndex ran. It performs no Git subprocesses.
+// index) or created index.lock in the owning working tree since WatchIndex ran. No Git subprocesses.
 func (w IndexWatch) Changed() bool {
 	if w.failed {
 		return true
@@ -440,41 +489,56 @@ func (w IndexWatch) Changed() bool {
 	return false
 }
 
-// Settled waits until Git has finished a change of the working tree that holds dir (and any
-// enclosing Git repositories), for example a switch to another branch. It returns the lock file
-// that is still there after the time, or "". A new working tree without an index counts as
-// finished: Shared asks the commit there.
-func Settled(dir string, wait time.Duration) (lock string) {
-	places, err := locateAll(dir)
+// OwnLockPath returns the path to the owning repository's index.lock if it currently exists on disk,
+// or "". Enclosing repositories' locks are never reported. When requireIndex is true, a new working
+// tree without an index yet returns "".
+func OwnLockPath(dir string, requireIndex bool) string {
+	place, err := Locate(dir)
 	if err != nil {
 		return ""
 	}
-	var locks []string
-	for _, p := range places {
-		if hasIndex(p.Top) {
-			if gd := gitDir(p.Top); gd != "" {
-				locks = append(locks, filepath.Join(gd, "index.lock"))
-			}
-		}
+	if requireIndex && !hasIndexAt(place.Top) {
+		return ""
 	}
-	return waitLocks(locks, wait)
+	gd := gitDir(place.Top)
+	if gd == "" {
+		return ""
+	}
+	lock := filepath.Join(gd, "index.lock")
+	if _, err := os.Stat(lock); err == nil {
+		return lock
+	}
+	return ""
 }
 
-// WaitLock waits up to wait for index.lock of the working tree that holds dir (and any enclosing
-// Git repositories) to disappear, even when a working tree has no index yet. It returns the lock
-// path if one is still present.
+// Settled waits until Git has finished a change of the working tree that owns dir, for example a
+// switch to another branch. Enclosing repositories' locks are never waited on. It returns the lock
+// file that is still there after the time, or "". A new working tree without an index counts as
+// finished: Shared asks the commit there.
+func Settled(dir string, wait time.Duration) (lock string) {
+	place, err := Locate(dir)
+	if err != nil || !hasIndexAt(place.Top) {
+		return ""
+	}
+	gd := gitDir(place.Top)
+	if gd == "" {
+		return ""
+	}
+	return waitLocks([]string{filepath.Join(gd, "index.lock")}, wait)
+}
+
+// WaitLock waits up to wait for index.lock of the working tree that owns dir to disappear, even
+// when that working tree has no index yet. Enclosing repositories' locks are never waited on.
 func WaitLock(dir string, wait time.Duration) string {
-	places, err := locateAll(dir)
+	place, err := Locate(dir)
 	if err != nil {
 		return ""
 	}
-	var locks []string
-	for _, p := range places {
-		if gd := gitDir(p.Top); gd != "" {
-			locks = append(locks, filepath.Join(gd, "index.lock"))
-		}
+	gd := gitDir(place.Top)
+	if gd == "" {
+		return ""
 	}
-	return waitLocks(locks, wait)
+	return waitLocks([]string{filepath.Join(gd, "index.lock")}, wait)
 }
 
 func waitLocks(locks []string, wait time.Duration) string {

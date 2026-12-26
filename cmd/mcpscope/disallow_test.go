@@ -226,3 +226,29 @@ func TestDisallowRetryFinishesDriftedConfigAndTemp(t *testing.T) {
 	// A subsequent retry with clean files reports nothing changed.
 	succeeds(t, "disallow playwright", "The service had no permission to run the command of playwright, so nothing changed.")
 }
+
+// `disallow <server>` when the server never had daemon permission must not repair unrelated
+// repository drift (such as a deleted .mcp.json) or falsely report changed_repos.
+func TestDisallowNeverAllowedDoesNotRepairUnrelatedDrift(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	m := readManifest(t, path)
+	m.Repos["web-app"].Servers["playwright"] = manifest.ServerToggle{Enabled: true}
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	succeeds(t, "render --repo web-app")
+
+	// Delete .mcp.json to create unrelated drift while playwright never had daemon permission.
+	mcpPath := filepath.Join(home, "web-app", ".mcp.json")
+	if err := os.Remove(mcpPath); err != nil {
+		t.Fatal(err)
+	}
+	out := succeeds(t, "disallow playwright", "The service had no permission to run the command of playwright, so nothing changed.")
+	if strings.Contains(out, "It was live in") {
+		t.Fatalf("falsely reported live repo change: %s", out)
+	}
+	if _, err := os.Stat(mcpPath); !os.IsNotExist(err) {
+		t.Fatalf("disallow recreated unrelated deleted .mcp.json (err=%v)", err)
+	}
+}

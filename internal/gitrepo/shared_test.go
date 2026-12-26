@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -222,21 +223,22 @@ func TestSharedEnclosingRepoAndSubmodule(t *testing.T) {
 		t.Fatalf("enclosing repo tracked file not detected: got %q, %v", got, err)
 	}
 
-	// WatchIndex and Settled/WaitLock must cover the enclosing repository too.
+	// WatchIndex watches the enclosing repository's index by stat, but never treats an enclosing
+	// repo's index.lock as a sign that the inner repo's files are changing (Settled/WaitLock ignore it).
 	watch := WatchIndex(inner)
 	if watch.Changed() {
 		t.Fatal("fresh watch reported Changed")
 	}
 	outerLock := filepath.Join(outer, ".git", "index.lock")
 	must(t, os.WriteFile(outerLock, nil, 0o644))
-	if !watch.Changed() {
-		t.Error("WatchIndex did not detect enclosing repo index.lock")
+	if watch.Changed() {
+		t.Error("WatchIndex falsely triggered on enclosing repo index.lock")
 	}
-	if got := Settled(inner, 0); got != outerLock {
-		t.Errorf("Settled did not report enclosing repo lock: got %q, want %q", got, outerLock)
+	if got := Settled(inner, 0); got != "" {
+		t.Errorf("Settled falsely waited on enclosing repo lock: got %q, want empty", got)
 	}
-	if got := WaitLock(inner, 0); got != outerLock {
-		t.Errorf("WaitLock did not report enclosing repo lock: got %q, want %q", got, outerLock)
+	if got := WaitLock(inner, 0); got != "" {
+		t.Errorf("WaitLock falsely waited on enclosing repo lock: got %q, want empty", got)
 	}
 	must(t, os.Remove(outerLock))
 	must(t, os.WriteFile(filepath.Join(outer, "note.txt"), []byte("x\n"), 0o644))
@@ -378,5 +380,75 @@ func TestIndexWatchDetectsSameSecondSameSizeChange(t *testing.T) {
 	must(t, os.Chtimes(head, hBefore.ModTime(), hBefore.ModTime()))
 	if !wNoIdx.Changed() {
 		t.Fatal("WatchIndex missed same-mtime same-size HEAD change on indexless worktree")
+	}
+}
+
+func TestEnclosingBorrowedAndUnreadableGit(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	must(t, err)
+
+	// Ancestor has a Borrowed .git pointing at an unrelated sibling repo.
+	// Inner repo is valid and untracked by that sibling repo -> must succeed.
+	// If the borrowed repo DOES track inner's file -> must detect it.
+	home := filepath.Join(root, "home")
+	other := filepath.Join(root, "other-repo")
+	inner := filepath.Join(home, "web-app")
+	must(t, os.MkdirAll(inner, 0o755))
+	must(t, os.MkdirAll(other, 0o755))
+	gitIn(t, other, "init", "-q", "-b", "main")
+	must(t, os.WriteFile(filepath.Join(other, "README.md"), []byte("other\n"), 0o644))
+	gitIn(t, other, "add", "README.md")
+	gitIn(t, other, "commit", "-q", "-m", "other init")
+	must(t, os.WriteFile(filepath.Join(home, ".git"), []byte("gitdir: "+filepath.Join(other, ".git")+"\n"), 0o644))
+
+	gitIn(t, inner, "init", "-q", "-b", "main")
+	must(t, os.WriteFile(filepath.Join(inner, "README.md"), []byte("web\n"), 0o644))
+	gitIn(t, inner, "add", "README.md")
+	gitIn(t, inner, "commit", "-q", "-m", "inner init")
+
+	if got, err := Shared(inner, ".mcp.json"); err != nil || len(got) != 0 {
+		t.Fatalf("borrowed ancestor that does not track inner file should succeed: got %q, err=%v", got, err)
+	}
+	if w := WatchIndex(inner); w.Changed() {
+		t.Fatal("fresh WatchIndex under borrowed ancestor reported Changed")
+	}
+	// If the borrowed repo actually tracks web-app/.mcp.json, Shared must report it.
+	must(t, os.MkdirAll(filepath.Join(other, "web-app"), 0o755))
+	must(t, os.WriteFile(filepath.Join(other, "web-app", ".mcp.json"), []byte("{}\n"), 0o644))
+	gitIn(t, other, "add", "web-app/.mcp.json")
+	if got, err := Shared(inner, ".mcp.json"); err != nil || !slices.Equal(got, []string{".mcp.json"}) {
+		t.Fatalf("borrowed ancestor tracking web-app/.mcp.json must be detected: got %q, err=%v", got, err)
+	}
+
+	// Unreadable enclosing .git/index or .git dir must fail closed and name the enclosing folder.
+	if os.Geteuid() != 0 {
+		outer := filepath.Join(root, "outer-unreadable")
+		nested := filepath.Join(outer, "web-app")
+		must(t, os.MkdirAll(nested, 0o755))
+		gitIn(t, outer, "init", "-q", "-b", "main")
+		must(t, os.WriteFile(filepath.Join(outer, "a.txt"), []byte("a\n"), 0o644))
+		gitIn(t, outer, "add", "a.txt")
+		gitIn(t, outer, "commit", "-q", "-m", "init")
+		gitIn(t, nested, "init", "-q", "-b", "main")
+		must(t, os.WriteFile(filepath.Join(nested, "b.txt"), []byte("b\n"), 0o644))
+		gitIn(t, nested, "add", "b.txt")
+		gitIn(t, nested, "commit", "-q", "-m", "init")
+
+		outerIdx := filepath.Join(outer, ".git", "index")
+		must(t, os.Chmod(outerIdx, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(outerIdx, 0o644) })
+		_, err := Shared(nested, ".mcp.json")
+		if err == nil || !strings.Contains(err.Error(), outer) {
+			t.Fatalf("unreadable enclosing index must fail naming %q, got: %v", outer, err)
+		}
+		must(t, os.Chmod(outerIdx, 0o644))
+
+		outerGit := filepath.Join(outer, ".git")
+		must(t, os.Chmod(outerGit, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(outerGit, 0o755) })
+		_, err = Shared(nested, ".mcp.json")
+		if err == nil || !strings.Contains(err.Error(), outer) {
+			t.Fatalf("unreadable enclosing .git dir must fail naming %q, got: %v", outer, err)
+		}
 	}
 }

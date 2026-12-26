@@ -63,12 +63,13 @@ type Options struct {
 	Writing func(w Write, do func() error) error
 	// Ready is asked directly before ReplaceFile renames or removes a file, so a caller can abort with
 	// ErrFileChanged if Git changed the working tree's index or lock since Git was asked.
-	Ready  func() error
-	clean  bool                   // take MCPScope's entries out again
-	agents []string               // only these agents; nil means those of the repository
-	trial  bool                   // see wayOut
-	git    map[string]*gitAnswers // the answers of Git about each folder
-	texts  map[string][]byte      // what a pass that only looks would write, nil for a file that goes away
+	Ready         func() error
+	clean         bool                   // take MCPScope's entries out again
+	agents        []string               // only these agents; nil means those of the repository
+	trial         bool                   // see wayOut
+	git           map[string]*gitAnswers // the answers of Git about each folder
+	texts         map[string][]byte      // what a pass that only looks would write, nil for a file that goes away
+	timedOutLocks map[string]bool        // own index.lock paths that already timed out once in this command
 }
 
 // Write is such a change.
@@ -146,6 +147,9 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 	opts = opts.complete()
 	if opts.texts == nil {
 		opts.texts = map[string][]byte{}
+	}
+	if opts.timedOutLocks == nil {
+		opts.timedOutLocks = map[string]bool{}
 	}
 	var localToken string
 	report := &Report{Actions: []Action{}, Stuck: map[string]error{}}

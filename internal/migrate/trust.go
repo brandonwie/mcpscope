@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/audit"
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 )
@@ -112,25 +114,108 @@ func (r *restoration) undoTrust(item *BackedUpItem) error {
 	if err := verifySnapshots(r.bundle, r.rec.Items); err != nil {
 		return err
 	}
-	path := realPath(item.OriginalPath) // the owner can have moved it behind a link
-	if _, err := os.Stat(path); err != nil {
-		return renderer.FileError(path, err)
+	target, resErr := renderer.ResolveTarget(item.OriginalPath)
+	if resErr != nil {
+		r.skip("%s stays as it is, because Git gave no answer: %v.%s", renderer.Tilde(item.OriginalPath), resErr, r.backupCopyNote(item))
+		return nil
+	}
+	if _, err := os.Stat(target); err != nil {
+		return renderer.FileError(target, err)
+	}
+	base, _, baseErr := renderer.ExistingBase(target)
+	if baseErr != nil {
+		r.skip("%s stays as it is, because Git gave no answer: %v.%s", renderer.Tilde(target), baseErr, r.backupCopyNote(item))
+		return nil
+	}
+	var watch gitrepo.IndexWatch
+	inGit := false
+	if _, locErr := gitrepo.Locate(base); !gitrepo.IsOutside(locErr) {
+		if locErr != nil {
+			r.skip("%s stays as it is, because Git gave no answer: %v.%s", renderer.Tilde(target), locErr, r.backupCopyNote(item))
+			return nil
+		}
+		if lock := gitrepo.Settled(base, time.Second); lock != "" {
+			r.skip("%s stays as it is, because Git is changing this folder at the moment. If no Git command runs here, delete %s.%s", renderer.Tilde(target), lock, r.backupCopyNote(item))
+			return nil
+		}
+		watch = gitrepo.WatchIndex(base)
+		if why := renderer.WhyShared(target); why != "" && why != renderer.OpenReason {
+			r.skip("%s stays as it is: %s.%s", renderer.Tilde(target), why, r.backupCopyNote(item))
+			return nil
+		}
+		inGit = true
 	}
 	var now, next string // of the last try
+	skipped := false
 	undo := BackupRecord{Kind: "restore", RestoreOf: r.rec.ID, RepoSlug: r.rec.RepoSlug, ManifestPath: r.rec.ManifestPath}
-	id, err := editTrust(r.state, undo, path, item.TrustFolder, func(text string) (_ string, err error) {
-		now = text
-		next, err = item.trustBack(r.bundle, now)
-		return next, err
+	id, err := withBackup(r.state, undo, func(c *change) error {
+		if err := c.save("codex_trust", "codex", target); err != nil {
+			return err
+		}
+		saved, err := c.item("codex_trust").content(c.bundle)
+		if err != nil {
+			return err
+		}
+		out, err := item.trustBack(r.bundle, string(saved))
+		if err != nil {
+			return renderer.FileError(target, err)
+		}
+		c.item("codex_trust").TrustFolder, c.item("codex_trust").TrustLevel = item.TrustFolder, levelIn(out, item.TrustFolder)
+		return nil
+	}, func(c *change) error {
+		return inOrder(func() error {
+			retry := false
+			return renderer.Again(func() error {
+				var ready func() error
+				if inGit {
+					if retry {
+						if lock := gitrepo.WaitLock(base, time.Second); lock != "" {
+							r.skip("%s stays as it is, because Git is changing this folder at the moment. If no Git command runs here, delete %s.%s", renderer.Tilde(target), lock, r.backupCopyNote(item))
+							skipped = true
+							return nil
+						}
+						watch = gitrepo.WatchIndex(base)
+						if why := renderer.WhyShared(target); why != "" && why != renderer.OpenReason {
+							r.skip("%s stays as it is: %s.%s", renderer.Tilde(target), why, r.backupCopyNote(item))
+							skipped = true
+							return nil
+						}
+					}
+					ready = func() error {
+						if watch.Changed() {
+							return renderer.ErrFileChanged
+						}
+						return nil
+					}
+				}
+				retry = true
+				return c.editFileOnce(target, 0, ready, func(raw []byte) ([]byte, error) {
+					if raw == nil {
+						return nil, fmt.Errorf("%w: it is gone", errNoGlobal)
+					}
+					now = string(raw)
+					var err error
+					next, err = item.trustBack(r.bundle, now)
+					if err != nil {
+						return nil, renderer.FileError(target, err)
+					}
+					return []byte(next), nil
+				})
+			})
+		})
 	})
 	if err != nil {
 		return fmt.Errorf("the restore failed: %w", err)
+	}
+	if skipped {
+		r.finish(id, false)
+		return nil
 	}
 	r.finish(id, true)
 	saved, err := item.content(r.bundle)
 	switch {
 	case now != next:
-		r.rep.RestoredItems = append(r.rep.RestoredItems, path)
+		r.rep.RestoredItems = append(r.rep.RestoredItems, target)
 	case levelIn(now, item.TrustFolder) != levelIn(string(saved), item.TrustFolder):
 		r.skip("Whether Codex trusts %s changed since then, so it stays as it is.", renderer.Tilde(item.TrustFolder))
 	}
