@@ -71,8 +71,14 @@ func Apply(o ApplyOptions) (*ApplyResult, error) {
 		}
 		r.PlanSHA256, r.Warnings = i.plan.PlanSHA256, i.plan.Warnings
 		changes, err := i.prepare(o, r)
-		if err != nil || o.DryRun {
+		if err != nil {
 			return err
+		}
+		if keys := oauth.FindDamage(o.StateDir); keys.Err != nil { // a dry run shows this too
+			return fmt.Errorf("nothing was imported: %w", keys)
+		}
+		if o.DryRun {
+			return nil
 		}
 		cfg = i.catalog.Broker
 		store, err := oauth.NewStore(o.StateDir)

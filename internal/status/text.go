@@ -96,11 +96,11 @@ func (r Repo) writeTitle(p *term.Printer) {
 	if !r.PathExists {
 		note = p.Yellow("folder not found")
 	}
-	gap := "  "
-	if term.Width(title+gap+note) > lineWidth {
-		gap = "\n  "
+	p.Printf("\n%s", title)
+	if term.Width(title+"  "+note) > lineWidth {
+		p.Printf("\n")
 	}
-	p.Printf("\n%s%s%s\n", title, gap, note)
+	p.Printf("  %s\n", note)
 }
 
 // note names the agents that get the servers, and counts the other checkouts.
@@ -133,7 +133,7 @@ func (s *Snapshot) tables(p *term.Printer, items []Attention) [][][]string {
 		digits = max(digits, len(strconv.Itoa(row.ToolCount)))
 	}
 	for _, a := range items {
-		if !a.aboutT3Code() {
+		if !a.aboutT3Code() && !a.aboutCodex() {
 			problems[a.Server] = a.Code
 		}
 	}

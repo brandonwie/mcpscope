@@ -1,6 +1,7 @@
 package renderer
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -52,9 +53,9 @@ func (r *reconciler) attach(wt, v string) (err error) {
 	case "claude":
 		err = r.attachClaude(wt)
 	case "codex":
-		err = r.attachCodex(wt)
+		err = Again(func() error { return r.attachCodex(wt) })
 	case "agy":
-		err = r.attachAGY(wt)
+		err = Again(func() error { return r.attachAGY(wt) })
 	case "opencode":
 		err = r.attachOpenCode(wt)
 	default:
@@ -115,12 +116,12 @@ func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
 	if at.tracked, err = git.shares(v), git.sharedErr; at.tracked {
 		at.seen = trackedReason
 	} else if err == nil && !r.clean {
-		at.seen, err = whySeen(wt, v, git.seen[v]), git.seenErr
+		at.seen, err = seenReason(git.seen[v]), git.seenErr
 	}
 	if err != nil {
 		if _, e := gitrepo.Locate(wt); !errors.Is(e, gitrepo.ErrNotGit) && !errors.Is(e, os.ErrNotExist) {
 			at.blocked = true
-			return at, r.leave(v, wt, path, "refused_tracked", "Git did not say whether it shares this file ("+err.Error()+")", "")
+			return at, r.leave(v, wt, path, "refused_tracked", fmt.Sprintf(unknownReason, err), "")
 		}
 		if !r.clean { // else nothing is shared without Git
 			at.blocked = true
@@ -134,15 +135,8 @@ func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
 	return at, nil
 }
 
-// whySeen says why MCPScope may not write its access token into the config of an agent in a folder,
-// although Git does not share the file. seen is the rule that shows it.
-func whySeen(wt, v, seen string) string {
-	if text, _ := os.ReadFile(filepath.Join(wt, agentFiles[v][0])); seen != "" && ownText.Match(text) {
-		return "Git sees this file with the access token of MCPScope in it, because " + seen // a rule came later
-	}
-	return seenReason(seen)
-}
-
+// seenReason says why MCPScope may not write its access token into the config of an agent in a folder,
+// although Git does not share the file. why is the rule that shows it. See tellExposed for a file that has it.
 func seenReason(why string) string {
 	if why == "" {
 		return ""
@@ -156,6 +150,17 @@ var ownText = regexp.MustCompile(`//(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?/
 // HasToken reports whether a config file has entries of MCPScope, and with them its access token.
 func HasToken(text []byte) bool { return ownText.Match(text) }
 
+// HasOldKey reports whether a config file in a folder of a repository can have another access token than the one of
+// now. Entries for local servers have none, and Claude Code's own settings hold those of many repositories. So only a
+// check of the folder can say more.
+func HasOldKey(m *manifest.Manifest, slug, dir string) bool {
+	token, err := manifest.ReadLocalToken(manifest.DefaultStateDir(), m.Broker.LocalTokenFile)
+	return err != nil || m.Repos[slug].ClaudeLocalFallback || slices.ContainsFunc(m.Repos[slug].Vendors, func(v string) bool {
+		text, _ := os.ReadFile(filepath.Join(dir, agentFiles[v][0]))
+		return ownText.Match(text) && !bytes.Contains(text, []byte(token))
+	})
+}
+
 // leave refuses a place. While cleaning it does so only when entries of MCPScope stay there:
 // a file without them is none of its business.
 func (r *reconciler) leave(v, wt, path, status, reason, repair string) error {
@@ -168,8 +173,9 @@ func (r *reconciler) leave(v, wt, path, status, reason, repair string) error {
 	return r.refuse(v, path, status, reason, repair)
 }
 
+// attachClaude writes to the one of two places where Claude Code can have the servers, and then it empties the other
+// one. The old place keeps them until the new one has them.
 func (r *reconciler) attachClaude(wt string) error {
-	path := filepath.Join(wt, ".mcp.json")
 	at, err := r.look("claude", wt, ".mcp.json", "claude.mcp.json")
 	if err != nil {
 		return err
@@ -178,15 +184,23 @@ func (r *reconciler) attachClaude(wt string) error {
 		return nil
 	}
 	settings := at.seen != "" && r.repo.ClaudeLocalFallback && !r.clean
-	for _, path := range r.fallbackPaths(wt, settings) {
-		desired := map[string]any{}
-		if settings {
-			desired = r.servers(wt, "claude")
-		}
-		if err := r.fallback(path, wt, desired); err != nil {
-			return err
-		}
+	places := []func() error{
+		func() error { return r.fallback(wt, settings) },
+		func() error { return r.projectFile(wt, at, settings) },
 	}
+	if !settings {
+		slices.Reverse(places)
+	}
+	before := len(r.report.Actions)
+	if err := places[0](); err != nil || !r.clean && slices.ContainsFunc(r.report.Actions[before:], Action.refused) {
+		return err
+	}
+	return places[1]()
+}
+
+// projectFile keeps the entries in .mcp.json, or takes them out when Claude Code has them in its own settings.
+func (r *reconciler) projectFile(wt string, at place, settings bool) error {
+	path := filepath.Join(wt, ".mcp.json")
 	switch {
 	case at.blocked || settings && (at.tracked || at.link && !at.legacy): // nothing of MCPScope is in it
 		return nil
@@ -217,6 +231,7 @@ func (r *reconciler) attachClaude(wt string) error {
 
 const (
 	trackedReason      = "Git tracks this file, so MCPScope does not change it"
+	unknownReason      = "Git did not say whether it shares this file (%v)"
 	sharedPluginReason = "Git shares the plugin b3-repo-mcp of B3, which already gives Antigravity its servers, so MCPScope does not take its place"
 )
 
@@ -245,12 +260,27 @@ func (r *reconciler) fallbackPaths(wt string, wanted bool) []string {
 }
 
 // fallback keeps the entries for one folder in Claude Code's own settings, for a repository
-// that shares its .mcp.json in Git.
-func (r *reconciler) fallback(path, wt string, desired map[string]any) error {
-	return r.reconcileShared(sharedJSON{
-		vendor: "claude", wt: wt, path: realFile(path), key: settingsKey(path, wt),
-		object: receipt{Vendor: "claude"}.object(wt), marker: "projects.mcpServers",
-	}, desired)
+// that shares its .mcp.json in Git, or takes them out. Some people have these settings in a repository
+// too, with a link to them in the home folder.
+func (r *reconciler) fallback(wt string, wanted bool) error {
+	desired := map[string]any{}
+	if wanted {
+		path := realFile(ClaudeConfigPath(r.ClaudeConfigDir))
+		if why := WhyShared(path); why != "" {
+			return r.refuse("claude", path, "refused_tracked", why, r.withoutCommand("claude"))
+		}
+		desired = r.servers(wt, "claude")
+	}
+	for _, path := range r.fallbackPaths(wt, wanted) {
+		err := r.reconcileShared(sharedJSON{
+			vendor: "claude", wt: wt, path: realFile(path), key: settingsKey(path, wt),
+			object: receipt{Vendor: "claude"}.object(wt), marker: "projects.mcpServers",
+		}, desired)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *reconciler) attachOpenCode(wt string) error {
@@ -484,7 +514,8 @@ func (r *reconciler) attachCodex(wt string) error {
 	if at.legacy {
 		doc.giveBack()
 	}
-	changed, kept := r.claimTables(&doc, rec, sharedJSON{vendor: "codex", wt: wt, whole: at.legacy}, names, servers)
+	doc.on = r.turnOn(doc, wt, names, servers)
+	changed, kept := r.claimTables(&doc, rec, sharedJSON{vendor: "codex", wt: wt, whole: at.legacy})
 	if len(changed) > 0 {
 		return r.refuse("codex", path, "refused_drift", changedReason(changed), r.takeoverCommand())
 	}
@@ -550,37 +581,29 @@ func (r *reconciler) attachCodex(wt string) error {
 	return r.reportLink("codex", path, rec.Link)
 }
 
-// claimTables decides which tables of a Codex config are MCPScope's: those that its marker
-// line or its receipt names, and those that lead to MCPScope. It returns the ones that
-// somebody changed, so that MCPScope must not write them, and those that are somebody else's
-// now, because they no longer lead to MCPScope and it does not need them.
-func (r *reconciler) claimTables(d *tomlDoc, rec receipt, t sharedJSON, wanted []string, servers map[string]manifest.ServerConfig) (changed, kept []string) {
-	hashes := d.serverHashes(nil)
-	// After a stop, the file can have what MCPScope writes now, and the receipt still what it wrote before.
-	own := tomlDoc{owned: map[string]bool{}}
-	for id := range rec.Servers {
-		own.owned[id] = true
-	}
-	next, _ := parseCodex(own.render(r, t.wt, wanted, servers))
-	newer := next.serverHashes(nil)
+// claimTables decides which tables of a Codex config are MCPScope's: see author. The marker line only says into which ones
+// it wrote. It returns the ones that somebody changed, so that MCPScope must not write them, and those that are somebody
+// else's now, because they no longer lead to MCPScope and it does not need them.
+func (r *reconciler) claimTables(d *tomlDoc, rec receipt, t sharedJSON) (refused, kept []string) {
+	hashes, served := d.serverHashes(nil), r.served("codex")
+	wanted, _ := enabledServersForVendor(r.m, r.repo, "codex")
+	wanted = append(wanted, r.gatewayName()...)
 	for _, id := range sortedKeys(hashes) {
-		table, _ := codexTables(d.tables(id), true) // without an address it is not MCPScope's
-		here := pointsHere(r.m, id, table[id]) || r.clean && leadsHere(table[id])
-		take := r.Takeover && r.served("codex")[id]
-		hash, known := rec.Servers[id]
-		same := hash == hashes[id] || newer[id] == hashes[id]
-		if !known { // only the text tells whose it is, and what somebody added has to stay
-			same = !here || t.whole || entryHash(r.ownPart(t, rec, id, table[id])) == entryHash(table[id])
+		table := d.table(id)
+		here := pointsHere(r.m, id, table) || r.clean && leadsHere(table)
+		file := t
+		file.unknown, file.whole = d.owned[id], t.whole && d.owned[id]
+		author := r.author(file, rec, nil, id, fileEntry{table, []string{hashes[id]}})
+		if author == ours && !slices.Contains(wanted, id) && !offInCodex(r.m, r.repo, id) && d.setsTools(id) {
+			author = changed // and that would go away with the entry
 		}
-		switch {
-		case same || r.forAnother(id, table[id]):
-			d.owned[id] = d.owned[id] || known || here || take
-		case take, here && (r.clean || r.Takeover):
+		switch d.owned[id] = false; {
+		case author == ours, r.Takeover && served[id], here && (r.clean || r.Takeover):
 			d.owned[id] = true
-		case !r.clean && (here || slices.Contains(wanted, id) || slices.Contains(r.gatewayName(), id)):
-			changed = append(changed, id)
+		case author == theirs:
+		case !r.clean && (here || slices.Contains(wanted, id)):
+			refused = append(refused, id)
 		default:
-			d.owned[id] = false
 			kept = append(kept, id)
 		}
 	}
@@ -594,7 +617,7 @@ func (r *reconciler) claimTables(d *tomlDoc, rec receipt, t sharedJSON, wanted [
 	if r.Takeover {
 		d.removeB3Markers()
 	}
-	return changed, kept
+	return refused, kept
 }
 
 func (r *reconciler) gatewayName() []string {

@@ -9,13 +9,18 @@ import (
 func (s *Store) Has(like func(TokenRecord) bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.reloadIfChangedLocked() == nil && slices.ContainsFunc(slices.Collect(maps.Values(s.records)), like)
+	return s.reloadIfChangedLocked() == nil && (&Writer{s}).Has(like)
+}
+
+// Has is the same for somebody who has the lock.
+func (w *Writer) Has(like func(TokenRecord) bool) bool {
+	return slices.ContainsFunc(slices.Collect(maps.Values(w.s.records)), like)
 }
 
 // Extract writes some records into a file of their own, encrypted with the key of this store. So the
 // backup of one server holds nothing of the others. Without such records there is no file.
 func (w *Writer) Extract(path string, like func(TokenRecord) bool) (found bool, err error) {
-	part := &Store{keyPath: w.s.keyPath, encPath: path, records: maps.Clone(w.s.records)}
+	part := &Store{dir: w.s.dir, away: w.s.away, keyPath: w.s.keyPath, encPath: path, records: maps.Clone(w.s.records)}
 	maps.DeleteFunc(part.records, func(_ string, rec TokenRecord) bool { return !like(rec) })
 	if len(part.records) == 0 {
 		return false, nil

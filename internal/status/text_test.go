@@ -102,6 +102,24 @@ Not used in any repository: playwright
 	}
 }
 
+// Not every problem has a command.
+func TestTextWithoutACommand(t *testing.T) {
+	t.Setenv("HOME", "/code")
+	s := online(nil, withOldKey(repo("web-app"), ""))
+	s.Attention = attention(s)
+	want := `1 thing needs your attention.
+
+  ! An agent in web-app uses an old key
+    It gets no servers. Close and start it again.
+
+web-app  ~/web-app  Claude Code
+  no servers yet
+`
+	if got := text(s, "", false); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
 func TestTextOfOneRepo(t *testing.T) {
 	t.Setenv("HOME", "/code")
 	only := func(slug string) string {
@@ -138,6 +156,16 @@ Worktrees
 }
 
 // The agents of a read-only repo do have the server, although MCPScope does not give it to them.
+// The names and the agents of a repository do not fit into one line when its folder is far down.
+func TestTextOfALongFolder(t *testing.T) {
+	r := repo("web-app", "notion")
+	r.AbsPath = "/srv/" + strings.Repeat("deep/", 14) + "web-app"
+	got := text(online([]Server{remote("notion", "authenticated")}, r), "", false)
+	if !strings.Contains(got, "/deep/web-app\n  ") || strings.Contains(got, "␊") {
+		t.Errorf("got\n%s", got)
+	}
+}
+
 func TestUnusedServers(t *testing.T) {
 	readOnly, off := repo("docs-site", "linear"), repo("web-app", "notion")
 	readOnly.TrackOnly, off.Servers[0].Enabled = true, false

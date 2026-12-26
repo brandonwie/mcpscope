@@ -5,8 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
@@ -42,6 +45,38 @@ func TestVaultLooksBeforeItAsksForTheKey(t *testing.T) {
 		if _, err := captureRun(t, strings.Fields(line)...); err == nil || strings.Contains(err.Error(), key) {
 			t.Errorf("%s repeats the key: %v", line, err)
 		}
+	}
+}
+
+// An unset variable leaves only blanks, or only the word in front of the key. That is no key, and it takes the place of
+// no good one.
+func TestAKeyThatIsNone(t *testing.T) {
+	home := testHome(t)
+	url, ref := readManifest(t, saveFixture(t, home)).Servers["sentry"].URL, onboard.HeaderRef("sentry", "Authorization")
+	if err := keyStore(t, home).PutHeader(ref, url, "Bearer private-value"); err != nil {
+		t.Fatal(err)
+	}
+	const blank = "the key must be one line that is not empty"
+	for key, want := range map[string]string{
+		"": blank, " ": blank, "\t \t": blank, "\u00a0": blank, "private\nvalue": blank,
+		"Bearer ": "there is no key behind the word Bearer", "bearer": "behind the word bearer", "Basic ": "behind the word Basic", "token\t": "behind the word token",
+	} {
+		t.Setenv("KEY", key)
+		refuses(t, "vault set-header sentry Authorization --from-env KEY", want)
+		for _, end := range []string{"\n", "\r\n"} {
+			input(t, key+end)
+			refuses(t, "vault set-header sentry Authorization --value-stdin", want)
+		}
+		input(t, key+"\n")
+		refuses(t, "add figma https://figma.example.com/mcp --key-header Authorization --value-stdin", want)
+	}
+	if key, _ := keyStore(t, home).GetHeader(ref, url); key != "Bearer private-value" {
+		t.Errorf("the stored key is now %q", key)
+	}
+	input(t, " Bearer another-value \n") // blanks around a key do no harm, and they can belong to it
+	succeeds(t, "vault set-header sentry Authorization --value-stdin")
+	if key, _ := keyStore(t, home).GetHeader(ref, url); key != " Bearer another-value " {
+		t.Errorf("the stored key is %q", key)
 	}
 }
 
@@ -144,6 +179,197 @@ func TestClearTheKeysOfAServerThatCameWithOne(t *testing.T) {
 	succeeds(t, "vault clear-headers sentry", "It needs new ones:\n  mcpscope vault set-header sentry X-Api-Key --value-stdin\n  mcpscope vault set-header sentry X-Org-Key --value-stdin\nIf it has")
 	if srv := readManifest(t, path).Servers["sentry"]; len(srv.Headers) != 2 || srv.BeforeKey != nil || hasKey(keyStore(t, home), srv) {
 		t.Errorf("without the keys: %+v", srv)
+	}
+}
+
+// The settings and the keys are in two files. When one of them cannot change, the other one stays as it is.
+func TestTheSettingsAndTheKeysChangeTogether(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Setenv("KEY", "another-value")
+	t.Setenv("CLAUDE_CONFIG_DIR", home)
+	writeFile(t, filepath.Join(home, ".claude.json"), `{"mcpServers":{"figma":{"url":"https://figma.example.com/mcp","headers":{"X-Api-Key":"private-value"}}}}`)
+	if err := keyStore(t, home).PutHeader(onboard.HeaderRef("sentry", "X-Api-Key"), "https://sentry.example.com/mcp", "private-value"); err != nil {
+		t.Fatal(err)
+	}
+	keys := func() (found []string) {
+		store := keyStore(t, home)
+		for _, name := range []string{"figma", "notion", "sentry"} {
+			key, _ := store.GetHeader(onboard.HeaderRef(name, "X-Api-Key"), "https://"+name+".example.com/mcp")
+			found = append(found, key)
+		}
+		return found
+	}
+	before := keys()
+	for _, folder := range []string{linkSettings(t, path), filepath.Join(home, "vault")} {
+		restore := readOnly(t, folder)
+		for _, line := range []string{
+			"vault set-header sentry X-Api-Key --from-env KEY",
+			"vault set-header notion X-Api-Key --from-env KEY",
+			"vault clear-headers sentry --sign-in",
+			"add figma https://figma.example.com/mcp --key-header X-Api-Key --value-stdin",
+			"onboard --apply --vault-headers",
+			"remove sentry",
+		} {
+			input(t, "another-value\n")
+			refuses(t, line)
+			if now := keys(); !slices.Equal(now, before) {
+				t.Errorf("%s: without the right to write into %s, the keys changed from %q to %q", line, tilde(folder), before, now)
+				before = now
+			}
+		}
+		restore()
+	}
+}
+
+// One key store can serve two settings files. Where a server has no key, clear-headers leaves the one of the other file
+// alone.
+func TestClearLeavesTheKeyOfOtherSettingsAlone(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	const url = "https://figma.example.com/mcp"
+	second := " --manifest " + filepath.Join(home, "second", "manifest.json")
+	input(t, "private-value\n")
+	succeeds(t, "add figma "+url+" --key-header X-Api-Key --value-stdin")
+	succeeds(t, "add figma "+url+second)
+	succeeds(t, "vault clear-headers figma"+second, "figma has no stored key.")
+	if key, _ := keyStore(t, home).GetHeader(onboard.HeaderRef("figma", "X-Api-Key"), url); key != "private-value" {
+		t.Errorf("the key is now %q", key)
+	}
+	succeeds(t, "vault clear-headers figma", "Removed the stored keys of figma.")
+}
+
+// A run of clear-headers can end between the two files. The next one does the rest, so no key stays behind that the
+// settings do not name.
+func TestClearTheKeysHalfway(t *testing.T) {
+	const line, url = "vault clear-headers sentry --sign-in", "https://sentry.example.com/mcp"
+	for _, stuck := range []bool{false, true} {
+		home := testHome(t)
+		path, ref := saveFixture(t, home), onboard.HeaderRef("sentry", "X-Api-Key")
+		if err := keyStore(t, home).PutHeader(ref, url, "private-value"); err != nil {
+			t.Fatal(err)
+		}
+		folder, vault := linkSettings(t, path), filepath.Join(home, "vault")
+		if stuck { // the settings cannot change, so the key has to come back
+			readOnly(t, folder)
+		}
+		records, keyFile := filepath.Join(vault, "tokens.enc"), filepath.Join(vault, "vault.key")
+		settings, full, key := readFile(t, path), readFile(t, records), readFile(t, keyFile)
+		// The command reads the key file before each look into the key store and before each change of it. At a pipe, it
+		// waits there for the test.
+		pipe := func() {
+			if err := errors.Join(syscall.Mkfifo(keyFile+".next", 0o600), os.Rename(keyFile+".next", keyFile)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pipe()
+		command := launch(t, commandProcess(strings.Fields(line)...))
+		for running, halfway := true, false; running && !halfway; {
+			in, err := os.OpenFile(keyFile, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+			if errors.Is(err, syscall.ENXIO) { // it does not read now
+				select {
+				case <-command.ended:
+					running = false
+				case <-time.After(time.Millisecond):
+				}
+				continue
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if halfway = (readFile(t, records) == full) != (readFile(t, path) == settings); !halfway {
+				pipe() // for the next look
+			} else if stuck {
+				readOnly(t, vault) // and the key cannot come back
+			} else {
+				_ = command.cmd.Process.Kill()
+				<-command.ended
+			}
+			_, _ = in.WriteString(key)
+			_ = in.Close()
+		}
+		code, said := command.exitCode(t), command.stderr.String()
+		for _, want := range []string{"The stored keys of sentry are gone already, and they could not come back: ", "Run the command again"} {
+			if stuck && (code != 1 || !strings.Contains(said, want)) {
+				t.Errorf("exit %d, and it does not say %q:\n%s", code, want, said)
+			}
+		}
+		if err := errors.Join(os.Chmod(folder, 0o700), os.Chmod(vault, 0o700), os.Remove(keyFile), os.WriteFile(keyFile, []byte(key), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		out := succeeds(t, line)
+		_, stored := keyStore(t, home).GetHeader(ref, url)
+		if srv := readManifest(t, path).Servers["sentry"]; stored || srv.EffectiveAuthTier() != "broker" {
+			t.Errorf("the next run said %q. The key is there: %v, and the settings have %+v", out, stored, srv)
+		}
+	}
+}
+
+// A person who writes the settings by hand can give two servers one key. The other server keeps it.
+func TestAKeyOfTwoServers(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Setenv("KEY", "another-value")
+	settings := readManifest(t, path)
+	sentry, ref := settings.Servers["sentry"], onboard.HeaderRef("sentry", "X-Api-Key")
+	settings.Servers["sentry-eu"] = sentry
+	// has reports which of the two servers can use a key.
+	has := func() (names []string) {
+		for _, name := range []string{"sentry", "sentry-eu"} {
+			if hasKey(keyStore(t, home), readManifest(t, path).Servers[name]) {
+				names = append(names, name)
+			}
+		}
+		return names
+	}
+	start := func() {
+		t.Helper()
+		if err := errors.Join(manifest.Save(path, settings), keyStore(t, home).PutHeader(ref, sentry.URL, "private-value")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	both, other := []string{"sentry", "sentry-eu"}, []string{"sentry-eu"}
+
+	start()
+	refuses(t, "vault clear-headers sentry", "nothing changed, because sentry-eu uses the same stored key",
+		"mcpscope vault set-header sentry-eu X-Api-Key --value-stdin", "mcpscope vault clear-headers sentry --sign-in")
+	if now := has(); !slices.Equal(now, both) {
+		t.Errorf("after a refusal, %v have a key", now)
+	}
+	succeeds(t, "vault clear-headers sentry --sign-in", "sentry does not use its stored key any more, but sentry-eu uses it. If it needs a sign-in: mcpscope login sentry")
+	if now := has(); !slices.Equal(now, other) {
+		t.Errorf("with a sign-in for sentry, %v have a key", now)
+	}
+	succeeds(t, "vault set-header sentry X-Api-Key --from-env KEY", "\nFrom now on, sentry-eu uses the new key too.\n")
+
+	start()
+	succeeds(t, "vault set-header sentry X-Org-Key --from-env KEY")
+	succeeds(t, "vault clear-headers sentry --sign-in", "Removed the stored keys of sentry, but not the one that sentry-eu uses too. If it needs")
+	if now := has(); !slices.Equal(now, other) || keyStore(t, home).Has(func(rec oauth.TokenRecord) bool { return rec.AccessToken == "another-value" }) {
+		t.Errorf("after a key of its own, %v have a key, and that one is still there", now)
+	}
+
+	start()
+	succeeds(t, "vault set-header sentry-eu X-Api-Key --from-env KEY", "Stored the X-Api-Key header of sentry-eu in the encrypted vault. ", "The old key stays, because sentry uses it too.")
+	if now := has(); !slices.Equal(now, both) {
+		t.Errorf("with a key of its own for sentry-eu, %v have a key", now)
+	}
+	succeeds(t, "vault clear-headers sentry", "Removed the stored keys of sentry. It needs a new one: ")
+	if now := has(); !slices.Equal(now, other) {
+		t.Errorf("after the end of the first key, %v have a key", now)
+	}
+}
+
+// Only clear-headers takes keys away. A change without the name of a header is no other way to do that.
+func TestAKeyWithoutAHeaderNameTakesNoKeyAway(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	sentry := readManifest(t, path).Servers["sentry"]
+	if err := keyStore(t, home).PutHeader(onboard.HeaderRef("sentry", "X-Api-Key"), sentry.URL, "private-value"); err != nil {
+		t.Fatal(err)
+	}
+	text, err := keyChange{path: path, state: home, server: "sentry"}.run("another-value")
+	if err == nil || !hasKey(keyStore(t, home), sentry) {
+		t.Errorf("it said %q (%v), and the key is there: %v", text, err, hasKey(keyStore(t, home), sentry))
 	}
 }
 

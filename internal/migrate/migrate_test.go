@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -364,8 +365,20 @@ func TestMigrateHomeLegacyAndRestore(t *testing.T) {
 	}
 	old := manifest.LegacyStateDir()
 	write(manifest.LegacyManifestPath(), `{"schema_version":1,"default_mount":"local_stub","repos":{"app":{"path":"$HOME/app","mount":"local_stub","vendors":["claude","codex","agy"]}}}`)
-	write(filepath.Join(old, "vault.key"), "key")
-	write(filepath.Join(old, "tokens.enc"), "encrypted")
+	store, err := oauth.NewStore(filepath.Join(home, "store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(oauth.TokenRecord{ServerID: "notion", AccessToken: "signed-in"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"vault.key", "tokens.enc"} { // the old version had them beside everything else
+		raw, err := os.ReadFile(filepath.Join(home, "store", "vault", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(filepath.Join(old, name), string(raw))
+	}
 	write(filepath.Join(old, "backups/prior/receipt.json"), "{}")
 	base := filepath.Join(repo, ".local/mcpscope")
 	write(filepath.Join(base, "claude.mcp.json"), `{"_comment":"mcpscope-generated: old","mcpServers":{"private":{"command":"only-in-claude"}}}`)
@@ -433,6 +446,80 @@ func TestMigrateHomeLegacyAndRestore(t *testing.T) {
 	}
 	if raw, e := os.ReadFile(unknown); e != nil || string(raw) != "mine" {
 		t.Fatal("unknown file lost", e)
+	}
+}
+
+// The move copies the key store of the older version. A damaged one, or one for which another key is there
+// already, would only stop the service after the move, so nothing moves before somebody has looked at it.
+func TestMoveWithoutAGoodKeyStore(t *testing.T) {
+	const (
+		damaged = "nothing was moved: The key store in ~/.local/state/mcpscope is damaged, or the key beside it is another one. Put back a copy of it if you have one. " +
+			"If not, move it away, run `mcpscope migrate-home` again, and sign in to your servers again: mv ~/.local/state/mcpscope/tokens.enc ~/.local/state/mcpscope/tokens.enc-damaged"
+		noRight = "nothing was moved: MCPScope may not read its key store in ~/.local/state/mcpscope. " +
+			"Give your user the right to do that, and then run `mcpscope migrate-home` again: chmod -R u+rwX ~/.local/state/mcpscope/"
+		otherKey = "nothing was moved, because ~/.mcpscope/vault has the key of another key store. Move it away first: mv ~/.mcpscope/vault ~/.mcpscope/vault-before"
+	)
+	for name, tc := range map[string]struct {
+		hurt func(old, now string) error // the folders of the old and of the new key store
+		want string
+	}{
+		"no key": {func(old, _ string) error { return os.Remove(filepath.Join(old, "vault.key")) }, damaged},
+		"a key that is none": {func(old, _ string) error {
+			return os.WriteFile(filepath.Join(old, "vault.key"), []byte("made up"), 0o600)
+		}, damaged},
+		"another key": {func(old, _ string) error {
+			return os.WriteFile(filepath.Join(old, "vault.key"), []byte(strings.Repeat("ab", 32)), 0o600)
+		}, damaged},
+		"no right": {func(old, _ string) error { return os.Chmod(filepath.Join(old, "tokens.enc"), 0) }, noRight},
+		"a key there": {func(_, now string) error {
+			return errors.Join(os.MkdirAll(now, 0o700), os.WriteFile(filepath.Join(now, "vault.key"), []byte(strings.Repeat("ab", 32)), 0o600))
+		}, otherKey},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if name == "no right" && os.Geteuid() == 0 {
+				t.Skip("root can read everything")
+			}
+			s := newSandbox(t)
+			old, now := manifest.LegacyStateDir(), manifest.VaultDir(s.state)
+			s.must(s.keys().Put(oauth.TokenRecord{ServerID: "notion", UpstreamURL: "https://mcp.notion.com/mcp", AccessToken: "signed-in"}))
+			s.must(os.MkdirAll(filepath.Dir(old), 0o700))
+			s.must(os.Rename(now, old))
+			s.must(manifest.Save(manifest.LegacyManifestPath(), catalog("notion")))
+			s.must(tc.hurt(old, now))
+			list := func() (files []string) {
+				s.must(filepath.WalkDir(s.home, func(path string, d os.DirEntry, err error) error {
+					if !strings.HasSuffix(path, ".lock") {
+						files = append(files, path)
+					}
+					return err
+				}))
+				return files
+			}
+			before := list()
+			for _, dry := range []bool{true, false} {
+				if _, err := MigrateHome(s.path, dry); err == nil || err.Error() != tc.want {
+					t.Errorf("dry run %v\ngot  %v\nwant %s", dry, err, tc.want)
+				}
+			}
+			if after := list(); !slices.Equal(after, before) {
+				t.Errorf("the refused move changed files: %q", after)
+			}
+			command := tc.want[strings.LastIndex(tc.want, ": ")+2:]
+			if out, err := exec.Command("sh", "-c", command).CombinedOutput(); err != nil {
+				t.Fatalf("%s: %v %s", command, err, out)
+			}
+			rep, err := MigrateHome(s.path, false)
+			if err != nil {
+				t.Fatalf("after %s: %v", command, err)
+			}
+			if _, there := s.keys().Get("notion", "https://mcp.notion.com/mcp"); there != (tc.want != damaged) {
+				t.Errorf("after the move, the sign-in is there: %v", there)
+			}
+			if left := slices.Contains(rep.Skipped, filepath.Join(old, "vault.key")); left != (name == "a key that is none") {
+				t.Errorf("the key stays where it was: %v", left)
+			}
+			s.must(s.keys().CanSave()) // a bad key would stop the next sign-in
+		})
 	}
 }
 

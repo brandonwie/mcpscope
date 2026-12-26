@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/brandonwie/mcpscope/internal/scanner"
 )
 
 var errNotJSON = errors.New("not plain JSON (it has comments or an error)")
@@ -15,6 +17,7 @@ var errNotJSON = errors.New("not plain JSON (it has comments or an error)")
 // order of its keys, its indentation and its numbers, and only the entries that change are
 // written. encoding/json alone would sort and reformat the whole file.
 type JSONDoc struct {
+	mark []byte // a byte order mark in front of the text
 	src  []byte
 	unit string // one step of indentation
 	nl   string // the line end of the file
@@ -37,13 +40,15 @@ type jsonLevel struct {
 // ParseJSON reads the text of a JSON file. An empty file counts as an empty object. JSON with
 // comments is an error, because editing it could lose them.
 func ParseJSON(src []byte) (*JSONDoc, error) {
+	text := scanner.WithoutMark(src)
+	mark, src := src[:len(src)-len(text)], text
 	if len(bytes.TrimSpace(src)) == 0 {
 		src = []byte("{}\n")
 	}
 	if !json.Valid(src) {
 		return nil, errNotJSON
 	}
-	d := &JSONDoc{src: bytes.Clone(src), unit: "  ", nl: "\n"}
+	d := &JSONDoc{mark: mark, src: bytes.Clone(src), unit: "  ", nl: "\n"}
 	if bytes.Contains(src, []byte("\r\n")) {
 		d.nl = "\r\n"
 	}
@@ -57,7 +62,7 @@ func ParseJSON(src []byte) (*JSONDoc, error) {
 }
 
 // Bytes returns the text of the file.
-func (d *JSONDoc) Bytes() []byte { return d.src }
+func (d *JSONDoc) Bytes() []byte { return slices.Concat(d.mark, d.src) }
 
 func skipSpace(src []byte, i int) int {
 	for i < len(src) && (src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n') {
@@ -280,7 +285,7 @@ func (d *JSONDoc) Drop(path []string, key string) bool {
 }
 
 // DropEmpty removes the innermost n objects of path, from the inside, as long as they are
-// empty. It takes back what Set made. One of them can be gone already.
+// empty. It takes back what Set made, and another one with the same name stays. One of them can be gone already.
 func (d *JSONDoc) DropEmpty(path []string, n int) {
 	for ; n > 0 && len(path) > 0; n-- {
 		lv, missing, err := d.object(path)

@@ -2,6 +2,9 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -105,4 +108,53 @@ func TestKeyStoreThatCannotBeRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+// hurtVault damages the key store of d, and returns what every error about that says.
+func hurtVault(t *testing.T, d *Daemon) string {
+	t.Helper()
+	vault := manifest.VaultDir(d.opts.StateDir)
+	noErr(t, os.WriteFile(filepath.Join(vault, "vault.key"), []byte("made up"), 0o600))
+	return fmt.Sprintf("The key store in %[1]s is damaged, or the key beside it is another one. Put back a copy of it if you have one. "+
+		"If not, move it away, restart the service, and sign in to your servers again: mv %[1]s %[1]s-damaged", vault)
+}
+
+// Nobody can save or forget a sign-in in a damaged key store. The app reads why in the answer of the service. The
+// server never hears of a sign-in that would be lost, and the sign-ins that the service has in memory still work.
+func TestSignInAndSignOutWithADamagedKeyStore(t *testing.T) {
+	ctx := context.Background()
+	linear, notion := startOpenServer(t, answers{"": httpAnswer(401)}), startOpenServer(t, answers{})
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{
+		"linear": remoteServer(linear.url), "notion": remoteServer(notion.url),
+	}))
+	signInto(t, d, client, "notion", notion.url)
+	waitFor(t, "the answer of linear", func() bool { return !serverStatus(t, client, "linear").SignInUnknown }) // else its first question can come later
+	linear.now.Store(&answers{"": httpAnswer(401), "/.well-known/oauth-authorization-server": func(w http.ResponseWriter, _ json.RawMessage) {
+		fmt.Fprintf(w, `{"issuer":%[1]q,"authorization_endpoint":"%[1]s/authorize","token_endpoint":"%[1]s/token","registration_endpoint":"%[1]s/register"}`, linear.url)
+	}})
+	linear.requests()
+	words := hurtVault(t, d)
+
+	_, err := client.LoginServer(ctx, "linear", true)
+	if want := "MCPScope did not start this sign-in, because it could not save it: " + words; !refusedWith(err, want) {
+		t.Errorf("the sign-in says %v\nwant %s", err, want)
+	}
+	if got := linear.requests(); got != "POST initialize, GET, GET" { // for its page, and no POST for a registration
+		t.Errorf("linear got %q", got)
+	}
+	err = client.LogoutServer(ctx, "notion")
+	if want := "MCPScope could not sign out of notion: " + words; !refusedWith(err, want) {
+		t.Errorf("the sign-out says %v\nwant %s", err, want)
+	}
+	if s := serverStatus(t, client, "notion"); !s.Authenticated {
+		t.Errorf("notion is signed out: %+v", s)
+	}
+	if got := asAgent(t, d, "notion", "tools/list", "{}"); !strings.Contains(got, `"search"`) {
+		t.Errorf("an agent got %s", got)
+	}
+}
+
+// refusedWith reports whether the service refused something for a reason of its own, and said just this.
+func refusedWith(err error, words string) bool {
+	return err != nil && strings.HasSuffix(err.Error(), ` returned HTTP 500: {"error":"`+words+`","success":false}`)
 }

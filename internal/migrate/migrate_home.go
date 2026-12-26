@@ -10,7 +10,9 @@ import (
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/renderer"
+	"github.com/brandonwie/mcpscope/internal/words"
 )
 
 type HomeReport struct {
@@ -129,16 +131,25 @@ func migrateHome(path string, dry bool) (*HomeReport, error) {
 		} else if !os.IsNotExist(e) {
 			return nil, e
 		}
+		if raw, e := os.ReadFile(src); e == nil && name == "vault.key" && oauth.ParseKey(raw) == nil { // it would stop the next sign-in
+			r.Skipped = append(r.Skipped, src)
+			continue
+		}
 		copies[dst] = src
 	}
 	// Never pair a legacy ciphertext with a different destination key.
 	if _, ok := copies[filepath.Join(manifest.VaultDir(state), "tokens.enc")]; ok {
+		if keys := oauth.FindDamage(old); keys.Err != nil {
+			keys.Way = strings.Replace(keys.Way, "restart the service", "run `mcpscope migrate-home` again", 1) // that comes first
+			return nil, fmt.Errorf("nothing was moved: %w", keys)
+		}
 		srcKey, e := os.ReadFile(filepath.Join(old, "vault.key"))
 		if e != nil {
 			return nil, fmt.Errorf("legacy tokens require vault.key: %w", e)
 		}
 		if dstKey, e := os.ReadFile(filepath.Join(manifest.VaultDir(state), "vault.key")); e == nil && sha256.Sum256(dstKey) != sha256.Sum256(srcKey) {
-			return nil, errors.New("destination vault key differs from legacy vault key")
+			vault := words.ShellPath(manifest.VaultDir(state))
+			return nil, fmt.Errorf("nothing was moved, because %s has the key of another key store. Move it away first: mv %s %s-before", words.Path(manifest.VaultDir(state)), vault, vault)
 		}
 	}
 	if entries, e := os.ReadDir(filepath.Join(old, "backups")); e == nil {

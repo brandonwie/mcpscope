@@ -112,6 +112,80 @@ func TestAMovedFolder(t *testing.T) {
 	}
 }
 
+// A folder can have many names: through a link, or with other letters on most Mac disks. MCPScope knew its files only
+// under the name that somebody typed first. So a plain command that it had written counted as the owner's.
+func TestAFolderUnderAnotherName(t *testing.T) {
+	const slug = "web-app-login"
+	for name, order := range map[string][2]string{
+		"the repository": {"web-app", "web-app"},
+		"a worktree that was connected on its own": {slug, "web-app"},
+	} {
+		for _, what := range []string{"through a link", "with other letters", "with all three of it"} {
+			t.Run(name+" "+what, func(t *testing.T) {
+				r := newSharedRepo(t)
+				worktree := filepath.Join(r.home, slug)
+				runGit(t, r.dir, "worktree", "add", "-q", "-b", "login", worktree)
+				r.direct(".", "../"+slug)
+				r.onlyDirect()
+				folder := map[string]string{"web-app": r.dir, slug: worktree}[order[0]]
+				other, there := r.otherNames(folder)[what]
+				if !there {
+					t.Skip("this disk tells the two names apart")
+				}
+				before, main := r.files(), r.m.Repos["web-app"]
+				first := main
+				first.Path = strings.Replace(other, r.home, "$HOME", 1)
+				r.m.Repos[order[0]] = first
+				r.render(Options{})
+
+				if delete(r.m.Repos, order[0]); order[0] == slug {
+					r.must(TakeReceipts(r.m, slug, "web-app", Options{}))
+				}
+				r.m.Repos["web-app"] = main
+				r.render(Options{})
+				r.clean()
+				r.same("after the clean", r.files(), before)
+			})
+		}
+	}
+}
+
+// Such a worktree also knows its files better than its main folder when it gets them back. The two receipts were under two
+// names, so the older one counted, and a server of the owner that was like one from it went away.
+func TestAServerOfTheOwnerUnderAnotherName(t *testing.T) {
+	for _, what := range []string{"through a link", "with other letters", "with all three of it"} {
+		t.Run(what, func(t *testing.T) {
+			r := newSharedRepo(t)
+			login := filepath.Join(r.home, "web-app-login")
+			runGit(t, r.dir, "worktree", "add", "-q", "-b", "login", login)
+			other, there := r.otherNames(login)[what]
+			if !there {
+				t.Skip("this disk tells the two names apart")
+			}
+			r.direct()
+			r.render(Options{})
+
+			file, state := "../web-app-login/"+OpenCodeConfigRel, Options{StateDir: manifest.DefaultStateDir()}
+			off, repo := false, r.m.Repos["web-app"]
+			repo.Path, repo.Worktrees, repo.Gateway = other, "none", &off
+			repo.Servers = map[string]manifest.ServerToggle{"notion": {Enabled: true}}
+			r.m.Repos["login"] = repo
+			r.must(TakeReceipts(r.m, "web-app", "login", state))
+			r.render(Options{})
+			r.write(file, strings.Replace(r.read(file), `"servers": {`, `"servers": {"playwright": {"type": "local", "command": ["playwright"]},`, 1))
+			r.render(Options{})
+
+			delete(r.m.Repos, "login")
+			r.must(TakeReceipts(r.m, "login", "web-app", state))
+			r.render(Options{})
+			r.clean()
+			if text := r.read(file); !strings.Contains(text, "playwright") || strings.Contains(text, "notion") {
+				t.Errorf("only the server of the owner should be there: %s", text)
+			}
+		})
+	}
+}
+
 // Many folders can move at once, and the files in them can be so much alike that only a few signs tell which
 // folder was which. Here the owner has postgres-local in one of them only.
 func TestFoldersThatMovedAtOnce(t *testing.T) {
@@ -299,6 +373,81 @@ func TestAServerOfTheOwnerThatIsLikeAnOldOne(t *testing.T) {
 	r.clean()
 	if text := r.read(file); !strings.Contains(text, "playwright") || !strings.Contains(text, "postgres-local") || strings.Contains(text, "notion") {
 		t.Errorf("only the servers of the owner should be there: %s", text)
+	}
+}
+
+// An entry that MCPScope wrote for another repository is its own too, so that one goes away. But a change that somebody
+// made in it went away without a word, as if it had not been there.
+func TestAChangedEntryForAnotherRepository(t *testing.T) {
+	for name, move := range map[string]func(r *sharedRepo, edit func()) (slug string){
+		"a worktree that belongs to the main folder again": func(r *sharedRepo, edit func()) string {
+			main, repo := r.dir, r.m.Repos["web-app"]
+			r.dir += "-login"
+			runGit(r.t, main, "worktree", "add", "-q", "-b", "login", r.dir)
+			repo.Path, repo.Worktrees = r.dir, "none"
+			r.m.Repos["login"] = repo
+			r.render(r.opts)
+			edit()
+			delete(r.m.Repos, "login")
+			r.must(TakeReceipts(r.m, "login", "web-app", Options{}))
+			return "web-app"
+		},
+		"a repository that moved": func(r *sharedRepo, edit func()) string {
+			r.render(r.opts)
+			edit()
+			r.moveTo("work/shop")
+			r.m.Repos["shop"] = r.m.Repos["web-app"]
+			delete(r.m.Repos, "web-app")
+			return "shop"
+		},
+		"a copy of a repository": func(r *sharedRepo, edit func()) string {
+			r.render(r.opts)
+			r.must(os.CopyFS(r.dir+"-2", os.DirFS(r.dir)))
+			repo := r.m.Repos["web-app"]
+			r.dir += "-2"
+			repo.Path = r.dir
+			r.m.Repos["web-app-2"] = repo
+			edit()
+			return "web-app-2"
+		},
+		"the files of the main folder over those of a worktree": func(r *sharedRepo, edit func()) string {
+			main := r.dir
+			r.dir += "-login"
+			runGit(r.t, main, "worktree", "add", "-q", "-b", "login", r.dir)
+			r.render(r.opts)
+			for _, rel := range r.configs {
+				r.write(rel, r.read(filepath.Join("..", filepath.Base(main), rel)))
+			}
+			edit()
+			return "web-app"
+		},
+	} {
+		for _, what := range []string{"nothing", "a timeout", "a variable for the token", "an argument"} {
+			t.Run(name+" with "+what, func(t *testing.T) {
+				r, change, edited := newSharedRepo(t), byHand[what], map[string]string{}
+				r.commands()
+				slug := move(r, func() {
+					for _, rel := range r.configs {
+						text := r.read(rel)
+						if edited[rel] = change.edit(text); edited[rel] != text {
+							r.write(rel, edited[rel])
+						} else if what != "nothing" {
+							t.Fatalf("no change in %s", rel)
+						}
+					}
+				})
+				rep, err := Render(r.m, Options{EnsureExclude: true, RepoFilter: slug})
+				r.must(err)
+				for rel, text := range edited {
+					switch a := r.about(rep, rel); {
+					case what == "nothing" && (a.refused() || !strings.Contains(r.read(rel), "/mcp/r/"+slug+"/gateway") || !strings.Contains(r.read(rel), `"`+r.dir+`"`)):
+						t.Errorf("not taken over: %+v\n%s", a, r.read(rel))
+					case what != "nothing" && (a.Status != "refused_drift" || a.Detail != changedReason(change.names) || r.read(rel) != text):
+						t.Errorf("%+v\n%s", a, r.read(rel))
+					}
+				}
+			})
+		}
 	}
 }
 

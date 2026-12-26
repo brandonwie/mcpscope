@@ -16,9 +16,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
+	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/cache"
 	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -39,8 +41,12 @@ type proxyMemory struct {
 	kept map[*serverState]bool
 	// lists has the tool lists that came in pages so far, see tools.go. Guarded by Daemon.mu.
 	lists map[*serverState]*toolList
-	// For tests. Zero stands for requestLimit and searchLimit.
-	listLimit, searchLimit time.Duration
+	// whole has the last whole lists of each server, by the repository for a local one, see quiet.go. And
+	// questions has what the service knows about asking for the tools. Guarded by Daemon.mu.
+	whole     map[*serverState]map[string]wholeLists
+	questions map[*serverState]map[string]*toolQuestions
+	// For tests. Zero stands for requestLimit, searchLimit and agentPatience.
+	listLimit, searchLimit, patience time.Duration
 }
 
 func (p *proxyMemory) keep(st *serverState) { p.kept = remember(p.kept, st, true) }
@@ -82,7 +88,7 @@ func (d *Daemon) readMCP(w http.ResponseWriter, r *http.Request, key scope) (rpc
 			http.NotFound(w, r)
 			return rpcRequest{}, false
 		}
-		sess, ok = d.hub.use(ids[0], key, r.Method == http.MethodDelete)
+		sess, ok = d.hub.use(ids[0], key, r.Method)
 		if !ok {
 			http.NotFound(w, r)
 			return rpcRequest{}, false
@@ -119,7 +125,7 @@ func (d *Daemon) readMCP(w http.ResponseWriter, r *http.Request, key scope) (rpc
 	// Notifications (no ID) get fast 202 Accepted.
 	if len(req.ID) == 0 || string(bytes.TrimSpace(req.ID)) == "null" {
 		if key.server != gatewayScopeID && req.Method == "notifications/tools/list_changed" {
-			d.cache.InvalidateServer(key.server)
+			d.toolsChanged(key.server)
 		}
 		w.WriteHeader(http.StatusAccepted)
 		return rpcRequest{}, false
@@ -171,15 +177,16 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	enabled := g.enabled && g.exposure == "native" && g.ctx.Err() == nil
 	target := upstream{key: key, srv: srv, st: st, g: g}
 	authOK, _, _ := d.serverAuthState(serverID, srv)
+	target.account = d.account(serverID, srv)
 	ev := ActivityEvent{Server: serverID, Repo: slug, Method: req.Method, CacheStatus: "SKIP"}
 
-	// Handle `initialize` directly so we always stamp serverInfo.name="mcpscope"
+	// Handle `initialize` directly so we always stamp our own serverInfo
 	// and never trigger 401 OAuth storms when kill-switched or awaiting login.
 	if req.Method == "initialize" {
 		var instructions string
 		var hasResources, hasPrompts bool
 		if enabled && authOK && srv.Transport == "http" {
-			err := d.ensureUpstreamSession(ctx, target)
+			err := d.connect(ctx, target)
 			d.lookAfter(target, started, err)
 			st.mu.Lock()
 			instructions = st.instructions
@@ -190,7 +197,7 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 			hasResources = true
 			hasPrompts = true
 		}
-		d.initializeMCP(w, key, req, instructions, hasResources, hasPrompts)
+		d.initializeMCP(w, key, req, started, instructions, hasResources, hasPrompts)
 		d.recordRPC(ev, started)
 		return
 	}
@@ -203,15 +210,19 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	bypass, worktree := bypassed(r), r.Header.Get(worktreeHeader)
+	if atStart(req) && !bypass {
+		d.answerList(ctx, w, target, r.Header.Get("Mcp-Session-Id"), worktree, req, ev, started)
+		return
+	}
 	if srv.UsesDaemonStdio() {
-		release, err := d.attachStdio(&target, r.Header.Get(worktreeHeader))
+		release, err := d.attachStdio(&target, worktree)
 		if err != nil {
 			d.finishRPC(w, target, req, ev, started, nil, err)
 			return
 		}
 		defer release()
 	}
-	bypass := strings.EqualFold(r.Header.Get("X-MCPScope-Cache"), "bypass")
 	if req.Method == "tools/call" {
 		var params struct{ Name string }
 		_ = json.Unmarshal(req.Params, &params)
@@ -228,12 +239,25 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	d.finishRPC(w, target, req, ev, started, raw, err)
 }
 
-func (d *Daemon) initializeMCP(w http.ResponseWriter, key scope, req rpcRequest, instructions string, hasResources, hasPrompts bool) {
+// bypassed reports whether a command of MCPScope checks a server and wants the answer of the server
+// itself, not one from the cache.
+func bypassed(r *http.Request) bool {
+	return strings.EqualFold(r.Header.Get("X-MCPScope-Cache"), "bypass")
+}
+
+func (d *Daemon) initializeMCP(w http.ResponseWriter, key scope, req rpcRequest, started time.Time, instructions string, hasResources, hasPrompts bool) {
 	var initParams struct {
 		ProtocolVersion string `json:"protocolVersion"`
+		ClientInfo      struct{ Name string }
 	}
 	_ = json.Unmarshal(req.Params, &initParams)
 	proto := negotiateProtocol(initParams.ProtocolVersion)
+
+	info := map[string]string{"name": manifest.GatewayServerName, "version": version.Version}
+	// An older `mcpscope verify`, which calls itself mcpscope-verify, knows no other name.
+	if key.server != gatewayScopeID && initParams.ClientInfo.Name != "mcpscope-verify" {
+		info = broker.InfoForAgents(d.describe(key.server).Name, proto)
+	}
 
 	caps := map[string]any{
 		"tools":        map[string]any{"listChanged": true},
@@ -248,10 +272,7 @@ func (d *Daemon) initializeMCP(w http.ResponseWriter, key scope, req rpcRequest,
 	resObj := map[string]any{
 		"protocolVersion": proto,
 		"capabilities":    caps,
-		"serverInfo": map[string]any{
-			"name":    manifest.GatewayServerName,
-			"version": version.Version,
-		},
+		"serverInfo":      info,
 	}
 	if instructions != "" {
 		resObj["instructions"] = instructions
@@ -267,6 +288,7 @@ func (d *Daemon) initializeMCP(w http.ResponseWriter, key scope, req rpcRequest,
 	}
 	sid := d.hub.create(key, proto)
 	d.mu.RUnlock()
+	d.hub.waited(sid, time.Since(started))
 	w.Header().Set("Mcp-Session-Id", sid)
 	w.Header().Set("X-MCPScope-Cache", "SKIP")
 	writeRPCResult(w, req.ID, resBytes)
@@ -296,6 +318,9 @@ type upstream struct {
 	listing bool   // the request is a part of a list that the service reads, see learnList
 	writes  bool   // the request can change something at the server
 	tool    string // that the request calls, or empty
+	account int64  // the one that was signed in when the request came, so nobody gets an answer for another one
+	// epoch is the one of the cache when the service asked for a tool list, see trust.
+	epoch *uint64
 }
 
 func (u upstream) cacheKey(method string, params json.RawMessage) string {
@@ -305,7 +330,8 @@ func (u upstream) cacheKey(method string, params json.RawMessage) string {
 	if proto == "" {
 		proto = "2025-11-25"
 	}
-	return cache.BuildScopedKey(u.key.repo, u.g.policyGen, u.st.accountGen, u.key.server, oauth.BindingKey(u.key.server, u.srv.URL), proto, method, canonicalJSON(params))
+	account := oauth.BindingKey(u.key.server, u.srv.URL) + strconv.FormatInt(u.account, 10)
+	return cache.BuildScopedKey(u.key.repo, u.g.policyGen, u.st.accountGen, u.key.server, account, proto, method, canonicalJSON(params))
 }
 
 func (d *Daemon) forwardGranted(ctx context.Context, u upstream, req rpcRequest) (json.RawMessage, error) {
@@ -360,6 +386,11 @@ func (d *Daemon) works(u upstream) {
 		if !u.check || !d.proxy.kept[st] {
 			st.lastError = ""
 		}
+		for _, asked := range d.proxy.questions[st] {
+			if asked.now != nil {
+				asked.now.late = false
+			}
+		}
 	})
 	d.proxy.retries.answered(u.key.server)
 }
@@ -401,11 +432,17 @@ func (d *Daemon) failed(id string, st *serverState, err error, also func()) {
 	d.proxy.retries.failed(id, rest)
 }
 
-// lookAfter plans a check after an agent stopped waiting for a remote server. Most agents have less
-// patience than the service, so a server that hangs causes no error here.
+// lookAfter plans a check after an agent waited in vain for a remote server. An agent has less patience
+// than the service, so a server that hangs causes no error here.
 func (d *Daemon) lookAfter(u upstream, started time.Time, err error) {
-	if errors.Is(err, context.Canceled) && u.g.ctx.Err() == nil && u.child == nil {
-		d.proxy.retries.gaveUp(u.key.server, time.Since(started))
+	waited := time.Since(started)
+	if errors.Is(err, context.DeadlineExceeded) { // nobody stopped the request
+		waited = requestLimit
+	} else if !errors.Is(err, context.Canceled) {
+		return
+	}
+	if u.g.ctx.Err() == nil && u.child == nil {
+		d.proxy.retries.gaveUp(u.key.server, waited)
 	}
 }
 
@@ -414,14 +451,22 @@ func (d *Daemon) callUpstreamToolsList(ctx context.Context, u upstream, req rpcR
 	if err := u.g.ctx.Err(); err != nil {
 		return nil, "SKIP", err
 	}
+	epoch := d.cache.Epoch(u.key.server)
+	u.epoch = &epoch
 	key := u.cacheKey(req.Method, req.Params)
 	var params struct{ Cursor json.RawMessage }
 	_ = json.Unmarshal(req.Params, &params)
 	cursor := cursorOf(params.Cursor)
 	load := func(ctx context.Context) ([]byte, bool, time.Duration, error) {
+		if req.Method == "tools/list" && cursor == "" {
+			defer d.asks(u)()
+		}
+		began := time.Now()
 		raw, err := d.forwardGranted(ctx, u, req)
 		if req.Method == "tools/list" {
 			d.learnTools(u, cursor, raw, err)
+		} else if atStart(req) {
+			d.keepPrompts(u, raw, time.Since(began) >= d.agentLimit())
 		}
 		var refusal *upstreamRPCError
 		if cursor != "" && errors.As(err, &refusal) {
@@ -441,35 +486,48 @@ func (d *Daemon) callUpstreamToolsList(ctx context.Context, u upstream, req rpcR
 	return raw, status, err
 }
 
+// readTool calls a tool that only reads. The answer can come from the cache or belong to an equal call. sent reports whether
+// this one went to the server.
+func (d *Daemon) readTool(ctx context.Context, u upstream, req rpcRequest, bypass bool) (raw json.RawMessage, status string, sent bool, err error) {
+	serve := (d.cache.Stats().Tier2Enabled || u.srv.CacheMode == "read_only") && u.srv.CacheMode != "off"
+	key := u.cacheKey("tools/call:"+u.tool, req.Params)
+	var loads atomic.Bool
+	load := func(ctx context.Context) ([]byte, bool, time.Duration, error) {
+		loads.Store(true)
+		result, err := d.forwardGranted(ctx, u, req)
+		return result, !isToolResultError(result), 0, err
+	}
+	raw, status, err = d.cache.GetOrLoad(ctx, u.key.server, cache.Tier2ReadOnly, key, serve, bypass, load)
+	return raw, status, loads.Load(), err
+}
+
 func (d *Daemon) callUpstreamTool(ctx context.Context, w http.ResponseWriter, u upstream, req rpcRequest, tool string, bypass bool, started time.Time) {
 	ev := ActivityEvent{Server: u.key.server, Repo: u.key.repo, Method: req.Method, Tool: tool, CacheStatus: "BYPASS"}
 	if u.g.exposure == "gateway" {
 		ev.Method = "gateway/tools/call"
 	}
 	// Hints affect caching only. Unknown tools also pass through the write barrier.
-	u.tool = tool
-	u.st.mu.Lock()
-	u.writes = !u.st.readOnlyTools[tool]
-	u.st.mu.Unlock()
+	u.tool, u.writes = tool, !d.onlyReads(u, tool)
 	var raw json.RawMessage
 	var err error
+	sent := false
+	if !u.writes {
+		raw, ev.CacheStatus, sent, err = d.readTool(ctx, u, req, bypass)
+		// The tools can change meanwhile, and then the answer to another call is not enough.
+		u.writes = u.g.ctx.Err() == nil && !d.onlyReads(u, tool)
+	}
 	if u.writes {
 		d.cache.InvalidateServerTier2(u.key.server)
-		raw, err = d.forwardGranted(ctx, u, req)
-		d.cache.InvalidateServerTier2(u.key.server)
-	} else {
-		serve := (d.cache.Stats().Tier2Enabled || u.srv.CacheMode == "read_only") && u.srv.CacheMode != "off"
-		key := u.cacheKey("tools/call:"+tool, req.Params)
-		load := func(ctx context.Context) ([]byte, bool, time.Duration, error) {
-			result, err := d.forwardGranted(ctx, u, req)
-			return result, !isToolResultError(result), 0, err
+		if !sent {
+			raw, err = d.forwardGranted(ctx, u, req)
+			ev.CacheStatus = "BYPASS"
 		}
-		raw, ev.CacheStatus, err = d.cache.GetOrLoad(ctx, u.key.server, cache.Tier2ReadOnly, key, serve, bypass, load)
+		d.cache.InvalidateServerTier2(u.key.server)
 	}
 	d.finishRPC(w, u, req, ev, started, raw, err)
 }
 
-// finishRPC answers the agent and records the request.
+// finishRPC answers the agent and records the request. With raw and err, the agent does not hear of err.
 func (d *Daemon) finishRPC(w http.ResponseWriter, u upstream, req rpcRequest, ev ActivityEvent, started time.Time, raw json.RawMessage, err error) {
 	if u.g.ctx.Err() != nil { // somebody turned the server off meanwhile
 		r := d.blocked(u.key, u.srv, u.g.exposure)
@@ -484,9 +542,12 @@ func (d *Daemon) finishRPC(w http.ResponseWriter, u upstream, req rpcRequest, ev
 		return
 	}
 	w.Header().Set("X-MCPScope-Cache", ev.CacheStatus)
+	var words failure.Words
 	if err != nil {
-		words, _ := d.inWords(u.key.server, err)
+		words, _ = d.inWords(u.key.server, err)
 		ev.Error, ev.Reason = err.Error(), words.Cause
+	}
+	if err != nil && raw == nil {
 		writeUpstreamError(w, req.ID, err, words)
 	} else {
 		writeRPCResult(w, req.ID, raw)
@@ -529,7 +590,7 @@ func (st *serverState) connects(ctx context.Context) (_ context.Context, done fu
 // readServer connects to a server and reads its tools. Only the server knows how many pages its list
 // has. So each answer has its own limit, and the whole list has the one of allTools.
 func (d *Daemon) readServer(ctx context.Context, serverID string, srv manifest.ServerConfig, st *serverState) ([]gatewayTool, error) {
-	u := upstream{key: scope{server: serverID}, srv: srv, st: st, g: grant{ctx: st.ctx}, check: true, listing: true}
+	u := upstream{key: scope{server: serverID}, srv: srv, st: st, g: grant{ctx: st.ctx}, check: true, listing: true, account: d.account(serverID, srv)}
 	first, cancel := context.WithTimeout(ctx, d.checkTime())
 	defer cancel()
 	if err := d.ensureUpstreamSession(first, u); err != nil {
@@ -560,6 +621,7 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) error {
 		return nil
 	}
 
+	defer d.asks(u)()
 	raw, sessID, err := d.postUpstreamOnce(ctx, serverID, srv, "", "initialize", handshake, false)
 	if err == nil { // a server can still refuse the account or drop the connection here
 		err = d.postUpstreamNotification(ctx, serverID, srv, sessID, "notifications/initialized")
@@ -618,7 +680,7 @@ func (d *Daemon) listen(serverID string, srv manifest.ServerConfig, st *serverSt
 }
 
 func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequest) (json.RawMessage, error) {
-	serverID, srv, st := u.key.server, u.srv, u.st
+	serverID, srv, st, began := u.key.server, u.srv, u.st, time.Now()
 	if err := d.ensureUpstreamSession(ctx, u); err != nil {
 		return nil, err
 	}
@@ -634,8 +696,12 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 				st.upstreamSession = ""
 				st.connected = false
 			})
+			d.toolsChanged(serverID) // the server told the old session what changes, and not the next one
 			if ierr := d.ensureUpstreamSession(ctx, u); ierr != nil {
 				return nil, ierr
+			}
+			if u.epoch != nil { // this list comes from the new session
+				*u.epoch = d.cache.Epoch(serverID)
 			}
 			st.mu.Lock()
 			sessID = st.upstreamSession
@@ -643,9 +709,12 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 			raw, newSess, err = d.postUpstreamOnce(ctx, serverID, srv, sessID, req.Method, req.Params, false)
 		}
 	}
+	if newSess != "" && newSess != sessID { // the server goes on in another session by itself
+		d.changeServer(serverID, st, func() { st.upstreamSession = newSess })
+		d.toolsChanged(serverID)
+	}
 	var refusal *upstreamRPCError
 	if errors.As(err, &refusal) && refusal.aboutTheRequest() {
-		d.changeServer(serverID, st, func() { st.connected = true })
 		return nil, err
 	}
 	var stranger *strangerRefused
@@ -653,6 +722,10 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 		if refusal := d.refusedCall(ctx, u, req.Method, stranger.status); refusal != nil {
 			return nil, refusal
 		}
+	}
+	if err != nil && !isAnswer(err) && isTier1Method(req.Method) && d.newerList(u, began) {
+		// The server has answered somebody else since then, so this says nothing about the server of now.
+		return nil, fmt.Errorf("%w: %w", context.Canceled, err)
 	}
 	if err != nil {
 		d.failed(serverID, st, err, func() {
@@ -663,13 +736,7 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 		return nil, err
 	}
 	d.setRefused(serverID, 0)
-	d.changeServer(serverID, st, func() {
-		if newSess != "" {
-			st.upstreamSession = newSess
-		}
-		st.connected = true
-		st.callWorks(req.Method, u.tool)
-	})
+	d.changeServer(serverID, st, func() { st.callWorks(req.Method, u.tool) })
 	if !u.listing {
 		d.works(u)
 	}
@@ -911,7 +978,12 @@ func scanEvents(body io.Reader, visit func([]byte) bool) error {
 
 func (d *Daemon) listenUpstream(ctx context.Context, id string, srv manifest.ServerConfig, sid, proto string) {
 	backoff := 2 * time.Second
-	forceRefresh := false
+	forceRefresh, again := false, false
+	defer func() {
+		if again && ctx.Err() == nil { // the server refuses what it took before, so it does not know the session any more
+			d.toolsChanged(id)
+		}
+	}()
 	for ctx.Err() == nil {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
 		if err != nil {
@@ -944,6 +1016,9 @@ func (d *Daemon) listenUpstream(ctx context.Context, id string, srv manifest.Ser
 			case resp.StatusCode == http.StatusOK && strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream"):
 				forceRefresh = false
 				backoff = 2 * time.Second
+				if got := resp.Header.Get("Mcp-Session-Id"); got != "" && got != sid {
+					d.toolsChanged(id)
+				}
 				_ = scanEvents(resp.Body, func(data []byte) bool {
 					var msg struct{ Method string }
 					if json.Unmarshal(data, &msg) == nil && msg.Method == "notifications/tools/list_changed" && ctx.Err() == nil {
@@ -964,6 +1039,7 @@ func (d *Daemon) listenUpstream(ctx context.Context, id string, srv manifest.Ser
 		case <-ctx.Done():
 			return
 		case <-time.After(backoff):
+			again = true
 			if backoff < 30*time.Second {
 				backoff *= 2
 				if backoff > 30*time.Second {
@@ -975,11 +1051,29 @@ func (d *Daemon) listenUpstream(ctx context.Context, id string, srv manifest.Ser
 }
 
 func (d *Daemon) upstreamChanged(id string) {
-	d.mu.Lock()
-	d.proxy.listChanged(d.states[id])
-	d.mu.Unlock()
-	d.cache.InvalidateServer(id)
+	d.toolsChanged(id)
 	d.hub.broadcast(scope{server: id})
+}
+
+// toolsChanged ends all that rests on the old tool list of a server. It is one step, so a page from before the change is either
+// forgotten here or comes too late for trust.
+func (d *Daemon) toolsChanged(id string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.cache.InvalidateServer(id)
+	d.proxy.listChanged(d.states[id])
+	d.changeServerLocked(id, func() {
+		for _, asked := range d.proxy.questions[d.states[id]] {
+			if asked.now != nil {
+				asked.end(nil, false) // its answer can be the old list
+			}
+		}
+	})
+	for key, b := range d.bridges { // each process of a local server has its own list
+		if key.server == id {
+			d.proxy.listChanged(b.state)
+		}
+	}
 }
 
 func (d *Daemon) readRPC(resp *http.Response, serverID string, id int64) (rpcResponse, error) {
@@ -1021,12 +1115,8 @@ func (d *Daemon) readRPC(resp *http.Response, serverID string, id int64) (rpcRes
 }
 
 func isTier1Method(method string) bool {
-	switch method {
-	case "tools/list", "resources/list", "resources/templates/list", "prompts/list":
-		return true
-	default:
-		return false
-	}
+	_, list := emptyLists[method]
+	return list
 }
 
 func isToolResultError(raw []byte) bool {

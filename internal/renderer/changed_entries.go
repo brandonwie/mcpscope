@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/scanner"
 )
 
 // ChangedEntries says for each config file of some agents which entries of MCPScope somebody changed
@@ -23,14 +24,10 @@ func ChangedEntries(m *manifest.Manifest, slug string, agents []string, opts Opt
 			continue
 		}
 		path, _, _ := rec.split(key)
+		text, _ := os.ReadFile(path)
 		file := sharedJSON{vendor: rec.Vendor, wt: rec.folder(key), key: key}
 		for name, now := range rec.entries(key) {
-			hash, noted := rec.Servers[name]
-			same := !noted || slices.Contains(now.hashes, hash)
-			if rec.whole(key) {
-				same = entryHash(r.ownPart(file, rec, name, now.value)) == entryHash(now.value)
-			}
-			if !same && pointsHere(m, name, now.value) && !r.forAnother(name, now.value) {
+			if pointsHere(m, name, now.value) && r.author(file, rec, text, name, now) == changed {
 				names[path] = append(names[path], name)
 			}
 		}
@@ -61,8 +58,8 @@ func (rec receipt) entries(key string) map[string]fileEntry {
 			return nil
 		}
 		for name, text := range doc.entries() { // the answers of the user go away with an entry, so they count here
-			table, _ := CodexServerTables(text) // without an address it is not MCPScope's
-			found[name] = fileEntry{table[name], []string{digest([]byte(strings.TrimSpace(text)))}}
+			tables, _ := scanner.Entries("codex", []byte(text)) // without an address it is not MCPScope's
+			found[name] = fileEntry{tables[name], []string{digest([]byte(strings.TrimSpace(text)))}}
 		}
 		return found
 	}
@@ -72,8 +69,12 @@ func (rec receipt) entries(key string) map[string]fileEntry {
 	}
 	_, entries, _ := doc.Entries(rec.object(dir)...)
 	for name, raw := range entries {
-		value := decodeEntry(raw)
-		found[name] = fileEntry{value, []string{entryHash(value), digest(encode(value))}}
+		found[name] = jsonEntry(raw)
 	}
 	return found
+}
+
+func jsonEntry(raw []byte) fileEntry {
+	value := decodeEntry(raw)
+	return fileEntry{value, []string{entryHash(value), digest(encode(value))}}
 }

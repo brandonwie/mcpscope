@@ -34,13 +34,19 @@ func ExcludeFile(dir, agent string) (path, line string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	below, err := filepath.Rel(place.Top, dir)
+	below, err := place.Below(dir)
 	if err != nil {
 		return "", "", err
 	}
 	// Lines count from the root of the worktree, and an old entry can be a folder below it.
-	return filepath.Join(place.Common, "info", "exclude"), "/" + filepath.ToSlash(filepath.Join(below, hiddenFiles[agent])), nil
+	return filepath.Join(place.Common, "info", "exclude"), "/" + filepath.ToSlash(filepath.Join(asPattern.Replace(below), hiddenFiles[agent])), nil
 }
+
+// Git takes these signs in a line for a pattern.
+var (
+	asPattern   = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
+	fromPattern = strings.NewReplacer(`\\`, `\`, `\*`, `*`, `\?`, `?`, `\[`, `[`)
+)
 
 // commonDir returns the Git folder that a folder shares with all worktrees of its repository, or "".
 func commonDir(dir string) string {
@@ -62,7 +68,8 @@ func seenByGit(dir string) (map[string]string, error) {
 		return nil, err
 	}
 	defer os.Remove(lines.Name())
-	why := map[string]string{}
+	why, asked := map[string]string{}, map[string]string{} // asked has our name for one that the disk has
+	var paths []string
 	var files, rules strings.Builder
 	fmt.Fprintln(&rules, TempLine)
 	for _, v := range Agents {
@@ -72,8 +79,12 @@ func seenByGit(dir string) (map[string]string, error) {
 		case repo != "":
 			why[v] = repo + " is a Git repository of its own"
 		default:
-			fmt.Fprintf(&files, "%s\x00%s\x00%s\x00", agentFiles[v][0], hiddenFiles[v], tempBeside(v))
+			paths = append(paths, agentFiles[v][0], hiddenFiles[v], tempBeside(v))
 		}
+	}
+	for i, name := range gitrepo.OnDisk(dir, paths...) {
+		asked[name] = paths[i]
+		files.WriteString(name + "\x00")
 	}
 	_, err = lines.WriteString(rules.String())
 	if err := errors.Join(err, lines.Close()); err != nil { // the disk is full, for example
@@ -93,11 +104,14 @@ func seenByGit(dir string) (map[string]string, error) {
 	}
 	shows := map[string]string{} // the rule that shows a path, "" for one that is hidden
 	for answer := strings.Split(string(out), "\x00"); len(answer) >= 4; answer = answer[4:] {
-		file, line, rule, path := answer[0], answer[1], answer[2], answer[3]
-		if rule == "" {
-			shows[path] = "a rule in .gitignore shows its folder"
-		} else if strings.HasPrefix(rule, "!") {
+		file, line, rule, name := answer[0], answer[1], answer[2], answer[3]
+		switch path := asked[name]; {
+		case strings.HasPrefix(rule, "!"):
 			shows[path] = fmt.Sprintf("%s has the rule %s in line %s", Tilde(file), rule, line)
+		case rule == "" && name != path:
+			shows[path] = "its name here is " + name + ", and Git tells upper and lower case apart"
+		case rule == "":
+			shows[path] = "a rule in .gitignore shows its folder"
 		}
 	}
 	for _, v := range Agents {
@@ -255,7 +269,7 @@ func (r *reconciler) noteOldLines(folders []string) {
 	}
 	noted, others := false, []string{}
 	for key, rec := range everyReceipt(r.StateDir) {
-		if key == path {
+		if SameFolder(key, path) {
 			noted, others = true, append(others, rec.Lines...)
 		}
 	}
@@ -384,8 +398,9 @@ func awayLines(root, stateDir string) (lines []string) {
 	if len(away) == 0 {
 		return nil
 	}
+	find := finder(away)
 	for key, rec := range everyReceipt(stateDir) {
-		if _, _, settings := rec.split(key); !settings && slices.Contains(away, rec.folder(key)) {
+		if _, _, settings := rec.split(key); !settings && find(rec.folder(key)) != "" {
 			lines = append(lines, "/"+hiddenFiles[rec.Vendor])
 		}
 	}
@@ -428,7 +443,7 @@ func (o Options) DropExcludeLines(m *manifest.Manifest, path, root string, lines
 		}
 		for _, v := range repo.Vendors {
 			p, line, err := ExcludeFile(dir, v)
-			if err != nil || p != path {
+			if err != nil || !SameFolder(p, path) {
 				continue
 			}
 			if _, shared := SharedInGit(dir, v); shared == "" { // else MCPScope does not write it
@@ -470,7 +485,7 @@ func hides(dir, line, token string) bool {
 		if !ok {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(dir, below, agentFiles[v][0]))
+		raw, err := os.ReadFile(filepath.Join(dir, fromPattern.Replace(below), agentFiles[v][0]))
 		if errors.Is(err, os.ErrPermission) || hasToken(raw, token) {
 			return true
 		}

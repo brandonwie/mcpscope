@@ -57,7 +57,7 @@ func TestBeingMade(t *testing.T) {
 	young, old := time.Second, makingLimit+time.Second
 	for _, tc := range []struct {
 		name  string
-		files map[string]string
+		files map[string]string // the index is a second old, or "new"
 		age   time.Duration
 		want  bool
 	}{
@@ -66,7 +66,9 @@ func TestBeingMade(t *testing.T) {
 		{"Git has not begun with the files", map[string]string{"gitdir": "x", "locked": "initializing"}, young, true},
 		{"Git writes the files", map[string]string{"gitdir": "x", "locked": "initializing", "index.lock": ""}, young, true},
 		{"T3 Code copies the files", map[string]string{"gitdir": "x", "locked": "t3-create-1"}, young, true},
-		{"T3 Code changes them after that", map[string]string{"gitdir": "x", "locked": "t3-create-1", "index": ""}, young, true},
+		{"T3 Code has them", map[string]string{"gitdir": "x", "locked": "t3-create-1", "index": "new"}, young, true},
+		{"T3 Code changes them after that", map[string]string{"gitdir": "x", "locked": "t3-create-1", "index": "", "index.lock": ""}, young, true},
+		{"T3 Code could not unlock it", map[string]string{"gitdir": "x", "locked": "t3-create-1", "index": ""}, young, false},
 		{"T3 Code has unlocked it", map[string]string{"gitdir": "x", "index": ""}, young, false},
 		{"T3 Code takes it back after an error", map[string]string{"gitdir": "x"}, young, true},
 		{"T3 Code ended in the middle", map[string]string{"gitdir": "x", "locked": "t3-create-1"}, old, false},
@@ -79,9 +81,12 @@ func TestBeingMade(t *testing.T) {
 		for name, text := range tc.files {
 			must(t, os.WriteFile(filepath.Join(meta, name), []byte(text), 0o644))
 		}
-		at := time.Now().Add(-tc.age)
-		for _, path := range []string{filepath.Join(meta, "gitdir"), meta} {
-			if err := os.Chtimes(path, at, at); err != nil && !os.IsNotExist(err) {
+		index := time.Now().Add(-young)
+		if tc.files["index"] == "new" { // The time of the test does not count when the index comes from the future.
+			index = time.Now().Add(time.Hour)
+		}
+		for path, at := range map[string]time.Time{"gitdir": time.Now().Add(-tc.age), "": time.Now().Add(-tc.age), "index": index} {
+			if err := os.Chtimes(filepath.Join(meta, path), at, at); err != nil && !os.IsNotExist(err) {
 				t.Fatal(err)
 			}
 		}
@@ -111,6 +116,8 @@ func TestBeingMadeAsGitDoesIt(t *testing.T) {
 	gitIn(t, root, "worktree", "remove", linked)
 	made(false, "worktree", "add", "-q", "--no-checkout", "--lock", "--reason", "t3-create-1", linked)
 	gitIn(t, linked, "read-tree", "HEAD")
+	index := filepath.Join(root, ".git", "worktrees", "linked", "index")
+	must(t, os.Chtimes(index, time.Time{}, time.Now().Add(time.Hour)))
 	made(false, "worktree", "prune")
 	made(true, "worktree", "unlock", linked)
 	made(true, "worktree", "lock", "--reason", "on a stick", linked)

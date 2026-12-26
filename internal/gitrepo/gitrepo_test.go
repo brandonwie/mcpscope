@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	_ "github.com/brandonwie/mcpscope/internal/testenv"
@@ -75,5 +76,58 @@ func TestLocate(t *testing.T) {
 	}
 	if _, err := Locate(at("missing")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a missing folder: %v", err)
+	}
+}
+
+// A repository without an index was a bare one for MCPScope. But a clone without a checkout has none either, and its
+// worktree was connected without the question that MCPScope asks about a worktree. What Git says counts.
+func TestABareRepositoryIsWhatGitSays(t *testing.T) {
+	const own = "[core]\n\trepositoryformatversion = 0\n"
+	for name, tc := range map[string]struct {
+		config, worktree string // of the repository, and of its main folder alone
+		index, bare      bool
+	}{
+		"a clone without a checkout":      {config: own + "\tbare = false\n"},
+		"no word about it":                {config: own},
+		"a bare one":                      {config: own + "\tbare = true\n", bare: true},
+		"a bare one that had a checkout":  {config: own + "\tbare = true\n", index: true, bare: true},
+		"a checkout, and an old setting":  {config: own + "\tbare = true\n\tbare = false\n", index: true},
+		"the main folder alone is bare":   {config: "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tworktreeConfig = true\n", worktree: "[core]\n\tbare = true\n", bare: true},
+		"a file that Git does not read":   {config: own, worktree: "[core]\n\tbare = true\n"},
+		"written by hand":                 {config: own + "[user] name = t\n[CORE] Bare = \"yes\" # for the worktrees\n", bare: true},
+		"a name alone":                    {config: own + "\tbare\n", bare: true},
+		"a setting of something else":     {config: own + "[tool \"core\"]\n\tbare = true\n[tool]\n\tbare = true\n"},
+		"a comment, and a number instead": {config: own + "\t; bare = true\n\tbare = 0 ; no\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			must(t, err)
+			repo, worktree := filepath.Join(root, "web-app"), filepath.Join(root, "web-app-fix")
+			gitIn(t, root, "init", "-q", "web-app")
+			gitIn(t, repo, "commit", "-q", "--allow-empty", "-m", "first")
+			gitIn(t, repo, "worktree", "add", "-q", "-b", "fix", worktree)
+			must(t, os.WriteFile(filepath.Join(repo, ".git", "config"), []byte(tc.config), 0o644))
+			if tc.worktree != "" {
+				must(t, os.WriteFile(filepath.Join(repo, ".git", "config.worktree"), []byte(tc.worktree), 0o644))
+			}
+			if index := filepath.Join(repo, ".git", "index"); tc.index {
+				must(t, os.WriteFile(index, nil, 0o644))
+			} else if err := os.Remove(index); !errors.Is(err, os.ErrNotExist) {
+				must(t, err)
+			}
+
+			list, err := Command(repo, "worktree", "list", "--porcelain").Output() // in a worktree, an older Git does not say it
+			must(t, err)
+			if first, _, _ := strings.Cut(string(list), "\n\n"); strings.HasSuffix(first, "\nbare") != tc.bare {
+				t.Fatalf("Git says something else:\n%s", list)
+			}
+			want := repo
+			if tc.bare {
+				want = worktree
+			}
+			if got, err := Locate(worktree); err != nil || got.Main != want {
+				t.Errorf("Locate = %+v, %v, want main %s", got, err, want)
+			}
+		})
 	}
 }

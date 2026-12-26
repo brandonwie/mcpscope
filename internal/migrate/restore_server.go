@@ -50,12 +50,12 @@ func RestoreBackup(stateDir, backupID string) (*RestoreReport, error) {
 // withKeys opens the key store and holds its lock, because a key of the server can come or go. A store
 // that cannot be read stays as it is, and everything else can still go back.
 func (r serverRestore) withKeys() (err error) {
-	if r.rec.KeysRel == "" && !hasKeyStore(r.state) {
+	if r.rec.KeysRel == "" && !oauth.HasStore(r.state) {
 		return r.run()
 	}
 	if r.live, err = oauth.NewStore(r.state); err != nil {
 		r.live = nil
-		r.skip("MCPScope cannot read its key store, so all keys stay in it.")
+		r.skip("MCPScope cannot read its key store, so all keys stay in it: %v", err)
 		return r.run()
 	}
 	store, err := oauth.NewStore(r.state)

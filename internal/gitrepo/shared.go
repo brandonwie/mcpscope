@@ -34,22 +34,44 @@ var callersRepository = []string{
 // Shared returns what Git shares of some paths in a working tree: a file or a link itself, and
 // each file below a folder. Paths are relative to dir, with slashes.
 //
+// A disk can take .MCP.json and .mcp.json for the same file, and then Shared does so too. The answer has the
+// letters of the question. But Git still compares each letter of the folders above dir. So for a folder below the root
+// of a working tree, Shared also asks at the root, and then these folders are a part of the question.
+func Shared(dir string, paths ...string) ([]string, error) {
+	found, err := sharedFrom(dir, paths)
+	if err != nil || !foldsCase(dir) {
+		return found, err
+	}
+	place, _ := Locate(dir)
+	way, err := place.Below(dir)
+	if err != nil || way == "" {
+		return found, err
+	}
+	asked := make([]string, len(paths))
+	for i, p := range paths {
+		asked[i] = way + "/" + p
+	}
+	more, err := sharedFrom(place.Top, asked)
+	for _, name := range more {
+		if name = strings.TrimPrefix(name, way+"/"); !slices.Contains(found, name) {
+			found = append(found, name)
+		}
+	}
+	return found, err
+}
+
+// sharedFrom asks once, from one folder.
+//
 // Git writes the index of a new working tree last. During a slow checkout, or after
 // --no-checkout, there is none, and git ls-files says that nothing is shared. The commit
 // then tells what belongs there. It also names a link in the place of a parent folder: the
 // checkout has not made it yet.
-func Shared(dir string, paths ...string) ([]string, error) {
+func sharedFrom(dir string, paths []string) ([]string, error) {
+	folds := foldsCase(dir)
 	if hasIndex(dir) {
-		return ask(dir, append([]string{"ls-files", "-z", "--"}, paths...)...)
+		return listed(dir, folds, paths)
 	}
-	parents := paths
-	for _, p := range paths {
-		for up := filepath.ToSlash(filepath.Dir(p)); up != "."; up = filepath.ToSlash(filepath.Dir(up)) {
-			parents = append(slices.Clip(parents), up)
-		}
-	}
-	list := append([]string{"ls-tree", "-r", "-z", "--name-only", "HEAD", "--"}, parents...)
-	found, err := ask(dir, list...)
+	found, err := committed(dir, folds, paths)
 	if err != nil {
 		// A branch without a commit shares nothing. But Git makes a new working tree with a
 		// HEAD that names nothing at first, so ask again after HEAD names a branch.
@@ -59,20 +81,95 @@ func Shared(dir string, paths ...string) ([]string, error) {
 		if _, e := ask(dir, "rev-parse", "-q", "--verify", "HEAD^{commit}"); e != nil {
 			return nil, nil
 		}
-		if found, err = ask(dir, list...); err != nil {
+		return committed(dir, folds, paths)
+	}
+	return found, nil
+}
+
+// listed asks what the index has of some paths, or with other options, what is there besides that.
+func listed(dir string, folds bool, paths []string, options ...string) ([]string, error) {
+	magic := ":(literal)"
+	if folds {
+		magic = ":(icase,literal)"
+	}
+	args := append(append([]string{"ls-files", "-z"}, options...), "--")
+	for _, p := range paths {
+		args = append(args, magic+p)
+	}
+	found, err := ask(dir, args...)
+	return asAsked(found, folds, paths), err
+}
+
+// committed asks what the commit has of some paths. It looks at everything below their first names, because one
+// of these can be a link.
+func committed(dir string, folds bool, paths []string) ([]string, error) {
+	var names []string
+	for _, p := range paths {
+		name, _, _ := strings.Cut(p, "/")
+		names = append(names, name)
+	}
+	if folds { // git ls-tree cannot do that
+		all, err := ask(dir, "ls-tree", "-z", "--name-only", "HEAD")
+		names = slices.DeleteFunc(all, func(name string) bool { return len(asAsked([]string{name}, true, names)) == 0 })
+		if err != nil || len(names) == 0 {
 			return nil, err
 		}
 	}
-	return slices.DeleteFunc(found, func(f string) bool {
-		return !slices.ContainsFunc(paths, func(p string) bool { return f == p || below(f, p) || below(p, f) })
-	}), nil
+	found, err := ask(dir, append([]string{"ls-tree", "-r", "-z", "--name-only", "HEAD", "--"}, names...)...)
+	return asAsked(found, folds, paths), err
 }
 
-func below(path, folder string) bool { return strings.HasPrefix(path, folder+"/") }
+// asAsked returns those of some names that are one of the paths, a file below one, or a link above one, in the
+// letters of that path.
+func asAsked(names []string, folds bool, paths []string) (found []string) {
+	for _, name := range names {
+		for _, p := range paths {
+			n := min(len(name), len(p))
+			same := name[:n] == p[:n] || folds && strings.EqualFold(name[:n], p[:n])
+			if same && (name + "/")[n] == '/' && (p + "/")[n] == '/' {
+				found = append(found, p[:n]+name[n:])
+				break
+			}
+		}
+	}
+	return found
+}
+
+// foldsCase reports whether the disk with the working tree that holds dir takes upper and lower case for the same,
+// as most Mac disks do. Git has a setting about this, but people change it.
+func foldsCase(dir string) bool {
+	place, err := Locate(dir)
+	if err != nil {
+		return false
+	}
+	name, err := os.Stat(filepath.Join(place.Top, ".git"))
+	other, errOther := os.Stat(filepath.Join(place.Top, ".GIT"))
+	return err == nil && errOther == nil && os.SameFile(name, other)
+}
+
+// OnDisk returns some paths below a folder with the names that the disk has. They can have other letters: see foldsCase.
+func OnDisk(dir string, paths ...string) (found []string) {
+	if !foldsCase(dir) {
+		return paths
+	}
+	for _, path := range paths {
+		names := strings.Split(path, "/")
+		for i, name := range names {
+			entries, _ := os.ReadDir(filepath.Join(dir, filepath.Join(names[:i]...)))
+			for _, e := range entries {
+				if strings.EqualFold(e.Name(), name) {
+					names[i] = e.Name()
+				}
+			}
+		}
+		found = append(found, strings.Join(names, "/"))
+	}
+	return found
+}
 
 // ask runs git and splits its answer at each zero byte. An error has what git says, in one line.
 func ask(dir string, args ...string) ([]string, error) {
-	out, err := Command(dir, append([]string{"--literal-pathspecs"}, args...)...).Output()
+	out, err := Command(dir, append([]string{"--no-literal-pathspecs"}, args...)...).Output()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && len(exit.Stderr) > 0 {
 		err = errors.New(strings.Join(strings.Fields(string(exit.Stderr)), " "))
@@ -90,9 +187,12 @@ func hasIndex(dir string) bool {
 	if err != nil {
 		return true
 	}
-	_, err = os.Stat(filepath.Join(gitDir(place.Top), "index"))
+	_, err = os.Stat(IndexFile(place.Top))
 	return !errors.Is(err, os.ErrNotExist)
 }
+
+// IndexFile returns the path of the index of the working tree at top. A new one can have none yet.
+func IndexFile(top string) string { return filepath.Join(gitDir(top), "index") }
 
 // IndexState changes when Git writes the index of the working tree that holds dir, so it tells whether an
 // older answer of Shared still counts. It is "" without an index.
@@ -101,7 +201,7 @@ func IndexState(dir string) string {
 	if err != nil {
 		return ""
 	}
-	fi, err := os.Stat(filepath.Join(gitDir(place.Top), "index"))
+	fi, err := os.Stat(IndexFile(place.Top))
 	if err != nil {
 		return ""
 	}
@@ -130,5 +230,5 @@ func Settled(dir string, wait time.Duration) (lock string) {
 // Untracked returns those of some files that Git sees in a working tree and does not share. Without a question it
 // neither replaces nor deletes them.
 func Untracked(dir string, paths ...string) ([]string, error) {
-	return ask(dir, append([]string{"ls-files", "-z", "--others", "--exclude-standard", "--"}, paths...)...)
+	return listed(dir, foldsCase(dir), paths, "--others", "--exclude-standard")
 }

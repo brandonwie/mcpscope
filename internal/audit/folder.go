@@ -43,7 +43,7 @@ func readClaudeSettings(path string) claudeSettings {
 	sum := sha256.Sum256(raw)
 	c.sha256 = hex.EncodeToString(sum[:])
 	doc := struct{ Projects any }{&c.projects}
-	_ = json.Unmarshal(raw, &doc) // if one entry is odd, the others still count
+	_ = json.Unmarshal(scanner.WithoutMark(raw), &doc) // if one entry is odd, the others still count
 	return c
 }
 
@@ -76,6 +76,8 @@ type folder struct {
 	project map[string]bool   // servers that Claude Code also gets from its own entry for the folder
 	aside   map[string]bool   // servers that agents get only from there, and which agents
 	lost    []string          // files that are gone, or that have no entry of MCPScope any more
+	stops   []string          // servers because of which Codex does not start here
+	refused []string          // servers for which Codex has another key
 }
 
 // root is a folder whose config files count: the reviewed one, or a worktree that MCPScope writes

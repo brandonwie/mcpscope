@@ -25,6 +25,11 @@ var OpenCodeConfigFiles = []string{
 	filepath.Join(".opencode", "opencode.jsonc"),
 }
 
+// ByteOrderMark can be the start of a text that a program on Windows saved. MCPScope reads over it and leaves it there.
+const ByteOrderMark = "\ufeff"
+
+func WithoutMark(raw []byte) []byte { return bytes.TrimPrefix(raw, []byte(ByteOrderMark)) }
+
 // Entries returns the servers in a config file by name, each in the JSON form that most agents
 // use. The scan, the review and the import all read a file this way, so that they agree about it.
 // An error says in plain words what is wrong, and in which line.
@@ -42,6 +47,7 @@ func Entries(format string, raw []byte) (map[string]any, error) {
 		}
 		return servers, err
 	}
+	raw = WithoutMark(raw)
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil, nil // an agent makes the file like this before it has a server
 	}

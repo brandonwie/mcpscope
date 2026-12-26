@@ -43,14 +43,14 @@ func setupPause(paused bool) func(*flag.FlagSet) action {
 // outside of the manifest, so that no config file changes.
 func setPaused(path, name string, paused, asJSON bool) error {
 	return callService(path, 10*time.Second, func(ctx context.Context, bc *broker.Client, m *manifest.Manifest) error {
-		id := name
-		if srv, ok := m.Servers[name]; ok {
-			if err := checkPause(m, name, srv, paused); err != nil {
-				return err
-			}
-			id = srv.EffectiveBrokerID(name)
-		} else { // kill also takes the ID that the service uses
+		id, err := serviceID(m, name) // kill also takes the ID that the service uses
+		if err != nil {
+			return err
+		}
+		if srv, ok := m.Servers[name]; !ok {
 			name = catalogName(m, id)
+		} else if err := checkPause(m, name, srv, paused); err != nil {
+			return err
 		}
 		change := bc.EnableServer
 		if paused {
@@ -74,8 +74,8 @@ func setPaused(path, name string, paused, asJSON bool) error {
 
 // pausedOnDisk reports whether a server was paused when the service saved that the last time. The
 // program in front of a local server keeps to it while no service runs.
-func pausedOnDisk(id string) bool {
-	raw, err := os.ReadFile(filepath.Join(manifest.DefaultStateDir(), "state", "kills.json"))
+func pausedOnDisk(stateDir, id string) bool {
+	raw, err := os.ReadFile(filepath.Join(stateDir, "state", "kills.json"))
 	var paused map[string]bool
 	return err == nil && json.Unmarshal(raw, &paused) == nil && paused[id]
 }

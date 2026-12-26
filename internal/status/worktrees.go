@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 // Worktree is another folder with a checkout of the same Git repo.
@@ -21,22 +22,19 @@ type Worktree struct {
 func worktrees(root string) []Worktree {
 	list := []Worktree{}
 	self := realPath(root)
-	common, linked := gitrepo.CommonDir(self)
+	common, _ := gitrepo.CommonDir(self)
 	if common == "" {
 		return list
 	}
 	add := func(folder, head string) {
 		folder, err := filepath.EvalSymlinks(folder)
-		if err != nil || folder == self {
+		if err != nil || renderer.SameFolder(folder, self) {
 			return // deleted without `git worktree prune`, or the repo itself
 		}
 		list = append(list, Worktree{Path: folder, Branch: branch(head)})
 	}
-	if linked && filepath.Base(common) == ".git" {
-		// The index is missing when the main repo is bare: then it has no checkout.
-		if _, err := os.Stat(filepath.Join(common, "index")); err == nil {
-			add(filepath.Dir(common), filepath.Join(common, "HEAD"))
-		}
+	if place, err := gitrepo.Locate(self); err == nil && place.Linked() {
+		add(place.Main, filepath.Join(common, "HEAD"))
 	}
 	for _, w := range gitrepo.Worktrees(common) {
 		if w.Folder != "" {

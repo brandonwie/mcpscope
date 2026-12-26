@@ -50,7 +50,7 @@ type KillTestResult struct {
 	ToolsWhileKilled  int    `json:"tools_while_killed"`
 	ToolsAfterRestore int    `json:"tools_after_restore"`
 	RestoredEnabled   bool   `json:"restored_enabled"`
-	Detail            string `json:"detail"` // the app looks for "failed to re-enable"
+	Detail            string `json:"detail"` // after a failure also one of the failures, where the app finds it by this text
 }
 
 // VerifyReport is emitted by `mcpscope verify <repo> <server> [--kill-test] --json`.
@@ -68,6 +68,9 @@ type VerifyReport struct {
 	KillTest         *KillTestResult        `json:"kill_test,omitempty"`
 	Failures         []string               `json:"failures"`
 	Warnings         []string               `json:"warnings"`
+	// Conflicts holds what is behind those failures and warnings that the audit has found. The app
+	// chooses its words by the code, because a message can change.
+	Conflicts []audit.ShadowConflict `json:"conflicts"`
 }
 
 const (
@@ -142,6 +145,7 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 		VendorChecks:     []VendorConfigCheck{},
 		Failures:         []string{},
 		Warnings:         []string{},
+		Conflicts:        []audit.ShadowConflict{},
 	}
 	fail := func(msg string) {
 		rep.OK = false
@@ -175,7 +179,7 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 					} `json:"mcpServers"`
 				}
 			}
-			if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &doc) == nil {
+			if data, err := os.ReadFile(path); err == nil && json.Unmarshal(scanner.WithoutMark(data), &doc) == nil {
 				entry := doc.Projects[repoAbs].Servers[entryName]
 				chk.RenderedURL = entry.URL
 				if chk.RenderedURL == expectedURL || (legacyURL != "" && chk.RenderedURL == legacyURL) {
@@ -219,18 +223,21 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 	})
 	if err == nil {
 		for _, c := range auditRep.Conflicts {
-			matchesServer := c.Server == "" || c.Server == entryName || c.Server == opts.Server || c.MatchedServer == opts.Server
+			matchesServer := c.Server == "" || c.Server == entryName || c.Server == opts.Server || c.MatchedServer == opts.Server ||
+				c.Code == "codex_does_not_start" // because of another server too, and then Codex has none
 			if !matchesServer {
 				continue
 			}
 			switch c.Code {
-			case "direct_url_bypassing_broker", "wrong_broker_endpoint", "global_direct_shadows_or_duplicates":
+			case "direct_url_bypassing_broker", "wrong_broker_endpoint", "global_direct_shadows_or_duplicates", "codex_does_not_start", "own_key_in_codex", "off_in_codex":
+				rep.Conflicts = append(rep.Conflicts, c)
 				if !slices.Contains(repoCfg.Vendors, c.Vendor) {
 					rep.Warnings = append(rep.Warnings, c.Message)
 					continue
 				}
 				fail(c.Message)
 			case "claude_project_entry_shadows", "codex_missing_trust_row":
+				rep.Conflicts = append(rep.Conflicts, c)
 				rep.Warnings = append(rep.Warnings, c.Message)
 			}
 		}
@@ -290,8 +297,9 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 	if probe.InstanceHeader == "" {
 		fail("loopback endpoint missing X-MCPScope-Instance header (another service may be on this port)")
 	}
-	if probe.ServerInfoName != "mcpscope" && probe.ServerInfoName != "mcpproxy-go" {
-		fail(fmt.Sprintf("unexpected MCP serverInfo.name %q (expected mcpscope)", probe.ServerInfoName))
+	// An older service has the same name at each address.
+	if name := probe.ServerInfoName; name != broker.NameForAgents(opts.Server) && name != "mcpscope" && name != "mcpproxy-go" {
+		fail(fmt.Sprintf("unexpected MCP serverInfo.name %q (expected mcpscope)", name))
 	}
 	if gateway && !probe.GatewayServerPresent {
 		fail(fmt.Sprintf("mcpscope_list does not include %q", opts.Server))
@@ -539,7 +547,7 @@ func renderedHasHeader(cfgPath, format, serverName, headerName, want string) boo
 			Servers entries `json:"servers"`
 		} `json:"mcp"`
 	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	if err := json.Unmarshal(scanner.WithoutMark(raw), &doc); err != nil {
 		return false
 	}
 	servers := doc.MCPServers

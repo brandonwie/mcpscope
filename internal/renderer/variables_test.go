@@ -22,10 +22,10 @@ func TestCodexPassesOnTheVariablesOfAServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if table := doc.tables("figma"); !strings.Contains(table, "\nenv_vars = [\"FIGMA_KEY\", \"TEAM\"]\n") {
+	if table := doc.entries()["figma"]; !strings.Contains(table, "\nenv_vars = [\"FIGMA_KEY\", \"TEAM\"]\n") {
 		t.Errorf("Codex does not pass on both variables:\n%s", table)
 	}
-	if table := doc.tables("playwright"); !strings.Contains(table, "@playwright/mcp") || strings.Contains(table, "env_vars") {
+	if table := doc.entries()["playwright"]; !strings.Contains(table, "@playwright/mcp") || strings.Contains(table, "env_vars") {
 		t.Errorf("a server without variables has:\n%s", table)
 	}
 	r.unchanged()

@@ -66,10 +66,10 @@ func Run(ctx context.Context, m *manifest.Manifest) *Report {
 	}
 	counts := fmt.Sprintf("%d servers, %d repos", len(m.Servers), len(m.Repos))
 	rep.add(CheckResult{"manifest.validate", "ok", counts, fmt.Sprintf("The settings file is fine. Servers: %d, repositories: %d.", len(m.Servers), len(m.Repos)), ""})
-	rep.checkKeyStore()
 	rep.checkService(ctx, m)
 	outdated := rep.checkFiles(m)
 	rep.checkLost(m)
+	rep.checkCodexServers(m)
 	rep.checkCodexTrust(m)
 	rep.checkCodexStart(m, outdated)
 	rep.checkClaudeCache()
@@ -77,13 +77,29 @@ func Run(ctx context.Context, m *manifest.Manifest) *Report {
 	return rep
 }
 
-// checkKeyStore finds out why a service does not start, which only its log says.
-func (r *Report) checkKeyStore() {
-	if d := oauth.FindDamage(""); d.Err != nil {
-		r.add(CheckResult{"vault.open", "fail", d.Err.Error(), d.Why + ", so the service does not start.", d.Way + ": " + d.Command})
-		return
+// checkKeyStore finds out why a service does not start, which only its log says, or why it saves nothing. It
+// reports whether a service can start with this key store.
+func (r *Report) checkKeyStore(running bool) bool {
+	d := oauth.FindDamage("")
+	found := func(name, result, effect string) {
+		if d.Hidden { // from this program, and not from the service
+			result, effect = "warn", "."
+		}
+		r.add(CheckResult{name, result, d.Err.Error(), d.Why + effect, d.Way + ": " + d.Command})
 	}
-	r.add(CheckResult{"vault.open", "ok", "the encrypted store opens", "MCPScope can open its key store.", ""})
+	switch {
+	case d.Err != nil && running:
+		found("vault.open", "fail", ". "+status.GoesOn)
+	case d.Err != nil:
+		found("vault.open", "fail", ", so the service does not start.")
+	default:
+		r.add(CheckResult{"vault.open", "ok", "the encrypted store opens", "MCPScope can open its key store.", ""})
+		if d = oauth.CannotSave(""); d.Err != nil {
+			found("vault.save", "warn", ", so nobody can sign in or save a key.")
+		}
+		return true
+	}
+	return d.Hidden
 }
 
 // badSettings says why MCPScope cannot use its settings file, and the way back.
@@ -164,10 +180,12 @@ func (r *Report) checkFiles(m *manifest.Manifest) (repairs []string) {
 			} else if blocked.add(file, "In "+folder+": "+review.InTheWay); len(blocked.commands) > 1 {
 				blocked.commands = blocked.commands[:1] // people repair one repository after the other
 			}
+		case a.Status == "drift" && a.Exposed: // The file itself is right.
+			outdated.add(file+" ("+a.Detail+")", "mcpscope render")
 		case a.Status == "drift":
 			outdated.add(file, "mcpscope render")
 			repairs = append(repairs, a.Path)
-		case strings.HasPrefix(a.Status, "refused"):
+		case strings.HasPrefix(a.Status, "refused"), a.Exposed:
 			refused.add(file+" ("+a.Detail+")", "mcpscope audit "+folder)
 		case a.Status == "skipped_missing":
 			gone.add(a.Repo, "mcpscope remove-repo "+a.Repo)
@@ -243,6 +261,7 @@ func (r *Report) checkCodexTrust(m *manifest.Manifest) {
 	trust, mistake := audit.ReadCodexTrust(string(raw))
 	var used bool
 	var untrusted, open []string
+	var clashes []renderer.CodexClash // servers because of which Codex would not start there
 	for _, slug := range slices.Sorted(maps.Keys(m.Repos)) {
 		repo := m.Repos[slug]
 		if !slices.Contains(repo.Vendors, "codex") {
@@ -258,13 +277,18 @@ func (r *Report) checkCodexTrust(m *manifest.Manifest) {
 				continue
 			}
 			untrusted = append(untrusted, dir)
+			for _, c := range trust.Servers().Clashes(m, slug, dir) {
+				if !slices.Contains(clashes, c) {
+					clashes = append(clashes, c)
+				}
+			}
 			// A worktree follows its main folder, so accepting that one is enough.
 			if dir == root || trust.In(root) == audit.Trusted {
 				open = append(open, words.Path(dir))
 			}
 		}
 	}
-	c := CheckResult{"codex.trust", "warn", "", "", "Open Codex once in each of these folders and accept its question, or run there: mcpscope trust"}
+	c := CheckResult{"codex.trust", "warn", "", "", audit.BeforeTrust(clashes) + "Open Codex once in each of these folders and accept its question, or run there: mcpscope trust"}
 	switch {
 	case !used:
 		c = CheckResult{c.Name, "ok", "no managed repo uses Codex", "No connected repository uses Codex.", ""}

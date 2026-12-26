@@ -62,7 +62,7 @@ func accountID(path, name string) (string, error) {
 	case srv.Transport == "stdio":
 		return "", fmt.Errorf("%s runs on this computer, so it has no account to sign in to", name)
 	case srv.EffectiveAuthTier() == "vaulted_header":
-		return "", fmt.Errorf("%s uses a stored key and no sign-in. Set the key with: mcpscope vault set-header %s <header> --value-stdin", name, name)
+		return "", fmt.Errorf("%s uses a stored key and no sign-in. Set the key with: mcpscope vault set-header %s <header> --value-stdin. Take it away with: mcpscope vault clear-headers %s", name, name, name)
 	case !srv.UsesDaemonProxy():
 		return "", fmt.Errorf("each agent connects to %s by itself. If it needs a sign-in, do that in the agent", name)
 	}

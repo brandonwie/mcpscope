@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -29,7 +30,11 @@ func TestBlockedFiles(t *testing.T) {
 			},
 			codes: "direct_url_bypassing_broker",
 		},
-		"shared in Git": {shared: true, codes: "git_tracked_team_config"},
+		"shared in Git": {shared: true, codes: "git_tracked_team_config", edit: func(text string) string {
+			return regexp.MustCompile(`Bearer \w+`).ReplaceAllString(text, "Bearer a-key-of-the-team")
+		}},
+		// It said only that Git shares the file, and the access token is in it.
+		"added to Git": {shared: true, codes: "git_tracked_team_config blocked_file"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home, err := filepath.EvalSymlinks(t.TempDir())

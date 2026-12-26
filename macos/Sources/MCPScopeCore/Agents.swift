@@ -2,6 +2,9 @@ import Foundation
 
 /// The agents have short IDs in the manifest and in the JSON of the CLI, there named "vendors".
 public enum Agent {
+    /// The agents that MCPScope writes config files for, in the order in which people see them.
+    public static let connectable = ["claude", "codex", "agy", "opencode"]
+
     /// The name for people.
     public static func name(of vendor: String) -> String {
         switch vendor {

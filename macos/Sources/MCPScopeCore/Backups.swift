@@ -5,40 +5,86 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
     /// The change that made MCPScope save the files.
     public enum Reason: Equatable, Sendable {
         case connectedRepo(String)
+        /// The repo stayed in the list, but no agent gets its servers from MCPScope any more.
+        case madeReadOnly(String)
+        case disconnectedRepo(String)
+        /// Other agents get the servers of the repo since then.
+        case changedAgents(String)
         case importedServers
         case movedHome
+        /// The server left the catalog and all repos.
+        case removedServer(String)
+        /// New, empty settings took the place of the old ones.
+        case startedOver
+        /// A restore took back a change of this repo, the removal of this server, an import, the move of the old data,
+        /// or a new start. Its own backup can bring that change back.
+        case restoredRepo(String), restoredServer(String), restoredImport, restoredHome, restoredSettings
+        /// A newer CLI knows more kinds of changes than this app. The slug is nil when the change was about no repo.
+        case other(repo: String?)
     }
 
     public let id: String
+    /// The change in a word for programs. Nil from a CLI before version 0.4.
+    public let kind: String?
     public let createdAt: String
     public let repoSlug: String
     public let repoPath: String
+    /// The server that the change removed, or that its restore brought back. Nil for every other change.
+    public let server: String?
+    /// The sign-in of `server` went away with it. A restore cannot bring that back.
+    public let signedOut: Bool?
     public let planSHA256: String?
     public let items: [BackupItem]
     public let createdPaths: [String]
     public let completedAt: String?
     public let restoredAt: String?
+    /// The space on the disk. Nil from a CLI that does not say.
+    public let sizeBytes: Int64?
 
     public var date: Date? { Date(goTimestamp: createdAt) }
     public var restoredDate: Date? { restoredAt.flatMap(Date.init(goTimestamp:)) }
     public var reason: Reason {
-        if !repoPath.isEmpty { return .connectedRepo(repoSlug) }
-        return repoSlug == "home" ? .movedHome : .importedServers
+        let isRepo = !repoPath.isEmpty, isHome = repoSlug == "home"
+        switch kind {
+        case nil, "connect", "import", "move": return isRepo ? .connectedRepo(repoSlug) : isHome ? .movedHome : .importedServers
+        case "read_only": return .madeReadOnly(repoSlug)
+        case "disconnect": return .disconnectedRepo(repoSlug)
+        case "agents": return .changedAgents(repoSlug)
+        case "remove": return .removedServer(server ?? "a server")
+        case "start_over": return .startedOver
+        case "restore": return isRepo ? .restoredRepo(repoSlug) : server.map(Reason.restoredServer) ?? restoredReason
+        default: return .other(repo: isRepo ? repoSlug : nil)
+        }
     }
-    /// The agents' config files in this backup, without MCPScope's own records.
+    /// What a restore took back that was about no repo and no server. The slug then says which kind of change it was.
+    private var restoredReason: Reason {
+        switch repoSlug {
+        case "": return .restoredImport
+        case "home": return .restoredHome
+        case "start-over": return .restoredSettings
+        default: return .other(repo: nil)
+        }
+    }
+    /// True for a kind of change that no CLI before version 0.4 made. Its backup always says whether the change was
+    /// finished. It also names the config files of agents that a repo never had, because the change looks for them.
+    public var isNewKind: Bool { ![nil, "connect", "import", "move"].contains(kind) }
+    /// The agents' config files in this backup, without MCPScope's own records and without files that never were.
     public var configFiles: [String] {
-        items.filter { ["repo_stub", "foreign_plugin", "global_config"].contains($0.kind) }.map(\.originalPath)
+        items.filter { ["repo_stub", "foreign_plugin", "global_config"].contains($0.kind) && !(isNewKind && $0.entryType == "absent") }
+            .map(\.originalPath)
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, items
+        case id, kind, items, server
         case createdAt = "created_at"
         case repoSlug = "repo_slug"
         case repoPath = "repo_path"
+        case signedOut = "signed_out"
         case planSHA256 = "plan_sha256"
         case createdPaths = "created_paths"
         case completedAt = "completed_at"
         case restoredAt = "restored_at"
+        case sizeBytes = "size_bytes"
     }
 }
 

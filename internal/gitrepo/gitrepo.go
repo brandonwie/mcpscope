@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -36,7 +37,7 @@ func Locate(dir string) (Place, error) {
 		if common, linked := CommonDir(top); common != "" {
 			place := Place{Top: top, Main: top, Common: common}
 			// A bare main repository has no working tree of its own.
-			if main := filepath.Dir(common); linked && filepath.Join(main, ".git") == common && hasCheckout(common) {
+			if main := filepath.Dir(common); linked && filepath.Join(main, ".git") == common && !isBare(common) {
 				place.Main = main
 			}
 			return place, nil
@@ -47,6 +48,16 @@ func Locate(dir string) (Place, error) {
 		}
 		top = parent
 	}
+}
+
+// Below returns the way from the root of the working tree to a folder in it, as Git writes it, and "" for the root. The
+// disk can also take other letters for this folder, or another form of a letter with an accent.
+func (p Place) Below(dir string) (string, error) {
+	if real, err := filepath.EvalSymlinks(dir); err != nil || real == p.Top {
+		return "", err
+	}
+	way, err := ask(dir, "rev-parse", "--show-prefix")
+	return strings.TrimSuffix(strings.Join(way, ""), "/\n"), err
 }
 
 // CommonDir returns the Git folder that all working trees of the repository at root share,
@@ -99,8 +110,25 @@ func ReadPath(file, prefix string) string {
 	return filepath.Clean(path)
 }
 
-// hasCheckout reports whether the main repository has files checked out. A bare one has no index.
-func hasCheckout(common string) bool {
-	_, err := os.Stat(filepath.Join(common, "index"))
-	return err == nil
+// isBare reports whether Git says that a repository has no main working tree. A missing index does not tell it,
+// because a clone without a checkout has none either.
+func isBare(common string) bool {
+	on := map[string]bool{}
+	for _, file := range []string{"config", "config.worktree"} {
+		if file != "config" && !on["extensions.worktreeconfig"] {
+			break // Git reads the settings of the main working tree alone only after this one
+		}
+		text, _ := os.ReadFile(filepath.Join(common, file))
+		section := ""
+		for _, line := range strings.Split(string(text), "\n") {
+			line, _, _ = strings.Cut(strings.ReplaceAll(line, ";", "#"), "#")
+			if line = strings.TrimSpace(line); strings.HasPrefix(line, "[") {
+				section, line, _ = strings.Cut(line[1:], "]")
+			}
+			name, value, given := strings.Cut(line, "=")
+			value = strings.ToLower(strings.Trim(value, " \t\""))
+			on[strings.ToLower(section+"."+strings.TrimSpace(name))] = !given || !slices.Contains([]string{"", "false", "no", "off", "0"}, value)
+		}
+	}
+	return on["core.bare"]
 }

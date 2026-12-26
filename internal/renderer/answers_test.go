@@ -75,10 +75,12 @@ func TestAnAnswerIsNoEntry(t *testing.T) {
 		t.Errorf("only the answer was there, so the entry has room: %s", text)
 	}
 
-	changed := strings.Replace(r.read(file), "[mcp_servers.notion]\n", "[mcp_servers.notion]\nenabled = false\n", 1)
-	r.write(file, changed)
-	if rep, err := Render(r.m, r.opts); err != nil || !rep.Refused || r.read(file) != changed {
-		t.Errorf("somebody changed the entry itself: %+v, %v", rep, err)
+	text := r.read(file)
+	for _, changed := range []string{strings.Replace(text, "[mcp_servers.notion]\n", "[mcp_servers.notion]\nenabled = false\n", 1), byHand["off for Codex"].edit(text)} {
+		r.write(file, changed)
+		if rep, err := Render(r.m, r.opts); err != nil || !rep.Refused || r.read(file) != changed {
+			t.Errorf("somebody changed the entry itself: %+v, %v", rep, err)
+		}
 	}
 }
 
@@ -133,6 +135,10 @@ func TestAnAnswerThatComesLate(t *testing.T) {
 			leave(r)
 			r.write(file, r.read(file)+"[mcp_servers.notion]\nstartup_timeout_sec = 30\n")
 		}, false},
+		"the owner set something for a tool": {func(r *sharedRepo) {
+			leave(r)
+			r.write(file, r.read(file)+"\n[mcp_servers.notion.tools.fetch]\nlimit = 42\n")
+		}, false},
 		"Codex knows the server itself": {func(r *sharedRepo) {
 			leave(r)
 			r.write("../.codex/config.toml", "[mcp_servers.notion]\nurl = \"https://mcp.notion.com/mcp\"\n")
@@ -165,5 +171,30 @@ func TestAnAnswerThatComesLate(t *testing.T) {
 				t.Errorf("after the disconnect: %q", now)
 			}
 		})
+	}
+}
+
+// What somebody else sets for a tool is no answer. It stays with the entry, and it went away with it without a word.
+func TestASettingOfAToolIsNoAnswer(t *testing.T) {
+	const file, setting = ".codex/config.toml", "\n[mcp_servers.notion.tools.search]\napproval_mode = \"approve\"\nlimit = 42\n"
+	r := newSharedRepo(t)
+	r.render(Options{})
+	r.write(file, r.read(file)+setting)
+	r.m.Servers["linear"] = manifest.ServerConfig{Transport: "http", URL: "https://mcp.linear.app/mcp", BrokerID: "linear", AuthTier: "broker"}
+	r.m.Repos["web-app"].Servers["linear"] = manifest.ServerToggle{Enabled: true}
+	r.render(Options{})
+	if text := r.read(file); !strings.Contains(text, "/s/linear") || !strings.Contains(text, setting) {
+		t.Fatalf("with one more server: %s", text)
+	}
+
+	delete(r.m.Repos["web-app"].Servers, "notion")
+	before := r.read(file)
+	rep, err := Render(r.m, r.opts)
+	r.must(err)
+	if a := r.about(rep, file); a.Status != "refused_drift" || a.Detail != changedReason([]string{"notion"}) || r.read(file) != before {
+		t.Errorf("the server leaves: %+v\n%s", a, r.read(file))
+	}
+	if reasons, err := ChangedEntries(r.m, "web-app", Agents, r.opts); err != nil || reasons[filepath.Join(r.dir, file)] != changedReason([]string{"notion"}) {
+		t.Errorf("before a disconnect: %q %v", reasons, err)
 	}
 }

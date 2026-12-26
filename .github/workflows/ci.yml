@@ -20,6 +20,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-15]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -27,8 +28,9 @@ jobs:
           go-version: "1.24"
       - name: Vet
         run: go vet ./...
+      # The tests of internal/migrate stop a change at every one of its steps. On the Macs of GitHub this
+      # takes longer than the 10 minutes that Go gives a package.
       - name: Test (race)
-        # The tests of internal/migrate need up to nine minutes on macos-15, and the limit of Go is ten.
         run: go test -race -count=1 -timeout 20m ./...
 
   macos-app:

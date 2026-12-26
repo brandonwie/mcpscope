@@ -1,0 +1,171 @@
+import Foundation
+import MCPScopeCore
+import MCPScopeUI
+
+/// Runs the service as a child process of the app, unless launchd or somebody else runs one already.
+/// The app stops only a service that it started itself.
+@MainActor
+final class BundledDaemonManager: DaemonManaging {
+    private var child: Process?
+    private let home = FileManager.default.homeDirectoryForCurrentUser.path
+    private let env = ProcessInfo.processInfo.environment
+    private var stateOverride: String? { env["MCPSCOPE_STATE_DIR"].flatMap { $0.isEmpty ? nil : $0 } }
+    private var stateDir: String {
+        stateOverride ?? env["MCPSCOPE_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? "\(home)/.mcpscope"
+    }
+    private var sockPath: String { "\(stateDir)/run/mcpscope.sock" }
+    var supportsLaunchAgent: Bool { stateOverride == nil }
+    private var hasLaunchAgent: Bool {
+        supportsLaunchAgent && FileManager.default.fileExists(
+            atPath: "\(home)/Library/LaunchAgents/dev.brandonwie.mcpscope.daemon.plist"
+        )
+    }
+
+    /// The service stops together with the app.
+    var ownsService: Bool { child?.isRunning == true }
+    private(set) var whyItEnded: String?
+
+    func ensureRunning(afterUninstall: Bool = false) async {
+        whyItEnded = nil
+        // launchctl can return before the outgoing service has released its socket.
+        if afterUninstall {
+            await waitForSocket(alive: false)
+        }
+        guard child?.isRunning != true, !isSocketAlive(path: sockPath) else { return }
+        // Give launchd time to bind. Never race it with a second server.
+        if hasLaunchAgent {
+            await waitForSocket()
+            return
+        }
+
+        guard let bin = CLIRunner.locateBinary() else { return }
+        let fm = FileManager.default
+        do {
+            let permissions: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
+            for path in ["\(stateDir)/run", "\(stateDir)/logs"] {
+                try fm.createDirectory(atPath: path, withIntermediateDirectories: true, attributes: permissions)
+                try fm.setAttributes(permissions, ofItemAtPath: path)
+            }
+        } catch {
+            fputs("MCPScopeApp: failed to prepare daemon directories: \(error)\n", stderr)
+            return
+        }
+        let logPath = "\(stateDir)/logs/daemon.log"
+        if !fm.fileExists(atPath: logPath) {
+            fm.createFile(atPath: logPath, contents: nil, attributes: [.posixPermissions: 0o600])
+        }
+
+        let proc = Process()
+        proc.executableURL = bin
+        var args = ["serve"]
+        if let stateOverride {
+            args += ["--state-dir", stateOverride]
+        }
+        if let mp = env["MCPSCOPE_MANIFEST"], !mp.isEmpty {
+            args += ["--manifest", mp]
+        }
+        proc.arguments = args
+        var start: UInt64 = 0
+        if let fh = FileHandle(forWritingAtPath: logPath) {
+            start = fh.seekToEndOfFile()
+            proc.standardOutput = fh
+            proc.standardError = fh
+        }
+        do {
+            try proc.run()
+            self.child = proc
+            await waitForSocket()
+            if !proc.isRunning { whyItEnded = ServiceLog.whyItEnded(text(of: logPath, from: start)) }
+        } catch {
+            fputs("MCPScopeApp: failed to start built-in daemon: \(error)\n", stderr)
+        }
+    }
+
+    private func text(of path: String, from start: UInt64) -> String {
+        guard let log = FileHandle(forReadingAtPath: path) else { return "" }
+        defer { try? log.close() }
+        try? log.seek(toOffset: start)
+        return String(decoding: (try? log.readToEnd()) ?? Data(), as: UTF8.self)
+    }
+
+    private func waitForSocket(alive: Bool = true) async {
+        for _ in 0..<(alive ? 20 : 60) {
+            if isSocketAlive(path: sockPath) == alive || (alive && child?.isRunning == false) { return }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    func stopForHandoff() async throws {
+        if let proc = child, proc.isRunning {
+            proc.terminate()
+            // Allow the daemon's five-second graceful shutdown to finish.
+            for _ in 0..<60 {
+                if !proc.isRunning { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            guard !proc.isRunning else {
+                throw CLIRunnerError.executionFailed(code: 1, stderr: "The service is still stopping. Try again in a moment.")
+            }
+            child = nil
+            await waitForSocket(alive: false)
+            return
+        }
+        child = nil
+        if !hasLaunchAgent && isSocketAlive(path: sockPath) {
+            throw CLIRunnerError.executionFailed(
+                code: 1,
+                stderr: "Another MCPScope service, which this app did not start, runs at \((sockPath as NSString).abbreviatingWithTildeInPath). Stop it first."
+            )
+        }
+    }
+
+    func restartAfterMigration(using backend: any Backend) async -> String? {
+        do {
+            if let proc = child, proc.isRunning {
+                try await stopForHandoff()
+            }
+            if hasLaunchAgent {
+                let st = try await backend.installService()
+                if !st.socketAlive {
+                    await waitForSocket(alive: true)
+                }
+            }
+        } catch {
+            return "The service did not start again: \(error.localizedDescription)"
+        }
+        let legacySock = "\(home)/.local/state/mcpscope/mcpscope.sock"
+        if !hasLaunchAgent && legacySock != sockPath && isSocketAlive(path: legacySock) && !isSocketAlive(path: sockPath) {
+            return "A service of version 0.2 still runs at ~/.local/state/mcpscope/mcpscope.sock. Stop it, then open MCPScope again."
+        }
+        await ensureRunning()
+        guard !isSocketAlive(path: sockPath) else { return nil }
+        return ["The service did not start again.", whyItEnded].compactMap { $0 }.joined(separator: " ")
+    }
+
+    func stopIfOwned() {
+        guard let proc = child, proc.isRunning else { return }
+        proc.terminate()
+        child = nil
+    }
+
+    private func isSocketAlive(path: String) -> Bool {
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = path.utf8CString
+        guard bytes.count <= MemoryLayout.size(ofValue: addr.sun_path) else { return false }
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+            ptr.withMemoryRebound(to: CChar.self, capacity: bytes.count) { dst in
+                for i in 0..<bytes.count { dst[i] = bytes[i] }
+            }
+        }
+        let res = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                connect(fd, sa, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        return res == 0
+    }
+}

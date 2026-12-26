@@ -11,12 +11,17 @@ import (
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/scanner"
 	"github.com/brandonwie/mcpscope/internal/stdio"
 )
 
 // Consume one logical TOML statement. A bracket inside a quoted value,
 // comment, array or multiline string can never introduce a new table.
+// A byte order mark says nothing, as a comment does.
 func statement(src string) (raw, code string, err error) {
+	if strings.HasPrefix(src, scanner.ByteOrderMark) {
+		return scanner.ByteOrderMark, "", nil
+	}
 	var quote byte
 	var stack []byte
 	multi := false
@@ -128,6 +133,7 @@ type tomlPart struct {
 type tomlDoc struct {
 	parts  []tomlPart
 	owned  map[string]bool
+	on     map[string]bool // see turnOn
 	marked bool
 }
 
@@ -279,15 +285,23 @@ func AddCodexServers(src string, entries map[string]string) (string, error) {
 	return b.String(), err
 }
 
-// tables returns the text of one server.
-func (d tomlDoc) tables(id string) string {
-	var b strings.Builder
+// table returns the entry of one server, without what Codex saved about its tools. It is nil when nobody can read it.
+// What somebody wrote behind a line is a part of the entry too, because a new one would not have it.
+func (d tomlDoc) table(id string) map[string]any {
+	var b, notes strings.Builder
 	for _, p := range d.parts {
-		if p.id == id {
+		if p.id == id && !p.answer {
 			b.WriteString(p.raw)
+			_, code, _ := statement(p.raw)
+			notes.WriteString(strings.TrimPrefix(strings.TrimSpace(p.raw), code))
 		}
 	}
-	return b.String()
+	servers, _ := scanner.Entries("codex", []byte(b.String()))
+	entry, _ := servers[id].(map[string]any)
+	if entry != nil && notes.Len() > 0 {
+		entry["#"] = notes.String()
+	}
+	return entry
 }
 
 // answers returns what Codex saved about the tools of a server.
@@ -363,6 +377,8 @@ func (d tomlDoc) render(r *reconciler, wt string, activeNames []string, srvs map
 			// The rest of the table has to follow. Without a global server Codex would not start.
 			b.WriteString("enabled = false\n")
 			srv = m.Servers[id]
+		} else if d.on[id] {
+			b.WriteString("enabled = true\n")
 		}
 		if id == manifest.GatewayServerName || srv.Transport == "http" || srv.UsesDaemonStdio() {
 			endpoint := m.BrokerRepoEndpointURL(slug, id, srv)
@@ -449,8 +465,17 @@ func (d *tomlDoc) serverHashes(ids map[string]bool) map[string]string {
 // onlyAnswers returns the servers of which a config has nothing but answers.
 func (d *tomlDoc) onlyAnswers() []string {
 	servers, whole := d.entries(), d.serverHashes(nil)
-	maps.DeleteFunc(servers, func(id, _ string) bool { return whole[id] != "" })
+	maps.DeleteFunc(servers, func(id, _ string) bool { return whole[id] != "" || d.setsTools(id) })
 	return sortedKeys(servers)
+}
+
+// setsTools reports whether somebody set more for the tools of a server than the answers that Codex saves.
+func (d *tomlDoc) setsTools(id string) bool {
+	return slices.ContainsFunc(d.parts, func(p tomlPart) bool {
+		_, code, _ := statement(p.raw)
+		keys, _, _ := parseKeys(code) // none in the first line of a table
+		return p.id == id && p.answer && len(keys) > 0 && keys[len(keys)-1] != "approval_mode"
+	})
 }
 
 // sameServers reports whether two configs have the same servers, and the same ones of MCPScope.

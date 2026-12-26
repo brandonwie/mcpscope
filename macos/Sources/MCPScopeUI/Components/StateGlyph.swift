@@ -5,6 +5,8 @@ public enum StateGlyph: Hashable, Sendable {
     case fine
     /// The user chose this, so it is never an alarm.
     case paused
+    /// Nothing is wrong. It is only good to know.
+    case note
     case problem
     /// Nothing works.
     case critical
@@ -15,6 +17,7 @@ public enum StateGlyph: Hashable, Sendable {
         switch self {
         case .fine: return "checkmark.circle.fill"
         case .paused: return "pause.circle.fill"
+        case .note: return "info.circle.fill"
         case .problem: return "exclamationmark.triangle.fill"
         case .critical: return "exclamationmark.octagon.fill"
         case .working: return "circle.dotted"
@@ -24,7 +27,7 @@ public enum StateGlyph: Hashable, Sendable {
     var color: Color {
         switch self {
         case .fine: return .green
-        case .paused, .working: return .gray
+        case .paused, .note, .working: return .gray
         case .problem: return .orange
         case .critical: return .red
         }
@@ -35,6 +38,7 @@ public enum StateGlyph: Hashable, Sendable {
         switch self {
         case .fine: return "Works"
         case .paused: return "Paused"
+        case .note: return "Good to know"
         case .problem: return "Needs attention"
         case .critical: return "Does not work"
         case .working: return "In progress"

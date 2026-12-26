@@ -5,7 +5,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -150,6 +152,82 @@ func TestSessionGoesOnAfterARestart(t *testing.T) {
 	}
 }
 
+// openCode is the name of the agent that has the chats of all folders in one program, in T3 Code.
+const openCode = "opencode/latest/2.5.1/cli"
+
+// The streams that rested longest make room for the new ones in a program that can have only so many. An agent without
+// one comes back again and again, and hears then that its tools changed. No other agent notices anything of that.
+func TestOneProgramForAllChatsHasOnlySomeStreams(t *testing.T) {
+	d, _ := startSessions(t)
+	d.hub.most = 2
+	start := func(agent string) (string, stream) {
+		session := meet(t, d, notionPath)
+		return session, openStream(t, d, notionPath, session, "User-Agent", agent)
+	}
+	var lasting []stream
+	for range 4 {
+		_, other := start("claude-code/2.1.358 (cli)")
+		lasting = append(lasting, other)
+	}
+	busy, first := start(openCode)
+	rests, ends := start(openCode)
+	speak(t, d, "POST", notionPath, busy, "ping")
+	d.hub.broadcast(scope{"web-app", "notion"})
+	_, last := start(openCode)
+	short := func(what string, s stream, news int) {
+		t.Helper()
+		var lines []string
+		for s.lines.Scan() {
+			lines = append(lines, s.lines.Text())
+		}
+		if text := strings.Join(lines, " "); s.lines.Err() != nil || strings.Count(text, "list_changed") != news || !strings.Contains(text, "retry: 5000") {
+			t.Fatalf("%s: %q, %v, want %d news and when to come back", what, text, s.lines.Err(), news)
+		}
+	}
+	short("the one that rested longest", ends, 1)
+	again := func(session string) stream { return openStream(t, d, notionPath, session, "User-Agent", openCode) }
+	short("it comes back", again(rests), 0)
+	d.hub.broadcast(scope{"web-app", "notion"})
+	short("the tools changed", again(rests), 1)
+	short("it comes back after that", again(rests), 0)
+	for _, s := range append(lasting, first, last) {
+		s.change()
+	}
+	speak(t, d, "POST", notionPath, rests, "ping")
+	lasting = append(lasting, again(rests), last)
+	d.hub.broadcast(scope{"web-app", "notion"})
+	for _, s := range lasting {
+		s.change()
+	}
+	short("now another one rests longest", first, 1)
+}
+
+func TestStreamsOfFortyFolders(t *testing.T) {
+	const all = 40 * 9
+	for agent, want := range map[string]int{openCode: mostStreams, "claude-code/2.1.358 (cli)": all, "": all} {
+		h := newSessionHub()
+		root, end := context.WithCancel(context.Background())
+		var ended atomic.Int32
+		for i := range all {
+			key := scope{fmt.Sprint("folder ", i/9), fmt.Sprint("server ", i%9)}
+			session, _ := h.use(h.create(key, ""), key, http.MethodPost)
+			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			r.Header.Set("User-Agent", agent)
+			go func() {
+				h.serve(root, httptest.NewRecorder(), r, key, session)
+				ended.Add(1)
+			}()
+		}
+		waitFor(t, fmt.Sprintf("%d streams for %q", want, agent), func() bool {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			return len(h.streams) == want && int(ended.Load()) == all-want
+		})
+		end()
+		waitFor(t, "the end of the others", func() bool { return ended.Load() == all })
+	}
+}
+
 // What this process ended stays ended, also for the sessions of the process before. This one does not know
 // them all: some agents use theirs only after the end.
 func TestSessionEndsWithItsAddress(t *testing.T) {
@@ -261,7 +339,7 @@ func TestMadeUpNamesComeToAnEnd(t *testing.T) {
 	h, key := newSessionHub(), scope{"web-app", "notion"}
 	last := 0
 	for i := range 100_000 {
-		if _, ok := h.use(fmt.Sprintf("%032x", i), key, i%2 == 0); ok {
+		if _, ok := h.use(fmt.Sprintf("%032x", i), key, []string{http.MethodDelete, http.MethodPost}[i%2]); ok {
 			last = i
 		}
 	}

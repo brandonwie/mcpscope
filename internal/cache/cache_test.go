@@ -243,12 +243,18 @@ func TestRemovedLimitsGoBackToTheDefaults(t *testing.T) {
 		{"old answer", Tier2ReadOnly, 0, 90 * time.Second, "MISS"},
 	} {
 		c.UpdateConfig(Config{MaxEntries: 9, Tier1TTL: day, Tier2TTL: day})
+		if c.Has(kept.key) {
+			t.Errorf("%s is there before anybody asked", kept.key)
+		}
 		ask(kept.key, kept.tier, kept.own)
 		age(kept.key, kept.age)
 		if got := ask(kept.key, kept.tier, kept.own); got != "HIT" {
 			t.Errorf("%s under the long limit: %s", kept.key, got)
 		}
 		c.UpdateConfig(Config{})
+		if got := c.Has(kept.key); got != (kept.want == "HIT") {
+			t.Errorf("%s after the limits are gone: Has reports %t", kept.key, got)
+		}
 		if got := ask(kept.key, kept.tier, kept.own); got != kept.want {
 			t.Errorf("%s after the limits are gone: %s, want %s", kept.key, got, kept.want)
 		}

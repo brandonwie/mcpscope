@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/migrate"
 )
 
 // texts joins everything that a review tells people.
@@ -163,6 +164,30 @@ func TestReviewOfAFolderThatWasConnected(t *testing.T) {
 		"You can connect read only: `mcpscope adopt ~/web-app --shadow`."
 	if got := review(t, webApp, m); got["explanation"] != shared || got["recommended_action"] != "none" {
 		t.Errorf("%v: %v", got["recommended_action"], got["explanation"])
+	}
+}
+
+// With a rule for it in .gitignore, Git would see the file that MCPScope writes, so Claude Code gets its
+// servers through its own settings. It prefers them, so the same server in .mcp.json goes around nothing.
+func TestReviewOfAFileThatGitWouldSee(t *testing.T) {
+	home := isolatedHome(t)
+	p := place{home, newRepo(t, filepath.Join(home, "web-app")), manifest.DefaultStateDir()}
+	if err := manifest.Save(filepath.Join(p.state, "manifest.json"), newManifest(nil)); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(p.repo, ".gitignore"), "!.mcp.json\n")
+	write(t, filepath.Join(p.repo, ".mcp.json"), mcpJSON(notionEntry))
+	p.connect(t, migrate.AdoptOptions{TakeoverForeign: true, Vendors: []string{"claude"}, ClaudeLocalFallback: true})
+	got := review(t, p.repo, p.load(t))
+	if got["explanation"] != "web-app is already connected. Its config files point to MCPScope. Test a server to be sure." ||
+		got["migration_state"] != "proxied" || got["requires_takeover"] != false || len(got["conflicts"].([]any)) != 0 {
+		t.Errorf("%v: %v\n%v", got["migration_state"], got["explanation"], got["conflicts"])
+	}
+
+	// Without the entry in the settings, Claude Code really uses the one in the file.
+	write(t, filepath.Join(home, ".claude.json"), "{}")
+	if text := review(t, p.repo, p.load(t))["explanation"].(string); !strings.Contains(text, "agents still go around MCPScope with notion (.mcp.json)") {
+		t.Errorf("%s", text)
 	}
 }
 

@@ -1,3 +1,5 @@
+> This page is the history of version 0.3. For version 0.4, read [ARCHITECTURE.md](ARCHITECTURE.md).
+
 # MCPScope v0.3 Architecture — Single Canonical Home, Physical Attachments, and Live Mid-Session Add/Remove
 
 > **Status:** Architecture blueprint synthesized from a 2-wave cross-vendor design council (`GPT-6.3 Astra high` + `Gemini 4 Neon high` + root source audit; `Claude Opus 5.5 xhigh` recorded as `probe_failed` gap due to expired CLI auth) and gated by live on-wire smoke tests against host clients (`Claude Code 2.1.353`, `codex-cli 0.179.0`, `agy 1.6.1`).
@@ -65,12 +67,14 @@ Once endpoints are permanent (toggles mutate daemon state rather than rewriting 
 
 - Always write **root-anchored** patterns (`/.mcp.json`, `/.codex/config.toml`, `/.agents/plugins/mcpscope-repo`) to `<git-common-dir>/info/exclude` (fixing un-anchored patterns at `internal/renderer/renderer.go:546-552,788-827`).
 - Fail closed on `git ls-files` errors (do not treat git failures as "untracked").
+- Ask Git about every file that can get the access token, wherever it is. `~/.claude.json` can be a link into a repository with dotfiles: when Git shares it there, MCPScope does not write into it.
 - Track every rendered file's SHA-256 and pre-image in `~/.mcpscope/state/receipts/<repo-id>.json`; foreign user edits surface as drift conflicts instead of being silently overwritten.
 - Note each write of a change in its backup right before it happens (`written`, one line of JSON for each). A rollback and a restore take back what these notes say and nothing else, because the owner and other programs write into the same files, also at the same time. While a file that cannot go back still holds the access token, its line in the exclude file stays too. After a kill, the last line can leave it open whether its write was made: the next change looks at the file before it writes anything itself, and notes the answer. It takes the stopped one back only when nobody worked on its files since then.
 - Note in the receipt what a file is about to be before it is written (`next`), so that after a kill the next command knows whose text is in it. Unfinished files are called `.mcpscope-*.tmp`; one line in the exclude file hides them, and every render, clean and restore removes those that a stopped command left.
 - Remember the owner's own servers in these files (`passthrough`). Git replaces and deletes an ignored file without a question, and then the next render puts them into a backup of the kind `lost`.
-- Remember the servers that left a Codex file (`had`). Codex can write an answer about one of their tools later ("always allow"), and a table without a command or an address stops Codex in that folder, so the next render takes it out.
-- Leave a file alone when somebody added something to an entry of MCPScope, such as a timeout, also when no receipt tells about the entry. `--takeover-foreign` writes the entry again.
+- Remember the servers that left a Codex file (`had`). Codex can write an answer about one of their tools later ("always allow"), and a table without a command or an address stops Codex in that folder, so the next render takes it out. A table with more than such an answer stays, and `mcpscope doctor` names it.
+- Never guess from a look at the disk what MCPScope wrote. An entry is its own only when a receipt has the hash of just this entry, or when it is to the last value what MCPScope writes for the server, the repository and the folder that it names. Leave a file alone when somebody changed something in such an entry, also in one of another repository or worktree, and name it in the report. `--takeover-foreign` writes the entry again.
+- Compare two folders by where they lead (`SameFolder`), not by their text. Git, the settings and the receipts each write a path in their own way, and a worktree on another disk can be away.
 - One connected folder keeps all worktrees of a common Git folder up to date, also when that one is bare: the first that was connected. A name stays taken while receipts under it belong to another folder. They follow the folder: when it is connected again under another name, that name takes them over.
 
 ---

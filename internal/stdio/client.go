@@ -161,8 +161,8 @@ func Start(parent context.Context, cmd *exec.Cmd, init json.RawMessage, notify f
 	}()
 	go func() {
 		defer close(c.ready)
-		// Not a child of ctx: when the process ends, c.done brings the reason.
-		initCtx, stop := context.WithTimeout(parent, startLimit)
+		// Not a child of ctx or parent, which both end with the process: c.done brings the reason.
+		initCtx, stop := context.WithTimeout(context.Background(), startLimit)
 		defer stop()
 		reply, err := c.call(initCtx, Message{Method: "initialize", Params: init})
 		if err == nil && len(reply.Error) > 0 {
