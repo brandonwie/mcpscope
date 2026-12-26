@@ -163,13 +163,13 @@ func (r *restoration) obstacle(item *BackedUpItem, now BackedUpItem, text []byte
 		return dir, renderer.Tilde(dir) + " is gone, so its files did not come back."
 	}
 	if why := r.moved(dir); why != "" {
-		return dir, why + ", so its files stay as they are."
+		return dir, why + r.filesStay(dir)
 	}
 	if r.hasOwnEntry(dir) {
 		return dir, fmt.Sprintf("%s has an entry of its own now, so its files stay as they are.", renderer.Tilde(dir))
 	}
 	if r.rec.RepoPath == "" && !slices.Contains(r.folders, dir) {
-		return dir, renderer.Tilde(dir) + " is not connected now, so its files stay as they are."
+		return dir, renderer.Tilde(dir) + " is not connected now" + r.filesStay(dir)
 	}
 	rel, err := filepath.Rel(dir, path)
 	if err != nil {
@@ -228,6 +228,22 @@ func (r *restoration) obstacle(item *BackedUpItem, now BackedUpItem, text []byte
 	return "", ""
 }
 
+// filesStay is the end of the sentence about a folder in which no file goes back. It says what is with the entries of
+// MCPScope: a folder that is connected loses them all the same, see cleans, and nobody else keeps them up to date.
+func (r *restoration) filesStay(dir string) string {
+	has := slices.ContainsFunc(renderer.Agents, func(agent string) bool {
+		text, _ := os.ReadFile(renderer.ConfigFile(dir, agent))
+		return renderer.HasToken(text)
+	})
+	switch {
+	case !has || renderer.KeptBy(r.now, dir) != "":
+		return ", so its files stay as they are."
+	case connectedAt(r.now, dir) != "":
+		return ", so only the entries of MCPScope went out of its files."
+	}
+	return ", so its files stay as they are. The entries of MCPScope are still in them."
+}
+
 // crowded says that a link cannot come back, because somebody else has files in the folder that is there now, or "".
 func (item *BackedUpItem) crowded() string {
 	if item.EntryType != "symlink" {
@@ -274,7 +290,8 @@ func (r *restoration) otherOwner(dir string) string {
 
 // moved says where a folder belongs when that is not the repository of the change any more: somebody removed the
 // worktree, and put something else in its place. It is "" when nobody did, when the folder is gone, or when the backup
-// does not tell.
+// does not tell. The main folder can also have another place by now. Then its Git folder is gone, and the new one still
+// has the lines of MCPScope.
 func (r *restoration) moved(dir string) string {
 	was := []string{r.rec.GitFolder}
 	for _, item := range r.rec.Items {
@@ -286,9 +303,16 @@ func (r *restoration) moved(dir string) string {
 	same := func(folder string) bool {
 		return folder != "" && place.Common != "" && renderer.SameFolder(folder, place.Common)
 	}
-	_, gone := os.Stat(dir)
+	there := func(path string) bool { _, err := os.Stat(path); return err == nil }
+	ours := func(agent string) bool {
+		path, line, _ := renderer.ExcludeFile(dir, agent)
+		text, _ := os.ReadFile(path)
+		return slices.Contains(lineSet(text), line)
+	}
 	switch {
-	case gone != nil, len(was) == 1 && was[0] == "", slices.ContainsFunc(was, same):
+	case !there(dir), len(was) == 1 && was[0] == "", slices.ContainsFunc(was, same):
+		return ""
+	case !slices.ContainsFunc(was, there) && renderer.KeptBy(r.now, dir) == "" && slices.ContainsFunc(renderer.Agents, ours):
 		return ""
 	case place.Common == "" && realPath(dir) == realPath(r.rec.RepoPath): // it can be without Git for a while
 		return ""
@@ -483,12 +507,14 @@ func (r *restoration) textBack(item *BackedUpItem, taken takenEntries, saved, no
 	if now == nil && r.wentAway(item) {
 		return nil, nil, nil // see nameGone
 	}
-	whole := r.rec.Finished() || item.AfterSHA256 == "" || slices.Contains(r.asLeft, item.OriginalPath) // else its owner took his part away
-	if now == nil && (!global && whole || item.AfterSHA256 == "absent") {
-		return saved, nil, nil // it is gone, or there were only entries of MCPScope in it, so it comes back as a whole
+	gone := r.undo.at(item.OriginalPath).target().EntryType == "absent" // else only entries of MCPScope were in it
+	if now == nil && (!global && gone || item.AfterSHA256 == "absent") {
+		return saved, nil, nil // so it comes back as a whole
 	}
 	taken.removed, notes = r.missing(item, taken, saved, now)
 	switch {
+	case now == nil && len(taken.removed)+len(notes) == 0 && !gone && saved != nil && r.rec.Finished(): // of others, nameGone tells
+		return nil, []string{item.unlikeBefore() + ", because somebody took everything but the entries of MCPScope out of it since then." + r.copyOf(item)}, nil
 	case global && !taken.any(), now == nil && len(taken.removed) == 0:
 		return now, notes, nil
 	case global && now == nil:
