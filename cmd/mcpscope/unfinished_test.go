@@ -147,7 +147,7 @@ func TestDeleteChecksAgainAfterItWaits(t *testing.T) {
 	after := readFile(t, file)
 	writeFile(t, file, mine)
 	err := whileItWaits(t, path, "backups delete "+id, func() { writeFile(t, file, after) })
-	if err == nil || !strings.Contains(err.Error(), "--confirm lost") || !strings.Contains(err.Error(), "notion") {
+	if err == nil || !strings.Contains(err.Error(), "mcpscope restore "+id+"\nTo delete it for good, add: --confirm lost") || !strings.Contains(err.Error(), "notion") {
 		t.Fatalf("the only copy could go away: %v", err)
 	}
 	succeeds(t, "restore "+id)

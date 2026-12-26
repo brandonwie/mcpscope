@@ -129,7 +129,7 @@ func deleteBackups(stateDir string, ids []string, age string, lost, asJSON bool)
 	}
 	deleted, err := migrate.DeleteBackups(stateDir, ids, func(id string, only []string) error {
 		if !lost && len(only) > 0 {
-			return fmt.Errorf("only this backup still has %s. Bring it back with: mcpscope restore %s. To delete it for good, add: --confirm lost", inWords(only), id)
+			return fmt.Errorf("only this backup still has %s. Bring it back with: mcpscope restore %s\nTo delete it for good, add: --confirm lost", inWords(only), id)
 		}
 		return nil
 	})
