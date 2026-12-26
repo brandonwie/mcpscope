@@ -14,6 +14,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/renderer"
+	"github.com/brandonwie/mcpscope/internal/scanner"
 )
 
 func (s *sandbox) backup(id string) BackupRecord {
@@ -1165,5 +1166,26 @@ func TestBackupsOfThePreview(t *testing.T) {
 			}
 			s.same("after the restore", s.work(), connected)
 		})
+	}
+}
+
+// A restore of a disconnect puts MCPScope's marker lines back into a Codex config. When the file starts with a
+// byte order mark, those lines must come behind it; otherwise the mark lands in the middle and breaks TOML parsing.
+func TestAByteOrderMarkStaysAtTheStartOfCodexAfterARestore(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	codex := filepath.Join(web, ".codex", "config.toml")
+	s.write(codex, "\ufeffmodel = \"gpt-5\"\n")
+	s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"codex"} })
+	id := s.disconnect("web-app", true).BackupID
+	s.write(codex, s.read(codex)+"[mcp_servers.own]\ncommand = \"own-mcp\"\n")
+	s.restore(id)
+	text := s.read(codex)
+	if !strings.HasPrefix(text, "\ufeff") || strings.Count(text, "\ufeff") != 1 {
+		t.Errorf("the byte order mark moved: %q", text)
+	}
+	if entries, err := scanner.Entries("codex", []byte(text)); err != nil || entries["notion"] == nil || entries["own"] == nil {
+		t.Errorf("the restored file does not parse: %v, %v\n%q", entries, err, text)
 	}
 }

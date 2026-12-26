@@ -88,6 +88,9 @@ func (f configFile) parse(raw []byte) (g *globalConfig, err error) {
 
 func (g *globalConfig) bytes() []byte {
 	if g.doc == nil {
+		if rest, bom := strings.CutPrefix(g.toml, scanner.ByteOrderMark); bom {
+			return []byte(scanner.ByteOrderMark + g.marks + rest)
+		}
 		return []byte(g.marks + g.toml)
 	}
 	return g.doc.Bytes()

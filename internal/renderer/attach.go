@@ -531,7 +531,7 @@ func (r *reconciler) attachCodex(wt string) error {
 	var next []byte
 	if r.clean {
 		// A file that MCPScope did not make stays, also when nothing is left in it.
-		if rest := doc.without(doc.owned); strings.TrimSpace(rest) != "" || !doc.marked && len(doc.owned) == 0 || rec.Preimage != "" {
+		if rest := doc.without(doc.owned); strings.TrimSpace(strings.TrimPrefix(rest, scanner.ByteOrderMark)) != "" || !doc.marked && len(doc.owned) == 0 || rec.Preimage != "" {
 			next = []byte(rest)
 		}
 	} else {

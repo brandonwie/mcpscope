@@ -277,7 +277,7 @@ func AddCodexServers(src string, entries map[string]string) (string, error) {
 	var b strings.Builder
 	b.WriteString(src)
 	for _, id := range sortedKeys(entries) {
-		if text := b.String(); text != "" && !strings.HasSuffix(text, "\n") {
+		if text := b.String(); strings.TrimPrefix(text, scanner.ByteOrderMark) != "" && !strings.HasSuffix(text, "\n") {
 			b.WriteByte('\n')
 		}
 		b.WriteString(entries[id])
@@ -368,7 +368,7 @@ func (d tomlDoc) render(r *reconciler, wt string, activeNames []string, srvs map
 	var b strings.Builder
 	preserved := d.without(d.owned)
 	b.WriteString(preserved)
-	if preserved != "" && !strings.HasSuffix(preserved, "\n") {
+	if strings.TrimPrefix(preserved, scanner.ByteOrderMark) != "" && !strings.HasSuffix(preserved, "\n") {
 		b.WriteByte('\n')
 	}
 
