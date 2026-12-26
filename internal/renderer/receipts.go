@@ -494,16 +494,19 @@ func ServersIn(receipts []byte, path string) []string {
 }
 
 // and joins two receipts about one file, because MCPScope can have written into it under two names. The one that fits
-// better is the newer one. What is still there as the other one says is MCPScope's too: a plain command does not show it.
+// better is the newer one, and it knows what the other name had written. Version 0.3 did not look at that. There, what is
+// still in the file as the other one says is MCPScope's too, and a plain command does not show it.
 func (rec receipt) and(other receipt, key string) receipt {
 	fits, more := rec.fit(key), other.fit(key)
 	if len(more) > len(fits) {
-		rec, more = other, fits
+		rec, other, more = other, rec, fits
 	}
-	all := map[string]string{}
-	maps.Copy(all, rec.Servers)
-	maps.Copy(all, more)
-	rec.Servers = all
+	if rec.From == "" || other.From == "" {
+		all := map[string]string{}
+		maps.Copy(all, rec.Servers)
+		maps.Copy(all, more)
+		rec.Servers = all
+	}
 	return rec
 }
 
