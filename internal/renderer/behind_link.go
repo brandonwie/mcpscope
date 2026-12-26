@@ -56,7 +56,7 @@ func (r *reconciler) moved(wt, v string) string {
 // command does not show whose it is, so there the receipt has to tell.
 func (r *reconciler) hasOwn(path string) bool {
 	text, _ := os.ReadFile(path)
-	return ownText.Match(text) || r.files[path].fit(path) > 0
+	return ownText.Match(text) || len(r.files[path].fit(path)) > 0
 }
 
 // forgetReplaced drops the records of files that a clean left alone because the owner has a link there now, when

@@ -209,6 +209,58 @@ func TestCopiedFiles(t *testing.T) {
 	r.same("after the clean", r.files(), before)
 }
 
+// Version 0.3 also wrote into a folder that had another name before, or the files of a whole family under the name of a
+// worktree, and it did not look at what the other name had written there. Only the receipt that fitted better counted
+// after the update. So the plain commands of the other name were the owner's, and stayed after a disconnect.
+func TestTwoNamesForOneFile(t *testing.T) {
+	receipts := func(slug string) string {
+		return filepath.Join(manifest.ReceiptsDir(manifest.DefaultStateDir()), slug+".json")
+	}
+	for _, more := range []string{"shop", "web-app"} { // has more servers in the file
+		for name, join := range map[string]func(r *sharedRepo){
+			"an old name": func(r *sharedRepo) {},
+			"a worktree goes back": func(r *sharedRepo) {
+				r.must(TakeReceipts(r.m, "shop", "web-app", Options{StateDir: manifest.DefaultStateDir()}))
+				r.must(os.Remove(receipts("shop")))
+			},
+		} {
+			t.Run(name+", more are from "+more, func(t *testing.T) {
+				r := newSharedRepo(t)
+				servers := map[string][]string{"shop": {"playwright"}, "web-app": {"postgres-local"}}
+				servers[more] = append(servers[more], "sentry")
+				off, repo := false, r.m.Repos["web-app"]
+				repo.Vendors, repo.Gateway = []string{"opencode"}, &off // nothing in the file shows who wrote it
+				for _, slug := range []string{"shop", "web-app"} {
+					repo.Servers = map[string]manifest.ServerToggle{}
+					for _, server := range servers[slug] {
+						r.m.Servers[server] = manifest.ServerConfig{Transport: "stdio", Command: server, StdioMode: "direct", AuthTier: "none"}
+						repo.Servers[server] = manifest.ServerToggle{Enabled: true}
+					}
+					r.m.Repos = map[string]manifest.RepoConfig{slug: repo}
+					r.render(Options{})
+					if slug == "shop" {
+						r.must(os.Rename(receipts("shop"), receipts("shop")+"-away")) // so the next name does not look at it
+					}
+				}
+				r.must(os.Rename(receipts("shop")+"-away", receipts("shop")))
+				if text := r.read(OpenCodeConfigRel); !strings.Contains(text, "playwright") {
+					t.Fatalf("the first name has no servers there: %s", text)
+				}
+
+				join(r)
+				r.render(Options{})
+				if text := r.read(OpenCodeConfigRel); strings.Contains(text, "playwright") || !strings.Contains(text, "postgres-local") {
+					t.Errorf("the file does not have the servers of the repository: %s", text)
+				}
+				r.clean()
+				if text := r.files()[filepath.Join(r.dir, OpenCodeConfigRel)]; strings.Contains(text, "command") {
+					t.Errorf("after the clean: %s", text)
+				}
+			})
+		}
+	}
+}
+
 // The owner can change a file before the move. A file with plain commands only shows nothing of MCPScope. And
 // the receipts of version 0.3 do not name the servers in every file.
 func TestSignsOfAMove(t *testing.T) {

@@ -418,18 +418,20 @@ func TakeReceipts(m *manifest.Manifest, from, slug string, opts Options) error {
 		return err
 	}
 	folders := Folders(m, slug)
-	theyWrote := func(_, key, folder string) bool { // when both know a file, the receipt of the last one fits better
+	theyWrote := func(_, key, folder string) bool {
 		rec, known := theirs.files[key]
 		if rec.Vendor == "git" {
 			return slices.ContainsFunc(folders, func(dir string) bool { p, _, _ := ExcludeFile(dir, "claude"); return p == key })
 		}
-		return known && slices.Contains(folders, folder) && rec.fit(key) >= ours.files[key].fit(key)
+		return known && slices.Contains(folders, folder)
 	}
 	for key, rec := range theirs.files {
 		if rec.Vendor == "git" { // a line that went away since then does not come back
 			rec.Lines = linesIn(key, rec.Lines)
-			theirs.files[key] = rec
+		} else {
+			rec = rec.and(ours.files[key], key)
 		}
+		theirs.files[key] = rec
 	}
 	return PutReceiptsBack(m, slug, slug, map[string][]byte{from: encode(theirs.files)}, theyWrote, opts)
 }
@@ -452,7 +454,7 @@ func ForgetOutdated(m *manifest.Manifest, slug, folder string, opts Options) err
 func (rec receipt) outdated(key string) bool {
 	path, _, _ := rec.split(key)
 	text, _ := os.ReadFile(path)
-	return rec.Gone == "" && rec.fit(key) == 0 && digest(text) != rec.SHA
+	return rec.Gone == "" && len(rec.fit(key)) == 0 && digest(text) != rec.SHA
 }
 
 // ServersIn returns the servers that MCPScope wrote into a config file, as the text of saved receipts says.
@@ -462,8 +464,22 @@ func ServersIn(receipts []byte, path string) []string {
 	return sortedKeys(files[path].Servers)
 }
 
-// fit counts the entries that are in the file as the receipt says.
-func (rec receipt) fit(key string) (n int) {
+// and joins two receipts about one file, because MCPScope can have written into it under two names. The one that fits
+// better is the newer one. What is still there as the other one says is MCPScope's too: a plain command does not show it.
+func (rec receipt) and(other receipt, key string) receipt {
+	fits, more := rec.fit(key), other.fit(key)
+	if len(more) > len(fits) {
+		rec, more = other, fits
+	}
+	all := map[string]string{}
+	maps.Copy(all, rec.Servers)
+	maps.Copy(all, more)
+	rec.Servers = all
+	return rec
+}
+
+// fit returns the entries that are in the file as the receipt says.
+func (rec receipt) fit(key string) map[string]string {
 	path, dir, _ := rec.split(key)
 	text, _ := os.ReadFile(path) // without the file nothing fits
 	now := map[string]string{}
@@ -477,12 +493,9 @@ func (rec receipt) fit(key string) (n int) {
 			now[name] = entryHash(decodeEntry(raw))
 		}
 	}
-	for name, hash := range rec.Servers {
-		if now[name] == hash {
-			n++
-		}
-	}
-	return n
+	fits := maps.Clone(rec.Servers)
+	maps.DeleteFunc(fits, func(name, hash string) bool { return now[name] != hash })
+	return fits
 }
 
 // Folders returns the folders whose config files MCPScope keeps for a connected repository: its
@@ -836,7 +849,7 @@ func (rec receipt) settled(key string) receipt {
 	}
 	path, _, _ := rec.split(key)
 	text, _ := os.ReadFile(path)
-	if now := digest(text); now != rec.Was && (now == rec.Next.SHA || rec.Next.fit(key) > rec.fit(key)) {
+	if now := digest(text); now != rec.Was && (now == rec.Next.SHA || len(rec.Next.fit(key)) > len(rec.fit(key))) {
 		return *rec.Next
 	}
 	rec.Next, rec.Was = nil, ""
