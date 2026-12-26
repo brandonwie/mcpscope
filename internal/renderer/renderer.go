@@ -51,6 +51,8 @@ type Options struct {
 	// Fallback is set by an adoption that turns on the settings of Claude Code for its servers. The commands in the
 	// report repeat it like Takeover: nothing is saved yet, so the next adoption would not know it.
 	Fallback bool
+	// Chosen are the other flags of such an adoption, each with its value.
+	Chosen []string
 	// Leave tells which files cleaning does not touch. A restore cleans only what its change wrote.
 	Leave func(dir, agent string) bool
 	// Writing gets each change of a place that other programs and people use too, right before it happens, and do

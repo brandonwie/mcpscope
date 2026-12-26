@@ -175,7 +175,18 @@ func (r *reconciler) adoptCommand(flags string) string {
 	if r.Takeover && !strings.Contains(flags, "--takeover-foreign") {
 		flags = "--takeover-foreign " + flags
 	}
-	return "mcpscope adopt " + ShellPath(r.root) + " " + flags
+	return "mcpscope adopt " + ShellPath(r.root) + " " + r.chosen(flags) + flags
+}
+
+// chosen are the flags to repeat before the ones that a command has already.
+func (o Options) chosen(flags string) (more string) {
+	for _, flag := range o.Chosen {
+		name, _, _ := strings.Cut(strings.Replace(flag, "--no-", "--", 1), " ") // nobody wants both
+		if !strings.Contains(flags, name) {
+			more += flag + " "
+		}
+	}
+	return more
 }
 
 func (r *reconciler) takeoverCommand() string { return r.adoptCommand("--takeover-foreign") }
@@ -187,7 +198,7 @@ func (r *reconciler) withoutCommand(v string) string {
 	}
 	rest := slices.DeleteFunc(slices.Clone(r.repo.Vendors), func(a string) bool { return a == v })
 	if len(rest) == 0 {
-		return "mcpscope adopt " + ShellPath(r.root) + " --shadow"
+		return "mcpscope adopt " + ShellPath(r.root) + " " + r.chosen("--vendors") + "--shadow"
 	}
 	return r.adoptCommand("--vendors " + strings.Join(rest, ","))
 }

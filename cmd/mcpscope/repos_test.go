@@ -269,7 +269,7 @@ func TestAdoptWithTheClaudeFallback(t *testing.T) {
 	writeFile(t, "api-server/.mcp.json", `{"mcpServers":{}}`)
 	git(t, "api-server", "add", ".mcp.json")
 	const line = "adopt api-server --vendors claude --servers notion"
-	refuses(t, line, "~/api-server/.mcp.json: Git tracks this file", "mcpscope adopt ~/api-server --claude-local-fallback")
+	refuses(t, line, "~/api-server/.mcp.json: Git tracks this file", "mcpscope "+strings.Replace(line, "api-server", "~/api-server", 1)+" --claude-local-fallback")
 	succeeds(t, line+" --claude-local-fallback --dry-run", "writes ~/.claude.json")
 	succeeds(t, line+" --claude-local-fallback", "Connected api-server.")
 	succeeds(t, "restore --last", "removed, because it was not there: ~/.claude.json\n")

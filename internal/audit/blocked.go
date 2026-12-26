@@ -58,11 +58,12 @@ func (rep *Report) addBlocked(r *RepoAudit, c ShadowConflict) {
 // correct also gives the way out for a file with the access token to the finding about a file that is shared in Git.
 // The usual one gives the agent its servers in another way, and then the token stays in Git.
 func (r *RepoAudit) correct(a renderer.Action, all []ShadowConflict) {
-	advice := words.Printable(a.Advice())
+	advice, command := words.Printable(a.Advice()), words.Printable(a.Repair)
+	inText := strings.TrimSuffix(advice, command) + "`" + command + "`." // more sentences follow
 	for _, list := range [][]ShadowConflict{r.Conflicts, all} {
 		for i, c := range list {
 			if c.Code == "git_tracked_team_config" && c.RepoConfigPath == a.Path {
-				r.Explanation = strings.Replace(r.Explanation, c.Remediation, advice, 1)
+				r.Explanation = strings.Replace(r.Explanation, c.Remediation, inText, 1)
 				list[i].Remediation = advice
 			}
 		}
