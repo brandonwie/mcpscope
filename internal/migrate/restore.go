@@ -768,8 +768,9 @@ func (r *restoration) isInPlace(path string) bool {
 	})
 }
 
-// hideFiles brings back the lines of .git/info/exclude that the change took out. No file comes back with the
-// access token before its line is there.
+// hideFiles brings back the lines of .git/info/exclude that the change took out, and keeps
+// TempLine present while fileSteps writes restored repository files via temporary files.
+// No file comes back with the access token before its line is there.
 func (r *restoration) hideFiles() error {
 	opts := r.undo.options()
 	err := r.eachExclude(func(item *BackedUpItem, removed, _ []string, dir string) error {
@@ -778,6 +779,9 @@ func (r *restoration) hideFiles() error {
 				m, slug := r.goal(repo)
 				removed = renderer.LinesFor(m, slug, dir, removed)
 			}
+		}
+		if len(removed) == 0 && r.writesIn(item.OriginalPath) {
+			removed = []string{renderer.TempLine}
 		}
 		return opts.AddExcludeLines(item.OriginalPath, removed...)
 	})
@@ -794,6 +798,22 @@ func (r *restoration) hideFiles() error {
 		}
 	}
 	return nil
+}
+
+// writesIn reports whether fileSteps may write a file via a temporary file in a folder whose
+// Git exclude file is excludePath.
+func (r *restoration) writesIn(excludePath string) bool {
+	return slices.ContainsFunc(r.files, func(f *BackedUpItem) bool {
+		if f.EntryType != "file" && !f.isConfig() {
+			return false
+		}
+		p, _, err := renderer.ExcludeFile(f.folder(), f.Vendor)
+		if err != nil || !renderer.SameFolder(p, excludePath) {
+			return false
+		}
+		now, _, derr := describe(f.OriginalPath)
+		return derr != nil || !f.sameAs(now) || (f.EntryType == "file" && f.Mode != 0 && now.Mode != f.Mode)
+	})
 }
 
 // hide runs before a restore or a rollback puts the access token back. If the disk is full,

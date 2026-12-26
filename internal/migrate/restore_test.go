@@ -579,3 +579,48 @@ func TestRestoreRefusesTrackedFileAfterBranchSwitch(t *testing.T) {
 		t.Errorf("expected refusal note in Skipped, got %q", rep.Skipped)
 	}
 }
+
+// Restoring a connect backup that replaces a gitignored user config must keep .mcpscope-*.tmp
+// in .git/info/exclude while fileSteps writes temporary files, and remove it again at the end.
+func TestRestoreKeepsTempLineDuringFileWrites(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.write(filepath.Join(web, ".gitignore"), ".mcp.json\n")
+	s.git(web, "add", ".gitignore")
+	s.git(web, "commit", "-q", "-m", "ignore mcp")
+	mine := `{"mcpServers":{"notion":{"type":"http","url":"https://mcp.notion.com/mcp"},` + postgresEntry + `}}` + "\n"
+	s.write(filepath.Join(web, ".mcp.json"), mine)
+	before := s.work()
+
+	connect := s.connect(web, with("notion"), func(o *AdoptOptions) {
+		o.Vendors = []string{"claude"}
+		o.TakeoverForeign = true
+	})
+
+	exclude := filepath.Join(web, ".git", "info", "exclude")
+	oldStep := atStep
+	defer func() { atStep = oldStep }()
+	seen := ""
+	atStep = func(n int) error {
+		if n == 3 && seen == "" {
+			seen = s.read(exclude)
+		}
+		return nil
+	}
+	rep := s.restore(connect.BackupID)
+	if !strings.Contains(seen, renderer.TempLine) {
+		t.Fatalf("expected %q in .git/info/exclude before fileSteps, got %q", renderer.TempLine, seen)
+	}
+	if got := s.read(exclude); strings.Contains(got, renderer.TempLine) {
+		t.Fatalf("expected %q removed from .git/info/exclude after restore, got %q", renderer.TempLine, got)
+	}
+	if len(rep.Skipped) != 0 {
+		t.Errorf("unexpected skipped notes: %q", rep.Skipped)
+	}
+	s.same("after restore", s.work(), before)
+	again := s.restore(connect.BackupID)
+	if again.UndoBackupID != "" || len(again.RestoredItems)+len(again.RemovedPaths) != 0 {
+		t.Errorf("expected second restore to do nothing, got %+v", again)
+	}
+}
