@@ -195,8 +195,8 @@ var rules = []struct {
 	{
 		applies: func(s subject) bool { return s.repo != nil && s.repo.unwritten.Exposed > 0 },
 		code:    "git_sees_token", severity: Warning,
-		title:   "Git sees the access token of MCPScope in {repo}",
-		detail:  "{problem}. {more}",
+		title:   "Git sees the access token of MCPScope in {files}{repo}",
+		detail:  "{problem}. {effect}",
 		command: "{repair}",
 	},
 	{
@@ -410,14 +410,13 @@ func (s subject) words() *strings.Replacer {
 		if files.Folders > 1 {
 			folders = fmt.Sprint(files.Folders, " folders")
 		}
-		more := "Whoever gets a commit with it gets the token too."
-		if n := files.Exposed - 1; n > 1 {
-			more = fmt.Sprintf("There are %d more files like that.", n)
-		} else if n == 1 {
-			more = "There is one more file like that."
+		several := ""
+		if files.Exposed > 1 { // the problem is about the first one
+			several = fmt.Sprint(files.Exposed, " files of ")
 		}
-		return strings.NewReplacer("{repo}", s.repo.Slug, "{path}", ShortPath(s.repo.AbsPath), "{more}", more,
-			"{problem}", failure.Clean(files.Problem), "{folders}", folders, "{repair}", cmp.Or(files.Repair, "mcpscope doctor"))
+		return strings.NewReplacer("{repo}", s.repo.Slug, "{path}", ShortPath(s.repo.AbsPath), "{files}", several,
+			"{problem}", failure.Clean(files.Problem), "{effect}", cmp.Or(files.Effect, "Whoever gets a commit with it gets the token too."),
+			"{folders}", folders, "{repair}", cmp.Or(files.Repair, "mcpscope doctor"))
 	}
 }
 

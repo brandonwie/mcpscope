@@ -17,7 +17,8 @@ func TestGitSeesTheToken(t *testing.T) {
 	stub(t, home, map[string]http.HandlerFunc{
 		"/healthz": reply(strings.TrimSuffix(upToDate, "}") + `,"unwritten":[
 			{"repo":"api-server","folders":1,"problem":"~/api-server/.mcp.json: Git sees this file with the access token of MCPScope in it, because .gitignore has the rule !.mcp.json in line 1","repair":"mcpscope adopt ~/api-server --claude-local-fallback","exposed":1},
-			{"repo":"docs-site","folders":2,"problem":"~/docs-site/.codex/config.toml: Git tracks this file with the access token of MCPScope in it, so MCPScope does not change it","repair":"git -C ~/docs-site rm --cached -f .codex/config.toml && mcpscope adopt ~/docs-site","exposed":2},
+			{"repo":"docs-site","folders":2,"problem":"~/docs-site/.codex/config.toml: Git tracks this file with the access token of MCPScope in it, so MCPScope does not change it","repair":"git -C ~/docs-site rm --cached -f .codex/config.toml && mcpscope adopt ~/docs-site","exposed":2,
+				"effect":"Commit the removal afterwards. Git then no longer has the file for anybody."},
 			{"repo":"web-app","folders":1,"problem":"~/web app/.mcp.json: Git sees this file with the access token of MCPScope in it, because .gitignore has the rule !*.json in line 3","repair":"mcpscope adopt '/code/web app' --vendors claude --claude-local-fallback","exposed":4}]}`),
 		"/api/v1/servers": reply(`{"success":true,"data":{"servers":[]}}`),
 	})
@@ -28,14 +29,14 @@ func TestGitSeesTheToken(t *testing.T) {
 			"Whoever gets a commit with it gets the token too.",
 	}, {
 		Code: "git_sees_token", Severity: Warning, Repo: "docs-site", Command: "git -C ~/docs-site rm --cached -f .codex/config.toml && mcpscope adopt ~/docs-site",
-		Title: "Git sees the access token of MCPScope in docs-site",
+		Title: "Git sees the access token of MCPScope in 2 files of docs-site",
 		Detail: "~/docs-site/.codex/config.toml: Git tracks this file with the access token of MCPScope in it, so MCPScope does not change it. " +
-			"There is one more file like that.",
+			"Commit the removal afterwards. Git then no longer has the file for anybody.",
 	}, {
 		Code: "git_sees_token", Severity: Warning, Repo: "web-app", Command: "mcpscope adopt '/code/web app' --vendors claude --claude-local-fallback",
-		Title: "Git sees the access token of MCPScope in web-app",
+		Title: "Git sees the access token of MCPScope in 4 files of web-app",
 		Detail: "~/web app/.mcp.json: Git sees this file with the access token of MCPScope in it, because .gitignore has the rule !*.json in line 3. " +
-			"There are 3 more files like that.",
+			"Whoever gets a commit with it gets the token too.",
 	}}
 	if got := collect(t, path).Attention; !slices.Equal(got, want) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
