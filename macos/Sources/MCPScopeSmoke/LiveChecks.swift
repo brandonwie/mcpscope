@@ -118,6 +118,13 @@ extension MCPScopeSmoke {
             status.repos.first { $0.slug == slug }?.servers.first { $0.name == "linear" }?.enabled
         }
         try expect(enabled("web-app") == true && enabled("web-fix") == false, "the switch affects only the separate checkout")
+        try expect(store.repo("web-fix")?.worktreeOf == "web-app", "name the settings this checkout can use again")
+        store.askToDisconnect("web-fix", removingFiles: false)
+        let share = try value(of: store.confirmation)
+        try expect(share.button == "Use Shared Switches" && share.message.contains("web-app"), "confirm sharing with the named parent")
+        store.accept(share)
+        try await eventually("shared switches again") { !store.isPending(.repo("web-fix")) && store.repo("web-fix") == nil }
+        try expect(store.route == .repos("web-app") && store.repo("web-app")?.sharedWorktreeCount == 1, "back to the shared switches")
     }
 
     /// The tool puts a key in the place of a sign-in only when the user has agreed, and brings the sign-in back without the key.

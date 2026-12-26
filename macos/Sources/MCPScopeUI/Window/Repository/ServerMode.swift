@@ -37,12 +37,11 @@ extension RepoRow {
     /// When the agents here notice a switch. The command says the same after `mcpscope on` and `mcpscope off`: Codex asks
     /// for the tools of a server only at the start of a chat.
     public var whenAgentsNotice: String {
-        let next = vendors == ["codex"] ? "in the next chat" : "with the next message" + (vendors.contains("codex") ? ", in Codex in the next chat" : "")
-        let off = servers.contains(where: \.runsDirectly)
-            ? "Turning off a command that agents run directly affects new chats. End running chats to stop it there. "
-            : "A server that you turn off stops working at once, also in running chats. "
-        return off
-            + "One that you turn on is there \(next), unless its row says otherwise."
+        let next = vendors == ["codex"] ? "Start a new Codex chat after turning a server on."
+            : "Start a new chat for a new server." + (vendors.contains("codex") ? " Codex also needs one when you turn a server back on." : "")
+        let off = servers.contains(where: \.runsDirectly) ? " End running chats to stop commands started directly."
+            : " Turning a server off blocks new calls through MCPScope at once."
+        return next + off
     }
 }
 

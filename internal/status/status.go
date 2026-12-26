@@ -126,6 +126,7 @@ type Repo struct {
 	AbsPath        string       `json:"abs_path"`
 	PathExists     bool         `json:"path_exists"`
 	Worktrees      []Worktree   `json:"worktrees"`
+	WorktreeOf     string       `json:"worktree_of,omitempty"` // whose switches this checkout would inherit on disconnect
 	TrackOnly      bool         `json:"track_only"`
 	Vendors        []string     `json:"vendors"`
 	Servers        []RepoServer `json:"servers"`

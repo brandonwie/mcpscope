@@ -98,11 +98,18 @@ extension AppStore {
     /// Asks if MCPScope should forget this repo.
     ///
     /// - Parameter removingFiles: Also deletes what MCPScope wrote in the repo and its worktrees. Without
-    ///   it the files stay, but their servers stop working. Has no effect on a read-only repo.
+    ///   it a connected parent takes over a linked checkout. Otherwise the files stay and the servers stop working.
+    ///   Has no effect on a read-only repo.
     public func askToDisconnect(_ slug: String, removingFiles: Bool, after news: String? = nil) {
         let isReadOnly = repo(slug)?.isReadOnly ?? false, seen = seen(.repo(slug))
         let message: String
-        if repo(slug)?.isMissing == true {
+        let main = repo(slug)?.worktreeOf
+        let sharing = main != nil && !removingFiles && !isReadOnly
+        if let main, !isReadOnly {
+            let clean = removingFiles ? " It also removes the entries it wrote for this checkout." : ""
+            message = "MCPScope backs up \(slug) and removes its separate settings." + clean
+                + " This worktree will use the agents and servers of \(main) again."
+        } else if repo(slug)?.isMissing == true {
             message = "MCPScope forgets this repository. Its folder is not there any more."
         } else if isReadOnly {
             message = "MCPScope forgets this repository. No file in it changes."
@@ -113,8 +120,10 @@ extension AppStore {
             message = "The config files stay in the repository, but their MCPScope servers stop working until you connect it again."
         }
         let removesFiles = removingFiles && !isReadOnly
-        ask(removesFiles ? "Disconnect \(slug) and remove its MCPScope files?" : "Disconnect \(slug)?", message, after: news,
-            button: removesFiles ? "Disconnect and Remove" : "Disconnect", isDestructive: true, about: .repo(slug)) { [self] in
+        let title = removesFiles ? "Disconnect \(slug) and remove its MCPScope files?" : "Disconnect \(slug)?"
+        let button = removesFiles ? "Disconnect and Remove" : "Disconnect"
+        ask(sharing ? "Use shared switches for \(slug)?" : title, message, after: news,
+            button: sharing ? "Use Shared Switches" : button, isDestructive: true, about: .repo(slug)) { [self] in
             change(.repo(slug), failure: "Could not disconnect \(slug)") { [self] in
                 if let news = try await whatChanged(since: seen) {
                     return askToDisconnect(slug, removingFiles: removingFiles, after: news)
@@ -122,8 +131,13 @@ extension AppStore {
                 let result = try await backend.removeRepo(slug: slug, clean: removesFiles)
                 connectionTests = connectionTests.filter { $0.key.repo != slug }
                 if preferences.lastOpenedRepo == slug { preferences.lastOpenedRepo = nil }
-                if route == .repos(slug) { route = .repos() }
-                post(result.isIncomplete ? .warning : .success, "\(slug) is disconnected.", detail: noticeDetail(result.lines),
+                if route == .repos(slug) {
+                    if let owner = result.worktreeOf, !owner.isEmpty { route = .repos(owner) }
+                    else { route = .repos() }
+                }
+                let shared = result.worktreeOf?.isEmpty == false
+                let summary = shared ? "\(slug) uses shared switches again." : "\(slug) is disconnected."
+                post(result.isIncomplete ? .warning : .success, summary, detail: noticeDetail(result.lines),
                      about: .repo(slug), backupID: result.backupID)
                 if let root = scan.value?.repos.first(where: { $0.connectedSlug == slug })?.root { await checkAgain(root) }
                 if imports.value != nil { loadImports() }

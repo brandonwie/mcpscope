@@ -168,8 +168,9 @@ extension MCPScopeSmoke {
         try expect(!two.agentChoices[0].explanation(in: "web-app").contains("~/.claude.json"), "no promise that a click does not keep")
 
         // Codex asks for the tools of a server only at the start of a chat.
-        try expect(two.whenAgentsNotice.contains(" with the next message, in Codex in the next chat,") && one.whenAgentsNotice.contains(" is there in the next chat,")
-            && !new.whenAgentsNotice.contains("chat,"), "when the agents notice a switch: \(two.whenAgentsNotice)")
+        try expect(two.whenAgentsNotice.contains("Codex also needs one") && one.whenAgentsNotice.contains("new Codex chat")
+            && !new.whenAgentsNotice.contains("Codex") && new.whenAgentsNotice.contains("new server"),
+            "when the agents notice a switch: \(two.whenAgentsNotice)")
     }
 
     // MARK: Pages

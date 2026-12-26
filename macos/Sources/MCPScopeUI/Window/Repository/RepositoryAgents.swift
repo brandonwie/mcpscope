@@ -21,6 +21,16 @@ struct RepositoryScope: View {
                 Spacer(minLength: 0)
                 LateProgress(isActive: store.isPending(.repo(repo.slug)))
             }
+            if let main = repo.worktreeOf, store.repo(main)?.hasSwitches == true {
+                HStack {
+                    Text("Separate from \(main)").lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Button("Use Shared Switches…") { store.askToDisconnect(repo.slug, removingFiles: false) }
+                        .controlSize(.small)
+                        .disabled(!store.canUseSettings || store.isPending(.repo(repo.slug)))
+                        .help("Use the agents and servers of \(main) again")
+                }
+            }
             if !repo.worktrees.isEmpty {
                 DisclosureGroup {
                     ForEach(repo.worktrees) { worktree in

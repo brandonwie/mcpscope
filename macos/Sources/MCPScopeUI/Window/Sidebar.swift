@@ -17,9 +17,13 @@ struct Sidebar: View {
             ScrollViewReader { list in
                 List(selection: selection) {
                     SidebarRepositories()
-                    place(.overview, "gauge.with.dots.needle.50percent", problems: store.overviewProblemCount)
-                    place(.servers, "server.rack")
-                    place(.activity, "list.bullet.rectangle")
+                    Section {
+                        place(.overview, "gauge.with.dots.needle.50percent", problems: store.overviewProblemCount)
+                        place(.servers, "server.rack")
+                        place(.activity, "list.bullet.rectangle")
+                    } header: {
+                        Text("MCPScope").foregroundStyle(SidebarDetail())
+                    }
                     Section {
                         place(.connect, "plus.circle")
                         place(.health, "stethoscope")

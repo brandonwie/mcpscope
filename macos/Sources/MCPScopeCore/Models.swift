@@ -216,6 +216,8 @@ public struct RepoRow: Codable, Equatable, Identifiable, Sendable {
     public let pathExists: Bool?
     public let absPath: String?
     public let worktrees: [Worktree]
+    /// When this worktree is connected separately, the repository that would take it back.
+    public let worktreeOf: String?
     /// The folder is gone. An older CLI does not say, and then this is false.
     public var isMissing: Bool { pathExists == false }
     /// The agents here that may not use this server.
@@ -225,6 +227,7 @@ public struct RepoRow: Codable, Equatable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case slug, path, vendors, servers, worktrees
+        case worktreeOf = "worktree_of"
         case trackOnly = "track_only"
         case gatewayEnabled = "gateway_enabled"
         case pathExists = "path_exists"

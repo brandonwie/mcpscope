@@ -72,9 +72,13 @@ func realPath(path string) string {
 // has its own page, but it cannot supply settings to any other folder.
 func (s *Snapshot) setWorktreeScopes(m *manifest.Manifest) {
 	owners := map[string]string{}
-	for _, repo := range s.Repos {
+	for i := range s.Repos {
+		repo := &s.Repos[i]
 		if len(repo.Worktrees) == 0 || repo.TrackOnly {
 			continue
+		}
+		if main := renderer.Keeper(m, repo.AbsPath); main != repo.Slug {
+			repo.WorktreeOf = main
 		}
 		for _, dir := range renderer.Folders(m, repo.Slug) {
 			owners[dir] = repo.Slug

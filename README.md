@@ -2,8 +2,11 @@
 
 # MCPScope
 
-Use MCPScope to choose which MCP servers your coding agents can use in each Git repository.
-Sign in to a remote server once for Claude Code, Codex, Antigravity and OpenCode 2. A service on your computer
+Pick a repository, turn on the MCP servers you need, and turn them off when you’re done.
+Choose which coding agents get those servers. Linked Git worktrees share the switches by default.
+You can give any worktree its own settings.
+
+Sign in once to a remote server for Claude Code, Codex, Antigravity and OpenCode 2. A service on your computer
 handles the requests. Change a switch in the Mac menu bar, the app window or the terminal.
 
 <p align="center"><img src="docs/images/window-repository.png" width="800" alt="The window of MCPScope with one repository: a switch for each server, the agents that get these servers, and the worktrees"></p>
@@ -57,8 +60,11 @@ In the window:
 1. In **Connect**, import the servers your agents already use. If there are none, open **Servers** > **Add Server…**.
 2. In **Connect**, drop a Git repository on the page. Review the changes and press **Connect**.
    For a bare repository, choose the worktree that MCPScope suggests.
-3. Open the repository page. Under **Add Server…**, choose a server and then **In New Sessions**.
-4. Press **Sign In** if prompted. Start a new agent session in the repository.
+3. On the repository page, choose the **Agents** that should get the servers. Expand **Worktrees** to check which
+   folders share the settings.
+4. Turn on a server. Available servers appear as switches even before you use them in this repository.
+   Press **Sign In** if prompted, then start a new agent session.
+5. When you’re done, turn the server off in the window or the menu bar. You can turn it on again without adding it again.
 
 In the terminal, first check what your agents already have. The second command imports those servers.
 
@@ -127,7 +133,14 @@ web-app  ~/dev/web-app  all agents
 | take back a switch | **Undo** | **Undo** | turn it the other way |
 | undo one change | | **Backups** > **Restore…** | `mcpscope backups`<br>`mcpscope restore <backup-id>` |
 
-In the panel, type a name and press Return to switch a server. In the terminal, `on`, `off` and `agents` use the current
+In the menu bar, open a repository and click a switch. A short list also shows available servers that you haven’t
+used here. Find the rest under **More Servers**. Click the agent names to edit the repository’s settings in the window.
+
+To use the keyboard, type a server name, repository, worktree folder name or branch. For example, search for
+`fix/login linear` to find Linear in the repository that controls that worktree. Check the repository name
+in the result before pressing Return to switch it.
+
+In the terminal, `on`, `off` and `agents` use the current
 repository. Add `--repo web-app` to choose another. See `mcpscope help` for all commands or `mcpscope help add` for one.
 
 - **A switch shows a warning.** The setting may be saved even if a config file or the service missed it. You can still
@@ -159,7 +172,7 @@ With `stdio_mode` set to `direct`, a pause reaches only **Live** uses of that se
 agents run the command themselves. Turn it off in those repositories to stop new chats from using it.
 End existing chats to stop their copies.
 
-On the page of a repository, each server has a menu with two choices. With **In New Sessions**, your agent loads the
+Open the **…** menu beside a server on the repository page to choose when it takes effect. With **In New Sessions**, your agent loads the
 tools of the server when a session starts. With **Live**, your agent has three tools from the entry `mcpscope`, and it
 uses them to find and call the tools of all **Live** servers. In the terminal, `mcpscope on` uses **In New Sessions**
 for a new server, and `mcpscope toggle web-app linear on --exposure gateway` uses **Live**.
@@ -184,8 +197,12 @@ when a server stops responding. Check `mcpscope status` for the missing page.
   [replace it](SECURITY.md#what-it-opens).
 - **Git can replace ignored files without asking.** Keep a copy of your own changes. MCPScope can recover servers
   it saw before Git replaced the file. Run `mcpscope doctor` for the backup ID.
-- **Worktrees share the repository's switches.** The service writes files for new worktrees. For separate switches,
-  use `mcpscope adopt ~/dev/web-app-hotfix --confirm worktree`. Disconnect it to inherit the main settings again.
+- **Worktrees share the repository’s switches by default.** The service writes files for new worktrees.
+  The app refreshes the list when the service finishes syncing. Expand **Worktrees** on the repository page.
+  Choose **Separate…** beside a shared checkout, review the agents and files, then confirm. It starts with a copy
+  of the repository’s switches. Changes there apply only to that checkout. In the terminal, use
+  `mcpscope adopt ~/dev/web-app-hotfix --confirm worktree`. To share settings again, open the separate
+  worktree and choose **Use Shared Switches…**. Review the repository name before confirming.
 - **Read only.** `mcpscope adopt ~/dev/docs-site --shadow` shows the servers without writing files there.
   If two copies of MCPScope manage the same folder, disconnect it on one computer without `--clean`.
 

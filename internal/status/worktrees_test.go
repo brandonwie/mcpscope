@@ -123,6 +123,9 @@ func TestWorktreeScopes(t *testing.T) {
 			{Slug: "fix", AbsPath: two, Worktrees: worktrees(two)},
 		}}
 		s.setWorktreeScopes(m)
+		if s.Repos[0].WorktreeOf != "" || s.Repos[1].WorktreeOf != shared {
+			t.Fatalf("expected only fix to inherit %q on disconnect, got %+v", shared, s.Repos)
+		}
 		want := map[string]string{root: "web", one: shared, two: "fix"}
 		for _, row := range s.Repos {
 			if len(row.Worktrees) != 2 {
