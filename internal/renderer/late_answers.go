@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/scanner"
 )
 
 // When the user says that Codex may always use a tool, Codex saves that in the file that had the server when it
@@ -71,28 +72,30 @@ func lateNote(late map[string]bool) string {
 func (r *reconciler) dropLateAnswers(dir string) error {
 	rel := agentFiles["codex"][0]
 	path := filepath.Join(dir, rel)
-	old, _ := readFile(path)
-	doc, err := parseCodex(string(old))
-	if err != nil {
-		return nil
-	}
-	late := r.lateAnswers(doc, receipt{})
-	if len(late) == 0 {
-		return nil
-	}
-	fi, err := os.Lstat(path)
-	if link, _ := above(dir, rel); err != nil || link || !fi.Mode().IsRegular() || SameFolder(path, r.forAllWork("codex")) || r.lock != "" || IsGitTracked(dir, rel) {
-		return nil
-	}
-	var next []byte
-	if text := doc.without(late); strings.TrimSpace(text) != "" {
-		next = []byte(text)
-	}
-	out := *r
-	out.clean = true // nothing of MCPScope is in the file after that
-	err = out.apply("codex", path, path, old, next, receipt{Mode: uint32(fi.Mode().Perm())}, false, lateNote(late))
-	if err == nil && next == nil && !r.DryRun && !r.CheckOnly {
-		err = removeEmpty(filepath.Dir(path))
-	}
-	return err
+	return Again(func() error {
+		old, _ := readFile(path)
+		doc, err := parseCodex(string(old))
+		if err != nil {
+			return nil
+		}
+		late := r.lateAnswers(doc, receipt{})
+		if len(late) == 0 {
+			return nil
+		}
+		fi, err := os.Lstat(path)
+		if link, _ := above(dir, rel); err != nil || link || !fi.Mode().IsRegular() || SameFolder(path, r.forAllWork("codex")) || r.lock != "" || IsGitTracked(dir, rel) {
+			return nil
+		}
+		var next []byte
+		if text := doc.without(late); strings.TrimSpace(strings.TrimPrefix(text, scanner.ByteOrderMark)) != "" {
+			next = []byte(text)
+		}
+		out := *r
+		out.clean = true // nothing of MCPScope is in the file after that
+		err = out.apply("codex", path, path, old, next, receipt{Mode: uint32(fi.Mode().Perm())}, false, lateNote(late))
+		if err == nil && next == nil && !r.DryRun && !r.CheckOnly {
+			err = removeEmpty(filepath.Dir(path))
+		}
+		return err
+	})
 }
