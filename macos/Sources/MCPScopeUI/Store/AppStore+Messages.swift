@@ -160,7 +160,7 @@ extension AppStore {
     /// Repairs a problem with one click: starts the service, signs in, resumes the server. For a problem
     /// that needs more from the user it opens the window at the right place.
     public func fix(_ item: AttentionItem) {
-        if let slug = item.ignoredByCodex { return askToLetCodexUse(slug, about: item) }
+        if let slug = item.ignoredByCodex, !item.wouldStopCodex { return askToLetCodexUse(slug, about: item) }
         switch (item.action, item.server, item.repo) {
         case (.startService, _, _): startService()
         case (.restartService, _, _): restartService()
@@ -283,7 +283,7 @@ extension AttentionItem {
         case .setHeader: return "Enter Key…"
         case .removeRepo: return "Disconnect…"
         case .moveData: return "Move Data…"
-        case nil: return ignoredByCodex == nil ? "Show Details" : "Let Codex Use It…"
+        case nil: return ignoredByCodex == nil || wouldStopCodex ? "Show Details" : "Let Codex Use It…"
         }
     }
 }

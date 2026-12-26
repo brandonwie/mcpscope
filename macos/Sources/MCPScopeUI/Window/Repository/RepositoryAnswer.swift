@@ -40,7 +40,7 @@ extension AppStore {
     func line(_ item: AttentionItem, in scope: Answer.Scope) -> Answer.Line {
         var line = line(item)
         // The button of this one asks a question, and that works on every page.
-        if item.ignoredByCodex != nil { return line }
+        if item.ignoredByCodex != nil, !item.wouldStopCodex { return line }
         guard case let .repo(slug) = scope, item.repo == slug, item.server == nil, item.action == nil else { return line }
         if item.missesConfigFiles || item.isAboutConfigFiles {
             // MCPScope leaves files alone that somebody has changed, so another try would end the same way.
