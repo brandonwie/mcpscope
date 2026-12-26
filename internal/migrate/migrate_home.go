@@ -225,6 +225,14 @@ func migrateHome(path string, dry bool) (*HomeReport, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Adopt itself needs the new settings. Point to a way to clear the
+	// obstacle that works before the move, without taking over an owner's file.
+	for i, a := range pre.Actions {
+		if strings.HasPrefix(a.Repair, "mcpscope adopt ") {
+			pre.Actions[i].Effect = "Move this file or link to a private folder outside the repository. After migrating, merge your settings back."
+			pre.Actions[i].Repair = "mcpscope migrate-home"
+		}
+	}
 	if err := pre.RefusedError(); err != nil {
 		return nil, fmt.Errorf("nothing was moved, because %w", err)
 	}

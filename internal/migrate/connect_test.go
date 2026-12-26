@@ -782,7 +782,10 @@ func TestMoveNamesTheFilesInTheWay(t *testing.T) {
 	s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {"notion": {"command": "my-notion"}}}`)
 	before := s.tree(s.home)
 	_, err := MigrateHome(s.path, false)
-	s.mentions(err, "nothing was moved", "~/web-app/.mcp.json", "the entry notion", "mcpscope adopt ~/web-app --takeover-foreign")
+	s.mentions(err, "nothing was moved", "~/web-app/.mcp.json", "the entry notion", "mcpscope migrate-home")
+	if strings.Contains(err.Error(), "mcpscope adopt") {
+		t.Error("adopt cannot run until the move has finished")
+	}
 	s.same("after the refusal", s.tree(web), treeBelow(before, web))
 	if s.read(s.path) != "" {
 		t.Error("the new settings exist already")
