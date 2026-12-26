@@ -120,7 +120,7 @@ extension MCPScopeSmoke {
         try expect(store.healthSummary.findings.map(\.title) == store.attention.map(\.title), "Health says it once: \(store.healthSummary.findings)")
 
         let trust = "mcpscope trust ~/web-app-fix"
-        cli.state.attention[1] = ["code": "codex_worktree_refused", "severity": "info", "title": "Codex ignores a worktree",
+        cli.state.attention?[1] = ["code": "codex_worktree_refused", "severity": "info", "title": "Codex ignores a worktree",
                                   "repo": "web-app", "command": trust]
         await store.refresh().value
         await store.loadHealth().value
