@@ -9,6 +9,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/renderer"
+	"github.com/brandonwie/mcpscope/internal/words"
 )
 
 // Attention is one real problem, in words for a person, with the command that fixes it, if one does.
@@ -308,6 +309,13 @@ var rules = []struct {
 		command: "mcpscope render",
 	},
 	{
+		applies: func(s subject) bool { return s.codex != nil && len(s.codex.refusedTrees) > 0 },
+		code:    "codex_worktree_refused", severity: Info,
+		title:   "Codex ignores settings in worktrees of {repo}",
+		detail:  "You told Codex not to trust {folders}. Only change this if you trust the files there.",
+		command: "{trust}",
+	},
+	{
 		applies: func(s subject) bool { return s.codex != nil && len(s.codex.clashes) > 0 },
 		code:    "codex_not_trusted", severity: Info,
 		title:   "Codex does not use the servers of {repo}",
@@ -501,6 +509,14 @@ func (s subject) words() *strings.Replacer {
 		return strings.NewReplacer("{server}", s.inCodex.name, "{repos}", list(s.inCodex.places), "{own}", c.Own, "{ours}", c.Ours,
 			"{out}", renderer.OutOfCodex(renderer.CodexClash{Server: s.inCodex.name}), "{adopt}", strings.Join(s.inCodex.stayed, " && "))
 	case s.codex != nil:
+		if len(s.codex.refusedTrees) > 0 {
+			var folders, commands []string
+			for _, path := range s.codex.refusedTrees {
+				folders = append(folders, words.Path(path))
+				commands = append(commands, "mcpscope trust "+words.ShellPath(path))
+			}
+			return strings.NewReplacer("{repo}", s.codex.Slug, "{folders}", list(folders), "{trust}", strings.Join(commands, " && "))
+		}
 		ignores, such := "It ignores the settings of a folder that it does not trust.", ""
 		if s.codex.trust == audit.Refused {
 			ignores = "You told Codex not to trust the folder, so it ignores the settings in it."

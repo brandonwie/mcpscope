@@ -11,11 +11,12 @@ import (
 
 // codexRow is what the own settings of Codex do to the servers of a repository.
 type codexRow struct {
-	clashes  []renderer.CodexClash // because of these Codex does not start in the folder, as soon as it trusts it
-	stops    []renderer.CodexClash // because of these it does not start now, in the folder or in a worktree
-	worktree bool                  // the stops are about a worktree
-	ownKeys  []string              // the servers for which Codex has another key
-	leftOut  []string              // the servers that are on, and off there
+	refusedTrees []string              // worktrees with a decision of their own despite trust in the main folder
+	clashes      []renderer.CodexClash // because of these Codex does not start in the folder, as soon as it trusts it
+	stops        []renderer.CodexClash // because of these it does not start now, in the folder or in a worktree
+	worktree     bool                  // the stops are about a worktree
+	ownKeys      []string              // the servers for which Codex has another key
+	leftOut      []string              // the servers that are on, and off there
 }
 
 func (r *Repo) askCodex(m *manifest.Manifest, trust *audit.CodexTrust) {
@@ -29,6 +30,9 @@ func (r *Repo) askCodex(m *manifest.Manifest, trust *audit.CodexTrust) {
 	if place, _ := gitrepo.Locate(r.AbsPath); repo.Worktrees != "none" && place.Main == realPath(r.AbsPath) {
 		for _, wt := range r.Worktrees {
 			folders = append(folders, wt.Path)
+			if r.trust == audit.Trusted && trust.In(wt.Path) == audit.Refused {
+				r.refusedTrees = append(r.refusedTrees, wt.Path)
+			}
 		}
 	}
 	dir, stops := trust.Stopped(m, r.Slug, folders...)

@@ -122,7 +122,7 @@ func agentsWith(r manifest.RepoConfig, srv manifest.ServerConfig) []string {
 
 // ignoredByCodex reports whether Codex misses servers that are on, because it does not trust the folder.
 func (r *Repo) ignoredByCodex() bool {
-	return (r.trust == audit.NotTrusted || r.trust == audit.Refused) && slices.ContainsFunc(r.Servers, func(sv RepoServer) bool {
+	return (r.trust == audit.NotTrusted || r.trust == audit.Refused || len(r.refusedTrees) > 0) && slices.ContainsFunc(r.Servers, func(sv RepoServer) bool {
 		return sv.Enabled && slices.Contains(sv.agents, "codex")
 	})
 }
