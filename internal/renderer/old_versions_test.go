@@ -166,13 +166,19 @@ func TestWhatVersion03TurnedOffInTheMainFolder(t *testing.T) {
 	const file = ".codex/config.toml"
 	for _, by := range []string{"version 0.3", "the owner"} {
 		r := newSharedRepo(t)
-		r.render(Options{})
+		r.m.Repos["web-app-fix"] = manifest.RepoConfig{Path: "$HOME/web-app-fix", Vendors: []string{"codex"}}
+		r.render(Options{RepoFilter: "web-app"})
 		off := regexp.MustCompile(`(?s)(\[mcp_servers.notion\]\n).*`).ReplaceAllString(r.read(file), "${1}enabled = false\n")
 		r.write(file, off)
+		path := filepath.Join(r.dir, file)
+		r.receipts(func(files map[string]any) { delete(files[path].(map[string]any), "joined") })
 		if by == "version 0.3" {
-			r.receipts(func(files map[string]any) { delete(files[filepath.Join(r.dir, file)].(map[string]any), "joined") })
+			doc, err := parseCodex(off)
+			r.must(err)
+			worktree := encode(map[string]receipt03{path: {Path: path, Vendor: "codex", SHA: digest([]byte(off)), Servers: doc.serverHashes(nil)}})
+			r.must(os.WriteFile(filepath.Join(manifest.ReceiptsDir(manifest.DefaultStateDir()), "web-app-fix.json"), worktree, 0o600))
 		}
-		_, err := Render(r.m, r.opts)
+		_, err := Render(r.m, Options{RepoFilter: "web-app", EnsureExclude: true})
 		if r.must(err); (r.read(file) == off) != (by == "the owner") {
 			t.Errorf("%s turned it off, and now the file is\n%s", by, r.read(file))
 		}

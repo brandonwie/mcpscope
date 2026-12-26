@@ -16,16 +16,13 @@ import (
 
 var plainToken = regexp.MustCompile(`^Bearer [\w.~+/=-]+$`)
 
-// onlyOff reports whether a table of Codex only says that its server is off.
-func onlyOff(value any) bool { return entryHash(value) == entryHash(map[string]any{"enabled": false}) }
-
 // asWritten reports whether an entry is to the last value what MCPScope writes for a server. One that leads to MCPScope can
 // be for another repository or another folder, have an earlier access token, or start the tool from another place. It
 // names all of that itself, and it shows how its agent reaches the server. The rest has to be as MCPScope writes it now,
 // or as version 0.3 did.
 func (r *reconciler) asWritten(v, wt, name string, value any) bool {
 	entry, _ := value.(map[string]any)
-	if v == "codex" && onlyOff(value) {
+	if v == "codex" && entryHash(value) == entryHash(map[string]any{"enabled": false}) {
 		_, on := r.servers(wt, v)[name]
 		return !on // version 0.3 wrote nothing else for a server that is off
 	}
