@@ -36,7 +36,7 @@ type keptBackup struct {
 func setupBackups(fs *flag.FlagSet) action {
 	stateDir := stateDirFlag(fs)
 	olderThan := fs.String("older-than", "", "with delete: safely discard backups older than this `age`, such as 30d")
-	confirm := fs.String("confirm", "", "with a named backup: accept possible data loss with `lost`, even when the backup cannot be checked")
+	confirm := fs.String("confirm", "", "with a named backup: accept the `effect` lost, even when MCPScope cannot check the backup")
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
 		if len(args) > 0 && args[0] == "delete" {
