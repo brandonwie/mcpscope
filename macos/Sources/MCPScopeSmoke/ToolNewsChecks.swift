@@ -1,0 +1,214 @@
+import Foundation
+import MCPScopeCore
+import MCPScopeUI
+
+// What the tool finds out about a folder besides its own work: the access token can get out of it, somebody else writes it too,
+// or nobody can connect it. The real tool says it here, and the pages have words and a way out for each.
+@MainActor
+extension MCPScopeSmoke {
+    /// A word that only the tool knows stands on no page, and a check that the app does not know is there with its own text.
+    static func checkWordsOfTool() async throws {
+        let cli = PageBackend(), store = await makePageStore(cli)
+        cli.state.signedOut = []
+        cli.state.revision += 1
+        await store.refresh().value
+        for name in ["render.lost", "render.left", "render.published", "render.two_writers", "codex.servers", "codex.start", "a.new_check"] {
+            let check: DoctorCheck = try decode(#"{"name": "\#(name)", "status": "odd", "detail": "x"}"#)
+            try expect(check.result == .warning && !check.title.contains(name) && check.title.first?.isUppercase == true, "a title for \(name): \(check.title)")
+        }
+        cli.checks = [("a.new_check", "warn", "one", "The first reason: one.", "Do this."), ("a.new_check", "warn", "two", "The second reason: two.", ""),
+                      ("codex.servers", "fail", "one", "Codex does not start in web-app.", "Repair it with: codex mcp remove linear"),
+                      ("codex.servers", "fail", "two", "Codex does not start in docs-site.", "Repair it with: codex mcp remove notion"),
+                      ("render.drift", "warn", "x", "x", "x")]
+        cli.files = [("web-app", "all", ".codex/.mcpscope-1.tmp", "drift", "a command that was stopped left this"), ("web-app", "new_agent", "x", "odd", "")]
+        var found = try await findings(store)
+        try expect(found.map(\.title) == ["The first reason", "The second reason", "Codex does not start in web-app", "Codex does not start in docs-site",
+                                          "1 config file is out of date"] && found[0].detail == "one\nDo this."
+            && found[3].command == "codex mcp remove notion", "each check, also with the name of another one: \(found)")
+        try expect(Agent.name(of: "new_agent") == "New Agent", "an agent of a newer tool: \(Agent.name(of: "new_agent"))")
+
+        // The tool leaves this file alone because of the token in it, and no agent needs it any more.
+        (cli.checks, cli.files, cli.exposed) = ([("render.drift", "warn", "x", "x", "x")], [("web-app", "claude", ".mcp.json", "unchanged", "Git tracks it")],
+                                                ["web-app/.mcp.json"])
+        found = try await findings(store)
+        try expect(found.map(\.title) == ["Git sees the access token of MCPScope in web-app"] && found[0].places.map(\.reason) == ["Git tracks it."],
+                   "a file that is no good news: \(found)")
+
+        // Without a status item, the file report itself supplies both the command and its consequence.
+        let effect = "Commit the removal afterwards. Git then no longer has the file for anybody."
+        cli.fileRepairs["web-app/.mcp.json"] = ("git -C ~/web-app rm --cached -f .mcp.json && mcpscope adopt ~/web-app", effect)
+        cli.files = [("web-app", "claude", ".mcp.json", "refused_drift", "Git tracks a changed file")]
+        found = try await findings(store)
+        try expect(found.count == 1 && found[0].button == nil && found[0].command?.hasPrefix("git -C ") == true
+            && found[0].detail?.hasSuffix(effect) == true, "the warning beside Copy Command: \(found)")
+        cli.fileRepairs = [:]
+        cli.exposed = []
+
+        // The last copy of a damaged settings file may be the only one the user has left.
+        let saved = "An earlier start over kept a damaged settings file at /tmp/settings.old. Check it for changes you need."
+        cli.checks = [("manifest.validate", "fail", "missing", "There is no settings file yet. \(saved)", "Make one with: mcpscope init")]
+        found = try await findings(store)
+        try expect(found.contains { $0.detail?.contains(saved) == true }, "the place of the damaged copy: \(found)")
+
+        // What a rewrite finds out besides its own work is news too.
+        cli.rewrite = [
+            ("web-app", "claude", ".mcp.json", "updated", ""), ("web-app", "codex", ".codex/config.toml", "unchanged", ""),
+            ("web-app", "all", ".codex/.mcpscope-1.tmp", "removed", "a command that was stopped left this"),
+            ("web-app", "all", "a", "lost", "this server of yours is gone: linear in .mcp.json. A backup has a copy: "
+                + "`mcpscope restore 20260101T000000Z-1` puts it back, or says where it is"),
+            ("docs-site", "all", "b", "hidden", "from now on Git can replace or delete it"), ("docs-site", "all", "c", "two_writers", "another MCPScope writes here"),
+        ]
+        await store.rewriteConfigFiles().value
+        try expect(store.notices.last?.kind == .warning && store.notices.last?.text == "Check the config files before you continue."
+            && store.notices.last?.detail == "/tmp/web-app/a: this server of yours is gone: linear in .mcp.json. A backup has a copy.\n"
+                + "/tmp/docs-site/b: from now on Git can replace or delete it.\n/tmp/docs-site/c: another MCPScope writes here.",
+                   "each of them in a line: \(store.notices)")
+        await store.rewriteConfigFiles(of: "web-app").value
+        try expect(store.notices.last?.kind == .warning && store.notices.last?.detail?.hasSuffix("A backup has a copy.") == true,
+                   "a rewrite of one repository also names a lost server: \(store.notices)")
+    }
+
+    static func checkNewsOfTool(_ cli: CLIRunner, in home: URL) async throws {
+        let mobile = try await connectPackage("mobile-app", cli, in: home)
+        _ = try await connectPackage("api-server", cli, in: home)
+        let store = AppStore(backend: cli, preferences: AppPreferences(defaults: MemoryDefaults()))
+
+        // Two checks can have one name.
+        var found = try await findings(store)
+        let packages = found.filter { $0.title.hasPrefix("Check the npm package in ") }
+        try expect(packages.map(\.title) == ["api-server", "mobile-app"].map { "Check the npm package in \($0)" }
+            && packages.allSatisfy { $0.button == nil && $0.command?.hasPrefix("printf ") == true }, "each package once, with its command: \(found)")
+        let review = try await self.review(mobile, store)
+        try expect(review.notes.contains { $0.hasPrefix("npm publish in ") && $0.contains("Hide them from npm with: printf ") },
+                   "the way out on the page Connect: \(review.notes)")
+
+        try await checkSecondMCPScope(mobile, cli, store)
+        try await checkFolderThatWasLeft(store)
+
+        // An agent has left, and its file with the access token is in Git. MCPScope does not need this file any more.
+        try await git(["-C", mobile.path, "add", "--force", ".mcp.json"])
+        _ = try await cli.setAgents(repo: "mobile-app", agents: ["codex"])
+        // A command that was stopped can leave a folder that belongs to no agent.
+        try FileManager.default.createDirectory(at: mobile.appendingPathComponent(".mcpscope-1.tmp"), withIntermediateDirectories: false)
+        found = try await findings(store)
+        let token = found.first { $0.title == "Git sees the access token of MCPScope in mobile-app" }
+        try expect(token?.places.map(\.agent) == ["Claude Code"] && token?.button == nil && token?.command?.contains(" rm --cached ") == true,
+                   "a file that nobody needs, but everybody can read: \(found)")
+        try expect(found.flatMap(\.places).contains { $0.agent == "All agents" && $0.reason == "A command that was stopped left this." },
+                   "no agent with the name all: \(found.flatMap(\.places))")
+
+        // Keep the generated config out of the empty commit used by the worktree checks.
+        try await git(["-C", mobile.path, "rm", "--quiet", "--cached", "-f", ".mcp.json"])
+        try await checkOwnSettingsOfCodex(cli, in: home)
+        try await checkFolderWithoutFiles(mobile, store, in: home)
+    }
+
+    private static func git(_ args: [String]) async throws {
+        _ = try await CLIRunner(binaryURL: URL(fileURLWithPath: "/usr/bin/git")).runRaw(["-c", "user.name=a", "-c", "user.email=a@example.com"] + args)
+    }
+
+    /// Connects a new repository with an npm package and one server.
+    private static func connectPackage(_ name: String, _ cli: CLIRunner, in home: URL) async throws -> URL {
+        let root = home.appendingPathComponent(name)
+        try await git(["init", "--quiet", root.path])
+        try #"{"name": "\#(name)", "version": "1.0.0"}"#.write(to: root.appendingPathComponent("package.json"), atomically: true, encoding: .utf8)
+        _ = try await cli.adopt(repoPath: root.path)
+        _ = try await cli.toggle(repo: name, server: "linear", enabled: true)
+        return root
+    }
+
+    private static func findings(_ store: AppStore) async throws -> [HealthFinding] {
+        await store.refresh().value
+        await store.loadHealth().value
+        await store.loadAudit().value
+        let found = store.healthSummary.findings
+        try expect(Set(found.map(\.id)).count == found.count, "each line once: \(found.map(\.id))")
+        return found
+    }
+
+    private static func review(_ folder: URL, _ store: AppStore) async throws -> ConnectReview {
+        await store.scan(folder: folder).value
+        guard let repo = store.scan.value?.repos.first else { throw Failure(description: "expected a folder in the scan: \(store.scan)") }
+        return ConnectReview(repo, connected: store.repos)
+    }
+
+    /// The access token of another MCPScope stands in a config file.
+    private static func checkSecondMCPScope(_ root: URL, _ cli: CLIRunner, _ store: AppStore) async throws {
+        let config = root.appendingPathComponent(".mcp.json"), text = try String(contentsOf: config, encoding: .utf8)
+        try text.replacing(#/[0-9a-f]{40,}/#) { String(repeating: "0", count: $0.output.count) }.write(to: config, atomically: true, encoding: .utf8)
+        let found = try await findings(store), title = "Another MCPScope writes the config files of mobile-app"
+        guard let second = found.first(where: { $0.title == title }) else { throw Failure(description: "expected “\(title)”: \(found)") }
+        try expect(second.button == "Disconnect…" && second.command == "mcpscope remove-repo mobile-app", "the way out: \(second)")
+        await store.rewriteConfigFiles().value
+        try expect(store.notices.last?.kind == .warning && store.notices.last?.detail?.contains("mobile-app: another MCPScope") == true,
+                   "only now somebody can say it: \(store.notices)")
+        let after = try await findings(store)
+        try expect(!after.contains { $0.title == title }, "the files are its own again")
+    }
+
+    /// The settings do not have this repository any more, for example after an older copy of them came back.
+    private static func checkFolderThatWasLeft(_ store: AppStore) async throws {
+        let manifest = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MCPSCOPE_MANIFEST"] ?? "")
+        var settings = try JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any] ?? [:]
+        var repos = settings["repos"] as? [String: Any] ?? [:]
+        repos["api-server"] = nil
+        settings["repos"] = repos
+        try JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .withoutEscapingSlashes]).write(to: manifest)
+
+        let found = try await findings(store).filter { $0.title.contains("api-server") }
+        try expect(found.map(\.title) == ["api-server still has entries of MCPScope"] && found[0].button == nil
+            && found[0].command?.hasPrefix("mcpscope adopt ") == true && found[0].command?.hasSuffix(" && mcpscope remove-repo api-server --clean") == true,
+                   "a folder that no list has, and the whole command: \(found)")
+    }
+
+    /// The own settings of Codex are in the way, and a test fails because of them.
+    private static func checkOwnSettingsOfCodex(_ cli: CLIRunner, in home: URL) async throws {
+        // Codex looks at its file in the repository only when it trusts that folder.
+        let config = home.appendingPathComponent(".codex/config.toml")
+        try FileManager.default.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "# mine\n".write(to: config, atomically: true, encoding: .utf8)
+        _ = try await cli.trustCodex(repoPath: home.appendingPathComponent("mobile-app").path)
+        let trusted = try String(contentsOf: config, encoding: .utf8)
+        func problem(_ entry: String) async throws -> TestProblem {
+            try (trusted + "\n[mcp_servers.linear]\n\(entry)\n").write(to: config, atomically: true, encoding: .utf8)
+            let problems = try await cli.verify(repo: "mobile-app", server: "linear").problems
+            guard let first = problems.first(where: { $0.text.contains("Codex") }) else { throw Failure(description: "expected a reason: \(problems)") }
+            return first
+        }
+        let stop = try await problem(#"command = "linear""#)
+        try expect(stop.text.hasSuffix("codex mcp remove linear") && stop.repair == .tryAgain, "what the user can do before the next try: \(stop)")
+        let off = try await problem("url = \"https://linear.example/mcp\"\nenabled = false")
+        try expect(off.text == "The settings of Codex turn linear off, so Codex leaves it out here." && off.repair == .rewriteFiles, "a repair by MCPScope: \(off)")
+    }
+
+    /// A folder outside Git needs `git init`, but a bare repository needs one of its worktrees, and a worktree its repository.
+    private static func checkFolderWithoutFiles(_ root: URL, _ store: AppStore, in home: URL) async throws {
+        let bare = home.appendingPathComponent("web-app.git"), tree = home.appendingPathComponent("web-app-main")
+        try await git(["-C", root.path, "commit", "--quiet", "--allow-empty", "--message", "x"])
+        try await git(["clone", "--quiet", "--bare", root.path, bare.path])
+        var review = try await self.review(bare, store)
+        try expect(review.title == "Cannot be connected yet" && review.isBlocked && review.repo.folderToUse == nil && review.text
+            == "This folder is a bare Git repository, so no agent works in it. Make a worktree of it with “git worktree add”, and connect that one.",
+                   "a bare repository without a worktree: \(review.title), \(review.text)")
+
+        try await git(["-C", bare.path, "worktree", "add", "--quiet", tree.path])
+        for hasFile in [false, true] {
+            if hasFile { try #"{"mcpServers": {}}"#.write(to: bare.appendingPathComponent(".mcp.json"), atomically: true, encoding: .utf8) }
+            review = try await self.review(bare, store)
+            try expect(review.text.hasPrefix("This folder is a bare Git repository, so no agent works in it. Connect one of its worktrees.")
+                && (review.repo.folderToUse as NSString?)?.lastPathComponent == "web-app-main", "the folder to connect: \(review.text)")
+        }
+
+        let copy = home.appendingPathComponent("copy"), fix = home.appendingPathComponent("copy-fix")
+        try await git(["clone", "--quiet", root.path, copy.path])
+        try await git(["-C", copy.path, "worktree", "add", "--quiet", fix.path])
+        try FileManager.default.moveItem(at: copy, to: home.appendingPathComponent("moved"))
+        review = try await self.review(fix, store)
+        try expect(review.title == "Cannot be connected yet" && review.text.contains("“git worktree repair "), "a worktree whose repository was moved: \(review.text)")
+
+        let plain = home.appendingPathComponent("plain")
+        try FileManager.default.createDirectory(at: plain, withIntermediateDirectories: false)
+        await store.scan(folder: plain).value
+        try expect(store.scan.value?.repos.isEmpty == true, "a folder that is no repository at all: \(store.scan)")
+    }
+}

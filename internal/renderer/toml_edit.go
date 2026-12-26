@@ -277,7 +277,7 @@ func AddCodexServers(src string, entries map[string]string) (string, error) {
 	var b strings.Builder
 	b.WriteString(src)
 	for _, id := range sortedKeys(entries) {
-		if text := b.String(); text != "" && !strings.HasSuffix(text, "\n") {
+		if text := b.String(); strings.TrimPrefix(text, scanner.ByteOrderMark) != "" && !strings.HasSuffix(text, "\n") {
 			b.WriteByte('\n')
 		}
 		b.WriteString(entries[id])
@@ -287,22 +287,26 @@ func AddCodexServers(src string, entries map[string]string) (string, error) {
 }
 
 // table returns the entry of one server, without what Codex saved about its tools. It is nil when nobody can read it.
-// What somebody wrote behind a line is a part of the entry too, because a new one would not have it.
 func (d tomlDoc) table(id string) map[string]any {
-	var b, notes strings.Builder
+	var b strings.Builder
 	for _, p := range d.parts {
 		if p.id == id && !p.answer {
 			b.WriteString(p.raw)
-			_, code, _ := statement(p.raw)
-			notes.WriteString(strings.TrimPrefix(strings.TrimSpace(p.raw), code))
 		}
 	}
 	servers, _ := scanner.Entries("codex", []byte(b.String()))
 	entry, _ := servers[id].(map[string]any)
-	if entry != nil && notes.Len() > 0 {
-		entry["#"] = notes.String()
-	}
 	return entry
+}
+
+var tomlText = regexp.MustCompile(`(?s)""".*?"""|'''.*?'''|"(?:\\.|[^"\\])*"|'[^']*'`)
+
+// noted reports whether somebody wrote a note into the entry of a server, behind a line or in a list. It says nothing to
+// Codex, but a new entry would not have it.
+func (d tomlDoc) noted(id string) bool {
+	return slices.ContainsFunc(d.parts, func(p tomlPart) bool {
+		return p.id == id && !p.answer && strings.Contains(tomlText.ReplaceAllString(p.raw, ""), "#")
+	})
 }
 
 // answers returns what Codex saved about the tools of a server.
@@ -364,7 +368,7 @@ func (d tomlDoc) render(r *reconciler, wt string, activeNames []string, srvs map
 	var b strings.Builder
 	preserved := d.without(d.owned)
 	b.WriteString(preserved)
-	if preserved != "" && !strings.HasSuffix(preserved, "\n") {
+	if strings.TrimPrefix(preserved, scanner.ByteOrderMark) != "" && !strings.HasSuffix(preserved, "\n") {
 		b.WriteByte('\n')
 	}
 

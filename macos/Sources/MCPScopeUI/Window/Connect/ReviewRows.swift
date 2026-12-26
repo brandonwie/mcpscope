@@ -55,6 +55,9 @@ struct ReviewRows: View {
                     if let title = review.leaveOutButton {
                         Button(title) { change { for agent in review.agentsInTheWay { $0.setAgent(agent, on: false) } } }
                     }
+                    if let folder = repo.folderToUse {
+                        Button("Choose \((folder as NSString).lastPathComponent)") { store.scan(folder: URL(fileURLWithPath: folder)) }
+                    }
                     Button("Check Again") { store.checkAgain(repo) }
                 } else if !isOpen, let title = review.reviewButton {
                     Button(title) { openReview() }.disabled(store.isPending(item))

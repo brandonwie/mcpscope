@@ -13,7 +13,8 @@ extension AppStore {
             refusedFiles[slug] = nil
             defer { recheckConfigFiles() }
             do {
-                try await backend.render(repo: slug)
+                let rewrite = Rewrite(try await backend.render(repo: slug))
+                if let detail = rewrite.detail { return post(.warning, rewrite.title, detail: detail, about: item) }
             } catch {
                 let all = try? await backend.checkConfigFiles().files.filter { $0.repo == slug }
                 guard let files = all?.filter(\.isLeftAlone), !files.isEmpty else { throw error }

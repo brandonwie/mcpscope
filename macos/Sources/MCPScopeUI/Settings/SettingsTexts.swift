@@ -26,7 +26,10 @@ public struct ServiceNote: Equatable, Sendable {
     ///   - problem: Why the service does not run, or what would keep it from starting again.
     public init(_ service: ServiceStatus?, state: ServiceState, problem: AttentionItem? = nil, hasOldData: Bool = false) {
         let isRegistered = service?.installed ?? false
-        let obstacle = problem.flatMap { $0.keepsServiceFromStarting ? $0.title : nil }
+        // The title about the service itself would only say again that it cannot start.
+        let obstacle = problem.flatMap { problem in
+            !problem.keepsServiceFromStarting ? nil : problem.code == "service_offline" ? problem.detail : problem.title + "."
+        }
         isCritical = state.glyph == .critical || hasOldData
         switch state {
         case _ where hasOldData: (text, repair) = ("Your data must move once. Then the service can start.", .moveData)
@@ -35,10 +38,10 @@ public struct ServiceNote: Equatable, Sendable {
         case .notAnswering: (text, repair) = ("\(state.title).", .restart)
         case .cannotStart:
             // A second try can help when the service has ended with an error, for example because of another program.
-            (text, repair) = obstacle.map { ("\(state.title). \($0).", .showDetails) } ?? ("\(state.title). \(problem?.detail ?? "")", .start)
+            (text, repair) = obstacle.map { ("\(state.title). \($0)", .showDetails) } ?? ("\(state.title). \(problem?.detail ?? "")", .start)
         case .unknown: (text, repair) = ("\(state.title), so it does not know if the service runs.", .showDetails)
         case _ where obstacle != nil:
-            (text, repair) = ("The service still works, but \(problem?.afterRestart ?? ""). \(obstacle ?? "").", .showDetails)
+            (text, repair) = ("The service still works, but \(problem?.afterRestart ?? ""). \(obstacle ?? "")", .showDetails)
         case .needsRestart: (text, repair) = ("\(state.title). It runs a different version of MCPScope.", .restart)
         case _ where service == nil: (text, repair) = (ServiceState.reading.label, nil)
         case _ where isRegistered && service?.loaded == false:

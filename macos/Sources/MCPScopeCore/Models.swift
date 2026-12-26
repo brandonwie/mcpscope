@@ -341,7 +341,7 @@ extension OnboardCandidate {
         case "missing_command": return "The entry has no command."
         case "invalid_or_nonportable_paths": return "The entry has a name or path that MCPScope cannot store."
         case "conflicting_credentials": return "Your agents use different keys for this server. Make them the same first."
-        default: return skipReason
+        default: return "MCPScope cannot add this server."
         }
     }
 }
@@ -616,6 +616,8 @@ public struct AdoptResult: Codable, Equatable, Sendable {
     public let leftFiles: [FileNote]?
     /// The files that stop the change, see `BlockedFiles`.
     public let blockedFiles: [FileNote]?
+    /// The folder to connect instead, see `WrongFolder`.
+    public let usePath: String?
     /// What else happens, in a sentence each, such as a setting of a server that MCPScope does not keep.
     public let notes: [String]?
     private let trust: String?
@@ -631,6 +633,7 @@ public struct AdoptResult: Codable, Equatable, Sendable {
         case skippedAgents = "skipped_agents"
         case leftFiles = "left_files"
         case blockedFiles = "blocked_files"
+        case usePath = "use_path"
         case adoptedServers = "adopted_servers"
         case preservedDirect = "preserved_direct"
         case skippedSecretServers = "skipped_secret_servers"
@@ -757,10 +760,17 @@ public struct DoctorCheck: Codable, Equatable, Identifiable, Sendable {
         case "vault.open", "vault.save": return "Key store"
         case "broker.servers": return "Servers in the service"
         case "render.drift": return "Config files of the repositories"
+        case "render.lost": return "Your own servers in the config files"
+        case "render.left": return "Config files of folders that are not connected"
+        case "render.published": return "Config files in npm packages"
+        case "render.two_writers": return "Another MCPScope"
         case "codex.trust": return "Codex trusts the repositories"
+        case "codex.servers": return "Servers in the settings of Codex"
+        case "codex.start": return "Start of Codex"
         case "claude.needs_auth_cache": return "Sign-in state that Claude Code remembers"
         case "t3code.servers": return "T3 Code"
-        default: return server ?? name
+        // Only a newer CLI knows it.
+        default: return server ?? "Another check"
         }
     }
     /// The catalog server that the check is about.

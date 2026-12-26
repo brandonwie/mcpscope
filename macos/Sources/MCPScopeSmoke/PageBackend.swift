@@ -14,6 +14,7 @@ final class PageBackend: PartialBackend {
     var exposed: Set<String> = []
     /// What `render` says about the files that it writes and leaves alone.
     var rewrite: [File] = []
+    var fileRepairs: [String: (command: String, effect: String)] = [:]
     /// Why `render` breaks off after these files.
     var rewriteProblem: String?
     /// The commands that do not work: `status`, `doctor`, `check` for the look at the config files, `render` and `backups`.
@@ -77,14 +78,16 @@ final class PageBackend: PartialBackend {
     }
 
     /// Like the real command, this one ends with an error when it has left a file alone.
-    func render(repo: String) async throws {
+    func render(repo: String) async throws -> ConfigFilesReport {
         try run("render \(repo)")
         // A refusal leaves the other files of this repository up to date.
         for i in files.indices where files[i].repo == repo && ["drift", "would_update"].contains(files[i].status) {
             files[i].status = "unchanged"
         }
-        guard files.contains(where: { $0.repo == repo && $0.status.hasPrefix("refused") }) else { return }
-        throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: could not write 1 file\n")
+        if files.contains(where: { $0.repo == repo && $0.status.hasPrefix("refused") }) {
+            throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: could not write 1 file\n")
+        }
+        return try report(rewrite.filter { $0.repo == repo })
     }
 
     func renderAll() async throws -> ConfigFilesReport {
@@ -99,8 +102,14 @@ final class PageBackend: PartialBackend {
 
     func report(_ files: [File], problem: String? = nil) throws -> ConfigFilesReport {
         var report: [String: Any] = ["actions": files.map {
-            ["repo": $0.repo, "vendor": $0.agent, "path": "/tmp/\($0.repo)/\($0.path)", "status": $0.status, "detail": $0.detail,
-             "exposed": exposed.contains("\($0.repo)/\($0.path)")] as [String: Any]
+            let path = "\($0.repo)/\($0.path)"
+            var row: [String: Any] = ["repo": $0.repo, "vendor": $0.agent, "path": "/tmp/\(path)", "status": $0.status,
+                                      "detail": $0.detail, "exposed": exposed.contains(path)]
+            if let repair = fileRepairs[path] {
+                row["repair"] = repair.command
+                row["effect"] = repair.effect
+            }
+            return row
         }]
         report["error"] = problem
         return try answer(report)

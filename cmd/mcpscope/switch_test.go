@@ -43,6 +43,34 @@ func TestASwitchNeedsOnlyTheFilesThatItChanges(t *testing.T) {
 	refuses(t, "on notion --repo docs-site", "~/docs-site/.mcp.json: Git tracks this file", "git -C ~/docs-site rm --cached -f .mcp.json && mcpscope adopt ~/docs-site")
 }
 
+// The status says that no agent gets a server, and its command is the way out.
+func TestTheWayOutOfAGatewayThatIsOff(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	m := readManifest(t, path)
+	repo := m.Repos["web-app"]
+	repo.Gateway, repo.Servers["linear"] = new(bool), manifest.ServerToggle{Enabled: true, Exposure: "gateway"}
+	repo.Servers["notion"] = manifest.ServerToggle{Enabled: true} // the config file has another entry
+	m.Repos["web-app"] = repo
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	const command = "mcpscope toggle web-app linear on --exposure native"
+	succeeds(t, "render")
+	succeeds(t, "status", "No agent gets linear in web-app", "After the command", command)
+	file := filepath.Join(home, "web-app", ".mcp.json")
+	if strings.Contains(readFile(t, file), "/linear") {
+		t.Error("an agent gets linear")
+	}
+	succeeds(t, strings.TrimPrefix(command, "mcpscope "))
+	if out := succeeds(t, "status --json"); strings.Contains(out, "gateway_off") {
+		t.Errorf("after its command the row is still there: %s", out)
+	}
+	if !strings.Contains(readFile(t, file), "/linear") {
+		t.Error("no agent gets linear")
+	}
+}
+
 // A switch also writes a config file again that somebody deleted, because without it no agent sees
 // the server.
 func TestASwitchBringsAMissingFileBack(t *testing.T) {

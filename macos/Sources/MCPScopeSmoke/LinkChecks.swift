@@ -104,7 +104,7 @@ extension MCPScopeSmoke {
             let fine = try cli(#"{"actions": [\#(file("unchanged"))], "refused": false}"#)
             try await says("a rewrite") { _ = try await fine.renderAll() }
             try await says("a look at the files") { _ = try await fine.checkConfigFiles() }
-            try await says("a rewrite of one repository") { try await fine.render(repo: "web-app") }
+            try await says("a rewrite of one repository") { _ = try await fine.render(repo: "web-app") }
             for status in ["refused_drift", "drift"] {
                 let report = try cli(#"{"actions": [\#(file(status))]}"#)
                 let files = try await report.renderAll().files + report.checkConfigFiles().files

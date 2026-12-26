@@ -22,8 +22,7 @@ extension AppStore {
         let isLate = waitsForNewSession(server.name, in: repo.slug)
         guard server.enabled else { return isLate ? ServerState("Off from the next session", short: "Off next session") : nil }
         if let state = trouble(with: server) { return state }
-        // No agent gets a live server without the gateway.
-        if server.isGateway, !repo.isGatewayEnabled { return ServerState("Not working", .problem) }
+        if repo.isCutOff(server) { return ServerState("Not working", .problem) }
         return isLate ? ServerState("From the next session", short: "Next session") : nil
     }
 

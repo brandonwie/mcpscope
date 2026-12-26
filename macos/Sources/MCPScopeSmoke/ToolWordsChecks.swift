@@ -28,6 +28,9 @@ extension MCPScopeSmoke {
         try expect(text("Another mcpscope command changes the settings. Waiting for it.\nmcpscope: there is no server linear\n") == "There is no server linear",
                    "only the error, and not what came before")
         try expect(text("  \n") == "The command line tool of MCPScope ended with code 2.", "an error without words")
+        let keep = "Keep the backup. It may have the only copy of your files. After fixing the problem, run: mcpscope restore backup-7"
+        try expect(text("mcpscope: the change was stopped and MCPScope cannot take it back: permission denied. \(keep)\n").hasSuffix(keep),
+                   "keep the recovery command and the warning about the only copy")
         try expect(text("mcpscope: nothing was restored, because there is another server called linear now. If you do not need that one, remove it first with: "
                 + "mcpscope remove linear\n") == "Nothing was restored, because there is another server called linear now. If you do not need that one, remove it first.",
                    "no command for something that a page of the app does")

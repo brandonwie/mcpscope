@@ -41,7 +41,7 @@ extension FileNote {
 extension RemoveRepoResult {
     var lines: [String] {
         let main = worktreeOf ?? ""
-        return (main.isEmpty ? [] : ["It is a worktree of \(main), so its agents get the servers of \(main) now."])
+        return (main.isEmpty ? [] : ["It is a worktree of \(main), so it gets the servers of \(main) now."])
             + (blockedFiles ?? []).map { $0.line(without: "them") } + (notes ?? []) + (left ?? []).map { $0.line() }
     }
     /// Not everything went as one expects.
@@ -66,6 +66,6 @@ extension RemoveServerResult {
 extension AgentsResult {
     /// The files with a detail: MCPScope left its entries in them, or took out what somebody had changed.
     private var notes: [ConfigFile] { files?.files.filter { $0.detail?.isEmpty == false } ?? [] }
-    var lines: [String] { notes.map { "\(($0.path as NSString).abbreviatingWithTildeInPath): \($0.detail ?? "")." } }
+    var lines: [String] { notes.map(\.line) }
     var leavesFiles: Bool { notes.contains { $0.status == "kept" } }
 }

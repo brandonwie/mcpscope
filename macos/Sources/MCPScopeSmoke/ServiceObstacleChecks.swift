@@ -31,6 +31,7 @@ extension MCPScopeSmoke {
             ["code": "service_offline", "title": "The MCPScope service is not running", "action": "start_service"].merging(more) { $1 }
         }
         let ended = "It ended with this error: the port is in use."
+        let noSocket = "Agents cannot use the servers that go through MCPScope, because the path of the control socket is too long."
         let states: [(problem: [String: String]?, isRunning: Bool, state: ServiceState, settings: ServiceNote.Repair?, text: String)] = [
             (nil, true, .running, nil, "The service stops when you quit MCPScope. A change restarts it."),
             (["code": "service_outdated", "severity": "warning", "action": "restart_service"], true, .needsRestart, .restart,
@@ -41,6 +42,9 @@ extension MCPScopeSmoke {
             (offline(["title": "The MCPScope service does not answer", "action": "restart_service"]), false, .notAnswering, .restart,
              "The service does not answer."),
             (offline(["title": "The MCPScope service cannot start", "detail": ended]), false, .cannotStart, .start, "The service cannot start. \(ended)"),
+            // Nothing that MCPScope can do helps.
+            (offline(["title": "The MCPScope service cannot start", "detail": noSocket, "action": ""]), false, .cannotStart, .showDetails,
+             "The service cannot start. \(noSocket)"),
             (["code": "settings_damaged", "title": "MCPScope cannot use its settings file"], false, .cannotStart, .showDetails,
              "The service cannot start. MCPScope cannot use its settings file."),
             // The system does not let MCPScope ask, so the service may well run.
@@ -58,6 +62,9 @@ extension MCPScopeSmoke {
             if let code = wanted.problem?["code"] {
                 let panel = store.panelLines[0].title, window = store.overviewAnswer.headline.title
                 try expect(panel == window && (window == state.title || !code.hasPrefix("service") || state == .unknown), "one title: \(panel) and \(window)")
+            }
+            if wanted.problem?["code"] == "service_offline" {
+                try expect(store.canUseSettings && !store.repos.isEmpty, "a service that does not run leaves the settings: \(store.settingsObstacle ?? "nothing")")
             }
             let note = ServiceNote(try await cli.serviceStatus(), state: state, problem: store.startObstacle ?? store.serviceProblem)
             try expect(note.repair == wanted.settings && note.text == wanted.text && note.isCritical == (service.glyph == .critical), "the settings: \(note)")

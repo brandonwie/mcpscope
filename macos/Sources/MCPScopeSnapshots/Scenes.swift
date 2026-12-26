@@ -94,6 +94,8 @@ struct Scene {
         .connect("only-reading", "clients/storefront") { await choose(in: $0) { $0.readOnly = true } },
         .connect("b3", "design-tokens"),
         .connect("not-git", "meeting-notes"),
+        .connect("bare", "api-gateway.git"),
+        .connect("moved", "web-app-fix"),
         .connect("failed", "old-prototype"),
         .connect("refused", "search-service"),
         .connect("in-the-way", "image-resizer"),

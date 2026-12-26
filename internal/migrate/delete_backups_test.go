@@ -40,9 +40,11 @@ func TestDeleteBackups(t *testing.T) {
 	}
 
 	undo := s.undo(web).UndoBackupID
-	settings := s.read(s.path)
+	settings, unfinished := s.read(s.path), filepath.Join(s.state, ".mcpscope-17.tmp")
+	s.write(unfinished, "") // a command with other settings can be at work
 	gone, err := DeleteBackups(s.state, []string{web, docs, web})
 	s.must(err)
+	s.must(os.Remove(unfinished))
 	if !slices.Equal(gone, []string{web, docs}) || !slices.Equal(s.backupIDs(), []string{undo, api}) {
 		t.Errorf("deleted %v, left %v", gone, s.backupIDs())
 	}

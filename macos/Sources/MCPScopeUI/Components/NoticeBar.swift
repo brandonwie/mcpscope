@@ -17,7 +17,7 @@ private struct NoticeBar: View {
             // An error is never replaced by a success.
             if let notice = store.notices.last(where: { $0.kind == .error }) ?? newestNotice {
                 bar(glyph: notice.kind.glyph, text: notice.text, detail: notice.detail) {
-                    if notice.kind == .error || notice.namesRepair {
+                    if notice.kind == .error || notice.namesRepair || notice.detail?.contains("\n") == true {
                         Button("Copy") { Clipboard.copy([notice.text, notice.detail].compactMap { $0 }.joined(separator: "\n")) }
                     }
                     if let id = notice.backupID {
@@ -94,7 +94,7 @@ private struct NoticeBar: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(text)
             if let detail, !detail.isEmpty {
-                Text(detail).font(.detail).foregroundStyle(.detail).textSelection(.enabled).lineLimit(lines)
+                Text(detail).font(.detail).foregroundStyle(.detail).textSelection(.enabled).lineLimit(lines).help(detail)
             }
         }
         // The window asks for the least height too. Without a least width the text would answer with one letter in each

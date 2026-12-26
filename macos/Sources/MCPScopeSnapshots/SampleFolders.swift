@@ -31,6 +31,8 @@ struct SampleFolder {
     var explanation = ""
     /// The files that MCPScope may not write.
     var blocked: [[String: Any]] = []
+    /// The folder to connect instead, below ~/dev.
+    var instead: String?
     /// What connecting it does besides its config files.
     var notes: [String] = []
 
@@ -67,6 +69,14 @@ struct SampleFolder {
                 + "without a question, because MCPScope hides these files from it. Your servers in them would go into a backup."]),
         "admin-panel-login": SampleFolder(state: "unmanaged_direct", main: "admin-panel", isWorktree: true),
         "api-gateway": SampleFolder(),
+        "web-app-fix": SampleFolder(
+            isInGit: false,
+            explanation: "This folder belongs to a repository that is not in its old place any more. Git looks for it at ~/dev/web-app. "
+                + "Run this in the folder where the repository is now: `git worktree repair ~/dev/web-app-fix`."),
+        "api-gateway.git": SampleFolder(
+            isInGit: false,
+            explanation: "This folder is a bare Git repository, so no agent works in it. Connect one of its worktrees with: `mcpscope adopt ~/dev/api-gateway`.",
+            instead: "api-gateway"),
         "clients/storefront": SampleFolder(
             files: [File(path: ".mcp.json", vendor: "claude", servers: ["linear", "notion", "slack~"]),
                     File(path: ".cursor/mcp.json", vendor: "cursor", servers: [], isBroken: true),

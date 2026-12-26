@@ -214,7 +214,8 @@ extension ConnectReview {
             let hasCopy = conflict.remediation?.contains("`mcpscope restore ") == true
             return withoutFolder(conflict.message)
                 + (hasCopy ? " A copy is in Backups." : " MCPScope keeps a copy in a backup when it writes the config files again.")
-        default: return Self.inApp(withoutFolder(conflict.message))
+        // Shorten paths in the explanation only. A command has to work from any folder.
+        default: return conflict.advice(for: Self.inApp(withoutFolder(conflict.message)))
         }
     }
 

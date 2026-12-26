@@ -37,6 +37,10 @@ extension MCPScopeSmoke {
         try expect(live.server == "Gateway" && live.repo == "web-app" && live.request == "List of live servers", "a question to the gateway: \(live)")
         let sync = try request(["server": "web-app", "repo": "", "method": "worktree/sync", "tool": "2 attachment(s) updated"])
         try expect(sync.server == "MCPScope" && sync.repo == "web-app" && sync.request == "Update of worktree files", "work of MCPScope itself: \(sync)")
+        for (method, words) in [("sign-in/save", "Save of a new sign-in"), ("gateway/", "Tool call"), ("gateway/read_file", "read_file")] {
+            let row = try request(["method": method, "tool": ""])
+            try expect(row.request == words, "\(method) in words, not \(row.request)")
+        }
 
         for (reason, words, glyph) in [("paused", "Blocked: paused", StateGlyph.paused), ("off", "Blocked: off", nil),
                                        ("signed_out", "Blocked: signed out", .problem), ("key_missing", "Blocked: key missing", .problem), ("new", "Blocked", .problem)] {

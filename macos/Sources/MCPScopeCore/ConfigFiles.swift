@@ -41,6 +41,8 @@ public struct ConfigFile: Codable, Equatable, Identifiable, Sendable {
     public let detail: String?
     /// The command that lets MCPScope write the file.
     public let repair: String?
+    /// What the user has to do besides that command.
+    public let effect: String?
     /// Git sees the access token of MCPScope in it.
     public let exposed: Bool?
 
@@ -50,6 +52,8 @@ public struct ConfigFile: Codable, Equatable, Identifiable, Sendable {
         case "refused_drift": return .changedByHand
         case "refused_tracked": return .inGit
         case "skipped_missing": return .missingFolder
+        // MCPScope does not write this one, because the access token is in it already.
+        case "unchanged" where exposed == true: return .inGit
         // A newer CLI can refuse a file for a reason that this app does not know.
         default: return status.hasPrefix("refused") ? .foreign : .upToDate
         }
@@ -57,6 +61,12 @@ public struct ConfigFile: Codable, Equatable, Identifiable, Sendable {
 
     /// MCPScope does not write this file until the user has decided about it.
     public var isLeftAlone: Bool { [.changedByHand, .foreign, .inGit].contains(state) }
+
+    /// What a rewrite has found out besides its own work, such as servers of the user that are gone, or a folder that another
+    /// MCPScope writes too. A newer CLI can find more.
+    public var isNews: Bool {
+        detail?.isEmpty == false && !isLeftAlone && !["unchanged", "updated", "removed", "would_update", "drift", "skipped_missing"].contains(status)
+    }
 }
 
 /// A config file that a change left alone, or a folder with such files, and why.
@@ -82,6 +92,17 @@ public struct BlockedFiles: LocalizedError {
 
     public init(_ files: [FileNote], message: String) {
         (self.files, errorDescription) = (files, message)
+    }
+}
+
+/// Nobody can connect this folder, but another one of its repository, such as a worktree of a bare one.
+public struct WrongFolder: LocalizedError {
+    public let folderToUse: String
+    /// The words of the command line tool.
+    public let errorDescription: String?
+
+    public init(folderToUse: String, message: String) {
+        (self.folderToUse, errorDescription) = (folderToUse, message)
     }
 }
 

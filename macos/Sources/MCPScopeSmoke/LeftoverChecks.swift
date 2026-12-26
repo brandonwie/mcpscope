@@ -46,7 +46,7 @@ extension MCPScopeSmoke {
         try expect(store.confirmation?.message.hasPrefix("MCPScope makes a backup first.") == true, "a backup, also when the files go away")
         notice = try await accept(store, "web-app is disconnected.")
         try expect(notice.kind == .warning && notice.detail == """
-            It is a worktree of api-server, so its agents get the servers of api-server now.
+            It is a worktree of api-server, so it gets the servers of api-server now.
             ~/web-app/.mcp.json: \(tracked), so the entries of MCPScope stay in it.
             /tmp/web-app-login: this worktree is not there now. Repair it with: mcpscope adopt /tmp/web-app
             """, "each file that stays, with its reason: \(notice.detail ?? "")")
@@ -56,13 +56,15 @@ extension MCPScopeSmoke {
         other.worktreeOf = "web-app"
         other.blocked = [file("claude", "/tmp/web-app-login/.mcp.json", tracked), file("", "/tmp/web-app-login", "permission denied")]
         other.notes = ["The last change of this folder was stopped in the middle. After an undo of this change, `mcpscope restore 1` brings it back."]
+        other.notes.append("The entries of MCPScope went out of .mcp.json, because web-app has no servers for Claude Code.")
         next.askToDisconnect("docs-site", removingFiles: true)
         notice = try await accept(next, "docs-site is disconnected.")
         try expect(notice.kind == .warning && notice.detail == """
-            It is a worktree of web-app, so its agents get the servers of web-app now.
+            It is a worktree of web-app, so it gets the servers of web-app now.
             /tmp/web-app-login/.mcp.json is out of date, so Claude Code does not get them there: \(tracked).
             /tmp/web-app-login is out of date, so its agents do not get them there: permission denied.
             The last change of this folder was stopped in the middle. After an undo of this change, \u{201C}mcpscope restore 1\u{201D} brings it back.
+            The entries of MCPScope went out of .mcp.json, because web-app has no servers for Claude Code.
             """, "who gets no servers, and what else happened: \(notice.detail ?? "")")
     }
 

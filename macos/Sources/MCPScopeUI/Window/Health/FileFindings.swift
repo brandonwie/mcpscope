@@ -10,9 +10,19 @@ extension AppStore {
             let isRewritable = check.detail.contains("drifted from manifest")
             return check.result == .ok ? [] : [HealthFinding(check, repair: isRewritable ? .rewriteConfigFiles : nil)]
         }
-        let old = files.filter { $0.state == .outOfDate }
+        let others = files.filter { $0.exposed != true }, old = others.filter { $0.state == .outOfDate }
+        var found = byRepo(files.filter { $0.exposed == true }) { repo, files in
+            // The same words as in the status, which nobody can ask now. It has the same rule for the button.
+            let item = AttentionItem(code: "git_sees_token", severity: .warning, title: "Git sees the access token of MCPScope in \(repo)",
+                                     detail: "Repair this before you commit.", repo: repo, command: files.lazy.compactMap(\.repair).first ?? "")
+            let button: HealthFinding.Repair? = item.fileRepair == .rewriteFiles ? .rewriteConfigFiles : item.fileRepair == .review ? review(repo) : nil
+            // With no status row, this is the only place that explains the command beside Copy Command.
+            let effect = button == nil && !item.command.isEmpty ? files.first { $0.repair == item.command }?.effect : nil
+            let detail = [item.detail, effect].compactMap { $0 }.joined(separator: " ")
+            return HealthFinding(id: "files.exposed \(repo)", glyph: .problem, title: item.title, detail: detail,
+                                 places: files.map(place), repair: button, command: item.command.isEmpty ? nil : item.command)
+        }
         // The two commands look separately. A list of files cannot explain why the other look broke off.
-        var found: [HealthFinding] = []
         if check.result == .failure, check.message?.hasPrefix("MCPScope could not check the config files:") == true {
             found.append(HealthFinding(check))
         }
@@ -22,14 +32,14 @@ extension AppStore {
                                        detail: "Agents in \(repos) still get the old settings.", places: old.map(place),
                                        repair: .rewriteConfigFiles, command: command(for: .global(.configFiles))))
         }
-        found += byRepo(files.filter { $0.state == .changedByHand }) { repo, files in
+        found += byRepo(others.filter { $0.state == .changedByHand }) { repo, files in
             HealthFinding(id: "files.changed \(repo)", glyph: .problem,
                           title: files.count == 1 ? "A config file of \(repo) was changed by hand"
                               : "\(files.count) config files of \(repo) were changed by hand",
                           detail: "MCPScope does not write over \(files.count == 1 ? "it" : "them"), so switches of this repository can be blocked.",
                           places: files.map(place), repair: review(repo), command: files.lazy.compactMap(\.repair).first)
         }
-        found += byRepo(files.filter { [.foreign, .inGit].contains($0.state) }) { repo, files in
+        found += byRepo(others.filter { [.foreign, .inGit].contains($0.state) }) { repo, files in
             HealthFinding(id: "files.refused \(repo)", glyph: .problem,
                           title: "MCPScope does not write \(files.count == 1 ? "a config file" : "some config files") of \(repo)",
                           detail: "The agents that read \(files.count == 1 ? "it" : "them") do not follow the switches.",
@@ -48,7 +58,7 @@ extension AppStore {
     }
 
     private func place(_ file: ConfigFile) -> HealthFinding.Place {
-        .init(path: file.path, agent: Agent.name(of: file.vendor), reason: file.state == .outOfDate ? nil : file.detail?.asSentence)
+        .init(path: file.path, agent: Agent.name(of: file.vendor), reason: file.detail.flatMap { $0.isEmpty ? nil : $0.asSentence })
     }
 
     private func byRepo(_ files: [ConfigFile], _ finding: (String, [ConfigFile]) -> HealthFinding) -> [HealthFinding] {
@@ -57,6 +67,27 @@ extension AppStore {
 
     func review(_ slug: String) -> HealthFinding.Repair? {
         repo(slug).map { .review(folder: $0.fullPath) }
+    }
+}
+
+// MARK: - Folders
+
+extension AppStore {
+    /// What the tool has found in a folder besides its files that are old or changed. Such a check is about one folder or
+    /// repository, which its detail names at the end.
+    func folderFinding(_ check: DoctorCheck) -> HealthFinding {
+        let name = check.detail.firstMatch(of: #/(?:: | files of )(.+)$/#).map { (String($0.1) as NSString).lastPathComponent } ?? "a folder"
+        guard check.name == "render.two_writers" else {
+            let title = check.name == "render.left" ? "\(name) still has entries of MCPScope" : "Check the npm package in \(name)"
+            return HealthFinding(id: check.id, glyph: .problem, title: title, detail: check.wholeText, command: check.advisedCommand)
+        }
+        // Only offer to disconnect the repository that the tool actually names in its repair.
+        guard check.advisedCommand == "mcpscope remove-repo \(name)", repo(name) != nil else { return HealthFinding(check) }
+        let item = AttentionItem(code: "two_writers", severity: .warning, title: "Another MCPScope writes the config files of \(name)",
+                                 detail: "It can be the one of a second computer. Agents can use only the one that wrote them last, so disconnect the "
+                                     + "folder on one of the two.", repo: name, action: .removeRepo, command: check.advisedCommand ?? "")
+        return HealthFinding(id: check.id, glyph: .problem, title: item.title, detail: item.detail, repair: .fix(item),
+                             command: check.advisedCommand)
     }
 }
 
@@ -135,7 +166,7 @@ extension AppStore {
 
     /// The checks of the config files and of Codex say the same already.
     private static let toldByChecks: Set = ["blocked_file", "codex_missing_trust_row", "foreign_managed_stub", "git_tracked_team_config", "lost_servers",
-                                            "codex_does_not_start", "own_key_in_codex", "off_in_codex"]
+                                            "codex_does_not_start", "own_key_in_codex", "off_in_codex", "npm_package", "left_behind"]
 
     /// These entries stand in a file of MCPScope, so it repairs them when it writes the file again.
     private static let wrongAddresses: Set = ["wrong_broker_endpoint", "legacy_broker_endpoint"]

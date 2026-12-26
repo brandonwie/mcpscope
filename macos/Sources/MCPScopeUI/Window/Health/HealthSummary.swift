@@ -139,8 +139,11 @@ extension AppStore {
         // The status calls it a note too. It leaves out the worktrees, and a repository where nothing is on.
         case "codex.trust" where check.detail.hasPrefix("missing"):
             return [HealthFinding(check, glyph: .note)]
-        case "codex.servers" where attention.contains { ["codex_does_not_start", "own_key_in_codex"].contains($0.code) }:
+        // The doctor names the same code and server as the status. Another server may only be in the checks.
+        case "codex.servers" where attention.contains(where: { check.detail == "\($0.code): \($0.server ?? "")" }):
             return []
+        case "render.published", "render.left", "render.two_writers":
+            return [folderFinding(check)]
         case "claude.needs_auth_cache":
             let file = check.detail.firstMatch(of: #/ in (.+\.json)/#).map { String($0.1) }
             return [HealthFinding(check, help: check.remediation, repair: file.map { .showInFinder(path: $0) })]
@@ -186,7 +189,8 @@ extension HealthSummary {
         case "manifest.validate": return "settings"
         case "vault.open", "vault.save": return "key store"
         case "broker.health", "broker.config": return "service"
-        default: return check.name
+        // There can be one for each server or folder.
+        default: return check.id
         }
     }
 

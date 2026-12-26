@@ -89,7 +89,7 @@ extension HealthFinding {
         let parts = (check.message ?? "\(check.title): \(check.detail)").trimmedSentence.components(separatedBy: ": ")
         let reason = parts.dropFirst().joined(separator: ": ")
         let detail = [reason, help ?? (repair == nil ? check.remediation : nil) ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
-        self.init(id: check.name, glyph: glyph, title: parts[0], detail: detail.isEmpty ? nil : detail, repair: repair,
+        self.init(id: check.id, glyph: glyph, title: parts[0], detail: detail.isEmpty ? nil : detail, repair: repair,
                   command: check.advisedCommand)
     }
 }
@@ -105,8 +105,9 @@ extension DoctorCheck {
 
     /// The command at the end of the advice, for Copy Command. Nil when there is none, or a list of several.
     var advisedCommand: String? {
-        guard let command = remediation?.firstMatch(of: #/: ((?:mcpscope|codex mcp remove|cp|mv|chmod) .+)$/#)?.1 else { return nil }
-        return command.ranges(of: "mcpscope ").count > 1 ? nil : String(command)
+        guard let command = remediation?.firstMatch(of: #/: ((?:mcpscope|codex mcp remove|cp|mv|chmod|printf) .+)$/#)?.1 else { return nil }
+        // Two commands with "&&" between them are one line for a terminal.
+        return command.replacing("&& mcpscope ", with: "&& ").ranges(of: "mcpscope ").count > 1 ? nil : String(command)
     }
 }
 
