@@ -56,7 +56,7 @@ func TestARestoreKeepsAllLaterWork(t *testing.T) {
 	if strings.Contains(got, "mcpscope") || len(rep.Skipped) != 0 { // all is there, so nobody has to know anything
 		t.Errorf("%q\n%s", rep.Skipped, got)
 	}
-	if rep = s.restore(rep.UndoBackupID); len(rep.Skipped) != 0 {
+	if rep = s.restore(rep.UndoBackupID); len(leftAlone(rep.Skipped)) != 0 {
 		t.Errorf("%q", rep.Skipped)
 	}
 	s.same("after the undo", s.files(), before)
@@ -400,4 +400,29 @@ func TestARestoreLeavesTheEmptyGroupsOfTheOwner(t *testing.T) {
 	}
 	s.restore(rep.UndoBackupID)
 	s.same("after the undo", s.work(), before)
+}
+
+// When MCPScope has taken its lines out, one that comes after that is the owner's, also when it is word for word like one
+// of a change from before. A restore of that change took it away, and Git saw the file that its owner had hidden.
+func TestARestoreLeavesALineOfTheOwner(t *testing.T) {
+	for name, out := range map[string]func(s *sandbox, id string){
+		"after the same restore":        func(s *sandbox, id string) { s.restore(id) },
+		"after a disconnect":            func(s *sandbox, id string) { s.disconnect("web-app", true) },
+		"a second one, still connected": func(*sandbox, string) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			file := filepath.Join(web, ".git", "info", "exclude")
+			s.write(file, "*.log\n")
+			id := s.connect(web, with("notion"), onlyClaude).BackupID
+			out(s, id)
+			s.write(file, s.read(file)+"/.mcp.json\n")
+			s.restore(id)
+			if got := s.read(file); got != "*.log\n/.mcp.json\n" {
+				t.Errorf("%q", got)
+			}
+		})
+	}
 }

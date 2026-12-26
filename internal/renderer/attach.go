@@ -76,7 +76,7 @@ type place struct {
 	link    bool   // a link that MCPScope may replace
 	legacy  bool   // a link that an old version made
 	tracked bool   // Git shares the file
-	seen    string // why Git sees it: it shares the file, or a rule shows it in spite of hide
+	seen    string // why MCPScope cannot hide it: Git shares the file, a rule shows it, or see hidesOther
 	blocked bool   // MCPScope must leave it alone, and the report says why if that matters
 }
 
@@ -124,7 +124,9 @@ func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
 	if at.tracked, err = git.shares(v), git.sharedErr; at.tracked {
 		at.seen = trackedReason
 	} else if err == nil && !r.clean {
-		at.seen, err = seenReason(git.seen[v]), git.seenErr
+		if at.seen, err = seenReason(git.seen[v]), git.seenErr; err == nil && at.seen == "" {
+			at.seen = r.otherReason(wt, v)
+		}
 	}
 	if err != nil {
 		_, e := gitrepo.Locate(wt)
@@ -183,8 +185,30 @@ func (r *reconciler) leave(v, wt, path, status, reason, repair string) error {
 			return r.tokenLeft(v, file, text, "")
 		}
 		reason, repair = reason+", so the entries of MCPScope stay in it", ""
+		if shared := r.sharedToken(v, wt); shared != "" {
+			err := r.refuse(v, path, status, shared, "")
+			r.report.Actions[len(r.report.Actions)-1].Exposed = true
+			return err
+		}
 	}
 	return r.refuse(v, path, status, reason, repair)
+}
+
+// sharedToken says that a commit takes the access token along with a file that cleaning leaves alone, or "". When the
+// last commit has the file, other people have it too, so it must not go out of Git.
+func (r *reconciler) sharedToken(v, wt string) string {
+	if r.lock != "" { // Git is just about to replace the file
+		return ""
+	}
+	e := r.exposures(wt)[v]
+	if len(e.added) == 0 {
+		return ""
+	}
+	said := e.reason() + ", so the entries of MCPScope stay in it. Take them out before the next commit"
+	if !e.committed && !e.unwatched {
+		said += ", or take the file out of Git with: git -C " + ShellPath(wt) + " rm --cached -f " + strings.Join(e.added, " ")
+	}
+	return said
 }
 
 // attachClaude writes to the one of two places where Claude Code can have the servers, and then it empties the other
@@ -535,12 +559,12 @@ func (r *reconciler) attachCodex(wt string) error {
 		doc.giveBack()
 	}
 	doc.on = r.turnOn(doc, wt, names, servers)
-	changed, kept := r.claimTables(&doc, rec, sharedJSON{vendor: "codex", wt: wt, whole: at.legacy})
+	changed, kept, stays := r.claimTables(&doc, rec, sharedJSON{vendor: "codex", wt: wt, whole: at.legacy})
 	if len(changed) > 0 {
 		return r.refuseEntries("codex", wt, path, "refused_drift", changed, doc.table(manifest.GatewayServerName))
 	}
 	note := sentence(keptNote(kept), r.lostNote(sortedKeys(doc.serverHashes(doc.owned))))
-	late := r.lateAnswers(doc, rec)
+	late, was := r.lateAnswers(doc, rec), rec.Servers
 	maps.Copy(doc.owned, late)
 	if at.link && !at.legacy {
 		target, effect := linkNote(dir, "config.toml")
@@ -557,6 +581,7 @@ func (r *reconciler) attachCodex(wt string) error {
 			return r.refuseEntries("codex", wt, path, "refused_foreign", foreign, doc.table(manifest.GatewayServerName))
 		}
 		if len(names)+len(r.gatewayName())+len(doc.owned) == 0 && !doc.marked {
+			r.stay("codex", path, stays, &rec, was)
 			return r.action("codex", path, "unchanged", "") // nothing to add, nothing to take out
 		}
 		next = []byte(doc.render(r, wt, names, servers))
@@ -580,6 +605,7 @@ func (r *reconciler) attachCodex(wt string) error {
 			return err
 		}
 	}
+	r.stay("codex", path, stays, &rec, was)
 	if at.link {
 		if next == nil && r.clean {
 			delete(r.files, path)
@@ -603,8 +629,9 @@ func (r *reconciler) attachCodex(wt string) error {
 
 // claimTables decides which tables of a Codex config are MCPScope's: see author. The marker line only says into which ones
 // it wrote. It returns the ones that somebody changed, so that MCPScope must not write them, and those that are somebody
-// else's now, because they no longer lead to MCPScope and it does not need them.
-func (r *reconciler) claimTables(d *tomlDoc, rec receipt, t sharedJSON) (refused, kept []string) {
+// else's now, because they no longer lead to MCPScope and it does not need them. stays are those of them that Codex still
+// starts: see starts.
+func (r *reconciler) claimTables(d *tomlDoc, rec receipt, t sharedJSON) (refused, kept, stays []string) {
 	hashes, served := d.serverHashes(nil), r.served("codex")
 	wanted, _ := enabledServersForVendor(r.m, r.repo, "codex")
 	wanted = append(wanted, r.gatewayName()...)
@@ -629,6 +656,8 @@ func (r *reconciler) claimTables(d *tomlDoc, rec receipt, t sharedJSON) (refused
 		case author == theirs:
 		case !r.clean && (here || slices.Contains(wanted, id)):
 			refused = append(refused, id)
+		case r.starts("codex", t.wt, id, table):
+			stays = append(stays, id)
 		default:
 			kept = append(kept, id)
 		}
@@ -643,7 +672,7 @@ func (r *reconciler) claimTables(d *tomlDoc, rec receipt, t sharedJSON) (refused
 	if r.Takeover {
 		d.removeB3Markers()
 	}
-	return refused, kept
+	return refused, kept, stays
 }
 
 func (r *reconciler) gatewayName() []string {
@@ -673,7 +702,7 @@ func (r *reconciler) unlink(v, wt, dir string) (ok bool, err error) {
 		return false, err
 	}
 	r.unlinked = true
-	seen, err := seenByGit(wt)
+	seen, _, err := seenByGit(wt)
 	if err == nil && seen[v] != "" {
 		return false, r.refuse(v, dir, "refused_tracked", seenReason(seen[v]), r.withoutCommand(v))
 	}

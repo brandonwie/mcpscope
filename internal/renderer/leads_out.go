@@ -88,7 +88,7 @@ func UnhiddenByGit(dir string, agents []string) []string {
 	if err != nil || LeadsOut(exclude) == "" {
 		return nil
 	}
-	why, err := seenByGit(dir)
+	why, _, err := seenByGit(dir)
 	if err != nil {
 		return nil
 	}

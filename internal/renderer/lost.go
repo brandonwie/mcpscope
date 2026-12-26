@@ -32,6 +32,9 @@ var KeepLost = func(stateDir, slug, folder string, files []LostFile) (backupID s
 	return "", errors.New("this program has no backups")
 }
 
+// KeepAhead puts servers of the owner in files that Git still ignores into a backup before MCPScope stops watching them.
+var KeepAhead func(stateDir, slug, folder string, files []LostFile) (backupID string, err error)
+
 // LostServers returns what the next Render of a repository puts into a backup.
 func LostServers(m *manifest.Manifest, slug string, opts Options) []LostFile {
 	r := lookAt(m, slug, opts)
@@ -42,12 +45,74 @@ func LostServers(m *manifest.Manifest, slug string, opts Options) []LostFile {
 	return files
 }
 
+// HiddenServers returns the servers of the owner in the config files that Git ignores, as they are now. It notes them in
+// the receipts too, because a disconnect that leaves these files needs that: no Render looks at them any more.
+func HiddenServers(m *manifest.Manifest, slug string, opts Options) (files []LostFile, err error) {
+	r := lookAt(m, slug, opts)
+	path, old, err := r.loadReceipts()
+	if err != nil {
+		return nil, err
+	}
+	folders := r.folders()
+	for _, key := range sortedKeys(r.files) {
+		rec := r.files[key]
+		dir := rec.folder(key)
+		if _, _, settings := rec.split(key); settings || !slices.Contains(folders, dir) {
+			continue
+		}
+		if _, err := os.Stat(key); err != nil { // what it had is lost already
+			continue
+		}
+		if own, ok := rec.own(key); ok {
+			rec.Passthrough = own
+			r.files[key] = rec
+		}
+		if len(rec.Passthrough) > 0 && ignored(dir, strings.TrimPrefix(key, dir+"/")) {
+			files = append(files, rec.lostFile(key, rec.Passthrough))
+		}
+	}
+	_, err = r.saveReceipts(path, old)
+	return files, err
+}
+
+// own returns the text of each server that a config file has and that is not as MCPScope wrote it. ok is false when
+// MCPScope cannot read the file.
+func (rec receipt) own(key string) (own map[string]json.RawMessage, ok bool) {
+	own = map[string]json.RawMessage{}
+	keep := func(name string, text []byte, now fileEntry) {
+		if !slices.Contains(now.hashes, rec.Servers[name]) && !leadsHere(now.value) {
+			own[name] = text
+		}
+	}
+	text, err := readFile(key)
+	if err != nil {
+		return nil, false
+	}
+	if rec.Vendor == "codex" {
+		doc, err := parseCodex(string(text))
+		doc.owned = nil // the marker line can name one that somebody changed since then
+		hashes := doc.serverHashes(nil)
+		for name, text := range doc.others() {
+			keep(name, text, fileEntry{doc.table(name), doc.noted(name), []string{hashes[name]}})
+		}
+		return own, err == nil
+	}
+	doc, err := ParseJSON(text)
+	if err != nil {
+		return nil, false
+	}
+	_, entries, err := doc.Entries(rec.object("")...)
+	for name, text := range entries {
+		keep(name, text, jsonEntry(text))
+	}
+	if rec.Vendor == "opencode" {
+		maps.Copy(own, oldForm(doc))
+	}
+	return own, err == nil
+}
+
 // LostNote names the servers in one sentence.
 func LostNote(files []LostFile) string {
-	var servers []string
-	for _, f := range files {
-		servers = append(servers, inWords(f.Servers)+" in "+Tilde(f.Path))
-	}
 	what, file := "this server of yours is gone", "the file"
 	if len(files) > 1 {
 		file = "the files"
@@ -55,7 +120,16 @@ func LostNote(files []LostFile) string {
 	if len(files) > 1 || len(files[0].Servers) > 1 {
 		what = "these servers of yours are gone"
 	}
-	return fmt.Sprintf("%s, because Git or somebody else replaced or deleted %s: %s", what, file, strings.Join(servers, "; "))
+	return fmt.Sprintf("%s, because Git or somebody else replaced or deleted %s: %s", what, file, InFiles(files))
+}
+
+// InFiles names the servers with their files.
+func InFiles(files []LostFile) string {
+	var servers []string
+	for _, f := range files {
+		servers = append(servers, inWords(f.Servers)+" in "+Tilde(f.Path))
+	}
+	return strings.Join(servers, "; ")
 }
 
 // keepLost puts the lost servers of some folders into a backup, and says so. After that the receipts do not know
@@ -127,7 +201,7 @@ func (r *reconciler) lost(dirs ...string) (files []LostFile, receipts map[string
 			}
 		}
 		if len(gone) > 0 {
-			files = append(files, LostFile{rec.Vendor, key, sortedKeys(gone), rec.config(gone)})
+			files = append(files, rec.lostFile(key, gone))
 		}
 	}
 	return files, receipts
@@ -136,21 +210,35 @@ func (r *reconciler) lost(dirs ...string) (files []LostFile, receipts map[string
 // removedFolders returns the worktrees that only the receipts know. One that Git still knows can come back. A worktree
 // that is connected on its own can be the folder of the repository.
 func (r *reconciler) removedFolders() (dirs []string) {
+	common := r.gitFolder()
 	for _, key := range sortedKeys(r.files) {
 		rec := r.files[key]
-		if _, err := os.Stat(rec.folder(key)); len(rec.Passthrough) > 0 && errors.Is(err, os.ErrNotExist) && !r.handedOver(key) {
+		if _, err := os.Stat(rec.folder(key)); len(rec.Passthrough) > 0 && errors.Is(err, os.ErrNotExist) && !r.handedOver(key) && !r.another(key, common) {
 			dirs = append(dirs, rec.folder(key))
 		}
 	}
 	if len(dirs) == 0 {
 		return nil
 	}
-	common := r.gitFolder()
 	if _, err := os.Stat(common); r.root == "" && err != nil { // with the whole repository, all its files are gone
 		return nil
 	}
 	away := comesBack(awayWorktrees(common))
 	return slices.DeleteFunc(dirs, func(dir string) bool { return away(dir) != "" })
+}
+
+// another reports whether a folder that is gone belonged to another repository, which had this name before. common is the
+// Git folder of the one that has it now.
+func (r *reconciler) another(key, common string) bool {
+	rec := r.files[key]
+	git := rec.Git
+	if git == "" { // up to version 0.3 only the lines for Git told that, and only of a main folder
+		git = filepath.Join(rec.folder(key), ".git")
+		if _, known := r.files[filepath.Join(git, "info", "exclude")]; !known {
+			return false
+		}
+	}
+	return !SameFolder(git, common)
 }
 
 // gitFolder returns the Git folder of the repository. When its own folder is gone, only the receipts know that.
@@ -169,6 +257,12 @@ func (r *reconciler) gitFolder() string {
 // missing returns those of some servers that a config file does not have, or not in the same form.
 func (rec receipt) missing(key string, servers map[string]json.RawMessage) map[string]json.RawMessage {
 	now, gone := rec.entries(key), maps.Clone(servers)
+	if text, _ := os.ReadFile(key); rec.Vendor == "opencode" && now != nil {
+		doc, _ := ParseJSON(text)
+		for name, raw := range oldForm(doc) {
+			now[name] = jsonEntry(raw)
+		}
+	}
 	maps.DeleteFunc(gone, func(name string, text json.RawMessage) bool {
 		entry, there := now[name]
 		return there && entryHash(entry.value) == entryHash(rec.server(name, text))
@@ -186,13 +280,24 @@ func (rec receipt) server(name string, text json.RawMessage) any {
 	return value
 }
 
-// config returns a config file that has only some servers.
+// lostFile is a config file with only some servers.
+func (rec receipt) lostFile(key string, servers map[string]json.RawMessage) LostFile {
+	var names []string
+	for _, name := range sortedKeys(servers) {
+		names = append(names, strings.TrimPrefix(name, direct))
+	}
+	return LostFile{rec.Vendor, key, names, rec.config(servers)}
+}
+
+// config returns the text of such a file.
 func (rec receipt) config(servers map[string]json.RawMessage) []byte {
 	doc, _ := ParseJSON(nil)
 	tables := map[string]string{}
 	for _, name := range sortedKeys(servers) {
 		if toml, ok := decodeEntry(servers[name]).(string); ok && rec.Vendor == "codex" {
 			tables[name] = toml
+		} else if old, ok := strings.CutPrefix(name, direct); ok {
+			_, _ = doc.Set([]string{"mcp"}, old, servers[name])
 		} else {
 			_, _ = doc.Set(rec.object(""), name, servers[name])
 		}

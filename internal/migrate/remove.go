@@ -222,6 +222,7 @@ func (r *removal) save(keys *oauth.Writer) (err error) {
 	if keys != nil {
 		r.look(keys.Has) // the service can have saved an account while this waited for the lock
 	}
+	var given []replaced
 	r.rep.BackupID, err = withBackup(r.StateDir, BackupRecord{
 		Kind: "remove", Server: r.Server, SignedOut: r.rep.SignIn, ManifestPath: r.ManifestPath,
 		RepoSlug: "remove-" + r.Server, // only for the id of the backup, which people read
@@ -238,6 +239,14 @@ func (r *removal) save(keys *oauth.Writer) (err error) {
 				if r.addLeft(left); err == nil {
 					r.rep.Skipped = append(r.rep.Skipped, rep.News()...)
 				}
+				if err != nil {
+					return err
+				}
+				its := inFolders(renderer.Folders(r.before, slug), r.agents[slug])
+				back, err := c.giveBack(func(by *BackupRecord, item *BackedUpItem, e globalEntry) bool {
+					return e.Name == r.Server && its(by, item, e)
+				})
+				given = append(given, back...)
 				return err
 			})
 		}
@@ -251,7 +260,15 @@ func (r *removal) save(keys *oauth.Writer) (err error) {
 		}
 		return nil
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	r.rep.Skipped = append(r.rep.Skipped, backNotes(given)...)
+	r.rep.Skipped = append(r.rep.Skipped, awayNotes(r.after, replacedServers(r.StateDir, func(_ *BackupRecord, _ *BackedUpItem, e globalEntry) bool {
+		srv := r.before.Servers[r.Server]
+		return e.Name == r.Server || srv.URL != "" && urlsEquivalent(e.server().URL, srv.URL)
+	}))...)
+	return nil
 }
 
 // capture saves everything that the removal changes. Of the key store it saves only the keys of the

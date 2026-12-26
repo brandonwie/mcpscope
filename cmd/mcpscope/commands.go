@@ -165,9 +165,10 @@ whose file Git tracks are left out. Look first with --dry-run.`,
 		{
 			name: "remove-repo", args: "<repo>", aka: "disconnect", setup: setupRemoveRepo,
 			summary: "Disconnect a repository",
-			about: `With --clean it also removes what MCPScope wrote into the repository. Without it, the entries of
-MCPScope stay in the config files, and they do not work any more. There is a backup first, and
-mcpscope restore brings the repository back. Name the repository as mcpscope status shows it.`,
+			about: `With --clean it also removes what MCPScope wrote into the repository, and your own servers that it
+had replaced come back. Without it, the entries of MCPScope stay in the config files, and they do not
+work any more. There is a backup first, and mcpscope restore brings the repository back. Name the
+repository as mcpscope status shows it.`,
 			example: "mcpscope remove-repo web-app",
 		},
 		{
@@ -251,8 +252,9 @@ asks Git about them.`,
 			summary: "List the backups of changed config files, or delete old ones",
 			about: `Connecting, disconnecting, importing, moving, removing, starting over and mcpscope trust make a
 backup. mcpscope agents makes one only when naming the agents again does not bring everything back.
-A switch makes none: take it back with mcpscope on or off. delete takes away for good the backups
-that you name, or all that are older than --older-than.`,
+A switch makes none: take it back with mcpscope on or off. delete takes backups away for good: those
+that you name, or all that are older than --older-than. Of the old ones, those stay that have the
+only copy of a server of yours.`,
 			example: "mcpscope backups delete --older-than 30d",
 		},
 		{

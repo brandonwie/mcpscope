@@ -111,11 +111,11 @@ func TestABackupOfThePreviewKnowsItsServers(t *testing.T) {
 		id, err := keepLost(s.state, "web-app", web, []renderer.LostFile{{Agent: "claude", Path: file, Servers: []string{"notion"}, Text: []byte(`{"mcpServers": {"notion": ` + notion + `}}`)}})
 		s.must(err)
 		s.withOldDigests(id, notion)
-		if list := lostBefore(s.state); len(list) != 1 {
+		if list := lostBefore(nil, s.state); len(list) != 1 {
 			t.Errorf("nobody says that it is gone: %q", list)
 		}
 		s.write(file, `{"mcpServers": {"notion": `+notion+`}}`)
-		if list := lostBefore(s.state); len(list) > 0 {
+		if list := lostBefore(nil, s.state); len(list) > 0 {
 			t.Errorf("it is there: %q", list)
 		}
 	})
@@ -200,7 +200,7 @@ func TestARestoreCanBeTakenBack(t *testing.T) {
 			if reflect.DeepEqual(s.tree(s.home), changed) {
 				t.Fatal("the restore changed nothing")
 			}
-			if first.UndoBackupID == "" || len(first.Skipped) != 0 {
+			if first.UndoBackupID == "" || len(leftAlone(first.Skipped)) != 0 {
 				t.Errorf("%+v", first)
 			}
 			if undo := s.backup(first.UndoBackupID); undo.Kind != "restore" || undo.RestoreOf != id || s.backup(id).RestoredAt == "" {
@@ -209,7 +209,7 @@ func TestARestoreCanBeTakenBack(t *testing.T) {
 
 			second := s.restore(first.UndoBackupID)
 			s.same("after the undo", s.tree(s.home), changed)
-			if len(second.Skipped) != 0 || s.backup(id).RestoredAt != "" {
+			if len(leftAlone(second.Skipped)) != 0 || s.backup(id).RestoredAt != "" {
 				t.Errorf("%+v", second)
 			}
 			if tc.name == "import" {
@@ -343,7 +343,7 @@ func TestRestoreKeepsServersThatCameLater(t *testing.T) {
 	if len(s.settings().Repos) != 0 {
 		t.Error("the repository is still connected")
 	}
-	if rep = s.restore(rep.UndoBackupID); len(rep.Skipped) != 0 {
+	if rep = s.restore(rep.UndoBackupID); len(leftAlone(rep.Skipped)) != 0 {
 		t.Errorf("%q", rep.Skipped)
 	}
 	s.same("after the undo", s.files(), before)
@@ -1196,11 +1196,11 @@ func TestBackupsOfThePreview(t *testing.T) {
 		})
 		t.Run(name+" disconnect", func(t *testing.T) {
 			s, _, connect := ownWork(t)
-			connect()
+			s.forget(connect().BackupID) // else the disconnect gives servers back, and the preview did not do that
 			connected := s.work()
 			id := s.disconnect("web-app", true).BackupID
 			s.asPreview(id, stopped)
-			if rep := s.restore(id); len(rep.Skipped) != 0 {
+			if rep := s.restore(id); len(leftAlone(rep.Skipped)) != 0 {
 				t.Errorf("%q", rep.Skipped)
 			}
 			s.same("after the restore", s.work(), connected)

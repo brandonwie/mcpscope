@@ -162,9 +162,10 @@ in `internal/renderer/renderer.go`). So a switch changes no file and works in se
   the lock, saves the receipt, and puts right what a command changed meanwhile (`internal/daemon/worktree_watcher.go`).
 
 **How MCPScope takes them back.** `mcpscope remove-repo <repository> --clean` takes out only its own entries, and the
-files, folders and lines in `.git/info/exclude` that it made.
+files, folders and lines in `.git/info/exclude` that it made. An older file gets its old mode again.
 
 - `CleanAgents` in `internal/renderer/renderer.go` does that for `Disconnect` in `internal/migrate/disconnect.go`.
+  Servers of the owner that a connect had replaced come back (`internal/migrate/replaced.go`).
 - Right before MCPScope writes a file of yours, it notes in the backup what that was and will be (`put` in `writes.go`).
   After an error all of that goes back. `mcpscope restore` takes one change back, and later work stays (`restore.go`).
 - The next connect or `--clean` takes back a change that something stopped, or names the way to do it (`after_stop.go`).

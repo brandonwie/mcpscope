@@ -499,6 +499,16 @@ func WithLock(path string, fn func() error) error {
 	return fn()
 }
 
+// Locked reports whether somebody changes the settings right now. It does not wait for them.
+func Locked(path string) bool {
+	f, err := os.Open(path + ".lock")
+	if err != nil {
+		return false
+	}
+	defer f.Close() // that also lets go of the lock
+	return errors.Is(syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB), syscall.EWOULDBLOCK)
+}
+
 // waitForLock says when it takes long. A command that stands still without a word looks broken,
 // and one writer that hangs must not block all others with it.
 func waitForLock(fd int) error {

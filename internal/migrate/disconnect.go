@@ -27,7 +27,7 @@ type DisconnectReport struct {
 	BackupID   string           `json:"backup_id"`   // a restore of it connects the repository again
 	Left       []FileNote       `json:"left"`        // files that still have its entries, worktrees that are away, and links that it replaced
 	WorktreeOf string           `json:"worktree_of"` // the repository that keeps this worktree up to date now, or ""
-	Notes      []string         `json:"notes"`       // sentences about a change before this one that was stopped, and about what went away
+	Notes      []string         `json:"notes"`       // sentences about a change before this one that was stopped, about servers of the owner, and about changed entries that went away
 
 	// Files of this worktree that WorktreeOf could not write, so their agents have none of its servers.
 	BlockedFiles []FileNote `json:"blocked_files"`
@@ -72,6 +72,7 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 	after := cloneManifest(m)
 	delete(after.Repos, opts.Slug)
 	rec := BackupRecord{Kind: "disconnect", RepoSlug: opts.Slug, RepoPath: repoFolder(repo), ManifestPath: opts.ManifestPath}
+	var notes []string
 	back := newHandBack(after, opts.Slug, rec.RepoPath, renderer.Folders(m, opts.Slug), render)
 	agents, cleaned := renderer.Agents, &renderer.Report{} // agents are those whose files get clean
 	var lost []string
@@ -100,6 +101,17 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 				return err
 			}
 		}
+		if opts.Clean && back.keeper == "" { // else its main repository goes on there
+			given, err := c.giveBack(inFolders(renderer.Folders(m, opts.Slug), renderer.Agents))
+			if err != nil {
+				return err
+			}
+			notes = backNotes(given)
+		}
+		notes = append(notes, whereabouts(m, after, opts.StateDir, opts.Slug)...)
+		if !opts.Clean && back.keeper == "" {
+			notes = append(notes, renderer.ExposedNotes(m, opts.Slug, render)...)
+		}
 		if err := manifest.Save(opts.ManifestPath, after); err != nil {
 			return err
 		}
@@ -116,7 +128,11 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 		rep.Notes = append(rep.Notes, note)
 	}
 	rep.Notes = append(rep.Notes, lost...)
+	rep.Notes = append(rep.Notes, notes...)
 	rep.WorktreeOf, rep.BlockedFiles = back.keeper, append(rep.BlockedFiles, back.blocked...)
+	if rep.WorktreeOf == "" {
+		rep.Notes = append(rep.Notes, hiddenNotes(rep.Clean)...)
+	}
 	return nil
 }
 

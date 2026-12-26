@@ -108,7 +108,7 @@ func isHome(path string) bool {
 }
 
 func (f Folder) worktreeRisk() *Risk {
-	name, others := filepath.Base(f.Path), "The files in the other folders stay as they are."
+	name, others := filepath.Base(f.Path), "The files in the other folders stay as they are. Git ignores a config file for an agent that you make there later."
 	if f.Keeper != "" {
 		return &Risk{"worktree", fmt.Sprintf("%s is a worktree of %s, and MCPScope already keeps its config files up to date. This connects the worktree on its own: it starts with the switches of %s and has its own from then on. %s", name, f.Keeper, f.Keeper, others)}
 	}
