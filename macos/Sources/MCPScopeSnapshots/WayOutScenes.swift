@@ -12,8 +12,8 @@ extension Scene {
         let servers: [(String, Surface)] = ["github", "linear", "notion"].map { (name: String) in ("window-servers-\(name)", .window(.servers(name))) }
 
         var all: [Scene] = []
-        all += pictures(each, of: "token-in-git") { tokenInGit(tokenToOwnSettings, reason: "Git sees this file, because .gitignore has the rule !.mcp.json in line 1") }
-        all += pictures([health, repository], of: "token-tracked") { tokenInGit(tokenToTakeOut, reason: "Git tracks this file, so MCPScope does not change it") }
+        all += pictures(each, of: "git-sees-a-file") { tokenInGit(tokenToOwnSettings, reason: "Git sees this file, because .gitignore has the rule !.mcp.json in line 1") }
+        all += pictures([health, repository], of: "git-has-a-file") { tokenInGit(tokenToTakeOut, reason: "Git tracks this file, so MCPScope does not change it") }
         all += pictures(each + servers, of: "own-codex-settings", ownCodexSettings)
         all += pictures([health, repository], of: "codex-would-stop", codexWouldStop)
         return all
