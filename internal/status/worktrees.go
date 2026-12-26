@@ -13,7 +13,29 @@ import (
 // Worktree is another folder with a checkout of the same Git repo.
 type Worktree struct {
 	Path   string `json:"path"`
-	Branch string `json:"branch"` // "detached" without a branch, empty when Git hides it
+	Branch string `json:"branch"`          // "detached" without a branch, empty when Git hides it
+	Owner  string `json:"owner,omitempty"` // slug that manages this folder, absent if unmanaged
+}
+
+// A checkout can be listed under several repositories, including one that sorts
+// before its owner. Resolve the rows only after all repositories have been seen.
+func (s *Snapshot) setWorktreeOwners(owners map[string]string) {
+	for _, repo := range s.Repos {
+		for i, tree := range repo.Worktrees {
+			owner, known := owners[tree.Path]
+			if !known {
+				// Git and the manifest can spell the same folder differently.
+				for dir, slug := range owners {
+					if slug != "" && renderer.SameFolder(dir, tree.Path) {
+						owner = slug
+						break
+					}
+				}
+				owners[tree.Path] = owner
+			}
+			repo.Worktrees[i].Owner = owner
+		}
+	}
 }
 
 // worktrees lists the other checkouts of the repo at root, the same folders as

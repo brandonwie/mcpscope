@@ -28,6 +28,8 @@ public protocol Backend: Sendable {
     // MARK: Servers
 
     func toggle(repo: String, server: String, enabled: Bool, exposure: String?, approveStdio: Bool) async throws -> ToggleResult
+    func setDefault(server: String, enabled: Bool) async throws -> ToggleResult
+    func inheritServer(repo: String, server: String) async throws -> ToggleResult
     func setKill(server: String, killed: Bool) async throws -> KillResult
     /// `server` is the name in the catalog, as in every command. The tool also knows the broker ID, but it looks for a name
     /// first, and the ID of one server can be the name of another.
@@ -121,6 +123,8 @@ extension PartialBackend {
 
     public func toggle(repo: String, server: String, enabled: Bool, exposure: String?,
                        approveStdio: Bool) async throws -> ToggleResult { throw unavailable }
+    public func setDefault(server: String, enabled: Bool) async throws -> ToggleResult { throw unavailable }
+    public func inheritServer(repo: String, server: String) async throws -> ToggleResult { throw unavailable }
     public func setKill(server: String, killed: Bool) async throws -> KillResult { throw unavailable }
     public func loginBroker(server: String) async throws -> LoginStart { throw unavailable }
     public func logoutBroker(server: String) async throws { throw unavailable }

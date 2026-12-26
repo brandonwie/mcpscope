@@ -171,6 +171,8 @@ public struct CatalogServerRow: Codable, Equatable, Identifiable, Sendable, Serv
     public let connected: Bool?
     /// Slugs of the repos where this server is on.
     public var usedBy: [String]
+    /// Nil when the server or the helper does not support computer defaults.
+    public var defaultEnabled: Bool?
     /// The headers for which the vault holds a key or needs one.
     public let keyHeaders: [String]
     /// The names of the environment values of a local server. The values never leave the CLI.
@@ -193,6 +195,7 @@ public struct CatalogServerRow: Codable, Equatable, Identifiable, Sendable, Serv
         case lastError = "last_error"
         case tokenExpiresAt = "token_expires_at"
         case usedBy = "used_by"
+        case defaultEnabled = "default_enabled"
         case keyHeaders = "key_headers"
         case envNames = "env_names"
         case allowedAgents = "vendors"
@@ -223,6 +226,11 @@ public struct RepoRow: Codable, Equatable, Identifiable, Sendable {
         server.allowedAgents.map { allowed in vendors.filter { !allowed.contains($0) } } ?? []
     }
 
+    /// An override can still keep the server off here.
+    public func canInherit(_ server: CatalogServerRow) -> Bool {
+        server.defaultEnabled != nil && !isReadOnly && !isMissing && agents(without: server).count < vendors.count
+    }
+
     enum CodingKeys: String, CodingKey {
         case slug, path, vendors, servers, worktrees
         case trackOnly = "track_only"
@@ -232,10 +240,12 @@ public struct RepoRow: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// A linked Git worktree of a connected repo. MCPScope keeps its config files up to date too.
-public struct Worktree: Codable, Equatable, Identifiable, Sendable {
+/// Another checkout of the same Git repository. It can have its own switches.
+public struct Worktree: Codable, Hashable, Identifiable, Sendable {
     public var id: String { path }
     public let path: String
+    /// The connected repository that writes here. Nil for unmanaged folders and older helpers.
+    public let owner: String?
     /// `detached` without a branch, nil or empty when Git does not say.
     public let branch: String?
 }
@@ -251,6 +261,8 @@ public struct RepoServerRow: Codable, Equatable, Identifiable, Sendable, ServerF
     public let authTier: String
     public let account: String?
     public var enabled: Bool
+    /// Only true when the computer default supplies this row. Older helpers omit it.
+    public var inherited: Bool?
     public var exposure: String?
     public var isGateway: Bool { exposure == "gateway" }
     public var runsDirectly: Bool { effectiveStdioMode == "direct" && !isGateway }
@@ -262,7 +274,7 @@ public struct RepoServerRow: Codable, Equatable, Identifiable, Sendable, ServerF
     public let allowedAgents: [String]?
 
     enum CodingKeys: String, CodingKey {
-        case name, transport, command, args, account, enabled, exposure, killed
+        case name, transport, command, args, account, enabled, inherited, exposure, killed
         case allowedAgents = "vendors"
         case stdioMode = "stdio_mode"
         case allowDaemonStdio = "allow_daemon_stdio"

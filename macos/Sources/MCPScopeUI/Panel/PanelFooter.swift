@@ -33,10 +33,11 @@ private struct PauseMenu: View {
     var body: some View {
         Menu {
             ForEach(store.serversToPause) { server in
-                Toggle(server.effectiveStdioMode == "direct" ? "\(server.name) (Live only)" : server.name, isOn: Binding(get: { server.isPaused }, set: { store.setPaused($0, server: server.name) }))
+                let name = server.effectiveStdioMode == "direct" ? "\(server.name) (Live only)" : server.name
+                Toggle(name, isOn: Binding(get: { server.isPaused }, set: { store.setPaused($0, server: server.name) }))
             }
         } label: {
-            FooterLabel(titles: [store.serversToPause.contains { $0.effectiveStdioMode == "direct" } ? "Pause a Server" : "Pause a Server Everywhere"]) {
+            FooterLabel(titles: ["Pause Across Repositories"]) {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.detail)
@@ -46,9 +47,8 @@ private struct PauseMenu: View {
         .menuStyle(.button)
         .buttonStyle(PanelRowStyle())
         .menuIndicator(.hidden)
-        // Only the service can pause a server.
         .disabled(store.serviceObstacle != nil)
-        .help(store.serviceObstacle ?? "")
+        .help(store.serviceObstacle ?? "Pause a server without changing its switches")
     }
 }
 

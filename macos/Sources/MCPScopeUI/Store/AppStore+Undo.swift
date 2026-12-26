@@ -4,8 +4,9 @@ import MCPScopeCore
 /// The last switch or pause that the user made, and how things were before.
 public struct SwitchUndo: Equatable, Identifiable, Sendable {
     enum Before: Equatable, Sendable {
-        /// `wasOn` is nil when the repo did not have the server.
+        /// `wasOn` is nil when there was no repository override.
         case server(String, repo: String, wasOn: Bool?, exposure: Exposure?)
+        case computerDefault(String, wasOn: Bool)
         case pause(String, wasPaused: Bool)
     }
 
@@ -27,7 +28,13 @@ extension AppStore {
         case let .server(name, repo, wasOn?, exposure):
             setServer(name, in: repo, on: wasOn, exposure: exposure, since: undo.seen)
         case let .server(name, repo, nil, _):
-            takeOff(name, from: repo, since: undo.seen)
+            if server(name)?.defaultEnabled != nil {
+                inheritServer(name, in: repo, since: undo.seen)
+            } else {
+                takeOff(name, from: repo, since: undo.seen)
+            }
+        case let .computerDefault(name, wasOn):
+            setDefault(name, on: wasOn, since: undo.seen)
         case let .pause(name, wasPaused):
             setPaused(wasPaused, server: name, since: undo.seen)
         }

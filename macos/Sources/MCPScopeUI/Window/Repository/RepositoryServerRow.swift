@@ -55,8 +55,8 @@ private struct ServerWithSwitch: View {
                     HStack(spacing: 12) {
                         NameAndFact(name: server.name, fact: fact, hint: reason == nil ? fact?.reason : nil,
                                     isRunning: result?.isRunning == true, isNarrow: isNarrow)
-                        ServerModeMenu(server: server, repo: repo, label: "Changes to \(server.name)").frame(width: 118, alignment: .leading)
-                        stateAndSwitch(state).frame(width: 222, alignment: .trailing)
+                        ServerOptions(server: server, repo: repo)
+                        stateAndSwitch(state)
                     }
                 }
             }
@@ -75,13 +75,16 @@ private struct ServerWithSwitch: View {
             HStack(spacing: 5) {
                 if let glyph = state?.glyph { GlyphView(glyph: glyph, size: 12) }
                 // In a window behind another one all switches are grey, so a word also says that this one is off.
-                if let word = state?.word ?? (server.enabled ? nil : "Off") {
+                if let word = state?.word ?? (server.enabled ? (server.isGateway ? "Live" : nil) : "Off") {
                     Text(word).font(.detail).foregroundStyle(.detail).lineLimit(1)
                 }
             }
+            .frame(minWidth: 30, alignment: .trailing)
             .accessibilityHidden(true) // The switch says it too.
-            ServerSwitch(server: server, repo: repo, label: [server.name, state?.word].compactMap { $0 }.joined(separator: ", "))
+            ServerSwitch(server: server, repo: repo, label: [server.name, repo.slug, state?.word, server.isGateway ? "Live" : nil]
+                .compactMap { $0 }.joined(separator: ", "))
                 .controlSize(.small)
+                .help(server.isGateway ? "Live changes apply to running sessions." : repo.whenAgentsNotice)
         }
     }
 }
@@ -114,9 +117,67 @@ private struct NameAndFact: View {
                 }
             }
             .font(.detail).foregroundStyle(.detail).lineLimit(1)
-            .frame(width: isNarrow ? nil : 128, alignment: .leading)
+            .frame(width: isNarrow ? nil : 108, alignment: .leading)
         }
         .readsAs([name, fact?.spoken].compactMap { $0 }.joined(separator: ", "), hint: hint)
+    }
+}
+
+private struct ServerOptions: View {
+    @Environment(AppStore.self) private var store
+    let server: RepoServerRow
+    let repo: RepoRow
+
+    var body: some View {
+        let catalog = store.server(server.name)
+        let hasDefault = catalog.map(repo.canInherit) == true
+        let scope = server.inherited == false ? "This repo"
+            : server.inherited == nil && catalog?.defaultEnabled == true ? "Not applied" : "Mac default"
+        Menu {
+            RepositoryServerMenu(server: server, repo: repo)
+        } label: {
+            if hasDefault {
+                RowMenuLabel(title: scope, symbol: "chevron.down").font(.detail).foregroundStyle(.secondary)
+            } else {
+                Image(systemName: "ellipsis.circle").frame(width: 22, height: 22)
+            }
+        }
+        .rowMenu()
+        .frame(width: 98, alignment: .leading)
+        .accessibilityLabel("Options for \(server.name)")
+        .accessibilityValue(hasDefault ? scope : "")
+        .help("Change the scope or session settings for \(server.name)")
+    }
+}
+
+/// Reuse the same choices in the panel and the window. A user can pin the
+/// current value without first having to switch a working server off.
+struct ScopeChoices: View {
+    @Environment(AppStore.self) private var store
+    let server: RepoServerRow
+    let repo: RepoRow
+
+    var body: some View {
+        if let catalog = store.server(server.name), repo.canInherit(catalog) {
+            let follows = server.inherited ?? (catalog.defaultEnabled == false)
+            Section("Scope") {
+                Button {
+                    store.inheritServer(server.name, in: repo.slug)
+                } label: {
+                    let title = catalog.defaultEnabled == true ? "Use Mac Default (On)" : "Use Mac Default (Off)"
+                    if follows { Label(title, systemImage: "checkmark") } else { Text(title) }
+                }
+                .disabled(follows)
+                Button {
+                    store.setServer(server.name, in: repo.slug, on: server.enabled)
+                } label: {
+                    if server.inherited == false { Label("This Repository", systemImage: "checkmark") }
+                    else { Text(server.enabled ? "Keep On in This Repository" : "Keep Off in This Repository") }
+                }
+                .disabled(server.inherited == false)
+                Button("Edit Mac Defaults…") { store.leavePanel(for: .overview) }
+            }
+        }
     }
 }
 
@@ -126,6 +187,12 @@ private struct RepositoryServerMenu: View {
     let repo: RepoRow
 
     var body: some View {
+        ScopeChoices(server: server, repo: repo)
+        if let mode = store.mode(of: server, in: repo), mode.canChoose || server.isGateway {
+            Section("When to apply") {
+                ModeChoices(server: server, repo: repo, current: mode.current, label: "Changes to \(server.name)")
+            }
+        }
         Button("Show in Servers") { store.show(.servers(server.name)) }
         if store.hasSwitch(server, in: repo) {
             let reason = store.whyNotTested(server)
@@ -141,7 +208,9 @@ private struct RepositoryServerMenu: View {
             }
             CopyCommandButton(store.command(for: .serverInRepo(server: server.name, repo: repo.slug)))
         }
-        Divider()
-        Button("Remove from \(repo.slug)") { store.takeOff(server.name, from: repo.slug) }
+        if store.server(server.name)?.defaultEnabled != true, repo.servers.contains(where: { $0.name == server.name }) {
+            Divider()
+            Button("Remove Entry from \(repo.slug)") { store.takeOff(server.name, from: repo.slug) }
+        }
     }
 }

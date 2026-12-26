@@ -155,6 +155,7 @@ type AuthSettings struct {
 // so OAuth sign-in happens ONCE per account across all vendors. Local stdio servers
 // run directly under each agent client (never trapped in launchd).
 type ServerConfig struct {
+	DefaultEnabled   bool              `json:"default_enabled,omitempty"`
 	StdioMode        string            `json:"stdio_mode,omitempty"`
 	AllowDaemonStdio bool              `json:"allow_daemon_stdio,omitempty"`
 	Transport        string            `json:"transport"` // "http" | "stdio"
@@ -189,8 +190,9 @@ type RepoConfig struct {
 
 // ServerToggle enables or disables a catalog server for one repository.
 type ServerToggle struct {
-	Exposure string `json:"exposure,omitempty"`
-	Enabled  bool   `json:"enabled"`
+	Exposure  string `json:"exposure,omitempty"`
+	Enabled   bool   `json:"enabled"`
+	Inherited bool   `json:"inherited,omitempty"`
 }
 
 func (t ServerToggle) EffectiveExposure() string {

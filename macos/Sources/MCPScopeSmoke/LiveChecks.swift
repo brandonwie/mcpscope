@@ -85,6 +85,49 @@ extension MCPScopeSmoke {
         let named = help.firstMatch(of: #/The sections are (.+)\./#)?.1.split(separator: #/, | and /#).map(String.init) ?? []
         try expect(Set(named) == Set(Route.Section.allCases.map(\.rawValue)), "the places of the tool: \(named)")
         try await checkLiveService(cli, store)
+        try await checkWorktreeSwitches(cli, in: home)
+    }
+
+    /// Exercise the same review, confirmation and switch used in the window against a real linked checkout.
+    private static func checkWorktreeSwitches(_ cli: CLIRunner, in home: URL) async throws {
+        let root = home.appendingPathComponent("web-app"), checkout = home.appendingPathComponent("web-app-fix")
+        let git = try CLIRunner(binaryURL: URL(fileURLWithPath: "/usr/bin/git"))
+        _ = try await git.runRaw(["-C", root.path, "-c", "user.name=Example", "-c", "user.email=dev@example.com",
+                                  "-c", "commit.gpgSign=false", "commit", "--quiet", "--allow-empty", "-m", "Initial"])
+        _ = try await git.runRaw(["-C", root.path, "worktree", "add", "--quiet", "-b", "fix/layout", checkout.path])
+        let store = AppStore(backend: cli, preferences: AppPreferences(defaults: MemoryDefaults()))
+        await store.refresh().value
+        let parent = try value(of: store.repo("web-app"))
+        let tree = try value(of: parent.worktrees.first { $0.branch == "fix/layout" })
+        try expect(tree.owner == parent.slug, "the new checkout inherits its repository")
+        await store.reviewWorktree(tree, in: parent).value
+        let found = try value(of: store.scan.value?.repos.first)
+        try expect(found.canConnect && found.root == tree.path, "a separate worktree preview: \(found.checkError ?? found.refusal ?? "no plan")")
+        await store.connect(found).value
+        let question = try value(of: store.confirmation)
+        try expect(question.button == "Use Separate Switches" && store.repo("web-app-fix") == nil, "the preview writes nothing")
+        store.accept(question)
+        try await eventually("independent switches") { store.repo("web-app-fix") != nil && !store.isPending(.repo(tree.path)) }
+        await store.setServer("linear", in: "web-app-fix", on: false).value
+        let repos = try await cli.status().repos
+        let main = try value(of: repos.first { $0.slug == "web-app" })
+        let separate = try value(of: repos.first { $0.slug == "web-app-fix" })
+        try expect(main.worktrees.first { $0.path == tree.path }?.owner == separate.slug
+            && main.servers.first { $0.name == "linear" }?.enabled == true
+            && separate.servers.first { $0.name == "linear" }?.enabled == false, "the parent keeps its switch")
+
+        // The parent's override and the worktree's explicit off must both survive a computer-wide change.
+        await store.setDefault("linear", on: true).value
+        try expect(store.server("linear")?.defaultEnabled == true
+            && store.repo(separate.slug)?.servers.first { $0.name == "linear" }?.enabled == false, "the worktree keeps its explicit off")
+        await store.inheritServer("linear", in: separate.slug).value
+        let inherited = store.repo(separate.slug)?.servers.first { $0.name == "linear" }
+        try expect(inherited?.inherited == true && inherited?.enabled == true, "the worktree follows the computer again")
+        await store.setDefault("linear", on: false).value
+        let final = try await cli.status().repos
+        try expect(final.first { $0.slug == separate.slug }?.servers.contains { $0.name == "linear" } == false
+            && final.first { $0.slug == main.slug }?.servers.first { $0.name == "linear" }?.enabled == true,
+            "switching off the default keeps the parent override")
     }
 
     /// The tool puts a key in the place of a sign-in only when the user has agreed, and brings the sign-in back without the key.
@@ -175,6 +218,14 @@ extension MCPScopeSmoke {
         _ = try await cli.setKill(server: "linear", killed: true)
         try await eventually("a pause from the terminal") { store.server("linear")?.isPaused == true }
         print("MCPScopeSmoke: two changes from the terminal were in the store after \(ContinuousClock.now - begin)")
+        // Even a default that does not change the repository's explicit off must reach the app.
+        _ = try await cli.setDefault(server: "linear", enabled: true)
+        try await eventually("a computer default from the terminal") { store.server("linear")?.defaultEnabled == true }
+        try expect(store.repo("web-app")?.servers.first?.enabled == false && store.server("linear")?.isPaused == true,
+                   "neither an explicit off nor a pause is lost")
+        await store.setDefault("linear", on: false).value
+        try expect(try await cli.status().catalog.first { $0.name == "linear" }?.defaultEnabled == false,
+                   "the default set in the app reaches the terminal")
         // The app changes something, and the terminal shows it.
         await store.setPaused(false, server: "linear").value
         await store.setServer("linear", in: "web-app", on: true).value

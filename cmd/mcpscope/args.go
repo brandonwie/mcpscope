@@ -225,8 +225,8 @@ func checkArgs(want []placeholder, got []string) error {
 		if p.many {
 			return nil
 		}
-		// toggle and kill also take the older words true, false, 1 and 0.
-		if p.choices != nil && p.name != "on|off" && !slices.Contains(p.choices, got[i]) {
+		// parseSwitch also takes the older words true, false, 1 and 0.
+		if p.choices != nil && p.name != "on|off" && p.name != "on|off|inherit" && !slices.Contains(p.choices, got[i]) {
 			return usagef("%q is not one of %s%s", got[i], strings.Join(p.choices, ", "), didYouMean(got[i], p.choices))
 		}
 	}

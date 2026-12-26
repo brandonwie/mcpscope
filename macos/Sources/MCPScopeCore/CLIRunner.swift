@@ -314,6 +314,14 @@ public struct CLIRunner: Sendable {
         return try report(await runToEnd(args + ["--", repo, server, enabled ? "on" : "off"]))
     }
 
+    public func setDefault(server: String, enabled: Bool) async throws -> ToggleResult {
+        try report(await runToEnd(["default", "--json"] + manifestArgs() + ["--", server, enabled ? "on" : "off"]))
+    }
+
+    public func inheritServer(repo: String, server: String) async throws -> ToggleResult {
+        try report(await runToEnd(["toggle", "--json"] + manifestArgs() + ["--", repo, server, "inherit"]))
+    }
+
     public func setKill(server: String, killed: Bool) async throws -> KillResult {
         try decode(await change(["kill", "--json"] + manifestArgs() + ["--", server, killed ? "on" : "off"]))
     }
@@ -438,9 +446,10 @@ public struct CLIRunner: Sendable {
         guard exit.status != 0 else { return try decode(exit.stdout) }
         // The command still prints which files are in the way, and what helps.
         let error = failure(exit), result: AdoptResult? = try? decode(exit.stdout)
+        // A linked worktree also reports its owner's folder when the only obstacle is a file.
+        if let files = result?.blockedFiles, !files.isEmpty { throw BlockedFiles(files, message: error.localizedDescription) }
         if let folder = result?.usePath, !folder.isEmpty { throw WrongFolder(folderToUse: folder, message: error.localizedDescription) }
-        guard let files = result?.blockedFiles, !files.isEmpty else { throw error }
-        throw BlockedFiles(files, message: error.localizedDescription)
+        throw error
     }
 
     public func restore(backupID: String) async throws -> RestoreResult {
@@ -493,7 +502,7 @@ extension StatusSnapshot: Report { var namesProblem: Bool { !attention.isEmpty }
 extension DoctorReport: Report { var namesProblem: Bool { !ok } }
 extension VerifyReport: Report { var namesProblem: Bool { !ok } }
 extension AuditReport: Report { var namesProblem: Bool { summary.criticalCount + summary.warningCount > 0 } }
-extension ToggleResult: Report { var namesProblem: Bool { outdated != nil } }
+extension ToggleResult: Report { var namesProblem: Bool { outdated != nil || problem != nil } }
 extension DisallowResult: Report { var namesProblem: Bool { stillRuns != nil || outdated != nil } }
 extension ConfigFilesReport: Report { var namesProblem: Bool { error != nil || files.contains { $0.isLeftAlone || $0.state == .outOfDate } } }
 

@@ -28,10 +28,14 @@ public struct Seen: Equatable, Sendable {
         let mode: Exposure?
     }
     var expected: Switch?
+    var expectedDefault: Bool?
 
     func switchChanged(in status: StatusSnapshot) -> Bool {
+        if let expectedDefault { return status.catalog.first { $0.name == server }?.defaultEnabled != expectedDefault }
         guard let expected else { return false }
         let row = status.repos.first { $0.slug == repo }?.servers.first { $0.name == server }
+        // An inherited row and no row both mean there is no repository override.
+        if row?.inherited == true { return expected.enabled != nil }
         return row?.enabled != expected.enabled || (expected.mode != nil && (row?.exposure ?? "native") != expected.mode?.rawValue)
     }
 

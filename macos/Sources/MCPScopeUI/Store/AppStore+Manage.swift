@@ -127,6 +127,10 @@ extension AppStore {
     /// - Parameter seen: What the user has added before, for Undo.
     @discardableResult
     public func takeOff(_ server: String, from slug: String, since seen: Seen? = nil) -> Task<Void, Never> {
+        // Removing the override would grant access again on this computer.
+        if self.server(server)?.defaultEnabled == true {
+            return setServer(server, in: slug, on: false, exposure: nil, since: seen)
+        }
         let item = PendingItem.serverInRepo(server: server, repo: slug)
         let row = repo(slug)?.servers.first { $0.name == server }
         var after = self.seen(item)

@@ -48,10 +48,14 @@ package final class PanelModel {
     /// Fixes the places of the rows as soon as there are rows. Until then a new row can stand anywhere.
     package func holdRows() {
         guard order == nil, !store.repos.isEmpty else { return }
-        order = PanelOrder(store.repos, first: store.preferences.lastOpenedRepo)
+        order = initialOrder
     }
 
-    var places: PanelOrder { order ?? PanelOrder(store.repos, first: store.preferences.lastOpenedRepo) }
+    private var initialOrder: PanelOrder {
+        PanelOrder(store.repos, first: store.preferences.lastOpenedRepo, catalog: store.servers.map(\.name))
+    }
+
+    var places: PanelOrder { order ?? initialOrder }
 
     // MARK: The lines at the top
 
@@ -125,7 +129,15 @@ package final class PanelModel {
         return store.preferences.lastOpenedRepo.flatMap(store.repo) ?? repos.first
     }
 
-    package func servers(of repo: RepoRow) -> [RepoServerRow] { places.servers(of: repo) }
+    /// Keep small catalogs one click away. In a large catalog the search and the add menu
+    /// reach the remaining servers without burying all other repositories.
+    package func servers(of repo: RepoRow) -> [RepoServerRow] {
+        let order = places
+        guard order.showsCatalog && repo.hasSwitches else { return order.servers(of: repo) }
+        var visible = repo
+        visible.servers = store.switchRows(in: repo)
+        return order.servers(of: visible)
+    }
 
     package func toggle(_ slug: String) {
         if openRepo?.slug == slug {
@@ -135,7 +147,4 @@ package final class PanelModel {
             isRepoClosed = false
         }
     }
-
-    /// With many repositories a closed row has one line.
-    var hasShortRows: Bool { store.repos.count > 6 }
 }

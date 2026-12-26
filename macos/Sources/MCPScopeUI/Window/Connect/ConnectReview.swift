@@ -68,7 +68,13 @@ public struct ConnectReview: Equatable, Sendable {
             return gitProblem ?? "MCPScope needs Git to keep its own files out of your commits. Choose a repository, or run \u{201C}git init\u{201D} "
                 + "in this folder first."
         }
-        return obstacle ?? row.map(text(of:)) ?? textOfNewRepo
+        if let obstacle { return obstacle }
+        if let review = repo.worktreeReview {
+            return repo.options.readOnly
+                ? "This worktree shares the switches of \(review.owner). Connecting read only stops updates here."
+                : "This worktree starts with the switches of \(review.owner). Changes to its switches then apply only here."
+        }
+        return row.map(text(of:)) ?? textOfNewRepo
     }
 
     /// Why this folder outside Git needs something else than `git init`. The button Choose does what a command of MCPScope would do.
@@ -137,6 +143,7 @@ public struct ConnectReview: Equatable, Sendable {
     /// The button that connects the repo. Nil when that would change nothing or is not possible.
     public var button: String? {
         guard canConnect else { return nil }
+        if repo.worktreeReview != nil { return repo.options.readOnly ? "Connect Read Only…" : "Use Separate Switches…" }
         guard let row else { return repo.options.readOnly ? "Connect Read Only" : removesCopies ? "Connect…" : "Connect" }
         switch (row.isReadOnly, repo.options.readOnly) {
         case (true, true): return nil
@@ -180,8 +187,9 @@ public struct ConnectReview: Equatable, Sendable {
             // Next to a .mcp.json in Git, Claude Code gets its servers somewhere else. The option for that says where.
             let writes = repo.agents.filter { $0 != "claude" || !repo.offersOwnClaudeSettings }
             let leaves = row?.vendors.filter { !repo.agents.contains($0) } ?? []
+            let target = repo.worktreeReview == nil ? "this repository and its worktrees" : "this worktree only"
             return "MCPScope makes a backup first. "
-                + (writes.isEmpty ? "" : "Then it writes small config files for \(names(writes)) in this repository and its worktrees. "
+                + (writes.isEmpty ? "" : "Then it writes small config files for \(names(writes)) in \(target). "
                     + "Git ignores them. ")
                 + (leaves.isEmpty ? "" : "It removes its entries for \(names(leaves)). ")
                 + "The settings themselves stay in \(dataFolder)."

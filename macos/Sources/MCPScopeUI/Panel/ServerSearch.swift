@@ -1,3 +1,4 @@
+import Foundation
 import MCPScopeCore
 
 /// Finds servers in repositories by a few letters. Every word must fit the name of the server or the name of
@@ -21,11 +22,25 @@ package struct ServerSearch {
         return sum
     }
 
+    /// A branch can only lead to switches that actually apply to that checkout. Don't combine
+    /// words from two different branches into a match.
+    package func score(server: String, repo: String, worktrees: [Worktree]) -> Int? {
+        var best = score(server: server, repo: repo)
+        for tree in worktrees where tree.owner == repo {
+            let folder = (tree.path as NSString).lastPathComponent
+            let branch = tree.branch == "detached" ? nil : tree.branch
+            for name in [folder, branch].compactMap({ $0 }) where !name.isEmpty {
+                if let fit = score(server: server, repo: name), fit > (best ?? 0) { best = fit }
+            }
+        }
+        return best
+    }
+
     /// 4 for the whole name, 3 for its beginning, 2 for the beginning of a part of it, 1 for any other place.
     private static func fit(_ word: String, _ name: String) -> Int {
         if name == word { return 4 }
         if name.hasPrefix(word) { return 3 }
-        let startsPart = name.indices.contains { "-_.".contains(name[$0]) && name[name.index(after: $0)...].hasPrefix(word) }
+        let startsPart = name.indices.contains { "-_./".contains(name[$0]) && name[name.index(after: $0)...].hasPrefix(word) }
         return startsPart ? 2 : name.contains(word) ? 1 : 0
     }
 }

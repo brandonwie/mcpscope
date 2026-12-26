@@ -9,7 +9,8 @@ extension MCPScopeSmoke {
     static func checkStore() async throws {
         let checks: [@MainActor () async throws -> Void] = [
             checkRefresh, checkOldAnswers, checkLaunch, checkServiceThatEnds, checkFirstRun, checkSwitch, checkQuickSwitches,
-            checkMixedPause, checkCommandApproval, checkSignIn, checkEvents, checkActivityLog, checkConnect, checkImport, checkService, checkMigration,
+            checkComputerDefaults, checkDefaultUndo, checkMixedPause, checkCommandApproval, checkSignIn, checkEvents, checkActivityLog,
+            checkConnect, checkImport, checkService, checkMigration,
             checkResults, checkNotices, checkPlaces,
         ]
         for check in checks { try await check() }
@@ -262,6 +263,111 @@ extension MCPScopeSmoke {
                    "a server that is paused in every repo")
         try expect(store.overall == .needsAttention(1) && store.command(for: .server("notion")) == "mcpscope resume notion",
                    "a pause that the user chose is no alarm")
+    }
+
+    static func checkComputerDefaults() async throws {
+        let cli = FakeBackend(), store = makeStore(cli)
+        cli.serverFacts["sentry"] = ["default_enabled": false, "vendors": ["claude"]]
+        cli.on["docs-site"]?["sentry"] = false
+        cli.on["api"] = ["sentry": true]
+        cli.on["archive"] = [:]
+        cli.on["mobile"] = [:]
+        cli.on["gone"] = [:]
+        cli.repoFacts = ["archive": ["track_only": true], "mobile": ["vendors": ["codex"]], "gone": ["path_exists": false]]
+        let item = PendingItem.serverInRepo(server: "sentry", repo: "web-app")
+        func row(_ repo: String) -> RepoServerRow? { store.repo(repo)?.servers.first { $0.name == "sentry" } }
+        await store.refresh().value
+        try expect(store.server("notion")?.defaultEnabled == nil && row("docs-site")?.inherited == false,
+                   "an older server and an explicit off choice")
+
+        cli.held = ["default"]
+        let enable = store.setDefault("sentry", on: true)
+        try expect(store.isPending(.server("sentry")) && store.server("sentry")?.usedBy == ["api", "web-app"]
+            && row("web-app")?.inherited == true && row("web-app")?.exposure == "native"
+            && row("docs-site")?.enabled == false && row("api")?.inherited == false,
+                   "a native grant for the eligible repo only, with both existing choices intact")
+        let override = store.setServer("sentry", in: "web-app", on: false)
+        await store.refresh().value
+        try expect(row("web-app")?.enabled == false && row("web-app")?.inherited == false,
+                   "the queued override survives a refresh before the default is saved")
+        cli.release()
+        await enable.value
+        await override.value
+        store.undoLastSwitch()
+        try expect(row("web-app")?.inherited == true, "Undo restores inheritance right away")
+        try await eventually("Undo restores the inherited row in the helper") {
+            !store.isPending(item) && cli.inherited.contains("web-app/sentry")
+        }
+
+        await store.inheritServer("sentry", in: "docs-site").value
+        guard let docs = store.repo("docs-site"), let inherited = row("docs-site") else {
+            throw Failure(description: "expected the inherited server in docs-site")
+        }
+        try expect(inherited.inherited == true && store.lastSwitch?.text.hasSuffix("from the next session") == true
+            && store.canUseNow(inherited, in: docs), "using the default offers Undo and Use Now for new-session changes")
+        store.undoLastSwitch()
+        try await eventually("Undo brings the explicit off choice back") {
+            !store.isPending(.serverInRepo(server: "sentry", repo: "docs-site")) && row("docs-site")?.enabled == false
+        }
+
+        cli.failures["default"] = "could not write"
+        await store.setDefault("sentry", on: false).value
+        try expect(store.notices.last?.kind == .error && row("web-app")?.inherited == true && store.server("sentry")?.defaultEnabled == true,
+                   "a failed default restores the catalog and the inherited rows")
+        try expect(store.waitsForNewSession("sentry", in: "web-app") && store.waitsForNewSession("sentry", in: "docs-site"),
+                   "a failed default preserves both timing notes")
+        cli.failures = [:]
+        cli.outdated = "a file changed"
+        await store.setDefault("sentry", on: false).value
+        try expect(store.notices.last?.kind == .warning && row("web-app") == nil && row("api")?.enabled == true
+            && row("docs-site")?.enabled == false, "a saved default removes only inherited rows and reports late writes")
+        try expect(!store.waitsForNewSession("sentry", in: "web-app") && store.waitsForNewSession("sentry", in: "docs-site"),
+                   "a default change clears the old timing only for affected repositories")
+        cli.outdated = nil
+        await store.setServer("sentry", in: "web-app", on: true).value
+        store.undoLastSwitch()
+        try await eventually("Undo follows the off default even when there was no row") {
+            !store.isPending(item) && row("web-app") == nil && cli.count("toggle web-app sentry inherit") == 2
+        }
+        await store.setServer("sentry", in: "web-app", on: false).value
+        try expect(row("web-app")?.inherited == false && !store.waitsForNewSession("sentry", in: "web-app"),
+                   "pinning the current value only changes its source")
+        await store.setDefault("sentry", on: true).value
+        store.undoLastSwitch()
+        try await eventually("Undo restores the computer default and keeps the pinned choice") {
+            !store.isPending(.server("sentry")) && store.server("sentry")?.defaultEnabled == false && row("web-app")?.enabled == false
+        }
+    }
+
+    static func checkDefaultUndo() async throws {
+        let cli = FakeBackend(), store = makeStore(cli)
+        cli.serverFacts["sentry"] = ["default_enabled": true]
+        cli.on["api"] = ["sentry": true]
+        cli.inherited = ["api/sentry"]
+        await store.refresh().value
+        await store.setServer("sentry", in: "api", on: true).value
+        cli.gateway.insert("api/sentry")
+        store.undoLastSwitch()
+        try await eventually("Undo leaves a later Live choice alone after pinning inherited On") {
+            !store.isPending(.serverInRepo(server: "sentry", repo: "api"))
+                && store.repo("api")?.servers.first?.isGateway == true && store.notices.last?.kind == .warning
+        }
+        try expect(cli.count("toggle api sentry inherit") == 0, "Undo refused before changing the Live server")
+
+        // Both folders missed the grant while they were away. Neither had access before this click.
+        await store.setServer("sentry", in: "web-app", on: true).value
+        try expect(store.waitsForNewSession("sentry", in: "web-app"), "enabling an unapplied default is a new grant")
+        store.undoLastSwitch()
+        try await eventually("Undo turns off the new grant in a returning folder") {
+            !store.isPending(.serverInRepo(server: "sentry", repo: "web-app")) && cli.on["web-app"]?["sentry"] == false
+        }
+        await store.inheritServer("sentry", in: "docs-site").value
+        try expect(cli.inherited.contains("docs-site/sentry"), "the returning folder receives the default")
+        store.undoLastSwitch()
+        try await eventually("Undo turns off access after applying a missed default") {
+            !store.isPending(.serverInRepo(server: "sentry", repo: "docs-site")) && cli.on["docs-site"]?["sentry"] == false
+                && !cli.inherited.contains("docs-site/sentry")
+        }
     }
 
     static func checkMixedPause() async throws {

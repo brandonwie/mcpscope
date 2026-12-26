@@ -35,6 +35,30 @@ extension AppStore {
         }
     }
 
+    /// This choice is the one exception to a scan's usual preference for the main folder.
+    /// Never search below the worktree or substitute another folder, even on retry.
+    @discardableResult
+    package func reviewWorktree(_ worktree: Worktree, in repo: RepoRow) -> Task<Void, Never> {
+        let path = worktree.path, review = FoundRepo.WorktreeReview(owner: repo.slug, ownerPath: repo.fullPath)
+        guard !repo.slug.isEmpty, worktree.owner == repo.slug, path.hasPrefix("/"), path != repo.fullPath,
+              review.includes(path, in: repo), let current = self.repo(repo.slug), review.includes(path, in: current) else {
+            post(.warning, WorktreeChanged().localizedDescription)
+            return Task {}
+        }
+        guard show(.connect) else { return Task {} }
+        cancelScan()
+        let folder = URL(fileURLWithPath: path)
+        scannedFolder = folder
+        scan.value = nil
+        scan.error = nil
+        return load(\.scan) { [self] in
+            var found = FoundRepo(root: path)
+            found.worktreeReview = review
+            let checked = try await settled { await check(found) }
+            return FolderScan(folder: folder, repos: [checked], chosenPart: nil, skippedFolders: 0, warnings: [])
+        }
+    }
+
     /// Scans the folder that the user has dropped on the window, or the one that a link leads to. False when there is none, or
     /// more than one.
     public func scan(dropped items: [URL]) -> Bool {
@@ -105,6 +129,28 @@ extension AppStore {
         var errorDescription: String? { "MCPScope could not check this folder." }
     }
 
+    struct WorktreeChanged: LocalizedError {
+        var errorDescription: String? { "MCPScope could not verify this worktree. Refresh the repository and choose the worktree again." }
+    }
+
+    /// Ownership can change while the review or its confirmation is open. A bare repository's
+    /// first connected worktree can own the others, so Git's main folder alone cannot tell us.
+    func checkedAudit(for repo: FoundRepo) async throws -> RepoAudit {
+        if let review = repo.worktreeReview {
+            let rows = try await backend.status().repos
+            guard rows.contains(where: { review.includes(repo.root, in: $0) }),
+                  !rows.contains(where: { $0.fullPath == repo.root }) else { throw WorktreeChanged() }
+        }
+        let audits = try await backend.audit(repoPath: repo.root).repos
+        guard let audit = audits.first else { throw NoAudit() }
+        if let review = repo.worktreeReview {
+            guard audits.count == 1, audit.repoPath == repo.root, audit.gitRoot == repo.root,
+                  !audit.inManifest, audit.worktreeOf == review.owner, !audit.planSHA256.isEmpty,
+                  !audit.sources.contains(where: { $0.scope == "worktree" }) else { throw WorktreeChanged() }
+        }
+        return audit
+    }
+
     /// The folder to connect. Nil outside Git, and when an older CLI does not say it.
     private static func mainFolder(_ mainWorktree: String?, _ gitRoot: String?) -> String? {
         [mainWorktree, gitRoot].compactMap { $0 }.first { !$0.isEmpty }
@@ -151,7 +197,7 @@ extension AppStore {
         (repo.audit, repo.checkError, repo.plan, repo.refusal, repo.blockedFiles, repo.refusedClaudeFile) = (nil, nil, nil, nil, [], nil)
         repo.folderToUse = nil
         do {
-            guard let audit = try await backend.audit(repoPath: repo.root).repos.first else { throw NoAudit() }
+            let audit = try await checkedAudit(for: repo)
             repo.audit = audit
             repo.isInGit = audit.gitRoot.map { !$0.isEmpty } ?? repo.isInGit
             repo.row = repo.connectedSlug.flatMap(self.repo)
@@ -193,7 +239,8 @@ extension AppStore {
         var repo = checked
         // The files of a folder that somebody has moved or copied still lead to its old entry. The agents of that entry
         // are the first choice here too, and only the CLI knows them.
-        let hasOldEntry = isFirstLook && repo.row == nil && repo.files.contains { !$0.gitTracked && $0.servers.contains(where: \.routesThroughProxy) }
+        let hasOldEntry = isFirstLook && repo.row == nil && (repo.worktreeReview != nil
+            || repo.files.contains { !$0.gitTracked && $0.servers.contains(where: \.routesThroughProxy) })
         // The CLI takes no agent for "those from before" or for "all of them". Here it means that the user has to choose one,
         // and until then everything else about the plan stays true.
         guard hasOldEntry || !repo.lacksAgents else {
@@ -225,7 +272,8 @@ extension AppStore {
     private func firstOptions(for repo: FoundRepo) -> ConnectOptions {
         ConnectOptions(readOnly: !repo.isInGit || repo.isManagedByOtherTool && repo.row == nil,
                        usesOwnClaudeSettings: repo.offersOwnClaudeSettings,
-                       agents: repo.row.flatMap { $0.isReadOnly ? nil : $0.vendors } ?? Agent.connectable)
+                       agents: repo.row.flatMap { $0.isReadOnly ? nil : $0.vendors }
+                           ?? repo.worktreeReview.flatMap { self.repo($0.owner)?.vendors } ?? Agent.connectable)
     }
 
     subscript(found root: String) -> FoundRepo? {

@@ -52,7 +52,8 @@ func TestCompletion(t *testing.T) {
 		{"mcpscope on --manifest " + other + " ", "notion"},
 		{"mcpscope on --manifest=~/other.json ", "notion"},
 		{"mcpscope on --manifest /nonexistent ", ""},
-		{"mcpscope toggle web-app notion ", "on off"},
+		{"mcpscope default notion ", "on off"},
+		{"mcpscope toggle web-app notion ", "on off inherit"},
 		{"mcpscope toggle web-app notion on --exposure ", "native gateway"},
 		{"mcpscope open ", strings.Join(appSections, " ")},
 		{"mcpscope open servers ", servers},
@@ -201,7 +202,7 @@ complete -C "$argv[1]" | string replace -r '\t.*' ''`
 			"mcpscope open repos ":        "docs-site web-app",
 			"mcpscope on --repo=w":        "--repo=docs-site --repo=web-app",
 			"mcpscope adopt ":             "files",
-			"mcpscope toggle web-app x o": "on off",
+			"mcpscope toggle web-app x o": "on off inherit",
 		}},
 		{"fish", inFish, []string{"-n"}, map[string]string{
 			"mcpscope on no":                "notion",

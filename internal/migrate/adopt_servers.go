@@ -111,7 +111,7 @@ func (c *connection) pickServers() error {
 			return fmt.Errorf("unknown server %q in manifest catalog", name)
 		}
 		toggle := c.repo.Servers[name] // it keeps its mode
-		toggle.Enabled = true
+		toggle.Enabled, toggle.Inherited = true, false
 		c.repo.Servers[name], adopted[name] = toggle, true
 	}
 	sources, err := c.sources()
@@ -160,6 +160,19 @@ func (c *connection) pickServers() error {
 			if len(lost) > 0 && slices.Contains(c.repo.Vendors, src.Vendor) {
 				c.rep.Notes = append(c.rep.Notes, words.LostSettings(s.Name, src.ConfigPath, lost))
 			}
+		}
+	}
+	c.m.Repos[c.folder.Name] = c.repo
+	c.m.ApplyRepoDefaults(c.folder.Name)
+	c.repo = c.m.Repos[c.folder.Name]
+	for name, t := range c.was.Servers {
+		if t.Inherited && !c.repo.Servers[name].Enabled {
+			delete(adopted, name)
+		}
+	}
+	for name, t := range c.repo.Servers {
+		if t.Inherited && (!c.folder.Known || !c.was.Servers[name].Inherited) {
+			adopted[name] = true
 		}
 	}
 	if !c.ShadowOnly {
@@ -279,9 +292,9 @@ func (c *connection) reportServers(adopted map[string]bool, kept []keptServer) {
 // server, or the server was open to every vendor the repo had before. A server
 // kept to fewer vendors on purpose stays that way.
 func openServersToVendors(m *manifest.Manifest, repo manifest.RepoConfig, had []string, foundIn map[string][]string) {
-	for name := range repo.Servers {
+	for name, toggle := range repo.Servers {
 		srv, ok := m.Servers[name]
-		if !ok || len(srv.Vendors) == 0 {
+		if !ok || len(srv.Vendors) == 0 || toggle.Inherited {
 			continue
 		}
 		openToAll := len(had) > 0

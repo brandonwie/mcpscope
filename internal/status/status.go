@@ -90,6 +90,7 @@ type ServerInfo struct {
 // Server is one catalog row.
 type Server struct {
 	ServerInfo
+	DefaultEnabled    *bool      `json:"default_enabled,omitempty"`
 	URL               string     `json:"url,omitempty"` // to show, without the values that can be a key
 	ToolCount         int        `json:"tool_count"`
 	ReadOnlyToolCount int        `json:"readonly_tool_count"`
@@ -112,8 +113,9 @@ type Server struct {
 // RepoServer is one server of a repo.
 type RepoServer struct {
 	ServerInfo
-	Exposure string `json:"exposure"`
-	Enabled  bool   `json:"enabled"`
+	Exposure  string `json:"exposure"`
+	Enabled   bool   `json:"enabled"`
+	Inherited bool   `json:"inherited"`
 
 	agents []string // that get it from MCPScope here
 }
@@ -378,6 +380,9 @@ func describe(name string, srv manifest.ServerConfig) Server {
 		Account:   srv.Account,
 		Vendors:   srv.Vendors,
 	}}
+	if srv.SupportsDefault() {
+		row.DefaultEnabled = &srv.DefaultEnabled
+	}
 	row.EnvNames = slices.AppendSeq([]string{}, maps.Keys(srv.Env))
 	slices.Sort(row.EnvNames)
 	if srv.Transport == "stdio" {
@@ -442,6 +447,7 @@ func (s *Snapshot) addRepos(m *manifest.Manifest) {
 	}
 	s.t3, s.hasT3 = t3code.Read(), t3code.Home() != ""
 	trust := audit.LoadCodexTrust()
+	owners := map[string]string{}
 	s.Repos = make([]Repo, 0, len(m.Repos))
 	for _, slug := range slices.Sorted(maps.Keys(m.Repos)) {
 		r := m.Repos[slug]
@@ -456,7 +462,13 @@ func (s *Snapshot) addRepos(m *manifest.Manifest) {
 		row.AbsPath, row.PathExists = locate(r.Path)
 		row.Worktrees = worktrees(row.AbsPath)
 		if row.PathExists {
-			row.askCodex(m, trust)
+			folders := renderer.Folders(m, slug)
+			if !row.TrackOnly {
+				for _, dir := range folders {
+					owners[dir] = slug
+				}
+			}
+			row.askCodex(m, trust, folders[min(1, len(folders)):])
 		}
 		if i := slices.IndexFunc(s.unwritten, func(u broker.Unwritten) bool { return u.Repo == slug }); i >= 0 {
 			row.unwritten = s.unwritten[i]
@@ -473,11 +485,13 @@ func (s *Snapshot) addRepos(m *manifest.Manifest) {
 				ServerInfo: info,
 				Exposure:   r.Servers[name].EffectiveExposure(),
 				Enabled:    r.Servers[name].Enabled,
+				Inherited:  r.Servers[name].Inherited,
 				agents:     agentsWith(r, m.Servers[name]),
 			})
 		}
 		s.Repos = append(s.Repos, row)
 	}
+	s.setWorktreeOwners(owners)
 }
 
 // repairOfOldKeys returns the command that gives the config files of a repository the key of now, or "" when they have

@@ -128,12 +128,12 @@ var upToDate = fmt.Sprintf(`{"status":"ok","version":%q}`, version.Version)
 func TestSnapshotJSON(t *testing.T) {
 	home, path := fixture(t, &manifest.Manifest{
 		Servers: map[string]manifest.ServerConfig{
-			"linear":         {Transport: "http", URL: "https://mcp.example.com/linear?token=FAKE&team=web", AuthTier: "broker", BrokerID: "linear-eu"},
+			"linear":         {Transport: "http", URL: "https://mcp.example.com/linear?token=FAKE&team=web", AuthTier: "broker", BrokerID: "linear-eu", DefaultEnabled: true},
 			"notion":         {Transport: "http", URL: "https://mcp.example.com/notion", AuthTier: "vendor_managed"},
 			"postgres-local": {Transport: "stdio", Command: "docker", Args: []string{"run", "-e", "PGPASSWORD=hunter2hunter2", "postgres-mcp", "--password", "hunter2hunter2"}, Env: map[string]string{"PGUSER": "app", "PGPASSWORD": "${PGPASSWORD}"}},
 		},
 		Repos: map[string]manifest.RepoConfig{
-			"web-app":    {Path: "$HOME/web-app", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"linear": {Enabled: true}, "postgres-local": {}}},
+			"web-app":    {Path: "$HOME/web-app", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"linear": {Enabled: true, Inherited: true}, "postgres-local": {}}},
 			"api-server": {Path: "$HOME/api-server", Servers: map[string]manifest.ServerToggle{"linear": {Enabled: true}}},
 		},
 	})
@@ -190,16 +190,20 @@ func TestSnapshotJSON(t *testing.T) {
 		want string
 	}{
 		{"document", all, "attention broker_reachable broker_transport broker_url cache catalog cli_version daemon_commit daemon_outdated daemon_version has_legacy_home home_dir instance_id manifest_path repos revision socket_path version"},
-		{"remote server", doc.Catalog[0], "account_status auth_tier broker_alive broker_id connected env_names key_headers killed last_error name oauth_status readonly_tool_count token_expires_at tool_count transport url used_by"},
+		{"remote server", doc.Catalog[0], "account_status auth_tier broker_alive broker_id connected default_enabled env_names key_headers killed last_error name oauth_status readonly_tool_count token_expires_at tool_count transport url used_by"},
 		{"server without the daemon", doc.Catalog[1], "auth_tier broker_alive connected env_names key_headers killed name readonly_tool_count tool_count transport url used_by"},
-		{"local server", doc.Catalog[2], "allow_daemon_stdio args auth_tier broker_alive broker_id command connected env_names key_headers killed name readonly_tool_count stdio_mode tool_count transport used_by"},
+		{"local server", doc.Catalog[2], "allow_daemon_stdio args auth_tier broker_alive broker_id command connected default_enabled env_names key_headers killed name readonly_tool_count stdio_mode tool_count transport used_by"},
 		{"repo", top.Repos[1], "abs_path gateway_enabled path path_exists servers slug track_only vendors worktrees"},
-		{"remote server of a repo", doc.Repos[1].Servers[0], "auth_tier broker_alive broker_id enabled exposure killed name oauth_status transport"},
-		{"local server of a repo", doc.Repos[1].Servers[1], "allow_daemon_stdio args auth_tier broker_alive broker_id command enabled exposure killed name stdio_mode transport"},
+		{"remote server of a repo", doc.Repos[1].Servers[0], "auth_tier broker_alive broker_id enabled exposure inherited killed name oauth_status transport"},
+		{"local server of a repo", doc.Repos[1].Servers[1], "allow_daemon_stdio args auth_tier broker_alive broker_id command enabled exposure inherited killed name stdio_mode transport"},
 	} {
 		if got := strings.Join(slices.Sorted(maps.Keys(tc.got)), " "); got != tc.want {
 			t.Errorf("%s has the fields\n  %s\nwant\n  %s", tc.row, got, tc.want)
 		}
+	}
+	if doc.Catalog[0]["default_enabled"] != true || doc.Catalog[2]["default_enabled"] != false ||
+		doc.Repos[1].Servers[0]["inherited"] != true || doc.Repos[1].Servers[1]["inherited"] != false {
+		t.Error("status must distinguish computer defaults from repository choices")
 	}
 }
 

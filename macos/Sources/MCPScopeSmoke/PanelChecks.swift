@@ -288,12 +288,12 @@ extension MCPScopeSmoke {
         await store.refresh().value
         store.preferences.lastOpenedRepo = "docs-site"
         try expect(panel.repos.map(\.slug) == ["web-app", "docs-site"] && panel.openRepo?.slug == "docs-site", "another open repository at its place")
-        try expect(store.repo("web-app").map(panel.servers)?.map(\.name) == ["figma", "notion", "asana"], "a new server at the end")
+        try expect(store.repo("web-app").map(panel.servers)?.map(\.name) == ["figma", "notion", "sentry", "asana"], "a new server after the visible catalog")
 
-        try expect(!panel.hasLongLists, "no search field for a short list")
+        // The pick stays the same even when the catalog or the list of repositories refreshes.
         cli.on["docs-site"] = Dictionary(uniqueKeysWithValues: (1...11).map { ("server-\($0)", false) })
         await store.refresh().value
-        try expect(panel.hasLongLists, "a search field for more than 12 servers")
+        try expect(panel.openRepo?.slug == "docs-site", "keep the selected repository on refresh")
 
         let defaults = MemoryDefaults()
         AppPreferences(defaults: defaults).panelListHeight = 321
@@ -335,6 +335,30 @@ extension MCPScopeSmoke {
         await store.refresh().value
         panel.query = "server"
         try expect(panel.results.count == 12, "at most 12 results")
+
+        panel.query = ""
+        panel.toggle("docs-site")
+        panel.query = "notion"
+        try expect(found() == ["notion docs-site", "notion web-app"], "the new scope wins despite the frozen opening order")
+        try expect(panel.handle(.enter) && !panel.isOn("notion", in: "docs-site"), "Return changes the chosen repository")
+
+        cli.repoFacts["web-app"] = ["worktrees": [
+            ["branch": "feat/checkout", "path": "/tmp/checkout-box", "owner": "web-app"],
+            ["branch": "fix/login", "path": "/tmp/docs-site", "owner": "docs-site"],
+            ["branch": "old/unowned", "path": "/tmp/old"],
+        ]]
+        await store.refresh().value
+        panel.query = "notion checkout"
+        try expect(found() == ["notion web-app"], "an inherited branch finds its owner")
+        panel.query = "notion login"
+        try expect(found() == ["notion docs-site"], "a separately connected worktree never toggles its parent")
+        panel.query = "unowned"
+        try expect(found().isEmpty && store.repo("web-app")?.sharedWorktreeCount == 1, "unknown coverage gives no link or count")
+        cli.on["docs-site"] = [:]
+        await store.refresh().value
+        let empty = try value(of: store.repo("docs-site"))
+        let rows = store.switchRows(in: empty)
+        try expect(!rows.isEmpty && rows.allSatisfy { !$0.enabled } && empty.servers.isEmpty, "an empty repo offers off switches without writes")
     }
 
     /// Names that exist, but have no switch.
@@ -365,7 +389,7 @@ extension MCPScopeSmoke {
         cli.signedOut = []
         let (panel, store, host) = await makePanel(cli)
         try expect(panel.rows == [.repo("web-app"), .server("linear", repo: "web-app"), .server("notion", repo: "web-app"),
-                                  .server("playwright", repo: "web-app"), .repo("docs-site")], "the rows from top to bottom")
+                                  .server("playwright", repo: "web-app"), .server("sentry", repo: "web-app"), .repo("docs-site")], "the rows from top to bottom")
         try expect(panel.current == nil && !panel.handle(.enter) && panel.handle(.space) && !panel.handle(.right) && store.lastSwitch == nil,
                    "no key changes something without a highlight")
         _ = (panel.handle(.down), panel.handle(.down))

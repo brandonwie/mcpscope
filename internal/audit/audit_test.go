@@ -12,6 +12,30 @@ import (
 	_ "github.com/brandonwie/mcpscope/internal/testenv"
 )
 
+func TestDefaultChangesInvalidateAdoptionPreview(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	m := &manifest.Manifest{Servers: map[string]manifest.ServerConfig{}}
+	plan := func() string {
+		t.Helper()
+		report, err := Run(Options{RepoPath: root, HomeDir: home, Manifest: m})
+		if err != nil || len(report.Repos) != 1 {
+			t.Fatalf("audit: %v %#v", err, report)
+		}
+		return report.Repos[0].PlanSHA256
+	}
+	before := plan()
+	server := manifest.ServerConfig{Transport: "stdio", Command: "example"}
+	m.Servers["demo"] = server
+	if plan() != before {
+		t.Fatal("adding an unused server changed the preview")
+	}
+	server.DefaultEnabled = true
+	m.Servers["demo"] = server
+	if plan() == before {
+		t.Fatal("a newly granted default left the old adoption preview valid")
+	}
+}
+
 func TestAGYSourcesAndGlobalPlanHash(t *testing.T) {
 	home, repo := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
@@ -313,5 +337,11 @@ func TestOpenCodeOverrideAndWorktreeOwner(t *testing.T) {
 	rep, err := Run(Options{RepoPath: wt, HomeDir: base, Manifest: m})
 	if err != nil || rep.Repos[0].WorktreeOf != "app" {
 		t.Fatalf("worktree owner not found: %+v %v", rep, err)
+	}
+	// A separate read-only connection changes ownership without writing a file.
+	m.Repos["wt"] = manifest.RepoConfig{Path: wt}
+	again, err := Run(Options{RepoPath: wt, HomeDir: base, Manifest: m})
+	if err != nil || again.Repos[0].PlanSHA256 == rep.Repos[0].PlanSHA256 {
+		t.Fatalf("a stale worktree preview survived an ownership change: %v", err)
 	}
 }

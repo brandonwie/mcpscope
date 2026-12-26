@@ -16,6 +16,7 @@ final class FakeBackend: PartialBackend {
         "web-app": ["notion": true, "linear": true, "playwright": false], "docs-site": ["notion": true],
     ]
     var gateway: Set<String> = []
+    var inherited: Set<String> = []
     var paused: Set<String> = []
     var signedOut: Set<String> = ["linear"]
     /// Remote servers that let everybody in, and a call that such a server refused.
@@ -126,8 +127,11 @@ final class FakeBackend: PartialBackend {
         let repos = on.keys.sorted().map { slug -> [String: Any] in
             let row: [String: Any] = ["slug": slug, "path": "/tmp/\(slug)", "vendors": ["claude"], "gateway_enabled": true,
              "servers": on[slug]!.keys.sorted().map { name in
-                 server(name).merging(["enabled": on[slug]![name]!,
-                                       "exposure": gateway.contains("\(slug)/\(name)") ? "gateway" : "native"]) { $1 }
+                 var entry = server(name)
+                 entry["enabled"] = on[slug]![name]!
+                 entry["exposure"] = gateway.contains("\(slug)/\(name)") ? "gateway" : "native"
+                 if entry["default_enabled"] != nil { entry["inherited"] = inherited.contains("\(slug)/\(name)") }
+                 return entry
              }]
             return row.merging(repoFacts[slug] ?? [:]) { $1 }
         }
@@ -200,7 +204,46 @@ final class FakeBackend: PartialBackend {
         try await run("toggle \(repo) \(server) \(enabled ? "on" : "off")"
             + (exposure.map { " \($0)" } ?? "") + (approveStdio ? " approved" : ""))
         on[repo]?[server] = enabled
+        inherited.remove("\(repo)/\(server)")
         if exposure == "gateway" { gateway.insert("\(repo)/\(server)") }
+        if exposure == "native" { gateway.remove("\(repo)/\(server)") }
+        return try switchResult(repo: repo, server: server, enabled: enabled)
+    }
+
+    func setDefault(server: String, enabled: Bool) async throws -> ToggleResult {
+        try await run("default \(server) \(enabled ? "on" : "off")")
+        serverFacts[server, default: [:]]["default_enabled"] = enabled
+        let state = try snapshot()
+        if let row = state.catalog.first(where: { $0.name == server }) {
+            for repo in state.repos where on[repo.slug]?[server] == nil || inherited.contains("\(repo.slug)/\(server)") {
+                useDefault(row, in: repo)
+            }
+        }
+        return try switchResult(repo: "", server: server, enabled: enabled)
+    }
+
+    func inheritServer(repo: String, server: String) async throws -> ToggleResult {
+        try await run("toggle \(repo) \(server) inherit")
+        let state = try snapshot()
+        if let row = state.catalog.first(where: { $0.name == server }), let target = state.repos.first(where: { $0.slug == repo }) {
+            useDefault(row, in: target)
+        }
+        return try switchResult(repo: repo, server: server, enabled: on[repo]?[server] == true)
+    }
+
+    private func useDefault(_ server: CatalogServerRow, in repo: RepoRow) {
+        let key = "\(repo.slug)/\(server.name)"
+        gateway.remove(key)
+        if server.defaultEnabled == true && repo.canInherit(server) {
+            inherited.insert(key)
+            on[repo.slug]?[server.name] = true
+        } else {
+            inherited.remove(key)
+            on[repo.slug]?[server.name] = nil
+        }
+    }
+
+    private func switchResult(repo: String, server: String, enabled: Bool) throws -> ToggleResult {
         revision += 1
         let isLive = gateway.contains("\(repo)/\(server)")
         var payload: [String: Any] = ["repo": repo, "server": server, "enabled": enabled, "applies_to": isLive ? "live" : "new_sessions",

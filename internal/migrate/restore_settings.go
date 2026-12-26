@@ -116,7 +116,9 @@ func (r *restoration) entryWithout(before, after, now manifest.RepoConfig) manif
 	maps.Copy(entry.Servers, now.Servers)
 	for name, came := range after.Servers {
 		old, had := before.Servers[name]
-		if today, there := now.Servers[name]; there && had {
+		if today, there := now.Servers[name]; there && came.Inherited && !today.Inherited {
+			continue // a later repository choice supersedes the computer default
+		} else if there && had {
 			entry.Servers[name] = undone(old, came, today)
 		} else if !had {
 			delete(entry.Servers, name)
@@ -195,7 +197,10 @@ func (r *restoration) connect(name string, entry manifest.RepoConfig) {
 			}
 			r.next.Servers[server], r.back[server] = srv, srv
 		}
-		if toggle := entry.Servers[server]; toggle.EffectiveExposure() == "gateway" && !worksLive(srv, entry.Vendors) {
+		if toggle := entry.Servers[server]; toggle.Inherited && !srv.DefaultFor(entry) {
+			delete(entry.Servers, server)
+			r.skip("%s stayed off because it is no longer a default for this repository.", server)
+		} else if toggle.EffectiveExposure() == "gateway" && !worksLive(srv, entry.Vendors) {
 			toggle.Exposure = ""
 			entry.Servers[server] = toggle
 			r.skip("%s goes to new sessions now and not live, because its settings changed.", server)

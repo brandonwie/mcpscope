@@ -11,24 +11,18 @@ package struct SearchMiss: Equatable {
 extension PanelModel {
     package var isSearching: Bool { query.contains { !$0.isWhitespace } }
 
-    /// In a long list the search field is always there. In a short one it appears with the first letter.
-    package var hasLongLists: Bool {
-        store.repos.count > 6 || Set(store.repos.flatMap(\.servers).map(\.name)).count > 12
-    }
-
     /// Every server in every repository where it can be switched, the best match first.
     package var results: [SearchResult] {
         guard isSearching else { return [] }
-        let search = ServerSearch(query), places = places
+        let search = ServerSearch(query), places = places, selected = openRepo?.slug
         var found: [(result: SearchResult, rank: [Int])] = []
+        let worktrees = Dictionary(grouping: Set(repos.flatMap(\.worktrees)), by: \.owner)
         for (place, repo) in repos.enumerated() where repo.hasSwitches {
-            let others = store.addableServers(for: repo).map { RepoServerRow($0, enabled: false, exposure: nil) }
-            for server in repo.servers.filter({ store.hasSwitch($0, in: repo) }) + others {
-                guard let score = search.score(server: server.name, repo: repo.slug) else { continue }
-                // Of equal results the ones in the first repository come first, because that is where the user is.
-                // Only facts from the opening of the panel count, so a switch never moves a result.
+            for server in store.switchRows(in: repo) where store.hasSwitch(server, in: repo) {
+                guard let score = search.score(server: server.name, repo: repo.slug, worktrees: worktrees[repo.slug] ?? []) else { continue }
+                // The visible list stays still as repositories open. Return follows the current choice.
                 let isNew = !places.had(server.name, in: repo.slug)
-                found.append((SearchResult(server: server, repo: repo), [-score, min(place, 1), isNew ? 1 : 0, place]))
+                found.append((SearchResult(server: server, repo: repo), [-score, repo.slug == selected ? 0 : 1, isNew ? 1 : 0, place]))
             }
         }
         return found.sorted { a, b in

@@ -54,19 +54,28 @@ extension AppStore {
         let item = PendingItem.serverInRepo(server: server, repo: repo), key = ServerInRepo(server: server, repo: repo)
         let before = self.repo(repo)?.servers.first { $0.name == server }
         let isOnlyMode = before?.enabled == on && exposure != nil
+        let isPin = exposure == nil && (before?.inherited == true && before?.enabled == on
+            || before == nil && !on && self.server(server)?.defaultEnabled != nil)
         var after = self.seen(item)
-        after.expected = .init(enabled: on, mode: exposure ?? (before == nil ? .native : nil))
+        let resetsMode = before == nil || before?.inherited == true
+        after.expected = .init(enabled: on, mode: exposure ?? (resetsMode ? .native : nil))
+        let text: String
+        if isPin {
+            text = "\(repo) will keep \(server) \(on ? "on" : "off")"
+        } else if isOnlyMode {
+            text = "\(server) is \(exposure == .gateway ? "live" : "for new sessions") in \(repo)"
+        } else {
+            text = "\(server) is \(on ? "on" : "off") in \(repo)"
+        }
         let undo = SwitchUndo(
-            text: isOnlyMode
-                ? "\(server) is \(exposure == .gateway ? "live" : "for new sessions") in \(repo)"
-                : "\(server) is \(on ? "on" : "off") in \(repo)",
+            text: text,
             item: item,
-            before: .server(server, repo: repo, wasOn: before?.enabled, exposure: exposure == nil ? nil : before?.exposure.flatMap(Exposure.init)),
+            before: .server(server, repo: repo, wasOn: previousOverride(before, for: server),
+                            exposure: exposure == nil ? nil : before?.exposure.flatMap(Exposure.init)),
             seen: after
         )
         remember(undo)
-        final class Outcome { var isForNewSessions = false }
-        let outcome = Outcome()
+        let outcome = SwitchTiming()
         return change(item, failure: "Could not turn \(server) \(on ? "on" : "off") in \(repo)", edit: {
             $0.snapshot?.setServer(server, in: repo, on: on, exposure: exposure)
             $0.newSessionSwitches.remove(key)
@@ -79,17 +88,29 @@ extension AppStore {
                 }
                 let result = try await backend.toggle(repo: repo, server: server, enabled: on, exposure: exposure?.rawValue,
                                                       approveStdio: isApproved)
-                recordSwitchRender(result, in: repo)
-                warn(undo.text, about: item, after: result)
-                guard result.problem == nil, result.appliesTo != "live",
-                      result.render?.files.contains(where: \.stillStarts) != true else { return }
-                outcome.isForNewSessions = true
-                if !isOnlyMode, let place = switches.firstIndex(where: { $0.id == undo.id }) { switches[place].text += " from the next session" }
+                outcome.isForNewSessions = recordSwitch(result, for: undo, isPin: isPin, isOnlyMode: isOnlyMode)
             } catch {
                 forget(undo)
                 throw error
             }
         }
+    }
+
+    /// A missing folder may have missed a default grant. Undo must restore its effective Off state.
+    func previousOverride(_ row: RepoServerRow?, for name: String) -> Bool? {
+        guard let row else { return server(name)?.defaultEnabled == true ? false : nil }
+        return row.inherited == true ? nil : row.enabled
+    }
+
+    final class SwitchTiming { var isForNewSessions = false }
+
+    func recordSwitch(_ result: ToggleResult, for undo: SwitchUndo, isPin: Bool, isOnlyMode: Bool = false) -> Bool {
+        recordSwitchRender(result, in: result.repo)
+        warn(undo.text, about: undo.item, after: result)
+        guard !isPin, result.problem == nil, result.appliesTo != "live",
+              result.render?.files.contains(where: \.stillStarts) != true else { return false }
+        if !isOnlyMode, let place = switches.firstIndex(where: { $0.id == undo.id }) { switches[place].text += " from the next session" }
+        return true
     }
 
     /// The catalog servers that this repo does not have, for an Add menu.
@@ -454,12 +475,14 @@ extension StatusSnapshot {
         guard let r = repos.firstIndex(where: { $0.slug == slug }) else { return }
         if let s = repos[r].servers.firstIndex(where: { $0.name == name }) {
             repos[r].servers[s].enabled = on
+            if repos[r].servers[s].inherited == true { repos[r].servers[s].inherited = false }
             if let exposure {
                 repos[r].servers[s].exposure = exposure.rawValue
                 repos[r].servers[s].killed = catalog.first { $0.name == name }?.killed ?? false
             }
         } else if let server = catalog.first(where: { $0.name == name }) {
-            let row = RepoServerRow(server, enabled: on, exposure: (exposure ?? .native).rawValue)
+            var row = RepoServerRow(server, enabled: on, exposure: (exposure ?? .native).rawValue)
+            row.inherited = server.defaultEnabled.map { _ in false }
             repos[r].servers.insert(row, at: repos[r].servers.firstIndex { $0.name > name } ?? repos[r].servers.endIndex)
         }
         if let c = catalog.firstIndex(where: { $0.name == name }) {

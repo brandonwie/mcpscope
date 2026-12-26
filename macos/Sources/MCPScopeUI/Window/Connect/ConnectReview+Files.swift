@@ -56,6 +56,9 @@ extension ConnectReview {
         for start in ["MCPScope cannot connect this folder yet. ", "MCPScope cannot update its files. "] {
             if let found = audit.explanation.range(of: start) { return String(audit.explanation[found.upperBound...]) }
         }
+        // The audit advises against connecting an inherited worktree by default. Here the user
+        // deliberately chose separate switches, so let the dry run decide whether that is possible.
+        guard repo.worktreeReview == nil else { return nil }
         return row == nil && audit.recommendedAction == "none" && !audit.explanation.isEmpty ? audit.explanation : nil
     }
 
@@ -157,8 +160,11 @@ extension ConnectReview {
 
     /// The worktrees, which get the same files. In a new repo MCPScope has seen only those that have settings.
     public var worktrees: String? {
-        let all = (row?.worktrees ?? []).map { ($0.path as NSString).lastPathComponent }.sorted()
-        guard all.isEmpty else { return all.joined(separator: ", ") }
+        guard repo.worktreeReview == nil else { return nil }
+        if let row {
+            let shared = row.worktrees.filter { $0.owner == row.slug }.map { ($0.path as NSString).lastPathComponent }.sorted()
+            return shared.isEmpty ? nil : shared.joined(separator: ", ")
+        }
         // The scan of a subfolder has not seen them, but the check has.
         let checked = (repo.audit?.sources ?? []).compactMap { worktree(of: $0.configPath) }
         let own = Set(repo.parts.filter(\.isWorktree).map(folder) + checked).sorted()

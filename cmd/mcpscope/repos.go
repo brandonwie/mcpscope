@@ -519,13 +519,14 @@ func (r *newRepo) apply(m *manifest.Manifest) error {
 		turnOn(repo, name)
 	}
 	m.Repos[r.slug], r.trust = repo, audit.LoadCodexTrust().Of(repo)
+	m.ApplyRepoDefaults(r.slug)
 	return nil
 }
 
 // turnOn keeps how the agents of a repository get a server.
 func turnOn(repo manifest.RepoConfig, server string) {
 	toggle := repo.Servers[server]
-	toggle.Enabled = true
+	toggle.Enabled, toggle.Inherited = true, false
 	repo.Servers[server] = toggle
 }
 

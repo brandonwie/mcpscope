@@ -1,7 +1,7 @@
 import MCPScopeCore
 import SwiftUI
 
-/// Answers "is everything fine?", then five facts, then what the agents did last.
+/// Service-wide controls belong here. Repository switches stay on their own pages.
 struct OverviewView: View {
     @Environment(AppStore.self) private var store
 
@@ -12,7 +12,12 @@ struct OverviewView: View {
                 if store.isFirstStart {
                     Divider()
                     OverviewFirstSteps().overviewWidth()
-                } else if !store.repos.isEmpty {
+                }
+                if store.servers.contains(where: { $0.defaultEnabled != nil }) {
+                    Divider()
+                    MacDefaults().padding(Theme.pageEdge).overviewWidth()
+                }
+                if !store.repos.isEmpty {
                     Divider()
                     FactStrip().overviewWidth()
                     Divider()

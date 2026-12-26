@@ -170,6 +170,22 @@ func withServers(m *manifest.Manifest) *manifest.Manifest {
 func (f *folder) planHash() string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%s\x00", f.RepoPath)
+	// A checkout may get its own entry between preview and confirmation without
+	// any file changing. The locked adoption must still reject the old plan.
+	if f.WorktreeOf != "" {
+		fmt.Fprintf(h, "owner:%s\x00%s\x00", f.WorktreeOf, jsonDigest(f.m.Repos[f.WorktreeOf]))
+	}
+	// A default can introduce a new server even when the folder is empty.
+	// Don't invalidate previews for an unrelated change to a catalog entry.
+	for _, name := range slices.Sorted(maps.Keys(f.m.Servers)) {
+		srv := f.m.Servers[name]
+		if sw, exists := f.repo.Servers[name]; exists && !sw.Inherited {
+			continue
+		}
+		if srv.DefaultEnabled && srv.SupportsDefault() {
+			fmt.Fprintf(h, "default:%s\x00%s\x00", name, jsonDigest(srv))
+		}
+	}
 	sources := append(slices.Clone(f.Sources), f.globals...)
 	slices.SortStableFunc(sources, func(a, b ScopeSource) int { return strings.Compare(a.ConfigPath, b.ConfigPath) })
 	for _, s := range sources {

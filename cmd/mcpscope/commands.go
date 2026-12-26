@@ -90,6 +90,14 @@ func everydayCommands() []command {
 			example: "mcpscope off notion --repo web-app",
 		},
 		{
+			name: "default", args: "<server> <on|off>", setup: setupDefault,
+			summary: "Choose a server default for this computer",
+			about: `Applies to connected and future repositories whose agents can use the server. A repository's
+own on or off choice takes priority. To follow the default again, run mcpscope toggle <repo> <server> inherit.
+This does not resume a paused server or give the service permission to run a local command.`,
+			example: "mcpscope default notion on",
+		},
+		{
 			name: "pause", args: "<server>", setup: setupPause(true),
 			summary: "Stop calls to a server through MCPScope",
 			about:   "MCPScope stops its calls at once. Commands that agents run directly keep working. Turn them off in those repositories and end running chats. No config file changes.",
@@ -305,9 +313,10 @@ state folder, port and repositories. Press Ctrl-C to stop. A second Ctrl-C stops
 func advancedCommands() []command {
 	return []command{
 		{
-			name: "toggle", args: "<repo> <server> <on|off>", setup: setupToggle,
+			name: "toggle", args: "<repo> <server> <on|off|inherit>", setup: setupToggle,
 			summary: "Turn a server on or off in a repository, and choose how agents get it",
 			about: `mcpscope on and mcpscope off are shorter, and they know the repository around the current folder.
+Use inherit to clear this repository's choice and follow the computer default with native exposure.
 With --exposure native, agents see the server itself, in new sessions. With gateway, running
 agents reach it live, through the gateway. Name the repository as mcpscope status shows it.`,
 			example: "mcpscope toggle web-app notion on --exposure gateway",

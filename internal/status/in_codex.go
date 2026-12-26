@@ -18,7 +18,7 @@ type codexRow struct {
 	leftOut      []string              // the servers that are on, and off there
 }
 
-func (r *Repo) askCodex(m *manifest.Manifest, trust *audit.CodexTrust) {
+func (r *Repo) askCodex(m *manifest.Manifest, trust *audit.CodexTrust, covered []string) {
 	repo, own := m.Repos[r.Slug], trust.Servers()
 	r.trust = trust.Of(repo)
 	r.clashes = own.Clashes(m, r.Slug, r.AbsPath)
@@ -26,7 +26,7 @@ func (r *Repo) askCodex(m *manifest.Manifest, trust *audit.CodexTrust) {
 	r.leftOut = own.LeftOut(m, r.Slug, r.AbsPath)
 	folders := []string{r.AbsPath}
 	// Only the main folder answers for its worktrees.
-	for _, dir := range audit.CoveredWorktrees(m, r.AbsPath, repo) {
+	for _, dir := range covered {
 		folders = append(folders, dir)
 		if r.trust == audit.Trusted && trust.In(dir) == audit.Refused {
 			r.refusedTrees = append(r.refusedTrees, dir)

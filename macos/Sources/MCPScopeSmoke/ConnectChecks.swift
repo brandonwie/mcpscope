@@ -14,6 +14,7 @@ extension MCPScopeSmoke {
         try await checkFirstChoices()
         try await checkNewRepos()
         try await checkWorktrees()
+        try await checkSeparateSwitches()
         try await checkConnecting()
         try await checkOldReviews()
         try await checkSharedSettings()
@@ -429,7 +430,7 @@ extension MCPScopeSmoke {
         func note(_ folder: String, _ agent: String) -> [String: Any] {
             FolderBackend.conflict(direct, agent, server: "notion").merging(["repo_config_path": FolderBackend.path(folder)]) { $1 }
         }
-        cli.connect("web-app", agents: Agent.connectable, worktrees: ["web-app-two", "web-app-one"])
+        cli.connect("web-app", agents: Agent.connectable, worktrees: ["web-app-two", "web-app-one"], worktreeOwner: "web-app")
         cli.plans = [:]
         cli.facts["web-app"]?["conflicts"] = [note("web-app-one/.codex/config.toml", "codex"), note("web-app-two/.mcp.json", "claude")]
         review = try await self.review("web-app", store)
@@ -438,6 +439,77 @@ extension MCPScopeSmoke {
         cli.facts["web-app"]?["conflicts"] = [note("web-app/.cursor/mcp.json", "cursor"), note("web-app-two/.mcp.json", "claude")]
         try expect(try await self.review("web-app", store).notes
             == ["notion goes to its server directly here and in web-app-two, not through MCPScope (Claude Code and Cursor)."], "the same server in two places")
+        cli.connect("web-app", agents: Agent.connectable, worktrees: ["web-app-one", "web-app-two"])
+        try expect(try await self.review("web-app", store).worktrees == nil, "scanned folders cannot imply ownership")
+    }
+
+    static func checkSeparateSwitches() async throws {
+        let cli = FolderBackend(), store = makeStore(cli)
+        let main = "web-app", name = "web-app-fix", path = FolderBackend.path(name)
+        func link(_ owner: String?) {
+            cli.connect(main, agents: ["claude"], worktrees: [name, "web-app-other"], worktreeOwner: owner)
+        }
+        link(main)
+        await store.refresh().value
+        guard let row = store.repo(main), let tree = row.worktrees.first else { throw Failure(description: "expected a worktree") }
+        let audit = ["main_worktree": FolderBackend.path(main), "worktree_of": main, "recommended_action": "none",
+                     "explanation": "MCPScope already keeps this worktree up to date."]
+        let risks = [["code": "worktree", "message": "This worktree will have its own switches."]]
+        cli.facts[name] = audit
+        cli.plans[name] = ["risks": risks, "use_path": FolderBackend.path(main), "agents": ["claude"]]
+
+        // Neither the previous scan nor a change since the last refresh may select the main folder.
+        _ = try await scan(name, store)
+        cli.calls = []
+        link("another")
+        await store.reviewWorktree(tree, in: row).value
+        try expect(try currentReview(store).isBlocked && cli.calls == ["status"], "a new owner stops the review before the audit")
+        link(main)
+        cli.facts[name]?["git_root"] = FolderBackend.path(main)
+        await store.reviewWorktree(tree, in: row).value
+        try expect(try currentReview(store).isBlocked && cli.adopts.isEmpty, "a folder inside another root cannot be split off")
+        cli.facts[name] = audit
+        cli.plans[name]?["risks"] = []
+        await store.reviewWorktree(tree, in: row).value
+        try expect(try currentReview(store).isBlocked, "a dry run without explicit worktree confirmation cannot proceed")
+        cli.plans[name]?["risks"] = risks
+        cli.facts[name]?["migration_state"] = "foreign_managed"
+        cli.plans[name]?["agents"] = [String]()
+        await store.reviewWorktree(tree, in: row).value
+        let foreign = try currentReview(store).repo
+        try expect(foreign.options.readOnly && foreign.options.agents == ["claude"], "even a read-only preview keeps the owner's agents")
+        cli.facts[name] = audit
+        cli.plans[name]?["agents"] = ["claude"]
+        await store.reviewWorktree(tree, in: row).value
+        let review = try currentReview(store)
+        try expect(store.route == .connect && store.scan.value?.repos.map(\.root) == [path] && review.worktrees == nil
+            && review.repo.agents == ["claude"] && review.button == "Use Separate Switches…"
+            && review.effect(dataFolder: "").contains("this worktree only"), "a deliberate review with the inherited agents")
+        let chosen = try await choose(store) { $0.setAgent("codex", on: true) }
+        await store.connect(chosen.repo).value
+        guard let question = store.confirmation else { throw Failure(description: "expected the worktree question") }
+        try expect(question.message == risks.first?["message"] && !cli.calls.contains("scan")
+            && !cli.calls.contains("audit web-app") && cli.adopts.allSatisfy { $0.hasPrefix("adopt web-app-fix dry-run") },
+            "only the chosen worktree is reviewed, without a write")
+        link(nil)
+        store.accept(question)
+        try await eventually("the worktree changed during confirmation") { !store.isPending(.repo(path)) }
+        try expect(try currentReview(store).isBlocked && cli.adopts.allSatisfy { $0.contains("dry-run") },
+                   "losing ownership during confirmation stops the write")
+        link(main)
+        await store.refresh().value
+        await store.reviewWorktree(tree, in: row).value
+        let again = try await choose(store) { $0.setAgent("codex", on: true) }
+        await store.connect(again.repo).value
+        guard let current = store.confirmation else { throw Failure(description: "expected a fresh worktree question") }
+        cli.duringConnect = { [unowned cli] in
+            cli.facts[name] = nil
+            cli.plans[name] = nil
+        }
+        store.accept(current)
+        try await eventually("the worktree is connected separately") { store.repo(name) != nil && !store.isPending(.repo(path)) }
+        try expect(cli.confirmed == ["worktree"] && store.repo(name)?.vendors == ["claude", "codex"] && store.repo(main)?.vendors == ["claude"]
+            && cli.adopts.filter { !$0.contains("dry-run") }.count == 1, "one confirmed change with the selected agents")
     }
 
     static func checkConnecting() async throws {
@@ -904,6 +976,7 @@ private final class FolderBackend: PartialBackend {
     var blocked: [String: [[String: String]]] = [:]
     /// "connect web-app" fails only when it is no dry run, and after this.
     var duringConnect: () -> Void = {}
+    var confirmed: [String] = []
     var candidates: [[String: Any]] = []
     var hints: [String] = []
     var warnings: [String] = []
@@ -955,10 +1028,16 @@ private final class FolderBackend: PartialBackend {
     }
 
     /// Without agents it is connected read only.
-    func connect(_ slug: String, agents: [String], at folder: String? = nil, isOn: Bool = true, worktrees: [String] = []) {
+    func connect(_ slug: String, agents: [String], at folder: String? = nil, isOn: Bool = true, worktrees: [String] = [],
+                 worktreeOwner: String? = nil) {
+        let trees = worktrees.map { folder in
+            var tree = ["path": Self.path(folder)]
+            tree["owner"] = worktreeOwner
+            return tree
+        }
         rows[slug] = ["slug": slug, "path": Self.path(folder ?? slug), "vendors": agents, "gateway_enabled": true, "servers": [
             ["name": "notion", "broker_alive": true, "killed": false, "transport": "http", "auth_tier": "broker", "enabled": isOn, "exposure": "native"],
-        ], "worktrees": worktrees.map { ["path": Self.path($0)] }]
+        ], "worktrees": trees]
         connected.insert(folder ?? slug)
     }
 
@@ -1018,6 +1097,7 @@ private final class FolderBackend: PartialBackend {
             throw CLIRunnerError.executionFailed(code: 1, stderr: "words that the app does not know")
         }
         if !dryRun {
+            confirmed = confirm
             duringConnect()
             if let error = errors["connect \(name)"] { throw CLIRunnerError.executionFailed(code: 1, stderr: error) }
             connect(name, agents: agents)

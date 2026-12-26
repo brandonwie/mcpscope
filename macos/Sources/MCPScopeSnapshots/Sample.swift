@@ -226,6 +226,7 @@ final class Sample: PartialBackend {
         guard mood != .unreadable, mood != .lost || reads == 1 else { throw Refusal.read }
         let catalog = servers.map { server -> [String: Any] in
             var row = facts(server)
+            if server.tier != "vendor_managed" { row["default_enabled"] = server.name == "github" }
             row["url"] = server.url
             row["tool_count"] = isRunning ? server.tools : 0
             row["readonly_tool_count"] = server.tools / 2
@@ -240,10 +241,10 @@ final class Sample: PartialBackend {
             ["slug": repo.slug, "path": "$HOME/dev/\(repo.slug)", "abs_path": NSHomeDirectory() + "/dev/\(repo.slug)", "path_exists": true,
              "vendors": readOnly.contains(repo.slug) ? [] : repo.slug == "docs-site" ? ["claude", "codex"] : ["claude", "codex", "agy", "opencode"],
              "gateway_enabled": true, "track_only": readOnly.contains(repo.slug),
-             "worktrees": (worktrees[repo.slug] ?? []).map { ["path": NSHomeDirectory() + "/dev/" + $0.folder, "branch": $0.branch] },
+             "worktrees": (worktrees[repo.slug] ?? []).map { ["path": NSHomeDirectory() + "/dev/" + $0.folder, "branch": $0.branch, "owner": repo.slug] },
              "servers": repo.servers.map { entry in
                  facts(servers.first { $0.name == name(entry) }!)
-                     .merging(["enabled": isOn(entry), "exposure": ["notion", "postgres-local"].contains(name(entry)) ? "gateway" : "native"]) { $1 }
+                     .merging(["enabled": isOn(entry), "inherited": entry == "github", "exposure": ["notion", "postgres-local"].contains(name(entry)) ? "gateway" : "native"]) { $1 }
              }] as [String: Any]
         }
         return try answer([

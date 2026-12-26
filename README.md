@@ -57,7 +57,7 @@ In the window:
 1. In **Connect**, import the servers your agents already use. If there are none, open **Servers** > **Add Server…**.
 2. In **Connect**, drop a Git repository on the page. Review the changes and press **Connect**.
    For a bare repository, choose the worktree that MCPScope suggests.
-3. Open the repository page. Under **Add Server…**, choose a server and then **In New Sessions**.
+3. Open the repository and turn on a server. Use **Share with** to choose the agents that get it.
 4. Press **Sign In** if prompted. Start a new agent session in the repository.
 
 In the terminal, first check what your agents already have. The second command imports those servers.
@@ -108,6 +108,32 @@ web-app  ~/dev/web-app  all agents
 
 ## Everyday use
 
+Open the menu bar, choose a repository and flip a switch. The panel remembers your last repository.
+Type a server, repository, branch or worktree folder name to search. Check the repository beside the
+result before pressing Return. Escape clears the search.
+
+Choose the scope once, then use the switch.
+
+- **Defaults on This Mac** in **Overview** sets the starting choice for eligible repositories on this
+  computer, including future connections. Missing folders are skipped. When a folder returns, choose **Not applied** >
+  **Use Mac Default** to opt in. A server starts off by default. Turning it on here can add
+  it to several repositories at once. Defaults use **In New Sessions**.
+- **This repo** means a repository has its own choice. Flipping a repository switch sets an override.
+  Existing on and off choices stay in place when you change a default. Choose **This repo** >
+  **Use Mac Default** to follow the computer again. The menu also lets you keep the current value
+  as an override without flipping the switch twice.
+- **Pause Across Repositories** in the menu bar lets you pause a server across repositories.
+  Resume it to restore access where it was enabled. A pause preserves both defaults and overrides.
+  For **Live only** servers, agents can still run their commands directly.
+
+For example, these commands turn on a default, keep one repository off, then return it to the default.
+
+```sh
+mcpscope default linear on
+mcpscope off linear --repo web-app
+mcpscope toggle web-app linear inherit
+```
+
 <p align="center">
   <img src="docs/images/panel.png" align="top" width="270" alt="The panel in the menu bar: the state in the first line, and below it the repositories with a switch for each server">
   <img src="docs/images/window-overview.png" align="top" width="540" alt="The Overview page of the window: the state of MCPScope and the last requests of your agents">
@@ -117,10 +143,11 @@ web-app  ~/dev/web-app  all agents
 | --- | --- | --- | --- |
 | see if everything works | the first line | **Overview** | `mcpscope status` |
 | turn a server on or off in a repository | its switch | its switch, on the page of the repository | `mcpscope on linear`<br>`mcpscope off linear` |
-| pause a server where MCPScope handles its calls | **Pause a Server Everywhere** | **Servers** > the server > **Pause Everywhere** | `mcpscope pause notion`<br>`mcpscope resume notion` |
+| set a computer default | **Mac Defaults** | **Overview** > **Defaults on This Mac** | `mcpscope default linear on` |
+| pause or resume a server across repositories | **Pause Across Repositories** | **Servers** > the server > **Pause Everywhere** | `mcpscope pause notion`<br>`mcpscope resume notion` |
 | sign in again | **Sign In** | **Servers** > the server > **Sign In** | `mcpscope login notion` |
 | add a server to MCPScope, or remove it | | **Servers** > **+** > **Add Server…**<br>**Servers** > the server > **More** > **Remove Server…** | `mcpscope add playwright -- npx -y @playwright/mcp`<br>`mcpscope remove playwright` |
-| choose the agents of a repository | | **Agents**, on the page of the repository | `mcpscope agents claude codex` |
+| choose the agents of a repository | | **Share with** on the repository page | `mcpscope agents claude codex` |
 | disconnect a repository | | the three dots on its page > **Disconnect and Remove Entries…** | `mcpscope remove-repo web-app --clean` |
 | see what your agents ask for | | **Activity** | `mcpscope activity --follow` |
 | find out what is wrong | | **Health** | `mcpscope doctor` |
@@ -159,7 +186,7 @@ With `stdio_mode` set to `direct`, a pause reaches only **Live** uses of that se
 agents run the command themselves. Turn it off in those repositories to stop new chats from using it.
 End existing chats to stop their copies.
 
-On the page of a repository, each server has a menu with two choices. With **In New Sessions**, your agent loads the
+Open the menu beside a repository switch to change when it takes effect. With **In New Sessions**, your agent loads the
 tools of the server when a session starts. With **Live**, your agent has three tools from the entry `mcpscope`, and it
 uses them to find and call the tools of all **Live** servers. In the terminal, `mcpscope on` uses **In New Sessions**
 for a new server, and `mcpscope toggle web-app linear on --exposure gateway` uses **Live**.
@@ -184,8 +211,11 @@ when a server stops responding. Check `mcpscope status` for the missing page.
   [replace it](SECURITY.md#what-it-opens).
 - **Git can replace ignored files without asking.** Keep a copy of your own changes. MCPScope can recover servers
   it saw before Git replaced the file. Run `mcpscope doctor` for the backup ID.
-- **Worktrees share the repository's switches.** The service writes files for new worktrees. For separate switches,
-  use `mcpscope adopt ~/dev/web-app-hotfix --confirm worktree`. Disconnect it to inherit the main settings again.
+- **Worktrees share switches by default.** The service writes files for new worktrees. Open **Worktrees** on the
+  repository page to see which folders share its switches. Choose **Shared** > **Use Separate Switches…**
+  to review a worktree and give it its own switches. It starts with a copy of the current choices.
+  You can also use `mcpscope adopt ~/dev/web-app-hotfix --confirm worktree`. Disconnect the separate
+  worktree to follow its original repository again.
 - **Read only.** `mcpscope adopt ~/dev/docs-site --shadow` shows the servers without writing files there.
   If two copies of MCPScope manage the same folder, disconnect it on one computer without `--clean`.
 

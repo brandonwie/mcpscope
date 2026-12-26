@@ -32,6 +32,7 @@ struct PanelServerRow: View {
         .modifier(RowLight(isHighlighted: isHighlighted))
         .contentShape(Rectangle())
         .contextMenu {
+            ScopeChoices(server: server, repo: repo)
             Button("Show in MCPScope") { store.leavePanel(for: .servers(server.name)) }
             if hasSwitch { CopyCommandButton(store.command(for: item)) }
         }
@@ -54,7 +55,7 @@ struct PanelServerRow: View {
             // The names are what people look for, so the word beside them gets shorter first, and then it goes. The
             // symbol, the button or the line about Undo says the same.
             ViewThatFits(in: .horizontal) {
-                words(state?.word, quiet: isQuiet(state))
+                words(state?.word ?? (server.isGateway && server.enabled ? "Live" : nil), quiet: isQuiet(state))
                 words(state?.shortWord, quiet: isQuiet(state))
                 words(nil, quiet: isQuiet(state)).help(sentence(state))
                 words(isResult ? nil : state?.shortWord, quiet: isQuiet(state), cutsNames: true).help(sentence(state))
@@ -113,7 +114,8 @@ struct PanelServerRow: View {
 
     /// Everything that the row says, except whether the switch is on.
     private func sentence(_ state: ServerState?) -> String {
-        [isResult ? "\(server.name) in \(repo.slug)" : server.name, state?.word].compactMap { $0 }.joined(separator: ", ")
+        ["\(server.name) in \(repo.slug)", state?.word, server.inherited == true ? "Mac default" : nil]
+            .compactMap { $0 }.joined(separator: ", ")
     }
 
     private func useNow() {

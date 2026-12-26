@@ -1,5 +1,16 @@
 # Changes
 
+## Unreleased
+
+- Set a server default for this computer in **Overview** or with `mcpscope default linear on`.
+  Existing repository switches keep their values. Choose **Use Mac Default** or run
+  `mcpscope toggle web-app linear inherit` to clear an override.
+- Turn servers on or off directly on a repository page, including the first server in a new repository.
+  A temporary pause preserves both defaults and overrides.
+- Search the menu bar by branch or worktree folder. When results match equally, Return now uses the open repository.
+- See which worktrees share switches and review separate switches for one checkout. The status JSON now
+  includes an optional `owner` on each worktree.
+
 ## 0.4.0
 
 ### New

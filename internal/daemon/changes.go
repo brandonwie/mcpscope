@@ -146,7 +146,10 @@ func shownConfig(m *manifest.Manifest) manifest.Manifest {
 	}
 	for slug, repo := range m.Repos {
 		gateway := repo.GatewayEnabled()
-		repo.Gateway, repo.ClaudeLocalFallback, repo.Worktrees = &gateway, false, ""
+		repo.Gateway, repo.ClaudeLocalFallback = &gateway, false
+		if repo.Worktrees == "" {
+			repo.Worktrees = "auto" // "none" changes which checkout owns each switch.
+		}
 		toggles := make(map[string]manifest.ServerToggle, len(repo.Servers))
 		for name, t := range repo.Servers {
 			t.Exposure = t.EffectiveExposure()
@@ -534,10 +537,13 @@ func (d *Daemon) lookOnce(path string, f *repoFolder) bool {
 	f.left = f.left || left
 	// The first look is no news for a client that waited for it, because the client read the
 	// folder after that. A client that did not wait can have read something older.
-	if (view.shown != f.shown || !maps.Equal(view.trust, f.trust)) && (f.shown != "" || f.silent(folderWait)) {
+	// A checkout gets its owner when Git finishes making it. Its branch and path
+	// can already be visible while the checkout is still locked.
+	changedTrees := !view.sameWorktrees(f.folderView)
+	if (view.shown != f.shown || changedTrees || !maps.Equal(view.trust, f.trust)) && (f.shown != "" || f.silent(folderWait)) {
 		d.folderNews = true
 	}
-	if f.shown != "" && !view.sameWorktrees(f.folderView) { // After first looks the watcher starts anyway.
+	if f.shown != "" && changedTrees { // After first looks the watcher starts anyway.
 		tell(d.changed)
 	}
 	if f.folderView = view; len(view.making) > 0 {

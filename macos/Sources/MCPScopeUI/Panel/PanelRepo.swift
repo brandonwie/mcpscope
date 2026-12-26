@@ -19,30 +19,34 @@ struct PanelRepo: View {
                     RepositoryFolderItems(store: store, repo: repo)
                 }
                 .accessibilityLabel(repo.slug)
-                .accessibilityValue(isOpen ? "Open" : store.summary(of: repo).spoken)
+                .accessibilityValue(isOpen && repo.hasSwitches ? "Open, \(repo.scopeSummary)" : store.summary(of: repo).spoken)
                 .accessibilityAddTraits(panel.current == .repo(repo.slug) ? .isSelected : [])
                 .id(PanelRow.repo(repo.slug))
             if isOpen { OpenRepo(repo: repo).transition(.opacity) }
         }
     }
 
-    private var isShort: Bool { panel.hasShortRows || isOpen }
-
     private var title: some View {
         HStack(spacing: Theme.gap) {
             Chevron(isOpen: isOpen).frame(width: Theme.gutter)
             VStack(alignment: .leading, spacing: 2) {
-                Text(repo.slug).font(.panelTitle).lineLimit(1).truncationMode(.middle)
-                if !isShort { SummaryLine(summary: store.summary(of: repo)) }
+                Text(repo.slug).font(isOpen ? .panelHeadline : .panelBody)
+                    .lineLimit(1).truncationMode(.middle)
+                if isOpen && repo.hasSwitches {
+                    Text(repo.scopeSummary).font(.detail).foregroundStyle(.detail).lineLimit(1)
+                }
             }
             .layoutPriority(1)
-            // The name of the repository only gets shorter when not even the number of its servers fits beside it.
-            if isShort, !isOpen {
-                SummaryLine(summary: store.summary(of: repo)).frame(minWidth: 52, maxWidth: .infinity, alignment: .trailing)
+            Spacer(minLength: 0)
+            if isOpen && repo.hasSwitches {
+                Text("\(repo.servers.filter(\.enabled).count) on")
+                    .monospacedDigit().font(.detail).foregroundStyle(.detail)
+            } else {
+                SummaryLine(summary: store.summary(of: repo)).frame(minWidth: 48, alignment: .trailing)
             }
         }
         .frame(minHeight: Theme.panelRow)
-        .padding(.vertical, isShort ? 0 : 7)
+        .padding(.vertical, isOpen ? 5 : 1)
     }
 }
 
@@ -53,7 +57,7 @@ private struct OpenRepo: View {
     let repo: RepoRow
 
     var body: some View {
-        let others = store.addableServers(for: repo), current = panel.current
+        let others = panel.places.showsCatalog ? [] : store.addableServers(for: repo), current = panel.current
         VStack(alignment: .leading, spacing: 0) {
             if let note = store.note(on: repo) {
                 Text(note)

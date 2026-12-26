@@ -28,6 +28,8 @@ func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents
 	had := repo.Vendors
 	repo.Vendors = slices.Compact(slices.Sorted(slices.Values(agents)))
 	next.Repos[slug] = repo
+	next.ApplyRepoDefaults(slug)
+	repo = next.Repos[slug]
 	openServersToVendors(next, repo, had, nil)
 
 	// A server that opens for an agent does so in every repository that lists it.

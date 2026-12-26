@@ -11,15 +11,32 @@ struct PanelHeader: View {
         let lines = panel.lines
         VStack(alignment: .leading, spacing: 8) {
             if let first = lines.first {
-                KeepsRoom(held: first) { Headline(line: $0) }
-                    .accessibilitySortPriority(1)
-                    .overlay(alignment: .topTrailing) {
-                        HStack(spacing: 6) {
-                            LineButton(line: first.line).buttonStyle(.borderedProminent)
-                            MoreMenu()
+                KeepsRoom(held: first) { line in
+                    if line.id == PanelLine.everythingWorks && line.button == nil {
+                        HStack(spacing: Theme.gap) {
+                            Glyph(line: line, size: 14)
+                            Text("MCPScope").font(.panelHeadline).accessibilityValue(line.title)
+                            Spacer(minLength: 0)
+                            Button("Mac Defaults") { store.leavePanel(for: .overview) }
+                                .buttonStyle(.borderless).font(.detail)
+                                .help("Choose defaults for repositories on this Mac")
+                            MoreMenu().hidden()
                         }
                         .frame(height: Headline.titleHeight)
+                        .help([line.title, line.detail].compactMap { $0 }.joined(separator: ". "))
+                        .accessibilityElement(children: .contain)
+                    } else {
+                        Headline(line: line)
                     }
+                }
+                .accessibilitySortPriority(1)
+                .overlay(alignment: .topTrailing) {
+                    HStack(spacing: 6) {
+                        LineButton(line: first.line).buttonStyle(.borderedProminent)
+                        MoreMenu()
+                    }
+                    .frame(height: Headline.titleHeight)
+                }
             }
             ForEach(panel.furtherLines) { held in
                 KeepsRoom(held: held) { FurtherLine(line: $0) }

@@ -204,6 +204,10 @@ func (r serverRestore) switchBack(slug string) {
 	if _, listed := repo.Servers[r.name]; listed { // somebody turned it on again
 		return
 	}
+	if toggle.Inherited && !r.next.Servers[r.name].DefaultFor(repo) {
+		r.skip("%s stayed off because it is no longer a default for %s.", r.name, now)
+		return
+	}
 	if toggle.EffectiveExposure() == "gateway" && !worksLive(r.next.Servers[r.name], repo.Vendors) {
 		toggle.Exposure = ""
 		r.skip("%s goes to new sessions in %s now and not live, because the settings changed.", r.name, now)

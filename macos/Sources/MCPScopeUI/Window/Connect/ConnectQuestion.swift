@@ -11,6 +11,7 @@ public struct ConnectQuestion: Equatable, Sendable {
     public init(about risks: [AdoptRisk], in repo: FoundRepo) {
         let name = repo.connectedSlug ?? repo.name, codes = risks.map(\.code)
         switch codes {
+        case ["worktree"]: (title, button) = ("Use separate switches for \(name)?", "Use Separate Switches")
         case ["untrack"]: (title, button) = ("Make \(name) read only?", "Make Read Only")
         case ["prune"]: (title, button) = ("Also remove the global copies?", "Connect and Remove")
         default: (title, button) = ("Continue with \(name)?", "Continue")

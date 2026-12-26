@@ -27,6 +27,7 @@ type serverSwitch struct {
 	approveStdio, noRender     bool
 	useless                    bool // allow a switch that no agent sees: `toggle` did that in version 0.3
 	remove                     bool // with off: take the server off the list too
+	inherit                    bool // use the computer default, resolved under the manifest lock
 }
 
 // switchResult is what `toggle --json` prints.
@@ -45,6 +46,7 @@ type switchResult struct {
 	trust    string   // whether Codex uses its config files there, in the words of audit.CodexTrust.Of
 	stopped  string   // why Codex does not start there, and what to do
 	unlisted bool     // it was not on the list before
+	inherit  bool     // the repository now follows the computer default
 	unseen   error    // why no agent gets the server from MCPScope
 	stale    error    // the config files that still say something else
 }
@@ -63,13 +65,21 @@ func setupToggle(fs *flag.FlagSet) action {
 		case "disable":
 			word = "off"
 		}
-		enabled, err := parseSwitch(word)
-		if err != nil {
-			return err
+		inherit := word == "inherit"
+		var enabled bool
+		if inherit {
+			if *exposure != "" || *approveStdio {
+				return usagef("inherit uses the computer default without --exposure or --approve-stdio")
+			}
+		} else {
+			var err error
+			if enabled, err = parseSwitch(word); err != nil {
+				return err
+			}
 		}
 		return serverSwitch{
 			manifestPath: *path, repo: args[0], server: args[1], enabled: enabled,
-			exposure: *exposure, approveStdio: *approveStdio, noRender: *noRender, useless: true,
+			exposure: *exposure, approveStdio: *approveStdio, noRender: *noRender, useless: true, inherit: inherit,
 		}.run(*asJSON)
 	}
 }
@@ -110,7 +120,7 @@ func (s serverSwitch) run(asJSON bool) error {
 		return err
 	}
 	blocked := ""
-	if s.enabled && res.unseen == nil && res.Problem == "" {
+	if res.Enabled && res.unseen == nil && res.Problem == "" {
 		blocked = blocker(s.manifestPath, s.server, res.Exposure)
 	}
 	res.print(term.New(os.Stdout), blocked)
@@ -188,6 +198,8 @@ func (r *switchResult) print(p *term.Printer, blocked string) {
 		state = p.Yellow("off")
 	}
 	switch {
+	case r.inherit:
+		p.Printf("%s now follows the computer default in %s (%s). ", r.Server, r.Repo, state)
 	case r.unlisted:
 		p.Printf("%s is not on the list of %s, so nothing changed.\n", r.Server, r.Repo)
 		return
@@ -262,6 +274,19 @@ func (s serverSwitch) apply() (*switchResult, error) {
 		repo, ok := m.Repos[s.repo]
 		if !ok {
 			return unknownRepo(m, s.repo)
+		}
+		srv := m.Servers[s.server]
+		if s.inherit {
+			s.enabled = srv.DefaultFor(repo)
+			if s.enabled {
+				if err := noAgents(m, s.repo); err != nil {
+					return err
+				}
+			}
+			s.remove = !s.enabled
+			res.Enabled, res.inherit = s.enabled, true
+		} else if s.remove && srv.DefaultFor(repo) {
+			return fmt.Errorf("%s is on by default. Keep it off in this repository with: mcpscope off %s --repo %s", s.server, s.server, s.repo)
 		}
 		res.agents = slices.DeleteFunc(slices.Clone(repo.Vendors), func(agent string) bool { return !m.Servers[s.server].AllowsVendor(agent) })
 		res.trust = audit.LoadCodexTrust().Of(repo)
@@ -449,7 +474,10 @@ func (s serverSwitch) change(m *manifest.Manifest) error {
 		return nil
 	}
 	toggle := repo.Servers[s.server]
-	toggle.Enabled = s.enabled
+	toggle.Enabled, toggle.Inherited = s.enabled, s.inherit
+	if s.inherit {
+		toggle.Exposure = "" // computer defaults use native exposure
+	}
 	switch s.exposure {
 	case "":
 	case "native":
@@ -503,6 +531,10 @@ func (s serverSwitch) tell(m *manifest.Manifest, exposure string) (served bool, 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), switchTimeout)
 	defer cancel()
+	if s.repo == "" { // a computer default can change several repositories at once
+		err = bc.Reload(ctx)
+		return err == nil, err
+	}
 	if s.remove { // there is nothing left to switch
 		err = bc.Reload(ctx)
 	} else {

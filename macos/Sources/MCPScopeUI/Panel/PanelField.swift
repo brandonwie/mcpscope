@@ -1,8 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The search field. It has the keyboard as long as the panel is open, also while nobody can see it. So the
-/// first letter already lands in it, and input methods work.
+/// Keep the field mounted while the first status loads, so it can take the first keystroke.
 struct PanelField: View {
     @Environment(PanelModel.self) private var panel
     @Environment(\.colorScheme) private var colorScheme
@@ -10,7 +9,7 @@ struct PanelField: View {
 
     var body: some View {
         @Bindable var panel = panel
-        let isVisible = panel.hasLongLists || !panel.query.isEmpty
+        let isVisible = panel.content == .list || !panel.query.isEmpty
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").foregroundStyle(.detail).accessibilityHidden(true)
             TextField("Search", text: $panel.query, prompt: Text(""))
@@ -19,7 +18,7 @@ struct PanelField: View {
                 .font(.system(size: 13))
                 .autocorrectionDisabled()
                 .focused(hasKeyboard)
-                .accessibilityLabel("Search servers and repositories")
+                .accessibilityLabel("Search servers, repositories and worktrees")
                 .background {
                     FieldWatcher(text: panel.query) { panel.query = $0 } takesKeyboard: { hasKeyboard.wrappedValue = true }
                         keyboardMoved: { panel.isKeyboardOnButton = $0 }
@@ -44,7 +43,7 @@ struct PanelField: View {
     /// The field is lighter than the panel. In dark mode the system's colour for a prompt is too weak on it, and a text
     /// field takes no other colour.
     private var prompt: some View {
-        Text("Search servers and repositories")
+        Text("Search servers, repos or branches")
             .foregroundStyle(colorScheme == .dark ? AnyShapeStyle(.primary) : AnyShapeStyle(.detail))
             .allowsHitTesting(false)
             .accessibilityHidden(true)

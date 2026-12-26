@@ -26,6 +26,10 @@ extension AppStore {
         return change(item, failure: "Could not connect \(repo.name)") { [self] in
             var isDryRun = true
             do {
+                if repo.worktreeReview != nil {
+                    let now = try await checkedAudit(for: repo)
+                    guard now.planSHA256 == repo.audit?.planSHA256, self[found: repo.root] == repo else { throw WorktreeChanged() }
+                }
                 let risks = try await adopt(repo, dryRun: true).risks ?? []
                 guard risks.allSatisfy({ accepted.contains($0.code) }) else {
                     let question = ConnectQuestion(about: risks, in: repo)
@@ -42,6 +46,7 @@ extension AppStore {
                 // moment that it is connected, and nobody would know how.
                 await reload().value
                 postConnected(result, told: repo.plan?.notes ?? [], item)
+                if repo.worktreeReview != nil { self[found: repo.root]?.worktreeReview = nil }
                 self[found: repo.root]?.options.removesGlobalEntries = false
                 await checkAgain(repo.root)
                 if imports.value != nil { loadImports() }
@@ -63,13 +68,24 @@ extension AppStore {
     /// What the command line tool does with a found repo and its options. A dry run only looks.
     func adopt(_ repo: FoundRepo, agents: [String]? = nil, confirm: [String] = [], dryRun: Bool) async throws -> AdoptResult {
         let options = repo.options, writes = !options.readOnly
-        return try await backend.adopt(
+        let result = try await backend.adopt(
             repoPath: repo.root, agents: writes ? agents ?? repo.agents : [], fromConfig: nil, planSHA: repo.audit?.planSHA256,
             claudeLocalFallback: writes && options.usesOwnClaudeSettings && repo.needsOwnClaudeSettings,
             // The user has seen the files that MCPScope takes over.
             takeoverForeign: writes, pruneGlobal: writes && options.removesGlobalEntries && !repo.removableEntries.isEmpty,
             shadowOnly: options.readOnly, confirm: confirm, dryRun: dryRun
         )
+        if dryRun, let review = repo.worktreeReview {
+            // The CLI's use_path names the current owner. Only repo_path is the target.
+            guard result.repoPath == repo.root, !result.slug.isEmpty, result.slug != review.owner,
+                  result.planSHA256 == repo.audit?.planSHA256, result.risks?.contains(where: { $0.code == "worktree" }) == true,
+                  repo.plan == nil || repo.plan?.slug == result.slug else { throw WorktreeChanged() }
+            if let path = result.usePath, !path.isEmpty,
+               URL(fileURLWithPath: path).resolvingSymlinksInPath().path != URL(fileURLWithPath: review.ownerPath).resolvingSymlinksInPath().path {
+                throw WorktreeChanged()
+            }
+        }
+        return result
     }
 
     /// `told` is what the user could read before he connected it.

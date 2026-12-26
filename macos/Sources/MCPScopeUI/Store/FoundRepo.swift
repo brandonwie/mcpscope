@@ -17,8 +17,7 @@ public struct FolderScan: Equatable, Sendable {
 
 /// A repo that was found in a folder. Connect it with `AppStore.connect(_:)`.
 ///
-/// It is always a whole repository. MCPScope writes into the main folder and into every worktree, so nobody
-/// can connect a subfolder or a single worktree.
+/// A scan normally selects the main folder. A worktree can also be reviewed on its own from its owner's page.
 public struct FoundRepo: Equatable, Identifiable, Sendable {
     public enum State: Equatable, Sendable {
         /// No MCP config yet.
@@ -43,6 +42,17 @@ public struct FoundRepo: Equatable, Identifiable, Sendable {
 
     public var id: String { root }
     public let root: String
+    /// Only set when the user explicitly asks to give an inherited worktree its own switches.
+    struct WorktreeReview: Equatable, Sendable {
+        let owner: String
+        let ownerPath: String
+
+        func includes(_ path: String, in row: RepoRow) -> Bool {
+            row.slug == owner && row.fullPath == ownerPath && !row.isMissing && !row.isReadOnly
+                && row.worktrees.contains { $0.path == path && $0.owner == owner }
+        }
+    }
+    var worktreeReview: WorktreeReview?
     public var name: String { URL(fileURLWithPath: root).lastPathComponent }
     /// False for a folder outside Git. MCPScope connects it only read only.
     public internal(set) var isInGit = true

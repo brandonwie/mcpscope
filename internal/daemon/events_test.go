@@ -1048,6 +1048,15 @@ func TestManifestEditIsSeenWithoutARequest(t *testing.T) {
 	}
 }
 
+func TestWorktreeCoverageIsPartOfStatus(t *testing.T) {
+	config := func(mode string) *manifest.Manifest {
+		return &manifest.Manifest{Repos: map[string]manifest.RepoConfig{"app": {Vendors: []string{"claude"}, Worktrees: mode}}}
+	}
+	if !sameConfig(config(""), config("auto")) || sameConfig(config("auto"), config("none")) {
+		t.Fatal("changing worktree ownership needs a config event")
+	}
+}
+
 // Status reads the folder of each repository, so a change there is a change of the status. A
 // client asks the daemon for the servers first. After that, it must hear of every change to
 // the folder that it read, also when the daemon knew the folder only since that moment.
@@ -1084,6 +1093,8 @@ func TestEventStreamFollowsTheRepositoryFolders(t *testing.T) {
 		{"other commit without a branch", git(extra, "checkout", "--detach", "HEAD~1"), 0},
 		{"deleted worktree", func() { noErr(t, os.RemoveAll(extra)) }, 1},
 		{"pruned worktree", git(root, "worktree", "prune"), 0},
+		{"checkout has a path but no index", git(root, "worktree", "add", "--detach", "--no-checkout", extra), 1},
+		{"checkout becomes eligible at the same path", git(extra, "read-tree", "HEAD"), 1},
 		{"new folder", func() { noErr(t, os.Mkdir(folder("mobile-app"), 0o755)) }, 1},
 		{"deleted folder", func() { noErr(t, os.Remove(folder("mobile-app"))) }, 1},
 		{"new repository and at once its first worktree", func() {

@@ -1,70 +1,75 @@
 import MCPScopeCore
 import SwiftUI
 
-/// The servers that this repository knows, on and off, and a menu to add another one.
+extension AppStore {
+    /// Show an eligible catalog server as off until its first switch. Reading a list never adds a grant.
+    package func switchRows(in repo: RepoRow) -> [RepoServerRow] {
+        let available = addableServers(for: repo).map { RepoServerRow($0, enabled: false, exposure: nil) }
+        return (repo.servers + available).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+}
+
 struct RepositoryServers: View {
     @Environment(AppStore.self) private var store
+    @State private var query = ""
+    @State private var firstNames: Set<String>
     let repo: RepoRow
+
+    init(repo: RepoRow) {
+        self.repo = repo
+        // Put the switches already in use at the top of a large catalog. Keep the
+        // order for the life of the page so toggling never moves the next target.
+        _firstNames = State(initialValue: Set(repo.servers.filter(\.enabled).map(\.name)))
+    }
+
+    private func matches(_ rows: [RepoServerRow]) -> [RepoServerRow] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !term.isEmpty { return rows.filter { $0.name.localizedCaseInsensitiveContains(term) } }
+        guard rows.count > 8 else { return rows }
+        return rows.filter { firstNames.contains($0.name) } + rows.filter { !firstNames.contains($0.name) }
+    }
 
     var body: some View {
         let shared = store.sharedFindings(in: repo), first = store.firstTestProblem(in: repo), offered = store.repairsInAnswer(for: repo)
+        let rows = store.switchRows(in: repo), visible = matches(rows)
         Section {
             if !shared.isEmpty {
                 TestFindings(problems: shared.problems, notes: shared.notes, repo: repo, offered: offered, hasGlyphs: true, first: first)
             }
-            ForEach(repo.servers) { server in
+            if rows.count > 8 || !query.isEmpty {
+                HStack {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                    TextField("Find a server", text: $query, prompt: Text("Find a server"))
+                        .textFieldStyle(.plain).labelsHidden()
+                    if !query.isEmpty {
+                        Button("Clear search", systemImage: "xmark.circle.fill") { query = "" }
+                            .buttonStyle(.borderless).labelStyle(.iconOnly)
+                    }
+                }
+            }
+            ForEach(visible) { server in
                 RepositoryServerRow(server: server, repo: repo, shared: shared, offered: offered, first: first)
             }
-            AddServerMenu(repo: repo) { RowMenuLabel(title: "Add Server…", symbol: "chevron.down") }
-                .rowMenu()
-                .padding(.vertical, -2)
+            if visible.isEmpty {
+                if !rows.isEmpty {
+                    Text("No matching servers").foregroundStyle(.secondary)
+                } else if store.servers.isEmpty {
+                    Button("Import Servers…") { store.section = .connect }
+                } else {
+                    Text("No servers available for the selected agents.").foregroundStyle(.secondary)
+                }
+            }
         } header: {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("Servers")
+                Text("\(rows.filter(\.enabled).count) on").font(.detail).foregroundStyle(.secondary)
                 Spacer()
                 if let tested = store.testedText(of: repo) {
                     Text(tested).font(.detail).foregroundStyle(.detail)
                 }
+                Button("Manage Servers") { store.section = .servers }.font(.detail).buttonStyle(.link)
             }
-        } footer: {
-            Text(repo.whenAgentsNotice).detailText()
         }
-    }
-}
-
-/// The servers of the catalog that the repository does not have.
-struct AddServerMenu<Label: View>: View {
-    @Environment(AppStore.self) private var store
-    let repo: RepoRow
-    @ViewBuilder let label: Label
-
-    var body: some View {
-        let servers = store.addableServers(for: repo)
-        Menu {
-            ForEach(servers) { server in
-                if store.canRunLive(server.name, in: repo.slug) {
-                    Menu(server.name) {
-                        Button(server.choice(.gateway)) { add(server, .gateway) }
-                        Button(server.choice(.native)) { add(server, .native) }
-                    }
-                } else {
-                    Button(server.name) { add(server, .native) }
-                }
-            }
-            if !servers.isEmpty { Divider() }
-            if store.servers.isEmpty {
-                Button("Import Servers…") { store.section = .connect }
-            } else {
-                Button("Show All Servers") { store.section = .servers }
-            }
-        } label: {
-            label
-        }
-        .fixedSize()
-    }
-
-    private func add(_ server: CatalogServerRow, _ mode: Exposure) {
-        store.setServer(server.name, in: repo.slug, on: true, exposure: mode)
     }
 }
 

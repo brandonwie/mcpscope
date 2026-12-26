@@ -139,7 +139,7 @@ func TestWrongCommandLines(t *testing.T) {
 		{"render --repo", "--repo needs a value"},
 		{"scan --depth many ~/a", `invalid value "many" for --depth`},
 		{"doctor --json=maybe", "--json takes no value"},
-		{"toggle web-app notion", "missing <on|off>"},
+		{"toggle web-app notion", "missing <on|off|inherit>"},
 		{"toggle web-app notion maybe", "expected on or off"},
 		{"kill notion enable", "expected on or off"},
 		{"service stauts", `Did you mean "status"?`},
