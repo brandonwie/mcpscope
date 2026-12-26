@@ -59,11 +59,20 @@ private struct OpenRepo: View {
             if repo.hasSwitches {
                 Button { store.leavePanel(for: .repos(repo.slug)) } label: {
                     HStack(spacing: 5) {
-                        Text(repo.agents.joined(separator: ", ")).lineLimit(1).truncationMode(.tail)
-                        if repo.sharedWorktreeCount > 0 {
-                            Label("\(repo.sharedWorktreeCount) shared", systemImage: "arrow.triangle.branch").fixedSize()
+                        if Set(repo.vendors) == Set(Agent.connectable) {
+                            Text("All agents")
+                        } else {
+                            ViewThatFits(in: .horizontal) {
+                                Text(repo.agents.joined(separator: ", ")).fixedSize()
+                                Text("\(repo.agents.count) agents")
+                            }
                         }
                         Spacer(minLength: 0)
+                        let count = repo.sharedWorktreeCount
+                        if count > 0 {
+                            Label(count == 1 ? "1 shared worktree" : "\(count) shared worktrees", systemImage: "arrow.triangle.branch")
+                                .fixedSize()
+                        }
                         Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
                     }
                     .font(.detail).foregroundStyle(.detail)
@@ -71,7 +80,7 @@ private struct OpenRepo: View {
                     .frame(minHeight: 24)
                 }
                 .buttonStyle(PanelRowStyle())
-                .help("Choose agents and review worktrees for \(repo.slug)")
+                .help("\(repo.agents.inWords)\nChoose agents and review worktrees for \(repo.slug)")
                 .accessibilityLabel("Edit scope for \(repo.slug)")
                 .accessibilityValue("\(repo.agents.inWords), \(repo.sharedWorktreeCount) shared worktrees")
             }

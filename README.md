@@ -9,7 +9,7 @@ You can give any worktree its own settings.
 Sign in once to a remote server for Claude Code, Codex, Antigravity and OpenCode 2. A service on your computer
 handles the requests. Change a switch in the Mac menu bar, the app window or the terminal.
 
-<p align="center"><img src="docs/images/window-repository.png" width="800" alt="The window of MCPScope with one repository: a switch for each server, the agents that get these servers, and the worktrees"></p>
+[Install](#install) · [First steps](#first-steps) · [Everyday use](#everyday-use) · [When changes take effect](#when-your-agents-notice-a-change)
 
 ## Install
 
@@ -114,10 +114,9 @@ web-app  ~/dev/web-app  all agents
 
 ## Everyday use
 
-<p align="center">
-  <img src="docs/images/panel.png" align="top" width="270" alt="The panel in the menu bar: the state in the first line, and below it the repositories with a switch for each server">
-  <img src="docs/images/window-overview.png" align="top" width="540" alt="The Overview page of the window: the state of MCPScope and the last requests of your agents">
-</p>
+For a preview, open a completed [CI run](https://github.com/brandonwie/mcpscope/actions/workflows/ci.yml) and
+download the `screens-macos-26` or `screens-macos-15` artifact. Look for `panel-ok`, `window-repository` and
+`window-repository-independent` in light or dark mode.
 
 | You want to | Panel in the menu bar | Window | Terminal |
 | --- | --- | --- | --- |
@@ -201,8 +200,8 @@ when a server stops responding. Check `mcpscope status` for the missing page.
   The app refreshes the list when the service finishes syncing. Expand **Worktrees** on the repository page.
   Choose **Separate…** beside a shared checkout, review the agents and files, then confirm. It starts with a copy
   of the repository’s switches. Changes there apply only to that checkout. In the terminal, use
-  `mcpscope adopt ~/dev/web-app-hotfix --confirm worktree`. To share settings again, open the separate
-  worktree and choose **Use Shared Switches…**. Review the repository name before confirming.
+  `mcpscope adopt ~/dev/web-app-hotfix --confirm worktree`. To share settings again, open the
+  separate worktree and choose **Use Shared Switches…**. Review the repository name before confirming.
 - **Read only.** `mcpscope adopt ~/dev/docs-site --shadow` shows the servers without writing files there.
   If two copies of MCPScope manage the same folder, disconnect it on one computer without `--clean`.
 
