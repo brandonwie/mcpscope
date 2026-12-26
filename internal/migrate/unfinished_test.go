@@ -238,7 +238,7 @@ func TestAStopThatCannotGoBackYet(t *testing.T) {
 	s.must(os.Chmod(codex, 0o500))
 	t.Cleanup(func() { _ = os.Chmod(codex, 0o700) })
 	_, err := Adopt(s.options(web, with("notion"), takeover))
-	s.mentions(err, "MCPScope cannot take it back yet: web-app: cannot change ~/web-app/.codex/config.toml: permission denied. Repair that, and run the same command again.",
+	s.mentions(err, "MCPScope cannot take it back yet: web-app: cannot change ~/web-app/.codex/config.toml: permission denied. Allow it with: chmod u+rwx ~/web-app/.codex.", "run the same command again.",
 		" Only its backup still has the server notion in ~/web-app/.mcp.json. To go on without that: mcpscope backups delete "+id+" --confirm lost")
 	if only, err := OnlyCopies(s.state); err != nil || len(only) != 1 || !slices.Equal(only[id], []string{"the server notion in ~/web-app/.mcp.json"}) {
 		t.Errorf("%q", only)
@@ -279,4 +279,30 @@ func TestAnImportAfterAStop(t *testing.T) {
 	if s.repair(notes[0]); s.read(global) != before || len(s.settings().Servers) > 0 {
 		t.Errorf("after the command: %s, %+v", s.read(global), s.settings().Servers)
 	}
+}
+
+// A 0.3 connect could take servers from the global files without changing anything in the repository.
+// Its receipt did not say which servers it took. Their only copies still need protection.
+func TestAStoppedPruneOfVersion03(t *testing.T) {
+	s, _, connect := ownWork(t)
+	connect(func(o *AdoptOptions) { o.PruneGlobal, o.Confirm = false, nil })
+	before := s.configs()
+	id := connect().BackupID
+	s.asVersion03(id)
+	s.editBackup(id, unfinished)
+
+	notes := s.unfinishedNow()
+	only, err := OnlyCopies(s.state)
+	s.must(err)
+	for _, file := range []string{"~/.claude.json", "~/.codex/config.toml"} {
+		want := "the server linear in " + file
+		if len(notes) != 1 || !strings.Contains(notes[0], want) || !strings.Contains(notes[0], "mcpscope restore "+id) {
+			t.Errorf("no way to recover %s in %q", want, notes)
+		}
+		if !slices.Contains(only[id], want) {
+			t.Errorf("the backup with %s can be deleted without a warning: %q", want, only[id])
+		}
+	}
+	s.restore(id)
+	s.same("after the restore", s.configs(), before)
 }

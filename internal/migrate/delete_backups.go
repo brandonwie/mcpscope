@@ -14,15 +14,14 @@ import (
 
 // DeleteBackups deletes backups for good, and returns the ones that are gone. It looks at all of
 // them first, so that a mistyped ID deletes nothing. What a command that was stopped left goes away too. It does not ask
-// whether somebody still needs one: see OnlyCopies.
-func DeleteBackups(stateDir string, ids []string) (deleted []string, err error) {
+// whether somebody still needs one unless the caller gives it a check for what the backup alone has.
+func DeleteBackups(stateDir string, ids []string, check ...func(id string, only []string) error) (deleted []string, err error) {
 	if stateDir == "" {
 		stateDir = manifest.DefaultStateDir()
 	}
 	deleted = []string{}
 	leftovers, stay := dropLeftovers(stateDir)
 	defer func() { err = errors.Join(err, stay) }()
-	records := map[string]*BackupRecord{}
 	locks := map[string]string{} // the settings that a restore of the backup would lock
 	for _, id := range ids {
 		if slices.Contains(leftovers, id) {
@@ -35,7 +34,6 @@ func DeleteBackups(stateDir string, ids []string) (deleted []string, err error) 
 		if err != nil {
 			return deleted, err
 		}
-		records[id] = rec
 		locks[id] = rec.lock()
 	}
 	for _, id := range ids {
@@ -47,7 +45,20 @@ func DeleteBackups(stateDir string, ids []string) (deleted []string, err error) 
 			continue
 		}
 		remove := func() error {
-			if err := rememberMove(stateDir, records[id]); err != nil {
+			// A change can have taken the last copy out of a file while we waited for the lock.
+			rec, err := readReceipt(stateDir, id)
+			if err != nil {
+				return err
+			}
+			if rec.ID != id || rec.lock() != locks[id] {
+				return errors.New("the backup changed while MCPScope waited. Check it with: mcpscope backups")
+			}
+			for _, ask := range check {
+				if err := ask(id, rec.onlyCopies(stateDir)); err != nil {
+					return err
+				}
+			}
+			if err := rememberMove(stateDir, rec); err != nil {
 				return err
 			}
 			return deleteBundle(filepath.Join(backupsRoot(stateDir), id))

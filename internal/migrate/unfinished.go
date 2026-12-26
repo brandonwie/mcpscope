@@ -45,8 +45,8 @@ func openChanges(stateDir, manifestPath string) (list []Unfinished) {
 		case s.redo != "" && s.did:
 			u.Note, u.Repair = "so a part of it can be missing.", "Finish it with: mcpscope restore "+s.redo
 			named = append(named, s.redo)
-		case len(s.gone) > 0:
-			u.Note = "and since then this is gone: " + inWords(s.gone) + "."
+		case len(s.gone)+len(s.away) > 0:
+			u.Note = "and since then this is gone: " + inWords(slices.Concat(s.gone, s.away)) + "."
 		case s.half && s.did:
 			u.Note = "so only a part of it is done."
 		default:
@@ -96,21 +96,28 @@ func OnlyCopies(stateDir string) (only map[string][]string, err error) {
 	all, err := ListBackups(stateDir)
 	only = map[string][]string{}
 	for i := range all {
-		rec := &all[i]
-		switch {
-		case rec.RestoredAt != "":
-		case rec.Kind == "lost":
-			for _, f := range rec.stillLost() {
-				for _, server := range f.Servers {
-					only[rec.ID] = append(only[rec.ID], "the server "+server+" in "+renderer.Tilde(f.Path))
-				}
-			}
-		case !rec.Finished() && rec.canTell():
-			s, err := lookAt(stateDir, rec, all)
-			if only[rec.ID] = s.gone; err != nil {
-				only[rec.ID] = append(only[rec.ID], "something that MCPScope cannot read")
-			}
+		if items := all[i].onlyCopies(stateDir); len(items) > 0 {
+			only[all[i].ID] = items
 		}
 	}
 	return only, err
+}
+
+func (rec *BackupRecord) onlyCopies(stateDir string) (only []string) {
+	switch {
+	case rec.RestoredAt != "":
+	case rec.Kind == "lost":
+		for _, f := range rec.stillLost() {
+			for _, server := range f.Servers {
+				only = append(only, "the server "+server+" in "+renderer.Tilde(f.Path))
+			}
+		}
+	case !rec.Finished() && rec.canTell():
+		s, err := lookAt(stateDir, rec, nil)
+		only = slices.Concat(s.gone, s.away)
+		if err != nil {
+			only = append(only, "something that MCPScope cannot read")
+		}
+	}
+	return only
 }

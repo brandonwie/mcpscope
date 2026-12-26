@@ -132,3 +132,26 @@ func TestAnImportAfterAStoppedOne(t *testing.T) {
 		t.Error(out)
 	}
 }
+
+// A delete can start when a server is in its file and wait for the very change that takes it away.
+// If that change stops, its backup must survive the delete.
+func TestDeleteChecksAgainAfterItWaits(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Chdir(home)
+	const file = "mobile-app/.mcp.json"
+	const mine = `{"mcpServers":{"notion":{"command":"my-notion"}}}`
+	writeFile(t, file, mine)
+	id := restoreID(t, succeeds(t, "adopt mobile-app --vendors claude --servers notion --takeover-foreign"))
+	stopChange(t, id)
+	after := readFile(t, file)
+	writeFile(t, file, mine)
+	err := whileItWaits(t, path, "backups delete "+id, func() { writeFile(t, file, after) })
+	if err == nil || !strings.Contains(err.Error(), "--confirm lost") || !strings.Contains(err.Error(), "notion") {
+		t.Fatalf("the only copy could go away: %v", err)
+	}
+	succeeds(t, "restore "+id)
+	if !strings.Contains(readFile(t, file), "my-notion") {
+		t.Error("the server did not come back")
+	}
+}
