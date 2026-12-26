@@ -148,8 +148,11 @@ final class PageBackend: PartialBackend {
         return try answer(records)
     }
 
-    func deleteBackups(ids: [String]) async throws -> DeleteBackupsResult {
-        try run("delete \(ids.joined(separator: " "))")
+    func deleteBackups(ids: [String], confirmLost: Bool) async throws -> DeleteBackupsResult {
+        try run("delete \(ids.joined(separator: " "))" + (confirmLost ? " --confirm lost" : ""))
+        if !confirmLost, records.contains(where: { ids.contains($0["id"] as? String ?? "") && ($0["only_copy_of"] as? [String])?.isEmpty == false }) {
+            throw CLIRunnerError.executionFailed(code: 1, stderr: "To delete it for good, add: --confirm lost")
+        }
         records.removeAll { record in ids.contains { $0 == record["id"] as? String && $0 != stuck } }
         if ids.contains(where: { $0 == stuck }) { throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: permission denied\n") }
         return try answer(["deleted": ids])

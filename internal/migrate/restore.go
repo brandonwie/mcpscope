@@ -915,6 +915,11 @@ func (r *restoration) finish(undo string, whole bool) {
 			return
 		}
 	}
+	// Saving the settings can succeed while a tracked file or a new link keeps an original entry out.
+	// Only the entries that are still missing matter here, not unrelated notes in the report.
+	if whole && r.rec.Finished() && r.rec.Kind != "lost" {
+		whole = len(r.rec.onlyCopies(r.state)) == 0
+	}
 	r.markRestored(whole)
 }
 

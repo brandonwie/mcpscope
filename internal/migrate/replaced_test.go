@@ -210,3 +210,37 @@ func TestAStartOverNamesReplacedServers(t *testing.T) {
 	s.restore(connect)
 	s.same("after the restore", treeBelow(s.work(), web), treeBelow(work, web)) // the settings are the new ones
 }
+
+// The preview recorded a whole-file hash without saying which entries it replaced.
+func TestReplacedServerFromPreview(t *testing.T) {
+	s, web, _, id := replacing(t)
+	s.editBackup(id, func(_ map[string]any, items []map[string]any) {
+		for _, item := range items {
+			if item["kind"] == "repo_stub" {
+				delete(item, "by_entry")
+				delete(item, "removed_entries")
+				delete(item, "added_entries")
+			}
+		}
+	})
+	only, err := OnlyCopies(s.state)
+	s.must(err)
+	if !slices.Contains(only[id], "the server notion in ~/web-app/.mcp.json") {
+		t.Fatalf("unprotected original: %v", only)
+	}
+	s.disconnect("web-app", true)
+	if len(s.ownIn(web)) != 4 {
+		t.Errorf("notion returned to %v", s.ownIn(web))
+	}
+}
+
+func TestUndoRemovalAfterAnUnrelatedEdit(t *testing.T) {
+	s, web, _, _ := replacing(t)
+	id := s.remove("notion").BackupID
+	s.edit("web-app/.mcp.json", "gh-mcp", "edited-command")
+	s.takeBack(id)
+	text := s.read(filepath.Join(web, ".mcp.json"))
+	if !strings.Contains(text, "edited-command") || !strings.Contains(text, "/r/web-app/s/notion") || strings.Contains(text, "notion.example/own") {
+		t.Error("the undo must restore the managed entry and preserve the unrelated edit")
+	}
+}

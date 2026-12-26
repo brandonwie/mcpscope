@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 func (s *sandbox) backupIDs() (ids []string) {
@@ -158,7 +160,7 @@ func TestOnlyCopies(t *testing.T) {
 	only()
 
 	s, _, _ = lostByGit(t)
-	only() // no backup has it yet
+	only(s.last().ID) // the connect saved the original before Git replaced it
 	s.update()
 	lost := s.last().ID
 	only(lost)
@@ -176,5 +178,130 @@ func TestOnlyCopiesKeepsReplacedServerWhenFileIsGone(t *testing.T) {
 	s.must(err)
 	if !slices.Contains(got[connect], "the server notion in ~/web-app/.mcp.json") {
 		t.Errorf("OnlyCopies dropped replaced notion after file deletion: %v", got)
+	}
+}
+
+// Two snapshots can keep different versions of the same server. Only identical entries share protection.
+func TestOnlyCopiesOfDifferentSettings(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog())
+	web := s.newRepo("web-app")
+	file := filepath.Join(web, ".mcp.json")
+	keep := func(text string) string {
+		t.Helper()
+		id, err := keepServers(s.state, "web-app", web, []renderer.LostFile{{Agent: "claude", Path: file, Text: []byte(text)}}, false)
+		s.must(err)
+		return id
+	}
+	first := keep(`{"mcpServers":{"notion":{"command":"first"}}}`)
+	second := keep(`{"mcpServers":{"notion":{"command":"second"}}}`)
+	same := keep(`{"mcpServers": {"notion": {"command": "second"}}}`)
+	only, err := OnlyCopies(s.state)
+	s.must(err)
+	if len(only) != 2 || only[first] == nil || only[same] == nil || only[second] != nil {
+		t.Fatalf("wanted the latest copy of each version: %v", only)
+	}
+	s.write(file, "{")
+	only, err = OnlyCopies(s.state)
+	s.must(err)
+	if len(only) != 3 {
+		t.Fatalf("unchecked entries cannot stand in for one another: %v", only)
+	}
+}
+
+// A completed import of version 0.3 has no list of the entries that it removed.
+func TestOnlyCopyAfterAnOldImport(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog())
+	file := s.at(".claude.json")
+	s.write(file, `{"mcpServers":{"sentry":{"type":"http","url":"https://mcp.sentry.dev/mcp","timeout":18017}}}`)
+	id := s.importSentry(file)
+	s.asVersion03(id)
+	only, err := OnlyCopies(s.state)
+	s.must(err)
+	if !slices.Equal(only[id], []string{"the server sentry in ~/.claude.json"}) {
+		t.Fatalf("the backup of the completed import lost its protection: %v", only)
+	}
+	s.restore(id)
+	only, err = OnlyCopies(s.state)
+	s.must(err)
+	if !strings.Contains(s.read(file), "18017") || len(only[id]) != 0 {
+		t.Errorf("after restoring the original: %v", only)
+	}
+}
+
+// Even a change that did not touch the owner's entry can hold its last copy.
+func TestOnlyCopyOfAnEntryThatWasLeftAlone(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("linear"))
+	web := s.newRepo("web-app")
+	file := filepath.Join(web, ".mcp.json")
+	own := `{"mcpServers":{"notion":{"command":"first"}}}`
+	s.write(file, own)
+	id := s.connect(web, with("linear")).BackupID
+	check := func(want ...string) {
+		t.Helper()
+		only, err := OnlyCopies(s.state)
+		s.must(err)
+		if !slices.Equal(only[id], want) {
+			t.Errorf("got %v, want %v", only[id], want)
+		}
+	}
+	check()
+	s.write(file, strings.Replace(own, "first", "second", 1))
+	check("the server notion in ~/web-app/.mcp.json")
+	s.must(os.Rename(web, web+".away"))
+	check("the server notion in ~/web-app/.mcp.json")
+	s.must(os.Rename(web+".away", web))
+	s.write(file, own)
+	check()
+}
+
+// The restore writes the settings and completes its own receipt before it puts back the encrypted key.
+// Losing power at that point must leave both sides of the interrupted restore available to a retry.
+func TestOnlyCopyWhileRestoringARemovedServer(t *testing.T) {
+	s := newSandbox(t)
+	s.keyed()
+	id := s.remove("sentry").BackupID
+	only, err := OnlyCopies(s.state)
+	s.must(err)
+	if len(only[id]) != 0 {
+		t.Fatalf("intentional removal: %v", only[id])
+	}
+	undo := s.takeBack(id).UndoBackupID
+	s.must(s.keys().DeleteHeader(sentryRef, sentry.URL))
+	s.editBackup(id, func(rec map[string]any, _ []map[string]any) { delete(rec, "restored_at") })
+	only, err = OnlyCopies(s.state)
+	s.must(err)
+	if !strings.Contains(strings.Join(only[id], " "), "key for sentry") || len(only[undo]) == 0 {
+		t.Fatalf("the two receipts of the interrupted restore: %v", only)
+	}
+	s.takeBack(id)
+	if _, ok := s.keys().GetHeader(sentryRef, sentry.URL); !ok {
+		t.Fatal("the retry could not recover the key")
+	}
+	only, err = OnlyCopies(s.state)
+	s.must(err)
+	if len(only[id])+len(only[undo]) != 0 {
+		t.Fatalf("the retry finished: %v", only)
+	}
+}
+
+// A receipt names the entry MCPScope wrote, but somebody can add settings to that entry later.
+func TestOnlyCopyOfAPersonalEdit(t *testing.T) {
+	for _, edit := range []bool{false, true} {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		s.connect(s.newRepo("web-app"), with("notion"))
+		if edit {
+			s.edit("web-app/.mcp.json", `"notion": {`, `"notion": {"timeout": 30000,`)
+		}
+		_, id, err := s.setAgents("web-app", "codex")
+		s.must(err)
+		only, err := OnlyCopies(s.state)
+		s.must(err)
+		if edit != slices.Contains(only[id], "the server notion in ~/web-app/.mcp.json") {
+			t.Errorf("edited %v, protected %v", edit, only[id])
+		}
 	}
 }

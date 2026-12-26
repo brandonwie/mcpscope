@@ -3,10 +3,12 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -272,5 +274,96 @@ func TestRestoreAnImportOfAnOldVersion(t *testing.T) {
 	succeeds(t, "restore "+id, "Nothing had to change.", "  "+stays+"\n")
 	if rep := decode[migrate.RestoreReport](t, succeeds(t, "restore "+id+" --json")); !slices.Contains(rep.Skipped, stays) {
 		t.Errorf("%+v", rep)
+	}
+}
+
+// Following advice from a different store must never clean up the default one.
+func TestBackupAdviceKeepsTheStore(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	first := restoreID(t, succeeds(t, "adopt web-app"))
+	ageBackup(t, first, 31)
+	other := filepath.Join(home, "other's store")
+	t.Setenv("MCPSCOPE_STATE_DIR", other)
+	second := restoreID(t, succeeds(t, "adopt mobile-app"))
+	ageBackup(t, second, 31)
+	writeFile(t, "api-server/.mcp.json", theirNotion)
+	keep := restoreID(t, succeeds(t, "adopt api-server --servers notion --takeover-foreign"))
+	ageBackup(t, keep, 31)
+	t.Setenv("MCPSCOPE_STATE_DIR", home)
+	list, err := captureRun(t, "backups", "--state-dir", other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	suffix := " --state-dir " + shellPath(other)
+	_, line, ok := strings.Cut(list, "Delete old ones with: ")
+	if !ok || !strings.Contains(list, "mcpscope restore <backup-id>"+suffix) {
+		t.Fatal(list)
+	}
+	clean, _, _ := strings.Cut(line, "\n")
+	if !strings.HasSuffix(clean, suffix) {
+		t.Fatal(clean)
+	}
+	out := inShell(t, home, clean)
+	if !strings.Contains(out, "mcpscope backups delete "+keep+" --confirm lost"+suffix) || !slices.Equal(backupIDs(t), []string{first}) {
+		t.Fatalf("the wrong store: %s", out)
+	}
+	if _, err := captureRun(t, "backups", "delete", keep, "--state-dir", other); err == nil || !strings.Contains(err.Error(), "mcpscope restore "+keep+suffix) {
+		t.Fatalf("the wrong restore command: %v", err)
+	}
+	t.Setenv("MCPSCOPE_STATE_DIR", other)
+	if !slices.Equal(backupIDs(t), []string{keep}) {
+		t.Errorf("cleanup missed %s", second)
+	}
+}
+
+func TestBackupDeletionTellsOnlyItsService(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	other := filepath.Join(home, "other")
+	id := restoreID(t, succeeds(t, "adopt mobile-app --state-dir "+other))
+	var changes atomic.Int32
+	fakeService(t, home, func(w http.ResponseWriter, r *http.Request) { t.Error("not the default store") })
+	fakeService(t, other, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/api/v1/backups/changed" {
+			t.Errorf("unexpected change: %s %s", r.Method, r.URL.Path)
+		}
+		changes.Add(1)
+		_, _ = w.Write([]byte(`{"success":true}`))
+	})
+	succeeds(t, "backups delete --older-than 30d --state-dir "+other)
+	refuses(t, "backups delete missing --state-dir "+other, "no backup")
+	if changes.Load() != 0 {
+		t.Fatal("a deletion that took nothing announced a change")
+	}
+	succeeds(t, "backups delete "+id+" --state-dir "+other)
+	if changes.Load() != 1 {
+		t.Errorf("got %d announcements, want one", changes.Load())
+	}
+}
+
+// Repeating the connection changes no settings, so a manifest reload alone gives readers no news.
+func TestReconnectAnnouncesANewBackup(t *testing.T) {
+	for _, verb := range []string{"adopt", "add-repo"} {
+		t.Run(verb, func(t *testing.T) {
+			home := testHome(t)
+			saveFixture(t, home)
+			t.Chdir(home)
+			line := verb + " mobile-app --vendors claude --servers notion"
+			first := restoreID(t, succeeds(t, line))
+			var changes atomic.Int32
+			fakeService(t, home, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/reload" && r.URL.Query().Get("backups") == "changed" {
+					changes.Add(1)
+				}
+				_, _ = w.Write([]byte(`{"success":true}`))
+			})
+			second := restoreID(t, succeeds(t, line))
+			if changes.Load() != 1 || first == second || !slices.Equal(backupIDs(t), []string{second, first}) {
+				t.Errorf("got %d announcements for the new backup", changes.Load())
+			}
+		})
 	}
 }

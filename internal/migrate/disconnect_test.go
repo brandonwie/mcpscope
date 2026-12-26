@@ -716,3 +716,28 @@ func TestDisconnectWithoutCleanNamesExposedToken(t *testing.T) {
 		})
 	}
 }
+
+func TestCleanWorktreeReturnsServersForAgentsThatLeave(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"codex"} })
+	tree := s.worktree(web, "mobile-app")
+	file := filepath.Join(tree, ".mcp.json")
+	const mine = `{"other":"keep","mcpServers":{"notion":{"command":"my-notion","timeout":18017}}}`
+	s.write(file, mine)
+	s.connect(tree, with("notion"), takeover, func(o *AdoptOptions) {
+		o.Vendors, o.Confirm = []string{"claude"}, []string{"worktree"}
+	})
+	if strings.Contains(s.read(file), "18017") {
+		t.Fatal("the connection did not replace the entry")
+	}
+	rep := s.disconnect("mobile-app", true)
+	if rep.WorktreeOf != "web-app" || !strings.Contains(strings.Join(rep.Notes, " "), "notion in ~/mobile-app/.mcp.json") {
+		t.Errorf("no report of the original: %v", rep.Notes)
+	}
+	s.update()
+	if !sameJSON(decodeJSON([]byte(s.read(file))), decodeJSON([]byte(mine))) {
+		t.Error("the original Claude entry did not come back with its settings")
+	}
+}

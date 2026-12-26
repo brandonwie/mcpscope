@@ -65,7 +65,7 @@ func setupAdopt(fs *flag.FlagSet) action {
 		}
 		rep, err := migrate.Adopt(o)
 		if err == nil && !o.DryRun {
-			tellService(o.ManifestPath, o.StateDir)
+			tellServiceAfter(o.ManifestPath, o.StateDir, rep.BackupID)
 		}
 		if *asJSON && rep != nil {
 			_ = printJSON(rep)
@@ -418,7 +418,7 @@ func (r *newRepo) add(path string) (rendered *renderer.Report, err error) {
 		return err
 	})
 	if err == nil {
-		tellService(path, stateDir)
+		tellServiceAfter(path, stateDir, r.backup)
 	}
 	return rendered, err
 }

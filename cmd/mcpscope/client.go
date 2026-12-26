@@ -18,7 +18,6 @@ import (
 	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
-	"github.com/brandonwie/mcpscope/internal/onboard"
 )
 
 func loadManifest(path string) (*manifest.Manifest, error) {
@@ -112,11 +111,23 @@ func updateManifest(path string, update func(m *manifest.Manifest) error) error 
 // tellService asks a running service to read the manifest again now. It is best effort: without a service there is
 // nobody to tell, and a slow one notices the change by itself. Only one that refuses the settings never does.
 func tellService(path, stateDir string) {
-	cfg := manifest.DefaultBroker()
-	if m, err := manifest.Load(path); err == nil {
-		cfg = m.Broker
+	tellServiceAfter(path, stateDir, "")
+}
+
+// A connection can make a backup without changing any settings. Tell the service once in either case.
+func tellServiceAfter(path, stateDir, backupID string) {
+	client, err := serviceOf(path, stateDir)
+	if err != nil {
+		return
 	}
-	if err := refusal(onboard.Reload(cfg, stateDir)); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if backupID == "" {
+		err = client.Reload(ctx)
+	} else {
+		err = client.ReloadAfterBackup(ctx)
+	}
+	if err := refusal(err); err != nil {
 		warn("For now, agents get the same as before, because %s\n", err)
 	}
 }

@@ -24,6 +24,7 @@ func TestLostServers(t *testing.T) {
 	writeFile(t, file, `{"mcpServers": {"figma": {"command": "my-figma"}}}`)
 	succeeds(t, "adopt mobile-app --servers notion --dry-run", hides)
 	succeeds(t, "adopt mobile-app --servers notion", hides)
+	ageBackup(t, backupIDs(t)[0], 32) // keep the original connection older than the lost-server backup below
 	lose := func(command string) {
 		t.Helper()
 		succeeds(t, "render") // the command before this one can have no reason to write the file again
@@ -69,7 +70,10 @@ func TestLostServers(t *testing.T) {
 	if text := readFile(t, file); !strings.Contains(text, "my-figma") || strings.Contains(health("doctor"), "figma") {
 		t.Error(text)
 	}
-	succeeds(t, "restore "+undo)
+	// Undo itself saved the same original. Its newer copy protects the entry until that backup goes away.
+	newer := restoreID(t, succeeds(t, "restore "+undo))
+	refuses(t, "backups delete "+newer, "the server figma", "--confirm lost")
+	succeeds(t, "backups delete "+newer+" --confirm lost")
 	refuses(t, "backups delete "+id, "nothing was deleted", id+": the server figma in ~/"+file+". Bring it back with: mcpscope restore "+id, "--confirm lost")
 	ageBackup(t, id, 31)
 	succeeds(t, "backups delete --older-than 30d", id+" stays, because only this backup has the server figma", "mcpscope backups delete "+id+" --confirm lost")
@@ -137,5 +141,41 @@ func TestLostServersOfARemovedWorktree(t *testing.T) {
 	}
 	if last := rep.Conflicts[len(rep.Conflicts)-1]; last.Code != "lost_servers" || last.Path != filepath.Join(home, "api-server-fix") || len(rep.Conflicts) != all+1 || rep.Summary.WarningCount == 0 {
 		t.Errorf("%+v", rep)
+	}
+}
+
+// A disconnect can copy a server before Git takes it away. Only a missing server needs a restore.
+func TestBackupMadeInAdvance(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	const file = "mobile-app/.mcp.json"
+	writeFile(t, file, `{"mcpServers":{"figma":{"command":"my-figma"}}}`)
+	succeeds(t, "adopt mobile-app --vendors claude --servers notion")
+	succeeds(t, "remove-repo mobile-app")
+	succeeds(t, "backups list", "copied your servers in mobile-app")
+	copyNow := func() listedBackup {
+		t.Helper()
+		for _, b := range decode[[]listedBackup](t, succeeds(t, "backups --json")) {
+			if b.Ahead {
+				return b
+			}
+		}
+		t.Fatal("no copy in advance")
+		return listedBackup{}
+	}
+	b := copyNow()
+	if b.CanRestore || !strings.Contains(b.WhyNot, "still in their files") {
+		t.Errorf("offered Restore before anything went missing: %v, %q", b.CanRestore, b.WhyNot)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if b = copyNow(); !b.CanRestore || b.WhyNot != "" || len(b.OnlyCopyOf) == 0 {
+		t.Fatalf("no way back for the missing server: %v, %q, %v", b.CanRestore, b.WhyNot, b.OnlyCopyOf)
+	}
+	succeeds(t, "restore "+b.ID)
+	if copyNow().CanRestore || !strings.Contains(readFile(t, file), "my-figma") {
+		t.Error("the server should be back in its file")
 	}
 }

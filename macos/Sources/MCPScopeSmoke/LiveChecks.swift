@@ -156,6 +156,18 @@ extension MCPScopeSmoke {
             print("MCPScopeSmoke: this CLI has no event stream, checked with a script only")
             return
         }
+        // Deleting a backup changes no settings, but the open list must still hear about it.
+        await store.loadBackups().value
+        let backup = try value(of: store.backups.value?.first { $0.onlyCopyOf.isEmpty })
+        store.route = .backups(backup.id)
+        _ = try await cli.deleteBackups(ids: [backup.id])
+        try await eventually("a backup deleted in the terminal") { store.backups.value?.contains { $0.id == backup.id } == false }
+
+        let repo = try value(of: store.repo("web-app"))
+        let again = try await cli.adopt(repoPath: try value(of: repo.absPath), agents: repo.vendors, takeoverForeign: true)
+        let newID = try value(of: again.backupID)
+        try await eventually("a backup from reconnecting in the terminal") { store.backups.value?.first?.id == newID }
+
         // Another process changes something, and the app shows it.
         var begin = ContinuousClock.now
         _ = try await cli.toggle(repo: "web-app", server: "linear", enabled: false)

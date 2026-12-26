@@ -28,7 +28,7 @@ func setupRestore(fs *flag.FlagSet) action {
 			} else if i := slices.IndexFunc(backups, func(b migrate.BackupRecord) bool { return b.ID == args[0] }); i >= 0 {
 				rec = backups[i]
 			} else {
-				err = unknownBackup(backups, args[0])
+				err = unknownBackup(backups, args[0], *stateDir)
 			}
 			if err == nil {
 				err = nothingToRestore(rec, backups)

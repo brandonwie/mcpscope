@@ -101,12 +101,20 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 				return err
 			}
 		}
-		if opts.Clean && back.keeper == "" { // else its main repository goes on there
-			given, err := c.giveBack(inFolders(renderer.Folders(m, opts.Slug), renderer.Agents))
+		if opts.Clean {
+			leaving := renderer.Agents
+			if back.keeper != "" {
+				leaving = leaveWith(repo, after.Repos[back.keeper])
+			}
+			which := inFolders(renderer.Folders(m, opts.Slug), leaving)
+			given, err := c.giveBack(which)
 			if err != nil {
 				return err
 			}
 			notes = backNotes(given)
+			if back.keeper != "" { // whereabouts skips folders that the main repository keeps
+				notes = append(notes, awayNotes(after, replacedServers(opts.StateDir, which))...)
+			}
 		}
 		notes = append(notes, whereabouts(m, after, opts.StateDir, opts.Slug)...)
 		if !opts.Clean && back.keeper == "" {

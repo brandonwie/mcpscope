@@ -251,7 +251,7 @@ func (a *addition) save(key string) error {
 	}
 	return a.publish(func() error {
 		return store.WithWriteLock(func(w *oauth.Writer) error {
-			if err := w.DeleteHeader(beforeRef(a.name), a.srv.URL); err != nil { // of an earlier server with this name
+			if err := w.DeleteHeader(manifest.BeforeKeyRef(a.name), a.srv.URL); err != nil { // of an earlier server with this name
 				return err
 			}
 			return w.SetHeaderAndSave(a.srv.Headers[a.header], a.srv.URL, key, func() error { return manifest.Save(a.path, m) })

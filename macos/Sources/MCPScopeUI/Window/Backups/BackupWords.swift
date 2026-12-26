@@ -34,6 +34,7 @@ extension BackupRecord {
         case let .madeReadOnly(slug): return ("Made \(slug) read only", "Making \(slug) read only")
         case let .disconnectedRepo(slug): return ("Disconnected \(slug)", "Disconnecting \(slug)")
         case let .changedAgents(slug): return ("Changed agents of \(slug)", "Changing agents of \(slug)")
+        case let .copiedServers(slug): return ("Copied your servers in \(slug)", "Copying your servers in \(slug)")
         case let .lostServers(slug): return ("Kept \(lost) of \(slug)", "Keeping \(lost) of \(slug)")
         case let .foundServers(slug): return ("Put back \(lost) of \(slug)", "Putting back \(lost) of \(slug)")
         case .importedServers: return ("Imported servers", "Importing servers")
@@ -70,6 +71,8 @@ extension BackupRecord {
     /// nothing to restore. When a later change of the same thing has worked, a restore of the failed one could only break
     /// what works now.
     public func canRestore(among all: [BackupRecord]) -> Bool {
+        // Older tools offer Restore for every precautionary copy, even while all the servers are present.
+        if ahead == true && onlyCopyOf.isEmpty { return false }
         if let isRestorable { return isRestorable }
         switch outcome {
         case .finished: return true
@@ -83,15 +86,25 @@ extension BackupRecord {
     /// The repo that the change was about. An import, a server and the settings have no folder.
     private var subject: String { repoPath.isEmpty ? "\(repoSlug) \(server ?? "")" : repoPath }
 
+    public var onlyCopyWarning: String? {
+        onlyCopyOf.isEmpty ? nil : "This backup holds the only copy of \(onlyCopyOf.inWords)."
+    }
+
     /// What a restore does, for the page. The question before it says more.
     public func explanation(canRestore: Bool) -> String {
+        if !canRestore, outcome == .unfinished, let later {
+            return "This change did not finish. Restore the later backup \(later) first."
+        }
         if !canRestore, let whyNot { return whyNot }
         switch (outcome, reason) {
+        case (.finished, .copiedServers):
+            return canRestore ? "MCPScope made this copy in advance. A restore puts back missing servers and keeps later edits."
+                : "MCPScope made this copy in advance because Git ignores the config files. There is nothing to restore now."
         case (.finished, .lostServers):
             let isOne = lostServers.count == 1, isOneFile = files.count == 1
             let gone = "Git or somebody else replaced or deleted \(isOneFile ? "this file" : "these files"). "
             let restore = "A restore puts your \(isOne ? "server" : "servers") back into \(isOneFile ? "it" : "them"), and you can undo it."
-            return gone + restore + (restoredAt == nil ? " To go on without \(isOne ? "this server" : "these servers"), delete this backup." : "")
+            return gone + restore
         case (.finished, _): return "A restore takes back only this change, and you can undo it."
         case (.takenBack, _): return "This change failed, and MCPScope took it back. There is nothing to restore."
         case (.unfinished, _) where !canRestore: return "This change did not finish, and a later one worked. There is nothing to restore."

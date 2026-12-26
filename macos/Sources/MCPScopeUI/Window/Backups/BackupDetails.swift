@@ -35,6 +35,9 @@ private struct OneBackup: View {
                         Text("\(backup.restoredWord) \(date.formatted(date: .long, time: .shortened))").font(.detail).foregroundStyle(.detail)
                     }
                 }
+                if let warning = backup.onlyCopyWarning {
+                    Text(warning).textSelection(.enabled)
+                }
                 HStack {
                     if store.canRestore(backup) {
                         Button("Restore…") { store.askToRestore(backup) }

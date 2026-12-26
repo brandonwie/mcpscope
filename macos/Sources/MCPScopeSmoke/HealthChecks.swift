@@ -7,6 +7,7 @@ import MCPScopeUI
 extension MCPScopeSmoke {
     static func checkHealthPage() async throws {
         try await checkHealthSummary()
+        try await checkStoppedChanges()
         try await checkFirstLines()
         try await checkStartingService()
         try await checkFileFindings()
@@ -96,6 +97,46 @@ extension MCPScopeSmoke {
         health = store.healthSummary
         try expect(health.findings.map(\.title) == ["MCPScope could not look into the settings of your agents"] && health.fineTitle == "1 check is fine",
                    "an old result is no good news: \(health)")
+    }
+
+    private static func checkStoppedChanges() async throws {
+        let cli = PageBackend(), store = await makePageStore(cli)
+        let detail = "a change was stopped in the middle"
+        cli.checks = [
+            ("change.stopped", "warn", detail, "The last change of web-app stopped.", "Take it back with: mcpscope restore backup-1"),
+            ("change.stopped", "warn", detail, "The last restore of api-server stopped.", "Finish it with: mcpscope restore backup-2"),
+        ]
+        await loadChecks(store)
+        let rows = store.healthSummary.findings.filter { $0.id.hasPrefix("change.stopped:") }
+        try expect(store.health.value?.checks.first?.title == "A change did not finish"
+            && Set(rows.map(\.id)).count == 2 && rows.map(\.command) == ["mcpscope restore backup-1", "mcpscope restore backup-2"]
+            && rows[0].title.contains("web-app") && rows[1].title.contains("api-server"), "both stopped changes with their commands: \(rows)")
+    }
+
+    /// As in the tool's own checks, interrupt two connections just before their receipts say they finished.
+    static func checkStoppedChanges(with cli: CLIRunner, in home: URL) async throws {
+        let git = try CLIRunner(binaryURL: URL(fileURLWithPath: "/usr/bin/git"))
+        var ids: [String] = []
+        for name in ["api-server", "mobile-app"] {
+            let repo = home.appendingPathComponent("changes/\(name)")
+            _ = try await git.runRaw(["init", "--quiet", repo.path])
+            try #"{"mcpServers":{"notion":{"command":"my-notion"}}}"#.write(to: repo.appendingPathComponent(".mcp.json"), atomically: true, encoding: .utf8)
+            let data = try await cli.runRaw(["adopt", "--vendors", "claude", "--servers", "notion", "--takeover-foreign", "--json", "--", repo.path])
+            ids.append(try value(of: JSONDecoder().decode(AdoptResult.self, from: data).backupID))
+        }
+        for id in ids {
+            let file = home.appendingPathComponent("state/backups/\(id)/receipt.json")
+            var receipt = try value(of: JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+            receipt["completed_at"] = nil
+            try JSONSerialization.data(withJSONObject: receipt).write(to: file, options: .atomic)
+        }
+        let store = AppStore(backend: cli, preferences: AppPreferences(defaults: MemoryDefaults()))
+        await store.refresh().value
+        await loadChecks(store)
+        let stopped = store.healthSummary.findings.filter { $0.id.hasPrefix("change.stopped:") }
+        try expect(stopped.count == 2 && Set(stopped.compactMap(\.command)) == Set(ids.map { "mcpscope restore " + $0 }),
+                   "a way back for each stopped connection: \(stopped)")
+        for id in ids.reversed() { _ = try await cli.restore(backupID: id) }
     }
 
     /// The checks need up to ten seconds. What the status knows does not wait for them.
@@ -306,9 +347,20 @@ extension MCPScopeSmoke {
                                                   "Kept a lost server of web-app"], "a backup of these servers, and one of its restore: \(backups)")
         try expect(backups[1].files.map(\.name) == [".mcp.json"] && backups[1].files[0].lostServers == ["figma", "wiki"], "which ones they are")
         try expect(backups[1].explanation(canRestore: true) == "Git or somebody else replaced or deleted this file. A restore puts your servers back into it, "
-            + "and you can undo it. To go on without these servers, delete this backup.", "two ways to go on")
+            + "and you can undo it.", "no advice to delete a recovery copy")
         try expect(backups[3].explanation(canRestore: true).hasSuffix("A restore puts your server back into it, and you can undo it."), "only one after a restore")
 
+        cli.records = [
+            record("5", "lost", "removed_entries", ["figma"], ["ahead": true, "can_restore": true]),
+            record("6", "lost", "removed_entries", ["figma"], ["ahead": true, "can_restore": true, "only_copy_of": ["the server figma in ~/web-app/.mcp.json"]]),
+        ]
+        await store.loadBackups().value
+        let ahead = try value(of: store.backups.value?.first), needed = try value(of: store.backups.value?.last)
+        let words = ahead.explanation(canRestore: store.canRestore(ahead))
+        try expect(ahead.changeTitle == "Copied your servers in web-app" && !store.canRestore(ahead) && words.contains("in advance")
+            && !words.contains("deleted") && !words.contains("delete this backup"), "no restore or loss while the originals are in place: \(words)")
+        try expect(store.canRestore(needed) && RestoreQuestion(needed).title.hasPrefix("Restore missing servers in web-app")
+            && !needed.explanation(canRestore: true).contains("delete"), "restore only when a server is missing")
         var question = RestoreQuestion(backups[1])
         try expect(question.title.hasPrefix("Put back the lost servers of web-app (") && question.done == "The lost servers of web-app are back."
             && question.message.hasPrefix("figma and wiki come back into the file that Git or somebody else replaced or deleted. What this file has now stays.")

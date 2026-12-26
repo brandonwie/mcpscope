@@ -310,6 +310,39 @@ func (r *restoration) nameLost() {
 	}
 }
 
+// AheadRestoreProblem tells the list when Restore cannot put back any server from a precautionary copy.
+// The files may still have all the entries, or a newer entry may occupy the same place.
+func (rec *BackupRecord) AheadRestoreProblem() string {
+	if !rec.Ahead {
+		return ""
+	}
+	r := restoration{rec: rec}
+	why := "MCPScope made this copy in advance. Your servers are still in their files."
+	for _, item := range rec.Items {
+		text, err := readFile(item.OriginalPath)
+		g, parseErr := parseGlobal(item.OriginalPath, text)
+		if err != nil || parseErr != nil {
+			why = "MCPScope cannot check " + renderer.Tilde(item.OriginalPath) + " now. Keep this copy and check the file."
+			continue
+		}
+		now := g.byKey()
+		for _, e := range item.Removed {
+			if present, ok := now[e.key()]; ok {
+				if !present.is(e) {
+					why = "A server with the same name has changed. MCPScope leaves that entry alone."
+				}
+				continue
+			}
+			if reason := r.inTheWay(&item); reason != "" {
+				why = "MCPScope cannot restore " + renderer.Tilde(item.OriginalPath) + " because " + reason + "."
+				break
+			}
+			return ""
+		}
+	}
+	return why
+}
+
 // stillLost returns the servers of the backup that their files do not have.
 func (rec *BackupRecord) stillLost() (files []renderer.LostFile) {
 	for _, item := range rec.Items {

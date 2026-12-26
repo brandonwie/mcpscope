@@ -253,7 +253,9 @@ func (r *restoration) goneServers(item *BackedUpItem) (took, others []globalEntr
 		if e.server().AlreadyBrokered || slices.Contains(own, e.Name) || other {
 			continue // MCPScope's own, or the owner changed it
 		}
-		if slices.ContainsFunc(item.Removed, has) || item.AfterSHA256 == "" && item.Kind != "global_config" {
+		// The preview saved the whole-file hash but did not record the entries that it replaced.
+		unknown := item.AfterSHA256 == "" || !item.ByEntry && item.touched()
+		if slices.ContainsFunc(item.Removed, has) || unknown && item.Kind != "global_config" {
 			took = append(took, e)
 		} else {
 			others = append(others, e)
