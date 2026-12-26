@@ -39,10 +39,12 @@ var callersRepository = []string{
 // of a working tree, Shared also asks at the root, and then these folders are a part of the question.
 func Shared(dir string, paths ...string) ([]string, error) {
 	found, err := sharedFrom(dir, paths)
-	place, errPlace := Locate(dir)
-	real, _ := filepath.EvalSymlinks(dir)
-	way, below := strings.CutPrefix(real, place.Top+"/")
-	if err != nil || errPlace != nil || !below || !foldsCase(dir) {
+	if err != nil || !foldsCase(dir) {
+		return found, err
+	}
+	place, _ := Locate(dir)
+	way, err := place.Below(dir)
+	if err != nil || way == "" {
 		return found, err
 	}
 	asked := make([]string, len(paths))

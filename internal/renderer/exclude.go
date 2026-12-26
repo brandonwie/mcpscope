@@ -35,13 +35,19 @@ func ExcludeFile(dir, agent string) (path, line string, err error) {
 		return "", "", err
 	}
 	common, _ := gitrepo.CommonDir(place.Top)
-	below, err := filepath.Rel(place.Top, realFile(dir))
+	below, err := place.Below(dir)
 	if err != nil {
 		return "", "", err
 	}
 	// Lines count from the root of the worktree, and an old entry can be a folder below it.
-	return filepath.Join(common, "info", "exclude"), "/" + filepath.ToSlash(filepath.Join(below, hiddenFiles[agent])), nil
+	return filepath.Join(common, "info", "exclude"), "/" + filepath.ToSlash(filepath.Join(asPattern.Replace(below), hiddenFiles[agent])), nil
 }
+
+// Git takes these signs in a line for a pattern.
+var (
+	asPattern   = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
+	fromPattern = strings.NewReplacer(`\\`, `\`, `\*`, `*`, `\?`, `?`, `\[`, `[`)
+)
 
 // commonDir returns the Git folder that a folder shares with all worktrees of its repository, or "".
 func commonDir(dir string) string {
@@ -467,7 +473,7 @@ func hides(dir, line, token string) bool {
 		if !ok {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(dir, below, agentFiles[v][0]))
+		raw, err := os.ReadFile(filepath.Join(dir, fromPattern.Replace(below), agentFiles[v][0]))
 		if errors.Is(err, os.ErrPermission) || hasToken(raw, token) {
 			return true
 		}

@@ -49,6 +49,16 @@ func Locate(dir string) (Place, error) {
 	}
 }
 
+// Below returns the way from the root of the working tree to a folder in it, as Git writes it, and "" for the root. The
+// disk can also take other letters for this folder, or another form of a letter with an accent.
+func (p Place) Below(dir string) (string, error) {
+	if real, err := filepath.EvalSymlinks(dir); err != nil || real == p.Top {
+		return "", err
+	}
+	way, err := ask(dir, "rev-parse", "--show-prefix")
+	return strings.TrimSuffix(strings.Join(way, ""), "/\n"), err
+}
+
 // CommonDir returns the Git folder that all working trees of the repository at root share,
 // and whether root is a linked worktree. It returns "" when root is not the root of a
 // working tree.

@@ -111,7 +111,7 @@ func TestSharedWithOtherLetters(t *testing.T) {
 		must(t, os.WriteFile(filepath.Join(repo, rel), []byte("{}"), 0o644))
 	}
 	gitIn(t, root, "init", "-q", "web-app")
-	for _, rel := range []string{".MCP.json", ".Codex/Config.toml", ".Agents/plugins/mcpscope-repo/Plugin.json", "docs/.OpenCode/opencode.json", "Guides/.mcp.json", "caf\u00e9/.mcp.json", "[A]*.json"} {
+	for _, rel := range []string{".MCP.json", ".Codex/Config.toml", ".Agents/plugins/mcpscope-repo/Plugin.json", "docs/.OpenCode/opencode.json", "Guides/.mcp.json", "caf\u00e9/.mcp.json", "Men\u00fc/.mcp.json", "[A]*.json"} {
 		write(rel)
 	}
 	must(t, os.Symlink("settings", filepath.Join(repo, ".OpenCode")))
@@ -122,7 +122,8 @@ func TestSharedWithOtherLetters(t *testing.T) {
 	must(t, os.Remove(filepath.Join(repo, ".MCP.json"))) // Git shares it as long as nobody commits that
 	write(".Zed/settings.json")
 	must(t, os.Rename(filepath.Join(repo, "Guides"), filepath.Join(repo, "guides"))) // Git on a Mac sees no change
-	for _, dir := range []string{"docs", "guides", "caf\u00e9"} {
+	must(t, os.Rename(filepath.Join(repo, "Men\u00fc"), filepath.Join(repo, "menu\u0308")))
+	for _, dir := range []string{"docs", "guides", "caf\u00e9", "menu\u0308"} {
 		must(t, os.Mkdir(filepath.Join(making, dir), 0o755))
 	}
 
@@ -136,6 +137,7 @@ func TestSharedWithOtherLetters(t *testing.T) {
 		{"", ".opencode/opencode.json", ".opencode"},
 		{"docs", ".opencode/opencode.json", ".opencode/opencode.json"},
 		{"guides", ".mcp.json", ".mcp.json"},
+		{"menu\u0308", ".mcp.json", ".mcp.json"},
 		{"", "[a]*.json", "[a]*.json"},
 	} {
 		for _, dir := range []string{repo, making} {

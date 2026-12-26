@@ -99,6 +99,40 @@ func TestALineForAFolderWithAnotherName(t *testing.T) {
 	}
 }
 
+// An old entry can be a folder below the root of a repository, and its lines name the folders on the way. Git takes some
+// signs in them for a pattern. It also knows a folder by its name on the disk, with one form for a letter with an accent.
+// So these lines hid nothing, and Git saw the access token.
+func TestALineForAFolderBelowTheRoot(t *testing.T) {
+	for _, tc := range []struct{ what, disk, typed string }{
+		{"with signs of a pattern", "docs [old]", "docs [old]"},
+		{"with other letters", "docs", "Docs"},
+		{"with an accent in two parts", "cafe\u0301", "cafe\u0301"},
+		{"with an accent in its other form", "caf\u00e9", "cafe\u0301"},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			r := newSharedRepo(t)
+			runGit(t, r.dir, "config", "core.ignorecase", "false") // some people set this on a Mac too
+			r.must(os.Mkdir(filepath.Join(r.dir, tc.disk), 0o755))
+			repo := r.m.Repos["web-app"]
+			repo.Path = filepath.Join(r.dir, tc.typed)
+			if _, err := os.Stat(repo.Path); err != nil {
+				t.Skip("this disk tells the two names apart")
+			}
+			r.m.Repos["web-app"] = repo
+			before := r.files()
+			r.render(Options{})
+			if files := r.shown(r.dir); len(files) > 0 {
+				t.Errorf("Git sees the access token in %v", files)
+			}
+			if rep := r.render(Options{CheckOnly: true}); rep.Drifted {
+				t.Errorf("not in its final state: %+v", rep)
+			}
+			r.clean()
+			r.same("after the clean", r.files(), before)
+		})
+	}
+}
+
 // The agents can go one by one. After the last one, nothing of MCPScope is left there, so it remembers nothing.
 func TestTheRecordsGoWithTheLastAgent(t *testing.T) {
 	r := newSharedRepo(t)
