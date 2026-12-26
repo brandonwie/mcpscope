@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"bytes"
 	"encoding/json"
 	"maps"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/renderer"
+	"github.com/brandonwie/mcpscope/internal/scanner"
 )
 
 func (s *sandbox) backup(id string) BackupRecord {
@@ -65,6 +67,58 @@ func (s *sandbox) forgetInReceipts(key string) {
 	for _, file := range files {
 		s.write(file, strings.ReplaceAll(s.read(file), `"`+key+`"`, `"later_`+key+`"`))
 	}
+}
+
+// withOldDigests gives the entries of some servers in a backup the digests of the preview of 0.4. These counted the order of the
+// keys, and `claude mcp add` does not sort them.
+func (s *sandbox) withOldDigests(id string, entries ...string) {
+	s.Helper()
+	path := filepath.Join(s.state, "backups", id, "receipt.json")
+	text := s.read(path)
+	for _, entry := range entries {
+		var compact bytes.Buffer
+		s.must(json.Compact(&compact, []byte(entry)))
+		old := digest(compact.Bytes())
+		if text = strings.ReplaceAll(text, entrySum([]byte(entry)), old); !strings.Contains(text, old) {
+			s.Fatalf("the backup does not have %s: %s", entry, text)
+		}
+	}
+	s.write(path, text)
+}
+
+// After an update, a restore and the health check took a server for another one when a backup of the preview had it. So the
+// server stayed, and the report said that somebody had changed it.
+func TestABackupOfThePreviewKnowsItsServers(t *testing.T) {
+	const notion = `{"url": "https://mcp.notion.com/mcp", "type": "http"}`
+	t.Run("the undo of a restore", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web, settings := s.newRepo("web-app"), s.at(".claude.json")
+		s.write(settings, `{"numStartups": 1, "mcpServers": {"notion": `+notion+`, "postgres-local": {"command": "postgres-mcp"}}}`)
+		connected := s.connect(web, with("notion"), func(o *AdoptOptions) { o.PruneGlobal, o.Confirm = true, []string{"prune"} })
+		undo := s.restore(connected.BackupID).UndoBackupID
+		s.withOldDigests(undo, notion)
+		s.edit(".claude.json", `"numStartups": 1`, `"numStartups": 2`)
+		rep := s.restore(undo)
+		if text := s.read(settings); strings.Contains(text, "mcp.notion.com") || !strings.Contains(text, `"numStartups": 2`) || len(rep.Skipped) > 0 || !slices.Contains(rep.RestoredItems, settings) {
+			t.Errorf("%+v\n%s", rep, text)
+		}
+	})
+	t.Run("a server that came back", func(t *testing.T) {
+		s := newSandbox(t)
+		web := s.newRepo("web-app")
+		file := filepath.Join(web, ".mcp.json")
+		id, err := keepLost(s.state, "web-app", web, []renderer.LostFile{{Agent: "claude", Path: file, Servers: []string{"notion"}, Text: []byte(`{"mcpServers": {"notion": ` + notion + `}}`)}})
+		s.must(err)
+		s.withOldDigests(id, notion)
+		if list := lostBefore(nil, s.state); len(list) != 1 {
+			t.Errorf("nobody says that it is gone: %q", list)
+		}
+		s.write(file, `{"mcpServers": {"notion": `+notion+`}}`)
+		if list := lostBefore(nil, s.state); len(list) > 0 {
+			t.Errorf("it is there: %q", list)
+		}
+	})
 }
 
 // says fails when the report of a restore has no sentence with all words.
@@ -398,6 +452,45 @@ func TestARestoreAroundAWorktreeCanBeTakenBack(t *testing.T) {
 			if err != nil || check.Drifted || check.Refused {
 				t.Errorf("MCPScope does not know its own entries any more: %+v %v", check, err)
 			}
+		})
+	}
+}
+
+// A disconnect leaves a file with a server of the owner. When its undo is in place, the owner takes that server out, and then
+// he takes the undo back. The server was there again, because the file had nothing else in it.
+func TestTheLastServerThatItsOwnerRemoved(t *testing.T) {
+	for agent, rel := range map[string]string{"claude": "web-app/.mcp.json", "agy": "web-app/.agents/plugins/mcpscope-repo/mcp_config.json"} {
+		t.Run(agent, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			s.connect(s.newRepo("web-app"), with("notion"), func(o *AdoptOptions) { o.Vendors = []string{agent} })
+			s.edit(rel, `"mcpServers": {`, `"mcpServers": {`+postgresEntry+`, `)
+			gone := s.disconnect("web-app", true).BackupID
+			left := s.work()
+			undo := s.restore(gone).UndoBackupID
+			s.edit(rel, postgresEntry, `"figma": {"command": "figma"}`)
+			with := s.restore(undo)
+			if text := s.read(s.at(rel)); !strings.Contains(text, "figma") || strings.Contains(text, "postgres") {
+				t.Errorf("with another server: %s", text)
+			}
+			s.restore(with.UndoBackupID)
+			s.edit(rel, `"figma": {"command": "figma"}, `, "")
+			s.update() // now the receipts say that the file is as MCPScope left it
+			before := s.work()
+			rep := s.restore(undo)
+			if text, err := readFile(s.at(rel)); err != nil || text != nil {
+				t.Errorf("%v: %s", err, text)
+			}
+			s.says(rep, renderer.Tilde(s.at(rel))+" did not come back, because somebody took everything but the entries of MCPScope out of it since then. The backup has a copy in ~/.mcpscope/backups/"+undo+"/objects/")
+			s.update()
+			if lost := Lost(s.settings(), s.state); len(lost) != 0 {
+				t.Errorf("%+v", lost)
+			}
+			s.restore(rep.UndoBackupID)
+			s.same("after the undo", s.work(), before)
+			s.must(os.Remove(s.at(rel))) // a file that is gone comes back with everything
+			s.restore(undo)
+			s.same("after the file was gone", s.work(), left)
 		})
 	}
 }
@@ -1112,5 +1205,26 @@ func TestBackupsOfThePreview(t *testing.T) {
 			}
 			s.same("after the restore", s.work(), connected)
 		})
+	}
+}
+
+// A restore of a disconnect puts MCPScope's marker lines back into a Codex config. When the file starts with a
+// byte order mark, those lines must come behind it; otherwise the mark lands in the middle and breaks TOML parsing.
+func TestAByteOrderMarkStaysAtTheStartOfCodexAfterARestore(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	codex := filepath.Join(web, ".codex", "config.toml")
+	s.write(codex, "\ufeffmodel = \"gpt-5\"\n")
+	s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"codex"} })
+	id := s.disconnect("web-app", true).BackupID
+	s.write(codex, s.read(codex)+"[mcp_servers.own]\ncommand = \"own-mcp\"\n")
+	s.restore(id)
+	text := s.read(codex)
+	if !strings.HasPrefix(text, "\ufeff") || strings.Count(text, "\ufeff") != 1 {
+		t.Errorf("the byte order mark moved: %q", text)
+	}
+	if entries, err := scanner.Entries("codex", []byte(text)); err != nil || entries["notion"] == nil || entries["own"] == nil {
+		t.Errorf("the restored file does not parse: %v, %v\n%q", entries, err, text)
 	}
 }

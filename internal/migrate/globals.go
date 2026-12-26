@@ -63,6 +63,12 @@ type globalEntry struct {
 	text string
 }
 
+// is reports whether a backup means this entry. Those of the preview of 0.4 have a digest that counts the order of the keys.
+func (e globalEntry) is(saved EntryRef) bool {
+	var compact bytes.Buffer
+	return e.EntryRef.is(saved) || e.key() == saved.key() && json.Compact(&compact, []byte(e.text)) == nil && digest(compact.Bytes()) == saved.SHA256
+}
+
 // globalConfig is the text of a config file, seen as groups of entries.
 type globalConfig struct {
 	doc    *renderer.JSONDoc // nil for Codex, which has TOML
@@ -90,6 +96,9 @@ func (f configFile) parse(raw []byte) (g *globalConfig, err error) {
 
 func (g *globalConfig) bytes() []byte {
 	if g.doc == nil {
+		if rest, bom := strings.CutPrefix(g.toml, scanner.ByteOrderMark); bom {
+			return []byte(scanner.ByteOrderMark + g.marks + rest)
+		}
 		return []byte(g.marks + g.toml)
 	}
 	return g.doc.Bytes()
@@ -168,7 +177,7 @@ func (g *globalConfig) covers(e EntryRef) bool {
 	}
 	doc := *g.doc
 	for doc.Drop(e.Object, e.Name) {
-		if _, values, _ := doc.Entries(e.Object...); values[e.Name] != nil && entrySum(values[e.Name]) == e.SHA256 {
+		if _, values, _ := doc.Entries(e.Object...); values[e.Name] != nil && (globalEntry{EntryRef{e.Object, e.Name, entrySum(values[e.Name])}, string(values[e.Name])}).is(e) {
 			return true
 		}
 	}
@@ -338,10 +347,10 @@ func (f configFile) takeBack(saved, now []byte, taken takenEntries) (text []byte
 		there, ok := is[e.key()]
 		switch _, had := was[e.key()]; {
 		case !ok, old.covers(e): // it only looks as if it came, because the change took out the one below it
-		case there.SHA256 != e.SHA256 && g.twice(e):
+		case !there.is(e) && g.twice(e):
 			notes = append(notes, fmt.Sprintf("%s: %s.", renderer.Tilde(f.path), renderer.TwiceReason([]string{e.Name})))
-		case there.SHA256 != e.SHA256 && had: // the next loop says it
-		case there.SHA256 != e.SHA256:
+		case !there.is(e) && had: // the next loop says it
+		case !there.is(e):
 			notes = append(notes, fmt.Sprintf("%s in %s changed since then, so it stays.", e.Name, renderer.Tilde(f.path)))
 		default:
 			if err := g.drop(e); err != nil {
@@ -379,7 +388,7 @@ func (f configFile) replayed(saved []byte, taken takenEntries, now map[string]gl
 		_ = g.drop(e)
 	}
 	for _, e := range taken.added {
-		if there := now[e.key()]; there.SHA256 == e.SHA256 {
+		if there := now[e.key()]; there.is(e) {
 			_ = g.put(there, nil)
 		}
 	}

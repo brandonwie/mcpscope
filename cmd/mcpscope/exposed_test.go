@@ -21,11 +21,13 @@ func TestCommandTakesTheTokenOutOfGit(t *testing.T) {
 	vendors := func(vendors ...string) func(*manifest.RepoConfig) {
 		return func(repo *manifest.RepoConfig) { repo.Vendors = vendors }
 	}
+	fallback := func(repo *manifest.RepoConfig) { repo.ClaudeLocalFallback = true }
 	for name, state := range map[string]struct {
 		rules    string   // in .gitignore
 		add      []string // to Git, in a worktree
 		here     []string // the same for the main folder
 		settings func(*manifest.RepoConfig)
+		owner    func(home, folder string) // what else the owner did
 	}{
 		"a rule for Claude Code":        {rules: "!.mcp.json\n"},
 		"a rule for each agent":         {rules: everyRule},
@@ -34,7 +36,14 @@ func TestCommandTakesTheTokenOutOfGit(t *testing.T) {
 		"every file in Git":             {add: every},
 		"every file in every folder":    {add: every, here: every},
 		"every file in Git by a rule":   {rules: everyRule, add: every},
-		"in Git, and not needed":        {add: []string{".mcp.json"}, settings: func(repo *manifest.RepoConfig) { repo.ClaudeLocalFallback = true }},
+		"in Git, and not needed":        {add: []string{".mcp.json"}, settings: fallback},
+		"a rule, and a server in the settings of Claude Code": {rules: "!.mcp.json\n", settings: fallback, owner: func(home, folder string) {
+			writeFile(t, filepath.Join(home, ".claude.json"), `{"projects": {"`+folder+`": {"mcpServers": {"notion": {"command": "my-notion"}}}}}`)
+		}},
+		"a rule, and a changed entry": {rules: "!.mcp.json\n", settings: fallback, owner: func(_, folder string) {
+			text, _ := os.ReadFile(filepath.Join(folder, ".mcp.json"))
+			writeFile(t, filepath.Join(folder, ".mcp.json"), strings.Replace(string(text), `"url"`, `"timeout": 60000, "url"`, 1))
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home := testHome(t)
@@ -57,6 +66,9 @@ func TestCommandTakesTheTokenOutOfGit(t *testing.T) {
 			repo := m.Repos["mobile-app"]
 			if state.settings != nil {
 				state.settings(&repo)
+			}
+			if state.owner != nil {
+				state.owner(home, folder)
 			}
 			m.Repos["mobile-app"] = repo
 			if err := manifest.Save(path, m); err != nil {

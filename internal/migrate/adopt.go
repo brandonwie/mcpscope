@@ -246,6 +246,9 @@ func (c *connection) review() error {
 var errAgain = errors.New("take back the change that was stopped, and begin again")
 
 func (c *connection) lookAtStop() (err error) {
+	if !c.DryRun {
+		renderer.RemoveTemps(renderer.Options{StateDir: c.StateDir}) // else an unfinished file looks like one of the owner
+	}
 	c.stops, err = stoppedChanges(c.StateDir, c.ManifestPath, c.folder.Path)
 	switch {
 	case err != nil:

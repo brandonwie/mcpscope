@@ -103,6 +103,10 @@ func (r *restoration) restoreServers(look ...func(all []BackupRecord) error) err
 		if r.rec.Ahead && len(r.rec.stillLost()) == 0 { // then the backup has to stay good for the day when they are gone
 			return errors.New("nothing was restored, because your servers are all in their files")
 		}
+		var err error
+		if r.now, err = manifest.Load(settings); err != nil { // the servers of the owner do not need them
+			r.now = emptyManifest(manifest.DefaultBroker())
+		}
 		r.planServers()
 		if len(r.files) == 0 {
 			return errors.New("nothing was restored. " + strings.Join(r.rep.Skipped, " "))
@@ -113,10 +117,10 @@ func (r *restoration) restoreServers(look ...func(all []BackupRecord) error) err
 			return fmt.Errorf("the restore failed: %w", err)
 		}
 		r.finish(id, len(r.files) == len(r.rec.Items)) // else the rest is still lost
-		if m, err := manifest.Load(settings); err == nil && connectedAt(m, r.rec.RepoPath) != "" {
+		if slug := connectedAt(r.now, r.rec.RepoPath); slug != "" {
 			// The receipts have to know these servers too, because Git can take them away again.
-			opts := renderer.Options{RepoFilter: connectedAt(m, r.rec.RepoPath), EnsureExclude: true, StateDir: r.state}
-			if rep, err := renderer.Render(m, opts); err == nil {
+			opts := renderer.Options{RepoFilter: slug, EnsureExclude: true, StateDir: r.state}
+			if rep, err := renderer.Render(r.now, opts); err == nil {
 				r.rep.Skipped = append(r.rep.Skipped, rep.News()...)
 			}
 		}
@@ -309,7 +313,7 @@ func (rec *BackupRecord) stillLost() (files []renderer.LostFile) {
 			}
 		}
 		for _, e := range item.Removed {
-			if now[e.key()].SHA256 != e.SHA256 {
+			if !now[e.key()].is(e) {
 				f.Servers = append(f.Servers, e.Name)
 			}
 		}

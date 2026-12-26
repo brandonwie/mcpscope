@@ -140,8 +140,12 @@ var (
 	// The texts in a list or a group stand in quotes: {"tokens": ["abc"]}
 	groupRe     = regexp.MustCompile(`^[\[{][\s\w.,+\[{-]*\\*["']`)
 	groupPartRe = regexp.MustCompile(`\\*["']|[\[\]{}]`)
-	// A group with one of these names is about a server, and that can have any name itself.
-	serverPartRe = regexp.MustCompile(`^(?:command|url|serverUrl|httpUrl)$`)
+	// A server can have any name itself. A group is about one when it says where the server is, and has only names that
+	// the agents know in such an entry, or that hide their value themselves.
+	serverPlaceRe = regexp.MustCompile(`^(?:command|url|serverUrl|httpUrl)$`)
+	serverPartRe  = regexp.MustCompile(`^(?:type|transport|command|args|cwd|env|env_vars|environment|url|serverUrl|httpUrl|(?:env_)?(?:http_)?headers|headersHelper|` +
+		`bearer_token_env_var|oauth|scopes|enabled|disabled|required|trust|description|timeout|(?:startup|tool)_timeout_(?:sec|ms)|` +
+		`(?:enabled|disabled|exclude|include)_?[tT]ools|alwaysAllow|autoApprove)$`)
 	// Other values end at a space. A password can hold a comma, but in ?token=abc&page=2 and in
 	// {"token": 123, "page": 2} the next name begins.
 	valueRe        = regexp.MustCompile(`^(?i:(?:bearer|basic|digest|token)\s+)?(?:<[^<>]*>|[^\s"'])+`)
@@ -208,10 +212,11 @@ func values(text string) (found []part) {
 // textsInGroup finds the texts in a list or a group with a secret name, where the group ends, and whether it is about a
 // server.
 func textsInGroup(name, group string) (found []part, end int, server bool) {
+	other := false // it has a name that no server has
 	for depth := 0; ; {
 		loc := groupPartRe.FindStringIndex(group[end:])
 		if loc == nil {
-			return found, len(group), server
+			return found, len(group), server && !other
 		}
 		start, sign := end+loc[0], group[end+loc[0]:end+loc[1]]
 		end += loc[1]
@@ -220,14 +225,16 @@ func textsInGroup(name, group string) (found []part, end int, server bool) {
 			depth++
 		case "]", "}":
 			if depth--; depth == 0 {
-				return found, end, server
+				return found, end, server && !other
 			}
 		default:
 			close := start + endOfQuote(group[start:], sign)
 			text := part{end, close}
 			end = min(close+len(sign), len(group))
 			isName := strings.HasPrefix(strings.TrimLeft(group[end:], " \t\r\n"), ":")
-			server = server || isName && depth == 1 && serverPartRe.MatchString(group[text.start:text.end])
+			if word := group[text.start:text.end]; isName && depth == 1 {
+				server, other = server || serverPlaceRe.MatchString(word), other || !serverPartRe.MatchString(word) && !secretName(word)
+			}
 			if !isName && !plainValue(name, group[text.start:text.end]) {
 				found = append(found, text)
 			}

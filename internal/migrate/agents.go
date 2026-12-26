@@ -64,8 +64,12 @@ func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents
 		}
 		for _, name := range sortedKeys(plan) {
 			agents := changedAgents(plan[name])
-			if name == slug {
-				agents = append(agents, leave...) // the lines for Git go away also when somebody deleted the file
+			if name == slug { // a leaving agent whose file is already gone or empty still drops its exclude line
+				for _, v := range leave {
+					if !slices.Contains(agents, v) {
+						agents = append(agents, v)
+					}
+				}
 			}
 			if len(agents) == 0 {
 				continue

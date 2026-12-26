@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -120,6 +121,8 @@ var byHand = map[string]struct {
 	"a note behind a line": {func(text string) string {
 		return regexp.MustCompile(`(?m)^url = .*$`).ReplaceAllString(text, "$0 # for the team")
 	}, []string{"mcpscope", "notion"}},
+	"a note behind a name": {strings.NewReplacer("[mcp_servers.notion]", "[mcp_servers.notion] # for the team").Replace, []string{"notion"}},
+	"a note in a list":     {strings.NewReplacer("args = [\"-y\"", "args = [ # for the team\n\"-y\"", "args = [\"stdio-shim\"", "args = [ # for the team\n\"stdio-shim\"").Replace, []string{"playwright"}},
 }
 
 // commands gives the repository a command behind MCPScope, and one that each agent starts itself.
@@ -158,6 +161,40 @@ func TestAChangeWithoutARecord(t *testing.T) {
 			for rel, text := range written {
 				if got := r.read(rel); got != text {
 					t.Errorf("%s after a takeover:\n%s", rel, got)
+				}
+			}
+		})
+	}
+}
+
+// An agent leaves, and the entries that lead to MCPScope go away with it, also those that somebody changed. So the names of
+// these have to be known before that. A note in the file of Codex was missing there, because only the render looked for it.
+func TestAChangeThatGoesAwayIsNamed(t *testing.T) {
+	for what, change := range byHand {
+		t.Run(what, func(t *testing.T) {
+			r := newSharedRepo(t)
+			r.commands()
+			r.render(Options{})
+			edited := map[string]bool{}
+			for _, rel := range r.configs {
+				text := r.read(rel)
+				r.write(rel, change.edit(text))
+				edited[rel] = r.read(rel) != text
+			}
+			said, err := ChangedEntries(r.m, "web-app", Agents, r.opts)
+			r.must(err)
+			r.clean()
+			for _, rel := range r.configs {
+				text, _ := os.ReadFile(filepath.Join(r.dir, rel))
+				gone := slices.DeleteFunc(slices.Clone(change.names), func(name string) bool {
+					return !edited[rel] || strings.Contains(string(text), `"`+name+`"`) || strings.Contains(string(text), "[mcp_servers."+name+"]")
+				})
+				want := ""
+				if len(gone) > 0 {
+					want = changedReason(gone)
+				}
+				if got := said[filepath.Join(r.dir, rel)]; got != want {
+					t.Errorf("%s: %q, want %q", rel, got, want)
 				}
 			}
 		})

@@ -52,6 +52,10 @@ func (r *reconciler) wayOut() (command, effect string) {
 			t.Takeover = true
 		}
 	}
+	if len(refused) > 0 && err == nil { // what was in the way is not any more
+		t.texts = map[string][]byte{}
+		_, _, err = t.run()
+	}
 	says := []string{t.does()}
 	if err == nil {
 		says = slices.Insert(says, 0, t.byHand())

@@ -87,6 +87,7 @@ func TestServersThatWentWithTheirFile(t *testing.T) {
 		gone bool
 	}{
 		"deleted":                      {func(r *sharedRepo, rel string) { r.must(os.Remove(filepath.Join(r.dir, rel))) }, true},
+		"empty after a power failure":  {func(r *sharedRepo, rel string) { r.write(rel, "") }, true},
 		"another one is shared":        {func(r *sharedRepo, rel string) { share(r, rel, strings.ReplaceAll(files[rel], "figma", "github")) }, true},
 		"its server is another one":    {func(r *sharedRepo, rel string) { share(r, rel, strings.ReplaceAll(files[rel], "my-", "our-")) }, true},
 		"the owner shares it":          {func(r *sharedRepo, rel string) { share(r, rel, files[rel]) }, false},
