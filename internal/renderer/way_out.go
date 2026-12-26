@@ -68,7 +68,7 @@ func (r *reconciler) wayOut() (command, effect string) {
 	case command+flags == "" && !cleans: // it can only look again
 		return "mcpscope render --repo " + r.slug, effect
 	default:
-		return command + "mcpscope adopt " + ShellPath(r.root) + flags, effect
+		return command + strings.TrimSpace("mcpscope adopt "+ShellPath(r.root)+" "+r.chosen(flags)+strings.TrimSpace(flags)), effect
 	}
 }
 

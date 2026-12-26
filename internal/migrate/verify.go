@@ -114,7 +114,7 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 		if sc.Transport == "stdio" && gateway && !sc.AllowDaemonStdio {
 			return nil, fmt.Errorf("server %q is stdio on gateway without allow_daemon_stdio approval", opts.Server)
 		}
-		return nil, fmt.Errorf("server %q is %s/%s (not a daemon-proxied HTTP or daemon-managed stdio server)", opts.Server, sc.Transport, sc.EffectiveAuthTier())
+		return nil, fmt.Errorf("each agent connects to %s by itself, so MCPScope has no part in it and cannot check it", opts.Server)
 	}
 
 	brokerID := sc.EffectiveBrokerID(opts.Server)

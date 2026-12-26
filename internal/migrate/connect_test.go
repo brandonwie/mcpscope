@@ -727,7 +727,7 @@ func TestConnectNamesTheFilesInTheWay(t *testing.T) {
 	before := s.tree(s.home)
 	for _, change := range []func(*AdoptOptions){dryRun, func(*AdoptOptions) {}} {
 		_, err := Adopt(s.options(web, with("notion"), change))
-		s.mentions(err, "~/web-app/.mcp.json", "~/web-app-login/.codex/config.toml", "the entry notion", "mcpscope adopt ~/web-app --takeover-foreign")
+		s.mentions(err, "~/web-app/.mcp.json", "~/web-app-login/.codex/config.toml", "the entry notion", "mcpscope adopt ~/web-app --servers notion --takeover-foreign")
 		if !errors.Is(err, ErrTakeoverRequired) {
 			t.Errorf("wrong error: %v", err)
 		}

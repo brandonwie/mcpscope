@@ -32,6 +32,9 @@ func setupScan(fs *flag.FlagSet) action {
 	allowHome := fs.Bool("allow-home", false, allow)
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
+		if *depth < 1 {
+			return usagef("--depth starts at 1, which is the folder and those directly in it")
+		}
 		rep, err := scanner.ScanRoots(args, scanner.Options{MaxDepth: *depth, AllowHome: *allowHome})
 		if err != nil {
 			return err
@@ -112,9 +115,9 @@ func setupAudit(fs *flag.FlagSet) action {
 	repo := fs.String("repo", "", "the `repo`, by name or path; the same as the argument")
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
-		target := *repo
-		if target == "" && len(args) > 0 {
-			target = args[0]
+		target, err := oneOf(args, "repo", *repo)
+		if err != nil {
+			return err
 		}
 		m, err := loadOrNew(*path) // an audit also works before there is a manifest
 		if err != nil {
@@ -230,11 +233,14 @@ func setupVerify(fs *flag.FlagSet) action {
 		if err != nil {
 			return err
 		}
-		if err := notOn(m, slug, args[1]); err != nil {
+		failed := func(err error) error { // the check could not start
 			if *asJSON { // like every other check that fails
 				err = errors.Join(printJSON(failedVerify(m, slug, args[1], err)), err)
 			}
 			return err
+		}
+		if err := notOn(m, slug, args[1]); err != nil {
+			return failed(err)
 		}
 		if !*asJSON { // a person starts the service first; the JSON also has the config files then
 			if _, err := askService(*path); err != nil {
@@ -256,7 +262,7 @@ func setupVerify(fs *flag.FlagSet) action {
 			return stoppedVerify(rep, args[1])
 		}
 		if err != nil {
-			return err
+			return failed(err)
 		}
 		if *asJSON {
 			err = printJSON(rep)
@@ -354,9 +360,9 @@ func verdictWords(rep *migrate.VerifyReport, text string) string {
 	case strings.Contains(text, " is missing a vaulted header secret "):
 		return srv.Blocked(failure.KeyMissing, "").String()
 	case strings.HasSuffix(text, " is not registered in daemon"):
-		return "The service does not know " + rep.Server + " yet. Start it again with: mcpscope service restart"
+		return "The service does not know " + rep.Server + " yet" + restartHint()
 	case strings.HasPrefix(text, "read local token: "):
-		return "MCPScope cannot read its local key. Start the service again with: mcpscope service restart"
+		return "MCPScope cannot read the local key of its service" + restartHint()
 	case strings.HasPrefix(text, "loopback endpoint returned 0"):
 		return rep.Server + " has no tools"
 	case strings.HasPrefix(text, "loopback endpoint missing"), strings.HasPrefix(text, "unexpected MCP serverInfo"):

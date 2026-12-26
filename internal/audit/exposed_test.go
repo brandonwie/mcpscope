@@ -71,9 +71,11 @@ func TestTheReviewBeginsWithTheTokenInGit(t *testing.T) {
 	if out, err := exec.Command("git", "-C", web, "add", "-f", ".mcp.json").CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	const advice = "Repair it with: git -C ~/web-app rm --cached -f .mcp.json && mcpscope adopt ~/web-app"
+	const command = "git -C ~/web-app rm --cached -f .mcp.json && mcpscope adopt ~/web-app"
+	const advice = "Repair it with: " + command
 	rep := review()
-	if text := "web-app is already connected. But Git sees the access token of MCPScope in one of its files. MCPScope does not change .mcp.json, because it is shared in Git. " + advice; rep.Repos[0].Explanation != text {
+	if text := "web-app is already connected. But Git sees the access token of MCPScope in one of its files. MCPScope does not change .mcp.json, because it is shared in Git. " +
+		"Repair it with: `" + command + "`."; rep.Repos[0].Explanation != text {
 		t.Errorf("%q, not %q", rep.Repos[0].Explanation, text)
 	}
 	if n := len(rep.Conflicts) + len(rep.Repos[0].Conflicts); n != 4 {

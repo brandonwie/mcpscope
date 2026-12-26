@@ -26,7 +26,7 @@ type DisconnectReport struct {
 	BackupID   string           `json:"backup_id"`   // a restore of it connects the repository again
 	Left       []FileNote       `json:"left"`        // files that still have its entries, worktrees that are away, and links that it replaced
 	WorktreeOf string           `json:"worktree_of"` // the repository that keeps this worktree up to date now, or ""
-	Notes      []string         `json:"notes"`       // sentences about a change before this one that was stopped
+	Notes      []string         `json:"notes"`       // sentences about a change before this one that was stopped, and about changed entries that went away
 
 	// Files of this worktree that WorktreeOf could not write, so their agents have none of its servers.
 	BlockedFiles []FileNote `json:"blocked_files"`
@@ -89,9 +89,11 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 		if opts.Clean {
 			clean := render
 			clean.Writing = c.writing
-			if rep.Clean, err = renderer.CleanAgents(m, opts.Slug, renderer.Agents, clean); err != nil {
+			var lost []string
+			if rep.Clean, lost, err = CleanAgents(m, opts.Slug, renderer.Agents, clean); err != nil {
 				return err
 			}
+			rep.Notes = append(rep.Notes, lost...)
 		}
 		if err := manifest.Save(opts.ManifestPath, after); err != nil {
 			return err

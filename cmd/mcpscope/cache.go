@@ -58,9 +58,9 @@ func setupCache(fs *flag.FlagSet) action {
 				return nil
 			})
 		}
-		word := strings.TrimSpace(*tier2)
-		if word == "" && len(args) == 2 {
-			word = args[1]
+		word, err := oneOf(args[1:], "tier2", strings.TrimSpace(*tier2))
+		if err != nil {
+			return err
 		}
 		keep, err := parseSwitch(word)
 		if err != nil {
