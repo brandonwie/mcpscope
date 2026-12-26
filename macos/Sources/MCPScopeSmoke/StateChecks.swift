@@ -1,0 +1,295 @@
+import Foundation
+import MCPScopeCore
+import MCPScopeUI
+
+// Answers that come in another order than the questions, work that nobody needs any more, and names that belong to something
+// else by now.
+@MainActor
+extension MCPScopeSmoke {
+    static func checkOrderOfAnswers() async throws {
+        let checks: [@MainActor () async throws -> Void] = [
+            checkStoppedScan, checkStoppedPlans, checkPlanFromOlderScan, checkChoiceDuringCheck, checkScanDuringChange,
+            checkListFromBeforeImport, checkHealthFromBeforeTrust, checkOneLoadForMany, checkBusyService, checkSetupDuringRead,
+            checkTwoStarts, checkActivityRetries, checkTestBeforePauseTest,
+        ]
+        for check in checks { try await check() }
+    }
+
+    private static let old = "https://notion.example/mcp", new = "https://other.example/mcp"
+
+    private static func store(_ cli: FakeBackend, daemon: FakeDaemon? = nil, host: FakeHost? = nil,
+                              defaults: UserDefaults = MemoryDefaults(), timing: AppStore.Timing = .init()) async -> AppStore {
+        cli.signedOut = []
+        cli.serverFacts["notion"] = ["url": old]
+        let store = AppStore(backend: cli, daemon: daemon, host: host, preferences: AppPreferences(defaults: defaults), timing: timing)
+        await store.refresh().value
+        return store
+    }
+
+    private static func isOn(_ store: AppStore, _ server: String, _ repo: String) -> Bool? {
+        store.repo(repo)?.servers.first { $0.name == server }?.enabled
+    }
+
+    /// Lets everything run that needs no answer.
+    private static func settle() async { for _ in 0..<200 { await Task.yield() } }
+
+    // MARK: Connect
+
+    /// Stop ends the search at once, and the next folder does not wait for the last one.
+    private static func checkStoppedScan() async throws {
+        let cli = FakeBackend(), store = await store(cli)
+        cli.held = ["adopt"]
+        store.scan(folder: URL(fileURLWithPath: "/tmp/first"))
+        try await eventually("a plan for the first folder") { cli.calls.contains { $0.hasPrefix("adopt") } }
+        store.cancelScan()
+        try expect(!store.scan.isLoading, "no progress after Stop")
+        store.scan(folder: URL(fileURLWithPath: "/tmp/second"))
+        try await eventually("a look into the second folder") { cli.calls.contains("scan /tmp/second") }
+        cli.release()
+        try await eventually("the second folder") { !store.scan.isLoading }
+        await settle()
+        try expect(store.scan.value?.folder.path == "/tmp/second" && store.scan.error == nil, "only the second folder: \(store.scan)")
+
+        // A change can take minutes, and a search that waits for it stops too.
+        cli.held = ["toggle"]
+        store.setServer("notion", in: "web-app", on: false)
+        store.scan(folder: URL(fileURLWithPath: "/tmp/third"))
+        store.cancelScan()
+        try expect(!store.scan.isLoading, "no progress behind a change")
+        cli.release()
+    }
+
+    /// Git shares the file of Claude Code, so each repository needs a second plan. Nobody makes one after Stop.
+    private static func checkStoppedPlans() async throws {
+        let cli = FakeBackend(), store = await store(cli)
+        (cli.sharesClaudeFile, cli.held) = (true, ["adopt"])
+        func plans() -> Int { cli.calls.filter { $0.hasPrefix("adopt") }.count }
+        let scan = store.scan(folder: URL(fileURLWithPath: "/tmp/dev"))
+        try await eventually("a plan for both repositories") { plans() == 2 }
+        store.cancelScan()
+        cli.release()
+        await scan.value
+        try expect(plans() == 2, "no further plan after Stop: \(cli.calls)")
+    }
+
+    private static func found(_ store: AppStore) throws -> FoundRepo {
+        guard let repo = store.scan.value?.repos.first(where: { $0.name == "mobile-app" }) else { throw Failure(description: "expected a repo") }
+        return repo
+    }
+
+    private static func choose(_ store: AppStore, _ edit: (inout ConnectOptions) -> Void) throws -> Task<Void, Never> {
+        let repo = try found(store)
+        var options = repo.options
+        edit(&options)
+        return store.setOptions(options, of: repo)
+    }
+
+    /// A plan that was asked for before a new scan of the same folder says nothing about the rows of that scan.
+    private static func checkPlanFromOlderScan() async throws {
+        let cli = FakeBackend(), store = await store(cli), folder = URL(fileURLWithPath: "/tmp/dev")
+        await store.scan(folder: folder).value
+        cli.held = ["adopt"]
+        cli.calls = []
+        let older = try choose(store) { $0.agents = ["claude"] }
+        try await eventually("a slow plan") { cli.calls.contains { $0.hasPrefix("adopt") } }
+        cli.held = []
+        await store.scan(folder: folder).value
+        await (try choose(store) { $0.readOnly = true }).value
+        let newest = try found(store)
+        try expect(newest.options.readOnly && newest.plan?.mode == "track_only", "the plan for the newest choice")
+        cli.release()
+        await older.value
+        try expect(try found(store) == newest, "the older plan changes nothing: \(try found(store).options)")
+    }
+
+    /// The check of an older choice ends in the moment of the next click.
+    private static func checkChoiceDuringCheck() async throws {
+        let cli = FakeBackend(), store = await store(cli)
+        await store.scan(folder: URL(fileURLWithPath: "/tmp/dev")).value
+        cli.held = ["adopt"]
+        cli.calls = []
+        let older = try choose(store) { $0.agents = ["claude"] }
+        try await eventually("a slow plan") { cli.calls.contains { $0.hasPrefix("adopt") } }
+        cli.release()
+        let newer = try choose(store) { $0.readOnly = true }
+        await older.value
+        await newer.value
+        let repo = try found(store)
+        try expect(repo.options.readOnly && repo.plan?.mode == "track_only" && !repo.isBeingChecked, "the last click counts: \(repo.options)")
+    }
+
+    /// Something changes while the scan makes its plans. They would name files as they were before.
+    private static func checkScanDuringChange() async throws {
+        let cli = FakeBackend(), store = await store(cli)
+        cli.held = ["adopt"]
+        let scan = store.scan(folder: URL(fileURLWithPath: "/tmp/dev"))
+        try await eventually("a plan for both repositories") { cli.calls.filter { $0.hasPrefix("adopt") }.count == 2 }
+        cli.planSHA = "plan-2"
+        await store.setPaused(true, server: "notion").value
+        cli.release()
+        await scan.value
+        let repo = try found(store)
+        try expect(repo.audit?.planSHA256 == "plan-2" && repo.plan != nil && repo.refusal == nil, "plans of the state after it: \(repo.refusal ?? "none")")
+    }
+
+    // MARK: Lists
+
+    /// The page has asked for the list before the import, and the answer comes after it.
+    private static func checkListFromBeforeImport() async throws {
+        let cli = FakeBackend(), store = await store(cli)
+        await store.loadImports().value
+        cli.held = ["onboard"]
+        let slow = store.loadImports()
+        try await eventually("a slow list") { cli.count("onboard") == 2 }
+        (cli.held, cli.candidates) = ([], [])
+        store.importSelected()
+        try await eventually("the end of the import") { !store.isPending(.global(.importing)) && store.notices.last?.backupID == "backup-2" }
+        try expect(store.imports.value?.selected.isEmpty == true, "the new list")
+        cli.release()
+        await slow.value
+        try expect(store.imports.value?.selected.isEmpty == true, "still the new list, not \(store.imports.value?.selected.map(\.name) ?? [])")
+    }
+
+    /// Somebody says yes in Codex while the first health checks run. They still say that it does not trust the folder.
+    private static func checkHealthFromBeforeTrust() async throws {
+        let cli = FakeBackend(), store = await store(cli)
+        cli.codexTrust["web-app"] = "not_trusted"
+        await store.refresh().value
+        cli.held = ["doctor"]
+        let slow = store.loadHealth()
+        try await eventually("slow checks") { cli.count("doctor") == 1 }
+        cli.codexTrust["web-app"] = "trusted"
+        await store.refresh().value
+        cli.release()
+        await slow.value
+        try await eventually("the end of the checks") { !store.health.isLoading }
+        try expect(store.health.value?.checks.isEmpty == true, "checks that know the yes: \(store.health.value?.checks.map(\.name) ?? [])")
+    }
+
+    /// A page asks again after each change. While its list still loads, one more look is enough for all of them.
+    private static func checkOneLoadForMany() async throws {
+        let cli = FakeBackend(), store = await store(cli)
+        cli.held = ["backups"]
+        store.loadBackups()
+        try await eventually("a slow list") { cli.count("backups") == 1 }
+        let more = (0..<5).map { _ in store.loadBackups() }
+        cli.release()
+        for load in more { await load.value }
+        try expect(cli.count("backups") == 2 && !store.backups.isLoading && store.backups.value != nil, "one more look, not \(cli.count("backups") - 1)")
+    }
+
+    // MARK: The state
+
+    /// The service reports something new during each look at the state. A change still has an end.
+    private static func checkBusyService() async throws {
+        let cli = FakeBackend()
+        var timing = AppStore.Timing()
+        timing.debounce = .milliseconds(10)
+        let store = await store(cli, timing: timing)
+        await store.start().value
+        cli.send(.hello(DaemonInfo(instanceID: "first", revision: 1)))
+        try await eventually("a live connection") { store.connection == .live }
+        cli.held = ["status"]
+        let noise = Task {
+            while !Task.isCancelled {
+                for _ in 0..<5 {
+                    cli.revision += 1
+                    cli.send(.change(revision: UInt64(cli.revision), topics: ["servers"]))
+                    try? await Task.sleep(for: .milliseconds(20))
+                }
+                cli.release(keeping: ["status"])
+            }
+        }
+        defer {
+            noise.cancel()
+            cli.release()
+            store.stop()
+        }
+        let ended = Flag(), change = store.setServer("notion", in: "web-app", on: false)
+        Task {
+            await change.value
+            ended.set()
+        }
+        try await eventually("the end of a change while the service is busy") { ended.isSet }
+        try expect(isOn(store, "notion", "web-app") == false && !store.isPending(.serverInRepo(server: "notion", repo: "web-app")), "a finished switch")
+    }
+
+    /// Somebody asks for the setup while an older look at it is almost done.
+    private static func checkSetupDuringRead() async throws {
+        let cli = FakeBackend(), store = await store(cli, daemon: FakeDaemon(cli))
+        cli.held = ["service"]
+        let asked = cli.count("status"), older = store.refresh()
+        try await eventually("a look at the setup") { cli.count("status") == asked + 1 && cli.waits }
+        cli.hasLink = true
+        let newer = store.refresh()
+        cli.release()
+        await older.value
+        await newer.value
+        try expect(store.cliLink?.installed == true, "the setup after the second question")
+    }
+
+    /// The app has started its service, and a click starts the one of launchd. Only the last of both ends the wait.
+    private static func checkTwoStarts() async throws {
+        let cli = FakeBackend(), daemon = FakeDaemon(cli)
+        (cli.isInstalled, cli.isRunning, daemon.canStart, daemon.isSlow) = (true, false, false, true)
+        let store = AppStore(backend: cli, daemon: daemon, preferences: AppPreferences(defaults: MemoryDefaults()))
+        let launch = store.start()
+        cli.held = ["restart"]
+        let click = store.startService()
+        try await eventually("a start by launchd") { cli.calls.contains("restart") }
+        daemon.isSlow = false
+        await launch.value
+        try expect(store.isServiceStarting && store.overall == .starting, "no alarm while the service starts: \(store.overall)")
+        cli.release()
+        await click.value
+        try expect(!store.isServiceStarting && store.overall == .needsAttention(1) || store.overall == .fine, "a service that runs: \(store.overall)")
+        store.stop()
+    }
+
+    // MARK: Switches and tests
+
+    /// Try Again twice: the first answer comes last.
+    private static func checkActivityRetries() async throws {
+        let cli = FakeBackend(), store = await store(cli)
+        cli.held = ["activity"]
+        let slow = store.loadActivity()
+        try await eventually("a slow look") { cli.count("activity") == 1 }
+        cli.held = []
+        await store.loadActivity().value
+        try expect(store.activity.hasLoaded && store.activity.error == nil && !store.activity.isLoading, "the requests")
+        cli.failures["activity"] = "no answer"
+        cli.release()
+        await slow.value
+        try expect(store.activity.error == nil, "no error of an older look: \(store.activity.error ?? "")")
+
+        // The older answer comes first. The newer look still runs, and only that one can say that it does not work.
+        (cli.held, cli.failures, cli.calls) = (["activity"], [:], [])
+        let older = store.loadActivity()
+        try await eventually("a slow look") { cli.count("activity") == 1 }
+        cli.release(keeping: ["activity"])
+        let newer = store.loadActivity()
+        await older.value
+        try expect(store.activity.isLoading, "progress until the newest look has ended")
+        cli.failures["activity"] = "no answer"
+        cli.release()
+        await newer.value
+        try expect(store.activity.error == "no answer" && !store.activity.isLoading, "the error of the newest look")
+    }
+
+    /// The test of a pause takes the place of a test that still runs.
+    private static func checkTestBeforePauseTest() async throws {
+        let cli = FakeBackend(), store = await store(cli)
+        cli.held = ["verify"]
+        let plain = store.testConnection(of: "notion", in: "web-app")
+        try await eventually("a test") { cli.calls.contains("verify web-app notion") }
+        cli.release(keeping: ["verify"])
+        let pause = store.testConnection(of: "notion", in: "web-app", includingPause: true)
+        await plain.value
+        try expect(store.connectionTest(of: "notion", in: "web-app").isLoading, "progress until the pause test has ended")
+        try await eventually("the pause test") { cli.calls.contains("verify web-app notion kill-test") }
+        cli.release()
+        await pause.value
+        let test = store.connectionTest(of: "notion", in: "web-app")
+        try expect(!test.isLoading && test.value != nil, "its result")
+    }
+}

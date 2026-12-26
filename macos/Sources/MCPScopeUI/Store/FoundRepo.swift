@@ -65,8 +65,8 @@ public struct FoundRepo: Equatable, Identifiable, Sendable {
     public internal(set) var refusedClaudeFile: FileNote?
     /// The repo in the list of connected ones, as it was at the last check.
     var row: RepoRow?
-    /// Counts the checks after the scan. Only the newest one may change this repo.
-    var checks = 0
+    /// The ID of the newest check after the scan. Only that one may change this repo.
+    var newestCheck = 0
     /// A check runs, so `plan` can be the answer to older options. Nobody should connect the repo with it.
     public internal(set) var isBeingChecked = false
 

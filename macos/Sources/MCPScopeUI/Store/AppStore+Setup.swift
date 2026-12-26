@@ -65,10 +65,9 @@ extension AppStore {
 
     private func runService(_ failure: String, edit: Edit? = nil,
                             _ work: @escaping @MainActor () async throws -> Void) -> Task<Void, Never> {
-        isServiceStarting = true
+        serviceStarts += 1
         return change(.global(.service), failure: failure, edit: edit) { [self] in
-            isServiceStarting = true
-            defer { isServiceStarting = false }
+            defer { serviceStarts -= 1 }
             do {
                 try await work()
             } catch {
@@ -162,8 +161,8 @@ extension AppStore {
         let item = PendingItem.global(.migration)
         return change(item, failure: "Could not move the files of the old version") { [self] in
             let result = try await backend.migrateHome(dryRun: false)
-            isServiceStarting = daemon != nil
-            defer { isServiceStarting = false }
+            serviceStarts += 1
+            defer { serviceStarts -= 1 }
             // The service must open the files at their new place.
             let warning = await daemon?.restartAfterMigration(using: backend)
             let count = result.migratedFiles.count, skipped = result.skipped.count

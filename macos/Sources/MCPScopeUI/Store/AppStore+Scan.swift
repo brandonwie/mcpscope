@@ -70,7 +70,7 @@ extension AppStore {
         } catch where !found.isEmpty {
             // Every repo gets its own check below, and shows when that fails. Without a repo this error is the result.
         }
-        let repos = await checkAll(found)
+        let repos = try await settled { await checkAll(found) }
         try Task.checkCancellation()
         return FolderScan(folder: folder, repos: repos, chosenPart: chosenPart, skippedFolders: report.skippedDirs,
                           warnings: report.warnings ?? [])
@@ -130,7 +130,7 @@ extension AppStore {
             var checked = repos, waiting = repos.indices.makeIterator()
             func checkNext() {
                 guard let index = waiting.next() else { return }
-                group.addTask { (index, await self.check(repos[index])) }
+                group.addTaskUnlessCancelled { (index, await self.check(repos[index])) }
             }
             for _ in 0..<4 { checkNext() }
             for await (index, repo) in group {
@@ -187,7 +187,8 @@ extension AppStore {
                                               agents: agents + (plan.skippedAgents ?? []).map(\.agent))
             }
             repo.plan = plan
-        } catch let blocked as BlockedFiles where repo.refusedClaudeFile == nil && blocked.files.contains(where: \.offersOwnClaudeSettings) {
+        } catch let blocked as BlockedFiles where !Task.isCancelled && repo.refusedClaudeFile == nil
+            && blocked.files.contains(where: \.offersOwnClaudeSettings) {
             repo.refusedClaudeFile = blocked.files.first(where: \.offersOwnClaudeSettings)
             // Claude Code is the agent that most people use, so the other way is the first choice. Then the user decides.
             if old.refusedClaudeFile == nil { repo.options.usesOwnClaudeSettings = true }
@@ -220,7 +221,7 @@ extension AppStore {
     public func setOptions(_ options: ConnectOptions, of repo: FoundRepo) -> Task<Void, Never> {
         guard let old = self[found: repo.root], old.options != options else { return Task {} }
         self[found: repo.root]?.options = options
-        self[found: repo.root]?.isBeingChecked = true
+        expireFoundRepo(repo.root)
         return Task { await checkAgain(repo.root) }
     }
 
@@ -261,21 +262,24 @@ extension AppStore {
     /// Nobody can connect a found repo with its old plan from now on. Call this right after a change that they share, because
     /// `checkFoundRepos` reads the last of them much later.
     func expireFoundRepos(except done: String? = nil) {
-        for repo in scan.value?.repos ?? [] where repo.root != done {
-            self[found: repo.root]?.checks += 1
-            self[found: repo.root]?.isBeingChecked = true
-        }
+        for repo in scan.value?.repos ?? [] where repo.root != done { expireFoundRepo(repo.root) }
+    }
+
+    /// No check that runs now may change this repo any more.
+    private func expireFoundRepo(_ root: String) {
+        self[found: root]?.newestCheck = nextID()
+        self[found: root]?.isBeingChecked = true
     }
 
     @discardableResult
     func checkAgain(_ root: String) async -> FoundRepo? {
-        self[found: root]?.checks += 1
-        self[found: root]?.isBeingChecked = true
+        expireFoundRepo(root)
         guard let repo = self[found: root] else { return nil }
         var checked = await check(repo)
         checked.isBeingChecked = false
-        // A later check knows more: the user has changed an option, or a change has finished.
-        if self[found: root]?.checks == repo.checks { self[found: root] = checked }
+        // A later check knows more: the user has changed an option, or a change has finished. After a new scan of the folder, the
+        // repo has the first plan of that scan.
+        if self[found: root]?.newestCheck == repo.newestCheck { self[found: root] = checked }
         return checked
     }
 }

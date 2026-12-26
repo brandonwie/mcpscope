@@ -459,11 +459,12 @@ extension MCPScopeSmoke {
         // A second folder ends the scan of the first one.
         cli.held = ["scan"]
         let slow = store.scan(folder: URL(fileURLWithPath: "/tmp/huge"))
-        let quick = store.scan(folder: URL(fileURLWithPath: "/tmp/projects"))
         try await eventually("a running scan") { cli.count("scan /tmp/huge") == 1 }
-        cli.release()
+        cli.release(keeping: ["scan"])
+        let quick = store.scan(folder: URL(fileURLWithPath: "/tmp/projects"))
         await slow.value
         try expect(store.scan.isLoading && store.scan.value == scan, "the last result while the new scan runs")
+        cli.release()
         await quick.value
         try expect(!store.scan.isLoading && store.scan.value == scan && store.scan.error == nil, "only the result of the last scan")
 

@@ -27,6 +27,8 @@ final class FakeBackend: PartialBackend {
     /// What an import says besides the servers that it added.
     var importWarnings: [String] = [], importSkips: [String] = []
     var risks: [String] = []
+    /// Git shares the .mcp.json of the repos that a scan finds, so Claude Code needs its own settings there.
+    var sharesClaudeFile = false
     var isInstalled = false
     var hasLink = false
     /// The copy of MCPScope that the command starts, when it is not the one of the app.
@@ -57,6 +59,8 @@ final class FakeBackend: PartialBackend {
     /// A command with a name in here waits for `release()`.
     var held: Set<String> = []
     private var waiting: [CheckedContinuation<Void, Never>] = []
+    /// A command waits now.
+    var waits: Bool { !waiting.isEmpty }
 
     private let stream = AsyncStream.makeStream(of: StreamEvent.self)
 
@@ -75,10 +79,14 @@ final class FakeBackend: PartialBackend {
     private func run(_ command: String) async throws {
         calls.append(command)
         let name = String(command.prefix { $0 != " " })
-        if held.contains(name) { await withCheckedContinuation { waiting.append($0) } }
+        await hold(name)
         // Only this command explains itself before it fails.
         let explanation = name == "trust" ? "This lets Codex trust \(command.dropFirst(6)). Codex then uses all settings in its .codex folder.\n" : ""
         if let text = failures[name] { throw CLIRunnerError.executionFailed(code: 1, stderr: "\(explanation)mcpscope: \(text)\n") }
+    }
+
+    private func hold(_ name: String) async {
+        if held.contains(name) { await withCheckedContinuation { waiting.append($0) } }
     }
 
     private func answer<T: Decodable>(_ json: Any) throws -> T {
@@ -167,8 +175,8 @@ final class FakeBackend: PartialBackend {
     }
 
     func doctor() async throws -> DoctorReport {
-        try await run("doctor")
         let folders = ignoredByCodex.map { "/tmp/\($0)" }.joined(separator: ", ")
+        try await run("doctor")
         let check = ["name": "codex.trust", "status": "warn", "detail": "missing", "remediation": "",
                      "message": "Codex does not trust these folders yet, so it ignores their settings: \(folders)."]
         return try answer(["ok": true, "checks": folders.isEmpty ? [] : [check]] as [String: Any])
@@ -273,6 +281,10 @@ final class FakeBackend: PartialBackend {
             throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: the config files changed since the audit. "
                 + "Look at them again with: mcpscope audit \(repoPath)")
         }
+        if sharesClaudeFile, !claudeLocalFallback {
+            throw BlockedFiles([FileNote(agent: "claude", path: "\(repoPath)/.mcp.json", reason: "Git tracks this file",
+                                         repair: "mcpscope adopt \(repoPath) --claude-local-fallback")], message: "Git tracks this file")
+        }
         if !dryRun { on[slug] = ["linear": true] }
         var result: [String: Any] = [
             "mode": shadowOnly ? "track_only" : "adopted", "slug": slug, "repo_path": repoPath, "plan_sha256": self.planSHA,
@@ -313,6 +325,11 @@ final class FakeBackend: PartialBackend {
         return try answer(["server": name, "repos": [], "backup_id": "backup-5", "left": left, "skipped": skipped] as [String: Any])
     }
 
+    func takeOff(server: String, repo: String) async throws {
+        try await run("off \(repo) \(server)")
+        on[repo]?[server] = nil
+    }
+
     func setAgents(repo: String, agents: [String]) async throws -> AgentsResult {
         try await run("agents \(repo) \(agents.joined(separator: ","))")
         return try answer(["repo": repo, "agents": agents, "render": ["actions": files], "backup_id": files.isEmpty ? "" : "backup-6"] as [String: Any])
@@ -333,6 +350,8 @@ final class FakeBackend: PartialBackend {
     // MARK: Import and setup
 
     func onboardPlan() async throws -> OnboardPlan {
+        // Like the status, the list is from the moment of the question.
+        let (planSHA, candidates) = (planSHA, candidates)
         try await run("onboard")
         func candidate(_ name: String, _ more: [String: Any]) -> [String: Any] {
             let row: [String: Any] = [
@@ -367,6 +386,7 @@ final class FakeBackend: PartialBackend {
 
     func serviceStatus() async throws -> ServiceStatus {
         // This is none of the `calls`: the store asks it with every look at the setup.
+        await hold("service")
         if let text = failures["service"] { throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: \(text)\n") }
         return try answer(["platform": "darwin", "label": "x", "plist_path": "", "binary_path": "", "installed": isInstalled,
                     "loaded": isInstalled, "socket_alive": isRunning] as [String: Any])

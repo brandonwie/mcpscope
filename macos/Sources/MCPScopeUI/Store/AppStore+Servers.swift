@@ -110,6 +110,8 @@ extension AppStore {
                 try await backend.verify(repo: repo, server: server, killTest: false)
             }
         }
+        // It finds out everything that a test on its way would.
+        cancelLoad(\.[test: key])
         self[test: key].isLoading = true
         return change(.serverInRepo(server: server, repo: repo), failure: "Could not test \(server) in \(repo)") { [self] in
             defer { (self[test: key].isLoading, self[test: key].loadedAt) = (false, Date()) }
@@ -189,10 +191,9 @@ extension AppStore {
     /// goes on: it changes something and must take that back.
     private func forgetTest(_ key: ServerInRepo) {
         guard let test = connectionTests[key] else { return }
-        guard test.result.isLoading else { return connectionTests[key] = nil }
-        guard test.state != nil else { return }
-        connectionTests[key] = ConnectionTest(result: Loadable(isLoading: true))
         cancelLoad(\.[test: key])
+        guard self[test: key].isLoading else { return connectionTests[key] = nil }
+        if test.state != nil { connectionTests[key] = ConnectionTest(result: Loadable(isLoading: true)) }
     }
 }
 
