@@ -212,6 +212,29 @@ extension MCPScopeSmoke {
         try says("sentry", "Paused", "On only in docs-site (read only), so no agent misses it.", .paused)
         try says("linear", "Signed out", "Off in every repository, so no agent misses it.", nil)
         try says("github", "Not in use", "Off in every repository.", nil)
+
+        // A live server cut off by a disabled gateway must not report green Works on the Servers page.
+        shelf.repos = [
+            ["slug": "api-server", "gateway_enabled": true, "servers": [Shelf.use("notion", on: true, "gateway")]],
+            ["slug": "web-app", "gateway_enabled": false, "servers": [Shelf.use("notion", on: true, "gateway")]],
+        ]
+        shelf.attention = [
+            ["code": "gateway_off", "severity": "warning", "title": "No agent gets notion in web-app", "repo": "web-app",
+             "detail": "The gateway is off. Agents need it for live servers.",
+             "command": "mcpscope toggle web-app notion on --exposure native",
+             "effect": "After the command, new sessions get notion without the gateway."],
+        ]
+        await store.refresh().value
+        let cutRow = try row(store, "notion")
+        try expect(cutRow.state == ServerState("Not working", .problem) && cutRow.needsAttention,
+                   "table row and Needs Attention agree with Repository: \(cutRow)")
+        try says("notion", "No agent gets notion in web-app",
+                 "The gateway is off. Agents need it for live servers. Choose In New Sessions below.", .problem)
+        try expect(lines("notion")[0].button == nil, "no jump button when In New Sessions is right below")
+        shelf.attention = []
+        await store.refresh().value
+        try says("notion", "No agent gets notion in web-app",
+                 "The gateway is off. Agents need it for live servers. Choose In New Sessions below.", .problem)
     }
 
     private static func checkServerAccount() async throws {

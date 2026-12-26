@@ -30,8 +30,12 @@ extension AppStore {
     /// trouble is no alarm, so the word stands alone.
     public func state(of server: CatalogServerRow) -> ServerState? {
         if server.isPaused && server.effectiveStdioMode == "direct" { return ServerState("Paused for Live sessions", short: "Live paused", .paused) }
-        let state = trouble(with: server)
-        return state?.glyph == .problem && use(of: server.name).active.isEmpty ? state.map { ServerState($0.word, short: $0.shortWord) } : state
+        let use = use(of: server.name)
+        if let state = trouble(with: server) {
+            return state.glyph == .problem && use.active.isEmpty && use.cutOff.isEmpty
+                ? ServerState(state.word, short: state.shortWord) : state
+        }
+        return use.cutOff.isEmpty ? nil : ServerState("Not working", .problem)
     }
 
     /// Whether the server has a switch at all. Agents sign in to some servers on their own, and then
@@ -40,7 +44,7 @@ extension AppStore {
         repo.hasSwitches && server.signIn != .byAgent
     }
 
-    private func trouble(with server: some ServerFacts) -> ServerState? {
+    func trouble(with server: some ServerFacts) -> ServerState? {
         if isSigningIn(to: server.name) { return ServerState("Waiting for the browser…", short: "Signing in…", .working) }
         if server.isPaused { return ServerState("Paused", .paused) }
         switch server.signIn {

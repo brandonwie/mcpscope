@@ -60,8 +60,12 @@ private struct ServerRepositoryRow: View {
         } else if repo.isMissing {
             Text("\(isOn), but the folder is missing").help(repo.shortPath)
         } else if row.enabled, store.hasSwitch(row, in: repo) {
-            ServerModeMenu(server: row, repo: repo, label: "Changes in \(repo.slug)",
-                           title: store.waitsForNewSession(server.name, in: repo.slug) ? "From the next session" : nil)
+            HStack(spacing: 5) {
+                if repo.isCutOff(row) { GlyphView(glyph: .problem, size: 12) }
+                ServerModeMenu(server: row, repo: repo, label: "Changes in \(repo.slug)",
+                               title: repo.isCutOff(row) ? "Live, gateway off"
+                                   : store.waitsForNewSession(server.name, in: repo.slug) ? "From the next session" : nil)
+            }
         } else {
             Text(row.signIn == .byAgent ? isOn : store.state(of: row, in: repo)?.word ?? isOn)
         }

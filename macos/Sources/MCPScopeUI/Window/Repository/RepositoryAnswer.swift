@@ -30,6 +30,9 @@ extension AppStore {
         // The button of this one asks a question, and that works on every page.
         if item.ignoredByCodex != nil, !item.wouldStopCodex { return line }
         switch scope {
+        case .server where item.code == "gateway_off":
+            line.button = nil
+            more = "Choose In New Sessions below."
         case .server where item.isRemark:
             break
         case let .repo(slug) where item.repo == slug && item.server == nil && item.action == nil:
