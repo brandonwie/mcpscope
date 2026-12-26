@@ -1,9 +1,11 @@
 package migrate
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -97,6 +99,69 @@ func TestDisconnectNamesAFileWithTheToken(t *testing.T) {
 	}
 	if rep.Cleaned || !slices.ContainsFunc(rep.Left, named) {
 		t.Errorf("%+v\n%s", rep, s.read(file))
+	}
+}
+
+// Somebody can lead an entry elsewhere and leave the header with the token in it. A disconnect said "cleaned" when that
+// was in Claude Code's own settings or in a file that Git tracks. The undo of a connect never said a word about it.
+func TestTheTokenInAChangedEntryIsNamed(t *testing.T) {
+	elsewhere := strings.NewReplacer("http://127.0.0.1:8787/mcp/r/web-app/s/notion", "https://mcp.notion.com/mcp")
+	twice := func(text string) string {
+		entry := regexp.MustCompile(`(?s)"notion": .*?/web-app/s/notion"\s*\}`).FindString(text)
+		return strings.Replace(text, entry, entry+`, "notion": {"command": "my-notion"}`, 1)
+	}
+	for _, c := range []struct {
+		name, file string
+		change     func(string) string
+		settings   bool // of Claude Code, for a repository that shares its .mcp.json
+		tracked    bool // since the connect
+	}{
+		{"a file of the repository", "web-app/.mcp.json", elsewhere.Replace, false, false},
+		{"a file that Git tracks by now", "web-app/.mcp.json", func(text string) string {
+			return regexp.MustCompile(`(?s)"_comment".*?"notion"`).ReplaceAllString(elsewhere.Replace(text), `"mcpServers": { "notion"`)
+		}, false, true},
+		{"the settings of Claude Code", ".claude.json", elsewhere.Replace, true, false},
+		{"a server that is twice in the settings", ".claude.json", twice, true, false},
+	} {
+		for _, way := range []string{"disconnect", "restore"} {
+			t.Run(c.name+", "+way, func(t *testing.T) {
+				s := newSandbox(t)
+				s.save(catalog("notion"))
+				web, api := s.newRepo("web-app"), s.newRepo("api-server")
+				var ids []string
+				for _, repo := range []string{web, api} {
+					if c.settings {
+						s.write(filepath.Join(repo, ".gitignore"), "!.mcp.json\n")
+					}
+					ids = append(ids, s.connect(repo, with("notion"), func(o *AdoptOptions) { o.ClaudeLocalFallback = c.settings }).BackupID)
+				}
+				file := s.at(c.file)
+				s.write(file, c.change(s.read(file)))
+				if c.tracked {
+					s.git(web, "add", "-f", ".mcp.json")
+				}
+				token, err := manifest.ReadLocalToken(s.state, "")
+				s.must(err)
+				line := func() string { // in the settings, web-app comes first
+					before, _, _ := strings.Cut(s.read(file), token)
+					return fmt.Sprintf("line %d still has the access token of MCPScope", 1+strings.Count(before, "\n"))
+				}
+				if way == "disconnect" {
+					rep := s.disconnect("web-app", true)
+					if rep.Cleaned || len(rep.Left) == 0 || rep.Left[0].Path != file || !strings.Contains(rep.Left[0].Reason, line()) {
+						t.Errorf("%q: %+v\n%s", line(), rep, s.read(file))
+					}
+					if rep := s.disconnect("api-server", true); len(rep.Left) > 0 || !rep.Cleaned {
+						t.Errorf("the token of another repository: %+v", rep)
+					}
+					return
+				}
+				rep := s.restore(ids[0])
+				if text := strings.Join(rep.Skipped, "\n"); !strings.Contains(text, line()) || strings.Count(text, "still") != 1 {
+					t.Errorf("%q: %s\n%s", line(), text, s.read(file))
+				}
+			})
+		}
 	}
 }
 

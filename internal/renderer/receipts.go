@@ -825,24 +825,46 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 	if status != "unchanged" || note != "" {
 		_ = r.action(v, p, status, note)
 	}
-	return r.tokenLeft(v, key, p, next, rec)
+	_, dir, _ := rec.split(key)
+	return r.tokenLeft(v, p, next, dir)
 }
 
-// tokenLeft says where the access token still is in a file without the entries of MCPScope: in one that comes a second
-// time below it, or in what somebody made of an entry. The settings of Claude Code have the ones of other folders too.
-func (r *reconciler) tokenLeft(v, key, p string, text []byte, rec receipt) error {
-	token, _ := manifest.ReadLocalToken(r.StateDir, r.m.Broker.LocalTokenFile)
-	before, _, there := bytes.Cut(text, []byte(token))
-	if _, _, settings := rec.split(key); token == "" || !there || settings {
-		return nil
+// tokenLeft names a file that still has the access token.
+func (r *reconciler) tokenLeft(v, p string, text []byte, dir string) error {
+	if left := TokenLeft(text, r.accessToken(), dir); left != "" {
+		return r.action(v, p, "kept", left)
 	}
-	return r.action(v, p, "kept", fmt.Sprintf("line %d "+stillToken+". It stays, because the text around it can be yours. Delete the token there", 1+bytes.Count(before, []byte("\n"))))
+	return nil
+}
+
+// TokenLeft says where the access token still is in a file without the entries of MCPScope: in one that comes a second
+// time below it, or in what somebody made of an entry. Claude Code's own settings have the ones of other folders too, so
+// there only the part for dir counts. It is "" for a file of a repository.
+func TokenLeft(text []byte, token, dir string) string {
+	line := 1
+	if dir != "" {
+		doc, err := ParseJSON(text)
+		if err != nil {
+			return ""
+		}
+		part, missing, err := doc.object([]string{"projects", dir})
+		if err != nil || len(missing) > 0 {
+			return ""
+		}
+		line += bytes.Count(doc.src[:part.at], []byte("\n"))
+		text = doc.src[part.at:valueEnd(doc.src, part.at)]
+	}
+	before, _, there := bytes.Cut(text, []byte(token))
+	if token == "" || !there {
+		return ""
+	}
+	return fmt.Sprintf("line %d "+stillToken+". It stays, because the text around it can be yours. Delete the token there", line+bytes.Count(before, []byte("\n")))
 }
 
 const stillToken = "still has the access token of MCPScope"
 
-// tokenStays reports whether this is the action of tokenLeft.
-func (a Action) tokenStays() bool {
+// TokenStays reports whether this is the action of tokenLeft.
+func (a Action) TokenStays() bool {
 	return a.Status == "kept" && strings.Contains(a.Detail, stillToken)
 }
 

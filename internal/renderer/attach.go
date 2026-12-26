@@ -162,11 +162,12 @@ func HasOldKey(m *manifest.Manifest, slug, dir string) bool {
 }
 
 // leave refuses a place. While cleaning it does so only when entries of MCPScope stay there:
-// a file without them is none of its business.
+// a file without them is none of its business, unless it has the access token.
 func (r *reconciler) leave(v, wt, path, status, reason, repair string) error {
 	if r.clean {
-		if !r.hasOwn(ConfigFile(wt, v)) {
-			return nil
+		if file := ConfigFile(wt, v); !r.hasOwn(file) {
+			text, _ := os.ReadFile(file)
+			return r.tokenLeft(v, file, text, "")
 		}
 		reason, repair = reason+", so the entries of MCPScope stay in it", ""
 	}

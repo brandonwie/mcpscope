@@ -107,7 +107,7 @@ func (r *reconciler) tellExposed(wt string, first int) error {
 	// Below, the sentence about Git names the same file with the reason and the way out.
 	r.report.Actions = append(r.report.Actions[:first], slices.DeleteFunc(r.report.Actions[first:], func(a Action) bool {
 		_, ok := found[a.Vendor]
-		return ok && a.tokenStays()
+		return ok && a.TokenStays() && strings.HasPrefix(a.Path, wt+"/")
 	})...)
 	actions := r.report.Actions[first:]
 	for i, a := range actions {
