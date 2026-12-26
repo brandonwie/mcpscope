@@ -197,6 +197,16 @@ extension MCPScopeSmoke {
         }
         cli.readOnly = []
 
+        // Connect removes it only for a repository that has the server, and no repository has this one.
+        cli.conflicts = [("web-app", "global_direct_shadows_or_duplicates", "claude", "sentry", "x")]
+        cli.state.revision += 1
+        await store.refresh().value
+        await store.loadConfigFiles().value
+        await store.loadAudit().value
+        try expect(store.healthSummary.findings.map(\.button) == [nil] && store.healthSummary.findings[0].glyph == .problem
+            && store.healthSummary.findings[0].detail?.hasSuffix(" does not stop it. Remove it there if no other repository needs it.") == true,
+            "what to do without a button: \(store.healthSummary.findings)")
+
         // MCPScope does not serve Cursor, so nothing is wrong there.
         cli.conflicts = [("web-app", "global_direct_shadows_or_duplicates", "cursor", "notion", "x"), ("web-app", "direct_url_bypassing_broker", "cursor", "linear", "x")]
         cli.state.revision += 1

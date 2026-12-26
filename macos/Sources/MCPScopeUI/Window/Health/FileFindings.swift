@@ -68,16 +68,20 @@ extension AppStore {
             }
         }
         return servers.sorted { ($0.key.code, $0.key.agent, $0.key.repo) < ($1.key.code, $1.key.agent, $1.key.repo) }.map { kind, names in
-            let words = AppStore.detour(kind.code, names.sorted(), agent: kind.agent, repo: kind.repo)
+            var words = AppStore.detour(kind.code, names.sorted(), agent: kind.agent, repo: kind.repo)
             // Connect offers to remove the global entry, but not for a repository that is read only or gone.
             let writtenRepos = repos.filter { !$0.isReadOnly && !$0.isMissing }
             let anyRepo = kind.repo.isEmpty ? writtenRepos.first { repo in repo.servers.contains { names.contains($0.name) } }?.slug : kind.repo
             let isRewritable = AppStore.wrongAddresses.contains(kind.code)
             let isNote = words != nil && !isRewritable && !served.contains(kind)
+            let repair: HealthFinding.Repair? = isNote ? nil : isRewritable ? .rewriteConfigFiles : anyRepo.flatMap(review)
+            if !isNote, repair == nil {
+                let them = names.count == 1 ? "it" : "them"
+                words?.detail += " Remove \(them) there if no other repository needs \(them)."
+            }
             return HealthFinding(id: "around \(kind.code) \(kind.agent) \(kind.repo)", glyph: isNote ? .note : .problem,
                                  title: words?.title ?? messages[kind] ?? kind.code, detail: words?.detail,
-                                 repair: isNote ? nil : isRewritable ? .rewriteConfigFiles : anyRepo.flatMap(review),
-                                 command: isRewritable ? command(for: .global(.configFiles)) : nil)
+                                 repair: repair, command: isRewritable ? command(for: .global(.configFiles)) : nil)
         }
     }
 
