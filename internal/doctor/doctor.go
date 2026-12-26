@@ -127,6 +127,11 @@ func badSettings(path string, err error) CheckResult {
 	default:
 		c.Message, c.Remediation = damaged+words.Damage(path, err)+".", "Correct the file, or put back "+theCopy
 	}
+	if errors.Is(err, os.ErrNotExist) {
+		if copy := manifest.DamagedCopy(path); copy != "" {
+			c.Message += " An earlier start over kept a damaged settings file at " + words.Path(copy) + ". Check it for changes you need."
+		}
+	}
 	return c
 }
 

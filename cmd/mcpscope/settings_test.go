@@ -219,3 +219,47 @@ func TestInitWithADamagedManifest(t *testing.T) {
 		t.Errorf("the old file: %q, %v", raw, err)
 	}
 }
+
+// A start over used to move damaged settings away before saving the new ones. A stop
+// between the two left only the dated copy, which neither doctor nor init mentioned.
+func TestTheLastDamagedSettingsAreNamed(t *testing.T) {
+	home := testHome(t)
+	path := filepath.Join(home, "manifest.json")
+	t.Setenv("MCPSCOPE_STATE_DIR", home)
+	t.Setenv("MCPSCOPE_MANIFEST", path)
+	const latest = ".20260102-100000-10"
+	for _, suffix := range []string{".20260101-110000", ".20260102-100000-9", latest, ".20260102-100001.bak"} {
+		if err := os.WriteFile(path+suffix, []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, cmd := range []string{"doctor", "init"} {
+		out, err := captureRun(t, cmd)
+		if (err != nil) != (cmd == "doctor") || !strings.Contains(out, "manifest.json"+latest) {
+			t.Errorf("%s: %v\n%s", cmd, err, out)
+		}
+	}
+	if readFile(t, path+latest) != "{" {
+		t.Fatal("the damaged settings changed")
+	}
+}
+
+// A folder cannot have a second hard link. The fallback must not move it away.
+func TestStartOverNeverMovesAFolderOfSettings(t *testing.T) {
+	home := testHome(t)
+	path := filepath.Join(home, "manifest.json")
+	t.Setenv("MCPSCOPE_STATE_DIR", home)
+	t.Setenv("MCPSCOPE_MANIFEST", path)
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := replaceDamaged(path, func() error {
+		t.Fatal("attempted a save without a copy of the settings")
+		return nil
+	}); err == nil {
+		t.Fatal("replaced a folder")
+	}
+	if info, err := os.Stat(path); err != nil || !info.IsDir() {
+		t.Fatalf("the folder is gone: %v", err)
+	}
+}

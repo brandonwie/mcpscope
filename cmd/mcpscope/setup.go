@@ -11,6 +11,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/onboard"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/term"
 )
 
@@ -24,11 +25,14 @@ func newManifest() *manifest.Manifest {
 }
 
 // oldManifest says where the settings are that a new manifest replaced.
-type oldManifest struct{ backup, file string }
+type oldManifest struct{ backup, file, earlier string }
 
 func (o oldManifest) print() {
 	if o.backup != "" {
 		say("Bring the old one back with: mcpscope restore %s\n", o.backup)
+	}
+	if o.earlier != "" {
+		say("An earlier start over kept a damaged settings file at %s. Check it for changes you need.\n", tilde(o.earlier))
 	}
 	if o.file != "" {
 		say("MCPScope could not read the old one. It is now here: %s\n", tilde(o.file))
@@ -45,6 +49,7 @@ func createManifest(path string, force bool, m *manifest.Manifest) (old oldManif
 		save := func() error { return manifest.Save(path, m) }
 		switch now, loadErr := manifest.Load(path); {
 		case errors.Is(loadErr, os.ErrNotExist):
+			old.earlier = manifest.DamagedCopy(path)
 			return save()
 		case errors.Is(loadErr, manifest.ErrNewer): // also with force: they are not damaged, and no backup could keep them
 			return loadErr
@@ -74,15 +79,17 @@ func replaceDamaged(path string, save func() error) (kept string, err error) {
 	if err == nil {
 		err = os.Link(real, kept)
 	}
-	undo := func() error { return os.Remove(kept) }
-	if err != nil { // not every disk can give a file two names
-		if err := os.Rename(path, kept); err != nil {
+	if err != nil { // a link can also lead to a file on another disk
+		text, err := os.ReadFile(path)
+		if err != nil {
 			return "", err
 		}
-		undo = func() error { return os.Rename(kept, path) }
+		if err := renderer.NewFile(kept, text, 0o600); err != nil {
+			return "", err
+		}
 	}
 	if err := save(); err != nil {
-		return "", errors.Join(err, undo())
+		return "", errors.Join(err, os.Remove(kept))
 	}
 	return kept, nil
 }
