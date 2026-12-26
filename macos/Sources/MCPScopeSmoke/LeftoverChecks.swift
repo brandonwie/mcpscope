@@ -156,8 +156,11 @@ extension MCPScopeSmoke {
         // Git tracks the file of an agent that leaves, so the entries stay in it.
         _ = try await git.runRaw(["-C", root.path, "add", "--force", ".codex/config.toml"])
         await store.setAgents(["claude", "agy", "opencode"], of: "docs-site").value
+        let kept = store.notices.last?.detail ?? ""
         try expect(store.notices.last?.kind == .warning && store.notices.last?.text == "Changed the agents of docs-site."
-            && store.notices.last?.detail?.hasSuffix(".codex/config.toml: \(tracked), so the entries of MCPScope stay in it.") == true,
+            && kept.contains(".codex/config.toml: Git tracks this file with the access token of MCPScope in it, ")
+            && kept.contains("so the entries of MCPScope stay in it. Take them out before the next commit, or take the file out of Git with: git -C ")
+            && kept.hasSuffix(" rm --cached -f .codex/config.toml."),
                    "a file that stays: \(store.notices)")
 
         store.askToDisconnect("docs-site", removingFiles: true)
