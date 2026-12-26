@@ -295,6 +295,11 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
 	return writeFile(path, data, mode, false, true, func() error { return nil })
 }
 
+// NewFile writes a file where nothing is. When something is there by now, it is ErrFileChanged.
+func NewFile(path string, data []byte, mode os.FileMode) error {
+	return writeFile(path, data, mode, true, true, func() error { return nil })
+}
+
 // writeFile writes a file in one step, so that nobody can read a part of it. free says that the caller saw nothing at
 // the path: see publish. ready gets its turn right before that step, and its error leaves everything as it is. With
 // flush the disk has the new text before that, so not even a power failure takes the old one away.
