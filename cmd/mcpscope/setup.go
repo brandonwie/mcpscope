@@ -24,9 +24,13 @@ func newManifest() *manifest.Manifest {
 }
 
 // oldManifest says where the settings are that a new manifest replaced.
-type oldManifest struct{ backup, file string }
+type oldManifest struct {
+	backup, file string
+	notes        []string // where servers of the owner are: see migrate.StartOver
+}
 
 func (o oldManifest) print() {
+	sayNotes(o.notes)
 	if o.backup != "" {
 		say("Bring the old one back with: mcpscope restore %s\n", o.backup)
 	}
@@ -63,7 +67,7 @@ func createManifest(path string, force bool, m *manifest.Manifest) (old oldManif
 			}
 			return nil
 		}
-		old.backup, err = migrate.StartOver(manifest.DefaultStateDir(), path, m)
+		old.backup, old.notes, err = migrate.StartOver(manifest.DefaultStateDir(), path, m)
 		return err
 	})
 	if err == nil {
@@ -129,7 +133,7 @@ func setupImportB3(fs *flag.FlagSet) action {
 		if *asJSON {
 			return printJSON(map[string]any{
 				"manifest": *path, "servers": len(m.Servers), "repos": len(m.Repos),
-				"skipped": append([]string{}, skipped...), "backup_id": old.backup, "kept_file": old.file,
+				"skipped": append([]string{}, skipped...), "backup_id": old.backup, "kept_file": old.file, "notes": append([]string{}, old.notes...),
 			})
 		}
 		say("Imported %s and %s into %s.\n", count(len(m.Servers), "server", "servers"),

@@ -1103,7 +1103,7 @@ func TestBackupsOfThePreview(t *testing.T) {
 		})
 		t.Run(name+" disconnect", func(t *testing.T) {
 			s, _, connect := ownWork(t)
-			connect()
+			s.forget(connect().BackupID) // else the disconnect gives servers back, and the preview did not do that
 			connected := s.work()
 			id := s.disconnect("web-app", true).BackupID
 			s.asPreview(id, stopped)

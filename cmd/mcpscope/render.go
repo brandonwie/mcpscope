@@ -59,6 +59,11 @@ func setupRender(fs *flag.FlagSet) action {
 			}
 			slugs := slices.DeleteFunc(slices.Sorted(maps.Keys(m.Repos)), func(slug string) bool { return *repo != "" && *repo != slug })
 			sayStopped(m, slugs...) // although the files are as they should be
+			for _, lost := range migrate.LostSinceStop("") {
+				if *repo == "" || renderer.SameFolder(lost.RepoPath, m.Repos[*repo].Path) {
+					sayNotes([]string{lost.Note + " " + lost.Repair})
+				}
+			}
 			if *repo == "" {
 				sayLeftFolders(m)
 			}

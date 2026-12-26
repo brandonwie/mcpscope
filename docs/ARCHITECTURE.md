@@ -167,7 +167,8 @@ behind the gateway, that is closed for this agent, or that each agent reaches by
 
 **How MCPScope takes them back.** `mcpscope remove-repo <repository> --clean` takes out only its own entries. The files,
 folders and lines in `.git/info/exclude` that MCPScope made go away, and an older file gets its old mode again
-(`CleanRepo` in `internal/renderer/renderer.go`). Connecting and disconnecting make a backup first, and
+(`CleanRepo` in `internal/renderer/renderer.go`). Servers of the owner that a connect had replaced come back
+(`internal/migrate/replaced.go`). Connecting and disconnecting make a backup first, and
 `mcpscope restore` takes this one change back (`internal/migrate/restore.go`). A switch makes no backup.
 
 ## 6. What an agent gets

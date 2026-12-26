@@ -98,6 +98,7 @@ web-app  ~/dev/web-app  all agents
   `mcpscope add notion https://mcp.notion.com/mcp`.
 - **A repository can have its own remote servers.** Then `adopt` stops and changes nothing. With `--takeover-foreign`
   it makes a backup and moves them to MCPScope. Local servers, and servers with a key in the file, stay as they are.
+  When you disconnect the repository with `--clean`, its own servers are back.
 
 ## Everyday use
 

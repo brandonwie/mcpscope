@@ -169,7 +169,7 @@ func (r *Report) checkFiles(m *manifest.Manifest) (repairs []string) {
 		r.add(CheckResult{"render.drift", "fail", err.Error(), "MCPScope could not check the config files: " + err.Error() + ".", next})
 		return nil
 	}
-	var blocked, changed, outdated, refused, gone found
+	var blocked, changed, outdated, refused, starts, gone found
 	for _, a := range rep.Actions {
 		file, folder := words.Path(a.Path), words.ShellPath(m.Repos[a.Repo].Path)
 		switch {
@@ -187,6 +187,8 @@ func (r *Report) checkFiles(m *manifest.Manifest) (repairs []string) {
 			repairs = append(repairs, a.Path)
 		case strings.HasPrefix(a.Status, "refused"), a.Exposed:
 			refused.add(file+" ("+a.Detail+")", "mcpscope audit "+folder)
+		case a.Starts:
+			starts.add(file+" ("+a.Detail+")", "")
 		case a.Status == "two_writers":
 			r.add(CheckResult{"render.two_writers", "warn", "another access token in the config files of " + a.Repo, file + ": " + a.Detail + ".", a.Advice()})
 		case a.Status == "skipped_missing":
@@ -206,6 +208,8 @@ func (r *Report) checkFiles(m *manifest.Manifest) (repairs []string) {
 			"Some config files are out of date: %s.", "Write them again with: "},
 		{refused, "warn", "one or more target paths are foreign-managed or git-tracked",
 			"MCPScope does not write some files: %s.", "See what you can do with: "},
+		{starts, "warn", "an agent still starts a server that is off",
+			"An agent still starts a server that MCPScope does not give it: %s.", ""},
 		{gone, "warn", "repository directory not found on this host",
 			"The folder of a connected repository is gone: %s.", "If you moved it, connect it in its new place. Take the old one off the list with: "},
 	} {

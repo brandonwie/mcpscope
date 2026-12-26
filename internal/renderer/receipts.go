@@ -34,6 +34,7 @@ import (
 type receipt struct {
 	Path     string            `json:"path"`
 	Folder   string            `json:"folder,omitempty"` // that the entries are for, in Claude Code's own settings
+	Git      string            `json:"git,omitempty"`    // the Git folder that its folder belongs to: see another
 	Vendor   string            `json:"vendor"`
 	SHA      string            `json:"sha256"`
 	Marker   string            `json:"managed_marker"`
@@ -47,7 +48,7 @@ type receipt struct {
 	Made     int               `json:"made_objects,omitempty"`  // groups that MCPScope made around its entries
 	Lines    []string          `json:"exclude_lines,omitempty"` // for .git/info/exclude
 
-	Passthrough map[string]json.RawMessage `json:"passthrough,omitempty"` // for Codex, each is a string with TOML
+	Passthrough map[string]json.RawMessage `json:"passthrough,omitempty"` // for Codex, each is a string with TOML. See direct too
 
 	// Somebody can kill the program at any moment. So a change notes here first what it is about to do, and
 	// then the next command knows it whether it came to that or not: see settled and linkAt.
@@ -98,6 +99,22 @@ func (rec receipt) object(dir string) []string {
 		return []string{"mcp", "servers"}
 	}
 	return []string{"mcpServers"}
+}
+
+// direct stands in front of the name of a server that OpenCode has directly under mcp, and not under mcp.servers. That
+// is the form of its version 1. Version 2 still reads it, but of two servers with one name it takes the other one.
+const direct = "mcp\x00"
+
+// oldForm returns these servers. All of them belong to the owner.
+func oldForm(doc *JSONDoc) map[string]json.RawMessage {
+	_, entries, _ := doc.Entries("mcp")
+	servers := map[string]json.RawMessage{}
+	for name, text := range entries {
+		if scanner.OpenCodeServer(name) {
+			servers[direct+name] = text
+		}
+	}
+	return servers
 }
 
 type reconciler struct {
@@ -485,10 +502,14 @@ func (rec receipt) outdated(key string) bool {
 	return rec.Gone == "" && len(rec.fit(key)) == 0 && !rec.isOf(text)
 }
 
-// ServersIn returns the servers that MCPScope wrote into a config file, as the text of saved receipts says.
-func ServersIn(receipts []byte, path string) []string {
+// ServersIn returns the servers that MCPScope wrote into a config file, as the text of saved receipts says. In Claude Code's
+// own settings it wrote them for a folder.
+func ServersIn(receipts []byte, path, folder string) []string {
 	var files map[string]receipt
 	_ = json.Unmarshal(receipts, &files) // what nobody can read names none
+	if folder != "" {
+		path = settingsKey(path, folder)
+	}
 	return sortedKeys(files[path].Servers)
 }
 
@@ -823,6 +844,7 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 			rec.Preimage, rec.Mode = digest(old), uint32(modeOf(p, 0))
 		}
 		rec.Path, rec.Vendor, rec.SHA, rec.Joined, rec.Next, rec.Was = p, v, digest(next), true, nil, ""
+		rec.Git = commonDir(rec.folder(key))
 		if !r.knownTo03(v, key, next, rec) {
 			rec.SHA = beyond03 + rec.SHA
 		}

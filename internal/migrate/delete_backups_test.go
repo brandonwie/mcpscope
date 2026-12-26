@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -127,4 +128,40 @@ func TestAFailedChangeLeavesNoBackup(t *testing.T) {
 	if s.same("after the error", s.work(), before); len(s.backupIDs()) != 0 {
 		t.Errorf("backups %v", s.backupIDs())
 	}
+}
+
+// Doctor and the list of the backups tell people to delete old ones. That deleted the only copy of a server that a connect
+// had replaced or that Git had taken.
+func TestOnlyCopies(t *testing.T) {
+	s, _, _, connect := replacing(t)
+	only := func(want ...string) map[string][]string {
+		t.Helper()
+		got, err := OnlyCopies(s.state)
+		s.must(err)
+		if !slices.Equal(slices.Sorted(maps.Keys(got)), slices.Sorted(slices.Values(want))) {
+			t.Errorf("%v, want those of %v", got, want)
+		}
+		return got
+	}
+	names := only(connect)[connect]
+	for _, want := range []string{"the server notion in ~/web-app/.mcp.json", "the server postgres-local in ~/web-app/.mcp.json", "the server notion in ~/web-app/.codex/config.toml"} {
+		if !slices.Contains(names, want) {
+			t.Errorf("%q has not %q", names, want)
+		}
+	}
+	id := s.disconnect("web-app", true).BackupID
+	only()                           // they are back
+	only(s.restore(id).UndoBackupID) // that took them out again
+	s.restore(connect)
+	only()
+
+	s, _, _ = lostByGit(t)
+	only() // no backup has it yet
+	s.update()
+	lost := s.last().ID
+	only(lost)
+	s.must(os.Remove(s.at("web-app/.mcp.json")))
+	s.git(s.at("web-app"), "rm", "-q", "--cached", ".mcp.json")
+	s.takeBack(lost)
+	only()
 }

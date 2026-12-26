@@ -534,7 +534,10 @@ func (c *connection) cleanFiles() error {
 	c.rep.LeftFiles = LeftFiles(cleaned)
 	c.rep.Notes = append(c.rep.Notes, lost...)
 	c.rep.Notes = append(c.rep.Notes, hiddenNotes(cleaned)...)
-	return nil
+	theirs := inFolders(renderer.Folders(c.m, c.folder.Name), c.others())
+	back, err := c.backup.giveBack(theirs)
+	c.rep.Notes = append(c.rep.Notes, append(backNotes(back), awayNotes(c.m, replacedServers(c.StateDir, theirs))...)...)
+	return err
 }
 
 // hiddenNotes says which files of the owner Git does not see although nothing of MCPScope is in them any more. LeftFiles

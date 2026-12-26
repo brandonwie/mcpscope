@@ -65,6 +65,7 @@ type BackupRecord struct {
 	Server        string         `json:"server,omitempty"`     // of kind remove, and of the restore of one: the server that left all repositories
 	SignedOut     bool           `json:"signed_out,omitempty"` // of kind remove: a sign-in went away, and no restore brings it back
 	KeysRel       string         `json:"keys_rel,omitempty"`   // of kind remove, and of the restore of one: the keys of that server, encrypted
+	Ahead         bool           `json:"ahead,omitempty"`      // of kind lost: a disconnect made it, while the files still had these servers
 	GitFolder     string         `json:"git_folder,omitempty"` // of kind lost, and of the restore of one: the one that the folders of the repository share. Of others, the exclude file tells
 	CreatedAt     string         `json:"created_at"`
 	RepoSlug      string         `json:"repo_slug"`
