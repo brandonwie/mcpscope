@@ -11,20 +11,9 @@ extension AppStore {
     func findings(in scope: Answer.Scope, besides known: [AttentionItem]) -> [Answer.Line] {
         guard case let .repo(slug) = scope, let repo = repo(slug), !repo.isReadOnly, !repo.isMissing else { return [] }
         let on = repo.servers.filter { server in server.enabled && !known.contains { $0.isTrouble(of: server.name) } }
-        // Nothing but the gateway brings a live server to the agents.
-        let lost = repo.isGatewayEnabled ? [] : on.filter(\.isGateway).map(\.name)
-        let failed = on.map(\.name).filter { !lost.contains($0) && testResult(of: $0, in: slug)?.problems.isEmpty == false }
-        var lines: [Answer.Line] = []
-        if !lost.isEmpty {
-            lines.append(.init(
-                id: "gateway", glyph: .problem,
-                title: lost.count == 1 ? "No agent gets \(lost[0]) here" : "No agent gets the \(lost.count) live servers here",
-                detail: "The settings file of MCPScope turns the gateway off for \(slug). Choose In New Sessions for "
-                    + (lost.count == 1 ? "it." : "them.")
-            ))
-        }
+        let failed = on.filter { !repo.isCutOff($0) && testResult(of: $0.name, in: slug)?.problems.isEmpty == false }.map(\.name)
         // The Overview says it in the same words. Here the line can have the button that repairs it.
-        lines += fileProblems(in: slug).map { line($0, in: scope) }
+        var lines = fileProblems(in: slug).map { line($0, in: scope) }
         if !failed.isEmpty {
             lines.append(.init(
                 id: Answer.Line.failedTests, glyph: .problem,
@@ -35,20 +24,30 @@ extension AppStore {
         return lines
     }
 
-    /// Show Details leads to the page of a repository. On that page it would do nothing, so there a line about config files has
-    /// the button that repairs them, and any other line has none.
+    /// On the page that Show Details opens, offer the repair itself. Explain a command only beside Copy Command.
     func line(_ item: AttentionItem, in scope: Answer.Scope) -> Answer.Line {
-        var line = line(item)
+        var line = line(item), more = item.effect
         // The button of this one asks a question, and that works on every page.
         if item.ignoredByCodex != nil, !item.wouldStopCodex { return line }
-        guard case let .repo(slug) = scope, item.repo == slug, item.server == nil, item.action == nil else { return line }
-        if item.missesConfigFiles || item.isAboutConfigFiles {
-            // MCPScope leaves files alone that somebody has changed, so another try would end the same way.
-            line.repair = item.code == "file_changed" || !filesThatStay(in: slug).isEmpty ? .review : .rewriteFiles
-        } else {
-            line.repair = item.fileRepair
+        switch scope {
+        case .server where item.isRemark:
+            break
+        case let .repo(slug) where item.repo == slug && item.server == nil && item.action == nil:
+            if item.missesConfigFiles || item.isAboutConfigFiles {
+                // MCPScope leaves files alone that somebody has changed, so another try would end the same way.
+                line.repair = item.code == "file_changed" || !filesThatStay(in: slug).isEmpty ? .review : .rewriteFiles
+            } else {
+                line.repair = item.fileRepair
+            }
+            line.button = line.repair?.title
+            // The row of the server has a menu that does what the command does.
+            if item.code == "gateway_off" { more = "Choose In New Sessions below." }
+        default:
+            return line
         }
-        line.button = line.repair?.title
+        if let more, !item.command.isEmpty {
+            line.detail = [line.detail, more].compactMap { $0 }.joined(separator: " ")
+        }
         return line
     }
 

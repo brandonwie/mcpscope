@@ -21,6 +21,8 @@ type Attention struct {
 	Repo     string `json:"repo,omitempty"`
 	Action   string `json:"action"`
 	Command  string `json:"command"`
+	// Consequences or follow-up steps to show beside the command.
+	Effect string `json:"effect,omitempty"`
 	// Where a problem of a server is, when that is not each repository that uses it. It is a pointer, so that
 	// items can be compared.
 	Repos *[]string `json:"repos,omitempty"`
@@ -50,6 +52,7 @@ type subject struct {
 	usedBy  []string  // the repos in which agents notice the problem
 	t3      *t3Server // a server in T3 Code
 	codex   *Repo     // a repo whose servers Codex ignores
+	live    *Repo     // a repo without a gateway, although servers there need it
 	hasT3   bool      // T3 Code is on this computer, so the words may name it
 }
 
@@ -59,6 +62,7 @@ var rules = []struct {
 	applies                func(subject) bool
 	code, severity, action string
 	title, detail, command string
+	effect                 string
 }{
 	{
 		applies: func(s subject) bool { return s.service != nil && s.service.newer },
@@ -215,8 +219,8 @@ var rules = []struct {
 		applies: func(s subject) bool { return s.repo != nil && s.repo.unwritten.Exposed > 0 },
 		code:    "git_sees_token", severity: Warning,
 		title:   "Git sees the access token of MCPScope in {files}{repo}",
-		detail:  "{problem}. {effect}",
-		command: "{repair}",
+		detail:  "{problem}.{risk}",
+		command: "{repair}", effect: "{effect}",
 	},
 	{
 		applies: func(s subject) bool { return s.repo != nil && s.repo.unwritten.Problem != "" },
@@ -256,22 +260,22 @@ var rules = []struct {
 		},
 		code: "codex_does_not_start", severity: Warning,
 		title:   "{server} keeps Codex from starting",
-		detail:  "Codex does not start in {repos}, because its own settings have {own} for {server} and MCPScope left {ours} for it there. The command takes that away.",
-		command: "{adopt}",
+		detail:  "Codex does not start in {repos}, because its own settings have {own} for {server} and MCPScope left {ours} for it there.",
+		command: "{adopt}", effect: "The command takes that away.",
 	},
 	{
 		applies: func(s subject) bool { return s.inCodex != nil && s.inCodex.clash.Server != "" },
 		code:    "codex_does_not_start", severity: Warning,
 		title:   "{server} keeps Codex from starting",
-		detail:  "Codex does not start in {repos}, because its own settings have {own} for {server} and MCPScope has {ours} for it. The command takes {out}.",
-		command: "codex mcp remove {server}",
+		detail:  "Codex does not start in {repos}, because its own settings have {own} for {server} and MCPScope has {ours} for it.",
+		command: "codex mcp remove {server}", effect: "The command takes {out}.",
 	},
 	{
 		applies: func(s subject) bool { return s.inCodex != nil && s.inCodex.ownKey },
 		code:    "own_key_in_codex", severity: Warning,
 		title:   "Codex has another key for {server}",
-		detail:  "Codex cannot use {server} in {repos}, because its own settings have a key for it, and MCPScope does not know that one. The command takes {out}.",
-		command: "codex mcp remove {server}",
+		detail:  "Codex cannot use {server} in {repos}, because its own settings have a key for it, and MCPScope does not know that one.",
+		command: "codex mcp remove {server}", effect: "The command takes {out}.",
 	},
 	{
 		applies: func(s subject) bool { return s.inCodex != nil },
@@ -301,6 +305,13 @@ var rules = []struct {
 		detail:  "It ignores the settings of a folder that it does not trust. Codex asks for that in a terminal, and other apps{such} do not.",
 		command: "mcpscope trust {repo}",
 	},
+	{
+		applies: func(s subject) bool { return s.live != nil },
+		code:    "gateway_off", severity: Warning,
+		title:   "No agent gets {servers} in {repo}",
+		detail:  "The gateway is off. Agents need it for live servers.",
+		command: "{native}", effect: "After the command, new sessions get {servers} without the gateway.",
+	},
 }
 
 // attention lists what needs a person now, most severe first. Without a daemon the rows
@@ -319,6 +330,9 @@ func attention(s *Snapshot) []Attention {
 		if s.Repos[i].ignoredByCodex() {
 			subjects = append(subjects, subject{codex: &s.Repos[i], hasT3: s.hasT3})
 		}
+		if len(s.Repos[i].cutOff()) > 0 {
+			subjects = append(subjects, subject{live: &s.Repos[i]})
+		}
 	}
 	items := []Attention{}
 	for _, sub := range subjects {
@@ -329,6 +343,7 @@ func attention(s *Snapshot) []Attention {
 			item := Attention{Code: r.code, Severity: r.severity, Action: r.action}
 			words := sub.words()
 			item.Title, item.Detail, item.Command = words.Replace(r.title), words.Replace(r.detail), words.Replace(r.command)
+			item.Effect = words.Replace(r.effect)
 			if sub.server != nil {
 				item.Server = sub.server.Name
 			}
@@ -338,7 +353,7 @@ func attention(s *Snapshot) []Attention {
 			if sub.inCodex != nil {
 				item.Server, item.Repos = sub.inCodex.name, &sub.inCodex.repos
 			}
-			if repo := cmp.Or(sub.repo, sub.codex); repo != nil {
+			if repo := cmp.Or(sub.repo, sub.codex, sub.live); repo != nil {
 				item.Repo = repo.Slug
 			}
 			// A command can only restart an installed service. Every other one belongs to the program
@@ -364,17 +379,35 @@ func attention(s *Snapshot) []Attention {
 }
 
 // missedIn names the repos whose agents notice a problem of the server. In a read-only
-// repo agents keep their own configs, and in a missing folder there are none.
+// repo agents keep their own configs, in a missing folder there are none, and without the
+// gateway they never get a server that needs it.
 func (s *Snapshot) missedIn(server string) []string {
 	var slugs []string
 	for _, r := range s.Repos {
 		if r.PathExists && !r.TrackOnly && slices.ContainsFunc(r.Servers, func(sv RepoServer) bool {
-			return sv.Name == server && sv.Enabled && sv.throughMCPScope()
+			return sv.Name == server && sv.Enabled && sv.throughMCPScope() && !r.cutsOff(sv)
 		}) {
 			slugs = append(slugs, r.Slug)
 		}
 	}
 	return slugs
+}
+
+// A pause has its own notice. Otherwise a live server needs the gateway to reach any agent.
+func (r *Repo) cutsOff(sv RepoServer) bool {
+	return !r.GatewayEnabled && sv.Exposure == "gateway" && sv.Enabled && !sv.Killed && len(sv.agents) > 0
+}
+
+func (r *Repo) cutOff() (names []string) {
+	if r.GatewayEnabled || !r.PathExists {
+		return nil
+	}
+	for _, sv := range r.Servers {
+		if r.cutsOff(sv) {
+			names = append(names, sv.Name)
+		}
+	}
+	return names
 }
 
 // throughMCPScope reports whether what the service says about a server matters in this repo.
@@ -436,20 +469,29 @@ func (s subject) words() *strings.Replacer {
 		}
 		return strings.NewReplacer("{repo}", s.codex.Slug, "{such}", such, "{ignores}", ignores,
 			"{out}", renderer.OutOfCodex(s.codex.clashes...), "{remove}", renderer.RemoveFromCodex(s.codex.clashes...))
+	case s.live != nil:
+		servers, commands := s.live.cutOff(), []string{}
+		for _, name := range servers {
+			commands = append(commands, "mcpscope toggle "+s.live.Slug+" "+name+" on --exposure native")
+		}
+		return strings.NewReplacer("{repo}", s.live.Slug, "{servers}", list(servers), "{native}", strings.Join(commands, " && "))
 	default:
 		files, folders := s.repo.unwritten, "that folder"
 		if files.Folders > 1 {
 			folders = fmt.Sprint(files.Folders, " folders")
 		}
-		several, chat := "", "" // T3 Code starts and closes its agents itself
-		if files.Exposed > 1 {  // the problem is about the first one
+		risk, several, chat := "", "", "" // T3 Code starts and closes its agents itself
+		if files.Effect == "" {
+			risk = " Whoever gets a commit with it gets the token too."
+		}
+		if files.Exposed > 1 { // the problem is about the first one
 			several = fmt.Sprint(files.Exposed, " files of ")
 		}
 		if s.hasT3 {
 			chat = " In T3 Code, start a new chat."
 		}
 		return strings.NewReplacer("{repo}", s.repo.Slug, "{path}", ShortPath(s.repo.AbsPath), "{files}", several, "{chat}", chat,
-			"{problem}", failure.Clean(files.Problem), "{effect}", cmp.Or(files.Effect, "Whoever gets a commit with it gets the token too."),
+			"{problem}", failure.Clean(files.Problem), "{risk}", risk, "{effect}", files.Effect,
 			"{folders}", folders, "{repair}", cmp.Or(files.Repair, "mcpscope doctor"), "{write}", s.repo.repair)
 	}
 }

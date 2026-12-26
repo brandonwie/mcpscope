@@ -232,16 +232,32 @@ extension MCPScopeSmoke {
         try expect(answer.map(\.title) == ["Everything works", "sentry is paused everywhere"], "the rest works: \(answer)")
 
         // Nothing but the gateway brings a live server to the agents.
-        cli.attention = []
         let linear = cli.remote("linear", ["exposure": "gateway"]), withoutGateway = ["gateway_enabled": false]
+        let lost = "No agent gets linear in web-app"
+        cli.catalog = [cli.remote("linear", ["tool_count": 8])]
+        cli.attention = [["code": "gateway_off", "severity": "warning", "title": lost, "detail": "The gateway is off. Agents need it for live servers.", "repo": "web-app",
+                          "command": "mcpscope toggle web-app linear on --exposure native", "effect": "After the command, new sessions get linear."]]
         answer = await lines([linear, cli.remote("notion")], withoutGateway)
-        try expect(answer.map(\.title) == ["No agent gets linear here"] && answer[0].glyph == .problem, "a live server without the gateway: \(answer)")
         let repo = store.repo("web-app")!, row = try row(store, "linear", "web-app")
         try expect(store.state(of: row, in: repo)?.word == "Not working" && store.mode(of: row, in: repo)?.explanation.contains("No agent gets linear") == true,
-                   "the same in its row")
-        try expect(store.answer().headline.detail == "1 server ready in 1 repository", "linear is not ready")
-        answer = await lines([linear, cli.remote("notion", ["exposure": "gateway"])], withoutGateway)
-        try expect(answer.map(\.title) == ["No agent gets the 2 live servers here"], "two live servers: \(answer)")
+                   "a live server without the gateway")
+        try expect(answer.map(text) == ["\(lost)|The gateway is off. Agents need it for live servers. Choose In New Sessions below."] && answer[0].button == nil,
+                   "the repair on the repository page: \(answer)")
+        try expect(store.panelLines.map(\.title) == [lost] && store.panelLines[0].detail == "The gateway is off."
+            && store.overall == .needsAttention(1) && store.glyph(of: repo) == .problem, "the panel, icon and sidebar agree")
+        try expect(store.overviewAnswer.lines.map(text) == ["\(lost)|The gateway is off. Agents need it for live servers."] && store.overviewProblemCount == 1
+            && store.healthSummary.findings.map(\.title) == [lost] && store.overviewAnswer.headline.button == "Show Details", "one warning on each page")
+        let use = store.use(of: "linear"), standing = store.answer(for: .server("linear")).headline
+        try expect(use.active.isEmpty && use.all == ["web-app"] && standing.title == "On only in web-app (gateway off)", "no agent gets it: \(standing)")
+        cli.repos.append(cli.repo("docs-site", servers: [linear]))
+        await store.refresh().value
+        try expect(store.use(of: "linear").active == ["docs-site"] && store.answer(for: .server("linear")).headline.detail == "On in docs-site",
+                   "only the repository with a gateway gets linear")
+        cli.attention.append(["code": "sign_in_required", "severity": "warning", "title": "linear needs a sign-in", "server": "linear", "action": "sign_in"])
+        await store.refresh().value
+        try expect(store.answer(for: .repo("web-app")).lines.map(\.title) == [lost], "only docs-site misses the sign-in")
+        cli.attention = []
+        cli.catalog = []
 
         // The status does not know what a connection test has found.
         cli.reports = ["figma": ["ok": false, "failures": ["no"]], "notion": ["ok": false, "failures": ["no"]]]

@@ -29,7 +29,6 @@ extension Scene {
         page("own-sign-in", of: "customer-support-dashboard-next", { RepositorySample(.many) {
             RepositorySample.keep(["slack"], of: "customer-support-dashboard-next", in: &$0)
         } }),
-        page("no-gateway", { RepositorySample { RepositorySample.change("web-app", in: &$0, ["gateway_enabled": false]) } }),
         page("missing-files", missingFiles),
         page("missing-files-refused", missingFiles) { await $0.rewriteConfigFiles(of: "web-app").value },
         page("unreadable", { damaged(after: 0) }),

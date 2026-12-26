@@ -27,7 +27,7 @@ func WriteText(p *term.Printer, s *Snapshot, repo string) {
 	for _, a := range items {
 		mark := map[string]string{Critical: p.Red("!"), Warning: p.Yellow("!"), Info: "-"}[a.Severity]
 		p.Printf("\n  %s %s\n", mark, p.Bold(a.Title))
-		for _, line := range wrap(a.Detail+" "+a.first, lineWidth-4) {
+		for _, line := range wrap(a.Detail+" "+a.Effect+" "+a.first, lineWidth-4) {
 			p.Printf("    %s\n", line)
 		}
 		if a.Command != "" {

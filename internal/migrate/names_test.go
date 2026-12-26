@@ -210,3 +210,16 @@ func TestTheFilesOfADisconnectedWorktree(t *testing.T) {
 		t.Errorf("MCPScope still remembers %v", left)
 	}
 }
+
+// On most disks of Linux, Docs-site and docs-site are two folders. While their disk was away, both names led to the same
+// repository, so the undo for one of them changed the other one.
+func TestTwoNamesOnADiskThatIsAway(t *testing.T) {
+	s := newSandbox(t)
+	m := catalog()
+	m.Repos = map[string]manifest.RepoConfig{"big": {Path: s.at("disk/Docs-site")}, "small": {Path: s.at("disk/docs-site")}}
+	for _, slug := range []string{"big", "small"} {
+		if got := connectedAt(m, m.Repos[slug].Path); got != slug {
+			t.Errorf("%s is %q", m.Repos[slug].Path, got)
+		}
+	}
+}

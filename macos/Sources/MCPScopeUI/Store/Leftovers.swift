@@ -41,7 +41,7 @@ extension FileNote {
 extension RemoveRepoResult {
     var lines: [String] {
         let main = worktreeOf ?? ""
-        return (main.isEmpty ? [] : ["It is a worktree of \(main), so its agents get the servers of \(main) now."])
+        return (main.isEmpty ? [] : ["It is a worktree of \(main), so it gets the servers of \(main) now."])
             + (blockedFiles ?? []).map { $0.line(without: "them") } + (notes ?? []) + (left ?? []).map { $0.line() }
     }
     /// Not everything went as one expects.

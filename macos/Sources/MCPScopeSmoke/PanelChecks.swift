@@ -134,11 +134,13 @@ extension MCPScopeSmoke {
             ("repo_missing", ["repo": "web-app", "action": "remove_repo"], "web-app is missing", "/tmp/web-app was moved or deleted."),
             ("service_outdated", ["action": "restart_service"], "The service needs a restart", "It runs a different version of MCPScope."),
             // The status names the repositories, which can be others than those with a switch that is on.
-            ("codex_does_not_start", ["server": "linear", "repos": ["docs-site", "web-app"]], "A long title", "Codex can’t start in docs-site and web-app."),
-            ("own_key_in_codex", ["server": "linear", "repos": ["web-app"]], "A long title", "Codex can’t use it in web-app."),
+            ("codex_does_not_start", ["server": "linear", "repos": ["docs-site", "web-app"]], "A long title", "Codex does not start in docs-site and web-app."),
+            ("own_key_in_codex", ["server": "linear", "repos": ["web-app"]], "A long title", "Codex cannot use linear in web-app."),
             ("off_in_codex", ["server": "linear", "repos": ["web-app"]], "A long title", "Codex leaves it out in web-app."),
             ("off_in_codex", ["server": "postgres-local", "repos": [String]()], "A long title", "Codex leaves it out in your repositories."),
-            ("git_sees_token", ["repo": "web-app"], "Git sees the access token in web-app", "Repair this before you commit."),
+            ("git_sees_token", ["repo": "web-app"], "Git sees the access token in web-app", "Whoever gets a commit with it gets the token too."),
+            ("service_offline", ["detail": "Agents cannot use the servers that go through MCPScope, because the path of the control socket is too long."],
+             "A long title", "The path of the control socket is too long."),
             // Nobody knows whether this service runs. A code of a newer tool is unknown here too.
             ("service_offline", [:], "A long title", "A long reason."), ("something_new", ["server": "linear"], "A long title", "A long reason."),
         ]
@@ -147,7 +149,7 @@ extension MCPScopeSmoke {
             cli.attention = [item.merging(wanted.facts) { $1 }]
             let line = await makePanel(cli).panel.lines[0].line
             try expect(line.title == wanted.title && line.detail == wanted.detail, "\(wanted.code) says \(line.title): \(line.detail ?? "nothing")")
-            try expect(line.fullTitle == "A long title" && line.fullDetail == "A long reason.", "the tooltip of \(wanted.code)")
+            try expect(line.fullTitle == "A long title" && line.fullDetail == (wanted.facts["detail"] as? String ?? "A long reason."), "the tooltip of \(wanted.code)")
         }
         for (title, action, words) in [
             ("The MCPScope service is not running", "start_service", "The service is not running|Agents can’t reach your servers.|Start"),

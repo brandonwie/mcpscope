@@ -67,6 +67,9 @@ func put(t *testing.T, path, text string) {
 func about(items []Attention, codes ...string) (rows []string) {
 	for _, a := range items {
 		if slices.Contains(codes, a.Code) {
+			if a.Effect != "" {
+				a.Detail += " + " + a.Effect
+			}
 			rows = append(rows, strings.Join([]string{a.Code, a.Severity, a.Server, a.Repo, a.Title, a.Detail, a.Action, a.Command}, "|"))
 		}
 	}
@@ -141,6 +144,58 @@ func TestServersInT3Code(t *testing.T) {
 			raw, err := json.Marshal(s)
 			if err != nil || strings.Contains(string(raw), "private") || len(tc.want) == 0 && strings.Contains(string(raw), "T3 Code") {
 				t.Errorf("%v: %s", err, raw)
+			}
+		})
+	}
+}
+
+// Only a change in the settings file can turn the gateway off while a server still needs it.
+func TestAGatewayThatIsOff(t *testing.T) {
+	const (
+		off = "gateway_off|warning||web-app|No agent gets notion in web-app|The gateway is off. Agents need it for live servers." +
+			" + After the command, new sessions get notion without the gateway.||mcpscope toggle web-app notion on --exposure native"
+		both = "gateway_off|warning||web-app|No agent gets notion and sentry in web-app|The gateway is off. Agents need it for live servers." +
+			" + After the command, new sessions get notion and sentry without the gateway.||mcpscope toggle web-app notion on --exposure native" +
+			" && mcpscope toggle web-app sentry on --exposure native"
+	)
+	live := manifest.ServerToggle{Enabled: true, Exposure: "gateway"}
+	repo := func(change func(*manifest.RepoConfig)) func(string, *manifest.Manifest) {
+		return func(_ string, m *manifest.Manifest) {
+			repo := m.Repos["web-app"]
+			repo.Gateway, repo.Servers["notion"] = new(bool), live
+			change(&repo)
+			m.Repos["web-app"] = repo
+		}
+	}
+	as := func(*manifest.RepoConfig) {}
+	for name, tc := range map[string]struct {
+		change func(string, *manifest.Manifest)
+		want   []string
+	}{
+		"on":                {repo(func(r *manifest.RepoConfig) { r.Gateway = nil }), nil},
+		"off":               {repo(as), []string{off}},
+		"two servers":       {repo(func(r *manifest.RepoConfig) { r.Servers["sentry"] = live }), []string{both}},
+		"no live server":    {repo(func(r *manifest.RepoConfig) { r.Servers["notion"] = manifest.ServerToggle{Enabled: true} }), nil},
+		"its switch is off": {repo(func(r *manifest.RepoConfig) { r.Servers["notion"] = manifest.ServerToggle{Exposure: "gateway"} }), nil},
+		"read only":         {repo(func(r *manifest.RepoConfig) { r.Vendors = nil }), nil},
+		"paused": {func(home string, m *manifest.Manifest) {
+			repo(as)(home, m)
+			put(t, filepath.Join(home, "state", "kills.json"), `{"notion": true}`)
+		}, nil},
+		"the folder is gone": {func(home string, m *manifest.Manifest) {
+			repo(as)(home, m)
+			if err := os.Remove(filepath.Join(home, "web-app")); err != nil {
+				t.Fatal(err)
+			}
+		}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := otherApps(t, "", "", tc.change)
+			if got := about(s.Attention, "gateway_off"); !slices.Equal(got, tc.want) {
+				t.Errorf("got  %q\nwant %q", got, tc.want)
+			}
+			if misses := slices.Contains(s.missedIn("notion"), "web-app"); misses && tc.want != nil {
+				t.Error("agents there also notice every other problem of notion")
 			}
 		})
 	}
