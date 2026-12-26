@@ -28,9 +28,10 @@ func (r *reconciler) followMoves(folders []string) (names []*reconciler) {
 			case slices.Contains(folders, rec.folder(key)):
 				// Once this name wrote into the folder too, the old one knows only how it was before. Then its entries
 				// still have to be in the file.
-				known = known || slices.Contains(wrote, rec.folder(key))
-				if !known || rec.fit(key) > own.fit(key) { // that name wrote the file last
+				if known = known || slices.Contains(wrote, rec.folder(key)); !known {
 					r.files[key] = rec
+				} else if len(rec.fit(key)) > 0 {
+					r.files[key] = own.and(rec, key)
 				}
 				delete(old.files, key)
 			case rec.Vendor != "git":
@@ -150,7 +151,7 @@ func (rec receipt) leftAt(path string) bool {
 		return false
 	}
 	same, trace := digest(text) == rec.SHA, traced(rec.Vendor, path, text)
-	fits := len(rec.Servers) > 0 && rec.fit(path) == len(rec.Servers)
+	fits := len(rec.Servers) > 0 && len(rec.fit(path)) == len(rec.Servers)
 	return same && trace || same && fits || trace && fits
 }
 
