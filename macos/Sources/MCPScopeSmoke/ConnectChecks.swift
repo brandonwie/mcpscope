@@ -512,7 +512,7 @@ extension MCPScopeSmoke {
         func risk(_ codes: String...) { cli.plans["web-app"] = ["risks": codes.map { ["code": $0, "message": "This affects \($0)."] }] }
         func answer() throws { store.accept(try question()) }
         func question() throws -> Confirmation {
-            guard let question = store.confirmation else { throw Failure(description: "expected a question") }
+            guard let question = store.confirmation else { throw Failure(description: "expected a question about the changed connection plan") }
             return question
         }
         risk("prune")
@@ -531,7 +531,10 @@ extension MCPScopeSmoke {
         cli.errors["connect web-app"] = "MCPScope could not put back the backup."
         cli.duringConnect = { cli.facts["web-app"]?["plan_sha256"] = "plan-4" }
         try answer()
-        try await eventually("the words of the command line tool") { store.notices.last?.detail == "MCPScope could not put back the backup." }
+        // The error arrives before the refresh ends. Connect ignores a second click while the first is still pending.
+        try await eventually("the words of the command line tool") {
+            store.notices.last?.detail == "MCPScope could not put back the backup." && !store.isPending(.repo(old.root))
+        }
         try expect(store.notices.last?.kind == .error && (try currentReview(store).repo.audit?.planSHA256) == "plan-4", "an error, and the state after it")
         cli.errors = [:]
         await store.connect(try currentReview(store).repo).value
