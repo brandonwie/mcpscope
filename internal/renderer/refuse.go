@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -111,6 +112,20 @@ func otherFiles(dir string, known ...string) string {
 // sentence joins the notes about a file.
 func sentence(notes ...string) string {
 	return strings.Join(slices.DeleteFunc(notes, func(note string) bool { return note == "" }), "; ")
+}
+
+// unusualNote says what a person may not expect from the first change of a file that was there.
+func unusualNote(path string) string {
+	var notes []string
+	if modeOf(path, 0o200)&0o200 == 0 {
+		notes = append(notes, "it was write-protected, and a disconnect makes it so again")
+	}
+	if fi, err := os.Stat(path); err == nil {
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Nlink > 1 {
+			notes = append(notes, "it has another name on the disk too (a hard link), and the text there stays as it is")
+		}
+	}
+	return sentence(notes...)
 }
 
 func entryList(names []string) string {
