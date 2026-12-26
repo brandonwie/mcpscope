@@ -329,7 +329,13 @@ extension MCPScopeSmoke {
 
     private static func checkKeyEntries() throws {
         var one = KeyEntries(headers: [])
-        try expect(one.missing == "Enter the key." && one.fields.count == 1, "a header that the user can name")
+        try expect(one.missing == "Enter the key." && one.fields.count == 1 && one.initialFocus == "" && one.prompt(for: "") == "Enter key",
+                   "a header that the user can name")
+        var several = KeyEntries(headers: ["X-Api-Key", "X-Application-Key"])
+        try expect(several.initialFocus == "X-Api-Key" && several.prompt(for: "X-Api-Key") == "Enter key", "first focus and prompt on multi-key form")
+        several["X-Api-Key"] = "abc"
+        several.markSaved(("X-Api-Key", "abc"))
+        try expect(several.prompt(for: "X-Api-Key") == "Saved" && several.prompt(for: "X-Application-Key") == "Enter key", "saved prompt stays distinct")
         one[""] = " abc\n"
         try expect(one.hint != nil && one.missing == nil, "a hint for a key without Bearer")
         one.newHeader = " X-API-Key "

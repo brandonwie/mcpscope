@@ -23,7 +23,7 @@ private struct KeyForm: View {
     @State var question: KeyQuestion
     @State var entries: KeyEntries
     @State private var news = 0
-    @FocusState private var isAtKey: Bool
+    @FocusState private var focusedField: String?
 
     var body: some View {
         let hasSeveral = entries.headers.count > 1
@@ -39,7 +39,8 @@ private struct KeyForm: View {
                 }
                 if hasSeveral {
                     ForEach(entries.headers, id: \.self) { header in
-                        SecureField(header, text: $entries[header], prompt: entries.saved.contains(header) ? Text("Saved") : nil)
+                        SecureField(header, text: $entries[header], prompt: Text(entries.prompt(for: header)))
+                            .focused($focusedField, equals: header)
                     }
                 } else {
                     if let header = entries.headers.first {
@@ -47,7 +48,8 @@ private struct KeyForm: View {
                     } else {
                         TextField("Header", text: $entries.newHeader)
                     }
-                    SecureField("Key", text: $entries[entries.fields[0]]).focused($isAtKey)
+                    SecureField("Key", text: $entries[entries.fields[0]], prompt: Text(entries.prompt(for: entries.fields[0])))
+                        .focused($focusedField, equals: entries.fields[0])
                 }
             } footer: {
                 if let hint = entries.hint {
@@ -58,7 +60,7 @@ private struct KeyForm: View {
             }
         }
         // The name of the header is there already. In that field, everybody could read a key that the user pastes.
-        .onAppear { isAtKey = true }
+        .onAppear { focusedField = entries.initialFocus }
     }
 
     private func save() async -> Bool {
@@ -77,7 +79,10 @@ private struct KeyForm: View {
     private func showNewState() {
         let row = store.server(server), headers = row?.keyHeaders ?? []
         (seen, question) = (store.seen(.server(server)), KeyQuestion(for: server, row))
-        if headers != entries.headers { entries = KeyEntries(headers: headers) }
+        if headers != entries.headers {
+            entries = KeyEntries(headers: headers)
+            focusedField = entries.initialFocus
+        }
         news += 1
     }
 }
