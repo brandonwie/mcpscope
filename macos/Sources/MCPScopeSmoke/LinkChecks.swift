@@ -10,6 +10,7 @@ extension MCPScopeSmoke {
         try await checkAnswersThatSayNothing()
         try await checkAnswersNextToErrors()
         try await checkSettingsAheadOfFiles()
+        try await checkSettingsAheadOfService()
         try await checkOlderTool()
         try await checkNamesThatAreIDs()
         try await checkClosedAgents()
@@ -164,6 +165,34 @@ extension MCPScopeSmoke {
             && store.notices.last?.text == "The permission of playwright is gone, but its command can still run."
             && store.notices.last?.detail?.hasPrefix("The command of playwright can still run, because the MCPScope service does not answer") == true,
                    "a service that does not have the change: \(store.notices)")
+    }
+
+    private static func checkSettingsAheadOfService() async throws {
+        // A service which has not taken the new settings is a different problem, and both can happen at once.
+        let service = "the service did not accept the settings"
+        for late in [false, true] {
+            let file = late ? #", "outdated": "permission denied""# : ""
+            let answer = #"{"repo":"web-app","server":"notion","enabled":false,"applies_to":"new_sessions","problem":"\#(service)"\#(file)}"#
+            try await withFolder { folder in
+                let tool = try CLIRunner(binaryURL: script("echo 'warning before the answer' >&2; echo '\(answer)'; exit \(late ? 1 : 0)", in: folder))
+                let result = try await tool.toggle(repo: "web-app", server: "notion", enabled: false)
+                let fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(result)) as? [String: Any]
+                try expect(fields?["problem"] as? String == service, "the reason a service did not follow the switch")
+            }
+        }
+
+        let cli = FakeBackend(), store = AppStore(backend: cli, preferences: AppPreferences(defaults: MemoryDefaults()))
+        await store.refresh().value
+        cli.switchProblem = service
+        await store.setServer("notion", in: "web-app", on: false).value
+        let item = PendingItem.serverInRepo(server: "notion", repo: "web-app")
+        try expect(store.failure(of: item)?.detail == "The service did not accept the settings"
+            && store.lastSwitch?.text == "notion is off in web-app" && !store.waitsForNewSession("notion", in: "web-app"),
+                   "the saved switch, with Undo but no promise about the next session: \(store.notices)")
+        cli.outdated = "the config file is missing"
+        await store.takeOff("notion", from: "web-app").value
+        try expect(store.failure(of: item)?.detail == "The service did not accept the settings\nThe config file is missing"
+            && store.lastSwitch?.text == "notion is no longer in web-app", "both reasons: \(store.notices)")
     }
 
     /// The app can work with a tool that is on this Mac already. One before 0.4 does not list what is wrong.

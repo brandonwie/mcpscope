@@ -778,9 +778,11 @@ public struct ToggleResult: Codable, Equatable, Sendable {
     public let appliesTo: String
     /// Why a config file does not have the switch yet, although the settings do.
     public let outdated: String?
+    /// Why the service does not have the saved switch yet.
+    public let problem: String?
 
     enum CodingKeys: String, CodingKey {
-        case repo, server, enabled, exposure, outdated
+        case repo, server, enabled, exposure, outdated, problem
         case appliesTo = "applies_to"
     }
 }

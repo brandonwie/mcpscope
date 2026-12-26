@@ -53,6 +53,7 @@ final class FakeBackend: PartialBackend {
     var cliVersion: String? = "0.4.0"
     /// Why a config file does not have the next change, and why a command can still run.
     var outdated: String?, stillRuns: String?
+    var switchProblem: String?
     /// The repo that the next one that leaves is a worktree of.
     var worktreeOf = ""
 
@@ -201,14 +202,14 @@ final class FakeBackend: PartialBackend {
         revision += 1
         let isLive = gateway.contains("\(repo)/\(server)")
         return try answer(["repo": repo, "server": server, "enabled": enabled, "applies_to": isLive ? "live" : "new_sessions",
-                           "outdated": outdated ?? NSNull()] as [String: Any])
+                           "outdated": outdated ?? NSNull(), "problem": switchProblem ?? NSNull()] as [String: Any])
     }
 
     func takeOff(server: String, repo: String) async throws -> ToggleResult {
         try await run("take off \(repo) \(server)")
         on[repo]?[server] = nil
         revision += 1
-        return try answer(["repo": repo, "server": server, "enabled": false, "applies_to": "live", "outdated": outdated ?? NSNull()] as [String: Any])
+        return try answer(["repo": repo, "server": server, "enabled": false, "applies_to": "live", "outdated": outdated ?? NSNull(), "problem": switchProblem ?? NSNull()] as [String: Any])
     }
 
     func setKill(server: String, killed: Bool) async throws -> KillResult {

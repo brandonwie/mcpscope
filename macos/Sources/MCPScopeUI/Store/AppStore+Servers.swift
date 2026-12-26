@@ -74,8 +74,8 @@ extension AppStore {
                 }
                 let result = try await backend.toggle(repo: repo, server: server, enabled: on, exposure: exposure?.rawValue,
                                                       approveStdio: isApproved)
-                if let reason = result.outdated { warn(undo.text, outdated: reason, about: item) }
-                guard result.appliesTo != "live" else { return }
+                warn(undo.text, about: item, after: result)
+                guard result.problem == nil, result.appliesTo != "live" else { return }
                 outcome.isForNewSessions = true
                 if !isOnlyMode, let place = switches.firstIndex(where: { $0.id == undo.id }) { switches[place].text += " from the next session" }
             } catch {

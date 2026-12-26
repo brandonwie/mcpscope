@@ -71,9 +71,12 @@ extension AppStore {
         explain(.error, failure + ".", describe(error), about: item)
     }
 
-    /// The settings have a switch, but a config file does not.
-    func warn(_ done: String, outdated reason: String, about item: PendingItem) {
-        explain(.warning, "\(done), but not every config file is up to date.", reason.withCapital.withoutCommands, about: item)
+    /// The settings have the switch. A file and the service can fall behind independently.
+    func warn(_ done: String, about item: PendingItem, after result: ToggleResult) {
+        let reasons = [result.problem, result.outdated].compactMap { $0?.withCapital.withoutCommands }
+        guard !reasons.isEmpty else { return }
+        let missing = result.problem == nil ? "not every config file is up to date" : "the service has not confirmed the change"
+        explain(.warning, "\(done), but \(missing).", reasons.joined(separator: "\n"), about: item)
     }
 
     private func explain(_ kind: Notice.Kind, _ text: String, _ reason: String, about item: PendingItem) {

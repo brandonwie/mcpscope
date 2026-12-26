@@ -140,7 +140,7 @@ extension AppStore {
             do {
                 try await checkNothingElse(since: seen)
                 let result = try await backend.takeOff(server: server, repo: slug)
-                if let reason = result.outdated { warn(undo.text, outdated: reason, about: item) }
+                warn(undo.text, about: item, after: result)
             } catch {
                 forget(undo)
                 throw error
