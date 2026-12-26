@@ -257,6 +257,28 @@ func ReceiptsDir(state string) string { return filepath.Join(state, "state", "re
 func BackupsDir(state string) string  { return filepath.Join(state, "backups") }
 func LogsDir(state string) string     { return filepath.Join(state, "logs") }
 
+// KeepPrivate closes the folders of MCPScope for everybody but their owner, also those that were there before with
+// other rights. A folder behind a link belongs to the person, and so does the home folder: they stay as they are.
+func KeepPrivate(stateDir string) {
+	dir, err := filepath.Abs(stateDir)
+	home, _ := os.UserHomeDir()
+	if to, e := filepath.Rel(dir, home); err != nil || e == nil && !strings.HasPrefix(to, "..") {
+		return
+	}
+	for _, path := range []string{dir, VaultDir(dir), RunDir(dir), filepath.Join(dir, "state"), BackupsDir(dir), LogsDir(dir)} {
+		fi, err := os.Lstat(path)
+		if err != nil || !fi.IsDir() {
+			if path == dir {
+				return
+			}
+			continue
+		}
+		if mode := fi.Mode().Perm(); mode&0o077 != 0 {
+			_ = os.Chmod(path, mode&^0o077) // it works also when this fails, as in the sandbox of an agent
+		}
+	}
+}
+
 func LocalTokenPath(stateDir string) string { return filepath.Join(RunDir(stateDir), "local.token") }
 
 func tokenPath(stateDir, explicitPath string) (string, error) {
@@ -384,6 +406,9 @@ func WithLock(path string, fn func() error) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create manifest lock dir %s: %w", dir, err)
+	}
+	if dir == filepath.Clean(DefaultHomeDir()) { // the settings can also be in a folder of the person
+		KeepPrivate(dir)
 	}
 	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {

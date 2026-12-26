@@ -379,7 +379,7 @@ func (d *Daemon) Start() error {
 		tcpLn.Close()
 		return e
 	}
-	udsLn, err := net.Listen("unix", sockPath)
+	udsLn, err := listenPrivate(sockPath)
 	if err != nil {
 		_ = tcpLn.Close()
 		return fmt.Errorf("listen unix %s: %w", sockPath, err)
@@ -400,6 +400,13 @@ func (d *Daemon) Start() error {
 	d.warmAll()
 	d.startWatcher()
 	return nil
+}
+
+// listenPrivate makes a socket that nobody else can open, not even before its rights are set. The rights that the
+// process gives to new files are one setting for all of them, so for this moment other new files are private too.
+func listenPrivate(path string) (net.Listener, error) {
+	defer syscall.Umask(syscall.Umask(0o077))
+	return net.Listen("unix", path)
 }
 
 // Shutdown gracefully stops both listeners, the worktree watcher, and zeroes RAM-only cache entries.
