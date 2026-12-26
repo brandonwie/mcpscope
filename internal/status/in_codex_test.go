@@ -113,6 +113,10 @@ func TestOneRowForAllRepositories(t *testing.T) {
 			m.Repos[slug] = manifest.RepoConfig{Path: "$HOME/" + slug, Vendors: []string{"claude", "codex"}, Servers: on}
 			connected(t, home, slug)
 		}
+		// The table is there all the same, so Codex does not start there either.
+		api := m.Repos["api-server"]
+		api.Servers = map[string]manifest.ServerToggle{"notion": {}, "sentry": {Enabled: true}}
+		m.Repos["api-server"] = api
 		config := filepath.Join(home, ".codex", "config.toml")
 		raw, err := os.ReadFile(config)
 		if err != nil {
@@ -126,6 +130,11 @@ func TestOneRowForAllRepositories(t *testing.T) {
 	want := []string{all(stops), strings.ReplaceAll(all(leftOut), "notion", "sentry")}
 	if got := about(s.Attention, "codex_does_not_start", "off_in_codex"); !slices.Equal(got, want) {
 		t.Errorf("got\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+	// The app marks these repositories. It cannot tell them from the server, which is off in one of them.
+	raw, err := json.Marshal(s.Attention)
+	if err != nil || strings.Count(string(raw), `"repos":["api-server","docs-site","web-app"]`) != len(want) {
+		t.Errorf("%v: %s", err, raw)
 	}
 	if out := text(s, "", false); !strings.Contains(out, "codex mcp remove notion") {
 		t.Errorf("the terminal shows\n%s", out)

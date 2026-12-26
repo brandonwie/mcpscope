@@ -21,6 +21,9 @@ type Attention struct {
 	Repo     string `json:"repo,omitempty"`
 	Action   string `json:"action"`
 	Command  string `json:"command"`
+	// Where a problem of a server is, when that is not each repository that uses it. It is a pointer, so that
+	// items can be compared.
+	Repos *[]string `json:"repos,omitempty"`
 
 	first string // what to do before the command, only for the terminal: the app has its own way
 }
@@ -308,7 +311,7 @@ func attention(s *Snapshot) []Attention {
 				item.Server = sub.t3.name
 			}
 			if sub.inCodex != nil {
-				item.Server = sub.inCodex.name
+				item.Server, item.Repos = sub.inCodex.name, &sub.inCodex.repos
 			}
 			if repo := cmp.Or(sub.repo, sub.codex); repo != nil {
 				item.Repo = repo.Slug
