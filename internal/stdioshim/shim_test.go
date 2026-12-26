@@ -506,7 +506,7 @@ func askServer(t *testing.T, settings, agent map[string]string) (reply string) {
 // A person can stop a call before the server has started for it. The tool must not run after that.
 func TestACallThatIsCancelledBeforeTheServerIsThere(t *testing.T) {
 	dir := t.TempDir()
-	got, path := filepath.Join(dir, "got"), filepath.Join(dir, "manifest.json")
+	got, ready, path := filepath.Join(dir, "got"), filepath.Join(dir, "ready"), filepath.Join(dir, "manifest.json")
 	m := &manifest.Manifest{
 		SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker(),
 		Servers: map[string]manifest.ServerConfig{"s": {Transport: "stdio", Command: "sh"}},
@@ -521,6 +521,7 @@ while read -r line; do
   id=${line#*\"id\":}
   id=${id%%,*}
   case "$line" in *notifications/*) continue;; esac
+  n=0; while [ ! -e "$2" ] && [ $n -lt 2000 ]; do n=$((n+1)); sleep 0.01; done
   printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[]}}\n' "$id"
 done`
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -529,7 +530,7 @@ done`
 	out, send := io.Pipe()
 	ended := make(chan error, 1)
 	go func() {
-		ended <- Run(ctx, Options{Repo: "r", Server: "s", ManifestPath: path, StateDir: dir, Command: []string{"sh", "-c", script, "script", got}}, in, send)
+		ended <- Run(ctx, Options{Repo: "r", Server: "s", ManifestPath: path, StateDir: dir, Command: []string{"sh", "-c", script, "script", got, ready}}, in, send)
 		send.Close()
 	}()
 	go func() {
@@ -541,6 +542,8 @@ done`
 		} {
 			fmt.Fprintln(write, msg)
 		}
+		// The shim takes a message only after the one before it, so it knows of the cancellation now.
+		os.WriteFile(ready, nil, 0o600)
 	}()
 	lines, answers := bufio.NewScanner(out), []string{}
 	for len(answers) < 2 && lines.Scan() {
