@@ -28,6 +28,7 @@ type change struct {
 	wrote         map[string]string       // the sum of what this change left at a path
 	first         map[string]BackedUpItem // the items as they were before somebody else worked there too, by path
 	failed        bool                    // it goes back now
+	names         map[string]string       // the folders that a step names in its own way, and their names in the backup
 }
 
 // withBackup makes a change that a backup can take back. capture saves everything that the
@@ -98,8 +99,20 @@ func nextBackupTime(stateDir string) string {
 	return now.Format(time.RFC3339)
 }
 
+// named returns a path as the backup has it. Git and the settings can write the same folder in two ways, because most
+// disks of a Mac take upper and lower case for the same. Under two names, a restore would take a file back twice.
+func (c *change) named(path string) string {
+	for dir, name := range c.names {
+		if rel, inside := strings.CutPrefix(path, dir+"/"); inside {
+			return filepath.Join(name, rel)
+		}
+	}
+	return path
+}
+
 // save puts a path into the backup as it is now.
 func (c *change) save(kind, vendor, path string) error {
+	path = c.named(path)
 	if c.at(path) != nil {
 		return nil
 	}

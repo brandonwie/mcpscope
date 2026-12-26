@@ -364,6 +364,44 @@ func TestTheUndoKnowsWhatTheMainRepositoryWrote(t *testing.T) {
 	})
 }
 
+// Git and the entry can name the same folder in two ways, because most disks of a Mac take upper and lower case for the
+// same. The report said that the worktree belongs to its main repository, but the files still had the servers of the entry.
+func TestAWorktreeWithTwoNamesGoesBackToItsMainRepository(t *testing.T) {
+	for _, how := range []string{"disconnect", "disconnect with cleaning", "restore"} {
+		t.Run(how, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion", "linear"))
+			web := s.newRepo("web-app")
+			login := s.worktree(web, "web-app-login")
+			typed := filepath.Join(filepath.Dir(login), strings.ToUpper(filepath.Base(login)))
+			if _, err := os.Stat(typed); err != nil {
+				t.Skip("this disk tells upper and lower case apart")
+			}
+			id := s.connect(typed, with("notion"), func(o *AdoptOptions) { o.Slug, o.Confirm = "login", []string{"worktree"} }).BackupID
+			s.connect(web, with("linear"))
+			before := s.files()
+			if how == "restore" {
+				id = s.takeBack(id).UndoBackupID
+			} else {
+				id = s.disconnect("login", how != "disconnect").BackupID
+			}
+			for _, agent := range renderer.Agents {
+				if text := s.read(renderer.ConfigFile(login, agent)); strings.Contains(text, "/mcp/r/login/") || !strings.Contains(text, "/mcp/r/web-app/") {
+					t.Errorf("%s does not get the servers of the main repository: %s", agent, text)
+				}
+			}
+			without := s.files()
+			back := s.takeBack(id)
+			s.same("after the undo", s.files(), before)
+			again := s.takeBack(back.UndoBackupID)
+			s.same("after the undo of the undo", s.files(), without)
+			if len(back.Skipped)+len(again.Skipped) > 0 {
+				t.Errorf("%q, %q", back.Skipped, again.Skipped)
+			}
+		})
+	}
+}
+
 // What the main repository remembers can be damaged. That is no reason to keep a worktree connected.
 func TestAWorktreeLeavesAMainRepositoryWithADamagedRecord(t *testing.T) {
 	s := newSandbox(t)

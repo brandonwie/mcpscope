@@ -40,6 +40,7 @@ func (c *change) options() renderer.Options {
 
 // writing makes a write of the renderer.
 func (c *change) writing(w renderer.Write, do func() error) error {
+	w.Path = c.named(w.Path)
 	if c.placeOf(w.Path) == nil && w.Agent != "" { // in a worktree that somebody made a moment ago
 		if err := c.save("repo_stub", w.Agent, w.Path); err != nil {
 			return err
