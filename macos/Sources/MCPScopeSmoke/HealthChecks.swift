@@ -152,6 +152,10 @@ extension MCPScopeSmoke {
         cli.state.signedOut = []
         cli.state.revision += 1
         await store.refresh().value
+        // One of the two reads can fail while the other sees no change.
+        cli.checks = [("render.drift", "fail", "permission denied", "MCPScope could not check the config files: permission denied.", "Try again.")]
+        await loadChecks(store)
+        try expect(store.healthSummary.findings.first?.title == "MCPScope could not check the config files", "the failure of the check")
         cli.checks = [("render.drift", "fail", "rendered per-repo configs drifted from manifest", "Some config files are out of date: a.", "x")]
         cli.files = [
             ("docs-site", "claude", ".mcp.json", "drift", ""), ("web-app", "claude", ".mcp.json", "refused_drift", "somebody changed the entry notion"),

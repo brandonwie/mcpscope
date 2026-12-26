@@ -11,7 +11,11 @@ extension AppStore {
             return check.result == .ok ? [] : [HealthFinding(check, repair: isRewritable ? .rewriteConfigFiles : nil)]
         }
         let old = files.filter { $0.state == .outOfDate }
+        // The two commands look separately. A list of files cannot explain why the other look broke off.
         var found: [HealthFinding] = []
+        if check.result == .failure, check.message?.hasPrefix("MCPScope could not check the config files:") == true {
+            found.append(HealthFinding(check))
+        }
         if !old.isEmpty {
             let repos = Set(old.map(\.repo)).sorted().inWords
             found.append(HealthFinding(id: "files.old", glyph: .problem, title: ConfigFile.outOfDate(old.count),
