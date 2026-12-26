@@ -375,6 +375,8 @@ type repoFolder struct {
 	writing    bool          // the daemon writes config files there
 	heard      bool          // an event came that no look has followed yet
 	followed   bool          // follow runs
+
+	git map[string]gitLook // the last look at Git in each folder with config files, see lookAgain
 }
 
 // silent reports whether the folder has not answered for that long. It needs Daemon.folderMu.
@@ -461,6 +463,7 @@ func (d *Daemon) lookLocked(path string, f *repoFolder) chan struct{} {
 // lookOnce reports whether one more look has to follow.
 func (d *Daemon) lookOnce(path string, f *repoFolder) bool {
 	view := readFolder(path, func(folder string) bool { return d.lists.watch(path, folder) })
+	d.lookForRules(f)
 	d.folderMu.Lock()
 	defer d.folderMu.Unlock()
 	// The first look is no news for a client that waited for it, because the client read the

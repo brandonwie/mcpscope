@@ -90,9 +90,12 @@ func hasIndex(dir string) bool {
 	if err != nil {
 		return true
 	}
-	_, err = os.Stat(filepath.Join(gitDir(place.Top), "index"))
+	_, err = os.Stat(IndexFile(place.Top))
 	return !errors.Is(err, os.ErrNotExist)
 }
+
+// IndexFile returns the path of the index of the working tree at top. A new one can have none yet.
+func IndexFile(top string) string { return filepath.Join(gitDir(top), "index") }
 
 // IndexState changes when Git writes the index of the working tree that holds dir, so it tells whether an
 // older answer of Shared still counts. It is "" without an index.
@@ -101,7 +104,7 @@ func IndexState(dir string) string {
 	if err != nil {
 		return ""
 	}
-	fi, err := os.Stat(filepath.Join(gitDir(place.Top), "index"))
+	fi, err := os.Stat(IndexFile(place.Top))
 	if err != nil {
 		return ""
 	}

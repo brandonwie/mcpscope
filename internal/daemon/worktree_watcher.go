@@ -88,6 +88,8 @@ type repoSync struct {
 	tries     int                // how many passes in a row left such a folder
 	next      time.Time          // when they get the next one
 	repair    time.Time          // when every folder gets one, zero when nothing changed since then
+	git       map[string]gitLook // what the last pass found in each folder, see lookAgain
+	again     time.Time          // when a change of that can start the next one
 	lasting   broker.Unwritten   // what a person has to know, empty as long as it can go away by itself
 	pass      *syncPass          // the one that is not finished, nil without one
 }
@@ -128,8 +130,11 @@ func (s *repoSync) begin(settings *manifest.Manifest, right map[string]bool) {
 		s.tries = 0
 	}
 	s.settings = settings
-	s.pass = &syncPass{right: map[string]bool{}, wrong: map[string]bool{}, first: map[string]bool{}, known: s.wrong}
+	s.pass = &syncPass{right: map[string]bool{}, wrong: map[string]bool{}, first: map[string]bool{}, known: s.wrong, git: map[string]gitLook{}}
 	maps.Copy(s.pass.right, right)
+	for folder := range right { // The pass looks at the others.
+		s.pass.git[folder] = s.git[folder]
+	}
 }
 
 // syncWorktrees writes the config files of each repository whose worktrees changed since they
@@ -159,6 +164,7 @@ func (d *Daemon) syncWorktrees(syncs map[string]*repoSync) {
 			*syncs[slug] = repoSync{}
 		default:
 			syncs[slug].update(found, m, d.quiet)
+			syncs[slug].lookAgain(d.gitLooks(repo.Path), m, d.retries[len(d.retries)-1])
 		}
 	}
 	d.tellUnwritten(syncs)
@@ -237,6 +243,8 @@ type syncPass struct {
 	exposed int              // files in which Git sees the access token
 	updated int              // files
 	took    time.Duration
+
+	git map[string]gitLook // see repoSync
 }
 
 // goFirst puts new worktrees before all others. A pass that repairs ends with them, and its folders wait
@@ -278,7 +286,7 @@ func (d *Daemon) syncTurn(slug string, s *repoSync) {
 		p.fail("", err, "")
 	}
 	d.recordSync(slug, p)
-	s.right, s.wrong = p.right, p.wrong
+	s.right, s.wrong, s.git = p.right, p.wrong, p.git
 	if p.emptied {
 		s.repair = time.Now().Add(max(d.quiet, 10*p.took))
 	}
@@ -318,7 +326,7 @@ func (d *Daemon) takeTurn(slug string, p *syncPass) error {
 	ended := make(chan error, 1)
 	go func() {
 		err := d.render(lock, m, slug, p)
-		d.endWriting(path)
+		d.endWriting(path, p.git)
 		ended <- err
 	}()
 	for d.answers(path) {
@@ -406,6 +414,7 @@ func (d *Daemon) render(lock context.Context, m *manifest.Manifest, slug string,
 // the meantime misses nothing.
 func (p *syncPass) write(dir string, write func() ([]renderer.Action, error)) {
 	actions, err := write()
+	p.git[dir] = lookAtGit(renderer.GitFiles(dir)) // now, because MCPScope can have written its lines for Git
 	if errors.Is(err, errEmptied) {
 		p.right[dir], p.emptied = true, true
 		return
@@ -519,10 +528,11 @@ func (d *Daemon) answers(path string) bool {
 	return true
 }
 
-func (d *Daemon) endWriting(path string) {
+// endWriting also hands over what the pass found out about Git. The next looks at the folder compare with it.
+func (d *Daemon) endWriting(path string, git map[string]gitLook) {
 	d.folderMu.Lock()
 	defer d.folderMu.Unlock()
-	d.folders[path].writing = false
+	d.folders[path].writing, d.folders[path].git = false, maps.Clone(git)
 }
 
 // folderView is what a look at the folder of a repository finds.
