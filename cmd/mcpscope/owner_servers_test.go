@@ -140,3 +140,105 @@ func TestDisconnectOfAGoneFolderSaysSo(t *testing.T) {
 		t.Errorf("should not say files are still there: %s", out)
 	}
 }
+
+// An editor saving a file or changing its permissions cannot give permission to lose the original.
+func TestBackupWhenTheFileCannotBeChecked(t *testing.T) {
+	for _, problem := range []string{"damaged", "unreadable", "missing folder"} {
+		t.Run(problem, func(t *testing.T) {
+			home := testHome(t)
+			saveFixture(t, home)
+			t.Chdir(home)
+			const file = "mobile-app/.mcp.json"
+			writeFile(t, file, theirNotion)
+			id := restoreID(t, succeeds(t, "adopt mobile-app --vendors claude --servers notion --takeover-foreign"))
+			ageBackup(t, id, 31)
+			want := "MCPScope cannot check"
+			switch problem {
+			case "damaged":
+				writeFile(t, file, "{")
+			case "unreadable":
+				if os.Geteuid() == 0 {
+					t.Skip("the administrator can read the file")
+				}
+				if err := os.Chmod(file, 0); err != nil {
+					t.Fatal(err)
+				}
+				defer os.Chmod(file, 0o600)
+			case "missing folder":
+				if err := os.Rename("mobile-app", "away"); err != nil {
+					t.Fatal(err)
+				}
+				want = "the server notion in ~/mobile-app/.mcp.json"
+			}
+			list := decode[[]listedBackup](t, succeeds(t, "backups --json"))
+			if len(list) != 1 {
+				t.Fatalf("got %d backups, want one", len(list))
+			}
+			if len(list[0].OnlyCopyOf) != 1 || !strings.Contains(list[0].OnlyCopyOf[0], want) || !strings.Contains(list[0].OnlyCopyOf[0], file) {
+				t.Errorf("no warning about %s: %v", file, list[0].OnlyCopyOf)
+			}
+			got := decode[struct {
+				Deleted []string
+				Kept    []keptBackup
+			}](t, succeeds(t, "backups delete --older-than 30d --json"))
+			if len(got.Deleted) != 0 || len(got.Kept) != 1 || got.Kept[0].ID != id || !slices.Equal(got.Kept[0].OnlyCopyOf, list[0].OnlyCopyOf) {
+				t.Fatalf("cleaned %v", got)
+			}
+			refuses(t, "backups delete "+id, want, "--confirm lost")
+			if !slices.Contains(backupIDs(t), id) {
+				t.Fatal("the original was lost")
+			}
+		})
+	}
+}
+
+func TestBackupWhenTheFileBreaksWhileWaiting(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Chdir(home)
+	const file = "mobile-app/.mcp.json"
+	writeFile(t, file, theirNotion)
+	id := restoreID(t, succeeds(t, "adopt mobile-app --vendors claude --servers notion --takeover-foreign"))
+	writeFile(t, file, theirNotion)
+	err := whileItWaits(t, path, "backups delete "+id, func() { writeFile(t, file, "{") })
+	if err == nil || !strings.Contains(err.Error(), "MCPScope cannot check") || !slices.Contains(backupIDs(t), id) {
+		t.Fatalf("the check under the lock missed the damaged file: %v", err)
+	}
+	writeFile(t, file, theirNotion)
+	succeeds(t, "backups delete "+id)
+}
+
+// The same name in two project sections of one file need not mean the same server.
+func TestOnlyCopyOfEachProject(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	const file = ".claude.json"
+	writeFile(t, file, `{"projects":{"`+home+`/api-server":{"mcpServers":{"notion":{"command":"first"}}},"`+home+`/mobile-app":{"mcpServers":{"notion":{"command":"second"}}}}}`)
+	projects := []string{"api-server", "mobile-app"}
+	for _, repo := range projects {
+		writeFile(t, repo+"/.mcp.json", "{}")
+		git(t, repo, "add", ".mcp.json")
+		id := restoreID(t, succeeds(t, "adopt "+repo+" --takeover-foreign --claude-local-fallback --vendors claude --servers notion"))
+		ageBackup(t, id, 31)
+	}
+	for _, b := range decode[[]listedBackup](t, succeeds(t, "backups --json")) {
+		if len(b.OnlyCopyOf) != 1 || !strings.Contains(b.OnlyCopyOf[0], "notion") || !strings.Contains(b.OnlyCopyOf[0], "~/"+b.RepoSlug) {
+			t.Errorf("%s lost its own entry: %v", b.RepoSlug, b.OnlyCopyOf)
+		}
+	}
+	got := decode[struct {
+		Deleted []string
+		Kept    []keptBackup
+	}](t, succeeds(t, "backups delete --older-than 30d --json"))
+	if len(got.Deleted) > 0 || len(got.Kept) != 2 {
+		t.Errorf("cleaned %v", got)
+	}
+	for _, repo := range projects {
+		succeeds(t, "remove-repo "+repo+" --clean")
+	}
+	text := readFile(t, file)
+	if !strings.Contains(text, "first") || !strings.Contains(text, "second") {
+		t.Error("a project did not get its original entry back")
+	}
+}

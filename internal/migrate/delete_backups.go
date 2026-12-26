@@ -87,6 +87,37 @@ func DeleteBackups(stateDir string, ids []string, check ...func(id string, only 
 	return deleted, nil
 }
 
+// Two entries of the same name in the same file can belong to different projects, or have different settings.
+// Only an identical saved entry can stand in for another copy. Nothing stands in for an unreadable one.
+type copyKey struct{ path, entry, digest string }
+
+type loss struct {
+	name string
+	key  copyKey
+}
+
+type losses []loss
+
+func (l losses) names() (names []string) {
+	for _, what := range l {
+		names = append(names, what.name)
+	}
+	return names
+}
+
+func serverLoss(path string, e EntryRef) loss {
+	what := loss{name: "the server " + e.Name + " in " + renderer.Tilde(path)}
+	if folder := e.folder(); folder != "" {
+		what.name += " for " + renderer.Tilde(folder)
+	}
+	what.key = copyKey{path, e.key(), e.SHA256}
+	return what
+}
+
+func unchecked(path string) loss {
+	return loss{name: "the saved entries in " + renderer.Tilde(path) + " (MCPScope cannot check this file now)"}
+}
+
 // OnlyCopies says by the ID of a backup what the owner has nowhere else: what MCPScope replaced, and what Git took. When
 // two backups have it, the newer one counts. Who deletes old backups does not know that, so it has to stay.
 func OnlyCopies(stateDir string) (only map[string][]string, err error) {
@@ -94,32 +125,38 @@ func OnlyCopies(stateDir string) (only map[string][]string, err error) {
 		stateDir = manifest.DefaultStateDir()
 	}
 	list, err := ListBackups(stateDir)
-	only, seen := map[string][]string{}, map[string]bool{}
+	only, seen := map[string][]string{}, map[copyKey]bool{}
 	for i := range list {
 		rec := &list[i]
-		for _, name := range rec.onlyCopies(stateDir) {
-			if !seen[name] {
-				seen[name], only[rec.ID] = true, append(only[rec.ID], name)
+		for _, what := range rec.onlyCopies(stateDir) {
+			if what.key.digest == "" || !seen[what.key] {
+				seen[what.key] = true
+				only[rec.ID] = append(only[rec.ID], what.name)
 			}
 		}
 	}
 	return only, err
 }
 
-func (rec *BackupRecord) onlyCopies(stateDir string) (only []string) {
+func (rec *BackupRecord) onlyCopies(stateDir string) (only losses) {
 	switch {
 	case rec.RestoredAt != "" && rec.Finished() && !rec.Ahead:
 	case rec.Kind == "lost":
-		for _, f := range rec.stillLost() {
-			for _, server := range f.Servers {
-				only = append(only, "the server "+server+" in "+renderer.Tilde(f.Path))
+		for _, item := range rec.Items {
+			missing, err := item.stillMissing()
+			if err != nil && len(missing) > 0 {
+				only = append(only, unchecked(item.OriginalPath))
+				continue
+			}
+			for _, e := range missing {
+				only = append(only, serverLoss(item.OriginalPath, e))
 			}
 		}
 	case !rec.Finished() && rec.canTell():
 		s, err := lookAt(stateDir, rec, nil)
 		only = slices.Concat(s.gone, s.away)
 		if err != nil {
-			only = append(only, "something that MCPScope cannot read")
+			only = append(only, loss{name: "something that MCPScope cannot check now"})
 		}
 	default:
 		r, err := newRestoration(stateDir, rec.ID)
@@ -128,7 +165,11 @@ func (rec *BackupRecord) onlyCopies(stateDir string) (only []string) {
 		}
 		for i := range r.rec.Items {
 			if item := &r.rec.Items[i]; item.lostSome() || !rec.Finished() {
-				took, others, _ := r.lost(item)
+				took, others, err := r.lost(item)
+				if err != nil {
+					only = append(only, unchecked(item.OriginalPath))
+					continue
+				}
 				only = append(only, took...)
 				if !rec.Finished() {
 					only = append(only, others...)

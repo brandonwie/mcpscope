@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 func (s *sandbox) backupIDs() (ids []string) {
@@ -176,5 +178,33 @@ func TestOnlyCopiesKeepsReplacedServerWhenFileIsGone(t *testing.T) {
 	s.must(err)
 	if !slices.Contains(got[connect], "the server notion in ~/web-app/.mcp.json") {
 		t.Errorf("OnlyCopies dropped replaced notion after file deletion: %v", got)
+	}
+}
+
+// Two snapshots can keep different versions of the same server. Only identical entries share protection.
+func TestOnlyCopiesOfDifferentSettings(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog())
+	web := s.newRepo("web-app")
+	file := filepath.Join(web, ".mcp.json")
+	keep := func(text string) string {
+		t.Helper()
+		id, err := keepServers(s.state, "web-app", web, []renderer.LostFile{{Agent: "claude", Path: file, Text: []byte(text)}}, false)
+		s.must(err)
+		return id
+	}
+	first := keep(`{"mcpServers":{"notion":{"command":"first"}}}`)
+	second := keep(`{"mcpServers":{"notion":{"command":"second"}}}`)
+	same := keep(`{"mcpServers": {"notion": {"command": "second"}}}`)
+	only, err := OnlyCopies(s.state)
+	s.must(err)
+	if len(only) != 2 || only[first] == nil || only[same] == nil || only[second] != nil {
+		t.Fatalf("wanted the latest copy of each version: %v", only)
+	}
+	s.write(file, "{")
+	only, err = OnlyCopies(s.state)
+	s.must(err)
+	if len(only) != 3 {
+		t.Fatalf("unchecked entries cannot stand in for one another: %v", only)
 	}
 }
