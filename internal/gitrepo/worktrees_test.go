@@ -122,3 +122,18 @@ func TestBeingMadeAsGitDoesIt(t *testing.T) {
 	made(true, "worktree", "unlock", linked)
 	made(true, "worktree", "lock", "--reason", "on a stick", linked)
 }
+
+func TestFutureFilesSettleAfterOneQuietPeriod(t *testing.T) {
+	now := time.Now()
+	path := t.TempDir()
+	for _, limit := range []time.Duration{lockedLimit, 10 * time.Second, time.Minute} {
+		modified := now.Add(time.Hour + limit).Round(0)
+		if !recentAt(path, modified, limit, now) || recentAt(path, modified, limit, now.Add(limit)) ||
+			recentAt(path, modified, limit, now.Add(2*limit)) {
+			t.Errorf("a future modification should delay work just once for %s", limit)
+		}
+	}
+	if recentAt(path, now.Add(-2*time.Minute), time.Minute, now) {
+		t.Error("a past modification inherited the wait")
+	}
+}

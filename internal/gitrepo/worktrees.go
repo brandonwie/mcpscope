@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -59,7 +60,8 @@ func (w Worktree) BeingMade() bool {
 	if err != nil || time.Since(noted.ModTime()).Abs() >= makingLimit {
 		return false
 	}
-	index, err := os.Stat(filepath.Join(w.Meta, "index"))
+	path := filepath.Join(w.Meta, "index")
+	index, err := os.Stat(path)
 	if err != nil {
 		return true
 	}
@@ -67,5 +69,28 @@ func (w Worktree) BeingMade() bool {
 		return false
 	}
 	_, err = os.Stat(filepath.Join(w.Meta, "index.lock"))
-	return err == nil || time.Since(index.ModTime()) < lockedLimit
+	return err == nil || Recent(path, index.ModTime(), lockedLimit)
+}
+
+// Recent gives a file dated in the future one normal quiet period. Count
+// from the first look with the monotonic clock, even if wall time goes back again.
+func Recent(path string, modified time.Time, limit time.Duration) bool {
+	return recentAt(path, modified, limit, time.Now())
+}
+
+var futureFiles sync.Map // path to the modification time and the first look at it
+
+func recentAt(path string, modified time.Time, limit time.Duration, now time.Time) bool {
+	type look struct{ modified, first time.Time }
+	if old, ok := futureFiles.Load(path); ok {
+		if seen := old.(look); seen.modified.Equal(modified) {
+			return now.Sub(seen.first) < limit
+		}
+		futureFiles.CompareAndDelete(path, old)
+	}
+	if age := now.Sub(modified); age >= 0 {
+		return age < limit
+	}
+	first, _ := futureFiles.LoadOrStore(path, look{modified, now})
+	return now.Sub(first.(look).first) < limit
 }

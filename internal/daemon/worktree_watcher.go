@@ -431,7 +431,7 @@ func (d *Daemon) render(m *manifest.Manifest, slug string, p *syncPass, stopped 
 				return nil
 			}
 			asked = true
-			if fi, err := os.Stat(here); err != nil || time.Since(fi.ModTime()) < d.quiet {
+			if fi, err := os.Stat(here); err != nil || gitrepo.Recent(here, fi.ModTime(), d.quiet) {
 				return errEmptied
 			}
 			return nil

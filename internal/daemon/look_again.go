@@ -340,8 +340,9 @@ func (s *repoSync) noteCheck(slug, path string, c *fileCheck) {
 // gitIsBusy reports whether a Git command changes the files of a folder right now. A lock that is older stayed there after
 // a command that ended badly.
 func gitIsBusy(dir string) bool {
-	fi, err := os.Stat(gitrepo.Settled(dir, 0))
-	return err == nil && time.Since(fi.ModTime()) < time.Minute
+	lock := gitrepo.Settled(dir, 0)
+	fi, err := os.Stat(lock)
+	return err == nil && gitrepo.Recent(lock, fi.ModTime(), time.Minute)
 }
 
 // wrongFiles returns the files that let `mcpscope render --check` fail. exposed says that Git sees the access token in
