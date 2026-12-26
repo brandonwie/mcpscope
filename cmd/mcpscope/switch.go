@@ -299,7 +299,8 @@ func (s serverSwitch) apply() (*switchResult, error) {
 					return a.Status == "would_update" && (codexToo || a.Vendor != "codex")
 				})
 			}
-			rewrite = updates(looked, true)
+			// An entry that stays, and that starts the server all the same, changes no file. The report has to name it.
+			rewrite = updates(looked, true) || slices.ContainsFunc(looked.Actions, func(a renderer.Action) bool { return a.Starts })
 			// The file of Codex can also change because of another server that its own settings turn off. And the
 			// others have the server at once when only Codex needs its file for it.
 			waits = updates(looked, false) || updates(needed, true) && !slices.ContainsFunc(res.agents, func(agent string) bool { return agent != "codex" })

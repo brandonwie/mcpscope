@@ -502,12 +502,12 @@ func (r *reconciler) attachCodex(wt string) error {
 		doc.giveBack()
 	}
 	doc.on = r.turnOn(doc, wt, names, servers)
-	changed, kept := r.claimTables(&doc, rec, sharedJSON{vendor: "codex", wt: wt, whole: at.legacy})
+	changed, kept, stays := r.claimTables(&doc, rec, sharedJSON{vendor: "codex", wt: wt, whole: at.legacy})
 	if len(changed) > 0 {
 		return r.refuse("codex", path, "refused_drift", changedReason(changed), r.takeoverCommand())
 	}
 	note := sentence(keptNote(kept), r.lostNote(sortedKeys(doc.serverHashes(doc.owned))))
-	late := r.lateAnswers(doc, rec)
+	late, was := r.lateAnswers(doc, rec), rec.Servers
 	maps.Copy(doc.owned, late)
 	if at.link && !at.legacy {
 		target, effect := linkNote(dir, "config.toml")
@@ -524,6 +524,7 @@ func (r *reconciler) attachCodex(wt string) error {
 			return r.refuse("codex", path, "refused_foreign", foreignReason(foreign), r.takeoverCommand())
 		}
 		if len(names)+len(r.gatewayName())+len(doc.owned) == 0 && !doc.marked {
+			r.stay("codex", path, stays, &rec, was)
 			return r.action("codex", path, "unchanged", "") // nothing to add, nothing to take out
 		}
 		next = []byte(doc.render(r, wt, names, servers))
@@ -547,6 +548,7 @@ func (r *reconciler) attachCodex(wt string) error {
 			return err
 		}
 	}
+	r.stay("codex", path, stays, &rec, was)
 	if at.link {
 		if next == nil && r.clean {
 			delete(r.files, path)
@@ -570,8 +572,9 @@ func (r *reconciler) attachCodex(wt string) error {
 
 // claimTables decides which tables of a Codex config are MCPScope's: see author. The marker line only says into which ones
 // it wrote. It returns the ones that somebody changed, so that MCPScope must not write them, and those that are somebody
-// else's now, because they no longer lead to MCPScope and it does not need them.
-func (r *reconciler) claimTables(d *tomlDoc, rec receipt, t sharedJSON) (refused, kept []string) {
+// else's now, because they no longer lead to MCPScope and it does not need them. stays are those of them that Codex still
+// starts: see starts.
+func (r *reconciler) claimTables(d *tomlDoc, rec receipt, t sharedJSON) (refused, kept, stays []string) {
 	hashes, served := d.serverHashes(nil), r.served("codex")
 	wanted, _ := enabledServersForVendor(r.m, r.repo, "codex")
 	wanted = append(wanted, r.gatewayName()...)
@@ -590,6 +593,8 @@ func (r *reconciler) claimTables(d *tomlDoc, rec receipt, t sharedJSON) (refused
 		case author == theirs:
 		case !r.clean && (here || slices.Contains(wanted, id)):
 			refused = append(refused, id)
+		case r.starts("codex", t.wt, id, table):
+			stays = append(stays, id)
 		default:
 			kept = append(kept, id)
 		}
@@ -604,7 +609,7 @@ func (r *reconciler) claimTables(d *tomlDoc, rec receipt, t sharedJSON) (refused
 	if r.Takeover {
 		d.removeB3Markers()
 	}
-	return refused, kept
+	return refused, kept, stays
 }
 
 func (r *reconciler) gatewayName() []string {

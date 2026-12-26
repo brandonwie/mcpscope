@@ -96,13 +96,15 @@ type Action struct {
 	Effect string `json:"effect,omitempty"` // what Repair does besides that, and what it needs
 	// Git sees the access token of MCPScope in the file. Repair takes it out, also when MCPScope does not need the file.
 	Exposed bool `json:"exposed,omitempty"`
+	// The agent still starts a server that MCPScope does not give it any more, because somebody changed the entry.
+	Starts bool `json:"starts,omitempty"`
 }
 
 func (a Action) changed() bool { return a.Status == "updated" || a.Status == "removed" }
 
 // IsNews reports whether an action is something that a Render found out besides its own work: Git may replace
-// some files from now on, or did that already. See lost.go.
-func (a Action) IsNews() bool { return a.Status == "hidden" || a.Status == "lost" }
+// some files from now on, or did that already, see lost.go. Or a server is off, and an entry starts it all the same.
+func (a Action) IsNews() bool { return a.Status == "hidden" || a.Status == "lost" || a.Starts }
 
 // News has a sentence for each of these actions.
 func (r *Report) News() (notes []string) {

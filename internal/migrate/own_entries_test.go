@@ -3,6 +3,7 @@ package migrate
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -228,5 +229,82 @@ func TestARestoreLeavesOutWhatGitWouldSee(t *testing.T) {
 			s.restore(rep.UndoBackupID)
 			s.same("after the undo", s.files(), before)
 		})
+	}
+}
+
+// A server that the agent starts itself goes on when its entry stays in the file, also when MCPScope has it off or does
+// not know the repository any more. An entry stays as soon as somebody added something to it, and nobody said so.
+func TestAnAgentStillStartsAServerThatIsOff(t *testing.T) {
+	for agent, file := range map[string]struct{ rel, old, more, other, off string }{
+		"claude":   {".mcp.json", `"command": "postgres-mcp"`, `"timeout": 5000, "command": "postgres-mcp"`, `"command": "my-postgres"`, `"disabled": true, "command": "postgres-mcp"`},
+		"codex":    {".codex/config.toml", `command = "postgres-mcp"`, "tool_timeout_sec = 90\ncommand = \"postgres-mcp\"", `command = "my-postgres"`, "enabled = false\ncwd = \"/tmp\"\ncommand = \"postgres-mcp\""},
+		"agy":      {".agents/plugins/mcpscope-repo/mcp_config.json", `"command": "postgres-mcp"`, `"timeout": 5000, "command": "postgres-mcp"`, `"command": "my-postgres"`, `"disabled": true, "command": "postgres-mcp"`},
+		"opencode": {".opencode/opencode.json", `"type": "local"`, `"timeout": 5000, "type": "local"`, `"cwd": "/tmp", "type": "local"`, `"enabled": false, "type": "local"`},
+	} {
+		t.Run(agent, func(t *testing.T) {
+			for change, starts := range map[string]bool{file.more: true, file.other: false, file.off: false} {
+				s := newSandbox(t)
+				s.save(withDirect())
+				web := s.newRepo("web-app")
+				path := filepath.Join(web, file.rel)
+				s.connect(web, with("notion", "postgres-local"))
+				s.edit("web-app/"+file.rel, file.old, change)
+				if agent == "opencode" && !starts && change == file.other { // the command is a list there
+					s.write(path, strings.Replace(s.read(path), `"postgres-mcp"`, `"my-postgres"`, 1))
+				}
+				m := s.settings()
+				m.Repos["web-app"].Servers["postgres-local"] = manifest.ServerToggle{}
+				s.save(m)
+				for range 2 { // not only once
+					rep, err := renderer.Render(s.settings(), renderer.Options{StateDir: s.state, EnsureExclude: true})
+					s.must(err)
+					news := about(rep.News(), "kept the entry postgres-local, because somebody changed it, and the agent still starts it. Take it out by hand.")
+					if (len(news) == 1) != starts || starts && !strings.HasPrefix(news[0], "~/web-app/"+file.rel+": ") {
+						t.Errorf("%s: %q", change, news)
+					}
+				}
+				rep := s.disconnect("web-app", true)
+				left := slices.DeleteFunc(rep.Left, func(f FileNote) bool { return filepath.Base(f.Path) == "plugin.json" }) // each server in its folder needs that
+				if (len(left) == 1) != starts || starts && (rep.Cleaned || left[0].Path != path || !strings.Contains(left[0].Reason, "still starts it")) {
+					t.Errorf("%s: the disconnect says cleaned %v, left %+v", change, rep.Cleaned, left)
+				}
+				if !strings.Contains(s.read(path), change) && agent != "opencode" {
+					t.Errorf("%s: %s", change, s.read(path))
+				}
+			}
+		})
+	}
+}
+
+// Who takes the entry out himself hears nothing about it any more.
+func TestAnEntryThatStayedGoesAway(t *testing.T) {
+	s := newSandbox(t)
+	s.save(withDirect())
+	web := s.newRepo("web-app")
+	s.connect(web, with("notion", "postgres-local"), onlyClaude)
+	s.edit("web-app/.mcp.json", `"command": "postgres-mcp"`, `"timeout": 5000, "command": "postgres-mcp"`)
+	before := s.read(filepath.Join(web, ".mcp.json"))
+	turn := func(on bool) *renderer.Report {
+		m := s.settings()
+		m.Repos["web-app"].Servers["postgres-local"] = manifest.ServerToggle{Enabled: on, Exposure: "native"}
+		s.save(m)
+		rep, err := renderer.Render(m, renderer.Options{StateDir: s.state, EnsureExclude: true})
+		s.must(err)
+		return rep
+	}
+	turn(false)
+	if rep := turn(true); !rep.Refused || !strings.Contains(rep.Actions[0].Detail, "somebody changed the entry postgres-local after MCPScope wrote it") {
+		t.Errorf("on again: %+v", rep.Actions)
+	}
+	turn(false)
+	doc, err := renderer.ParseJSON([]byte(before))
+	s.must(err)
+	doc.Drop([]string{"mcpServers"}, "postgres-local")
+	s.write(filepath.Join(web, ".mcp.json"), string(doc.Bytes()))
+	if rep := turn(false); len(rep.News()) != 0 {
+		t.Errorf("%q", rep.News())
+	}
+	if rep := s.disconnect("web-app", true); !rep.Cleaned {
+		t.Errorf("%+v", rep.Left)
 	}
 }
