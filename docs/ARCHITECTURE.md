@@ -153,6 +153,9 @@ in `internal/renderer/renderer.go`). So a switch changes no file and works in se
 - A rule in `.gitignore`, or `git add -f`, can show such a file to Git later. The service notices that, and
   `mcpscope status` names the file with the command that takes the token out of Git (`internal/daemon/look_again.go`,
   `exposed.go` and `way_out.go` in `internal/renderer/`).
+- The service also looks every two seconds whether somebody changed, broke or deleted a config file, and then
+  `mcpscope status` tells what `mcpscope render --check` finds in that folder, but the service does not write the file
+  back by itself (`checkFiles` in `internal/daemon/look_again.go`).
 - It writes a new file and renames it, so nobody reads half of one. If another program changes the file just then,
   MCPScope starts again from the new text, at most 10 times (`Again` in `renderer.go`).
 - The service gives a new worktree its files at once, without the lock of the settings (`begin.go`). Its next pass has

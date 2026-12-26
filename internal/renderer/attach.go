@@ -127,13 +127,18 @@ func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
 		at.seen, err = seenReason(git.seen[v]), git.seenErr
 	}
 	if err != nil {
-		if _, e := gitrepo.Locate(wt); !errors.Is(e, gitrepo.ErrNotGit) && !errors.Is(e, os.ErrNotExist) {
+		_, e := gitrepo.Locate(wt)
+		if !errors.Is(e, gitrepo.ErrNotGit) && !errors.Is(e, os.ErrNotExist) {
 			at.blocked = true
 			return at, r.leave(v, wt, path, "refused_tracked", fmt.Sprintf(unknownReason, err), repairWorktree(wt))
 		}
 		if !r.clean { // else nothing is shared without Git
 			at.blocked = true
-			return at, r.refuse(v, path, "refused_no_git", "this folder is not a Git repository, so MCPScope cannot keep its access token out of Git", "")
+			reason := "this folder is not a Git repository, so MCPScope cannot keep its access token out of Git"
+			if other := (*gitrepo.Borrowed)(nil); errors.As(e, &other) {
+				reason = fmt.Sprintf("the .git of this folder leads into the Git folder of %s, and MCPScope does not write into another repository", Tilde(other.Folder))
+			}
+			return at, r.refuse(v, path, "refused_no_git", reason, "")
 		}
 	}
 	if at.link && !at.legacy && at.seen == "" && (r.clean || !r.Takeover) {
@@ -532,7 +537,7 @@ func (r *reconciler) attachCodex(wt string) error {
 	doc.on = r.turnOn(doc, wt, names, servers)
 	changed, kept := r.claimTables(&doc, rec, sharedJSON{vendor: "codex", wt: wt, whole: at.legacy})
 	if len(changed) > 0 {
-		return r.refuse("codex", path, "refused_drift", changedReason(changed), r.takeoverCommand())
+		return r.refuseEntries("codex", wt, path, "refused_drift", changed, doc.table(manifest.GatewayServerName))
 	}
 	note := sentence(keptNote(kept), r.lostNote(sortedKeys(doc.serverHashes(doc.owned))))
 	late := r.lateAnswers(doc, rec)
@@ -549,7 +554,7 @@ func (r *reconciler) attachCodex(wt string) error {
 		}
 	} else {
 		if foreign := doc.unowned(append(names, r.gatewayName()...)); len(foreign) > 0 {
-			return r.refuse("codex", path, "refused_foreign", foreignReason(foreign), r.takeoverCommand())
+			return r.refuseEntries("codex", wt, path, "refused_foreign", foreign, doc.table(manifest.GatewayServerName))
 		}
 		if len(names)+len(r.gatewayName())+len(doc.owned) == 0 && !doc.marked {
 			return r.action("codex", path, "unchanged", "") // nothing to add, nothing to take out

@@ -38,11 +38,14 @@ var callersRepository = []string{
 // letters of the question. But Git still compares each letter of the folders above dir. So for a folder below the root
 // of a working tree, Shared also asks at the root, and then these folders are a part of the question.
 func Shared(dir string, paths ...string) ([]string, error) {
+	place, err := Locate(dir)
+	if errors.As(err, new(*Borrowed)) { // Git would tell what the other repository shares
+		return nil, err
+	}
 	found, err := sharedFrom(dir, paths)
 	if err != nil || !foldsCase(dir) {
 		return found, err
 	}
-	place, _ := Locate(dir)
 	way, err := place.Below(dir)
 	if err != nil || way == "" {
 		return found, err

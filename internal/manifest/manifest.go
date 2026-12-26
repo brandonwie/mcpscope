@@ -309,6 +309,38 @@ func HidePrivate(state string) {
 	}
 }
 
+// KeepPrivate closes the folders of MCPScope for everybody but their owner, also those that were there before with
+// other rights. A folder behind a link belongs to the person, and so does the home folder: they stay as they are.
+func KeepPrivate(stateDir string) {
+	dir, err := filepath.Abs(stateDir)
+	if err != nil || dir == filepath.Dir(dir) {
+		return
+	}
+	home, _ := os.UserHomeDir()
+	checkDir, checkHome := dir, home
+	if real, e := filepath.EvalSymlinks(filepath.Dir(dir)); e == nil {
+		checkDir = filepath.Join(real, filepath.Base(dir))
+	}
+	if real, e := filepath.EvalSymlinks(home); e == nil {
+		checkHome = real
+	}
+	if to, e := filepath.Rel(checkDir, checkHome); checkHome != "" && e == nil && !strings.HasPrefix(to, "..") {
+		return
+	}
+	for _, path := range []string{dir, VaultDir(dir), RunDir(dir), filepath.Join(dir, "state"), BackupsDir(dir), LogsDir(dir)} {
+		fi, err := os.Lstat(path)
+		if err != nil || !fi.IsDir() {
+			if path == dir {
+				return
+			}
+			continue
+		}
+		if mode := fi.Mode().Perm(); mode&0o077 != 0 {
+			_ = os.Chmod(path, mode&^0o077) // it works also when this fails, as in the sandbox of an agent
+		}
+	}
+}
+
 func LocalTokenPath(stateDir string) string { return filepath.Join(RunDir(stateDir), "local.token") }
 
 func tokenPath(stateDir, explicitPath string) (string, error) {
@@ -344,6 +376,9 @@ func ReadLocalToken(stateDir, explicitPath string) (string, error) {
 
 // EnsureLocalToken returns the local token, and makes one when there is none.
 func EnsureLocalToken(stateDir, explicitPath string) (string, error) {
+	if explicitPath == "" {
+		KeepPrivate(stateDir)
+	}
 	var b [32]byte
 	rand.Read(b[:])
 	return keepLocalToken(stateDir, explicitPath, hex.EncodeToString(b[:]), true)
@@ -447,6 +482,10 @@ func WithLock(path string, fn func() error) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create manifest lock dir %s: %w", dir, err)
+	}
+	if dir == filepath.Clean(DefaultHomeDir()) { // the settings can also be in a folder of the person
+		KeepPrivate(dir)
+		KeepPrivate(DefaultStateDir())
 	}
 	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {

@@ -221,6 +221,7 @@ func (r *reconciler) run() (retErr error) {
 			Effect: "Disconnect the folder on one of the two.", Repair: "mcpscope remove-repo " + r.slug})
 	}
 	if !r.clean {
+		r.nameLines()
 		return nil
 	}
 	if err := r.cleanRest(folders); err != nil || r.CheckOnly || r.DryRun || r.root == "" {
