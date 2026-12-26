@@ -347,9 +347,20 @@ extension MCPScopeSmoke {
                                                   "Kept a lost server of web-app"], "a backup of these servers, and one of its restore: \(backups)")
         try expect(backups[1].files.map(\.name) == [".mcp.json"] && backups[1].files[0].lostServers == ["figma", "wiki"], "which ones they are")
         try expect(backups[1].explanation(canRestore: true) == "Git or somebody else replaced or deleted this file. A restore puts your servers back into it, "
-            + "and you can undo it. To go on without these servers, delete this backup.", "two ways to go on")
+            + "and you can undo it.", "no advice to delete a recovery copy")
         try expect(backups[3].explanation(canRestore: true).hasSuffix("A restore puts your server back into it, and you can undo it."), "only one after a restore")
 
+        cli.records = [
+            record("5", "lost", "removed_entries", ["figma"], ["ahead": true, "can_restore": true]),
+            record("6", "lost", "removed_entries", ["figma"], ["ahead": true, "can_restore": true, "only_copy_of": ["the server figma in ~/web-app/.mcp.json"]]),
+        ]
+        await store.loadBackups().value
+        let ahead = try value(of: store.backups.value?.first), needed = try value(of: store.backups.value?.last)
+        let words = ahead.explanation(canRestore: store.canRestore(ahead))
+        try expect(ahead.changeTitle == "Copied your servers in web-app" && !store.canRestore(ahead) && words.contains("in advance")
+            && !words.contains("deleted") && !words.contains("delete this backup"), "no restore or loss while the originals are in place: \(words)")
+        try expect(store.canRestore(needed) && RestoreQuestion(needed).title.hasPrefix("Restore missing servers in web-app")
+            && !needed.explanation(canRestore: true).contains("delete"), "restore only when a server is missing")
         var question = RestoreQuestion(backups[1])
         try expect(question.title.hasPrefix("Put back the lost servers of web-app (") && question.done == "The lost servers of web-app are back."
             && question.message.hasPrefix("figma and wiki come back into the file that Git or somebody else replaced or deleted. What this file has now stays.")

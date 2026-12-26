@@ -69,6 +69,11 @@ private struct Words {
             // The backup can also have files of these other repositories, so nobody counts the files.
             parts = ["The config files of \(slug) go back to how they were, but later edits stay."]
             kept = "Everything else stays as it is now."
+        case let .copiedServers(slug):
+            title = "Restore missing servers in \(slug)"
+            effect = "MCPScope puts back only the missing entries from this copy. Later edits stay."
+            parts = []
+            done = "Restored the missing servers in \(slug)."
         case let .lostServers(slug):
             title = "Put back the lost \(isOne ? "server" : "servers") of \(slug)"
             effect = "\(servers) \(isOne ? "comes" : "come") back into the \(isOneFile ? "file" : "files") that Git or somebody else replaced or deleted. "

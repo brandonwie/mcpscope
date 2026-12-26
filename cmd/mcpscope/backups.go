@@ -67,6 +67,9 @@ func setupBackups(fs *flag.FlagSet) action {
 				if why != "" {
 					sized[i].WhyNot = "There is nothing to restore. This change did not finish, and " + why + "."
 				}
+				if problem := b.AheadRestoreProblem(); problem != "" {
+					sized[i].CanRestore, sized[i].WhyNot = false, problem
+				}
 				if later := b.Later(list); later != nil {
 					sized[i].Later = later.ID
 				}

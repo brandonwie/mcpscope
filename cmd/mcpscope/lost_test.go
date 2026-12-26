@@ -143,3 +143,39 @@ func TestLostServersOfARemovedWorktree(t *testing.T) {
 		t.Errorf("%+v", rep)
 	}
 }
+
+// A disconnect can copy a server before Git takes it away. Only a missing server needs a restore.
+func TestBackupMadeInAdvance(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	const file = "mobile-app/.mcp.json"
+	writeFile(t, file, `{"mcpServers":{"figma":{"command":"my-figma"}}}`)
+	succeeds(t, "adopt mobile-app --vendors claude --servers notion")
+	succeeds(t, "remove-repo mobile-app")
+	succeeds(t, "backups list", "copied your servers in mobile-app")
+	copyNow := func() listedBackup {
+		t.Helper()
+		for _, b := range decode[[]listedBackup](t, succeeds(t, "backups --json")) {
+			if b.Ahead {
+				return b
+			}
+		}
+		t.Fatal("no copy in advance")
+		return listedBackup{}
+	}
+	b := copyNow()
+	if b.CanRestore || !strings.Contains(b.WhyNot, "still in their files") {
+		t.Errorf("offered Restore before anything went missing: %v, %q", b.CanRestore, b.WhyNot)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if b = copyNow(); !b.CanRestore || b.WhyNot != "" || len(b.OnlyCopyOf) == 0 {
+		t.Fatalf("no way back for the missing server: %v, %q, %v", b.CanRestore, b.WhyNot, b.OnlyCopyOf)
+	}
+	succeeds(t, "restore "+b.ID)
+	if copyNow().CanRestore || !strings.Contains(readFile(t, file), "my-figma") {
+		t.Error("the server should be back in its file")
+	}
+}

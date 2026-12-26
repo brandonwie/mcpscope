@@ -81,6 +81,7 @@ extension Scene {
         page("backups-unknown-change", .backups("unknown"), changes),
         page("backups-failed-connect", .backups("failed"), changes),
         page("backups-lost-servers", .backups("lost"), changes),
+        page("backups-copied-in-advance", .backups("copied"), changes),
         page("backups-delete-last-copy", .backups("lost"), changes) { store in
             await store.loadBackups().value
             if let backup = store.backups.value?.first(where: { $0.id == "lost" }) { store.askToDelete([backup]) }
@@ -202,9 +203,11 @@ extension Scene {
                 backup("agents", "agents", 700, repo: "api-server", items: [settings] + files(of: "api-server")),
                 backup("lost", "lost", 800, repo: "web-app", items: [lost],
                        ["only_copy_of": ["the server figma in ~/dev/web-app/.mcp.json", "the server notion in ~/dev/web-app/.mcp.json"]]),
+                backup("copied", "lost", 850, repo: "web-app", items: [lost],
+                       ["ahead": true, "can_restore": false, "why_not": "MCPScope made this copy in advance. Your servers are still in their files."]),
                 backup("unknown", "rename", 900, repo: "web-app", items: [settings] + files(of: "web-app")),
                 backup("failed-before", "connect", 3_000, repo: "web-app", items: [settings, record] + files(of: "web-app"), finished: false,
-                       ["can_restore": false, "later": "unknown"]),
+                       ["can_restore": false, "later": "backup-1"]),
             ]
         }
     }

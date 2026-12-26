@@ -13,6 +13,8 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
         /// Git or somebody else replaced or deleted config files of the repo, and with them servers of the user. The backup has
         /// only these servers.
         case lostServers(String)
+        /// Git still ignores the file. The servers were in it when MCPScope made the copy.
+        case copiedServers(String)
         /// A restore put such servers back.
         case foundServers(String)
         case importedServers
@@ -51,6 +53,7 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
     public let isRestorable: Bool?, whyNot: String?
     /// The backup to restore first when a later change superseded an unfinished one.
     public let later: String?
+    public let ahead: Bool?
     /// What the user has nowhere else, with the server names and files in the words of the tool.
     public let onlyCopyOf: [String]
 
@@ -63,7 +66,7 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
         case "read_only": return .madeReadOnly(repoSlug)
         case "disconnect": return .disconnectedRepo(repoSlug)
         case "agents": return .changedAgents(repoSlug)
-        case "lost": return .lostServers(repoSlug)
+        case "lost": return ahead == true ? .copiedServers(repoSlug) : .lostServers(repoSlug)
         case "restore" where items.contains(where: \.isLost): return .foundServers(repoSlug)
         case "remove": return .removedServer(server ?? "a server")
         case "start_over": return .startedOver
@@ -94,7 +97,7 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, items, server, later
+        case id, kind, items, server, later, ahead
         case onlyCopyOf = "only_copy_of"
         case createdAt = "created_at"
         case repoSlug = "repo_slug"
