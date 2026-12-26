@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -36,6 +37,9 @@ func CheckFolder(m *manifest.Manifest, stateDir, path, name string, readOnly boo
 	f := Folder{Path: realPath(path)}
 	if fi, err := os.Stat(f.Path); err != nil || !fi.IsDir() {
 		return f, fmt.Errorf("repo path %s is not a readable directory", f.Path)
+	}
+	if !utf8.ValidString(f.Path) {
+		return f, fmt.Errorf("%w: the path %q has bytes that are not UTF-8, so MCPScope cannot save it. Give the folder another name", ErrWrongFolder, renderer.Tilde(f.Path))
 	}
 	if f.Name = connectedAt(m, f.Path); f.Name != "" {
 		f.Known, f.Path = true, repoFolder(m.Repos[f.Name]) // as MCPScope spells it

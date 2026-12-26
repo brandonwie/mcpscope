@@ -157,3 +157,31 @@ func TestAHomeFolderInGit(t *testing.T) {
 		t.Errorf("a folder that nobody needs: %v", err)
 	}
 }
+
+// On Linux a name can have any bytes. JSON has no place for them, so the settings got the path of another folder, and
+// nothing found the entries again.
+func TestAPathThatIsNoText(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	if err := os.Mkdir(filepath.Join(s.home, "Caf\xe9"), 0o755); err != nil {
+		t.Skip("this disk takes only UTF-8: ", err)
+	}
+	web := s.newRepo("Caf\xe9/web-app")
+	before := s.tree(web)
+	const reason = `the path "~/Caf\xe9/web-app" has bytes that are not UTF-8, so MCPScope cannot save it. Give the folder another name`
+	if _, err := Adopt(s.options(web, with("notion"))); !errors.Is(err, ErrWrongFolder) || !strings.Contains(err.Error(), reason) {
+		t.Errorf("%v", err)
+	}
+	s.same("after the refusal", s.tree(web), before)
+
+	// A worktree with such a name gets no files, and the others keep theirs.
+	shop := s.newRepo("shop")
+	s.connect(shop, with("notion"))
+	worktree := s.worktree(shop, "shop-\xe9")
+	before = s.tree(worktree)
+	s.update()
+	s.same("the worktree", s.tree(worktree), before)
+	if !strings.Contains(s.read(filepath.Join(shop, ".mcp.json")), "/mcp/r/shop/") {
+		t.Error("the main folder has no servers")
+	}
+}

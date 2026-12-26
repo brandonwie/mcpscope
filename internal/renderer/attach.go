@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -97,6 +98,10 @@ func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
 		// A switch to a branch that shares this file writes the file first and the index last.
 		at.blocked = true
 		return at, r.leave(v, wt, path, "refused_tracked", "Git is changing this folder at the moment. Try again when it has finished. If no Git command runs here, delete "+r.lock, "")
+	}
+	if !utf8.ValidString(wt) { // the name of a worktree. The receipts would have another one, and nothing would find the entries again
+		at.blocked = true
+		return at, r.leave(v, wt, path, "refused_foreign", "the path has bytes that are not UTF-8, so MCPScope cannot save it. Give the folder another name", "")
 	}
 	target, err := r.linkAt(v, wt, path)
 	if err != nil {
