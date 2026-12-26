@@ -860,3 +860,29 @@ func TestConnectSaysWhichAgentsItLeavesOut(t *testing.T) {
 		t.Errorf("a shared file changed: %s", got)
 	}
 }
+
+func TestConnectRefusesTwoServersWithTheSameName(t *testing.T) {
+	for _, entry := range []string{`{"command":"postgres-local"}`, `{"url":"https://linear.example.org/mcp"}`} {
+		s := newSandbox(t)
+		s.save(catalog())
+		web := s.newRepo("web-app")
+		s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers":{"notion":`+entry+`}}`)
+		s.write(filepath.Join(web, ".codex", "config.toml"), "[mcp_servers.notion]\nurl = \"https://notion.example.org/mcp\"\n")
+		before := s.tree(web)
+		for _, preview := range []bool{true, false} {
+			rep, err := Adopt(s.options(web, takeover, func(o *AdoptOptions) { o.DryRun = preview }))
+			s.mentions(err, "notion", ".mcp.json", "config.toml", "different names")
+			if !errors.Is(err, renderer.ErrRefused) || rep == nil || len(rep.BlockedFiles) == 0 {
+				t.Fatalf("missing refusal: %v", err)
+			}
+			if !strings.Contains(rep.Audit.InTheWay, "different names") {
+				t.Errorf("the review and connect should both refuse: %v, %v", rep.Audit.InTheWay, err)
+			}
+			s.same("after the refusal", s.tree(web), before)
+		}
+		s.connect(web, takeover, func(o *AdoptOptions) { o.Vendors = []string{"codex"} })
+		if got := s.settings().Servers["notion"].URL; got != "https://notion.example.org/mcp" {
+			t.Errorf("picked the other agent's server: %s", got)
+		}
+	}
+}

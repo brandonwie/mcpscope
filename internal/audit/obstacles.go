@@ -87,12 +87,44 @@ func (f *folder) findObstacles() {
 			}
 		}
 	}
+	_, collision := ServerConflict(f.Sources, f.replaces)
+	f.block(collision)
 	if f.clash = f.codexClash(); !f.InManifest { // a connected folder keeps working, only connecting again fails
 		f.block(f.clash)
 	}
 	if !f.InManifest && len(f.agents()) == 0 { // the old entry of a moved folder can have only one
 		f.block("Git shares the config files of all its agents, and MCPScope does not change shared files. You can " + f.leaveOut(""))
 	}
+}
+
+// ServerConflict names two entries that a connect would turn into one server.
+// Compare only the active definitions in the files the person chose to replace.
+func ServerConflict(sources []ScopeSource, replaces func(name, agent string) bool) (ScopeSource, string) {
+	type entry struct {
+		file   string
+		server AuditedServer
+	}
+	seen := map[string]entry{}
+	for _, src := range sources {
+		if src.Scope != "repo" {
+			continue
+		}
+		for _, srv := range src.Servers {
+			if srv.Disabled || srv.Overridden || srv.RoutesThroughSelf || !replaces(srv.Name, src.Vendor) {
+				continue
+			}
+			prev, ok := seen[srv.Name]
+			if !ok {
+				seen[srv.Name] = entry{src.ConfigPath, srv}
+				continue
+			}
+			if prev.server.Transport != srv.Transport || srv.Transport == "http" && !sameAddress(prev.server.URL, srv.URL) {
+				return src, fmt.Sprintf("%s and %s use %s for different servers. Give them different names before connecting.",
+					words.Path(prev.file), words.Path(src.ConfigPath), words.Printable(srv.Name))
+			}
+		}
+	}
+	return ScopeSource{}, ""
 }
 
 // codexClash finds a server for which Codex has a command in its own settings, while connecting
