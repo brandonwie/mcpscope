@@ -366,6 +366,31 @@ func TestAdoptNamesAServerThatIsOff(t *testing.T) {
 	}
 }
 
+// What a connect leaves alone, because it cannot read it, and what it turns on again were not in its report.
+func TestAdoptNamesWhatItCannotReadAndWhatWasOff(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	const (
+		off    = "[mcp_servers.linear]\nurl = \"https://linear.example.com/mcp\"\nenabled = false\n"
+		line   = "adopt web-app --takeover-foreign"
+		broken = "~/web-app/.cursor/mcp.json: MCPScope cannot read this file (line 1: the file ends too early, so a } or ] is missing), so the servers in it stay as they are."
+		on     = "~/web-app/.codex/config.toml: linear is turned off in this file, but Codex gets it through MCPScope. The backup keeps your own entry."
+	)
+	writeFile(t, "web-app/.cursor/mcp.json", `{"mcpServers": {"figma": {"url": "https://figma.example.com/mcp"}`)
+	writeFile(t, "web-app/.codex/config.toml", off)
+	succeeds(t, line+" --dry-run", "  note: "+broken+"\n", "  note: "+on+"\n")
+	if notes := decode[migrate.AdoptReport](t, succeeds(t, line+" --json")).Notes; !slices.Contains(notes, broken) || !slices.Contains(notes, on) {
+		t.Errorf("the answer for a program has %q", notes)
+	}
+	if out := succeeds(t, line); strings.Contains(out, "turned off") {
+		t.Errorf("linear is on there now:\n%s", out)
+	}
+	succeeds(t, "adopt docs-site --vendors claude", "Connected docs-site.\n  through MCPScope: linear\nNew agent sessions use it.\n")
+	writeFile(t, "off.toml", off)
+	succeeds(t, "add-repo api-server --from-config off.toml", "  note: linear is turned off in ~/off.toml, so it was left out.\n")
+}
+
 // A link of the owner in the place of a config folder is replaced. Only a restore brings it back, so a
 // person must read about it before and after a connect, and again when the agent leaves.
 func TestConnectNamesAReplacedLink(t *testing.T) {
