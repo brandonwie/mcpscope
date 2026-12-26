@@ -355,3 +355,56 @@ func TestACallWhoseAnswerIsLost(t *testing.T) {
 		})
 	}
 }
+
+// The first page of a list comes after the agent got an empty one in its place. Nobody has the cursor of the next page then, so
+// the service reads on, and the agent hears of the whole list once. When a later page fails, a try is planned for the rest.
+func TestALateListWithPagesReachesTheAgent(t *testing.T) {
+	for name, fails := range map[string]bool{"all pages come": false, "a later page fails": true} {
+		t.Run(name, func(t *testing.T) {
+			up := startPages(t, threePages())
+			d, _ := startQuiet(t, 300*time.Millisecond, webApp(notion(up.url)))
+			agent := openChat(t, d, "web-app", "notion")
+			late := make(chan struct{})
+			up.react(func(cursor string, _ *http.Request) {
+				if cursor == "" {
+					<-late
+				} else if fails {
+					panic(http.ErrAbortHandler)
+				}
+			})
+			if got := agent.tools(); got != "" {
+				t.Fatalf("before the answer the agent gets %q", got)
+			}
+			close(late)
+			if fails {
+				waitFor(t, "a plan for a try after the second page", func() bool {
+					up.mu.Lock()
+					asked := len(up.asked)
+					up.mu.Unlock()
+					d.proxy.retries.mu.Lock()
+					defer d.proxy.retries.mu.Unlock()
+					return asked == 2 && d.proxy.retries.plans["notion"] != nil
+				})
+				if agent.told.Load() != 0 {
+					t.Error("the agent hears of half a list")
+				}
+				up.react(nil)
+				d.warm("notion") // as the try does it
+			}
+			waitFor(t, "the notice", func() bool { return agent.told.Load() == 1 })
+			if asked := up.news(); !fails && asked != "<><a><b>" {
+				t.Errorf("the service asks for the pages %s", asked)
+			}
+			var got []string
+			for _, params := range []string{`{}`, `{"cursor":"a"}`, `{"cursor":"b"}`} {
+				got = append(got, agent.list(t.Context(), "tools/list", params))
+			}
+			if all := strings.Join(got, " "); all != "get_page add_page ... get_user ... drop_page" {
+				t.Errorf("the agent reads %q", all)
+			}
+			if n := agent.told.Load(); n != 1 {
+				t.Errorf("the agent hears of the list %d times", n)
+			}
+		})
+	}
+}
