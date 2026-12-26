@@ -17,8 +17,7 @@ func init() { status.SystemdFolder = "/no-systemd-in-tests" }
 
 func emptyHome(t *testing.T) string {
 	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	home := testHome(t)
 	t.Setenv("MCPSCOPE_HOME", filepath.Join(home, "state"))
 	t.Setenv("MCPSCOPE_STATE_DIR", filepath.Join(home, "state"))
 	t.Setenv("MCPSCOPE_MANIFEST", filepath.Join(home, "state", "manifest.json"))
