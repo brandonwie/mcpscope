@@ -48,6 +48,8 @@ private struct Words {
         let global = agents.isEmpty ? nil : "the global settings of \(agents)"
         var parts = [Words.sentence(about: backup.files.filter { !$0.isGlobal }), global.map { "In \($0), only the changes of MCPScope go back." }]
         let before = "gets back the agents and switches that it had before, or leaves MCPScope if it was not connected then."
+        let lost = backup.lostServers, isOne = lost.count == 1, isOneFile = backup.files.count == 1
+        let servers = lost.isEmpty ? "Your servers" : lost.inWords
         switch backup.reason {
         case let .connectedRepo(slug):
             effect = "\(slug) \(before) Servers that came with it leave too, unless a repository uses them."
@@ -68,13 +70,14 @@ private struct Words {
             parts = ["The config files of \(slug) go back to how they were, and later edits go away."]
             kept = "Everything else stays as it is now."
         case let .lostServers(slug):
-            title = "Put back the lost servers of \(slug)"
-            effect = "Your servers come back into the files that Git or somebody else replaced or deleted. What these files have now stays."
+            title = "Put back the lost \(isOne ? "server" : "servers") of \(slug)"
+            effect = "\(servers) \(isOne ? "comes" : "come") back into the \(isOneFile ? "file" : "files") that Git or somebody else replaced or deleted. "
+                + "What \(isOneFile ? "this file has" : "these files have") now stays."
             parts = []
             kept = "Everything else stays as it is now."
-            done = "The lost servers of \(slug) are back."
+            done = "The lost \(isOne ? "server of \(slug) is" : "servers of \(slug) are") back."
         case let .foundServers(slug):
-            effect = "The servers that the restore put back leave the config files of \(slug) again, and later edits stay."
+            effect = "\(servers) \(isOne ? "leaves" : "leave") the config \(isOneFile ? "file" : "files") of \(slug) again, and later edits stay."
             parts = []
             kept = "Everything else stays as it is now."
         case .importedServers:

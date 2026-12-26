@@ -82,6 +82,9 @@ private struct FileList: View {
                         // A path breaks after a slash, so the second line often is the name of the file.
                         Text(file.name).lineLimit(2).truncationMode(.middle)
                         Text(words(for: file)).font(.detail).foregroundStyle(.detail)
+                        if !file.lostServers.isEmpty {
+                            Text("Your \(file.lostServers.count == 1 ? "server" : "servers"): \(file.lostServers.inWords)").font(.detail).foregroundStyle(.detail)
+                        }
                     }
                     .accessibilityElement(children: .combine)
                     .help(file.path)

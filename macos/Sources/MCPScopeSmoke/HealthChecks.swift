@@ -268,23 +268,51 @@ extension MCPScopeSmoke {
         found = store.healthSummary.findings
         try expect(found[0].detail?.hasSuffix("\nA backup has a copy.") == true, "no command for the terminal: \(found)")
 
+        // The report about each repository leaves out one that is not connected any more.
+        let one = "/tmp/old-app: this server of yours is gone, because Git or somebody else replaced or deleted the file: wiki in /tmp/old-app/.mcp.json."
+        cli.conflicts.append(("old-app", "lost_servers", "", "", one))
+        await store.loadAudit().value
+        found = store.healthSummary.findings
+        try expect(found.map(\.title) == ["Servers of yours are gone from web-app", "A server of yours is gone from old-app"], "one server, and two: \(found)")
+
         cli.conflicts = []
         await store.loadAudit().value
         found = store.healthSummary.findings
-        try expect(found.map(\.title) == ["Servers of yours are gone"] && found[0].detail?.hasPrefix(text) == true, "the words of the check, when nothing else knows it: \(found)")
+        try expect(found.map(\.title) == ["Servers of yours are gone"] && found[0].detail == text + "\nPut a copy into a backup with: mcpscope render --repo web-app",
+                   "the words of the check, when nothing else knows it: \(found)")
+        cli.checks = [("render.lost", "warn", "x", one, cli.remedies["lost_servers"] ?? "")]
+        await store.loadHealth().value
+        found = store.healthSummary.findings
+        try expect(found.map(\.title) == ["A server of yours is gone"] && found[0].detail == one + "\nA backup has a copy.", "one server, and no command: \(found)")
+        try await checkBackupsOfLostServers(cli, store)
+    }
 
-        let item: [String: Any] = ["kind": "lost_servers", "vendor": "claude", "original_path": "/tmp/web-app/.mcp.json", "entry_type": "file"]
-        let lost: [String: Any] = ["id": "backup-9", "kind": "lost", "created_at": "2026-01-02T03:04:05Z", "completed_at": "2026-01-02T03:04:05Z",
-                                   "repo_slug": "web-app", "repo_path": "/tmp/web-app", "items": [item]]
-        cli.records = [lost.merging(["id": "backup-10", "kind": "restore"]) { $1 }, lost]
+    private static func checkBackupsOfLostServers(_ cli: PageBackend, _ store: AppStore) async throws {
+        func record(_ id: String, _ kind: String, _ entries: String, _ servers: [String], _ more: [String: Any] = [:]) -> [String: Any] {
+            let item: [String: Any] = ["kind": "lost_servers", "vendor": "claude", "original_path": "/tmp/web-app/.mcp.json", "entry_type": "file",
+                                       entries: servers.map { ["name": $0, "sha256": "x"] }]
+            return ["id": id, "kind": kind, "created_at": "2026-01-02T03:04:05Z", "completed_at": "2026-01-02T03:04:05Z", "repo_slug": "web-app",
+                    "repo_path": "/tmp/web-app", "items": [item]].merging(more) { $1 }
+        }
+        cli.records = [record("4", "restore", "added_entries", ["figma", "wiki"]), record("3", "lost", "removed_entries", ["figma", "wiki"]),
+                       record("2", "restore", "added_entries", ["wiki"]), record("1", "lost", "removed_entries", ["wiki"], ["restored_at": "2026-01-02T04:04:05Z"])]
         await store.loadBackups().value
         let backups = store.backups.value ?? []
-        try expect(backups.map(\.changeTitle) == ["Put back lost servers of web-app", "Kept lost servers of web-app"]
-            && backups.map { $0.files.map(\.name) } == [[".mcp.json"], [".mcp.json"]], "the backup of these servers, and the one of its restore: \(backups)")
-        let question = RestoreQuestion(backups[1])
-        try expect(question.title.hasPrefix("Put back the lost servers of web-app (") && question.message.contains("What these files have now stays.")
-            && !question.message.contains("goes back") && question.done == "The lost servers of web-app are back.", "a restore only adds servers: \(question)")
-        try expect(RestoreQuestion(backups[0]).message.hasPrefix("The servers that the restore put back leave the config files of web-app again"), "and back")
+        try expect(backups.map(\.changeTitle) == ["Put back lost servers of web-app", "Kept lost servers of web-app", "Put back a lost server of web-app",
+                                                  "Kept a lost server of web-app"], "a backup of these servers, and one of its restore: \(backups)")
+        try expect(backups[1].files.map(\.name) == [".mcp.json"] && backups[1].files[0].lostServers == ["figma", "wiki"], "which ones they are")
+        try expect(backups[1].explanation(canRestore: true) == "Git or somebody else replaced or deleted this file. A restore puts your servers back into it, "
+            + "and you can undo it. To go on without these servers, delete this backup.", "two ways to go on")
+        try expect(backups[3].explanation(canRestore: true).hasSuffix("A restore puts your server back into it, and you can undo it."), "only one after a restore")
+
+        var question = RestoreQuestion(backups[1])
+        try expect(question.title.hasPrefix("Put back the lost servers of web-app (") && question.done == "The lost servers of web-app are back."
+            && question.message.hasPrefix("figma and wiki come back into the file that Git or somebody else replaced or deleted. What this file has now stays.")
+            && !question.message.contains("goes back"), "a restore only adds servers: \(question)")
+        try expect(RestoreQuestion(backups[0]).message.hasPrefix("figma and wiki leave the config file of web-app again, and later edits stay."), "and back")
+        question = RestoreQuestion(backups[3])
+        try expect(question.title.hasPrefix("Put back the lost server of web-app (") && question.message.hasPrefix("wiki comes back into the file")
+            && question.done == "The lost server of web-app is back.", "one server is one: \(question)")
     }
 
     private static func checkRewrite() async throws {

@@ -459,11 +459,13 @@ extension MCPScopeSmoke {
         let fewer = try await choose(store) { $0.setAgent("opencode", on: false) }
         try expect(fewer.isWorthwhile && fewer.effect(dataFolder: "").contains("It removes its entries for OpenCode."), "what an agent loses that leaves")
         cli.plans["web-app"] = ["left_files": [["agent": "opencode", "path": "/tmp/opencode.json", "reason": "somebody changed it"]], "preserved_direct": ["files"],
-                                "notes": ["linear had a time limit.", "The last change was stopped, and since then `github` is gone."]]
+                                "notes": ["linear had a time limit.", "The last change was stopped, and since then `github` is gone.",
+                                          "/tmp/web-app: wiki is gone. A backup has a copy: `mcpscope restore 1` puts it back, or says where it is."]]
         await store.connect(fewer.repo).value
         try expect(store.notices.last?.kind == .warning && store.notices.last?.detail == """
             1 server stays as before.
             The last change was stopped, and since then \u{201C}github\u{201D} is gone.
+            /tmp/web-app: wiki is gone. A backup has a copy.
             /tmp/opencode.json: somebody changed it.
             """, "what is new, and a file that still has entries: \(store.notices.last?.detail ?? "")")
         // The sidebar shows what the first look has found, until somebody looks again.
@@ -677,6 +679,13 @@ extension MCPScopeSmoke {
         cli.connect("web-app", agents: [])
         try expect(try await self.review("web-app", store).notes.isEmpty, "nothing about it for read only, because every server is like that")
         cli.connect("web-app", agents: ["claude", "agy", "opencode"])
+        let folder = FolderBackend.path("web-app"), remedy = ["remediation": "A backup has a copy: `mcpscope restore 1` puts it back, or says where it is."]
+        let gone = "\(folder): this server of yours is gone, because Git or somebody else replaced or deleted the file: wiki in \(folder)/.mcp.json."
+        cli.facts["web-app"]?["conflicts"] = [FolderBackend.conflict("lost_servers", "", message: gone).merging(remedy) { $1 }]
+        review = try await self.review("web-app", store)
+        try expect(review.glyph == .problem && review.title == "Connected, with a problem" && review.notes.isEmpty
+            && review.text == "This server of yours is gone, because Git or somebody else replaced or deleted the file: wiki in .mcp.json. A copy is in Backups.",
+            "a server of the user that went away, as on the Health page: \(review.text) \(review.notes)")
 
         cli.facts["web-app"] = ["migration_state": "shadowed", "sources": [FolderBackend.file("web-app/.mcp.json", "claude", ["notion"])], "conflicts": [
             FolderBackend.conflict("direct_url_bypassing_broker", "claude", server: "notion"),

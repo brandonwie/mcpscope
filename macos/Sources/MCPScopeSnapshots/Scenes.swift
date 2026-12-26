@@ -114,6 +114,8 @@ struct Scene {
             await removeCopies(in: $0)
         },
         .connect("repair", "docs-site", setUp: changeFile),
+        // Git took a config file with a server of the user.
+        .connect("lost-server", "mobile-app"),
         // The user connects it again in the open window. The sidebar must not keep its signs.
         .connect("repaired", "docs-site", act: { store, _ in await connectFirst(in: store) }, setUp: changeFile),
         .connect("read-only", "design-tokens", then: connectFirst),

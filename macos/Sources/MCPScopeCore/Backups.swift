@@ -96,8 +96,14 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
 }
 
 public struct BackupItem: Codable, Equatable, Sendable {
+    /// One server in a config file.
+    public struct Entry: Codable, Equatable, Sendable { public let name: String }
+
     /// The servers of the user in a file that Git or somebody else replaced or deleted.
     public var isLost: Bool { kind == "lost_servers" }
+    /// The names of these servers. In the backup of a restore they are the ones that it put back.
+    public var lostServers: [String] { isLost ? (removedEntries ?? addedEntries ?? []).map(\.name) : [] }
+    let removedEntries, addedEntries: [Entry]?
 
     public let kind: String
     public let vendor: String?
@@ -106,6 +112,7 @@ public struct BackupItem: Codable, Equatable, Sendable {
     public let entryType: String
 
     enum CodingKeys: String, CodingKey {
+        case removedEntries = "removed_entries", addedEntries = "added_entries"
         case kind, vendor
         case originalPath = "original_path"
         case entryType = "entry_type"

@@ -105,13 +105,15 @@ extension ConnectReview {
             + (owners == Self.agents(global + own) ? "there." : "from the settings of \(owners).")
     }
 
-    /// Servers that an agent reaches directly although MCPScope serves it here, in files that connecting again does not change.
-    /// Nobody would find that in the notes of a review that is closed. A repair comes first, and then they are notes.
-    var detours: [String] {
-        guard let row, !needsRepair else { return [] }
+    /// What is wrong in a connected repo and what connecting it again does not change: servers that an agent reaches directly
+    /// although MCPScope serves it here, and servers of the user that went away with a config file. Nobody would find that in
+    /// the notes of a review that is closed. A repair comes first, and then they are notes.
+    var troubles: [String] {
+        guard let row, !row.isReadOnly, !needsRepair else { return [] }
         let direct = conflicts("direct_url_bypassing_broker")
         let servers = Set(direct.filter { row.vendors.contains($0.vendor) }.map(Self.server)).sorted()
         return servers.compactMap { server in direct.first { Self.server($0) == server }.map { note(about: $0) } }
+            + conflicts("lost_servers").map { note(about: $0) }
     }
 
     // MARK: Notes
@@ -135,7 +137,10 @@ extension ConnectReview {
 
     /// What else connecting it does, and the files that do not go back when an agent leaves.
     private var planNotes: [String] {
-        (repo.plan?.notes ?? []).map { withoutFolder($0).withoutBackticks } + (repo.plan?.leftFiles ?? []).map(line)
+        // The check has told about lost servers already.
+        let lost = conflicts("lost_servers").map(\.message)
+        let notes = (repo.plan?.notes ?? []).filter { note in !lost.contains { note.hasPrefix($0) } }
+        return notes.map { withoutFolder($0).withoutBackticks } + (repo.plan?.leftFiles ?? []).map(line)
     }
 
     /// The files that MCPScope could not read, unless the text is about them already.
@@ -174,7 +179,7 @@ extension ConnectReview {
             // In a repo that MCPScope only watches, every server is reached directly.
             if conflict.code == "direct_url_bypassing_broker", row?.isReadOnly == true || handled.contains(Self.server(conflict)) { continue }
             let words = note(about: conflict)
-            if !notes.contains(words), !detours.contains(words) { notes.append(words) }
+            if !notes.contains(words), !troubles.contains(words) { notes.append(words) }
         }
         return notes
     }
@@ -199,6 +204,10 @@ extension ConnectReview {
         case "codex_missing_trust_row":
             return "Codex does not trust this folder yet, so it ignores its settings. Open the folder once in Codex and accept."
         case "blocked_file": return withoutFolder(conflict.message)
+        case "lost_servers":
+            let hasCopy = conflict.remediation?.contains("`mcpscope restore ") == true
+            return withoutFolder(conflict.message)
+                + (hasCopy ? " A copy is in Backups." : " MCPScope keeps a copy in a backup when it writes the config files again.")
         default: return Self.inApp(withoutFolder(conflict.message))
         }
     }

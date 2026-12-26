@@ -42,8 +42,8 @@ struct SampleFolder {
     static func blocked(_ agent: String, _ file: String, _ reason: String, repair: String) -> [String: Any] {
         ["agent": agent, "path": NSHomeDirectory() + "/" + file, "reason": reason, "repair": repair]
     }
-    static func conflict(_ code: String, _ vendor: String, server: String = "", file: String, message: String? = nil) -> [String: Any] {
-        ["severity": "warning", "code": code, "vendor": vendor, "server": server, "repo_config_path": file, "message": message ?? code]
+    static func conflict(_ code: String, _ vendor: String, server: String = "", file: String, message: String? = nil, remedy: String = "") -> [String: Any] {
+        ["severity": "warning", "code": code, "vendor": vendor, "server": server, "repo_config_path": file, "message": message ?? code, "remediation": remedy]
     }
 
     static let all: [String: SampleFolder] = [
@@ -90,6 +90,11 @@ struct SampleFolder {
                         conflict("git_tracked_team_config", "cursor", file: ".cursor/mcp.json")],
             adopted: ["figma", "sentry"]),
         "meeting-notes": SampleFolder(files: [File(path: ".mcp.json", vendor: "claude", servers: ["notion"])], state: "unmanaged_direct", isInGit: false),
+        "mobile-app": SampleFolder(
+            files: [File(path: ".mcp.json", vendor: "claude", servers: ["notion"])], state: "proxied",
+            conflicts: [conflict("lost_servers", "", file: ".mcp.json",
+                                 message: "~/dev/mobile-app: this server of yours is gone, because Git or somebody else replaced or deleted the file: "
+                                     + "playwright-local in ~/dev/mobile-app/.mcp.json.", remedy: "A backup has a copy: `mcpscope restore lost` puts it back.")]),
         "old-prototype": SampleFolder(
             files: [File(path: ".mcp.json", vendor: "claude", servers: ["notion"])],
             error: "~/dev/old-prototype/.mcp.json cannot be read: invalid character '}' looking for beginning of object key string (line 14, column 3). "

@@ -54,11 +54,22 @@ extension AppStore {
     /// all repositories. The look at each of them says which backup has a copy.
     func lostServers(_ check: DoctorCheck) -> [HealthFinding] {
         guard check.result != .ok else { return [] }
-        let lost = (audit.value?.repos ?? []).flatMap { audit in
-            audit.conflicts.filter { $0.code == "lost_servers" }.map { lostServers(of: audit.slug, $0) }
+        let code = "lost_servers", repos = audit.value?.repos ?? [], folders = Set(repos.map(\.repoPath))
+        var lost = repos.flatMap { repo in repo.conflicts.filter { $0.code == code }.map { lostServers(of: repo.slug, $0) } }
+        // A folder that is not connected any more is only in the list of all conflicts.
+        lost += (audit.value?.conflicts ?? []).compactMap { conflict in
+            guard conflict.code == code, let folder = conflict.repoPath, !folders.contains(folder) else { return nil }
+            return lostServers(of: (folder as NSString).lastPathComponent, conflict)
         }
-        let title = "Servers of yours are gone"
-        return lost.isEmpty ? [HealthFinding(id: check.name, glyph: .problem, title: title, detail: check.wholeText.withoutBackticks)] : lost
+        guard lost.isEmpty else { return lost }
+        return [HealthFinding(id: check.name, glyph: .problem, title: AppStore.serversAreGone(check.message ?? ""),
+                              detail: check.wholeText.withoutRestoreCommand.withoutBackticks)]
+    }
+
+    /// The tool says "this server of yours is gone" or "these servers of yours are gone", once for each repository.
+    private static func serversAreGone(_ message: String) -> String {
+        let isOne = message.contains("this server of yours") && message.components(separatedBy: " of yours ").count == 2
+        return isOne ? "A server of yours is gone" : "Servers of yours are gone"
     }
 
     private func lostServers(of repo: String, _ conflict: ShadowConflict) -> HealthFinding {
@@ -66,7 +77,7 @@ extension AppStore {
         let reason = conflict.message.range(of: " because ").map { String(conflict.message[$0.upperBound...]) } ?? conflict.message
         let backup = conflict.remediation?.firstMatch(of: #/`mcpscope restore ([^`]+)`/#).map { String($0.1) }
         let copy = backup == nil ? "MCPScope keeps a copy in a backup when it writes the config files again." : "A backup has a copy."
-        return HealthFinding(id: "lost \(repo) \(backup ?? "")", glyph: .problem, title: "Servers of yours are gone from \(repo)",
+        return HealthFinding(id: "lost \(repo) \(backup ?? "")", glyph: .problem, title: AppStore.serversAreGone(conflict.message) + " from \(repo)",
                              detail: "\(reason.asSentence)\n\(copy)", repair: backup.map { .open(.backups($0)) } ?? .rewriteConfigFiles)
     }
 }

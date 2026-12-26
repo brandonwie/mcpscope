@@ -101,15 +101,19 @@ final class PageBackend: PartialBackend {
 
     func audit(repoPath: String?) async throws -> AuditReport {
         if let auditError { throw CLIRunnerError.executionFailed(code: 1, stderr: auditError) }
+        func rows(_ found: [(repo: String, code: String, agent: String, server: String, message: String)]) -> [[String: Any]] {
+            found.map { conflict in
+                ["severity": "warning", "code": conflict.code, "vendor": conflict.agent, "server": conflict.server, "message": conflict.message,
+                 "repo_path": "/tmp/\(conflict.repo)"].merging(remedies[conflict.code].map { ["remediation": $0] } ?? [:]) { $1 }
+            }
+        }
         return try answer([
-            "timestamp": "", "conflicts": [], "summary": ["global_sources": 0, "repos_audited": 2, "critical_count": 0, "warning_count": 0, "direct_remote_hits": 0],
+            // This list has every conflict, also one of a repository that is not connected any more.
+            "timestamp": "", "conflicts": rows(conflicts), "summary": ["global_sources": 0, "repos_audited": 2, "critical_count": 0, "warning_count": 0, "direct_remote_hits": 0],
             "repos": state.on.keys.sorted().map { slug in
                 ["repo_path": "/tmp/\(slug)", "slug": slug, "in_manifest": true, "migration_state": "proxied", "can_adopt_safe": true,
                  "requires_takeover": false, "recommended_action": "verify", "explanation": "", "plan_sha256": "",
-                 "conflicts": conflicts.filter { $0.repo == slug }.map {
-                     ["severity": "warning", "code": $0.code, "vendor": $0.agent, "server": $0.server, "message": $0.message]
-                         .merging(remedies[$0.code].map { ["remediation": $0] } ?? [:]) { $1 }
-                 }] as [String: Any]
+                 "conflicts": rows(conflicts.filter { $0.repo == slug })] as [String: Any]
             },
         ] as [String: Any])
     }

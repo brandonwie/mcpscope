@@ -36,7 +36,7 @@ public struct ConnectReview: Equatable, Sendable {
     }
 
     /// Something is wrong in a connected repo. Health and a connection test say so too.
-    private var isTroubled: Bool { needsRepair || hasCopiesInUse || !detours.isEmpty }
+    private var isTroubled: Bool { needsRepair || hasCopiesInUse || !troubles.isEmpty }
 
     /// What the folder is, in a few words.
     public var title: String {
@@ -99,7 +99,7 @@ public struct ConnectReview: Equatable, Sendable {
             var facts: [String] = []
             if !row.servers.contains(where: \.enabled) { facts.append("None of its servers is on. Open it to turn some on.") }
             if repo.state == .overlapsGlobalConfig { facts.append(copies) }
-            facts += detours
+            facts += troubles
             return facts.isEmpty ? "The config files point to MCPScope. Test a server to be sure." : facts.joined(separator: " ")
         }
         let problem: String

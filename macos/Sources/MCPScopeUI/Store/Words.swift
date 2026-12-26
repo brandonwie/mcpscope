@@ -16,4 +16,10 @@ extension String {
     var withoutBackticks: String {
         contains("`") ? replacing(#/`([^`]+)`/#) { "\u{201C}\($0.1)\u{201D}" } : self
     }
+
+    /// The tool tells how to bring lost servers back in a terminal, and how to go on without them. The Backups page does that here.
+    var withoutRestoreCommand: String {
+        replacing(#/A backup has a copy: `mcpscope restore [^`]+` puts it back, or says where it is(\. To go on without it: `mcpscope backups delete [^`]+`)?/#,
+                  with: "A backup has a copy")
+    }
 }
