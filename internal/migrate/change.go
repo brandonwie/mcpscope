@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/renderer"
@@ -474,19 +475,80 @@ func (c *change) goBack(item *BackedUpItem) error {
 			part.Added = slices.DeleteFunc(slices.Clone(item.Added), func(e EntryRef) bool { return slices.Contains(hidden, e.Name) })
 			part.AfterSHA256, item = mixed, &part
 		}
-		err := c.editFile(saved.OriginalPath, os.FileMode(saved.Mode), func(now []byte) ([]byte, error) {
+		err := c.goBackFile(item, saved)
+		saved.removeFolders()
+		return err
+	case !isLeft(item.AfterSHA256, now):
+		return errOthers
+	}
+	return c.goBackEntry(item, saved, now)
+}
+
+// rollbackGuard checks Git tracking and lock state for a repository item before rollback writes or removes it.
+func (c *change) rollbackGuard(item *BackedUpItem, retry bool) (func() error, error) {
+	if item.Kind != "repo_stub" && item.Kind != "legacy" {
+		return nil, nil
+	}
+	dir, path := item.folder(), item.OriginalPath
+	if dir == "" {
+		return nil, nil
+	}
+	if _, locErr := gitrepo.Locate(dir); errors.Is(locErr, gitrepo.ErrNotGit) {
+		return nil, nil
+	}
+	var lock string
+	if retry {
+		lock = gitrepo.WaitLock(dir, time.Second)
+	} else {
+		lock = gitrepo.Settled(dir, time.Second)
+	}
+	if lock != "" {
+		return nil, fmt.Errorf("Git is changing this folder at the moment. If no Git command runs here, delete %s", lock)
+	}
+	w := gitrepo.WatchIndex(dir)
+	if rel, err := filepath.Rel(dir, path); err == nil {
+		if tracked, err := renderer.GitTracked(dir, rel); err != nil {
+			return nil, fmt.Errorf("Git gave no answer: %w", err)
+		} else if tracked {
+			return nil, errors.New("Git shares it now")
+		}
+	}
+	return func() error {
+		if w.Changed() {
+			return renderer.ErrFileChanged
+		}
+		return nil
+	}, nil
+}
+
+func (c *change) goBackFile(item, saved *BackedUpItem) error {
+	retry := false
+	return renderer.Again(func() error {
+		ready, err := c.rollbackGuard(item, retry)
+		retry = true
+		if err != nil {
+			return err
+		}
+		return c.editFileOnce(saved.OriginalPath, os.FileMode(saved.Mode), ready, func(now []byte) ([]byte, error) {
 			text, _, err := item.without(c.bundle, now)
 			if err == nil {
 				err = item.hide(c.options(), text)
 			}
 			return text, err
 		})
-		saved.removeFolders()
-		return err
-	case !isLeft(item.AfterSHA256, now):
-		return errOthers
-	}
-	return c.putBack(item.place(), saved, nil, c.bundle, now)
+	})
+}
+
+func (c *change) goBackEntry(item, saved *BackedUpItem, now BackedUpItem) error {
+	retry := false
+	return renderer.Again(func() error {
+		ready, err := c.rollbackGuard(item, retry)
+		retry = true
+		if err != nil {
+			return err
+		}
+		return c.putBackGuarded(item.place(), saved, nil, c.bundle, now, ready)
+	})
 }
 
 // putBack makes a path what a backup has. now says what is there, and text what a file has then. For a folder or a link

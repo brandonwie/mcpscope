@@ -203,8 +203,14 @@ func (r *restoration) obstacle(item *BackedUpItem, now BackedUpItem, text []byte
 	if lock := gitrepo.Settled(dir, time.Second); lock != "" {
 		return path, fmt.Sprintf("%s stays as it is, because Git is changing this folder at the moment. If no Git command runs here, delete %s.", renderer.Tilde(path), lock)
 	}
-	r.watchDir(dir)
-	tracked, _ := renderer.GitTracked(dir, rel)
+	r.watchPath(path, dir)
+	tracked, err := renderer.GitTracked(dir, rel)
+	if err != nil {
+		if _, locErr := gitrepo.Locate(dir); !errors.Is(locErr, gitrepo.ErrNotGit) {
+			return path, fmt.Sprintf("%s stays as it is, because Git gave no answer: %v.", renderer.Tilde(path), err)
+		}
+		tracked = false
+	}
 	switch {
 	case !tracked, now.EntryType == "absent" && item.EntryType == "dir" && item.AfterSHA256 == "": // version 0.3 took such a plugin away
 	case now.EntryType == "absent": // a deletion is a change too, and somebody can still take it back in Git
@@ -369,22 +375,20 @@ func (r *restoration) fileSteps() (steps []func() error) {
 	return steps
 }
 
-// watchDir remembers the working tree index state before Git is asked, unless a fresh snapshot is already recorded.
-func (r *restoration) watchDir(dir string) gitrepo.IndexWatch {
+// watchPath snapshots the working tree index state before Git is asked about path,
+// keyed by full path so checking another file in the same folder never overwrites this watch.
+func (r *restoration) watchPath(path, dir string) gitrepo.IndexWatch {
 	if r.watches == nil {
 		r.watches = map[string]gitrepo.IndexWatch{}
 	}
-	if w, ok := r.watches[dir]; ok && !w.Changed() {
-		return w
-	}
 	w := gitrepo.WatchIndex(dir)
-	r.watches[dir] = w
+	r.watches[path] = w
 	return w
 }
 
-// gitGuard checks that Git has not started changing or tracking item's folder since plan time.
-// In the normal case (no retry and index unchanged) it runs only stat calls; on a change or retry
-// it waits a bounded time for index.lock and re-asks Git before returning a pre-rename guard.
+// gitGuard checks that Git has not started changing or tracking item's path since plan time.
+// In the normal case (no retry and this path's own watch unchanged) it runs no Git process; on a
+// change or retry it waits a bounded time for index.lock and re-asks Git before returning a pre-rename guard.
 func (r *restoration) gitGuard(item *BackedUpItem, saved []byte, retry bool) (ready func() error, note string) {
 	if item.Kind == "global_config" {
 		return nil, ""
@@ -396,7 +400,7 @@ func (r *restoration) gitGuard(item *BackedUpItem, saved []byte, retry bool) (re
 	if r.watches == nil {
 		r.watches = map[string]gitrepo.IndexWatch{}
 	}
-	w, ok := r.watches[dir]
+	w, ok := r.watches[path]
 	if !retry && ok && !w.Changed() {
 		return func() error {
 			if w.Changed() {
@@ -415,10 +419,12 @@ func (r *restoration) gitGuard(item *BackedUpItem, saved []byte, retry bool) (re
 		return nil, fmt.Sprintf("%s stays as it is, because Git is changing this folder at the moment. If no Git command runs here, delete %s.", renderer.Tilde(path), lock)
 	}
 	w = gitrepo.WatchIndex(dir)
-	r.watches[dir] = w
+	r.watches[path] = w
 	if rel, err := filepath.Rel(dir, path); err == nil {
 		if _, locErr := gitrepo.Locate(dir); !errors.Is(locErr, gitrepo.ErrNotGit) {
-			if tracked, err := renderer.GitTracked(dir, rel); err != nil || tracked {
+			if tracked, err := renderer.GitTracked(dir, rel); err != nil {
+				return nil, fmt.Sprintf("%s stays as it is, because Git gave no answer: %v.", renderer.Tilde(path), err)
+			} else if tracked {
 				return nil, fmt.Sprintf("%s stays as it is, because Git shares it now.", renderer.Tilde(path))
 			}
 		}
@@ -591,10 +597,44 @@ func (r *restoration) putEntriesBack(item *BackedUpItem, taken takenEntries) err
 	changed := len(r.took(path)) > 0 // the entries of MCPScope went out of it at first
 	skipped := false
 	if global {
-		err = r.undo.editFile(path, mode, func(now []byte) (_ []byte, err error) {
-			text, notes, err = r.textBack(item, taken, saved, now)
-			changed = changed || err == nil && !sameText(text, now)
-			return text, err
+		retry := false
+		err = renderer.Again(func() error {
+			target := realPath(path)
+			dir := filepath.Dir(target)
+			var ready func() error
+			var whyShared string
+			if _, locErr := gitrepo.Locate(dir); !errors.Is(locErr, gitrepo.ErrNotGit) {
+				var lock string
+				if retry {
+					lock = gitrepo.WaitLock(dir, time.Second)
+				} else {
+					lock = gitrepo.Settled(dir, time.Second)
+				}
+				if lock != "" && renderer.HasToken(saved) {
+					r.notes[path] = fmt.Sprintf("%s stays as it is, because Git is changing this folder at the moment. If no Git command runs here, delete %s.", renderer.Tilde(target), lock)
+					skipped = true
+					return nil
+				}
+				w := gitrepo.WatchIndex(dir)
+				whyShared = renderer.WhyShared(target)
+				ready = func() error {
+					if w.Changed() {
+						return renderer.ErrFileChanged
+					}
+					return nil
+				}
+			}
+			retry = true
+			return r.undo.editFileOnce(path, mode, ready, func(now []byte) (_ []byte, err error) {
+				text, notes, err = r.textBack(item, taken, saved, now)
+				if err == nil && whyShared != "" && renderer.HasToken(text) && !sameText(text, now) {
+					r.notes[path] = fmt.Sprintf("%s stays as it is: %s.", renderer.Tilde(target), whyShared)
+					skipped = true
+					return now, nil
+				}
+				changed = changed || err == nil && !sameText(text, now)
+				return text, err
+			})
 		})
 	} else {
 		retry := false
