@@ -43,6 +43,12 @@ func aboutStops(notes []string) []string {
 	return slices.DeleteFunc(slices.Clone(notes), func(note string) bool { return !strings.HasPrefix(note, stoppedNote) })
 }
 
+// leftAlone returns what a restore says without the note about the files that Git does not see from then on: see
+// TestARestoreNamesWhatGitCanReplace.
+func leftAlone(skipped []string) []string {
+	return slices.DeleteFunc(slices.Clone(skipped), func(note string) bool { return strings.Contains(note, ": from now on Git can ") })
+}
+
 // Nobody saw the report of a change that was stopped, so nobody knew what it had replaced. The next one began
 // with what it had left, and its backup had nothing of the owner any more.
 func TestAStoppedChangeGoesBackFirst(t *testing.T) {

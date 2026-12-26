@@ -271,7 +271,7 @@ func adoptAgain(opts AdoptOptions, stop *stopped) (*AdoptReport, error) {
 }
 
 // pickAgents decides which agents get config files. It leaves out those whose file Git shares, or
-// would see with the access token in it. For Claude Code that is not enough: it is the agent that
+// would see with the access token in it, and those whose file it cannot hide without another one. For Claude Code that is not enough: it is the agent that
 // most people use, and there is another way for it, so checkFiles asks.
 func (c *connection) pickAgents() error {
 	c.repo.Vendors = []string{}
@@ -286,11 +286,22 @@ func (c *connection) pickAgents() error {
 		agents = slices.Clone(renderer.Agents)
 	}
 	slices.Sort(agents)
+	after := cloneManifest(c.m)
+	repo := c.repo
+	repo.Vendors = agents
+	after.Repos[c.folder.Name] = repo
+	hidesOther := renderer.HidesOther(after, c.folder.Name)
 	for _, agent := range slices.Compact(agents) {
 		if !slices.Contains(renderer.Agents, agent) {
 			return fmt.Errorf("unsupported vendor %q. MCPScope writes config files for %s", agent, strings.Join(renderer.Agents, ", "))
 		}
-		if path, why := renderer.SharedInGit(c.folder.Path, agent); path != "" && agent != "claude" {
+		path, why := renderer.SharedInGit(c.folder.Path, agent)
+		if path == "" && agent != "claude" {
+			if why = hidesOther(c.folder.Path, agent); why != "" {
+				path = renderer.ConfigFile(c.folder.Path, agent)
+			}
+		}
+		if path != "" && agent != "claude" {
 			c.rep.SkippedAgents = append(c.rep.SkippedAgents, FileNote{Agent: agent, Path: path, Reason: why})
 			c.rep.TrackedSkipped = append(c.rep.TrackedSkipped, path)
 			continue
@@ -485,8 +496,19 @@ func (c *connection) cleanFiles() error {
 	if err != nil {
 		return err
 	}
+	c.rep.Notes = append(c.rep.Notes, hiddenNotes(cleaned)...)
 	c.rep.LeftFiles = LeftFiles(cleaned)
 	return nil
+}
+
+// hiddenNotes says which files of the owner Git does not see although nothing of MCPScope is in them any more. LeftFiles
+// has the other news of a clean.
+func hiddenNotes(rep *renderer.Report) []string {
+	if rep == nil {
+		return nil
+	}
+	hidden := renderer.Report{Actions: slices.DeleteFunc(slices.Clone(rep.Actions), func(a renderer.Action) bool { return a.Status != "hidden" })}
+	return hidden.News()
 }
 
 // LeftFiles lists what cleaning does not bring back to the way it was before MCPScope.

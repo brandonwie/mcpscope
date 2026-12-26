@@ -201,6 +201,11 @@ func (r *restoration) run() error {
 	}
 	r.planRepos()
 	renderer.RemoveTemps(renderer.Options{StateDir: r.state}, r.folders...) // else they look like files of the owner
+	var seen []func() string
+	for _, repo := range r.repos {
+		m, slug := r.goal(repo)
+		seen = append(seen, renderer.WatchOwn(m, slug, renderer.Options{StateDir: r.state}))
+	}
 	r.planFiles()
 	undo := BackupRecord{Kind: "restore", RestoreOf: r.rec.ID, RepoSlug: r.rec.RepoSlug, RepoPath: r.rec.RepoPath, ManifestPath: r.rec.ManifestPath}
 	id, err := withBackup(r.state, undo, r.capture, r.apply)
@@ -227,6 +232,11 @@ func (r *restoration) run() error {
 	}
 	r.nameGone()
 	r.nameLost()
+	for n, repo := range r.repos {
+		if note := seen[n](); note != "" && r.rec.Finished() { // else his files are as he knows them
+			r.skip("%s: %s.", renderer.Tilde(repoFolder(repo.settings.Repos[repo.slug])), note)
+		}
+	}
 	return nil
 }
 
@@ -317,6 +327,15 @@ func (r *restoration) took(path string) []EntryRef {
 		return item.Removed
 	}
 	return nil
+}
+
+// goal returns the settings with which the files of a repository come back, and its name there. The entry of now can have
+// fewer agents.
+func (r *restoration) goal(repo restoredRepo) (m *manifest.Manifest, slug string) {
+	if repo.entry != "" {
+		return r.next, repo.entry
+	}
+	return repo.settings, repo.slug
 }
 
 // planRepos finds the repositories whose files go back. A connect, a disconnect and their undo
@@ -624,7 +643,13 @@ func (r *restoration) isInPlace(path string) bool {
 // access token before its line is there.
 func (r *restoration) hideFiles() error {
 	opts := r.undo.options()
-	err := r.eachExclude(func(item *BackedUpItem, removed, _ []string, _ string) error {
+	err := r.eachExclude(func(item *BackedUpItem, removed, _ []string, dir string) error {
+		for _, repo := range r.repos {
+			if slices.Contains(repo.folders, dir) {
+				m, slug := r.goal(repo)
+				removed = renderer.LinesFor(m, slug, dir, removed)
+			}
+		}
 		return opts.AddExcludeLines(item.OriginalPath, removed...)
 	})
 	for _, item := range r.files {

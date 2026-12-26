@@ -98,6 +98,9 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 	var blocked []FileNote
 	rep.WorktreeOf, blocked = handBack(after, rec.RepoPath, opts.Slug, render)
 	rep.BlockedFiles = append(rep.BlockedFiles, blocked...)
+	if rep.WorktreeOf == "" {
+		rep.Notes = append(rep.Notes, hiddenNotes(rep.Clean)...)
+	}
 	return nil
 }
 

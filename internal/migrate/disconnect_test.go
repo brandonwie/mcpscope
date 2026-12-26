@@ -52,7 +52,7 @@ func TestADisconnectCanBeTakenBack(t *testing.T) {
 					}
 				}
 			}
-			if restored := s.restore(rep.BackupID); len(restored.Skipped) != 0 {
+			if restored := s.restore(rep.BackupID); len(leftAlone(restored.Skipped)) != 0 {
 				t.Errorf("%q", restored.Skipped)
 			}
 			s.same("after the restore", s.tree(s.home), before)
@@ -205,8 +205,8 @@ func TestAWorktreeThatItsMainRepositoryCannotServe(t *testing.T) {
 		web := s.newRepo("web-app")
 		login = s.worktree(web, "web-app-login")
 		s.write(filepath.Join(login, ".mcp.json"), `{"mcpServers": {`+notionEntry+`}}`)
-		s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}} // a note`) // its own trouble is no news
 		id = s.connect(login, alone, takeover, with("notion")).BackupID
+		s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}} // a note`) // its own trouble is no news
 		s.connect(web, with("notion", "linear"), func(o *AdoptOptions) { o.Vendors = []string{"codex"} })
 		m := s.settings()
 		repo := m.Repos["web-app"]

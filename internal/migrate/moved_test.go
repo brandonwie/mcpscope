@@ -202,7 +202,7 @@ func TestARestoreGoesAroundWhatIsInItsPlace(t *testing.T) {
 				"~/web-app/.codex did not come back, because it is " + now + " now. Repair it with: " + tc.repair,
 				"~/web-app/.mcp.json did not come back, because it is a folder now. Repair it with: mcpscope adopt ~/web-app --vendors agy,codex,opencode",
 			}
-			if !slices.Equal(rep.Skipped, want) {
+			if !slices.Equal(leftAlone(rep.Skipped), want) {
 				t.Errorf("%q", rep.Skipped)
 			}
 			if _, there := s.settings().Repos["web-app"]; !there {

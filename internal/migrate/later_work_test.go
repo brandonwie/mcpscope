@@ -56,7 +56,7 @@ func TestARestoreKeepsAllLaterWork(t *testing.T) {
 	if strings.Contains(got, "mcpscope") || len(rep.Skipped) != 0 { // all is there, so nobody has to know anything
 		t.Errorf("%q\n%s", rep.Skipped, got)
 	}
-	if rep = s.restore(rep.UndoBackupID); len(rep.Skipped) != 0 {
+	if rep = s.restore(rep.UndoBackupID); len(leftAlone(rep.Skipped)) != 0 {
 		t.Errorf("%q", rep.Skipped)
 	}
 	s.same("after the undo", s.files(), before)
