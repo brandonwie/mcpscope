@@ -114,7 +114,7 @@ func freePath(path string) string {
 
 func setupInit(fs *flag.FlagSet) action {
 	path := manifestFlag(fs)
-	force := fs.Bool("force", false, "start over: replace the manifest that is there, after a backup")
+	force := fs.Bool("force", false, "start over with a backup, or a dated copy if the manifest is damaged")
 	empty := fs.Bool("empty", false, "start without servers")
 	return func([]string) error {
 		m := newManifest()
@@ -140,7 +140,7 @@ func setupInit(fs *flag.FlagSet) action {
 func setupImportB3(fs *flag.FlagSet) action {
 	path := manifestFlag(fs)
 	catalogOnly := fs.Bool("catalog-only", false, "import the servers and leave out the repositories")
-	force := fs.Bool("force", false, "replace the manifest that is there, after a backup")
+	force := fs.Bool("force", false, "replace the manifest after a backup, or a dated copy if it is damaged")
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
 		m, skipped, err := manifest.ImportB3WithSkipped(args[0])
@@ -189,7 +189,7 @@ func setupMigrateHome(fs *flag.FlagSet) action {
 		if *asJSON {
 			return printJSON(r)
 		}
-		what := fmt.Sprintf("%s to %s and %s", count(len(r.MigratedFiles), "file", "files"), tilde(r.HomeDir),
+		what := fmt.Sprintf("%s to %s. Cleanup in repositories: %s", count(len(r.MigratedFiles), "file", "files"), tilde(r.HomeDir),
 			count(len(r.CleanedLegacyStubs), "old file", "old files"))
 		switch {
 		case r.AlreadyMigrated && old != "":
@@ -197,9 +197,9 @@ func setupMigrateHome(fs *flag.FlagSet) action {
 		case r.AlreadyMigrated:
 			say("There is nothing to move. Everything is in %s.\n", tilde(r.HomeDir))
 		case r.DryRun:
-			say("Would move or write %s would go away. Do it with: mcpscope migrate-home\n", what)
+			say("Would copy or write %s. Do it with: mcpscope migrate-home\n", what)
 		default:
-			say("Moved or wrote %s are gone. Undo with: mcpscope restore %s\n", what, r.BackupID)
+			say("Moved to the new layout. Copied or wrote %s. To restore those repository files: mcpscope restore %s\n", what, r.BackupID)
 		}
 		for _, path := range r.Skipped {
 			say("  left alone: %s\n", tilde(path))
@@ -308,7 +308,7 @@ func printPlan(p *term.Printer, plan *onboard.Plan, o onboard.ApplyOptions) {
 func printImport(p *term.Printer, r *onboard.ApplyResult) {
 	verb := "Imported"
 	if r.DryRun {
-		verb = "Would import"
+		verb = "Preview only. No files changed. Would import"
 	}
 	p.Printf("%s %s.\n", verb, count(len(r.ImportedServers), "server", "servers"))
 	for _, row := range []struct {
@@ -316,7 +316,7 @@ func printImport(p *term.Printer, r *onboard.ApplyResult) {
 		names []string
 	}{
 		{"imported", r.ImportedServers}, {"key in the vault", r.VaultedServers},
-		{"skipped", r.SkippedServers}, {"removed from", tildes(r.PrunedGlobal)},
+		{"skipped for import", r.SkippedServers}, {"removed from", tildes(r.PrunedGlobal)},
 	} {
 		if len(row.names) > 0 {
 			p.Printf("  %s: %s\n", row.label, join(row.names))

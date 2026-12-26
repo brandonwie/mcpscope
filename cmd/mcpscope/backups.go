@@ -77,7 +77,7 @@ func setupBackups(fs *flag.FlagSet) action {
 
 // backupMakers says which changes can be restored. A switch has no backup, and who does not know that
 // would take back more than the switch.
-const backupMakers = "Connecting, disconnecting, importing, moving, removing, starting over and mcpscope trust make one. Take a switch back with mcpscope on or off."
+const backupMakers = "Connecting, disconnecting, importing, moving, removing, trusting a folder and some agent changes make backups. Starting over backs up readable settings. Take a switch back with mcpscope on or off."
 
 func printBackups(p *term.Printer, list []migrate.BackupRecord, only map[string][]string) {
 	if len(list) == 0 {
@@ -101,7 +101,7 @@ func printBackups(p *term.Printer, list []migrate.BackupRecord, only map[string]
 		}
 	}
 	p.Table("", rows)
-	p.Printf("Take one of these changes back with: mcpscope restore <backup-id>\nDelete old ones with: mcpscope backups delete --older-than 30d\n")
+	p.Printf("If you used --state-dir, add the same option and folder to both commands below.\nTake one of these changes back with: mcpscope restore <backup-id>\nDelete old ones with: mcpscope backups delete --older-than 30d\n")
 	if len(last) > 0 {
 		p.Printf("That leaves %s, because servers of yours are only there.\n", join(last))
 	}
