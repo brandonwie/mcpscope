@@ -147,8 +147,15 @@ func TestDeleteChecksAgainAfterItWaits(t *testing.T) {
 	after := readFile(t, file)
 	writeFile(t, file, mine)
 	err := whileItWaits(t, path, "backups delete "+id, func() { writeFile(t, file, after) })
-	if err == nil || !strings.Contains(err.Error(), "mcpscope restore "+id+"\nTo delete it for good, add: --confirm lost") || !strings.Contains(err.Error(), "notion") {
+	if err == nil || !strings.Contains(err.Error(), "mcpscope restore "+id+"\nTo delete it for good: mcpscope backups delete "+id+" --confirm lost") || !strings.Contains(err.Error(), "notion") {
 		t.Fatalf("the only copy could go away: %v", err)
+	}
+	// An age limit never names the backup to give up, even when the command has a confirmation.
+	ageBackup(t, id, 31)
+	writeFile(t, file, mine)
+	err = whileItWaits(t, path, "backups delete --older-than 30d --confirm lost", func() { writeFile(t, file, after) })
+	if err == nil || !strings.Contains(err.Error(), "mcpscope restore "+id) {
+		t.Fatalf("age-based cleanup could delete the last copy: %v", err)
 	}
 	succeeds(t, "restore "+id)
 	if !strings.Contains(readFile(t, file), "my-notion") {

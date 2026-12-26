@@ -101,8 +101,7 @@ func printBackups(p *term.Printer, list []migrate.BackupRecord, only map[string]
 	}
 }
 
-// deleteBackups deletes the named backups, or all that are older than age. lost says that it may delete what nothing
-// else has.
+// deleteBackups deletes named backups, or old ones. Only a named backup can be given up with --confirm lost.
 func deleteBackups(stateDir string, ids []string, age string, lost, asJSON bool) error {
 	switch {
 	case len(ids) == 0 && age == "":
@@ -151,8 +150,8 @@ func deleteBackups(stateDir string, ids []string, age string, lost, asJSON bool)
 		return fmt.Errorf("nothing was deleted, because nothing else has this of yours:%s\nTo delete it for good, add: --confirm lost", strings.Join(last, ""))
 	}
 	deleted, err := migrate.DeleteBackups(stateDir, ids, func(id string, only []string) error {
-		if !lost && len(only) > 0 {
-			return fmt.Errorf("only this backup still has %s. Bring it back with: mcpscope restore %s\nTo delete it for good, add: --confirm lost", inWords(only), id)
+		if len(only) > 0 && (age != "" || !lost) {
+			return fmt.Errorf("only this backup still has %s. Bring it back with: mcpscope restore %s\nTo delete it for good: mcpscope backups delete %s --confirm lost", inWords(only), id, id)
 		}
 		return nil
 	})
