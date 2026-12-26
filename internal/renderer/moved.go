@@ -17,11 +17,7 @@ import (
 // receipts of the old names as they are after that.
 func (r *reconciler) followMoves(folders []string) (names []*reconciler) {
 	find := finder(folders)
-	for _, key := range sortedKeys(r.files) {
-		rec := r.files[key]
-		delete(r.files, key)
-		r.take(key, rec, find)
-	}
+	r.takeAll(find)
 	names = r.oldNames(find)
 	wrote := r.wroteInto()
 	for _, old := range names {
@@ -67,8 +63,18 @@ func (r *reconciler) followMoves(folders []string) (names []*reconciler) {
 	return names
 }
 
+// takeAll keeps every receipt under the path that take gives it.
+func (r *reconciler) takeAll(find func(path string) string) {
+	for _, key := range sortedKeys(r.files) {
+		rec := r.files[key]
+		delete(r.files, key)
+		r.take(key, rec, find)
+	}
+}
+
 // take keeps a receipt under the path that its folder has for the repository now: see finder. Two about one file become
-// one. The entries in Claude Code's own settings have the path of their folder in them.
+// one, and the one that has this path already is the newer one. The entries in Claude Code's own settings have the path
+// of their folder in them.
 func (r *reconciler) take(key string, rec receipt, find func(path string) string) {
 	dir := rec.folder(key)
 	if _, _, settings := rec.split(key); !settings && find(dir) != "" {

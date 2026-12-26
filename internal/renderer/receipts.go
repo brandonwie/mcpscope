@@ -427,6 +427,7 @@ func TakeReceipts(m *manifest.Manifest, from, slug string, opts Options) error {
 	}
 	folders := Folders(m, slug)
 	find := finder(folders)
+	theirs.takeAll(find) // theirs are the newer ones, also when the folder had another name for them
 	theyWrote := func(_, key, folder string) bool {
 		rec, known := theirs.files[key]
 		if rec.Vendor == "git" {

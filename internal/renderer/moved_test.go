@@ -150,6 +150,42 @@ func TestAFolderUnderAnotherName(t *testing.T) {
 	}
 }
 
+// Such a worktree also knows its files better than its main folder when it gets them back. The two receipts were under two
+// names, so the older one counted, and a server of the owner that was like one from it went away.
+func TestAServerOfTheOwnerUnderAnotherName(t *testing.T) {
+	for _, what := range []string{"through a link", "with other letters", "with all three of it"} {
+		t.Run(what, func(t *testing.T) {
+			r := newSharedRepo(t)
+			login := filepath.Join(r.home, "web-app-login")
+			runGit(t, r.dir, "worktree", "add", "-q", "-b", "login", login)
+			other, there := r.otherNames(login)[what]
+			if !there {
+				t.Skip("this disk tells the two names apart")
+			}
+			r.direct()
+			r.render(Options{})
+
+			file, state := "../web-app-login/"+OpenCodeConfigRel, Options{StateDir: manifest.DefaultStateDir()}
+			off, repo := false, r.m.Repos["web-app"]
+			repo.Path, repo.Worktrees, repo.Gateway = other, "none", &off
+			repo.Servers = map[string]manifest.ServerToggle{"notion": {Enabled: true}}
+			r.m.Repos["login"] = repo
+			r.must(TakeReceipts(r.m, "web-app", "login", state))
+			r.render(Options{})
+			r.write(file, strings.Replace(r.read(file), `"servers": {`, `"servers": {"playwright": {"type": "local", "command": ["playwright"]},`, 1))
+			r.render(Options{})
+
+			delete(r.m.Repos, "login")
+			r.must(TakeReceipts(r.m, "login", "web-app", state))
+			r.render(Options{})
+			r.clean()
+			if text := r.read(file); !strings.Contains(text, "playwright") || strings.Contains(text, "notion") {
+				t.Errorf("only the server of the owner should be there: %s", text)
+			}
+		})
+	}
+}
+
 // Many folders can move at once, and the files in them can be so much alike that only a few signs tell which
 // folder was which. Here the owner has postgres-local in one of them only.
 func TestFoldersThatMovedAtOnce(t *testing.T) {
