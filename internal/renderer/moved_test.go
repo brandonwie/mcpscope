@@ -296,7 +296,7 @@ func TestTwoNamesForOneFile(t *testing.T) {
 			"a worktree goes back after an update": func(r *sharedRepo) {
 				raw, err := os.ReadFile(receipts("shop"))
 				r.must(err)
-				updated := strings.ReplaceAll(string(raw), "unknown", "joined") // this version wrote there again, and did not see the other receipt
+				updated := strings.ReplaceAll(string(raw), `"unknown":`, `"joined":`) // this version wrote there again, and did not see the other receipt
 				r.must(os.WriteFile(receipts("shop"), []byte(updated), 0o600))
 				r.must(TakeReceipts(r.m, "shop", "web-app", Options{StateDir: manifest.DefaultStateDir()}))
 				r.must(os.Remove(receipts("shop")))
@@ -319,8 +319,8 @@ func TestTwoNamesForOneFile(t *testing.T) {
 					r.render(Options{})
 					raw, err := os.ReadFile(receipts(slug))
 					r.must(err)
-					saved[slug] = strings.ReplaceAll(string(raw), "joined", "unknown") // version 0.3 did not note that
-					r.must(os.Remove(receipts(slug)))                                  // so the next name does not look at it
+					saved[slug] = strings.ReplaceAll(string(raw), `"joined":`, `"unknown":`) // version 0.3 did not note that
+					r.must(os.Remove(receipts(slug)))                                        // so the next name does not look at it
 				}
 				for slug, text := range saved {
 					r.must(os.WriteFile(receipts(slug), []byte(text), 0o600))
