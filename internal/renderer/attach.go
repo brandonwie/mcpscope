@@ -517,7 +517,7 @@ func (r *reconciler) attachCodex(wt string) error {
 	doc.on = r.turnOn(doc, wt, names, servers)
 	changed, kept := r.claimTables(&doc, rec, sharedJSON{vendor: "codex", wt: wt, whole: at.legacy})
 	if len(changed) > 0 {
-		return r.refuse("codex", path, "refused_drift", changedReason(changed), r.takeoverCommand())
+		return r.refuseEntries("codex", wt, path, "refused_drift", changed, doc.table(manifest.GatewayServerName))
 	}
 	note := sentence(keptNote(kept), r.lostNote(sortedKeys(doc.serverHashes(doc.owned))))
 	late := r.lateAnswers(doc, rec)
@@ -534,7 +534,7 @@ func (r *reconciler) attachCodex(wt string) error {
 		}
 	} else {
 		if foreign := doc.unowned(append(names, r.gatewayName()...)); len(foreign) > 0 {
-			return r.refuse("codex", path, "refused_foreign", foreignReason(foreign), r.takeoverCommand())
+			return r.refuseEntries("codex", wt, path, "refused_foreign", foreign, doc.table(manifest.GatewayServerName))
 		}
 		if len(names)+len(r.gatewayName())+len(doc.owned) == 0 && !doc.marked {
 			return r.action("codex", path, "unchanged", "") // nothing to add, nothing to take out

@@ -27,8 +27,8 @@ type gitLook struct {
 	at    time.Time // the start of the look
 	state string    // changes with each of the files
 
-	config string    // see configState. After a pass or a check, "" asks for one more check
-	since  time.Time // the start of the first look that found config so
+	config configLook // the zero value asks for another check
+	since  time.Time  // the start of the first look that found config so
 }
 
 func lookAtGit(files []string) gitLook {
@@ -82,19 +82,25 @@ func (d *Daemon) wantedAt(path string) wantedFiles {
 	return w
 }
 
-// configState returns a text that changes with each config file in a folder of the repository at path, and with the
-// settings for them. It does not say what is wrong: that is a matter of checkFiles.
-func (d *Daemon) configState(path, folder string) string {
+// configLook keeps file identities too. An editor can replace a file with one of the same size and date.
+type configLook struct {
+	settings string
+	files    []os.FileInfo
+}
+
+func (a configLook) same(b configLook) bool {
+	return a.settings == b.settings && slices.EqualFunc(a.files, b.files, sameVersion)
+}
+
+// configState takes one lstat per file. Only the renderer decides whether a change matters.
+func (d *Daemon) configState(path, folder string) configLook {
 	w := d.wantedAt(path)
-	state := w.text
-	for _, file := range w.files {
-		state += " "
-		if fi, err := os.Lstat(filepath.Join(folder, file)); err == nil {
-			state += fmt.Sprint(fi.Mode(), fi.ModTime().UnixNano(), fi.Size())
-		}
+	state := configLook{settings: w.text, files: make([]os.FileInfo, len(w.files))}
+	for i, file := range w.files {
+		state.files[i], _ = os.Lstat(filepath.Join(folder, file))
 	}
 	if w.fallback {
-		state += " " + d.claude.serversIn(folder)
+		state.settings += " " + d.claude.serversIn(folder)
 	}
 	return state
 }
@@ -125,7 +131,7 @@ func (d *Daemon) lookForRules(path string, f *repoFolder) {
 		if _, err := os.Stat(folder); err == nil { // In a folder that went away Git sees nothing.
 			look = lookAtGit(last.files)
 		}
-		if look.config, look.since = d.configState(path, folder), last.since; look.config != last.config {
+		if look.config, look.since = d.configState(path, folder), last.since; !look.config.same(last.config) {
 			look.since = look.at
 		}
 		looks[folder] = look
@@ -153,7 +159,11 @@ func (d *Daemon) gitLooks(path string) map[string]gitLook {
 func (d *Daemon) keepLooks(path string, git map[string]gitLook) {
 	d.folderMu.Lock()
 	defer d.folderMu.Unlock()
-	f, looks := d.folders[path], maps.Clone(git)
+	f := d.folders[path]
+	if f == nil { // A command disconnected it after the check gave up the lock.
+		return
+	}
+	looks := maps.Clone(git)
 	for folder, look := range f.git {
 		if last, there := looks[folder]; there && last.at.Before(look.at) { // A look since then knows better.
 			looks[folder] = look
@@ -186,10 +196,11 @@ func (s *repoSync) lookAgain(now map[string]gitLook, settings *manifest.Manifest
 
 // toCheck returns the folders whose config files are not as the last pass or check left them. An editor and Git can
 // take a file away for a moment, so a look some seconds later has to find the same.
-func (d *Daemon) toCheck(path string, s *repoSync) (folders []string) {
+func (d *Daemon) toCheck(path string, s *repoSync) map[string]configLook {
+	folders := map[string]configLook{}
 	for folder, look := range d.gitLooks(path) {
-		if last, seen := s.git[folder]; seen && last.config != look.config && look.at.Sub(look.since) >= d.settled {
-			folders = append(folders, folder)
+		if last, seen := s.git[folder]; seen && !last.config.same(look.config) && look.at.Sub(look.since) >= d.settled {
+			folders[folder] = look.config
 		}
 	}
 	return folders
@@ -207,7 +218,7 @@ func (d *Daemon) nextCheck(m *manifest.Manifest, syncs map[string]*repoSync) str
 
 // fileCheck is one turn of checkFiles.
 type fileCheck struct {
-	due       []string
+	due       map[string]configLook
 	seen      map[string]gitLook // see repoSync.git
 	worktrees map[string]int64
 	found     map[string]folderCheck
@@ -241,8 +252,10 @@ func (d *Daemon) checkFiles(slug, path string, s *repoSync) {
 		s.check = time.Now().Add(d.quiet)
 		return
 	}
-	if c.again || c.broken != nil {
+	if c.broken != nil {
 		s.check = time.Now().Add(d.quiet)
+	} else if c.again {
+		s.check = time.Now().Add(d.opts.watchInterval())
 	}
 	s.noteCheck(slug, path, c)
 	d.keepLooks(path, s.git)
@@ -254,8 +267,9 @@ func (d *Daemon) runCheck(m *manifest.Manifest, slug string, c *fileCheck, stopp
 		look, known := c.seen[dir]
 		// A folder can come back from a repository that is not connected any more. A new worktree waits for its pass.
 		_, back := c.worktrees[dir]
+		want, due := c.due[dir]
 		switch {
-		case known && !slices.Contains(c.due, dir), !known && !back:
+		case known && !due, !known && !back:
 			return nil
 		case len(c.found) > 0 && (time.Since(started) >= d.lockTurn || len(d.changed) > 0):
 			c.over = true
@@ -266,11 +280,20 @@ func (d *Daemon) runCheck(m *manifest.Manifest, slug string, c *fileCheck, stopp
 		case !known:
 			look = lookAtGit(renderer.GitFiles(dir))
 		}
-		look.config = d.configState(m.Repos[slug].Path, dir) // now, so that the next look finds a change during the check
+		path := m.Repos[slug].Path
+		look.config = d.configState(path, dir)
+		if due && !look.config.same(want) { // A different save started while the check waited for the lock.
+			c.again = true
+			return nil
+		}
 		actions, err := check()
+		if !look.config.same(d.configState(path, dir)) {
+			c.again = true
+			return nil
+		}
 		files, exposed := wrongFiles(slug, dir, actions)
 		if err != nil {
-			look.config, c.again = "", true
+			look.config, c.again = configLook{}, true
 			files = append(files, broker.ConfigFile{Repo: slug, Folder: dir, Path: dir, Problem: err.Error()})
 		}
 		c.found[dir] = folderCheck{look, forOneCopy(m, opts, dir, files), exposed}
@@ -297,10 +320,11 @@ func (s *repoSync) noteCheck(slug, path string, c *fileCheck) {
 			// Only a pass tells about the access token. And where the last one could not write a file, nothing is in the way
 			// any more, so the next try does not have to wait for its time.
 			pass = true
+			delete(s.files, dir) // A new worktree may still be waiting for its first files.
 			delete(s.right, dir)
 		}
 	}
-	for _, dir := range c.due {
+	for dir := range c.due {
 		if _, visited := c.found[dir]; !visited && !c.over && !c.again && c.broken == nil { // It is gone, or belongs to another repository now.
 			delete(s.git, dir)
 			delete(s.files, dir)

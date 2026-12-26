@@ -159,7 +159,7 @@ func (d *Daemon) syncWorktrees(syncs map[string]*repoSync) {
 		if !getsFiles(repo) {
 			continue
 		}
-		if syncs[slug] == nil {
+		if s := syncs[slug]; s == nil || s.settings != nil && s.settings.Repos[slug].Path != repo.Path {
 			syncs[slug] = &repoSync{}
 		}
 		found, more, ok := d.worktreesOf(repo.Path)
@@ -168,8 +168,13 @@ func (d *Daemon) syncWorktrees(syncs map[string]*repoSync) {
 		case found == nil: // When the repository is back, it can be a new one without any files.
 			*syncs[slug] = repoSync{}
 		default:
-			syncs[slug].update(found, more, m, d.quiet)
-			syncs[slug].lookAgain(d.gitLooks(repo.Path), m, d.retries[len(d.retries)-1])
+			s, looks := syncs[slug], d.gitLooks(repo.Path)
+			// A disconnect and its undo between two ticks can leave a new folder view for the same repository.
+			if s.pass == nil && len(looks) == 0 && len(s.git) > 0 {
+				d.keepLooks(repo.Path, s.git)
+			}
+			s.update(found, more, m, d.quiet)
+			s.lookAgain(looks, m, d.retries[len(d.retries)-1])
 		}
 	}
 	d.tellUnwritten(syncs)
@@ -342,7 +347,7 @@ func (d *Daemon) passEnded(slug string, s *repoSync, p *syncPass) {
 	} else {
 		for folder := range s.wrong { // Until then a check says what is wrong there.
 			if look, there := s.git[folder]; there {
-				look.config = ""
+				look.config = configLook{}
 				s.git[folder] = look
 			}
 		}
@@ -470,12 +475,12 @@ func (d *Daemon) render(m *manifest.Manifest, slug string, p *syncPass, stopped 
 // write does the work in one folder and notes how it ended. A folder that somebody removed in
 // the meantime misses nothing. config is how its config files were before that, so a check comes after a pass that
 // wrote one, and after a change of somebody else in between.
-func (p *syncPass) write(dir, config string, write func() ([]renderer.Action, error)) {
+func (p *syncPass) write(dir string, config configLook, write func() ([]renderer.Action, error)) {
 	actions, err := write()
 	look := lookAtGit(renderer.GitFiles(dir)) // now, because MCPScope can have written its lines for Git
 	look.config, look.since = config, look.at
 	if errors.Is(err, errEmptied) {
-		look.config = "" // the check has to say what is missing
+		look.config = configLook{} // the check has to say what is missing
 		p.git[dir], p.right[dir], p.emptied = look, true, true
 		return
 	}

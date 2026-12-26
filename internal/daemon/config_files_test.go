@@ -19,7 +19,11 @@ import (
 // hears about the config files. Without a wait for the second look, each look counts as one that comes later.
 func filesDaemon(t *testing.T, m *manifest.Manifest) (d *Daemon, all map[string]*repoSync, look func() []string) {
 	t.Helper()
-	d, _ = startEventDaemon(t, Options{WorktreeWatchInterval: -1}, m)
+	t.Setenv("HOME", t.TempDir())
+	d = newEventDaemon(t, Options{WorktreeWatchInterval: -1}, m)
+	t.Setenv("MCPSCOPE_STATE_DIR", d.opts.StateDir)
+	t.Setenv("MCPSCOPE_MANIFEST", d.opts.ManifestPath)
+	start(t, d)
 	d.settled, d.retries = 0, []time.Duration{time.Hour}
 	all = map[string]*repoSync{}
 	look = func() []string {
@@ -120,7 +124,7 @@ func TestAChangedEntryComesWithItsRepair(t *testing.T) {
 	noErr(t, os.WriteFile(path, []byte(strings.Replace(string(text), "/mcp/", "/other/", 1)), 0o600))
 	look()
 	want := []broker.ConfigFile{{Repo: "web-app", Folder: folder, Agent: "claude", Path: path,
-		Problem: "somebody changed the entry mcpscope after MCPScope wrote it", Repair: "mcpscope adopt " + folder + " --takeover-foreign"}}
+		Problem: "somebody changed the entry mcpscope after MCPScope wrote it. Rename the server mcpscope first, because MCPScope needs that name for itself", Repair: "mcpscope audit " + folder}}
 	if told := d.health(true)["config_files"].([]broker.ConfigFile); !slices.Equal(told, want) {
 		for _, f := range slices.Concat(told, want) {
 			t.Errorf("%s | %s | %s", f.Problem, f.Repair, f.Effect)
@@ -152,7 +156,7 @@ func TestTheSecondLookCounts(t *testing.T) {
 	}
 
 	now := time.Now()
-	looks := func(before, after gitLook) []string {
+	looks := func(before, after gitLook) map[string]configLook {
 		d := &Daemon{settled: 3 * time.Second, folders: map[string]*repoFolder{"/a": {git: map[string]gitLook{"/a": after}}}}
 		return d.toCheck("/a", &repoSync{git: map[string]gitLook{"/a": before}})
 	}
@@ -160,13 +164,13 @@ func TestTheSecondLookCounts(t *testing.T) {
 		after gitLook
 		want  int
 	}{
-		"nothing changed":              {gitLook{config: "as it was", at: now, since: now.Add(-time.Hour)}, 0},
-		"it changed right now":         {gitLook{config: "new", at: now, since: now}, 0},
-		"it changed again":             {gitLook{config: "new", at: now, since: now.Add(-2 * time.Second)}, 0},
-		"the second look sees no more": {gitLook{config: "new", at: now, since: now.Add(-4 * time.Second)}, 1},
+		"nothing changed":              {gitLook{config: configLook{settings: "as it was"}, at: now, since: now.Add(-time.Hour)}, 0},
+		"it changed right now":         {gitLook{config: configLook{settings: "new"}, at: now, since: now}, 0},
+		"it changed again":             {gitLook{config: configLook{settings: "new"}, at: now, since: now.Add(-2 * time.Second)}, 0},
+		"the second look sees no more": {gitLook{config: configLook{settings: "new"}, at: now, since: now.Add(-4 * time.Second)}, 1},
 	} {
-		if due := looks(gitLook{config: "as it was"}, tc.after); len(due) != tc.want {
-			t.Errorf("%s: %q get a check", name, due)
+		if due := looks(gitLook{config: configLook{settings: "as it was"}}, tc.after); len(due) != tc.want {
+			t.Errorf("%s: %d get a check", name, len(due))
 		}
 	}
 	if len(all["web-app"].files) != 0 {
@@ -611,5 +615,93 @@ func TestStatusAndTheCheckAgree(t *testing.T) {
 				t.Errorf("%s is right again, and status hears %q", path, told)
 			}
 		}
+	}
+}
+
+// A copy can keep both the date and the size of the file it replaces.
+func TestAnotherFileWithTheSameDateAndSize(t *testing.T) {
+	folder := realRepo(t)[0]
+	_, _, look := filesDaemon(t, watched(folder))
+	look()
+	look()
+	path := filepath.Join(folder, ".mcp.json")
+	before, err := os.Stat(path)
+	noErr(t, err)
+	text, err := os.ReadFile(path)
+	noErr(t, err)
+	other := strings.Replace(string(text), "/mcp/", "/old/", 1)
+	if other == string(text) {
+		t.Fatal("the file has no address to change")
+	}
+	noErr(t, os.WriteFile(path+".new", []byte(other), before.Mode()))
+	noErr(t, os.Chtimes(path+".new", before.ModTime(), before.ModTime()))
+	noErr(t, os.Rename(path+".new", path))
+	if told := look(); !startsWith(told, "claude "+path+" ") {
+		t.Errorf("the replacement starts another server, and status hears %q", told)
+	}
+}
+
+// An editor can start its next save while the check waits for the lock of the settings.
+func TestASecondSaveBeforeTheCheck(t *testing.T) {
+	folder := realRepo(t)[0]
+	d, all, look := filesDaemon(t, watched(folder))
+	look()
+	look()
+	path := filepath.Join(folder, ".mcp.json")
+	noErr(t, os.Remove(path))
+	d.refreshFolders()
+	noErr(t, os.WriteFile(path, []byte("{"), 0o600))
+	s := all["web-app"]
+	d.checkFiles("web-app", folder, s)
+	if len(s.files) != 0 {
+		t.Error("the check reported a different change without waiting for the next look")
+	}
+	s.check = time.Time{}
+	if told := look(); !startsWith(told, "claude "+path+" ") {
+		t.Errorf("the file stayed broken, and status hears %q", told)
+	}
+}
+
+// A first pass can have to wait for Git. Until it writes the first files, there are none to miss.
+func TestNoNoticeBeforeTheFirstWrite(t *testing.T) {
+	const dir = "/code/web-app-fix"
+	s := &repoSync{wrong: map[string]bool{dir: true}, git: map[string]gitLook{dir: {}}}
+	c := &fileCheck{found: map[string]folderCheck{dir: {files: []broker.ConfigFile{{Folder: dir, Gone: true}}}}}
+	s.noteCheck("web-app", "/code/web-app", c)
+	if s.pass == nil || len(s.files[dir]) > 0 {
+		t.Error("the first write has to come before a notice about a missing file")
+	}
+}
+
+// Status can see a disconnect and its undo between ticks of the watcher. The folder has then lost
+// its list of files to look at, although the writing loop remembers the repository.
+func TestUndoDisconnectBetweenLooks(t *testing.T) {
+	folder := realRepo(t)[0]
+	m := watched(folder)
+	d, _, look := filesDaemon(t, m)
+	look()
+	path := filepath.Join(folder, ".mcp.json")
+	good, err := os.ReadFile(path)
+	noErr(t, err)
+	noErr(t, os.Remove(path))
+	if len(look()) != 1 {
+		t.Fatal("the missing file was not reported")
+	}
+	repo := m.Repos["web-app"]
+	delete(m.Repos, "web-app")
+	noErr(t, manifest.Save(d.opts.ManifestPath, m))
+	noErr(t, d.reloadManifest())
+	d.refreshFolders()
+	m.Repos["web-app"] = repo
+	noErr(t, manifest.Save(d.opts.ManifestPath, m))
+	noErr(t, d.reloadManifest())
+	noErr(t, os.WriteFile(path, good, 0o600))
+	look()
+	if told := look(); len(told) != 0 {
+		t.Errorf("after the undo the file is back, and status hears %q", told)
+	}
+	noErr(t, os.Remove(path))
+	if told := look(); len(told) != 1 {
+		t.Errorf("the file went away again, and status hears %q", told)
 	}
 }
