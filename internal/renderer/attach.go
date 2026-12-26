@@ -355,14 +355,42 @@ func (r *reconciler) fallbackOne(wt, path string, wanted bool, desired map[strin
 		if !first {
 			r.report.Actions = r.report.Actions[:before]
 		}
-		target := realFile(path)
-		dir := filepath.Dir(target)
+		target, resErr := ResolveTarget(path)
+		if resErr != nil {
+			first = false
+			if !wanted && !r.hasFallbackEntries(path, key, wt) {
+				if !r.DryRun && !r.CheckOnly {
+					delete(r.files, key)
+				}
+				return nil
+			}
+			reason := fmt.Sprintf(unknownReason, resErr)
+			if !wanted {
+				reason += ", so the entries of MCPScope stay in it"
+			}
+			return r.refuse("claude", path, "refused_tracked", reason, "")
+		}
+		base, rel, baseErr := ExistingBase(target)
+		if baseErr != nil {
+			first = false
+			if !wanted && !r.hasFallbackEntries(target, key, wt) {
+				if !r.DryRun && !r.CheckOnly {
+					delete(r.files, key)
+				}
+				return nil
+			}
+			reason := fmt.Sprintf(unknownReason, baseErr)
+			if !wanted {
+				reason += ", so the entries of MCPScope stay in it"
+			}
+			return r.refuse("claude", target, "refused_tracked", reason, "")
+		}
 		if !r.DryRun && !r.CheckOnly {
 			var lock string
 			if first {
-				lock = gitrepo.Settled(dir, time.Second)
+				lock = gitrepo.Settled(base, time.Second)
 			} else {
-				lock = gitrepo.WaitLock(dir, time.Second)
+				lock = gitrepo.WaitLock(base, time.Second)
 			}
 			if lock != "" {
 				first = false
@@ -377,12 +405,12 @@ func (r *reconciler) fallbackOne(wt, path string, wanted bool, desired map[strin
 				return r.refuse("claude", target, "refused_tracked", reason, "")
 			}
 		}
-		watch := gitrepo.WatchIndex(dir)
+		watch := gitrepo.WatchIndex(base)
 		why := WhyShared(target)
 		first = false
 		if wanted {
 			if why == openReason {
-				return r.refuse("claude", target, "refused_tracked", why, hideCommand(dir, ".gitignore", filepath.Base(target)))
+				return r.refuse("claude", target, "refused_tracked", why, hideCommand(base, ".gitignore", rel))
 			} else if why != "" {
 				return r.refuse("claude", target, "refused_tracked", why, r.withoutCommand("claude"))
 			}
@@ -867,7 +895,7 @@ func (r *reconciler) linkAt(v, wt, path string) (target string, err error) {
 		if err := r.stopped(); err != nil {
 			return "", err
 		}
-		if _, locErr := gitrepo.Locate(wt); !errors.Is(locErr, gitrepo.ErrNotGit) {
+		if _, locErr := gitrepo.Locate(wt); !gitrepo.IsOutside(locErr) {
 			git := r.askGit(wt)
 			git.open.Wait()
 			if git.sharedErr != nil || git.shares(v) {

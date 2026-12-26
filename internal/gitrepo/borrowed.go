@@ -2,10 +2,18 @@ package gitrepo
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 )
+
+// IsOutside reports whether err means the folder is outside every Git working tree.
+// A Borrowed folder is not outside Git: Git still works there, so callers that must not
+// touch tracked files treat Borrowed as "cannot be asked" rather than "not in Git".
+func IsOutside(err error) bool {
+	return errors.Is(err, ErrNotGit) && !errors.As(err, new(*Borrowed))
+}
 
 // Borrowed is the error for a folder whose .git leads into the Git folder of another working tree, such as a file with
 // one line in a folder that came with a download. Git works there. But MCPScope would write into the other repository

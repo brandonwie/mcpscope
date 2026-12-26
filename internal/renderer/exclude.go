@@ -505,22 +505,11 @@ func ExcludeRule(line string) string {
 }
 
 // realFile returns the file that a link leads to, so that a write does not replace the link.
-// If the target file does not exist yet behind a symlink, resolve its parent folder so Git checks
-// still inspect the destination repository.
+// If the target file or its parent folder does not exist yet behind links, resolveLink follows
+// the link chain and resolves the deepest existing ancestor.
 func realFile(path string) string {
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		return real
-	}
-	if link, err := os.Readlink(path); err == nil {
-		if !filepath.IsAbs(link) {
-			link = filepath.Join(filepath.Dir(path), link)
-		}
-		if dir, err := filepath.EvalSymlinks(filepath.Dir(link)); err == nil {
-			return filepath.Join(dir, filepath.Base(link))
-		}
-		return filepath.Clean(link)
-	}
-	return path
+	real, _ := resolveLink(path)
+	return real
 }
 
 // EditExclude gives an exclude file the text that edit makes of it. Git and its owner write there too. One outside of

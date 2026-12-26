@@ -693,3 +693,230 @@ exit $rc
 		}
 	})
 }
+
+// Claude local fallback targeting a file inside a subdirectory that does not exist yet
+// (sparse checkout, locally deleted tracked dir, CLAUDE_CONFIG_DIR missing subdir, unignored
+// missing subdir, multi-hop dangling link, or symlink loop) must query Git at the nearest
+// existing ancestor with the full relative path and refuse rather than creating the file.
+func TestFallbackRefusesMissingSubdirTrackedOrUnignored(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not in PATH")
+	}
+
+	makeWeb := func(t *testing.T, base string) (string, *manifest.Manifest) {
+		t.Helper()
+		web := filepath.Join(base, "web-app")
+		if err := os.MkdirAll(web, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		initGitRepo(t, web)
+		if err := os.WriteFile(filepath.Join(web, ".mcp.json"), []byte(`{"mcpServers":{}}`+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, web, "add", ".mcp.json")
+		runGit(t, web, "commit", "-m", "track mcp")
+
+		m := openCodeManifest(web)
+		repo := m.Repos["demo"]
+		repo.Vendors = []string{"claude"}
+		repo.ClaudeLocalFallback = true
+		m.Repos["demo"] = repo
+		return web, m
+	}
+
+	t.Run("sparse checkout tracked missing subdir", func(t *testing.T) {
+		stateDir := t.TempDir()
+		t.Setenv("MCPSCOPE_STATE_DIR", stateDir)
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, m := makeWeb(t, base)
+		claudeDir := filepath.Join(base, "claude-home")
+		docs := filepath.Join(base, "docs-site")
+		if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(docs, "keep"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(docs, "sub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		initGitRepo(t, docs)
+		if err := os.WriteFile(filepath.Join(docs, "keep", "a.txt"), []byte("keep\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(docs, "sub", "prefs.json"), []byte(`{"numStartups":1}`+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, docs, "add", "keep/a.txt", "sub/prefs.json")
+		runGit(t, docs, "commit", "-m", "init")
+		runGit(t, docs, "sparse-checkout", "set", "keep")
+		if _, err := os.Stat(filepath.Join(docs, "sub")); !os.IsNotExist(err) {
+			t.Fatalf("expected sparse checkout to hide sub/, err=%v", err)
+		}
+		if err := os.Symlink(filepath.Join(docs, "sub", "prefs.json"), filepath.Join(claudeDir, ".claude.json")); err != nil {
+			t.Fatal(err)
+		}
+
+		rep, err := Render(m, Options{StateDir: stateDir, ClaudeConfigDir: claudeDir, EnsureExclude: true})
+		if err != nil {
+			t.Fatalf("render error: %v", err)
+		}
+		if !rep.Refused {
+			t.Fatalf("expected refusal for sparse-tracked missing subdir, got %+v", rep)
+		}
+		if _, err := os.Stat(filepath.Join(docs, "sub", "prefs.json")); !os.IsNotExist(err) {
+			t.Fatalf("sparse-tracked sub/prefs.json was created")
+		}
+	})
+
+	t.Run("locally deleted tracked subdir single hop and multi-hop", func(t *testing.T) {
+		for _, multiHop := range []bool{false, true} {
+			stateDir := t.TempDir()
+			t.Setenv("MCPSCOPE_STATE_DIR", stateDir)
+			base, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, m := makeWeb(t, base)
+			claudeDir := filepath.Join(base, "claude-home")
+			docs := filepath.Join(base, "docs-site")
+			if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(docs, "sub"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			initGitRepo(t, docs)
+			if err := os.WriteFile(filepath.Join(docs, "sub", "prefs.json"), []byte(`{"numStartups":1}`+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			runGit(t, docs, "add", "sub/prefs.json")
+			runGit(t, docs, "commit", "-m", "track sub/prefs.json")
+			if err := os.RemoveAll(filepath.Join(docs, "sub")); err != nil {
+				t.Fatal(err)
+			}
+			dest := filepath.Join(docs, "sub", "prefs.json")
+			if multiHop {
+				hop := filepath.Join(base, "hop.json")
+				if err := os.Symlink(dest, hop); err != nil {
+					t.Fatal(err)
+				}
+				dest = hop
+			}
+			if err := os.Symlink(dest, filepath.Join(claudeDir, ".claude.json")); err != nil {
+				t.Fatal(err)
+			}
+
+			rep, err := Render(m, Options{StateDir: stateDir, ClaudeConfigDir: claudeDir, EnsureExclude: true})
+			if err != nil {
+				t.Fatalf("multiHop=%v render error: %v", multiHop, err)
+			}
+			if !rep.Refused {
+				t.Fatalf("multiHop=%v expected refusal for deleted tracked subdir, got %+v", multiHop, rep)
+			}
+			if _, err := os.Stat(filepath.Join(docs, "sub", "prefs.json")); !os.IsNotExist(err) {
+				t.Fatalf("multiHop=%v deleted tracked sub/prefs.json was recreated", multiHop)
+			}
+		}
+	})
+
+	t.Run("CLAUDE_CONFIG_DIR inside deleted tracked subdir", func(t *testing.T) {
+		stateDir := t.TempDir()
+		t.Setenv("MCPSCOPE_STATE_DIR", stateDir)
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, m := makeWeb(t, base)
+		docs := filepath.Join(base, "docs-site")
+		if err := os.MkdirAll(filepath.Join(docs, "sub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		initGitRepo(t, docs)
+		if err := os.WriteFile(filepath.Join(docs, "sub", ".claude.json"), []byte(`{"numStartups":1}`+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, docs, "add", "sub/.claude.json")
+		runGit(t, docs, "commit", "-m", "track sub/.claude.json")
+		if err := os.RemoveAll(filepath.Join(docs, "sub")); err != nil {
+			t.Fatal(err)
+		}
+
+		rep, err := Render(m, Options{StateDir: stateDir, ClaudeConfigDir: filepath.Join(docs, "sub"), EnsureExclude: true})
+		if err != nil {
+			t.Fatalf("render error: %v", err)
+		}
+		if !rep.Refused {
+			t.Fatalf("expected refusal for CLAUDE_CONFIG_DIR tracked missing subdir, got %+v", rep)
+		}
+		if _, err := os.Stat(filepath.Join(docs, "sub", ".claude.json")); !os.IsNotExist(err) {
+			t.Fatalf("deleted tracked sub/.claude.json was recreated")
+		}
+	})
+
+	t.Run("unignored missing subdir refuses", func(t *testing.T) {
+		stateDir := t.TempDir()
+		t.Setenv("MCPSCOPE_STATE_DIR", stateDir)
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, m := makeWeb(t, base)
+		claudeDir := filepath.Join(base, "claude-home")
+		docs := filepath.Join(base, "docs-site")
+		if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(docs, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		initGitRepo(t, docs)
+		if err := os.Symlink(filepath.Join(docs, "sub", "prefs.json"), filepath.Join(claudeDir, ".claude.json")); err != nil {
+			t.Fatal(err)
+		}
+
+		rep, err := Render(m, Options{StateDir: stateDir, ClaudeConfigDir: claudeDir, EnsureExclude: true})
+		if err != nil {
+			t.Fatalf("render error: %v", err)
+		}
+		if !rep.Refused {
+			t.Fatalf("expected refusal for unignored missing subdir, got %+v", rep)
+		}
+		if _, err := os.Stat(filepath.Join(docs, "sub", "prefs.json")); !os.IsNotExist(err) {
+			t.Fatalf("unignored sub/prefs.json was created")
+		}
+	})
+
+	t.Run("symlink loop fails closed", func(t *testing.T) {
+		stateDir := t.TempDir()
+		t.Setenv("MCPSCOPE_STATE_DIR", stateDir)
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, m := makeWeb(t, base)
+		claudeDir := filepath.Join(base, "claude-home")
+		if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		loopA := filepath.Join(claudeDir, ".claude.json")
+		loopB := filepath.Join(base, "loop-b.json")
+		if err := os.Symlink(loopB, loopA); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(loopA, loopB); err != nil {
+			t.Fatal(err)
+		}
+
+		rep, err := Render(m, Options{StateDir: stateDir, ClaudeConfigDir: claudeDir, EnsureExclude: true})
+		if err != nil {
+			t.Fatalf("render error: %v", err)
+		}
+		if !rep.Refused {
+			t.Fatalf("expected refusal on symlink loop, got %+v", rep)
+		}
+	})
+}
