@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/term"
 )
@@ -70,7 +72,7 @@ func setupBackups(fs *flag.FlagSet) action {
 			}
 			return printJSON(sized)
 		}
-		printBackups(term.New(os.Stdout), list, only)
+		printBackups(term.New(os.Stdout), list, only, *stateDir)
 		return nil
 	}
 }
@@ -79,7 +81,18 @@ func setupBackups(fs *flag.FlagSet) action {
 // would take back more than the switch.
 const backupMakers = "Connecting, disconnecting, importing, moving, removing, starting over and mcpscope trust make one. Take a switch back with mcpscope on or off."
 
-func printBackups(p *term.Printer, list []migrate.BackupRecord, only map[string][]string) {
+// Keep a command copied from the list in the same store, even when the next command runs elsewhere.
+func backupStore(stateDir string) string {
+	if stateDir == "" || stateDir == manifest.DefaultStateDir() {
+		return ""
+	}
+	if path, err := filepath.Abs(stateDir); err == nil {
+		stateDir = path
+	}
+	return " --state-dir " + shellPath(stateDir)
+}
+
+func printBackups(p *term.Printer, list []migrate.BackupRecord, only map[string][]string, stateDir string) {
 	if len(list) == 0 {
 		p.Printf("There are no backups. %s\n", backupMakers)
 		return
@@ -101,7 +114,8 @@ func printBackups(p *term.Printer, list []migrate.BackupRecord, only map[string]
 		}
 	}
 	p.Table("", rows)
-	p.Printf("Take one of these changes back with: mcpscope restore <backup-id>\nDelete old ones with: mcpscope backups delete --older-than 30d\n")
+	store := backupStore(stateDir)
+	p.Printf("Take one of these changes back with: mcpscope restore <backup-id>%s\nDelete old ones with: mcpscope backups delete --older-than 30d%s\n", store, store)
 	if len(last) > 0 {
 		p.Printf("That leaves %s, because servers of yours are only there.\n", join(last))
 	}
@@ -143,13 +157,14 @@ func deleteBackups(stateDir string, ids []string, age string, lost, asJSON bool)
 	}
 	for _, id := range ids {
 		if !slices.ContainsFunc(list, func(b migrate.BackupRecord) bool { return b.ID == id }) && !migrate.IsLeftover(stateDir, id) {
-			return unknownBackup(list, id)
+			return unknownBackup(list, id, stateDir)
 		}
 	}
+	store := backupStore(stateDir)
 	var last []string
 	for _, id := range ids {
 		if len(only[id]) > 0 {
-			last = append(last, fmt.Sprintf("\n  %s: %s. Bring it back with: mcpscope restore %s", id, inWords(only[id]), id))
+			last = append(last, fmt.Sprintf("\n  %s: %s. Bring it back with: mcpscope restore %s%s", id, inWords(only[id]), id, store))
 		}
 	}
 	if len(last) > 0 && !lost {
@@ -157,7 +172,7 @@ func deleteBackups(stateDir string, ids []string, age string, lost, asJSON bool)
 	}
 	deleted, err := migrate.DeleteBackups(stateDir, ids, func(id string, only []string) error {
 		if len(only) > 0 && (age != "" || !lost) {
-			return fmt.Errorf("only this backup still has %s. Bring it back with: mcpscope restore %s\nTo delete it for good: mcpscope backups delete %s --confirm lost", inWords(only), id, id)
+			return fmt.Errorf("only this backup still has %s. Bring it back with: mcpscope restore %s%s\nTo delete it for good: mcpscope backups delete %s --confirm lost%s", inWords(only), id, store, id, store)
 		}
 		return nil
 	})
@@ -173,7 +188,7 @@ func deleteBackups(stateDir string, ids []string, age string, lost, asJSON bool)
 	}
 	if !asJSON {
 		for _, b := range kept {
-			say("%s stays, because only this backup has %s. To delete it too: mcpscope backups delete %s --confirm lost\n", b.ID, inWords(b.OnlyCopyOf), b.ID)
+			say("%s stays, because only this backup has %s. To delete it too: mcpscope backups delete %s --confirm lost%s\n", b.ID, inWords(b.OnlyCopyOf), b.ID, store)
 		}
 	}
 	return err
@@ -234,7 +249,7 @@ func localTime(stamp string) string {
 	return t.Local().Format("2006-01-02 15:04")
 }
 
-func unknownBackup(backups []migrate.BackupRecord, id string) error {
+func unknownBackup(backups []migrate.BackupRecord, id, stateDir string) error {
 	var ids []string
 	for _, b := range backups {
 		ids = append(ids, b.ID)
@@ -243,5 +258,5 @@ func unknownBackup(backups []migrate.BackupRecord, id string) error {
 	if hint == "" {
 		hint = "."
 	}
-	return fmt.Errorf("there is no backup %q%s List them with: mcpscope backups", id, hint)
+	return fmt.Errorf("there is no backup %q%s List them with: mcpscope backups%s", id, hint, backupStore(stateDir))
 }

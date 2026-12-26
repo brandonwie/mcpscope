@@ -274,3 +274,44 @@ func TestRestoreAnImportOfAnOldVersion(t *testing.T) {
 		t.Errorf("%+v", rep)
 	}
 }
+
+// Following advice from a different store must never clean up the default one.
+func TestBackupAdviceKeepsTheStore(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	first := restoreID(t, succeeds(t, "adopt web-app"))
+	ageBackup(t, first, 31)
+	other := filepath.Join(home, "other's store")
+	t.Setenv("MCPSCOPE_STATE_DIR", other)
+	second := restoreID(t, succeeds(t, "adopt mobile-app"))
+	ageBackup(t, second, 31)
+	writeFile(t, "api-server/.mcp.json", theirNotion)
+	keep := restoreID(t, succeeds(t, "adopt api-server --servers notion --takeover-foreign"))
+	ageBackup(t, keep, 31)
+	t.Setenv("MCPSCOPE_STATE_DIR", home)
+	list, err := captureRun(t, "backups", "--state-dir", other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	suffix := " --state-dir " + shellPath(other)
+	_, line, ok := strings.Cut(list, "Delete old ones with: ")
+	if !ok || !strings.Contains(list, "mcpscope restore <backup-id>"+suffix) {
+		t.Fatal(list)
+	}
+	clean, _, _ := strings.Cut(line, "\n")
+	if !strings.HasSuffix(clean, suffix) {
+		t.Fatal(clean)
+	}
+	out := inShell(t, home, clean)
+	if !strings.Contains(out, "mcpscope backups delete "+keep+" --confirm lost"+suffix) || !slices.Equal(backupIDs(t), []string{first}) {
+		t.Fatalf("the wrong store: %s", out)
+	}
+	if _, err := captureRun(t, "backups", "delete", keep, "--state-dir", other); err == nil || !strings.Contains(err.Error(), "mcpscope restore "+keep+suffix) {
+		t.Fatalf("the wrong restore command: %v", err)
+	}
+	t.Setenv("MCPSCOPE_STATE_DIR", other)
+	if !slices.Equal(backupIDs(t), []string{keep}) {
+		t.Errorf("cleanup missed %s", second)
+	}
+}
