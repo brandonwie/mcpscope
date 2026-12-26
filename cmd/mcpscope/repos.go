@@ -434,11 +434,13 @@ func (r *newRepo) losesNothing(path string, m *manifest.Manifest) error {
 	if len(lost) == 0 {
 		return nil
 	}
-	accepted := ""
-	if len(r.confirm) > 0 {
-		accepted = " --confirm " + strings.Join(r.confirm, ",")
+	keeps := []string{"mcpscope adopt", shellPath(r.dir)}
+	for _, flag := range r.chosen {
+		if !strings.HasPrefix(flag, "--servers ") { // adopt starts with all of them
+			keeps = append(keeps, flag)
+		}
 	}
-	return fmt.Errorf("the config files of this folder already have servers of MCPScope, and its agents would lose these: %s. Keep them with: mcpscope adopt %s%s", join(lost), shellPath(r.dir), accepted)
+	return fmt.Errorf("the config files of this folder already have servers of MCPScope, and its agents would lose these: %s. Keep them with: %s", join(lost), strings.Join(keeps, " "))
 }
 
 // write brings the config files up to date. An agent that left loses the entries of MCPScope.
