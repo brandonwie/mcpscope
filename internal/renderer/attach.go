@@ -652,8 +652,9 @@ func (r *reconciler) linkAt(v, wt, path string) (target string, err error) {
 		return target, nil
 	}
 	rec.Gone = ""
+	_, removed := os.Stat(wt)
 	switch entries, err := os.ReadDir(path); {
-	case target != "": // it never went away, or somebody put it back
+	case target != "", errors.Is(removed, os.ErrNotExist): // it is there, or the whole worktree is gone
 		r.files[key] = rec
 		return target, nil
 	case len(entries) > 0 || err != nil && !errors.Is(err, os.ErrNotExist): // the owner made something new there
@@ -675,12 +676,16 @@ func (r *reconciler) linkAt(v, wt, path string) (target string, err error) {
 	return gone, r.action(v, path, status, "a command that was stopped had taken the link to "+Tilde(gone)+" away, so it comes back")
 }
 
-// relink puts a link back that unlink removed. Only an empty folder goes away for it.
+// relink puts a link back that unlink removed. Only an empty folder goes away for it, and Git can have removed the empty
+// ones around it since then.
 func (r *reconciler) relink(v, wt string) error {
 	key := filepath.Join(wt, agentFiles[v][0])
 	rec, link := r.files[key], filepath.Dir(key)
 	err := r.writing(Write{Agent: v, Path: link, Link: rec.Gone}, func() error {
 		_ = syscall.Rmdir(link)
+		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+			return err
+		}
 		return os.Symlink(rec.Gone, link)
 	})
 	if err != nil {
