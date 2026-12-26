@@ -20,6 +20,7 @@ type stopped struct {
 	did  bool     // it came to something
 	as   bool     // everything is still as MCPScope left it
 	gone []string // what it took from the owner
+	away []string // what somebody else took since then, such as Git: it ignores a file until the end of a change
 }
 
 const stoppedNote = "The last change of this folder was stopped in the middle, "
@@ -78,11 +79,11 @@ func (s *stopped) look(folder string) error {
 				others = append(others, item.OriginalPath)
 			}
 		}
-		took, _, err := s.lost(item)
+		took, others, err := s.lost(item)
 		if err != nil {
 			return err
 		}
-		s.gone = append(s.gone, took...)
+		s.gone, s.away = append(s.gone, took...), append(s.away, others...)
 	}
 	s.did = s.did || len(s.gone) > 0
 	s.as = s.as && !slices.ContainsFunc(others, func(path string) bool { return !within(left, path) }) // such as one behind a link
@@ -232,6 +233,29 @@ func (s *stopped) takeBack(leaves bool) (rep *RestoreReport, note string, err er
 func GoneSinceStop(stateDir, manifestPath, folder string) (notes []string, err error) {
 	list, err := stoppedChanges(stateDir, manifestPath, folder)
 	return goneNotes(list), err
+}
+
+// LostSinceStop finds what is gone since a change that somebody stopped in the middle, in every folder. Until the next
+// change of that folder only its backup knows it.
+func LostSinceStop(stateDir string) (list []LostServers) {
+	backups, _ := ListBackups(stateDir) // `mcpscope backups` says when nobody can read them
+	var folders []string
+	for _, rec := range backups {
+		_, err := os.Stat(rec.RepoPath)                                                                                  // with the whole repository, all its files are gone
+		if err != nil || rec.Finished() || slices.Contains(folders, rec.RepoPath) || manifest.Locked(rec.ManifestPath) { // that one still runs
+			continue
+		}
+		folders = append(folders, rec.RepoPath)
+		stops, _ := stoppedChanges(stateDir, rec.ManifestPath, rec.RepoPath) // the next change says when nobody can take them back
+		for _, s := range stops {
+			if gone := slices.Concat(s.gone, s.away); len(gone) > 0 {
+				note := fmt.Sprintf("%s: %sand since then this is gone: %s.", renderer.Tilde(rec.RepoPath), stoppedNote, inWords(gone))
+				repair := fmt.Sprintf("`mcpscope restore %s` takes that change back, and brings it back or says where a copy is. To go on without it: `mcpscope backups delete %s`.", s.rec.ID, s.rec.ID)
+				list = append(list, LostServers{rec.RepoPath, note, repair})
+			}
+		}
+	}
+	return list
 }
 
 // disconnect takes the change back at first. When that was the connect, nothing is left to do.

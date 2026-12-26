@@ -218,9 +218,10 @@ type LostServers struct {
 	Note, Repair string // which ones they are, and what a person can do
 }
 
-// Lost finds them: those in a backup, and those of connected repositories that no render found yet.
+// Lost finds them: those in a backup, those that are gone since somebody stopped a command, and those of connected
+// repositories that no render found yet.
 func Lost(m *manifest.Manifest, stateDir string) []LostServers {
-	list := lostBefore(m, stateDir)
+	list := append(lostBefore(m, stateDir), LostSinceStop(stateDir)...)
 	for _, slug := range sortedKeys(m.Repos) {
 		if files := renderer.LostServers(m, slug, renderer.Options{StateDir: stateDir}); len(files) > 0 {
 			list = append(list, lostIn(repoFolder(m.Repos[slug]), files, "Put a copy into a backup with: mcpscope render --repo "+slug))

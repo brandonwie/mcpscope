@@ -562,3 +562,77 @@ func TestAFileThatTheServiceWroteAgain(t *testing.T) {
 		}
 	}
 }
+
+// Git can take files away that a stopped change left. Then render, doctor and audit said that all is well, and only the
+// next change of the folder knew better.
+func TestWhatIsGoneSinceAStop(t *testing.T) {
+	for _, when := range []string{"at once", "after a render"} {
+		t.Run(when, func(t *testing.T) {
+			named := 0
+			for step := 0; ; step++ {
+				s := newSandbox(t)
+				s.save(catalog("notion"))
+				web := s.newRepo("web-app")
+				s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}}`)
+				if !s.stopAt(step, func() { s.connect(web, with("notion"), takeover) }) {
+					break
+				}
+				s.git(web, "clean", "-q", "-fdX")
+				gone := !strings.Contains(s.read(filepath.Join(web, ".mcp.json")), "postgres-mcp")
+				if when != "at once" { // the service does that
+					s.update()
+				}
+				if list := Lost(s.settings(), s.state); s.names(list) != gone {
+					t.Fatalf("stopped before step %d: gone is %v, and it says %+v", step, gone, list)
+				}
+				if s.names(LostSinceStop(s.state)) {
+					named++
+				}
+			}
+			if named == 0 {
+				t.Error("no stop took a server away")
+			}
+		})
+	}
+}
+
+// names reports whether a list has the owner's postgres-local.
+func (s *sandbox) names(list []LostServers) bool {
+	return slices.ContainsFunc(list, func(l LostServers) bool {
+		return strings.Contains(l.Note, "postgres-local") && strings.Contains(l.Note, "~/web-app/.mcp.json") && l.RepoPath == s.at("web-app")
+	})
+}
+
+// A change can also be stopped right before its end. A disconnect has put everything in its place by then, and Git still
+// ignores the files.
+func TestWhatIsGoneSinceAStopAtTheEnd(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	file := filepath.Join(web, ".mcp.json")
+	s.write(file, `{"mcpServers": {`+postgresEntry+`}}`)
+	s.connect(web, with("notion"))
+	id := s.disconnect("web-app", true).BackupID
+	s.editBackup(id, unfinished)
+	if list := LostSinceStop(s.state); len(list) != 0 {
+		t.Errorf("nothing is gone: %+v", list)
+	}
+	s.must(os.Remove(file))
+	list := LostSinceStop(s.state)
+	if len(list) != 1 || !s.names(list) || !strings.Contains(list[0].Repair, "`mcpscope restore "+id+"`") || !strings.Contains(list[0].Repair, "`mcpscope backups delete "+id+"`") {
+		t.Fatalf("%+v", list)
+	}
+	if only, err := OnlyCopies(s.state); err != nil || only[id] == nil {
+		t.Errorf("%v %v", only, err)
+	}
+	s.must(manifest.WithLock(s.path, func() error {
+		if list := LostSinceStop(s.state); len(list) != 0 {
+			t.Errorf("a change is at work: %+v", list)
+		}
+		return nil
+	}))
+	s.must(os.RemoveAll(web))
+	if list := LostSinceStop(s.state); len(list) != 0 {
+		t.Errorf("the owner deleted the whole repository: %+v", list)
+	}
+}
