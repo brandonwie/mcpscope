@@ -103,6 +103,7 @@ func setupInit(fs *flag.FlagSet) action {
 		}
 		say("Created %s.\n", tilde(*path))
 		old.print()
+		sayLeftFolders(m)
 		say("Next, import the servers that your agents already have: mcpscope onboard\nOr connect a repository: mcpscope adopt <folder>\n")
 		return nil
 	}

@@ -35,6 +35,92 @@ func TestAConnectSaysThatNpmTakesTheToken(t *testing.T) {
 	}
 }
 
+// The settings can lose a repository without a command of MCPScope. Its files kept the servers and the access token, hidden
+// from Git, and nobody named them.
+func TestFoldersThatTheSettingsLost(t *testing.T) {
+	const gone = " is not connected any more, but its config files still have the servers and the access token of MCPScope."
+	for name, c := range map[string]struct {
+		lose func(s *sandbox)
+		slug string // what the folder can be called now, "" when nothing is lost
+	}{
+		"nothing is lost":        {func(*sandbox) {}, ""},
+		"a pull of the dotfiles": {func(s *sandbox) { s.save(catalog("notion")) }, "web-app"},
+		"a start over":           {func(s *sandbox) { s.startOver(catalog("notion")) }, "web-app"},
+		"another folder": {func(s *sandbox) {
+			m := s.settings()
+			repo := m.Repos["web-app"]
+			s.newRepo("new/web-app")
+			repo.Path = "$HOME/new/web-app"
+			m.Repos["web-app"] = repo
+			s.save(m)
+			s.update()
+		}, "web-app-2"},
+		"another name": {func(s *sandbox) {
+			m := s.settings()
+			m.Repos["shop"] = m.Repos["web-app"]
+			delete(m.Repos, "web-app")
+			s.save(m)
+		}, ""},
+		"the folder has another name": {func(s *sandbox) {
+			s.save(catalog("notion"))
+			s.must(os.Rename(filepath.Join(s.home, "web-app"), filepath.Join(s.home, "shop")))
+		}, ""},
+		"a disconnect that leaves the files": {func(s *sandbox) {
+			_, err := Disconnect(DisconnectOptions{ManifestPath: s.path, StateDir: s.state, Slug: "web-app"})
+			s.must(err)
+		}, ""},
+		"a disconnect that takes them away": {func(s *sandbox) {
+			_, err := Disconnect(DisconnectOptions{ManifestPath: s.path, StateDir: s.state, Slug: "web-app", Clean: true})
+			s.must(err)
+		}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			worktree := s.worktree(web, "web-app-fix")
+			s.write(filepath.Join(web, ".mcp.json"), "{\"mcpServers\": {"+postgresEntry+"}}\n")
+			s.connect(web, with("notion"))
+			c.lose(s)
+			var want []LeftFolder
+			if c.slug != "" {
+				want = []LeftFolder{{web, "~/web-app" + gone, "Remove them with: mcpscope adopt ~/web-app --slug " + c.slug + " && mcpscope remove-repo " + c.slug + " --clean"}}
+			}
+			left := LeftFolders(s.settings(), s.state)
+			if !slices.Equal(left, want) {
+				t.Fatalf("got  %q\nwant %q", left, want)
+			}
+			rep, err := audit.Run(audit.Options{RepoPath: web, Manifest: s.settings()})
+			if err == nil {
+				AddLost(rep, s.settings(), false)
+				told := slices.ContainsFunc(rep.Repos[0].Conflicts, func(c audit.ShadowConflict) bool { return c.Code == "left_behind" })
+				if told != (want != nil) {
+					t.Errorf("the review: %+v", rep.Repos[0].Conflicts)
+				}
+			}
+			if want == nil {
+				return
+			}
+
+			// These are the two commands.
+			s.connect(web, func(o *AdoptOptions) { o.Slug = c.slug })
+			_, err = Disconnect(DisconnectOptions{ManifestPath: s.path, StateDir: s.state, Slug: c.slug, Clean: true})
+			s.must(err)
+			if left := LeftFolders(s.settings(), s.state); len(left) > 0 {
+				t.Errorf("after them: %q", left)
+			}
+			for path, text := range s.tree(web, worktree) {
+				if strings.Contains(text, "/mcp/r/") {
+					t.Errorf("%s still has the entries", path)
+				}
+			}
+			if text := s.read(filepath.Join(web, ".mcp.json")); !strings.Contains(text, "postgres-local") {
+				t.Errorf("the server of the owner is gone: %s", text)
+			}
+		})
+	}
+}
+
 // People have ~/.mcpscope in the repository with their dotfiles, as a whole or with a link to the settings alone. The next
 // `git add` there took the access token along, and the sign-ins with their key.
 func TestAHomeFolderInGit(t *testing.T) {
