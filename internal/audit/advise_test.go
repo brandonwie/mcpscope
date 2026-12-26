@@ -137,7 +137,7 @@ func TestReviewRecommendsTheFolderThatCanBeConnected(t *testing.T) {
 		{"connected", webApp, repos{"web-app": on(webApp, "claude")}, webApp, webApp, "verify", true, "already connected", "onnect with"},
 		{"connected read only", webApp, repos{"web-app": on(webApp)}, webApp, webApp, "none", true, "already connected read only", "onnect with"},
 		{"connected subfolder", sub, repos{"api-server": on(sub, "claude")}, webApp, webApp, "none", false, "Disconnect it and connect that folder", ""},
-		{"connected outside Git", outside, repos{"docs-site": on(outside, "claude")}, "", "", "none", false, "its folder has no Git repository of its own", ""},
+		{"connected outside Git", outside, repos{"docs-site": on(outside, "claude")}, "", "", "none", false, "its folder has no Git repository of its own, so MCPScope cannot write its files. Run `git init` there and at once `mcpscope render --repo docs-site`, which hides", ""},
 		{"covered worktree", worktree, repos{"web-app": on(webApp, "claude")}, worktree, webApp, "none", false, "You do not need to connect it", ""},
 		{"subfolder of a connected one", sub, repos{"web-app": on(webApp, "claude")}, webApp, webApp, "none", false, "a part of web-app, which is already connected", ""},
 		{"worktree of a read-only one", worktree, repos{"web-app": on(webApp)}, worktree, webApp, "none", false, "connected read only", ""},

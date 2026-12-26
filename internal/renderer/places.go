@@ -126,7 +126,7 @@ func SharedInGit(dir, agent string) (path, why string) {
 			}
 		}
 	}
-	if seen, _ := seenByGit(dir); seen[agent] != "" {
+	if seen, _, _ := seenByGit(dir); seen[agent] != "" {
 		return filepath.Join(dir, rel), seenReason(seen[agent])
 	}
 	return "", ""

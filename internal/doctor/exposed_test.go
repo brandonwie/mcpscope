@@ -52,7 +52,7 @@ func TestHealthNamesAFileThatNothingHidesAnyMore(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(webApp, ".git", "info", "exclude"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	const message = "Some config files are out of date: ~/web-app/.mcp.json (Git sees this file with the access token of MCPScope in it, because ~/web-app/.git/info/exclude has no line for it any more)."
+	const message = "Some config files are out of date: ~/web-app/.mcp.json (Git sees this file with the access token of MCPScope in it, because no line in ~/web-app/.git/info/exclude hides it)."
 	if got := find(t, doctor.Run(context.Background(), m), "render.drift"); got.Status != "fail" || got.Message != message || got.Remediation != "Write them again with: mcpscope render" {
 		t.Errorf("got  %+v\nwant %q", got, message)
 	}

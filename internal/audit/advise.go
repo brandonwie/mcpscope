@@ -85,7 +85,8 @@ func (f *folder) connected() string {
 	case f.GitRoot == "" && f.lostRepository() != "":
 		return f.Slug + " is connected, but its repository is not in its old place any more. " + f.lostRepository()
 	case f.GitRoot == "":
-		return f.Slug + " is connected, but its folder has no Git repository of its own, so MCPScope cannot write its files. Run `git init` there, or disconnect it."
+		return fmt.Sprintf("%s is connected, but its folder has no Git repository of its own, so MCPScope cannot write its files. Run `git init` there and at once `mcpscope render --repo %s`, "+
+			"which hides the files with the access token from Git. Or disconnect it.", f.Slug, f.Slug)
 	case !f.inGitRoot():
 		return fmt.Sprintf("%s is connected, but it is only a part of the repository %s. Disconnect it and connect that folder instead.", f.Slug, words.Path(f.MainWorktree))
 	}

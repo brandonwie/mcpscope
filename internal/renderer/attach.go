@@ -634,7 +634,7 @@ func (r *reconciler) unlink(v, wt, dir string) (ok bool, err error) {
 		return false, err
 	}
 	r.unlinked = true
-	seen, err := seenByGit(wt)
+	seen, _, err := seenByGit(wt)
 	if err == nil && seen[v] != "" {
 		return false, r.refuse(v, dir, "refused_tracked", seenReason(seen[v]), r.withoutCommand(v))
 	}

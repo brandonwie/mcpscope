@@ -122,18 +122,14 @@ func (r *reconciler) tellExposed(wt string, first int) error {
 }
 
 // hideAgain brings back a line of MCPScope in .git/info/exclude that is gone while the file still has the access
-// token. Somebody can empty the file with the lines, and a new `git init` makes another one. A check only tells it.
+// token. Somebody can empty the file with the lines, and a new `git init` makes another one. Git tells it, because a
+// line can also look like ours and hide something else. A check only says so.
 func (r *reconciler) hideAgain(wt string, first int) error {
-	exclude, _, err := ExcludeFile(wt, "claude")
-	lines := r.files[exclude].Lines
-	if err != nil || len(linesIn(exclude, lines)) == len(lines) {
-		return nil
-	}
-	token := r.accessToken()
+	git, token := r.askGit(wt), r.accessToken()
+	git.open.Wait()
 	for _, v := range Agents {
-		_, line, _ := ExcludeFile(wt, v)
 		path := filepath.Join(wt, agentFiles[v][0])
-		if !slices.Contains(lines, line) || len(linesIn(exclude, []string{line})) > 0 || !r.hasInside(path, token) {
+		if !git.unhidden[v] || git.shares(v) || !(Options{}).hasInside(path, token) { // on the disk, not after this pass
 			continue
 		}
 		if !r.CheckOnly && !r.DryRun {
@@ -142,8 +138,9 @@ func (r *reconciler) hideAgain(wt string, first int) error {
 			}
 			continue
 		}
+		exclude, _, _ := ExcludeFile(wt, v)
 		a := Action{Repo: r.slug, Vendor: v, Path: path, Status: "would_update", Exposed: true, Repair: "mcpscope render --repo " + r.slug,
-			Detail: "Git sees this file with the access token of MCPScope in it, because " + Tilde(exclude) + " has no line for it any more"}
+			Detail: "Git sees this file with the access token of MCPScope in it, because no line in " + Tilde(exclude) + " hides it"}
 		if r.CheckOnly {
 			a.Status, r.report.Drifted = "drift", true
 		}

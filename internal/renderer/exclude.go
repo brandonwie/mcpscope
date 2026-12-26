@@ -57,18 +57,19 @@ func commonDir(dir string) string {
 	return place.Common
 }
 
-// seenByGit tells which config files Git would see although hide has added their lines, and why. The
-// keys are agents. A rule in a .gitignore file that begins with ! takes a file in again, and such rules
+// seenByGit tells which config files Git would see although hide has added their lines, and why. unhidden are those that
+// nothing in the repository hides now. The keys are agents. A rule in a .gitignore file that begins with ! takes a file in again, and such rules
 // count more than .git/info/exclude. The lines there also do not reach into another repository, such as
 // a submodule. Git gets the lines here as rules that count less than all others, so the answer does not
 // depend on whether they are there already.
-func seenByGit(dir string) (map[string]string, error) {
+func seenByGit(dir string) (why map[string]string, unhidden map[string]bool, err error) {
 	lines, err := os.CreateTemp("", "mcpscope-*.exclude")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer os.Remove(lines.Name())
-	why, asked := map[string]string{}, map[string]string{} // asked has our name for one that the disk has
+	why, unhidden = map[string]string{}, map[string]bool{}
+	asked := map[string]string{} // our name for one that the disk has
 	var paths []string
 	var files, rules strings.Builder
 	fmt.Fprintln(&rules, TempLine)
@@ -88,7 +89,7 @@ func seenByGit(dir string) (map[string]string, error) {
 	}
 	_, err = lines.WriteString(rules.String())
 	if err := errors.Join(err, lines.Close()); err != nil { // the disk is full, for example
-		return nil, err
+		return nil, nil, err
 	}
 	cmd := gitrepo.Command(dir, "-c", "core.excludesFile="+lines.Name(), "check-ignore", "--no-index", "--verbose", "--non-matching", "-z", "--stdin")
 	cmd.Stdin = strings.NewReader(files.String())
@@ -96,13 +97,13 @@ func seenByGit(dir string) (map[string]string, error) {
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() != 1 { // 1 means that Git sees all of them
 		if inside, err := gitrepo.Command(dir, "rev-parse", "--is-inside-work-tree").Output(); err == nil && strings.TrimSpace(string(inside)) == "false" {
-			return why, nil // the folder of a bare repository, where Git has no files
+			return why, unhidden, nil // the folder of a bare repository, where Git has no files
 		}
-		return nil, errors.New(strings.Join(strings.Fields(string(exit.Stderr)), " "))
+		return nil, nil, errors.New(strings.Join(strings.Fields(string(exit.Stderr)), " "))
 	} else if exit == nil && err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	shows := map[string]string{} // the rule that shows a path, "" for one that is hidden
+	shows, onlyHere := map[string]string{}, map[string]bool{} // the rule that shows a path, and whether only the lines here hide it
 	for answer := strings.Split(string(out), "\x00"); len(answer) >= 4; answer = answer[4:] {
 		file, line, rule, name := answer[0], answer[1], answer[2], answer[3]
 		switch path := asked[name]; {
@@ -112,14 +113,17 @@ func seenByGit(dir string) (map[string]string, error) {
 			shows[path] = "its name here is " + name + ", and Git tells upper and lower case apart"
 		case rule == "":
 			shows[path] = "a rule in .gitignore shows its folder"
+		default:
+			onlyHere[path] = file == lines.Name()
 		}
 	}
 	for _, v := range Agents {
+		unhidden[v] = onlyHere[agentFiles[v][0]]
 		if shown := cmp.Or(shows[agentFiles[v][0]], shows[tempBeside(v)]); shown != "" {
 			why[v] = cmp.Or(shows[hiddenFiles[v]], shown) // a rule for the folder of the plugin shows the files in it
 		}
 	}
-	return why, nil
+	return why, unhidden, nil
 }
 
 // tempBeside returns a name that a file of an agent can have before its own one.
@@ -147,7 +151,7 @@ func Exposes(dir, agent string, text []byte) string {
 	if !ownText.Match(text) {
 		return ""
 	}
-	why, err := seenByGit(dir)
+	why, _, err := seenByGit(dir)
 	if err != nil {
 		return "Git gives no answer (" + err.Error() + ")"
 	}
