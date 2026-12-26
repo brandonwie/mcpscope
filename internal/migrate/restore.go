@@ -688,15 +688,32 @@ func (r *restoration) hideFiles() error {
 	err := r.eachExclude(func(item *BackedUpItem, removed, _ []string, _ string) error {
 		return opts.AddExcludeLines(item.OriginalPath, removed...)
 	})
+	if err != nil {
+		return err
+	}
 	for _, item := range r.files {
-		if saved, _ := item.content(r.bundle); err == nil && item.isConfig() && renderer.HasToken(saved) {
-			var path, line string
-			if path, line, err = renderer.ExcludeFile(item.folder(), item.Vendor); err == nil {
-				err = opts.AddExcludeLines(path, line)
-			}
+		saved, err := item.content(r.bundle)
+		if err != nil {
+			return err
+		}
+		if err := item.hide(opts, saved); err != nil {
+			return err
 		}
 	}
-	return err
+	return nil
+}
+
+// hide runs before a restore or a rollback puts the access token back. If the disk is full,
+// leave this file for the next restore, even when other files can go back.
+func (item *BackedUpItem) hide(opts renderer.Options, text []byte) error {
+	if !item.isConfig() || !renderer.HasToken(text) {
+		return nil
+	}
+	path, line, err := renderer.ExcludeFile(item.folder(), item.Vendor)
+	if err != nil {
+		return err
+	}
+	return opts.AddExcludeLines(path, line)
 }
 
 // showFiles takes out the lines that the change added, and those that this restore added for a while, unless something

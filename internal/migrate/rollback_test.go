@@ -487,3 +487,32 @@ func TestAnUndoThatFailsAtItsEndLeavesTheMark(t *testing.T) {
 		t.Errorf("%q, want %q: %+v", got, marked, s.backup(undo))
 	}
 }
+
+// A restore cleans the repository before it puts the old files back. If it fails then, even the
+// rollback must wait for the exclude lines before it writes a file with the access token.
+func TestARollbackWaitsForTheExcludeLines(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may write everywhere")
+	}
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	login := s.worktree(web, "web-app-login")
+	id := s.connect(web, with("notion")).BackupID
+	before := s.work()
+	info := filepath.Join(web, ".git", "info")
+	t.Cleanup(func() { _ = os.Chmod(info, 0o755) })
+	err := s.failingLast(1, func() { s.must(os.Chmod(info, 0o555)) }, func(int) {
+		s.hidden("during the rollback", web, login)
+	}, func() error {
+		_, err := Restore(s.state, id)
+		return err
+	})
+	s.hidden("after the rollback", web, login)
+	undo := s.last().ID
+	s.mentions(err, "the disk is full", ".git/info/exclude", "permission denied", "mcpscope restore "+undo)
+	s.must(os.Chmod(info, 0o755))
+	s.restore(undo)
+	s.hidden("after the restore", web, login)
+	s.same("after the restore", s.work(), before)
+}

@@ -328,14 +328,7 @@ func (c *change) rollback() error {
 	}
 	slices.Reverse(items) // the settings go back last
 	slices.SortStableFunc(items, foldersFirst)
-	steps := []func() error{func() error { // the files that come back can have the access token
-		for _, item := range items {
-			if item.Kind == "exclude" {
-				_ = c.options().AddExcludeLines(item.OriginalPath, namesIn(item.Removed)...) // an error comes again below
-			}
-		}
-		return nil
-	}}
+	var steps []func() error
 	reasons := make([]error, len(items))
 	for i, item := range items {
 		steps = append(steps, func() error { reasons[i] = c.goBack(item); return nil })
@@ -417,6 +410,8 @@ func foldersFirst(a, b *BackedUpItem) int { return a.rank() - b.rank() }
 func (item *BackedUpItem) rank() int {
 	_, err := os.Readlink(item.OriginalPath)
 	switch {
+	case item.Kind == "exclude": // only after we know which files could go back
+		return 1
 	case item.EntryType == "dir":
 		return -2
 	case item.EntryType == "symlink", err == nil:
@@ -453,6 +448,9 @@ func (c *change) goBack(item *BackedUpItem) error {
 		}
 		err := c.editFile(saved.OriginalPath, os.FileMode(saved.Mode), func(now []byte) ([]byte, error) {
 			text, _, err := item.without(c.bundle, now)
+			if err == nil {
+				err = item.hide(c.options(), text)
+			}
 			return text, err
 		})
 		saved.removeFolders()
