@@ -13,7 +13,7 @@ import (
 func (s *sandbox) startOver(m *manifest.Manifest) (id string) {
 	s.Helper()
 	s.must(manifest.WithLock(s.path, func() (err error) {
-		id, err = StartOver(s.state, s.path, m)
+		id, _, err = StartOver(s.state, s.path, m)
 		return err
 	}))
 	return id

@@ -17,6 +17,7 @@ type gitAnswers struct {
 	shared    []string          // see gitrepo.Shared
 	sharedErr error
 	seen      map[string]string // see seenByGit
+	unhidden  map[string]bool   // the same
 	seenErr   error
 	open      sync.WaitGroup // the questions without an answer
 }
@@ -48,7 +49,7 @@ func (r *reconciler) askGit(wt string) *gitAnswers {
 		g.open.Add(1)
 		go func() {
 			defer g.open.Done()
-			g.seen, g.seenErr = seenByGit(wt)
+			g.seen, g.unhidden, g.seenErr = seenByGit(wt)
 		}()
 	}
 	r.knowGit(wt, g)

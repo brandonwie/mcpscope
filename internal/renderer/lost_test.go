@@ -128,6 +128,56 @@ func TestServersThatWentWithTheirFile(t *testing.T) {
 	}
 }
 
+// Version 1 of OpenCode has the servers directly under mcp, and version 2 still reads them there. The connect promised
+// a backup for them too, but no command said a word when Git took them.
+func TestServersInTheOldFormOfOpenCode(t *testing.T) {
+	const (
+		rel = ".opencode/opencode.json"
+		own = `{"type": "local", "command": ["my-figma"]}`
+		now = `{"type": "local", "command": ["my-github"]}`
+	)
+	r := newSharedRepo(t)
+	kept := keeps(t)
+	r.write(rel, `{"mcp": {"timeout": 5, "figma": `+own+`, "servers": {"github": `+now+`}}}`)
+	r.render(Options{})
+	if got := said(r.render(Options{}), "lost"); len(got) != 0 {
+		t.Errorf("nothing is gone: %q", got)
+	}
+	r.must(os.Remove(filepath.Join(r.dir, rel)))
+	const want = "these servers of yours are gone, because Git or somebody else replaced or deleted the file: github and figma in ~/web-app/" + rel
+	if got := said(r.render(Options{}), "lost"); len(got) != 1 || !strings.HasPrefix(got[0], want+". A backup has a copy") {
+		t.Errorf("%q, want %q", got, want)
+	}
+	plain := strings.NewReplacer(" ", "", "\n", "").Replace
+	if got := kept[filepath.Join(r.dir, rel)]; plain(got) != plain(`{"mcp": {"servers": {"github": `+now+`}, "figma": `+own+`}}`) {
+		t.Errorf("each one goes back to its own place, and not to %s", got)
+	}
+}
+
+// Under the name of a server of MCPScope, such a server is one of the owner as in every other place: the connect asks
+// for it. OpenCode takes the one under mcp.servers when there are two, so it can stay where it is.
+func TestTheOldFormOfOpenCodeUnderOurName(t *testing.T) {
+	const rel = ".opencode/opencode.json"
+	const own = `{"mcp": {"notion": {"type": "local", "command": ["my-notion"]}}}`
+	r := newSharedRepo(t)
+	r.write(rel, own)
+	rep, err := Render(r.m, r.opts)
+	r.must(err)
+	i := slices.IndexFunc(rep.Actions, func(a Action) bool { return a.Vendor == "opencode" })
+	if a := rep.Actions[i]; a.Status != "refused_foreign" || a.Detail != "it already has the entry notion, and MCPScope did not write it" || r.read(rel) != own {
+		t.Errorf("%+v\n%s", a, r.read(rel))
+	}
+	r.render(Options{Takeover: true})
+	r.render(Options{}) // and it does not ask again
+	if text := r.read(rel); !strings.Contains(text, "my-notion") || !strings.Contains(text, "/mcp/r/web-app/s/notion") {
+		t.Error(text)
+	}
+	r.clean()
+	if got := r.read(rel); got != own {
+		t.Errorf("got %s, want %s", got, own)
+	}
+}
+
 // A worktree has files of its own. When it goes away, a server that the main folder has too is not lost.
 func TestServersOfAWorktree(t *testing.T) {
 	const figma, github = `"figma": {"command": "my-figma"}`, `"github": {"command": "my-github"}`

@@ -17,10 +17,11 @@ import (
 // what it replaced, and the next change begins with what it left.
 type stopped struct {
 	*restoration
-	did  bool     // it came to something
-	as   bool     // nobody but MCPScope worked there since then
-	gone []string // what it took from the owner
-	away []string // global servers that are gone since then. Version 0.3 did not note whether it took them
+	did   bool     // it came to something
+	as    bool     // nobody but MCPScope worked there since then
+	gone  []string // what it took from the owner
+	maybe []string // global servers that are gone since then. Version 0.3 did not note whether it took them
+	away  []string // what somebody else took since then, such as Git: it ignores a file until the end of a change
 }
 
 const stoppedNote = "The last change of this folder was stopped in the middle, "
@@ -84,15 +85,16 @@ func (s *stopped) look(folder string) error {
 				others = append(others, item.OriginalPath)
 			}
 		}
-		took, away, err := s.lost(item)
+		took, others, err := s.lost(item)
 		if err != nil {
 			return err
 		}
-		if s.gone = append(s.gone, took...); item.Kind == "global_config" && s.rec.item("manifest").AfterRel == "" {
-			s.away = append(s.away, away...)
+		s.gone, s.away = append(s.gone, took...), append(s.away, others...)
+		if item.Kind == "global_config" && s.rec.item("manifest").AfterRel == "" {
+			s.maybe = append(s.maybe, others...)
 		}
 	}
-	s.did = s.did || len(s.gone)+len(s.away) > 0
+	s.did = s.did || len(s.gone)+len(s.maybe) > 0
 	s.as = s.as && !slices.ContainsFunc(others, func(path string) bool { return !within(left, path) }) // such as one behind a link
 	return nil
 }
@@ -113,7 +115,7 @@ func (s *stopped) byMCPScope(item *BackedUpItem, now BackedUpItem) (bool, error)
 		return whole, err
 	}
 	wrote, _ := renderer.Written(s.state, f.path)
-	had, err := s.own(f.path)
+	had, err := s.own(f.path, "")
 	removed, added, ok := f.compare(saved, text)
 	if err != nil || !ok {
 		return false, err
@@ -149,16 +151,40 @@ func (r *restoration) lost(item *BackedUpItem) (took, others []string, err error
 			others = append(others, name)
 		}
 	}
+	servers, notOurs, err := r.goneServers(item)
 	switch what := item.target(); {
 	case what.EntryType == "symlink" && now.EntryType != "symlink":
 		add(item.touched(), "the link "+path+" to "+renderer.Tilde(item.SymlinkTarget))
 	case what.EntryType == "dir" && now.EntryType == "absent":
 		add(item.touched(), "the folder "+path)
 	case what.EntryType == "file" && now.EntryType == "absent" && noted && item.AfterSHA256 != "absent":
-		add(false, "the file "+path)
+		var names []string // of the servers that went with it
+		for _, e := range slices.Concat(servers, notOurs) {
+			names = append(names, e.Name)
+		}
+		with := ""
+		if len(names) > 0 {
+			with = " with " + oneOrMore(len(names), "the server ", "the servers ") + inWords(names)
+		}
+		add(false, "the file "+path+with)
 	}
-	if item.target().EntryType != "file" || len(others) > 0 {
+	for _, e := range servers {
+		add(true, "the server "+e.Name+" in "+path)
+	}
+	if len(others) > 0 {
 		return took, others, nil
+	}
+	for _, e := range notOurs {
+		add(false, "the server "+e.Name+" in "+path)
+	}
+	return took, others, err
+}
+
+// goneServers returns the servers of the owner that a saved config file has and that are not there now: those that the change
+// took, and those that somebody else did.
+func (r *restoration) goneServers(item *BackedUpItem) (took, others []globalEntry, err error) {
+	if item.target().EntryType != "file" {
+		return nil, nil, nil
 	}
 	saved, err := item.content(r.bundle)
 	if err != nil {
@@ -168,31 +194,37 @@ func (r *restoration) lost(item *BackedUpItem) (took, others []string, err error
 	if err != nil && !errors.Is(err, syscall.EISDIR) {
 		return nil, nil, err
 	}
-	own, err := r.own(item.OriginalPath)
-	if err != nil {
-		return nil, nil, err
-	}
 	removed, added, _ := configFile{path: item.OriginalPath}.compare(saved, text) // only the servers
 	for _, e := range removed {
+		own, err := r.own(item.OriginalPath, e.folder())
+		if err != nil {
+			return nil, nil, err
+		}
 		has := func(ref EntryRef) bool { return ref.key() == e.key() }
-		other := slices.ContainsFunc(added, func(a globalEntry) bool { return has(a.EntryRef) && !a.server().AlreadyBrokered })
+		other := slices.ContainsFunc(added, func(a globalEntry) bool {
+			return has(a.EntryRef) && !a.server().AlreadyBrokered && !slices.ContainsFunc(item.Added, a.is) // the change wrote that one
+		})
 		if e.server().AlreadyBrokered || slices.Contains(own, e.Name) || other {
 			continue // MCPScope's own, or the owner changed it
 		}
-		add(slices.ContainsFunc(item.Removed, has) || !noted && item.Kind != "global_config", "the server "+e.Name+" in "+path)
+		if slices.ContainsFunc(item.Removed, has) || item.AfterSHA256 == "" && item.Kind != "global_config" {
+			took = append(took, e)
+		} else {
+			others = append(others, e)
+		}
 	}
 	return took, others, nil
 }
 
-// own returns the servers that MCPScope had written into a file before the change.
-func (r *restoration) own(path string) (names []string, err error) {
+// own returns the servers that MCPScope had written into a file before the change: see EntryRef.folder.
+func (r *restoration) own(path, folder string) (names []string, err error) {
 	for i := range r.rec.Items {
 		if item := &r.rec.Items[i]; item.Kind == "receipt" {
 			text, err := item.content(r.bundle)
 			if err != nil {
 				return nil, err
 			}
-			names = append(names, renderer.ServersIn(text, path)...)
+			names = append(names, renderer.ServersIn(text, path, folder)...)
 		}
 	}
 	return names, nil
@@ -232,8 +264,8 @@ func goneNotes(list []*stopped) (notes []string) {
 		if len(s.gone) > 0 {
 			notes = append(notes, fmt.Sprintf("%sand since then this is gone: %s. After an undo of this change, `mcpscope restore %s` brings it back.", stoppedNote, inWords(s.gone), s.rec.ID))
 		}
-		if len(s.away) > 0 {
-			notes = append(notes, fmt.Sprintf("%sand it can have taken this away: %s. After an undo of this change, `mcpscope restore %s` brings it back.", stoppedNote, inWords(s.away), s.rec.ID))
+		if len(s.maybe) > 0 {
+			notes = append(notes, fmt.Sprintf("%sand it can have taken this away: %s. After an undo of this change, `mcpscope restore %s` brings it back.", stoppedNote, inWords(s.maybe), s.rec.ID))
 		}
 	}
 	return notes
@@ -258,6 +290,29 @@ func (s *stopped) takeBack(leaves bool) (rep *RestoreReport, note string, err er
 func GoneSinceStop(stateDir, manifestPath, folder string) (notes []string, err error) {
 	list, err := stoppedChanges(stateDir, manifestPath, folder)
 	return goneNotes(list), err
+}
+
+// LostSinceStop finds what is gone since a change that somebody stopped in the middle, in every folder. Until the next
+// change of that folder only its backup knows it.
+func LostSinceStop(stateDir string) (list []LostServers) {
+	backups, _ := ListBackups(stateDir) // `mcpscope backups` says when nobody can read them
+	var folders []string
+	for _, rec := range backups {
+		_, err := os.Stat(rec.RepoPath)                                                                                  // with the whole repository, all its files are gone
+		if err != nil || rec.Finished() || slices.Contains(folders, rec.RepoPath) || manifest.Locked(rec.ManifestPath) { // that one still runs
+			continue
+		}
+		folders = append(folders, rec.RepoPath)
+		stops, _ := stoppedChanges(stateDir, rec.ManifestPath, rec.RepoPath) // the next change says when nobody can take them back
+		for _, s := range stops {
+			if gone := slices.Concat(s.gone, s.away); len(gone) > 0 {
+				note := fmt.Sprintf("%s: %sand since then this is gone: %s.", renderer.Tilde(rec.RepoPath), stoppedNote, inWords(gone))
+				repair := fmt.Sprintf("`mcpscope restore %s` takes that change back, and brings it back or says where a copy is. To go on without it: `mcpscope backups delete %s`.", s.rec.ID, s.rec.ID)
+				list = append(list, LostServers{rec.RepoPath, note, repair})
+			}
+		}
+	}
+	return list
 }
 
 // disconnect takes the change back at first. When that was the connect, nothing is left to do.

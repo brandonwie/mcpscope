@@ -104,7 +104,7 @@ func (t *trial) untrack(dirs []string) (command string) {
 		}
 		now := t.before.askGit(dir)
 		now.open.Wait()
-		t.git[dir] = &gitAnswers{index: now.index, asked: now.asked, sharedErr: now.sharedErr, seen: now.seen, seenErr: now.seenErr,
+		t.git[dir] = &gitAnswers{index: now.index, asked: now.asked, sharedErr: now.sharedErr, seen: now.seen, unhidden: now.unhidden, seenErr: now.seenErr,
 			shared: slices.DeleteFunc(slices.Clone(now.shared), func(file string) bool { return slices.Contains(added, ShellPath(file)) })}
 	}
 	return command
