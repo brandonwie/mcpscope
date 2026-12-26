@@ -18,13 +18,14 @@ import (
 // what it replaced, and the next change begins with what it left.
 type stopped struct {
 	*restoration
-	redo  string   // of a restore: the backup that it restored, when that is still there
-	half  bool     // the settings are the old ones, so it did not come to its end
-	did   bool     // it came to something
-	as    bool     // nobody but MCPScope worked there since then
-	gone  []string // what it took from the owner
-	maybe []string // global servers that are gone since then. Version 0.3 did not note whether it took them
-	away  []string // what somebody else took since then, such as Git: it ignores a file until the end of a change
+	redo         string   // of a restore: the backup that it restored, when that is still there
+	half         bool     // the settings are the old ones, so it did not come to its end
+	did          bool     // it came to something
+	vaultPending bool     // a key or sign-in still needs cleanup
+	as           bool     // nobody but MCPScope worked there since then
+	gone         []string // what it took from the owner
+	maybe        []string // global servers that are gone since then. Version 0.3 did not note whether it took them
+	away         []string // what somebody else took since then, such as Git: it ignores a file until the end of a change
 }
 
 const stoppedNote = "The last change of this folder was stopped in the middle, "
@@ -113,7 +114,7 @@ func (s *stopped) look(folder string) error {
 	}
 	s.did = !sameJSON(entry(s.now), entry(s.before))
 	s.half = !s.did && s.rec.item("manifest").AfterRel != "" && !sameJSON(entry(s.before), entry(s.after))
-	if s.leftInVault() {
+	if s.vaultPending = s.leftInVault(); s.vaultPending {
 		s.half = true
 		s.did = true
 	}

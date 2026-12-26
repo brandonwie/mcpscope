@@ -510,12 +510,25 @@ func ServersIn(receipts []byte, path, folder string) []string {
 	return sortedKeys(savedServers(receipts, path, folder))
 }
 
-// SavedWrites is the set of receipts in one backup. Decode it once for all its entries.
+// SavedWrites holds the receipts of a backup or the current ones, keyed by file and project.
 type SavedWrites map[string]receipt
 
+// CurrentWrites reads the current receipts once for a whole backup list.
+// Several repositories can have written the same file through a worktree.
+func CurrentWrites(stateDir string) SavedWrites {
+	files := SavedWrites{}
+	for key, rec := range everyReceipt(stateDir) {
+		rec = rec.settled(key)
+		if other, ok := files[key]; ok {
+			rec = rec.and(other, key)
+		}
+		files[key] = rec
+	}
+	return files
+}
+
 // SavedServer reports whether MCPScope wrote this entry and whether it still matches.
-// Version 0.3 sometimes recorded only the digest of the entire file.
-func (files SavedWrites) SavedServer(path, folder, name, text string, saved []byte) (known, unchanged bool) {
+func (files SavedWrites) SavedServer(path, folder, name, text string, file []byte, live bool) (known, unchanged bool) {
 	key := path
 	if folder != "" {
 		key = settingsKey(path, folder)
@@ -523,12 +536,23 @@ func (files SavedWrites) SavedServer(path, folder, name, text string, saved []by
 	rec := files[key]
 	sum, ok := rec.Servers[name]
 	if !ok && rec.whole(key) {
-		return true, rec.isOf(saved)
+		// A changed 0.3 file tells us nothing about a single live entry.
+		same := rec.isOf(file)
+		return !live || same, same
 	}
-	if !ok {
+	if !ok || len(sum) != 2*sha256.Size {
 		return false, false
 	}
 	if filepath.Ext(path) == ".toml" {
+		if live {
+			// A later tool approval does not replace the command. In a
+			// backup the approval itself is a personal edit worth keeping.
+			doc, err := parseCodex(text)
+			if err != nil {
+				return false, false
+			}
+			return true, doc.serverHashes(nil)[name] == sum
+		}
 		return true, digest([]byte(strings.TrimSpace(text))) == sum
 	}
 	return true, slices.Contains(jsonEntry([]byte(text)).hashes, sum)

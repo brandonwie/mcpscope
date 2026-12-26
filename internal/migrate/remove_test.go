@@ -1101,6 +1101,12 @@ func TestStoppedRemovalBeforeVaultSwapIsUnfinishedAndFinishesOnRetry(t *testing.
 		t.Fatalf("expected unfinished removal warning for sentry, got %+v", unfinished)
 	}
 
+	only, err := OnlyCopies(s.state)
+	s.must(err)
+	if !strings.Contains(strings.Join(only[last.ID], " "), "unfinished removal of sentry") {
+		t.Errorf("the record needed to finish the removal can be discarded: %v", only[last.ID])
+	}
+
 	// Retrying remove deletes the leftover key and marks the backup complete.
 	rep, err := RemoveServer(RemoveOptions{ManifestPath: s.path, StateDir: s.state, Server: "sentry"})
 	if err != nil {
@@ -1117,6 +1123,11 @@ func TestStoppedRemovalBeforeVaultSwapIsUnfinishedAndFinishesOnRetry(t *testing.
 	}
 	if got := UnfinishedChanges(s.state, s.path); len(got) != 0 {
 		t.Errorf("unexpected unfinished changes after retry: %+v", got)
+	}
+	only, err = OnlyCopies(s.state)
+	s.must(err)
+	if len(only[last.ID]) > 0 {
+		t.Errorf("the finished removal still needs work: %v", only[last.ID])
 	}
 	// Restoring the finished backup still brings back both the server and its key.
 	s.takeBack(last.ID)
