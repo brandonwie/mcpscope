@@ -55,10 +55,14 @@ extension AppStore {
                         + "In New Sessions works."
             )
         }
+        let closed = repo.agents(without: server).map(Agent.name(of:))
+        let isClosed = closed.isEmpty ? "" : " The settings file of MCPScope closes it for \(closed.inWords)."
+        let whyNot = repo.isGatewayEnabled ? "Live serves every agent of the repository"
+            : "the settings file of MCPScope turns the gateway off for \(repo.slug)"
         return ServerMode(
             current: .native, canChoose: canChoose,
-            explanation: "Agents load this server when they start a session."
-                + (canChoose ? "" : " Live is not possible, because the settings file of MCPScope turns the gateway off for \(repo.slug).")
+            explanation: "Agents load this server when they start a session." + isClosed
+                + (canChoose ? "" : " Live is not possible, because \(whyNot).")
         )
     }
 
@@ -68,8 +72,8 @@ extension AppStore {
     }
 
     /// The servers for the Add menu of a repository, also in the panel. Those that sign in inside each agent are not in
-    /// it, because a switch would do nothing.
+    /// it, and neither are those that no agent here may use, because a switch would do nothing.
     public func addableServers(for repo: RepoRow) -> [CatalogServerRow] {
-        availableServers(for: repo.slug).filter { hasSwitch($0, in: repo) }
+        availableServers(for: repo.slug).filter { hasSwitch($0, in: repo) && repo.agents(without: $0).count < repo.vendors.count }
     }
 }

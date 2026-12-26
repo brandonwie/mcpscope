@@ -152,6 +152,10 @@ extension MCPScopeSmoke {
         cli.state.signedOut = []
         cli.state.revision += 1
         await store.refresh().value
+        // One of the two reads can fail while the other sees no change.
+        cli.checks = [("render.drift", "fail", "permission denied", "MCPScope could not check the config files: permission denied.", "Try again.")]
+        await loadChecks(store)
+        try expect(store.healthSummary.findings.first?.title == "MCPScope could not check the config files", "the failure of the check")
         cli.checks = [("render.drift", "fail", "rendered per-repo configs drifted from manifest", "Some config files are out of date: a.", "x")]
         cli.files = [
             ("docs-site", "claude", ".mcp.json", "drift", ""), ("web-app", "claude", ".mcp.json", "refused_drift", "somebody changed the entry notion"),
@@ -332,6 +336,16 @@ extension MCPScopeSmoke {
             store.healthSummary.findings.map(\.title) == ["A config file of web-app was changed by hand"]
         }
 
+        // Something else than a refusal can stop it, such as a folder where nobody may write. That is no good news.
+        (cli.rewrite, cli.rewriteProblem) = ([cli.rewrite[2]], "docs-site: cannot change /tmp/docs-site/.mcp.json: permission denied")
+        await store.rewriteConfigFiles().value
+        let stopped = try value(of: store.notices.last)
+        try expect(stopped.kind == .error && stopped.text == "Could not rewrite all config files."
+            && stopped.detail == "docs-site: cannot change /tmp/docs-site/.mcp.json: permission denied\n/tmp/web-app/.mcp.json was changed by hand.",
+                   "what stopped it, and the file that stays: \(stopped)")
+        cli.rewriteProblem = nil
+        cli.rewrite = [("docs-site", "claude", ".mcp.json", "updated", ""), ("docs-site", "codex", ".codex/config.toml", "updated", ""), cli.rewrite[0]]
+
         // A command that breaks off has written some files too.
         cli.rewrite[2].status = "unchanged"
         cli.broken = ["render"]
@@ -341,13 +355,6 @@ extension MCPScopeSmoke {
         cli.broken = []
         await store.rewriteConfigFiles().value
         try expect(store.notices.map(\.text) == ["The config files of all repositories are up to date."], "good news only when it is true: \(store.notices)")
-
-        // The real command prints a report next to its error, and that is no good news.
-        cli.rewriteProblem = "web-app: cannot change ~/web-app/.mcp.json: permission denied"
-        await store.rewriteConfigFiles().value
-        try expect(store.notices.count == 1 && store.notices[0].kind == .error && store.notices[0].text == "Could not rewrite all config files."
-            && store.notices[0].detail == cli.rewriteProblem, "a file that MCPScope could not write: \(store.notices)")
-        cli.rewriteProblem = nil
 
         func words(_ states: [String]) throws -> Rewrite {
             Rewrite(try cli.report(states.enumerated().map { ("a", "claude", "\($0)", $1, "a link") }))

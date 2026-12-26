@@ -27,6 +27,8 @@ final class FakeBackend: PartialBackend {
     /// What an import says besides the servers that it added.
     var importWarnings: [String] = [], importSkips: [String] = []
     var risks: [String] = []
+    /// Git shares the .mcp.json of the repos that a scan finds, so Claude Code needs its own settings there.
+    var sharesClaudeFile = false
     var isInstalled = false
     var hasLink = false
     /// The copy of MCPScope that the command starts, when it is not the one of the app.
@@ -47,6 +49,11 @@ final class FakeBackend: PartialBackend {
     var left: [[String: Any]] = [], skipped: [String] = [], files: [[String: Any]] = []
     /// What else it says, and the files of a worktree that could not get the servers of its repo.
     var notes: [String] = [], blocked: [[String: Any]] = []
+    /// Nil as before 0.4.
+    var cliVersion: String? = "0.4.0"
+    /// Why a config file does not have the next change, and why a command can still run.
+    var outdated: String?, stillRuns: String?
+    var switchProblem: String?
     /// The repo that the next one that leaves is a worktree of.
     var worktreeOf = ""
 
@@ -57,6 +64,8 @@ final class FakeBackend: PartialBackend {
     /// A command with a name in here waits for `release()`.
     var held: Set<String> = []
     private var waiting: [CheckedContinuation<Void, Never>] = []
+    /// A command waits now.
+    var waits: Bool { !waiting.isEmpty }
 
     private let stream = AsyncStream.makeStream(of: StreamEvent.self)
 
@@ -75,10 +84,14 @@ final class FakeBackend: PartialBackend {
     private func run(_ command: String) async throws {
         calls.append(command)
         let name = String(command.prefix { $0 != " " })
-        if held.contains(name) { await withCheckedContinuation { waiting.append($0) } }
+        await hold(name)
         // Only this command explains itself before it fails.
         let explanation = name == "trust" ? "This lets Codex trust \(command.dropFirst(6)). Codex then uses all settings in its .codex folder.\n" : ""
         if let text = failures[name] { throw CLIRunnerError.executionFailed(code: 1, stderr: "\(explanation)mcpscope: \(text)\n") }
+    }
+
+    private func hold(_ name: String) async {
+        if held.contains(name) { await withCheckedContinuation { waiting.append($0) } }
     }
 
     private func answer<T: Decodable>(_ json: Any) throws -> T {
@@ -131,7 +144,7 @@ final class FakeBackend: PartialBackend {
             attention += ignoredByCodex.map(rowAboutCodex)
         }
         return try answer([
-            "version": "0.4.0", "manifest_path": "/tmp/manifest.json", "has_legacy_home": hasLegacyHome,
+            "version": "0.4.0", "cli_version": cliVersion ?? NSNull(), "manifest_path": "/tmp/manifest.json", "has_legacy_home": hasLegacyHome,
             "broker_reachable": isRunning, "broker_transport": "unix", "broker_url": "http://127.0.0.1:1",
             "instance_id": isRunning ? instance : "", "revision": isRunning ? revision : 0,
             "socket_path": "/tmp/state/run/mcpscope.sock",
@@ -167,8 +180,8 @@ final class FakeBackend: PartialBackend {
     }
 
     func doctor() async throws -> DoctorReport {
-        try await run("doctor")
         let folders = ignoredByCodex.map { "/tmp/\($0)" }.joined(separator: ", ")
+        try await run("doctor")
         let check = ["name": "codex.trust", "status": "warn", "detail": "missing", "remediation": "",
                      "message": "Codex does not trust these folders yet, so it ignores their settings: \(folders)."]
         return try answer(["ok": true, "checks": folders.isEmpty ? [] : [check]] as [String: Any])
@@ -188,7 +201,16 @@ final class FakeBackend: PartialBackend {
         if exposure == "gateway" { gateway.insert("\(repo)/\(server)") }
         revision += 1
         let isLive = gateway.contains("\(repo)/\(server)")
-        return try answer(["repo": repo, "server": server, "enabled": enabled, "applies_to": isLive ? "live" : "new_sessions"] as [String: Any])
+        return try answer(["repo": repo, "server": server, "enabled": enabled, "applies_to": isLive ? "live" : "new_sessions",
+                           "outdated": outdated ?? NSNull(), "problem": switchProblem ?? NSNull()] as [String: Any])
+    }
+
+    func takeOff(server: String, repo: String) async throws -> ToggleResult {
+        try await run("take off \(repo) \(server)")
+        on[repo]?[server] = nil
+        revision += 1
+        return try answer(["repo": repo, "server": server, "enabled": false, "applies_to": "live",
+                           "outdated": outdated ?? NSNull(), "problem": switchProblem ?? NSNull()] as [String: Any])
     }
 
     func setKill(server: String, killed: Bool) async throws -> KillResult {
@@ -200,13 +222,19 @@ final class FakeBackend: PartialBackend {
 
     func loginBroker(server: String) async throws -> LoginStart {
         try await run("login \(server)")
-        if open.contains(where: { "\($0)-id" == server }) {
+        if open.contains(server) {
             return try answer((refusedCall.map { ["refused_call": $0] } ?? [:]).merging(["sign_in": "not_needed"]) { $1 } as [String: Any])
         }
         return LoginStart(authURL: signInPage, browserOpened: false)
     }
 
     func logoutBroker(server: String) async throws { try await run("logout \(server)") }
+
+    func clearCache(server: String?) async throws -> ClearCacheResult {
+        try await run("clear \(server ?? "")")
+        return try answer(["cleared": 1])
+    }
+
     func removeKeys(of server: String) async throws { try await run("no-key \(server)") }
 
     func storeKey(server: String, header: String, key: String, replacesSignIn: Bool) async throws {
@@ -273,6 +301,10 @@ final class FakeBackend: PartialBackend {
             throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: the config files changed since the audit. "
                 + "Look at them again with: mcpscope audit \(repoPath)")
         }
+        if sharesClaudeFile, !claudeLocalFallback {
+            throw BlockedFiles([FileNote(agent: "claude", path: "\(repoPath)/.mcp.json", reason: "Git tracks this file",
+                                         repair: "mcpscope adopt \(repoPath) --claude-local-fallback")], message: "Git tracks this file")
+        }
         if !dryRun { on[slug] = ["linear": true] }
         var result: [String: Any] = [
             "mode": shadowOnly ? "track_only" : "adopted", "slug": slug, "repo_path": repoPath, "plan_sha256": self.planSHA,
@@ -304,7 +336,8 @@ final class FakeBackend: PartialBackend {
     /// Without `notes`, as in the versions that do not have them.
     func disallow(server: String) async throws -> DisallowResult {
         try await run("disallow \(server)")
-        return try answer(["server": server, "allowed": false, "changed_repos": on.keys.filter { on[$0]?[server] == true }.sorted(), "left": left] as [String: Any])
+        return try answer(["server": server, "allowed": false, "changed_repos": on.keys.filter { on[$0]?[server] == true }.sorted(), "left": left,
+                           "outdated": outdated ?? NSNull(), "still_runs": stillRuns ?? NSNull()] as [String: Any])
     }
 
     func removeServer(name: String) async throws -> RemoveServerResult {
@@ -333,6 +366,8 @@ final class FakeBackend: PartialBackend {
     // MARK: Import and setup
 
     func onboardPlan() async throws -> OnboardPlan {
+        // Like the status, the list is from the moment of the question.
+        let (planSHA, candidates) = (planSHA, candidates)
         try await run("onboard")
         func candidate(_ name: String, _ more: [String: Any]) -> [String: Any] {
             let row: [String: Any] = [
@@ -367,6 +402,7 @@ final class FakeBackend: PartialBackend {
 
     func serviceStatus() async throws -> ServiceStatus {
         // This is none of the `calls`: the store asks it with every look at the setup.
+        await hold("service")
         if let text = failures["service"] { throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: \(text)\n") }
         return try answer(["platform": "darwin", "label": "x", "plist_path": "", "binary_path": "", "installed": isInstalled,
                     "loaded": isInstalled, "socket_alive": isRunning] as [String: Any])

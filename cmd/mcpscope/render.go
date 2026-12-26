@@ -15,6 +15,12 @@ import (
 	"github.com/brandonwie/mcpscope/internal/term"
 )
 
+// renderAnswer is what `render --json` prints.
+type renderAnswer struct {
+	*renderer.Report
+	Error string `json:"error,omitempty"` // it stopped there, so the actions are not all of them
+}
+
 func setupRender(fs *flag.FlagSet) action {
 	path := manifestFlag(fs)
 	repo := fs.String("repo", "", "rewrite only this `repo`, by name or path")
@@ -47,7 +53,11 @@ func setupRender(fs *flag.FlagSet) action {
 			}
 		}
 		if *asJSON && rep != nil { // also next to an error: some files can be written by then
-			err = errors.Join(err, printJSON(rep))
+			answer := renderAnswer{Report: rep}
+			if err != nil {
+				answer.Error = cleanLines(err.Error())
+			}
+			err = errors.Join(err, printJSON(answer))
 		}
 		if err != nil {
 			return err

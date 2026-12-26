@@ -126,9 +126,9 @@ extension AppStore {
 // MARK: - Failures
 
 extension AppStore {
-    /// Why the last try failed. The panel says so at the place where the user clicked.
+    /// Why the last try failed, or what is missing after it. The panel says so at the place where the user clicked.
     package func failure(of item: PendingItem) -> Notice? {
-        notices.last { $0.kind == .error && $0.item == item }
+        notices.last { $0.isBadNews && $0.item == item }
     }
 
     /// Why the button of this line did not help.

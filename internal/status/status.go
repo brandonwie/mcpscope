@@ -80,10 +80,11 @@ type ServerInfo struct {
 	Transport        string   `json:"transport"`
 	AuthTier         string   `json:"auth_tier"`
 	Account          string   `json:"account,omitempty"`
-	BrokerID         string   `json:"broker_id,omitempty"`
+	BrokerID         string   `json:"broker_id,omitempty"` // the ID that the service has for it, also in each request
 	BrokerAlive      bool     `json:"broker_alive"`
 	Killed           bool     `json:"killed"`
 	OAuthStatus      string   `json:"oauth_status,omitempty"`
+	Vendors          []string `json:"vendors,omitempty"` // only these agents may get it. Without any, all may
 }
 
 // Server is one catalog row.
@@ -266,6 +267,7 @@ func (s *Snapshot) addServers(m *manifest.Manifest, live map[string]broker.Serve
 		// Agents reach every other kind of server without the daemon.
 		if srv.UsesDaemonProxy() || srv.Transport == "stdio" {
 			id := srv.EffectiveBrokerID(name)
+			row.BrokerID = id
 			account := "daemon_offline"
 			if st, ok := live[id]; ok {
 				row.addLive(st)
@@ -277,7 +279,7 @@ func (s *Snapshot) addServers(m *manifest.Manifest, live map[string]broker.Serve
 				row.Killed = paused[id]
 			}
 			if srv.UsesDaemonProxy() {
-				row.BrokerID, row.OAuthStatus, row.AccountStatus = id, account, account
+				row.OAuthStatus, row.AccountStatus = account, account
 				if st, ok := live[id]; ok && row.Killed {
 					row.OAuthStatus = st.EffectiveOAuthStatus()
 				}
@@ -337,6 +339,7 @@ func describe(name string, srv manifest.ServerConfig) Server {
 		Transport: srv.Transport,
 		AuthTier:  srv.EffectiveAuthTier(),
 		Account:   srv.Account,
+		Vendors:   srv.Vendors,
 	}}
 	row.EnvNames = slices.AppendSeq([]string{}, maps.Keys(srv.Env))
 	slices.Sort(row.EnvNames)

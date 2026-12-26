@@ -4,10 +4,12 @@ import Foundation
 /// them. The check changes nothing.
 public struct ConfigFilesReport: Codable, Equatable, Sendable {
     public let files: [ConfigFile]
-    /// Why a rewrite broke off, such as a folder that nobody may write to. The files after that one are not in the list.
-    public var problem: String?
+    /// Why the command broke off, such as a folder that nobody may write to. The files after that one are not in the list. Nil when
+    /// it has seen all files, and from an older CLI.
+    public let error: String?
 
     enum CodingKeys: String, CodingKey {
+        case error
         case files = "actions"
     }
 }
@@ -107,6 +109,9 @@ public struct WrongFolder: LocalizedError {
 extension CLIRunner {
     /// Ends with 1 when a file is out of date, and still prints the report.
     public func checkConfigFiles() async throws -> ConfigFilesReport {
-        try await runJSON(["render", "--check", "--json"] + manifestArgs(), timeout: Self.longLimit, allowNonZeroWithStdout: true)
+        let report: ConfigFilesReport = try await runReport(["render", "--check", "--json"] + manifestArgs(), timeout: Self.longLimit)
+        // Nobody may say that all files are fine when some have not had their turn.
+        if let error = report.error { throw CLIRunnerError.executionFailed(code: 1, stderr: error) }
+        return report
     }
 }

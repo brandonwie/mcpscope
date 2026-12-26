@@ -87,6 +87,25 @@ func TestVerifyNamesTheConflictsBehindItsTexts(t *testing.T) {
 	if got, want := kinds(verify("web-app", "notion")), []string{"codex codex_missing_trust_row"}; !slices.Equal(got, want) {
 		t.Errorf("notion: got %q, want %q", got, want)
 	}
+
+	// Codex may not use figma here, so render gives it no entry. A test that wants one would never pass.
+	only := m.Servers["figma"]
+	only.Vendors = []string{"claude"}
+	m.Servers["figma"] = only
+	if err := manifest.Save(manifestPath, m); err != nil {
+		t.Fatal(err)
+	}
+	closed := verify("web-app", "figma")
+	if len(closed.VendorChecks) != 1 || closed.VendorChecks[0].Vendor != "claude" {
+		t.Errorf("only Claude Code can have an entry: %+v", closed.VendorChecks)
+	}
+	if said := strings.Join(closed.Failures, "\n"); strings.Contains(strings.ToLower(said), "codex") {
+		t.Errorf("a failure about an agent that does not get the server: %s", said)
+	}
+	if got, want := kinds(closed), []string{"claude direct_url_bypassing_broker", "codex global_direct_shadows_or_duplicates"}; !slices.Equal(got, want) {
+		t.Errorf("figma for Claude Code alone: got %q, want %q", got, want)
+	}
+
 	out, err := json.Marshal(verify("docs-site", "notion"))
 	if err != nil {
 		t.Fatal(err)

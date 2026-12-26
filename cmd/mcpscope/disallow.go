@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"maps"
@@ -23,9 +24,12 @@ type disallowReport struct {
 	ChangedRepos []string           `json:"changed_repos"` // where it was live and is for new sessions now
 	Left         []migrate.FileNote `json:"left"`          // config files that MCPScope could not give the server
 	Notes        []string           `json:"notes"`         // what else it found out about the config files
+	// The settings have the change in any case. These two say what does not have it yet, and the command ends with an error.
+	StillRuns string `json:"still_runs,omitempty"` // why the command can still run: the service did not take the change
+	Outdated  string `json:"outdated,omitempty"`   // why a config file is still as before
 
 	had      bool  // the service had the permission
-	outdated error // why a config file does not have the change yet
+	outdated error // what Outdated says
 }
 
 func setupDisallow(fs *flag.FlagSet) action {
@@ -45,6 +49,10 @@ func setupDisallow(fs *flag.FlagSet) action {
 		}
 		// Also without a change: the service can have missed the one before.
 		late := reloadService(m.Broker, manifest.DefaultStateDir(), disallowTimeout)
+		if late != nil {
+			late = fmt.Errorf("the command of %s can still run, because %w", args[0], late)
+			r.StillRuns = late.Error()
+		}
 		if *asJSON {
 			if err := printJSON(r); err != nil {
 				return err
@@ -52,10 +60,7 @@ func setupDisallow(fs *flag.FlagSet) action {
 		} else {
 			r.print()
 		}
-		if late != nil {
-			return fmt.Errorf("the command of %s can still run, because %w", args[0], late)
-		}
-		return r.outdated
+		return errors.Join(late, r.outdated)
 	}
 }
 
@@ -97,10 +102,11 @@ func (r *disallowReport) change(path string) error {
 		if err := manifest.Save(path, after); err != nil {
 			return err
 		}
+		var failed error
 		for _, slug := range touched {
 			rep, err := renderer.RenderChange(before, after, slug, renderer.Options{EnsureExclude: true})
 			if err != nil {
-				r.outdated = outdated(err)
+				failed = errors.Join(failed, err)
 				continue
 			}
 			r.Notes = append(r.Notes, rep.News()...)
@@ -109,6 +115,10 @@ func (r *disallowReport) change(path string) error {
 					r.Left = append(r.Left, migrate.FileNote{Agent: a.Vendor, Path: a.Path, Reason: a.Detail, Repair: a.Repair})
 				}
 			}
+		}
+		if failed != nil {
+			r.outdated = outdated(failed)
+			r.Outdated = r.outdated.Error()
 		}
 		return nil
 	})

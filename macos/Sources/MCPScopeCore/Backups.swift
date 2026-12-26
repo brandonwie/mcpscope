@@ -47,6 +47,8 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
     public let restoredAt: String?
     /// The space on the disk. Nil from a CLI that does not say.
     public let sizeBytes: Int64?
+    /// Whether a restore can help, and why not in words for people. The tool refuses the others. Nil from a CLI that does not say.
+    public let isRestorable: Bool?, whyNot: String?
 
     public var date: Date? { Date(goTimestamp: createdAt) }
     public var restoredDate: Date? { restoredAt.flatMap(Date.init(goTimestamp:)) }
@@ -98,6 +100,8 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
         case completedAt = "completed_at"
         case restoredAt = "restored_at"
         case sizeBytes = "size_bytes"
+        case isRestorable = "can_restore"
+        case whyNot = "why_not"
     }
 }
 

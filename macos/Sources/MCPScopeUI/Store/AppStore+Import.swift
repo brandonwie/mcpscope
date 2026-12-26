@@ -63,7 +63,7 @@ extension AppStore {
     /// does this by itself.
     @discardableResult
     public func loadImports() -> Task<Void, Never> {
-        load(\.imports) { [self] in try await readImports() }
+        load(\.imports) { [self] in try await settled { try await readImports() } }
     }
 
     private func readImports() async throws -> ImportDraft {

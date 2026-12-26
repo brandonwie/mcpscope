@@ -138,7 +138,7 @@ func shownConfig(m *manifest.Manifest) manifest.Manifest {
 	for name, srv := range m.Servers {
 		srv.AuthTier, srv.StdioMode, srv.BrokerID = srv.EffectiveAuthTier(), srv.EffectiveStdioMode(), srv.EffectiveBrokerID(name)
 		srv.Headers, srv.Env = withoutValues(srv.Headers), withoutValues(srv.Env)
-		srv.OAuth, srv.CacheMode, srv.StartupTimeout, srv.AccessContract, srv.Vendors, srv.Notes = nil, "", 0, "", nil, ""
+		srv.OAuth, srv.CacheMode, srv.StartupTimeout, srv.AccessContract, srv.Notes = nil, "", 0, "", ""
 		srv.BeforeKey = nil
 		shown.Servers[name] = srv
 	}

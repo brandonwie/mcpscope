@@ -68,8 +68,20 @@ extension AppStore {
 
     func report(_ error: any Error, as failure: String, about item: PendingItem) {
         guard !(error is CancellationError) else { return }
-        let text = describe(error), review = text.contains("mcpscope adopt ") ? connectedRepo(of: item) : nil
-        post(.error, failure + ".", detail: singleFile(review == nil ? text : withoutRepairs(text)), about: item, review: review)
+        explain(.error, failure + ".", describe(error), about: item)
+    }
+
+    /// The settings have the switch. A file and the service can fall behind independently.
+    func warn(_ done: String, about item: PendingItem, after result: ToggleResult) {
+        let reasons = [result.problem, result.outdated].compactMap { $0?.withCapital.withoutCommands }
+        guard !reasons.isEmpty else { return }
+        let missing = result.problem == nil ? "not every config file is up to date" : "the service has not confirmed the change"
+        explain(.warning, "\(done), but \(missing).", reasons.joined(separator: "\n"), about: item)
+    }
+
+    private func explain(_ kind: Notice.Kind, _ text: String, _ reason: String, about item: PendingItem) {
+        let review = repoToReview(for: item, after: reason)
+        post(kind, text, detail: singleFile(review == nil ? reason : withoutRepairs(reason)), about: item, review: review)
     }
 
     /// Review does what the command behind a file or in the last line says.
@@ -87,7 +99,8 @@ extension AppStore {
     }
 
     /// The repo that this is about. When the tool names the command that connects it again, the Connect page can do the same.
-    private func connectedRepo(of item: PendingItem) -> String? {
+    private func repoToReview(for item: PendingItem, after text: String) -> String? {
+        guard text.contains("mcpscope adopt ") else { return nil }
         switch item {
         case let .repo(slug), let .serverInRepo(_, slug): return repo(slug)?.slug
         default: return nil
@@ -128,12 +141,14 @@ extension AppStore {
         // The panel cannot show a question: a dialog takes the focus from the panel, and that closes it.
         let isInWindow = visible.contains(.window) && !visible.contains(.panel)
         if !isInWindow { show(place(of: item)) }
-        let open = [confirmation].compactMap { $0 } + waitingQuestions
-        guard !open.contains(where: { $0.title == title && $0.item == item }) else { return }
+        guard !questions.contains(where: { $0.title == title && $0.item == item }) else { return }
         waitingQuestions.append(Confirmation(title: title, message: (news.map { $0 + "\n\n" } ?? "") + message, command: command, button: button,
                                              isDestructive: isDestructive, hasNews: news != nil, item: item, action: action))
         askNext()
     }
+
+    /// The open question and those that wait behind it.
+    var questions: [Confirmation] { [confirmation].compactMap { $0 } + waitingQuestions }
 
     /// Only when the window has let go of the last question. Otherwise macOS keeps the text of that one on the screen and gives it
     /// the button of the new one.

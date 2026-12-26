@@ -17,6 +17,8 @@ import (
 type listedBackup struct {
 	migrate.BackupRecord
 	SizeBytes  int64    `json:"size_bytes"`
+	CanRestore bool     `json:"can_restore"`
+	WhyNot     string   `json:"why_not,omitempty"`      // for a person, when it cannot
 	OnlyCopyOf []string `json:"only_copy_of,omitempty"` // what the owner has nowhere else
 }
 
@@ -51,7 +53,11 @@ func setupBackups(fs *flag.FlagSet) action {
 		if *asJSON {
 			sized := make([]listedBackup, len(list))
 			for i, b := range list {
-				sized[i] = listedBackup{b, migrate.BackupSize(*stateDir, b.ID), only[b.ID]}
+				why, _ := whyNotRestored(b, list)
+				sized[i] = listedBackup{BackupRecord: b, SizeBytes: migrate.BackupSize(*stateDir, b.ID), CanRestore: why == "", OnlyCopyOf: only[b.ID]}
+				if why != "" {
+					sized[i].WhyNot = "There is nothing to restore. This change did not finish, and " + why + "."
+				}
 			}
 			return printJSON(sized)
 		}

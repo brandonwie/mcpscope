@@ -66,9 +66,11 @@ extension BackupRecord {
     /// What happened to the change later. The backup of a restore can only undo that restore.
     var restoredWord: String { kind == "restore" ? "Undone" : "Restored" }
 
-    /// Whether a restore can help. A change that was taken back leaves nothing to restore. When a later change of the
-    /// same thing has worked, a restore of the failed one could only break what works now.
+    /// Whether a restore can help. The tool says it since version 0.4. For an older one: a change that was taken back leaves
+    /// nothing to restore. When a later change of the same thing has worked, a restore of the failed one could only break
+    /// what works now.
     public func canRestore(among all: [BackupRecord]) -> Bool {
+        if let isRestorable { return isRestorable }
         switch outcome {
         case .finished: return true
         case .takenBack: return false
@@ -83,6 +85,7 @@ extension BackupRecord {
 
     /// What a restore does, for the page. The question before it says more.
     public func explanation(canRestore: Bool) -> String {
+        if !canRestore, let whyNot { return whyNot }
         switch (outcome, reason) {
         case (.finished, .lostServers):
             let isOne = lostServers.count == 1, isOneFile = files.count == 1

@@ -15,24 +15,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var settingsWindow = WindowController(.settings, store: store) { [unowned self] in
         .settings(store: store, loginItem: loginItem)
     }
+    /// The app waits for its last changes, and then all of them are written.
+    private var isQuitting = false, isReadyToQuit = false
+    /// When the user began to log out or to shut the Mac down.
+    private var sessionEnd: Date?
 
     // MARK: - Start
 
+    private var earlierCopy: NSRunningApplication?
+    private var firstLink: URL?
+
     func applicationWillFinishLaunching(_ notification: Notification) {
+        // A copy with its own state folder can run alongside the regular one.
+        if service.supportsLaunchAgent, let id = Bundle.main.bundleIdentifier {
+            let current = NSRunningApplication.current.launch
+            earlierCopy = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+                .filter { !$0.isTerminated && $0.launch.precedes(current) }
+                .min { $0.launch.precedes($1.launch) }
+        }
+        if earlierCopy == nil { installMenus() }
+    }
+
+    private func installMenus() {
         menu.install()
         // The icon is there at once. It does not wait for the service.
         _ = statusItem
     }
 
     func application(_ application: NSApplication, open links: [URL]) {
-        if let link = links.first { store.open(link) }
+        if earlierCopy != nil { firstLink = links.first }
+        else if let link = links.first { store.open(link) }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let background = LoginItem.startsAppNow || CommandLine.arguments.contains("--background")
+        if let other = earlierCopy {
+            if !other.isTerminated {
+                if let request = other.launch.request(link: firstLink, background: background) {
+                    do { _ = try request.sendEvent(options: [.noReply, .neverInteract], timeout: 1) }
+                    catch { other.activate(from: .current, options: []) }
+                }
+                NSApp.terminate(nil)
+                return
+            }
+            // The other copy quit between the two launch events.
+            earlierCopy = nil
+            installMenus()
+            if let firstLink { store.open(firstLink) }
+        }
         store.start()
-        // At login and for the installer the icon is enough. A link that starts the app comes before this
-        // moment, and has opened a window already.
-        guard !LoginItem.startsAppNow, !CommandLine.arguments.contains("--background"), !activator.hasWindow else { return }
+        guard !background, !activator.hasWindow else { return }
         Task { await openFirstWindow() }
     }
 
@@ -55,7 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if !activator.hasReopenedApp { openWindow() }
+        if earlierCopy == nil, !activator.hasReopenedApp { openWindow() }
         return false
     }
 
@@ -63,22 +95,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - End
 
-    /// Log out, shut down and the installer end the app at once. The Dock sends its Quit in the same way, but
-    /// there a person has chosen it.
+    /// The app first writes what the user has seen on the screen. The Dock sends its Quit in the same way as the installer, but there
+    /// a person has chosen it, who can also say what happens to the service.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard service.ownsService, isQuitFromDock else { return .terminateNow }
-        quit()
+        if earlierCopy != nil || isReadyToQuit { return .terminateNow }
+        if isEndOfSession { return endWithSession() }
+        if service.ownsService, quitSender == "com.apple.dock" {
+            quit()
+        } else if store.isChanging {
+            quitAfterChanges()
+        } else {
+            return .terminateNow
+        }
         return .terminateCancel
     }
 
-    private var isQuitFromDock: Bool {
-        guard let event = NSAppleEventManager.shared().currentAppleEvent, event.eventID == AEEventID(kAEQuitApplication),
-              let sender = event.attributeDescriptor(forKeyword: AEKeyword(keySenderPIDAttr))?.int32Value else { return false }
-        return NSRunningApplication(processIdentifier: sender)?.bundleIdentifier == "com.apple.dock"
+    /// Nobody wants to wait for this app at a logout or a shutdown, and a Cancel would stop that. So the changes get five seconds,
+    /// and the next start tells what is missing.
+    private func endWithSession() -> NSApplication.TerminateReply {
+        guard store.isChanging, sessionEnd == nil else { return .terminateNow }
+        let start = Date()
+        sessionEnd = start
+        // macOS waits for the answer in a run loop of its own. This timer runs in it no matter what the main actor does.
+        RunLoop.main.add(Timer(timeInterval: 0.05, repeats: true) { [store] timer in
+            MainActor.assumeIsolated {
+                guard !store.isChanging || start.timeIntervalSinceNow < -5 else { return }
+                timer.invalidate()
+                NSApp.reply(toApplicationShouldTerminate: true)
+            }
+        }, forMode: .common)
+        return .terminateLater
+    }
+
+    /// The question of another program to quit. Nil for the Quit of this app.
+    private var quitEvent: NSAppleEventDescriptor? {
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        return event?.eventID == AEEventID(kAEQuitApplication) ? event : nil
+    }
+
+    private var quitSender: String? {
+        let sender = quitEvent?.attributeDescriptor(forKeyword: AEKeyword(keySenderPIDAttr))?.int32Value
+        return sender.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
+    }
+
+    /// Log out, restart and shut down. Only for these the event has a reason, and they come from the login window.
+    private var isEndOfSession: Bool {
+        let reason = AEKeyword(kAEQuitReason)
+        return quitEvent?.attributeDescriptor(forKeyword: reason) != nil || quitEvent?.paramDescriptor(forKeyword: reason) != nil
+            || quitSender == "com.apple.loginwindow"
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        store.stop()
+        guard earlierCopy == nil else { return }
+        store.stop(sessionEnded: sessionEnd)
         service.stopIfOwned()
     }
 }
@@ -120,15 +189,15 @@ extension AppDelegate: AppHost {
     /// Asks once when the service would stop with the app.
     func quit() {
         closePanel()
-        guard service.ownsService else { return NSApp.terminate(nil) }
+        guard service.ownsService else { return quitAfterChanges() }
         // The question comes after the current event. It would block the main actor from inside of a task.
         RunLoop.main.perform(inModes: [.common]) { [self] in MainActor.assumeIsolated { askToQuit() } }
     }
 
     private func askToQuit() {
-        guard NSApp.modalWindow == nil else { return }
+        guard NSApp.modalWindow == nil, !isQuitting else { return }
         let question = store.quitQuestion, alert = NSAlert()
-        var answers: [(title: String, action: () -> Void)] = [("Quit", { NSApp.terminate(nil) }), ("Cancel", {})]
+        var answers: [(title: String, action: () -> Void)] = [("Quit", quitAfterChanges), ("Cancel", {})]
         if question.offersToKeepService { answers.insert(("Keep Service Running and Quit", keepServiceAndQuit), at: 0) }
         alert.messageText = question.title
         alert.informativeText = question.text
@@ -138,11 +207,25 @@ extension AppDelegate: AppHost {
         if answers.indices.contains(button) { answers[button].action() }
     }
 
+    /// The app stays when the service does not answer without it.
     private func keepServiceAndQuit() {
+        store.setKeepsRunning(true)
+        quitAfterChanges()
+    }
+
+    private func quitAfterChanges() {
+        guard !isQuitting else { return }
+        isQuitting = true
         Task {
-            await store.setKeepsRunning(true).value
-            // The window says why it did not work.
-            if store.keepsRunning { NSApp.terminate(nil) } else { openWindow() }
+            isReadyToQuit = await store.finishChanges()
+            if isReadyToQuit { NSApp.terminate(nil) }
+            // The app is still here, so the user has to do something first.
+            (isQuitting, isReadyToQuit) = (false, false)
         }
     }
+}
+
+
+private extension NSRunningApplication {
+    var launch: AppLaunch { AppLaunch(pid: processIdentifier, date: launchDate) }
 }

@@ -18,6 +18,8 @@ public final class ActivityLog {
     /// The recent requests were there once. Before that an empty list says nothing.
     public internal(set) var hasLoaded = false
     public static let limit = 500
+    /// The ID of the newest look at the recent requests. An older one can end later, and only its requests count.
+    @ObservationIgnored fileprivate var newestLoad = 0
 
     @ObservationIgnored private var waiting: [ActivityEvent] = []
     @ObservationIgnored private var flush: Task<Void, Never>?
@@ -48,13 +50,16 @@ extension AppStore {
     /// connects, so call it only to try again after `activity.error`.
     @discardableResult
     public func loadActivity() -> Task<Void, Never> {
-        activity.isLoading = true
+        let id = nextID()
+        (activity.isLoading, activity.newestLoad) = (true, id)
         return Task {
-            do {
-                activity.merge(try await backend.activity())
-                (activity.error, activity.hasLoaded) = (nil, true)
-            } catch {
-                activity.error = describe(error)
+            let answer: Result<[ActivityEvent], any Error>
+            do { answer = .success(try await backend.activity()) } catch { answer = .failure(error) }
+            if case let .success(events) = answer { activity.merge(events) }
+            guard activity.newestLoad == id else { return }
+            switch answer {
+            case .success: (activity.error, activity.hasLoaded) = (nil, true)
+            case let .failure(error): activity.error = describe(error)
             }
             activity.isLoading = false
         }

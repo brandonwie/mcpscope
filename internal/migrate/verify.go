@@ -152,6 +152,9 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 		rep.Verdict = "FAILED"
 		rep.Failures = append(rep.Failures, msg)
 	}
+	// Such an agent gets no entry, so none can be missing. The gateway serves all agents of the repository.
+	closed := func(agent string) bool { return !gateway && !sc.AllowsVendor(agent) }
+	agents := slices.DeleteFunc(slices.Clone(repoCfg.Vendors), closed)
 
 	// Stage 1: Verify rendered vendor files read back from disk (URL + Bearer header) + anti-shadow audit.
 	if opts.StateDir == "" {
@@ -162,7 +165,7 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 	if len(repoCfg.Vendors) == 0 {
 		rep.Warnings = append(rep.Warnings, "repo is in Track-Only mode (vendors=[]); no rendered stubs checked")
 	}
-	for _, v := range repoCfg.Vendors {
+	for _, v := range agents {
 		var chk VendorConfigCheck
 		if v == "claude" && renderer.UsesClaudeSettings(repoCfg, repoAbs) {
 			dir := opts.ClaudeConfigDir
@@ -231,12 +234,15 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 			switch c.Code {
 			case "direct_url_bypassing_broker", "wrong_broker_endpoint", "global_direct_shadows_or_duplicates", "codex_does_not_start", "own_key_in_codex", "off_in_codex":
 				rep.Conflicts = append(rep.Conflicts, c)
-				if !slices.Contains(repoCfg.Vendors, c.Vendor) {
+				if !slices.Contains(agents, c.Vendor) {
 					rep.Warnings = append(rep.Warnings, c.Message)
 					continue
 				}
 				fail(c.Message)
 			case "claude_project_entry_shadows", "codex_missing_trust_row":
+				if closed(c.Vendor) {
+					continue
+				}
 				rep.Conflicts = append(rep.Conflicts, c)
 				rep.Warnings = append(rep.Warnings, c.Message)
 			}

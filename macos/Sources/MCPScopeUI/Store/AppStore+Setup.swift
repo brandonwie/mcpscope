@@ -43,9 +43,8 @@ extension AppStore {
     /// Whether to offer that toggle. Not for an app on a private state folder.
     public var canKeepRunning: Bool { daemon?.supportsLaunchAgent ?? false }
 
-    /// Keeps the service running without the app, or lets it stop together with the app. The task ends
-    /// when the service answers again, so an app that wants to quit can wait for it and then read
-    /// `keepsRunning`.
+    /// Keeps the service running without the app, or lets it stop together with the app. The change ends
+    /// when the service answers again, so an app that wants to quit can wait with `finishChanges()`.
     @discardableResult
     public func setKeepsRunning(_ on: Bool) -> Task<Void, Never> {
         guard let daemon, daemon.supportsLaunchAgent else { return Task {} }
@@ -65,10 +64,9 @@ extension AppStore {
 
     private func runService(_ failure: String, edit: Edit? = nil,
                             _ work: @escaping @MainActor () async throws -> Void) -> Task<Void, Never> {
-        isServiceStarting = true
+        serviceStarts += 1
         return change(.global(.service), failure: failure, edit: edit) { [self] in
-            isServiceStarting = true
-            defer { isServiceStarting = false }
+            defer { serviceStarts -= 1 }
             do {
                 try await work()
             } catch {
@@ -143,7 +141,7 @@ extension AppStore {
     @discardableResult
     public func clearCache(of server: String? = nil) -> Task<Void, Never> {
         change(.global(.cache), failure: "Could not clear the cache") { [self] in
-            let count = try await backend.clearCache(server: server.map { self.server($0)?.brokerKey ?? $0 }).cleared
+            let count = try await backend.clearCache(server: server.map(wordForTool)).cleared
             guard count > 0 else { return post(.info, "Nothing was cached.", about: .global(.cache)) }
             post(.success, "Cleared \(count) cached \(count == 1 ? "answer" : "answers").", about: .global(.cache))
         }
@@ -163,8 +161,8 @@ extension AppStore {
         let item = PendingItem.global(.migration)
         return change(item, failure: "Could not move the files of the old version") { [self] in
             let result = try await backend.migrateHome(dryRun: false)
-            isServiceStarting = daemon != nil
-            defer { isServiceStarting = false }
+            serviceStarts += 1
+            defer { serviceStarts -= 1 }
             // The service must open the files at their new place.
             let warning = await daemon?.restartAfterMigration(using: backend)
             let count = result.migratedFiles.count, skipped = result.skipped.count

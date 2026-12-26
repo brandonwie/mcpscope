@@ -17,6 +17,7 @@ public final class AppPreferences {
         public static let panelListHeight = "panel.listHeight"
         public static let windowSection = "window.section"
         public static let showsInspector = "window.showsInspector"
+        public static let unfinishedChanges = "unfinishedChanges"
     }
 
     /// The menu bar icon is there. On by default. Without it, opening the app again shows the window, so the
@@ -50,6 +51,11 @@ public final class AppPreferences {
         didSet { defaults.set(showsInspector, forKey: Key.showsInspector) }
     }
 
+    /// What the app could not write any more before it ended, one sentence for each change. The next start tells it once.
+    var unfinishedChanges: [String] {
+        didSet { if unfinishedChanges != oldValue { defaults.set(unfinishedChanges, forKey: Key.unfinishedChanges) } }
+    }
+
     @ObservationIgnored private let defaults: UserDefaults
 
     /// Tests pass their own suite, so that they never touch the settings of the user.
@@ -62,6 +68,7 @@ public final class AppPreferences {
         panelListHeight = defaults.object(forKey: Key.panelListHeight) as? Double
         windowSection = defaults.string(forKey: Key.windowSection).flatMap(Route.Section.init) ?? .overview
         showsInspector = defaults.object(forKey: Key.showsInspector) as? Bool ?? true
+        unfinishedChanges = defaults.object(forKey: Key.unfinishedChanges) as? [String] ?? []
     }
 
     /// Where the user was last in this section.

@@ -16,9 +16,11 @@ extension AppStore {
                 let rewrite = Rewrite(try await backend.render(repo: slug))
                 if let detail = rewrite.detail { return post(.warning, rewrite.title, detail: detail, about: item) }
             } catch {
-                let files = try? await backend.checkConfigFiles().files.filter { $0.repo == slug && $0.isLeftAlone }
-                guard let files, !files.isEmpty else { throw error }
+                let all = try? await backend.checkConfigFiles().files.filter { $0.repo == slug }
+                guard let files = all?.filter(\.isLeftAlone), !files.isEmpty else { throw error }
                 refusedFiles[slug] = files
+                // MCPScope may write a file that is still out of date, so something else has stopped it.
+                if all?.contains(where: { $0.state == .outOfDate }) == true { throw error }
                 return post(.error, failure + ".", detail: files.whyRefused, about: item, review: slug)
             }
             post(.success, "The config files of \(slug) are up to date.", about: item)

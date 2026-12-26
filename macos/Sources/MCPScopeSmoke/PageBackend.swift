@@ -80,6 +80,10 @@ final class PageBackend: PartialBackend {
     /// Like the real command, this one ends with an error when it has left a file alone.
     func render(repo: String) async throws -> ConfigFilesReport {
         try run("render \(repo)")
+        // A refusal leaves the other files of this repository up to date.
+        for i in files.indices where files[i].repo == repo && ["drift", "would_update"].contains(files[i].status) {
+            files[i].status = "unchanged"
+        }
         if files.contains(where: { $0.repo == repo && $0.status.hasPrefix("refused") }) {
             throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: could not write 1 file\n")
         }
@@ -93,13 +97,11 @@ final class PageBackend: PartialBackend {
             return file
         }
         try run("render")
-        var said = try report(rewrite)
-        said.problem = rewriteProblem
-        return said
+        return try report(rewrite, problem: rewriteProblem)
     }
 
-    func report(_ files: [File]) throws -> ConfigFilesReport {
-        try answer(["actions": files.map {
+    func report(_ files: [File], problem: String? = nil) throws -> ConfigFilesReport {
+        var report: [String: Any] = ["actions": files.map {
             let path = "\($0.repo)/\($0.path)"
             var row: [String: Any] = ["repo": $0.repo, "vendor": $0.agent, "path": "/tmp/\(path)", "status": $0.status,
                                       "detail": $0.detail, "exposed": exposed.contains(path)]
@@ -108,7 +110,9 @@ final class PageBackend: PartialBackend {
                 row["effect"] = repair.effect
             }
             return row
-        }])
+        }]
+        report["error"] = problem
+        return try answer(report)
     }
 
     func audit(repoPath: String?) async throws -> AuditReport {

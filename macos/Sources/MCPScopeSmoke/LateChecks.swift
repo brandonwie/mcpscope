@@ -111,12 +111,11 @@ extension MCPScopeSmoke {
     private static func checkListAfterImport() async throws {
         let cli = FakeBackend(), store = await store(cli)
         await store.loadImports().value
-        (cli.held, cli.calls) = (["onboard"], [])
+        (cli.held, cli.calls, cli.candidates) = (["onboard"], [], [])
         store.importSelected()
         try await eventually("a look at the new list") { cli.calls.contains("onboard") && store.notices.last?.backupID == "backup-2" }
         for _ in 0..<200 { await Task.yield() }
         try expect(store.isPending(.global(.importing)), "no button for a list that is used up: \(cli.calls)")
-        cli.candidates = []
         cli.release()
         try await eventually("the end of the import") { !store.isPending(.global(.importing)) }
         try expect(store.imports.value?.selected.isEmpty == true, "the new list comes with the end of the import")

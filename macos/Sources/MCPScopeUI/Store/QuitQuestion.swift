@@ -1,3 +1,5 @@
+import Foundation
+
 /// The question before the app quits together with the service that it has started.
 public struct QuitQuestion: Equatable, Sendable {
     public let title = "Quit MCPScope?"
@@ -18,5 +20,25 @@ extension AppStore {
             offersToKeepService: canKeepRunning && obstacle == nil,
             isDestructive: obstacle != nil
         )
+    }
+
+    /// Waits until everything is written that the user has seen on the screen, also what he changes meanwhile. False when the app has
+    /// to stay, because a change did not work or asks something. The window is open then, and it says so.
+    public func finishChanges() async -> Bool {
+        let start = Date(), asked = questions.map(\.id)
+        let news = Notice(kind: .info, text: "MCPScope quits as soon as your last changes are written.", detail: nil, item: nil, backupID: nil)
+        let late = Task {
+            try? await Task.sleep(for: timing.quit)
+            guard !Task.isCancelled else { return }
+            notices.append(news)
+            host?.openWindow()
+        }
+        await changesEnd()
+        late.cancel()
+        dismiss(news)
+        let hasNews = notices.contains { $0.isBadNews && $0.date >= start }
+        guard hasNews || questions.contains(where: { !asked.contains($0.id) }) else { return true }
+        host?.openWindow()
+        return false
     }
 }

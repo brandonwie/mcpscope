@@ -50,10 +50,11 @@ extension RemoveRepoResult {
 
 extension DisallowResult {
     func lines(reviewed: String?) -> [String] {
-        (changedRepos.isEmpty ? [] : ["Agents in \(changedRepos.inWords) start it themselves, in new sessions."])
+        [stillRuns?.withCapital, changedRepos.isEmpty ? nil : "Agents in \(changedRepos.inWords) start it themselves, in new sessions.",
+         outdated?.withCapital].compactMap { $0 }
             + (left ?? []).map { $0.line(without: server, reviewed: reviewed) } + (notes ?? [])
     }
-    var isIncomplete: Bool { left?.isEmpty == false || notes?.isEmpty == false }
+    var isIncomplete: Bool { left?.isEmpty == false || notes?.isEmpty == false || stillRuns != nil || outdated != nil }
 }
 
 extension RemoveServerResult {

@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import MCPScopeCore
 import MCPScopeUI
 
@@ -105,6 +105,21 @@ extension MCPScopeSmoke {
         for line in ["", "mcpscope: not json", #"{"type":"party"}"#, #"{"type":"activity"}"#, "[]"] {
             try expect(event(line) == nil, "no event from: \(line)")
         }
+    }
+
+    static func checkSecondLaunch() throws {
+        // Build the events only. No copy of the app runs in these checks.
+        let date = Date(), first = AppLaunch(pid: 42, date: date), second = AppLaunch(pid: 21, date: date.addingTimeInterval(1))
+        try expect(first.precedes(second) && !second.precedes(first) && !first.precedes(first), "the earliest copy keeps the service")
+        try expect(first.precedes(AppLaunch(pid: 43, date: date)), "one winner even when two copies start together")
+        try expect(first.request(link: nil, background: true) == nil, "no window at login")
+        try expect(first.request(link: nil, background: false)?.eventID == AEEventID(kAEReopenApplication), "a window of the first copy")
+        let link = try value(of: URL(string: "mcpscope://show/repos/web-app"))
+        let request = first.request(link: link, background: false)
+        try expect(request?.eventID == AEEventID(kAEGetURL) && request?.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue == link.absoluteString,
+                   "the first copy gets the link too")
+        let unknown = URL(string: "https://example.com")
+        try expect(first.request(link: unknown, background: true) == nil, "only a link into MCPScope")
     }
 
     @MainActor

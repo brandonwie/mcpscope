@@ -80,10 +80,11 @@ package final class PanelModel {
         let visible = lines.prefix(1) + furtherLines, rows = Set(rows)
         let known = Set(visible.compactMap { store.failure(of: $0.line)?.id })
         return store.notices.filter { notice in
-            guard notice.kind == .error, !known.contains(notice.id) else { return false }
+            guard notice.isBadNews, !known.contains(notice.id) else { return false }
             switch notice.item {
             case let .serverInRepo(server, repo)?: return !rows.contains(.server(server, repo: repo))
-            case .server?, .global(.service)?, .global(.migration)?: return true
+            // Without an item it is about the changes that the app could not write before it had to quit.
+            case .server?, .global(.service)?, .global(.migration)?, nil: return true
             default: return false
             }
         }

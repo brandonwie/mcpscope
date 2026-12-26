@@ -33,7 +33,8 @@ public protocol AppHost: AnyObject {
     func openSettings()
     /// Closes the menu bar panel, for example after it has opened the window.
     func closePanel()
-    /// Quits the app. The app first asks what happens to a service that it runs itself.
+    /// Quits the app. The app first asks what happens to a service that it runs itself, and it waits for the changes that are not
+    /// written yet.
     func quit()
     /// Opens a web page in the browser.
     func open(_ page: URL)

@@ -22,6 +22,10 @@ extension AppStore {
             return HealthFinding(id: "files.exposed \(repo)", glyph: .problem, title: item.title, detail: detail,
                                  places: files.map(place), repair: button, command: item.command.isEmpty ? nil : item.command)
         }
+        // The two commands look separately. A list of files cannot explain why the other look broke off.
+        if check.result == .failure, check.message?.hasPrefix("MCPScope could not check the config files:") == true {
+            found.append(HealthFinding(check))
+        }
         if !old.isEmpty {
             let repos = Set(old.map(\.repo)).sorted().inWords
             found.append(HealthFinding(id: "files.old", glyph: .problem, title: ConfigFile.outOfDate(old.count),

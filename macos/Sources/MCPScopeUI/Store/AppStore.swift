@@ -19,7 +19,8 @@ import Observation
 /// ## Changing
 ///
 /// Call a method. It returns at once, so the action of a button or the setter of a toggle can call it
-/// directly. Changes run one after the other in the order of the calls, and none is ever dropped.
+/// directly. Changes run one after the other in the order of the calls, and none is ever dropped. Before the app quits, it
+/// waits for them with `finishChanges()`.
 ///
 /// - A switch (`setServer`, `setPaused`, `setKeepsRunning`, …) shows its new position at once. When the
 ///   change fails, the switch goes back and an error notice says why.
@@ -68,7 +69,9 @@ public final class AppStore {
     /// How the store learns about changes.
     public internal(set) var connection: Connection = .connecting
     /// The app starts or restarts the service at this moment.
-    public internal(set) var isServiceStarting = false
+    public var isServiceStarting: Bool { serviceStarts > 0 }
+    /// The starts that wait or run. Two can overlap, because the user can click Restart while the app still launches.
+    var serviceStarts = 0
     /// The service has started a moment ago. A server that it does not know yet is no problem then.
     public private(set) var isServiceNew = false
 
@@ -107,7 +110,7 @@ public final class AppStore {
     var switches: [SwitchUndo] = []
     /// The switch whose message the user has seen. It must not come back on the next page. Undo still works.
     var seenSwitch: SwitchUndo.ID?
-    var newSessionSwitches: Set<ServerInRepo> = []
+    private(set) var newSessionSwitches: Set<ServerInRepo> = []
     /// The server whose key the user wants to enter. The Servers page shows the form and sets it to nil.
     public var keyRequest: String?
 
@@ -139,11 +142,13 @@ public final class AppStore {
 
     // MARK: - Machinery
 
-    /// What the CLI has confirmed. The public properties are this plus `edits`.
+    /// What the CLI has confirmed. The public properties are this plus the edits of `openChanges`.
     struct Facts {
         var snapshot: StatusSnapshot?
         var service: ServiceStatus?
         var cliLink: CLILinkStatus?
+        /// The servers whose last switch only new sessions of the agents see.
+        var newSessionSwitches: Set<ServerInRepo> = []
     }
     typealias Edit = (inout Facts) -> Void
 
@@ -158,8 +163,9 @@ public final class AppStore {
     @ObservationIgnored let timing: Timing
 
     @ObservationIgnored var confirmed = Facts()
-    /// Switches that show their new position before the CLI has answered, oldest first.
-    @ObservationIgnored private var edits: [(id: Int, apply: Edit)] = []
+    /// The changes that wait or run, oldest first. A switch shows its new position already, and `failure` says what is missing
+    /// when the change never ends.
+    @ObservationIgnored private var openChanges: [(id: Int, edit: Edit?, failure: String)] = []
     private var pending: [PendingItem: Int] = [:]
     var signIns: [String: OpenSignIn] = [:]
     @ObservationIgnored var signInTimers: [String: Task<Void, Never>] = [:]
@@ -168,10 +174,12 @@ public final class AppStore {
     @ObservationIgnored private var lastID = 0
     @ObservationIgnored private var lastChange: Task<Void, Never>?
     @ObservationIgnored private var changesDone = 0
-    @ObservationIgnored private var loads: [AnyKeyPath: (id: Int, task: Task<Void, Never>)] = [:]
+    /// The newest load of each result. `change` is the one that it still has to wait for.
+    @ObservationIgnored private var loads: [AnyKeyPath: (id: Int, task: Task<Void, Never>, change: Task<Void, Never>?, hasBegun: Bool)] = [:]
 
-    @ObservationIgnored private var reloading: Task<Void, Never>?
-    @ObservationIgnored private var reloadAgain = false
+    /// The last read of the state, and the one that has not begun yet.
+    @ObservationIgnored private var lastRead: Task<Void, Never>?
+    @ObservationIgnored private var nextRead: Task<Void, Never>?
     @ObservationIgnored private var wantsSetup = false
     @ObservationIgnored private var newestRevision: [String: UInt64] = [:]
     @ObservationIgnored private var didLookForImports = false
@@ -223,13 +231,14 @@ public final class AppStore {
     @discardableResult
     public func start() -> Task<Void, Never> {
         if let starting { return starting }
-        isServiceStarting = daemon != nil
+        if daemon != nil { serviceStarts += 1 }
+        tellUnfinishedChanges()
         let first = reload(includingSetup: true)
         let task = Task {
             await bringUp()
             await first.value
             guard !Task.isCancelled else { return }
-            isServiceStarting = false
+            if daemon != nil { serviceStarts -= 1 }
             listen()
             await reload(includingSetup: true).value
         }
@@ -243,18 +252,39 @@ public final class AppStore {
         whyItEnded = daemon?.whyItEnded
     }
 
-    /// Stops the listener and the timers. Call it when the app quits. A change that already runs still
-    /// finishes.
-    public func stop() {
+    /// Stops the listener and the timers. Call it when the app quits, after `finishChanges()`.
+    /// - Parameter end: When the user began to log out or to shut the Mac down. Then the app has to go before every change is
+    ///   written, and nobody reads why one did not work. The next start tells both.
+    public func stop(sessionEnded end: Date? = nil) {
         for task in [starting, listening, polling, debounce, settling] { task?.cancel() }
         (starting, listening, polling, debounce, settling) = (nil, nil, nil, nil, nil)
         cancelScan()
+        let failed = end.map { end in notices.filter { $0.isBadNews && $0.date >= end }.map(\.text) } ?? []
+        preferences.unfinishedChanges = failed + openChanges.map { $0.failure + "." }
+    }
+
+    private func tellUnfinishedChanges() {
+        let changes = preferences.unfinishedChanges
+        guard !changes.isEmpty else { return }
+        preferences.unfinishedChanges = []
+        let isOne = changes.count == 1
+        post(.error, "MCPScope had to quit during your last \(isOne ? "change" : "changes"). Check if you have to repeat \(isOne ? "it" : "them").",
+             detail: changes.joined(separator: "\n"))
+    }
+
+    /// Some changes are not written yet.
+    public var isChanging: Bool { !openChanges.isEmpty }
+
+    /// Returns when all changes are written or have failed, also those that begin meanwhile.
+    func changesEnd() async {
+        while isChanging { await lastChange?.value }
     }
 
     /// Call it when the panel or a window becomes visible. The store then refreshes at once.
     public func surfaceAppeared(_ surface: Surface) {
         visible.insert(surface)
-        newSessionSwitches = []
+        confirmed.newSessionSwitches = []
+        publish()
         reload(includingSetup: true)
     }
 
@@ -302,6 +332,12 @@ public final class AppStore {
     /// The catalog server with this name.
     public func server(_ name: String) -> CatalogServerRow? {
         servers.first { $0.name == name }
+    }
+
+    /// What the tool calls this server when it signs in or clears the cache: its name, because the broker ID can be the name of
+    /// another server. A tool before 0.4 knows only the ID there.
+    func wordForTool(_ name: String) -> String {
+        snapshot?.cliVersion == nil ? server(name)?.brokerKey ?? name : name
     }
 
     /// The name to show for the `server` of an activity event, which is a broker ID.
@@ -353,6 +389,8 @@ extension AppStore {
         public var serviceStart: Duration = .seconds(10)
         /// How long the store waits for the user to finish a sign-in in the browser.
         public var signIn: Duration = .seconds(300)
+        /// How long a quit waits for the last changes before the window opens and says so.
+        public var quit: Duration = .seconds(1)
         public init() {}
     }
 }
@@ -363,7 +401,7 @@ extension AppStore {
     /// Shows what is confirmed plus the switches that still wait for the CLI.
     func publish() {
         var facts = confirmed
-        for edit in edits { edit.apply(&facts) }
+        for change in openChanges { change.edit?(&facts) }
         if isServiceNew { facts.snapshot?.attention.removeAll(where: \.isAboutUnknownServer) }
         if let whyItEnded { facts.snapshot?.attention.sayWhyItEnded(whyItEnded) }
         func set<T: Equatable>(_ property: ReferenceWritableKeyPath<AppStore, T>, _ value: T) {
@@ -376,10 +414,11 @@ extension AppStore {
         set(\.snapshot, facts.snapshot)
         set(\.service, facts.service)
         set(\.cliLink, facts.cliLink)
+        set(\.newSessionSwitches, facts.newSessionSwitches)
         forgetOldTests()
     }
 
-    private func nextID() -> Int {
+    func nextID() -> Int {
         lastID += 1
         return lastID
     }
@@ -403,10 +442,8 @@ extension AppStore {
         removeNotices(about: item)
         begin(item)
         let id = nextID()
-        if let edit {
-            edits.append((id, edit))
-            publish()
-        }
+        openChanges.append((id, edit, failure))
+        if edit != nil { publish() }
         let previous = lastChange
         let run = Task {
             await previous?.value
@@ -416,7 +453,7 @@ extension AppStore {
             } catch {
                 report(error, as: failure, about: item)
             }
-            edits.removeAll { $0.id == id }
+            openChanges.removeAll { $0.id == id }
             changesDone += 1
             forgetTests(after: item)
             publish()
@@ -430,33 +467,56 @@ extension AppStore {
     }
 
     /// Reads a result after the changes that were asked for before it. Two loads of the same result run
-    /// in order, so the last one wins.
+    /// in order, so the last one wins. All that are asked for before the second one begins share it.
     @discardableResult
     func load<Value>(_ target: ReferenceWritableKeyPath<AppStore, Loadable<Value>>,
                      _ work: @escaping @MainActor () async throws -> Value) -> Task<Void, Never> {
-        let change = lastChange, previous = loads[target]?.task, id = nextID()
+        if let next = loads[target], !next.hasBegun {
+            loads[target]?.change = lastChange
+            return next.task
+        }
+        let previous = loads[target]?.task, id = nextID()
         self[keyPath: target].isLoading = true
         let task = Task {
-            await change?.value
             await previous?.value
+            while !Task.isCancelled, let change = loads[target]?.change {
+                loads[target]?.change = nil
+                await change.value
+            }
+            // Nobody wants it any more after `cancelLoad`, and the place can belong to another one by now.
+            guard !Task.isCancelled else { return }
+            loads[target]?.hasBegun = true
+            // A pause test shares its place with the other tests and has just ended.
+            if !self[keyPath: target].isLoading { self[keyPath: target].isLoading = true }
             do {
                 let value = try await work()
+                guard !Task.isCancelled else { return }
                 self[keyPath: target].value = value
                 self[keyPath: target].error = nil
-            } catch is CancellationError {
-                // The user no longer wants it.
             } catch {
+                guard !Task.isCancelled else { return }
                 self[keyPath: target].error = describe(error)
             }
-            if !Task.isCancelled { self[keyPath: target].loadedAt = Date() }
-            if loads[target]?.id == id { self[keyPath: target].isLoading = false }
+            self[keyPath: target].loadedAt = Date()
+            if loads[target]?.id == id { (loads[target], self[keyPath: target].isLoading) = (nil, false) }
         }
-        loads[target] = (id, task)
+        loads[target] = (id, task, lastChange, false)
         return task
     }
 
+    /// Ends a load at once. The next one does not wait for what it leaves behind.
     func cancelLoad<Value>(_ target: ReferenceWritableKeyPath<AppStore, Loadable<Value>>) {
-        loads[target]?.task.cancel()
+        guard let load = loads.removeValue(forKey: target) else { return }
+        load.task.cancel()
+        self[keyPath: target].isLoading = false
+    }
+
+    /// Reads once more when a change has ended meanwhile. The first answer can be from before it.
+    func settled<Value>(_ read: () async throws -> Value) async throws -> Value {
+        while true {
+            let changesBefore = changesDone, value = try await read()
+            if changesBefore == changesDone || Task.isCancelled { return value }
+        }
     }
 }
 
@@ -464,49 +524,47 @@ extension AppStore {
 
 extension AppStore {
     /// Reads the state now. Calls during a read share one more read after it, so the state is never
-    /// older than the call.
+    /// older than the call. The task ends with that read, no matter how many calls come after it.
     @discardableResult
     func reload(includingSetup: Bool = false) -> Task<Void, Never> {
         wantsSetup = wantsSetup || includingSetup
-        if let reloading {
-            reloadAgain = true
-            return reloading
-        }
+        if let nextRead { return nextRead }
+        let previous = lastRead
         let task = Task {
-            repeat {
-                reloadAgain = false
-                await readState()
-            } while reloadAgain
-            reloading = nil
+            await previous?.value
+            nextRead = nil
+            while await !readState() {}
         }
-        reloading = task
+        (lastRead, nextRead) = (task, task)
         return task
     }
 
-    private func readState() async {
-        // An answer that was asked for before a change finished can be from before that change.
+    /// False when a change has ended meanwhile. The answer can be from before it, so somebody has to ask again.
+    private func readState() async -> Bool {
         let changesBefore = changesDone
-        func isCurrent() -> Bool {
-            if changesBefore != changesDone { reloadAgain = true }
-            return changesBefore == changesDone
-        }
         do {
             let fresh = try await readStatus()
-            guard isCurrent() else { return }
+            guard changesBefore == changesDone else { return false }
             accept(fresh)
         } catch {
-            let isNew = loadError == nil
+            guard changesBefore == changesDone else { return false }
             loadError = describe(error)
-            if isNew, connection == .live { poll() }
         }
-        guard wantsSetup else { return }
+        // A hello can have stopped the timer while the command was on its way.
+        if listening != nil, needsTimer, polling == nil { poll() }
+        guard wantsSetup else { return true }
+        // Who asks from now on wants a newer answer than this one.
+        wantsSetup = false
         let link = await backend.cliLinkStatus()
         let service = daemon?.supportsLaunchAgent == true ? try? await backend.serviceStatus() : nil
-        guard isCurrent() else { return }
-        wantsSetup = false
+        guard changesBefore == changesDone else {
+            wantsSetup = true
+            return false
+        }
         confirmed.cliLink = link
         confirmed.service = service ?? confirmed.service
         publish()
+        return true
     }
 
     private func readStatus() async throws -> StatusSnapshot {
@@ -514,15 +572,22 @@ extension AppStore {
             return try await backend.status()
         } catch CLIRunnerError.executionFailed where confirmed.snapshot == nil {
             // Only now: status finds the files of an old installation, and a new manifest would hide them.
-            try await backend.ensureInitialized()
+            do {
+                try await backend.ensureInitialized()
+            } catch {
+                // Another program can have made one in the meantime. Else this error says why there is none.
+                guard let status = try? await backend.status() else { throw error }
+                return status
+            }
             return try await backend.status()
         }
     }
 
     private func accept(_ answer: StatusSnapshot) {
+        guard !isOutdated(answer) else { return }
+        let last = lastUpdated
         loadError = nil
         lastUpdated = Date()
-        guard !isOutdated(answer) else { return }
         var fresh = answer
         if isServiceStarting, !fresh.brokerReachable {
             // The app starts or restarts the service at this moment, so no answer from it is no alarm.
@@ -533,6 +598,7 @@ extension AppStore {
         let before = confirmed.snapshot?.attention ?? []
         if fresh.brokerReachable { whyItEnded = nil }
         noticeStart(of: fresh)
+        forgetReplaced(in: fresh, since: last)
         confirmed.snapshot = fresh
         publish()
         let solved = before.filter { old in !fresh.attention.contains { $0.id == old.id } }
@@ -635,12 +701,17 @@ extension AppStore {
                 try? await Task.sleep(for: pause)
                 guard !Task.isCancelled, let self else { return }
                 await reload(includingSetup: true).value
+                guard !Task.isCancelled else { return }
                 if !visible.isEmpty { loadActivity() }
-                guard needsTimer else { return }
+                guard needsTimer else {
+                    polling = nil
+                    return
+                }
             }
         }
     }
 
-    /// No event of the stream says that a damaged state can be read again.
-    private var needsTimer: Bool { connection != .live || loadError != nil }
+    /// No event of the stream says that a damaged state can be read again, or that a service answers again that only stood still
+    /// for some seconds.
+    private var needsTimer: Bool { connection != .live || loadError != nil || confirmed.snapshot?.brokerReachable == false }
 }

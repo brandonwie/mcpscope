@@ -232,6 +232,8 @@ The panel closes when a menu would close. `macos/Sources/MCPScopeApp/ClosingRule
 
 - **The app** looks at the socket when it starts. If nobody answers and no service is installed, it runs
   `mcpscope serve` as its child, and stops this service when it quits (`macos/Sources/MCPScopeApp/DaemonManager.swift`).
+  Before it quits, the app writes the changes that still wait. When one of them fails, the app stays and says why. A logout
+  or a shutdown waits at most five seconds for that, and the next start names what is missing (`AppDelegate.swift`).
 - **On a Mac,** `mcpscope service install` writes `~/Library/LaunchAgents/dev.brandonwie.mcpscope.daemon.plist`. launchd
   starts the service at login, and again when it ends. The settings of the app have a switch that does the same.
 - **On Linux,** it writes `~/.config/systemd/user/dev.brandonwie.mcpscope.daemon.service`. systemd starts the service at

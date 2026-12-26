@@ -57,7 +57,8 @@ extension AppStore {
     func readAgainAboutCodex(in slugs: [String]) -> Task<Void, Never> {
         guard !slugs.isEmpty else { return Task {} }
         health.value?.checks.removeAll { $0.name == "codex.trust" }
-        if health.value != nil { loadHealth() }
+        // The first checks can be on their way, from before the yes.
+        if health.value != nil || health.isLoading { loadHealth() }
         return Task {
             for found in scan.value?.repos ?? [] where found.connectedSlug.map(slugs.contains) == true { await checkAgain(found.root) }
         }

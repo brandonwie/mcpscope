@@ -8,7 +8,7 @@ extension AppStore {
     /// out of date, so this also loads `configFiles`.
     @discardableResult
     public func loadHealth() -> Task<Void, Never> {
-        let files = loadConfigFiles(), checks = load(\.health) { [backend] in try await backend.doctor() }
+        let files = loadConfigFiles(), checks = load(\.health) { [self] in try await settled { try await backend.doctor() } }
         return Task {
             await files.value
             await checks.value
@@ -19,14 +19,14 @@ extension AppStore {
     /// `configFiles`.
     @discardableResult
     public func loadConfigFiles() -> Task<Void, Never> {
-        load(\.configFiles) { [backend] in try await backend.checkConfigFiles() }
+        load(\.configFiles) { [self] in try await settled { try await backend.checkConfigFiles() } }
     }
 
     /// Checks all connected repos for servers that agents also get from somewhere else, such as a global
     /// config. A pause in MCPScope does not reach those. The result is in `audit`, with one entry per repo.
     @discardableResult
     public func loadAudit() -> Task<Void, Never> {
-        load(\.audit) { [backend] in try await backend.audit(repoPath: nil) }
+        load(\.audit) { [self] in try await settled { try await backend.audit(repoPath: nil) } }
     }
 
     /// Writes the config files of all connected repos and their worktrees again. Use it when a check
@@ -37,7 +37,7 @@ extension AppStore {
             defer { recheckConfigFiles() }
             let rewrite = Rewrite(try await backend.renderAll())
             refusedFiles = Dictionary(grouping: rewrite.left, by: \.repo)
-            let kind: Notice.Kind = rewrite.problem != nil ? .error : rewrite.left.isEmpty && rewrite.news.isEmpty ? .success : .warning
+            let kind: Notice.Kind = rewrite.error != nil ? .error : rewrite.left.isEmpty && rewrite.news.isEmpty ? .success : .warning
             post(kind, rewrite.title, detail: rewrite.detail, about: .global(.configFiles))
         }
     }
@@ -64,7 +64,7 @@ extension AppStore {
     /// The result is in `backups`.
     @discardableResult
     public func loadBackups() -> Task<Void, Never> {
-        load(\.backups) { [backend] in try await backend.backups() }
+        load(\.backups) { [self] in try await settled { try await backend.backups() } }
     }
 
     /// Asks if the change that this backup is from should be taken back. Later work stays, and the restore can

@@ -81,6 +81,9 @@ public struct Notice: Identifiable, Equatable, Sendable {
     public let backupID: String?
     /// The repo whose files the user has to look at. When there is one, offer Review with `AppStore.review(_:)`.
     public var review: String?
+
+    /// Something did not work, or it worked and something is missing, such as a config file that could not follow a switch.
+    var isBadNews: Bool { kind == .error || kind == .warning }
 }
 
 /// A question that the user must answer before a risky action runs. The main window shows it.

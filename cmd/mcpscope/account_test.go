@@ -74,11 +74,14 @@ func TestWhoCanUseAServerAfterTheSignIn(t *testing.T) {
 func TestLoginOverSSH(t *testing.T) {
 	for _, tc := range []struct {
 		about, server, id string
+		word              string // for `broker login` there. Since version 0.4 an ID can be the name of another server
 		status            string // what the other computer does for `mcpscope status --json`
 		noBrowser, asJSON bool
 	}{
-		{"an old version there", "notion", "notion", "exit 2", false, false},
-		{"another ID there", "linear", "linear-team", `echo '{"catalog":[{"name":"linear","broker_id":"linear-team"}]}'`, true, true},
+		{"an old version there", "notion", "notion", "notion", "exit 2", false, false},
+		{"another ID there", "linear", "linear-team", "linear-team", `echo '{"catalog":[{"name":"linear","broker_id":"linear-team"}]}'`, true, true},
+		{"the ID is the name of another server there", "linear", "notion", "linear",
+			`echo '{"cli_version":"0.4.0","catalog":[{"name":"linear","broker_id":"notion"},{"name":"notion","broker_id":"notion-2"}]}'`, true, true},
 	} {
 		t.Run(tc.about, func(t *testing.T) {
 			ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -98,12 +101,12 @@ func TestLoginOverSSH(t *testing.T) {
 			stub("ssh", fmt.Sprintf(`case "$*" in
 -N*%[1]d:127.0.0.1:%[1]d*) touch %[3]q; exec sleep 20;;
 *"mcpscope status --json") %[5]s;;
-*"broker login %[4]s --no-browser --json") echo '{"auth_url":"https://login.example.com/x","redirect_uri":"http://127.0.0.1:%[1]d/oauth/callback"}';;
+*"broker login %[6]s --no-browser --json") echo '{"auth_url":"https://login.example.com/x","redirect_uri":"http://127.0.0.1:%[1]d/oauth/callback"}';;
 *"broker status --json") [ -e %[2]q ] && s=authenticated || s=sign_in_required
   echo "{\"reachable\":true,\"servers\":[{\"id\":\"%[4]s\",\"oauth_status\":\"$s\"}]}";;
 *) echo "unexpected: $*" >&2; exit 9;;
 esac
-`, port, signed, tunnel, tc.id, tc.status))
+`, port, signed, tunnel, tc.id, tc.status, tc.word))
 			for _, name := range []string{"open", "xdg-open"} {
 				stub(name, fmt.Sprintf("[ \"$1\" = https://login.example.com/x ] && touch %q %q\n", signed, opened))
 			}

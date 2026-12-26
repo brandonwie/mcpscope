@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/onboard"
 )
@@ -184,5 +185,9 @@ func TestRemoveWithAServiceThatHangs(t *testing.T) {
 	}
 	if _, known := readManifest(t, path).Servers["linear"]; known {
 		t.Error("linear is still there")
+	}
+	res := decode[migrate.RemoveReport](t, succeeds(t, "remove notion --json"))
+	if len(res.Skipped) != 1 || !strings.HasPrefix(res.Skipped[0], "Agents that run now can still reach notion, because the MCPScope service does not answer") {
+		t.Errorf("a program does not get the warning: %+v", res)
 	}
 }

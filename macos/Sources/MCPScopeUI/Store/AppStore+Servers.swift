@@ -19,27 +19,35 @@ extension AppStore {
     /// change.
     @discardableResult
     public func setServer(_ server: String, in repo: String, on: Bool, exposure: Exposure? = nil) -> Task<Void, Never> {
-        if exposure == .gateway, askToRun(server, in: repo, on: on) { return Task {} }
-        return setServer(server, in: repo, on: on, exposure: exposure, approved: nil)
+        setServer(server, in: repo, on: on, exposure: exposure, since: nil)
     }
 
-    /// Asks before MCPScope may run the command of a local server. Returns false when nobody has to allow it.
+    /// - Parameter seen: What the user has switched before, for Undo. Nothing changes when something else has the name now.
+    @discardableResult
+    func setServer(_ server: String, in repo: String, on: Bool, exposure: Exposure?, since seen: Seen?) -> Task<Void, Never> {
+        if exposure == .gateway, askToRun(server, in: repo, on: on) { return Task {} }
+        return setServer(server, in: repo, on: on, exposure: exposure, since: seen, isApproved: false)
+    }
+
+    /// Asks before MCPScope may run the command of a local server. Returns false when nobody has to allow it, and when the
+    /// server cannot run live: then the tool says why.
     private func askToRun(_ server: String, in repo: String, on: Bool, after news: String? = nil) -> Bool {
-        guard let row = repoServer(server, in: repo), !row.isRemote, row.allowDaemonStdio != true else { return false }
+        guard let row = repoServer(server, in: repo), !row.isRemote, row.allowDaemonStdio != true, canRunLive(server, in: repo) else { return false }
         let item = PendingItem.serverInRepo(server: server, repo: repo), seen = seen(item)
         ask("Let MCPScope run \(server)?",
             "MCPScope will run this command on your Mac, in the folder of \(repo), so that running sessions can use it. "
                 + "Allow it only when you know this command.",
             after: news, command: row.commandPreview.isEmpty ? "(command unavailable)" : row.commandPreview,
             button: on ? "Allow and Turn On" : "Allow", about: item) { [self] in
-            setServer(server, in: repo, on: on, exposure: .gateway, approved: seen)
+            setServer(server, in: repo, on: on, exposure: .gateway, since: seen, isApproved: true)
         }
         return true
     }
 
-    /// - Parameter approved: The command that the user has allowed.
+    /// - Parameter isApproved: The user has allowed the command that he has seen.
     @discardableResult
-    private func setServer(_ server: String, in repo: String, on: Bool, exposure: Exposure?, approved: Seen?) -> Task<Void, Never> {
+    private func setServer(_ server: String, in repo: String, on: Bool, exposure: Exposure?, since seen: Seen?,
+                           isApproved: Bool) -> Task<Void, Never> {
         let item = PendingItem.serverInRepo(server: server, repo: repo), key = ServerInRepo(server: server, repo: repo)
         let before = self.repo(repo)?.servers.first { $0.name == server }
         let isOnlyMode = before?.enabled == on && exposure != nil
@@ -48,27 +56,30 @@ extension AppStore {
                 ? "\(server) is \(exposure == .gateway ? "live" : "for new sessions") in \(repo)"
                 : "\(server) is \(on ? "on" : "off") in \(repo)",
             item: item,
-            before: .server(server, repo: repo, wasOn: before?.enabled, exposure: before?.exposure.flatMap(Exposure.init))
+            before: .server(server, repo: repo, wasOn: before?.enabled, exposure: before?.exposure.flatMap(Exposure.init)),
+            seen: self.seen(item)
         )
         remember(undo)
-        let wasWaiting = newSessionSwitches.remove(key) != nil
+        final class Outcome { var isForNewSessions = false }
+        let outcome = Outcome()
         return change(item, failure: "Could not turn \(server) \(on ? "on" : "off") in \(repo)", edit: {
             $0.snapshot?.setServer(server, in: repo, on: on, exposure: exposure)
+            $0.newSessionSwitches.remove(key)
+            if outcome.isForNewSessions { $0.newSessionSwitches.insert(key) }
         }) { [self] in
             do {
-                if let approved, let news = try await whatChanged(since: approved) {
-                    if !askToRun(server, in: repo, on: on, after: news) { post(.warning, news, about: item) }
+                if let seen, let news = try await whatChanged(since: seen) {
+                    if !isApproved || !askToRun(server, in: repo, on: on, after: news) { post(.warning, news, about: item) }
                     throw CancellationError()
                 }
                 let result = try await backend.toggle(repo: repo, server: server, enabled: on, exposure: exposure?.rawValue,
-                                                      approveStdio: approved != nil)
-                guard result.appliesTo != "live" else { return }
-                newSessionSwitches.insert(key)
+                                                      approveStdio: isApproved)
+                warn(undo.text, about: item, after: result)
+                guard result.problem == nil, result.appliesTo != "live" else { return }
+                outcome.isForNewSessions = true
                 if !isOnlyMode, let place = switches.firstIndex(where: { $0.id == undo.id }) { switches[place].text += " from the next session" }
             } catch {
                 forget(undo)
-                // An earlier switch still waits for the next session, and the row can offer "Use Now" again.
-                if wasWaiting { newSessionSwitches.insert(key) }
                 throw error
             }
         }
@@ -83,7 +94,8 @@ extension AppStore {
     /// Whether this server can reach sessions of this repo that already run (`Exposure.gateway`).
     public func canRunLive(_ server: String, in repo: String) -> Bool {
         guard let row = repoServer(server, in: repo), let repo = self.repo(repo) else { return false }
-        return (repo.isGatewayEnabled || row.isGateway) && (!row.isRemote || row.isDaemonProxied)
+        // The gateway serves every agent of the repo.
+        return (repo.isGatewayEnabled || row.isGateway) && (!row.isRemote || row.isDaemonProxied) && repo.agents(without: row).isEmpty
     }
 
     /// The row of the repo, or the row that the server would get there.
@@ -110,17 +122,28 @@ extension AppStore {
                 try await backend.verify(repo: repo, server: server, killTest: false)
             }
         }
+        // It finds out everything that a test on its way would.
+        cancelLoad(\.[test: key])
         self[test: key].isLoading = true
+        let place = connectionTests[key]?.state?.place
         return change(.serverInRepo(server: server, repo: repo), failure: "Could not test \(server) in \(repo)") { [self] in
             defer { (self[test: key].isLoading, self[test: key].loadedAt) = (false, Date()) }
+            let answer: Result<VerifyReport, Error>
             do {
-                let report = try await backend.verify(repo: repo, server: server, killTest: true)
-                // The status can still say that the server is paused. That is no reason to forget the result.
-                await reload().value
-                beginTest(key)
+                answer = .success(try await backend.verify(repo: repo, server: server, killTest: true))
+            } catch {
+                answer = .failure(error)
+            }
+            // A look during the pause forgets the old test. Both a result and an error belong to the state after it,
+            // unless the name now belongs to a different server or repository.
+            await reload().value
+            guard let state = testedState(of: key), state.place == place else { return }
+            connectionTests[key]?.state = state
+            switch answer {
+            case let .success(report):
                 self[test: key].value = report
                 self[test: key].error = nil
-            } catch {
+            case let .failure(error):
                 self[test: key].error = describe(error)
                 throw error
             }
@@ -152,7 +175,8 @@ extension AppStore {
             agents: Set(repo.vendors), isMissing: repo.isMissing, isOn: server.enabled, isLive: server.isGateway,
             isPaused: server.isPaused, isSignedOut: [.required, .secretMissing].contains(server.signIn),
             isUnknown: server.isUnknownToService,
-            command: "\(server.effectiveStdioMode) \(server.commandPreview)"
+            command: "\(server.effectiveStdioMode) \(server.commandPreview)",
+            place: seen(.serverInRepo(server: key.server, repo: key.repo))
         )
     }
 
@@ -189,10 +213,9 @@ extension AppStore {
     /// goes on: it changes something and must take that back.
     private func forgetTest(_ key: ServerInRepo) {
         guard let test = connectionTests[key] else { return }
-        guard test.result.isLoading else { return connectionTests[key] = nil }
-        guard test.state != nil else { return }
-        connectionTests[key] = ConnectionTest(result: Loadable(isLoading: true))
         cancelLoad(\.[test: key])
+        guard self[test: key].isLoading else { return connectionTests[key] = nil }
+        if test.state != nil { connectionTests[key] = ConnectionTest(result: Loadable(isLoading: true)) }
     }
 }
 
@@ -210,6 +233,8 @@ struct TestedState: Equatable {
     let agents: Set<String>
     let isMissing, isOn, isLive, isPaused, isSignedOut, isUnknown: Bool
     let command: String
+    /// The address of the server and the folder of the repo.
+    let place: Seen
 }
 
 extension RepoServerRow {
@@ -223,15 +248,20 @@ extension RepoServerRow {
 
 extension AppStore {
     /// Pauses a server in every repo at once, or resumes it. The repos keep their own switches.
+    /// - Parameter seen: What the user has paused or resumed before, for Undo.
     @discardableResult
-    public func setPaused(_ paused: Bool, server: String) -> Task<Void, Never> {
+    public func setPaused(_ paused: Bool, server: String, since seen: Seen? = nil) -> Task<Void, Never> {
+        var now = self.seen(.server(server))
+        // With another account it is still the same server.
+        now.account = nil
         let undo = SwitchUndo(text: paused ? "\(server) is paused everywhere" : "\(server) is no longer paused",
-                              item: .server(server), before: .pause(server, wasPaused: !paused))
+                              item: .server(server), before: .pause(server, wasPaused: !paused), seen: now)
         remember(undo)
         return change(.server(server), failure: "Could not \(paused ? "pause" : "resume") \(server)", edit: {
             $0.snapshot?.setPaused(paused, server: server)
         }) { [self] in
             do {
+                try await checkNothingElse(since: seen)
                 _ = try await backend.setKill(server: server, killed: paused)
             } catch {
                 forget(undo)
@@ -266,7 +296,7 @@ extension AppStore {
             try checkKeyStore()
             let start: LoginStart
             do {
-                start = try await backend.loginBroker(server: self.server(server)?.brokerKey ?? server)
+                start = try await backend.loginBroker(server: wordForTool(server))
             } catch {
                 // The service ends an older sign-in before it registers a new one, so that page can be dead by now. When it is not, the
                 // status still tells that the user has signed in.
@@ -332,7 +362,7 @@ extension AppStore {
                     guard self.server(server)?.authTier == "broker" else { return post(.warning, news, about: .server(server)) }
                     return askToSignOut(of: server, after: news)
                 }
-                try await backend.logoutBroker(server: self.server(server)?.brokerKey ?? server)
+                try await backend.logoutBroker(server: wordForTool(server))
                 stopWaiting(for: server)
                 post(.success, "Signed out of \(server).", about: .server(server))
             }

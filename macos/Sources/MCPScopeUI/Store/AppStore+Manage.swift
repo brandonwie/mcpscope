@@ -98,7 +98,9 @@ extension AppStore {
     public func disallowCommand(of server: String) -> Task<Void, Never> {
         change(.server(server), failure: "Could not take back the permission of \(server)") { [self] in
             let result = try await backend.disallow(server: server), repo = repoToReview(for: result.left)
-            post(result.isIncomplete ? .warning : .success, "MCPScope no longer runs the command of \(server).",
+            post(result.isIncomplete ? .warning : .success,
+                 result.stillRuns == nil ? "MCPScope no longer runs the command of \(server)."
+                     : "The permission of \(server) is gone, but its command can still run.",
                  detail: noticeDetail(result.lines(reviewed: repo?.fullPath)), about: .server(server), review: repo?.slug)
         }
     }
@@ -122,16 +124,23 @@ extension AppStore {
 
 extension AppStore {
     /// Takes a server off the list of a repo. Off alone keeps it in the list.
+    /// - Parameter seen: What the user has added before, for Undo.
     @discardableResult
-    public func takeOff(_ server: String, from slug: String) -> Task<Void, Never> {
+    public func takeOff(_ server: String, from slug: String, since seen: Seen? = nil) -> Task<Void, Never> {
         let item = PendingItem.serverInRepo(server: server, repo: slug)
         let row = repo(slug)?.servers.first { $0.name == server }
         let undo = SwitchUndo(text: "\(server) is no longer in \(slug)", item: item,
-                              before: .server(server, repo: slug, wasOn: row?.enabled, exposure: row?.exposure.flatMap(Exposure.init)))
+                              before: .server(server, repo: slug, wasOn: row?.enabled, exposure: row?.exposure.flatMap(Exposure.init)),
+                              seen: self.seen(item))
         remember(undo)
-        return change(item, failure: "Could not take \(server) off \(slug)", edit: { $0.snapshot?.takeOff(server, from: slug) }) { [self] in
+        return change(item, failure: "Could not take \(server) off \(slug)", edit: {
+            $0.snapshot?.takeOff(server, from: slug)
+            $0.newSessionSwitches.remove(ServerInRepo(server: server, repo: slug))
+        }) { [self] in
             do {
-                try await backend.takeOff(server: server, repo: slug)
+                try await checkNothingElse(since: seen)
+                let result = try await backend.takeOff(server: server, repo: slug)
+                warn(undo.text, about: item, after: result)
             } catch {
                 forget(undo)
                 throw error

@@ -25,14 +25,6 @@ extension MCPScopeSmoke {
                 try expect(text.contains("name"), "the name of the field in: \(text)")
             }
 
-            // The command writes some files, then one does not work. It says what it has done and why it ended.
-            func rewrite(_ error: String) async throws -> String? {
-                try await cli("echo '{\"actions\": []}'; echo 'mcpscope: \(error)' >&2; exit 1").renderAll().problem
-            }
-            let denied = "web-app: cannot change ~/web-app/.mcp.json: permission denied"
-            try expect(try await rewrite(denied) == denied, "the error next to the report")
-            try expect(try await rewrite("MCPScope may not change this file: ~/a: x.") == nil, "files that stay as they are, which the report has")
-
             // It ignores SIGTERM, so only SIGKILL ends it.
             let begin = ContinuousClock.now
             do {
@@ -69,6 +61,16 @@ extension MCPScopeSmoke {
             try expect(ContinuousClock.now - begin < .seconds(2), "an end soon after the cancellation")
             if case let .failure(error) = answer { try expect(error is CancellationError, "a cancellation, not \(error)") }
             try expect(!isMarked(), "a stopped script")
+
+            // So does a look at what a change would do.
+            for look in [{ _ = try await reader.adopt(repoPath: "/tmp/web-app", dryRun: true) }, { _ = try await reader.migrateHome(dryRun: true) }] {
+                let looking = Task { try await look() }
+                try await Task.sleep(for: .milliseconds(100))
+                let begin = ContinuousClock.now
+                looking.cancel()
+                _ = await looking.result
+                try expect(ContinuousClock.now - begin < .seconds(2) && !isMarked(), "an end soon after the cancellation of a preview")
+            }
 
             // A change never stops halfway.
             let writer = try CLIRunner(binaryURL: script("sleep 0.5; touch '\(mark)'", in: folder))
