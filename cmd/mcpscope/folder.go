@@ -11,6 +11,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/reporef"
 )
 
@@ -54,12 +55,12 @@ func findRepo(m *manifest.Manifest, ref string) (string, error) {
 	} else if len(m.Repos) > 0 {
 		orName = fmt.Sprintf("name one with --repo (connected: %s)", join(slices.Sorted(maps.Keys(m.Repos))))
 	}
-	return "", notConnected(dir, orName)
+	return "", notConnected(m, dir, orName)
 }
 
 // notConnected says how to go on from a folder that no connected repository holds. Only a Git
 // repository can be connected, and the home folder is no project. So these get no advice for that.
-func notConnected(dir, orName string) error {
+func notConnected(m *manifest.Manifest, dir, orName string) error {
 	goOn := ""
 	if orName != "" {
 		goOn = ". Go to a connected repository, or " + orName
@@ -67,7 +68,10 @@ func notConnected(dir, orName string) error {
 	}
 	at, err := locate(dir)
 	home, _ := os.UserHomeDir()
+	bare, _ := renderer.BareRepository(m, dir)
 	switch {
+	case err != nil && bare != "":
+		return fmt.Errorf("%s is %s%s", tilde(dir), bare, orName)
 	case err != nil:
 		return fmt.Errorf("%s is not in a Git repository%s", tilde(dir), goOn)
 	case sameFolder(at.Main, home):
@@ -128,7 +132,7 @@ func checkHome(dir string) error {
 	if _, err := gitrepo.Locate(dir); err != nil {
 		return nil // the package below says what is wrong
 	}
-	if _, err := locate(dir); !errors.Is(err, gitrepo.ErrNotGit) {
+	if _, err := locate(dir); !errors.Is(err, gitrepo.ErrNotGit) || gitrepo.Bare(dir) != "" || renderer.LostRepository(dir) != "" {
 		return nil
 	}
 	return fmt.Errorf("%s is not a Git repository, only your home folder is. Run `git init` in %s first", tilde(dir), filepath.Base(dir))

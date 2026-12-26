@@ -1,6 +1,7 @@
 package renderer
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -155,5 +156,87 @@ command = "figma"
 	}
 	if strings.Contains(text, "tool_timeout_sec") || strings.Contains(text, "sentry") || !strings.Contains(text, "/mcp/r/web-app/s/notion") {
 		t.Errorf("the tables are still those of version 0.2:\n%s", text)
+	}
+}
+
+// receipt03 is what version 0.3 knows of a receipt.
+type receipt03 struct {
+	Path        string            `json:"path"`
+	Vendor      string            `json:"vendor"`
+	SHA         string            `json:"sha256"`
+	Marker      string            `json:"managed_marker"`
+	Preimage    string            `json:"preimage_sha256,omitempty"`
+	Passthrough map[string]any    `json:"passthrough,omitempty"`
+	Servers     map[string]string `json:"server_hashes,omitempty"`
+}
+
+// The service of version 0.3 writes .mcp.json and the two files for Antigravity again as a whole whenever their sum is
+// the one in the receipt. It knows only its comment and the servers, so after one pass of a newer version the other
+// settings of the owner were gone at the next worktree, without a backup.
+func TestVersion03LeavesWhatItDoesNotKnow(t *testing.T) {
+	const metadata = pluginDir + "/plugin.json"
+	first := func(text, member string) string { return strings.Replace(text, "{", "{"+member+",", 1) }
+	server := func(entry string) func(string) string {
+		return func(text string) string {
+			return strings.Replace(text, `"mcpServers": {`, `"mcpServers": {`+entry+`,`, 1)
+		}
+	}
+	for what, c := range map[string]struct {
+		rels   []string
+		edit   func(text string) string
+		writes bool // version 0.3 may
+	}{
+		"nothing":                       {[]string{".mcp.json", agyConfig, metadata}, func(text string) string { return text }, true},
+		"a server":                      {[]string{".mcp.json", agyConfig}, server(`"figma": {"command": "figma", "timeout": 30}`), true},
+		"no comment":                    {[]string{".mcp.json", agyConfig}, func(text string) string { return strings.Replace(text, `"_comment": "`+ownNote+`",`, "", 1) }, true},
+		"another setting":               {[]string{".mcp.json", agyConfig, metadata}, func(text string) string { return first(text, `"homepage": "https://example.com"`) }, false},
+		"a comment of its own":          {[]string{".mcp.json", agyConfig}, func(text string) string { return strings.Replace(text, ownNote, "ask the team first", 1) }, false},
+		"another version":               {[]string{metadata}, func(text string) string { return strings.Replace(text, "0.3.0-dev", "2.0.0", 1) }, false},
+		"a second group":                {[]string{".mcp.json", agyConfig}, func(text string) string { return first(text, `"mcpServers": {"figma": {"command": "figma"}}`) }, false},
+		"a server twice":                {[]string{".mcp.json", agyConfig}, server(`"figma": {"command": "a"}, "figma": {"command": "b"}`), false},
+		"a long number":                 {[]string{".mcp.json", agyConfig}, server(`"figma": {"command": "figma", "team": 9007199254740993}`), false},
+		"an own entry of a live server": {[]string{".mcp.json", agyConfig}, server(`"linear": {"command": "linear"}`), false},
+	} {
+		for _, rel := range c.rels {
+			t.Run(what+" in "+rel, func(t *testing.T) {
+				r := newSharedRepo(t)
+				r.m.Servers["linear"] = manifest.ServerConfig{Transport: "http", URL: "https://mcp.linear.app/mcp", BrokerID: "linear", AuthTier: "broker"}
+				r.m.Repos["web-app"].Servers["linear"] = manifest.ServerToggle{Enabled: true, Exposure: "gateway"}
+				r.render(Options{})
+				text := c.edit(r.read(rel))
+				r.write(rel, text)
+				path, record := filepath.Join(r.dir, rel), filepath.Join(manifest.ReceiptsDir(manifest.DefaultStateDir()), "web-app.json")
+				old := map[string]receipt03{}
+				sum := func() string {
+					raw, err := os.ReadFile(record)
+					r.must(err)
+					r.must(json.Unmarshal(raw, &old))
+					return old[path].SHA
+				}
+
+				r.render(Options{})
+				text = r.read(rel) // with the comment again
+				if got := sum() == digest([]byte(text)); got != c.writes || sum() == "" {
+					t.Errorf("version 0.3 may write %s: %t", text, got)
+				}
+				before, err := os.Stat(record)
+				r.must(err)
+				r.render(Options{})
+				if after, err := os.Stat(record); err != nil || !os.SameFile(before, after) || !after.ModTime().Equal(before.ModTime()) {
+					t.Errorf("the receipts are written again: %v", err)
+				}
+
+				// Its refusal keeps only the fields that it knows. The next version has to find its way from them.
+				r.must(os.WriteFile(record, encode(old), 0o600))
+				r.render(Options{})
+				if got := sum() == digest([]byte(text)); got != c.writes || r.read(rel) != text {
+					t.Errorf("after the way back, it may write %s: %t", r.read(rel), got)
+				}
+				r.clean()
+				if raw, err := os.ReadFile(path); !c.writes && (err != nil || strings.Contains(string(raw), "Bearer")) && rel != metadata {
+					t.Errorf("after the clean: %s %v", raw, err)
+				}
+			})
+		}
 	}
 }

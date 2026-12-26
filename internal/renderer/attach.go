@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -26,6 +27,9 @@ const (
 	pluginNote  = "MCPScope managed per-repo MCP plugin"
 	b3PluginDir = ".agents/plugins/b3-repo-mcp"
 )
+
+// agyPlugin is the file that makes Antigravity load the config beside it.
+var agyPlugin = map[string]string{"name": agyPluginName, "version": "0.3.0-dev", "description": pluginNote}
 
 // Agents are the coding agents that MCPScope writes config files for.
 var Agents = []string{"claude", "codex", "agy", "opencode"}
@@ -97,6 +101,10 @@ func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
 		// A switch to a branch that shares this file writes the file first and the index last.
 		at.blocked = true
 		return at, r.leave(v, wt, path, "refused_tracked", "Git is changing this folder at the moment. Try again when it has finished. If no Git command runs here, delete "+r.lock, "")
+	}
+	if !utf8.ValidString(wt) { // the name of a worktree. The receipts would have another one, and nothing would find the entries again
+		at.blocked = true
+		return at, r.leave(v, wt, path, "refused_foreign", "the path has bytes that are not UTF-8, so MCPScope cannot save it. Give the folder another name", "")
 	}
 	target, err := r.linkAt(v, wt, path)
 	if err != nil {
@@ -266,7 +274,9 @@ func (r *reconciler) fallback(wt string, wanted bool) error {
 	desired := map[string]any{}
 	if wanted {
 		path := realFile(ClaudeConfigPath(r.ClaudeConfigDir))
-		if why := whyShared(path); why != "" {
+		if why := WhyShared(path); why == openReason {
+			return r.refuse("claude", path, "refused_tracked", why, hideCommand(filepath.Dir(path), ".gitignore", filepath.Base(path)))
+		} else if why != "" {
 			return r.refuse("claude", path, "refused_tracked", why, r.withoutCommand("claude"))
 		}
 		desired = r.servers(wt, "claude")
@@ -399,7 +409,7 @@ func (r *reconciler) attachAGY(wt string) error {
 	}
 	next := plugin
 	if next == nil || !marked("agy", meta, plugin) {
-		next = encode(map[string]string{"name": agyPluginName, "version": "0.3.0-dev", "description": pluginNote})
+		next = encode(agyPlugin)
 	}
 	rec := r.files[meta]
 	rec.Marker = agyPluginName
@@ -430,11 +440,14 @@ func (r *reconciler) lookAtPlugin(path string, link bool) (text []byte, ok bool,
 	if text, err = readFile(path); err != nil {
 		return nil, false, r.unreadable("agy", path, err)
 	}
-	sum := r.files[path].SHA
-	if len(text) == 0 || marked("agy", path, text) || sum == digest(text) || r.Takeover || r.clean {
+	if _, err := os.Readlink(path); err == nil && text == nil && !r.clean {
+		return nil, false, r.refuse("agy", path, "refused_foreign", "it is not a regular file", r.withoutCommand("agy"))
+	}
+	rec := r.files[path]
+	if len(text) == 0 || marked("agy", path, text) || rec.isOf(text) || r.Takeover || r.clean {
 		return text, true, nil
 	}
-	if sum != "" {
+	if rec.SHA != "" {
 		return nil, false, r.refuse("agy", path, "refused_drift", "somebody changed the file after MCPScope wrote it", r.takeoverCommand())
 	}
 	return nil, false, r.refuse("agy", path, "refused_foreign", "MCPScope did not write this file", r.takeoverCommand())
@@ -444,7 +457,7 @@ func (r *reconciler) lookAtPlugin(path string, link bool) (text []byte, ok bool,
 func (r *reconciler) cleanPlugin(text []byte, path, config string) error {
 	rec := r.files[path]
 	delete(r.files, path)
-	if text != nil && (marked("agy", path, text) || rec.SHA == digest(text)) {
+	if text != nil && (marked("agy", path, text) || rec.isOf(text)) {
 		if left, err := readFile(config); err != nil && !errors.Is(err, syscall.EISDIR) {
 			return err
 		} else if left != nil && r.emptied != config {
@@ -557,7 +570,7 @@ func (r *reconciler) attachCodex(wt string) error {
 		}
 		old = nil
 	}
-	if err := r.apply("codex", path, path, old, next, rec, false, note); err != nil {
+	if err := r.apply("codex", path, path, old, next, rec, false, sentence(note, r.offNote(doc.taken))); err != nil {
 		return err
 	}
 	if next == nil && !r.DryRun && !r.CheckOnly {
@@ -587,6 +600,9 @@ func (r *reconciler) claimTables(d *tomlDoc, rec receipt, t sharedJSON) (refused
 		switch d.owned[id] = false; {
 		case author == ours, r.Takeover && served[id], here && (r.clean || r.Takeover):
 			d.owned[id] = true
+			if author != ours && !leadsHere(table) {
+				d.taken = append(d.taken, id)
+			}
 		case author == theirs:
 		case !r.clean && (here || slices.Contains(wanted, id)):
 			refused = append(refused, id)

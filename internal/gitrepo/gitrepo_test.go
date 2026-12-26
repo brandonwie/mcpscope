@@ -131,3 +131,20 @@ func TestABareRepositoryIsWhatGitSays(t *testing.T) {
 		})
 	}
 }
+
+func TestBareFindsTheRepositoryAroundAFolder(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	must(t, err)
+	gitIn(t, root, "init", "-q", "web-app")
+	gitIn(t, root, "init", "-q", "--bare", "bare.git")
+	gitIn(t, root, "init", "-q", "--bare", "empty")
+	bare := filepath.Join(root, "bare.git")
+	for dir, want := range map[string]string{
+		"bare.git": bare, "bare.git/refs/heads": bare, "empty": filepath.Join(root, "empty"),
+		"web-app": "", "web-app/.git": "", ".": "", "gone": "",
+	} {
+		if got := Bare(filepath.Join(root, dir)); got != want {
+			t.Errorf("%s: %q, want %q", dir, got, want)
+		}
+	}
+}

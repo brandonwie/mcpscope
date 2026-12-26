@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"cmp"
 	"maps"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/scanner"
 )
 
@@ -22,32 +24,38 @@ func (r *restoration) guess() error {
 	}
 	seen := r.origins()
 	r.after = cloneManifest(r.before)
-	dir, folder := "", ""
+	dir, folder, agents := "", "", []string{}
 	if r.rec.RepoPath != "" {
 		dir = realPath(r.rec.RepoPath)
 		folder = connectedAt(later, dir)
+		agents = r.connectedAgents(later.Repos[folder].ClaudeLocalFallback)
 		if connectedAt(r.before, dir) != r.rec.RepoSlug { // connecting a folder replaced another one with the same name
 			delete(r.after.Repos, r.rec.RepoSlug)
 		}
 		if folder != "" { // else somebody disconnected it after the change, because that one always made a connection
-			delete(r.after.Repos, connectedAt(r.before, dir))
-			r.after.Repos[folder] = later.Repos[folder]
+			was := connectedAt(r.before, dir)
+			delete(r.after.Repos, was)
+			r.after.Repos[r.rec.RepoSlug] = later.Repos[folder]
+			if was != "" { // else its entry only goes away
+				r.after.Repos[r.rec.RepoSlug] = r.connected(r.before.Repos[was], later.Repos[folder], agents)
+			}
 		}
 	}
 	added := map[string]manifest.ServerConfig{}
 	for name, srv := range later.Servers {
 		old, known := r.before.Servers[name]
+		_, listed := later.Repos[folder].Servers[name]
 		if known {
-			// No agents in the list means all of them, so a connect cannot add any there.
-			if r.rec.Kind == "connect" && len(old.Vendors) > 0 && len(srv.Vendors) > len(old.Vendors) {
-				old.Vendors = srv.Vendors
-				r.after.Servers[name] = old
+			for _, agent := range agents { // a connect opened the servers of its folder, and only for its own agents
+				if (listed || folder == "") && !old.AllowsVendor(agent) && srv.AllowsVendor(agent) {
+					old.Vendors = slices.Sorted(slices.Values(append([]string{agent}, old.Vendors...)))
+				}
 			}
+			r.after.Servers[name] = old
 			continue
 		}
-		_, listed := later.Repos[folder].Servers[name]
-		if seen.has(name, srv) && (dir == "" || listed && adopted(name, srv)) {
-			r.after.Servers[name], added[name] = srv, srv
+		if came := asAdded(srv); seen.has(name, srv) && (dir == "" || listed && adopted(name, came)) {
+			r.after.Servers[name], added[name] = came, srv
 		}
 	}
 	served := added
@@ -64,9 +72,46 @@ func (r *restoration) guess() error {
 	return r.guessGlobals(dir, served)
 }
 
+// connected returns the entry of the folder as the connect left it. What is there later tells that only where version 0.3
+// can have written it: a connect chose the agents and turned servers on for new sessions. It never turned one off, made
+// one live or took one away, and it left the worktrees and the gateway as they were. All that is later work.
+func (r *restoration) connected(before, later manifest.RepoConfig, agents []string) manifest.RepoConfig {
+	entry := before
+	entry.Path, entry.ClaudeLocalFallback, entry.Worktrees = later.Path, later.ClaudeLocalFallback, cmp.Or(before.Worktrees, "auto")
+	entry.Vendors, entry.Servers = agents, map[string]manifest.ServerToggle{}
+	maps.Copy(entry.Servers, before.Servers)
+	for _, name := range sortedKeys(later.Servers) {
+		old, listed := before.Servers[name]
+		switch now := later.Servers[name]; {
+		case now == manifest.ServerToggle{Enabled: true}, !listed && !now.Enabled:
+			entry.Servers[name] = now
+		case now.Enabled && !old.Enabled:
+			r.skip("%s stays live in %s, because nothing says whether this change turned it on.", name, renderer.Tilde(repoFolder(later)))
+		}
+	}
+	return entry
+}
+
+// connectedAgents returns the agents that a connect of version 0.3 gave its folder: it saved the files of just these. With
+// fallback, that can be Claude Code's own settings.
+func (r *restoration) connectedAgents(fallback bool) (agents []string) {
+	for _, item := range r.rec.Items {
+		if (item.Kind == "repo_stub" || fallback && item.Kind == "global_config" && item.Vendor == "claude") && !slices.Contains(agents, item.Vendor) {
+			agents = append(agents, item.Vendor)
+		}
+	}
+	return slices.Sorted(slices.Values(agents))
+}
+
+// asAdded returns a server without the settings that no connect and no import of version 0.3 wrote. Somebody made
+// those later.
+func asAdded(srv manifest.ServerConfig) manifest.ServerConfig {
+	return manifest.ServerConfig{Transport: srv.Transport, URL: srv.URL, BrokerID: srv.BrokerID, AuthTier: srv.AuthTier, Command: srv.Command, Args: srv.Args, Headers: srv.Headers, Env: srv.Env}
+}
+
 // adopted reports whether a server looks as a connect of version 0.3 wrote it.
 func adopted(name string, srv manifest.ServerConfig) bool {
-	return sameJSON(srv, manifest.ServerConfig{Transport: "http", URL: srv.URL, BrokerID: name, AuthTier: "broker", Vendors: srv.Vendors})
+	return sameJSON(srv, manifest.ServerConfig{Transport: "http", URL: srv.URL, BrokerID: name, AuthTier: "broker"})
 }
 
 // guessGlobals finds the servers that the change took out of the global agent configs: they were
