@@ -37,6 +37,7 @@ extension AppStore {
                 }
                 isDryRun = false
                 let result = try await adopt(repo, confirm: accepted, dryRun: false)
+                expireFoundRepos(except: repo.root)
                 // The list of connected repos comes first. The other way round, the found repo would say for a
                 // moment that it is connected, and nobody would know how.
                 await reload().value
@@ -47,11 +48,11 @@ extension AppStore {
                 Task { await checkFoundRepos(except: repo.root) }
             } catch {
                 // An old plan can never succeed again.
-                await checkAgain(repo.root)
+                let now = await checkAgain(repo.root)?.audit
                 // The dry run changes nothing, so somebody else has changed the files, no matter how the CLI says it. After the
                 // real run only the CLI knows what has happened to them.
-                guard isDryRun, let now = self[found: repo.root]?.audit, now.planSHA256 != repo.audit?.planSHA256 else { throw error }
-                post(.warning, "The MCP settings of \(repo.name) changed since you looked.",
+                guard isDryRun, let now, now.planSHA256 != repo.audit?.planSHA256 else { throw error }
+                post(.warning, "The MCP settings changed since you looked at \(repo.name).",
                      detail: "Here is the current state. Please check it and confirm again.", about: item)
             }
         }

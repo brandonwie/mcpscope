@@ -68,7 +68,8 @@ private struct KeyForm: View {
             // The first key can take the place of a sign-in.
             seen.account = store.seen(.server(server)).account
         }
-        return true
+        // The user can have typed another key meanwhile. The form stays open with it.
+        return entries.entered.isEmpty
     }
 
     /// What the user has typed stays when the server still wants the same headers.

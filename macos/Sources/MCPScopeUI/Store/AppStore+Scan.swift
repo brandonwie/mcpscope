@@ -25,7 +25,7 @@ extension AppStore {
         // An old error is about another folder, or about an older try.
         scan.error = nil
         return load(\.scan) { [self] in
-            guard folder.standardizedFileURL.path != NSHomeDirectory() else { throw HomeFolder() }
+            guard !Self.isHome(folder) else { throw HomeFolder() }
             do {
                 return try await look(into: folder)
             } catch where describe(error).hasSuffix("no such file or directory") {
@@ -79,6 +79,11 @@ extension AppStore {
     /// Stops a scan that takes too long. The last result stays.
     public func cancelScan() {
         cancelLoad(\.scan)
+    }
+
+    /// Also a link to it, which leads to the same place.
+    static func isHome(_ folder: URL) -> Bool {
+        folder.resolvingSymlinksInPath().path == URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath().path
     }
 
     private struct HomeFolder: LocalizedError {
@@ -242,6 +247,7 @@ extension AppStore {
     /// Reads all found repos again after a change to the catalog or to the global settings. All of them share those, so
     /// what the page says about any of them can be old, and connecting it would fail.
     func checkFoundRepos(except done: String? = nil) async {
+        expireFoundRepos(except: done)
         let roots = (scan.value?.repos ?? []).map(\.root).filter { $0 != done }
         await withTaskGroup(of: Void.self) { group in
             for (index, root) in roots.enumerated() {
@@ -252,13 +258,24 @@ extension AppStore {
         }
     }
 
-    func checkAgain(_ root: String) async {
+    /// Nobody can connect a found repo with its old plan from now on. Call this right after a change that they share, because
+    /// `checkFoundRepos` reads the last of them much later.
+    func expireFoundRepos(except done: String? = nil) {
+        for repo in scan.value?.repos ?? [] where repo.root != done {
+            self[found: repo.root]?.checks += 1
+            self[found: repo.root]?.isBeingChecked = true
+        }
+    }
+
+    @discardableResult
+    func checkAgain(_ root: String) async -> FoundRepo? {
         self[found: root]?.checks += 1
         self[found: root]?.isBeingChecked = true
-        guard let repo = self[found: root] else { return }
+        guard let repo = self[found: root] else { return nil }
         var checked = await check(repo)
         checked.isBeingChecked = false
         // A later check knows more: the user has changed an option, or a change has finished.
         if self[found: root]?.checks == repo.checks { self[found: root] = checked }
+        return checked
     }
 }

@@ -16,9 +16,12 @@ extension AppStore {
     /// made before the change. The task ends when the question is there.
     @discardableResult
     public func askToUndo(_ notice: Notice) -> Task<Void, Never> {
-        Task {
-            guard let id = notice.backupID else { return }
+        // The first click still looks for the backup, or the restore runs already.
+        guard let id = notice.backupID, !isPending(.backup(id)) else { return Task {} }
+        begin(.backup(id))
+        return Task {
             if backup(id) == nil { await loadBackups().value }
+            end(.backup(id))
             askToRestore(id, backup(id).map { RestoreQuestion($0, isUndo: true) } ?? .undo)
         }
     }

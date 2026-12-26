@@ -75,6 +75,7 @@ extension AppStore {
             change(.backup(id), failure: "Could not restore the backup") { [self] in
                 if let news = try await whatChanged(since: seen) { return askToRestore(id, question, after: news) }
                 let result = try await backend.restore(backupID: id)
+                expireFoundRepos()
                 notices.removeAll { $0.backupID == id }
                 if result.restoredItems.isEmpty, result.removedPaths.isEmpty {
                     // Everything was already as it was before the change, or only the user can take it back.

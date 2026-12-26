@@ -106,7 +106,7 @@ struct FolderSection: View {
         FactRow("MCPScope could not look through \(folderName)", [error, FolderScan.wayToAllow([error])].compactMap { $0 }.joined(separator: "\n"),
                 glyph: .problem) {
             // The home folder can only fail again.
-            if let folder = store.scannedFolder, folder.standardizedFileURL.path != NSHomeDirectory() {
+            if let folder = store.scannedFolder, !AppStore.isHome(folder) {
                 Button("Try Again") { store.scan(folder: folder) }
             }
         }

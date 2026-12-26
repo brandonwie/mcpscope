@@ -19,6 +19,8 @@ struct FormSheet<Fields: View>: View {
     var news = 0
     /// What the user still has to enter, or why the change cannot work now.
     let missing: String?
+    /// The change uses all fields as they are at the click, and then the form closes. So nobody can edit them while it runs.
+    var holdsFields = false
     let submit: @MainActor () async -> Bool
     @ViewBuilder let fields: Fields
 
@@ -51,6 +53,7 @@ struct FormSheet<Fields: View>: View {
                 .padding(.top, 12)
             }
             Form { fields }
+                .disabled(holdsFields && isRunning)
                 .formStyle(.grouped)
                 .scrollDisabled(true)
                 .fixedSize(horizontal: false, vertical: true)
@@ -94,16 +97,39 @@ struct FormSheet<Fields: View>: View {
 
     private func start() {
         forgetFailure()
+        let edited = holdsFields ? EditedField() : nil
         (attempt, isRunning) = ((item, .now), true)
         submission = Task {
             let works = await submit()
             isRunning = false
-            if works, !Task.isCancelled { dismiss() }
+            guard !Task.isCancelled else { return }
+            if works { dismiss() } else { await edited?.resume() }
         }
     }
 
     /// The user has seen it here. The window need not show it again.
     private func forgetFailure() {
         if let failure { store.dismiss(failure) }
+    }
+}
+
+/// The text field that the user types in. The keyboard leaves a field that is off, and after an error the user goes on there.
+@MainActor
+private struct EditedField {
+    private let field: NSTextField, selection: NSRange
+
+    init?() {
+        guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isFieldEditor, let field = editor.delegate as? NSTextField
+        else { return nil }
+        (self.field, selection) = (field, editor.selectedRange())
+    }
+
+    func resume() async {
+        // SwiftUI turns the fields on again a moment later.
+        for _ in 0..<50 where !field.isEnabled { try? await Task.sleep(for: .milliseconds(10)) }
+        // All windows share one text editor, and the user can type in the panel by now.
+        guard !Task.isCancelled, let window = field.window, window.firstResponder === window, NSApp.keyWindow ?? window === window else { return }
+        window.makeFirstResponder(field)
+        field.currentEditor()?.selectedRange = selection
     }
 }

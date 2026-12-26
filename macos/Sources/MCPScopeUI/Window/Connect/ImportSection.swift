@@ -38,9 +38,13 @@ struct ImportSection: View {
                 }
                 .buttonStyle(.link)
                 .font(.detail)
+                .disabled(isImporting)
             }
         }
     }
+
+    /// The import goes on with the choices from the moment of the click.
+    private var isImporting: Bool { store.isPending(.global(.importing)) }
 
     @ViewBuilder
     private func rows(_ list: ImportList, _ draft: ImportDraft) -> some View {
@@ -52,11 +56,13 @@ struct ImportSection: View {
             OptionRow("Also store the keys",
                       "MCPScope copies the keys of \(list.withKeys) from these files into its encrypted store on this Mac.",
                       isOn: Binding { draft.storesSecrets } set: { store.setImportStoresSecrets($0) })
+                .disabled(isImporting)
         }
         if draft.offersRemoval {
             OptionRow("Also remove them from the global settings",
                       "MCPScope makes a backup first. Every repository that MCPScope does not manage loses these servers.",
                       isOn: Binding { draft.removesGlobalEntries } set: { store.setImportRemovesGlobalEntries($0) })
+                .disabled(isImporting)
         }
         // The list above is from the last time that it worked.
         if let error = store.imports.error { FactRow("MCPScope could not read these settings again", error, glyph: .problem) {} }
@@ -65,10 +71,10 @@ struct ImportSection: View {
                 Text("The servers are off at first. You turn them on in a repository.").font(.detail).foregroundStyle(.detail)
             }
             Spacer(minLength: 16)
-            LateProgress(isActive: store.imports.isLoading || store.isPending(.global(.importing)))
+            LateProgress(isActive: store.imports.isLoading || isImporting)
             Button("Check Again") { store.loadImports() }
             if !list.rows.isEmpty {
-                Button(list.button) { store.importSelected() }.disabled(!list.canImport || store.isPending(.global(.importing)))
+                Button(list.button) { store.importSelected() }.disabled(!list.canImport || isImporting)
             }
         }
     }
@@ -107,6 +113,6 @@ private struct ImportRow: View {
             }
         }
         .toggleStyle(.checkbox)
-        .disabled(!row.canSelect)
+        .disabled(!row.canSelect || store.isPending(.global(.importing)))
     }
 }

@@ -124,6 +124,7 @@ extension AppStore {
                     planSHA: draft.plan.planSHA256, servers: draft.selected.map(\.id).sorted(),
                     vaultHeaders: draft.storesSecrets, pruneGlobal: removing
                 )
+                expireFoundRepos()
                 let count = result.importedServers.count, secrets = result.vaultedServers.count, them = count == 1 ? "it" : "them"
                 let next = "Turn \(them) on in a repository to use \(them)."
                     + (secrets == 0 ? "" : " \(secrets) \(secrets == 1 ? "key is" : "keys are") in the key store now.")
