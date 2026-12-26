@@ -347,12 +347,13 @@ func keepLocalToken(stateDir, explicitPath, token string, makeFolder bool) (stri
 	}
 	dir := filepath.Dir(path)
 	if makeFolder {
-		if err = os.MkdirAll(dir, 0700); err != nil {
+		private := PrivateDir
+		if explicitPath != "" { // that can be a folder with other files
+			private = func(dir string) error { return os.MkdirAll(dir, 0o700) }
+		}
+		if err = private(dir); err != nil {
 			return "", err
 		}
-	}
-	if explicitPath == "" { // else it can be a folder with other files
-		_ = PrivateDir(dir)
 	}
 	tmp, err := os.CreateTemp(dir, ".local-token-*")
 	if err != nil {

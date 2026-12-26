@@ -346,7 +346,8 @@ func TestTheUndoKnowsWhatTheMainRepositoryWrote(t *testing.T) {
 			s.same("after the undo", s.files(), before)
 			again := s.takeBack(back.UndoBackupID)
 			s.same("after the undo of the undo", s.files(), without)
-			if len(back.Skipped)+len(again.Skipped) > 0 {
+			lost := "~/web-app-login/.codex/config.toml: somebody changed the entry notion after MCPScope wrote it. Only the backup " + again.UndoBackupID + " has that now."
+			if len(back.Skipped) > 0 || !slices.Equal(again.Skipped, []string{lost}) {
 				t.Errorf("%q, %q", back.Skipped, again.Skipped)
 			}
 		})
