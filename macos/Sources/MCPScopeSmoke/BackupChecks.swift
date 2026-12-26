@@ -246,7 +246,10 @@ extension MCPScopeSmoke {
         store.askToRestore(try value(of: store.backups.value?.first))
         let question = try value(of: store.confirmation)
         try expect(question.button == "Restore" && !question.isDestructive && question.message.hasSuffix("You can undo this."), "a question: \(question)")
-        let left = (1...8).map { "server-\($0) stays, because docs-site uses it." }
+        let left = (1...6).map { "server-\($0) stays, because docs-site uses it." } + [
+            "/tmp/web-app/.git/info/exclude still hides temporary files from Git.",
+            "This is gone since then, and that change did not take it away, so it stays away: .mcp.json. The backup has a copy in /tmp/backup/.mcp.json.",
+        ]
         (cli.undoID, cli.left) = ("backup-8", left)
         cli.records.insert(record("backup-8", kind: "restore"), at: 0)
         store.accept(question)
