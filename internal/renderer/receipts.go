@@ -2,6 +2,7 @@ package renderer
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -990,11 +991,11 @@ func tracesIn(dir string) bool {
 
 // reportLink says what cleaning cannot take back: MCPScope put a file or a folder where a link was.
 func (r *reconciler) reportLink(v, path, target string) error {
-	if !r.clean || target == "" {
-		return nil
-	}
 	if v == "codex" || v == "agy" {
 		path = filepath.Dir(path)
+	}
+	if target = cmp.Or(target, r.Links[path]); !r.clean || target == "" {
+		return nil
 	}
 	return r.action(v, path, "replaced_link", replacedLink(target))
 }

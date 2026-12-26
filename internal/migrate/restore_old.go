@@ -165,6 +165,35 @@ func servedAs(served map[string]manifest.ServerConfig, e globalEntry) bool {
 	return false
 }
 
+// linksBefore returns the links of the owner that connects of version 0.3 replaced in a folder, by their places. It told
+// nobody, and only its backups know. Links to files that still older versions made do not count.
+func linksBefore(stateDir, folder string) map[string]string {
+	links := map[string]string{}
+	list, _ := ListBackups(stateDir) // the newest first
+	for _, rec := range list {
+		switch settings := rec.item("manifest"); {
+		case !renderer.SameFolder(rec.RepoPath, folder) || !rec.Finished() || rec.RestoredAt != "":
+			continue
+		case rec.Kind == "disconnect":
+			return links // it told what was before that
+		case rec.Kind != "connect" || settings == nil || settings.AfterRel != "":
+			continue
+		}
+		for _, item := range rec.Items {
+			place, target := item.OriginalPath, item.SymlinkTarget
+			if item.Referent != nil {
+				target = item.Referent.OriginalPath
+			}
+			_, gone := os.Readlink(place)
+			old := strings.Contains(target, oldFolder+"/") || strings.Contains(target, "mcpscope/rendered/")
+			if item.Kind == "repo_stub" && item.EntryType == "symlink" && gone != nil && !old && links[place] == "" {
+				links[place] = item.SymlinkTarget
+			}
+		}
+	}
+	return links
+}
+
 // laterSettings returns the settings that are the closest to the end of the change: those that the
 // next backup saved, else those of today.
 func (r *restoration) laterSettings() (*manifest.Manifest, error) {

@@ -53,6 +53,9 @@ type Options struct {
 	Fallback bool
 	// Leave tells which files cleaning does not touch. A restore cleans only what its change wrote.
 	Leave func(dir, agent string) bool
+	// Links are the links that version 0.3 replaced, by their places. Its receipts do not tell, and cleaning reports them
+	// like those that this version replaced.
+	Links map[string]string
 	// Writing gets each change of a place that other programs and people use too, right before it happens, and do
 	// makes it. So a backup knows what MCPScope did, and does not have to look for it afterwards.
 	Writing func(w Write, do func() error) error
