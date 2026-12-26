@@ -181,9 +181,11 @@ folders and lines in `.git/info/exclude` that MCPScope made go away, and an olde
   changed, the next agent gets a fresh list.
 - **The gateway**, `/mcp/r/<repository>/gateway`, with three tools: `mcpscope_list`, `mcpscope_search_tools` and
   `mcpscope_call_tool`. A server that you add there works at once, also in a session that runs. The gateway refuses a
-  server that the repository gets at its own address (`gateway.go`).
+  server that the repository gets at its own address (`gateway.go`). A search gives up to 50 tools: `more` says that
+  there can be others, and for one server `matches` is the number of all.
 - **Local servers.** `stdio_mode` in `manifest.json` says who starts one. `shim` is the default: `mcpscope stdio-shim`
-  starts it for the agent and follows the switches, also without the service (`internal/stdioshim/shim.go`). With
+  starts it for the agent and follows the switches, also without the service (`internal/stdioshim/shim.go`). It waits
+  up to 5 seconds for the instructions and the capabilities of the server, and then answers the agent without them. With
   `direct`, the agent starts it without MCPScope. With `daemon_managed`, or behind the gateway, the service runs it,
   once for each repository and worktree (`internal/daemon/stdio_bridge.go`). You must allow that: `toggle` with
   `--exposure gateway --approve-stdio` sets `allow_daemon_stdio`, and `mcpscope disallow <server>` takes it back.

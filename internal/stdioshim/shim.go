@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -115,21 +117,57 @@ func (o Options) disabled(req stdio.Message) stdio.Message {
 	return msg
 }
 
-func (o Options) initialize(req stdio.Message) stdio.Message {
+// initialize answers for the server. hello is its own answer, or empty when nobody has it. An agent may only use what
+// it hears of here, and it reads the instructions of the server only here.
+func (o Options) initialize(req stdio.Message, hello json.RawMessage) stdio.Message {
 	var p struct{ ProtocolVersion string }
 	_ = json.Unmarshal(req.Params, &p)
 	p.ProtocolVersion = stdio.NegotiateProtocol(p.ProtocolVersion)
-	result, _ := json.Marshal(map[string]any{
+	var own struct {
+		Instructions string
+		Capabilities map[string]any
+	}
+	_ = json.Unmarshal(hello, &own)
+	can := map[string]any{"resources": map[string]any{}, "prompts": map[string]any{}}
+	maps.Copy(can, own.Capabilities)
+	can["tools"], can["experimental"] = map[string]bool{"listChanged": true}, stdio.Experimental
+	answer := map[string]any{
 		"protocolVersion": p.ProtocolVersion,
-		"capabilities": map[string]any{
-			"tools":        map[string]bool{"listChanged": true},
-			"resources":    map[string]any{},
-			"prompts":      map[string]any{},
-			"experimental": stdio.Experimental,
-		},
-		"serverInfo": broker.InfoForAgents(o.Server, p.ProtocolVersion),
-	})
+		"capabilities":    can,
+		"serverInfo":      broker.InfoForAgents(o.Server, p.ProtocolVersion),
+	}
+	if own.Instructions != "" {
+		answer["instructions"] = own.Instructions
+	}
+	result, _ := json.Marshal(answer)
 	return stdio.Message{JSONRPC: "2.0", ID: req.ID, Result: result}
+}
+
+// hasTasks reports whether an agent can call tools as tasks after this answer to "initialize".
+func hasTasks(hello json.RawMessage) bool {
+	var p struct {
+		Capabilities struct {
+			Tasks struct {
+				Requests struct{ Tools struct{ Call any } }
+			}
+		}
+	}
+	return json.Unmarshal(hello, &p) == nil && p.Capabilities.Tasks.Requests.Tools.Call != nil
+}
+
+// withoutTasks takes the tools out of a list that run only as a task.
+func withoutTasks(list json.RawMessage) json.RawMessage {
+	var page map[string]json.RawMessage
+	var tools []json.RawMessage
+	if json.Unmarshal(list, &page) != nil || json.Unmarshal(page["tools"], &tools) != nil {
+		return list
+	}
+	page["tools"], _ = json.Marshal(slices.DeleteFunc(tools, func(tool json.RawMessage) bool {
+		var t struct{ Execution struct{ TaskSupport string } }
+		return json.Unmarshal(tool, &t) == nil && t.Execution.TaskSupport == "required"
+	}))
+	list, _ = json.Marshal(page)
+	return list
 }
 
 // command returns the command of the server. For a key, the settings and the config file have only the name
@@ -165,6 +203,10 @@ func (o Options) command() (*exec.Cmd, error) {
 	cmd.Stderr = os.Stderr
 	return cmd, nil
 }
+
+// helloLimit is how long an agent waits for what a server says about itself. The service waits as long for a remote one.
+// The chat does not begin later: the agent asks for the tools next, and waits for the same start of the server.
+var helloLimit = 5 * time.Second
 
 type session struct {
 	ctx    context.Context
@@ -240,7 +282,9 @@ func Run(parent context.Context, o Options, in io.Reader, out io.Writer) error {
 	var reapers sync.WaitGroup
 	defer reapers.Wait()
 	defer active.stop(&reapers)
-	var on, known, initialized bool
+	var on, known, initialized, tasks bool
+	var hello json.RawMessage // the ID of an "initialize" that waits for the server
+	var later []stdio.Message // what must not reach the agent before that answer
 	// Wait for the initial policy before dispatching calls, while still
 	// exiting promptly if stdin reaches immediate EOF with zero unread requests.
 	var input <-chan stdio.Message
@@ -270,7 +314,10 @@ func Run(parent context.Context, o Options, in io.Reader, out io.Writer) error {
 			reply = stdio.Message{JSONRPC: "2.0", Method: "notifications/tools/list_changed"}
 		case r := <-replies:
 			reply = r.reply
-			if r.grant.Err() != nil {
+			if r.request.Method == "tools/list" && !tasks {
+				reply.Result = withoutTasks(reply.Result)
+			}
+			if r.grant.Err() != nil && r.request.Method != "initialize" {
 				if isNotificationID(r.request.ID) {
 					continue
 				}
@@ -280,11 +327,13 @@ func Run(parent context.Context, o Options, in io.Reader, out io.Writer) error {
 			if !ok {
 				return nil
 			}
+			if req.Method == "initialize" {
+				init, initialized = req.Params, true
+				if !isNotificationID(req.ID) {
+					hello = req.ID
+				}
+			}
 			switch {
-			case req.Method == "initialize":
-				init = req.Params
-				initialized = true
-				reply = o.initialize(req)
 			case req.Method == "notifications/initialized":
 				continue
 			case req.Method == "ping":
@@ -333,6 +382,10 @@ func Run(parent context.Context, o Options, in io.Reader, out io.Writer) error {
 					}
 				}
 				go func(g context.Context, c *stdio.Client) {
+					if req.Method == "initialize" {
+						deliver(response{g, req, o.initialize(req, c.Hello(helloLimit))})
+						return
+					}
 					res, err := c.Call(g, req)
 					if err != nil {
 						res = stdio.Message{JSONRPC: "2.0", ID: req.ID, Error: json.RawMessage(`{"code":-32002,"message":"stdio request failed"}`)}
@@ -341,9 +394,26 @@ func Run(parent context.Context, o Options, in io.Reader, out io.Writer) error {
 				}(active.ctx, active.child)
 				continue
 			}
+			// After an error here the agent leaves the server out. The answer to its next request says what is wrong.
+			if req.Method == "initialize" && len(reply.Error) > 0 {
+				reply = o.initialize(req, nil)
+			}
+		}
+		if hello != nil && reply.Method != "" {
+			later = append(later, reply)
+			continue
 		}
 		if err := enc.Encode(reply); err != nil {
 			return err
+		}
+		if hello != nil && bytes.Equal(reply.ID, hello) {
+			hello, tasks = nil, hasTasks(reply.Result)
+			for _, msg := range later {
+				if err := enc.Encode(msg); err != nil {
+					return err
+				}
+			}
+			later = nil
 		}
 	}
 }
