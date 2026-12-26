@@ -905,24 +905,40 @@ func (r *reconciler) tokenLeft(v, p string, text []byte, dir string) error {
 // time below it, or in what somebody made of an entry. Claude Code's own settings have the ones of other folders too, so
 // there only the part for dir counts. It is "" for a file of a repository.
 func TokenLeft(text []byte, token, dir string) string {
-	line := 1
+	if token == "" {
+		return ""
+	}
+	say := func(line int) string {
+		return fmt.Sprintf("line %d "+stillToken+". It stays, because the text around it can be yours. Delete the token there", line)
+	}
 	if dir != "" {
 		doc, err := ParseJSON(text)
 		if err != nil {
+			doc, err = ParseJSON(scanner.StripJSONC(text))
+		}
+		if err != nil {
 			return ""
 		}
-		part, missing, err := doc.object([]string{"projects", dir})
-		if err != nil || len(missing) > 0 {
-			return ""
+		for _, projects := range doc.members(doc.root().at) {
+			if projects.key != "projects" || doc.src[projects.value] != '{' {
+				continue
+			}
+			for _, m := range doc.members(projects.value) {
+				if m.key != dir {
+					continue
+				}
+				if before, _, there := bytes.Cut(doc.src[m.value:m.end], []byte(token)); there {
+					return say(1 + bytes.Count(doc.src[:m.value], []byte("\n")) + bytes.Count(before, []byte("\n")))
+				}
+			}
 		}
-		line += bytes.Count(doc.src[:part.at], []byte("\n"))
-		text = doc.src[part.at:valueEnd(doc.src, part.at)]
-	}
-	before, _, there := bytes.Cut(text, []byte(token))
-	if token == "" || !there {
 		return ""
 	}
-	return fmt.Sprintf("line %d "+stillToken+". It stays, because the text around it can be yours. Delete the token there", line+bytes.Count(before, []byte("\n")))
+	before, _, there := bytes.Cut(text, []byte(token))
+	if !there {
+		return ""
+	}
+	return say(1 + bytes.Count(before, []byte("\n")))
 }
 
 const stillToken = "still has the access token of MCPScope"

@@ -535,17 +535,26 @@ func (r *restoration) nameTokens() {
 		token := r.accessToken()
 		text, _ := os.ReadFile(a.Path)
 		for _, dir := range r.folders {
-			part, file := dir, renderer.ConfigFile(dir, a.Vendor)
+			part, file, about := dir, renderer.ConfigFile(dir, a.Vendor), a.Path
 			if a.Path == file || a.Path == realPath(file) { // else these are Claude Code's own settings
 				part = ""
+				if _, said := r.notes[file]; said {
+					about = file
+				}
+			} else {
+				for path := range r.globals {
+					if realPath(path) == a.Path {
+						about = path
+					}
+				}
 			}
-			left, note := renderer.TokenLeft(text, token, part), r.notes[a.Path]
+			left, note := renderer.TokenLeft(text, token, part), r.notes[about]
 			switch {
 			case left == "", strings.Contains(note, left), r.writer(dir, a.Vendor) != "":
 			case note == "":
-				r.notes[a.Path] = renderer.Tilde(a.Path) + ": " + left + "."
+				r.notes[about] = renderer.Tilde(a.Path) + ": " + left + "."
 			default:
-				r.notes[a.Path] = note + " But " + left + "."
+				r.notes[about] = note + " But " + left + "."
 			}
 		}
 	}

@@ -130,9 +130,12 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 	return r.applyShared(t, old, next, rec, plan, desired)
 }
 
+// settings reports whether this file is Claude Code's own settings, which hold entries for many folders.
+func (t sharedJSON) settings() bool { return t.marker == "projects.mcpServers" }
+
 func (r *reconciler) applyShared(t sharedJSON, old, next []byte, rec receipt, plan entryPlan, desired map[string]any) error {
 	rec.Marker = t.marker
-	if !t.removable { // Claude Code's own settings, with the entries of many folders
+	if t.settings() {
 		rec.Folder = t.wt
 	}
 	rec.Servers = map[string]string{}
@@ -175,11 +178,15 @@ func (r *reconciler) applyShared(t sharedJSON, old, next []byte, rec receipt, pl
 }
 
 // leaveText refuses a file that MCPScope cannot edit. While cleaning it does so only when
-// entries of MCPScope stay there.
+// entries of MCPScope stay there, unless the file still has the access token.
 func (r *reconciler) leaveText(t sharedJSON, text []byte, reason string) error {
 	if r.clean {
 		if !ownText.Match(text) {
-			return nil
+			var dir string
+			if t.settings() {
+				dir = t.wt
+			}
+			return r.tokenLeft(t.vendor, t.path, text, dir)
 		}
 		reason += ", so the entries of MCPScope stay in it"
 	}
