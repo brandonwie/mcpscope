@@ -166,9 +166,9 @@ func TestWrongCommandLines(t *testing.T) {
 		{"adopt /nonexistent --confirm worktree,bogus", `--confirm does not know "bogus". It takes: worktree, untrack, prune`},
 		{"add-repo /nonexistent --confirm prune", `--confirm does not know "prune". It takes: worktree`},
 		{"vault set-header linear X-Api-Key --value-stdin --confirm bogus", `--confirm does not know "bogus". It takes: sign-in`},
-		{"audit web-app --repo docs-site", `"web-app" and --repo "docs-site" are not the same`},
-		{"trust web-app --repo docs-site", `"web-app" and --repo "docs-site" are not the same`},
-		{"cache mode on --tier2 off", `"on" and --tier2 "off" are not the same`},
+		{"audit web-app --repo docs-site", `give only one of "web-app" and --repo "docs-site"`},
+		{"trust web-app --repo docs-site", `give only one of "web-app" and --repo "docs-site"`},
+		{"cache mode on --tier2 off", `give only one of "on" and --tier2 "off"`},
 	} {
 		out, err := captureRun(t, strings.Fields(tc.line)...)
 		var wrong *usageError

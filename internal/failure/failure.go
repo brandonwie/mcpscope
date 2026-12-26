@@ -167,6 +167,9 @@ type Server struct {
 	Log     string // the file with the messages of its command, or empty when there are none
 }
 
+// MayHaveWorked warns against repeating a change after losing its answer.
+const MayHaveWorked = "The request may have worked, so check before you repeat it"
+
 // Words is a failure for a person.
 type Words struct {
 	Cause   string // what happened, such as "linear did not answer in time"

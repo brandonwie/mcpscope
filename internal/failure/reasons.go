@@ -28,6 +28,7 @@ var reasons = []struct {
 	Words
 }{
 	// A server writes the text of its own refusal, so nothing after this line can come from there.
+	{regexp.MustCompile(`^incomplete tool list: ` + refusal + `-?\d+: (.*)$`), Words{Cause: `{server} stopped listing its tools with "{found}"`, Fix: "Try again later"}},
 	{regexp.MustCompile(`^` + refusal + `-?\d+: (.+)$`), Words{Cause: `{server} answered "{found}"`}},
 	{regexp.MustCompile(`^` + refusal), Words{Cause: "{server} refused the request"}},
 	{regexp.MustCompile(`^the sign-in changed during the request`), Words{Cause: "The sign-in of {server} changed during the request", Fix: "Try again"}},

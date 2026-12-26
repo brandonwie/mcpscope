@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -303,6 +304,10 @@ func TestACancelReachesTheServerForItsOwnCallOnly(t *testing.T) {
 			goesOn := other.calling(t, "5", "tools/call", params)
 			second := only(t, held)
 			agent.stops(t, "5")
+			// The server can go ahead with the write as soon as the agent hears 202.
+			if len(server.heard("notifications/cancelled")) != 1 {
+				t.Error("the service acknowledged the cancellation before it reached the server")
+			}
 			if got := answerOf(t, stopped); !strings.Contains(got, "The agent stopped the request") {
 				t.Errorf("the agent that cancelled gets %s", got)
 			}
@@ -562,6 +567,45 @@ func TestCallsThatLoseTheirSessionTogether(t *testing.T) {
 	}
 }
 
+// between is the moment in which a request knows that the service is connected and did not go out yet.
+type between struct {
+	context.Context
+	do func()
+}
+
+func (b between) Value(key any) any {
+	if key == (askerKey{}) {
+		b.do()
+	}
+	return b.Context.Value(key)
+}
+
+// With many agents, one request learns that the session ended while another one goes out. That one still has to name a session,
+// because a server refuses a request without one with other words, and the agent would get these.
+func TestARequestGoesOutWithItsSession(t *testing.T) {
+	server := &wireServer{}
+	d, agent := startWire(t, server)
+	server.answer(func(w http.ResponseWriter, msg message) bool {
+		if msg.session == "" && msg.Method == "tools/call" {
+			httpAnswer(http.StatusBadRequest)(w, msg.ID)
+		}
+		return msg.session == "" && msg.Method == "tools/call"
+	})
+	agent.tools()
+	key := scope{"web-app", "notion"}
+	srv, st, g, _ := d.lookup(key)
+	ctx := between{t.Context(), func() {
+		d.changeServer("notion", st, func() { st.upstreamSession, st.connected = "", false })
+	}}
+	call := rpcRequest{Method: "tools/call", Params: json.RawMessage(`{"name":"write","_meta":{"progressToken":1}}`)}
+	if _, err := d.forwardGranted(ctx, upstream{key: key, srv: srv, st: st, g: g}, call); err != nil {
+		t.Error(err)
+	}
+	if got := server.next(t, "tools/call").session; got != "session-1" {
+		t.Errorf("the call names the session %q", got)
+	}
+}
+
 // Data says which field of a request is wrong and what fits there. A server can repeat a key of the service in it, as in the
 // message. The status and the activity have only the message.
 func TestTheDataOfAnErrorReachesTheAgent(t *testing.T) {
@@ -783,6 +827,21 @@ func TestAChangeOfPromptsOrResourcesReachesTheAgent(t *testing.T) {
 	}
 }
 
+// The service starts no tasks, so an agent that saw a tool that runs only as one would get an error for each call.
+func TestAToolThatRunsOnlyAsATask(t *testing.T) {
+	server := &wireServer{}
+	server.special = func(w http.ResponseWriter, msg message) bool {
+		if msg.Method == "tools/list" {
+			rpcAnswer(`"result":{"tools":[{"name":"look"},{"name":"export","execution":{"taskSupport":"required"}},
+				{"name":"count","execution":{"taskSupport":"optional"}},{"name":"draw","execution":"soon"}]}`)(w, msg.ID)
+		}
+		return msg.Method == "tools/list"
+	}
+	if _, agent := startWire(t, server); agent.tools() != "look count draw" {
+		t.Errorf("the agent gets %q", agent.tools())
+	}
+}
+
 // startLocal starts a service with a local server that answers each request with its number. cases are the lines of a shell for
 // what it does in another way.
 func startLocal(t *testing.T, cases string) *Daemon {
@@ -833,6 +892,53 @@ func TestTheDataOfAnErrorOfALocalServer(t *testing.T) {
 	const refusal = `"error":{"code":-32602,"message":"Invalid arguments","data":{"allowed":["en","ko"]}}`
 	d := startLocal(t, `*prompts/get*) reply='`+refusal+`';;`)
 	if got := askAt(d, "s/postgres-local", "prompts/get", `{"name":"translate"}`); !strings.Contains(got, refusal) {
+		t.Errorf("the agent gets %s", got)
+	}
+}
+
+// A local server can end in the middle of a change. An agent that only reads that the server ended does it once more.
+func TestALocalServerThatEndsInACall(t *testing.T) {
+	d := startLocal(t, `*tools/call*) exit 3;;`)
+	got := askAt(d, "s/postgres-local", "tools/call", `{"name":"write"}`)
+	if !strings.Contains(got, "exit status 3") || !strings.Contains(got, "The request may have worked, so check before you repeat it") {
+		t.Errorf("the agent gets %s", got)
+	}
+	d = startLocal(t, `*initialize*) exit 3;;`)
+	if got := askAt(d, "s/postgres-local", "tools/call", `{"name":"write"}`); !strings.Contains(got, "exit status 3") || strings.Contains(got, "may have worked") {
+		t.Errorf("a server that did not start gets no request, but the agent gets %s", got)
+	}
+}
+
+// The agents of one folder share the process of a local server, and each hears of its own call only.
+func TestProgressOfALocalServer(t *testing.T) {
+	d := startLocal(t, `*tools/call*)
+      token=${line#*\"progressToken\":}
+      who=${line#*\"who\":}
+      printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":%s,"progress":1,"message":%s}}\n' "${token%%[,\}]*}" "${who%%\}*}";;`)
+	agents := []*chat{openChat(t, d, "web-app", "postgres-local"), openChat(t, d, "web-app", "postgres-local")}
+	got := make([][]string, len(agents))
+	var all sync.WaitGroup
+	for i, agent := range agents {
+		all.Add(1)
+		go func() {
+			defer all.Done()
+			got[i] = agent.progressing(t, "7", fmt.Sprintf(`{"name":"query","arguments":{"who":"agent %d"},"_meta":{"progressToken":"p"}}`, i))
+		}()
+	}
+	all.Wait()
+	for i, messages := range got {
+		news := fmt.Sprintf(`{"jsonrpc":"2.0","method":"notifications/progress","params":{"message":"agent %d","progress":1,"progressToken":"p"}}`, i)
+		if len(messages) != 2 || messages[0] != news || !strings.Contains(messages[1], `"id":7,"result"`) {
+			t.Errorf("agent %d gets %q", i, messages)
+		}
+	}
+}
+
+// A line with the right ID but no answer must not turn a write into an apparent success.
+func TestLocalCallWithNoResult(t *testing.T) {
+	d := startLocal(t, `*tools/call*) printf '{"jsonrpc":"2.0","id":%s}\n' "$id"; continue;;`)
+	got := askAt(d, "s/postgres-local", "tools/call", `{"name":"write"}`)
+	if !strings.Contains(got, "may have worked") || !strings.Contains(got, `"error"`) {
 		t.Errorf("the agent gets %s", got)
 	}
 }

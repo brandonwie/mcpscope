@@ -73,7 +73,7 @@ func (d *Daemon) readTools(ctx context.Context, u upstream, bypass bool) (tools 
 		list.fresh = list.fresh || status != "HIT"
 		if err != nil {
 			var refusal *upstreamRPCError
-			list.failed, list.err = !errors.As(err, &refusal) || !refusal.aboutTheRequest(), err
+			list.failed, list.err = list.pages > 1 || !errors.As(err, &refusal) || !refusal.aboutTheRequest(), err
 			return tools, list
 		}
 		var page struct {
@@ -127,25 +127,28 @@ type toolPage struct {
 	next  string                     // the cursor of the page behind it, or empty at the end
 }
 
+const incompleteList = "incomplete tool list: "
+
+var errBadToolPage = errors.New(incompleteList + "malformed page of tools")
+
 func readToolPage(raw []byte) (toolPage, error) {
 	var doc struct {
 		Tools      []json.RawMessage
 		NextCursor json.RawMessage
 	}
-	err := json.Unmarshal(raw, &doc)
+	if json.Unmarshal(raw, &doc) != nil || doc.Tools == nil {
+		return toolPage{}, errBadToolPage
+	}
 	page := toolPage{tools: map[string]bool{}, raw: map[string]json.RawMessage{}, next: cursorOf(doc.NextCursor)}
 	for _, text := range doc.Tools {
-		var tool struct {
-			Name        string
-			Annotations struct{ ReadOnlyHint, DestructiveHint bool }
-		}
-		if e := json.Unmarshal(text, &tool); e != nil {
-			err = e
+		var tool gatewayTool
+		if json.Unmarshal(text, &tool) != nil || tool.Name == "" {
+			return toolPage{}, errBadToolPage
 		}
 		page.tools[tool.Name] = tool.Annotations.ReadOnlyHint && !tool.Annotations.DestructiveHint
 		page.raw[tool.Name] = text
 	}
-	return page, err
+	return page, nil
 }
 
 // toolList adds up the pages of the newest list that agents read from a server.
@@ -248,7 +251,27 @@ func (d *Daemon) trust(u upstream, page toolPage) {
 }
 
 // learnTools brings the answer to a list request of a server into the status.
-func (d *Daemon) learnTools(u upstream, cursor string, raw []byte, err error) {
+func (d *Daemon) learnTools(u upstream, cursor string, raw []byte, err error) error {
+	var page toolPage
+	var refusal *upstreamRPCError
+	st := cmp.Or(u.local, u.st)
+	if err == nil {
+		if page, err = readToolPage(raw); err != nil {
+			d.failed(u.key.server, st, err, nil)
+		}
+	} else if errors.As(err, &refusal) {
+		// A bad cursor from an agent says nothing about the server. But if the server itself
+		// just gave us that cursor, the list is incomplete even though some tools work.
+		d.mu.RLock()
+		list := d.proxy.lists[u.st]
+		next := cursor != "" && (u.listing || list != nil && list.next == cursor)
+		d.mu.RUnlock()
+		if next {
+			d.failed(u.key.server, st, fmt.Errorf(incompleteList+"%w", err), nil)
+		} else if !refusal.aboutTheRequest() {
+			d.failed(u.key.server, st, err, nil)
+		}
+	}
 	if err != nil {
 		// Without a first page agents get no tools now, whatever the server had before. A request
 		// that was cancelled says nothing.
@@ -259,25 +282,27 @@ func (d *Daemon) learnTools(u upstream, cursor string, raw []byte, err error) {
 			})
 			d.proxy.retries.failed(u.key.server, 0) // a refusal matters only from now on, see mayTry
 		}
-		return
+		return err
 	}
-	page, err := readToolPage(raw)
-	if err != nil {
-		return
-	}
+	var complete bool
 	d.learn(u, func(list *toolList) map[string]json.RawMessage {
 		maps.Copy(list.reads, page.tools)
 		if !u.listing && list.add(cursor, page) { // else see learnList
+			complete = page.next == ""
 			return list.showPages(u.st)
 		}
 		// A tool of this page that writes now counts at once.
 		maps.DeleteFunc(u.st.readOnlyTools, func(name string, _ bool) bool { return !list.reads[name] })
 		return nil
 	})
+	if complete {
+		d.works(u, "tools/list")
+	}
 	d.trust(u, page)
 	if cursor == "" && page.next != "" && !u.listing && d.hub.waits(u.key.server) {
 		d.readOn(u)
 	}
+	return nil
 }
 
 // learn runs fn, which brings a part of the newest list into the status. When that makes the list whole,
@@ -324,6 +349,6 @@ func (d *Daemon) learnList(u upstream, list reading) {
 		return nil
 	})
 	if !list.failed {
-		d.works(u)
+		d.works(u, "tools/list")
 	}
 }

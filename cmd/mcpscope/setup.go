@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -233,6 +235,7 @@ func setupOnboard(fs *flag.FlagSet) action {
 		if err := checkOldHome(o.ManifestPath); err != nil {
 			return err
 		}
+		o.Servers = splitList(*servers)
 		if !*apply && !o.DryRun {
 			plan, err := onboard.Scan(o.Options)
 			if err != nil {
@@ -241,11 +244,10 @@ func setupOnboard(fs *flag.FlagSet) action {
 			if *asJSON {
 				return printJSON(plan)
 			}
-			printPlan(term.New(os.Stdout), plan)
+			printPlan(term.New(os.Stdout), plan, o)
 			sayUnfinished(o.StateDir, o.ManifestPath, "")
 			return nil
 		}
-		o.Servers = splitList(*servers)
 		r, err := onboard.Apply(o)
 		if err != nil {
 			return err
@@ -258,7 +260,8 @@ func setupOnboard(fs *flag.FlagSet) action {
 	}
 }
 
-func printPlan(p *term.Printer, plan *onboard.Plan) {
+// printPlan ends with the command for the import that the flags ask for.
+func printPlan(p *term.Printer, plan *onboard.Plan, o onboard.ApplyOptions) {
 	rows, ready := [][]string{}, 0
 	for _, c := range plan.Candidates {
 		kind := "remote"
@@ -271,6 +274,8 @@ func printPlan(p *term.Printer, plan *onboard.Plan) {
 			note = p.Yellow(c.Reason)
 		case c.Importable:
 			note = p.Green(c.Reason)
+		}
+		if (c.Importable || o.VaultHeaders && c.VaultImportable) && (len(o.Servers) == 0 || slices.Contains(o.Servers, c.ID)) {
 			ready++
 		}
 		var agents []string
@@ -284,9 +289,20 @@ func printPlan(p *term.Printer, plan *onboard.Plan) {
 	for _, w := range plan.Warnings {
 		p.Printf("%s\n", p.Yellow(w))
 	}
-	if ready > 0 {
-		p.Printf("Import %s with: mcpscope onboard --apply --plan-sha %s\n", count(ready, "server", "servers"), plan.PlanSHA256)
+	if ready == 0 {
+		return
 	}
+	chosen := ""
+	if len(o.Servers) > 0 {
+		chosen += " --servers " + shellPath(strings.Join(o.Servers, ","))
+	}
+	if o.VaultHeaders {
+		chosen += " --vault-headers"
+	}
+	if o.PruneGlobal {
+		chosen += " --prune-global"
+	}
+	p.Printf("Import %s with: mcpscope onboard --apply --plan-sha %s%s\n", count(ready, "server", "servers"), plan.PlanSHA256, chosen)
 }
 
 func printImport(p *term.Printer, r *onboard.ApplyResult) {

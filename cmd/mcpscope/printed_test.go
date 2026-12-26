@@ -92,12 +92,14 @@ func TestTheRepairOfAConnectRepeatsWhatThePersonChose(t *testing.T) {
 		{"foreign", "adopt fix --slug shop --vendors claude,codex --servers linear", "adopt ~/fix --confirm worktree --slug shop --vendors claude,codex --servers linear --takeover-foreign"},
 		{"shared", "adopt fix --slug shop --vendors claude,codex --servers linear", "adopt ~/fix --confirm worktree --slug shop --vendors claude,codex --servers linear --claude-local-fallback"},
 		{"foreign", "adopt fix --dry-run", "adopt ~/fix --confirm worktree --takeover-foreign"},
+		{"foreign", "add-repo fix --confirm worktree --slug shop --vendors claude,codex --servers linear,notion,figma --from-config figma.json", "adopt ~/fix --confirm worktree --slug shop --vendors claude,codex --servers linear,notion --takeover-foreign"},
 	} {
 		home := testHome(t)
 		path := saveFixture(t, home)
 		t.Chdir(home)
 		addWorktree(t, "api-server", filepath.Join(home, "fix"))
 		writeFile(t, "fix/.mcp.json", own)
+		writeFile(t, "figma.json", `{"mcpServers": {"figma": {"type": "http", "url": "https://figma.example.com/mcp"}}}`)
 		if tt.name == "shared" {
 			git(t, "fix", "add", ".mcp.json")
 		}
@@ -131,6 +133,9 @@ func TestAWorktreeWithoutItsRepositoryNeedsNoGitInit(t *testing.T) {
 	}
 	git(t, "moved", "worktree", "repair", filepath.Join(home, "fix"))
 	succeeds(t, "adopt fix --confirm worktree")
+
+	writeFile(t, "ui/.git", "gitdir: ../moved/.git/modules/ui\n") // Git repairs only worktrees
+	refuses(t, "adopt ui", "Git looks for it at ~/moved/.git/modules/ui. Put it back there, or write its new place into ~/ui/.git.")
 }
 
 // `git init` made a second repository in a bare one. Its worktree is the folder to connect.
@@ -150,7 +155,7 @@ func TestABareRepositoryNeedsNoGitInit(t *testing.T) {
 		refuses(t, line, why+"Connect one of its worktrees with: `mcpscope "+command+"`")
 	}
 	succeeds(t, command)
-	refuses(t, "adopt bare.git", why+"Its worktrees are connected already, as fix")
+	refuses(t, "adopt bare.git", why+"Use one of its worktrees, which are connected as fix")
 	succeeds(t, "adopt bare.git --shadow", "Connected bare.git read only.")
 	refuses(t, "on linear --repo bare.git", "bare.git is connected read only, so its agents get nothing from MCPScope. It writes config files only in a repository with a work tree, and ~/bare.git is none")
 

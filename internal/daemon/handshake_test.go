@@ -84,7 +84,8 @@ func TestSlowHandshakeDoesNotBlockOtherAgents(t *testing.T) {
 	waitDone := make(chan error, 1)
 	go func() {
 		u := upstream{key: scope{server: "notion"}, srv: srv, st: st, g: grant{ctx: st.ctx}}
-		waitDone <- d.ensureUpstreamSession(cancelCtx, u)
+		_, _, err := d.ensureUpstreamSession(cancelCtx, u)
+		waitDone <- err
 	}()
 	time.Sleep(40 * time.Millisecond)
 	cancel()

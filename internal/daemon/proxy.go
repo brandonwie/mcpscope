@@ -127,13 +127,21 @@ func (d *Daemon) readMCP(w http.ResponseWriter, r *http.Request, key scope) (rpc
 		return rpcRequest{}, false
 	}
 
-	// Notifications (no ID) get fast 202 Accepted.
+	// Notifications (no ID) get 202 Accepted.
 	if len(req.ID) == 0 || string(bytes.TrimSpace(req.ID)) == "null" {
 		switch {
 		case key.server != gatewayScopeID && req.Method == "notifications/tools/list_changed":
 			d.toolsChanged(key.server)
 		case sess != nil && req.Method == "notifications/cancelled":
-			sess.calls.Cancel(req.Params)
+			// Let the call pass the cancellation on before acknowledging it. A server that
+			// never answers must not hold up the agent either.
+			if done := sess.calls.Cancel(req.Params); done != nil {
+				select {
+				case <-done:
+				case <-r.Context().Done():
+				case <-time.After(time.Second):
+				}
+			}
 		}
 		w.WriteHeader(http.StatusAccepted)
 		return rpcRequest{}, false
@@ -368,10 +376,15 @@ func (d *Daemon) forwardGranted(ctx context.Context, u upstream, req rpcRequest)
 // callLocal asks the process of a local server. A process that failed is often gone before
 // somebody looks at the status, so the server itself keeps the error until a request works.
 func (d *Daemon) callLocal(ctx context.Context, u upstream, req rpcRequest) (json.RawMessage, error) {
-	reply, err := u.child.Call(ctx, stdio.Message{Method: req.Method, Params: req.Params})
+	params, done := d.followProgress(ctx, u.key.server, req.Params)
+	defer done()
+	reply, err := u.child.Call(ctx, stdio.Message{Method: req.Method, Params: params})
 	if err != nil {
 		if errors.Is(err, stdio.ErrTooLarge) {
 			return nil, err
+		}
+		if u.child.Started() {
+			err = lostAnswer{err}
 		}
 		if u.g.ctx.Err() == nil { // else its process had to end
 			d.failed(u.key.server, u.local, err, nil)
@@ -385,30 +398,35 @@ func (d *Daemon) callLocal(ctx context.Context, u upstream, req rpcRequest) (jso
 	if len(reply.Error) > 0 {
 		rpcErr := &upstreamRPCError{Message: "an error without a text"}
 		_ = json.Unmarshal(reply.Error, rpcErr)
-		if !rpcErr.aboutTheRequest() {
+		if req.Method != "tools/list" && !rpcErr.aboutTheRequest() {
 			d.failed(u.key.server, u.local, rpcErr, nil)
 		}
 		return nil, rpcErr
 	}
-	if !u.listing {
-		d.works(u)
+	if req.Method != "tools/list" {
+		d.works(u, req.Method)
 	}
 	return reply.Result, nil
 }
 
 // works ends the problem of a server that answered. A check only asks for the tools, so it does not end
 // the problem of another request.
-func (d *Daemon) works(u upstream) {
+func (d *Daemon) works(u upstream, method string) {
 	st, home := u.home()
+	var missing bool
 	d.changeServer(u.key.server, st, func() {
-		if !u.check || !d.proxy.kept[st] {
+		// A prompt or a call of one of the remaining tools says nothing about the missing page.
+		missing = method != "tools/list" && strings.HasPrefix(st.lastError, incompleteList)
+		if !missing && (!u.check || !d.proxy.kept[st]) {
 			st.lastError = ""
 		}
 		if asked := d.proxy.questions[st][home]; asked != nil && asked.now != nil {
 			asked.now.late = false
 		}
 	})
-	d.proxy.retries.answered(u.key.server)
+	if !missing {
+		d.proxy.retries.answered(u.key.server)
+	}
 }
 
 // failed keeps err as the last error of server id and makes the other changes that belong to it.
@@ -480,12 +498,15 @@ func (d *Daemon) callUpstreamToolsList(ctx context.Context, u upstream, req rpcR
 		began := time.Now()
 		raw, err := d.forwardGranted(ctx, u, req)
 		if req.Method == "tools/list" {
-			d.learnTools(u, cursor, raw, err)
+			raw = stdio.WithoutTasks(raw) // the service offers no tasks, see initializeMCP
+			if err = d.learnTools(u, cursor, raw, err); err != nil {
+				raw = nil
+			}
 		} else if atStart(req) {
 			d.keepPrompts(u, raw, time.Since(began) >= d.agentLimit())
 		}
 		var refusal *upstreamRPCError
-		if cursor != "" && errors.As(err, &refusal) {
+		if cursor != "" && (errors.As(err, &refusal) || errors.Is(err, errBadToolPage)) {
 			// The server can have forgotten this cursor since a page with it came into the cache. With
 			// that page every agent would end here again.
 			d.cache.InvalidateServer(u.key.server)
@@ -627,7 +648,7 @@ func (d *Daemon) readServer(ctx context.Context, serverID string, srv manifest.S
 	u := upstream{key: scope{server: serverID}, srv: srv, st: st, g: grant{ctx: st.ctx}, check: true, listing: true, account: d.account(serverID, srv)}
 	first, cancel := context.WithTimeout(ctx, d.checkTime())
 	defer cancel()
-	if err := d.ensureUpstreamSession(first, u); err != nil {
+	if _, _, err := d.ensureUpstreamSession(first, u); err != nil {
 		return nil, err
 	}
 	return d.allTools(ctx, u, true)
@@ -640,19 +661,22 @@ var handshake, _ = json.Marshal(map[string]any{
 	"clientInfo":      map[string]string{"name": "mcpscope", "version": version.Version},
 })
 
-func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) error {
+// ensureUpstreamSession connects to a server when that is not done. It returns the session, which can be empty, and the revision
+// of the standard. Whoever looks for them only later can find that another request ended the session in between.
+func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) (sessID, proto string, err error) {
 	serverID, srv, st := u.key.server, u.srv, u.st
 	unlock, err := st.lockInit(ctx)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	defer unlock()
 
 	st.mu.Lock()
 	hasSess := st.connected
+	sessID, proto = st.upstreamSession, st.upstreamProto
 	st.mu.Unlock()
 	if hasSess {
-		return nil
+		return sessID, proto, nil
 	}
 
 	defer d.asks(u)()
@@ -667,16 +691,13 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) error {
 	}
 	_ = json.Unmarshal(raw, &initRes)
 
-	proto := initRes.ProtocolVersion
-	if proto == "" {
-		proto = "2025-11-25"
-	}
+	proto = cmp.Or(initRes.ProtocolVersion, "2025-11-25")
 	if err == nil { // a server can still refuse the account or drop the connection here
 		err = d.postUpstreamNotification(initCtx, serverID, srv, sessID, proto, rpcRequest{JSONRPC: "2.0", Method: "notifications/initialized"})
 	}
 	if err != nil {
 		d.failed(serverID, st, err, func() { st.connected = false })
-		return err
+		return "", "", err
 	}
 	tells := false // when a list changes
 	for _, kind := range []string{"tools", "prompts", "resources"} {
@@ -692,14 +713,14 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) error {
 		st.hasPrompts = initRes.Capabilities != nil && len(initRes.Capabilities["prompts"]) > 0 && string(initRes.Capabilities["prompts"]) != "null"
 		st.listChanged = tells
 		st.connected = true
-		if !u.listing && !d.proxy.kept[st] {
+		if !u.listing && !d.proxy.kept[st] && !strings.HasPrefix(st.lastError, incompleteList) {
 			st.lastError = ""
 		}
 		st.lastConnectedAt = time.Now()
 	})
 
 	d.listen(serverID, srv, st)
-	return nil
+	return sessID, proto, nil
 }
 
 // listen starts the one upstream listener of a negotiated session. It does not depend on the requests
@@ -721,20 +742,13 @@ func (d *Daemon) listen(serverID string, srv manifest.ServerConfig, st *serverSt
 
 func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequest) (json.RawMessage, error) {
 	serverID, srv, st, began := u.key.server, u.srv, u.st, time.Now()
-	if err := d.ensureUpstreamSession(ctx, u); err != nil {
+	sessID, proto, err := d.ensureUpstreamSession(ctx, u)
+	if err != nil {
 		return nil, err
 	}
 	params, done := d.followProgress(ctx, serverID, req.Params)
 	defer done()
-	var sessID string
-	post := func() (json.RawMessage, string, error) {
-		st.mu.Lock()
-		session, proto := st.upstreamSession, st.upstreamProto
-		st.mu.Unlock()
-		sessID = session
-		return d.postUpstreamOnce(ctx, serverID, srv, session, proto, req.Method, params, "")
-	}
-	raw, newSess, err := post()
+	raw, newSess, err := d.postUpstreamOnce(ctx, serverID, srv, sessID, proto, req.Method, params, "")
 	if err != nil {
 		// If upstream session expired, re-initialize once and retry.
 		if errors.Is(err, errSessionExpired) {
@@ -745,13 +759,13 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 				}
 			})
 			d.toolsChanged(serverID) // the server told the old session what changes, and not the next one
-			if ierr := d.ensureUpstreamSession(ctx, u); ierr != nil {
-				return nil, ierr
+			if sessID, proto, err = d.ensureUpstreamSession(ctx, u); err != nil {
+				return nil, err
 			}
 			if u.epoch != nil { // this list comes from the new session
 				*u.epoch = d.cache.Epoch(serverID)
 			}
-			raw, newSess, err = post()
+			raw, newSess, err = d.postUpstreamOnce(ctx, serverID, srv, sessID, proto, req.Method, params, "")
 		}
 	}
 	if newSess != "" && newSess != sessID { // the server goes on in another session by itself
@@ -759,7 +773,7 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 		d.toolsChanged(serverID)
 	}
 	var refusal *upstreamRPCError
-	if errors.As(err, &refusal) && refusal.aboutTheRequest() || errors.Is(err, stdio.ErrTooLarge) {
+	if errors.As(err, &refusal) && (req.Method == "tools/list" || refusal.aboutTheRequest()) || errors.Is(err, stdio.ErrTooLarge) {
 		return nil, err
 	}
 	var stranger *strangerRefused
@@ -782,8 +796,8 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 	}
 	d.setRefused(serverID, 0)
 	d.changeServer(serverID, st, func() { st.callWorks(req.Method, u.tool) })
-	if !u.listing {
-		d.works(u)
+	if req.Method != "tools/list" {
+		d.works(u, req.Method)
 	}
 	return raw, nil
 }
@@ -966,11 +980,9 @@ func (d *Daemon) cutOff(ctx context.Context, serverID string, srv manifest.Serve
 	if why := maps.Clone(stdio.Cancelled(ctx)); why != nil {
 		why["requestId"] = json.RawMessage(strconv.FormatInt(id, 10))
 		params, _ := json.Marshal(why)
-		go func() { // the agent has not to wait for that
-			ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), d.checkTime())
-			defer stop()
-			_ = d.postUpstreamNotification(ctx, serverID, srv, sessID, proto, rpcRequest{JSONRPC: "2.0", Method: "notifications/cancelled", Params: params})
-		}()
+		ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), min(time.Second, d.checkTime()))
+		defer stop()
+		_ = d.postUpstreamNotification(ctx, serverID, srv, sessID, proto, rpcRequest{JSONRPC: "2.0", Method: "notifications/cancelled", Params: params})
 	}
 	return lostAnswer{err}
 }
