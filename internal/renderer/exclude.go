@@ -547,25 +547,44 @@ func (r *reconciler) unhide() error {
 }
 
 // tellHidden names the files of the owner in the cleaned folders that Git does not see even now: another folder of the
-// repository is connected and needs the line.
+// repository is connected and needs the line. When they hold servers of the owner, a copy goes into a backup ahead, as
+// after a disconnect that leaves the files.
 func (r *reconciler) tellHidden(folders []string) error {
 	var files []string
+	var hidden []LostFile
 	for _, dir := range folders {
 		for _, v := range r.agents {
 			exclude, line, err := ExcludeFile(dir, v)
-			if err != nil || len(linesIn(exclude, []string{line})) == 0 || !r.isOwn(ownFile{agent: v, path: ConfigFile(dir, v), kept: true}) {
+			file := ConfigFile(dir, v)
+			if err != nil || len(linesIn(exclude, []string{line})) == 0 || !r.isOwn(ownFile{agent: v, path: file, kept: true}) {
 				continue
 			}
 			if lines, _ := NotedLines(r.StateDir, exclude); slices.Contains(lines, line) { // else the owner hides it himself
-				files = append(files, Tilde(ConfigFile(dir, v)))
+				files = append(files, Tilde(file))
+				rec := r.files[file]
+				rec.Vendor = v
+				if own, ok := rec.own(file); ok && len(own) > 0 {
+					hidden = append(hidden, rec.lostFile(file, own))
+				}
 			}
 		}
 	}
 	if len(files) == 0 {
 		return nil
 	}
-	return r.action("all", folders[0], "hidden", fmt.Sprintf("Git still ignores %s, because the lines for another connected folder of this repository count here too. So it can replace or delete %s without a question",
-		inWords(files), itOrThem(files)))
+	note := fmt.Sprintf("Git still ignores %s, because the lines for another connected folder of this repository count here too. So it can replace or delete %s without a question",
+		inWords(files), itOrThem(files))
+	if !r.DryRun && !r.CheckOnly && len(hidden) > 0 && KeepAhead != nil {
+		if err := r.stopped(); err != nil {
+			return err
+		}
+		id, err := KeepAhead(r.StateDir, r.slug, folders[0], hidden)
+		if err != nil {
+			return err
+		}
+		note += ". A backup has a copy. When they are gone, bring them back with: mcpscope restore " + id
+	}
+	return r.action("all", folders[0], "hidden", note)
 }
 
 // awayWorktrees returns the folders of linked worktrees that Git knows and that are not there now:

@@ -39,7 +39,7 @@ func TestAConnectionOfAWorktreeHidesNoFileElsewhere(t *testing.T) {
 
 	own()
 	rep, err := Adopt(s.options(login, alone, with("notion")))
-	if err == nil || len(rep.BlockedFiles) != 1 || rep.BlockedFiles[0].Reason != cannotHide(".mcp.json") || rep.BlockedFiles[0].Repair != "mcpscope adopt ~/web-app-login --claude-local-fallback" {
+	if err == nil || len(rep.BlockedFiles) != 1 || rep.BlockedFiles[0].Reason != cannotHide(".mcp.json") || rep.BlockedFiles[0].Repair != "mcpscope adopt ~/web-app-login --confirm worktree --servers notion --claude-local-fallback" {
 		t.Fatalf("%+v %v", rep, err)
 	}
 	rep = s.connect(login, alone, with("notion"), fallback)
@@ -104,12 +104,66 @@ func TestAFileThatGitStillIgnores(t *testing.T) {
 	s.connect(login, alone, with("notion"))
 	s.connect(fix, onlyClaude, with("notion"), alone)
 	s.edit("web-app-login/.mcp.json", `"mcpServers": {`, `"mcpServers": {`+postgresEntry+`,`)
-	want := []string{"~/web-app-login: Git still ignores ~/web-app-login/.mcp.json, because the lines for another connected folder of this repository count here too. So it can replace or delete it without a question."}
-	if rep := s.disconnect("web-app-login", true); !slices.Equal(rep.Notes, want) || len(rep.Left) > 0 {
+	rep := s.disconnect("web-app-login", true)
+	ahead := s.ahead()
+	if len(ahead) != 1 {
+		t.Fatalf("expected 1 ahead backup, got %+v", ahead)
+	}
+	want := []string{"~/web-app-login: Git still ignores ~/web-app-login/.mcp.json, because the lines for another connected folder of this repository count here too. So it can replace or delete it without a question. A backup has a copy. When they are gone, bring them back with: mcpscope restore " + ahead[0].ID + "."}
+	if !slices.Equal(rep.Notes, want) || len(rep.Left) > 0 {
 		t.Errorf("%q %+v", rep.Notes, rep.Left)
 	}
 	if rep := s.disconnect("web-app-fix", true); len(rep.Notes)+len(rep.Left) > 0 {
 		t.Errorf("%q %+v", rep.Notes, rep.Left)
 	}
 	s.gitSees(login, ".mcp.json")
+}
+
+// When a worktree gets its own entry with fewer agents, the main folder's lines in .git/info/exclude still hide its files
+// for the other agents. Git can then take those files away with git worktree remove or git clean -fdX without a question,
+// so MCPScope copies their servers ahead and names them when they are gone.
+func TestWorktreeWithFewerAgentsCopiesHiddenServers(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion", "linear"))
+	web := s.newRepo("web-app")
+	fix := s.worktree(web, "web-app-fix")
+	file := filepath.Join(fix, ".mcp.json")
+	s.write(file, `{"mcpServers": {`+postgresEntry+`}}`)
+	s.connect(web, with("notion"))
+	alone := func(o *AdoptOptions) { o.Confirm, o.Vendors = []string{"worktree"}, []string{"codex"} }
+	rep := s.connect(fix, with("linear"), alone)
+	ahead := s.ahead()
+	if len(ahead) != 1 {
+		t.Fatalf("expected 1 ahead backup, got %+v (notes: %q)", ahead, rep.Notes)
+	}
+	id := ahead[0].ID
+	if !slices.ContainsFunc(rep.Notes, func(n string) bool {
+		return strings.Contains(n, "Git still ignores") && strings.Contains(n, "mcpscope restore "+id)
+	}) {
+		t.Errorf("notes do not name the copy: %q", rep.Notes)
+	}
+	if got := Lost(s.settings(), s.state); len(got) != 0 {
+		t.Errorf("nothing is gone yet: %+v", got)
+	}
+	// Editing the server out by hand is not a loss by Git.
+	s.write(file, `{"mcpServers": {"other": {"command": "other-mcp"}}}`)
+	if got := Lost(s.settings(), s.state); len(got) != 0 {
+		t.Errorf("owner edited the file: %+v", got)
+	}
+	s.write(file, `{"mcpServers": {`+postgresEntry+`}}`)
+
+	// Removing the worktree deletes the ignored file without a question; Lost and OnlyCopies must name it.
+	s.git(web, "worktree", "remove", fix)
+	got := Lost(s.settings(), s.state)
+	if len(got) != 1 || !strings.Contains(got[0].Note, "postgres-local in ~/web-app-fix/.mcp.json") || !strings.Contains(got[0].Repair, "`mcpscope restore "+id+"`") {
+		t.Fatalf("after git worktree remove: %+v", got)
+	}
+	if only, err := OnlyCopies(s.state); err != nil || only[id] == nil {
+		t.Errorf("OnlyCopies should protect %s: %v %v", id, only, err)
+	}
+	// Removing the whole repository clears the warning.
+	s.must(os.RemoveAll(web))
+	if got := Lost(s.settings(), s.state); len(got) != 0 {
+		t.Errorf("whole repository is gone: %+v", got)
+	}
 }

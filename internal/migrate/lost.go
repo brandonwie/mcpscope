@@ -21,7 +21,12 @@ import (
 
 const lostServers = "lost_servers" // the kind of the items in such a backup, and in the one of its restore
 
-func init() { renderer.KeepLost = keepLost }
+func init() {
+	renderer.KeepLost = keepLost
+	renderer.KeepAhead = func(stateDir, slug, folder string, files []renderer.LostFile) (string, error) {
+		return keepServers(stateDir, slug, folder, files, true)
+	}
+}
 
 // keepLost makes a backup of lost servers. When a command that was stopped made it already, that one is enough.
 func keepLost(stateDir, slug, folder string, files []renderer.LostFile) (id string, err error) {
@@ -236,18 +241,14 @@ func lostIn(folder string, files []renderer.LostFile, repair string) LostServers
 // lostBefore finds those in a backup.
 func lostBefore(m *manifest.Manifest, stateDir string) (list []LostServers) {
 	backups, _ := ListBackups(stateDir) // `mcpscope backups` says when nobody can read them
-	seen := map[string]bool{}           // of these folders the last disconnect knows best what was there
+	seen := map[string]bool{}           // for each config file, the newest copy made ahead knows best what was there
 	for _, rec := range backups {
 		if rec.Kind != "lost" || !rec.Ahead && rec.RestoredAt != "" {
 			continue
 		}
 		files := rec.stillLost()
 		if rec.Ahead && len(files) > 0 { // also after a restore, because Git still ignores the file
-			files = nil
-			if !seen[rec.RepoPath] {
-				files = rec.goneSince(m, stateDir)
-			}
-			seen[rec.RepoPath] = true
+			files = rec.goneSince(m, seen)
 		}
 		if len(files) > 0 {
 			repair := fmt.Sprintf("A backup has a copy: `mcpscope restore %s` puts it back, or says where it is. To go on without it: `mcpscope backups delete %s`.", rec.ID, rec.ID)
@@ -257,15 +258,35 @@ func lostBefore(m *manifest.Manifest, stateDir string) (list []LostServers) {
 	return list
 }
 
-// goneSince returns the servers that went away with their file after a disconnect. When the owner took them out of it, or
-// connected the folder again, a backup that the disconnect made ahead says nothing.
-func (rec *BackupRecord) goneSince(m *manifest.Manifest, stateDir string) []renderer.LostFile {
-	if connectedAt(m, rec.RepoPath) != "" || renderer.KeptBy(m, rec.RepoPath) != "" {
-		return nil
+// goneSince returns the servers that went away with their file after a disconnect or after an agent left.
+// When the owner took them out of it, or MCPScope watches that file again, a copy made ahead says nothing.
+func (rec *BackupRecord) goneSince(m *manifest.Manifest, seen map[string]bool) (gone []renderer.LostFile) {
+	if rec.GitFolder != "" {
+		if _, err := os.Stat(rec.GitFolder); err != nil {
+			return nil // with the whole repository, all its files are gone
+		}
 	}
-	then := cloneManifest(m)
-	then.Repos[rec.RepoSlug] = manifest.RepoConfig{Path: rec.RepoPath}
-	return renderer.LostServers(then, rec.RepoSlug, renderer.Options{StateDir: stateDir})
+	for _, f := range rec.stillLost() {
+		if seen[f.Path] {
+			continue
+		}
+		seen[f.Path] = true
+		item := rec.at(f.Path)
+		if item == nil {
+			continue
+		}
+		dir := item.folder()
+		if keeper := cmp.Or(connectedAt(m, dir), renderer.KeptBy(m, dir)); keeper != "" && slices.Contains(m.Repos[keeper].Vendors, f.Agent) {
+			continue // MCPScope watches this file again
+		}
+		if _, err := os.Lstat(f.Path); err == nil {
+			if !renderer.IsGitTracked(dir, strings.TrimPrefix(f.Path, dir+"/")) {
+				continue // the owner took the server out of the file himself
+			}
+		}
+		gone = append(gone, f)
+	}
+	return gone
 }
 
 // nameLost says which servers are still only in a backup after a restore of the repository. Its clean can have

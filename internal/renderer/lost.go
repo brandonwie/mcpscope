@@ -31,6 +31,9 @@ var KeepLost = func(stateDir, slug, folder string, files []LostFile) (backupID s
 	return "", errors.New("this program has no backups")
 }
 
+// KeepAhead puts servers of the owner in files that Git still ignores into a backup before MCPScope stops watching them.
+var KeepAhead func(stateDir, slug, folder string, files []LostFile) (backupID string, err error)
+
 // LostServers returns what the next Render of a repository puts into a backup.
 func LostServers(m *manifest.Manifest, slug string, opts Options) []LostFile {
 	r := lookAt(m, slug, opts)
