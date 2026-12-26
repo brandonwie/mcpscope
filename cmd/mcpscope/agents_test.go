@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -136,6 +137,35 @@ func TestAgentsWithAClashInCodex(t *testing.T) {
 	t.Chdir(home)
 	refuses(t, "agents claude codex --repo docs-site", "  ~/.codex/config.toml: it has a command for linear, and MCPScope has an address for it.",
 		" Repair it with: codex mcp remove linear\nTo leave Codex out: mcpscope agents claude --repo docs-site")
+}
+
+// The look before the change finds nothing in the way, and then a file is there. That refusal has no report, only its error.
+func TestAgentsWithAFileThatComesAtThatMoment(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	succeeds(t, "render")
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin, file := t.TempDir(), filepath.Join(home, "docs-site", ".opencode", "opencode.json")
+	const own = `{"mcp": {"servers": {"linear": {"type": "local", "command": ["my-linear"]}}}}`
+	writeFile(t, filepath.Join(bin, "own"), own)
+	// This Git writes the file as soon as the change has a backup. See TestASwitchWithAFileThatSomebodyChangesAtThatMoment.
+	script := "#!/bin/sh\n" +
+		"if ls '" + home + "'/backups/*/receipt.json >/dev/null 2>&1 && mkdir '" + bin + "/once' 2>/dev/null; then\n" +
+		"  mkdir -p '" + filepath.Dir(file) + "' && cp '" + bin + "/own' '" + file + "'\n" +
+		"fi\nexec '" + git + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	refuses(t, "agents claude opencode --repo docs-site --json", "~/docs-site/.opencode/opencode.json: it already has the entry linear, and MCPScope did not write it",
+		"mcpscope adopt ~/docs-site --takeover-foreign")
+	if text := readFile(t, file); text != own {
+		t.Errorf("the file of the owner is now %s", text)
+	}
 }
 
 func TestAgentsThatCannotCome(t *testing.T) {

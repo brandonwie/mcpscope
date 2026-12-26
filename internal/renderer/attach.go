@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -100,6 +101,10 @@ func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
 		// A switch to a branch that shares this file writes the file first and the index last.
 		at.blocked = true
 		return at, r.leave(v, wt, path, "refused_tracked", "Git is changing this folder at the moment. Try again when it has finished. If no Git command runs here, delete "+r.lock, "")
+	}
+	if !utf8.ValidString(wt) { // the name of a worktree. The receipts would have another one, and nothing would find the entries again
+		at.blocked = true
+		return at, r.leave(v, wt, path, "refused_foreign", "the path has bytes that are not UTF-8, so MCPScope cannot save it. Give the folder another name", "")
 	}
 	target, err := r.linkAt(v, wt, path)
 	if err != nil {
@@ -269,7 +274,9 @@ func (r *reconciler) fallback(wt string, wanted bool) error {
 	desired := map[string]any{}
 	if wanted {
 		path := realFile(ClaudeConfigPath(r.ClaudeConfigDir))
-		if why := WhyShared(path); why != "" {
+		if why := WhyShared(path); why == openReason {
+			return r.refuse("claude", path, "refused_tracked", why, hideCommand(filepath.Dir(path), ".gitignore", filepath.Base(path)))
+		} else if why != "" {
 			return r.refuse("claude", path, "refused_tracked", why, r.withoutCommand("claude"))
 		}
 		desired = r.servers(wt, "claude")
@@ -563,7 +570,7 @@ func (r *reconciler) attachCodex(wt string) error {
 		}
 		old = nil
 	}
-	if err := r.apply("codex", path, path, old, next, rec, false, note); err != nil {
+	if err := r.apply("codex", path, path, old, next, rec, false, sentence(note, r.offNote(doc.taken))); err != nil {
 		return err
 	}
 	if next == nil && !r.DryRun && !r.CheckOnly {
@@ -593,6 +600,9 @@ func (r *reconciler) claimTables(d *tomlDoc, rec receipt, t sharedJSON) (refused
 		switch d.owned[id] = false; {
 		case author == ours, r.Takeover && served[id], here && (r.clean || r.Takeover):
 			d.owned[id] = true
+			if author != ours && !leadsHere(table) {
+				d.taken = append(d.taken, id)
+			}
 		case author == theirs:
 		case !r.clean && (here || slices.Contains(wanted, id)):
 			refused = append(refused, id)
