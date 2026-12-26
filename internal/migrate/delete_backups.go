@@ -171,7 +171,8 @@ func (rec *BackupRecord) onlyCopies(stateDir string) (only losses) {
 					continue
 				}
 				only = append(only, took...)
-				if !rec.Finished() {
+				// A completed 0.3 import or connect did not record which global entries it took.
+				if !rec.Finished() || item.Kind == "global_config" && item.AfterSHA256 == "" {
 					only = append(only, others...)
 				}
 			}

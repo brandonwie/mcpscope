@@ -208,3 +208,24 @@ func TestOnlyCopiesOfDifferentSettings(t *testing.T) {
 		t.Fatalf("unchecked entries cannot stand in for one another: %v", only)
 	}
 }
+
+// A completed import of version 0.3 has no list of the entries that it removed.
+func TestOnlyCopyAfterAnOldImport(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog())
+	file := s.at(".claude.json")
+	s.write(file, `{"mcpServers":{"sentry":{"type":"http","url":"https://mcp.sentry.dev/mcp","timeout":18017}}}`)
+	id := s.importSentry(file)
+	s.asVersion03(id)
+	only, err := OnlyCopies(s.state)
+	s.must(err)
+	if !slices.Equal(only[id], []string{"the server sentry in ~/.claude.json"}) {
+		t.Fatalf("the backup of the completed import lost its protection: %v", only)
+	}
+	s.restore(id)
+	only, err = OnlyCopies(s.state)
+	s.must(err)
+	if !strings.Contains(s.read(file), "18017") || len(only[id]) != 0 {
+		t.Errorf("after restoring the original: %v", only)
+	}
+}
