@@ -100,12 +100,14 @@ func (c *connection) answersFor(e globalEntry, agent string) bool {
 }
 
 // gives reports whether an agent has a server of MCPScope in a repository that stands for a global
-// entry: it has the same name or the same address.
+// entry. Only a project entry is replaced by name when the folder connects.
+// A global entry with the same name can lead to a different server.
 func (c *connection) gives(repo manifest.RepoConfig, agent string, e globalEntry, counts func(manifest.ServerToggle) bool) bool {
 	address := e.server().URL
 	for name, toggle := range repo.Servers {
 		srv := c.m.Servers[name]
-		if srv.UsesDaemonProxy() && srv.AllowsVendor(agent) && counts(toggle) && (name == e.Name || urlsEquivalent(srv.URL, address)) {
+		if srv.UsesDaemonProxy() && srv.AllowsVendor(agent) && counts(toggle) &&
+			(len(e.Object) > 1 && name == e.Name || urlsEquivalent(srv.URL, address)) {
 			return true
 		}
 	}

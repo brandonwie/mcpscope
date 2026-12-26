@@ -886,3 +886,19 @@ func TestConnectRefusesTwoServersWithTheSameName(t *testing.T) {
 		}
 	}
 }
+
+func TestPruneKeepsADifferentAddressWithTheSameName(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.connect(web, with("notion"))
+	file := filepath.Join(s.home, ".claude.json")
+	const other = `{"mcpServers":{"notion":{"type":"http","url":"https://linear.example.org/mcp"}}}`
+	s.write(file, other)
+	for _, preview := range []bool{true, false} {
+		rep := s.connect(web, func(o *AdoptOptions) { o.PruneGlobal, o.DryRun, o.Confirm = true, preview, []string{"prune"} })
+		if len(rep.PrunedGlobal) != 0 || len(rep.Risks) != 0 || s.read(file) != other {
+			t.Errorf("treated a different address as a duplicate: %v, %v", rep.PrunedGlobal, rep.Risks)
+		}
+	}
+}
