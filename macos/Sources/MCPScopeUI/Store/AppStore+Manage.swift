@@ -28,8 +28,9 @@ extension AppStore {
                 if preferences.lastOpenedServer == name { preferences.lastOpenedServer = nil }
                 if route == .servers(name) { route = .servers() }
                 connectionTests = connectionTests.filter { $0.key.server != name }
-                post(result.left?.isEmpty == false ? .warning : .success, "Removed \(name).", detail: noticeDetail(result.lines),
-                     about: .server(name), backupID: result.backupID)
+                let repo = repoToReview(for: result.left)
+                post(result.left?.isEmpty == false ? .warning : .success, "Removed \(name).", detail: noticeDetail(result.lines(reviewed: repo?.fullPath)),
+                     about: .server(name), backupID: result.backupID, review: repo?.slug)
                 Task { await checkFoundRepos() }
             }
         }
@@ -96,9 +97,9 @@ extension AppStore {
     @discardableResult
     public func disallowCommand(of server: String) -> Task<Void, Never> {
         change(.server(server), failure: "Could not take back the permission of \(server)") { [self] in
-            let result = try await backend.disallow(server: server)
+            let result = try await backend.disallow(server: server), repo = repoToReview(for: result.left)
             post(result.isIncomplete ? .warning : .success, "MCPScope no longer runs the command of \(server).",
-                 detail: noticeDetail(result.lines), about: .server(server), review: repoToReview(for: result.left))
+                 detail: noticeDetail(result.lines(reviewed: repo?.fullPath)), about: .server(server), review: repo?.slug)
         }
     }
 

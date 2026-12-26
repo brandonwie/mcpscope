@@ -72,10 +72,14 @@ extension AppStore {
         post(.error, failure + ".", detail: review == nil ? text : withoutRepairs(text), about: item, review: review)
     }
 
-    /// Review does what the command behind a file says. A single file needs no line of its own then.
+    /// Review does what the command behind a file or in the last line says. A single file needs no line of its own then.
     private func withoutRepairs(_ text: String) -> String {
         text.replacing(#/ Repair it with: mcpscope adopt [^\n]+/#, with: "")
+            .replacing(#/\nTo (let|use) [^\n]+: mcpscope adopt [^\n]+/#, with: "")
             .replacing("MCPScope may not change this file:\n  ", with: "MCPScope may not change this file: ")
+            .replacing(#/^MCPScope may not change these config files, so nothing changed:\n  ([^\n]+)$/#) {
+                "MCPScope may not change this config file, so nothing changed: \($0.1)"
+            }
     }
 
     /// The repo that this is about. When the tool names the command that connects it again, the Connect page can do the same.

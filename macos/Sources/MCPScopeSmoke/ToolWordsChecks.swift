@@ -34,6 +34,9 @@ extension MCPScopeSmoke {
         try expect(text("mcpscope: there is no backup \"b-1\". List them with: mcpscope backups\n") == "There is no backup \"b-1\".", "the list is on the page")
         try expect(text("mcpscope: systemd could not start the service. Try again with: mcpscope service install\nno memory\n")
             == "systemd could not start the service. Try again.\nno memory", "and what comes after it stays")
+        try expect(text("mcpscope: MCPScope may not change these config files, so nothing changed:\n  ~/web-app/.mcp.json: permission denied.\n"
+                + "To leave Claude Code out: mcpscope agents codex agy opencode --repo web-app\n")
+            == "MCPScope may not change these config files, so nothing changed:\n  ~/web-app/.mcp.json: permission denied.", "the page has a check box for each agent")
 
         // Both forms have a field for the header and one for the key.
         try expect(text("mcpscope: the address has something that looks like a key, and the settings never hold one. Leave it out and name the header for it: "

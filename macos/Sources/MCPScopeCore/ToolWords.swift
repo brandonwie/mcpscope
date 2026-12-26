@@ -23,6 +23,7 @@ extension String {
     /// has a button or a page for that, and the sentence is whole without it.
     public var withoutCommands: String {
         replacing(#/ (first|again) with: mcpscope [^\n]+/#) { " \($0.1)." }
+            .replacing(#/\nTo leave [^\n]+ out: mcpscope agents [^\n]+/#, with: "")
             .replacing(" List them with: mcpscope backups", with: "")
             .replacing(#/A backup has a copy: `mcpscope restore [^`]+` puts it back, or says where it is(\. To go on without it: `mcpscope backups delete [^`]+`)?/#,
                        with: "A backup has a copy")
