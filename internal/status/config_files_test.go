@@ -96,16 +96,26 @@ func TestWordsForConfigFiles(t *testing.T) {
 			fix + "-2/.mcp.json: " + changed + ". 3 more files need a look. MCPScope leaves them alone, so Claude Code may not get the right servers there.|" + takeOver},
 		"the command needs one more step": {[]broker.ConfigFile{exposes}, "file_changed|1 config file of web-app needs a look|" + main + "/.codex/config.toml: " + exposes.Problem +
 			". MCPScope leaves it alone, so Codex may not get the right servers there. Commit the removal afterwards.|" + exposes.Repair},
-		"a command that takes the agent out": {[]broker.ConfigFile{left(main, "claude", ".mcp.json", "it is not plain JSON", "mcpscope adopt /code/web-app --vendors codex,agy")},
+		"a command that takes the agent out": {[]broker.ConfigFile{left(main, "claude", ".mcp.json", "it is not plain JSON", "mcpscope adopt /code/web-app --vendors codex,agy,opencode")},
 			"file_changed|1 config file of web-app needs a look|" + main + "/.mcp.json: it is not plain JSON. MCPScope leaves it alone, so Claude Code may not get the right servers there. " +
-				"Put it right yourself, or use the command: it connects web-app without Claude Code.|mcpscope adopt /code/web-app --vendors codex,agy"},
+				"Put it right yourself, or use the command: it connects web-app without Claude Code.|mcpscope adopt /code/web-app --vendors codex,agy,opencode"},
 		"a command that leaves no agent": {[]broker.ConfigFile{left(main, "claude", ".mcp.json", "it is not plain JSON", "mcpscope adopt /code/web-app --shadow")},
 			"file_changed|1 config file of web-app needs a look|" + main + "/.mcp.json: it is not plain JSON. MCPScope leaves it alone, so Claude Code may not get the right servers there. " +
 				"Put it right yourself, or use the command: it connects web-app without Claude Code.|mcpscope adopt /code/web-app --shadow"},
 		"no command helps, and nobody knows which file": {[]broker.ConfigFile{left(main, "", "", "permission denied", "")},
 			"file_changed|1 config file of web-app needs a look|" + main + "/: permission denied. MCPScope leaves it alone, so agents may not get the right servers there.|mcpscope doctor"},
 	} {
-		s := online(nil, repo("api-server"), repo("web-app"))
+		r := repo("web-app")
+		r.Vendors = renderer.Agents
+		for _, f := range tc.files {
+			if f.Folder != main {
+				r.Worktrees = append(r.Worktrees, Worktree{Path: f.Folder})
+			}
+			if strings.HasSuffix(f.Repair, " --shadow") {
+				r.Vendors = []string{"claude"}
+			}
+		}
+		s := online(nil, repo("api-server"), r)
 		s.configFiles = tc.files
 		var got []string
 		for _, a := range attention(s) {
@@ -128,6 +138,7 @@ func TestNoSecondItemAboutAFile(t *testing.T) {
 	moved, off := repo("web-app"), repo("web-app")
 	moved.PathExists = false
 	off.trust, off.leftOut = "trusted", []string{"notion"}
+	off.Vendors = []string{"claude", "codex"}
 	for name, tc := range map[string]struct {
 		repo  Repo
 		files []broker.ConfigFile
@@ -155,5 +166,53 @@ func TestNoSecondItemAboutAFile(t *testing.T) {
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: got %q, want %q", name, got, tc.want)
 		}
+	}
+}
+
+// Status reads the current settings after the service reply. A command may have disconnected an agent in between.
+func TestAnOldReplyAfterAnAgentLeaves(t *testing.T) {
+	for _, all := range []bool{false, true} {
+		r := repo("web-app")
+		if all {
+			r.TrackOnly, r.Vendors = true, nil
+		}
+		s := online(nil, r)
+		s.configFiles = []broker.ConfigFile{{Repo: r.Slug, Agent: "codex", Folder: r.AbsPath, Path: r.AbsPath + "/.codex/config.toml", Gone: true}}
+		if got := attention(s); len(got) != 0 {
+			t.Errorf("the repository no longer uses Codex, and status says %+v", got)
+		}
+	}
+}
+
+// Each refusal suggests leaving one agent out. Doing that alone can leave another file in the way.
+func TestOneCommandForTwoBrokenFiles(t *testing.T) {
+	r := repo("web-app")
+	r.Vendors = []string{"agy", "claude", "codex", "opencode"}
+	const adopt = "mcpscope adopt /code/web-app"
+	r.files = []broker.ConfigFile{
+		{Agent: "claude", Path: r.AbsPath + "/.mcp.json", Problem: "not JSON", Repair: adopt + " --vendors agy,codex,opencode"},
+		{Agent: "codex", Path: r.AbsPath + "/.codex/config.toml", Problem: "not TOML", Repair: adopt + " --vendors agy,claude,opencode"},
+	}
+	_, detail, cmd := r.filesInWords()
+	if cmd != adopt+" --vendors agy,opencode" || !strings.Contains(detail, "without Claude Code and Codex") {
+		t.Errorf("%s: %s", cmd, detail)
+	}
+	r.files[0].Repair = adopt + " --takeover-foreign"
+	if _, _, cmd := r.filesInWords(); cmd != adopt+" --takeover-foreign --vendors agy,claude,opencode" {
+		t.Errorf("the other file needs a takeover too, got %s", cmd)
+	}
+}
+
+func TestAWorktreeLeftAfterTheCheck(t *testing.T) {
+	r := repo("web-app")
+	r.Worktrees = []Worktree{{Path: "/code/web-app-fix"}}
+	s := online(nil, r)
+	s.configFiles = []broker.ConfigFile{{Repo: r.Slug, Agent: "claude", Folder: "/code/web-app-fix", Path: "/code/web-app-fix/.mcp.json", Gone: true}}
+	if got := attention(s); len(got) != 1 || got[0].Code != "files_old" {
+		t.Fatalf("the worktree is still there, got %+v", got)
+	}
+	s.Repos[0].Worktrees = []Worktree{}
+	if got := attention(s); len(got) != 0 {
+		t.Errorf("the worktree went away after the service replied, got %+v", got)
 	}
 }

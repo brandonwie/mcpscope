@@ -17,13 +17,22 @@ import (
 func (s *Snapshot) addConfigFiles(inCodex []subject) {
 	for i := range s.Repos {
 		r := &s.Repos[i]
-		r.files = slices.DeleteFunc(slices.Clone(s.configFiles), func(f broker.ConfigFile) bool {
-			return f.Repo != r.Slug || f.Copy != "" && f.Copy == renderer.OwnProgram() ||
-				f.Agent == "codex" && !f.Gone && f.Problem == "" && offInCodex(inCodex, r.Slug)
-		})
-		// Another build of MCPScope can write the files in another way, and then this one cannot repair what that one finds.
-		if s.DaemonOutdated || !r.PathExists || r.oldKey && r.repair != "" {
-			r.files = nil
+		r.files = nil
+		// Another build can write the files in another way. A command can also have disconnected a folder or
+		// an agent since the service replied, so the settings and worktrees of this status have the last word.
+		if s.DaemonOutdated || r.TrackOnly || !r.PathExists || r.oldKey && r.repair != "" {
+			continue
+		}
+		for _, f := range s.configFiles {
+			if f.Repo != r.Slug || f.Agent != "" && !slices.Contains(r.Vendors, f.Agent) ||
+				f.Copy != "" && f.Copy == renderer.OwnProgram() ||
+				f.Agent == "codex" && !f.Gone && f.Problem == "" && offInCodex(inCodex, r.Slug) {
+				continue
+			}
+			if f.Folder == r.AbsPath || slices.ContainsFunc(r.Worktrees, func(w Worktree) bool { return w.Path == f.Folder }) ||
+				renderer.SameFolder(r.AbsPath, f.Folder) {
+				r.files = append(r.files, f)
+			}
 		}
 	}
 }
@@ -87,14 +96,13 @@ func (r *Repo) filesInWords() (title, detail, command string) {
 	}
 	title, command = r.aConfigFile(len(r.files), isOrAre(len(r.files))+state), "mcpscope render --repo "+r.Slug
 	if len(left) > 0 {
-		them, need, effect := "it", " needs a look", ""
+		them, need := "it", " needs a look"
 		if len(left) > 1 {
 			them, need = "them", " need a look"
 		}
-		title, command = r.aConfigFile(len(left), need), "mcpscope doctor"
-		if i := slices.IndexFunc(left, func(f broker.ConfigFile) bool { return f.Repair != "" }); i >= 0 {
-			command, effect = left[i].Repair, failure.Clean(left[i].Effect)
-		}
+		title = r.aConfigFile(len(left), need)
+		var effect string
+		command, effect = r.fileRepair(left)
 		text = append(text, "MCPScope leaves "+them+" alone, so "+agentsOf(left)+" may not get the right servers there.")
 		if effect != "" {
 			text = append(text, effect)
@@ -107,6 +115,44 @@ func (r *Repo) filesInWords() (title, detail, command string) {
 		text = append(text, "In "+words.Some(folders[end])+", "+end)
 	}
 	return title, strings.Join(text, " "), command
+}
+
+// fileRepair combines the renderer's choices for one connect. Leaving just one broken file out can
+// make that command fail on the next one. A separate step, such as freeing a name, comes first.
+func (r *Repo) fileRepair(left []broker.ConfigFile) (string, string) {
+	adopt := "mcpscope adopt " + renderer.ShellPath(r.AbsPath)
+	keep := slices.Clone(r.Vendors)
+	take, omit := false, false
+	for _, f := range left {
+		flags, ok := strings.CutPrefix(f.Repair, adopt+" ")
+		switch {
+		case f.Repair == "":
+			continue
+		case len(left) == 1 || !ok || f.Effect != "":
+			return f.Repair, failure.Clean(f.Effect)
+		case flags == "--takeover-foreign":
+			take = true
+		case strings.HasPrefix(flags, "--vendors "):
+			omit = true
+			agents := strings.Split(strings.TrimPrefix(flags, "--vendors "), ",")
+			keep = slices.DeleteFunc(keep, func(v string) bool { return !slices.Contains(agents, v) })
+		default:
+			return f.Repair, ""
+		}
+	}
+	if omit && len(keep) == 0 {
+		return adopt + " --shadow", ""
+	}
+	if take {
+		adopt += " --takeover-foreign"
+	}
+	if omit {
+		return adopt + " --vendors " + strings.Join(keep, ","), ""
+	}
+	if take {
+		return adopt, ""
+	}
+	return "mcpscope doctor", ""
 }
 
 // leftOutBy names the agents that a command takes out of the repository. It is the way out for a file that MCPScope cannot
