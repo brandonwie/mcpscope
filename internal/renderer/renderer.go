@@ -110,6 +110,10 @@ type Report struct {
 	Actions []Action `json:"actions"`
 	Drifted bool     `json:"drifted"`
 	Refused bool     `json:"refused"`
+
+	// Stuck are the folders that no agent of the repository uses any more, but that still have files of MCPScope, and
+	// why these files cannot go away now. The service tries it again.
+	Stuck map[string]error `json:"-"`
 }
 
 // Render reconciles per-repo and linked-worktree configs for Claude Code, Codex CLI, AGY, and OpenCode.
@@ -119,7 +123,7 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 	}
 	opts = opts.complete()
 	var localToken string
-	report := &Report{Actions: []Action{}}
+	report := &Report{Actions: []Action{}, Stuck: map[string]error{}}
 
 	slugs := make([]string, 0, len(m.Repos))
 	for slug := range m.Repos {

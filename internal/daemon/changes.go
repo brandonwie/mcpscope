@@ -403,6 +403,8 @@ type repoFolder struct {
 	beginning map[string]bool   // new worktrees that get their first files now
 	begun     []*renderer.Begun // what they got, until the receipts name it
 	left      bool              // Git gave up the folder of a worktree, and it is still there
+
+	stuck map[*renderer.Begun]*repoSync // those of begun that could not be taken back yet
 }
 
 // silent reports whether the folder has not answered for that long. It needs Daemon.folderMu.
@@ -457,7 +459,7 @@ func (d *Daemon) lookAtFolders() []chan struct{} {
 	var looks []chan struct{}
 	for path := range wanted {
 		if d.folders[path] == nil {
-			d.folders[path] = &repoFolder{early: !d.looked, beginning: map[string]bool{}}
+			d.folders[path] = &repoFolder{early: !d.looked, beginning: map[string]bool{}, stuck: map[*renderer.Begun]*repoSync{}}
 		}
 		f := d.folders[path]
 		if look := d.lookLocked(path, f); !f.silent(folderWait) {

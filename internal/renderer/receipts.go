@@ -173,7 +173,13 @@ func (r *reconciler) run() (retErr error) {
 		return err
 	}
 	if !r.clean && r.root != "" { // else the repository can come back
-		_ = r.takeBack(append(unwanted, r.leftFiles()...)) // The next Render tries it again.
+		stuck := r.takeBack(append(unwanted, r.leftFiles()...))
+		for _, b := range r.Begun {
+			if stuck[b.Folder] != nil { // it comes here again, and one report about its files is enough
+				b.by.report.Actions = nil
+			}
+		}
+		maps.Copy(r.report.Stuck, stuck)
 	}
 	for _, dir := range folders {
 		write := func() ([]Action, error) { return r.attachAll(dir, agents) }
