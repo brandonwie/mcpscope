@@ -127,6 +127,9 @@ type ActivityEvent struct {
 	Blocked     string    `json:"blocked,omitempty"` // why MCPScope itself refused: paused, off, signed_out or key_missing
 }
 
+// MaxAnswer is how large one answer of a server can be. The service reads no more of it.
+const MaxAnswer = 16 << 20
+
 // MCPProbeResult captures a direct Streamable HTTP loopback probe against a local MCP endpoint.
 type MCPProbeResult struct {
 	GatewayServerPresent bool     `json:"gateway_server_present,omitempty"`
@@ -547,7 +550,10 @@ func probeEndpoint(ctx context.Context, endpointURL, localToken, server, worktre
 			return nil, nil, err
 		}
 		defer resp.Body.Close()
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxAnswer+1))
+		if err == nil && len(raw) > MaxAnswer {
+			err = fmt.Errorf("the answer is larger than %d MB", MaxAnswer>>20)
+		}
 		return resp, raw, err
 	}
 
@@ -667,9 +673,6 @@ func probeEndpoint(ctx context.Context, endpointURL, localToken, server, worktre
 		}
 		res.ToolCount += len(listDoc.Result.Tools)
 		for _, t := range listDoc.Result.Tools {
-			if t.Name == "describe_tool" {
-				continue
-			}
 			res.UpstreamToolCount++
 			if len(res.SampleTools) < 6 {
 				res.SampleTools = append(res.SampleTools, t.Name)
@@ -779,14 +782,10 @@ func extractSSEOrJSON(ct string, body []byte) []byte {
 	if !strings.Contains(strings.ToLower(ct), "text/event-stream") && !bytes.HasPrefix(trimmed, []byte("event:")) && !bytes.HasPrefix(trimmed, []byte("data:")) {
 		return trimmed
 	}
-	sc := bufio.NewScanner(bytes.NewReader(body))
-	sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
 	var last []byte
-	for sc.Scan() {
-		line := sc.Text()
-		if strings.HasPrefix(line, "data:") {
-			d := bytes.TrimSpace([]byte(strings.TrimPrefix(line, "data:")))
-			if len(d) > 0 && d[0] == '{' {
+	for line := range bytes.Lines(body) {
+		if data, ok := bytes.CutPrefix(line, []byte("data:")); ok {
+			if d := bytes.TrimSpace(data); len(d) > 0 && d[0] == '{' {
 				last = d
 			}
 		}
