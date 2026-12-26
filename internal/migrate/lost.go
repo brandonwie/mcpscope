@@ -244,12 +244,19 @@ func (rec *BackupRecord) stillLost() (files []renderer.LostFile) {
 	return files
 }
 
-// AddLost adds the lost servers to the review of their repository. all says that the review is about every repository.
-// Then it returns those of a folder that is gone, because the review leaves that one out.
+// AddLost adds the lost servers to the review of their repository, and what MCPScope left in a folder that is not connected
+// any more. all says that the review is about every repository. Then it returns those of a folder that the review leaves
+// out, because it is gone or not connected.
 func AddLost(rep *audit.Report, m *manifest.Manifest, all bool) (gone []audit.ShadowConflict) {
+	var found []audit.ShadowConflict
 	for _, lost := range Lost(m, "") {
-		c := audit.ShadowConflict{Severity: "warning", Code: "lost_servers", RepoPath: lost.RepoPath, Message: lost.Note, Remediation: lost.Repair}
-		switch i := slices.IndexFunc(rep.Repos, func(r audit.RepoAudit) bool { return renderer.SameFolder(lost.RepoPath, r.RepoPath) }); {
+		found = append(found, audit.ShadowConflict{Severity: "warning", Code: "lost_servers", RepoPath: lost.RepoPath, Message: lost.Note, Remediation: lost.Repair})
+	}
+	for _, left := range LeftFolders(m, "") {
+		found = append(found, audit.ShadowConflict{Severity: "warning", Code: "left_behind", RepoPath: left.Path, Message: left.Note, Remediation: left.Repair})
+	}
+	for _, c := range found {
+		switch i := slices.IndexFunc(rep.Repos, func(r audit.RepoAudit) bool { return renderer.SameFolder(c.RepoPath, r.RepoPath) }); {
 		case i >= 0:
 			c.RepoPath = rep.Repos[i].RepoPath
 			rep.Repos[i].Conflicts = append(rep.Repos[i].Conflicts, c)

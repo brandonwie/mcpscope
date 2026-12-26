@@ -358,6 +358,7 @@ func (d *Daemon) Start() error {
 		_ = tcpLn.Close()
 		return err
 	}
+	manifest.HidePrivate(d.opts.StateDir)
 	if fi, e := os.Lstat(sockPath); e == nil {
 		if fi.Mode()&os.ModeSocket == 0 {
 			tcpLn.Close()
@@ -1047,7 +1048,7 @@ func (d *Daemon) setGlobalLocked(id string, enabled bool) error {
 		next[id] = true
 	}
 	path := killsPath(d.opts.StateDir)
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	if err := manifest.PrivateDir(filepath.Dir(path)); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".kills-*")

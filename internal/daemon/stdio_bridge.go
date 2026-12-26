@@ -151,13 +151,15 @@ func (d *Daemon) resolveWorktree(slug, headerVal string) (string, error) {
 	if headerVal == "" {
 		return real, nil
 	}
-	clean := filepath.Clean(headerVal)
-	if clean == real || clean == root {
-		return real, nil
-	}
-	if filepath.IsAbs(clean) {
-		if wt, e := filepath.EvalSymlinks(clean); e == nil && wt == clean && slices.Contains(scanner.LinkedWorktrees(real), wt) {
-			return wt, nil
+	for _, folder := range manifest.HeaderFolders(headerVal) {
+		clean := filepath.Clean(folder)
+		if clean == real || clean == root {
+			return real, nil
+		}
+		if filepath.IsAbs(clean) {
+			if wt, e := filepath.EvalSymlinks(clean); e == nil && wt == clean && slices.Contains(scanner.LinkedWorktrees(real), wt) {
+				return wt, nil
+			}
 		}
 	}
 	return "", errors.New("invalid X-MCPScope-Worktree: expected the repository or a linked worktree")
@@ -442,7 +444,7 @@ func (w *stdioLogWriter) close() {
 
 func (w *stdioLogWriter) openLocked(trunc bool) error {
 	if !w.dirReady {
-		if err := os.MkdirAll(filepath.Dir(w.file), 0700); err != nil {
+		if err := manifest.PrivateDir(filepath.Dir(w.file)); err != nil {
 			return err
 		}
 		w.dirReady = true
