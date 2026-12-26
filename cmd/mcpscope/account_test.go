@@ -291,3 +291,11 @@ func TestLoginOverSSHNamesTheCause(t *testing.T) {
 		}
 	}
 }
+
+func TestInvalidSSHArgumentsAreUsageErrors(t *testing.T) {
+	for _, tc := range [][2]string{{"-invalid", "notion"}, {"example", "bad name"}} {
+		if err := loginOverSSH(tc[0], tc[1], true, false, 0); err == nil || exitCode(err) != 2 {
+			t.Errorf("invalid arguments: %v", err)
+		}
+	}
+}
