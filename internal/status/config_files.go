@@ -107,7 +107,9 @@ func (r *Repo) filesInWords() (title, detail, command string) {
 		if effect != "" {
 			text = append(text, effect)
 		}
-		if without := r.leftOutBy(command); without != "" {
+		if strings.HasSuffix(command, " --shadow") {
+			text = append(text, "Repair "+them+" yourself, or connect "+r.Slug+" read only. The command asks you to confirm before MCPScope stops updating all its config files.")
+		} else if without := r.leftOutBy(command); without != "" {
 			text = append(text, "Put "+them+" right yourself, or use the command: it connects "+r.Slug+" without "+without+".")
 		}
 	}
@@ -160,7 +162,7 @@ func (r *Repo) fileRepair(left []broker.ConfigFile) (string, string) {
 func (r *Repo) leftOutBy(command string) string {
 	_, flag, some := strings.Cut(command, " --vendors ")
 	stay, _, _ := strings.Cut(flag, " ")
-	if !some && !strings.HasSuffix(command, " --shadow") {
+	if !some {
 		return ""
 	}
 	var out []string

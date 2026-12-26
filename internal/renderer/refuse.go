@@ -55,7 +55,7 @@ func (r *reconciler) refuseEntries(v, wt, path, status string, names []string, g
 		reason = changedReason(names)
 	}
 	if wt == r.root && slices.Contains(names, manifest.GatewayServerName) && !leadsHere(gateway) {
-		reason += ". Rename the server mcpscope first, because MCPScope needs that name for itself"
+		reason += ". Rename the server mcpscope, because MCPScope needs that name for itself"
 		command = "mcpscope audit " + ShellPath(r.root)
 	}
 	return r.refuse(v, path, status, reason, command)

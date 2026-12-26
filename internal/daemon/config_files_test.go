@@ -124,7 +124,7 @@ func TestAChangedEntryComesWithItsRepair(t *testing.T) {
 	noErr(t, os.WriteFile(path, []byte(strings.Replace(string(text), "/mcp/", "/other/", 1)), 0o600))
 	look()
 	want := []broker.ConfigFile{{Repo: "web-app", Folder: folder, Agent: "claude", Path: path,
-		Problem: "somebody changed the entry mcpscope after MCPScope wrote it. Rename the server mcpscope first, because MCPScope needs that name for itself", Repair: "mcpscope audit " + folder}}
+		Problem: "somebody changed the entry mcpscope after MCPScope wrote it. Rename the server mcpscope, because MCPScope needs that name for itself", Repair: "mcpscope audit " + folder}}
 	if told := d.health(true)["config_files"].([]broker.ConfigFile); !slices.Equal(told, want) {
 		for _, f := range slices.Concat(told, want) {
 			t.Errorf("%s | %s | %s", f.Problem, f.Repair, f.Effect)

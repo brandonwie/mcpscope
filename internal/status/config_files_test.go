@@ -101,7 +101,7 @@ func TestWordsForConfigFiles(t *testing.T) {
 				"Put it right yourself, or use the command: it connects web-app without Claude Code.|mcpscope adopt /code/web-app --vendors codex,agy,opencode"},
 		"a command that leaves no agent": {[]broker.ConfigFile{left(main, "claude", ".mcp.json", "it is not plain JSON", "mcpscope adopt /code/web-app --shadow")},
 			"file_changed|1 config file of web-app needs a look|" + main + "/.mcp.json: it is not plain JSON. MCPScope leaves it alone, so Claude Code may not get the right servers there. " +
-				"Put it right yourself, or use the command: it connects web-app without Claude Code.|mcpscope adopt /code/web-app --shadow"},
+				"Repair it yourself, or connect web-app read only. The command asks you to confirm before MCPScope stops updating all its config files.|mcpscope adopt /code/web-app --shadow"},
 		"no command helps, and nobody knows which file": {[]broker.ConfigFile{left(main, "", "", "permission denied", "")},
 			"file_changed|1 config file of web-app needs a look|" + main + "/: permission denied. MCPScope leaves it alone, so agents may not get the right servers there.|mcpscope doctor"},
 	} {
