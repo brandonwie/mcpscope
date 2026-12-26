@@ -139,6 +139,7 @@ func TestTrustOfTheFolderAround(t *testing.T) {
 	// Old versions of Codex asked in every worktree, and a no there counts more than a yes for the main folder.
 	writeFile(t, config, trustEntry(web, "trusted")+trustEntry(tree, "untrusted"))
 	succeeds(t, "trust web-app", "already")
+	refuses(t, "trust", "mcpscope trust ~/web-app-fix --yes")
 	succeeds(t, "trust --yes", "Codex trusts ~/web-app-fix now")
 	if got := readFile(t, config); got != trustEntry(web, "trusted")+trustEntry(tree, "trusted") {
 		t.Errorf("after a no in the worktree:\n%s", got)

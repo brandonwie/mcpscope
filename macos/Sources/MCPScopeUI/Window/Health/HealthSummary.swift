@@ -51,8 +51,8 @@ extension AppStore {
         var findings = lines.map(finding), fine: [String] = []
         var known = Set(findings.map(\.id))
         for check in checks {
+            if check.name == "codex.trust", attention.contains(where: { $0.ignoredByCodex != nil || $0.code == "codex_worktree_refused" }) { continue }
             if check.result == .ok {
-                if check.name == "codex.trust", attention.contains(where: { $0.ignoredByCodex != nil || $0.code == "codex_worktree_refused" }) { continue }
                 if check.name == "t3code.servers", attention.contains(where: { $0.code.hasSuffix("_in_t3code") }) { continue }
             }
             let subject = HealthSummary.subject(of: check)
@@ -89,6 +89,9 @@ extension AppStore {
     /// A line of the answer on the Overview.
     private func finding(_ line: Answer.Line) -> HealthFinding {
         let repair: HealthFinding.Repair?
+        if let item = line.problem, item.code == "codex_worktree_refused" {
+            return HealthFinding(id: item.id, glyph: line.glyph, title: line.title, detail: line.detail, command: item.command)
+        }
         switch line.problem {
         case let item? where item.code == "settings_damaged": repair = settingsFile
         case nil where line.id == Answer.Line.unreadable: repair = .readAgain
@@ -138,8 +141,6 @@ extension AppStore {
             return [HealthFinding(check, help: check.remediation, repair: settingsFile)]
         // The status has a row for each server and for each repository that this is about.
         case "t3code.servers":
-            return []
-        case "codex.trust" where attention.contains { $0.ignoredByCodex != nil }:
             return []
         // The status calls it a note too. It leaves out the worktrees, and a repository where nothing is on.
         case "codex.trust" where check.detail.hasPrefix("missing"):

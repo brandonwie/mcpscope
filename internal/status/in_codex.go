@@ -4,7 +4,6 @@ import (
 	"slices"
 
 	"github.com/brandonwie/mcpscope/internal/audit"
-	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 )
@@ -27,12 +26,10 @@ func (r *Repo) askCodex(m *manifest.Manifest, trust *audit.CodexTrust) {
 	r.leftOut = own.LeftOut(m, r.Slug, r.AbsPath)
 	folders := []string{r.AbsPath}
 	// Only the main folder answers for its worktrees.
-	if place, _ := gitrepo.Locate(r.AbsPath); repo.Worktrees != "none" && place.Main == realPath(r.AbsPath) {
-		for _, wt := range r.Worktrees {
-			folders = append(folders, wt.Path)
-			if r.trust == audit.Trusted && trust.In(wt.Path) == audit.Refused {
-				r.refusedTrees = append(r.refusedTrees, wt.Path)
-			}
+	for _, dir := range audit.CoveredWorktrees(m, r.AbsPath, repo) {
+		folders = append(folders, dir)
+		if r.trust == audit.Trusted && trust.In(dir) == audit.Refused {
+			r.refusedTrees = append(r.refusedTrees, dir)
 		}
 	}
 	dir, stops := trust.Stopped(m, r.Slug, folders...)

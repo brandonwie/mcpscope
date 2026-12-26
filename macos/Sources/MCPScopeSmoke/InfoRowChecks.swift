@@ -119,6 +119,14 @@ extension MCPScopeSmoke {
         await store.loadAudit().value
         try expect(store.healthSummary.findings.map(\.title) == store.attention.map(\.title), "Health says it once: \(store.healthSummary.findings)")
 
+        let trust = "mcpscope trust ~/web-app-fix"
+        cli.state.attention[1] = ["code": "codex_worktree_refused", "severity": "info", "title": "Codex ignores a worktree",
+                                  "repo": "web-app", "command": trust]
+        await store.refresh().value
+        await store.loadHealth().value
+        let findings = store.healthSummary.findings
+        try expect(findings.count == 2 && findings.contains { $0.button == nil && $0.command == trust },
+                   "one worktree notice with a copyable command: \(findings)")
         let warnings = cli.checks
         cli.checks = [("codex.trust", "ok", "", "All trusted.", ""), ("t3code.servers", "ok", "", "None disabled.", "")]
         await store.loadHealth().value
