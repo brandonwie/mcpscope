@@ -73,7 +73,11 @@ func setupAdopt(fs *flag.FlagSet) action {
 		if err != nil || *asJSON {
 			return adoptError(err, o, rep, before)
 		}
-		return printAdoption(term.New(os.Stdout), o, rep, before)
+		err = printAdoption(term.New(os.Stdout), o, rep, before)
+		if after, _ := loadManifest(o.ManifestPath); after != nil && !o.DryRun {
+			sayStopped(after, rep.Slug)
+		}
+		return err
 	}
 }
 
@@ -299,6 +303,7 @@ func setupAddRepo(fs *flag.FlagSet) action {
 			sayName(r.before, r.slug, dir)
 		}
 		r.print()
+		sayStopped(r.after, r.slug)
 		return nil
 	}
 }

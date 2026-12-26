@@ -223,12 +223,13 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 	})
 	if err == nil {
 		for _, c := range auditRep.Conflicts {
-			matchesServer := c.Server == "" || c.Server == entryName || c.Server == opts.Server || c.MatchedServer == opts.Server
+			matchesServer := c.Server == "" || c.Server == entryName || c.Server == opts.Server || c.MatchedServer == opts.Server ||
+				c.Code == "codex_does_not_start" // because of another server too, and then Codex has none
 			if !matchesServer {
 				continue
 			}
 			switch c.Code {
-			case "direct_url_bypassing_broker", "wrong_broker_endpoint", "global_direct_shadows_or_duplicates":
+			case "direct_url_bypassing_broker", "wrong_broker_endpoint", "global_direct_shadows_or_duplicates", "codex_does_not_start", "own_key_in_codex", "off_in_codex":
 				rep.Conflicts = append(rep.Conflicts, c)
 				if !slices.Contains(repoCfg.Vendors, c.Vendor) {
 					rep.Warnings = append(rep.Warnings, c.Message)

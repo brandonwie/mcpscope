@@ -87,7 +87,9 @@ extension AppStore {
         switch line.problem {
         case let item? where item.code == "settings_damaged": repair = settingsFile
         case nil where line.id == Answer.Line.unreadable: repair = .readAgain
-        case let item? where item.missesConfigFiles: repair = .rewriteConfigFiles
+        case let item? where item.missesConfigFiles || item.code == "off_in_codex" || item.fileRepair == .rewriteFiles:
+            repair = .rewriteConfigFiles
+        case let item? where item.fileRepair == .review: repair = item.repo.flatMap(review)
         case let item? where item.action != nil || item.server != nil || item.repo != nil: repair = .fix(item)
         // The button would be Show Details, and it leads to this page.
         default: repair = nil
@@ -137,6 +139,8 @@ extension AppStore {
         // The status calls it a note too. It leaves out the worktrees, and a repository where nothing is on.
         case "codex.trust" where check.detail.hasPrefix("missing"):
             return [HealthFinding(check, glyph: .note)]
+        case "codex.servers" where attention.contains { ["codex_does_not_start", "own_key_in_codex"].contains($0.code) }:
+            return []
         case "claude.needs_auth_cache":
             let file = check.detail.firstMatch(of: #/ in (.+\.json)/#).map { String($0.1) }
             return [HealthFinding(check, help: check.remediation, repair: file.map { .showInFinder(path: $0) })]

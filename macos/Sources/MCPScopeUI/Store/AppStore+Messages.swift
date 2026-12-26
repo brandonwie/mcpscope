@@ -266,8 +266,8 @@ extension AttentionItem {
     /// Some config files of `repo` could not be written. The servers are fine, but agents in these folders miss them.
     var missesConfigFiles: Bool { code == "files_not_written" }
 
-    /// The button on the page of `repo` that does what the command does, such as for an agent with an old key: the new one is in
-    /// its config files. Nil for any other command, because the app runs none in a terminal.
+    /// The button that does what the command does, when the command is about the config files of `repo`: an agent there has an old
+    /// key, or Git sees the access token of MCPScope in one. Nil for any other command, because the app runs none in a terminal.
     var fileRepair: TestProblem.Repair? {
         guard repo != nil else { return nil }
         return command.hasPrefix("mcpscope adopt ") ? .review : command.hasPrefix("mcpscope render") ? .rewriteFiles : nil

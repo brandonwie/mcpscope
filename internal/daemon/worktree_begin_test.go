@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 )
@@ -188,5 +190,150 @@ func TestNothingStaysWhereGitGaveUp(t *testing.T) {
 			runGitCmd(t, api, "worktree", "add", "--detach", folder)
 			waitFor(t, "the files of the next worktree", hasFiles(folder))
 		})
+	}
+}
+
+// begunWorktrees connects a repository, and then new worktrees get their first files. The watcher only works when the test
+// says so: look is one of its turns.
+func begunWorktrees(t *testing.T, names ...string) (d *Daemon, folders []string, look func()) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root can write everywhere")
+	}
+	folders = realRepo(t)
+	d = newEventDaemon(t, Options{WorktreeWatchInterval: -1}, watched(folders[0]))
+	d.lostAfter = time.Minute
+	start(t, d)
+	all := map[string]*repoSync{}
+	look = func() {
+		t.Helper()
+		noErr(t, d.reloadManifest())
+		d.refreshFolders()
+		d.syncWorktrees(all)
+	}
+	waitFor(t, "the files of the main folder", func() bool { look(); return hasFiles(folders[0])() })
+	for _, name := range names {
+		folder := filepath.Join(filepath.Dir(folders[0]), name)
+		runGitCmd(t, folders[0], "worktree", "add", "--detach", folder)
+		d.begin(folders[0], d.folders[folders[0]], folder)
+		if folders = append(folders, folder); !hasFiles(folder)() {
+			t.Fatalf("%s got no files", folder)
+		}
+	}
+	return d, folders, look
+}
+
+// readOnly makes a folder read only until the end of the test, or until somebody makes it writable again.
+func readOnly(t *testing.T, folder string) {
+	t.Helper()
+	t.Cleanup(func() { _ = os.Chmod(folder, 0o755) })
+	noErr(t, os.Chmod(folder, 0o500))
+}
+
+// A folder can be read only when its repository goes. The daemon forgot the files there after one try: an agent still got
+// the servers, with the access token, and nobody heard of it.
+func TestFirstFilesThatCannotGoAwayYet(t *testing.T) {
+	for how, end := range map[string]func(t *testing.T, d *Daemon, folder string){
+		"somebody opens it": func(t *testing.T, _ *Daemon, folder string) { noErr(t, os.Chmod(folder, 0o755)) },
+		"somebody removes it": func(t *testing.T, _ *Daemon, folder string) {
+			noErr(t, errors.Join(os.Chmod(folder, 0o755), os.RemoveAll(folder)))
+		},
+		"somebody connects the worktree": func(t *testing.T, d *Daemon, folder string) {
+			noErr(t, os.Chmod(folder, 0o755))
+			noErr(t, edit(d, func(m *manifest.Manifest) {
+				repo := watched(folder).Repos["web-app"]
+				repo.Servers = map[string]manifest.ServerToggle{"playwright": {Enabled: true}}
+				m.Repos["login"] = repo
+			}))
+		},
+		"somebody connects the repository again": func(t *testing.T, d *Daemon, folder string) {
+			noErr(t, edit(d, func(m *manifest.Manifest) {
+				m.Repos["web-app"] = watched(filepath.Join(filepath.Dir(folder), "web-app")).Repos["web-app"]
+			}))
+		},
+	} {
+		t.Run(how, func(t *testing.T) {
+			d, folders, look := begunWorktrees(t, "one", "two")
+			main, stuck := folders[0], folders[1]
+			readOnly(t, stuck)
+			noErr(t, edit(d, func(m *manifest.Manifest) { delete(m.Repos, "web-app") }))
+			before := syncs(d, "web-app")
+			state := func() *repoSync {
+				t.Helper()
+				f := d.folders[main]
+				if f == nil || len(f.begun) != 1 || f.stuck[f.begun[0]] == nil {
+					t.Fatalf("the daemon forgot the files: %+v", f)
+				}
+				return f.stuck[f.begun[0]]
+			}
+			told := func() []broker.Unwritten { return d.health(true)["unwritten"].([]broker.Unwritten) }
+			for i, pause := range []time.Duration{time.Second, 10 * time.Second, time.Minute, time.Minute} {
+				before := time.Now()
+				look()
+				s := state()
+				if wait := s.next.Sub(before); s.tries != i+1 || wait < pause {
+					t.Fatalf("try %d: the next one comes after %v", s.tries, wait)
+				}
+				s.next = before.Add(time.Hour) // a slow computer can need longer than the pause
+				if look(); state().tries != i+1 {
+					t.Fatal("one more try before its time")
+				}
+				if n := len(told()); n != 0 && i < 2 || n != 1 && i >= 2 {
+					t.Errorf("after try %d status tells %+v", i+1, told())
+				}
+				s.next = time.Now()
+			}
+			if len(configFiles(stuck)) != 1 || len(configFiles(folders[2])) != 0 {
+				t.Errorf("the files %v and %v are left", configFiles(stuck), configFiles(folders[2]))
+			}
+			news := syncNews(d, "web-app")[before:]
+			if len(news) != 1 || news[0].StatusCode != 500 || !strings.Contains(news[0].Error, stuck) || !strings.Contains(news[0].Error, "permission denied") {
+				t.Errorf("the activity tells %+v", news)
+			}
+			if u := told()[0]; u.Repo != "web-app" || u.Folders != 1 || !strings.Contains(u.Problem, stuck) {
+				t.Errorf("status tells %+v", u)
+			}
+
+			end(t, d, stuck)
+			look()
+			if f := d.folders[main]; f != nil && len(f.begun)+len(f.stuck) > 0 || len(told()) > 0 {
+				t.Errorf("the daemon still waits: %+v, and status tells %+v", f, told())
+			}
+			switch files := configFiles(stuck); how {
+			case "somebody opens it", "somebody removes it":
+				if len(files) > 0 {
+					t.Errorf("%v stayed", files)
+				}
+			default:
+				if look(); len(configFiles(stuck)) == 0 {
+					t.Errorf("only %v is there", files)
+				}
+			}
+		})
+	}
+}
+
+// With the repository still there, a Render takes the files back. It has to come again for the ones that stay.
+func TestFilesOfAnAgentThatCannotGoAwayYet(t *testing.T) {
+	d, folders, look := begunWorktrees(t, "one")
+	readOnly(t, filepath.Join(folders[1], filepath.Dir(renderer.OpenCodeConfigRel)))
+	noErr(t, edit(d, func(m *manifest.Manifest) {
+		repo := m.Repos["web-app"]
+		repo.Vendors = []string{"claude"}
+		m.Repos["web-app"] = repo
+	}))
+	f, before := d.folders[folders[0]], syncs(d, "web-app")
+	for range 3 {
+		if look(); len(configFiles(folders[1])) != 2 || len(f.begun) != 1 {
+			t.Fatalf("%v is there, and the daemon knows %d worktrees", configFiles(folders[1]), len(f.begun))
+		}
+	}
+	if news := syncNews(d, "web-app")[before:]; len(news) != 1 || !strings.Contains(news[0].Error, "cannot take its config files out of") {
+		t.Errorf("the activity tells %+v", news)
+	}
+	noErr(t, os.Chmod(filepath.Join(folders[1], filepath.Dir(renderer.OpenCodeConfigRel)), 0o755))
+	noErr(t, edit(d, func(m *manifest.Manifest) { m.Repos["web-app"].Servers["notion"] = manifest.ServerToggle{} })) // so nothing has to wait
+	if look(); len(configFiles(folders[1])) != 1 || len(f.begun) != 0 {
+		t.Errorf("%v is there, and the daemon knows %d worktrees", configFiles(folders[1]), len(f.begun))
 	}
 }

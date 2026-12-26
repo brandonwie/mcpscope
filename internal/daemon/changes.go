@@ -398,11 +398,14 @@ type repoFolder struct {
 	heard      bool          // an event came that no look has followed yet
 	followed   bool          // follow runs
 
+	git map[string]gitLook // the last look at Git in each folder with config files, see lookAgain
 	// See worktree_begin.go.
 	early     bool              // it was connected before the daemon started
 	beginning map[string]bool   // new worktrees that get their first files now
 	begun     []*renderer.Begun // what they got, until the receipts name it
 	left      bool              // Git gave up the folder of a worktree, and it is still there
+
+	stuck map[*renderer.Begun]*repoSync // those of begun that could not be taken back yet
 }
 
 // silent reports whether the folder has not answered for that long. It needs Daemon.folderMu.
@@ -457,7 +460,7 @@ func (d *Daemon) lookAtFolders() []chan struct{} {
 	var looks []chan struct{}
 	for path := range wanted {
 		if d.folders[path] == nil {
-			d.folders[path] = &repoFolder{early: !d.looked, beginning: map[string]bool{}}
+			d.folders[path] = &repoFolder{early: !d.looked, beginning: map[string]bool{}, stuck: map[*renderer.Begun]*repoSync{}}
 		}
 		f := d.folders[path]
 		if look := d.lookLocked(path, f); !f.silent(folderWait) {
@@ -490,6 +493,7 @@ func (d *Daemon) lookLocked(path string, f *repoFolder) chan struct{} {
 // lookOnce reports whether one more look has to follow.
 func (d *Daemon) lookOnce(path string, f *repoFolder) bool {
 	view := readFolder(path, func(folder string) bool { return d.lists.watch(path, folder) })
+	d.lookForRules(f)
 	fresh, left := d.compare(path, f, view)
 	d.folderMu.Lock()
 	defer d.folderMu.Unlock()

@@ -33,7 +33,7 @@ func TestARepositoryInTheFolderStaysAsItIs(t *testing.T) {
 	initGitRepo(t, team)
 	runGit(t, team, "add", "config.toml")
 	rep, err := Render(r.m, Options{EnsureExclude: true, Takeover: true})
-	want := "~/web-app/.codex/config.toml: Git sees this file, because .codex is a Git repository of its own, so MCPScope does not write its access token into it. Repair it with: mcpscope adopt ~/web-app --vendors claude,agy,opencode"
+	want := "~/web-app/.codex/config.toml: Git sees this file, because .codex is a Git repository of its own, so MCPScope does not write its access token into it. Repair it with: mcpscope adopt ~/web-app --takeover-foreign --vendors claude,agy,opencode"
 	if err != nil || rep.RefusedError() == nil || !strings.HasSuffix(rep.RefusedError().Error(), "this file:\n  "+want) {
 		t.Errorf("%+v %v", rep, err)
 	}
