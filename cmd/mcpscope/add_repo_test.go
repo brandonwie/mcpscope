@@ -191,3 +191,19 @@ func TestAddRepoNamesTheChangesThatGoAway(t *testing.T) {
 	writeFile(t, "web-app/.mcp.json", strings.Replace(text, `"linear": {`, `"linear": {"timeout": 30000,`, 1))
 	succeeds(t, "add-repo web-app --vendors codex", "  note: ~/web-app/.mcp.json: somebody changed the entry linear after MCPScope wrote it. Only the backup has that now.\n", "Undo with: mcpscope restore ")
 }
+
+func TestAddRepoChecksTheOtherFilesToo(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Chdir(home)
+	writeFile(t, "mobile-app/.mcp.json", `{"mcpServers":{"figma":{"command":"postgres-local"}}}`)
+	writeFile(t, "mobile-app/.codex/config.toml", "[mcp_servers.figma]\nurl = \"https://figma.example.org/mcp\"\n")
+	before := readFile(t, path)
+	writeFile(t, "servers.json", `{"mcpServers":{"figma":{"url":"https://figma.example.org/mcp"}}}`)
+	for _, flags := range []string{"claude,codex --from-config mobile-app/.codex/config.toml --no-render", "claude --from-config servers.json"} {
+		refuses(t, "add-repo mobile-app --vendors "+flags, "figma", "different names")
+		if readFile(t, path) != before {
+			t.Fatal("saved the conflicting settings")
+		}
+	}
+}

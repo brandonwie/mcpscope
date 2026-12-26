@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 )
@@ -916,5 +917,67 @@ func TestMoveRefusesLinkedBackupInThePreviewToo(t *testing.T) {
 	for _, dry := range []bool{true, false} {
 		_, err := MigrateHome(s.path, dry)
 		s.mentions(err, "saved", "link", "migrate-home")
+	}
+}
+
+func TestConnectChecksAllDestinations(t *testing.T) {
+	for _, which := range []string{"fallback", "account", "from-config", "one destination"} {
+		t.Run(which, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog())
+			web := s.newRepo("web-app")
+			claude, codex := filepath.Join(web, ".mcp.json"), filepath.Join(web, ".codex", "config.toml")
+			s.write(codex, "[mcp_servers.notion]\nurl = \"https://notion.example.org/mcp\"\n")
+			o := s.options(web, takeover)
+			o.Vendors = []string{"claude", "codex"}
+			switch which {
+			case "fallback":
+				o.ClaudeLocalFallback = true
+				s.write(claude, "{}")
+				s.git(web, "add", ".mcp.json")
+				claude = filepath.Join(s.home, ".claude.json")
+				s.write(claude, `{"projects":{"`+web+`":{"mcpServers":{"notion":{"url":"https://linear.example.org/mcp"}}}}}`)
+			case "account":
+				s.write(claude, `{"mcpServers":{"notion":{"url":"https://notion.example.org/mcp","headers":{"Authorization":"Bearer example-only"}}}}`)
+			case "from-config", "one destination":
+				if which == "one destination" {
+					o.Vendors = []string{"claude"}
+				}
+				o.FromConfig = codex
+				s.write(claude, `{"mcpServers":{"notion":{"command":"postgres-local"}}}`)
+			}
+			before, original := s.tree(web), s.read(claude)
+			for _, preview := range []bool{true, false} {
+				o.DryRun = preview
+				rep, err := Adopt(o)
+				s.mentions(err, "notion", filepath.Base(claude), "config.toml", "different names")
+				conflict := func(c audit.ShadowConflict) bool { return c.Code == "server_name_conflict" }
+				if !errors.Is(err, renderer.ErrRefused) || !strings.Contains(rep.Audit.InTheWay, "different names") ||
+					!slices.ContainsFunc(rep.Audit.Conflicts, conflict) {
+					t.Fatalf("expected a refusal in review and connect: %v, %s", err, rep.Audit.InTheWay)
+				}
+				if which == "account" && (!strings.Contains(err.Error(), "account") || strings.Contains(err.Error(), "example-only")) {
+					t.Fatal("explain the different accounts without the key")
+				}
+				s.same("after refusal", s.tree(web), before)
+				if s.read(claude) != original {
+					t.Fatal("Claude's settings changed")
+				}
+			}
+		})
+	}
+}
+
+func TestCatalogSelectionCannotReplaceAnInlineKey(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	file := filepath.Join(web, ".mcp.json")
+	const original = `{"mcpServers":{"notion":{"url":"https://mcp.notion.com/mcp","headers":{"Authorization":"Bearer example-only"}}}}`
+	s.write(file, original)
+	_, err := Adopt(s.options(web, takeover, with("notion")))
+	s.mentions(err, "notion", ".mcp.json", "account")
+	if s.read(file) != original || strings.Contains(err.Error(), "example-only") {
+		t.Fatal("a key was replaced or printed")
 	}
 }

@@ -1,10 +1,12 @@
 package migrate
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
+	"github.com/brandonwie/mcpscope/internal/scanner"
 )
 
 // SaveRepo makes a backup and saves the settings m, in which the repository slug is new or changed. Then
@@ -43,12 +45,17 @@ func SaveRepo(stateDir, path string, m *manifest.Manifest, slug string, agents [
 	return backupID, append(backNotes(back), awayNotes(m, replacedServers(stateDir, theirs))...), nil
 }
 
-// ServersOf returns the servers of MCPScope that the config files of a folder have, although it is not
-// connected: somebody moved it, copied it, or disconnected it and left its files alone. Adopt keeps them.
-func ServersOf(manifestPath, folder string) ([]string, error) {
+// CheckAddRepo checks the same destinations as Adopt and returns any servers
+// already routed through MCPScope that a newly connected folder needs to keep.
+func CheckAddRepo(manifestPath, folder string, m *manifest.Manifest, repo manifest.RepoConfig, imported *scanner.DiscoveredConfig) ([]string, error) {
 	c := &connection{AdoptOptions: AdoptOptions{ManifestPath: manifestPath, RepoPath: folder}, rep: &AdoptReport{}}
 	if err := c.review(); err != nil {
 		return nil, err
 	}
-	return sortedKeys(c.startServers()), nil
+	brought := sortedKeys(c.startServers())
+	c.m, c.repo = m, repo
+	if _, why := c.rep.Audit.ServerConflict(repo.ClaudeLocalFallback, c.replaces, imported); why != "" {
+		return nil, fmt.Errorf("%w these files. %s", renderer.ErrRefused, why)
+	}
+	return brought, nil
 }

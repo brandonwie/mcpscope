@@ -255,6 +255,7 @@ type newRepo struct {
 	chosen                        []string // the flags again, for the commands that it prints
 
 	before, after    *manifest.Manifest
+	source           *scanner.DiscoveredConfig
 	backup           string
 	trust            string // whether Codex uses its config files, in the words of audit.CodexTrust.Of
 	empty            string // the file of fromConfig when it has no servers
@@ -426,11 +427,8 @@ func (r *newRepo) add(path string) (rendered *renderer.Report, err error) {
 // losesNothing refuses to connect a folder whose agents would lose servers: its files lead to MCPScope
 // already, because somebody moved it or did not clean it. Only adopt starts with these servers.
 func (r *newRepo) losesNothing(path string, m *manifest.Manifest) error {
-	if _, known := r.before.Repos[r.slug]; known {
-		return nil
-	}
-	has, err := migrate.ServersOf(path, r.dir)
-	if err != nil {
+	has, err := migrate.CheckAddRepo(path, r.dir, m, m.Repos[r.slug], r.source)
+	if _, known := r.before.Repos[r.slug]; err != nil || known {
 		return err
 	}
 	lost := slices.DeleteFunc(has, func(name string) bool { return m.Repos[r.slug].Servers[name].Enabled })
@@ -547,6 +545,7 @@ func (r *newRepo) importServers(m *manifest.Manifest, repo manifest.RepoConfig) 
 	if cfg.ParseError != "" {
 		return fmt.Errorf("cannot read the servers of %s: %s", tilde(file), cfg.ParseError)
 	}
+	r.source = cfg
 	if len(cfg.Servers) == 0 {
 		r.empty = tilde(file)
 	}

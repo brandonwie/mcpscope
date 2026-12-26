@@ -168,7 +168,11 @@ func (c *connection) pickServers() error {
 			had = c.was.Vendors
 		}
 		openServersToVendors(c.m, c.repo, had, foundIn)
-		if src, why := audit.ServerConflict(sources, c.replaces); why != "" {
+		// A source chosen with --from-config can belong to an agent left out of the write.
+		included := func(name, agent string) bool {
+			return c.replaces(name, agent) || c.FromConfig != "" && slices.Contains(foundIn[name], agent)
+		}
+		if src, why := c.rep.Audit.ServerConflict(c.repo.ClaudeLocalFallback, included, nil); why != "" {
 			c.rep.BlockedFiles = append(c.rep.BlockedFiles, FileNote{Agent: src.Vendor, Path: src.ConfigPath, Reason: why})
 			return fmt.Errorf("%w these files. %s", renderer.ErrRefused, why)
 		}

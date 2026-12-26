@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/scanner"
 	"github.com/brandonwie/mcpscope/internal/toml"
@@ -259,6 +260,7 @@ func inspect(o Options) (*inventory, error) {
 			i.add(o.HomeDir, Source{loc.vendor, loc.path, name}, obj)
 		}
 	}
+	i.checkNames()
 	data, err := json.Marshal(i.plan.Candidates)
 	if err != nil {
 		return nil, err
@@ -270,6 +272,31 @@ func inspect(o Options) (*inventory, error) {
 		c.FinalName, c.Reason = c.ID, c.reason()
 	}
 	return i, nil
+}
+
+// checkNames keeps both originals when two different candidates have the
+// same name in the agents. In particular neither may be pruned as a copy.
+func (i *inventory) checkNames() {
+	seen, first := audit.ServerNames{}, map[string]*Candidate{}
+	for n := range i.plan.Candidates {
+		c := &i.plan.Candidates[n]
+		for _, src := range c.Sources {
+			prev := first[src.ServerName]
+			if prev == c {
+				continue // identical entries grouped into a single candidate
+			}
+			srv := audit.AuditedServer{Name: src.ServerName, URL: c.URL, Transport: c.Transport,
+				HasInlineSecrets: c.HasInlineSecrets, SuggestedAuthTier: c.SuggestedAuthTier, CommandID: c.ID}
+			if why := seen.Conflict(src.ConfigPath, srv); why != "" {
+				for _, both := range []*Candidate{prev, c} {
+					both.Importable, both.VaultImportable, both.SkipReason = false, false, "name_conflict"
+				}
+				i.warn("%s", why)
+			} else if prev == nil {
+				first[src.ServerName] = c
+			}
+		}
+	}
 }
 
 // addProjects lists the folders that an agent knows. Claude Code can keep servers for each of them,
@@ -328,6 +355,8 @@ func (c Candidate) reason() string {
 		return "The entry has no command."
 	case c.SkipReason == "invalid_or_nonportable_paths":
 		return "The entry has a name, a path or a value that MCPScope cannot store."
+	case c.SkipReason == "name_conflict":
+		return "Your agents use this name for different servers or accounts. Give them different names before importing."
 	case c.SkipReason == "conflicting_credentials":
 		return "Your agents use different keys or settings for this server. Make them the same first."
 	case c.VaultImportable:
