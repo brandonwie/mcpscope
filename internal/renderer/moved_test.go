@@ -550,3 +550,38 @@ func TestCleanAfterAClean(t *testing.T) {
 		}
 	}
 }
+
+// The main folder has the lines for all worktrees. When it moved between two connects, the second worktree did not know
+// that they were MCPScope's, and they stayed after both had gone.
+func TestLinesInAMainFolderThatMoved(t *testing.T) {
+	for _, slugs := range [][]string{{"web-app-fix", "web-app-login"}, {"web-app-login", "web-app-fix"}} {
+		r := newSharedRepo(t)
+		r.write(".git/info/exclude", "*.log\n")
+		repo := r.m.Repos["web-app"]
+		delete(r.m.Repos, "web-app")
+		dirs := map[string]string{}
+		for _, slug := range slugs {
+			dirs[slug] = filepath.Join(r.home, slug)
+			runGit(t, r.dir, "worktree", "add", "-q", "-b", slug, dirs[slug])
+		}
+		connect := func(slug string) {
+			repo.Path = dirs[slug]
+			r.m.Repos[slug] = repo
+			r.render(Options{RepoFilter: slug})
+		}
+		connect("web-app-fix")
+		moved := filepath.Join(r.home, "code")
+		r.must(os.Rename(r.dir, moved))
+		runGit(t, moved, "worktree", "repair", dirs["web-app-fix"], dirs["web-app-login"])
+		connect("web-app-login")
+		for _, slug := range slugs {
+			if rep, err := CleanRepo(r.m, slug); err != nil || rep.Refused {
+				t.Fatalf("%+v %v", rep, err)
+			}
+			delete(r.m.Repos, slug)
+		}
+		if text := r.read("../code/.git/info/exclude"); text != "*.log\n" {
+			t.Errorf("%v: %q", slugs, text)
+		}
+	}
+}

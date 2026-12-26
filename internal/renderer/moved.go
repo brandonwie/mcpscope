@@ -17,6 +17,7 @@ import (
 // receipts of the old names as they are after that.
 func (r *reconciler) followMoves(folders []string) (names []*reconciler) {
 	find := finder(folders)
+	r.followLines()
 	r.takeAll(find)
 	names = r.oldNames(find)
 	wrote := r.wroteInto()

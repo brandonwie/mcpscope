@@ -240,16 +240,24 @@ func (r *reconciler) note(path string, lines ...string) {
 
 // noteOldLines finds the lines of MCPScope that this repository does not remember. Another entry can have
 // noted them, such as the one of a worktree. Version 0.3 noted none, and the receipts can be gone: then
-// there was one for each file that MCPScope wrote.
+// there was one for each file that MCPScope wrote. It forgets those that are gone: one that comes later is the owner's.
+// The same is true for all of them without TempLine, because then somebody wrote the whole file.
 func (r *reconciler) noteOldLines(folders []string) {
 	if len(folders) == 0 {
 		return
 	}
 	path, _, err := ExcludeFile(folders[0], "claude") // all of them share it
-	if _, known := r.files[path]; known || err != nil {
+	if err != nil {
 		return // without Git there is no such file
 	}
 	exclude, _ := os.ReadFile(path)
+	if rec, known := r.files[path]; known {
+		if rec.Lines = linesIn(path, rec.Lines); !hasLine(string(exclude), TempLine) {
+			rec.Lines = nil
+		}
+		r.files[path] = rec
+		return
+	}
 	var there, wrote []string // the lines in it, and those of the files that MCPScope wrote
 	for _, dir := range folders {
 		for _, v := range Agents {
@@ -267,17 +275,44 @@ func (r *reconciler) noteOldLines(folders []string) {
 	if len(there) == 0 {
 		return // most repositories have none, so that nothing has to read the receipts of all others
 	}
-	noted, others := false, []string{}
-	for key, rec := range everyReceipt(r.StateDir) {
-		if SameFolder(key, path) {
-			noted, others = true, append(others, rec.Lines...)
-		}
-	}
-	if noted {
+	if others, noted := NotedLines(r.StateDir, path); noted {
 		wrote = slices.DeleteFunc(there, func(line string) bool { return !slices.Contains(others, line) })
 	}
 	if len(wrote) > 0 {
 		r.note(path, wrote...)
+	}
+}
+
+// NotedLines returns the lines of MCPScope that the receipts of all repositories note for an exclude file, and whether any
+// receipt is about it.
+func NotedLines(stateDir, path string) (lines []string, noted bool) {
+	for key, rec := range everyReceipt(stateDir) {
+		if SameFolder(key, path) {
+			noted, lines = true, append(lines, rec.Lines...)
+		}
+	}
+	return lines, noted
+}
+
+// followLines gives the lines of MCPScope the path that their file has now. Somebody can have moved the main folder with
+// it, and then the worktrees that stayed tell where it is. Under the same name there can be files of another repository
+// too: see foreign. Its main folder, or its own lines, tell that nobody moved it.
+func (r *reconciler) followLines() {
+	for _, key := range sortedKeys(r.files) {
+		rec := r.files[key]
+		if _, err := os.Stat(rec.gitFolder(key)); rec.Vendor != "git" || err == nil {
+			continue
+		}
+		for _, file := range sortedKeys(r.files) {
+			dir := r.files[file].folder(file)
+			common := commonDir(dir)
+			exclude := filepath.Join(common, "info", "exclude")
+			if _, another := r.files[exclude]; common != "" && common != filepath.Join(dir, ".git") && !another {
+				delete(r.files, key)
+				r.note(exclude, rec.Lines...)
+				break
+			}
+		}
 	}
 }
 
@@ -288,7 +323,13 @@ func linesIn(path string, lines []string) []string {
 }
 
 func hasLine(text, line string) bool {
-	return slices.ContainsFunc(strings.Split(text, "\n"), func(l string) bool { return strings.TrimSpace(l) == line })
+	return slices.ContainsFunc(strings.Split(text, "\n"), func(l string) bool { return ExcludeRule(l) == line })
+}
+
+// ExcludeRule returns a line of an exclude file as Git reads it. Only blanks at its end do not count: with one at the
+// begin, or with a tab, it is a rule for another file.
+func ExcludeRule(line string) string {
+	return strings.TrimRight(strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r"), " ")
 }
 
 // realFile returns the file that a link leads to, so that a write does not replace the link.
@@ -415,9 +456,10 @@ func everyReceipt(stateDir string) iter.Seq2[string, receipt] {
 		names, _ := os.ReadDir(dir)
 		for _, name := range names {
 			raw, _ := os.ReadFile(filepath.Join(dir, name.Name()))
-			var files map[string]receipt
-			_ = json.Unmarshal(raw, &files) // what nobody can read has no answer
-			for key, rec := range files {
+			var r reconciler
+			_ = json.Unmarshal(raw, &r.files) // what nobody can read has no answer
+			r.followLines()
+			for key, rec := range r.files {
 				if !yield(key, rec) {
 					return
 				}
@@ -460,17 +502,22 @@ func (o Options) DropExcludeLines(m *manifest.Manifest, path, root string, lines
 	}
 	needed[TempLine] = len(needed)+len(left) > 0 || slices.ContainsFunc(folders, func(dir string) bool { return len(tempsIn(writtenIn(dir)...)) > 0 })
 	return left, o.EditExclude(path, func(text string) string {
-		return WithoutLines(text, func(line string) bool {
-			return slices.Contains(lines, line) && !needed[line] && !slices.Contains(left, line)
-		})
+		return WithoutLines(text, slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return needed[line] || slices.Contains(left, line) }))
 	})
 }
 
-// WithoutLines returns a text without some of its lines. All others stay as they are, in their order.
-func WithoutLines(text string, gone func(line string) bool) string {
+// WithoutLines returns a text without some of its lines. MCPScope adds each of them only once, so a second one is the
+// owner's. It stays as all others do, in their order.
+func WithoutLines(text string, lines []string) string {
+	gone := map[string]bool{}
+	for _, line := range lines {
+		gone[line] = true
+	}
 	kept := strings.Builder{}
 	for _, line := range strings.SplitAfter(text, "\n") {
-		if !gone(strings.TrimSpace(line)) {
+		if rule := ExcludeRule(line); gone[rule] {
+			gone[rule] = false
+		} else {
 			kept.WriteString(line)
 		}
 	}

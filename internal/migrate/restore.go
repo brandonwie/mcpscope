@@ -652,8 +652,14 @@ func (r *restoration) showFiles() error {
 			return err
 		}
 		others := func(text []byte) string {
-			return strings.TrimSpace(renderer.WithoutLines(string(text), func(line string) bool { return slices.Contains(removed, line) }))
+			return strings.TrimSpace(renderer.WithoutLines(string(text), removed))
 		}
+		// Somebody can have taken those of the change out since then. One that is there now is the owner's. A change that
+		// stopped can have added lines before it noted them.
+		noted, _ := renderer.NotedLines(r.state, item.OriginalPath)
+		added = slices.DeleteFunc(added, func(line string) bool {
+			return r.rec.Finished() && line != renderer.TempLine && !slices.Contains(noted, line)
+		})
 		was := lineSet(saved)
 		for _, line := range namesIn(r.undo.at(item.OriginalPath).Added) {
 			if !slices.Contains(was, line) {
@@ -720,7 +726,7 @@ func (r *restoration) eachExclude(do func(item *BackedUpItem, removed, added []s
 func lineSet(text []byte) []string {
 	var lines []string
 	for _, line := range strings.Split(string(text), "\n") {
-		if line = strings.TrimSpace(line); line != "" {
+		if line = renderer.ExcludeRule(line); line != "" {
 			lines = append(lines, line)
 		}
 	}
