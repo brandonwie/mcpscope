@@ -80,10 +80,15 @@ public struct DisallowResult: Codable, Equatable, Sendable {
     public let left: [FileNote]?
     /// What else MCPScope found, in a sentence each.
     public let notes: [String]?
+    /// Why the command can still run, although the permission is gone: the service did not take the change.
+    public let stillRuns: String?
+    /// Why a config file is still as before.
+    public let outdated: String?
 
     enum CodingKeys: String, CodingKey {
-        case server, left, notes
+        case server, left, notes, outdated
         case changedRepos = "changed_repos"
+        case stillRuns = "still_runs"
     }
 }
 
@@ -91,48 +96,50 @@ public struct DeleteBackupsResult: Codable, Equatable, Sendable {
     public let deleted: [String]
 }
 
+/// What a command prints after a change of a server.
+private struct ChangedServer: Decodable { let server: String }
+
 extension CLIRunner {
     public func addServer(_ server: NewServer) async throws {
-        var args = ["add", server.name]
+        var args = ["add", "--json"] + manifestArgs()
         switch server.address {
         case let .remote(url, keyHeader):
-            args += [url, "--json"] + manifestArgs()
             if let keyHeader { args += ["--key-header", keyHeader] }
             if server.key != nil { args.append("--value-stdin") }
+            args += ["--", server.name, url]
         case let .local(command, environment):
-            args += ["--json"] + manifestArgs()
             args += environment.sorted { $0.key < $1.key }.flatMap { ["--env", "\($0.key)=\($0.value)"] }
-            args += ["--"] + command
+            args += ["--", server.name, "--"] + command
         }
-        try await change(args, input: server.key)
+        let _: ChangedServer = try decode(await change(args, input: server.key))
     }
 
     public func removeServer(name: String) async throws -> RemoveServerResult {
-        try decode(await change(["remove", name, "--json"] + manifestArgs()))
+        try decode(await change(["remove", "--json"] + manifestArgs() + ["--", name]))
     }
 
-    public func takeOff(server: String, repo: String) async throws {
-        try await change(["off", server, "--remove", "--repo", repo, "--json"] + manifestArgs())
+    public func takeOff(server: String, repo: String) async throws -> ToggleResult {
+        try report(await runToEnd(["off", "--remove", "--repo", repo, "--json"] + manifestArgs() + ["--", server]))
     }
 
     public func setAgents(repo: String, agents: [String]) async throws -> AgentsResult {
-        try decode(await change(["agents"] + agents + ["--repo", repo, "--json"] + manifestArgs()))
+        try decode(await change(["agents", "--repo", repo, "--json"] + manifestArgs() + ["--"] + agents))
     }
 
     public func disallow(server: String) async throws -> DisallowResult {
-        try decode(await change(["disallow", server, "--json"] + manifestArgs()))
+        try report(await runToEnd(["disallow", "--json"] + manifestArgs() + ["--", server]))
     }
 
     public func storeKey(server: String, header: String, key: String, replacesSignIn: Bool) async throws {
-        let consent = replacesSignIn ? ["--confirm", "sign-in"] : []
-        try await change(["vault", "set-header", server, header, "--value-stdin", "--json"] + consent + manifestArgs(), input: key)
+        let flags = ["--value-stdin", "--json"] + (replacesSignIn ? ["--confirm", "sign-in"] : []) + manifestArgs()
+        let _: ChangedServer = try decode(await change(["vault", "set-header"] + flags + ["--", server, header], input: key))
     }
 
     public func removeKeys(of server: String) async throws {
-        try await change(["vault", "clear-headers", server, "--json"] + manifestArgs())
+        let _: ChangedServer = try decode(await change(["vault", "clear-headers", "--json"] + manifestArgs() + ["--", server]))
     }
 
     public func deleteBackups(ids: [String]) async throws -> DeleteBackupsResult {
-        try decode(await change(["backups", "delete"] + ids + ["--json"]))
+        try decode(await change(["backups", "delete", "--json", "--"] + ids))
     }
 }

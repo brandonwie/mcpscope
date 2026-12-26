@@ -300,7 +300,7 @@ extension MCPScopeSmoke {
         try expect(store.isFixing(store.attention[0]), "a sign-in that starts")
         try await eventually("the sign-in page") { host.opened == ["https://example.com/authorize"] }
         try await eventually("a sign-in that waits for the browser") { store.isSigningIn(to: "linear") && !store.isPending(.server("linear")) }
-        try expect(cli.calls.contains("login linear-id"), "the broker ID in the sign-in")
+        try expect(cli.calls.contains("login linear"), "the name in the sign-in")
         cli.signedOut = []
         await store.refresh().value
         try expect(!store.isSigningIn(to: "linear") && store.notices.last?.text == "Signed in to linear." && store.overall == .fine, "a finished sign-in")

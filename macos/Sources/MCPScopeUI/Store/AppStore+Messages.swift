@@ -69,11 +69,18 @@ extension AppStore {
     func report(_ error: any Error, as failure: String, about item: PendingItem) {
         guard !(error is CancellationError) else { return }
         let text = describe(error)
-        post(.error, failure + ".", detail: text, about: item, review: text.contains("mcpscope adopt ") ? connectedRepo(of: item) : nil)
+        post(.error, failure + ".", detail: text, about: item, review: repoToReview(for: item, after: text))
+    }
+
+    /// The settings have a switch, but a config file does not.
+    func warn(_ done: String, outdated reason: String, about item: PendingItem) {
+        post(.warning, "\(done), but not every config file is up to date.", detail: reason.withCapital, about: item,
+             review: repoToReview(for: item, after: reason))
     }
 
     /// The repo that this is about. When the tool names the command that connects it again, the Connect page can do the same.
-    private func connectedRepo(of item: PendingItem) -> String? {
+    private func repoToReview(for item: PendingItem, after text: String) -> String? {
+        guard text.contains("mcpscope adopt ") else { return nil }
         switch item {
         case let .repo(slug), let .serverInRepo(_, slug): return repo(slug)?.slug
         default: return nil

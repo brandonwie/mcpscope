@@ -99,6 +99,9 @@ extension MCPScopeSmoke {
         let works = await store.storeKey("example", header: "X-Api-Key", for: "sentry", replacesSignIn: true).value
         try expect(works && store.server("sentry")?.keyHeaders == ["X-Api-Key"], "a key instead of a sign-in, not: \(store.notices)")
         try await checkOtherAddress(store)
+        // The help of the command also ends well, but it saves nothing.
+        let hasFlagName = await store.storeKey("example", header: "-h", for: "sentry").value
+        try expect(hasFlagName && store.server("sentry")?.keyHeaders.contains("-h") == true, "a header with the name of a flag, not: \(store.notices)")
         store.askToRemoveKey(of: "sentry")
         store.confirmation.map(store.accept)
         try await eventually("a server that uses a sign-in again") { store.server("sentry")?.authTier == "broker" && !store.isPending(.server("sentry")) }

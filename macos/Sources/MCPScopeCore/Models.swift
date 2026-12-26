@@ -108,7 +108,7 @@ extension ServerFacts {
     public var commandPreview: String {
         ([command].compactMap { $0 } + (args ?? [])).joined(separator: " ")
     }
-    /// The name that the daemon, `broker login` and activity events use for this server.
+    /// The name that the daemon and the activity events use for this server. A command gets `name`.
     public var brokerKey: String { brokerID ?? name }
     /// The service runs, but it has not loaded this server. It cannot sign in to it then.
     public var isUnknownToService: Bool { oauthStatus == "unregistered" }
@@ -773,9 +773,11 @@ public struct ToggleResult: Codable, Equatable, Sendable {
     public let enabled: Bool
     public let exposure: String?
     public let appliesTo: String
+    /// Why a config file does not have the switch yet, although the settings do.
+    public let outdated: String?
 
     enum CodingKeys: String, CodingKey {
-        case repo, server, enabled, exposure
+        case repo, server, enabled, exposure, outdated
         case appliesTo = "applies_to"
     }
 }

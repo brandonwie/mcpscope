@@ -23,6 +23,9 @@ public enum CLIRunnerError: LocalizedError {
 
 /// Runs the `mcpscope` command line tool and decodes its JSON. This is the app's only way to
 /// read or change anything, so the app and the CLI always agree.
+///
+/// A name, a path, an address or any other word that a person or a file has chosen stands behind `--`, after all flags.
+/// Anywhere else, a header with the name `-h` would ask for the help of the command, which ends well and changes nothing.
 public struct CLIRunner: Sendable {
     public let binaryURL: URL
     public let manifestPath: String?
@@ -183,10 +186,10 @@ public struct CLIRunner: Sendable {
 
     /// Runs a command to its end and returns its stdout. The command is stopped when `timeout`
     /// is over or when the calling task is cancelled. It then has the time of `grace` to put things in order.
-    public func runRaw(_ args: [String], input: String? = nil, timeout: Duration = .seconds(30), grace: Duration = .seconds(2),
-                       allowNonZeroWithStdout: Bool = false) async throws -> Data {
+    public func runRaw(_ args: [String], input: String? = nil, timeout: Duration = .seconds(30),
+                       grace: Duration = .seconds(2)) async throws -> Data {
         let exit = try await run(args, input: input, timeout: timeout, grace: grace)
-        guard exit.status == 0 || (allowNonZeroWithStdout && !exit.stdout.isEmpty) else { throw failure(exit) }
+        guard exit.status == 0 else { throw failure(exit) }
         return exit.stdout
     }
 
@@ -213,9 +216,20 @@ public struct CLIRunner: Sendable {
         return exit
     }
 
-    public func runJSON<T: Decodable>(_ args: [String], timeout: Duration = .seconds(30),
-                                      allowNonZeroWithStdout: Bool = false) async throws -> T {
-        try decode(await runRaw(args, timeout: timeout, allowNonZeroWithStdout: allowNonZeroWithStdout))
+    public func runJSON<T: Decodable>(_ args: [String], timeout: Duration = .seconds(30)) async throws -> T {
+        try decode(await runRaw(args, timeout: timeout))
+    }
+
+    /// The same for a command that prints its report also when it ends with an error.
+    func runReport<T: Report>(_ args: [String], timeout: Duration = .seconds(30)) async throws -> T {
+        try report(await run(args, timeout: timeout, grace: .seconds(2)))
+    }
+
+    /// A report in which everything looks fine does not explain an error. Then only stderr has the reason.
+    func report<T: Report>(_ exit: ChildProcess.Exit) throws -> T {
+        guard exit.status != 0 else { return try decode(exit.stdout) }
+        guard let report: T = try? decode(exit.stdout), report.namesProblem else { throw failure(exit) }
+        return report
     }
 
     func decode<T: Decodable>(_ data: Data) throws -> T {
@@ -228,16 +242,30 @@ public struct CLIRunner: Sendable {
 
     /// Runs a command that changes something. A cancelled caller does not stop it, because a command
     /// that ends halfway can leave some files changed and others not. Only the time limit does.
-    @discardableResult
-    func change(_ args: [String], input: String? = nil, allowNonZeroWithStdout: Bool = false) async throws -> Data {
-        try await Task {
-            try await runRaw(args, input: input, timeout: Self.longLimit, grace: Self.timeToEndWell, allowNonZeroWithStdout: allowNonZeroWithStdout)
-        }.value
+    ///
+    /// Always decode the answer: only that says that the command has done its work.
+    func change(_ args: [String], input: String? = nil) async throws -> Data {
+        let exit = try await runToEnd(args, input: input)
+        guard exit.status == 0 else { throw failure(exit) }
+        return exit.stdout
+    }
+
+    func runToEnd(_ args: [String], input: String? = nil) async throws -> ChildProcess.Exit {
+        try await Task { try await run(args, input: input, timeout: Self.longLimit, grace: Self.timeToEndWell) }.value
     }
 
     /// With damaged settings the command fails, but it still prints a state that says so.
     public func status() async throws -> StatusSnapshot {
-        try await runJSON(["status", "--json"] + manifestArgs(), allowNonZeroWithStdout: true)
+        var snapshot: StatusSnapshot = try await runReport(["status", "--json"] + manifestArgs())
+        // A tool before 0.4 does not list what is wrong. Without this problem, the app would say that everything works.
+        if snapshot.cliVersion == nil, !snapshot.brokerReachable, snapshot.attention.isEmpty {
+            snapshot.attention = [AttentionItem(
+                code: "service_offline", severity: .critical, title: "The MCPScope service is not running",
+                detail: "Agents cannot use the servers that go through MCPScope until it runs.",
+                action: .startService, command: "mcpscope service install"
+            )]
+        }
+        return snapshot
     }
 
     public func onboardPlan() async throws -> OnboardPlan {
@@ -271,37 +299,51 @@ public struct CLIRunner: Sendable {
     }
 
     public func ensureInitialized() async throws {
-        _ = try? await runRaw(["init", "--empty"] + manifestArgs())
+        _ = try await runRaw(["init", "--empty"] + manifestArgs())
     }
 
     public func toggle(repo: String, server: String, enabled: Bool, exposure: String? = nil,
                        approveStdio: Bool = false) async throws -> ToggleResult {
-        var args = ["toggle", repo, server, enabled ? "on" : "off", "--json"]
+        var args = ["toggle", "--json"] + manifestArgs()
         if let exposure, !exposure.isEmpty {
             args += ["--exposure", exposure]
         }
         if approveStdio {
             args.append("--approve-stdio")
         }
-        return try decode(await change(args + manifestArgs()))
+        return try report(await runToEnd(args + ["--", repo, server, enabled ? "on" : "off"]))
     }
 
     public func setKill(server: String, killed: Bool) async throws -> KillResult {
-        try decode(await change(["kill", server, killed ? "on" : "off", "--json"] + manifestArgs()))
+        try decode(await change(["kill", "--json"] + manifestArgs() + ["--", server, killed ? "on" : "off"]))
     }
 
     public func syncBroker() async throws -> SyncResult {
         try await runJSON(["broker", "sync", "--json"] + manifestArgs())
     }
 
-    /// Starts a sign-in. `server` is a broker ID. The daemon finishes it when the browser comes back.
+    /// Starts a sign-in. The daemon finishes it when the browser comes back.
     @discardableResult
     public func loginBroker(server: String) async throws -> LoginStart {
-        try await runJSON(["broker", "login", server, "--json"] + manifestArgs())
+        try await runJSON(["broker", "login", "--json"] + manifestArgs() + ["--", server])
     }
 
     public func logoutBroker(server: String) async throws {
-        try await change(["broker", "logout", server, "--json"] + manifestArgs())
+        let result: LogoutResult = try decode(await change(["broker", "logout", "--json"] + manifestArgs() + ["--", server]))
+        if !result.loggedOut { throw NoSignIn(server: server) }
+    }
+
+    private struct LogoutResult: Decodable {
+        let loggedOut: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case loggedOut = "logged_out"
+        }
+    }
+
+    private struct NoSignIn: LocalizedError {
+        let server: String
+        var errorDescription: String? { "\(server) has no sign-in here." }
     }
 
     public func clearCache(server: String? = nil) async throws -> ClearCacheResult {
@@ -319,11 +361,11 @@ public struct CLIRunner: Sendable {
     /// Ends with 1 when it has to leave a file alone, and still writes the others and prints the report.
     @discardableResult
     public func renderAll() async throws -> ConfigFilesReport {
-        try decode(await change(["render", "--json"] + manifestArgs(), allowNonZeroWithStdout: true))
+        try report(await runToEnd(["render", "--json"] + manifestArgs()))
     }
 
     public func render(repo: String) async throws {
-        try await change(["render", "--repo", repo, "--json"] + manifestArgs())
+        let _: ConfigFilesReport = try decode(await change(["render", "--repo", repo, "--json"] + manifestArgs()))
     }
 
     public func migrateHome(dryRun: Bool = false) async throws -> MigrateHomeResult {
@@ -335,7 +377,7 @@ public struct CLIRunner: Sendable {
     }
 
     public func scan(rootPath: String, depth: Int = 4) async throws -> ScanReport {
-        try await runJSON(["scan", "--depth", String(depth), "--json", rootPath], timeout: Self.longLimit)
+        try await runJSON(["scan", "--depth", String(depth), "--json", "--", rootPath], timeout: Self.longLimit)
     }
 
     public func audit(repoPath: String? = nil) async throws -> AuditReport {
@@ -343,7 +385,7 @@ public struct CLIRunner: Sendable {
         if let rp = repoPath, !rp.isEmpty {
             args += ["--repo", rp]
         }
-        return try await runJSON(args, timeout: Self.longLimit, allowNonZeroWithStdout: true)
+        return try await runReport(args, timeout: Self.longLimit)
     }
 
     public func adopt(
@@ -358,7 +400,7 @@ public struct CLIRunner: Sendable {
         confirm: [String] = [],
         dryRun: Bool = false
     ) async throws -> AdoptResult {
-        var args = ["adopt", repoPath, "--json"] + manifestArgs()
+        var args = ["adopt", "--json"] + manifestArgs()
         if !agents.isEmpty {
             args += ["--vendors", agents.joined(separator: ",")]
         }
@@ -386,8 +428,7 @@ public struct CLIRunner: Sendable {
         if dryRun {
             args.append("--dry-run")
         }
-        // Like `change(_:)`, a cancelled caller does not stop it.
-        let exit = try await Task { [args] in try await run(args, timeout: Self.longLimit, grace: Self.timeToEndWell) }.value
+        let exit = try await runToEnd(args + ["--", repoPath])
         guard exit.status != 0 else { return try decode(exit.stdout) }
         // The command still prints which files are in the way, and what helps.
         let error = failure(exit), result: AdoptResult? = try? decode(exit.stdout)
@@ -396,11 +437,11 @@ public struct CLIRunner: Sendable {
     }
 
     public func restore(backupID: String) async throws -> RestoreResult {
-        var args = ["restore", backupID, "--json"]
+        var args = ["restore", "--json"]
         if let stateDir = ProcessInfo.processInfo.environment["MCPSCOPE_STATE_DIR"], !stateDir.isEmpty {
             args += ["--state-dir", stateDir]
         }
-        return try decode(await change(args))
+        return try decode(await change(args + ["--", backupID]))
     }
 
     /// Newest first.
@@ -409,27 +450,20 @@ public struct CLIRunner: Sendable {
     }
 
     public func verify(repo: String, server: String, killTest: Bool = false) async throws -> VerifyReport {
-        var args = ["verify", repo, server, "--json"] + manifestArgs()
-        if killTest {
-            args.append("--kill-test")
-        }
+        let args = ["verify", "--json"] + manifestArgs() + (killTest ? ["--kill-test"] : []) + ["--", repo, server]
         // The kill test turns the server off for a moment, so it counts as a change: a stopped CLI
         // could not turn the server on again.
-        guard killTest else { return try await runJSON(args, timeout: Self.longLimit, allowNonZeroWithStdout: true) }
-        return try decode(await change(args, allowNonZeroWithStdout: true))
+        guard killTest else { return try await runReport(args, timeout: Self.longLimit) }
+        return try report(await runToEnd(args))
     }
 
     @discardableResult
     public func removeRepo(slug: String, clean: Bool) async throws -> RemoveRepoResult {
-        var args = ["remove-repo", slug, "--json"] + manifestArgs()
-        if clean {
-            args.append("--clean")
-        }
-        return try decode(await change(args))
+        try decode(await change(["remove-repo", "--json"] + manifestArgs() + (clean ? ["--clean"] : []) + ["--", slug]))
     }
 
     public func doctor() async throws -> DoctorReport {
-        try await runJSON(["doctor", "--json"] + manifestArgs(), timeout: Self.longLimit, allowNonZeroWithStdout: true)
+        try await runReport(["doctor", "--json"] + manifestArgs(), timeout: Self.longLimit)
     }
 
     /// The last requests that the daemon remembers, oldest first.
@@ -441,6 +475,20 @@ public struct CLIRunner: Sendable {
         try await runJSON(["version", "--json"] + manifestArgs())
     }
 }
+
+/// What a command prints also when it ends with an error, because it names the problem itself.
+protocol Report: Decodable {
+    /// False when everything in it looks fine.
+    var namesProblem: Bool { get }
+}
+
+extension StatusSnapshot: Report { var namesProblem: Bool { !attention.isEmpty } }
+extension DoctorReport: Report { var namesProblem: Bool { !ok } }
+extension VerifyReport: Report { var namesProblem: Bool { !ok } }
+extension AuditReport: Report { var namesProblem: Bool { summary.criticalCount + summary.warningCount > 0 } }
+extension ToggleResult: Report { var namesProblem: Bool { outdated != nil } }
+extension DisallowResult: Report { var namesProblem: Bool { stillRuns != nil || outdated != nil } }
+extension ConfigFilesReport: Report { var namesProblem: Bool { error != nil || files.contains { $0.isLeftAlone || $0.state == .outOfDate } } }
 
 extension CLIRunner: Backend {
     public func events() -> AsyncStream<StreamEvent> {

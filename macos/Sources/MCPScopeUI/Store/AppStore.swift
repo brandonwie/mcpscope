@@ -304,6 +304,12 @@ public final class AppStore {
         servers.first { $0.name == name }
     }
 
+    /// What the tool calls this server when it signs in or clears the cache: its name, because the broker ID can be the name of
+    /// another server. A tool before 0.4 knows only the ID there.
+    func wordForTool(_ name: String) -> String {
+        snapshot?.cliVersion == nil ? server(name)?.brokerKey ?? name : name
+    }
+
     /// The name to show for the `server` of an activity event, which is a broker ID.
     public func serverName(for event: ActivityEvent) -> String {
         servers.first { $0.brokerKey == event.server }?.name ?? event.server
@@ -514,7 +520,13 @@ extension AppStore {
             return try await backend.status()
         } catch CLIRunnerError.executionFailed where confirmed.snapshot == nil {
             // Only now: status finds the files of an old installation, and a new manifest would hide them.
-            try await backend.ensureInitialized()
+            do {
+                try await backend.ensureInitialized()
+            } catch {
+                // Another program can have made one in the meantime. Else this error says why there is none.
+                guard let status = try? await backend.status() else { throw error }
+                return status
+            }
             return try await backend.status()
         }
     }

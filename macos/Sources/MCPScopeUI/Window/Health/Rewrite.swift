@@ -6,20 +6,24 @@ public struct Rewrite: Equatable, Sendable {
     public let written: Int
     /// The files that MCPScope has not written, because somebody else has changed or made them.
     public let left: [ConfigFile]
+    /// Why MCPScope stopped before the last file.
+    public let error: String?
 
     public init(_ report: ConfigFilesReport) {
         written = report.files.filter { ["updated", "removed"].contains($0.status) }.count
         left = report.files.filter(\.isLeftAlone)
+        error = report.error
     }
 
     public var title: String {
+        if error != nil { return written == 0 ? "Could not rewrite the config files." : "Rewrote \(ConfigFile.count(written)), but not all." }
         let stay = left.count == 1 ? "stays as it is" : "stay as they are"
         if left.isEmpty { return "The config files of all repositories are up to date." }
         return written == 0 ? "\(ConfigFile.count(left.count)) \(stay)." : "Rewrote \(ConfigFile.count(written)). \(left.count) \(stay)."
     }
 
-    /// Which files stay as they are, and why. Nil when there are none.
-    public var detail: String? { noticeDetail(left.map(Rewrite.reason)) }
+    /// What stopped it, which files stay as they are, and why. Nil when there is nothing to say.
+    public var detail: String? { noticeDetail((error.map { [$0] } ?? []) + left.map(Rewrite.reason)) }
 
     private static func reason(_ file: ConfigFile) -> String {
         let path = (file.path as NSString).abbreviatingWithTildeInPath

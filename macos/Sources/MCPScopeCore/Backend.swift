@@ -29,7 +29,8 @@ public protocol Backend: Sendable {
 
     func toggle(repo: String, server: String, enabled: Bool, exposure: String?, approveStdio: Bool) async throws -> ToggleResult
     func setKill(server: String, killed: Bool) async throws -> KillResult
-    /// `server` is a broker ID here and in `logoutBroker` and `clearCache` (`ServerFacts.brokerKey`).
+    /// `server` is the name in the catalog, as in every command. The tool also knows the broker ID, but it looks for a name
+    /// first, and the ID of one server can be the name of another.
     func loginBroker(server: String) async throws -> LoginStart
     func logoutBroker(server: String) async throws
     func verify(repo: String, server: String, killTest: Bool) async throws -> VerifyReport
@@ -59,7 +60,7 @@ public protocol Backend: Sendable {
     func addServer(_ server: NewServer) async throws
     func removeServer(name: String) async throws -> RemoveServerResult
     /// Turns the server off in the repo and takes it off the repo's list.
-    func takeOff(server: String, repo: String) async throws
+    func takeOff(server: String, repo: String) async throws -> ToggleResult
     func setAgents(repo: String, agents: [String]) async throws -> AgentsResult
     /// Takes back the permission to run the command of a local server.
     func disallow(server: String) async throws -> DisallowResult
@@ -140,7 +141,7 @@ extension PartialBackend {
 
     public func addServer(_ server: NewServer) async throws { throw unavailable }
     public func removeServer(name: String) async throws -> RemoveServerResult { throw unavailable }
-    public func takeOff(server: String, repo: String) async throws { throw unavailable }
+    public func takeOff(server: String, repo: String) async throws -> ToggleResult { throw unavailable }
     public func setAgents(repo: String, agents: [String]) async throws -> AgentsResult { throw unavailable }
     public func disallow(server: String) async throws -> DisallowResult { throw unavailable }
     public func storeKey(server: String, header: String, key: String, replacesSignIn: Bool) async throws { throw unavailable }

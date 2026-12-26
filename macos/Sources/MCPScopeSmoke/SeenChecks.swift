@@ -51,7 +51,7 @@ extension MCPScopeSmoke {
     private static func checkQuestionsAboutSomethingElse() async throws {
         let otherFolder = "web-app got another folder in the meantime, /tmp/other in place of /tmp/web-app, so nothing changed."
         let cases: [Case] = [
-            Case(ask: { $0.askToSignOut(of: "notion") }, change: move, news: otherAddress, call: "logout notion-id"),
+            Case(ask: { $0.askToSignOut(of: "notion") }, change: move, news: otherAddress, call: "logout notion"),
             Case(ask: { $0.askToRemoveServer("notion") }, change: move, news: otherAddress, call: "remove notion"),
             Case(ask: { $0.askToTestPause(of: "notion", in: "web-app") }, change: move, news: otherAddress, call: "verify web-app notion kill-test"),
             Case(ask: { $0.askToRemoveKey(of: "sentry") }, change: { $0.serverFacts["sentry"]?["url"] = new },
@@ -108,7 +108,7 @@ extension MCPScopeSmoke {
         cli.failures["status"] = "permission denied"
         store.accept(try value(of: store.confirmation))
         try await eventually("no sign-out") { store.notices.last?.text == "Could not sign out of notion." && store.notices.last?.detail == "permission denied" }
-        try expect(cli.count("logout notion-id") == 0, "nothing sent: \(cli.calls)")
+        try expect(cli.count("logout notion") == 0, "nothing sent: \(cli.calls)")
 
         // The server is gone. There the tool has the words.
         cli.failures = ["remove": "there is no server linear"]

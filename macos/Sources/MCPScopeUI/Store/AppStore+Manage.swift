@@ -97,7 +97,9 @@ extension AppStore {
     public func disallowCommand(of server: String) -> Task<Void, Never> {
         change(.server(server), failure: "Could not take back the permission of \(server)") { [self] in
             let result = try await backend.disallow(server: server)
-            post(result.isIncomplete ? .warning : .success, "MCPScope no longer runs the command of \(server).",
+            post(result.isIncomplete ? .warning : .success,
+                 result.stillRuns == nil ? "MCPScope no longer runs the command of \(server)."
+                     : "The permission of \(server) is gone, but its command can still run.",
                  detail: noticeDetail(result.lines), about: .server(server), review: repoToReview(for: result.left))
         }
     }
@@ -130,7 +132,8 @@ extension AppStore {
         remember(undo)
         return change(item, failure: "Could not take \(server) off \(slug)", edit: { $0.snapshot?.takeOff(server, from: slug) }) { [self] in
             do {
-                try await backend.takeOff(server: server, repo: slug)
+                let result = try await backend.takeOff(server: server, repo: slug)
+                if let reason = result.outdated { warn(undo.text, outdated: reason, about: item) }
             } catch {
                 forget(undo)
                 throw error

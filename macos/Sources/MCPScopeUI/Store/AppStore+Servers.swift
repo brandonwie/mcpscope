@@ -63,6 +63,7 @@ extension AppStore {
                 }
                 let result = try await backend.toggle(repo: repo, server: server, enabled: on, exposure: exposure?.rawValue,
                                                       approveStdio: approved != nil)
+                if let reason = result.outdated { warn(undo.text, outdated: reason, about: item) }
                 guard result.appliesTo != "live" else { return }
                 newSessionSwitches.insert(key)
                 if !isOnlyMode, let place = switches.firstIndex(where: { $0.id == undo.id }) { switches[place].text += " from the next session" }
@@ -268,7 +269,7 @@ extension AppStore {
             try checkKeyStore()
             let start: LoginStart
             do {
-                start = try await backend.loginBroker(server: self.server(server)?.brokerKey ?? server)
+                start = try await backend.loginBroker(server: wordForTool(server))
             } catch {
                 // The service ends an older sign-in before it registers a new one, so that page can be dead by now. When it is not, the
                 // status still tells that the user has signed in.
@@ -334,7 +335,7 @@ extension AppStore {
                     guard self.server(server)?.authTier == "broker" else { return post(.warning, news, about: .server(server)) }
                     return askToSignOut(of: server, after: news)
                 }
-                try await backend.logoutBroker(server: self.server(server)?.brokerKey ?? server)
+                try await backend.logoutBroker(server: wordForTool(server))
                 stopWaiting(for: server)
                 post(.success, "Signed out of \(server).", about: .server(server))
             }
