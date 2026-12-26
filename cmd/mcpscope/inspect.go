@@ -32,6 +32,9 @@ func setupScan(fs *flag.FlagSet) action {
 	allowHome := fs.Bool("allow-home", false, allow)
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
+		if *depth < 1 {
+			return usagef("--depth starts at 1, which is the folder and those directly in it")
+		}
 		rep, err := scanner.ScanRoots(args, scanner.Options{MaxDepth: *depth, AllowHome: *allowHome})
 		if err != nil {
 			return err
@@ -112,9 +115,9 @@ func setupAudit(fs *flag.FlagSet) action {
 	repo := fs.String("repo", "", "the `repo`, by name or path; the same as the argument")
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
-		target := *repo
-		if target == "" && len(args) > 0 {
-			target = args[0]
+		target, err := oneOf(args, "repo", *repo)
+		if err != nil {
+			return err
 		}
 		m, err := loadOrNew(*path) // an audit also works before there is a manifest
 		if err != nil {
