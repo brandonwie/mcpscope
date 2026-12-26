@@ -95,7 +95,7 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 	}, func(c *change) (err error) {
 		if len(agents) > 0 {
 			clean := render
-			clean.Writing = c.writing
+			clean.Writing, clean.Links = c.writing, linksBefore(opts.StateDir, rec.RepoPath)
 			if cleaned, lost, err = CleanAgents(m, opts.Slug, agents, clean); err != nil {
 				return err
 			}

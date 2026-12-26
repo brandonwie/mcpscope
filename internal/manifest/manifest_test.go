@@ -184,6 +184,10 @@ func TestNamesThatLookLikeTheNameOfAKey(t *testing.T) {
 		} else if m, err := Load(path); err != nil || m.Repos[name].Path != "$HOME/dev/"+name {
 			t.Errorf("%s: %+v, %v", name, m, err)
 		}
+		// The older versions take each match for a key, and then their service does not even start.
+		if text, _ := os.ReadFile(path); kvSecretRe.Match(text) {
+			t.Errorf("%s: version 0.3 refuses %s", name, text)
+		}
 		for _, text := range []string{
 			`{"mcpServers": {"` + name + `": {"command": "npx", "args": ["-y", "mcp"]}}}`,
 			`{"mcpServers":{"` + name + `":{"args":["-y","mcp"],"env":{"MODE":"fast"},"command":"npx"}}}`,

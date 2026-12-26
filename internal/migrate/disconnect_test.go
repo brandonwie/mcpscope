@@ -567,6 +567,35 @@ func TestDisconnectKeepsTheFilesOfAGoneWorktreeHidden(t *testing.T) {
 	s.same("after the undo", s.tree(s.home), before)
 }
 
+// Version 0.3 put files where links of the owner were, and it told nobody. A disconnect says it, once.
+func TestDisconnectNamesALinkThatVersion03Replaced(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web, shared, old := s.newRepo("web-app"), s.at("shared.json"), s.at(".mcpscope/rendered/web-app/opencode.json")
+	s.write(shared, `{"mcpServers": {`+postgresEntry+`}}`)
+	s.write(old, `{}`)
+	s.must(os.Symlink(shared, filepath.Join(web, ".mcp.json")))
+	id := s.connect(web, with("notion"), takeover).BackupID
+	s.asVersion03(id)
+	s.editBackup(id, func(_ map[string]any, items []map[string]any) { // and this one led to a file of version 0.2
+		for _, item := range items {
+			if strings.HasSuffix(item["original_path"].(string), "opencode.json") {
+				item["entry_type"], item["symlink_target"] = "symlink", old
+			}
+		}
+	})
+	s.forgetInReceipts("link")
+
+	rep := s.disconnect("web-app", true)
+	if len(rep.Left) != 1 || rep.Cleaned || rep.Left[0].Path != filepath.Join(web, ".mcp.json") || !strings.Contains(rep.Left[0].Reason, "MCPScope replaced a link to ~/shared.json here") {
+		t.Errorf("the first disconnect: %+v", rep)
+	}
+	s.connect(web, with("notion"))
+	if rep = s.disconnect("web-app", true); len(rep.Left) != 0 || !rep.Cleaned {
+		t.Errorf("the second one: %+v", rep)
+	}
+}
+
 // Without the permission to read a file there is no backup of it. The error of the system named neither
 // the reason nor a repair, and it did not say that nothing had changed.
 func TestDisconnectNamesAFileThatItCannotSave(t *testing.T) {
