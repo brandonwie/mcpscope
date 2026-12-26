@@ -113,6 +113,7 @@ type restoration struct {
 	guessed bool                // the backup does not say what the change did
 	inPlace []string            // paths that have what the backup has
 	notes   map[string]string   // sentences for the report, by path
+	tokens  []renderer.Action   // about files that the cleaning left with the access token in them
 	covered []string            // later work in a place that is a link again: only the undo has it
 	toMain  *handBack           // of a worktree whose entry goes away
 	changed map[string]string   // what somebody had changed in the entries of MCPScope, by path
@@ -253,6 +254,7 @@ func (r *restoration) run() error {
 		_, err := os.Lstat(path)
 		return err == nil // the saved file took its place
 	})
+	r.nameTokens()
 	for _, path := range sortedKeys(r.notes) {
 		r.skip("%s", r.notes[path])
 	}
@@ -507,13 +509,65 @@ func withRepair(note, command string) string {
 // only the rest is missing: whether the entries of MCPScope are still in it, and the command that helps.
 func (r *restoration) refused(a renderer.Action, hasEntries bool) {
 	const still = " The entries of MCPScope are still in it."
-	note, said := r.notes[a.Path]
+	if a.TokenStays() {
+		r.tokens = append(r.tokens, a)
+		return
+	}
+	about := a.Path
+	for path := range r.globals {
+		if realPath(path) == a.Path { // the owner has a link there
+			about = path
+		}
+	}
+	note, said := r.notes[about]
 	if !said {
 		note = renderer.Tilde(a.Path) + ": " + a.Detail + "."
 	} else if hasEntries && !strings.Contains(note, still) {
 		note += still
 	}
-	r.notes[a.Path] = withRepair(note, a.Repair)
+	r.notes[about] = withRepair(note, a.Repair)
+}
+
+// nameTokens says which of these files still have the access token now, and in which line, when nobody writes them any
+// more. Since the cleaning they can have got other lines back.
+func (r *restoration) nameTokens() {
+	for _, a := range r.tokens {
+		token := r.accessToken()
+		text, _ := os.ReadFile(a.Path)
+		for _, dir := range r.folders {
+			part, file, about := dir, renderer.ConfigFile(dir, a.Vendor), a.Path
+			if a.Path == file || a.Path == realPath(file) { // else these are Claude Code's own settings
+				part = ""
+				if _, said := r.notes[file]; said {
+					about = file
+				}
+			} else {
+				for path := range r.globals {
+					if realPath(path) == a.Path {
+						about = path
+					}
+				}
+			}
+			left, note := renderer.TokenLeft(text, token, part), r.notes[about]
+			switch {
+			case left == "", strings.Contains(note, left), r.writer(dir, a.Vendor) != "":
+			case note == "":
+				r.notes[about] = renderer.Tilde(a.Path) + ": " + left + "."
+			default:
+				r.notes[about] = note + " But " + left + "."
+			}
+		}
+	}
+}
+
+// accessToken is the one that MCPScope writes into the config files, or "".
+func (r *restoration) accessToken() string {
+	var file string
+	if r.now != nil {
+		file = r.now.Broker.LocalTokenFile
+	}
+	token, _ := manifest.ReadLocalToken(r.state, file)
+	return token
 }
 
 // putReceiptsBack tells the renderer again what is MCPScope's own in the files that are back.

@@ -170,11 +170,12 @@ func HasOldKey(m *manifest.Manifest, slug, dir string) bool {
 }
 
 // leave refuses a place. While cleaning it does so only when entries of MCPScope stay there:
-// a file without them is none of its business.
+// a file without them is none of its business, unless it has the access token.
 func (r *reconciler) leave(v, wt, path, status, reason, repair string) error {
 	if r.clean {
-		if !r.hasOwn(ConfigFile(wt, v)) {
-			return nil
+		if file := ConfigFile(wt, v); !r.hasOwn(file) {
+			text, _ := os.ReadFile(file)
+			return r.tokenLeft(v, file, text, "")
 		}
 		reason, repair = reason+", so the entries of MCPScope stay in it", ""
 	}
@@ -230,6 +231,7 @@ func (r *reconciler) projectFile(wt string, at place, settings bool) error {
 		t.target, t.effect = linkNote(path)
 	}
 	if settings { // Git sees this file too, so nothing of MCPScope may be in it any more
+		t.moves = !r.Takeover
 		out := *r
 		out.clean, out.Takeover = true, false
 		return out.reconcileShared(t, nil)
@@ -542,7 +544,7 @@ func (r *reconciler) attachCodex(wt string) error {
 	var next []byte
 	if r.clean {
 		// A file that MCPScope did not make stays, also when nothing is left in it.
-		if rest := doc.without(doc.owned); strings.TrimSpace(rest) != "" || !doc.marked && len(doc.owned) == 0 || rec.Preimage != "" {
+		if rest := doc.without(doc.owned); strings.TrimSpace(strings.TrimPrefix(rest, scanner.ByteOrderMark)) != "" || !doc.marked && len(doc.owned) == 0 || rec.Preimage != "" {
 			next = []byte(rest)
 		}
 	} else {
@@ -606,7 +608,7 @@ func (r *reconciler) claimTables(d *tomlDoc, rec receipt, t sharedJSON) (refused
 		here := pointsHere(r.m, id, table) || r.clean && leadsHere(table)
 		file := t
 		file.unknown, file.whole = d.owned[id], t.whole && d.owned[id]
-		author := r.author(file, rec, nil, id, fileEntry{table, []string{hashes[id]}})
+		author := r.author(file, rec, nil, id, fileEntry{table, d.noted(id), []string{hashes[id]}})
 		if author == changed && !rec.Joined && notedElsewhere(r.StateDir, ConfigFile(t.wt, "codex"), id, hashes[id]) {
 			author = ours
 		}

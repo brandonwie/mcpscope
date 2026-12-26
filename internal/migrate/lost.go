@@ -237,7 +237,7 @@ func (rec *BackupRecord) stillLost() (files []renderer.LostFile) {
 			}
 		}
 		for _, e := range item.Removed {
-			if now[e.key()].SHA256 != e.SHA256 {
+			if !now[e.key()].is(e) {
 				f.Servers = append(f.Servers, e.Name)
 			}
 		}

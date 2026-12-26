@@ -694,7 +694,7 @@ func KnownAs(stateDir, name, folder string) (other string) {
 func (r *reconciler) cleanRest(done []string) error {
 	var told []string
 	var last string
-	away := finder(awayWorktrees(commonDir(r.root)))
+	away := comesBack(awayWorktrees(commonDir(r.root)))
 	for _, key := range slices.Sorted(maps.Keys(r.files)) {
 		rec, open := r.files[key]
 		dir := rec.folder(key)
@@ -881,7 +881,8 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 	if status != "unchanged" || note != "" {
 		_ = r.action(v, p, status, note)
 	}
-	return r.tokenLeft(v, key, p, next, rec)
+	_, dir, _ := rec.split(key)
+	return r.tokenLeft(v, p, next, dir)
 }
 
 // knownTo03 reports whether version 0.3 would write all that is in a file again. It writes .mcp.json and the two files for
@@ -915,21 +916,58 @@ func (r *reconciler) knownTo03(v, key string, text []byte, rec receipt) bool {
 	return len(doc.Twice("mcpServers")) == 0
 }
 
-// tokenLeft says where the access token still is in a file without the entries of MCPScope: in one that comes a second
-// time below it, or in what somebody made of an entry. The settings of Claude Code have the ones of other folders too.
-func (r *reconciler) tokenLeft(v, key, p string, text []byte, rec receipt) error {
-	token, _ := manifest.ReadLocalToken(r.StateDir, r.m.Broker.LocalTokenFile)
-	before, _, there := bytes.Cut(text, []byte(token))
-	if _, _, settings := rec.split(key); token == "" || !there || settings {
-		return nil
+// tokenLeft names a file that still has the access token.
+func (r *reconciler) tokenLeft(v, p string, text []byte, dir string) error {
+	if left := TokenLeft(text, r.accessToken(), dir); left != "" {
+		return r.action(v, p, "kept", left)
 	}
-	return r.action(v, p, "kept", fmt.Sprintf("line %d "+stillToken+". It stays, because the text around it can be yours. Delete the token there", 1+bytes.Count(before, []byte("\n"))))
+	return nil
+}
+
+// TokenLeft says where the access token still is in a file without the entries of MCPScope: in one that comes a second
+// time below it, or in what somebody made of an entry. Claude Code's own settings have the ones of other folders too, so
+// there only the part for dir counts. It is "" for a file of a repository.
+func TokenLeft(text []byte, token, dir string) string {
+	if token == "" {
+		return ""
+	}
+	say := func(line int) string {
+		return fmt.Sprintf("line %d "+stillToken+". It stays, because the text around it can be yours. Delete the token there", line)
+	}
+	if dir != "" {
+		doc, err := ParseJSON(text)
+		if err != nil {
+			doc, err = ParseJSON(scanner.StripJSONC(text))
+		}
+		if err != nil {
+			return ""
+		}
+		for _, projects := range doc.members(doc.root().at) {
+			if projects.key != "projects" || doc.src[projects.value] != '{' {
+				continue
+			}
+			for _, m := range doc.members(projects.value) {
+				if m.key != dir {
+					continue
+				}
+				if before, _, there := bytes.Cut(doc.src[m.value:m.end], []byte(token)); there {
+					return say(1 + bytes.Count(doc.src[:m.value], []byte("\n")) + bytes.Count(before, []byte("\n")))
+				}
+			}
+		}
+		return ""
+	}
+	before, _, there := bytes.Cut(text, []byte(token))
+	if !there {
+		return ""
+	}
+	return say(1 + bytes.Count(before, []byte("\n")))
 }
 
 const stillToken = "still has the access token of MCPScope"
 
-// tokenStays reports whether this is the action of tokenLeft.
-func (a Action) tokenStays() bool {
+// TokenStays reports whether this is the action of tokenLeft.
+func (a Action) TokenStays() bool {
 	return a.Status == "kept" && strings.Contains(a.Detail, stillToken)
 }
 

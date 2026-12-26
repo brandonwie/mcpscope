@@ -238,7 +238,7 @@ func (rec *BackupRecord) made(w written, bundle string) bool {
 		return true
 	}
 	is := g.byKey()
-	there := func(e EntryRef) bool { return is[e.key()].SHA256 == e.SHA256 }
+	there := func(e EntryRef) bool { return is[e.key()].is(e) }
 	brings := append(onlyIn(after.Added, before.Added), onlyIn(before.Removed, after.Removed)...)
 	takes := append(onlyIn(after.Removed, before.Removed), onlyIn(before.Added, after.Added)...)
 	return slices.ContainsFunc(brings, there) || len(brings) == 0 && !slices.ContainsFunc(takes, there)
