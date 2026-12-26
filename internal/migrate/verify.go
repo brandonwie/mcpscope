@@ -386,7 +386,7 @@ func (t pauseTest) toolsComeBack(ctx context.Context, kt *KillTestResult, probe 
 	for end := time.Now().Add(8 * time.Second); ctx.Err() == nil && time.Now().Before(end); {
 		after := probe(ctx)
 		kt.ToolsAfterRestore = after.UpstreamToolCount
-		if after.UpstreamToolCount > 0 && (!t.gateway || after.Error == "" && after.GatewayServerPresent) {
+		if after.UpstreamToolCount > 0 && after.Error == "" && (!t.gateway || after.GatewayServerPresent) {
 			return true
 		}
 		select {

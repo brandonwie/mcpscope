@@ -360,6 +360,10 @@ func (r *restoration) putFileBack(item *BackedUpItem) (err error) {
 		if err == nil {
 			err = r.undo.putBack(r.undo.at(path).place(), item, text, r.bundle, now)
 		}
+		if errors.Is(err, renderer.ErrFileChanged) { // somebody made a file there a moment ago
+			r.notes[path] = r.stays(item)
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -529,6 +533,9 @@ func (r *restoration) missing(item *BackedUpItem, taken takenEntries, saved, now
 		there = g.byKey()
 	}
 	for _, e := range gone {
+		if item.Kind == "global_config" && e.server().AlreadyBrokered && renderer.WhyShared(realPath(f.path)) != "" {
+			continue // the access token is in it, and writeEntries says why it stays away
+		}
 		unknown := f.whole && !item.ByEntry
 		if len(e.Object) > 1 && !f.whole {
 			if r.hasOwnEntry(e.Object[1]) {

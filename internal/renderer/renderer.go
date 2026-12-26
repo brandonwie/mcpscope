@@ -119,6 +119,10 @@ type Report struct {
 	Actions []Action `json:"actions"`
 	Drifted bool     `json:"drifted"`
 	Refused bool     `json:"refused"`
+
+	// Stuck are the folders that no agent of the repository uses any more, but that still have files of MCPScope, and
+	// why these files cannot go away now. The service tries it again.
+	Stuck map[string]error `json:"-"`
 }
 
 // Render reconciles per-repo and linked-worktree configs for Claude Code, Codex CLI, AGY, and OpenCode.
@@ -131,7 +135,7 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 		opts.texts = map[string][]byte{}
 	}
 	var localToken string
-	report := &Report{Actions: []Action{}}
+	report := &Report{Actions: []Action{}, Stuck: map[string]error{}}
 
 	slugs := make([]string, 0, len(m.Repos))
 	for slug := range m.Repos {
@@ -284,9 +288,10 @@ func Again(edit func() error) error {
 // settings all day: a change in between would be gone without a word.
 func (o Options) ReplaceFile(path string, old, data []byte, mode os.FileMode) error {
 	ready := func() error { return unchanged(path, old) }
+	_, link := os.Readlink(path) // one that leads nowhere reads like no file, and the new one takes its place
 	return o.writing(Write{Path: path, Text: data, Mode: mode}, func() error {
 		if data != nil {
-			return writeFile(path, data, mode, true, ready)
+			return writeFile(path, data, mode, old == nil && link != nil, true, ready)
 		}
 		if err := ready(); err != nil {
 			return err
@@ -304,13 +309,18 @@ func unchanged(path string, old []byte) error {
 }
 
 func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
-	return writeFile(path, data, mode, true, func() error { return nil })
+	return writeFile(path, data, mode, false, true, func() error { return nil })
 }
 
-// writeFile writes a file in one step, so that nobody can read a part of it. ready gets its turn right
-// before that, and its error leaves everything as it is. With flush the disk has the new text before that,
-// so not even a power failure takes the old one away.
-func writeFile(path string, data []byte, mode os.FileMode, flush bool, ready func() error) (err error) {
+// NewFile writes a file where nothing is. When something is there by now, it is ErrFileChanged.
+func NewFile(path string, data []byte, mode os.FileMode) error {
+	return writeFile(path, data, mode, true, true, func() error { return nil })
+}
+
+// writeFile writes a file in one step, so that nobody can read a part of it. free says that the caller saw nothing at
+// the path: see publish. ready gets its turn right before that step, and its error leaves everything as it is. With
+// flush the disk has the new text before that, so not even a power failure takes the old one away.
+func writeFile(path string, data []byte, mode os.FileMode, free, flush bool, ready func() error) (err error) {
 	defer func() {
 		if err != nil {
 			err = FileError(path, err)
@@ -356,11 +366,30 @@ func writeFile(path string, data []byte, mode os.FileMode, flush bool, ready fun
 	if err := ready(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpName, path); err != nil {
+	name := os.Rename
+	if free {
+		name = publish
+	}
+	if err := name(tmpName, path); err != nil {
 		return err
 	}
 	tmpName = ""
 	return nil
+}
+
+// publish gives a complete file its name when nothing else has it. An editor can save a file there after the last look,
+// and a rename would take that one away without a word. A link counts too, wherever it leads. Some file systems, such as
+// exFAT, cannot give a file two names. There a look and a rename have to do, and only what comes between the two gets lost.
+func publish(tmp, path string) error {
+	err := os.Link(tmp, path)
+	if err == nil {
+		_ = os.Remove(tmp) // when that fails, or somebody kills the program here, the next command does it: see tempsIn
+		return nil
+	}
+	if _, there := os.Lstat(path); there == nil || errors.Is(err, os.ErrExist) {
+		return ErrFileChanged
+	}
+	return os.Rename(tmp, path)
 }
 
 // modeOf returns the permissions of a file, because a rewrite must not change them. A new file gets
