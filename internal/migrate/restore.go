@@ -801,11 +801,11 @@ func (r *restoration) hideFiles() error {
 	return nil
 }
 
-// writesIn reports whether fileSteps may write a file via a temporary file in a folder whose
-// Git exclude file is excludePath.
+// writesIn reports whether fileSteps may write a file or copy a directory via a temporary path in
+// a folder whose Git exclude file is excludePath.
 func (r *restoration) writesIn(excludePath string) bool {
 	return slices.ContainsFunc(r.files, func(f *BackedUpItem) bool {
-		if f.EntryType != "file" && !f.isConfig() {
+		if f.EntryType != "file" && f.EntryType != "dir" && !f.isConfig() {
 			return false
 		}
 		p, _, err := renderer.ExcludeFile(f.folder(), f.Vendor)

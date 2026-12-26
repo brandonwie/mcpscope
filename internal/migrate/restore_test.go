@@ -1000,3 +1000,45 @@ exit $rc
 		}
 	})
 }
+
+// Restoring a connect backup that replaced a gitignored b3-repo-mcp directory (EntryType "dir")
+// must keep .mcpscope-*.tmp in .git/info/exclude while copyDir runs, and remove it again at the end.
+func TestRestoreKeepsTempLineDuringDirCopy(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.write(filepath.Join(web, ".gitignore"), ".agents/plugins/b3-repo-mcp/\n")
+	s.git(web, "add", ".gitignore")
+	s.git(web, "commit", "-q", "-m", "ignore b3 plugin")
+	s.write(filepath.Join(web, b3Plugin, "plugin.json"), `{"name":"b3-repo-mcp","version":"1.0"}`+"\n")
+	s.write(filepath.Join(web, b3Plugin, "mcp_config.json"), `{"mcpServers":{}}`+"\n")
+	s.write(filepath.Join(web, b3Plugin, "local-env.txt"), "DB_PASS=b3-local-value\n")
+	before := s.work()
+
+	connect := s.connect(web, with("notion"), func(o *AdoptOptions) {
+		o.Vendors = []string{"agy"}
+		o.TakeoverForeign = true
+	})
+
+	exclude := filepath.Join(web, ".git", "info", "exclude")
+	oldStep := atStep
+	defer func() { atStep = oldStep }()
+	seen := ""
+	atStep = func(n int) error {
+		if n == 3 && seen == "" {
+			seen = s.read(exclude)
+		}
+		return nil
+	}
+	rep := s.restore(connect.BackupID)
+	if !strings.Contains(seen, renderer.TempLine) {
+		t.Fatalf("expected %q in .git/info/exclude before dir copyDir step, got %q", renderer.TempLine, seen)
+	}
+	if got := s.read(exclude); strings.Contains(got, renderer.TempLine) {
+		t.Fatalf("expected %q removed from .git/info/exclude after restore, got %q", renderer.TempLine, got)
+	}
+	if len(rep.Skipped) != 0 {
+		t.Errorf("unexpected skipped notes: %q", rep.Skipped)
+	}
+	s.same("after restore", s.work(), before)
+}
