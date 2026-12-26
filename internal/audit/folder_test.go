@@ -136,7 +136,7 @@ func TestReviewNeverWantsGitInitInABareRepository(t *testing.T) {
 }
 
 // The files of a folder that somebody moved still lead to MCPScope. A connect brings these servers along,
-// also in place of another entry with the same name.
+// but cannot replace a separate account in another agent under the same name.
 func TestReviewOfAFolderThatWasConnected(t *testing.T) {
 	webApp := newRepo(t, filepath.Join(isolatedHome(t), "web-app"))
 	routed := func(name string) string {
@@ -149,9 +149,15 @@ func TestReviewOfAFolderThatWasConnected(t *testing.T) {
 	if got["explanation"] != want || got["recommended_action"] != "adopt" {
 		t.Errorf("%v: %v", got["recommended_action"], got["explanation"])
 	}
-	write(t, filepath.Join(webApp, ".codex", "config.toml"), "[mcp_servers.notion]\nurl = \"https://mcp.notion.com/mcp\"\nhttp_headers = { X-Key = \"hunter2horse\" }\n")
+	const notion = "[mcp_servers.notion]\nurl = \"https://mcp.notion.com/mcp\"\n"
+	write(t, filepath.Join(webApp, ".codex", "config.toml"), notion)
 	if text := review(t, webApp, newManifest(nil))["explanation"].(string); !strings.Contains(text, "MCPScope will handle: notion.") || strings.Contains(text, "Stays as it is") {
 		t.Errorf("%s", text)
+	}
+	write(t, filepath.Join(webApp, ".codex", "config.toml"), notion+"http_headers = { X-Key = \"hunter2horse\" }\n")
+	got = review(t, webApp, newManifest(nil))
+	if text := got["explanation"].(string); got["recommended_action"] != "none" || !strings.Contains(text, "different account") || strings.Contains(text, "hunter2horse") {
+		t.Error("a moved route must not displace the key in Codex")
 	}
 
 	// Codex has the address of a server that MCPScope lost, so nothing goes away.

@@ -298,7 +298,7 @@ func toScopeSource(scope, vendor string, cfg *scanner.DiscoveredConfig, m *manif
 			Options:           s.Options,
 		}
 		if s.Transport == "stdio" {
-			as.CommandID = jsonDigest([]any{s.Command, s.Args})
+			as.CommandID = jsonDigest(append([]string{s.Command}, s.Args...))
 			if shimRepo, shimSrv, ok := scanner.ParseStdioShimArgs(s.Command, s.Args); ok && shimSrv == s.Name {
 				as.RoutesThroughSelf = true
 				as.ShimRepo = shimRepo
@@ -308,6 +308,9 @@ func toScopeSource(scope, vendor string, cfg *scanner.DiscoveredConfig, m *manif
 			if m != nil {
 				if _, ok := m.IsBrokerEndpoint(s.URL); ok {
 					as.RoutesThroughSelf = true
+				} else if known, ok := m.Servers[s.Name]; ok && owner == "mcpscope" {
+					// Old generated routes had neither a repository nor the /s/ segment.
+					as.RoutesThroughSelf = s.URL == strings.TrimRight(m.Broker.BaseURL, "/")+"/mcp/"+known.EffectiveBrokerID(s.Name)
 				}
 			}
 			if canon, err := manifest.CanonicalUpstreamURL(s.URL); err == nil {
