@@ -361,3 +361,24 @@ func TestPauseNamesTheRepositoriesThatStillRunTheCommand(t *testing.T) {
 		t.Errorf("mixed pause: %q, %v", out, err)
 	}
 }
+
+func TestKillByIDChecksWhoStartsTheCommand(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	m := readManifest(t, path)
+	s := m.Servers["postgres-local"]
+	s.BrokerID, s.StdioMode = "postgres-service", "direct"
+	m.Servers["postgres-local"] = s
+	m.Repos["web-app"].Servers["postgres-local"] = manifest.ServerToggle{Enabled: true}
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	service := &serviceState{}
+	fakeService(t, home, service.ServeHTTP)
+	for _, cmd := range []string{"pause postgres-local", "kill postgres-service on"} {
+		refuses(t, cmd, "cannot pause it")
+	}
+	if len(service.calls) != 0 {
+		t.Fatal("paused the service anyway")
+	}
+}

@@ -462,7 +462,14 @@ func SameGlobalServers(path string, before, after []byte) bool {
 		return false
 	}
 	b, err := parseGlobal(path, after)
-	return err == nil && slices.EqualFunc(a.entries(), b.entries(), func(x, y globalEntry) bool {
+	if err != nil {
+		return false
+	}
+	left, right := a.entries(), b.entries()
+	byName := func(x, y globalEntry) int { return strings.Compare(x.key(), y.key()) }
+	slices.SortStableFunc(left, byName)
+	slices.SortStableFunc(right, byName)
+	return slices.EqualFunc(left, right, func(x, y globalEntry) bool {
 		return x.is(y.EntryRef) && a.twice(x.EntryRef) == b.twice(y.EntryRef)
 	})
 }

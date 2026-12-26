@@ -47,7 +47,7 @@ func setupTrust(fs *flag.FlagSet) action {
 			return errors.New(why)
 		}
 		if r.CodexTrust == audit.NotTrusted || r.CodexTrust == audit.Refused {
-			agreed, err := r.explain(folder, *yes)
+			agreed, err := r.explain(folder, m.Repos[slug].Path, *yes)
 			if agreed && err == nil {
 				r.BackupID, err = migrate.TrustCodex(manifest.DefaultStateDir(), *path, slug, dir, r.CodexTrust, folder)
 				r.CodexTrust = audit.Trusted
@@ -94,7 +94,7 @@ func codexFolder(m *manifest.Manifest, ref string) (slug, dir string, err error)
 }
 
 // explain says what the trust means, and asks for a yes unless the command line has it.
-func (r trustReport) explain(folder string, yes bool) (agreed bool, err error) {
+func (r trustReport) explain(folder, root string, yes bool) (agreed bool, err error) {
 	warn("This lets Codex trust %s. Codex then uses all settings in the .codex folder of this repository, not only the ones of MCPScope.\n", tilde(folder))
 	if r.CodexTrust == audit.Refused {
 		warn("You told Codex before not to trust it.\n")
@@ -104,7 +104,11 @@ func (r trustReport) explain(folder string, yes bool) (agreed bool, err error) {
 	}
 	answer, err := ask("Go on? (y/N) ", true)
 	if errors.Is(err, errNoTerminal) {
-		err = fmt.Errorf("there is no terminal to ask you, so nothing changed. Say yes with: mcpscope trust %s --yes", r.Repo)
+		target := r.Repo
+		if dir, e := manifest.ExpandHome(root); e != nil || !sameFolder(dir, folder) {
+			target = shellPath(folder)
+		}
+		err = fmt.Errorf("there is no terminal to ask you, so nothing changed. Say yes with: mcpscope trust %s --yes", target)
 	}
 	return slices.Contains([]string{"y", "yes"}, strings.ToLower(strings.TrimSpace(answer))), err
 }

@@ -1012,3 +1012,25 @@ func TestAdoptRollsBackWhileItHoldsTheLock(t *testing.T) {
 		t.Fatalf("the rollback left a config file: %v", err)
 	}
 }
+
+func TestMoveKeepsTheTeamsTrackedFile(t *testing.T) {
+	s := newSandbox(t)
+	web := s.newRepo("web-app")
+	file := filepath.Join(web, ".mcp.json")
+	s.write(file, "{}")
+	s.git(web, "add", ".mcp.json")
+	m := catalog("notion")
+	repo := manifest.RepoConfig{Path: web, Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}}}
+	m.Repos["web-app"] = repo
+	s.must(manifest.Save(manifest.LegacyManifestPath(), m))
+	_, err := MigrateHome(s.path, true)
+	s.mentions(err, "web-app", "claude_local_fallback", "true", "mcpscope migrate-home")
+	repo.ClaudeLocalFallback = true
+	m.Repos["web-app"] = repo
+	s.must(manifest.Save(manifest.LegacyManifestPath(), m))
+	_, err = MigrateHome(s.path, false)
+	s.must(err)
+	if s.read(file) != "{}" || !s.settings().Repos["web-app"].ClaudeLocalFallback {
+		t.Error("the fallback should leave the shared file alone")
+	}
+}

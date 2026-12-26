@@ -234,3 +234,21 @@ func TestTheImportNamesTheSettingsThatItDoesNotCopy(t *testing.T) {
 		t.Errorf("%q", plan.Warnings)
 	}
 }
+
+func TestImportKeepsDifferentAccountsWithTheSameName(t *testing.T) {
+	const first = `{"mcpServers":{"notion":{"url":"https://notion.example.org/mcp","headers":{"Authorization":"Bearer first-example"}}}}`
+	const second = "[mcp_servers.notion]\nurl = \"https://notion.example.org/mcp\"\nhttp_headers = { Authorization = \"Bearer second-example\" }\n"
+	o := newOptions(t, map[string]string{".claude.json": first, ".codex/config.toml": second}, nil)
+	plan, err := Scan(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(plan)
+	if err != nil || !strings.Contains(string(raw), "accounts") || strings.Contains(string(raw), "-example") {
+		t.Fatal("the plan must explain the two accounts without either key")
+	}
+	rep, err := Apply(ApplyOptions{Options: o, PlanSHA: plan.PlanSHA256, VaultHeaders: true, PruneGlobal: true})
+	if err != nil || len(rep.ImportedServers)+len(rep.PrunedGlobal) != 0 {
+		t.Errorf("import must leave both accounts in place: %v, %+v", err, rep)
+	}
+}

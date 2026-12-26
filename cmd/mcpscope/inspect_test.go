@@ -463,3 +463,26 @@ func TestImportNamesTheGlobalCopiesItWillRemove(t *testing.T) {
 		t.Fatal("the local command is gone")
 	}
 }
+
+func TestDoctorWarnsWhenTheServiceIsRunningAnOlderBuild(t *testing.T) {
+	home := testHome(t)
+	succeeds(t, "init --empty")
+	fakeService(t, home, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			fmt.Fprint(w, `{"version":"0.3.2","instance_id":"one"}`)
+			return
+		}
+		fmt.Fprint(w, `{"success":true,"data":{"servers":[]}}`)
+	})
+	out, err := captureRun(t, "doctor", "--json")
+	report := decode[struct {
+		OK     bool
+		Checks []struct{ Name, Status, Message string }
+	}](t, out)
+	for _, c := range report.Checks {
+		if c.Name == "broker.health" && c.Status == "warn" && strings.Contains(c.Message, "0.3.2") && report.OK && err == nil {
+			return
+		}
+	}
+	t.Errorf("expected only a warning for the running build: %v, %+v", err, report)
+}

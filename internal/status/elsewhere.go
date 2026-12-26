@@ -23,9 +23,9 @@ type t3Server struct {
 // inT3Code checks the two names independently. A server can be native in one repo and Live in another.
 func (s *Snapshot) inT3Code() (found []subject) {
 	type entry struct {
-		name          string
-		address       bool
-		claude, codex []string
+		name            string
+		address, paused bool
+		claude, codex   []string
 	}
 	for _, row := range s.Catalog {
 		native := entry{name: row.Name, address: row.byAddress()}
@@ -42,6 +42,7 @@ func (s *Snapshot) inT3Code() (found []subject) {
 					}
 					e = &live
 				}
+				e.paused = sv.Killed
 				if slices.Contains(sv.agents, "claude") {
 					e.claude = append(e.claude, r.Slug)
 				}
@@ -71,7 +72,7 @@ func (s *Snapshot) inT3Code() (found []subject) {
 				if e.name == manifest.GatewayServerName {
 					t.alias = e.name
 				}
-			case !row.Killed && s.t3.Off(e.name):
+			case !e.paused && s.t3.Off(e.name):
 				if off != nil {
 					off.repos = append(off.repos, t.repos...)
 					off.alias = " Turn on both " + row.Name + " and " + e.name + " there."

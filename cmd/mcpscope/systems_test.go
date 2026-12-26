@@ -14,6 +14,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/status"
+	"github.com/brandonwie/mcpscope/internal/term"
 )
 
 // withoutSystemd plays a Linux computer where nothing can keep the service running, such as a container.
@@ -163,5 +164,15 @@ func TestLinuxHangingServiceWithoutSystemd(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "Ctrl-C") || !strings.Contains(err.Error(), "mcpscope serve") {
 			t.Errorf("missing recovery step: %v", err)
 		}
+	}
+}
+
+func TestHungManualServiceBesideAnotherInstallation(t *testing.T) {
+	testHome(t)
+	s := serviceStatus{Platform: "darwin", CanInstall: true, Loaded: true, Unresponsive: true, Reason: otherSetup,
+		installed: serviceEntry{stateDir: "/tmp/other-state", settings: "/tmp/other-state/manifest.json"}}
+	out, _ := capture(t, func() error { s.print(term.New(os.Stdout)); return nil })
+	if !strings.Contains(out, "does not answer") || !strings.Contains(out, "Ctrl-C") || strings.Contains(out, "not running") {
+		t.Errorf("status: %s", out)
 	}
 }

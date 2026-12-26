@@ -151,16 +151,18 @@ func TestCodexHasAnotherKey(t *testing.T) {
 }
 
 func TestCodexRefusesOnlyAWorktree(t *testing.T) {
-	const settings = "[projects.\"WEB\"]\ntrust_level = \"trusted\"\n[projects.\"WEB fix\"]\ntrust_level = \"untrusted\"\n"
+	const settings = "[projects.\"WEB\"]\ntrust_level = \"trusted\"\n[projects.\"WEB fix\"]\ntrust_level = \"untrusted\"\n[projects.\"WEB-own\"]\ntrust_level = \"untrusted\"\n"
 	s := otherApps(t, "", settings, func(home string, m *manifest.Manifest) {
 		web := filepath.Join(home, "web-app")
 		git(t, web, "init", "-q")
 		git(t, web, "commit", "-q", "--allow-empty", "-m", "init")
 		git(t, web, "worktree", "add", "-q", "-b", "fix", web+" fix")
+		git(t, web, "worktree", "add", "-q", "-b", "own", web+"-own")
+		m.Repos["mobile-app"] = manifest.RepoConfig{Path: web + "-own", Vendors: []string{"claude"}, Worktrees: "none"}
 	})
 	if !slices.ContainsFunc(s.Attention, func(a Attention) bool {
 		return a.Code == "codex_worktree_refused" && a.Repo == "web-app" && strings.Contains(a.Detail, "web-app fix") &&
-			strings.Contains(a.Command, "mcpscope trust '") && strings.HasSuffix(a.Command, "web-app fix'")
+			strings.Contains(a.Command, "mcpscope trust '") && strings.HasSuffix(a.Command, "web-app fix'") && !strings.Contains(a.Detail, "web-app-own")
 	}) {
 		t.Error("missing a trust notice for the worktree")
 	}

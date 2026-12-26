@@ -310,7 +310,7 @@ func TestTextWithOtherApps(t *testing.T) {
 }
 
 func TestPauseOnlyReachesLiveUsesOfADirectCommand(t *testing.T) {
-	s := otherApps(t, "", "", func(home string, m *manifest.Manifest) {
+	s := otherApps(t, `{"disabledAgentMcpServers":["playwright"]}`, "", func(home string, m *manifest.Manifest) {
 		srv := m.Servers["playwright"]
 		srv.StdioMode, srv.AllowDaemonStdio = "direct", true
 		m.Servers["playwright"] = srv
@@ -329,6 +329,15 @@ func TestPauseOnlyReachesLiveUsesOfADirectCommand(t *testing.T) {
 			strings.Contains(a.Detail, "Turn it off") && a.Repos != nil && slices.Equal(*a.Repos, []string{"docs-site"})
 	}) {
 		t.Errorf("missing the exception for web-app: %+v", s.Attention)
+	}
+	if !slices.ContainsFunc(s.Attention, func(a Attention) bool {
+		return a.Code == "off_in_t3code" && a.Repos != nil && slices.Equal(*a.Repos, []string{"web-app"})
+	}) {
+		t.Error("T3 Code still hides the direct command")
+	}
+	s.Repos = slices.DeleteFunc(s.Repos, func(r Repo) bool { return r.Slug != "web-app" })
+	if strings.Contains(text(s, "web-app", false), "paused for Live") {
+		t.Error("the Live pause has no effect in web-app")
 	}
 }
 

@@ -22,11 +22,6 @@ func WriteText(p *term.Printer, s *Snapshot, repo string) {
 	items := s.Attention
 	if repo != "" {
 		items = attention(s) // the full list also has the problems and the names of other repos
-		for _, server := range s.Catalog {
-			if server.Killed && slices.Contains(server.direct, repo) {
-				items = append(items, Attention{Severity: Info, Title: server.Name + " is paused for Live sessions only", Detail: DirectNotice(server.direct)})
-			}
-		}
 	}
 	p.Printf("%s\n", p.Bold(headline(p, items, repo)))
 	for _, a := range items {

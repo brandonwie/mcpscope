@@ -87,8 +87,10 @@ func (f *folder) findObstacles() {
 			}
 		}
 	}
-	_, collision := ServerConflict(f.Sources, f.replaces)
-	f.block(collision)
+	if src, why := f.ServerConflict(f.repo.ClaudeLocalFallback || f.shared["claude"] != "", f.replaces, nil); why != "" {
+		f.block(why)
+		f.conflict("critical", "server_name_conflict", src.Vendor, "", why, "").RepoConfigPath = src.ConfigPath
+	}
 	if f.clash = f.codexClash(); !f.InManifest { // a connected folder keeps working, only connecting again fails
 		f.block(f.clash)
 	}
@@ -97,34 +99,69 @@ func (f *folder) findObstacles() {
 	}
 }
 
-// ServerConflict names two entries that a connect would turn into one server.
-// Compare only the active definitions in the files the person chose to replace.
-func ServerConflict(sources []ScopeSource, replaces func(name, agent string) bool) (ScopeSource, string) {
-	type entry struct {
-		file   string
-		server AuditedServer
+// ServerNames checks the entries that an import would put under one name.
+// The global import groups identical accounts before checking their names.
+type ServerNames map[string]struct {
+	file   string
+	server AuditedServer
+}
+
+// Conflict says why two settings need separate names, without printing their addresses or keys.
+func (seen ServerNames) Conflict(file string, srv AuditedServer) string {
+	prev, ok := seen[srv.Name]
+	if !ok {
+		prev.file, prev.server = file, srv
+		seen[srv.Name] = prev
+		return ""
 	}
-	seen := map[string]entry{}
-	for _, src := range sources {
-		if src.Scope != "repo" {
+	other := prev.server
+	what := "different servers"
+	if other.Transport == srv.Transport && srv.CommandID == other.CommandID && srv.Transport == "stdio" {
+		return ""
+	}
+	if other.Transport == "http" && srv.Transport == "http" && sameAddress(other.URL, srv.URL) {
+		if !srv.HasInlineSecrets && !other.HasInlineSecrets && srv.SuggestedAuthTier == other.SuggestedAuthTier {
+			return ""
+		}
+		what = "different accounts"
+	}
+	return fmt.Sprintf("%s and %s use %s for %s. Give them different names before connecting.",
+		words.Path(prev.file), words.Path(file), words.Printable(srv.Name), what)
+}
+
+// ServerConflict checks every destination. Choosing where to read servers from
+// does not change which entries a connect would replace.
+func (r *RepoAudit) ServerConflict(fallback bool, replaces func(name, agent string) bool, imported *scanner.DiscoveredConfig) (ScopeSource, string) {
+	seen := ServerNames{}
+	var keyed ScopeSource
+	var account string
+	if imported != nil {
+		for _, srv := range toScopeSource("repo", imported.Format, imported, nil).Servers {
+			if !srv.Disabled && !srv.RoutesThroughSelf && !srv.HasInlineSecrets {
+				seen.Conflict(imported.ConfigPath, srv)
+			}
+		}
+	}
+	for _, src := range r.Sources {
+		if src.Scope != "repo" && !(fallback && src.Scope == "claude_project" && src.ProjectRoot == r.RepoPath) {
 			continue
 		}
 		for _, srv := range src.Servers {
 			if srv.Disabled || srv.Overridden || srv.RoutesThroughSelf || !replaces(srv.Name, src.Vendor) {
 				continue
 			}
-			prev, ok := seen[srv.Name]
-			if !ok {
-				seen[srv.Name] = entry{src.ConfigPath, srv}
-				continue
+			if why := seen.Conflict(src.ConfigPath, srv); why != "" {
+				return src, why
 			}
-			if prev.server.Transport != srv.Transport || srv.Transport == "http" && !sameAddress(prev.server.URL, srv.URL) {
-				return src, fmt.Sprintf("%s and %s use %s for different servers. Give them different names before connecting.",
-					words.Path(prev.file), words.Path(src.ConfigPath), words.Printable(srv.Name))
+			// An explicitly selected catalog server can displace the only entry too.
+			if srv.HasInlineSecrets && account == "" {
+				keyed = src
+				account = fmt.Sprintf("%s in %s uses its own key. The server in MCPScope may use a different account. Give them different names before connecting.",
+					words.Printable(srv.Name), words.Path(src.ConfigPath))
 			}
 		}
 	}
-	return ScopeSource{}, ""
+	return keyed, account
 }
 
 // codexClash finds a server for which Codex has a command in its own settings, while connecting
