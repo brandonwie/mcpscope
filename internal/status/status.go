@@ -334,6 +334,19 @@ func RefusedSignIns() func(id, url string) bool {
 	}
 }
 
+// ReachesService reports if MCPScope sits between the agents and this server anywhere.
+func ReachesService(m *manifest.Manifest, name string, srv manifest.ServerConfig) bool {
+	if srv.EffectiveStdioMode() != "direct" {
+		return true
+	}
+	for _, repo := range m.Repos {
+		if t := repo.Servers[name]; t.Enabled && t.EffectiveExposure() == "gateway" && repo.GatewayEnabled() && slices.ContainsFunc(repo.Vendors, srv.AllowsVendor) {
+			return true
+		}
+	}
+	return false
+}
+
 // DirectRepos lists the repositories where a service pause cannot stop this command.
 func DirectRepos(m *manifest.Manifest, name string) (repos []string) {
 	srv := m.Servers[name]

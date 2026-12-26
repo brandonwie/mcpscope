@@ -685,3 +685,14 @@ func TestHealthReportsAnOldServiceAndARefusedSignIn(t *testing.T) {
 		t.Errorf("the refused sign-in: %+v", c)
 	}
 }
+
+func TestNoPauseWarningWhenOnlyAgentsStartTheCommand(t *testing.T) {
+	isolatedHome(t)
+	m := newManifest()
+	m.Servers["playwright"] = manifest.ServerConfig{Transport: "stdio", Command: "npx", StdioMode: "direct", AllowDaemonStdio: true}
+	startServiceWithInfo(t, `{"servers":[{"name":"playwright","enabled":false}]}`, `{"version":"0.4.0"}`)
+	report := doctor.Run(context.Background(), m)
+	if c := find(t, report, "broker.server.playwright"); c.Status != "ok" || strings.Contains(c.Message, "paused") {
+		t.Errorf("no Live use here: %+v", c)
+	}
+}

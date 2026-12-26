@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/broker"
@@ -49,9 +48,10 @@ func setPaused(path, name string, paused, asJSON bool) error {
 		if err != nil {
 			return err
 		}
-		if srv, ok := m.Servers[name]; !ok {
+		if _, ok := m.Servers[name]; !ok {
 			name = catalogName(m, id)
-		} else if err := checkPause(m, name, srv, paused); err != nil {
+		}
+		if err := checkPause(m, name, m.Servers[name], paused); err != nil {
 			return err
 		}
 		change := bc.EnableServer
@@ -98,21 +98,8 @@ func checkPause(m *manifest.Manifest, name string, srv manifest.ServerConfig, pa
 	switch {
 	case !throughService(srv):
 		return fmt.Errorf("each agent connects to %s by itself, so MCPScope cannot pause it. Turn it off in the settings of the agents", name)
-	case paused && !reachesService(m, name, srv):
+	case paused && !status.ReachesService(m, name, srv):
 		return fmt.Errorf("each agent starts %s by itself (stdio_mode=direct), so MCPScope cannot pause it. Set stdio_mode to shim in the manifest, or use the gateway", name)
 	}
 	return nil
-}
-
-// reachesService reports if MCPScope sits between the agents and this server anywhere.
-func reachesService(m *manifest.Manifest, name string, srv manifest.ServerConfig) bool {
-	if srv.EffectiveStdioMode() != "direct" {
-		return true
-	}
-	for _, repo := range m.Repos {
-		if t := repo.Servers[name]; t.Enabled && t.EffectiveExposure() == "gateway" && repo.GatewayEnabled() && slices.ContainsFunc(repo.Vendors, srv.AllowsVendor) {
-			return true
-		}
-	}
-	return false
 }

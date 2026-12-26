@@ -85,7 +85,11 @@ func (r *Report) checkService(ctx context.Context, m *manifest.Manifest) {
 		if srv.UsesDaemonProxy() || srv.UsesDaemonStdio() || srv.Transport == "stdio" && known {
 			result := checkServer(name, srv, st, known, refused)
 			if known && !st.Enabled && srv.EffectiveStdioMode() == "direct" {
-				result.Message = strings.TrimSpace(name + " is paused for Live sessions. " + status.DirectNotice(status.DirectRepos(m, name)))
+				if status.ReachesService(m, name, srv) {
+					result.Message = strings.TrimSpace(name + " is paused for Live sessions. " + status.DirectNotice(status.DirectRepos(m, name)))
+				} else {
+					result = CheckResult{result.Name, "ok", "stdio_mode=direct", "No repository uses " + name + " through the service.", ""}
+				}
 			}
 			r.add(result)
 		}
