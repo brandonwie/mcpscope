@@ -884,8 +884,9 @@ func (r *reconciler) write(v, p string, old, next []byte, mode os.FileMode) (sta
 		if next != nil {
 			// The disk needs a hundredth of a second right after a checkout, and an agent can wait for a new file.
 			// Nothing gets lost with such a file: when it is empty after a power failure, the next pass fills it. But
-			// one that takes the place of a link has the servers that were behind it.
-			return writeFile(p, next, mode, old != nil || r.unlinked, ready)
+			// one that takes the place of a link or a plugin can have the servers that were there.
+			own := r.files[p].Next != nil && len(r.files[p].Next.Passthrough) > 0
+			return writeFile(p, next, mode, old != nil || r.unlinked || own, ready)
 		}
 		if err := ready(); err != nil {
 			return err
