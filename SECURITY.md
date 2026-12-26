@@ -159,10 +159,11 @@ makes no backup.
 - Git can replace ignored files during a checkout. MCPScope can recover servers it
   recorded before the file went away. It also saves copies when files will stay
   hidden after a disconnect or an agent change. Run `mcpscope doctor` for the IDs.
-- Review `mcpscope backups` before deleting anything. If you used `--state-dir`, repeat
-  it with the same folder on each restore or deletion. Otherwise you can change the wrong
-  backups. `mcpscope backups delete --older-than 30d` skips backups marked as the only
-  copy of a server. To delete one, use `mcpscope backups delete <backup-id> --confirm lost`.
+- Review `mcpscope backups` before deleting anything. The suggested commands keep your
+  `--state-dir` if you chose another folder. `mcpscope backups delete --older-than 30d`
+  keeps backups needed for recovery and any it cannot check. It lists them with the reason.
+  If you accept the loss, name the backup with `mcpscope backups delete <backup-id> --confirm lost`.
+  This permanently deletes the backup, even when MCPScope cannot verify another copy.
 
 ## What it cannot do for you
 

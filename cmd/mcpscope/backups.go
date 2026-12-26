@@ -35,8 +35,8 @@ type keptBackup struct {
 
 func setupBackups(fs *flag.FlagSet) action {
 	stateDir := stateDirFlag(fs)
-	olderThan := fs.String("older-than", "", "with delete: all backups older than this `age`, such as 30d")
-	confirm := fs.String("confirm", "", "with delete: accept this `effect`: lost, when nothing else has what is in a backup")
+	olderThan := fs.String("older-than", "", "with delete: safely discard backups older than this `age`, such as 30d")
+	confirm := fs.String("confirm", "", "with a named backup: accept possible data loss with `lost`, even when the backup cannot be checked")
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
 		if len(args) > 0 && args[0] == "delete" {
@@ -118,7 +118,7 @@ func printBackups(p *term.Printer, list []migrate.BackupRecord, only map[string]
 	store := backupStore(stateDir)
 	p.Printf("Take one of these changes back with: mcpscope restore <backup-id>%s\nDelete old ones with: mcpscope backups delete --older-than 30d%s\n", store, store)
 	if len(last) > 0 {
-		p.Printf("That leaves %s, because servers of yours are only there.\n", join(last))
+		p.Printf("To prevent data loss, MCPScope keeps %s.\n", join(last))
 	}
 }
 

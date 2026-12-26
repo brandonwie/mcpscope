@@ -257,16 +257,16 @@ asks Git about them.`,
 			summary: "List the backups of changed config files, or delete old ones",
 			about: `Connections, disconnects, imports, removals, moves and trust changes make backups. So do some
 agent changes and starting over with readable settings. Undo a switch with mcpscope on or off.
-Repeat the same --state-dir when you list, restore or delete backups. Deletion is permanent.
---older-than skips backups marked as the only copy of a server.
-To delete a marked backup, name it and add --confirm lost.`,
+The suggested commands keep your --state-dir. Deletion is permanent.
+With --older-than, MCPScope deletes only backups it can safely discard. It lists the rest and says why.
+If deleting a backup could lose data or MCPScope cannot check it, name its ID and add --confirm lost.`,
 			example: "mcpscope backups delete --older-than 30d",
 		},
 		{
 			name: "restore", args: "[backup-id]", setup: setupRestore,
 			summary: "Take a change back",
 			about: `Choose an ID from mcpscope backups. Only that change goes back. Later work stays.
-If you used --state-dir to list backups, give the same folder here.
+Use the same --state-dir as the list. The suggested command includes it.
 --last picks the newest change with a backup. It skips restores and copies of lost servers.
 If the order is unclear or the newest change is already undone, it stops. Choose an ID instead.
 To undo a restore, use the ID it prints. If nothing changed, there is no new backup.`,

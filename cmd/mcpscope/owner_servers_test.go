@@ -21,7 +21,7 @@ func TestOldBackupsWithTheOnlyCopyStay(t *testing.T) {
 	id := restoreID(t, succeeds(t, "adopt api-server --servers notion --takeover-foreign"))
 	ageBackup(t, id, 31)
 	ageBackup(t, other, 31)
-	succeeds(t, "backups", "Delete old ones with: mcpscope backups delete --older-than 30d\nThat leaves "+id+", because servers of yours are only there.\n")
+	succeeds(t, "backups", "Delete old ones with: mcpscope backups delete --older-than 30d\nTo prevent data loss, MCPScope keeps "+id+".\n")
 	list := decode[[]listedBackup](t, succeeds(t, "backups --json"))
 	if i := slices.IndexFunc(list, func(b listedBackup) bool { return b.ID == id }); i < 0 || !slices.Equal(list[i].OnlyCopyOf, []string{"the server notion in ~/api-server/.mcp.json"}) {
 		t.Errorf("%+v", list)
