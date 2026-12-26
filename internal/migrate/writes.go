@@ -68,7 +68,7 @@ func (c *change) put(path string, after *BackedUpItem, text []byte, do func() er
 	item := *place
 	apart, err := c.meet(&item, path, now, old)
 	if err == nil {
-		err = c.became(&item, path, after, text)
+		err = c.became(&item, path, after, old, text, apart)
 	}
 	if err != nil {
 		return err
@@ -83,7 +83,7 @@ func (c *change) put(path string, after *BackedUpItem, text []byte, do func() er
 			continue
 		}
 		if inside.untouch(); after.EntryType != "dir" {
-			if err := c.became(&inside, inside.OriginalPath, &BackedUpItem{EntryType: "absent"}, nil); err != nil {
+			if err := c.became(&inside, inside.OriginalPath, &BackedUpItem{EntryType: "absent"}, nil, nil, true); err != nil {
 				return err
 			}
 		}
@@ -285,8 +285,8 @@ func (c *change) meet(item *BackedUpItem, path string, now BackedUpItem, old []b
 		*item = fresh
 		return apart, err
 	}
-	text, err := item.without(c.bundle, old)
-	if err != nil || path != item.place() || item.target().EntryType == "symlink" {
+	text, notes, err := item.without(c.bundle, old)
+	if err != nil || len(notes) > 0 || path != item.place() || item.target().EntryType == "symlink" {
 		return false, nil
 	}
 	return apart, item.saveText(c.bundle, text)
@@ -326,8 +326,9 @@ func (item *BackedUpItem) saveText(bundle string, text []byte) error {
 	return writePrivateFile(filepath.Join(bundle, t.SnapshotRel), text, 0o600)
 }
 
-// became notes in an item what a write at a path makes of its place.
-func (c *change) became(item *BackedUpItem, path string, after *BackedUpItem, text []byte) error {
+// became notes in an item what a write at a path makes of its place. When the backup is not apart from the work of somebody
+// else, only the difference between the old text and the new one is of the change.
+func (c *change) became(item *BackedUpItem, path string, after *BackedUpItem, old, text []byte, apart bool) error {
 	if item.AfterSHA256, item.AfterMode = after.sum(), after.Mode; path != item.place() {
 		item.AfterSHA256, item.AfterMode = c.folderAfter(item.OriginalPath, path, after), 0
 	}
@@ -340,10 +341,35 @@ func (c *change) became(item *BackedUpItem, path string, after *BackedUpItem, te
 	case err != nil:
 	case item.Kind == "exclude":
 		item.Removed, item.Added = linesOnlyIn(saved, text), linesOnlyIn(text, saved)
+	case f.path != "" && path == f.path && !apart:
+		item.noteMore(f, old, text)
 	case f.path != "" && (path == item.place() || path == f.path):
 		item.ByEntry = item.note(f, saved, text)
 	}
 	return err
+}
+
+// noteMore adds to the notes about the entries of a config file what one more write does.
+func (item *BackedUpItem) noteMore(f configFile, before, after []byte) {
+	removed, added, ok := f.compare(before, after)
+	item.ByEntry = item.ByEntry && ok
+	others := func(refs []EntryRef, e EntryRef) []EntryRef {
+		return slices.DeleteFunc(slices.Clone(refs), func(ref EntryRef) bool { return ref.key() == e.key() })
+	}
+	for _, e := range refsOf(removed) {
+		if rest := others(item.Added, e); len(rest) < len(item.Added) {
+			item.Added = rest // the change had put it there
+		} else {
+			item.Removed = append(others(item.Removed, e), e)
+		}
+	}
+	for _, e := range refsOf(added) {
+		if slices.ContainsFunc(item.Removed, e.is) {
+			item.Removed = others(item.Removed, e) // it comes back
+		} else {
+			item.Added = append(others(item.Added, e), e)
+		}
+	}
 }
 
 // folderAfter returns the sum of the folder that took the place of a link, after one more write in it. The change made
@@ -382,32 +408,41 @@ func isLeft(sum string, now BackedUpItem) bool {
 }
 
 // without returns the text of a file without the work of the change: the saved one, or when somebody else wrote there too,
-// the one of now with the entries of the change taken back.
-func (item *BackedUpItem) without(bundle string, now []byte) ([]byte, error) {
+// the one of now with the entries of the change taken back. notes names those that somebody else made his own.
+func (item *BackedUpItem) without(bundle string, now []byte) (text []byte, notes []string, err error) {
 	if sumOf(now) == item.AfterSHA256 {
-		return item.content(bundle)
+		text, err = item.content(bundle)
+		return text, nil, err
 	}
 	f, saved, err := item.servers(bundle)
 	switch {
 	case err != nil:
-		return nil, err
+		return nil, nil, err
 	case now == nil:
-		return nil, errOthers
+		return nil, nil, errOthers
 	case item.Kind == "exclude":
 		added := namesIn(item.Added)
 		rest := renderer.WithoutLines(string(now), func(line string) bool { return slices.Contains(added, line) })
 		if rest = renderer.WithLines(rest, namesIn(item.Removed)...); rest == "" && saved == nil {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return []byte(rest), nil
+		return []byte(rest), nil, nil
 	case item.Kind == "codex_trust":
-		text, err := item.trustBack(bundle, string(now))
-		return []byte(text), err
+		back, err := item.trustBack(bundle, string(now))
+		return []byte(back), nil, err
 	case f.path == "":
-		return nil, errOthers
+		return nil, nil, errOthers
 	}
-	text, _, err := f.takeBack(saved, now, takenEntries{item.Removed, item.Added})
-	return text, err
+	taken := takenEntries{item.Removed, slices.Clone(item.Added)}
+	if g, err := f.parse(now); err == nil {
+		is := g.byKey()
+		for i, e := range taken.added { // what somebody added to an entry that leads to MCPScope goes with it, as in every cleaning
+			if there := is[e.key()]; there.server().AlreadyBrokered {
+				taken.added[i] = there.EntryRef
+			}
+		}
+	}
+	return f.takeBack(saved, now, taken)
 }
 
 // sumOf is the sum of a file with this text. nil is no file.

@@ -132,6 +132,46 @@ func TestARestoreBringsBackOnlyWhatTheChangeTook(t *testing.T) {
 	}
 }
 
+// A connect can write one file twice, and somebody can change an entry of MCPScope in between. The backup took that entry for
+// the one of the owner, and his own server was in no restore any more.
+func TestAnEntryThatChangesBetweenTwoWrites(t *testing.T) {
+	for name, c := range map[string]struct{ old, new, says string }{
+		"it has a timeout":           {`{"headers"`, `{"timeout": 60000, "headers"`, ""},
+		"it does not lead there now": {"http://127.0.0.1", "https://notion.example", "notion is in ~/.claude.json again, so that entry stays as it is now."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}}`)
+			s.git(web, "add", ".mcp.json")
+			s.write(s.at(".claude.json"), `{"numStartups": 1, "mcpServers": {`+notionEntry+`}, "projects": {"`+web+`": {"mcpServers": {`+notionEntry+`, `+postgresEntry+`}}}}`)
+			before, id := s.read(s.at(".claude.json")), ""
+			s.meanwhile(4, func() {
+				s.edit(".claude.json", c.old, c.new)
+				s.edit(".claude.json", `"numStartups": 1`, `"numStartups": 2`)
+				s.edit(".claude.json", postgresEntry, `"figma": {"command": "figma"}`)
+			}, func() {
+				id = s.connect(web, with("notion"), takeover, func(o *AdoptOptions) {
+					o.ClaudeLocalFallback, o.PruneGlobal, o.Confirm = true, true, []string{"prune"}
+				}).BackupID
+			})
+			rep, text := s.restore(id), s.read(s.at(".claude.json"))
+			want := strings.NewReplacer(`"numStartups": 1`, `"numStartups": 2`, postgresEntry, `"figma": {"command": "figma"}`).Replace(before)
+			if c.says == "" {
+				if !sameJSON(decodeJSON([]byte(text)), decodeJSON([]byte(want))) || len(rep.Skipped) != 0 {
+					t.Errorf("%q\n got  %s\n want %s", rep.Skipped, text, want)
+				}
+				return
+			}
+			s.says(rep, c.says)
+			if strings.Count(text, "https://mcp.notion.com/mcp") != 1 || !strings.Contains(text, "https://notion.example") || !strings.Contains(text, "figma") || strings.Contains(text, "postgres") {
+				t.Errorf("%s", text)
+			}
+		})
+	}
+}
+
 // A server that a restore brought back into a global config, and that its owner changed then, went away with
 // the undo, and nobody said it.
 func TestTheUndoKeepsAnEntryThatChanged(t *testing.T) {

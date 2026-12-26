@@ -342,16 +342,20 @@ func (c *change) rollback() error {
 	var left []string
 	again := ""
 	for i, item := range items {
-		was, met := c.first[item.OriginalPath]
-		if !met {
-			was = *item
-		}
+		was := c.asSaved(item)
 		if was.isBack(c.bundle) { // then an error in between does not matter
 			continue
 		}
 		note := renderer.Tilde(item.OriginalPath) + ": " + errOthers.Error() + ", so it stays as it is now"
-		if reason := reasons[i]; reason != nil && !errors.Is(reason, errOthers) && !errors.Is(reason, errNoGlobal) {
+		reason, hidden := reasons[i], c.stillHidden(item)
+		switch {
+		case reason != nil && !errors.Is(reason, errOthers) && !errors.Is(reason, errNoGlobal):
 			note = renderer.FileError(item.OriginalPath, reason).Error()
+		case len(hidden) > 0:
+			note = renderer.Tilde(item.OriginalPath) + " still hides " + inWords(hidden[1:]) + " from Git"
+		}
+		if c.keepsToken(item) {
+			note += ". The entries of MCPScope and its access token are still in it"
 		}
 		if rel := was.target().SnapshotRel; rel != "" {
 			note += ". What was there before is in " + renderer.Tilde(filepath.Join(c.bundle, rel))
@@ -364,6 +368,42 @@ func (c *change) rollback() error {
 		return nil
 	}
 	return fmt.Errorf("not everything is as it was before the change:\n  %s%s", strings.Join(left, "\n  "), again)
+}
+
+// asSaved returns an item as it was before somebody else worked there too.
+func (c *change) asSaved(item *BackedUpItem) *BackedUpItem {
+	if was, met := c.first[item.OriginalPath]; met {
+		return &was
+	}
+	return item
+}
+
+// keepsToken reports whether the access token of MCPScope came into a config file with the change and is still in it.
+func (c *change) keepsToken(item *BackedUpItem) bool {
+	_, saved, now, err := c.asSaved(item).around(c.bundle)
+	return err == nil && renderer.HasToken(now) && !renderer.HasToken(saved)
+}
+
+// stillHidden returns the lines of an exclude file that have to stay when the change goes back, because they hide a file
+// that did not go back. Then the first one is that for temporary files.
+func (c *change) stillHidden(exclude *BackedUpItem) (lines []string) {
+	if exclude.Kind != "exclude" {
+		return nil
+	}
+	for i := range c.Items {
+		item := &c.Items[i]
+		if item.Kind != "repo_stub" || !c.keepsToken(item) {
+			continue
+		}
+		path, line, err := renderer.ExcludeFile(item.folder(), item.Vendor)
+		if err == nil && path == exclude.OriginalPath && !slices.Contains(lines, line) {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) > 0 {
+		lines = append([]string{renderer.TempLine}, lines...)
+	}
+	return lines
 }
 
 // foldersFirst is the order in which things go back. Folders and links come first, because files belong
@@ -402,7 +442,15 @@ func (c *change) goBack(item *BackedUpItem) error {
 	case saved.RealDir != "" && realPath(filepath.Dir(saved.OriginalPath)) != saved.RealDir:
 		return errors.New("its folder is a link to another one now")
 	case isFile(saved) && isFile(&now):
-		err := c.editFile(saved.OriginalPath, os.FileMode(saved.Mode), func(now []byte) ([]byte, error) { return item.without(c.bundle, now) })
+		if hidden := c.stillHidden(item); len(hidden) > 0 { // its files had their turn before
+			part := *item
+			part.Added = slices.DeleteFunc(slices.Clone(item.Added), func(e EntryRef) bool { return slices.Contains(hidden, e.Name) })
+			part.AfterSHA256, item = mixed, &part
+		}
+		err := c.editFile(saved.OriginalPath, os.FileMode(saved.Mode), func(now []byte) ([]byte, error) {
+			text, _, err := item.without(c.bundle, now)
+			return text, err
+		})
 		saved.removeFolders()
 		return err
 	case !isLeft(item.AfterSHA256, now):

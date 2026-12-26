@@ -133,6 +133,57 @@ func (s *sandbox) lastStep(change func()) (last int) {
 	return last
 }
 
+// Somebody can change an entry of MCPScope too while a change runs. It stayed in the file when the change failed, with the
+// access token in it, and the line that hides it from Git went away.
+func TestARollbackShowsNoTokenToGit(t *testing.T) {
+	for name, c := range map[string]struct {
+		work func(s *sandbox, web string)
+		stay string // the config file that does not go back
+	}{
+		"nobody works there": {func(*sandbox, string) {}, ""},
+		"somebody adds a timeout": {func(s *sandbox, _ string) {
+			s.edit("web-app/.mcp.json", `"type": "http"`, `"timeout": 60000, "type": "http"`)
+		}, ""},
+		"Codex saves an answer": {func(s *sandbox, web string) {
+			file := filepath.Join(web, ".codex", "config.toml")
+			s.write(file, s.read(file)+"\n[mcp_servers.linear.tools.search]\napproval_mode = \"approve\"\n")
+		}, ""},
+		"a file comes into the folder of a link": {func(s *sandbox, web string) {
+			s.write(filepath.Join(web, ".codex", "prompts", "review.md"), "mine\n")
+		}, ".codex/config.toml"},
+		"somebody writes a comment into it": {func(s *sandbox, web string) {
+			s.edit("web-app/.opencode/opencode.json", "{", "{ // mine")
+		}, ".opencode/opencode.json"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("linear", "notion"))
+			web := s.newRepo("web-app")
+			if name == "a file comes into the folder of a link" {
+				s.write(s.at("dotfiles/codex/config.toml"), "model = \"o3\"\n")
+				s.must(os.Symlink(s.at("dotfiles/codex"), filepath.Join(web, ".codex")))
+			}
+			s.write(filepath.Join(web, ".opencode", "opencode.json"), `{"theme": "dark"}`)
+			before, exclude := s.work(), s.read(s.at("web-app/.git/info/exclude"))
+			err := s.failingLast(4, func() { c.work(s, web) }, func(int) {}, func() error {
+				_, err := Adopt(s.options(web, with("linear", "notion"), takeover))
+				return err
+			})
+			if s.hidden("after the rollback", web); c.stay == "" {
+				s.mentions(err, "nothing was changed", "the disk is full")
+				s.same("after the rollback", s.work(), before)
+				return
+			}
+			s.mentions(err, "so it stays as it is now. The entries of MCPScope and its access token are still in it\n", "~/web-app/.git/info/exclude still hides /"+c.stay+" from Git.")
+			if got, want := s.read(s.at("web-app/.git/info/exclude")), exclude+renderer.TempLine+"\n/"+c.stay+"\n"; got != want {
+				t.Errorf("got  %q\nwant %q", got, want)
+			}
+			s.restore(s.last().ID)
+			s.hidden("after the restore", web)
+		})
+	}
+}
+
 // failingAfter makes a change fail behind its last step, because nobody can save its backup. later comes right before
 // the rollback.
 func (s *sandbox) failingAfter(last int, later func(), change func() error) error {
