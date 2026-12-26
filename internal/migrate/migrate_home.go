@@ -236,7 +236,15 @@ func migrateHome(path string, dry bool) (*HomeReport, error) {
 	// obstacle that works before the move, without taking over an owner's file.
 	for i, a := range pre.Actions {
 		if strings.HasPrefix(a.Repair, "mcpscope adopt ") {
-			pre.Actions[i].Effect = "Move this file or link to a private folder outside the repository. After migrating, merge your settings back."
+			if a.Status == "refused_tracked" && a.Vendor == "claude" {
+				settings := path
+				if first {
+					settings = manifest.LegacyManifestPath()
+				}
+				pre.Actions[i].Effect = fmt.Sprintf("Leave the shared file in place. In %s, set \"claude_local_fallback\": true in the entry for %s under \"repos\" so Claude Code uses its own settings.", words.Path(settings), a.Repo)
+			} else {
+				pre.Actions[i].Effect = "Move this file or link to a private folder outside the repository. After migrating, merge your settings back."
+			}
 			pre.Actions[i].Repair = "mcpscope migrate-home"
 		}
 	}
