@@ -259,7 +259,8 @@ extension AppStore {
         var now = self.seen(.server(server))
         // With another account it is still the same server.
         now.account = nil
-        let undo = SwitchUndo(text: paused ? "\(server) is paused everywhere" : "\(server) is no longer paused",
+        let scope = self.server(server)?.pauseScope ?? "everywhere"
+        let undo = SwitchUndo(text: paused ? "\(server) is paused \(scope)" : "\(server) is no longer paused",
                               item: .server(server), before: .pause(server, wasPaused: !paused), seen: now)
         remember(undo)
         return change(.server(server), failure: "Could not \(paused ? "pause" : "resume") \(server)", edit: {
@@ -281,7 +282,11 @@ extension AppStore {
     public func canPause(_ server: String) -> Bool {
         guard let row = self.server(server) else { return false }
         return row.isPaused || (row.isRemote ? row.isDaemonProxied : row.effectiveStdioMode != "direct")
-            || repos.contains { $0.servers.contains { $0.name == server && $0.isGateway } }
+            || repos.contains { repo in
+                repo.isGatewayEnabled && repo.servers.contains {
+                    $0.name == server && $0.enabled && $0.isGateway && repo.agents(without: $0).count < repo.vendors.count
+                }
+            }
     }
 
     /// Why the service can do nothing now, such as pause or test a server. Nil while it answers. Disable the
@@ -429,6 +434,11 @@ struct OpenSignIn: Equatable {
     var hasOldAccount = false
 }
 
+extension ServerFacts {
+    var pauseScope: String { effectiveStdioMode == "direct" ? "for Live sessions" : "everywhere" }
+    var pauseButton: String { isPaused ? "Resume" : effectiveStdioMode == "direct" ? "Pause Live Access" : "Pause Everywhere" }
+}
+
 // MARK: - The new position of a switch
 
 extension StatusSnapshot {
@@ -436,7 +446,10 @@ extension StatusSnapshot {
         guard let r = repos.firstIndex(where: { $0.slug == slug }) else { return }
         if let s = repos[r].servers.firstIndex(where: { $0.name == name }) {
             repos[r].servers[s].enabled = on
-            if let exposure { repos[r].servers[s].exposure = exposure.rawValue }
+            if let exposure {
+                repos[r].servers[s].exposure = exposure.rawValue
+                repos[r].servers[s].killed = catalog.first { $0.name == name }?.killed ?? false
+            }
         } else if let server = catalog.first(where: { $0.name == name }) {
             let row = RepoServerRow(server, enabled: on, exposure: (exposure ?? .native).rawValue)
             repos[r].servers.insert(row, at: repos[r].servers.firstIndex { $0.name > name } ?? repos[r].servers.endIndex)
@@ -457,11 +470,17 @@ extension StatusSnapshot {
         }
         guard paused else { return attention.removeAll { $0.isPause && $0.server == name } }
         // The CLI says the same in a moment, when somebody uses the server. The item stands at its place already.
-        guard let users = catalog.first(where: { $0.name == name })?.usedBy, !users.isEmpty else { return }
+        guard let server = catalog.first(where: { $0.name == name }), !server.usedBy.isEmpty else { return }
+        let direct = repos.filter { repo in
+            !repo.isReadOnly && repo.servers.contains { $0.name == name && $0.enabled && $0.runsDirectly }
+        }.map(\.slug)
+        let users = server.usedBy.filter { !direct.contains($0) }
+        let exception = direct.isEmpty ? "" : " It still works in \(direct.inWords), where agents run it directly. Turn it off there and end running chats."
         attention.removeAll { $0.server == name && !$0.isRemark }
         attention.insert(
-            AttentionItem(code: "server_paused", severity: .info, title: "\(name) is paused everywhere",
-                          detail: "Agents in \(users.joined(separator: ", ")) cannot use it until you resume it.", server: name,
+            AttentionItem(code: "server_paused", severity: .info, title: "\(name) is paused \(server.pauseScope)",
+                          detail: "Agents in \(users.inWords) cannot use it until you resume it.\(exception)", server: name,
+                          repos: direct.isEmpty ? nil : users,
                           action: .resume, command: "mcpscope resume \(name)"),
             at: attention.firstIndex { $0.isPause && ($0.server ?? "") > name } ?? attention.endIndex
         )

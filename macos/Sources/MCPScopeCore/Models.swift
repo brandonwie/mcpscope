@@ -90,6 +90,7 @@ public protocol ServerFacts {
     var authTier: String { get }
     var brokerID: String? { get }
     var killed: Bool { get }
+    var isPaused: Bool { get }
     var oauthStatus: String? { get }
     /// As `oauthStatus`, but also right for a paused server. Only the catalog of a newer tool has it.
     var accountStatus: String? { get }
@@ -101,7 +102,7 @@ extension ServerFacts {
     public var accountStatus: String? { nil }
     /// True for a server on the network, false for a command on this Mac.
     public var isRemote: Bool { transport != "stdio" }
-    /// The user stopped this server in every repo at once.
+    /// The service has paused this server.
     public var isPaused: Bool { killed }
     public var isDaemonProxied: Bool { authTier == "broker" || authTier == "vaulted_header" }
     public var effectiveStdioMode: String { stdioMode ?? (transport == "stdio" ? "shim" : "") }
@@ -252,6 +253,8 @@ public struct RepoServerRow: Codable, Equatable, Identifiable, Sendable, ServerF
     public var enabled: Bool
     public var exposure: String?
     public var isGateway: Bool { exposure == "gateway" }
+    public var runsDirectly: Bool { effectiveStdioMode == "direct" && !isGateway }
+    public var isPaused: Bool { killed && !runsDirectly }
     public let brokerID: String?
     public let brokerAlive: Bool
     public var killed: Bool

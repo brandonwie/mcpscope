@@ -98,7 +98,8 @@ There is no telemetry, no update check and no MCPScope account.
 
 - **Local servers started by the agent.** By default the agent runs `mcpscope stdio-shim`,
   which starts the command in the agent's folder and environment. With `stdio_mode` set
-  to `direct`, the agent runs the command itself.
+  to `direct`, the agent runs the command itself outside **Live** sessions. A pause cannot
+  stop these copies. Turn the server off in those repositories and end existing chats.
 - **Local servers started by the service.** **Live** and `stdio_mode` set to `daemon_managed`
   require your approval. To allow **Live**, use the app or
   `mcpscope toggle <repo> <server> on --exposure gateway --approve-stdio`.

@@ -308,3 +308,26 @@ func TestTextWithOtherApps(t *testing.T) {
 		t.Errorf("another repository:\n%s", got)
 	}
 }
+
+func TestPauseOnlyReachesLiveUsesOfADirectCommand(t *testing.T) {
+	s := otherApps(t, "", "", func(home string, m *manifest.Manifest) {
+		srv := m.Servers["playwright"]
+		srv.StdioMode, srv.AllowDaemonStdio = "direct", true
+		m.Servers["playwright"] = srv
+		m.Repos["docs-site"].Servers["playwright"] = manifest.ServerToggle{Enabled: true, Exposure: "gateway"}
+		put(t, filepath.Join(home, "state", "kills.json"), `{"playwright": true}`)
+	})
+	for _, r := range s.Repos {
+		for _, sv := range r.Servers {
+			if sv.Name == "playwright" && sv.Killed != (r.Slug == "docs-site") {
+				t.Errorf("paused in %s: %v", r.Slug, sv.Killed)
+			}
+		}
+	}
+	if !slices.ContainsFunc(s.Attention, func(a Attention) bool {
+		return a.Code == "server_paused" && !strings.Contains(a.Title, "everywhere") && strings.Contains(a.Detail, "web-app") &&
+			strings.Contains(a.Detail, "Turn it off") && a.Repos != nil && slices.Equal(*a.Repos, []string{"docs-site"})
+	}) {
+		t.Errorf("missing the exception for web-app: %+v", s.Attention)
+	}
+}

@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/status"
 	"github.com/brandonwie/mcpscope/internal/term"
 )
 
@@ -59,11 +61,22 @@ func setPaused(path, name string, paused, asJSON bool) error {
 		if err := change(ctx, id); err != nil {
 			return err
 		}
+		direct := status.DirectRepos(m, name)
 		if asJSON {
-			return printJSON(map[string]any{"server": id, "killed": paused, "transport": bc.Transport})
+			answer := map[string]any{"server": id, "killed": paused, "transport": bc.Transport}
+			if paused && len(direct) > 0 {
+				answer["direct_repos"], answer["notice"] = direct, status.DirectNotice(direct)
+			}
+			return printJSON(answer)
 		}
 		p := term.New(os.Stdout)
-		if paused {
+		if paused && m.Servers[name].EffectiveStdioMode() == "direct" {
+			p.Printf("%s %s for Live sessions. ", p.Yellow("Paused"), name)
+			if note := status.DirectNotice(direct); note != "" {
+				p.Printf("%s ", note)
+			}
+			p.Printf("Resume with: mcpscope resume %s\n", name)
+		} else if paused {
 			p.Printf("%s %s everywhere. Agents get no tools from it until: mcpscope resume %s\n", p.Yellow("Paused"), name, name)
 		} else {
 			p.Printf("%s %s. The repositories that have it on can use it again.\n", p.Green("Resumed"), name)
@@ -97,7 +110,7 @@ func reachesService(m *manifest.Manifest, name string, srv manifest.ServerConfig
 		return true
 	}
 	for _, repo := range m.Repos {
-		if t, ok := repo.Servers[name]; ok && t.EffectiveExposure() == "gateway" {
+		if t := repo.Servers[name]; t.Enabled && t.EffectiveExposure() == "gateway" && repo.GatewayEnabled() && slices.ContainsFunc(repo.Vendors, srv.AllowsVendor) {
 			return true
 		}
 	}

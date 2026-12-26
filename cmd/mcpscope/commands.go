@@ -91,8 +91,8 @@ func everydayCommands() []command {
 		},
 		{
 			name: "pause", args: "<server>", setup: setupPause(true),
-			summary: "Stop a server in every repository at once",
-			about:   "Its tools stop working at once, also in running chats. No config file changes.",
+			summary: "Stop calls to a server through MCPScope",
+			about:   "MCPScope stops its calls at once. Commands that agents run directly keep working. Turn them off in those repositories and end running chats. No config file changes.",
 			example: "mcpscope pause notion",
 		},
 		{
@@ -321,7 +321,7 @@ server and agents start it in new sessions. If the service cannot stop it, the c
 		},
 		{
 			name: "kill", args: "<server> <on|off>", setup: setupKill,
-			summary: "Pause (on) or resume (off) a server everywhere",
+			summary: "Pause (on) or resume (off) calls through MCPScope",
 			about:   "The same as mcpscope pause and mcpscope resume.",
 			example: "mcpscope kill notion on",
 		},

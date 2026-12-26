@@ -111,7 +111,7 @@ func (s serverSwitch) run(asJSON bool) error {
 	}
 	blocked := ""
 	if s.enabled && res.unseen == nil && res.Problem == "" {
-		blocked = blocker(s.manifestPath, s.server)
+		blocked = blocker(s.manifestPath, s.server, res.Exposure)
 	}
 	res.print(term.New(os.Stdout), blocked)
 	if res.Render != nil {
@@ -150,16 +150,26 @@ func endPause(name, where string) string {
 }
 
 // blocker says what still keeps agents from a server that is on, and how to change that.
-func blocker(path, name string) (words string) {
-	if m, err := loadManifest(path); err == nil && pausedOnDisk(manifest.DefaultStateDir(), m.Servers[name].EffectiveBrokerID(name)) {
-		return endPause(name, "")
+func blocker(path, name, exposure string) (words string) {
+	paused := endPause(name, "")
+	if m, err := loadManifest(path); err == nil {
+		srv := m.Servers[name]
+		if srv.EffectiveStdioMode() == "direct" {
+			if exposure != "gateway" {
+				return ""
+			}
+			paused = "It is paused for Live sessions. Allow it again with: mcpscope resume " + name
+		}
+		if pausedOnDisk(manifest.DefaultStateDir(), srv.EffectiveBrokerID(name)) {
+			return paused
+		}
 	}
 	_ = callService(path, serviceTimeout, func(ctx context.Context, bc *broker.Client, m *manifest.Manifest) error {
 		st := answerOf(ctx, bc, m.Servers[name].EffectiveBrokerID(name))
 		switch state := st.EffectiveOAuthStatus(); {
 		case st.ID == "":
 		case !st.Enabled:
-			words = endPause(name, "")
+			words = paused
 		case state == "sign_in_required" && st.SignInUnknown:
 			words = "It did not answer yet, so agents cannot use it. If it needs a sign-in: mcpscope login " + name
 		case state == "sign_in_required":

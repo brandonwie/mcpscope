@@ -156,8 +156,8 @@ var rules = []struct {
 	{
 		applies: func(s subject) bool { return s.server != nil && s.server.Killed },
 		code:    "server_paused", severity: Info, action: "resume",
-		title:   "{server} is paused everywhere",
-		detail:  "Agents in {repos} cannot use it until you resume it.",
+		title:   "{server} is paused {scope}",
+		detail:  "Agents in {repos} cannot use it until you resume it.{direct}",
 		command: "mcpscope resume {server}",
 	},
 	{
@@ -374,6 +374,9 @@ func attention(s *Snapshot) []Attention {
 			item.Effect = words.Replace(r.effect)
 			if sub.server != nil {
 				item.Server = sub.server.Name
+				if item.Code == "server_paused" && sub.server.StdioMode == "direct" {
+					item.Repos = &sub.usedBy
+				}
 			}
 			if sub.t3 != nil {
 				item.Server = sub.t3.name
@@ -479,7 +482,14 @@ func (s subject) words() *strings.Replacer {
 		if s.server.RefusedCall != nil {
 			refused = s.server.RefusedCall.String()
 		}
-		return strings.NewReplacer("{server}", s.server.Name, "{repos}", list(s.usedBy), "{refused}", refused,
+		scope, direct := "everywhere", ""
+		if s.server.StdioMode == "direct" {
+			scope = "for Live sessions"
+			if note := DirectNotice(s.server.direct); note != "" {
+				direct = " " + note
+			}
+		}
+		return strings.NewReplacer("{scope}", scope, "{direct}", direct, "{server}", s.server.Name, "{repos}", list(s.usedBy), "{refused}", refused,
 			"{header}", header, "{headers}", headers, "{cause}", why.Cause, "{fix}", why.Fix, "{help}", help)
 	case s.files != nil:
 		title, detail, command := s.files.filesInWords()

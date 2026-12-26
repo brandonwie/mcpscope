@@ -33,10 +33,10 @@ private struct PauseMenu: View {
     var body: some View {
         Menu {
             ForEach(store.serversToPause) { server in
-                Toggle(server.name, isOn: Binding(get: { server.isPaused }, set: { store.setPaused($0, server: server.name) }))
+                Toggle(server.effectiveStdioMode == "direct" ? "\(server.name) (Live only)" : server.name, isOn: Binding(get: { server.isPaused }, set: { store.setPaused($0, server: server.name) }))
             }
         } label: {
-            FooterLabel(titles: ["Pause a Server Everywhere"]) {
+            FooterLabel(titles: [store.serversToPause.contains { $0.effectiveStdioMode == "direct" } ? "Pause a Server" : "Pause a Server Everywhere"]) {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.detail)

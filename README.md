@@ -117,7 +117,7 @@ web-app  ~/dev/web-app  all agents
 | --- | --- | --- | --- |
 | see if everything works | the first line | **Overview** | `mcpscope status` |
 | turn a server on or off in a repository | its switch | its switch, on the page of the repository | `mcpscope on linear`<br>`mcpscope off linear` |
-| stop a server in every repository | **Pause a Server Everywhere** | **Servers** > the server > **Pause Everywhere** | `mcpscope pause notion`<br>`mcpscope resume notion` |
+| pause a server where MCPScope handles its calls | **Pause a Server Everywhere** | **Servers** > the server > **Pause Everywhere** | `mcpscope pause notion`<br>`mcpscope resume notion` |
 | sign in again | **Sign In** | **Servers** > the server > **Sign In** | `mcpscope login notion` |
 | add a server to MCPScope, or remove it | | **Servers** > **+** > **Add Server…**<br>**Servers** > the server > **More** > **Remove Server…** | `mcpscope add playwright -- npx -y @playwright/mcp`<br>`mcpscope remove playwright` |
 | choose the agents of a repository | | **Agents**, on the page of the repository | `mcpscope agents claude codex` |
@@ -146,10 +146,14 @@ repository. Add `--repo web-app` to choose another. See `mcpscope help` for all 
 
 | You | What happens |
 | --- | --- |
-| turn a server off, or pause it | MCPScope refuses new calls at once. Claude Code and Codex can still list the tools in a running session |
+| turn a server off, or pause it | MCPScope refuses new calls through the service or shim at once. Claude Code and Codex can still list the tools in a running session |
 | turn it on again | Claude Code, Antigravity and OpenCode can use it with the next message. Codex needs a new session |
 | turn on a server that is new in the repository | your agents have it in new sessions |
 | turn a **Live** server on or off | your agents have it, or lose it, at once, also in running sessions |
+
+With `stdio_mode` set to `direct`, a pause reaches only **Live** uses of that server. In other repositories,
+agents run the command themselves. Turn it off in those repositories to stop new chats from using it.
+End existing chats to stop their copies.
 
 On the page of a repository, each server has a menu with two choices. With **In New Sessions**, your agent loads the
 tools of the server when a session starts. With **Live**, your agent has three tools from the entry `mcpscope`, and it

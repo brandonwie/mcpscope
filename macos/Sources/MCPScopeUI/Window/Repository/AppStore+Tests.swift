@@ -52,7 +52,7 @@ extension AppStore {
         if let serviceObstacle { return serviceObstacle }
         if server.signIn == .byAgent { return "Each agent signs in to \(server.name) on its own, so MCPScope cannot test it." }
         if !server.enabled { return "\(server.name) is off here." }
-        if server.isPaused { return "\(server.name) is paused everywhere." }
+        if server.isPaused { return "\(server.name) is paused \(server.pauseScope)." }
         if server.signIn == .required { return "\(server.name) is signed out." }
         if server.signIn == .secretMissing { return "The key of \(server.name) is missing." }
         return server.canTestConnection ? nil : "Agents start \(server.name) on their own, so MCPScope cannot test it."

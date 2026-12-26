@@ -29,6 +29,7 @@ extension AppStore {
     /// The state of a server for all repos. Nil while nothing is wrong with it. When no agent misses the server, its
     /// trouble is no alarm, so the word stands alone.
     public func state(of server: CatalogServerRow) -> ServerState? {
+        if server.isPaused && server.effectiveStdioMode == "direct" { return ServerState("Paused for Live sessions", short: "Live paused", .paused) }
         let state = trouble(with: server)
         return state?.glyph == .problem && use(of: server.name).active.isEmpty ? state.map { ServerState($0.word, short: $0.shortWord) } : state
     }

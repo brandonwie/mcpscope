@@ -117,7 +117,11 @@ private struct FurtherLine: View {
                 LineButton(line: line).buttonStyle(.bordered)
             }
             .frame(minHeight: 24)
-            // Beside the button there is no room for a reason, and the title has already said what does not work.
+            // A pause may leave a direct command running in some repositories.
+            if line.problem?.isPause == true, line.problem?.repos != nil, let detail = line.detail {
+                Text(detail).font(.detail).foregroundStyle(.detail).fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, Theme.gutter + Theme.gap)
+            }
             if let failure = store.failure(of: line) {
                 PlaceLink(line: line) {
                     Text(failure.detail ?? failure.text)
