@@ -45,6 +45,8 @@ extension AppStore {
         if item.missesConfigFiles || item.isAboutConfigFiles {
             // MCPScope leaves files alone that somebody has changed, so another try would end the same way.
             line.repair = item.code == "file_changed" || !filesThatStay(in: slug).isEmpty ? .review : .rewriteFiles
+        } else {
+            line.repair = item.fileRepair
         }
         line.button = line.repair?.title
         return line

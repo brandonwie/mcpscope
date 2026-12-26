@@ -23,7 +23,7 @@ extension AppStore {
     /// status says it itself.
     func fileProblems(in slug: String? = nil) -> [AttentionItem] {
         guard var files = configFiles.value?.files, configFiles.error == nil, !attention.contains(where: \.isAboutConfigFiles) else { return [] }
-        let told = Set(attention.filter(\.missesConfigFiles).compactMap(\.repo)), ofRepo = slug.map { " --repo \($0)" } ?? ""
+        let told = Set(attention.filter { $0.missesConfigFiles || $0.fileRepair != nil }.compactMap(\.repo)), ofRepo = slug.map { " --repo \($0)" } ?? ""
         files.removeAll { told.contains($0.repo) }
         if let slug { files.removeAll { $0.repo != slug } }
         let old = files.filter { $0.state == .outOfDate }, left = files.filter(\.isLeftAlone)

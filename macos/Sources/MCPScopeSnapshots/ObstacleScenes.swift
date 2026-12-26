@@ -30,6 +30,7 @@ extension Scene {
         all += pictures([panel, overview, health, servers("cloudflare-docs")], of: "refused-call", refusedCall)
         all += pictures([panel, overview, health, servers("notion"), repository], of: "beside-t3code", besideT3Code)
         all += pictures([panel, ("window-repository", .window(.repos("api-server")))], of: "old-key", oldKey)
+        all += pictures([repository], of: "old-key-in-files", oldKey)
         all += pictures([panel, overview, health, repository], of: "left-out", leftOut)
         all += codex
         all += meanwhile
