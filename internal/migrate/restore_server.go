@@ -28,18 +28,18 @@ type serverRestore struct {
 }
 
 // RestoreBackup takes back the change behind a backup of any kind.
-func RestoreBackup(stateDir, backupID string) (*RestoreReport, error) {
+func RestoreBackup(stateDir, backupID string, look ...func(all []BackupRecord) error) (*RestoreReport, error) {
 	r, err := newRestoration(stateDir, backupID)
 	if err != nil {
 		return nil, err
 	}
-	switch settings := r.rec.item("manifest"); {
+	switch {
 	case r.rec.item(lostServers) != nil:
-		err = r.restoreServers()
-	case r.rec.Server != "" && settings != nil:
-		err = manifest.WithLock(settings.OriginalPath, serverRestore{r, r.rec.Server}.withKeys)
+		err = r.restoreServers(look...)
+	case r.rec.Server != "" && r.rec.item("manifest") != nil:
+		err = r.locked(serverRestore{r, r.rec.Server}.withKeys, look...)
 	default:
-		return Restore(stateDir, backupID)
+		return Restore(stateDir, backupID, look...)
 	}
 	if err != nil {
 		return nil, err

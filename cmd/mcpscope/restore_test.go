@@ -1,10 +1,15 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
 )
 
@@ -53,6 +58,65 @@ func TestRestoreKeepsLaterWork(t *testing.T) {
 	m := readManifest(t, path)
 	if _, there := m.Repos["mobile-app"]; !there || !m.Repos["web-app"].Servers["notion"].Enabled {
 		t.Errorf("the restore took later work away: %+v", m.Repos)
+	}
+}
+
+// whileItWaits runs a command that waits for the lock of the settings, makes a change in the meantime, and returns what
+// came of the command.
+func whileItWaits(t *testing.T, path, line string, change func()) error {
+	t.Helper()
+	ended := make(chan error, 1)
+	err := manifest.WithLock(path, func() error {
+		go func() { ended <- run(strings.Fields(line)) }()
+		for stacks := make([]byte, 1<<20); len(ended) == 0 && !strings.Contains(string(stacks[:runtime.Stack(stacks, true)]), "manifest.waitForLock("); {
+			time.Sleep(time.Millisecond)
+		}
+		change()
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return <-ended
+}
+
+// Two commands can run at the same moment, such as one of the app and one in a terminal. A restore waits for the other one,
+// and after that it goes by what that one did. It took the same change back twice, or an older one than the last.
+func TestARestoreLooksAgainAfterItWaited(t *testing.T) {
+	for _, c := range []struct {
+		name, says string
+		other      func(rec *migrate.BackupRecord)
+	}{
+		{"another restore of it", "the last change is taken back already", func(rec *migrate.BackupRecord) { rec.RestoredAt = rec.CreatedAt }},
+		{"another change", "another command made a change just now (connected mobile-app)", func(rec *migrate.BackupRecord) {
+			rec.ID, rec.RepoSlug, rec.CreatedAt = rec.ID+"-later", "mobile-app", time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home := testHome(t)
+			path := saveFixture(t, home)
+			t.Chdir(home)
+			succeeds(t, "adopt api-server --servers notion")
+			list, err := migrate.ListBackups(home)
+			if err != nil || len(list) != 1 {
+				t.Fatalf("%+v, %v", list, err)
+			}
+			err = whileItWaits(t, path, "restore --last", func() {
+				rec := list[0]
+				c.other(&rec)
+				raw, err := json.Marshal(rec)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, filepath.Join(manifest.BackupsDir(home), rec.ID, "receipt.json"), string(raw))
+			})
+			if err == nil || !strings.Contains(err.Error(), c.says) {
+				t.Errorf("got %v, want %s", err, c.says)
+			}
+			if _, connected := readManifest(t, path).Repos["api-server"]; !connected {
+				t.Error("the restore took something back")
+			}
+		})
 	}
 }
 

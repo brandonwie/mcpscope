@@ -127,27 +127,55 @@ type restoredRepo struct {
 
 // Restore takes back the change behind a backup, as the table above says. Everything goes back or
 // nothing: after an error, all is as it was before the restore.
-func Restore(stateDir, backupID string) (*RestoreReport, error) {
+func Restore(stateDir, backupID string, look ...func(all []BackupRecord) error) (*RestoreReport, error) {
 	r, err := newRestoration(stateDir, backupID)
 	if err != nil {
 		return nil, err
 	}
-	run := r.run
-	if vault := r.rec.item("vault"); vault != nil {
-		run = func() error { return r.withKeyStore(vault) }
-	}
 	// The manifest lock comes first, as in an import, so that the two cannot wait for each other.
-	if m := r.rec.item("manifest"); m != nil {
-		inner := run
-		run = func() error { return manifest.WithLock(m.OriginalPath, inner) }
-	}
-	if err := run(); err != nil {
+	err = r.locked(func() error {
+		if vault := r.rec.item("vault"); vault != nil {
+			return r.withKeyStore(vault)
+		}
+		return r.run()
+	}, look...)
+	if err != nil {
 		return nil, err
 	}
 	return r.rep, nil
 }
 
-// newRestoration returns a restore that has not begun. Its run needs the lock of the settings.
+// locked does the work of a restore with the lock of the settings. Until now the change behind the backup can have been
+// at work, or another restore. So what somebody read before that only tells which lock it is: the backup is read again,
+// and look gets all of them as they are now. Its error stops the restore.
+func (r *restoration) locked(work func() error, look ...func(all []BackupRecord) error) error {
+	return manifest.WithLock(r.rec.lock(), func() error {
+		all, err := ListBackups(r.state)
+		for _, ask := range look {
+			if err == nil {
+				err = ask(all)
+			}
+		}
+		if err == nil {
+			r.rec, err = readReceipt(r.state, r.rec.ID)
+		}
+		if err != nil {
+			return err
+		}
+		return work()
+	})
+}
+
+// lock returns the settings whose lock everybody holds who works with a backup.
+func (rec *BackupRecord) lock() string {
+	if m := rec.item("manifest"); m != nil {
+		return m.OriginalPath
+	}
+	return cmp.Or(rec.ManifestPath, manifest.DefaultManifestPath())
+}
+
+// newRestoration returns a restore that has not begun. Its run needs the lock of the settings, and what the backup says
+// counts only with that lock: see locked.
 func newRestoration(stateDir, backupID string) (*restoration, error) {
 	if stateDir == "" {
 		stateDir = manifest.DefaultStateDir()
