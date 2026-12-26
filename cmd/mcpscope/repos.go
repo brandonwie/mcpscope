@@ -252,6 +252,7 @@ type newRepo struct {
 	dir, slug, agents, fromConfig string
 	servers, confirm              []string
 	render                        bool
+	chosen                        []string // the flags again, for the commands that it prints
 
 	before, after    *manifest.Manifest
 	backup           string
@@ -374,6 +375,7 @@ func (r *newRepo) add(path string) (rendered *renderer.Report, err error) {
 		if r.before, err = loadOrNew(path); err != nil { // apply works on the maps of m
 			return err
 		}
+		r.chosen = migrate.Chosen(r.confirm, r.slug, splitList(r.agents), r.servers, r.fromConfig)
 		if err := r.apply(m); err != nil {
 			return err
 		}
@@ -383,7 +385,7 @@ func (r *newRepo) add(path string) (rendered *renderer.Report, err error) {
 		var agents []string // those that it has, and those that leave
 		if r.render {
 			agents = append(slices.Clone(m.Repos[r.slug].Vendors), r.before.Repos[r.slug].Vendors...)
-			pre, err := renderer.Render(m, renderer.Options{RepoFilter: r.slug, DryRun: true})
+			pre, err := renderer.Render(m, renderer.Options{RepoFilter: r.slug, DryRun: true, Chosen: r.chosen})
 			if err != nil {
 				return err
 			}
@@ -441,7 +443,7 @@ func (r *newRepo) losesNothing(path string, m *manifest.Manifest) error {
 
 // write brings the config files up to date. An agent that left loses the entries of MCPScope.
 func (r *newRepo) write(m *manifest.Manifest, opts renderer.Options) (*renderer.Report, error) {
-	opts.RepoFilter, opts.EnsureExclude = r.slug, true
+	opts.RepoFilter, opts.EnsureExclude, opts.Chosen = r.slug, true, r.chosen
 	rendered, err := renderer.Render(m, opts)
 	leaving := except(r.before.Repos[r.slug].Vendors, m.Repos[r.slug].Vendors)
 	if err != nil || len(leaving) == 0 {
