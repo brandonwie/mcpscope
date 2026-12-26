@@ -10,7 +10,8 @@ extension MCPScopeSmoke {
         let checks: [@MainActor () async throws -> Void] = [
             checkStoppedScan, checkStoppedPlans, checkPlanFromOlderScan, checkChoiceDuringCheck, checkScanDuringChange,
             checkListFromBeforeImport, checkHealthFromBeforeTrust, checkOneLoadForMany, checkBusyService, checkSetupDuringRead,
-            checkTwoStarts, checkActivityRetries, checkTestBeforePauseTest,
+            checkTwoStarts, checkQuickModes, checkActivityRetries, checkTestBeforePauseTest, checkUndoOfReplacedServer,
+            checkUndoAfterRemoval, checkReplacedServer,
         ]
         for check in checks { try await check() }
     }
@@ -248,6 +249,33 @@ extension MCPScopeSmoke {
 
     // MARK: Switches and tests
 
+    /// Somebody adds a server for new sessions and wants it live at once. The answers come one after the other.
+    private static func checkQuickModes() async throws {
+        let cli = FakeBackend(), store = await store(cli)
+        func isLate() -> Bool { store.waitsForNewSession("sentry", in: "web-app") }
+        cli.held = ["toggle"]
+        store.setServer("sentry", in: "web-app", on: true)
+        let live = store.setServer("sentry", in: "web-app", on: true, exposure: .gateway)
+        cli.release()
+        await live.value
+        try expect(store.repo("web-app")?.servers.first { $0.name == "sentry" }?.isGateway == true && !isLate(), "live, and not from the next session")
+
+        // The second one fails, so the first one counts.
+        cli.gateway = []
+        cli.held = ["toggle"]
+        cli.calls = []
+        let off = store.setServer("notion", in: "web-app", on: false)
+        let other = store.setServer("notion", in: "web-app", on: true, exposure: .gateway)
+        try await eventually("the first switch") { cli.calls.contains { $0.hasPrefix("toggle") } }
+        cli.release(keeping: ["toggle"])
+        try await eventually("the second switch") { cli.calls.filter { $0.hasPrefix("toggle") }.count == 2 }
+        cli.failures["toggle"] = "the file is in Git"
+        cli.release()
+        await off.value
+        await other.value
+        try expect(isOn(store, "notion", "web-app") == false && store.waitsForNewSession("notion", in: "web-app"), "what the first switch has done")
+    }
+
     /// Try Again twice: the first answer comes last.
     private static func checkActivityRetries() async throws {
         let cli = FakeBackend(), store = await store(cli)
@@ -291,5 +319,77 @@ extension MCPScopeSmoke {
         await pause.value
         let test = store.connectionTest(of: "notion", in: "web-app")
         try expect(!test.isLoading && test.value != nil, "its result")
+    }
+
+    // MARK: Names of something else
+
+    /// Another program puts a server with another address in the place of the one that the user has switched. No status has told it yet.
+    private static func checkUndoOfReplacedServer() async throws {
+        let news = "notion got another address in the meantime, \(new) in place of \(old), so nothing changed."
+        let cases: [(what: String, act: @MainActor (AppStore) -> Task<Void, Never>, never: String)] = [
+            ("a switch", { $0.setServer("notion", in: "web-app", on: false) }, "toggle web-app notion on native"),
+            ("a pause", { $0.setPaused(true, server: "notion") }, "kill notion off"),
+            ("an added server", { $0.setServer("sentry", in: "web-app", on: true) }, "off web-app sentry"),
+        ]
+        for (what, act, never) in cases {
+            let cli = FakeBackend(), store = await store(cli)
+            cli.serverFacts["sentry"] = ["url": old]
+            await store.refresh().value
+            await act(store).value
+            cli.serverFacts["notion"] = ["url": new]
+            cli.serverFacts["sentry"] = ["url": new]
+            store.undoLastSwitch()
+            let busy = [PendingItem.server("notion")] + ["notion", "sentry"].map { .serverInRepo(server: $0, repo: "web-app") }
+            try await eventually("the end of the undo of \(what)") { !busy.contains(where: store.isPending) }
+            try expect(!cli.calls.contains(never), "nothing is sent about \(what): \(cli.calls)")
+            try expect(store.notices.last?.kind == .warning
+                       && store.notices.last?.text == news.replacingOccurrences(of: "notion got", with: what == "an added server" ? "sentry got" : "notion got"),
+                       "the reason for \(what): \(store.notices)")
+        }
+
+        // The same server is still there, and Undo works as before.
+        let cli = FakeBackend(), store = await store(cli)
+        await store.setServer("sentry", in: "web-app", on: true).value
+        store.undoLastSwitch()
+        try await eventually("a server that has left again") { cli.calls.contains("off web-app sentry") && isOn(store, "sentry", "web-app") == nil }
+    }
+
+    /// What the app has removed itself takes everything with it that somebody could still press.
+    private static func checkUndoAfterRemoval() async throws {
+        let cli = FakeBackend(), store = await store(cli, host: FakeHost())
+        store.surfaceAppeared(.window)
+        await store.setServer("notion", in: "web-app", on: false).value
+        cli.failures["toggle"] = "the file is in Git"
+        await store.setServer("notion", in: "docs-site", on: false).value
+        cli.failures = [:]
+        try expect(store.lastSwitch != nil && store.waitsForNewSession("notion", in: "web-app") && store.notices.count == 1, "a switch, and one that failed")
+        store.askToRemoveServer("notion")
+        store.accept(try value(of: store.confirmation))
+        try await eventually("a removed server") { store.server("notion") == nil && !store.isPending(.server("notion")) }
+        try expect(store.lastSwitch == nil, "no Undo for a server that is gone: \(store.lastSwitch?.text ?? "")")
+        // A new one gets the old name.
+        cli.on["web-app"]?["notion"] = false
+        await store.refresh().value
+        try expect(!store.waitsForNewSession("notion", in: "web-app"), "nothing waits for a new session")
+        try expect(!store.notices.contains { $0.kind == .error }, "no old error at the new server: \(store.notices)")
+        try expect(store.notices.last?.text == "Removed notion.", "the message about the removal, with its Undo: \(store.notices)")
+
+        await store.setServer("linear", in: "web-app", on: false).value
+        store.askToDisconnect("web-app", removingFiles: false)
+        store.accept(try value(of: store.confirmation))
+        try await eventually("a disconnected repository") { store.repo("web-app") == nil && !store.isPending(.repo("web-app")) }
+        try expect(store.lastSwitch == nil, "no Undo in a repository that is gone: \(store.lastSwitch?.text ?? "")")
+    }
+
+    /// Another program has replaced a server, and the status tells it.
+    private static func checkReplacedServer() async throws {
+        let cli = FakeBackend(), store = await store(cli)
+        await store.setServer("notion", in: "web-app", on: false).value
+        await store.testConnection(of: "notion", in: "docs-site").value
+        try expect(store.connectionTest(of: "notion", in: "docs-site").value != nil && store.lastSwitch != nil, "a test and a switch")
+        cli.serverFacts["notion"] = ["url": new]
+        await store.refresh().value
+        try expect(store.connectionTest(of: "notion", in: "docs-site").value == nil, "no result of the other server")
+        try expect(store.lastSwitch == nil && !store.waitsForNewSession("notion", in: "web-app"), "nothing to take back")
     }
 }

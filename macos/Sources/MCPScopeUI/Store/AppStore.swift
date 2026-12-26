@@ -110,7 +110,7 @@ public final class AppStore {
     var switches: [SwitchUndo] = []
     /// The switch whose message the user has seen. It must not come back on the next page. Undo still works.
     var seenSwitch: SwitchUndo.ID?
-    var newSessionSwitches: Set<ServerInRepo> = []
+    private(set) var newSessionSwitches: Set<ServerInRepo> = []
     /// The server whose key the user wants to enter. The Servers page shows the form and sets it to nil.
     public var keyRequest: String?
 
@@ -147,6 +147,8 @@ public final class AppStore {
         var snapshot: StatusSnapshot?
         var service: ServiceStatus?
         var cliLink: CLILinkStatus?
+        /// The servers whose last switch only new sessions of the agents see.
+        var newSessionSwitches: Set<ServerInRepo> = []
     }
     typealias Edit = (inout Facts) -> Void
 
@@ -259,7 +261,8 @@ public final class AppStore {
     /// Call it when the panel or a window becomes visible. The store then refreshes at once.
     public func surfaceAppeared(_ surface: Surface) {
         visible.insert(surface)
-        newSessionSwitches = []
+        confirmed.newSessionSwitches = []
+        publish()
         reload(includingSetup: true)
     }
 
@@ -381,6 +384,7 @@ extension AppStore {
         set(\.snapshot, facts.snapshot)
         set(\.service, facts.service)
         set(\.cliLink, facts.cliLink)
+        set(\.newSessionSwitches, facts.newSessionSwitches)
         forgetOldTests()
     }
 
@@ -545,6 +549,7 @@ extension AppStore {
     }
 
     private func accept(_ answer: StatusSnapshot) {
+        let last = lastUpdated
         loadError = nil
         lastUpdated = Date()
         guard !isOutdated(answer) else { return }
@@ -558,6 +563,7 @@ extension AppStore {
         let before = confirmed.snapshot?.attention ?? []
         if fresh.brokerReachable { whyItEnded = nil }
         noticeStart(of: fresh)
+        forgetReplaced(in: fresh, since: last)
         confirmed.snapshot = fresh
         publish()
         let solved = before.filter { old in !fresh.attention.contains { $0.id == old.id } }

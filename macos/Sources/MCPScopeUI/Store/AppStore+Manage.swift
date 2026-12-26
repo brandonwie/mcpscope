@@ -121,15 +121,21 @@ extension AppStore {
 
 extension AppStore {
     /// Takes a server off the list of a repo. Off alone keeps it in the list.
+    /// - Parameter seen: What the user has added before, for Undo.
     @discardableResult
-    public func takeOff(_ server: String, from slug: String) -> Task<Void, Never> {
+    public func takeOff(_ server: String, from slug: String, since seen: Seen? = nil) -> Task<Void, Never> {
         let item = PendingItem.serverInRepo(server: server, repo: slug)
         let row = repo(slug)?.servers.first { $0.name == server }
         let undo = SwitchUndo(text: "\(server) is no longer in \(slug)", item: item,
-                              before: .server(server, repo: slug, wasOn: row?.enabled, exposure: row?.exposure.flatMap(Exposure.init)))
+                              before: .server(server, repo: slug, wasOn: row?.enabled, exposure: row?.exposure.flatMap(Exposure.init)),
+                              seen: self.seen(item))
         remember(undo)
-        return change(item, failure: "Could not take \(server) off \(slug)", edit: { $0.snapshot?.takeOff(server, from: slug) }) { [self] in
+        return change(item, failure: "Could not take \(server) off \(slug)", edit: {
+            $0.snapshot?.takeOff(server, from: slug)
+            $0.newSessionSwitches.remove(ServerInRepo(server: server, repo: slug))
+        }) { [self] in
             do {
+                try await checkNothingElse(since: seen)
                 try await backend.takeOff(server: server, repo: slug)
             } catch {
                 forget(undo)

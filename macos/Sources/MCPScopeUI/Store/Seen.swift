@@ -17,7 +17,7 @@ public struct Seen: Equatable, Sendable {
     var account: String?
     /// The name that the user gave to the account. With another one, the service ends an open sign-in.
     fileprivate var accountName: String?
-    fileprivate var folder: String?
+    fileprivate(set) var folder: String?
     /// The user has told Codex not to trust the folder.
     fileprivate var isRefusal: Bool?
 
@@ -75,7 +75,14 @@ extension AppStore {
         return news
     }
 
-    private func seen(_ item: PendingItem, in status: StatusSnapshot?) -> Seen {
+    /// Ends an Undo when something else has the name by now, and says what is there.
+    func checkNothingElse(since seen: Seen?) async throws {
+        guard let seen, let news = try await whatChanged(since: seen) else { return }
+        post(.warning, news, about: seen.item)
+        throw CancellationError()
+    }
+
+    func seen(_ item: PendingItem, in status: StatusSnapshot?) -> Seen {
         var seen = Seen(item: item)
         switch item {
         case let .server(name): seen.server = name
