@@ -9,9 +9,10 @@ extension MCPScopeSmoke {
     static func checkOrderOfAnswers() async throws {
         let checks: [@MainActor () async throws -> Void] = [
             checkStoppedScan, checkStoppedPlans, checkPlanFromOlderScan, checkChoiceDuringCheck, checkScanDuringChange,
-            checkListFromBeforeImport, checkHealthFromBeforeTrust, checkOneLoadForMany, checkBusyService, checkSetupDuringRead,
-            checkTwoStarts, checkQuickModes, checkActivityRetries, checkTestBeforePauseTest, checkUndoOfReplacedServer,
-            checkUndoAfterRemoval, checkReplacedServer,
+            checkListFromBeforeImport, checkHealthFromBeforeTrust, checkOneLoadForMany, checkBusyService, checkSetupDuringRead, checkTwoStarts,
+            checkQuickModes, checkActivityRetries, checkTestBeforePauseTest, checkUndoOfReplacedServer, checkUndoAfterRemoval,
+            checkReplacedServer, checkQuitAfterChanges, checkSlowQuit, checkQuitWithService,
+            checkEndOfSession,
         ]
         for check in checks { try await check() }
     }
@@ -391,5 +392,106 @@ extension MCPScopeSmoke {
         await store.refresh().value
         try expect(store.connectionTest(of: "notion", in: "docs-site").value == nil, "no result of the other server")
         try expect(store.lastSwitch == nil && !store.waitsForNewSession("notion", in: "web-app"), "nothing to take back")
+    }
+
+    // MARK: The end of the app
+
+    /// The app ends when everything is written that the person has seen on the screen.
+    private static func checkQuitAfterChanges() async throws {
+        let cli = FakeBackend(), host = FakeHost(), store = await store(cli, host: host)
+        let now = await store.finishChanges()
+        try expect(now && host.opened.isEmpty, "nothing to wait for")
+
+        cli.held = ["toggle"]
+        store.setServer("notion", in: "web-app", on: false)
+        store.setServer("linear", in: "web-app", on: false)
+        let quit = Task { await store.finishChanges() }
+        try await eventually("the first switch") { cli.waits }
+        // The panel can open again meanwhile.
+        store.setServer("playwright", in: "web-app", on: true)
+        cli.release()
+        let works = await quit.value
+        try expect(works && cli.on["web-app"] == ["notion": false, "linear": false, "playwright": true] && host.opened.isEmpty,
+                   "every switch is written: \(cli.on["web-app"] ?? [:])")
+
+        cli.held = ["toggle"]
+        store.setServer("notion", in: "web-app", on: true)
+        let other = Task { await store.finishChanges() }
+        try await eventually("a slow switch") { cli.waits }
+        cli.failures["toggle"] = "the disk is full"
+        cli.release()
+        let stays = await other.value
+        try expect(!stays && host.opened == ["window"] && store.notices.last?.detail == "the disk is full",
+                   "the app stays and says why: \(host.opened), \(store.notices)")
+
+        // A question changes nothing before its answer.
+        (cli.failures, cli.risks, host.opened) = ([:], ["prune"], [])
+        await store.scan(folder: URL(fileURLWithPath: "/tmp/dev")).value
+        store.connect(try found(store))
+        let third = await store.finishChanges()
+        try expect(!third && store.confirmation != nil && host.opened.contains("window"), "the app stays for a question: \(host.opened)")
+    }
+
+    /// "Keep Service Running and Quit", but the service of launchd ends as soon as it starts.
+    private static func checkQuitWithService() async throws {
+        let cli = FakeBackend(), daemon = FakeDaemon(cli), host = FakeHost(), store = await store(cli, daemon: daemon, host: host)
+        cli.held = ["install"]
+        let on = store.setKeepsRunning(true), quit = Task { await store.finishChanges() }
+        try await eventually("an install") { cli.calls.contains("install") }
+        (cli.isInstalled, daemon.canStart) = (true, false)
+        cli.failures["install"] = "the service is installed, but it does not answer"
+        cli.release()
+        let works = await quit.value
+        await on.value
+        try expect(!works && host.opened == ["window"] && store.keepsRunning && store.overall == .stopped && store.notices.last?.kind == .error,
+                   "the app stays without a service: \(works), \(host.opened), \(store.overall)")
+
+        (cli.failures, daemon.canStart, host.opened) = ([:], true, [])
+        store.setKeepsRunning(true)
+        let second = await store.finishChanges()
+        try expect(second && host.opened.isEmpty && cli.isRunning, "a service that goes on without the app")
+    }
+
+    /// The panel closes with Quit. So after a moment the window says why the app is still there.
+    private static func checkSlowQuit() async throws {
+        let cli = FakeBackend(), host = FakeHost()
+        var timing = AppStore.Timing()
+        timing.quit = .milliseconds(20)
+        let store = await store(cli, host: host, timing: timing)
+        cli.held = ["toggle"]
+        store.setServer("notion", in: "web-app", on: false)
+        let quit = Task { await store.finishChanges() }
+        try await eventually("the window") { host.opened == ["window"] }
+        try expect(store.notices.map(\.text) == ["MCPScope quits as soon as your last changes are written."], "the reason: \(store.notices)")
+        cli.release()
+        let works = await quit.value
+        try expect(works && host.opened == ["window"] && store.notices.isEmpty, "the app goes after the change")
+    }
+
+    /// The Mac shuts down and waits for nobody. The next start tells what is missing, and only once.
+    private static func checkEndOfSession() async throws {
+        let cli = FakeBackend(), defaults = MemoryDefaults(), store = await store(cli, defaults: defaults)
+        try expect(!store.isChanging, "nothing to write")
+        cli.failures["kill"] = "the disk is full"
+        await store.setPaused(true, server: "linear").value
+        let end = Date()
+        await store.setPaused(true, server: "notion").value
+        cli.held = ["toggle"]
+        store.setServer("notion", in: "web-app", on: false)
+        try expect(store.isChanging, "a switch that is not written")
+        store.stop(sessionEnded: end)
+
+        // The first error was on the screen for the user before.
+        let next = AppStore(backend: FakeBackend(), preferences: AppPreferences(defaults: defaults))
+        next.start()
+        try expect(next.notices.map(\.kind) == [.error] && next.notices.first?.detail
+                   == "Could not pause notion.\nCould not turn notion off in web-app.", "what the last run could not write: \(next.notices)")
+        try expect(PanelModel(store: next).otherFailures.count == 1, "the panel tells it too")
+        next.stop()
+        let third = AppStore(backend: FakeBackend(), preferences: AppPreferences(defaults: defaults))
+        third.start()
+        try expect(third.notices.isEmpty, "nothing to tell: \(third.notices)")
+        third.stop()
+        cli.release()
     }
 }

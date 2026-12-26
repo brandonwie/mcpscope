@@ -43,9 +43,8 @@ extension AppStore {
     /// Whether to offer that toggle. Not for an app on a private state folder.
     public var canKeepRunning: Bool { daemon?.supportsLaunchAgent ?? false }
 
-    /// Keeps the service running without the app, or lets it stop together with the app. The task ends
-    /// when the service answers again, so an app that wants to quit can wait for it and then read
-    /// `keepsRunning`.
+    /// Keeps the service running without the app, or lets it stop together with the app. The change ends
+    /// when the service answers again, so an app that wants to quit can wait with `finishChanges()`.
     @discardableResult
     public func setKeepsRunning(_ on: Bool) -> Task<Void, Never> {
         guard let daemon, daemon.supportsLaunchAgent else { return Task {} }

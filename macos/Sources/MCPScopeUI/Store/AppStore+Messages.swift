@@ -114,12 +114,14 @@ extension AppStore {
         // The panel cannot show a question: a dialog takes the focus from the panel, and that closes it.
         let isInWindow = visible.contains(.window) && !visible.contains(.panel)
         if !isInWindow { show(place(of: item)) }
-        let open = [confirmation].compactMap { $0 } + waitingQuestions
-        guard !open.contains(where: { $0.title == title && $0.item == item }) else { return }
+        guard !questions.contains(where: { $0.title == title && $0.item == item }) else { return }
         waitingQuestions.append(Confirmation(title: title, message: (news.map { $0 + "\n\n" } ?? "") + message, command: command, button: button,
                                              isDestructive: isDestructive, hasNews: news != nil, item: item, action: action))
         askNext()
     }
+
+    /// The open question and those that wait behind it.
+    var questions: [Confirmation] { [confirmation].compactMap { $0 } + waitingQuestions }
 
     /// Only when the window has let go of the last question. Otherwise macOS keeps the text of that one on the screen and gives it
     /// the button of the new one.

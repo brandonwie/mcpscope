@@ -142,7 +142,7 @@ public final class AppStore {
 
     // MARK: - Machinery
 
-    /// What the CLI has confirmed. The public properties are this plus `edits`.
+    /// What the CLI has confirmed. The public properties are this plus the edits of `openChanges`.
     struct Facts {
         var snapshot: StatusSnapshot?
         var service: ServiceStatus?
@@ -163,8 +163,9 @@ public final class AppStore {
     @ObservationIgnored let timing: Timing
 
     @ObservationIgnored var confirmed = Facts()
-    /// Switches that show their new position before the CLI has answered, oldest first.
-    @ObservationIgnored private var edits: [(id: Int, apply: Edit)] = []
+    /// The changes that wait or run, oldest first. A switch shows its new position already, and `failure` says what is missing
+    /// when the change never ends.
+    @ObservationIgnored private var openChanges: [(id: Int, edit: Edit?, failure: String)] = []
     private var pending: [PendingItem: Int] = [:]
     var signIns: [String: OpenSignIn] = [:]
     @ObservationIgnored var signInTimers: [String: Task<Void, Never>] = [:]
@@ -231,6 +232,7 @@ public final class AppStore {
     public func start() -> Task<Void, Never> {
         if let starting { return starting }
         if daemon != nil { serviceStarts += 1 }
+        tellUnfinishedChanges()
         let first = reload(includingSetup: true)
         let task = Task {
             await bringUp()
@@ -250,12 +252,32 @@ public final class AppStore {
         whyItEnded = daemon?.whyItEnded
     }
 
-    /// Stops the listener and the timers. Call it when the app quits. A change that already runs still
-    /// finishes.
-    public func stop() {
+    /// Stops the listener and the timers. Call it when the app quits, after `finishChanges()`.
+    /// - Parameter end: When the user began to log out or to shut the Mac down. Then the app has to go before every change is
+    ///   written, and nobody reads why one did not work. The next start tells both.
+    public func stop(sessionEnded end: Date? = nil) {
         for task in [starting, listening, polling, debounce, settling] { task?.cancel() }
         (starting, listening, polling, debounce, settling) = (nil, nil, nil, nil, nil)
         cancelScan()
+        let failed = end.map { end in notices.filter { $0.kind == .error && $0.date >= end }.map(\.text) } ?? []
+        preferences.unfinishedChanges = failed + openChanges.map { $0.failure + "." }
+    }
+
+    private func tellUnfinishedChanges() {
+        let changes = preferences.unfinishedChanges
+        guard !changes.isEmpty else { return }
+        preferences.unfinishedChanges = []
+        let isOne = changes.count == 1
+        post(.error, "MCPScope had to quit during your last \(isOne ? "change" : "changes"). Check if you have to repeat \(isOne ? "it" : "them").",
+             detail: changes.joined(separator: "\n"))
+    }
+
+    /// Some changes are not written yet.
+    public var isChanging: Bool { !openChanges.isEmpty }
+
+    /// Returns when all changes are written or have failed, also those that begin meanwhile.
+    func changesEnd() async {
+        while isChanging { await lastChange?.value }
     }
 
     /// Call it when the panel or a window becomes visible. The store then refreshes at once.
@@ -361,6 +383,8 @@ extension AppStore {
         public var serviceStart: Duration = .seconds(10)
         /// How long the store waits for the user to finish a sign-in in the browser.
         public var signIn: Duration = .seconds(300)
+        /// How long a quit waits for the last changes before the window opens and says so.
+        public var quit: Duration = .seconds(1)
         public init() {}
     }
 }
@@ -371,7 +395,7 @@ extension AppStore {
     /// Shows what is confirmed plus the switches that still wait for the CLI.
     func publish() {
         var facts = confirmed
-        for edit in edits { edit.apply(&facts) }
+        for change in openChanges { change.edit?(&facts) }
         if isServiceNew { facts.snapshot?.attention.removeAll(where: \.isAboutUnknownServer) }
         if let whyItEnded { facts.snapshot?.attention.sayWhyItEnded(whyItEnded) }
         func set<T: Equatable>(_ property: ReferenceWritableKeyPath<AppStore, T>, _ value: T) {
@@ -412,10 +436,8 @@ extension AppStore {
         removeNotices(about: item)
         begin(item)
         let id = nextID()
-        if let edit {
-            edits.append((id, edit))
-            publish()
-        }
+        openChanges.append((id, edit, failure))
+        if edit != nil { publish() }
         let previous = lastChange
         let run = Task {
             await previous?.value
@@ -425,7 +447,7 @@ extension AppStore {
             } catch {
                 report(error, as: failure, about: item)
             }
-            edits.removeAll { $0.id == id }
+            openChanges.removeAll { $0.id == id }
             changesDone += 1
             forgetTests(after: item)
             publish()
