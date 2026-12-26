@@ -36,7 +36,7 @@ extension AppStore {
         await changesEnd()
         late.cancel()
         dismiss(news)
-        let hasNews = notices.contains { [.warning, .error].contains($0.kind) && $0.date >= start }
+        let hasNews = notices.contains { $0.isBadNews && $0.date >= start }
         guard hasNews || questions.contains(where: { !asked.contains($0.id) }) else { return true }
         host?.openWindow()
         return false

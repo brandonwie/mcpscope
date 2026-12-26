@@ -259,7 +259,7 @@ public final class AppStore {
         for task in [starting, listening, polling, debounce, settling] { task?.cancel() }
         (starting, listening, polling, debounce, settling) = (nil, nil, nil, nil, nil)
         cancelScan()
-        let failed = end.map { end in notices.filter { $0.kind == .error && $0.date >= end }.map(\.text) } ?? []
+        let failed = end.map { end in notices.filter { $0.isBadNews && $0.date >= end }.map(\.text) } ?? []
         preferences.unfinishedChanges = failed + openChanges.map { $0.failure + "." }
     }
 
@@ -541,16 +541,15 @@ extension AppStore {
 
     /// False when a change has ended meanwhile. The answer can be from before it, so somebody has to ask again.
     private func readState() async -> Bool {
-        let changesBefore = changesDone
+        let changesBefore = changesDone, hadTimer = needsTimer
         do {
             let fresh = try await readStatus()
             guard changesBefore == changesDone else { return false }
             accept(fresh)
         } catch {
-            let isNew = loadError == nil
             loadError = describe(error)
-            if isNew, connection == .live { poll() }
         }
+        if needsTimer, !hadTimer { poll() }
         guard wantsSetup else { return true }
         // Who asks from now on wants a newer answer than this one.
         wantsSetup = false
@@ -706,6 +705,7 @@ extension AppStore {
         }
     }
 
-    /// No event of the stream says that a damaged state can be read again.
-    private var needsTimer: Bool { connection != .live || loadError != nil }
+    /// No event of the stream says that a damaged state can be read again, or that a service answers again that only stood still
+    /// for some seconds.
+    private var needsTimer: Bool { connection != .live || loadError != nil || confirmed.snapshot?.brokerReachable == false }
 }

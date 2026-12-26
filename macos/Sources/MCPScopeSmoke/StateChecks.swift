@@ -9,7 +9,7 @@ extension MCPScopeSmoke {
     static func checkOrderOfAnswers() async throws {
         let checks: [@MainActor () async throws -> Void] = [
             checkStoppedScan, checkStoppedPlans, checkPlanFromOlderScan, checkChoiceDuringCheck, checkScanDuringChange,
-            checkListFromBeforeImport, checkHealthFromBeforeTrust, checkOneLoadForMany, checkBusyService, checkSetupDuringRead, checkTwoStarts,
+            checkListFromBeforeImport, checkHealthFromBeforeTrust, checkOneLoadForMany, checkBusyService, checkStalledService, checkSetupDuringRead, checkTwoStarts,
             checkQuickModes, checkActivityRetries, checkTestBeforePauseTest, checkUndoOfReplacedServer, checkUndoAfterRemoval,
             checkReplacedServer, checkQuitAfterChanges, checkSlowQuit, checkQuitWithService,
             checkEndOfSession,
@@ -182,6 +182,27 @@ extension MCPScopeSmoke {
 
     // MARK: The state
 
+    /// The service stands still for some seconds, so the status says that it does not run. The stream of changes stays open and
+    /// says nothing, also not when the service goes on.
+    private static func checkStalledService() async throws {
+        var timing = AppStore.Timing()
+        (timing.poll, timing.hiddenPoll) = (.milliseconds(20), .milliseconds(20))
+        let cli = FakeBackend(), store = await store(cli, timing: timing)
+        await store.start().value
+        cli.send(.hello(DaemonInfo(instanceID: "first", revision: 1)))
+        try await eventually("a live connection") { store.connection == .live }
+        cli.isRunning = false
+        await store.refresh().value
+        try expect(store.overall == .stopped && store.connection == .live, "no answer from the service: \(store.overall)")
+        cli.isRunning = true
+        try await eventually("a service that answers again") { store.overall == .fine }
+        try await Task.sleep(for: .milliseconds(100))
+        let reads = cli.count("status")
+        try await Task.sleep(for: .milliseconds(100))
+        try expect(cli.count("status") == reads, "no further look while the stream works")
+        store.stop()
+    }
+
     /// The service reports something new during each look at the state. A change still has an end.
     private static func checkBusyService() async throws {
         let cli = FakeBackend()
@@ -302,7 +323,7 @@ extension MCPScopeSmoke {
         cli.failures["activity"] = "no answer"
         cli.release()
         await newer.value
-        try expect(store.activity.error == "no answer" && !store.activity.isLoading, "the error of the newest look")
+        try expect(store.activity.error == "No answer" && !store.activity.isLoading, "the error of the newest look")
     }
 
     /// The test of a pause takes the place of a test that still runs.
@@ -330,7 +351,7 @@ extension MCPScopeSmoke {
         let cases: [(what: String, act: @MainActor (AppStore) -> Task<Void, Never>, never: String)] = [
             ("a switch", { $0.setServer("notion", in: "web-app", on: false) }, "toggle web-app notion on native"),
             ("a pause", { $0.setPaused(true, server: "notion") }, "kill notion off"),
-            ("an added server", { $0.setServer("sentry", in: "web-app", on: true) }, "off web-app sentry"),
+            ("an added server", { $0.setServer("sentry", in: "web-app", on: true) }, "take off web-app sentry"),
         ]
         for (what, act, never) in cases {
             let cli = FakeBackend(), store = await store(cli)
@@ -352,7 +373,7 @@ extension MCPScopeSmoke {
         let cli = FakeBackend(), store = await store(cli)
         await store.setServer("sentry", in: "web-app", on: true).value
         store.undoLastSwitch()
-        try await eventually("a server that has left again") { cli.calls.contains("off web-app sentry") && isOn(store, "sentry", "web-app") == nil }
+        try await eventually("a server that has left again") { cli.calls.contains("take off web-app sentry") && isOn(store, "sentry", "web-app") == nil }
     }
 
     /// What the app has removed itself takes everything with it that somebody could still press.
@@ -421,7 +442,7 @@ extension MCPScopeSmoke {
         cli.failures["toggle"] = "the disk is full"
         cli.release()
         let stays = await other.value
-        try expect(!stays && host.opened == ["window"] && store.notices.last?.detail == "the disk is full",
+        try expect(!stays && host.opened == ["window"] && store.notices.last?.detail == "The disk is full",
                    "the app stays and says why: \(host.opened), \(store.notices)")
 
         // A question changes nothing before its answer.
@@ -476,6 +497,8 @@ extension MCPScopeSmoke {
         await store.setPaused(true, server: "linear").value
         let end = Date()
         await store.setPaused(true, server: "notion").value
+        cli.outdated = "web-app: permission denied"
+        await store.setServer("linear", in: "web-app", on: false).value
         cli.held = ["toggle"]
         store.setServer("notion", in: "web-app", on: false)
         try expect(store.isChanging, "a switch that is not written")
@@ -485,7 +508,8 @@ extension MCPScopeSmoke {
         let next = AppStore(backend: FakeBackend(), preferences: AppPreferences(defaults: defaults))
         next.start()
         try expect(next.notices.map(\.kind) == [.error] && next.notices.first?.detail
-                   == "Could not pause notion.\nCould not turn notion off in web-app.", "what the last run could not write: \(next.notices)")
+                   == "Could not pause notion.\nlinear is off in web-app, but not every config file is up to date.\nCould not turn notion off in web-app.",
+                   "what the last run could not write: \(next.notices)")
         try expect(PanelModel(store: next).otherFailures.count == 1, "the panel tells it too")
         next.stop()
         let third = AppStore(backend: FakeBackend(), preferences: AppPreferences(defaults: defaults))

@@ -511,6 +511,14 @@ extension MCPScopeSmoke {
         try expect(store.route == .repos("web-app") && host.opened == ["window", "no panel"], "Details opens the window at the repository")
         store.dismiss(failure)
         try expect(panel.otherFailures.isEmpty, "a closed message")
+
+        // The switch works, but a config file does not have it. The status does not tell that.
+        (cli.failures, cli.outdated) = ([:], "the settings changed, but not every config file did: web-app: permission denied")
+        panel.query = ""
+        await store.setServer("notion", in: "web-app", on: false).value
+        try expect(!panel.isOn("notion", in: "web-app")
+            && store.failure(of: item)?.detail == "The settings changed, but not every config file did: web-app: permission denied",
+                   "the row says what is missing: \(store.notices)")
     }
 
     static func checkLeavingThePanel() async throws {
