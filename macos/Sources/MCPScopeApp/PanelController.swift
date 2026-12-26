@@ -68,7 +68,7 @@ final class PanelController: NSObject {
         contentView.layoutSubtreeIfNeeded()
         panel.setFrame(panelFrame, display: true)
         panel.makeKeyAndOrderFront(nil)
-        rules.start()
+        rules.start(under: icon)
         highlightIcon()
     }
 

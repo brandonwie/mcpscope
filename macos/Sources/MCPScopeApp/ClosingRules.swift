@@ -14,6 +14,8 @@ final class ClosingRules: NSObject {
     private var monitors: [Any] = []
     private var screens: [NSRect] = []
     private var lateClose: Task<Void, Never>?
+    /// When the panel opened, and under which icon.
+    private var opening = (time: -TimeInterval.infinity, icon: NSRect.zero)
 
     init(panel: NSPanel, statusItem: NSStatusItem, close: @escaping (Reason) -> Void) {
         self.panel = panel
@@ -21,7 +23,8 @@ final class ClosingRules: NSObject {
         self.close = close
     }
 
-    func start() {
+    func start(under icon: NSRect) {
+        opening = (ProcessInfo.processInfo.systemUptime, icon)
         let buttons: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         // Sees clicks in other apps and in the menu bar. Needs no permission, unlike a monitor for keys.
         let clicks = NSEvent.addGlobalMonitorForEvents(matching: buttons) { [weak self] _ in
@@ -77,10 +80,18 @@ final class ClosingRules: NSObject {
         if window.map(belongsToPanel) != true { close(.clickOutside) }
     }
 
+    /// With two screens, the click on the icon can also change the screen where the user works. macOS then brings the app there to the
+    /// front, and this app can hear of it when the panel is open already. That is no reason to close.
+    private var isSameClick: Bool {
+        guard NSScreen.screens.count > 1, ProcessInfo.processInfo.systemUptime - opening.time < 0.6 else { return false }
+        return opening.icon.insetBy(dx: -8, dy: -10).contains(NSEvent.mouseLocation)
+    }
+
     @objc private func focusMoved() {
         // The new key window is known only after this notification.
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.monitors.isEmpty, NSApp.keyWindow.map(self.belongsToPanel) != true else { return }
+            if self.isSameClick { return self.panel.makeKey() }
             self.close(.focusLost)
         }
     }
@@ -100,15 +111,19 @@ final class ClosingRules: NSObject {
             CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .rightMouseUp)
         )
         let icon = statusItem.iconFrame
-        if !icon.isEmpty, icon.insetBy(dx: -2, dy: -4).contains(pointer),
-           NSEvent.pressedMouseButtons != 0 || sinceClick < 0.3 { return close(.icon) }
+        let onIcon = (!icon.isEmpty && icon.insetBy(dx: -2, dy: -4).contains(pointer))
+            || (!opening.icon.isEmpty && opening.icon.insetBy(dx: -2, dy: -4).contains(pointer))
+        if onIcon, NSEvent.pressedMouseButtons != 0 || sinceClick < 0.3 { return close(.icon) }
         guard NSEvent.pressedMouseButtons != 0, !panel.frame.contains(pointer) else { return }
         close(.clickOutside)
     }
 
     @objc private func appActivated(_ notification: Notification) {
         let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-        if app != .current { close(.appSwitch) }
+        guard app != .current else { return }
+        // The other app has taken the keyboard.
+        if isSameClick { return panel.makeKey() }
+        close(.appSwitch)
     }
 
     @objc private func spaceChanged() {
