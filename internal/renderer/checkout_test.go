@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -534,4 +535,161 @@ func TestHideDoesNotOverwriteLookWatch(t *testing.T) {
 	if raw, err := os.ReadFile(filepath.Join(repoReal, ".mcp.json")); err != nil || string(raw) != orig || HasToken(raw) {
 		t.Fatalf("staged .mcp.json was modified: err=%v raw=%q", err, raw)
 	}
+}
+
+// Claude local fallback behind a symlink into another repository must watch the target repo's
+// index and lock from before WhyShared until the write, refuse on timed staging or stale lock,
+// and leave a tracked target untouched (reporting it) on Clean.
+func TestClaudeFallbackBehindSymlinkGuardsTrackedAndLocked(t *testing.T) {
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not in PATH")
+	}
+
+	setup := func(t *testing.T) (stateDir, claudeDir, web, docs, prefs string, m *manifest.Manifest) {
+		t.Helper()
+		stateDir = t.TempDir()
+		t.Setenv("MCPSCOPE_STATE_DIR", stateDir)
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		claudeDir = filepath.Join(base, "claude-home")
+		if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		web = filepath.Join(base, "web-app")
+		docs = filepath.Join(base, "docs-site")
+		if err := os.MkdirAll(web, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(docs, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		initGitRepo(t, web)
+		if err := os.WriteFile(filepath.Join(web, ".mcp.json"), []byte(`{"mcpServers":{}}`+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, web, "add", ".mcp.json")
+		runGit(t, web, "commit", "-m", "track mcp")
+
+		initGitRepo(t, docs)
+		prefs = filepath.Join(docs, "prefs.json")
+		if err := os.WriteFile(prefs, []byte(`{"numStartups":10}`+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(docs, ".gitignore"), []byte("/prefs.json\n.mcpscope-*.tmp\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, docs, "add", ".gitignore")
+		runGit(t, docs, "commit", "-m", "ignore prefs")
+		if err := os.Symlink(prefs, filepath.Join(claudeDir, ".claude.json")); err != nil {
+			t.Fatal(err)
+		}
+
+		m = openCodeManifest(web)
+		repo := m.Repos["demo"]
+		repo.Vendors = []string{"claude"}
+		repo.ClaudeLocalFallback = true
+		m.Repos["demo"] = repo
+		return stateDir, claudeDir, web, docs, prefs, m
+	}
+
+	t.Run("timed staging during check-ignore refuses write", func(t *testing.T) {
+		stateDir, claudeDir, _, docs, prefs, m := setup(t)
+		// Initial render succeeds while prefs.json is ignored.
+		if rep, err := Render(m, Options{StateDir: stateDir, ClaudeConfigDir: claudeDir, EnsureExclude: true}); err != nil || rep.Refused {
+			t.Fatalf("initial render failed: err=%v rep=%+v", err, rep)
+		}
+		orig := `{"numStartups":10}` + "\n"
+		if err := os.WriteFile(prefs, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		bin := t.TempDir()
+		marker := filepath.Join(bin, "staged")
+		script := fmt.Sprintf(`#!/bin/sh
+tmp="%s/out.$$"
+"%s" "$@" > "$tmp"
+rc=$?
+if [ ! -f "%s" ]; then
+  case "$*" in
+    *"check-ignore -q -- prefs.json"*)
+      : > "%s"
+      "%s" -C "%s" add -f -- prefs.json >/dev/null 2>&1
+      ;;
+  esac
+fi
+cat "$tmp"
+rm -f "$tmp"
+exit $rc
+`, bin, realGit, marker, marker, realGit, docs)
+		if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		rep, err := Render(m, Options{StateDir: stateDir, ClaudeConfigDir: claudeDir, EnsureExclude: true})
+		if err != nil {
+			t.Fatalf("render error: %v", err)
+		}
+		if _, err := os.Stat(marker); err != nil {
+			t.Fatal("git wrapper did not trigger on check-ignore")
+		}
+		if !rep.Refused {
+			t.Fatalf("expected refusal after prefs.json staged during WhyShared, got %+v", rep)
+		}
+		if raw, err := os.ReadFile(prefs); err != nil || string(raw) != orig || HasToken(raw) {
+			t.Fatalf("staged prefs.json was modified: err=%v raw=%q", err, raw)
+		}
+	})
+
+	t.Run("stale index.lock in symlink target repo refuses bounded", func(t *testing.T) {
+		stateDir, claudeDir, _, docs, prefs, m := setup(t)
+		orig := `{"numStartups":10}` + "\n"
+		lock := filepath.Join(docs, ".git", "index.lock")
+		if err := os.WriteFile(lock, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		rep, err := Render(m, Options{StateDir: stateDir, ClaudeConfigDir: claudeDir, EnsureExclude: true})
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("render error: %v", err)
+		}
+		if !rep.Refused || elapsed > 5*time.Second {
+			t.Fatalf("expected bounded refusal on stale lock (elapsed=%v), got %+v", elapsed, rep)
+		}
+		if raw, err := os.ReadFile(prefs); err != nil || string(raw) != orig || HasToken(raw) {
+			t.Fatalf("locked prefs.json was modified: err=%v raw=%q", err, raw)
+		}
+		if !slices.ContainsFunc(rep.Actions, func(a Action) bool { return strings.Contains(a.Detail, lock) }) {
+			t.Errorf("expected refusal to name lock file %q, got %+v", lock, rep.Actions)
+		}
+	})
+
+	t.Run("clean leaves tracked fallback target untouched and reports it", func(t *testing.T) {
+		stateDir, claudeDir, _, docs, prefs, m := setup(t)
+		if rep, err := Render(m, Options{StateDir: stateDir, ClaudeConfigDir: claudeDir, EnsureExclude: true}); err != nil || rep.Refused {
+			t.Fatalf("initial render failed: err=%v rep=%+v", err, rep)
+		}
+		before, err := os.ReadFile(prefs)
+		if err != nil || !HasToken(before) {
+			t.Fatalf("expected token in prefs.json before clean: err=%v", err)
+		}
+		runGit(t, docs, "add", "-f", "prefs.json")
+
+		rep, err := CleanAgents(m, "demo", Agents, Options{StateDir: stateDir, ClaudeConfigDir: claudeDir})
+		if err != nil {
+			t.Fatalf("clean error: %v", err)
+		}
+		if !rep.Refused {
+			t.Fatalf("expected clean to refuse tracked prefs.json, got %+v", rep)
+		}
+		if after, err := os.ReadFile(prefs); err != nil || string(after) != string(before) {
+			t.Fatalf("clean modified tracked prefs.json: err=%v", err)
+		}
+		if out, err := exec.Command("git", "-C", docs, "diff", "--name-only").Output(); err != nil || len(out) != 0 {
+			t.Fatalf("docs-site diff dirty after clean: %q (%v)", out, err)
+		}
+	})
 }

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 	"unicode/utf8"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
@@ -336,24 +337,104 @@ func (r *reconciler) fallbackPaths(wt string, wanted bool) []string {
 func (r *reconciler) fallback(wt string, wanted bool) error {
 	desired := map[string]any{}
 	if wanted {
-		path := realFile(ClaudeConfigPath(r.ClaudeConfigDir))
-		if why := WhyShared(path); why == openReason {
-			return r.refuse("claude", path, "refused_tracked", why, hideCommand(filepath.Dir(path), ".gitignore", filepath.Base(path)))
-		} else if why != "" {
-			return r.refuse("claude", path, "refused_tracked", why, r.withoutCommand("claude"))
-		}
 		desired = r.servers(wt, "claude")
 	}
 	for _, path := range r.fallbackPaths(wt, wanted) {
-		err := r.reconcileShared(sharedJSON{
-			vendor: "claude", wt: wt, path: realFile(path), key: settingsKey(path, wt),
-			object: receipt{Vendor: "claude"}.object(wt), marker: "projects.mcpServers",
-		}, desired)
-		if err != nil {
+		if err := r.fallbackOne(wt, path, wanted, desired); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (r *reconciler) fallbackOne(wt, path string, wanted bool, desired map[string]any) error {
+	key := settingsKey(path, wt)
+	before := len(r.report.Actions)
+	first := true
+	return Again(func() error {
+		if !first {
+			r.report.Actions = r.report.Actions[:before]
+		}
+		target := realFile(path)
+		if !wanted && !r.hasFallbackEntries(target, key, wt) {
+			if !r.DryRun && !r.CheckOnly {
+				delete(r.files, key)
+			}
+			return nil
+		}
+		dir := filepath.Dir(target)
+		if !r.DryRun && !r.CheckOnly {
+			var lock string
+			if first {
+				lock = gitrepo.Settled(dir, time.Second)
+			} else {
+				lock = gitrepo.WaitLock(dir, time.Second)
+			}
+			if lock != "" {
+				first = false
+				reason := "Git is changing this folder at the moment. Try again when it has finished. If no Git command runs here, delete " + lock
+				if !wanted {
+					reason += ", so the entries of MCPScope stay in it"
+				}
+				return r.refuse("claude", target, "refused_tracked", reason, "")
+			}
+		}
+		watch := gitrepo.WatchIndex(dir)
+		why := WhyShared(target)
+		first = false
+		if wanted {
+			if why == openReason {
+				return r.refuse("claude", target, "refused_tracked", why, hideCommand(dir, ".gitignore", filepath.Base(target)))
+			} else if why != "" {
+				return r.refuse("claude", target, "refused_tracked", why, r.withoutCommand("claude"))
+			}
+		} else if why != "" && why != openReason {
+			reason := why + ", so the entries of MCPScope stay in it"
+			err := r.refuse("claude", target, "refused_tracked", reason, "")
+			if text, readErr := os.ReadFile(target); readErr == nil && HasToken(text) && why == trackedReason {
+				r.report.Actions[len(r.report.Actions)-1].Exposed = true
+			}
+			return err
+		}
+		out := *r
+		prevReady := r.Ready
+		out.Ready = func() error {
+			if watch.Changed() {
+				return ErrFileChanged
+			}
+			if prevReady != nil {
+				return prevReady()
+			}
+			return nil
+		}
+		return out.reconcileShared(sharedJSON{
+			vendor: "claude", wt: wt, path: target, key: key,
+			object: receipt{Vendor: "claude"}.object(wt), marker: "projects.mcpServers",
+		}, desired)
+	})
+}
+
+func (r *reconciler) hasFallbackEntries(target, key, wt string) bool {
+	raw, err := readFile(target)
+	if err != nil || len(raw) == 0 {
+		return false
+	}
+	doc, err := ParseJSON(raw)
+	if err != nil {
+		_, wrote := r.files[key]
+		return wrote
+	}
+	names, values, err := doc.Entries("projects", wt, "mcpServers")
+	if err != nil || len(names) == 0 {
+		return false
+	}
+	rec := r.files[key]
+	for _, name := range names {
+		if _, known := rec.Servers[name]; known || ownText.Match(values[name]) || slices.Contains(rec.Had, name) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *reconciler) attachOpenCode(wt string) error {

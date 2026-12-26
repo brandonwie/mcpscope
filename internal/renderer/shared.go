@@ -43,9 +43,6 @@ type sharedJSON struct {
 }
 
 func (r *reconciler) reconcileShared(t sharedJSON, desired map[string]any) error {
-	if t.settings() {
-		return Again(func() error { return r.editShared(t, desired) })
-	}
 	return r.editShared(t, desired)
 }
 
