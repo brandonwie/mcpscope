@@ -274,6 +274,10 @@ func (d *Daemon) attachStdio(u *upstream, header string) (func(), error) {
 				d.hub.broadcast(scope{key.repo, gatewayScopeID})
 				return
 			}
+			if otherListChanged(msg.Method) {
+				d.cache.InvalidateServer(key.server)
+				return
+			}
 			trimmedID := bytes.TrimSpace(msg.ID)
 			if len(trimmedID) > 0 && !bytes.Equal(trimmedID, []byte("null")) {
 				go func(m stdio.Message) {

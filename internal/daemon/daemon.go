@@ -79,7 +79,7 @@ type serverState struct {
 	lastError       string
 	upstreamSession string
 	upstreamProto   string
-	listChanged     bool // the server tells when its tools change
+	listChanged     bool // the server tells when one of its lists changes
 	instructions    string
 	hasResources    bool
 	hasPrompts      bool
