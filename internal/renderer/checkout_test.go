@@ -418,3 +418,120 @@ func TestBeginAbortsWhenWorktreeIndexChanges(t *testing.T) {
 		t.Fatalf("tracked worktree .mcp.json modified by Begin: err=%v raw=%q", err, raw)
 	}
 }
+
+// An enclosing repository that already tracks web-app/.mcp.json must block writing MCPScope's
+// token into it, while a normal Git submodule (160000 gitlink in outer) still renders normally.
+func TestRenderRefusesEnclosingTrackedFileAndAllowsSubmodule(t *testing.T) {
+	t.Setenv("MCPSCOPE_STATE_DIR", t.TempDir())
+	base := t.TempDir()
+	outer := filepath.Join(base, "outer")
+	inner := filepath.Join(outer, "web-app")
+	if err := os.MkdirAll(inner, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, outer)
+	tracked := `{"mcpServers":{}}` + "\n"
+	if err := os.WriteFile(filepath.Join(inner, ".mcp.json"), []byte(tracked), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, outer, "add", "web-app/.mcp.json")
+	runGit(t, outer, "commit", "-m", "track nested config")
+
+	initGitRepo(t, inner)
+	if err := os.WriteFile(filepath.Join(inner, "README.md"), []byte("inner\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, inner, "add", "README.md")
+	runGit(t, inner, "commit", "-m", "inner init")
+
+	m := openCodeManifest(inner)
+	web := m.Repos["demo"]
+	web.Vendors = []string{"claude", "codex"}
+	m.Repos["demo"] = web
+	rep, err := Render(m, Options{EnsureExclude: true})
+	if err != nil {
+		t.Fatalf("render nested: %v", err)
+	}
+	if !rep.Refused {
+		t.Fatalf("expected refusal when enclosing repo tracks .mcp.json, got %+v", rep)
+	}
+	if raw, err := os.ReadFile(filepath.Join(inner, ".mcp.json")); err != nil || string(raw) != tracked || HasToken(raw) {
+		t.Fatalf("enclosing tracked .mcp.json was modified: err=%v raw=%q", err, raw)
+	}
+	if out, err := exec.Command("git", "-C", outer, "status", "--porcelain", "--", "web-app/.mcp.json").Output(); err != nil || len(out) != 0 {
+		t.Fatalf("outer git status dirty: %q (%v)", out, err)
+	}
+
+	// Normal submodule (gitlink 160000 in parent) must render cleanly.
+	src := filepath.Join(base, "sub-src")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, src)
+	if err := os.WriteFile(filepath.Join(src, "README.md"), []byte("sub\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, src, "add", "README.md")
+	runGit(t, src, "commit", "-m", "sub init")
+
+	parent := filepath.Join(base, "parent")
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, parent)
+	runGit(t, parent, "-c", "protocol.file.allow=always", "submodule", "-q", "add", src, "sub")
+	runGit(t, parent, "commit", "-m", "add submodule")
+
+	sub := filepath.Join(parent, "sub")
+	mSub := openCodeManifest(sub)
+	sRepo := mSub.Repos["demo"]
+	sRepo.Vendors = []string{"claude"}
+	mSub.Repos["demo"] = sRepo
+	repSub, err := Render(mSub, Options{EnsureExclude: true})
+	if err != nil || repSub.Refused {
+		t.Fatalf("submodule render should succeed, got err=%v rep=%+v", err, repSub)
+	}
+	if raw, err := os.ReadFile(filepath.Join(sub, ".mcp.json")); err != nil || !HasToken(raw) {
+		t.Fatalf("expected rendered .mcp.json in submodule, err=%v raw=%q", err, raw)
+	}
+}
+
+// Calling r.hide after r.look must not silently replace the pinned IndexWatch from r.look.
+func TestHideDoesNotOverwriteLookWatch(t *testing.T) {
+	t.Setenv("MCPSCOPE_STATE_DIR", t.TempDir())
+	repo := t.TempDir()
+	initGitRepo(t, repo)
+	orig := `{"mcpServers":{}}` + "\n"
+	if err := os.WriteFile(filepath.Join(repo, ".mcp.json"), []byte(orig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "commit", "--allow-empty", "-m", "init")
+	repoReal, _ := filepath.EvalSymlinks(repo)
+	excludePath := filepath.Join(repoReal, ".git", "info", "exclude")
+
+	m := openCodeManifest(repoReal)
+	web := m.Repos["demo"]
+	web.Vendors = []string{"claude"}
+	m.Repos["demo"] = web
+
+	staged := false
+	rep, err := Render(m, Options{
+		EnsureExclude: true,
+		Writing: func(w Write, do func() error) error {
+			if !staged && w.Path == excludePath {
+				staged = true
+				runGit(t, repoReal, "add", "-f", ".mcp.json")
+			}
+			return do()
+		},
+	})
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if !staged || !rep.Refused {
+		t.Fatalf("expected refusal when .mcp.json staged during hide (staged=%v, rep=%+v)", staged, rep)
+	}
+	if raw, err := os.ReadFile(filepath.Join(repoReal, ".mcp.json")); err != nil || string(raw) != orig || HasToken(raw) {
+		t.Fatalf("staged .mcp.json was modified: err=%v raw=%q", err, raw)
+	}
+}

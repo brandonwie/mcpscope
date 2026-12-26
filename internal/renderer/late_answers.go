@@ -74,7 +74,7 @@ func (r *reconciler) dropLateAnswers(dir string) error {
 	path := filepath.Join(dir, rel)
 	first := true
 	return Again(func() error {
-		if !first {
+		if !first || r.gitChanged(dir) {
 			r.settleRetry(dir)
 		}
 		first = false

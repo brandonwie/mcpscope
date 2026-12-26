@@ -69,6 +69,8 @@ func (r *reconciler) attach(wt, v string) (err error) {
 			r.report.Actions = r.report.Actions[:before]
 			r.unlinked = false
 			r.settleRetry(wt)
+		} else if r.gitChanged(wt) {
+			r.settleRetry(wt)
 		}
 		first = false
 		return r.attachOnce(wt, v)
@@ -432,7 +434,7 @@ func (r *reconciler) attachAGY(wt string) error {
 	if at.link && r.clean { // an old version made it, and everything behind it
 		delete(r.files, config)
 		delete(r.files, meta)
-		return r.removeLink("agy", dir)
+		return r.removeLink("agy", wt, dir)
 	}
 	plugin, ok, err := r.lookAtPlugin(meta, at.link)
 	if err != nil || !ok {
@@ -640,7 +642,7 @@ func (r *reconciler) attachCodex(wt string) error {
 	if at.link {
 		if next == nil && r.clean {
 			delete(r.files, path)
-			return r.removeLink("codex", dir)
+			return r.removeLink("codex", wt, dir)
 		}
 		if ok, err := r.unlink("codex", wt, dir); !ok {
 			return err
@@ -730,7 +732,12 @@ func (r *reconciler) unlink(v, wt, dir string) (ok bool, err error) {
 		err = r.noted()
 	}
 	if err == nil {
-		err = r.writing(Write{Agent: v, Path: dir}, func() error { return os.Remove(dir) })
+		err = r.writing(Write{Agent: v, Path: dir}, func() error {
+			if r.gitChanged(wt) {
+				return ErrFileChanged
+			}
+			return os.Remove(dir)
+		})
 	}
 	if err != nil {
 		return false, err
@@ -771,6 +778,13 @@ func (r *reconciler) linkAt(v, wt, path string) (target string, err error) {
 		if err := r.stopped(); err != nil {
 			return "", err
 		}
+		if _, locErr := gitrepo.Locate(wt); !errors.Is(locErr, gitrepo.ErrNotGit) {
+			git := r.askGit(wt)
+			git.open.Wait()
+			if git.sharedErr != nil || git.shares(v) {
+				return "", nil
+			}
+		}
 		if err := r.relink(v, wt); err != nil {
 			return "", err
 		}
@@ -784,6 +798,9 @@ func (r *reconciler) relink(v, wt string) error {
 	key := filepath.Join(wt, agentFiles[v][0])
 	rec, link := r.files[key], filepath.Dir(key)
 	err := r.writing(Write{Agent: v, Path: link, Link: rec.Gone}, func() error {
+		if r.gitChanged(wt) {
+			return ErrFileChanged
+		}
 		_ = syscall.Rmdir(link)
 		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
 			return err
@@ -799,11 +816,16 @@ func (r *reconciler) relink(v, wt string) error {
 }
 
 // removeLink removes a link that an old version made.
-func (r *reconciler) removeLink(v, path string) error {
+func (r *reconciler) removeLink(v, wt, path string) error {
 	if r.DryRun || r.CheckOnly {
 		return r.action(v, path, "would_update", "")
 	}
-	if err := r.writing(Write{Agent: v, Path: path}, func() error { return os.Remove(path) }); err != nil {
+	if err := r.writing(Write{Agent: v, Path: path}, func() error {
+		if r.gitChanged(wt) {
+			return ErrFileChanged
+		}
+		return os.Remove(path)
+	}); err != nil {
 		return err
 	}
 	return r.action(v, path, "removed", "")

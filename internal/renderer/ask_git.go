@@ -25,10 +25,10 @@ type gitAnswers struct {
 
 // askGit asks once for all agents in a folder, and both questions at the same time. Each one is a program that
 // has to start, and in a new worktree the first agent can read its file a few hundredths of a second after Git
-// is done. It does not wait for the answers. After a change of the index, such as a switch to a branch that
-// shares a config file, it asks again.
+// is done. It does not wait for the answers. Once captured for an attempt, the cached answers and their watch
+// stay pinned until settleRetry drops them so later calls (such as hide) cannot silently replace the watch.
 func (r *reconciler) askGit(wt string) *gitAnswers {
-	if g := r.git[wt]; g != nil && !g.watch.Changed() {
+	if g := r.git[wt]; g != nil {
 		return g
 	}
 	g := &gitAnswers{watch: gitrepo.WatchIndex(wt), asked: map[string]string{}}
@@ -89,7 +89,8 @@ func GitFiles(dir string) (files []string) {
 	if err != nil {
 		return nil // MCPScope refuses to write there, so it tries again anyway.
 	}
-	files = append(files, gitrepo.IndexFile(place.Top), filepath.Join(place.Common, "info", "exclude"))
+	files = append(files, gitrepo.IndexFiles(dir)...)
+	files = append(files, filepath.Join(place.Common, "info", "exclude"))
 	for _, v := range Agents {
 		for up := filepath.Dir(agentFiles[v][0]); up != "."; up = filepath.Dir(up) {
 			files = append(files, filepath.Join(dir, up, ".gitignore"))

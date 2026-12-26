@@ -34,6 +34,10 @@ func Locate(dir string) (Place, error) {
 	if top, err = filepath.EvalSymlinks(top); err != nil {
 		return Place{}, err
 	}
+	return locateFrom(top)
+}
+
+func locateFrom(top string) (Place, error) {
 	for {
 		common, linked, other := look(top)
 		if other != "" {
@@ -53,6 +57,46 @@ func Locate(dir string) (Place, error) {
 		}
 		top = parent
 	}
+}
+
+// locateAll returns the working tree that holds dir followed by every enclosing Git working tree
+// strictly above it up to the filesystem root. Walking upward performs only stat calls.
+func locateAll(dir string) ([]Place, error) {
+	first, err := Locate(dir)
+	if err != nil {
+		return nil, err
+	}
+	places := []Place{first}
+	for cur := filepath.Dir(first.Top); ; {
+		if cur == first.Top {
+			return places, nil
+		}
+		common, linked, other := look(cur)
+		if other != "" {
+			return nil, &Borrowed{other}
+		}
+		if common != "" {
+			outer := Place{Top: cur, Main: cur, Common: common}
+			if main := filepath.Dir(common); linked && filepath.Join(main, ".git") == common && !isBare(common) {
+				outer.Main = main
+			}
+			places = append(places, outer)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return places, nil
+		}
+		cur = parent
+	}
+}
+
+// Enclosing returns every Git working tree strictly enclosing the one that holds dir.
+func Enclosing(dir string) []Place {
+	places, err := locateAll(dir)
+	if err != nil || len(places) <= 1 {
+		return nil
+	}
+	return places[1:]
 }
 
 // Bare returns the bare repository that dir is or is in, or "". Locate finds no working tree there, unless the repository is
